@@ -38,18 +38,30 @@ def winners(rule, trees):
     for owner, rows in trees:
         if not _owned(owner, rule.get("ignore", ())): found.update((r[0], r[1:]) for r in rows if wanted(r[0]) or "/" not in r[0] and (r[0].endswith(PLUGIN_EXTS) or bsa and r[0].endswith(".bsa")))
     return found
+_TYPES = {t for rule in RULES.values() for t in rule.get("types", ())}
+def _overrides(data, pos, end, names):
+    """The records of other plugins this group changes, as "origin:form"; of a cell only the cell itself, whatever changes inside it."""
+    found, own = set(), len(names) - 1
+    while pos < end:
+        tag, size, _, what = struct.unpack_from("<4sIII", data, pos)  # what: the group's kind or the record's form
+        if tag == b"GRUP": pos += size if what in (6, 7) and size >= 24 else 24
+        else:
+            if what >> 24 < own: found.add(f"{names[what >> 24]}:{what & 0xFFFFFF:x}")
+            pos += 24 + size
+    return found
 def _groups(path):
-    data, sums = Path(path).read_bytes(), {}
+    data, sums, over = Path(path).read_bytes(), {}, {}
     try:
         head = read_tes4(io.BytesIO(data), len(data))
-        pos = head["start"]
+        pos, names = head["start"], [m.casefold() for m in (*head["masters"], Path(path).name)]
         while pos < len(data):
             tag, size, label = struct.unpack_from("<4sI4s", data, pos)
             if tag != b"GRUP" or size < 24 or pos + size > len(data): raise ValueError("not a top-level group")
             sums[key] = sums.get(key := label.decode("latin-1"), "") + sha256_bytes(memoryview(data)[pos + 24:pos + size])
+            if head["masters"] and key in _TYPES: over.setdefault(key, set()).update(_overrides(data, pos + 24, pos + size, names))
             pos += size
-        return [head["flags"], head["masters"]], sums
-    except (ValueError, struct.error): return [sha256_bytes(data)], None
+        return [head["flags"], head["masters"]], sums, over
+    except (ValueError, struct.error): return [sha256_bytes(data)], None, {}
 def _sums(ctx, files, trees):
     """Content hashes in the order of `files`: same bytes = same input. Kept on disk by path, size and time, so only new or touched files are read."""
     if (store := Path(ctx.mo2) / "modops" / "tool-inputs" / "content.json") not in _SUMS: _SUMS[store] = k if isinstance(k := read_json_or(store, {}), dict) else {}
@@ -81,13 +93,16 @@ def inputs(ctx, tool, trees=None, **facts):
         implicit = __import__("modops").implicit_game_plugins(ctx) if getattr(ctx, "game", None) else BASE_PLUGINS
         wanted = re.compile("(?m)^(?:" + rule.get("files", "(?!)") + ")")
         active = list(dict.fromkeys(n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir))))
+        touched, whole = {}, rule.get("types") == ["*"]
         for name in active:
             if name in found and (types := rule.get("types")):
-                head, sums = _once("plugin", *found[name], _groups)
+                head, sums, over = _once("plugin", *found[name], _groups)
                 if types == ["*"] or sums is None or (hits := [sums[t] for t in types if t in sums]): names[name] = 0
                 else: continue
+                whole |= sums is None
+                for key in {k for t in types for k in over.get(t, ())}: touched.setdefault(key, []).append(name)
                 rows[name] = sha256_json([head, sorted(sums.items()) if types == ["*"] and sums else hits if sums else ""])
-        rows["~plugin order"] = sha256_json(list(names))
+        rows["~plugin order"] = sha256_json(list(names) if whole else sorted((k, v) for k, v in touched.items() if len(v) > 1))  # the order counts only where two plugins change one record
         for name, (path, size, mtime) in found.items():
             if name in rows or name.endswith(PLUGIN_EXTS) and not wanted.match(name): continue
             if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names)) is None or wanted.search(inner)): continue

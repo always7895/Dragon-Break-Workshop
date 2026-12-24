@@ -22,8 +22,8 @@ FILES = {  # path -> what must start when the winning file changes; everything e
 OWN = {"textures/armor/{}.dds": "PGPatcher Output", "meshes/armor/{}.nif": "PGPatcher Output", "textures/landscape/{}.dds": "TexGen Output - E114"}
 TOOLS = [t for t in rules.RULES if t != "cht_priority"]
 
-def plugin(groups, flags=0):
-    head = b"HEDR" + struct.pack("<HfII", 12, 1.71, 0, 0x800)
+def plugin(groups, flags=0, masters=()):
+    head = b"HEDR" + struct.pack("<HfII", 12, 1.71, 0, 0x800) + b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode() + b"\0DATA\x08\0" + bytes(8) for m in masters)
     return struct.pack("<4sIIIIHH", b"TES4", len(head), flags, 0, 0, 44, 0) + head + b"".join(struct.pack("<4sI4sIII", b"GRUP", 24 + len(d), g.encode(), 0, 0, 0) + d for g, d in groups.items())
 
 def bsa(folder, name):
@@ -83,8 +83,10 @@ class Table(unittest.TestCase):
         self.profile(mods, groups)
         self.last, order = None, [*groups]
         order[0], order[1] = order[1], order[0]
-        both = set.intersection(*({t for g in groups[n] for t in GROUPS[g]} for n in order[:2]))
-        self.expect(both | RECORD | {"install"}, lambda: self.profile(mods, order), "plugin order")
+        self.expect(RECORD | {"install"}, lambda: self.profile(mods, order), "plugin order of strangers")  # five face mods changed places on 2026-12-24 and an hour of terrain LOD would have been made again
+        for n in order[:2]: self.write("Low", n, plugin({"STAT": struct.pack("<4sIIIIHH", b"STAT", 8, 0, 0x900, 0, 44, 0) + rng.randbytes(8)}, masters=("base.esm",)))
+        self.last = None
+        self.expect(GROUPS["STAT"] | RECORD | {"install"}, lambda: self.profile(mods, [*groups]), "plugin order where both change one record")
         self.expect({"grass", "pgpatcher", "install"}, lambda: self.write("Top", "Top.bsa", bsa("meshes\\clutter", "a.nif")), "archive with a mesh")
         self.expect({"install"}, lambda: self.write("Top", "Top2.bsa", bsa("sound\\fx", "a.wav")), "archive with sound only")
         self.expect((), lambda: (self.write("Mid", "skse/plugins/a.log", b"x"), self.write("", "shadercache/a.bin", b"x"), self.write("", "storageutildata/a.json", b"x"), self.write("Grass Cache", "grass/a.cgid", b"x")), "runtime files")

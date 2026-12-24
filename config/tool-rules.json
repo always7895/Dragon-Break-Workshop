@@ -12,7 +12,7 @@
    "label": "Pandora",
    "receipt": {"mod": "Pandora Output", "file": ".modops-generate.json", "field": "input_fingerprint"},
    "files": "(nemesis_engine|pandora_engine)/|meshes/(?!.*/(openanimationreplacer|dynamicanimationreplacer)/).*\\.(hkx|txt|xml)$",
-   "ignore": ["Pandora Output"],
+   "ignore": ["Pandora Output", "DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*"],
    "pins": ["pandora"]
   },
   "easynpc": {
@@ -72,7 +72,7 @@
    "pins": ["fasterngio"],
    "files": "seasons/.*\\.ini$|skse/plugins/(ngio-ng\\.dll|po3_seasonsofskyrim\\.(dll|ini)|po3_tweaks\\.dll)$|[^/]+_ngio\\.ini$|skse/plugins/[^/]+_ngio\\.ini$|meshes/(?!(actors|armor|clothes|animobjects|loadscreenart|weapons)/).*\\.nif$",
    "bsa": true,
-   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "ModOps - CHT*", "ModOps - Conflict Patch*", "ModOps - Face Forward*"]
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT*", "ModOps - Conflict Patch*", "ModOps - Face Forward*"]
   },
   "loot": {
    "label": "LOOT",

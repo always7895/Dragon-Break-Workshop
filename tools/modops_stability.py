@@ -1422,7 +1422,7 @@ def _grass_wait(proc, out, deadline):
         except subprocess.TimeoutExpired:
             if (now := time.monotonic()) >= deadline or out is None: raise
             if (n := sum(len(f) for _, _, f in os.walk(out))) != last: last, since = n, now
-            elif now - since >= _GRASS_STALL_S: raise _GrassStall(f"FasterNGIO hung {_GRASS_STALL_S:.0f}s at {n} file(s)")
+            elif now - since >= (limit := _GRASS_STALL_S if n <= 0 else _GRASS_STALL_S * .4): raise _GrassStall(f"FasterNGIO hung {limit:.0f}s at {n} file(s)")  # it writes hundreds of files a second once it has begun
 def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     import sys
     shim, log, status = run / "grass-shim.py", run / "fasterngio.log", run / "fasterngio.exit"

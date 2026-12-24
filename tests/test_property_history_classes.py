@@ -289,8 +289,8 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
     GRASS = {"backend": "fasterngio", "version": "1.6", "worlds": ["all"]}
     def test_random_edits_move_exactly_the_receipts_that_depend_on_them(self):
         r, mods, prof = rng("PRINT"), self.mo2 / "mods", self.ctx.profile_dir
-        plug = lambda n: plugin_bytes([group("STAT", record("STAT", 0x800, [sub("EDID", b"Rock%03d\0" % n)]))])
-        for mod, rel, raw in (("Land", "Land.esp", plug(0)), ("Land", "meshes/tree.nif", b"T" * 99), ("Armour", "Armour.esp", plug(1)), ("Armour", "meshes/armor/x.nif", b"A" * 99), ("ModOps - CHT Fill", "ModOps - CHT Fill.esp", plug(2)),
+        plug = lambda n, *changed: plugin_bytes([group("STAT", b"".join(record("STAT", form, [sub("EDID", b"Rock%03d\0" % n)]) for form in (*changed, 0x01000800)))], masters=("Skyrim.esm",))
+        for mod, rel, raw in (("Land", "Land.esp", plug(0, 0x900)), ("Land", "meshes/tree.nif", b"T" * 99), ("Armour", "Armour.esp", plug(1, 0x900)), ("Armour", "meshes/armor/x.nif", b"A" * 99), ("ModOps - CHT Fill", "ModOps - CHT Fill.esp", plug(2)),
                               ("PGPatcher Output", "meshes/big.nif", b"B" * 70000), ("Off", "Off.esp", plug(3)),
                               ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp", plug(4)), ("ModOps - Cleaned Plugins", "Clean.esm", plug(5)), ("DynDOLOD Output", "DynDOLOD.esp", plug(6))): put(mods / mod / rel, raw)
         for name in ("Skyrim.esm", "ccTest.esl"): put(self.game / "Data" / name, plug(9))
@@ -307,14 +307,15 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
             p.write_bytes(raw)
             stamp(p)
         def stamp(p): clock[0] += 5; os.utime(p, (clock[0], clock[0]))
-        def swap(): plugins[:2] = plugins[1::-1]; self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
+        def swap(): a, b = map(plugins.index, ("Land.esp", "Armour.esp")); plugins[a], plugins[b] = plugins[b], plugins[a]; self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
+        def stranger(): plugins.insert(2 * (plugins[0] == "Clean.esm"), plugins.pop(plugins.index("Clean.esm"))); self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
         def refade(): fade[0] = str(int(fade[0]) + 1); ini(v=grass_v[0])
         def regrass(): grass_v[0] = str(int(grass_v[0]) + 1); ini(v=grass_v[0])
         grass_v = ["2"]
         ops = {"touch": (lambda: [stamp(p) for p in mods.rglob("*") if p.is_file()], ""), "translation": (lambda: flip("ModOps - CHT Fill/ModOps - CHT Fill.esp"), ""), "land": (lambda: flip("Land/Land.esp"), "lod grass loot"),
                "patch": (lambda: flip("ModOps - Conflict Patch/ModOps - Conflict Patch.esp"), ""), "moved ground": (lambda: put(prof / "modops-conflict-patch.json", json.dumps({"world": {"ground_moved": word(r, 9)}})), "lod grass"), "LOD output": (lambda: flip("DynDOLOD Output/DynDOLOD.esp"), ""), "cleaned": (lambda: flip("ModOps - Cleaned Plugins/Clean.esm"), "lod grass loot"),
                "tree": (lambda: flip("Land/meshes/tree.nif"), "grass"), "worn": (lambda: flip("Armour/meshes/armor/x.nif"), ""), "patched mesh": (lambda: flip("PGPatcher Output/meshes/big.nif"), ""), "disabled mod": (lambda: flip("Off/Off.esp"), ""),
-               "order": (swap, "lod grass loot"), "fade": (refade, ""), "grass ini": (regrass, "grass"), "ini comment": (lambda: ini(v=grass_v[0], note="; " + word(r) + "\n"), ""),
+               "order of two that change one record": (swap, "lod grass loot"), "order of strangers": (stranger, "loot"), "fade": (refade, ""), "grass ini": (regrass, "grass"), "ini comment": (lambda: ini(v=grass_v[0], note="; " + word(r) + "\n"), ""),
                "MO2 drops the base rows and keeps an inactive one": (lambda: self.profile_files(plugins="".join(f"*{p}\n" for p in plugins) + "# note\nGhost.esp\n"), "")}
         prints = {"lod": lambda: ag.lod_fingerprint(self.ctx, {}), "grass": lambda: st._grass_inputs(self.ctx, self.GRASS)[0], "loot": lambda: st.loot_reuse(self.ctx)[1]["fingerprint"]}
         before = {k: f() for k, f in prints.items()}
@@ -355,9 +356,11 @@ class HungToolIsToldFromASlowOne(unittest.TestCase):
                 try: st._grass_wait(SimpleNamespace(communicate=communicate), "out", limit)
                 except st._GrassStall: stalled = True
                 except subprocess.TimeoutExpired: stalled = False
+                quiet = lambda k: k - max([j for j in range(1, k + 1) if plan[min(j, 79)]] or [1])  # polls since the last new file
+                hangs = lambda k: quiet(k) >= (4 if any(plan[1:k + 1]) else 10)  # noqa: B023  a start may take long, a pause after the first file may not
                 end = int(clock[0] // 30)
                 self.assertEqual(stalled, clock[0] < limit)
-                self.assertEqual(stalled, end >= 11 and not any(plan[end - 9:end + 1]))
+                self.assertEqual((stalled, False), (hangs(end), any(map(hangs, range(1, end)))))
         with self.assertRaises(subprocess.TimeoutExpired) as late: st._grass_wait(SimpleNamespace(communicate=lambda timeout: self.fail() if timeout < 500 else (_ for _ in ()).throw(subprocess.TimeoutExpired("tool", timeout))), None, st.time.monotonic() + 600)  # nothing to count: one wait to the deadline
         self.assertGreater(late.exception.timeout, 500)
         self.assertEqual("log", st._grass_wait(SimpleNamespace(communicate=lambda timeout: ("log", None)), "out", st.time.monotonic() + 9))
