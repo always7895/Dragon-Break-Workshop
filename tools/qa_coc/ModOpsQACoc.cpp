@@ -1667,7 +1667,9 @@ namespace
                         return RE::BSContainer::ForEachResult::kContinue;
                     auto* base = ref->GetBaseObject();
                     auto* bench = base && command == "craft" ? base->As<RE::TESFurniture>() : nullptr;
-                    if (!base || !(command == "craft" ? bench && bench->workBenchData.benchType.underlying() != 0 :
+                    const int bench_type = bench ? static_cast<int>(bench->workBenchData.benchType.underlying()) : 0;
+                    // 2 grindstone, 7 workbench: mods make camp seats and other odd places of the type a forge has
+                    if (!base || !(command == "craft" ? bench_type == 2 || bench_type == 7 :
                                                         base->As<RE::TESObjectCONT>() != nullptr) || ref->IsLocked() || ref->IsCrimeToActivate())
                         return RE::BSContainer::ForEachResult::kContinue;
                     const float distance = ref->GetPosition().GetDistance(player->GetPosition());
