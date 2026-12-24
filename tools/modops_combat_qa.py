@@ -70,7 +70,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "WEAPON_EQUIP_UNVERIFIED")
         return reply
     def swing(hold_ms=300, first_ms=120): return (samples := [], sender.button('left', hold_ms, during=lambda: samples.append(state().get('attack_state')), first_ms=first_ms))[0]
-    spawn_ready = lambda s, far=DUMMY_REACH[1]: (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far and s.get("dummy_dead") is False)
+    spawn_ready = lambda s, far=DUMMY_REACH[1]: (all(s.get(k) is True for k in ("dummy_present", "dummy_loaded", "dummy_ai_held")) and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far and s.get("dummy_dead") is False)
     pause = perf_pause or contextlib.nullcontext  # spawn, teleport and PrintWindow stalls are QA harness setup, not gameplay frames
     def hold_dummy(far=DUMMY_REACH[1], allow_dead=False):
         if not allow_dead and state().get("dummy_dead") is True: heal(fresh=True)
@@ -83,7 +83,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
     def heal(fresh=False):
         if not fresh and ask("combat_heal", must_ok=False).get("ok") is True: return
-        with pause(): (ask('combat_remove'), _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command='combat_spawn', interval=0.3, must_ok=False)[1], 'DUMMY_RESPAWN_UNVERIFIED'))
+        with pause(): (settle_for_input(), sleep(0.35), ask('combat_remove'), _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command='combat_spawn', interval=0.3, must_ok=False)[1], 'DUMMY_RESPAWN_UNVERIFIED'))
         ask("combat_heal")
     def frame(label, name=None):
         (checked(), shot := capture('combat-' + (name or label)))
