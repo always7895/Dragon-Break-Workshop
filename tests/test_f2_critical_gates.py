@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_done, modops_fastpath, modops_lod, test_e9_done_report as e9, test_s1h_idempotence as s1h  # noqa: E402
 
 REAL_GATE_FAILURES, REAL_OUTCOME = modops.critical_gate_failures, modops.critical_outcome

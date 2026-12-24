@@ -294,6 +294,13 @@ def _text_mod(name): return bool(_UI_PINNED.match(name) or _UI_CHT.search(name))
 def _shipped(root):
     files = (os.path.join(d, n) for d, _, names in os.walk(root) for n in names)
     return (r for f in files if not (r := os.path.relpath(f, root).replace("\\", "/").casefold()).startswith((".modops", "meta.ini", "install-selection", "source/", "scripts/source/")))
+def _code(data):
+    """What a compiled script does, without its texts, line numbers and temporary names; None when it cannot be read."""
+    from modops_translate import _pex_parse
+    try: functions, _, names = _pex_parse(data)  # shortcut: starting values of variables are not compared, extend _pex_parse when one matters
+    except (ValueError, IndexError, struct.error): return None
+    plain = lambda a: 2 if a[0] == 2 else a[1].casefold() if a[0] == 1 else tuple(a)
+    return [(name.casefold(), [(op, [plain(a) for a in args]) for op, args in body]) for name, _, _, body in functions], {n for n in names if not n.startswith("::temp")}
 def script_conflicts(mods_dir, ordered):
     """Loose scripts that several mods ship in different builds: [{script, winner, expected, rule, mods}], `ordered` lowest priority first.
     An add-on (its plugin masters, or its MCM/Config folder names, a plugin of every other provider) should win, else the newest compile time (kept in the PEX header).
@@ -312,7 +319,7 @@ def script_conflicts(mods_dir, ordered):
         mods = list(built)
         addon = [m for m in mods if all(o == m or header(o)[0] & header(m)[1] for o in mods)]
         best = max(addon or mods, key=lambda m: (built[m][0] + override(m) * 7776000, mods.index(m)))
-        rows.append({"script": script, "winner": mods[-1], "expected": mods[-1] if built[best][1] == built[mods[-1]][1] else best, "rule": "ADDON_OF_THE_OTHERS" if addon else "NEWER_BUILD", "mods": mods})
+        rows.append({"script": script, "winner": mods[-1], "expected": mods[-1] if built[best][1] == built[mods[-1]][1] or (code := _code(dict(found)[best].read_bytes())) and code == _code(dict(found)[mods[-1]].read_bytes()) else best, "rule": "ADDON_OF_THE_OTHERS" if addon else "NEWER_BUILD", "mods": mods})
     return rows
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
     """Disable orphan/broken UI and map mods, superseded or duplicate mods and female animations leaking to males;
@@ -459,30 +466,56 @@ def _chains(mo2, high_first):
             for p in _plugins(Path(mo2) / "mods" / name): out[p.name.casefold()].append((name, p))
     return out
 def _base(chain): return next((p for name, p in chain[1:] if not TRANSLATION.search(name)), None) if TRANSLATION.search(chain[0][0]) else None
-def unsafe(mo2, high_first):
-    """[(plugin file, mod, what is wrong)]: translated copies that win although the game data of the mod below differ."""
-    return [(chain[0][1], chain[0][0], why) for _, chain in sorted(_chains(mo2, high_first).items()) if len(chain) > 1 and (base := _base(chain)) and (why := damage(mo2, base, chain[0][1]))]
+def _stale_scripts(mo2, high_first, plugins=()):
+    """Translated copies of scripts that win although the script of the mod they translate does something else, such as SkyUI's of years ago."""
+    from modops_translate import _archives, _BSAResource
+    names, loose = [n for n in high_first if not n.startswith("ModOps - ")], {}
+    for n in names:
+        for p in (Path(mo2) / "mods" / n / "scripts").glob("*.pex"): loose.setdefault(p.name.casefold(), []).append((n, p))
+    copies = {k: chain for k, chain in loose.items() if TRANSLATION.search(chain[0][0])}
+    bases, rank = {k: [b] for k, chain in copies.items() if (b := _base(chain))}, {Path(p).stem.casefold(): i for i, p in enumerate(plugins)}
+    packed = {k: [] for k in copies.keys() - bases.keys()}
+    for n in names if packed else ():
+        if TRANSLATION.search(n): continue
+        for bsa in (Path(mo2) / "mods" / n).glob("*.bsa"):
+            try: rows = _archives.bsa_inventory(bsa)
+            except (OSError, ValueError, struct.error): continue
+            for r in rows:
+                folder, _, file = (rel := r["name"].replace("\\", "/").casefold()).rpartition("/")
+                if folder == "scripts" and file in packed: packed[file].append((rank.get(bsa.stem.casefold(), -1), _BSAResource(bsa, rel, r)))
+    for k, found in packed.items(): bases[k] = [r for i, r in found if i == max(i for i, _ in found)]  # the game takes the archive of the last plugin; any of them while the order is unknown
+    for k, chain in sorted(copies.items()):
+        try: codes = [c for b in bases[k] if (c := _code(b.read_bytes()))]
+        except (OSError, ValueError, struct.error, zlib.error): continue
+        if codes and _code(chain[0][1].read_bytes()) not in codes: yield chain[0][1], chain[0][0], "its code is not that of the script it translates"
+def unsafe(mo2, high_first, plugins=()):
+    """[(file, mod, what is wrong)]: translated copies of plugins and scripts that win although the game data of the mod below differ."""
+    return [*((chain[0][1], chain[0][0], why) for _, chain in sorted(_chains(mo2, high_first).items()) if len(chain) > 1 and (base := _base(chain)) and (why := damage(mo2, base, chain[0][1]))),
+            *_stale_scripts(mo2, high_first, plugins)]
+def _load_order(ctx): return p.read_text(encoding="utf-8-sig", errors="replace").splitlines() if (p := Path(ctx.profile_dir) / "loadorder.txt").is_file() else []
 def guard(ctx, high_first, off=(), *, snapshot=None):
-    """Such copies leave the game: only their texts are read from then on, out of a mod below all others. -> the list with that mod at the bottom."""
+    """Such copies leave the game. Of a plugin the texts are still read, out of a mod below all others; a script is only hidden, as a loose one beats every archive from any place. -> the list with that mod at the bottom."""
     folder, names = Path(ctx.mo2) / "mods" / SOURCES, [n for n in high_first if n != SOURCES]
     live, rows = [n for n in names if n not in off], []
-    while found := unsafe(ctx.mo2, live):
+    while found := unsafe(ctx.mo2, live, _load_order(ctx)):
         if snapshot: snapshot(ctx, mod_files=[p for p, _, _ in found])
         for p, name, why in found:
-            folder.mkdir(exist_ok=True)
-            if not (kept := folder / p.name).exists(): shutil.copy2(p, kept)
+            if not (script := p.suffix.casefold() == ".pex") and not (kept := folder / p.name).exists():
+                folder.mkdir(exist_ok=True)
+                shutil.copy2(p, kept)
             p.replace(next(q for n in range(99) if not (q := p.with_name(p.name + ".mohidden" + f".{n}" * (n > 0))).exists()))
             rows.append({"plugin": p.name, "mod": name, "why": why})
-            print(f"[cht] {p.name} from {name} no longer wins ({why}); its texts are still used")
+            print(f"[cht] {p.name} from {name} no longer wins ({why})" + "; its texts are still used" * (not script))
+    if rows: write_json(Path(ctx.profile_dir) / "modops-truecopy.json", {"schema": "modops.truecopy.v1", "moved": rows})
     if not folder.is_dir(): return names
     known = _chains(ctx.mo2, live)
     for p in [*_plugins(folder), *folder.glob("*.mohidden")]:  # without the mod itself the copy would be the plugin
         plain = p.name.removesuffix(".mohidden")
         if (wanted := plain if plain.casefold() in known else plain + ".mohidden") != p.name: p.replace(p.with_name(wanted))
-    if rows: write_json(Path(ctx.profile_dir) / "modops-truecopy.json", {"schema": "modops.truecopy.v1", "moved": rows})
     return [*names, SOURCES]
 def patch_edges(mo2, names):
-    """{mod: the mods it is made for}: its plugin needs theirs and both bring the same file. Scripts and menus stay out: many mods carry old copies of SkyUI's."""
+    """{mod: the mods it is made for}: its plugin needs theirs and both bring the same file. Scripts and menus stay out: many mods carry old copies of SkyUI's.
+    Also {mod with whole faces: the mods with nothing but face tints}: a tint made for another head does not fit."""
     from modops_conflicts import read_tes4
     root, owner, needs = Path(mo2) / "mods", {}, {}
     for n in names:
@@ -500,6 +533,13 @@ def patch_edges(mo2, names):
         for other in set().union(*(owner.get(m, ()) for m in masters)) - {n}:
             if needs.get(other, set()) & {p for p, o in owner.items() if n in o}: continue  # they need each other
             if files(n).keys() & files(other).keys(): out.setdefault(n, []).append(other)
+    def faces(n, kind, ext): return {p.relative_to(root / n / kind).with_suffix("").as_posix().casefold() for p in (root / n / kind).rglob("*" + ext)}
+    geom, tint = "meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint"
+    tints = {n: faces(n, tint, ".dds") for n in names if not n.startswith("ModOps - ") and (root / n / tint).is_dir()}
+    heads = {n: faces(n, geom, ".nif") for n in tints}
+    for n, whole in ((n, t & heads[n]) for n, t in tints.items() if heads[n]):
+        for other in (o for o in tints if not heads[o] and tints[o] & whole):
+            if not needs.get(other, set()) & {p for p, o in owner.items() if n in o} and other not in out.get(n, ()): out.setdefault(n, []).append(other)
     return {n: sorted(v) for n, v in out.items()}
 def with_patches_above(ctx, entries):
     """The entries, each patch after the mods it is made for."""
@@ -512,7 +552,7 @@ def problems(ctx):
     from modops_vfs_engine import ordered_mods
     high = [*reversed(ordered_mods(ctx.profile_dir))]
     place = {n: i for i, n in enumerate(high)}
-    return [*(f"{p.name}：{name} 的中文版蓋過原模組，但遊戲資料不同（{why}）" for p, name, why in unsafe(ctx.mo2, high)),
+    return [*(f"{p.name}：{name} 的中文版蓋過原模組，但遊戲資料不同（{why}）" for p, name, why in unsafe(ctx.mo2, high, _load_order(ctx))),
             *(f"{patch} 應該蓋過 {base}" for patch, bases in patch_edges(ctx.mo2, high).items() for base in bases if place[patch] > place[base])]
 def repair_lowest_priority(names):
     items = list(names)

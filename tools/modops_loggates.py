@@ -74,14 +74,22 @@ def jbo_verified(output):
     try: blobs = [(Path(output) / "meshes" / "actors" / "character" / rel).read_bytes().lower() for rel in _JBO_HKX]
     except OSError: return False
     return all(name in blob for blob in blobs for name in _JBO_ANIMS)
-def gate_pandora(text, allow, patch_codes=(), output=None):
+_FNIS_SCAN = re.compile(r"^WARN : FNIS Parser > (?:Scan FNIS Animations|ProcessFNISAnimationsCreature) > (_1stperson/)?([^/>]+) in (?:defaultmale|defaultfemale|firstperson) > FAILED\s*$", re.I)
+def fnis_folder_patched(line, roots, codes):
+    """The scanned folder holds no FNIS list, and every mod that fills it has an active Nemesis or Pandora patch that adds its animations."""
+    if not (m := _FNIS_SCAN.match(line)): return False
+    rel = Path("meshes/actors/character") / (m[1] or "") / "animations" / m[2]
+    holders = [Path(r) for r in roots if (Path(r) / rel).is_dir()]
+    if any(re.fullmatch(r"fnis_.*list\.txt", f.name, re.I) for h in holders for f in (h / rel).iterdir()): return False
+    return bool(holders) and all(any((h / engine / "mod" / str(c) / "info.ini").is_file() for engine in ("Nemesis_Engine", "Pandora_Engine") for c in codes) for h in holders)
+def gate_pandora(text, allow, patch_codes=(), output=None, roots=()):
     rules = [re.compile(i["pattern"]) for i in allow.get("pandora_warn_allowlist") or []]
     warns = [l.rstrip() for l in text.splitlines() if l.startswith(("WARN", "ERROR", "FATAL"))]
     codes = [re.compile(r"\b" + re.escape(str(c)) + r"\b", re.I) for c in patch_codes]
     unlisted, blocking, listed = [], [], 0
     if output is not None and any(map(_JBO_WARN.match, warns)) and jbo_verified(output): rules.append(_JBO_WARN)
     for line in warns:
-        if any(r.search(line) for r in rules):
+        if any(r.search(line) for r in rules) or fnis_folder_patched(line, roots, patch_codes):
             listed += 1
             continue
         unlisted.append(line[:300])
@@ -96,7 +104,7 @@ def gate_tdm(text, allow, plugins=None):
     unique = sorted({re.sub(r"^\[[^\]]*\] \[[^\]]*\] ", "", l)[:300] for l in text.splitlines() if _severity(l) in ("w", "warn", "warning", "e", "error", "c", "critical", "f", "fatal") and re.search(r"\bAPI\b|Failed to", l) and not any(r.search(l) for r in ignore)})
     return {"status": "PASS" if not unique else "REPORTED", "reason": "TDM_API_CLEAN" if not unique else "TDM_API_ERRORS",
         "api_errors": unique[:MAX_LISTED], "blocking": False}
-def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes=(), oar=True, bdi=True, tdm=True, plugins=None):
+def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes=(), oar=True, bdi=True, tdm=True, plugins=None, roots=()):
     allow, skse_dir, out, blockers = (allow if allow is not None else load_allowlists()), Path(skse_dir), {"launched_at": launched_at}, []
     for name, on, fnm, greason, fn in (("oar", oar, "OpenAnimationReplacer.log", "OAR_LOG_GATE", gate_oar),
         ("bdi", bdi, "BehaviorDataInjector.log", "BDI_LOG_GATE", lambda t: gate_bdi(t, allow)),
@@ -112,7 +120,7 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
     if pandora_log is not None:
         text, prob = read_run_log(pandora_log)
         out["pandora"] = {"status": "REPORTED", "reason": "PANDORA_LOG_" + prob,
-            "blocking": False, "path": str(pandora_log)} if text is None else {**gate_pandora(text, allow, patch_codes, Path(pandora_log).parent),
+            "blocking": False, "path": str(pandora_log)} if text is None else {**gate_pandora(text, allow, patch_codes, Path(pandora_log).parent, roots),
             "path": str(pandora_log)}
         if out["pandora"].get("blocking"): blockers.append(out["pandora"]["reason"])
     else: out["pandora"] = {"status": "N/A", "reason": "no_pandora_output", "blocking": False}
@@ -121,7 +129,7 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
 def summary_lines(gates):
     lines = [f"[world] 規則檔的每一條規則都失效：{ini}" for ini in (gates.get("rule_triage") or {}).get("dead_inis") or ()]
     lines += [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" + (f" ({r['detail']})" if r.get("detail") else "") for n in ("oar", "bdi", "pandora", "tdm") for r in [gates.get(n) or {}] if r.get("status") not in ("PASS", "N/A", None)]
-    return lines + [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" for n, r in sorted((gates.get("e4") or {}).items()) if isinstance(r, dict) and r.get("status") != "PASS"]
+    return lines + [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" for n, r in sorted((gates.get("e4") or {}).items()) if isinstance(r, dict) and r.get("status") not in ("PASS", "N/A")]
 def enabled_plugin_dlls(ctx):
     from modops_conflicts import profile_mods
     roots = [Path(ctx.mo2) / "mods" / n for n, on in profile_mods(ctx.profile_dir) if on] + [Path(ctx.mo2) / "overwrite",
@@ -136,7 +144,8 @@ def evaluate_run(ctx, launched_at, *, allow=None):
         return evaluate(Path(ctx.ini) / "SKSE", launched_at,
             pandora_log=engine if engine.parent.is_dir() else None, allow=allow,
             patch_codes=codes, oar="openanimationreplacer.dll" in plugins,
-            bdi="behaviordatainjector.dll" in plugins, tdm="truedirectionalmovement.dll" in plugins, plugins=plugins)
+            bdi="behaviordatainjector.dll" in plugins, tdm="truedirectionalmovement.dll" in plugins, plugins=plugins,
+            roots=[*(Path(ctx.mo2) / "mods" / n for n in enabled_mods(ctx.profile_dir)), Path(ctx.mo2) / "overwrite"])
     except Exception as exc: return {"status": "UNVERIFIED",
         "reason": "LOG_GATES_UNVERIFIED", "error": _err(exc),
         "blockers": ["LOG_GATES_UNVERIFIED"]}
@@ -251,8 +260,12 @@ def gate_skse_cosave(text):
     text = _last_session(text, "SKSE64 runtime: initialize")
     if rejected := [m.strip()[:300] for m in _SKSE_REJECT.findall(text)]:
         return {"status": "FAIL", "reason": "SKSE_PLUGIN_REJECTED", "blocking": True, "evidence": rejected[:MAX_LISTED]}
-    if _skse_plugin_map(text) is None: return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND",
-        detail=f"no co-save was loaded in this run ({sum(1 for l in text.splitlines() if l.strip() == 'Saving plugin list:')} co-save(s) written)")
+    if _skse_plugin_map(text) is None:
+        # SKSE writes the list only while it loads a co-save; a new game or `coc` from the main menu loads none
+        loaded = re.search(r"(?m)^\s*(?:loading co-save|Loading plugin list:|HandleLoadGame:.*)\s*$", text)
+        if not loaded and re.search(r"(?m)^\s*init complete\s*$", text): return {"status": "N/A", "reason": "SKSE_NO_COSAVE_LOADED", "blocking": False, "evidence": []}
+        return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND", detail="a co-save was loaded, but its plugin list cannot be read" if loaded else
+            f"no co-save was loaded in this run ({sum(1 for l in text.splitlines() if l.strip() == 'Saving plugin list:')} co-save(s) written)")
     if (problems := skse_cosave_problems(text)): return {"status": "FAIL",
         "reason": "SKSE_COSAVE_MISSING_PLUGIN", "blocking": True, "evidence": problems[:MAX_LISTED],
         "problems": len(problems)}
@@ -384,6 +397,26 @@ def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
             rules = len(re.findall(r"(?m)^[ \t]*\w+[ \t]*=", path.read_text(encoding="utf-8-sig", errors="replace")))
             if 0 < rules <= count: dead.append(f"{ini} ({path.parent.name}, {rules}/{rules})")
     return {**total, "logs": logs, "dead_inis": dead}
+def dead_rule_file(text, ids_of):
+    """Every SPID rule names a form its active plugin does not hold. ids_of(plugin) gives its own form ids, or None when they are unknown; any doubt keeps the file."""
+    rules = re.findall(r"(?m)^[ \t]*[^;#\[\s=][^=\r\n]*=[ \t]*([^|\r\n]*)", text)
+    for form in rules:
+        if not (m := re.fullmatch(r"0x([0-9A-F]+)\s*~\s*([^~]+\.es[mpl])\s*", form, re.I)) or (ids := ids_of(m[2].casefold())) is None: return False
+        if {(n := int(m[1], 16)) & 0xFFFFFF, n & 0xFFF} & ids: return False
+    return bool(rules)
+def dead_rule_files(mo2_root, profile_dir, hidden=()):
+    """(rule files to hide, files of `hidden` to bring back). shortcut: SPID only, extend when the KID, BOS or SkyPatcher triage names whole dead files."""
+    from modops_stability import scan_formids
+    mods, active, cache = [Path(mo2_root) / "mods" / n for n in enabled_mods(profile_dir)], {p.casefold() for p in active_plugins_list(profile_dir)}, {}
+    def ids_of(name):
+        if name not in cache:
+            copies = [p for m in mods if (p := m / name).is_file()] if name in active else []
+            found = [_try(lambda: set(scan_formids(p)["new_ids"]), None, Exception) for p in copies]
+            cache[name] = None if not found or None in found else set().union(*found)  # any copy may win
+        return cache[name]
+    dead = lambda p: _try(lambda: dead_rule_file(p.read_text(encoding="utf-8-sig"), ids_of), False, (OSError, ValueError))
+    away = [(p, h) for p in map(Path, hidden) if (h := p.with_name(p.name + ".mohidden")).is_file() and not p.exists()]
+    return [p for m in mods for p in sorted(m.glob("*_DISTR.ini")) if dead(p)], [p for p, h in away if not dead(h)]
 _JEWELRY = re.compile(r"jewel|necklace|amulet|choker|earring|\brings?\b", re.I)
 def bodyslide_uncovered_rows(mo2_root, uncovered):
     """A jewelry pack that ships built meshes works without a BodySlide batch, so it is INFO; the rest stay WARN."""

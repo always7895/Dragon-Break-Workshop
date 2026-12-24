@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_autodebug as cb, modops_c1 as c1
 import modops_contracts_leaf as contracts, modops_decision_engine as pr, modops_finalscan as fs
 import modops_loggates as lg, modops_size as size, modops_translate as tr

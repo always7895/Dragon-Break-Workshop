@@ -283,13 +283,13 @@ namespace DragonBreak {
         internal volatile bool WindowsEnding; // a run cut short by Windows stays unrecorded, so the next start repeats it
         internal volatile Report Said = new Report("", "");
         internal volatile bool GameLive; // a game is on screen: the window stands still
-        internal Func<bool> Installed; // before the first installation there is nothing to ask Python
+        internal Func<bool> Drive, Installed; // before the first installation there is nothing to ask Python
         internal string Notice { get { return Said.Zh; } }
         internal ToolRun Current { get { return current; } set { current = value; } }
         internal bool Running { get { ToolRun run = current; return run != null && !run.Ended; } }
         internal bool Enabled { get { return enabled; } }
         internal bool WantsDownload { get { return Said.Reason == "NEXUS_DOWNLOADS"; } } // `due` waits for a Nexus click
-        internal Runner(string repository) { root = repository; Installed = () => File.Exists(Path.Combine(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, "profiles", options.Profile, "plugins.txt")); }
+        internal Runner(string repository) { root = repository; Drive = () => Directory.Exists(Path.GetPathRoot(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root)); Installed = () => File.Exists(Path.Combine(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, "profiles", options.Profile, "plugins.txt")); }
         private Report Own(string reason, string key) { return new Report(reason, L.Get(key, settings.Language)); }
         // Work that waits for time alone: worth keeping the PC awake.
         internal static bool Holds(string reason) { return reason == "DBW_RESUME" || reason == "OWNER_ACTIVE" || reason == "DOWNLOADING" || reason == "HOST_BUSY"; }
@@ -404,6 +404,7 @@ namespace DragonBreak {
             if (paused || DateTime.UtcNow < nextDue) return;
             nextDue = DateTime.UtcNow.AddSeconds(DueSeconds); bool owner = updated; asked = updated = false;
             if (!Installed()) { // `due` has no answer yet: a first installation goes on when the PC is idle
+                if (!Drive()) { Said = Own("DBW_DRIVE", "dbwDrive"); nextDue = DateTime.UtcNow.AddSeconds(30); return; } // unplugged or locked is not "not installed"
                 ToolRun last = current; bool lost = last != null && last.Tool == null && !last.Succeeded && !last.Stopped;
                 if (!resume && lost && Said.Reason != "FIRST_FAILED") { // the reason stays, also after a restart, until the next start
                     string why = last.Stages.Reason(settings.Language); Said = new Report("FIRST_FAILED", why.Length > 0 ? why : L.Get("noReason", settings.Language)) { At = last.At }; Remember(); }
@@ -730,7 +731,7 @@ namespace DragonBreak {
             Check(File.ReadAllText(request) == "INTERRUPTED\n" && Text(ledger).Contains("[runner] INTERRUPTED run-"), "an interrupted run is queued again");
             next.SetValue(second, DateTime.MinValue); File.WriteAllText(due, "{\"action\":\"WAIT\",\"reason\":\"OWNER_ACTIVE\",\"zh\":\"x\"}"); second.Poll();
             Check(!second.Running && File.Exists(request) && second.Awake, "but not while the owner uses the PC");
-            second.Installed = () => false; double idle = 5; second.IdleSeconds = () => idle; next.SetValue(second, DateTime.MinValue); second.Poll(); second.Poll();
+            second.Installed = () => false; double idle = 5; second.IdleSeconds = () => idle; second.Drive = () => false; next.SetValue(second, DateTime.MinValue); second.Poll(); Check(second.Said.Reason == "DBW_DRIVE", "a missing drive is not a missing installation"); second.Drive = () => true; next.SetValue(second, DateTime.MinValue); second.Poll(); second.Poll();
             Check(!second.Running && second.Said.Reason == "DBW_RESUME", "nor a first installation"); idle = 900; next.SetValue(second, DateTime.MinValue); second.Poll();
             Check(File.ReadAllText(request) == "NOT_INSTALLED\n", "which goes on when the PC is idle"); File.WriteAllText(request, "INTERRUPTED\n"); second.Installed = () => true;
             File.WriteAllText(due, "{\"action\":\"RUN\",\"reason\":\"DONE_ROWS\",\"zh\":\"x\"}"); next.SetValue(second, DateTime.MinValue); second.Poll(); Check(!second.Running && File.ReadAllText(request) == "DONE_ROWS\n", "`due` lets it go on");

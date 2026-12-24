@@ -1,0 +1,75 @@
+"""Small gaps of wave 21: each rule with a right and a wrong example. Offline; temp files only."""
+import struct, sys, tempfile, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
+import modops_loggates as lg, modops_ngio as ngio
+
+WARN = "WARN : FNIS Parser > Scan FNIS Animations > SkyParkour in defaultmale > FAILED"
+FIRST = "WARN : FNIS Parser > ProcessFNISAnimationsCreature > _1stperson/SkyParkour in firstperson > FAILED"
+def put(path, data=b""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode() if isinstance(data, str) else data)
+def plugin(*ids):
+    rec = lambda kind, body, fid=0: kind + struct.pack("<IIIII", len(body), 0, fid, 0, 44) + body
+    body = b"".join(rec(b"SPEL", b"", i) for i in ids)
+    return rec(b"TES4", b"HEDR" + struct.pack("<HfII", 12, 1.7, len(ids), 0x800)) + b"GRUP" + struct.pack("<I4sIII", 24 + len(body), b"SPEL", 0, 0, 0) + body
+
+class Small(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_fnis_scan_of_a_patched_folder(self):
+        mod, character = self.root / "Parkour", Path("meshes/actors/character")
+        for part in ("animations", "_1stperson/animations"): put(mod / character / part / "SkyParkour" / "a.hkx")
+        put(mod / "Nemesis_Engine/mod/sppftp/info.ini")
+        gate = lambda codes=("sppftp",), roots=(mod,): lg.gate_pandora(f"{WARN}\n{FIRST}\n", {}, codes, None, roots)
+        self.assertEqual(("PASS", 0), (gate()["status"], gate()["unlisted_count"]))
+        self.assertEqual(2, gate(codes=())["unlisted_count"], "the patch is not active")
+        self.assertEqual(2, gate(roots=())["unlisted_count"], "nobody holds the folder")
+        put((other := self.root / "Other") / character / "animations/SkyParkour/b.hkx")
+        self.assertEqual([WARN], gate(roots=(mod, other))["unlisted"], "a second mod without a patch")
+        put(mod / character / "animations/SkyParkour/FNIS_SkyParkour_List.txt")
+        self.assertEqual([WARN], gate()["unlisted"], "a list that failed to parse is a real fault")
+
+    def test_cosave_list_exists_only_after_a_load(self):
+        start = "SKSE64 runtime: initialize (version = 2.3.1)\n"
+        row = lg.gate_skse_cosave(start + "init complete\ncreating co-save\nSaving plugin list:\n")
+        self.assertEqual(("N/A", False), (row["status"], row["blocking"]))
+        self.assertEqual([], lg.summary_lines({"e4": {"skse_cosave": row}}))
+        for text, why in ((start, "SKSE never finished its start"), (start + "init complete\nloading co-save\n", "a load without a readable list")):
+            self.assertEqual("UNVERIFIED", lg.gate_skse_cosave(text)["status"], why)
+        self.assertEqual("PASS", lg.gate_skse_cosave(start + "loading co-save\nLoading plugin list:\n\t(0 -> 0)\tSkyrim.esm\n")["status"])
+
+    def test_dead_rule_file(self):
+        ids = {"magic.esp": {0x801, 0xA19B9}}.get
+        dead = "; note\nSpell = 0x901E5~Magic.esp|Key|NONE|12\n\nSpell = 0xC7547~Magic.esp|Key\n"
+        self.assertTrue(lg.dead_rule_file(dead, ids))
+        for text, why in (("; only a note\n", "no rule"), (dead + "Spell = 0xA19B9~Magic.esp|Key\n", "one live rule"), (dead + "Final Spell = 0x801~Magic.esp\n", "a key of two words"),
+                          (dead + "Keyword = SomeEditorID|Key\n", "an editor id"), (dead + "Spell = 0x5~Gone.esp\n", "a plugin that is not active"), (dead + "Spell = 0xFE012801~Magic.esp\n", "a light plugin's id")):
+            self.assertFalse(lg.dead_rule_file(text, ids), why)
+
+    def test_dead_rule_files_hide_and_come_back(self):
+        profile, mod = self.root / "profile", self.root / "mods" / "Enemies"
+        put(profile / "modlist.txt", "+Enemies\n+Magic\n-Off\n"); put(profile / "plugins.txt", "*Magic.esp\n")
+        put(self.root / "mods/Magic/Magic.esp", plugin(0x801))
+        put(mod / "Dead_DISTR.ini", "Spell = 0x900~Magic.esp|Key\n"); put(mod / "Live_DISTR.ini", "Spell = 0x801~Magic.esp|Key\n")
+        put(self.root / "mods/Off/Off_DISTR.ini", "Spell = 0x900~Magic.esp|Key\n")
+        ini = mod / "Dead_DISTR.ini"
+        self.assertEqual(([ini], []), lg.dead_rule_files(self.root, profile))
+        ini.rename(mod / "Dead_DISTR.ini.mohidden")
+        self.assertEqual(([], []), lg.dead_rule_files(self.root, profile, [ini]), "still dead")
+        put(self.root / "mods/Magic/Magic.esp", plugin(0x801, 0x900))
+        self.assertEqual(([], [ini]), lg.dead_rule_files(self.root, profile, [str(ini)]), "the form exists again")
+
+    def test_grass_settings_survive_the_first_start(self):
+        policy, height = {("grassconfig", "use-grass-cache")}, ("raycastconfig", "ray-cast-height")
+        before = {("debug", "asked-enable-raycast-warning"): "true", ("grassconfig", "use-grass-cache"): "true", height: "150"}
+        after = {**ngio.DEFAULTS, ("grassconfig", "use-grass-cache"): "true", ("debug", "debug-log-enable"): "TRUE"}
+        self.assertEqual(ngio.settings(before, policy), ngio.settings(after, policy))
+        self.assertNotEqual(ngio.settings(before, policy), ngio.settings({**after, height: "200"}, policy))
+        self.assertNotEqual(ngio.settings(before, policy), ngio.settings({**after, ("grassconfig", "new-key"): "1"}, policy))
+
+if __name__ == "__main__": unittest.main()

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops
 from fixture import FakeMO2
 

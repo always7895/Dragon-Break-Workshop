@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops_newgame as ng  
 from fixture_ess import make_sse_save  
 ACTIVE = ["Skyrim.esm", "Update.esm", "AlternatePerspective.esp"]

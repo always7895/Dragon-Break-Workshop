@@ -41,7 +41,7 @@ namespace DragonBreak {
             {"noteRestore",new[]{"模組、清單和設定回到上次執行之前，並且留在那裡。存檔不會動。","Mods, list and settings go back to before the last run and stay there. Saves are not touched."}},
             {"rowWaiting",new[]{"套用等待中的更新","Apply waiting updates"}}, {"noteWaiting",new[]{"這些更新會動到正在玩的存檔。套用後請開始新遊戲。","These updates change the game you are playing. Start a new game afterwards."}},
             {"dbwSettings",new[]{"設定檔壞了，請修好 config/local-settings.json 再試一次。","Settings file is damaged. Repair config/local-settings.json, then try again."}}, {"dbwService",new[]{"無法自動執行，可能有另一個龍破工坊開著。","Automatic runs are off. Another copy of the workshop may be open."}},
-            {"dbwResume",new[]{"安裝被重新開機打斷，電腦閒置後會自動接著做。","A restart cut the installation. It goes on when the PC is idle."}}, {"dbwCheck",new[]{"暫時無法檢查，五分鐘後會再試。","Cannot check now. It tries again in five minutes."}},
+            {"dbwDrive",new[]{"找不到 Mod Organizer 2 所在的磁碟機，接上後會自動繼續。","The drive with Mod Organizer 2 is missing. Work goes on when it is back."}}, {"dbwResume",new[]{"安裝被重新開機打斷，電腦閒置後會自動接著做。","A restart cut the installation. It goes on when the PC is idle."}}, {"dbwCheck",new[]{"暫時無法檢查，五分鐘後會再試。","Cannot check now. It tries again in five minutes."}},
             {"noteLog",new[]{"開啟最近一次執行的報告；那次沒有報告時，開啟它的執行紀錄。","Opens the report of the last run, or its log when that run wrote no report."}} };
         internal static string Get(string key, string lang) { string[] pair;
             return Values.TryGetValue(key, out pair) ? pair[lang == "en" ? 1 : 0] : key; }

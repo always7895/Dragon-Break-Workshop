@@ -363,7 +363,7 @@ def _tune_text(path):
         if data.startswith(bom): return data[len(bom):].decode(enc), enc, bom
     try: return data.decode("utf-8"), "utf-8", b""
     except UnicodeDecodeError:
-        enc = "mbcs" if os.name == "nt" else "latin-1"
+        enc = "latin-1"  # any byte, back unchanged
         return data.decode(enc), enc, b""
 def _tune_values(text):
     result, section = {}, ""
@@ -1210,7 +1210,7 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
     policy = {(s.casefold(), k.casefold()) for s, k, *_ in (*GRASS_POLICY_KEYS, GRASS_LOD_KEY)}
     engine = [sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(p)[0]).items() if k[0] == "grass" and k[1] not in fades or k == ("general", "ugridstoload")) for p in (ini_dir / "Skyrim.ini", ini_dir / "SkyrimCustom.ini", ctx.game / "Skyrim.ini")]
     control = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
-    settings = sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(control)[0]).items() if k not in policy) if control else []
+    settings = __import__("modops_ngio").settings(_grass_ini_values(_tune_text(control)[0]) if control else {}, policy)
     return (*modops_rules.decide(ctx, "grass", stored, start=start, generator=config, engine=engine, settings=settings), ini_dir)
 def _grass_files(root):
     cands, todo = {}, [root := Path(root)]

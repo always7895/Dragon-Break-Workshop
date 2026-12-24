@@ -35,7 +35,7 @@ def _known_traditional_characters():
     ent = d.get("entries") if isinstance(d := read_json_or(ROOT / "config/cht-dictionary.json", {}), dict) else None
     return frozenset(c for v in ent.values() if isinstance(v, str) for c in v) if isinstance(ent, dict) else frozenset()
 _KNOWN_HAN = _known_traditional_characters()
-SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN), frozenset(s2twp._tables()["st_characters"])
+SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN | set("丝别剧焕荚软马")), frozenset(s2twp._tables()["st_characters"])
 _SOURCE_SIMPLIFIED_HINTS, _ASCII_ALPHA, _CJK_RE = frozenset("万筑"), re.compile("[A-Za-z]"), re.compile("[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\U00020000-\U0002a6df]")  # _CJK_RE: the _is_cjk ranges
 _CJK_SEQ, _cjk_str = re.compile(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_SEQ.findall(t)))
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2

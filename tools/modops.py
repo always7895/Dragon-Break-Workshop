@@ -1838,6 +1838,22 @@ def hide_stale_generator_copies(ctx: Context):
         print(f"[generators] hid stale {child.name} in {mod} (owner: {', '.join(ow)})")
     write_json(ctx.profile_dir / "modops-generator-hidden.json", {"schema": "modops.generator-hidden.v1", "hidden": rows})
     return rows
+def hide_dead_rule_files(ctx: Context):
+    """Hide SPID files whose every rule names a form its plugin lacks; one comes back when such a form exists again."""
+    if getattr(ctx, "dry", False): return []
+    known = read_json_or(receipt := ctx.profile_dir / "modops-dead-rules.json", {}).get("hidden", [])
+    hide, back = __import__("modops_loggates").dead_rule_files(ctx.mo2, ctx.profile_dir, known)
+    if not hide and not back: return []
+    away = lambda p: p.with_name(p.name + ".mohidden")
+    snapshot(ctx, mod_files=[*hide, *(h for h in map(away, [*hide, *back]) if h.is_file())])
+    write_json(receipt, {"schema": "modops.dead-rules.v1", "hidden": sorted({*known, *map(str, hide)} - set(map(str, back)))})
+    for path in hide:
+        os.replace(path, away(path))
+        print(f"[rules] hid {path.name} in {path.parent.name}: no rule names an existing form")
+    for path in back:
+        os.replace(away(path), path)
+        print(f"[rules] {path.name} in {path.parent.name} is back")
+    return hide
 def _local_exclusion_entries(entries): return [e for e in entries if isinstance(e, dict) and e.get("kind") == "local" and e.get("exclude_files") and e.get("enabled", True) is not False]
 def hide_excluded_local_files(ctx: Context, entries):
     if getattr(ctx, "dry", False): return []
@@ -4393,6 +4409,7 @@ def go_profile(go):
     except OSError as exc: print(f"[mcm] warning: cannot create preset overlay: {exc}")
     hide_stale_generator_copies(ctx)
     hide_excluded_local_files(ctx, go.entries)
+    hide_dead_rule_files(ctx)
     try:
         if __import__("modops_sort").write_purposes(ctx):  # mods that joined without a Chinese note
             made = {e["name"]: e for e in load_json(ctx.catalogue)["entries"]}
@@ -4795,7 +4812,7 @@ def _arc_modid(arc):
     meta = arc.with_name(arc.name + ".meta")
     return next((m[1] for m in (re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M), re.search(r" ([1-9]\d{1,6}) \S+ 20\d\d-\d\d-\d\dT", arc.name), re.match(r".+?-([1-9]\d{1,6})-v?\d", arc.name)) if m), None)
 def _prune_plan(ctx, entries, archives):
-    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), modops_sort.SOURCES.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
+    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), modops_sort.SOURCES.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), modops_newgame.DEFAULTS_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
     all_cat = [*entries, *(future_size_entries(ctx, load_json(ctx.catalogue)) if ctx.catalogue.is_file() else ()), *_kept_disabled_entries(ctx)]
     keep.update({e["name"].casefold() for e in all_cat} | __import__("modops_saves").switched_off(ctx))
     for extra in filter(None, (*_registry_outputs(ctx), _configured_grass_output(ctx), SP_NAMES_MOD if getattr(ctx, "lang", "zh") != "en" and any((ctx.mo2 / "mods" / SP_NAMES_MOD).rglob("*.ini")) else None)): keep.add(extra.casefold())
@@ -5686,7 +5703,7 @@ def main(argv=None):
     finally: watch and __import__("modops_catalog").seal(watch, True)
 def _skip_hostlock(argv):  # read-only calls never wait
     cmd, flags = "".join(argv[1:2]), {a.partition("=")[0] for a in argv[1:] if a.startswith("-")}
-    return bool(flags & {"-h", "--help"} or cmd in ("due", "doctor") or cmd == "add" and "--accept" not in flags or cmd == "plan" and "--sizes-json" in flags or cmd == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= flags or cmd == "models")
+    return bool(flags & {"-h", "--help"} or cmd in ("due", "doctor") or cmd == "add" and "--accept" not in flags or cmd == "plan" and "--sizes-json" in flags or cmd == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= flags or cmd == "models" or cmd == "go" and "--dry-run" in flags)
 if __name__ == "__main__":
     try:
         if _skip_hostlock(sys.argv): code = main()

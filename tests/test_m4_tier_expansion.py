@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops  # noqa: E402
 from modops_size import TIER_EXPANSION_FILE, VERIFIED_MAX, tier_expansion_readiness  # noqa: E402
 GATES = ["ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake"]

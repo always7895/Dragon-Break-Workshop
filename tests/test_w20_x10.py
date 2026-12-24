@@ -40,6 +40,12 @@ class SuiteItself(unittest.TestCase):
         reached, grown = {"fixture"}, True
         while grown: reached |= (grown := {m for m, names in uses.items() if names & reached} - reached)
         self.assertEqual([], sorted(set(trees) - reached))
+        def first(tree):  # what comes first in a file: the quiet PC or the program, which copies names of the real one when it is loaded
+            for n in tree.body:
+                for name in ([a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""] if isinstance(n, ast.ImportFrom) else ()):
+                    if name in reached or name.startswith("modops"): return name
+        self.assertEqual({}, {m: name for m, t in trees.items() if m != "fixture" and (name := first(t)) and name not in reached})
+        self.assertEqual(("modops", "fixture"), tuple(first(ast.parse(text)) for text in ("import os, modops\nimport fixture", "import os\nimport fixture, modops")))
         short = [f"{m}:{n.lineno}" for m, t in trees.items() for n in ast.walk(t) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("subprocess.run", "subprocess.check_output", "run_hidden")
                  for k in n.keywords if k.arg == "timeout" and isinstance(k.value, ast.Constant) and k.value.value < CHILD_LIMIT]
         self.assertEqual([], short)

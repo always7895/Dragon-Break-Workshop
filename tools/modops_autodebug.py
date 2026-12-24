@@ -202,11 +202,12 @@ def quarantine(ctx, culprit, entries):
     import modops, modops_stability as st
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
-    if culprit not in (enabled := st._enabled_mod_names(ctx.profile_dir)): return {"status": "ALREADY_DISABLED", "mod": culprit}
+    enabled = st._enabled_mod_names(ctx.profile_dir)
+    if culprit.casefold() not in {n.casefold() for n in enabled}: return {"status": "ALREADY_DISABLED", "mod": culprit}
     off = [culprit, *(e["name"] for e in add_ons(culprit, entries or ()) or ())]
     snap = getattr(ctx, "_autodebug_snapshot", None) or modops.snapshot(ctx)
     st._quarantine(ctx, off)
-    st._set_mods(ctx, [x for x in enabled if x not in off])
+    st._set_mods(ctx, [x for x in enabled if x.casefold() not in {n.casefold() for n in off}])
     st._sync_active_plugins_after_isolation(ctx)
     before = _active_plugin_names(ctx)
     modops.repair_active_masters(ctx)

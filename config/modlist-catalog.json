@@ -45653,6 +45653,9 @@
   {
    "kind": "nexus",
    "modid": 29194,
+   "requires": [
+    "Interesting NPCs SE (3DNPC) 4.5"
+   ],
    "fileid": 377786,
    "archive": "Interesting NPCs - 4.5 to 4.54 Update-29194-4-54-1681353795.zip",
    "archive_size_bytes": 7835780,
