@@ -1,5 +1,5 @@
 """Offline state/transport/action regressions; never launch or inject into Skyrim."""
-import json, os, time, unittest
+import contextlib, io, json, os, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -800,6 +800,11 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         snd.key.assert_not_called()
         br.state["protected"] = False
         self.assertEqual("REFUSED", wq.protect_qa_player(snd, helpers.sample_frame("arrival"), None, native=br)["status"])
+        br, shots = Bridge(self.clock), []
+        br.sleep, br.state["menu_blocked"] = lambda _s: None, True
+        snd.key.side_effect = lambda _k: br.state.update(menu_blocked=snd.key.call_count < 2)
+        with contextlib.redirect_stdout(io.StringIO()): got = wq.protect_qa_player(snd, helpers.sample_frame("arrival"), shots.append, native=br)
+        self.assertEqual(("SENT", 2, ["message-box-1", "message-box-2"], [mock.call("Enter")] * 2), (got["status"], got["message_boxes"], shots, snd.key.call_args_list))  # 2026-12-24: a mod's message box ended the whole test
         self.setUp()
         skse = Path(self.ctx.ini) / "SKSE"
         for f in ("skse64.log", wq.COC_LOG): (skse / f).write_text("old ERROR\n", encoding="utf-8")

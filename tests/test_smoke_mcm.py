@@ -247,13 +247,23 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         src, dest, prof = root / "a_SWAP.ini", root / "BaseObjectSwapper", self.ctx.profile_dir / "modlist.txt"
         for path, body in ((prof, prof.read_text(encoding="utf-8") + "+Swaps\n+BOS\n"), (self.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll"), (src, "rule")): _w(path, body)
         for bad in (src, dest):
-            with self.subTest(link=bad.name), mock.patch.object(Path, "is_symlink", lambda p: p == bad or real(p)), self.assertRaisesRegex(modops_mcm.MCMPresetError, "refusing linked BOS"): run()
+            with self.subTest(link=bad.name), mock.patch.object(Path, "is_symlink", lambda p: p == bad or real(p)), self.assertRaisesRegex(modops_mcm.MCMPresetError, "refusing linked rule"): run()
             self.assertEqual(("rule", False), (src.read_text(), dest.exists()))
         _w(dest, "file")
         with self.assertRaisesRegex(modops_mcm.MCMPresetError, "not a directory"): run()
         self.assertEqual(("rule", "file"), (src.read_text(), dest.read_text()))
         dest.unlink()
         self.assertEqual(("APPLIED", False, "rule"), (run()["bos_swap_configs"]["status"], src.exists(), (dest / "a_SWAP.ini").read_text()))
+    def test_a_distributor_that_asks_for_its_own_folder_gets_its_rule_files_there(self):
+        """2026-12-24: Keyword Item Distributor 5 stopped the game with "Found 54 _KID.ini config(s) in the Data folder" and applied none of them."""
+        self._seed_stack()
+        mods, run = self.mo2 / "mods", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)["bos_swap_configs"]
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Rules\n+KID\n+SPID\n")
+        for rel, body in (("Rules/Bows_KID.ini", "Keyword = Bow"), ("Rules/Bows_DISTR.ini", "Spell = X"), ("KID/SKSE/Plugins/po3_KeywordItemDistributor.dll", "4.1"), ("SPID/SKSE/Plugins/po3_SpellPerkItemDistributor.dll", "7.3")): _w(mods / rel, body)
+        self.assertEqual(("NOT_APPLICABLE", True), (run()["status"], (mods / "Rules/Bows_KID.ini").is_file()))
+        _w(mods / "KID/SKSE/Plugins/po3_KeywordItemDistributor.dll", "5.0 {} not loaded. Move them to Data\\KeywordItemDistributor")
+        self.assertEqual(("APPLIED", 1, "Keyword = Bow", False, True), ((r := run())["status"], r["migrated_count"], (mods / "Rules/KeywordItemDistributor/Bows_KID.ini").read_text(), (mods / "Rules/Bows_KID.ini").exists(), (mods / "Rules/Bows_DISTR.ini").is_file()))
+        self.assertEqual("OK", run()["status"])
     def test_bos4_root_swap_ini_migration_is_snapshot_backed(self):
         self._seed_stack()
         mods, run = self.mo2 / "mods", lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)

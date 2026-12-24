@@ -507,6 +507,20 @@
       "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
       "text": "Frostbite HDR display mapping implementation from RenoDX, based on EA's Frostbite color grading and display presentation work.",
       "reason": "Community Shaders 2.0.6 technical camera/tonemapper label (not Elder Scrolls Blades/Frostbite spell)."
+    },
+    {
+      "plugin": "Unmarked Locations Pack - All In One.esp",
+      "formid": "unmarked locations pack - all in one.esp:0007DB",
+      "record": "BOOK",
+      "subrecord": "DESC",
+      "reason": "Random letters in a rune font; only single words are readable and they are part of the riddle."
+    },
+    {
+      "plugin": "Unmarked Locations Pack - All In One.esp",
+      "formid": "unmarked locations pack - all in one.esp:0007DD",
+      "record": "BOOK",
+      "subrecord": "DESC",
+      "reason": "Random letters in a rune font; only single words are readable and they are part of the riddle."
     }
   ]
 }

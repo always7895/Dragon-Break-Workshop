@@ -715,8 +715,20 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
     def prep():
         sender.guard()
         fg = _native_poll_guard(sender.guard)
-        reply = native.await_state(native.request("prepare", guard=fg), lambda s: qa_native_ready(s, allow_combat=True) and s.get("sword_right") is True and s.get("left_empty") is True, guard=fg)
-        return dict(result, status="SENT", state=reply, reason="NATIVE_PROTECTION_VERIFIED_COMBAT_PENDING" if reply.get("in_combat") is True else "NATIVE_STATE_VERIFIED")
+        reply, pause, boxes = native.request("prepare", guard=fg), getattr(native, "sleep", time.sleep), 0
+        for _ in range(30):  # the load fade blocks for up to 3 s
+            if reply.get("menu_blocked") is not True: break
+            pause(0.1)
+            reply = native.request("state", guard=fg)
+        while reply.get("menu_blocked") is True and boxes < 5:  # still there: a message box of a mod. Its picture is evidence, its first button lets the test go on
+            boxes += 1
+            if capture: capture(f"message-box-{boxes}")
+            sender.key("Enter")
+            pause(1.0)
+            reply = native.request("state", guard=fg)
+        if boxes: print(f"[world] {boxes} 個訊息視窗擋住畫面，已截圖並按掉（message-box-*.png）")
+        reply = native.await_state(reply, lambda s: qa_native_ready(s, allow_combat=True) and s.get("sword_right") is True and s.get("left_empty") is True, guard=fg)
+        return dict(result, message_boxes=boxes, status="SENT", state=reply, reason="NATIVE_PROTECTION_VERIFIED_COMBAT_PENDING" if reply.get("in_combat") is True else "NATIVE_STATE_VERIFIED")
     return _try_or(prep, None, (NativeQAError, ForegroundLost, OSError), lambda exc: dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc)))
 def qa_camera_zoom_framed(state):
     if not isinstance(state, dict) or state.get("zoom_valid") is not True or state.get("zoom_framed_by_qa") is not True: return False

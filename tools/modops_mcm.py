@@ -1,13 +1,14 @@
 """Automatic MCM Helper presets: one generated MCM/Settings overlay mod, no menu."""
 from __future__ import annotations
 from modops_stability import _try
-import configparser, json, os, re, stat
+import configparser, itertools, json, os, re, stat
 from itertools import groupby
 from pathlib import Path
 import modops_stability as _stab
 from modops_shared import (atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json, read_json_or,
     sha256_bytes, write_json)
 from modops_tool_engine import manifest, need
+RULE_HOMES = {"BaseObjectSwapper": "_swap.ini", "KeywordItemDistributor": "_kid.ini", "AnimObjectSwapper": "_anio.ini", "SpellPerkItemDistributor": "_distr.ini"}
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (manifest("mcm_helper_settings", "settings-surface")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
@@ -513,29 +514,31 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         if (miss := not _overlay_wins(roots, [o.casefold() for o, _ in rivals])):
             diffs.append(f"{overlay}: overlay does not win the VFS (needs {MOD_NAME} enabled above every configs.json provider)")
         fs_audit = {"status": "DRIFT" if (fs_drift or miss) else "OK", "path": str(overlay), "base_owner": base and base[0], "targets": fs_drift}
-    bos_dll, bos_migrated = bool(found("SKSE/Plugins/po3_BaseObjectSwapper.dll")), []  # BOS 4+ reads only Data/BaseObjectSwapper and modals on root _SWAP.ini
-    bos_roots = [root for _, root in roots if bos_dll and not _is_link(root) and root.is_dir()]  # overwrite/ is mounted on Data/ and snapshot-backed too
+    # BOS 4, KID 5 and AnimObject Swapper 3 read only Data/<their name>/ and stop the game with a message box when a rule file lies in Data itself; a DLL that wants this says "Move them to"
+    homes, moved = {n: s for n, s in RULE_HOMES.items() if (dlls := found(f"SKSE/Plugins/po3_{n}.dll")) and (n == "BaseObjectSwapper" or b"Move them to" in dlls[0][1].read_bytes())}, []
+    rule_roots = [root for _, root in roots if homes and not _is_link(root) and root.is_dir()]  # overwrite/ is mounted on Data/ and snapshot-backed too
     def named(folder, suffix): return sorted((c for c in folder.iterdir() if c.name.casefold().endswith(suffix)), key=lambda p: p.name.casefold())
-    def migrated(path, problem):
-        diffs.append(f"{path}: {problem} requires BaseObjectSwapper/")
-        bos_migrated.append(str(path))
-    for root in bos_roots:
-        if not (srcs := [c for c in named(root, "_swap.ini") if _is_link(c) or c.is_file()]): continue
-        _no_links(srcs, "refusing linked BOS config: {}")
-        bdir, planned = _child(root, "BaseObjectSwapper") or root / "BaseObjectSwapper", {}  # planned: in-batch destinations, casefold name -> bytes
-        _no_links([bdir], "refusing linked BOS directory: {}")
-        _need(not bdir.exists() or bdir.is_dir(), f"BOS path is not a directory: {bdir}")
+    def migrated(path, problem, home):
+        diffs.append(f"{path}: {problem} requires {home}/")
+        moved.append(str(path))
+    for (home, suffix), root in itertools.product(homes.items(), rule_roots):
+        if not (srcs := [c for c in named(root, suffix) if _is_link(c) or c.is_file()]): continue
+        _no_links(srcs, "refusing linked rule file: {}")
+        bdir, planned = _child(root, home) or root / home, {}  # planned: in-batch destinations, casefold name -> bytes
+        _no_links([bdir], "refusing linked rule folder: {}")
+        _need(not bdir.exists() or bdir.is_dir(), f"rule folder is not a directory: {bdir}")
         for src in srcs:
             raw, key, hit = src.read_bytes(), src.name.casefold(), _child(bdir, src.name)
             if key not in planned and hit is not None:
-                _no_links([hit], "refusing linked BOS config: {}")
-                _need(hit.is_file(), f"BOS target is not a file: {hit}")
+                _no_links([hit], "refusing linked rule file: {}")
+                _need(hit.is_file(), f"rule target is not a file: {hit}")
             if (cur := planned[key] if key in planned else (hit.read_bytes() if hit is not None else None)) != raw:
-                n = src.name if cur is None else next(n for k in range(10**4) if (n := f"{src.name[:-9]}__root{k or ''}{src.name[-9:]}").casefold() not in planned and _child(bdir, n) is None)
+                stem, end = src.name[:-len(suffix)], src.name[-len(suffix):]
+                n = src.name if cur is None else next(n for k in range(10**4) if (n := f"{stem}__root{k or ''}{end}").casefold() not in planned and _child(bdir, n) is None)
                 writes[bdir / n] = planned[n.casefold()] = raw
             writes[src] = None  # after the destination, so dict order writes before it unlinks
-            migrated(src, "legacy root _SWAP.ini")
-    for root in bos_roots:  # RuntimeFileResolver regenerates its "target" each boot, so a root target respawns the _SWAP.ini
+            migrated(src, f"legacy root {src.name[-len(suffix):]}", home)
+    for root in rule_roots if "BaseObjectSwapper" in homes else ():  # RuntimeFileResolver regenerates its "target" each boot, so a root target respawns the _SWAP.ini
         if (rdir := _child(root, "RuntimeFileResolver")) is None: continue
         _no_links([rdir], "refusing linked RuntimeFileResolver directory: {}")
         for jf in named(rdir, ".json") if rdir.is_dir() else ():
@@ -546,8 +549,8 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                     d["target"], hit = ("Data\\" if m[1] else "") + "BaseObjectSwapper\\" + m[2], True
             if hit:
                 writes[jf] = _json_bytes(data, ensure_ascii=False)
-                migrated(jf, "RuntimeFileResolver legacy root _SWAP.ini target")
-    bos_audit = {"status": ("DRIFT" if bos_migrated else "OK") if bos_dll else "NOT_APPLICABLE", "migrated_count": len(bos_migrated)}
+                migrated(jf, "RuntimeFileResolver legacy root _SWAP.ini target", "BaseObjectSwapper")
+    bos_audit = {"status": ("DRIFT" if moved else "OK") if homes else "NOT_APPLICABLE", "migrated_count": len(moved)}
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (found(r["path"]),)]
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if (ow_mcm := _find(mo2 / "overwrite", ("MCM", "Settings"))) and ow_mcm.is_dir() else []
     return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "fsmp": fs_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"])}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs

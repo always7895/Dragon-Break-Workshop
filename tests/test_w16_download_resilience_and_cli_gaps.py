@@ -143,4 +143,7 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
         self.assertEqual({real}, self.pex_literals("<Font color='#cccc00' size='", real))
         for text, kept in (("' size='20'>", False), ("ERROR:Failed to start zzzQuest01", False), ("<Font size='20'>Hi there", True), ("You have < 5 gold left", True), ("Speech check failed", True)):
             with self.subTest(text=text): self.assertEqual({text} if kept else set(), self.pex_literals(text))
+        for silent in ("$Bards College", "<font color='#FFCC66'>$ATLAS_Towns&Settlements</font>", "Meshes\\Terrain\\", "\\Trees", "&lt;&lt;&lt;"):  # 2026-12-24: 101 of 104 texts "left in English" were keys and paths
+            with self.subTest(text=silent): self.assertEqual(set(), self.pex_literals(silent))
+        self.assertEqual(("塔裡爾理克製造", "他很克制"), tuple(map(tr.taiwan_unify, ("塔裡爾理克製造", "他很克製"))))
         self.assertEqual(set(), self.pex_literals("Speech check failed", script="DbBigStringArrayExample"))

@@ -1,6 +1,6 @@
 """Traditional Chinese coverage, dictionary harvest and text fill for the whole modlist (stdlib only)."""
 from contextlib import suppress
-import configparser, fnmatch, hashlib, json, marshal, math, re, struct, sys, time, unicodedata, zlib
+import configparser, fnmatch, hashlib, html, json, marshal, math, re, struct, sys, time, unicodedata, zlib
 from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -844,6 +844,7 @@ def pex_notification_literals_for(script):
 _PEX_MENU = re.compile(r"add(?:header|text|toggle|slider|menu|color|keymap|input)option(st)?|setinfotext|showmessage", re.I)  # SkyUI menu page calls
 _PEX_NOTIFY, _PEX_NAME = re.compile(rb"notification|messagebox|" + _PEX_MENU.pattern.encode(), re.I), re.compile(r"[\w:$.#\[\]-]*")
 _PEX_TAG = re.compile(r"""^['"](?:\s+\w+=['"][^'"<>]*['"]?)*\s*(?:/?>|$)|</?\w[^>]*(?:>|$)""")  # a tag, its cut-off head or its tail
+_PEX_PATH = re.compile(r"[\w. -]*(?:\\[\w. -]*)+")
 _PEX_DEBUG = re.compile(r"ERROR:Failed to start zzz\w+|Initiating (?:\w+ Alias|Wuuthrad)|CWFortSiege Stage 100|(?:Done )?Setting Enemy Forts to be cleared of bandits and ready for missions\..*")  # VIGILANT, Zim, USSEP
 def _pex_notify_literals(data):
     """Literals of a compiled script that reach only a notification, a message box or a menu page, directly or through string building."""
@@ -865,7 +866,7 @@ def _pex_notify_literals(data):
                 elif op == 23 and (page := _PEX_MENU.fullmatch(args[0][1])):  # self, result and a state name are not text
                     for i, a in enumerate(args[1:]): (used if i < (3 if page[1] else 2) else shown).update(texts(a))
                 else: (shown if op == 25 and args[0][1].casefold() == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
-    return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(_PEX_TAG.sub("", x)) and not _PEX_DEBUG.fullmatch(x)))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
+    return tuple(sorted(x for x in shown - used if not (t := _PEX_TAG.sub("", x)).startswith("$") and re.search(r"[^\W\d_]", html.unescape(t)) and not _PEX_PATH.fullmatch(t) and not _PEX_NAME.fullmatch(t) and not _PEX_DEBUG.fullmatch(x)))  # "$Key": its words stand in a translation file  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
 def pex_literals(script, data): return frozenset() if script.casefold() == "dbbigstringarrayexample" else frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
 def _with_notifying_pex(found, mo2):
     """Drop scripts whose winner shows no literal text; the kept chains stay whole, so the fill always copies the real winner."""
