@@ -3627,6 +3627,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 stack.close()
                 res["profile_restored"] = _try_or(restored, False)
             try:
+                stack.callback(close_empty_terminals, empty_terminals())
                 stack.enter_context(SessionSaves(ctx, res["evidence"]))
                 for name, settings in ini_overrides().items(): stack.enter_context(ProfileIni(profile / name, settings))
                 res["evidence"]["coc_on_load"] = ensure_qa_mod(ctx)
@@ -3709,13 +3710,22 @@ def freeze_culprit(ctx, freeze):
     owners = modops_autodebug._providers(ctx)
     named = {(dll, owners[dll]) for row in (freeze or {}).get("recent_logs") or () if re.search(r"(?i)\[(?:e|error|critical|fatal)\]", str(row.get("last_line"))) and (dll := Path(row["name"]).stem.casefold() + ".dll") in owners}
     return named.pop() if len(named) == 1 else None
+def empty_terminals():
+    """Windows Terminal keeps an empty window, named after itself, of every console program that ends at once, the loader of SKSE too."""
+    st, found = _stability(), set()
+    st._enum_windows(lambda u, hwnd: st._hwnd_text(u, hwnd, "GetClassNameW", 64) == "CASCADIA_HOSTING_WINDOW_CLASS" and st._hwnd_text(u, hwnd, "GetWindowTextW", 64) == "Terminal" and found.add(hwnd) or None)  # False would end the search
+    return found
+def close_empty_terminals(known):
+    for hwnd in empty_terminals() - known: wapi(_stability()._u32(), "PostMessageW", wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(hwnd, 0x10, 0, 0)
 def taskbar_front(st, pid, sleep=time.sleep):
     """The taskbar takes the focus from the game, as the window of a scheduled task does. (A console would do too, but Windows Terminal keeps an empty window of each one that ends quickly.)"""
     st.require_desktop_lease("focus_test")
     u = st._u32()
-    for flags in (0, 2): u.keybd_event(0x12, 0, flags, 0)  # a tap on Alt lets this process change the front window
-    u.SetForegroundWindow(u.FindWindowW("Shell_TrayWnd", None))
-    return any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.05) for _ in range(40))
+    for _ in range(4):
+        for flags in (0, 2): u.keybd_event(0x12, 0, flags, 0)  # a tap on Alt lets this process change the front window
+        u.SetForegroundWindow(u.FindWindowW("Shell_TrayWnd", None))
+        if any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.05) for _ in range(10)): return True
+    return False
 def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=taskbar_front, sleep=time.sleep):
     """Another window takes the focus and gives it back: a frame generation mod once never showed a picture again after half a second."""
     moved, seen = 0, []
@@ -3729,7 +3739,7 @@ def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s
         try: native.request("state", timeout=12.0)
         except (NativeQAError, OSError, ValueError) as exc: return {"status": "FAIL", "reason": "FOCUS_LOSS_FREEZES_THE_GAME", "error": str(exc), "cycle": n + 1}
         moved += took and back
-    return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
+    return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved, "took_and_back": seen} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""
     reasons, stall = [str(res.get("reason")), *res.get("secondary_reasons", ())], res.get("reason") == "KDATALOADED_STALL" and res.get("keys_sent") == 0

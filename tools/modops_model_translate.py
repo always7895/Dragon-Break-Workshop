@@ -442,6 +442,7 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     harvested = {k: tr.taiwan_unify(v, include_owner=False) for k, v in owner_terms.apply_table(tr.harvest_dictionary(sc)["entries"] if left is None else left).items()}
     official, off_ent, amb, hand, overrides, taiwan, s2t, rules_id = _load_rule_inputs(ctx, profile, official_loader, live)
     off_eff, amb_u = _resolve_official_ambiguous(off_ent, amb)
+    tr.know_official(off_eff)
     learned, lw = _sync_profile_authority(profile, off_eff, hand, overrides), _corpus_lowercase_words(official, rules_id)
     fixed = {**harvested, **_authority_tables(off_eff, hand, overrides, {})}
     chosen = tuple(en for sel in (hand, overrides) for en, ch in sel.items() if isinstance(en, str) and isinstance(ch, str) and fixed.get(en) == tr.taiwan_unify(owner_terms.apply(en, ch), include_owner=False))

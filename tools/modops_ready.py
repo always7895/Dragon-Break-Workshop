@@ -7,7 +7,7 @@ from modops_shared import active_plugins_list, enabled_mods, hash_file, process_
 ROOT = Path(__file__).resolve().parents[1]
 TEXT, MAX_TRIES, WEEK_S, FILES = read_json(ROOT / "config" / "ready-messages.json"), 2, 604800, ("toolkit", "catalogue")
 DAY_S, DAY_RUNS, TRY_FOR_S, PAUSE_S = 86400, 8, 12 * 3600, 3600
-PASSING = re.compile(r"(?i)URLError|HTTPError|Connection\w*Error|RemoteDisconnected|getaddrinfo|timed out|host lock|launch refused|free VRAM")
+PASSING = re.compile(r"(?i)URLError|HTTPError|Connection\w*Error|RemoteDisconnected|getaddrinfo|timed out|host lock|launch refused|free VRAM|AI 額度用完")
 def words(ctx): return TEXT["en"] if getattr(ctx, "lang", "zh") == "en" else TEXT
 def _say(ctx, key, *args): return words(ctx)["details"][key].format(*args)
 def _dict(path): return d if isinstance(d := read_json_or(Path(path), {}), dict) else {}
@@ -27,6 +27,11 @@ def ai_note(ctx):  # the same words until it is solved, so the tray tells it onc
     import modops_models as models
     said = [words(ctx)["ai"][why].format(name) for name, why in models.lacking()]
     return "".join(said + [words(ctx)["ai"]["PAID"].format(models.PAID_CALLS[0])] * bool(models.PAID_CALLS[0]))
+def dry_judges(ctx):
+    """The AIs without quota while no other one can look at the pictures of a game test."""
+    import modops_models as models
+    models.detect(profile_dir=ctx.profile_dir)
+    return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
 def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and names them
     kept = _dict(lock.lock_path().with_name("gpu-kept.json"))
     return _say(ctx, "gpu_kept", "、".join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""

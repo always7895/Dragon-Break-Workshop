@@ -4583,7 +4583,9 @@ def go_final_scan(go):
     final_english_report(go.ctx)
     require_critical_gates(go.ctx)
 def go_gpu_wait(go):
-    """Wait for a busy graphics card here, not inside the QA; claims no launch."""
+    """Wait for a busy graphics card here, not inside the QA; claims no launch. An AI without quota judges nothing: the next try starts here."""
+    import modops_ready
+    if dry := modops_ready.dry_judges(go.ctx): raise ModopsError(f"AI 額度用完（{'、'.join(dry)}），測試畫面沒有人能判讀；額度恢復後會自動接續")
     check_cht_fill_receipt(go.ctx.mo2 / "mods" / "ModOps - CHT Fill", "before-launch", cht_fill_enabled(go.ctx.profile_dir))
     game_launch_claim(None)
 def go_again(go):

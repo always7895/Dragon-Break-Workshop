@@ -268,6 +268,7 @@ def _raw_untrusted(raw, txt=None):
     if _decode_utf8(b) is not None: return False
     if _is_truncated_utf8(b) or _is_ambig_accent_only(b): return True
     txt = decode_text(b) if txt is None else txt
+    if _STRAY.search(txt) and _STRAY.sub("", txt).isascii(): return False  # plain English once repaired: nothing left to doubt
     if _is_1c_b5_gbk_ambig(b, txt): return True
     if _cyr_untrusted(b, txt): return True
     if not _is_corrupted_string(b): return False
@@ -1310,8 +1311,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             moj, clean, edid = txt_moj or raw_bad, last_clean.get(key), (None if is_fill else plugin["record"]["edids"].get(rkey))
             if moj and clean is None and edid and edid.lower().endswith(b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
             uni = taiwan_unify(txt, surface="vmad" if sub == "VMAD" else "plugin", cfg=ucfg) if cls == "CHT" and not is_fill and not moj else txt
-            raw_untr = not is_fill and _raw_untrusted(raw, txt) and not (txt_moj and repair_mojibake_text(txt).isascii())  # plain English once repaired: nothing left to doubt
-            raw_amb = raw_untr and not _raw_q_only(raw, txt)
+            raw_untr, raw_amb = (u := not is_fill and _raw_untrusted(raw, txt)), (u and not _raw_q_only(raw, txt))
             if cls in ("CHT", "CHS", "JA") and not is_fill and _is_truncated_utf8(raw): cls = "OTHER"
             if not is_fill:
                 otxt, ocls, omoj = txt, cls, txt_moj or raw_untr
@@ -1570,8 +1570,20 @@ def _numbers_differ(src, out):
     spelled = {_ZH_DIGITS.find(c) for c in out.replace("兩", "二")}
     if given - shown - spelled and not re.search("[十百千萬]|翻倍", out): return True
     return bool(set(_PERCENT.findall(out)) - set(_PERCENT.findall(src))) and not _SHARE_WORD.search(src)
+_LINE_SMALL = frozenset("the and you that for are was this have with not but they your will can what".split())
+def _line_words(text): return set(re.findall(r"[a-z]{3,}", text.lower())) - _LINE_SMALL
+_OFFICIAL_LINES = {}
+def know_official(entries):
+    """The game's own lines: {Chinese: [words of its English]}, so that an old translation of a changed record is told from a right one."""
+    _OFFICIAL_LINES.clear()
+    for en, cht in (entries or {}).items():
+        if isinstance(cht, str) and len(_CJK_RE.findall(cht)) >= 5: _OFFICIAL_LINES.setdefault(cht, []).append(_line_words(en))
+@lru_cache(maxsize=1)
+def _wrong_pairs(): return frozenset(read_json(ROOT / "config/cht-wrong-pairs.json")["pairs"])
 def suspect_pair(en, cht):
-    """Why this Chinese cannot be the translation of this English, or None: impossible length, other numbers, or a menu word forced into a sentence."""
+    """Why this Chinese cannot be the translation of this English, or None: it belongs to another sentence, impossible length, other numbers, or a menu word forced into a sentence."""
+    if sha256_bytes(f"{en}\0{cht}".encode("utf-8", "surrogatepass"))[:16] in _wrong_pairs(): return "translation belongs to another sentence"
+    if (said := _OFFICIAL_LINES.get(cht)) and len(own := _line_words(en)) >= 2 and not any(own & words for words in said): return "official translation of another sentence"
     src, out = (_GLOSSARY_HIDDEN.sub("<>", t).strip() for t in (en, cht))
     words, han = re.findall(r"[A-Za-z']+", src), len(_CJK_RE.findall(out))
     if not words or not han or _CJK_RE.search(src): return None
@@ -1630,8 +1642,9 @@ def rejected_winners(sc, many):
     return out
 def prior_dictionary(sc, hand):
     """(dictionary, harvest) of a scan. A text that belongs to another line stays usable until a better one exists; sc.rejected lists its English for the translator."""
-    harvested, reviewed = harvest_dictionary(sc), read_json_or(ROOT / "config/cht-glossary-overrides.json", {}) or {}
     official = (read_json_or(off, {}) or {}).get("entries") if (off := _official_file(sc.ctx)) else None
+    know_official(official)
+    harvested, reviewed = harvest_dictionary(sc), read_json_or(ROOT / "config/cht-glossary-overrides.json", {}) or {}
     trusted = {*load_dictionary(ROOT / "config/cht-dictionary.json"), *(o.get("english") for o in reviewed.get("overrides", ())), *(official or ())}
     good, merged = harvested["entries"], merge_dictionary(hand, {**harvested["suspect"], **harvested["entries"]})
     many = batch_texts([*harvested["suspect"].values(), *hand.values()])

@@ -85,6 +85,56 @@ class Small(unittest.TestCase):
             return time.monotonic() - start
         piped = lambda argv: subprocess.run(argv, capture_output=True)  # the old way waits for the server
         self.assertTrue(took(lambda argv: s1._start(argv, 20)) < 3 < took(piped))
+    def test_a_line_of_another_sentence_is_refused_and_a_right_one_kept(self):
+        import hashlib, json, modops_translate as tr
+        self.addCleanup(tr.know_official, {})
+        inside, centre, zh = "Come inside. The other masters will meet us there.", "Stand in the center of the room and prepare yourself.", "站在屋子中間，準備好體驗灰鬍子之聲吧。"
+        self.assertIsNone(tr.suspect_pair(inside, zh))
+        tr.know_official({centre: zh, "Steel Sword": "鋼劍"})
+        self.assertEqual("official translation of another sentence", tr.suspect_pair(inside, zh))
+        for en in (centre, "Stand in the center, friend.", "Yes."): self.assertNotEqual("official translation of another sentence", tr.suspect_pair(en, zh))  # the same line, a changed one, one word that says nothing
+        self.assertIsNone(tr.suspect_pair("Blade of Iron", "鋼劍"))  # short names repeat
+        listed = json.loads((Path(tr.ROOT) / "config/cht-wrong-pairs.json").read_text(encoding="utf-8"))["pairs"]
+        self.assertTrue(len(listed) > 500 and listed == sorted(set(listed)) and all(len(h) == 16 and int(h, 16) >= 0 for h in listed))
+        from unittest import mock
+        with mock.patch.object(tr, "_wrong_pairs", lambda: {hashlib.sha256("Good luck.\0是，桂羅。".encode()).hexdigest()[:16]}):
+            self.assertEqual("translation belongs to another sentence", tr.suspect_pair("Good luck.", "是，桂羅。"))
+            self.assertIsNone(tr.suspect_pair("Yes, Gulum.", "是，桂羅。"))
+    def test_only_new_empty_terminal_windows_are_closed_after_a_game(self):
+        from unittest import mock
+        import modops_stability as st, modops_worldqa as wq
+        term, closed = "CASCADIA_HOSTING_WINDOW_CLASS", []
+        windows = {1: ("Notepad", "Terminal"), 2: (term, "Terminal"), 3: (term, "PowerShell")}
+        text = lambda u, hwnd, api, size: windows[hwnd][api == "GetWindowTextW"]
+        with mock.patch.object(st, "_enum_windows", lambda fn: next((None for h in list(windows) if fn(None, h) is False), None)), mock.patch.object(st, "_hwnd_text", text), mock.patch.object(st, "_u32"), mock.patch.object(wq, "wapi", lambda *a: lambda hwnd, *_: closed.append(hwnd)):
+            known = wq.empty_terminals()
+            windows.update({4: (term, "Terminal"), 5: (term, "ssh")})
+            wq.close_empty_terminals(known)
+        self.assertEqual(({2}, [4]), (known, closed))  # not the one from before, not one with a program in it
+    def test_a_small_model_that_stands_in_only_doubts(self):
+        from unittest import mock
+        import modops_vision as vision
+        def verdict(order, *answers):
+            left, listing = dict(zip(order, answers)), {"jobs": {"vision": [{"backend": n, "model": "m"} for n in order]}, "backends": [{"name": n, "status": "AVAILABLE", "models": ["m"]} for n in order]}
+            invoke = lambda backend, *_: {"ok": True, "answer": {"choice": left[backend], "confidence": .99, "reason": "x"}} if left[backend] else {"ok": False, "error": "usage limit"}
+            vision.reset_tripped_backends()
+            with mock.patch.object(vision, "_image", return_value=(Path("s.png"), b"png", "image/png")): out = vision.judge("s.png", "q", {"good": "right", "bad": "wrong"}, "good", listing=listing, invoke=invoke)
+            return out["status"], out["reason"]
+        self.assertEqual(("UNVERIFIED", "VISION_SMALL_MODEL_ALONE"), verdict(("claude-cli", "piccolo-vl"), None, "bad"))
+        self.assertEqual("PASS", verdict(("claude-cli", "piccolo-vl"), None, "good")[0])
+        self.assertEqual("FAIL", verdict(("piccolo-vl",), "bad")[0])  # the only judge of this PC
+        self.assertEqual("FAIL", verdict(("claude-cli", "piccolo-vl"), "bad", "good")[0])
+    def test_no_game_starts_while_the_only_judge_has_no_quota(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        import modops, modops_models as models, modops_ready as ready
+        go = SimpleNamespace(ctx=SimpleNamespace(profile_dir=self.root, mo2=self.root))
+        for lack, stops in (([("Claude", "QUOTA_EXHAUSTED")], True), ([("Claude", "SIGNED_OUT")], False), ([], False)):
+            with mock.patch.object(models, "detect"), mock.patch.object(models, "lacking", return_value=lack), mock.patch.multiple(modops, check_cht_fill_receipt=mock.DEFAULT, cht_fill_enabled=mock.DEFAULT, game_launch_claim=mock.DEFAULT) as m:
+                try: modops.go_gpu_wait(go)
+                except modops.ModopsError as exc: self.assertTrue(stops and ready.PASSING.search(str(exc)))  # no try is used up: it goes on by itself
+                else: self.assertFalse(stops)
+                self.assertEqual(not stops, m["game_launch_claim"].called)
     def test_a_lost_byte_beside_an_apostrophe_is_dropped_and_the_repaired_words_are_translated(self):
         import modops_model_translate as mt, modops_translate as tr
         from types import SimpleNamespace

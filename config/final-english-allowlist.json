@@ -521,6 +521,22 @@
       "record": "BOOK",
       "subrecord": "DESC",
       "reason": "Random letters in a rune font; only single words are readable and they are part of the riddle."
+    },
+    {
+      "plugin": "AlternatePerspective.esp",
+      "formid": "alternateperspective.esp:15EFF2",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "The author's own name of a place the player is not meant to know; it holds no words."
+    },
+    {
+      "plugin": "Lux - Alternate Perspective.esp",
+      "formid": "alternateperspective.esp:2C1D00",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "The author's own name of a place the player is not meant to know; it holds no words."
     }
   ]
 }
