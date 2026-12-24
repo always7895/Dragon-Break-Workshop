@@ -9,7 +9,9 @@ CFG, RECEIPT = read_json(rules.ROOT / "config" / "tour.json"), "modops-tour.json
 LIMITS, DEFECTS, KINDS = CFG["limits"], CFG["defects"], ("place", "state", "menu")
 OPEN, TRIES = ("AGAIN", "SEEN", "REPAIRING"), 2  # rows that still need a visit or a verdict
 def _low(fid): return fid & (0xFFF if fid >> 24 == 0xFE else 0xFFFFFF)
-def _key(cell): return (cell.rsplit(":", 1)[0].casefold(), int(cell.rsplit(":", 1)[1], 16))
+def _key(cell):
+    a, b = cell.rsplit(":", 1)
+    return a.casefold(), int(b, 16)
 def load(ctx): return {"schema": "modops.tour.v1", "stops": {}, "tried": {}, "redo": [], **read_json_or(Path(ctx.profile_dir) / RECEIPT, {})}
 def _model(name): return ("" if (low := name.casefold().replace("\\", "/")).startswith("meshes/") else "meshes/") + low
 def _save(ctx, receipt): write_json(Path(ctx.profile_dir) / RECEIPT, receipt)
@@ -56,7 +58,7 @@ class Install:
             for owner, path, size, mtime in self.archives:
                 try: rows = v.bsa_inventory(path)
                 except (OSError, ValueError, struct.error): continue
-                self.packed.update((r["name"].casefold(), (owner, f"{owner}|{size}:{mtime}", path, r)) for r in rows if r["name"].casefold().startswith(("meshes/", "textures/")))
+                self.packed.update((k, (owner, f"{owner}|{size}:{mtime}", path, r)) for r in rows if (k := r["name"].casefold()).startswith(("meshes/", "textures/")))
         return self.packed.get(name)
     def textures(self, model):
         if not (hit := self.file(model)): return []
@@ -74,7 +76,7 @@ class Install:
             size, flags = struct.unpack("<II", (f.seek(pos + 4), f.read(8))[1])
             got = dict(v.iter_subrecords(v._record_body(f, pos, pos + 24 + size, flags) or b"", wanted={b"EDID", b"XCLC"}))
         return got.get(b"EDID", b"").rstrip(b"\0").decode("latin-1"), struct.unpack_from("<ii", got[b"XCLC"]) if b"XCLC" in got else None
-    def owner(self, plugin): return self.plugins.get(str(plugin).casefold(), (None,))[0]
+    def owner(self, plugin): return None if (o := self.plugins.get(str(plugin).casefold(), (None,))[0]) == "<game>" else o
     def added(self):
         """One stop in every worldspace and in the biggest interior each enabled mod adds, biggest first."""
         best, home = {}, ("skyrim.esm", 0x3C)
@@ -82,7 +84,7 @@ class Install:
             if plugin == home[0] and rows[0][1] == home and rows[0][2] > 0 and (at := self.edid(plugin, rows[0][2])[1]) in self.borders:
                 yield {"id": f"border {at[0]} {at[1]}", "zh": f"路網接縫 {at[0]}, {at[1]}", "en": f"Road edge {at[0]}, {at[1]}", "cell": f"{plugin}:{fid:06X}", "go": f"cow tamriel {at[0]} {at[1]}", "out": True}
         for (plugin, fid), rows in self.index.items():
-            if self.owner(plugin) in (None, "<game>") or plugin in {n.casefold() for n in v.BASE_PLUGINS}: continue
+            if not self.owner(plugin) or plugin in {n.casefold() for n in v.BASE_PLUGINS}: continue
             for name, world, pos, end in rows:
                 if name == plugin and pos > 0 and (world is None or world[0] == plugin): best[plugin, world] = max(best.get((plugin, world), (0,)), (end - pos, fid, pos))
         for (plugin, world), (size, fid, pos) in sorted(best.items(), key=lambda b: -b[1][0]):
@@ -140,12 +142,13 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
             if shoot and not n and kind == "place": again = view(label + "-same")  # the same view twice: surfaces that flicker differ
             seen.append(ask("survey"))
         perf, last, surveys = cq.native_perf(ask("perf_stop")) or {}, seen[-1], [r.get("survey") or {} for r in seen]
+        s = surveys[-1]
         if kind == "menu": ask("menus_close")
         images, want = [f["image"] for f in frames if f.get("image")], stop.get("want") or {}
-        reached = want in (last.get("open_menus") or ()) if isinstance(want, str) else all({**last, **surveys[-1]}.get(k) == x for k, x in want.items())
+        reached = want in (last.get("open_menus") or ()) if isinstance(want, str) else all({**last, **s}.get(k) == x for k, x in want.items())
         why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(not f.get("path") for f in frames) else ""
-        facts = {k: surveys[-1].get(k) for k in ("refs", "actors", "unloaded", "floating", "memory_mb", "stacks", "overstressed", "cell_winner", "female")}
-        tour.setdefault("settings", surveys[-1].get("settings"))
+        facts = {k: s.get(k) for k in ("refs", "actors", "unloaded", "floating", "memory_mb", "stacks", "overstressed", "cell_winner", "female")}
+        tour.setdefault("settings", s.get("settings"))
         facts.update(fps=perf.get("median_fps"), p1=perf.get("p1_low_fps"), vram_mb=vram(),
             purple=max((i.get("purple_share", 0) for i in images), default=0), luma=max((i["mean_luma"] for i in images), default=None),
             flicker=wq.grid_luminance_difference(images[0], again["image"]) if shoot and kind == "place" and images and again.get("image") else None)
@@ -227,7 +230,8 @@ def finish(ctx, receipt, stops, install, look):
     for row in (r for _, r in todo if "objects" in r):  # a resumed judging has its file list already
         models = {_model(o[3]): o[2] for o in row.pop("objects") if o[3]}
         skins = {t: main for m in models for t, main in install.textures(m)}
-        lost = [[_model(r[3]), r[2]] for why, r in row["suspects"] if why == "unloaded" and r[3] and not install.file(_model(r[3]))]
+        lost = [[m, r[2]] for why, r in row["suspects"]
+                if why == "unloaded" and r[3] and install.owner(r[2]) and not install.file(m := _model(r[3]))]
         row.update(files=sorted({*models, *skins}), missing=lost, untextured=[t for t, main in skins.items() if main and not install.file(t)][:8])
     with ThreadPoolExecutor(5) as pool:
         judged = pool.map(lambda sr: judge(sr[1], sr[0], look, _lang(ctx)), todo)
@@ -309,9 +313,9 @@ def run(ctx, *, probe=None, look=None, install=None):
             row["crashes"] = row.get("crashes", 0) + 1  # one crash can be chance: look once more before it blocks
             row.update(status="DOUBT" if menu else "AGAIN" if off or row["crashes"] < 2 else "CRASH", why=str(world.get("reason")), doubts=["crash"], defects=[] if menu else ["crash"],
                 mods={"crash": off or [m for m in [world.get("probable_mod")] if m and m != "unknown"]})
-        elif tour.get("at") and receipt["stops"][tour["at"]]["status"] == "AGAIN": save(next(s for s in stops if s["id"] == tour["at"]), {"status": "UNREACHED", "why": str(world.get("reason"))})  # a message box, a hang
+        elif (at := tour.get("at")) and receipt["stops"][at]["status"] == "AGAIN": save(next(s for s in stops if s["id"] == at), {"status": "UNREACHED", "why": str(world.get("reason"))})  # a message box, a hang
         receipt["left"] += len(stops) - tour["done"]
-        if tour.get("settings"): receipt["settings"] = settings(ctx, tour["settings"])
+        if ts := tour.get("settings"): receipt["settings"] = settings(ctx, ts)
         if len(tour.get("laps", ())) > 1: receipt["endurance"] = endurance(tour["laps"])
         finish(ctx, receipt, stops, install, look)
     receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))

@@ -545,7 +545,7 @@ namespace DragonBreak {
             if (said.Reason == "READY" && !linked) { linked = true; try { Mo2Link.Put(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, Mo2Link.Link, LauncherSettings.UserFile); } catch (Exception ex) { Console.Error.WriteLine("Desktop shortcut: " + ex.Message); } }
             if (said.Zh == told) return;
             bool first = told == null; told = said.Zh; // what the last session already said is not news
-            if (told.Length > 0 && !(first && said.At < started)) { spoke = DateTime.UtcNow; tray.ShowBalloonTip(10000, L.Get("name", lang), told, said.Reason == "BACKUP_FAILED" || said.Reason == "FIRST_FAILED" ? ToolTipIcon.Warning : ToolTipIcon.Info); }
+            if (told.Length > 0 && !(first && said.At < started) && !said.Run && said.Reason != "TOUR") { spoke = DateTime.UtcNow; tray.ShowBalloonTip(10000, L.Get("name", lang), told, said.Reason == "BACKUP_FAILED" || said.Reason == "FIRST_FAILED" ? ToolTipIcon.Warning : ToolTipIcon.Info); }
         }
         // build.ps1 renames a running exe and writes the new one beside it.
         private bool NewBuild() {

@@ -137,6 +137,13 @@ class Tour(FakeMO2, unittest.TestCase):
         second, game = self.tour(**see)
         self.assertEqual((["riften"], "DEFECT", "new", ["Ground"], []), (game.visited, second["stops"]["riften"]["status"], json.loads(marks.read_text("utf-8"))["face_forward"], second["stops"]["riften"]["mods"]["black_face"], t.repairs_pending(self.ctx)))
         self.assertTrue(any("裂谷城：黑臉或膚色不合。建議：Ground" in line for line in second["report"]) and t.blockers(self.ctx))
+        inst = t.Install(self.ctx)
+        stop = {"id": "riften", "kind": "place", "zh": "r", "cell": "Skyrim.esm:042247", "go": "coc riftenorigin"}
+        for by, want in (("Skyrim.esm", []), ("ground.esp", [["meshes/alphatest.nif", "ground.esp"]])):
+            rec = {"stops": {"riften": {"status": "SEEN", "frames": [str(self.shots / "a.png")], "facts": row["facts"],
+                                        "objects": [], "suspects": [["unloaded", ["1", by, by, "alphatest.nif"]]]}}, "tried": {}, "redo": []}
+            t.finish(self.ctx, rec, [stop], inst, lambda *_a: said("clean"))
+            self.assertEqual(want, rec["stops"]["riften"]["missing"])
     def test_a_refused_command_or_a_lost_picture_is_never_clean(self):
         for spoil in ({"refuse": "tour (fw|set|player|release)|camera_"}, {"blind": "-1$"}):
             (self.ctx.profile_dir / t.RECEIPT).unlink(missing_ok=True)
