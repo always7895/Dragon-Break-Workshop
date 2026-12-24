@@ -198,4 +198,32 @@ class Small(unittest.TestCase):
         self.assertNotEqual(ngio.settings(before, policy), ngio.settings({**after, height: "200"}, policy))
         self.assertNotEqual(ngio.settings(before, policy), ngio.settings({**after, ("grassconfig", "new-key"): "1"}, policy))
 
+    def test_crafting_failure_passes_after_clean_retry_but_still_fails_alone(self):
+        import modops_uiqa as ui
+        base = [{"name": n, "status": "PASS"} for n in sorted(ui._required("all", True))] + [{"name": "x_closed", "status": "PASS"}]
+        alone = ui.finalize_ui_result({"phase": "all", "checks": [*base, {"name": "crafting", "status": "FAIL"}]})
+        retried = ui.finalize_ui_result({"phase": "all", "checks": [*base, {"name": "crafting", "status": "FAIL"}, {"name": "crafting", "status": "PASS"}]})
+        self.assertEqual(("UNVERIFIED", ["crafting"], "PASS"), (alone["status"], alone.get("missing"), retried["status"]))
+
+    def test_foreground_skyrim_accepts_late_switch_and_null_transition_but_refuses_foreign(self):
+        from unittest import mock
+        import modops_stability as st
+        def run_case(fg_seq, *, alt_wins=True):
+            it, fg = iter(fg_seq), [fg_seq[0]]
+            def next_fg():
+                fg[0] = next(it, fg[0])
+                return fg[0]
+            u32 = mock.Mock(SwitchToThisWindow=mock.Mock())
+            u32.SetForegroundWindow.side_effect = lambda h: fg.__setitem__(0, h) if alt_wins and u32.keybd_event.called else None
+            with (mock.patch.object(st, "_skyrim_hwnd", return_value=100),
+                  mock.patch.object(st, "_window_pid", side_effect=lambda h: 42 if h == 100 else 55),
+                  mock.patch.object(st, "_foreground_hwnd", side_effect=next_fg),
+                  mock.patch.object(st, "_last_input_tick", return_value=10),
+                  mock.patch.object(st, "require_desktop_lease", return_value={}),
+                  mock.patch.object(st, "wapi")):
+                return st._foreground_skyrim(42, user32=u32, allow_alt=True), u32.keybd_event.call_count
+        self.assertEqual(((True, None), 0), run_case([200, 200, 200, 200, 100]))
+        self.assertEqual(((True, None), 2), run_case([200, 200, 200, 0, 0, 0]))
+        self.assertEqual(((False, "foreground/input changed; refusing Alt fallback"), 0), run_case([200, 200, 200, 300, 300, 300]))
+
 if __name__ == "__main__": unittest.main()

@@ -3500,7 +3500,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if budget_skip("mcm_min", extra=native_step_cost_s("visits") + native_step_cost_s("menu_close")): res["mcm_skipped"] = _unverified(NATIVE_SESSION_BUDGET)
             else:
                 state["phase"] = "mcm_ui"
-                refused = [row["name"] for row, fut in menu_jobs if row["name"] in modops_uiqa.DIRECT and fut.done() and not fut.exception() and fut.result().get("status") != "PASS"]
+                refused = [row["name"] for row, fut in menu_jobs if row["name"] in (*modops_uiqa.DIRECT, "crafting") and fut.done() and not fut.exception() and fut.result().get("status") != "PASS"]
                 mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="mcm", deadline_s=budget.deadline_before("visits", "menu_close") - budget.clock(), deferred_checks=(mcm_queue := []), again=refused, **smoke_ui_flags)
                 for item in mcm_queue: submit_menu(*item)  # submit_pending_vision already ran
                 res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)

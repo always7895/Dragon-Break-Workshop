@@ -197,12 +197,12 @@ def apply_ui_verdict(row, verdict):
     if recheck.get("second_screenshot") and recheck.get("kept", "second") == "second": row["screenshot"] = recheck["second_screenshot"]
 def finalize_ui_result(result, *, mcm_gating=True):
     checks, required = result.get("checks", []), _required(result.get("phase", "all"), mcm_gating)
+    required |= {r["name"] for r in checks if r["name"] in MENU_OPTIONAL and r.get("status") == "FAIL"}
     checked, exceptions = {r["name"] for r in checks if r.get("status") == "PASS" and r["name"] in required}, [r["name"] for r in checks if r["name"] == "book" and r.get("status") == "UNVERIFIED" and r.get("reason") in BOOK_NATIVE_EXCEPTIONS]
     if exceptions and "book" in required:
         checked.add("book")
         for r in (r for r in checks if r["name"] == "book"): r.update(status="NATIVE_UNAVAILABLE", native_reason=r["reason"])
     close_checks, report_only = [r for r in checks if r["name"].endswith("_closed")], []
-    required |= {r["name"] for r in checks if r["name"] in MENU_OPTIONAL and r.get("status") == "FAIL"}
     for r in checks:
         verdict = r.get("verdict") or {}
         if (not mcm_gating and r["name"] in MCM_PHASE_REQUIRED) or (r["name"] in MENU_OPTIONAL and r.get("status") == "UNVERIFIED"): report_only.append({"name": r["name"], "status": r.get("status"), "reason": r.get("reason") or verdict.get("reason")})
@@ -464,7 +464,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             open_optional("wait", lambda: (tap("T"), True)[1])
             open_optional("dialogue", native_start("talk"), "Tab")
             open_crafting()
-        for name in again: direct(name)
+        for name in again: (open_crafting if name == "crafting" else direct)(name)
         if phase in ("all", "mcm"): route_mcm()
         settle_all()
         if deferred_checks and all(r["status"] == "PASS" for r in checks if r["name"].endswith("_closed")): result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
