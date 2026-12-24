@@ -106,6 +106,23 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
         for folder in (old.parent, old_m.parent, foreign.parent): os.utime(folder, (time.time() - 3 * DAY,) * 2)
         self.lean()
         self.assertTrue(not old.parent.exists() and not old_m.parent.exists() and new.exists() and foreign.exists() and plain.exists())
+    def test_second_copies_of_finished_outputs_go_and_everything_still_needed_stays(self):
+        auto, tool, local = self.mo2 / "modops/autogen", self.ctx.tools / "dyndolod-standalone", self.base / "local"
+        cache = self.mo2 / "overwrite/SKSE/Plugins/FasterFileCopy_cache"
+        gone = [auto / "lod/xlodgen/textures/a.dds", auto / "easynpc/output/merged.bsa", tool / "TexGen_Output/a.dds", tool / "Edit Scripts/Export/a.txt", cache / "Removed.bsa.decomp", local / "DragonBreak/qa_coc_deps/build-old/x.obj"]
+        kept = [auto / "lod/xlodgen-evidence.json", auto / "easynpc/profile.json", tool / "DynDOLODx64.exe", tool / "Edit Scripts/DynDOLOD/a.ini", cache / "Here.bsa.decomp", self.mo2 / "mods/M/Here.bsa",
+                self.mo2 / "mods/xLODGen Output/textures/a.dds", local / "DragonBreak/qa_coc_deps/build-new/x.obj", local / "DragonBreak/qa_coc_deps/vcpkg/x", self.base / "Downloads/mine.crdownload"]
+        states = [self.ctx.profile_dir / f"modops-{n}-auto.json" for n in ("lod", "easynpc")]
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+            for status in ("RUNNING", "FAILED", "CURRENT"):
+                for p in (*gone, *kept): touch(p, age=20 * DAY)
+                os.utime(gone[-1].parent, (time.time() - 20 * DAY,) * 2)
+                for s in states: s.write_text(json.dumps({"status": status}), encoding="utf-8")
+                self.lean(dry=True)
+                self.assertTrue(all(p.exists() for p in (*gone, *kept)), status)
+                self.lean()
+                self.assertEqual([], [p for p in kept if not p.exists()], status)
+                self.assertEqual([] if status == "CURRENT" else gone[:4], [p for p in gone if p.exists()], status)  # an unfinished run is still looked at
     def test_models_tmp_is_swept_only_without_a_custom_temp_dir(self):
         local, system = self.base / "local", self.base / "system-temp"
         root = local / "DragonBreak" / "models-tmp"

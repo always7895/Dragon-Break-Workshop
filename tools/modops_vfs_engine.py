@@ -2265,6 +2265,22 @@ def collect_save_plugins(ctx, *, all_profiles=False):
         with suppress(OSError): write_json(cache_path, {"schema": SAVE_CACHE_SCHEMA, "entries": latest}, indent=2, sort_keys=False)
     return plugins, unknown, reports
 LEAN_SCHEMA = "modops.lean.v1"
+def work_victims(ctx, now):
+    """[(path, its folder)]: second copies and old builds nobody reads again. The output of every finished tool is a mod; a tool starts from nothing the next time."""
+    auto, rows = ctx.mo2 / "modops" / "autogen", []
+    done = lambda name: _attempt(lambda: read_json(ctx.profile_dir / f"modops-{name}-auto.json").get("status"), "") == "CURRENT"
+    if done("lod"):
+        rows += [(p, auto / "lod") for p in _attempt(lambda: list(_real_dirs(auto / "lod")), [])]
+        for tool in _attempt(lambda: [d for d in _real_dirs(ctx.tools) if d.name.casefold().startswith("dyndolod")], []):
+            rows += [(p, p.parent) for p in (tool / "TexGen_Output", tool / "DynDOLOD_Output", tool / "Edit Scripts" / "Export") if p.is_dir()]
+    if done("easynpc") and (auto / "easynpc" / "output").is_dir(): rows.append((auto / "easynpc" / "output", auto / "easynpc"))
+    if local := os.environ.get("LOCALAPPDATA"):  # builds of the test plugin; the build script makes them again
+        rows += [(p, p.parent) for p in Path(local, "DragonBreak", "qa_coc_deps").glob("build-*") if p.is_dir() and now - p.stat().st_mtime > 14 * 86400]
+    cache = ctx.mo2 / "overwrite/SKSE/Plugins/FasterFileCopy_cache"  # unpacked archives: those of removed mods
+    if unpacked := _attempt(lambda: list(cache.glob("*.decomp")), []):
+        archives = {p.name.casefold() for root in (*(ctx.mo2 / "mods").glob("*"), *([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else [])) if root.is_dir() for p in root.glob("*.bsa")}
+        rows += [(p, cache) for p in unpacked if archives and p.name.casefold().removesuffix(".decomp") not in archives]
+    return rows
 def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, protect=(), entries=None):
     dry = bool(ctx.dry) if dry is None else dry
     stamp, state, protected = time.time() if now is None else now, _Run(dry), {Path(p).name.casefold() for p in protect}
@@ -2292,6 +2308,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
             try: os.listdir(stale)
             except OSError as exc: state.failed.append({"path": str(stale), "rule": "models_temp", "error": type(exc).__name__})
             else: drop(temp_victims(stale, stamp), stale, "models_temp")
+    for path, root in work_victims(ctx, stamp): drop([path], root, "work_copy")
     try:
         import modops_overwrite
         cleaned = modops_overwrite.cleanup(ctx, dry_run=dry, now=stamp)
