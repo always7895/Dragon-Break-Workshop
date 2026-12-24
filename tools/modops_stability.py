@@ -1746,26 +1746,25 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     try:
         if not (hwnd := _skyrim_hwnd(pid)) or _window_pid(hwnd) != pid: return False, "owned main Skyrim HWND unavailable"
         fg_before, tick_before, u = _foreground_hwnd(), _last_input_tick(), user32 if user32 is not None else _u32()
-        front = lambda: _foreground_hwnd() == hwnd and _window_pid(hwnd) == pid
-        owned = lambda: _skyrim_hwnd(pid) == hwnd and _window_pid(hwnd) == pid
+        is_mine = lambda h: h == hwnd and _window_pid(hwnd) == pid
         for fn, res, args in (("ShowWindow", BOOL, (HWND, ctypes.c_int)), ("SetForegroundWindow", BOOL, (HWND,)), ("keybd_event", None, (W.BYTE, W.BYTE, DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
         if (managed := _try(lambda: require_desktop_lease("focus_activate") is not None, "LOST", DesktopLeaseError)) == "LOST": return False, "desktop_lease_lost"
-        if not owned(): return False, "owned main Skyrim HWND changed; refusing activation"
+        if not is_mine(_skyrim_hwnd(pid)): return False, "owned main Skyrim HWND changed; refusing activation"
         if managed and (_foreground_hwnd() != fg_before or _last_input_tick() != tick_before): return False, "foreground/input changed; refusing activation"
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)
-        if front(): return True, None
-        if (switch := getattr(u, "SwitchToThisWindow", None)) is not None:
+        if is_mine(_foreground_hwnd()): return True, None
+        if switch := getattr(u, "SwitchToThisWindow", None):
             _try(lambda: switch(hwnd, True), None, (OSError, ValueError, TypeError, AttributeError))
-            if front(): return True, None
+            if is_mine(_foreground_hwnd()): return True, None
         if not allow_alt: return False, "SetForegroundWindow refused; Alt fallback not authorized"
         if not _try(lambda: (require_desktop_lease("focus_alt_fallback"), True)[1], False, DesktopLeaseError): return False, "desktop_lease_lost"
-        if front(): return True, None
-        if not fg_before or fg_before == hwnd or _foreground_hwnd() not in (0, fg_before) or tick_before is None or _last_input_tick() != tick_before or not owned(): return False, "foreground/input changed; refusing Alt fallback"
+        if is_mine(_foreground_hwnd()): return True, None
+        if not fg_before or fg_before == hwnd or _foreground_hwnd() not in (0, fg_before) or tick_before is None or _last_input_tick() != tick_before or not is_mine(_skyrim_hwnd(pid)): return False, "foreground/input changed; refusing Alt fallback"
         if trace is not None: trace["activation_input"] = "alt_tap"
         for fl in (0, 2): u.keybd_event(0x12, 0, fl, 0)
         u.SetForegroundWindow(hwnd)
-        return (True, None) if front() else (False, "main Skyrim HWND did not become foreground")
+        return (True, None) if is_mine(_foreground_hwnd()) else (False, "main Skyrim HWND did not become foreground")
     except (OSError, ValueError, AttributeError, TypeError) as exc: return False, f"foreground activation failed: {exc}"
 class FocusRecovery:
     """One bounded focus incident at a time, never a focus fight."""

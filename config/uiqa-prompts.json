@@ -38,7 +38,7 @@
  "LANGUAGE_KIND_NOTE": {
   "main_menu": " EXCLUDED from this question: the Bethesda news panel at the top right (a heading with an English paragraph below it, and the notification bar under it). That text is downloaded online by the game, not part of any mod, so ignore it completely. Every OTHER label on the main menu (the menu entries such as new game, load, create, credits, quit, and any hint) must still be Traditional Chinese.",
   "mcm_list": " In this MCM screen the entries of the mod list on the left are MOD NAMES, which are proper nouns and are allowed to be English or any language; do not count them. The SkyUI logo picture (text such as 'MCM SKYRIM VERSION 4 SE') is artwork, not a label, and is also allowed. Headers, hints, buttons, the description area and every other label must be Traditional Chinese.",
-  "mcm_page": " Names of mods shown as titles are proper nouns and are allowed; every header, page name, option row, hint and button must still be Traditional Chinese.",
+  "mcm_page": " Names of mods shown as titles (including the mod's own name as the top entry on the left) are proper nouns and are allowed; every other header, page name, option row, hint and button must still be Traditional Chinese.",
   "dialogue": " Dialogue topics and subtitles count as labels here and must be Traditional Chinese; the person's name may stay.",
   "play": " This is a frame of normal play, not a menu: judge only HUD text, floating combat text, subtitles and notification lines. Floating combat words such as BLOCK or DODGE are English. Compass letters (N, E, S, W), numbers and units, and words carved or painted on signs in the 3D world are allowed. A frame without HUD text is all_zh."
  },

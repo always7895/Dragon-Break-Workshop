@@ -369,11 +369,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         else: return report_missing("book", "NATIVE_BOOK_MENU_NOT_OPEN")
         sleep(0.45)
         check_and_close("book")
-    def open_optional(name, start, close_key="Escape"):  # its trouble is one reported row; only a menu that stays open ends the check
+    def open_optional(name, start, close_key="Escape", settle=0.8):  # its trouble is one reported row; only a menu that stays open ends the check
         try:
             state(blocked=False)
             _must(any((start(), sleep(0.3))[0] for _ in range(16)) and poll_flag(MENU_FLAG[name], 26), "NATIVE_MENU_NOT_OPEN", RuntimeError)
-            sleep(0.8)
+            sleep(settle)
             check_and_close(name, close_key)
         except (RuntimeError, TimeoutError) as exc:
             if "GAME_HEALTH_FAILED" in str(exc): raise
@@ -383,7 +383,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             checks[:] = [c for c in checks if c["name"] != name + "_closed" or c["status"] == "PASS"]
     def native_start(command): return lambda: native.request(command, guard=sender.guard).get("ok") is True
     def open_crafting():
-        open_optional("crafting", native_start("craft"))
+        open_optional("crafting", native_start("craft"), settle=5.5)
         for _ in range(20):  # the player stands up again before the walk
             if state().get("sitting") is not True: break
             sleep(0.3)
