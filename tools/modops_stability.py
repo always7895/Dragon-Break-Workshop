@@ -565,7 +565,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     engine_values = {**_kv("Patches", bFormCaching="true", bTreeLodReferenceCaching="true", bINISettingCollection="true", bMaxStdIO="true", iMaxStdIO="8192", iSaveGameMaxSize="128", bRegularQuicksaves="true"), ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
     ini_set = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
         "Skyrim.ini": {**_kv("General", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Decals", "uMaxSkinDecalPerActor"): "100",
-        **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0")},
+        **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0"),
+        **_kv("Bethesda.net", bEnablePlatform="0")},  # no online news over the main menu: they come in English
         "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
         bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "bFXAAEnabled"): "0",
         **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),

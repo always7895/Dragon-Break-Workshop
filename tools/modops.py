@@ -920,7 +920,7 @@ def _requires_install(ctx: Context, entry: dict):
     meta, sound = installed_meta(ctx, entry), False
     if (folder / ".modops-install.json").is_file() and (_late_file(ctx, entry) or not install_rule_inputs_current(meta, install_rule_inputs(ctx.rules, entry))):
         if entry.get("kind") == "nexus" and not {n.casefold() for n in (meta.get("archive"), entry.get("archive")) if isinstance(n, str) and n} & _watch_archive_names(ctx):
-            print(f"[install] {entry['name']}: rule change pending archive")
+            _notify_once(ctx, "_rules_pending_notified", entry["name"], f"[install] {entry['name']}: rule change pending archive")
             sound = None  # never memoized: the archive may still arrive
         else: return _notify_once(ctx, "_rules_reinstall_notified", entry["name"], f"[install] {entry['name']}: install selection rules changed; reinstalling")
     if (kind := entry.get("kind")) in REMOTE_KINDS:
