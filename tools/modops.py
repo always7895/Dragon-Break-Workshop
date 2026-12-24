@@ -4059,7 +4059,7 @@ def crash_culprit(ctx, report, world):
     import modops_autodebug
     if name.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in load_json(ctx.catalogue).get("stability_baseline", [])}: return []
     row = modops_autodebug.quarantine(ctx, name, modops_autodebug.catalogue_for_quarantine(ctx))
-    return [name] if row.get("status") == "QUARANTINED" else print(f"[crash-diagnosis] {name} stays on: {row.get('reason')}") or []
+    return row["mods"] if row.get("status") == "QUARANTINED" else print(f"[crash-diagnosis] {name} stays on: {row.get('reason')}") or []
 def run_one_game_stage(ctx, args, entries):
     report, budget = ctx._go_report, ctx._go_launch_budget
     if report["mode"] == "BOOT_ONLY":

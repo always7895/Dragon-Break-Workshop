@@ -152,7 +152,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         inj = ad.collect(self.ctx, 123, gate_report={"scanned": []}, event_reader=lambda s, *, runner: calls.append(("event", s)) or {"event": "synthetic"},
                          dump_finder=lambda *a, **k: None, papyrus_reader=lambda *a, **k: ["b'fixture'"], skse_reader=lambda *a, **k: [])
         self.assertEqual(({"event": "synthetic"}, ["b'fixture'"], [("event", 123)]), (inj["event"], inj["papyrus_tail"], calls))
-        rows = [self.entry("SkyUI 5"), self.entry("BaseMod"), self.entry("Dependent", requires=["BaseMod"])]
+        rows = [self.entry("SkyUI 5"), self.entry("BaseMod"), self.entry("Dependent", requires=["BaseMod"]), *(self.entry(f"Another {n}", requires=["BaseMod"]) for n in range(5))]
         self.assertEqual(("PROTECTED_FRAMEWORK", "REQUIRED_BY_ENABLED_MOD", "NO_EVIDENCE", True, None, (False, "CATALOGUE_REQUIRES_UNVERIFIED"), (False, "PROTECTED_FRAMEWORK")),
                          (ad.can_quarantine(self.ctx, "SkyUI 5", rows)[1], ad.can_quarantine(self.ctx, "BaseMod", rows)[1], ad.can_quarantine(self.ctx, "unknown", rows)[1],
                           ad.can_quarantine(self.ctx, "Dependent", rows)[0], ad.catalogue_for_quarantine(self.ctx), ad.can_quarantine(self.ctx, "NiceMod", None), ad.can_quarantine(self.ctx, "SkyUI", None)))
@@ -179,6 +179,12 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(st, "_enabled_mod_names", return_value=["Culprit", "Other"]), mock.patch.object(ad, "_active_plugin_masters", return_value=(False, "NO_ACTIVE_PLUGIN_DEPENDENT")), \
              mock.patch.object(st, "_quarantine") as quar, mock.patch.object(st, "_set_mods") as smods, mock.patch.object(st, "_sync_active_plugins_after_isolation"), \
              mock.patch.object(modops, "repair_active_masters", side_effect=lambda c: plugs.write_text("*Other.esp\nOrphan.esp\n", encoding="utf-8")), contextlib.redirect_stdout(out := io.StringIO()):
+            qres = ad.quarantine(self.ctx, "Culprit", [self.entry("Culprit"), self.entry("Other")])
+            made_for_it = [self.entry("Culprit"), self.entry("Other"), self.entry("Filter", requires=["Culprit"]), self.entry("Skin", patch_for=["culprit"]), self.entry("Skin fix", requires=["Skin"])]
+            self.assertEqual(["Culprit", "Filter", "Skin", "Skin fix"], ad.quarantine(self.ctx, "Culprit", made_for_it)["mods"])  # 2026-12-24: two add-ons kept a mod on that crashed every start
+            self.assertEqual((False, "REQUIRED_BY_ENABLED_MOD"), ad.can_quarantine(self.ctx, "Culprit", [*made_for_it, self.entry("SkyUI", requires=["Culprit"])]))
+            self.assertEqual([mock.call(self.ctx, ["Culprit"]), mock.call(self.ctx, ["Culprit", "Filter", "Skin", "Skin fix"])], quar.call_args_list)
+            quar.reset_mock(), smods.reset_mock(), plugs.write_text("*Other.esp\n*Orphan.esp\n", encoding="utf-8")
             qres = ad.quarantine(self.ctx, "Culprit", [self.entry("Culprit"), self.entry("Other")])
         quar.assert_called_once_with(self.ctx, ["Culprit"])
         smods.assert_called_once_with(self.ctx, ["Other"])

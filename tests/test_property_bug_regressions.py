@@ -420,7 +420,7 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
 
 
 class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
-    KINDS = ("baseline", "generated", "has_dependent", "safe_addon", "safe_addon", "modops", "missing")
+    KINDS = ("baseline", "generated", "has_dependent", "has_add_on", "safe_addon", "safe_addon", "modops", "missing")
     def world(self, d, r):
         mo2, prof, mods, entries, base = Path(d) / "mo2", Path(d) / "prof", {}, [], []
         prof.mkdir(parents=True)
@@ -434,7 +434,7 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
             if k == "generated" and r.random() < 0.5: (mo2 / "mods" / m / ".modops-autogen.json").write_text("{}", encoding="utf-8")
             entries.append({"name": m, "kind": "generated" if k == "generated" else "mod"})
             if k == "baseline": base.append(r.choice((m, {"name": m.upper()})))
-            if k == "has_dependent": entries.append({"name": f"Dep{i}", r.choice(("requires", "patch_for")): [m.casefold()]})
+            if k in ("has_dependent", "has_add_on"): entries += [{"name": f"Dep{i}-{n}", r.choice(("requires", "patch_for")): [m.casefold()]} for n in range(6 if k == "has_dependent" else r.randint(1, 5))]
             if k == "safe_addon" and r.random() < 0.5: entries.append({"name": f"Off{i}", "enabled": False, "requires": [m]})  # disabled dependents never pin
         (prof / "modlist.txt").write_text("# h\n" + "".join(f"+{m}\n" for m in mods), encoding="utf-8")
         (cat := Path(d) / "cat.json").write_text(json.dumps({"stability_baseline": base}), encoding="utf-8")
@@ -463,7 +463,7 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
                     dx = {"faulting": ("C:\\Windows\\System32\\ntdll.dll" if sysdll else f"D:\\mods\\{m}\\SKSE\\Plugins\\{mods[m][1].upper()}") + "+0x1A2B",
                           "stack_dlls": ["KERNELBASE.dll"], "stale": stale}
                     with contextlib.redirect_stdout(io.StringIO()): got = ad.auto_quarantine_crash_dll(ctx, dx, entries)
-                    if counts := not stale and not sysdll and mods[m][0] == "safe_addon": strikes[m] = strikes.get(m, 0) + 1
+                    if counts := not stale and not sysdll and mods[m][0] in ("safe_addon", "has_add_on"): strikes[m] = strikes.get(m, 0) + 1
                     with self.subTest(seed=SEED, i=i, j=j, kind=mods[m][0]): self.assertEqual(m if counts and strikes[m] >= 2 else None, got)
 
 

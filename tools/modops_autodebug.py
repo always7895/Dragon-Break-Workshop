@@ -157,11 +157,12 @@ def protected_framework(name):
     low = name.casefold()
     return any(low.startswith(p.casefold()) for p in PROTECTED_PREFIXES) or low == "skyui" or (low.startswith("skyui ") and not low.startswith("skyui -"))
 def _active_plugin_names(ctx): return active_plugins_list(ctx.profile_dir)
-def _active_plugin_masters(ctx, culprit, match):
+def _active_plugin_masters(ctx, rows):
     from modops_conflicts import read_tes4
     from modops_plugincheck import profile_winners
-    own, folder = {str(n).casefold() for n in match.get("plugins", [])}, Path(ctx.mo2) / "mods" / culprit
-    if folder.is_dir(): own.update(f.name.casefold() for f in folder.glob("*") if f.suffix.casefold() in (".esp", ".esm", ".esl"))
+    own = {str(n).casefold() for e in rows for n in e.get("plugins") or ()}
+    for folder in (Path(ctx.mo2) / "mods" / e["name"] for e in rows):
+        if folder.is_dir(): own.update(f.name.casefold() for f in folder.glob("*") if f.suffix.casefold() in (".esp", ".esm", ".esl"))
     if not own: return False, "NO_PLUGIN_MASTERS"
     active, visible = profile_winners(ctx)
     for plugin in active:
@@ -177,6 +178,13 @@ def catalogue_for_quarantine(ctx):
     import modops
     try: return modops.read_catalogue(ctx)
     except FileNotFoundError: return None
+def add_ons(culprit, entries):
+    """The enabled mods made for this one, and those made for them: useless without it, so they go with it. None: more than five, or one that must stay."""
+    names, found = {culprit.casefold()}, []
+    while more := [e for e in entries if e.get("enabled", True) and str(e.get("name", "")).casefold() not in names and names & {str(x).casefold() for k in ("requires", "patch_for") for x in e.get(k) or ()}]:
+        found, names = found + more, names | {e["name"].casefold() for e in more}
+        if len(found) > 5 or any(protected_framework(e["name"]) or e.get("framework") is True or e.get("kind") == "generated" for e in more): return None
+    return found
 def can_quarantine(ctx, culprit, entries):
     if not culprit or culprit == "unknown": return False, "NO_EVIDENCE"
     if (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file(): return True, "AUTOGEN_OUTPUT"
@@ -186,8 +194,8 @@ def can_quarantine(ctx, culprit, entries):
     match = next((r for r in entries if r.get("name", "").casefold() == culprit.casefold()), None)
     if match is None: return False, "NOT_A_CATALOGUE_MOD"
     if match.get("framework") is True: return False, "PROTECTED_FRAMEWORK"
-    if any(culprit.casefold() in {str(x).casefold() for x in e.get("requires", [])} for e in entries if e is not match and e.get("enabled", True)): return False, "REQUIRED_BY_ENABLED_MOD"
-    depends, detail = _active_plugin_masters(ctx, culprit, match)
+    if (extra := add_ons(culprit, entries)) is None: return False, "REQUIRED_BY_ENABLED_MOD"
+    depends, detail = _active_plugin_masters(ctx, [match, *extra])
     return (False, detail) if depends else (True, "EVIDENCE_SINGLE_MOD")
 def restore_command(snapshot): return f'python -B "{Path(__file__).with_name("modops.py")}" restore --snapshot "{snapshot}"' if snapshot else None
 def quarantine(ctx, culprit, entries):
@@ -195,9 +203,10 @@ def quarantine(ctx, culprit, entries):
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
     if culprit not in (enabled := st._enabled_mod_names(ctx.profile_dir)): return {"status": "ALREADY_DISABLED", "mod": culprit}
+    off = [culprit, *(e["name"] for e in add_ons(culprit, entries or ()) or ())]
     snap = getattr(ctx, "_autodebug_snapshot", None) or modops.snapshot(ctx)
-    st._quarantine(ctx, [culprit])
-    st._set_mods(ctx, [x for x in enabled if x != culprit])
+    st._quarantine(ctx, off)
+    st._set_mods(ctx, [x for x in enabled if x not in off])
     st._sync_active_plugins_after_isolation(ctx)
     before = _active_plugin_names(ctx)
     modops.repair_active_masters(ctx)
@@ -205,8 +214,8 @@ def quarantine(ctx, culprit, entries):
     dropped = [p for p in before if p.casefold() not in after]
     if dropped: print("[triage] active plugins removed by master safety net: " + ", ".join(dropped))
     cmd = restore_command(snap)
-    print(f"[triage] auto-disabled {culprit}; snapshot: {snap}; restore: {cmd}")
-    return {"status": "QUARANTINED", "mod": culprit, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
+    print(f"[triage] auto-disabled {', '.join(off)}; snapshot: {snap}; restore: {cmd}")
+    return {"status": "QUARANTINED", "mod": culprit, "mods": off, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
 def auto_quarantine_crash_dll(ctx, dx, entries=()):
     """Second fresh crash in one add-on's SKSE DLL: quarantine it (no baseline, ModOps, generator or depended-on mod); the next profile write keeps it off."""
     if not isinstance(dx, dict) or dx.get("stale") or getattr(ctx, "dry", False): return None
@@ -218,13 +227,13 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     base = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in modops.load_json(ctx.catalogue).get("stability_baseline", [])}
     own = next((e for e in rows if str(e.get("name", "")).casefold() == (low := culprit.casefold())), {})
     if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or own.get("kind") in ("generated", "translation") or (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file() or not can_quarantine(ctx, culprit, rows)[0]: return None
-    if any(low == str(t).casefold() for e in rows if e.get("enabled", True) for k in ("requires", "patch_for") for t in (e.get(k) or ())): return None
+    if (extra := add_ons(culprit, rows)) is None: return None
     digest = quarantine_digest(Path(ctx.mo2) / "mods" / culprit)
     strikes = data if isinstance(data := read_json_or(strikes_path := profile / "modops-crash-strikes.json", {}), dict) else {}
     skey = f"{culprit}:{digest}"
     write_json(strikes_path, {**strikes, skey: (count := int(strikes.get(skey) or 0) + 1)})
     if count < 2: return None
-    update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}))
+    update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(Path(ctx.mo2) / "mods" / e["name"]) for e in extra}))
     print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
     return culprit
 SECTION_RE, REGISTER_LABEL = re.compile(r"^([A-Z][A-Z ]+):\s*$"), re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")
