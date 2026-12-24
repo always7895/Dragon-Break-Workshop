@@ -33,7 +33,7 @@ from modops_stability import _installed_version, grass_apply_policy, GrassSafety
 from modops_textures import pgpatcher_purple_signature
 from modops_translate import FILL_MOD
 from modops_vfs_engine import _bsa_name
-import modops_autogen as autogen, modops_conflict_patch as cp, modops_done, modops_faceforward as faceforward, modops_fastpath as fastpath, modops_hostlock, modops_lod, modops_mcm, modops_newgame, modops_ngio, modops_rules, modops_translate as tr, modops_worldqa
+import modops_autogen as autogen, modops_conflict_patch as cp, modops_done, modops_faceforward as faceforward, modops_fastpath as fastpath, modops_hostlock, modops_lod, modops_mcm, modops_newgame, modops_ngio, modops_rules, modops_sort, modops_translate as tr, modops_worldqa
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = "1.7.104"
@@ -1940,7 +1940,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     entries = [*entries, *({"name": n, "kind": "generated"} for n in _registry_outputs(ctx) if n.casefold() not in {e["name"].casefold() for e in entries})]
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     if not (ctx.profile_dir / "settings.ini").exists(): write_text(ctx.profile_dir / "settings.ini", "[General]\nLocalSettings=true\nLocalSaves=true\n")
-    available = [n for n in sort_mods(entries, ctx.mo2) if (ctx.mo2 / "mods" / n).is_dir()]
+    available = [n for n in sort_mods(modops_sort.with_patches_above(ctx, entries), ctx.mo2) if (ctx.mo2 / "mods" / n).is_dir()]
     has_key = lambda k: k.casefold() in {n.casefold() for n in available}
     def ensure_mod(mod_name, *, front=False, pos=None):
         if not has_key(mod_name): available.insert(0 if front else len(available) if pos is None else pos, mod_name)
@@ -2000,6 +2000,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     disabled.update(vfs_off)
     if vfs_off or vfs_moves: print(f"[vfs-guard] auto-disabled {len(vfs_off)} incompatible UI/map mod(s), reordered {len(vfs_moves)} reskin(s)")
     if not getattr(ctx, "dry", False): write_json(ctx.profile_dir / "modops-vfs-guard.json", {"schema": "modops.vfs-guard.v1", "disabled": vfs_off, "reordered": vfs_moves})
+    if cht and not getattr(ctx, "dry", False): available = modops_sort.guard(ctx, available, disabled, snapshot=snapshot)
     kept = [*future_size_entries(ctx, load_json(ctx.catalogue)), *_kept_disabled_entries(ctx)] if ctx.catalogue.is_file() else []
     by_name = {e["name"].casefold(): e for e in [*kept, *entries]}
     row_of = lambda n: {**by_name.get(n.casefold(), {}), "name": n}
@@ -4539,6 +4540,9 @@ def go_gates(go):
     _req(not (gone := modops_saves.lost(ctx)), modops_saves._say(ctx, "lost", "、".join(gone[:3])))
     require_generator_ownership(ctx)
     require_valid_load_order(ctx)
+    write_json(ctx.profile_dir / "modops-order.json", {"schema": "modops.order.v1", "problems": (wrong := modops_sort.problems(ctx))})
+    print(f"[order] {len(wrong)} problem(s): translated copies carry the game data of their mod, patches win over the mod they are made for")
+    go.open += [_log_ret("[order] " + line, line) for line in wrong[:20]]
     go_refcount_report(ctx)
     cap = post_cht_capacity_gate(ctx, capacity, entries)
     try:
@@ -4791,7 +4795,7 @@ def _arc_modid(arc):
     meta = arc.with_name(arc.name + ".meta")
     return next((m[1] for m in (re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M), re.search(r" ([1-9]\d{1,6}) \S+ 20\d\d-\d\d-\d\dT", arc.name), re.match(r".+?-([1-9]\d{1,6})-v?\d", arc.name)) if m), None)
 def _prune_plan(ctx, entries, archives):
-    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
+    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), modops_sort.SOURCES.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
     all_cat = [*entries, *(future_size_entries(ctx, load_json(ctx.catalogue)) if ctx.catalogue.is_file() else ()), *_kept_disabled_entries(ctx)]
     keep.update({e["name"].casefold() for e in all_cat} | __import__("modops_saves").switched_off(ctx))
     for extra in filter(None, (*_registry_outputs(ctx), _configured_grass_output(ctx), SP_NAMES_MOD if getattr(ctx, "lang", "zh") != "en" and any((ctx.mo2 / "mods" / SP_NAMES_MOD).rglob("*.ini")) else None)): keep.add(extra.casefold())

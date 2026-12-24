@@ -1,5 +1,5 @@
 """Deterministic topological MO2 load ordering."""
-import collections, functools, heapq, itertools, json, os, re, struct, time, zlib
+import collections, functools, heapq, itertools, json, os, re, shutil, struct, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import read_json, read_json_or, write_json
@@ -398,14 +398,130 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         if not any(wins(f) in passed for f in files): move(n, base)
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
+# Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
+SOURCES, EXTS = "ModOps - CHT Sources", (".esp", ".esm", ".esl")
+TRANSLATION = re.compile(r"(?i)\b(?:cht|chinese)\b|中文|漢化")
+def _fields(kind, flags, body):
+    """[(tag, value)] of one record; raises when the sizes do not add up, as in a navmesh that lost six bytes."""
+    if flags & 0x40000: body = zlib.decompress(body[4:])
+    pos, big, out = 0, None, []
+    while pos < len(body):
+        tag, size = struct.unpack_from("<4sH", body, pos)
+        pos += 6
+        if big is not None: size, big = big, None
+        if tag == b"XXXX": big = struct.unpack_from("<I", body, pos)[0]
+        if pos + size > len(body) or sum(c < 32 for c in tag) > 1: raise ValueError(f"{kind.decode('latin-1')} record is broken")
+        out.append((tag, body[pos:pos + size]))
+        pos += size
+    return out
+def _records(path):
+    """(masters, the header flags that decide how it loads, {form: (type, flags, data)})"""
+    from modops_conflicts import read_tes4
+    with open(path, "rb") as f: head, data = read_tes4(f, os.path.getsize(path)), f.seek(0) or f.read()
+    pos, out = head["start"], {}
+    while pos < len(data):
+        kind, size, flags, form = struct.unpack_from("<4sIII", data, pos)
+        if kind != b"GRUP": out[form] = (kind, flags, data[pos + 24:pos + 24 + size])
+        pos += 24 if kind == b"GRUP" else 24 + size
+    return [m.casefold() for m in head["masters"]], head["flags"] & 0x201, out
+def _bare(vmad):  # script properties without their texts
+    from modops_translate import _vmad_spans
+    out, last = [], 0
+    for start, end, *_ in _vmad_spans(vmad, all_strings=True): out, last = [*out, vmad[last:start]], end
+    return b"".join([*out, vmad[last:]])
+def _damage(base, copy):
+    from modops_translate import _SUBS
+    (masters, flags, old), (masters2, flags2, new) = _records(base), _records(copy)
+    if masters != masters2 or flags != flags2: return "it belongs to another version (masters or header differ)"
+    if gone := len(old.keys() ^ new.keys()): return f"it belongs to another version ({gone} records only in one of them)"
+    for form, was in old.items():
+        if (now := new[form]) == was: continue
+        text, kind = _SUBS.get(was[0], frozenset()) | {b"FULL"}, was[0].decode("latin-1")
+        try: a, b = _fields(*was), _fields(*now)
+        except (ValueError, struct.error, zlib.error) as exc: return f"{kind} {form:08X}: {exc}"
+        if now[0] != was[0] or [t for t, _ in a] != [t for t, _ in b]: return f"{kind} {form:08X} has other fields"
+        for (tag, x), (_, y) in zip(a, b):
+            if x == y or tag in text or tag == b"VMAD" and _bare(x) == _bare(y): continue
+            if tag == b"CTDA" and len(x) == len(y) and {i for i, (p, q) in enumerate(zip(x, y)) if p != q} <= {1, 2, 3, 10, 11}: continue  # bytes the game does not read
+            return f"{kind} {form:08X}: {tag.decode('latin-1')} is no text and was changed"
+    return ""
+def damage(mo2, base, copy):
+    """What the copy changes besides texts, "" when nothing; kept until one of the two files changes."""
+    from modops_translate import _parsed
+    stats = [(str(p), (s := os.stat(p)).st_size, s.st_mtime_ns) for p in (base, copy)]
+    try: return _parsed(mo2, f"{copy}|{base}|truecopy", stats, lambda: _damage(base, copy))
+    except (OSError, ValueError, struct.error, zlib.error) as exc: return f"unreadable: {exc}"
+def _plugins(folder): return [p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.casefold() in EXTS] if folder.is_dir() else []
+def _chains(mo2, high_first):
+    out = collections.defaultdict(list)
+    for name in high_first:
+        if not name.startswith("ModOps - "):
+            for p in _plugins(Path(mo2) / "mods" / name): out[p.name.casefold()].append((name, p))
+    return out
+def _base(chain): return next((p for name, p in chain[1:] if not TRANSLATION.search(name)), None) if TRANSLATION.search(chain[0][0]) else None
+def unsafe(mo2, high_first):
+    """[(plugin file, mod, what is wrong)]: translated copies that win although the game data of the mod below differ."""
+    return [(chain[0][1], chain[0][0], why) for _, chain in sorted(_chains(mo2, high_first).items()) if len(chain) > 1 and (base := _base(chain)) and (why := damage(mo2, base, chain[0][1]))]
+def guard(ctx, high_first, off=(), *, snapshot=None):
+    """Such copies leave the game: only their texts are read from then on, out of a mod below all others. -> the list with that mod at the bottom."""
+    folder, names = Path(ctx.mo2) / "mods" / SOURCES, [n for n in high_first if n != SOURCES]
+    live, rows = [n for n in names if n not in off], []
+    while found := unsafe(ctx.mo2, live):
+        if snapshot: snapshot(ctx, mod_files=[p for p, _, _ in found])
+        for p, name, why in found:
+            folder.mkdir(exist_ok=True)
+            if not (kept := folder / p.name).exists(): shutil.copy2(p, kept)
+            p.replace(next(q for n in range(99) if not (q := p.with_name(p.name + ".mohidden" + f".{n}" * (n > 0))).exists()))
+            rows.append({"plugin": p.name, "mod": name, "why": why})
+            print(f"[cht] {p.name} from {name} no longer wins ({why}); its texts are still used")
+    if not folder.is_dir(): return names
+    known = _chains(ctx.mo2, live)
+    for p in [*_plugins(folder), *folder.glob("*.mohidden")]:  # without the mod itself the copy would be the plugin
+        plain = p.name.removesuffix(".mohidden")
+        if (wanted := plain if plain.casefold() in known else plain + ".mohidden") != p.name: p.replace(p.with_name(wanted))
+    if rows: write_json(Path(ctx.profile_dir) / "modops-truecopy.json", {"schema": "modops.truecopy.v1", "moved": rows})
+    return [*names, SOURCES]
+def patch_edges(mo2, names):
+    """{mod: the mods it is made for}: its plugin needs theirs and both bring the same file. Scripts and menus stay out: many mods carry old copies of SkyUI's."""
+    from modops_conflicts import read_tes4
+    root, owner, needs = Path(mo2) / "mods", {}, {}
+    for n in names:
+        if n.startswith("ModOps - ") or TRANSLATION.search(n): continue
+        for p in _plugins(root / n):
+            owner.setdefault(p.name.casefold(), set()).add(n)
+            try:
+                with open(p, "rb") as f: needs.setdefault(n, set()).update(m.casefold() for m in read_tes4(f, p.stat().st_size)["masters"])
+            except (OSError, ValueError, struct.error): continue
+    trees, out = {}, {}
+    def files(n):
+        if n not in trees: trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f)) for top in ("meshes", "textures", "sound") for d, _, fs in os.walk(root / n / top) for f in fs}
+        return trees[n]
+    for n, masters in needs.items():
+        for other in set().union(*(owner.get(m, ()) for m in masters)) - {n}:
+            if needs.get(other, set()) & {p for p, o in owner.items() if n in o}: continue  # they need each other
+            if files(n).keys() & files(other).keys(): out.setdefault(n, []).append(other)
+    return {n: sorted(v) for n, v in out.items()}
+def with_patches_above(ctx, entries):
+    """The entries, each patch after the mods it is made for."""
+    names = [e["name"] for e in entries]
+    key = [(n, os.stat(p).st_mtime_ns if (p := Path(ctx.mo2) / "mods" / n).is_dir() else 0) for n in names]
+    if (known := getattr(ctx, "_patch_edges", None)) is None or known[0] != key: known = ctx._patch_edges = (key, patch_edges(ctx.mo2, names))
+    return [{**e, "after": [*(e.get("after") or ()), *known[1][e["name"]]]} if e["name"] in known[1] else e for e in entries]
+def problems(ctx):
+    """What is wrong with the order MO2 has now: one line per file or pair."""
+    from modops_vfs_engine import ordered_mods
+    high = [*reversed(ordered_mods(ctx.profile_dir))]
+    place = {n: i for i, n in enumerate(high)}
+    return [*(f"{p.name}：{name} 的中文版蓋過原模組，但遊戲資料不同（{why}）" for p, name, why in unsafe(ctx.mo2, high)),
+            *(f"{patch} 應該蓋過 {base}" for patch, bases in patch_edges(ctx.mo2, high).items() for base in bases if place[patch] > place[base])]
 def repair_lowest_priority(names):
     items = list(names)
-    return sorted(items, key=lambda n: n.casefold() == REPAIR_MOD.casefold())
+    return sorted(items, key=lambda n: (n.casefold() == REPAIR_MOD.casefold(), n == SOURCES))
 LABELS = read_json(Path(__file__).resolve().parents[1] / "config" / "mo2-labels.json")
 KINDS = {k: (i, k) for i, t in enumerate(LABELS["themes"]) for k in t["kinds"]}
 def theme(entry):
     """(number in LABELS["themes"], kind or ""); what the toolkit makes itself is one theme, except the repair mod that must lose to everything."""
-    made = _UI_PINNED.match(entry["name"]) and entry["name"] != REPAIR_MOD and not entry.get("modid")
+    made = _UI_PINNED.match(entry["name"]) and entry["name"] not in (REPAIR_MOD, SOURCES) and not entry.get("modid")
     cat = "Generated" if made else entry_category(entry)
     return KINDS.get(entry.get("subtype") if cat not in ("Generated", "Translation") else None) or (next(i for i, t in enumerate(LABELS["themes"]) if cat in t["from"]), "")
 def label(place, lang): return (row["kinds"][place[1]] if place[1] else row)[lang] if (row := LABELS["themes"][place[0]]) else ""
