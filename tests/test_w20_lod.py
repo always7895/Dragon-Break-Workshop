@@ -159,8 +159,9 @@ class Chain(FakeLod, unittest.TestCase):
         ini = self.ctx.tools / "dyndolod-standalone/Edit Scripts/DynDOLOD/DynDOLOD_SSE.ini"
         with mock.patch("modops_hardware.pc_facts", return_value={"gpu": {"vram_bytes": 32 << 30}, "ram_gib": 189}), mock.patch("modops_stability._tune_snapshot"):
             cells(1)
+            last = put(ini.parent / "Presets/DynDOLOD_SSE_Default.ini", "[DynDOLOD]\nTamriel=1\n")  # a tick on a world it remembers as ticked would take it away
             self.assertEqual((["TexGen", "xLODGenx64", "DynDOLOD"], True, True), (self.lod()[1], "DynDOLOD-Grass-Mode = 2" in control.read_text(), "Wizard = 0" in ini.read_text()))
-            self.assertEqual([], self.lod()[1])
+            self.assertEqual(([], False), (self.lod()[1], last.exists()))
             cells(2)
             self.assertEqual(["DynDOLOD"], self.lod()[1])
             cells(3)

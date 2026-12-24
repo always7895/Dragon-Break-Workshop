@@ -703,8 +703,8 @@ namespace DragonBreak {
             File.WriteAllText(due, "{\"action\":\"TOUR\",\"reason\":\"TOUR\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => !first.Running, "tour ends");
             Check(first.Current.Tool == "tour" && Text(first.Current.LogPath).Contains("tour --profile ModOps-Main") && !File.Exists(request) && logs() == 1, "TOUR starts the world tour, not a go");
             playing = true; first.Poll(); first.Poll();
-            Until(() => File.Exists(Path.Combine(temp, "play.txt")), "play guard");
-            Check(File.ReadAllText(Path.Combine(temp, "play.txt")) == "x" && !File.Exists(request) && !first.Running, "a game outside go frees the GPU once and starts nothing");
+            Until(() => { try { return File.ReadAllText(Path.Combine(temp, "play.txt")) == "x"; } catch (IOException) { return false; } }, "play guard"); // the child may still be writing it
+            Check(!File.Exists(request) && !first.Running, "a game outside go frees the GPU once and starts nothing");
             playing = false; first.Poll(); Check(first.Said.Reason == "PLAYED" && first.Notice == "已備份" && !first.Running, "after playing: saves are backed up and it is said");
             File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Check(!File.Exists(renewed), "no own update while someone uses the PC");
             away = 900; next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => File.Exists(renewed), "own update"); for (int i = 0; i < 3; i++) { Thread.Sleep(300); next.SetValue(first, DateTime.MinValue); first.Poll(); }

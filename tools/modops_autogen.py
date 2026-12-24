@@ -454,7 +454,9 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
                     shutil.rmtree(cache, ignore_errors=True)
             except OSError as exc: print(f"[lod] WARNING: DynDOLOD cache not cleared: {exc}")
             if key == "xlodgen": write_terrain_options()
-            if key == "dyndolod" and grass: tool.update(setup_steps=[dict(MODULE_SELECTION)], start_steps=[], grass={"preset": preset, **grass})
+            if key == "dyndolod" and grass:  # it remembers the worlds of its last run, and a tick set twice is none: it opens with an empty list again
+                (Path(tool["exe"]).parent / "Edit Scripts/DynDOLOD/Presets/DynDOLOD_SSE_Default.ini").unlink(missing_ok=True)
+                tool.update(setup_steps=[dict(MODULE_SELECTION)], start_steps=[], grass={"preset": preset, **grass})
             with LodOutputsHidden(ctx.profile_dir, [*hidden_outputs([t for t in built if t["key"] not in {**skipped, **results}]), *later], dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
                 try:
