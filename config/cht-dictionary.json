@@ -1,6 +1,4 @@
 {
-  "schema": "modops.cht-dictionary.v1",
-  "notes": "Hand entries: exact English text -> Traditional Chinese. They win over entries harvested from the profile. Keep the same placeholders (<Alias=...>, %s, $KEY, {0}) in both.",
   "entries": {
     "\n  ... and {} more": "\n  ... 以及另外 {} 個",
     "\nSome test files modified - restore recommended to clean up": "\n部分測試檔案已被修改，建議還原以清理",
@@ -10788,6 +10786,8 @@
     "Enable Creator": "啟用建立器",
     "Enable Developer Mode": "啟用開發人員模式",
     "Enable Developer Mode to list the active shaders.": "啟用開發者模式以列出活躍的著色器。",
+    "Enable DirectionalPA(PA Hotkey)": "方向強力攻擊（熱鍵）",
+    "Enable DirectionalPA(Vanilla Mode)": "方向強力攻擊（原版）",
     "Enable Disk Cache": "啟用磁碟快取",
     "Enable Effects 11": "啟用 Effects 11",
     "Enable Equipping": "啟用裝備",
@@ -14531,6 +14531,7 @@
     "Hostler Service": "馬夫服務",
     "Hot Blood": "熱血",
     "Hot stuff over here and I have your back.": "我這個熱血分子在這裡，會掩護你。",
+    "HotKey: CombAttack(3rd)": "連段攻擊（第三人稱）",
     "Hoth seems like a barrel of laughs.": "霍斯看起來真是個開心果。",
     "Hoth's really quite the trooper.": "霍斯真的是個十足的老兵。",
     "Hotkey": "快速鍵",
@@ -32937,5 +32938,7 @@
     "點蠟燭不算什麼。讓我给你看看真正的火焰魔法。（火焰）": "點蠟燭不算什麼。讓我給你看看真正的火焰魔法。（火焰）",
     "龙吼风格": "龍吼風格",
     "龙吼风格 (大家)": "龍吼風格 (大家)"
-  }
+  },
+  "notes": "Hand entries: exact English text -> Traditional Chinese. They win over entries harvested from the profile. Keep the same placeholders (<Alias=...>, %s, $KEY, {0}) in both.",
+  "schema": "modops.cht-dictionary.v1"
 }
