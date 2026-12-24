@@ -13,7 +13,7 @@
   "tween": "Skyrim Tab (tween) menu: the four direction labels around the light cone (skills, items, magic, map/quests)",
   "wait": "Skyrim wait menu: the question how long to wait, with an hours slider",
   "dialogue": "Skyrim dialogue menu: a person in view with a list of topics or the subtitle of the spoken line",
-  "crafting": "Skyrim crafting menu (cooking, smithing or tanning) with a list of recipes and the needed ingredients",
+  "crafting": "Skyrim crafting or tempering menu (grindstone, workbench, forge, cooking or tanning) showing items or recipes to craft or improve",
   "play": "Skyrim during normal play, without a menu"
  },
  "OTHER_CHOICES": {
