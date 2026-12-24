@@ -78,10 +78,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ask("combat_engage")
             with pause(): reply, _ = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True), FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
             if spawn_ready(reply, far) or (allow_dead and reply.get("dummy_dead") is True): return reply
-            if reply.get("dummy_dead") is True and not allow_dead:
-                heal(fresh=True)
-                continue
-            if reply.get("dummy_ai_held") is not True: break
+            if reply.get("dummy_ai_held") is not True and reply.get("dummy_dead") is not True: break
+            if not allow_dead: heal(fresh=True)
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
     def heal(fresh=False):
         if not fresh and ask("combat_heal", must_ok=False).get("ok") is True: return
