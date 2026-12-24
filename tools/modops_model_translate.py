@@ -327,7 +327,7 @@ def _bounded_batches(rows):
 def _mod_todo(sc, known, index, *, include_kept_source=False, english_words=()):
     mods, desc = defaultdict(list), tr.desc_ini_report(getattr(sc, "winners", None) or {}, limit=None)["samples"]  # English *_DESC.ini rows join the model todo
     for g in [*sc.gaps, *({"class": "EN", "text": r["text"], "mod": r["mod"], "surface": "desc_ini", "record": "DESC", "subrecord": "INI", "plugin": r["file"]} for r in desc)]:
-        if isinstance(g, dict) and g.get("class") in ("EN", "CHS") and isinstance(g.get("text"), str): mods[g["mod"]].append(g)
+        if isinstance(g, dict) and g.get("class") in ("EN", "CHS") and isinstance(text := g.get("text"), str): mods[g["mod"]].append(g if (rep := tr.repair_mojibake_text(text)) == text or tr.is_mojibake_text(rep) else {**g, "text": rep})  # the fill looks for the repaired words
     res, seen = [], set(known)
     for mod, gaps in sorted(mods.items(), key=lambda kv: kv[0].casefold()):
         place = {g["text"]: i for i, g in reversed(list(enumerate(gaps)))}  # file order: the lines of one conversation share a batch

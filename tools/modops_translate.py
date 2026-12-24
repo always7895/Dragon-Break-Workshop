@@ -385,8 +385,10 @@ def _moji_char(ch, after_lower, before_lower=False, before_end=False, after_i=Fa
                     (before_end and (((after_lower or after_i) and (c2 in (b"d", b"s") or (c2 == b"m" and after_i) or (c2 == b"t" and prev_n))) or (after_i and c2 == b"M") or (all_caps_prev and (c2 in (b"D", b"S") or (c2 == b"T" and prev_n)))))
                     or (next_u and next_u.isascii() and (all_caps_prev or after_i) and (c2 + next_u.encode("ascii")) in (b"LL", b"RE", b"VE"))))): return raw.decode("cp1252").translate(_ASCII_PUNCT)
     return None
+_STRAY = re.compile(r"(?<=[A-Za-z])\ufffd(?=['’][A-Za-z])")  # "You\x81'd": the rest of a lost apostrophe beside the one put in for it
 def repair_mojibake_text(text):
     if not isinstance(text, str) or not text or text.isascii() or len(text.encode("ascii", "ignore")) < 0.7 * len(text): return text  # encode keeps exactly the ASCII characters
+    text = _STRAY.sub("", text)
     hits, n = [], len(text)
     for m in _MOJI_CJK.finditer(text):
         prev, ch, at = m.group(1), m.group(2), m.start(2)

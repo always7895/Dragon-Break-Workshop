@@ -21,6 +21,41 @@ class Small(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_a_picture_that_waited_in_the_queue_is_asked_for_again_after_the_others(self):
+        import concurrent.futures as cf, modops_worldqa as wq
+        clock, asked = [0.0], []
+        class Job:
+            def __init__(self, name, ready): self.name, self.ready, self.cancelled = name, ready, False
+            def cancel(self): self.cancelled = True
+            def result(self, timeout):
+                asked.append(self.name)
+                clock[0] += min(timeout, max(0.0, self.ready - clock[0]))
+                if clock[0] < self.ready: raise cf.TimeoutError
+                return {"status": "PASS"}
+        jobs = {"book": Job("book", 70), "map": Job("map", 55), "never": Job("never", 1e9), "done": {"status": "PASS"}}
+        out = wq.settle_vision_jobs(jobs, 1000, clock=lambda: clock[0], cap_s=50)
+        self.assertEqual((list(jobs), ["PASS", "PASS", "UNVERIFIED", "PASS"]), (list(out), [v["status"] for v in out.values()]))
+        self.assertEqual((["book", "map", "never", "book", "never"], "JUDGE_TimeoutError:never", [False, False, True]), (asked, out["never"]["reason"], [j.cancelled for j in list(jobs.values())[:3]]))
+        clock[0] = 990.0
+        self.assertEqual("JUDGE_NATIVE_SESSION_DEADLINE:x", wq.settle_vision_jobs({"x": Job("x", 2000)}, 1000, clock=lambda: clock[0], cap_s=50)["x"]["reason"])
+    def test_a_console_held_back_behind_the_game_leaves_the_focus_to_the_taskbar(self):
+        from unittest import mock
+        import modops_worldqa as wq
+        for by_itself, taskbar_works in ((True, True), (False, True), (False, False)):
+            front = [8 if by_itself else 7]
+            user = mock.Mock(SetForegroundWindow=lambda hwnd: front.__setitem__(0, 8) if taskbar_works else None)
+            st = mock.Mock(_window_pid=lambda hwnd: hwnd, _foreground_hwnd=lambda: front[0], _u32=lambda: user)
+            with self.subTest(by_itself=by_itself, taskbar_works=taskbar_works), mock.patch.object(wq.subprocess, "Popen") as console:
+                self.assertEqual((taskbar_works, True, not by_itself), (wq.console_front(st, 7, sleep=lambda s: None), console.called, user.FindWindowW.called))
+    def test_a_lost_byte_beside_an_apostrophe_is_dropped_and_the_repaired_words_are_translated(self):
+        import modops_model_translate as mt, modops_translate as tr
+        from types import SimpleNamespace
+        broken, words, cht = "You\ufffd'd think Whiterun is safe, friend.", "You'd think Whiterun is safe, friend.", "你會以為白漫城很安全，朋友。"
+        for text, fixed in ((broken, words), ("a\ufffdb", "a\ufffdb"), ("\ufffd'quoted'", "\ufffd'quoted'"), (words, words)): self.assertEqual(fixed, tr.repair_mojibake_text(text))
+        self.assertEqual((cht, None), (tr._translation_for(broken, {words: cht}, "plugin"), tr._translation_for("Lost\ufffdword", {words: cht}, "plugin")))
+        gap = lambda text: {"class": "EN", "text": text, "mod": "M", "surface": "mcm_config", "plugin": "a.json", "record": "-", "subrecord": "json", "n": -1, "formid": "x", "corrupted_source": "\ufffd" in text}
+        asked = lambda *texts: [r["en"] for r in mt._mod_todo(SimpleNamespace(gaps=[gap(t) for t in texts], parsed=[], winners={}), known={}, index=None)]
+        self.assertEqual(([words], [words]), (asked(broken), asked(broken, words)))  # asked once, in words a model can read
     def test_fnis_scan_of_a_patched_folder(self):
         mod, character = self.root / "Parkour", Path("meshes/actors/character")
         for part in ("animations", "_1stperson/animations"): put(mod / character / part / "SkyParkour" / "a.hkx")

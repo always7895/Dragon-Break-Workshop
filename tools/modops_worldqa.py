@@ -2206,17 +2206,19 @@ def native_session_end(lines, launched):
                     if found.group(1) == "QA_CLOCK_POSTER_STARTED": break
     return base + NATIVE_SESSION_S
 def settle_vision_jobs(jobs, deadline, *, clock=time.time, cap_s=VISION_RESULT_TIMEOUT_S):
-    out = {}
-    for what, job in jobs.items():
-        if isinstance(job, dict):
-            out[what] = job
-            continue
-        rem = deadline - clock()
-        try: out[what] = job.result(timeout=max(0.0, min(cap_s, rem)))
-        except TimeoutError:
-            job.cancel()
-            out[what] = _unverified(("JUDGE_NATIVE_SESSION_DEADLINE:" if rem <= cap_s else "JUDGE_TimeoutError:") + what)
-        except Exception as exc: out[what] = _unverified(f"JUDGE_{type(exc).__name__}:{what}")
+    out, late = dict.fromkeys(jobs), []
+    for last, row in ((False, list(jobs.items())), (True, late)):  # who still waits in the queue is asked again once the others are through
+        for what, job in row:
+            if isinstance(job, dict):
+                out[what] = job
+                continue
+            rem = deadline - clock()
+            try: out[what] = job.result(timeout=max(0.0, min(cap_s, rem)))
+            except TimeoutError:
+                if not last: late.append((what, job))
+                else: job.cancel()
+                out[what] = _unverified(("JUDGE_NATIVE_SESSION_DEADLINE:" if rem <= cap_s else "JUDGE_TimeoutError:") + what)
+            except Exception as exc: out[what] = _unverified(f"JUDGE_{type(exc).__name__}:{what}")
     return out
 def coc_command_time(ctx, since): return next((c["at"] for c in reversed(coc_command_rows(ctx, since)) if c["at"] is not None), None)
 def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_coc_second=False, allow_pending_followup=False):
@@ -3682,9 +3684,15 @@ def freeze_culprit(ctx, freeze):
     named = {(dll, owners[dll]) for row in (freeze or {}).get("recent_logs") or () if re.search(r"(?i)\[(?:e|error|critical|fatal)\]", str(row.get("last_line"))) and (dll := Path(row["name"]).stem.casefold() + ".dll") in owners}
     return named.pop() if len(named) == 1 else None
 def console_front(st, pid, sleep=time.sleep):
-    """A console window opens over the game and takes the focus for a second, as the one of a scheduled task does."""
+    """A console window opens over the game and takes the focus for a second, as the one of a scheduled task does. Windows may hold it back behind the game: then the taskbar gets the focus."""
     subprocess.Popen(["cmd", "/c", "ping -n 2 127.0.0.1 >nul"], creationflags=subprocess.CREATE_NEW_CONSOLE)
-    return any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.1) for _ in range(30))
+    away = lambda: any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.1) for _ in range(15))
+    if away(): return True
+    st.require_desktop_lease("focus_test")
+    u = st._u32()
+    for flags in (0, 2): u.keybd_event(0x12, 0, flags, 0)  # a tap on Alt lets this process change the front window
+    u.SetForegroundWindow(u.FindWindowW("Shell_TrayWnd", None))
+    return away()
 def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=console_front, sleep=time.sleep):
     """Another window takes the focus and gives it back: a frame generation mod once never showed a picture again after half a second."""
     moved = 0
