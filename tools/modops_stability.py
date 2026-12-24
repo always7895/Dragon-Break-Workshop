@@ -1648,6 +1648,11 @@ def _process_cpu_seconds(pid):
         finally: k32.CloseHandle(handle)
     except Exception: return None
 FOCUS_UNSAFE_EXES = frozenset({"consent.exe", "logonui.exe", "winlogon.exe", "lockapp.exe", "taskmgr.exe", "systemsettings.exe", "shellexperiencehost.exe", "searchhost.exe", "textinputhost.exe", "smartscreen.exe", "explorer.exe", "dwm.exe", "credentialuibroker.exe", "applicationframehost.exe",})
+def _unsafe_fg(i, pid, exes=FOCUS_UNSAFE_EXES):
+    if not (i and i.get("hwnd") and i.get("exe") and i.get("class")) or i.get("pid") == pid or i["class"] == "#32770": return True
+    e = i["exe"].casefold()
+    return e in exes and not (e == "shellexperiencehost.exe" and i["class"] == "Windows.UI.Core.CoreWindow"
+                              and (i.get("title") or "").casefold() in ("new notification", "新通知"))
 def _window_pid(hwnd):
     if os.name != "nt" or not hwnd: return None
     owner = DWORD()
@@ -1789,7 +1794,7 @@ class FocusRecovery:
             return {"back": True, "failure": None, "event": self._record(event)}
         age = ((uptime - tick0) & 0xffffffff if uptime is not None and tick0 is not None else None)
         owner = bool(owner_input_at_loss or age is None or (age <= 2000 and tick0 != injected_tick))
-        unsafe = not target or not foreign.get("hwnd") or not foreign.get("pid") or foreign.get("pid") == self.pid or not foreign.get("exe") or not foreign.get("class") or foreign.get("class") == "#32770" or foreign["exe"].casefold() in FOCUS_UNSAFE_EXES
+        unsafe = not target or not foreign.get("pid") or _unsafe_fg(foreign, self.pid)
         if (rapidly_lost := self._recovered_at is not None and 0 <= now - self._recovered_at < 2.0): self.disabled = True
         over_limit = len(self.events) >= self.MAX_VERIFY_INCIDENTS
         can_fix = not (unsafe or owner or self.disabled or over_limit)

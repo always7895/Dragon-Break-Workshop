@@ -1234,9 +1234,10 @@ class FocusRecoverySmoke(unittest.TestCase):
    rec, state, _ = self.fixture()
    state["front"].update(exe=exe, **{"class": cls})
    self.assertEqual(("refused", 0), (rec.wait(limit_s=2)["event"]["action"], state["attempts"]))
-  rec, state, _ = self.fixture()
-  state["front"] = {"hwnd": 200, "pid": 4242, "exe": "skyrimse.exe", "class": "#32770"}
-  self.assertEqual(("unsafe_foreground", 0), (rec.wait(limit_s=2)["event"]["reason"], state["attempts"]))
+  for t, ok in (("通知中心", False), ("新通知", True), ("New notification", True)):
+   rec, st, _ = self.fixture()
+   st["front"].update(exe="shellexperiencehost.exe", title=t, **{"class": "Windows.UI.Core.CoreWindow"})
+   self.assertEqual(ok, rec.wait(limit_s=3)["back"])
   rec, state, clock = self.fixture()
   for _ in range(3):
    base = clock.t

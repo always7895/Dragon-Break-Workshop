@@ -1,19 +1,14 @@
 """Bounded foreground recovery for VERIFY UI and action QA."""
 import time
-MAX_TRIES = 3
-MAX_EVENTS = 20
-OWNER_INPUT_WINDOW_MS = 1500
-SETTLE_S = 1.5
-POLL_S = 0.1
+from modops_stability import _unsafe_fg
+MAX_TRIES, MAX_EVENTS, OWNER_INPUT_WINDOW_MS, SETTLE_S, POLL_S = 3, 20, 1500, 1.5, 0.1
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, sleep=time.sleep):
     ledger = events if events is not None else []
-    def is_front():
-        hwnd = stability._skyrim_hwnd(pid)
-        return bool(hwnd and stability._foreground_hwnd() == hwnd)
+    def is_front(): return bool((h := stability._skyrim_hwnd(pid)) and stability._foreground_hwnd() == h)
     def owner_typing():
         try: last, now = stability._last_input_tick(), stability._tick_ms()
         except Exception: return True
-        if last is None or now is None: return True
+        if None in (last, now): return True
         return ((now - last) & 0xFFFFFFFF) <= OWNER_INPUT_WINDOW_MS and last != getattr(sender, "_last_injected_tick", None)
     def refocus():
         if is_front(): return True
@@ -25,9 +20,8 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
         except Exception as exc: event["thief_owner"] = {"error": type(exc).__name__}
         ledger.append(event)
         del ledger[:-MAX_EVENTS]
-        unsafe = (not thief.get("hwnd") or not thief.get("exe") or not thief.get("class") or thief.get("class") == "#32770" or thief.get("pid") == pid or thief["exe"].casefold() in getattr(stability, "FOCUS_UNSAFE_EXES", ()))
-        if unsafe or owner_typing():
-            event["reason"] = "unsafe_foreground" if unsafe else "owner_input"
+        if (u := _unsafe_fg(thief, pid, getattr(stability, "FOCUS_UNSAFE_EXES", ()))) or owner_typing():
+            event["reason"] = "unsafe_foreground" if u else "owner_input"
             return False
         for attempt in range(1, tries + 1):
             event["tries"] = attempt
@@ -53,9 +47,9 @@ class RefocusSender:
     def guard(self):
         try: return self._sender.guard()
         except Exception as exc:
-            if type(exc).__name__ != "ForegroundLost" or self._refocus is None or not self._refocus(): raise
+            if type(exc).__name__ != "ForegroundLost" or not (self._refocus and self._refocus()): raise
             return self._sender.guard()
-    def regain_focus(self): return bool(self._refocus is not None and self._refocus())
+    def regain_focus(self): return bool(self._refocus and self._refocus())
     def __getattr__(self, name):
         attr = getattr(self._sender, name)
         if name == "guard" or name.startswith("_") or not callable(attr): return attr
