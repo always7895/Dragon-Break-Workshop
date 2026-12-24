@@ -481,9 +481,9 @@
    "new_game": "testing a new game"
   },
   "ai": {
-   "SIGNED_OUT": "{0} needs a new sign-in: open {0} and sign in once. Until then new text stays as it is.",
-   "QUOTA_EXHAUSTED": "The quota of {0} is used up. Translation continues by itself when it returns; until then new text stays as it is.",
-   "PAID": "Paid API used: {} calls in this run."
+   "SIGNED_OUT": " {0} needs a new sign-in: open {0} and sign in once. Until then new text stays as it is.",
+   "QUOTA_EXHAUSTED": " The quota of {0} is used up. Translation continues by itself when it returns; until then new text stays as it is.",
+   "PAID": " Paid API used: {} calls in this run."
   },
   "checks": {
    "game_version": [

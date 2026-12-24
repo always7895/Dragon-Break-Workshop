@@ -144,6 +144,8 @@ class Tour(FakeMO2, unittest.TestCase):
                                         "objects": [], "suspects": [["unloaded", ["1", by, by, "alphatest.nif"]]]}}, "tried": {}, "redo": []}
             t.finish(self.ctx, rec, [stop], inst, lambda *_a: said("clean"))
             self.assertEqual(want, rec["stops"]["riften"]["missing"])
+        inst.plugins["cht.esp"] = ("ModOps - CHT Fill", Path("cht.esp"))
+        self.assertEqual([], t.attribute({"facts": {"cell_winner": "cht.esp"}, "suspects": []}, "bad_light", inst))
     def test_a_refused_command_or_a_lost_picture_is_never_clean(self):
         for spoil in ({"refuse": "tour (fw|set|player|release)|camera_"}, {"blind": "-1$"}):
             (self.ctx.profile_dir / t.RECEIPT).unlink(missing_ok=True)

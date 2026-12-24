@@ -93,7 +93,7 @@ class Install:
             if world and not at or not world and size < LIMITS["min_interior_bytes"] or not re.fullmatch(r"\w{1,60}", edid): continue
             yield {"id": f"{plugin}:{fid:06x}", "zh": f"{self.owner(plugin)}：{edid}", "cell": f"{plugin}:{fid:06X}",
                 "go": f"cow {edid} {at[0]} {at[1]}" if world else f"coc {edid}", "out": bool(world), "sky": False}
-def fingerprint(stop, row, install): return sha256_json([{k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in row.get("files", ())], list(install.records(_key(stop["cell"])))])
+def fingerprint(stop, row, install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in row.get("files", ())], list(install.records(_key(stop["cell"])))])
 def plan(receipt, install):
     """The stops of the next tour: never seen, unfinished or changed since; places first, the race menu last."""
     kinds = [[*CFG["places"], *install.added()], CFG["states"], CFG["menus"]]
@@ -212,7 +212,10 @@ def attribute(row, defect, install):
     """The mods that own what stands at that spot, the best evidence first; the game's own files are nobody's fault."""
     if "{}" not in DEFECTS[defect]["fix"]: return []  # what stands nearby says nothing about words, layout or movement
     if defect == "missing_file": votes = [install.owner(by) for _, by in row["missing"]]
-    elif defect in ("ground_hole", "floating_or_buried", "flicker", "bad_light"): votes = [install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and defect[0] == "f"] + [install.owner(row["facts"]["cell_winner"])]
+    elif defect in ("ground_hole", "floating_or_buried", "flicker", "bad_light"):
+        votes = [m for m in ([install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and defect[0] == "f"]
+                             + [install.owner(row["facts"]["cell_winner"])])
+                 if m and not m.startswith(("ModOps - ", "DynDOLOD Output", "TexGen Output", "xLODGen"))]
     else: votes = [(install.file(n) or (None,))[0] for n in row["files"]]
     return [m for m, _ in Counter(m for m in votes if m and m != "<game>").most_common(3)]
 def _homes(ctx, tool):

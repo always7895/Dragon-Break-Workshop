@@ -37,9 +37,10 @@ def current(ctx, entries, *, requires_install):
             print("[tool] fast path RAN (" + (modops_rules.changed(before["files"], now["files"]) or "selection or mod folders changed") + ")")
             return False
         if new := sorted(k for k, v in now.get("choices", {}).items() if None not in (v, was := (before.get("choices") or {}).get(k)) and v != was): return bool(print("[tool] fast path RAN (changed: " + ", ".join(new) + ")"))
-        if any(requires_install(ctx, e) for e in entries): return False
         from modops_overwrite import pending
-        return not pending(ctx, entries)
+        why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if pending(ctx, entries)
+               else "tour repair" if (Path(ctx.profile_dir) / "modops-tour.json").is_file() and __import__("modops_tour").repairs_pending(ctx) else "")
+        return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
     except (OSError, ValueError, TypeError, KeyError, AttributeError): return False
 def untested(ctx):
     """"" when the last complete QA passed on exactly this install with this QA code, else what differs."""

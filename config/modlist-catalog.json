@@ -40,7 +40,7 @@
    ],
    "light": false,
    "category": "6 NPC and creature appearance, AI, behaviour",
-   "tier": 3000,
+   "tier": 2500,
    "priority": 0,
    "requires": [],
    "patch_for": []
@@ -1622,7 +1622,7 @@
    "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
    "purpose_zh": "為 17 種武器加入艾爾登法環風格的雙持動作",
    "why": "Adds Elden Ring-style dual wield movesets for 17 weapon types",
-   "tier": 2500,
+   "tier": 2000,
    "priority": 170,
    "requires": [],
    "patch_for": []
@@ -1712,7 +1712,7 @@
    "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
    "purpose_zh": "替換玩家下馬時的動作",
    "why": "Replaces the horse dismounting animation",
-   "tier": 2000,
+   "tier": 1500,
    "priority": 178,
    "requires": [],
    "patch_for": []
@@ -3380,7 +3380,7 @@
    "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
    "purpose_zh": "角色喝醉或用藥後會出現醉態動作，支援多款需求模組",
    "why": "Shows visibly drunk animations when intoxicated, supporting various needs mods",
-   "tier": 1500,
+   "tier": 1000,
    "priority": 345,
    "requires": [],
    "patch_for": []
@@ -8634,7 +8634,8 @@
    "preferred_source": "non_nexus_preferred",
    "auto_download": true,
    "name": "HelmetOverlaysNG",
-   "enabled": true,
+   "enabled": false,
+   "exclude_reason": "Crashed in XAudio2_7.dll during live verification (HelmetOverlaysNG.dll LowPass.cpp:84)",
    "plugins": [],
    "plugins_unscanned": true,
    "category": "1 Fixes, engine and SKSE frameworks",

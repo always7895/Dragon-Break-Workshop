@@ -223,7 +223,14 @@ class Small(unittest.TestCase):
                   mock.patch.object(st, "wapi")):
                 return st._foreground_skyrim(42, user32=u32, allow_alt=True), u32.keybd_event.call_count
         self.assertEqual(((True, None), 0), run_case([200, 200, 200, 200, 100]))
-        self.assertEqual(((True, None), 2), run_case([200, 200, 200, 0, 0, 0]))
+        self.assertEqual(((True, None), 2), run_case([200, 200, 200, None, None, None]))
         self.assertEqual(((False, "foreground/input changed; refusing Alt fallback"), 0), run_case([200, 200, 200, 300, 300, 300]))
+
+    def test_merge_ui_results_replaces_retried_check_row(self):
+        import modops_uiqa as uiqa
+        a = {"status": "UNVERIFIED", "phase": "menus", "checks": [{"name": "crafting", "status": "FAIL"}, {"name": "inventory", "status": "PASS"}]}
+        b = {"status": "PASS", "phase": "mcm", "checks": [{"name": "crafting", "status": "PASS"}, {"name": "mcm_page", "status": "PASS"}]}
+        merged = uiqa.merge_ui_results(a, b)
+        self.assertEqual([("inventory", "PASS"), ("crafting", "PASS"), ("mcm_page", "PASS")], [(c["name"], c["status"]) for c in merged["checks"]])
 
 if __name__ == "__main__": unittest.main()

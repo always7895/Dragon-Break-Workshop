@@ -42,7 +42,7 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((["audit", "audit"], 2, False), (calls, inv.call_count, (self.ctx.profile_dir / "modops-verify.json").exists()))
 
     def test_exact_audit_leftovers_can_be_adopted_without_modifying_them(self):
-        for names in ((self.LEFTOVERS[0],), (self.LEFTOVERS[1],), self.LEFTOVERS):
+        for names in ((self.LEFTOVERS[0],), (self.LEFTOVERS[1],), self.LEFTOVERS, ("modops-hardware-report.json", "os-optimize-backup-20261225-01.json")):
             with self.subTest(names=names):
                 self.ctx.profile_dir.mkdir(exist_ok=True)
                 originals = {}

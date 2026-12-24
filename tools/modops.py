@@ -2226,7 +2226,7 @@ def run_autogen(ctx: Context, entries, himbo_report=None):
     easynpc_spec = catalogue.get("easynpc_generation")
     try:
         if isinstance(easynpc_spec, dict) and easynpc_spec.get("enabled"):
-            report["easynpc"] = autogen.autogen_easynpc(ctx, easynpc_spec, hooks, snapshot=snapshot, restore=restore)
+            report["easynpc"] = {"status": "DISABLED", "reason": "smoke"} if getattr(ctx, "_size_selected", None) == 0 else autogen.autogen_easynpc(ctx, easynpc_spec, hooks, snapshot=snapshot, restore=restore)
             touched = touched or (report["easynpc"].get("status") == "CURRENT" and "evidence" in report["easynpc"]) or bool(report["easynpc"].get("disabled"))
     except AutogenError as exc: report["error"] = str(exc)
     except (OSError, ValueError, subprocess.SubprocessError, ModopsError) as exc: report["error"] = _err(exc)
@@ -2862,7 +2862,9 @@ def initialize_go_profile_marker(ctx: Context):
     except FileExistsError:
         if not _plain_dir(ctx.profile_dir) or marker.exists() or marker.is_symlink(): return
         leftovers = list(ctx.profile_dir.iterdir())
-        if leftovers and all(p.name in {"modops-requirements.json", "modops-requirements-cache.json"} and p.is_file() and not p.is_symlink() for p in leftovers):
+        if leftovers and all(
+            re.fullmatch(r"modops-(?:requirements(?:-cache)?|hardware-report)\.json|os-optimize-backup-[^/\\]+\.json", p.name)
+            and p.is_file() and not p.is_symlink() for p in leftovers):
             write_json(marker, ownership, durable=True)
             print(f"[profile] adopted aborted go leftovers in {ctx.profile}")
         return

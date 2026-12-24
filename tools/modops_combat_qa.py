@@ -266,6 +266,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         finally: _try_or(lambda: native.request("combat_killmove_restore", guard=sender.guard), None, Exception)
     def remove_dummy():
         with pause():
+            settle_for_input()
+            sleep(0.35)
             ask("combat_remove")
             _, gone = until(flag("dummy_present", False), 4.0)
             ctx["dummy"] = False

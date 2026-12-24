@@ -1765,7 +1765,7 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         if not allow_alt: return False, "SetForegroundWindow refused; Alt fallback not authorized"
         if not _try(lambda: (require_desktop_lease("focus_alt_fallback"), True)[1], False, DesktopLeaseError): return False, "desktop_lease_lost"
         if is_mine(_foreground_hwnd()): return True, None
-        if not fg_before or fg_before == hwnd or _foreground_hwnd() not in (0, fg_before) or tick_before is None or _last_input_tick() != tick_before or not is_mine(_skyrim_hwnd(pid)): return False, "foreground/input changed; refusing Alt fallback"
+        if not fg_before or fg_before == hwnd or _foreground_hwnd() not in (None, 0, fg_before) or tick_before is None or _last_input_tick() != tick_before or not is_mine(_skyrim_hwnd(pid)): return False, "foreground/input changed; refusing Alt fallback"
         if trace is not None: trace["activation_input"] = "alt_tap"
         for fl in (0, 2): u.keybd_event(0x12, 0, fl, 0)
         u.SetForegroundWindow(hwnd)

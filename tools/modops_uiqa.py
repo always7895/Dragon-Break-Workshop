@@ -159,7 +159,9 @@ def model_navigation_choice(verdict, choices):
     return choice if choice in choices and _is_num(conf) and conf >= modops_vision.THRESHOLD else None
 def merge_ui_results(first, second):
     joined = lambda key: list(first.get(key) or []) + list(second.get(key) or [])
-    merged = dict(first, checks=joined("checks"), navigation=joined("navigation"), elapsed_s=round(first.get("elapsed_s", 0) + second.get("elapsed_s", 0), 3), phases=[first.get("phase"), second.get("phase")], phase="all")
+    retried = {r.get("name") for r in second.get("checks") or ()}
+    checks = [r for r in first.get("checks") or () if r.get("name") not in retried] + list(second.get("checks") or ())
+    merged = dict(first, checks=checks, navigation=joined("navigation"), elapsed_s=round(first.get("elapsed_s", 0) + second.get("elapsed_s", 0), 3), phases=[first.get("phase"), second.get("phase")], phase="all")
     s1, s2, native_only = first.get("status"), second.get("status"), "PASS_WITH_NATIVE_EXCEPTIONS"
     ok = ("PASS", native_only)
     if s1 in ok and s2 in ok: merged.update({"status": native_only, "reason": first.get("reason")} if native_only in (s1, s2) else {"status": "PASS", "reason": "ALL_UI_AND_CLOSURES_JUDGED"})
