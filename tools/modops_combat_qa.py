@@ -142,7 +142,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def light_attack():
         (need_dummy(), recenter_spot(), state().get('shield_worn') is True and (equip('combat_weapon_2h', lambda s: s.get('right_weapon_type') in WEAPON_TWO_HANDED), ensure_drawn()), equip('combat_weapon_1h', flag("right_is_sword")), ensure_drawn())
         samples, steps = [], []
-        for retry in (0, 1):  # one recentred retry before failing; the health-drop verdict stays strict
+        for retry in (0, 1, 2):  # recentred retries before failing; the health-drop verdict stays strict
             if retry: (recenter_spot(), hold_dummy(DUMMY_MELEE_REACH), steps.clear())
             _, health0, reply, _ = damage_probe(4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8)
             if (dropped := hurt(reply, health0)): break
@@ -348,13 +348,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             with pause(): do_cleanup()
         except Exception: do_cleanup()
         result["cleanup"], result["elapsed_s"] = cleanup, round(clock() - started, 3)
-        failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
-        result["rows"] = {r["name"]: r["status"] for r in result["groups"]}
-        if not result["groups"]: result.update(_unverified("NOT_STARTED"))
-        elif failed: result.update(_unverified(f"COMBAT_ROW_{failed[0]['name'].upper()}_{failed[0].get('reason')}"))
-        else:
-            open_rows = [r["name"] for r in result["groups"] if r["status"] != "PASS"]
-            result.update(status="PASS", reason="COMBAT_PASS_EXCEPT_REPORT_ONLY_" + "_".join(open_rows).upper() if open_rows else "ALL_COMBAT_ROWS_NATIVE_PASS")
+        add_up(result)
     return result
 def _frame_verdict(path, question, choices, expected, judge, profile_dir):
     if not path: return _unverified("SCREENSHOT_MISSING")
@@ -469,6 +463,15 @@ def merge_vista(perf, vista):
     perf["vista"] = vista
     if perf.get("status") == "PASS" and vista.get("status") != "PASS": perf.update(status=vista["status"], reason=vista["reason"])
     return perf
+def add_up(result):
+    """The combat verdict from its rows."""
+    failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
+    result["rows"] = {r["name"]: r["status"] for r in result["groups"]}
+    if not result["groups"]: result.update(_unverified("NOT_STARTED"))
+    elif failed: result.update(_unverified(f"COMBAT_ROW_{failed[0]['name'].upper()}_{failed[0].get('reason')}"))
+    else:
+        open_rows = [r["name"] for r in result["groups"] if r["status"] != "PASS"]
+        result.update(status="PASS", reason="COMBAT_PASS_EXCEPT_REPORT_ONLY_" + "_".join(open_rows).upper() if open_rows else "ALL_COMBAT_ROWS_NATIVE_PASS")
 def world_gate(res, *, combat_vision=None):
     reasons, combat, perf, fix = [], res.get("combat_qa"), res.get("perf"), res.get("face_discoloration_fix")
     if not isinstance(combat, dict) or combat.get("status") != "PASS": reasons.append("COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING"))

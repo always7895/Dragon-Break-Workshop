@@ -238,7 +238,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                 candidate = {"backend": backend, "model": model_name, "answer": normalized, "status": "UNVERIFIED" if conf < THRESHOLD else ("PASS" if ok_choice else "FAIL"),
                              "reason": "VISION_LOW_CONFIDENCE" if conf < THRESHOLD else ("VISION_EXPECTED" if ok_choice else "VISION_WRONG_CHOICE")}
                 attempt(backend, candidate["status"], choice=normalized["choice"], confidence=conf, elapsed_s=round(time.monotonic() - t_try, 3))
-                if candidate["status"] == "PASS" and any(a.get("choice") not in (None, expected) for a in result["attempts"]):  # a weaker model never overrules an earlier doubt
+                if candidate["status"] != "UNVERIFIED" and any(a.get("choice") is not None and (a["choice"] == expected) != ok_choice for a in result["attempts"]):  # a weaker model never overrules an earlier doubt, for better or worse
                     candidate.update(status="UNVERIFIED", reason="VISION_MODELS_DISAGREE")
                     result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
                     return result

@@ -601,9 +601,9 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(sw1 < w1 < sw2 < post_spot < post_cam < pa)
         res_fail, w_fail, _ = run(light=True)
         r_fail = rows(res_fail)["light_attack"]
-        self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 8),  # 4 swings, then one recentred retry of 4
+        self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 12),  # 4 swings, then two recentred retries of 4
                          (res_fail["status"], r_fail["status"], r_fail["reason"], len(r_fail["attack_states"])))
-        self.assertEqual([("W", 100), ("W", 140), ("W", 180)] * 2, [k for k in w_fail.keys if k[0] == "W"])
+        self.assertEqual([("W", 100), ("W", 140), ("W", 180)] * 3, [k for k in w_fail.keys if k[0] == "W"])
         self.assertEqual("PASS", rows(res_fail)["power_attack"]["status"])
         w3 = w_fail.events.index(("key", "W", 180))
         last_sw = w_fail.events.index(("button", "left", 300), w3)

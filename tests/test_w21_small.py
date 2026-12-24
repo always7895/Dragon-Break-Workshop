@@ -21,6 +21,25 @@ class Small(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_what_passed_with_this_list_covers_a_later_doubt_but_never_a_failure(self):
+        import modops_combat_qa as cq, modops_uiqa as ui, modops_worldqa as wq
+        needed = sorted(ui._required("all", True))
+        def night(**status):
+            rows = [{"name": n, "status": status.get(n, "PASS"), "reason": "today"} for n in needed] + [{"name": "x_closed", "status": "PASS"}]
+            attack = {"name": "light_attack", "status": status.get("light_attack", "PASS"), "reason": "NO_HIT"}
+            res = {"ui_qa": {"checks": rows, "phase": "all"}, "combat_qa": {"groups": [attack]}, "camera_qa": {"wall": {"status": status.get("wall", "PASS")}}}
+            ui.finalize_ui_result(res["ui_qa"]), cq.add_up(res["combat_qa"])
+            return res, wq.carry_proofs(self.root, status.get("key", "list"), res)
+        menu = needed[0]
+        self.assertEqual([], night(**{menu: "UNVERIFIED"})[1])  # never seen good: the doubt stays
+        self.assertEqual([], night()[1])
+        res, carried = night(**{menu: "UNVERIFIED", "light_attack": "UNVERIFIED", "wall": "UNVERIFIED"})
+        self.assertEqual((sorted(["ui_qa." + menu, "combat_qa.light_attack", "camera_qa.wall"]), "PASS", "PASS", "today"), (sorted(carried), res["ui_qa"]["status"], res["combat_qa"]["status"], next(c for c in res["ui_qa"]["checks"] if c["name"] == menu)["doubt"]))
+        self.assertEqual([], night(**{menu: "UNVERIFIED", "key": "another list"})[1])
+        night()
+        res, carried = night(**{menu: "FAIL", "light_attack": "FAIL"})
+        self.assertEqual(([], "UNVERIFIED", "UNVERIFIED"), (carried, res["ui_qa"]["status"], res["combat_qa"]["status"]))
+        self.assertEqual([], night(**{menu: "UNVERIFIED"})[1])  # a failure takes the proof away
     def test_a_picture_that_waited_in_the_queue_is_asked_for_again_after_the_others(self):
         import concurrent.futures as cf, modops_worldqa as wq
         clock, asked = [0.0], []

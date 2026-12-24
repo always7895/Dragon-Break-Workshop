@@ -1310,7 +1310,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             moj, clean, edid = txt_moj or raw_bad, last_clean.get(key), (None if is_fill else plugin["record"]["edids"].get(rkey))
             if moj and clean is None and edid and edid.lower().endswith(b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
             uni = taiwan_unify(txt, surface="vmad" if sub == "VMAD" else "plugin", cfg=ucfg) if cls == "CHT" and not is_fill and not moj else txt
-            raw_untr, raw_amb = (u := not is_fill and _raw_untrusted(raw, txt)), (u and not _raw_q_only(raw, txt))
+            raw_untr = not is_fill and _raw_untrusted(raw, txt) and not (txt_moj and repair_mojibake_text(txt).isascii())  # plain English once repaired: nothing left to doubt
+            raw_amb = raw_untr and not _raw_q_only(raw, txt)
             if cls in ("CHT", "CHS", "JA") and not is_fill and _is_truncated_utf8(raw): cls = "OTHER"
             if not is_fill:
                 otxt, ocls, omoj = txt, cls, txt_moj or raw_untr

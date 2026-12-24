@@ -180,7 +180,8 @@ class NoPassWithoutEvidence(unittest.TestCase):
             vision.reset_tripped_backends()
             with mock.patch.object(vision, "_image", return_value=(Path("s.png"), b"png", "image/png")): out = quiet(vision.judge, "s.png", "q", choices, "good", listing=listing, invoke=invoke)
             sure = next((k for k, a in enumerate(seq) if a and a[1] >= vision.THRESHOLD), None)
-            want = "UNVERIFIED" if sure is None else "FAIL" if seq[sure][0] != "good" else "UNVERIFIED" if any(a and a[0] != "good" for a in seq[:sure]) else "PASS"
+            good = sure is not None and seq[sure][0] == "good"
+            want = "UNVERIFIED" if sure is None or any(a and (a[0] == "good") != good for a in seq[:sure]) else "PASS" if good else "FAIL"
             with self.subTest(seq=seq): self.assertEqual((want, [(a or (None, None)) for a in seq[:len(out["attempts"])]]), (out["status"], [(a.get("choice"), a.get("confidence")) for a in out["attempts"]]))
     def test_a_lone_stop_event_is_no_swing_and_open_rows_are_named(self):
         class LoneStop(_t8a.World):

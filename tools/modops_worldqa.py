@@ -5,7 +5,7 @@ from ctypes import wintypes
 from pathlib import Path
 import modops_visits
 from modops_shared import (_err, _unverified, atomic_replace_bytes, checked_win32, DesktopLeaseError, game_launch_env, hash_file, read_json, read_json_or, require_desktop_lease,
-    run_hidden, wapi)
+    run_hidden, wapi, write_json)
 from modops_size import SMOKE
 SCENARIO_CELL, WORLD_SIGNAL_CALIBRATED = "riverwood", False
 WORLD_TIMEOUT, MENU_STALL_SAMPLE_EVERY, MENU_COC_RESEND_AT, WORLD_SETTLE = 300, 30, 120, 4
@@ -2937,7 +2937,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED": modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally: (vision_jobs.clear(), pool.shutdown(wait=False, cancel_futures=True))
     def visual_gate():  # its place in the report stays above a later visit or restore failure and below a crash
-        import modops_uiqa
+        import modops, modops_uiqa
+        if not smoke and (carried := _try_or(lambda: carry_proofs(ctx.profile_dir, modops.list_key(ctx), res), [], (OSError, ValueError, AttributeError, TypeError))): print("[world] proven earlier with this list, in doubt today: " + ", ".join(carried))
         reason, smoke_ro = None, [{"name": "main_menu." + str(i.get("part")), "status": i.get("status"), "reason": i.get("reason")} for i in ((res.get("main_menu_qa") or {}).get("report_only") or []) if i.get("status") != "PASS"] + [w for w in (res.get("ui_qa") or {}).get("report_only") or [] if w.get("status") != "PASS"]
         if smoke and smoke_ro:
             res["smoke_ui_report_only"] = smoke_ro
@@ -3671,6 +3672,27 @@ def prune_runs(profile_dir, keep):
     victims, _ = modops_lean.qa_run_victims(Path(profile_dir) / "modops-worldqa", keep)
     for old in victims: shutil.rmtree(old, ignore_errors=True)
     return [p.name for p in victims]
+PROVEN = "modops-world-proven.json"
+def judged_rows(res):
+    """(name, row) of everything a session judges one by one."""
+    yield from ((f"{key}.{name}", row) for key in ("camera_qa", "combat_vision", "mod_health") for name, row in (res.get(key) or {}).items())
+    yield from (("ui_qa." + str(c.get("name")), c) for c in (res.get("ui_qa") or {}).get("checks") or ())
+    yield from (("combat_qa." + g["name"], g) for g in (res.get("combat_qa") or {}).get("groups") or ())
+    yield from ((key, res[key]) for key in ("main_menu_qa", "focus_qa") if isinstance(res.get(key), dict))
+def carry_proofs(profile_dir, key, res):
+    """What passed with this very list stays proven until the list changes, so a doubt of today does not undo it. A FAIL is never covered: it takes the proof away."""
+    import modops_combat_qa, modops_uiqa
+    old = read_json_or(path := Path(profile_dir) / PROVEN, {})
+    known, carried = dict(old["rows"]) if old.get("list") == key and isinstance(old.get("rows"), dict) else {}, []
+    for name, row in judged_rows(res):
+        if not isinstance(row, dict): continue
+        if row.get("status") == "PASS": known[name] = time.time()
+        elif row.get("status") == "FAIL": known.pop(name, None)
+        elif row.get("status") == "UNVERIFIED" and name in known: carried.append(name), row.update(status="PASS", doubt=row.get("reason") or (row.get("verdict") or {}).get("reason"), reason="PROVEN_EARLIER", proven_at=known[name])
+    write_json(path, {"list": key, "rows": known})
+    if any(n.startswith("ui_qa.") for n in carried): modops_uiqa.finalize_ui_result(res["ui_qa"])
+    if any(n.startswith("combat_qa.") for n in carried): modops_combat_qa.add_up(res["combat_qa"])
+    return carried
 TOOL_FLAKES = re.compile(r"ACTION_QA_(?:NATIVE_\w+|JUMP_NOT_OBSERVED)|SAVE_CHECK_(?:(?:SAVE|LOAD)_INPUT_CONSOLE|PRE_SAVE_STATE)_\w+|QA_PLAYER_RESTORE_UNVERIFIED|COMBAT_QA_COMBAT_ROW_(?:\w+NativeQAError:NATIVE_\w+|SHOUT_CAST_SHOUT_NOT_CAST_NO_EVIDENCE)")
 def seen_defects(res):
     """What the session saw go wrong in the game, whatever ended it: a second run must never cover this up."""
@@ -3695,17 +3717,18 @@ def console_front(st, pid, sleep=time.sleep):
     return away()
 def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=console_front, sleep=time.sleep):
     """Another window takes the focus and gives it back: a frame generation mod once never showed a picture again after half a second."""
-    moved = 0
+    moved, seen = 0, []
     for n in range(cycles):
         if failure := check(): return _unverified("GAME_HEALTH", failure=str(failure), cycle=n)
         took = steal(st, pid)
         sleep(away_s[n % len(away_s)])
-        back, _ = st._foreground_skyrim(pid, allow_alt=True)
+        back, why = st._foreground_skyrim(pid, allow_alt=True)
+        seen.append([bool(took), bool(back), why])
         sleep(back_s)
         try: native.request("state", timeout=12.0)
         except (NativeQAError, OSError, ValueError) as exc: return {"status": "FAIL", "reason": "FOCUS_LOSS_FREEZES_THE_GAME", "error": str(exc), "cycle": n + 1}
         moved += took and back
-    return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved} if moved else _unverified("FOCUS_NOT_MOVED")
+    return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""
     reasons, stall = [str(res.get("reason")), *res.get("secondary_reasons", ())], res.get("reason") == "KDATALOADED_STALL" and res.get("keys_sent") == 0

@@ -784,6 +784,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.skse_log(loaded, r"ModOpsQACoc.dll failed to load (error 126)")
   self.assertFalse(wq.coc_plugin_evidence(self.ctx, 0)["loaded"])
  def _visual_run(self, *, camera_verdict, native_setup=None, deadline_s=None, ui_hook=None, session_s=None, save_effect=None, probe_kwargs=None, ui_phases=False, extra_patches=(), run_kwargs=None):
+  (self.ctx.profile_dir / wq.PROVEN).unlink(missing_ok=True)  # every run here is the first one with its list
   import modops_actions_extra, modops_models, modops_uiqa
   self.fake_clock = {"now": 1000.0}
   patches = [mock.patch.object(modops_uiqa, "run_ui_checks", side_effect=lambda *a, **kw: (ui_hook(kw) if ui_hook else None, {"status": "PASS", "phase": kw["phase"] if ui_phases else "menus"})[-1]), mock.patch.object(modops_models, "detect", return_value={}), mock.patch.object(modops_uiqa, "camera_group_verdict", side_effect=camera_verdict), mock.patch.object(modops_uiqa, "ui_verdict", return_value={"status": "PASS"}), mock.patch.object(modops_actions_extra, "run_extra", return_value={"status": "PASS"}), mock.patch.object(wq, "run_save_load_check", side_effect=save_effect or (lambda *a, **kw: {"status": "PASS", "reason": "OK", "timings": {}, "commands": {}})), mock.patch.object(wq, "_qa_history_snapshot", return_value={}), mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}), mock.patch.object(wq, "MAIN_MENU_SIGNAL_WAIT_S", 0.0), mock.patch.object(wq, "PERF_EXTENSION_MAX_S", 0)]

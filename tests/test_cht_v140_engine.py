@@ -430,7 +430,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             "Strings/Loc_english.strings": ts.strings_file([(1, "Loading...")]),
             "Strings/Loc_english.dlstrings": ts.strings_file([(3, "Alchemical tool"), (5, "提高耐力")], "dlstrings"),
             "Gmst.esp": plugin_bytes([group("GMST", gm(0x803, "sSteal", z("<font color='#FF0000'>Steal</font>"))
-                                           + gm(0x804, "sErr", z("The save/load operation failed.")) + gm(0x805, "sAsset", z("Data/Meshes/a")))]),
+                                           + gm(0x804, "sErr", z("The save/load operation failed.")) + gm(0x805, "sAsset", z("Data/Meshes/a"))),
+                group("MESG", b"".join(record("MESG", fid, [sub("EDID", z(f"M{fid}")), sub("DESC", text)]) for fid, text in ((0x807, b"You\x81'd think so, friend.\0"), (0x808, b"One lost\x81word here, friend.\0"))))]),
             "MCM.esp": plugin_bytes([group("WEAP", record("WEAP", 0x806, [sub("EDID", z("W2")), sub("FULL", z("Dragonborn\ufffd Sword"))]))], masters=["HealBase.esm"]),
             "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "ID_KANA"}, {"text": "ID_PH_{0}"}, {"text": "ID_OK_{0}"}]}]}).encode("utf-8")})
         self.profile(["Loc", "HealBase"], ["HealBase.esm", "Loc.esp", "Gmst.esp", "MCM.esp"])
@@ -439,7 +440,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertNotIn("Data/Meshes/a", {g["text"] for g in sc.gaps})
         d = {"Loading...": "載入中…", "Alembic": "蒸餾器", "Alchemical tool": "鍊金工具", "Mage": "法師",
              "<font color='#FF0000'>Steal</font>": "<font color='#FF0000'>偷竊</font>", "The save/load operation failed.": "儲存/載入失敗。",
-             "Dragonborn Sword": "龍裔之劍", "ID_KANA": "甲ぬ", "ID_PH_{0}": "乙", "ID_OK_{0}": "丙{0}"}
+             "You'd think so, friend.": "你會這麼想，朋友。", "One lostword here, friend.": "這裡少了一個字，朋友。", "Dragonborn Sword": "龍裔之劍", "ID_KANA": "甲ぬ", "ID_PH_{0}": "乙", "ID_OK_{0}": "丙{0}"}
         res = tr.build_cht_fill(self.ctx, d, self.base / "r2" / tr.FILL_NAME, scan=sc)
         got = {Path(f["path"]).name: texts(Path(f["path"])) for f in res["files"]}
         loc_str = next(r["path"] for r in res["resource_files"] if r["relative"] == "Strings/Loc_english.strings")
@@ -447,6 +448,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                           got["ModOps - CHT Fill - Loc.esp"][("APPA", 0x801, "FULL", 0)],
                           got["ModOps - CHT Fill - Loc.esp"][("APPA", 0x801, "DESC", 0)], got["ModOps - CHT Fill - Loc.esp"][("CLAS", 0x802, "DESC", 0)]))
         self.assertIn(("GMST", 0x803, "DATA", 0), got["ModOps - CHT Fill - Gmst.esp"])
+        self.assertEqual({("MESG", 0x807, "DESC", 0): "你會這麼想，朋友。"}, {k: v for k, v in got["ModOps - CHT Fill - Gmst.esp"].items() if k[0] == "MESG"})  # a byte lost inside a word stays a doubt
         self.assertIn("Dragonborn\ufffd Sword", [sc.gaps[i]["text"] for i in res["filled"]])
         mcm_out = json.loads(Path(next(r["path"] for r in res["resource_files"] if r["surface"] == "mcm_config")).read_text(encoding="utf-8"))
         self.assertEqual(["ID_KANA", "ID_PH_{0}", "丙{0}"], [x["text"] for x in mcm_out["pages"][0]["content"]])
