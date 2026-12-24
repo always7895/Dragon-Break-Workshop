@@ -2883,7 +2883,7 @@ def mo2_running():
     if os.name != "nt": return False
     from modops_stability import _toolhelp_processes
     return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes(strict=True).values())
-def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, leave_qa=lambda: None):
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, menu_only=False, leave_qa=lambda: None):
     from modops import skyrim_running
     import modops_combat_qa as combat_qa
     evidence, gate_reasons = res["evidence"], []
@@ -3157,6 +3157,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if wait(st.MENU_SETTLE): return
         sample("menu")
         mark("menu_settled")
+        if menu_only: return stop_run("MENU_REACHED")
         retry_ime("menu_settled")
         res["startup"] = {"status": "PASS", "reason": "STARTUP_PASS", "pid": state["pid"], "data_loaded": True, "settle_seconds": st.MENU_SETTLE}
         if advisor is not None: advisor.start()
@@ -3521,6 +3522,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if native is not None:
             if prepared and not native_restored: res["qa_player_restore"] = _try_or(lambda: native.restore(alive=pid_alive), None, (NativeQAError, DesktopLeaseError, OSError, ValueError), lambda exc: {"status": "UNVERIFIED", "error": str(exc)})
             if isinstance(getattr(native, "receipts", None), list): evidence["qa_native_control"] = list(native.receipts)
+            if prepared and res["status"] != "CRASH" and native.reply_timeouts and pid_alive() and _try_or(lambda: native.request("state", timeout=10.0), None, (NativeQAError, DesktopLeaseError, OSError, ValueError)) is None and pid_alive():
+                evidence["freeze"] = _try_or(lambda: stall_evidence(ctx, st, state["pid"], state["launched"]), None, DRIVER_ERRORS)  # the plugin's own thread still answers, the game's does not
+                finish("GAME_FROZEN")
             if (prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH" and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST") and not visits_failed):
                 if res["status"] != "PASS" and res["reason"] not in (None, NATIVE_SESSION_BUDGET): res["secondary_reasons"] = [*res.get("secondary_reasons", []), "QA_PLAYER_RESTORE_UNVERIFIED"]
                 else: finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
@@ -3583,7 +3587,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if notices: print("[world] 遊戲畫面出現錯誤訊息：" + " | ".join(notices))
         if notices and res["status"] == "PASS": finish("ERROR_NOTICE_ON_SCREEN", status="UNVERIFIED", error=" | ".join(notices))
         _apply_log_gates(ctx, res, state["launched"], finish)
-def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None):
+def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False):
     import modops, modops_audit
     try: cycles, skip_menus = diagnostic_knobs(ctx)
     except ValueError as exc: return dict(_base_result(), reason="QA_DIAGNOSTIC_SETTING_INVALID", stage="setup", error=str(exc))
@@ -3621,7 +3625,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                     res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
                     return res
                 observed_history, launch_before_run = {}, time.time()
-                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour)
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only)
                 if history is not None:
                     cmd = res.get("save_check_history_command") or res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try: res["evidence"]["save_history"] = _restore_qa_history(history, observed_history, game_closed=res["game_closed"], save_command=cmd, run_dir=run_dir)

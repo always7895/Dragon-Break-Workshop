@@ -4060,6 +4060,10 @@ def crash_culprit(ctx, report, world):
     if name.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in load_json(ctx.catalogue).get("stability_baseline", [])}: return []
     row = modops_autodebug.quarantine(ctx, name, modops_autodebug.catalogue_for_quarantine(ctx))
     return row["mods"] if row.get("status") == "QUARANTINED" else print(f"[crash-diagnosis] {name} stays on: {row.get('reason')}") or []
+def name_crash(ctx, report, world, since):
+    if world.get("status") == "CRASH": verify_crash_diagnosis(ctx, report, since=since)
+    if first_unnamed_crash(ctx, report, world): report["unnamed_crash"] = True
+    elif off := [r["mod"] for r in rollback_fresh_autogen(ctx, report, world)] or crash_culprit(ctx, report, world): report["switched_off"] = off
 def run_one_game_stage(ctx, args, entries):
     report, budget = ctx._go_report, ctx._go_launch_budget
     if report["mode"] == "BOOT_ONLY":
@@ -4098,10 +4102,7 @@ def run_one_game_stage(ctx, args, entries):
             and budget.launch_attempts == 1 + (getattr(budget, "retry", None) is not None) and len(budget.game_pids) == 1 and not budget.wer_clones)
     if not gate:
         report["result"], report["prune"]["reason"] = "VERIFY_UNVERIFIED", "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
-        if world.get("status") == "CRASH": verify_crash_diagnosis(ctx, report, since=launch_ts)
-        if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"):
-            if first_unnamed_crash(ctx, report, world): report["unnamed_crash"] = True
-            elif off := [r["mod"] for r in rollback_fresh_autogen(ctx, report, world)] or crash_culprit(ctx, report, world): report["switched_off"] = off
+        if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"): name_crash(ctx, report, world, launch_ts)
         try: fb = __import__("modops_c1").demote(ctx.profile_dir, world, lambda p: _tune_with_runtime(ctx, preset=p))
         except Exception as exc: fb = print(f"[c1] perf demote failed: {type(exc).__name__}: {exc}")
         if fb: print(f"[c1] perf floor failed on {fb['from']}: next VERIFY uses {fb['to']} (FG {fb['fg']})"), report.update(c1_perf_fallback=fb)
@@ -4158,7 +4159,7 @@ def _timing(ctx, stage):
         if getattr(ctx, "_go_report_writable", True):
             with contextlib.suppress(OSError): write_json(ctx.profile_dir / "modops-timings.json", rows)
     ctx._timings = (stage, now_t, rows)
-GO_WAIT, CRASH_RELAUNCHES = 3, 2  # exit 3, as for a busy host lock: nothing was started, try again later
+GO_WAIT, CRASH_RELAUNCHES = 3, 5  # exit 3, as for a busy host lock: nothing was started, try again later
 def go_start(args):
     require_pinned_rules(ctx := Context(args))
     ctx._go_started = time.time()
@@ -4562,18 +4563,47 @@ def go_gpu_wait(go):
     """Wait for a busy graphics card here, not inside the QA; claims no launch."""
     check_cht_fill_receipt(go.ctx.mo2 / "mods" / "ModOps - CHT Fill", "before-launch", cht_fill_enabled(go.ctx.profile_dir))
     game_launch_claim(None)
+def go_again(go):
+    """After a crash: whether the list is built and tested once more, without the mod the crash named."""
+    ctx, report = go.ctx, go.ctx._go_report
+    if go.relaunches >= CRASH_RELAUNCHES or not (report.get("switched_off") or report.get("unnamed_crash")): return False
+    off, _ = report.pop("switched_off", []), report.pop("unnamed_crash", None)
+    go.relaunches, go.rebuild, ctx._go_launch_budget = go.relaunches + 1, True, GameLaunchBudget()
+    report.setdefault("crash_relaunches", []).append({"switched_off": off, "world_status": report.get("world_status"), "crash_diagnosis": report.pop("crash_diagnosis", None)})
+    print("[go] " + (f"遊戲測試時當機，已關閉「{'、'.join(off)}」" if off else "遊戲測試沒有通過，看不出是哪個模組，先不關任何東西") + f"，重新整理後再測一次（第 {go.relaunches} 次，最多 {CRASH_RELAUNCHES} 次）")
+    return True
+@contextlib.contextmanager
+def beside_the_test(ctx):
+    """A game start of its own: launch budget and evidence of the game test stay as they are."""
+    world = ctx.profile_dir / "modops-world.json"
+    budget, evidence, ctx._go_launch_budget = ctx._go_launch_budget, world.read_bytes() if world.is_file() else None, None
+    try: yield
+    finally:
+        ctx._go_launch_budget = budget
+        if evidence is not None: atomic_replace_bytes(world, evidence)
+        else: world.unlink(missing_ok=True)
+def go_first_start(go):
+    """A changed list meets the game before the long steps: grass and LOD read the season file the game writes then, and a mod that crashes the start shows before they are made for nothing."""
+    ctx, seen, last = go.ctx, go.ctx.profile_dir / "modops-first-start.json", _json_dict(go.ctx.profile_dir / "modops-world.json")
+    if ctx._go_report["mode"] != "VERIFY": return
+    state = __import__("modops_audit").receipt_state_hash(ctx.mo2, ctx.profile)
+    if state in (_json_dict(seen).get("state_hash"), last.get("state_hash") if (last.get("evidence") or {}).get("data_loaded") else "") or not {"grass", "texgen", "dyndolod"} & modops_rules.pending(ctx).keys(): return
+    print("[first-start] 模組清單有變：先開一次遊戲到主選單，再做草地和遠景")
+    since = time.time()
+    with beside_the_test(ctx): res = modops_worldqa.world_qa(ctx, menu_only=True)
+    print(f"[first-start] {res.get('reason')}")
+    if res.get("reason") == "MENU_REACHED": write_json(seen, {"state_hash": state, "at": since})
+    if res.get("status") != "CRASH": return
+    name_crash(ctx, ctx._go_report, res, since)
+    if go_again(go): return 1
+    _req(not ctx._go_report.get("switched_off"), modops_worldqa.crash_message(res))
 def go_game(go):
     ctx, report = go.ctx, go.ctx._go_report
     try: outcome = run_one_game_stage(ctx, go.args, go.entries)
     except ModopsError:
         if not (report.get("switched_off") or report.get("unnamed_crash")) or go.relaunches >= CRASH_RELAUNCHES: raise
         outcome = 1
-    if outcome and go.relaunches < CRASH_RELAUNCHES and (report.get("switched_off") or report.get("unnamed_crash")):
-        off, _ = report.pop("switched_off", []), report.pop("unnamed_crash", None)
-        go.relaunches, go.rebuild, ctx._go_launch_budget = go.relaunches + 1, True, GameLaunchBudget()
-        report.setdefault("crash_relaunches", []).append({"switched_off": off, "world_status": report.get("world_status"), "crash_diagnosis": report.pop("crash_diagnosis", None)})
-        print("[go] " + (f"遊戲測試時當機，已關閉「{'、'.join(off)}」" if off else "遊戲測試沒有通過，看不出是哪個模組，先不關任何東西") + f"，重新整理後再測一次（第 {go.relaunches} 次，最多 {CRASH_RELAUNCHES} 次）")
-        return 1
+    if outcome and go_again(go): return 1
     try: check_cht_fill_receipt(ctx.mo2 / "mods" / "ModOps - CHT Fill", "after-game", cht_fill_enabled(ctx.profile_dir))
     except ModopsError as exc:
         print("[cht] " + str(exc))
@@ -4584,19 +4614,16 @@ def go_game(go):
 def _c1_due(ctx): return why if (why := str(_json_dict(ctx.profile_dir / "modops-c1.json").get("reason"))).startswith("C1_STALE") else ""
 def go_quality(go):
     """The preset ladder runs again when tune found its measured winner stale; the QA evidence of this go stays."""
-    ctx, world = go.ctx, go.ctx.profile_dir / "modops-world.json"
+    ctx = go.ctx
     if ctx._go_report["mode"] != "VERIFY" or not _c1_due(ctx): return
-    budget, evidence, ctx._go_launch_budget = ctx._go_launch_budget, world.read_bytes() if world.is_file() else None, None
-    try: ctx._go_report["quality_ladder"] = go_c1(ctx).get("status")
-    except (ModopsError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc: print(f"[c1] 畫質測試沒有完成（{_err(exc)}），沿用目前的設定")
-    finally:
-        ctx._go_launch_budget = budget
-        if evidence is not None: atomic_replace_bytes(world, evidence)
+    with beside_the_test(ctx):
+        try: ctx._go_report["quality_ladder"] = go_c1(ctx).get("status")
+        except (ModopsError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc: print(f"[c1] 畫質測試沒有完成（{_err(exc)}），沿用目前的設定")
 def go_new_game(go): return e3_last_step(go.ctx, 0) or None
 GO_PLAN = (("preconditions", go_preconditions), ("recover", go_recover), ("plan", go_plan), ("decide", go_decide))
 GO_INSTALL = (("snapshot", go_snapshot), ("install", go_install))
 GO_BUILD = (("profile", go_profile), ("settings", go_settings), ("sort", go_sort), ("texture_qa", go_textures),
-            ("generate", go_generate), ("conflict_patch", go_patch), ("grass", go_grass), ("lod", go_lod), ("lod_patch", go_lod_patch), ("cht_fill", go_chinese),
+            ("generate", go_generate), ("conflict_patch", go_patch), ("first_start", go_first_start), ("grass", go_grass), ("lod", go_lod), ("lod_patch", go_lod_patch), ("cht_fill", go_chinese),
             ("face_forward", go_faces), ("gates", go_gates), ("final_scan", go_final_scan))
 GO_GAME = (("gpu_wait", go_gpu_wait), ("game", go_game), ("quality", go_quality), ("new_game", go_new_game))
 def go_run_steps(go, steps):
@@ -4611,6 +4638,7 @@ def go_run_steps(go, steps):
         if code is not None: return code
 def go_build(go):
     """The offline part. A failure puts profile and settings back; finished mods and tool outputs stay."""
+    go.rebuild = False
     go.open.clear()  # a rebuild after a crash may have repaired it
     try:
         try: go_run_steps(go, GO_BUILD if go.snap else (*GO_INSTALL, *GO_BUILD))
@@ -4621,7 +4649,6 @@ def go_build(go):
             try: __import__("modops_requirements").deactivate_waiting_parents(go.ctx, go.entries)
             except Exception as exc: print("[requirements] waiting parent re-deactivation failed: " + type(exc).__name__)
         raise
-    go.rebuild = False
 def go_reuse(go):
     """The offline steps ended with the install the last QA passed on: its evidence stays valid, with its own date."""
     ctx, old = go.ctx, _json_dict(go.ctx.profile_dir / "modops-verify.json")
@@ -4651,6 +4678,7 @@ def run_go(args):
     if (code := go_run_steps(go, GO_PLAN)) is not None: return code
     while True:
         if built := go.rebuild: go_build(go)
+        if go.rebuild: continue  # a mod crashed the first start and is off now
         if built and go_tested(go):
             code = go_reuse(go)
             break

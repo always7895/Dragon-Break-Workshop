@@ -21,6 +21,31 @@ def make_pex(strings, variables=(), functions=()):
                 for k, v in args)
     return head + body
 
+class MenuTabsAndLists(unittest.TestCase):
+    def literals(self, *code, names=(), function=b"OnConfigInit"):
+        """code: (op, args) with the texts themselves; a str is a name, bytes a literal, an int a number."""
+        table = [b"MyMCM", function, *names]
+        def arg(a): return (3, a) if isinstance(a, int) else (1 if isinstance(a, str) else 2, table.index(raw) if (raw := a.encode() if isinstance(a, str) else a) in table else table.append(raw) or len(table) - 1)
+        instrs = [(op, [arg(a) for a in args]) for op, args in code]
+        return set(tr.pex_literals("MyMCM", make_pex(table, functions=[(1, instrs)])))
+
+    def call(self, name, *args): return (23, [name, "self", "::nonevar", len(args), *args])
+
+    def test_the_tabs_of_a_menu(self):
+        tabs = [(28, ["Pages", "self", "::temp1"]), (33, ["::temp1", 0, b"Main Menu"]), (28, ["Pages", "self", "::temp1"]), (33, ["::temp1", 1, b"General"]), self.call("AddHeaderOption", b"Hi there")]
+        self.assertEqual({"Main Menu", "General", "Hi there"}, self.literals(*tabs))
+        self.assertEqual({"Main Menu", "Hi there"}, self.literals(*tabs, names=[b"general"], function=b"General"))  # the script has a function of that name
+        page = [(15, ["::temp0", "a_page", b"Combat"]), (28, ["CurrentPage", "self", "::temp2"]), (15, ["::temp3", "::temp2", b"Magic"]), (15, ["::temp4", "::temp5", b"Key"]), self.call("SetInfoText", b"Hi there")]
+        self.assertEqual({"Combat", "Magic", "Hi there"}, self.literals(*page, function=b"OnPageReset"))
+        self.assertEqual({"Magic", "Hi there"}, self.literals(*page, function=b"Other"))
+
+    def test_the_entries_of_a_list(self):
+        filled = [(30, ["::temp1", 2]), (13, ["speeds", "::temp1"]), (33, ["speeds", 0, b"Slow"]), (33, ["speeds", 1, b"Very fast"])]
+        self.assertEqual({"Slow", "Very fast"}, self.literals(*filled, self.call("SetMenuDialogOptions", "speeds")))
+        self.assertEqual({"Slow", "Very fast"}, self.literals(*filled, (32, ["::temp2", "speeds", 1]), self.call("AddMenuOption", b"$Speed", "::temp2", 0)))
+        self.assertEqual(set(), self.literals(*filled, self.call("SetMenuDialogOptions", "speeds"), self.call("Save", "speeds")))  # another script gets the list
+        self.assertEqual({"On"}, self.literals(self.call("SetTextOptionValueST", b"On", 0, b"STATE_Name"), self.call("AddTextOption", b"fTreeLoadDistance", b"1", 0)))  # a state and an INI setting stay
+
 class CompletionistNotifications(unittest.TestCase):
     dic = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
     english = ("Completionist: Entry Complete - ", "Completionist: Entry Complete - Stone of Barenziah!",

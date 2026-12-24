@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 from fixture import CHILD_LIMIT, FakeMO2, modops, put
-import modops_stability as stability
+import modops_rules, modops_stability as stability
 FAKE_GENERATOR = 'import argparse, os, sys, time\nfrom pathlib import Path\np = argparse.ArgumentParser()\nfor n in (\'data\', \'plugins\', \'out\', \'world\', \'reject\', \'placement\', \'game-ini-dir\', \'seasons\'): p.add_argument(\'--\' + n, required=True)\np.add_argument(\'--write-empty-cells\', action=\'store_true\', required=True)\na = p.parse_args()\nif a.reject != \'cpu\' or a.placement != \'vanilla\': sys.exit(9)\nout = Path(a.out)\nif list(out.iterdir()): sys.exit(8)\nmf = Path(a.data) / \'fake-grass-mode.txt\'\nmode = mf.read_text() if mf.exists() else \'ok\'\nworlds = [(\'Tamriel\', \'0000003C\', [(0, 0), (-1, 2)]), (\'RiftenWorld\', \'00016BB4\', [(0, 0)])]\nif a.world != \'all\': worlds = [w for w in worlds if int(w[1], 16) in {int(x, 16) for x in a.world.split(\',\')}]\nelse: print(f\'{len(worlds)} worldspace(s) with LAND records\')\nif mode == \'missing_world\': worlds = worlds[:1]\ncount = 0\nfor world, fid, cells in worlds:\n    print(f\'world {world} ({fid}): {len(cells)} cell(s) -> {out}\')\n    seasons = [\'plain\', \'WIN\'] if a.seasons == \'on\' else [\'plain\']\n    if len(seasons) > 1: print(\'seasons: pass 1 of 1: plain, WIN\')\n    for x, y in cells:\n        for s in seasons:\n            if (mode == \'missing_cell\' and x == -1) or (mode == \'missing_season\' and s == \'WIN\' and x == -1): continue\n            (out / f\'{world}x{x:04}y{y:04}{"" if s == "plain" else "." + s}.cgid\').write_bytes(b\'\\0\' if mode == \'truncated\' else b\'\\0\' * 4 if mode == \'some_empty\' and x == -1 else b\'\\1\\0\\0\\0B\')\n            count += 1\nif mode == \'changed_input\': (Path(a.data) / \'meshes\' / \'terrain.nif\').write_bytes(b\'changed in generator\')\nif mode == \'timeout\': (Path(a.data) / \'fake-grass-child.pid\').write_text(str(os.getpid()), encoding=\'ascii\'), time.sleep(60)\nif mode == \'nonzero\': sys.exit(7)\nif mode != \'no_summary\': print(f\'{"all " + str(len(worlds)) + " worldspace(s): " if len(worlds) > 1 else ""}wrote {count} file(s), skipped {int(mode == "skipped")}, empty 0, failed {int(mode == "failed")}, blades=0 rejected=0 in 0.01s\')'
 _REAL_POPEN = subprocess.Popen
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
@@ -292,6 +292,13 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
                 path.unlink()
         self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
+        rows, swaps = lambda: modops_rules.inputs(self.ctx, 'grass'), self.mo2 / 'overwrite' / 'Seasons' / 'MainFormSwap_WIN.ini'
+        swaps.write_bytes(b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n')
+        before = rows()
+        swaps.write_bytes(b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n\n;C|D\n0x3~DynDOLOD.esm|0x4~DynDOLOD.esm\n')  # LOD exists now
+        self.assertEqual(before, rows())
+        swaps.write_bytes(b'0x1~Skyrim.esm|0x5~Skyrim.esm\n')
+        self.assertNotEqual(before, rows())
 class GrassFilesScan(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

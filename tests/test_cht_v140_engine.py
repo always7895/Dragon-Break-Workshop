@@ -8,7 +8,7 @@ import modops, modops_finalscan as fs, modops_model_translate as mt, modops_tran
 def wstr(text):
     raw = text.encode("utf-8")
     return struct.pack("<H", len(raw)) + raw
-def vmad(mod_name="My Mod", pages=("General", "$KEY"), version=5, tail=b"\x02\x00FRAGMENT-TAIL\x00\x01"):
+def vmad(mod_name="My Mod", pages=("$General", "$KEY"), version=5, tail=b"\x02\x00FRAGMENT-TAIL\x00\x01"):
     props = [wstr("ModName") + b"\x02\x01" + wstr(mod_name), wstr("SomeInt") + b"\x03\x01" + struct.pack("<i", 7),
              wstr("Pages") + b"\x0c\x01" + struct.pack("<I", len(pages)) + b"".join(wstr(p) for p in pages),
              wstr("Refs") + b"\x0b\x01" + struct.pack("<I", 1) + b"\0" * 8, wstr("Flag") + b"\x05\x01\x01"]
@@ -236,6 +236,58 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         if overwrite: shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
         (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True)
+    def test_a_menu_tab_changes_in_the_plugin_and_in_its_script_together(self):
+        from test_t32_pex_notifications import make_pex
+        def menu(tab, *more):  # OnPageReset(page): If page == tab, AddHeaderOption("Hello there")
+            names = [b"MyMCM", b"OnPageReset", b"page", b"::temp0", tab, b"AddHeaderOption", b"self", b"Hello there", b"SKI_ConfigBase", *more]
+            return make_pex(names, functions=[(1, [(15, [(1, 3), (1, 2), (2, 4)]), (23, [(1, 5), (1, 6), (1, 3), (3, 1), (2, 7)])])])
+        quest = lambda tab: plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("Q")), sub("VMAD", vmad("我的選單", (tab,)))]))])
+        words = {"Main Menu": "主選單", "General": "一般", "Hello there": "哈囉"}
+        def shown():
+            rec = tr.read_plugin_text(self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME)["texts"] if (self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME).is_file() else []
+            pex = tr._pex_string_table((self.mo2 / "mods" / tr.FILL_MOD / "Scripts/MyMCM.pex").read_bytes())[1]
+            return [tr.decode_text(x[5]) for x in rec if x[3:5] == ("VMAD", 1)], pex[4].decode()
+        self.solo("Tab", {"Tab.esp": quest("Main Menu"), "Scripts/MyMCM.pex": menu(b"Main Menu")}, ["Tab.esp"])
+        self.assertIn("Main Menu", [g["text"] for g in tr.scan_profile(self.ctx).gaps])
+        self.assertFalse(self.final()["ok"])
+        self.fill(words, "tab", ["Tab"], ["Tab.esp"], learn=True)
+        self.assertEqual((["主選單"], "主選單"), shown())
+        self.assert_clean()
+        self.solo("Tab", {"Tab.esp": quest("General"), "Scripts/MyMCM.pex": menu(b"General", b"General")}, ["Tab.esp"])
+        self.fill(words, "tab2", ["Tab"], ["Tab.esp"], learn=True)
+        self.assertEqual((["一般"], "一般"), shown())
+        self.reset()
+        blocked = make_pex([b"MyMCM", b"OnPageReset", b"page", b"::temp0", b"General", b"AddHeaderOption", b"self", b"Hello there"],
+                           functions=[(1, [(15, [(1, 3), (1, 2), (2, 4)]), (23, [(1, 5), (1, 6), (1, 3), (3, 1), (2, 7)])]), (4, [])])  # a function of that name
+        self.solo("Tab", {"Tab.esp": quest("General"), "Scripts/MyMCM.pex": blocked}, ["Tab.esp"])
+        self.fill(words, "tab3", ["Tab"], ["Tab.esp"], learn=True)
+        self.assertEqual(([], "General"), shown())
+        self.assertNotIn("General", [g["text"] for g in tr.scan_profile(self.ctx).gaps])
+        self.assert_clean()
+    def test_other_plugins_find_the_game_font_by_its_exact_name(self):
+        from test_finalscan_v140 import define_font, swf
+        config = 'fontlib "Interface\\Ui.swf"\nmap "$EverywhereFont" = "WQY-MicroHei" Normal\nmap "$SkyrimSymbolsFont" = "Other" Normal\n'
+        self.solo("Fonts", {"Interface/fontconfig.txt": config, "Interface/UI.swf": swf(b"CWS", define_font("龍", name="wqy-microhei\0"))}, [])
+        self.fill({}, "font", ["Fonts"])
+        self.assertEqual(config.replace("WQY-MicroHei", "wqy-microhei"), (self.mo2 / "mods" / tr.FILL_MOD / "Interface/fontconfig.txt").read_text(encoding="utf-8"))
+        self.assertEqual([("wqy-microhei", {"龍"})], fs._swf_fonts((self.mo2 / "mods/Fonts/Interface/UI.swf").read_bytes()))
+        self.assert_clean()
+        self.solo("Fonts", {"Interface/fontconfig.txt": config.replace("WQY-MicroHei", "wqy-microhei")}, [])
+        self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))  # nothing to change
+    def test_words_of_new_options_survive_an_older_translation(self):
+        u16, rel = lambda s: b"\xff\xfe" + s.encode("utf-16-le"), "Interface/Translations/Opt_english.txt"
+        self.mod("Opt", {rel: u16("$Old\tOld option\r\n$New\tNew option\r\n$Id\tHUD\r\n"), "MCM/Config/Opt/config.json": '{"pages":[{"content":[{"text":"$Old"},{"text":"$New"},{"text":"$Id"}]}]}'})
+        self.mod("OptCht", {rel: u16("$Old\t舊選項\r\n")})
+        self.profile(["OptCht", "Opt"], [])
+        self.assertEqual(2, self.final()["counts"]["raw_keys"])
+        self.assertIn("New option", [g["text"] for g in tr.scan_profile(self.ctx).gaps])
+        self.fill({"New option": "新選項"}, "opt", ["OptCht", "Opt"], learn=True)
+        self.assertEqual({"$old": "舊選項", "$new": "新選項", "$id": "HUD"}, tr.parse_translation_txt(self.mo2 / "mods" / tr.FILL_MOD / rel))
+        self.assert_clean()
+        res = self.fill({}, "opt2", ["OptCht", "Opt"])  # nothing to translate yet: the words are there all the same
+        self.assertEqual("New option", tr.parse_translation_txt(self.mo2 / "mods" / tr.FILL_MOD / rel)["$new"])
+        self.assertEqual(0, self.final()["counts"]["raw_keys"])
+        self.reset()
     def test_new_record_types_and_gmst_filter_fill(self):
         gm = lambda fid, edid, data: record("GMST", fid, [sub("EDID", z(edid)), sub("DATA", data)])
         groups = [group("RACE", record("RACE", 0x800, [sub("EDID", z("KwamaRace")), sub("FULL", z("Kwama")), sub("DESC", z("A burrowing race.")), sub("DATA", b"\1" * 8)])),
@@ -706,7 +758,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         d16 = {"True HUD Quest": "真實任務", "True HUD": "真實 HUD", "General": "一般", "Loc Quest": "本地任務", "Old Name": "Old Name", "cafés": "咖啡館", "Boethiah's Pillow": "Boethiah's Pillow", "筑波劍": "筑波劍"}
         res16 = self.fill(d16, "r16_fill1")
         by16 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res16["files"]}
-        self.assertEqual({("QUST", 0x800, "FULL", 0): "真實任務", ("QUST", 0x800, "VMAD", 0): "True HUD"}, by16["ModOps - CHT Fill - TrueHUD.esp"])
+        self.assertEqual({("QUST", 0x800, "FULL", 0): "真實任務", ("QUST", 0x800, "VMAD", 0): "True HUD", ("QUST", 0x800, "VMAD", 1): "General"}, by16["ModOps - CHT Fill - TrueHUD.esp"])
         self.assertNotIn("LocQust", str(res16["skipped"]["records"]))
         self.assertEqual("咖啡館", by16["ModOps - CHT Fill - Accent.esp"][("WEAP", 0x820, "FULL", 0)])
         self.assertEqual("Boethiah's Pillow", by16["ModOps - CHT Fill - OverH.esp"][("WEAP", 0x810, "FULL", 0)])
@@ -1722,7 +1774,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         p_vmad = self.mo2 / "mods" / "Vmad31" / "Vmad31.esp"
         rt_v = tr.read_plugin_text(p_vmad, all_groups=True)
         self.assertFalse(rt_v["bad_groups"])
-        vm_vals = {x[1]: x[5] for x in rt_v["texts"] if x[3] == "VMAD"}
+        vm_vals = {x[1]: x[5] for x in rt_v["texts"] if x[3:5] == ("VMAD", 0)}
         self.assertEqual({0x800: b"$VM_KEY", 0x802: b"", 0x803: b"Plain Opt"}, vm_vals)
         self.assertTrue(tr.read_plugin_text(self.mo2 / "mods" / "Vmad31" / "Vmad2_31.esp", all_groups=True)["bad_groups"])
         self.assertTrue(tr.read_plugin_text(self.mo2 / "mods" / "Vmad31" / "OrphanDial31.esp", all_groups=True)["bad_groups"])
@@ -1883,7 +1935,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("Vmad32", {"Vmad32.esp": plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("TH0")), sub("VMAD", v4_ok)]))])})
         rt_v4 = tr.read_plugin_text(self.mo2 / "mods/Vmad32/Vmad32.esp", all_groups=True)
         self.assertFalse(rt_v4["bad_groups"])
-        self.assertEqual([b"$500 Gold"], [t[5] for t in rt_v4["texts"] if t[3] == "VMAD"])
+        self.assertEqual([b"$500 Gold"], [t[5] for t in rt_v4["texts"] if t[3:5] == ("VMAD", 0)])
         self.profile(["Vmad32"], ["Vmad32.esp"])
         d_vm = {"$500 Gold": "500 金幣"}
         res_v32 = self.fill(d_vm, "r32_vmad4", mods=["Vmad32"], plugins=["Vmad32.esp"])

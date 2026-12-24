@@ -1142,8 +1142,8 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
             self.ctx._autogen_fresh = [dict(f) for f in fresh]
             with mock.patch.object(modops_autogen, "rollback_fresh_outputs", lambda ctx, reason, keep: [dict(f, reason=reason) for f in fresh if f["mod"] not in keep]), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(want, [row["mod"] for row in modops.rollback_fresh_autogen(self.ctx, report, world)], (report, world))
-        gate = inspect.getsource(modops.run_one_game_stage)
-        self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
+        gate = inspect.getsource(modops.name_crash)
+        self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=since)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
 
 
 class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):

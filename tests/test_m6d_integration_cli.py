@@ -166,6 +166,6 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops_stability, 'latest_crash', side_effect=RuntimeError('x')), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual("ERROR", modops.verify_crash_diagnosis(self.ctx, report)["status"])
         src = inspect.getsource(modops.run_one_game_stage)
-        self.assertLess(src.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), src.index("raise ModopsError(modops_worldqa.crash_message(world))"))
+        self.assertLess(src.index("name_crash(ctx, report, world, launch_ts)"), src.index("raise ModopsError(modops_worldqa.crash_message(world))"))
 if __name__ == '__main__':
     unittest.main()

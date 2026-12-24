@@ -473,7 +473,7 @@ def _vmad_spans(p, *, all_strings=False, objs=None):
     ver, fmt, scripts = struct.unpack("<hhH", take(6))
     if ver not in (4, 5) or fmt != 2: raise ValueError("unsupported VMAD version")
     for _ in range(scripts):
-        wstr(), take(1)
+        script, _ = wstr()[1].decode("latin-1").casefold(), take(1)
         for _ in range(struct.unpack("<H", take(2))[0]):
             name, (ptype, _status) = wstr()[1].decode("latin-1").casefold(), take(2)
             if ptype in _VMAD_FIXED or ptype in _VMAD_ARRAY:
@@ -481,13 +481,13 @@ def _vmad_spans(p, *, all_strings=False, objs=None):
                 if objs is not None and ptype in (1, 11): objs += [_u32(raw, o) for o in range(4, len(raw), 8)]  # object: u16, alias, FormID
             elif ptype in (2, 12):
                 for _ in range(1 if ptype == 2 else struct.unpack("<I", take(4))[0]):
-                    if (start := wstr()) and (all_strings or (ptype == 2 and name == "modname")): spans.append((start[0], pos, start[1]))
+                    if (start := wstr()) and (all_strings or (ptype, name) == (2, "modname") or (ptype, name) == (12, "pages") and start[1][:1] != b"$"): spans.append((start[0], pos, start[1], script if name == "pages" else ""))
             else: raise ValueError("unknown VMAD property type")
     return spans
 def _vmad_skeleton(p, spans):
     if not spans: return sha256_bytes(p)
     parts, last = [], 0
-    for s, e, _ in spans:
+    for s, e, *_ in spans:
         parts.extend((p[last:s], b"\0"))
         last = e
     return sha256_bytes(b"".join((*parts, p[last:])))
@@ -497,7 +497,7 @@ def _vmad_texts(payload):
 def _vmad_rewrite(p, reps):
     if any(not isinstance(v, str) or not v or is_translation_key(v) for v in reps.values()): return p, 0
     spans, parts, last = _vmad_texts(p), [], 0
-    for i, (start, end, _v) in enumerate(spans):
+    for i, (start, end, *_) in enumerate(spans):
         if (new := reps.get(i)) is not None:
             if len(enc := new.encode("utf-8")) > 0xFFFF: return p, 0
             parts += [p[last:start], struct.pack("<H", len(enc)), enc]
@@ -523,7 +523,7 @@ def _valid_grup(mm, kind, gpath, seen_parents=None):
     return g0_l == kind and gt == (0,)
 _MULTI_SUBS = {b"INFO": frozenset((b"NAM1",)), b"QUST": frozenset((b"NNAM", b"CNAM")), b"MESG": frozenset((b"ITXT",)), b"PERK": frozenset((b"EPF2",)), b"FACT": frozenset((b"MNAM", b"FNAM")), b"BPTD": frozenset((b"BPTN",))}
 def read_plugin_text(path, *, all_groups=False):
-    res = {"masters": [], "localized": False, "records": set(), "rtypes": {}, "parents": defaultdict(set), "dups": set(), "bad_groups": False, "texts": [], "errors": [], "edids": {}, "vmad_digests": {}, "vmad_payloads": {}, "nontext_digests": {}, "sub_counts": {}}
+    res = {"masters": [], "localized": False, "records": set(), "rtypes": {}, "parents": defaultdict(set), "dups": set(), "bad_groups": False, "texts": [], "errors": [], "edids": {}, "tabs": {}, "vmad_digests": {}, "vmad_payloads": {}, "nontext_digests": {}, "sub_counts": {}}
     def walk(mm, size):
         hdr, seen_parents, last_path, gparents = read_tes4(mm, size), {}, None, []
         res["masters"], res["localized"], origins = hdr["masters"], bool(hdr["flags"] & 0x80), _origins(hdr["masters"], path)
@@ -574,6 +574,7 @@ def read_plugin_text(path, *, all_groups=False):
                             else: spans = _vmad_texts(payload)
                             for s in spans:
                                 res["texts"].append((origin, oid, rtype, "VMAD", seen["VMAD"], s[2]))
+                                if s[3]: res["tabs"][(origin, oid, seen["VMAD"])] = s[3]
                                 seen["VMAD"] += 1
                         res["vmad_digests"].setdefault(rk, []).append(_vmad_skeleton(payload, spans))
                         if all_groups: res["vmad_payloads"].setdefault(rk, []).append(payload)
@@ -782,12 +783,21 @@ _MISSING_TRANSLATION_KEYS = {"quicklootie_english.txt": (("$qlie_SortRule_Enchan
     "translate_english.txt": (("$CSKILLS", "Custom Skills"), ("$hint_cskill", "Custom Skills"), ("$leftbumper_hint", "Previous Page"),
         ("$rightbumper_hint", "Next Page"), ("$RDOStartingUpMsg", "RDO: Initializing dialogue overhaul..."),
         ("$RDOUpdatedToNewestVersion", "RDO: Updated to the newest version."), ("$RDOCombatHotKeyNotification", "RDO: Stopping combat."))}
-def add_missing_translation_keys(data, name):
-    if not (missing := _MISSING_TRANSLATION_KEYS.get(name.casefold(), ())) or not data.startswith(b"\xff\xfe"): return data
-    text = data[2:].decode("utf-16-le")
-    have = {s.partition("\t")[0].strip().casefold() for ln in _txt_lines(text) if (s := ln.lstrip("\ufeff")).startswith("$") and "\t" in s}
-    extra = "".join(f"{k}\t{v}\r\n" for k, v in missing if k.casefold() not in have)
+def _keyed_lines(text): return [(k.strip(), v) for ln in _txt_lines(text) if (s := ln.lstrip("\ufeff")).startswith("$") and "\t" in s for k, _, v in [s.partition("\t")]]
+def add_missing_translation_keys(data, name, lower=()):
+    if not (missing := (*_MISSING_TRANSLATION_KEYS.get(name.casefold(), ()), *lower)) or not data.startswith(b"\xff\xfe"): return data
+    text, lines = data[2:].decode("utf-16-le"), {}
+    have = {k.casefold() for k, _ in _keyed_lines(text)}
+    for k, v in missing: lines.setdefault(k.casefold(), f"{k}\t{v}\r\n")
+    extra = "".join(line for k, line in lines.items() if k not in have)
     return data + (("" if not text or text.endswith(("\n", "\r")) else "\r\n") + extra).encode("utf-16-le") if extra else data
+def translation_source(sc, rel, path):
+    """The winning file plus the lines only the copies below it have: a translation made for an older version must not take the words of a new option away."""
+    lower = []
+    for mod, below in reversed(sc.providers.get(rel, ())):
+        if mod != FILL_MOD and below != path:
+            with suppress(OSError, ValueError): lower += _keyed_lines(_decode_data(below.read_bytes()))
+    return add_missing_translation_keys(path.read_bytes(), path.name, lower)
 def _rewrite_translation_txt(data, fn, *, check_delims=False, with_occ=False):
     if not data.startswith(b"\xff\xfe"): raise ValueError("Interface translation must have a UTF-16LE BOM")
     parts, changed, offset, occ = [data[:2]], {}, 2, defaultdict(int)
@@ -841,38 +851,47 @@ _PEX_VARIADIC = {23: 3, 24: 2, 25: 3}
 def pex_notification_literals_for(script):
     key = script.casefold()
     return PEX_NOTIFICATIONS.get(key, ()) + tuple(lit for pfx, lits in PEX_NOTIFICATIONS.items() if pfx.endswith("__") and key.startswith(pfx) for lit in lits)
-_PEX_MENU = re.compile(r"add(?:header|text|toggle|slider|menu|color|keymap|input)option(st)?|setinfotext|showmessage", re.I)  # SkyUI menu page calls
+_PEX_MENU = re.compile(r"add(?:header|text|toggle|slider|menu|color|keymap|input)option(st)?|setinfotext|settitletext|showmessage|setmenudialogoptions|set(?:text|menu)optionvalue(st)?", re.I)  # SkyUI menu page calls
 _PEX_NOTIFY, _PEX_NAME = re.compile(rb"notification|messagebox|" + _PEX_MENU.pattern.encode(), re.I), re.compile(r"[\w:$.#\[\]-]*")
 _PEX_TAG = re.compile(r"""^['"](?:\s+\w+=['"][^'"<>]*['"]?)*\s*(?:/?>|$)|</?\w[^>]*(?:>|$)""")  # a tag, its cut-off head or its tail
 _PEX_PATH = re.compile(r"[\w. -]*(?:\\[\w. -]*)+")
 _PEX_DEBUG = re.compile(r"ERROR:Failed to start zzz\w+|Initiating (?:\w+ Alias|Wuuthrad)|CWFortSiege Stage 100|(?:Done )?Setting Enemy Forts to be cleared of bandits and ready for missions\..*")  # VIGILANT, Zim, USSEP
 def _pex_notify_literals(data):
-    """Literals of a compiled script that reach only a notification, a message box or a menu page, directly or through string building."""
+    """Literals of a compiled script that reach only a notification, a message box or a menu page, directly, through string building or as an entry of a list."""
     if not _PEX_NOTIFY.search(data): return ()
-    try: functions, members = _pex_parse(data)
+    try: functions, members, names = _pex_parse(data)
     except (IndexError, ValueError, struct.error): return ()
     held, size = defaultdict(set), None
     for name, text in members: held[name.casefold()].add(text)
     while size != (size := sum(map(len, held.values()))):  # until no variable gains a literal
-        shown, used = set(), set()
+        shown, used, menu, tabs = set(), set(), set(), set()
         for _name, _calls, _lits, code in functions:
-            temps = {}
+            temps, pages, now = {}, set(), set()  # now: temporaries that hold the open page
             def texts(arg): return {arg[1]} if arg[0] == 2 else temps.pop(arg[1].casefold(), None) or held.get(arg[1].casefold(), ()) if arg[0] == 1 else ()  # a compiler temporary is read once
             for op, args in code:
-                if op in (13, 14, 27):  # assign, cast, strcat
-                    dest, got = args[0][1].casefold(), {x for a in args[1:] for x in texts(a)}
-                    if dest.startswith("::temp"): temps[dest] = got
-                    else: (used if dest.startswith("::") else held[dest]).update(got)  # ::x_var is a property: other scripts read it
-                elif op == 23 and (page := _PEX_MENU.fullmatch(args[0][1])):  # self, result and a state name are not text
-                    for i, a in enumerate(args[1:]): (used if i < (3 if page[1] else 2) else shown).update(texts(a))
-                else: (shown if op == 25 and args[0][1].casefold() == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
-    return tuple(sorted(x for x in shown - used if not (t := _PEX_TAG.sub("", x)).startswith("$") and re.search(r"[^\W\d_]", html.unescape(t)) and not _PEX_PATH.fullmatch(t) and not _PEX_NAME.fullmatch(t) and not _PEX_DEBUG.fullmatch(x)))  # "$Key": its words stand in a translation file  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
+                name = str(args[0][1]).casefold() if args else ""
+                if op in (13, 14, 27, 32) or op == 33 and name not in pages:  # assign, cast, strcat, one entry read from or written to a list
+                    got = {x for a in args[1 + (op == 33):2 if op == 32 else None] for x in texts(a)}
+                    if name.startswith("::temp"): temps[name] = got
+                    else: (used if name.startswith("::") else held[name]).update(got)  # ::x_var is a property: other scripts read it
+                elif op == 33: tabs.update(texts(args[2]))
+                elif op == 28 and name == "pages": pages.add(args[2][1].casefold())  # the list of tabs at the left of a menu
+                elif op == 28 and name == "currentpage": now.add(args[2][1].casefold())
+                elif op == 15: (tabs if any(a[0] == 1 and ((n := a[1].casefold()) in now or _name.casefold() == "onpagereset" and not n.startswith("::")) for a in args[1:]) else used).update(x for a in args[1:] for x in texts(a))
+                elif op == 23 and (page := _PEX_MENU.fullmatch(name)):  # self, result and a state name are not text
+                    for i, a in enumerate(args[1:]): (used if i < 2 or page[1] and i == 2 or page[2] and i > 2 else menu).update(texts(a))
+                else: (shown if op == 25 and name == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
+    def text(x):  # "$Key": its words stand in a translation file
+        t = _PEX_TAG.sub("", x)
+        if t.startswith("$") or not re.search(r"[^\W\d_]", html.unescape(t)) or _PEX_PATH.fullmatch(t) or _PEX_DEBUG.fullmatch(x): return False
+        return not _PEX_NAME.fullmatch(t) or x.casefold() not in names and (x in tabs or x in menu and t.isalpha() and not re.search(r"[a-z][A-Z]", t))  # shortcut: a single word of a notification may double as an identifier; list it in cht-pex-notifications.json once checked
+    return tuple(sorted(filter(text, (shown | menu) - used | tabs)))  # the script compares a tab only with the open page: both change together
 def pex_literals(script, data): return frozenset() if script.casefold() == "dbbigstringarrayexample" else frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
 def _with_notifying_pex(found, mo2):
     """Drop scripts whose winner shows no literal text; the kept chains stay whole, so the fill always copies the real winner."""
     memo = {}
     def shows(p):
-        try: return bool(_pex_notify_literals(p.read_bytes()))
+        try: return b"onpagereset" in (raw := p.read_bytes()).lower() or bool(_pex_notify_literals(raw))
         except _READ_ERRORS: return False
     def notifies(src):  # answers for the whole archive or scripts folder are kept until one of its files changes
         if (box := src.archive if isinstance(src, _BSAResource) else src.parent) not in memo:
@@ -886,8 +905,10 @@ def _with_notifying_pex(found, mo2):
         except (OSError, ValueError, struct.error): return False
     return {rel: chain for rel, chain in found.items() if keep(rel, chain)}
 def _pex_parse(data):
-    _, strings, pos = _pex_string_table(data)
+    """(functions, variables with a text, every name the script uses in lower case)."""
+    (_, strings, pos), names = _pex_string_table(data), set()
     def text(idx): return strings[idx].decode("utf-8", "replace")
+    def named(*ids): names.update(text(i).casefold() for i in ids)
     def u(fmt):
         nonlocal pos
         val = struct.unpack_from(fmt, data, pos)
@@ -900,18 +921,17 @@ def _pex_parse(data):
     if u(">B"):
         pos += 8
         for _ in range(u(">H")):
-            pos += 7
+            named(*u(">HHH"))
+            pos += 1
             lines = u(">H")
             pos += 2 * lines
-    flags_cnt = u(">H")
-    pos += 3 * flags_cnt
+    for _ in range(u(">H")): named(u(">HB")[0])
     found, variables = [], []
     def function(name):
         nonlocal pos
-        u(">HHIB")
+        named(u(">HHIB")[0])
         for _ in range(2):
-            cnt = u(">H")
-            pos += 4 * cnt
+            for _ in range(u(">H")): named(*u(">HH"))
         calls, lits, instrs = [], [], []
         for _ in range(u(">H")):
             op = u(">B")
@@ -922,26 +942,31 @@ def _pex_parse(data):
             elif op in _PEX_OP_ARGS: args = [value() for _ in range(_PEX_OP_ARGS[op])]
             else: raise ValueError("unknown .pex opcode")
             lits.extend(text(a[1]) for a in args if a[0] == 2)
+            named(*(a[1] for a in args if a[0] == 1))
             instrs.append((op, [(a[0], text(a[1])) if a[0] in (1, 2) else a for a in args]))
         found.append((name, calls, lits, instrs))
     for _ in range(u(">H")):
-        u(">HIHHIH")
+        me, _, parent, _, _, state = u(">HIHHIH")
+        named(me, parent, state)
         for _ in range(u(">H")):
-            vn, _, _ = u(">HHI")
+            vn, kind, _ = u(">HHI")
+            named(vn, kind)
             init = value()
             if init[0] == 2: variables.append((text(vn), text(init[1])))
         for _ in range(u(">H")):
-            u(">HHHI")
+            named(*u(">HHHI")[:2])
             fl = u(">B")
-            if fl & 4: u(">H")
+            if fl & 4: named(u(">H"))
             else:
                 if fl & 1: function("(get)")
                 if fl & 2: function("(set)")
         for _ in range(u(">H")):
-            u(">H")
-            for _ in range(u(">H")): function(text(u(">H")))
+            named(u(">H"))
+            for _ in range(u(">H")):
+                named(fn := u(">H"))
+                function(text(fn))
     if pos != len(data): raise ValueError("trailing bytes after .pex objects")
-    return found, variables
+    return found, variables, names
 def fill_pex_notifications(data, script, dictionary):
     wanted, (start, strings, end), changed, out = pex_literals(script, data), _pex_string_table(data), {}, []
     for raw in strings:
@@ -1181,6 +1206,11 @@ def _init_scan(ctx, extra=(), extra_resources=(), prior=None):
     sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, [n for n in order if n.casefold() in sc.visible])
     for rel, path in extra_resources: sc.providers.setdefault(_resource_path(rel), []).append((FILL_MOD, Path(path)))
     return sc, order
+def _tab_stays(sc, plugin, key, tab):
+    """A tab of a mod menu keeps its name when the menu's script uses the same word as a name of its own or cannot be read: page and script must change together."""
+    if (script := plugin["record"].get("tabs", {}).get(key)) is None: return False
+    try: return tab.casefold() in _pex_parse(sc.providers[f"scripts/{script}.pex"][-1][1].read_bytes())[2]
+    except (KeyError, *_READ_ERRORS): return True
 def _skip_vmad_modname(sc, mod, txt):
     if (info := getattr(sc, "_mcm_info", None)) is None:
         mods, names = set(), set()
@@ -1268,7 +1298,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             else: raw = val
             if rtype == "GMST" and _ASSET_TEXT.search(_cstr(raw)): continue
             txt = decode_text(raw)
-            if sub == "VMAD" and (not raw or is_translation_key(txt) or _skip_vmad_modname(sc, sc.parsed[spos]["mod"] if is_fill and spos is not None else plugin["mod"], txt)): continue
+            if sub == "VMAD" and (not raw or is_translation_key(txt) or _skip_vmad_modname(sc, sc.parsed[spos]["mod"] if is_fill and spos is not None else plugin["mod"], txt) or _tab_stays(sc, plugin, (origin, oid, n), txt)): continue
             pair = validated_targets.get("plugin_text", {}).get(key)
             if srel is not None: pair = validated_targets.get("localized_strings", {}).get((srel, val), pair)
             is_ja = (pname.casefold() in ja_plugins or str(origin).casefold() in ja_plugins) and not is_fill
@@ -1329,7 +1359,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         if (m := _TRANSLATION_FILE.match(rel)) and m.group(2) == "english":
             zh = sc.winners.get(rel[:-len("english.txt")] + "chinese.txt")
             entry = {"file": rel, "english_provider": mod, "chinese_provider": zh[0] if zh else None, "keys": 0, "missing_in_chinese": 0 if zh else None, "missing_samples": [], "problems": []}
-            try: en_pairs, zh_m = _translation_txt_pairs(path.read_bytes()), (parse_translation_txt(zh[1]) if zh else None)
+            try: en_pairs, zh_m = _translation_txt_pairs(translation_source(sc, rel, path)), (parse_translation_txt(zh[1]) if zh else None)
             except (OSError, ValueError) as exc:
                 entry["problems"].append(_err(exc))
                 row(mod).problems.append(f"{rel}: {exc}")
@@ -1956,12 +1986,24 @@ def _patch_smf_font_ini(raw):
 def _patch_vbt_ini(raw):
     keys = frozenset(("skilltags", "modnametags"))
     return _patch_ini_values(raw, lambda p, pre: "general" in pre and all(p.has_option(pre["general"], k) for k in ("SkillTags", "ModNameTags")), lambda sec, key: (key, "false") if sec == "general" and key in keys else None)
+_FONT_MAP = re.compile(rb'(?im)^([ \t]*map[ \t]+"[^"]+"[ \t]*=[ \t]*")([^"]+)')
+def _exact_font_names(data, find):
+    """The game finds the fonts of its map in any letter case, menus of other plugins only as the font library spells them and show ??? instead."""
+    import modops_finalscan as fs
+    names, changed = {}, {}
+    for lib in fs._FONTLIB.findall(data.decode("utf-8-sig", "replace")):
+        with suppress(*_READ_ERRORS, *fs._DECODE_ERRORS, IndexError):
+            if hit := find(_resource_path(lib)): names = {**{n.casefold(): n for n, _ in fs._swf_fonts(hit[1].read_bytes())}, **names}
+    def exact(m):
+        if (new := names.get((old := m[2].decode("utf-8", "replace")).casefold(), old)) != old: changed[old] = new
+        return m[1] + changed.get(old, old).encode("utf-8")
+    return (out, changed) if (out := _FONT_MAP.sub(exact, data)) and changed else (data, {})
 def _cht_skse_font_fills(sc):
     ctx, enabled = getattr(sc, "ctx", None), getattr(sc, "enabled", ())
     if (mo2 := getattr(ctx, "mo2", None)) is None or not enabled: return []
     base, prepared, imgui_hits = Path(mo2) / "mods", [], 0
     def won(rel): return next(((m, base / m / rel) for m in reversed(enabled) if m != FILL_MOD and (base / m / rel).is_file()), None)
-    for rel_ini, patch in ((_SMF_FONT_INI, _patch_smf_font_ini), (_VBT_INI, _patch_vbt_ini)):
+    for rel_ini, patch in ((_SMF_FONT_INI, _patch_smf_font_ini), (_VBT_INI, _patch_vbt_ini), ("Interface/fontconfig.txt", lambda raw: _exact_font_names(raw, won))):
         if not (Path(mo2) / "overwrite" / rel_ini).exists() and (src := won(rel_ini)):
             with suppress(OSError):
                 if (dc := patch(raw := src[1].read_bytes()))[1]: prepared.append((rel_ini.casefold(), _res_info(rel_ini, src[1], src[0], "font_ini", len(dc[1]), raw, dc[0]), dc[0], dc[1]))
@@ -2000,7 +2042,7 @@ def _resource_fills(sc, dictionary):
             owner, source = orig
         if (m := _TRANSLATION_FILE.match(rel)) and m.group(2) == "english":
             try:
-                raw = add_missing_translation_keys(source.read_bytes(), source.name)
+                raw = translation_source(sc, rel, source)
                 data, changed = fill_translation_txt(raw, dictionary, allow_empty=True, name=rel, official=_official_ui(rel, getattr(sc, "game", None), bsa_cache))
             except (OSError, ValueError): continue
             relative, surface = "Interface/" + ("Translations/" if rel.startswith("interface/translations/") else "") + source.name, "translation_txt"
@@ -2027,7 +2069,7 @@ def _resource_fills(sc, dictionary):
         if fn is not None:
             try: data, changed = fn(raw := source.read_bytes())
             except (OSError, *exc): continue
-        if not changed: continue
+        if not changed and (surface != "translation_txt" or raw == source.read_bytes()): continue  # lines added from below count as a change
         if rel_out == _CS_ZHTW and rel == _CS_EN: data = _bom(data) + _rewrite_json_values(data.decode("utf-8-sig"), lambda k, v: {"language": "繁體中文", "locale": "zh_TW"}.get(k, v)).encode("utf-8")
         if owner == "(overwrite)": raise ValueError(f"MO2 overwrite would outrank the fill mod: {rel}")
         occ = sum(t in changed for t in mcm_display_strings(_load_json_dups(raw.decode("utf-8-sig"))[0])) if surface == "mcm_config" else len(changed)
@@ -2058,7 +2100,7 @@ def _owner_term_fills(sc, prepared):
         if len(chain) < 2 or (is_str and is_str[1] not in localized) or chain[-1][0] == "(overwrite)": continue
         w_owner, w_src, slot = chain[-1][0], chain[-1][1], index.get(rel)
         try:
-            base, raw = (_source_bytes(p, "" if is_str else "translation_txt") for p in (chain[0][1], w_src))
+            base, raw = _source_bytes(chain[0][1], "" if is_str else "translation_txt"), w_src.read_bytes() if is_str else translation_source(sc, rel, w_src)
             cur = prepared[slot][2] if slot is not None else raw
             data, changed = owner_term_strings(base, cur, rel.rsplit(".", 1)[-1]) if is_str else owner_term_txt(base, cur)
         except _READ_ERRORS as exc:
@@ -2184,7 +2226,7 @@ def _validated_installed_fill_targets(sc, dictionary):
         if owner == FILL_MOD and (src_hit := _original(sc, *((rel, _CS_EN) if rel == _CS_ZHTW else (rel,)))):
             surf = _surface(rel) if src_hit[0] != "(overwrite)" or not rel.startswith("skse/plugins/") else None
             if surf:
-                with suppress(_READ_ERRORS): targets[surf].update(_resource_targets(rel, surf, _source_bytes(src_hit[1], surf), out_path.read_bytes(), dictionary, game, bsa_cache))
+                with suppress(_READ_ERRORS): targets[surf].update(_resource_targets(rel, surf, translation_source(sc, rel, src_hit[1]) if surf == "translation_txt" else src_hit[1].read_bytes(), out_path.read_bytes(), dictionary, game, bsa_cache))
     return targets
 SOURCE_RECEIPT_NAME, SOURCE_RECEIPT_SCHEMA = "cht-fill-source-receipt.json", "modops.cht-fill-source-receipt.v1"
 def _edge_ws(s): return s[:len(s) - len(s.lstrip())], s[len(s.rstrip()):]

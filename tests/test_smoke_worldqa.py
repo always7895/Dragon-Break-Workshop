@@ -547,7 +547,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
    return types.SimpleNamespace(pid=pid, events=evs, is_front=lambda: fg_pid() == pid, wait=lambda **_kw: (evs.append(e := ev()), {"back": False, "failure": None, "event": e})[-1])
   make_ime = lambda pid: (last := {"status": "IME_UNVERIFIED", "pid": pid, "hwnd": None, "error": "FAKE_TEST_ONLY"}, types.SimpleNamespace(last=last, ensure=lambda **_kw: dict(last)))[-1]
   protect = lambda *a, **_kw: (self.protection_calls.append(a), protection_hook() if protection_hook else None, protection_result or {"status": "SENT", "command": "prepare"})[-1]
-  native_mock = mock.Mock(cleanup=mock.Mock(return_value=[]), restore=mock.Mock(side_effect=lambda **_kw: (restore_hook() if restore_hook else None) or restore_result or {"status": "VERIFIED"}))
+  native_mock = mock.Mock(reply_timeouts=0, cleanup=mock.Mock(return_value=[]), restore=mock.Mock(side_effect=lambda **_kw: (restore_hook() if restore_hook else None) or restore_result or {"status": "VERIFIED"}))
   if native_setup: native_setup(native_mock)
   real_sleep, vclk = time.sleep, [time.monotonic()]
   fake_sleep = (lambda s: vclk.__setitem__(0, vclk[0] + (0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.005)))) if advisor_client is None else (lambda s: (real_sleep(0.003), vclk.__setitem__(0, vclk[0] + min(0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.02), 0.15))))
@@ -891,6 +891,19 @@ class ProbeFlowSmoke(WorldQaSmoke):
   for exp_proof, exp_reason in ((proof, "QA_NATIVE_SESSION_EXPIRED"), (None, "QA_PLAYER_RESTORE_UNVERIFIED")):
    res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=lambda n, ep=exp_proof: (setattr(n.await_state, "side_effect", wq.NativeQAError("NATIVE_REPLY_TIMEOUT")), setattr(n, "session_expiry_restore", mock.Mock(return_value=ep))))
    self.assertEqual(("UNVERIFIED", exp_reason, False, exp_proof), (res["status"], res["reason"], "walk" in res, res["qa_equipment_restore"].get("native_session_expired")))
+ def test_a_game_that_stops_answering_is_a_freeze_and_keeps_the_report_of_its_threads(self):
+  dead = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+  for answers, reason in (((dead, dead), "GAME_FROZEN"), ((dead, "req"), "QA_PLAYER_RESTORE_UNVERIFIED")):
+   def setup(n):
+    n.reply_timeouts, n.restore.side_effect = 1, dead
+    n.request.side_effect = lambda c, **kw: (_ for _ in ()).throw(answers[1]) if kw.get("timeout") == 10.0 and answers[1] is dead else "req"
+   with mock.patch.object(wq, "stall_evidence", return_value={"thread_dumps": ["t.log"]}) as stall:
+    res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup)
+   frozen = reason == "GAME_FROZEN"
+   self.assertEqual(("UNVERIFIED", frozen, {"thread_dumps": ["t.log"]} if frozen else None, frozen), (res["status"], "GAME_FROZEN" in (res["reason"], *res.get("secondary_reasons", ())), res["evidence"].get("freeze"), stall.called))
+ def test_a_start_up_to_the_main_menu_tests_nothing_else(self):
+  res = self._visual_run(camera_verdict=lambda g, **kw: self.fail("no camera"), ui_hook=lambda kw: self.fail("no menus"), probe_kwargs={"menu_only": True})
+  self.assertEqual(("UNVERIFIED", "MENU_REACHED", True, True), (res["status"], res["reason"], res["evidence"]["data_loaded"], res["profile_restored"]))
  def test_combat_dll_dialog_skips_ui_qa(self):
   import modops_autodebug, modops_combat_qa
   dialog = lambda *a, **kw: (setattr(stability.skyrim_dll_dialog, "return_value", {"hwnd": 7}), kw["health_check"](), {"status": "UNVERIFIED", "reason": "GAME_HEALTH", "groups": []})[-1]

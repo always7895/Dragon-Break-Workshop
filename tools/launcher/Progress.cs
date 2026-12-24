@@ -16,7 +16,7 @@ namespace DragonBreak {
             new[]{@"\[(?:build|plan|lean|save-check)\]","1","正在規劃","Planning"}, new[]{@"\[timing\] decide ","10","正在安裝","Installing"},
             new[]{@"\[timing\] install ","20","正在排列模組","Ordering the mods"}, new[]{@"\[timing\] sort ","24","正在檢查貼圖","Checking textures"},
             new[]{@"\[timing\] texture_qa ","28","正在產生動作與外觀","Building animations and bodies"}, new[]{@"\[timing\] generate ","34","正在修補衝突","Patching conflicts"},
-            new[]{@"\[timing\] conflict_patch ","38","正在產生草地","Building grass"}, new[]{@"\[timing\] grass ","44","正在產生遠景","Building distant terrain"},
+            new[]{@"\[timing\] conflict_patch ","38","正在第一次開啟遊戲","Opening the game once"}, new[]{@"\[timing\] first_start ","39","正在產生草地","Building grass"}, new[]{@"\[timing\] grass ","44","正在產生遠景","Building distant terrain"},
             new[]{@"\[timing\] lod_patch ","57","正在翻譯","Translating"}, new[]{@"\[timing\] cht_fill ","62","正在修復臉部","Repairing faces"},
             new[]{@"\[timing\] face_forward ","66","正在檢查檔案","Checking files"}, new[]{@"\[timing\] final_scan ","70","正在等顯示卡空出來","Waiting for the graphics card"},
             new[]{@"\[timing\] gpu_wait ","72","正在遊戲裡測試","Testing in the game"}, new[]{@"\[timing\] game ","86","正在測試畫質","Testing the graphics"},

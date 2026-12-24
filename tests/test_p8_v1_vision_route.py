@@ -33,6 +33,12 @@ class VisionRouteTests(unittest.TestCase):
     def judge(self, invoke, listing=LISTING, **kw):
         return vision.judge(self.img, "q", CHOICES, "a", listing=listing, invoke=invoke, **kw)
 
+    def test_an_answer_out_of_form_is_asked_for_once_more(self):
+        good, bad = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}, {"ok": True, "answer": {"choice": "maybe"}}
+        for answers, status, asked in (([bad, good], "PASS", 2), ([bad, bad, good], "UNVERIFIED", 2)):
+            calls = []
+            res = vision.judge(self.img, "q", CHOICES, "a", listing={"backends": [{"name": "claude-cli", "status": "AVAILABLE"}], "jobs": {"vision": [{"backend": "claude-cli"}]}}, invoke=lambda *a: calls.append(a) or answers[len(calls) - 1])
+            self.assertEqual((status, asked), (res["status"], len(calls)), res)
     def test_routing_order_and_quota_fallback(self):
         calls = []
         out = self.judge(lambda b, m, *a: calls.append((b, m)) or GOOD)

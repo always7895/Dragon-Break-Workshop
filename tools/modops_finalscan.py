@@ -17,7 +17,9 @@ _DECODE_ERRORS = (ValueError, struct.error, zlib.error, lzma.LZMAError)
 def _attr(obj, name): return getattr(obj, name, None) or {}
 def _whole_swf(ok):
     if not ok: raise ValueError("truncated SWF")
-def _swf_glyphs(data):
+def _swf_glyphs(data): return set().union(*(glyphs for _, glyphs in _swf_fonts(data)))
+def _swf_fonts(data):
+    """[(name, characters)] of the fonts in a Scaleform library."""
     _whole_swf(len(data) >= 8)
     if data[:3] == b"CWS": data = data[:8] + zlib.decompress(data[8:])
     elif data[:3] == b"ZWS":
@@ -25,7 +27,7 @@ def _swf_glyphs(data):
         data = data[:8] + lzma.LZMADecompressor(lzma.FORMAT_ALONE).decompress(data[12:17] + b"\xff" * 8 + data[17:])  # unknown size: accepts streams with or without an end marker
     elif data[:3] != b"FWS": raise ValueError("not a SWF file")
     _whole_swf(len(data) >= 9 and len(data) >= struct.unpack_from("<I", data, 4)[0])
-    pos, out = 12 + (5 + 4 * (data[8] >> 3) + 7) // 8, set()
+    pos, out = 12 + (5 + 4 * (data[8] >> 3) + 7) // 8, []
     while pos + 2 <= len(data):
         code, length = divmod(struct.unpack_from("<H", data, pos)[0], 64)
         pos += 2
@@ -43,7 +45,7 @@ def _swf_glyphs(data):
                 _whole_swf(off_pos + off_w <= tag_end)
                 codes = at + 2 + struct.unpack_from("<I" if wide_off else "<H", data, off_pos)[0]
                 _whole_swf(off_pos + off_w <= codes <= tag_end - n * code_w)
-                out.update(map(chr, struct.unpack_from(f"<{n}{'H' if wide_code else 'B'}", data, codes)))
+                out.append((data[pos + 5:pos + 5 + data[pos + 4]].rstrip(b"\0").decode("utf-8", "replace"), set(map(chr, struct.unpack_from(f"<{n}{'H' if wide_code else 'B'}", data, codes)))))
         if code == 0: return out
         pos = tag_end
     raise ValueError("truncated SWF")
@@ -209,7 +211,7 @@ def _translation_files(sc, language, vt=None):
                 raw = winner[1].read_bytes()
                 if not raw.startswith(b"\xff\xfe"): row["problems"].append("not UTF-16 LE with a BOM")
                 else: raw[2:].decode("utf-16-le")
-                keys, wanted = tr._parse_translation_txt_data(raw), tr.parse_translation_txt(source)
+                keys, wanted = tr._parse_translation_txt_data(raw), tr._parse_translation_txt_data(tr.translation_source(sc, rel, source))
                 if (missing := sorted(set(wanted) - set(keys))): row["problems"].append(f"{len(missing)} English key(s) missing, e.g. {', '.join(missing[:3])}")
                 row["keys"] = len(keys)
             except (OSError, ValueError) as exc: row["problems"].append(_err(exc))
@@ -233,7 +235,7 @@ def _translation_files(sc, language, vt=None):
             for ln in filter(None, lines): add(f"{rel} (rogue)", ln)
             continue
         ok_p, fb, cur_non, orig_non, extra_bad = True, None if language == "english" else rel[:-len(language + ".txt")] + "english.txt", None, None, False
-        pairs, keys, src_mod, orig_pairs = [], set(), _src_mod(sc, rel, mod, fb), None
+        pairs, keys, src_mod, orig_pairs, plain = [], set(), _src_mod(sc, rel, mod, fb), None, None
         try:
             raw_b = path.read_bytes()
             pairs = tr._translation_txt_pairs(raw_b)
@@ -243,13 +245,13 @@ def _translation_files(sc, language, vt=None):
         except (OSError, ValueError): ok_p = False
         if filled and (op := _orig_prov(sc, rel, fb)):
             with suppress(OSError, ValueError):
-                ob = tr.add_missing_translation_keys(op.read_bytes(), op.name)
+                ob, plain = tr.translation_source(sc, rel, op), tr._translation_txt_pairs(op.read_bytes())
                 orig_pairs = tr._translation_txt_pairs(ob)
                 if ob.startswith(b"\xff\xfe"): orig_non = _non_pairs(ob)
         seq_bad = len(keys) != len(pairs) if orig_pairs is None else [k for k, _ in pairs] != [k for k, _ in orig_pairs]
         if filled:
             for bad_ln in (Counter(cur_non) - Counter(orig_non)).elements() if cur_non is not None and orig_non is not None else (cur_non or ()): add(f"{rel} (non-pair)", bad_ln)
-            extra_bad = bool(cur_non) if orig_pairs is None else (cur_non != orig_non or pairs == orig_pairs)
+            extra_bad = bool(cur_non) if orig_pairs is None else (cur_non != orig_non or pairs == plain)
         occ = Counter()
         for i, (k, v) in enumerate(pairs):
             n, occ[k] = occ[k], occ[k] + 1
@@ -351,7 +353,7 @@ def _winning_strings(sc, vt=None, final=None):
             if not filled or (fill_edit and src == text and not laundered):
                 if sub == "VMAD" and not raw: continue
                 if rtype == "GMST" and tr._ASSET_TEXT.search(raw.split(b"\0", 1)[0]): continue
-                if sub == "VMAD" and not tr.is_translation_key(text) and tr._skip_vmad_modname(sc, src_p.get("mod"), text): continue
+                if sub == "VMAD" and not tr.is_translation_key(text) and (tr._skip_vmad_modname(sc, src_p.get("mod"), text) or tr._tab_stays(sc, plugin, (field[0], field[1], field[3]), text)): continue
             surf, tgt_k = ("localized_strings", (srel, value)) if spos is None else ("plugin_text", field)
             unv = checked and filled and (not fill_edit or _unv_pair(vt, surf, tgt_k, src, text) or (laundered and vt.get(surf, {}).get(tgt_k) != (src, text)))
             add(rtype, sub, text, "vmad" if sub == "VMAD" else "plugin_text", tag=tag, unv=unv, drift=fill_edit and _od(src, text), _raw_corrupt=_corrupt(raw, text) or laundered)

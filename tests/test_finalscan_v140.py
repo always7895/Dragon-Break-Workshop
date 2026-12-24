@@ -8,11 +8,11 @@ import modops_closure as closure, modops_finalscan as fs, modops_model_translate
 def tag(code, body, long=False):
     return struct.pack("<HI", code << 6 | 0x3F, len(body)) + body if long or len(body) >= 0x3F else struct.pack("<H", code << 6 | len(body)) + body
 
-def define_font(codes, code=75, wide_offsets=False):
+def define_font(codes, code=75, wide_offsets=False, name="F"):
     n, w = len(codes), 4 if wide_offsets else 2
     flags = (0x04 if code == 75 else 0) | (0x08 if wide_offsets else 0)
     table = struct.pack(f"<{n + 1}{'I' if wide_offsets else 'H'}", *([0] * n + [w * (n + 1)]))
-    return tag(code, struct.pack("<HBBB", 1, flags, 0, 1) + b"F" + struct.pack("<H", n) + table + struct.pack(f"<{n}{'H' if code == 75 else 'B'}", *map(ord, codes)), long=True)
+    return tag(code, struct.pack("<HBBB", 1, flags, 0, len(name)) + name.encode() + struct.pack("<H", n) + table + struct.pack(f"<{n}{'H' if code == 75 else 'B'}", *map(ord, codes)), long=True)
 
 def swf(sig, *tags):
     rest = bytes([15 << 3]) + bytes(8) + struct.pack("<HH", 0x1800, 1) + b"".join(tags) + tag(0, b"")

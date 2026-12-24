@@ -8,6 +8,7 @@ ROOT, SCHEMA, HASH_MAX, MARKS = Path(__file__).resolve().parents[1], "modops.too
 TABLE = read_json(ROOT / "config" / "tool-rules.json")
 RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in ("never", "runtime", "blames_inputs"))
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
+_LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
 _PARSED, _SUMS, _POOL = {}, {}, ThreadPoolExecutor(12)
 def _once(kind, path, size, mtime, parse):  # one parse per unchanged file and process; a file written within the last minute may change again in the same clock tick
     if time.time_ns() - mtime < 60_000_000_000: return parse(path)
@@ -110,6 +111,8 @@ def inputs(ctx, tool, trees=None, **facts):
         if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if (stem := n.rsplit(".", 1)[0]) + ".bsa" in rows or stem + " - textures.bsa" in rows])  # an archive loads with its plugin
         read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
+        for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
+            rows[name] = sha256_bytes(b"\n".join(l for l in Path(found[name][0]).read_bytes().splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
     for key, folder in (("root", getattr(ctx, "game", None)), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := rule.get(key)): continue
         for p in [*(sorted(folder.iterdir()) if (folder := Path(folder)).is_dir() else ()), *[Path(ctx.mo2) / "ModOrganizer.ini"] * (key == "profile")]:

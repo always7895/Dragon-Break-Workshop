@@ -184,7 +184,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
         path, data, mime = _image(image_path)
         prompt = _prompt(question, choices)
         job_listing = listing if listing is not None else models.detect(settings=settings, profile_dir=profile_dir)
-        entries = (job_listing.get("jobs") or {}).get("vision") or models._job_order({})["vision"]
+        entries = list((job_listing.get("jobs") or {}).get("vision") or models._job_order({})["vision"])
         status_by_name = {r.get("name"): r for r in job_listing.get("backends", ())}
         best_unverified = None
         for position, entry in enumerate(entries):
@@ -246,7 +246,9 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
                     return result
                 if best_unverified is None or conf > best_unverified["answer"]["confidence"]: best_unverified = candidate
-            except Exception as exc: attempt(backend, "UNVERIFIED", reason=exc.reason if isinstance(exc, models.ModelGuardError) else type(exc).__name__, elapsed_s=round(time.monotonic() - t_try, 3))
+            except Exception as exc:
+                attempt(backend, "UNVERIFIED", reason=exc.reason if isinstance(exc, models.ModelGuardError) else type(exc).__name__, elapsed_s=round(time.monotonic() - t_try, 3))
+                if isinstance(exc, ValueError) and entry not in entries[:position]: entries.insert(position + 1, entry)  # an answer out of form: ask once more
         if best_unverified is not None: result.update(best_unverified)
         else: result["reason"] = ("VISION_NO_VERIFIED_BACKEND:" + ",".join(f"{x['backend']}={x.get('reason') or x['status']}" for x in result["attempts"]))[:MAX_REASON]
     except Exception as exc: result["reason"] = "VISION_" + type(exc).__name__

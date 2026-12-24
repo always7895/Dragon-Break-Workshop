@@ -164,7 +164,7 @@ namespace DragonBreak { internal static class Program {
             for (int i = 0; i < 1268; i++) { p.Feed("[install] Mod " + i + ": SHA256 abcdef1234"); p.Feed("[install] Mod " + i + ": SHA256 abcdef1234"); if (i == 0) now = now.AddMinutes(15.3); Check(p.Percent >= before, "never back"); before = p.Percent; }
             Check(p.InstalledCount == 1268 && Math.Round(p.Percent) == 46 && p.MinutesLeft == 18, "half of a first installation: " + p.Percent + " " + p.MinutesLeft);
             p.Feed("[cht] stale translation x"); p.Feed("[lod] y"); Check(p.Phase("en") == "Installing", "a side job is not a new phase");
-            foreach (string step in "install profile settings sort texture_qa generate conflict_patch grass lod lod_patch cht_fill face_forward gates final_scan gpu_wait game quality new_game report".Split(' ')) {
+            foreach (string step in "install profile settings sort texture_qa generate conflict_patch first_start grass lod lod_patch cht_fill face_forward gates final_scan gpu_wait game quality new_game report".Split(' ')) {
                 p.Feed("[timing] " + step + " 9.0s"); p.Feed("[plan] late"); Check(p.Percent >= before && p.Percent < 100, "never back: " + step); before = p.Percent; if (step == "gpu_wait") Check(p.Phase("zh") == "正在遊戲裡測試", "game test"); }
             Check(p.Phase("zh") == "正在收尾" && p.Percent == 99, "end"); p.Feed("[build] second list"); p.Feed("[timing] preconditions 0.1s"); Check(p.Percent == 1 && p.InstalledCount == 0, "the bigger list starts the ring again");
             p = Fed("[plan] 4 selected catalogue entries", "[timing] decide 1.0s", "[install] existing A", "[install] existing B"); Check(p.Percent == 15 && p.MinutesLeft == 0, "a later run spends its time on testing");

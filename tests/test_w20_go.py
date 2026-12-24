@@ -6,7 +6,7 @@ from _helpers import group, plugin_bytes, record, sub, z
 from fixture import FakeMO2, go_stubs, modops, put
 import modops_autogen as autogen, modops_compat, modops_fastpath as fastpath, modops_ready, modops_rules as rules, modops_stability as stability, modops_worldqa as worldqa
 TOOLS = ("loot", "pandora", "easynpc", "pgpatcher", "dyndolod", "conflict_patch", "cht_fill", "face_forward", "grass", "new_game")
-ORDER = ("SNAPSHOT", "PROFILE", "loot", "pandora", "easynpc", "pgpatcher", "conflict_patch", "grass", "dyndolod", "cht_fill", "face_forward", "GAME", "new_game")
+ORDER = ("SNAPSHOT", "PROFILE", "loot", "pandora", "easynpc", "pgpatcher", "conflict_patch", "FIRST", "grass", "dyndolod", "cht_fill", "face_forward", "GAME", "new_game")
 WIRED = ("require_job_breakaway", "go_bsod_preflight", "initialize_go_profile_marker", "require_owned_profile", "recover_interrupted_go", "modops_saves.fall_back", "modops_saves.repair", "modops_autogen.recover_killed_lod", "modops_autogen.load_pending_lod",
     "modops_lean.run", "enforce_install_budget", "file_version", "go_compat_patches", "go_renewal", "adjust_installed", "snapshot", "retire_stale_owned_mods", "ensure_skse", "ensure_engine_part2", "modops_first_run.install", "acquire", "repair_mod_acls",
     "hide_stale_generator_copies", "hide_excluded_local_files", "modops_sort.write_purposes", "write_profile", "repair_active_masters", "modops_stability.tune", "modops_mcm.apply", "require_mcm_presets", "modops_mcm.apply_runtime_settings", "modops_oar.apply",
@@ -30,7 +30,7 @@ class GoFlow(FakeMO2, unittest.TestCase):
         put(mods / "World/World.esp", plugin("STAT", "Rock"))
         put(mods / "World/meshes/actors/character/behaviors/walk.hkx")
         put(mods / "Textures/textures/armor/steel.dds", b"DDS one")
-        self.receipts, self.events, self.crash, self.gate_ready = {}, [], [], True
+        self.receipts, self.events, self.crash, self.start_crash, self.gate_ready = {}, [], [], [], True
     def tool(self, name, value=None):
         """A fake tool that starts exactly when the real rule table says so; its receipt survives like a file in its output mod."""
         def run(ctx, *a, **k):
@@ -51,6 +51,11 @@ class GoFlow(FakeMO2, unittest.TestCase):
             raise modops.ModopsError("in-world QA crashed")
         report.update(result="VERIFY_PASS", game_closed=True)
         return 0
+    def first_start(self, ctx, *, menu_only):
+        self.events.append("FIRST")
+        modops.write_json(ctx.profile_dir / "modops-world.json", {"status": "UNVERIFIED"})
+        return {"status": "CRASH", "reason": "NEW_CRASH_LOG", "off": self.start_crash.pop(0)} if self.start_crash else {"status": "UNVERIFIED", "reason": "MENU_REACHED"}
+    def due(self, ctx): return {n: "x" for n in ("grass", "dyndolod") if self.receipts.get(n) != rules.digest(rules.inputs(ctx, n))}
     def done(self, ctx, *, pipeline_started=None):
         ctx._done_written, ok, left = True, ctx._go_report.get("result") == "VERIFY_PASS", " ".join(ctx._go_report.get("open_steps") or ()).casefold()
         modops.write_json(ctx.profile_dir / "modops-deleted-records.json", {"status": "PASS"})
@@ -65,6 +70,7 @@ class GoFlow(FakeMO2, unittest.TestCase):
         with contextlib.ExitStack() as s:
             for patch in (*go_stubs(self.base, ("generate", "go_loot")), p(modops, "require_job_breakaway"), p(modops, "go_bsod_preflight"), p(modops.modops_lean, "run"), p(fastpath, "digest", repo_digest), p(rules, "hash_file", repo_digest), p(rules, "code_files", lambda names: _code_files(tuple(names))), p(modops, "go_compat_patches"), p(modops, "localize"),
                           p(modops, "snapshot", lambda *a, **k: (k.get("game_files") is not None and self.events.append("SNAPSHOT"), real_snap(*a, **k))[1]), p(modops, "write_profile", note("PROFILE", real_write)), p(modops, "go_loot", self.tool("loot", lambda ran: {"status": "PASS"})),
+                          p(rules, "pending", self.due), p(worldqa, "world_qa", self.first_start), p(modops, "name_crash", lambda ctx, report, world, since: report.update(switched_off=world["off"])),
                           p(modops, "generate", self.generate), p(modops, "run_lod_chain", self.tool("dyndolod", lambda ran: {"status": "CURRENT"})), p(modops, "go_lod_gate"),
                           p(modops, "go_conflict_patch", self.tool("conflict_patch")), p(modops, "go_cht_fill", self.tool("cht_fill")), p(modops, "go_face_forward", self.tool("face_forward", lambda ran: {"changed": ran})),
                           p(autogen, "grass_after_verify", self.tool("grass", lambda ran: {"status": "DONE" if ran else "CURRENT"})), p(modops, "go_ap_cycle", self.tool("new_game", lambda ran: {"status": "PASS"})),
@@ -152,8 +158,20 @@ class GoFlow(FakeMO2, unittest.TestCase):
         self.assertEqual((1, 1), (lambda r: (r[0], r[1].count("GAME")))(self.go(fail)))
         self.assertFalse(self.seal()["tested"])
         self.assertEqual((0, ["GAME", "new_game"]), self.go()[:2])
-    def test_a_named_crash_culprit_goes_off_and_the_go_tries_again_at_most_twice(self):
-        for crashes, code_ok, games in (([["Armour"]], True, 2), ([["Armour"], ["World"]], True, 3), ([["A"], ["B"], ["C"]], False, 3), (["unknown"], False, 1)):
+    def test_a_mod_that_crashes_the_first_start_goes_off_before_grass_and_lod_are_made(self):
+        self.start_crash, world = [["Armour"]], self.ctx.profile_dir / "modops-world.json"
+        code, events, out = self.go()
+        self.assertEqual((0, ["FIRST", "FIRST", "grass", "dyndolod", "GAME"]), (code, [e for e in events if e in ("FIRST", "grass", "dyndolod", "GAME")]), out[-2000:])
+        self.assertFalse(world.exists())  # not the evidence of a test
+        self.assertEqual((0, []), self.go()[:2])
+        put(world, b"the last test")
+        (self.ctx.profile_dir / "modops-first-start.json").unlink()
+        self.receipts.pop("grass"), (self.ctx.profile_dir / fastpath.RECEIPT).unlink()
+        self.start_crash = [[]]  # nobody is named: the game test decides
+        code, events, out = self.go()
+        self.assertEqual((0, ["FIRST", "grass", "GAME"], b"the last test"), (code, [e for e in events if e in ("FIRST", "grass", "dyndolod", "GAME")], world.read_bytes()), out[-2000:])
+    def test_a_named_crash_culprit_goes_off_and_the_go_tries_again_a_few_times(self):
+        for crashes, code_ok, games in (([["Armour"]], True, 2), ([["Armour"], ["World"]], True, 3), ([[x] for x in "ABCDEF"], False, 6), (["unknown"], False, 1)):
             with self.subTest(crashes=crashes):
                 self.crash = list(crashes)
                 (self.ctx.profile_dir / fastpath.RECEIPT).unlink(missing_ok=True)

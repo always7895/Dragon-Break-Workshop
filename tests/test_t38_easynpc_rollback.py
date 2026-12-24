@@ -92,7 +92,7 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         self.assertEqual((ag.quarantine_digest(self.mo2 / "mods" / "EasyNPC Output"), (True, "AUTOGEN_OUTPUT"), (False, "NOT_A_CATALOGUE_MOD")), (json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))["EasyNPC Output"], autodebug.can_quarantine(self.ctx, "EasyNPC Output", []), autodebug.can_quarantine(self.ctx, "Lux", [])))
         src = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
         gate = src[src.index("def run_one_game_stage"):]
-        self.assertTrue(gate.index("rollback_fresh_autogen(ctx, report, world)") < gate.index("raise ModopsError(modops_worldqa.crash_message(world))") and 'report["save_check"].get("status") == "FAIL"' in gate)
+        self.assertTrue("rollback_fresh_autogen(ctx, report, world)" in src[src.index("def name_crash"):src.index("def run_one_game_stage")] and gate.index("name_crash(ctx, report, world, launch_ts)") < gate.index("raise ModopsError(modops_worldqa.crash_message(world))") and 'report["save_check"].get("status") == "FAIL"' in gate)
     def provider(self, mod, dll, extra=""):
         put(self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll, b"x")
         (self.profile / "modlist.txt").write_text(f"+EasyNPC Output\n+DynDOLOD Output - E115\n{extra}+Lux\n+{mod}\n", encoding="utf-8")
