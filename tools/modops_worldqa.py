@@ -2936,9 +2936,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 mark_transient(health)
             if isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED": modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally: (vision_jobs.clear(), pool.shutdown(wait=False, cancel_futures=True))
+    def prove(part=""):
+        import modops
+        if not smoke and (carried := _try_or(lambda: carry_proofs(ctx.profile_dir, modops.list_key(ctx), res, part), [], (OSError, ValueError, AttributeError, TypeError))): print("[world] proven earlier with this list, in doubt today: " + ", ".join(carried))
     def visual_gate():  # its place in the report stays above a later visit or restore failure and below a crash
-        import modops, modops_uiqa
-        if not smoke and (carried := _try_or(lambda: carry_proofs(ctx.profile_dir, modops.list_key(ctx), res), [], (OSError, ValueError, AttributeError, TypeError))): print("[world] proven earlier with this list, in doubt today: " + ", ".join(carried))
+        import modops_uiqa
+        prove()
         reason, smoke_ro = None, [{"name": "main_menu." + str(i.get("part")), "status": i.get("status"), "reason": i.get("reason")} for i in ((res.get("main_menu_qa") or {}).get("report_only") or []) if i.get("status") != "PASS"] + [w for w in (res.get("ui_qa") or {}).get("report_only") or [] if w.get("status") != "PASS"]
         if smoke and smoke_ro:
             res["smoke_ui_report_only"] = smoke_ro
@@ -3503,6 +3506,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
                 if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
         health_job("text-after-load", labelled("save-check-after-load"), "play_text")
+        if visual_checks: prove("combat_qa.")  # the pictures are judged later, the fights are over
         if (gated := visual_checks and res["status"] == "PASS") and not smoke and (gate_reason := combat_qa.world_gate(res)): finish(gate_reason, status="UNVERIFIED")
         if visits_due(visual_checks, smoke, screenshots, gated):  # a failed world gate still gets its visits
             state["phase"] = "visits"
@@ -3679,13 +3683,13 @@ def judged_rows(res):
     yield from (("ui_qa." + str(c.get("name")), c) for c in (res.get("ui_qa") or {}).get("checks") or ())
     yield from (("combat_qa." + g["name"], g) for g in (res.get("combat_qa") or {}).get("groups") or ())
     yield from ((key, res[key]) for key in ("main_menu_qa", "focus_qa") if isinstance(res.get(key), dict))
-def carry_proofs(profile_dir, key, res):
+def carry_proofs(profile_dir, key, res, part=""):
     """What passed with this very list stays proven until the list changes, so a doubt of today does not undo it. A FAIL is never covered: it takes the proof away."""
     import modops_combat_qa, modops_uiqa
     old = read_json_or(path := Path(profile_dir) / PROVEN, {})
     known, carried = dict(old["rows"]) if old.get("list") == key and isinstance(old.get("rows"), dict) else {}, []
     for name, row in judged_rows(res):
-        if not isinstance(row, dict): continue
+        if not isinstance(row, dict) or not name.startswith(part) or row.get("reason") == "PROVEN_EARLIER": continue
         if row.get("status") == "PASS": known[name] = time.time()
         elif row.get("status") == "FAIL": known.pop(name, None)
         elif row.get("status") == "UNVERIFIED" and name in known: carried.append(name), row.update(status="PASS", doubt=row.get("reason") or (row.get("verdict") or {}).get("reason"), reason="PROVEN_EARLIER", proven_at=known[name])

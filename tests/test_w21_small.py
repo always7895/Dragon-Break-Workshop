@@ -40,6 +40,15 @@ class Small(unittest.TestCase):
         res, carried = night(**{menu: "FAIL", "light_attack": "FAIL"})
         self.assertEqual(([], "UNVERIFIED", "UNVERIFIED"), (carried, res["ui_qa"]["status"], res["combat_qa"]["status"]))
         self.assertEqual([], night(**{menu: "UNVERIFIED"})[1])  # a failure takes the proof away
+        night()
+        res = {"ui_qa": {"checks": [{"name": menu, "status": "UNVERIFIED"}], "phase": "all", "status": "DEFERRED"}, "combat_qa": {"groups": [{"name": "light_attack", "status": "UNVERIFIED", "reason": "DUMMY_HOLD"}]}}
+        cq.add_up(res["combat_qa"])
+        self.assertIn("LIGHT_ATTACK_DUMMY_HOLD", cq.world_gate(res))
+        self.assertEqual((["combat_qa.light_attack"], "PASS", "DEFERRED"), (wq.carry_proofs(self.root, "list", res, "combat_qa."), res["combat_qa"]["status"], res["ui_qa"]["status"]))  # pictures still wait for their judge
+        self.assertNotIn("COMBAT_QA", cq.world_gate(res))
+        before = (self.root / wq.PROVEN).read_bytes()
+        wq.carry_proofs(self.root, "list", {"combat_qa": res["combat_qa"]})
+        self.assertEqual(before, (self.root / wq.PROVEN).read_bytes())  # a covered doubt is no new proof
     def test_a_picture_that_waited_in_the_queue_is_asked_for_again_after_the_others(self):
         import concurrent.futures as cf, modops_worldqa as wq
         clock, asked = [0.0], []
