@@ -57,15 +57,25 @@ class Small(unittest.TestCase):
         self.assertEqual((["book", "map", "never", "book", "never"], "JUDGE_TimeoutError:never", [False, False, True]), (asked, out["never"]["reason"], [j.cancelled for j in list(jobs.values())[:3]]))
         clock[0] = 990.0
         self.assertEqual("JUDGE_NATIVE_SESSION_DEADLINE:x", wq.settle_vision_jobs({"x": Job("x", 2000)}, 1000, clock=lambda: clock[0], cap_s=50)["x"]["reason"])
-    def test_a_console_held_back_behind_the_game_leaves_the_focus_to_the_taskbar(self):
+    def test_the_taskbar_takes_the_focus_and_no_console_is_opened(self):
         from unittest import mock
         import modops_worldqa as wq
-        for by_itself, taskbar_works in ((True, True), (False, True), (False, False)):
-            front = [8 if by_itself else 7]
-            user = mock.Mock(SetForegroundWindow=lambda hwnd: front.__setitem__(0, 8) if taskbar_works else None)
+        for works in (True, False):
+            front = [7]
+            user = mock.Mock(SetForegroundWindow=lambda hwnd: front.__setitem__(0, 8) if works else None)
             st = mock.Mock(_window_pid=lambda hwnd: hwnd, _foreground_hwnd=lambda: front[0], _u32=lambda: user)
-            with self.subTest(by_itself=by_itself, taskbar_works=taskbar_works), mock.patch.object(wq.subprocess, "Popen") as console:
-                self.assertEqual((taskbar_works, True, not by_itself), (wq.console_front(st, 7, sleep=lambda s: None), console.called, user.FindWindowW.called))
+            with self.subTest(works=works), mock.patch.object(wq.subprocess, "Popen") as console:
+                self.assertEqual((works, False), (wq.taskbar_front(st, 7, sleep=lambda s: None), console.called))
+    def test_a_launcher_that_leaves_a_server_behind_does_not_hold_the_caller(self):
+        import subprocess, time, modops_systemone as s1
+        launcher = self.root / "launch.py"
+        launcher.write_text("import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])\n", encoding="utf-8")
+        def took(run):
+            start = time.monotonic()
+            run([sys.executable, str(launcher)])
+            return time.monotonic() - start
+        piped = lambda argv: subprocess.run(argv, capture_output=True)  # the old way waits for the server
+        self.assertTrue(took(lambda argv: s1._start(argv, 20)) < 3 < took(piped))
     def test_a_lost_byte_beside_an_apostrophe_is_dropped_and_the_repaired_words_are_translated(self):
         import modops_model_translate as mt, modops_translate as tr
         from types import SimpleNamespace

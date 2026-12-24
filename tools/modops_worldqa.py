@@ -3705,17 +3705,14 @@ def freeze_culprit(ctx, freeze):
     owners = modops_autodebug._providers(ctx)
     named = {(dll, owners[dll]) for row in (freeze or {}).get("recent_logs") or () if re.search(r"(?i)\[(?:e|error|critical|fatal)\]", str(row.get("last_line"))) and (dll := Path(row["name"]).stem.casefold() + ".dll") in owners}
     return named.pop() if len(named) == 1 else None
-def console_front(st, pid, sleep=time.sleep):
-    """A console window opens over the game and takes the focus for a second, as the one of a scheduled task does. Windows may hold it back behind the game: then the taskbar gets the focus."""
-    subprocess.Popen(["cmd", "/c", "ping -n 2 127.0.0.1 >nul"], creationflags=subprocess.CREATE_NEW_CONSOLE)
-    away = lambda: any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.1) for _ in range(15))
-    if away(): return True
+def taskbar_front(st, pid, sleep=time.sleep):
+    """The taskbar takes the focus from the game, as the window of a scheduled task does. (A console would do too, but Windows Terminal keeps an empty window of each one that ends quickly.)"""
     st.require_desktop_lease("focus_test")
     u = st._u32()
     for flags in (0, 2): u.keybd_event(0x12, 0, flags, 0)  # a tap on Alt lets this process change the front window
     u.SetForegroundWindow(u.FindWindowW("Shell_TrayWnd", None))
-    return away()
-def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=console_front, sleep=time.sleep):
+    return any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.05) for _ in range(40))
+def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=taskbar_front, sleep=time.sleep):
     """Another window takes the focus and gives it back: a frame generation mod once never showed a picture again after half a second."""
     moved, seen = 0, []
     for n in range(cycles):

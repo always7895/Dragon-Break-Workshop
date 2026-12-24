@@ -73,8 +73,8 @@ def _keep(target, started=False):  # an idle server gives its memory back
         timer.daemon = True
         timer.start()
 def _start(argv, timeout):  # below normal: the game and the owner go first
-    flags = mm.NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    subprocess.run(argv, timeout=timeout, env=mm._safe_environment(), capture_output=True, creationflags=flags)
+    flags, no = mm.NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0), subprocess.DEVNULL
+    subprocess.run(argv, timeout=timeout, env=mm._safe_environment(), stdin=no, stdout=no, stderr=no, creationflags=flags)  # no pipes: the server it leaves behind would hold them, and this call would wait for ever
 def _valid_answer(q, a, strict=True):
     if not isinstance(a, dict) or a.get("type") != q.get("type"): return False
     pr, keys = a.get("probabilities"), set(q.get("criteria") or ())
