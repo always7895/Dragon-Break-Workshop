@@ -57,11 +57,18 @@ def _trial(name, variant, preset, run, apply, fg_mode, idle=dict):
 def _gain(on, off, ratio=1.15):  # FG on needs >= ratio x FG off on worst vista
     worst = lambda t, k: min((r.get("frame_time") or {}).get(k, 0) for r in t["vistas"])  # noqa: E731
     return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
-def run_ladder(cfg, *, run, apply, save, readback, idle=dict):
+def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
     report, winner = {"schema": SCHEMA, "status": "FAIL", "reason": "NO_PRESET_PASSED", "presets": [], "winner": None, "fg_ab": None, "readback": None, "fg_rollback": False, "selected_fg": None}, None
     try:
-        for preset in cfg["presets"]:  # FG off/on per preset; first passing variant wins
-            off, on = (_trial(preset["name"], v, preset, run, apply, m, idle) for v, m in (("fg-off", 0), ("fg-on", 1)))
+        for preset in cfg["presets"]:  # FG off/on per preset (skip fg-on when PC lacks FG or <200 Hz); first passing variant wins
+            off = _trial(preset["name"], "fg-off", preset, run, apply, 0, idle)
+            if not fg_capable:
+                report["presets"].append(off)
+                if off["status"] == "PASS":
+                    winner, trial, report["fg_rollback"] = _with_fg(preset, 0), off, True
+                    break
+                continue
+            on = _trial(preset["name"], "fg-on", preset, run, apply, 1, idle)
             report["presets"] += [off, on]
             report["fg_ab"] = ab = fg_ab(on, off, cfg["fg_ratio_max"])
             if (use_on := on["status"] == "PASS" and ab["status"] == "PASS" and (off["status"] != "PASS" or _gain(on, off))) or off["status"] == "PASS":

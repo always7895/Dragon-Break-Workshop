@@ -117,6 +117,7 @@ namespace DragonBreak {
             return new Ring { Head = String.Format(L.Get(number == "1" ? "click" : "clicks", lang), number), Sub = L.Get("clickSub", lang), Small = L.Get("clickSmall", lang), Action = "page" }; }
         internal static Ring Of(ToolRun run, Report said, Facts facts, string lang) {
             bool running = run != null && !run.Ended;
+            if (running && run.Stages.Missing > 0) { RunProgress pm = run.Stages; Ring wait = Clicks(pm.Missing.ToString(), lang); wait.Lit = pm.Started ? pm.Percent : 0; if (pm.Ahead.Length > 0) wait.Sub = Plain(pm.Ahead); return wait; }
             if (running && run.Tool != null) return new Ring { Head = L.Get(run.Tool, lang), Sub = L.Get(run.Tool + "Sub", lang), Small = Since(run, lang), Action = run.Tool == "restore" ? "" : "stop" };
             if (running) {
                 RunProgress p = run.Stages; float percent = p.Percent;

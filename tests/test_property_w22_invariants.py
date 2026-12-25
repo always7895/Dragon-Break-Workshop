@@ -244,6 +244,39 @@ class PropertyW22Invariants(unittest.TestCase):
             log = "Unhandled exception at 0x0001 CrashLogger.dll+0010\nPROBABLE CALL STACK:\n[0] 0x0001 CrashLogger.dll+0010\n[1] 0x0002 BadMod.dll+0020\n"
             self.assertEqual("BadDll", wqa.map_crash_to_mods(ctx, log)["probable_mod"])
 
+    def test_prop_w26_hands_off_fomod_c1_vram_and_settle(self):
+        import json, unittest.mock, modops_add as add, modops_c1 as c1, modops_combat_qa as cqa, modops_systemone as s1
+        # 1. FOMOD CPU ISA auto-selection & tier-first before MARKED
+        isa_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "AVX (recommended)"}, {"name": "AVX2"}, {"name": "AVX-512"}, {"name": "No-AVX"}]}
+        self.assertEqual(["AVX-512"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="avx512"))
+        self.assertEqual(["AVX2"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="avx2"))
+        self.assertEqual(["No-AVX"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="none"))
+        tex_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "4K"}, {"name": "2K"}, {"name": "1K"}]}
+        self.assertEqual(["2K"], s1.decide_fomod_choice({"name": "Tex"}, tex_group, texture_tier="2K"))
+        # 2. C1 ladder skips fg-on when fg_capable=False
+        seen = []
+        cfg = {"fg_ratio_max": 1.25, "presets": [{"name": "high", "ini": {}, "cs": {"Upscaling": {"frameGenerationMode": 0}}, "cs2": {}}]}
+        rep = c1.run_ladder(cfg, run=lambda: (seen.append(1), {"status": "PASS", "c1": {"fg": False, "vistas": [{"key": k, "status": "PASS", "frame_time": {"p1_low_fps": 60, "median_fps": 80, "avg_fps": 80, "max_frame_ms": 20}} for k in ("whiterun", "riften", "windhelm")]}})[1], apply=lambda p: None, save=lambda r: None, readback=lambda: {"status": "PASS"}, fg_capable=False)
+        self.assertEqual(1, len(seen))
+        self.assertEqual("PASS", rep["status"])
+        # 3. pgpatcher_priority keeps generated layers above PGPatcher/BodySlide/Pandora when PGPatcher Output is present
+        ordered = ms.pgpatcher_priority(["BodySlide Output", "Pandora Output", "PGPatcher Output", "EasyNPC Output", "ModOps - Conflict Patch", "ModOps - CHT Fill", "Base"])
+        self.assertLess(ordered.index("ModOps - CHT Fill"), ordered.index("PGPatcher Output"))
+        self.assertLess(ordered.index("ModOps - Conflict Patch"), ordered.index("PGPatcher Output"))
+        self.assertLess(ordered.index("PGPatcher Output"), ordered.index("BodySlide Output"))
+        # 4. gpu_vram_used_mib falls back to DXGI when nvidia-smi returns None
+        with unittest.mock.patch.object(cqa, "nvidia_smi_used_mib", return_value=None), unittest.mock.patch.object(cqa, "dxgi_used_mib", return_value=4096):
+            self.assertEqual(4096, cqa.gpu_vram_used_mib())
+        # 5. modops_add.settle ignores code==3 waits and substring false-matches
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", catalogue=root / "cat.json", lang="zh")
+            ctx.profile_dir.mkdir(parents=True)
+            _put(ctx.catalogue, json.dumps({"entries": [{"name": "Ice", "plugins": ["Ice.esp"]}]}))
+            _put(ctx.profile_dir / add.STATE, json.dumps({"pending": [{"names": ["Ice"], "before": []}]}))
+            self.assertEqual([], add.settle(ctx, 1, "Service error occurred"))
+            self.assertEqual([], add.settle(ctx, 3, "Ice failed"))
+
 
 if __name__ == "__main__":
     unittest.main()
