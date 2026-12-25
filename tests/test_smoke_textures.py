@@ -157,7 +157,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((0, 1), (res_s["allowed_count"], res_s["purple_count"]))
     def test_go_advisory_and_exclusions_lifecycle(self):
         base = self.add("Broken")
-        for label, prep, etype in (("game-none", lambda: setattr(self.ctx, "game", None), "ValueError"), ("bsa-throws", lambda: (self.game / "Data" / "Broken.bsa").write_bytes(b"header"), "RuntimeError"), ("non-utf8-plugins", lambda: (self.ctx.profile_dir / "plugins.txt").write_bytes(b"\xff"), "ValueError")):
+        for label, prep, etype in (("game-none", lambda: setattr(self.ctx, "game", None), "ValueError"), ("bsa-throws", lambda: (self.game / "Data" / "Broken.bsa").write_bytes(b"header"), "RuntimeError"), ("non-utf8-plugins", lambda: (self.ctx.profile_dir / "plugins.txt").write_bytes(b"\x81\x8d\x8f\x90\x9d"), "ValueError")):
             with self.subTest(label=label):
                 self.ctx.game = self.game
                 (self.game / "Data" / "Broken.bsa").unlink(missing_ok=True)
