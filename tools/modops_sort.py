@@ -616,6 +616,9 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
     for g in (n for n in on if places[n][0] == made and _UI_PINNED.match(n)): [above[n].add(g) for n in on if at[n] < at[g]]  # what the toolkit made stays on top
     for bottom in (n for n in on if n == SOURCES or n.casefold() == REPAIR_MOD.casefold()):
         above[bottom].update(m for m in on if at[bottom] < at[m])
+    pbr_base = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
+    pbr_spec = {n for n in on if not pbr_base.search(n) and (re.search(r"(?i)\b(?:true\s*pbr|pbr(?:ed)?)\b", n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
+    for base in (n for n in on if pbr_base.search(n)): above[base].update(m for m in pbr_spec if at[base] < at[m])
     for a, b in (sorted(pair, key=at.__getitem__) for pair in rules if pair[0] != pair[1] and set(pair) <= used): above[a].add(b)
     order = {n: [*LABELS["themes"][t]["kinds"]].index(k) if k else -1 for n, (t, k) in places.items()}
     for t, block in _blocks(low, above, {n: p[0] for n, p in places.items()}):

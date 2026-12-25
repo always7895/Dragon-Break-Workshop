@@ -259,5 +259,10 @@ class Small(unittest.TestCase):
             self.assertEqual([], tour.attribute({"facts": {"cell_winner": "ModOps - CHT Fill - Lux.esp"}, "suspects": []}, "bad_light", inst, {"cell": None}))
             empty = put(root / "empty.dmp", b"") or (root / "empty.dmp")
             with self.assertRaises(ad.DumpError): ad.read_minidump(empty)
+            hi = ["Tomato's PBR Forts and Dungeons", "Static Mesh Improvement Mod - SMIM PBR 2.1", "Vanilla PBR AIO 1.33.1"]
+            for m in hi: (ctx.mo2 / "mods" / m).mkdir(parents=True, exist_ok=True)
+            places = {"Tomato's PBR Forts and Dungeons": (9, ""), "Static Mesh Improvement Mod - SMIM PBR 2.1": (3, ""), "Vanilla PBR AIO 1.33.1": (3, "")}
+            grouped = [m for _, ms_ in ms.group_mods(ctx.mo2 / "mods", hi, set(), places) for m in ms_]
+            self.assertLess(grouped.index("Vanilla PBR AIO 1.33.1"), grouped.index("Tomato's PBR Forts and Dungeons"))
 
 if __name__ == "__main__": unittest.main()
