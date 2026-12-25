@@ -56,7 +56,8 @@ namespace DragonBreak {
             } catch (Exception) { return ""; } }
         internal static Verdict Add(string root, LauncherSettings s, string what) {
             int code; string error;
-            string output = PythonRun.Capture(PythonRun.Command(root, "-u tools/modops.py add --json --profile " + PythonRun.Quote(s.Service.Profile) + " --mo2 " + PythonRun.Quote(s.Mo2Root) + " " + what), 600000, out code, out error);
+            string sizeArg = s.Mods > 0 ? " --size " + s.Mods : "";
+            string output = PythonRun.Capture(PythonRun.Command(root, "-u tools/modops.py add --json --profile " + PythonRun.Quote(s.Service.Profile) + " --mo2 " + PythonRun.Quote(s.Mo2Root) + sizeArg + " " + what), 600000, out code, out error);
             if (code == 3) return new Verdict { Busy = true }; // the host lock belongs to a run
             try { return code == 0 ? Verdict.Parse(output) : new Verdict { Failed = true }; } catch (Exception) { return new Verdict { Failed = true }; } }
     }

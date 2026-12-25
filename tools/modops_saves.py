@@ -17,7 +17,9 @@ def _key(path): return [Path(path).name, Path(path).stat().st_mtime_ns]
 def own_saves(ctx):
     """The owner's saves, newest first: no QA name, and not written while the last go ran."""
     start, end = _doc(ctx, "modops-done.json").get("go_started") or float("inf"), _mtime(Path(ctx.profile_dir) / "modops-verify.json")
-    found = [p for p in (Path(ctx.profile_dir) / "saves").glob("*.ess") if not p.name.casefold().startswith("modops") and not start <= p.stat().st_mtime <= end]
+    dirs = [Path(ctx.profile_dir) / "saves"]
+    if not any(dirs[0].glob("*.ess")) and getattr(ctx, "ini", None): dirs.append(Path(ctx.ini) / "Saves")
+    found = [p for d in dirs if d.is_dir() for p in d.glob("*.ess") if not p.name.casefold().startswith("modops") and not start <= p.stat().st_mtime <= end]
     return sorted(found, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
@@ -293,7 +295,7 @@ def after_play(ctx):
     """Skyrim ended outside a go. Changes no mod: Mod Organizer may still be open; the next go does the repair."""
     state, now = load(ctx), time.time()
     try: said = _say(ctx, "backed_up", new) if (new := backup(ctx)) else ""
-    except OSError as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", type(exc).__name__)}
+    except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", type(exc).__name__)}
     for told in ("repaired", "fell_back"): state.pop(told, None)
     reason, mod = _session_end(ctx, state, max(state.get("played_until") or 0, _mtime(Path(ctx.profile_dir) / "modops-verify.json")))
     if mod: state["repair"] = mod

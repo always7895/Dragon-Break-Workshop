@@ -772,7 +772,8 @@ def settle(ctx, code, why=""):
     held, cat, left, out = read_json_or(Path(ctx.profile_dir) / "modops-quarantine.json") or {}, modops.load_json(ctx.catalogue), [], []
     for job in state["pending"]:
         mine = [e for e in cat["entries"] if e["name"] in job["names"]]
-        blamed = [n for e in mine for n in (e["name"], *(e.get("plugins") or ())) if n in held or code and n.casefold() in why.casefold()]
+        hit_why = lambda n: bool(code and code != 3 and why and re.search(rf"(?i)(?<![a-z0-9_]){re.escape(n)}(?![a-z0-9_])", why))
+        blamed = [n for e in mine for n in (e["name"], *(e.get("plugins") or ())) if n in held or hit_why(n)]
         if not blamed:
             if code or not all((Path(ctx.mo2) / "mods" / n).is_dir() for n in job["names"]): left.append(job)
             continue

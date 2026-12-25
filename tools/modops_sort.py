@@ -131,7 +131,7 @@ def pgpatcher_priority(names):
     names = list(names)
     pg, built = [n for n in names if n.casefold() == "pgpatcher output"], [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
     if not pg and not built: return names
-    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|mcm presets|first run)|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output(?: - e\d+)?)\Z")
+    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|mcm presets|first run|face forward|conflict patch|classic mcm globals)|easynpc[ _]output|(?:dyndolod|texgen|xlodgen(?: terrain)?)[ _]output(?: - e\d+)?)\Z")
     top = [n for n in names if keep.match(n.casefold())] if pg else []
     return top + pg + built + [n for n in names if n not in top and n not in pg and n not in built]
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)

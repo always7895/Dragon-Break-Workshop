@@ -2726,7 +2726,7 @@ def generate(ctx: Context, entries):
                     _req((output / "PGPatcher.esp").is_file(), "PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                     if pg_cfg and pg_cfg.is_file() and (post_hash := sha256(pg_cfg)) != settings_hash:
                         settings_hash = post_hash
-                        pg_inputs, _ = modops_rules.decide(ctx, "pgpatcher", None, "", **{**pg_payload, "settings_sha256": settings_hash})
+                        pg_inputs, _ = modops_rules.decide(ctx, "pgpatcher", None, "", start="", **{**pg_payload, "settings_sha256": settings_hash})
                     write_json(state, {"generator": "PGPatcher", "input_fingerprint": pg_inputs, "exe_sha256": exe_hash, **({"settings_sha256": settings_hash} if settings_hash else {}), "body_inputs": body_inputs, "output_sha256": folder_digest(output, _PLUGIN_EXTS), "lod_hidden": True, "texture_purple_sha256": purple_signature})
                 except Exception:
                     shutil.rmtree(output)

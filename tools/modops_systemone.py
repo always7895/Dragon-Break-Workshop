@@ -180,16 +180,25 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             return ans
     return Client()
 MARKED, NOTHING = re.compile(r"(?i)⭐|★|\bdefault\b|\brecommended\b"), re.compile(r"(?i)\s*(none|no|nothing|without|not installed)\b")
+_ISA_PAT = (("avx512", re.compile(r"(?i)\bavx[\s_-]*512\b")), ("avx2", re.compile(r"(?i)\bavx[\s_-]*2\b")), ("avx", re.compile(r"(?i)(?<!no[\s_-])\bavx\b(?!\s*(?:2|512))")), ("none", re.compile(r"(?i)\bno[\s_-]*avx\b")))
+def _by_isa(names, cpu_isa=None):
+    left = [n for n in names if not re.search(r"\bVR\b", n)] or names
+    isa_hits = {tag: next((n for n in left if pat.search(n)), None) for tag, pat in _ISA_PAT}
+    if sum(v is not None for v in isa_hits.values()) < 2: return None
+    cur = cpu_isa or __import__("modops_hardware").cpu_isa()
+    order = ("avx512", "avx2", "avx", "none")
+    return next((isa_hits[t] for t in order[order.index(cur) if cur in order else 2:] if isa_hits.get(t)), None)
 def _by_setup(names, tier):
     """What this setup decides alone: no VR file, no ENB, textures as large as the graphics card carries."""
     left = [n for n in names if not re.search(r"\bVR\b", n)] or names
     calm, sizes = [n for n in left if re.search(r"(?i)\b(no|non|without)\b.{0,8}\benb\b", n)], {n: int(m[1]) for n in left if (m := re.search(r"(?i)(?<![\d.])(1|2|4|8|16)\s?[kx]\b", n))}
     if len(sizes) == len(left) > 1: return max((n for n in left if sizes[n] <= tier), key=sizes.get, default=min(left, key=sizes.get))
     return calm[0] if len(calm) == 1 else left[0] if len(left) == 1 else None
-def decide_fomod_choice(entry, payload, texture_tier="4K"):
-    """[option] of one FOMOD group no rule answers, and always one: the option its author marks, else what the setup decides, else what the models choose, else "None", else the first, which every mod manager ticks."""
+def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None):
+    """[option] of one FOMOD group no rule answers: hardware CPU ISA first, else author-marked, else setup texture/ENB, else model, else None/first."""
     names = [c["name"] for c in payload.get("candidates", ()) if isinstance(c, dict) and c.get("name")]
     if not names or payload.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne"): return None
+    if isa := _by_isa(names, cpu_isa=cpu_isa): return [isa]
     if len(marked := [n for n in names if MARKED.search(n)]) == 1: return marked
     if fits := _by_setup(names, int((texture_tier or "4K")[:-1])): return [fits]
     state = {"mod": entry.get("name", ""), "step": payload.get("step", ""), "group": payload.get("group_name", ""), "setup": f"Skyrim SE 1.7.104, {texture_tier or '4K'} textures, PBR, Community Shaders, no ENB, CBBE 3BA and HIMBO bodies"}

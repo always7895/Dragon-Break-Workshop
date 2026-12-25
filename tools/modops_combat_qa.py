@@ -391,8 +391,27 @@ def nvidia_smi_used_mib(run=subprocess.run):
         vals = [int(ln.strip()) for ln in out.stdout.splitlines() if ln.strip().isdigit()] if out.returncode == 0 else []
         return max(vals) if vals else None
     return _try_or(_q, None, Exception)
+def dxgi_used_mib():
+    """Live local VRAM usage in MiB via DXGI IDXGIAdapter3::QueryVideoMemoryInfo (works on NVIDIA, AMD, and Intel)."""
+    def _q():
+        import ctypes, modops_hardware as hw
+        class _VMI(ctypes.Structure): _fields_ = [("budget", ctypes.c_uint64), ("usage", ctypes.c_uint64), ("avail", ctypes.c_uint64), ("res", ctypes.c_uint64)]
+        best, b = None, hw.DxgiDisplayBackend()
+        for _, ad in b._adapters():
+            d, a3 = hw.ADAPTER_DESC3(), ctypes.c_void_p()
+            if hw._com(ad, 18, ctypes.POINTER(hw.ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0 or d.vendor == hw.SOFTWARE_VENDOR or d.flags & hw.FLAG3_SOFTWARE: continue
+            if hw._com(ad, 0, ctypes.POINTER(hw.GUID), ctypes.POINTER(ctypes.c_void_p))(ad, ctypes.byref(hw._guid("{645967A4-1392-4310-A798-8053CE3E93FD}")), ctypes.byref(a3)) >= 0:
+                try:
+                    info = _VMI()
+                    if hw._com(a3, 14, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(_VMI))(a3, 0, 0, ctypes.byref(info)) >= 0:
+                        mib = int(info.usage // (1024 * 1024))
+                        best = mib if best is None else max(best, mib)
+                finally: hw._release(a3)
+        return best
+    return _try_or(_q, None, Exception)
+def gpu_vram_used_mib(run=subprocess.run): return v if (v := nvidia_smi_used_mib(run)) is not None else dxgi_used_mib()
 class VramMonitor:
-    def __init__(self, query=nvidia_smi_used_mib, *, interval_s=3.0, sleep=time.sleep):
+    def __init__(self, query=gpu_vram_used_mib, *, interval_s=3.0, sleep=time.sleep):
         self.query, self.interval_s, self.sleep = query, interval_s, sleep
         self.baseline_mib = self.peak_mib = self._thread = None
         self.samples, self._stop = 0, threading.Event()

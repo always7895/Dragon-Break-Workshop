@@ -41,7 +41,9 @@ def current(ctx, entries, *, requires_install):
         why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if pending(ctx, entries)
                else "tour repair" if (Path(ctx.profile_dir) / "modops-tour.json").is_file() and __import__("modops_tour").repairs_pending(ctx) else "")
         return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError): return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        print(f"[tool] fast path RAN ({type(exc).__name__}: {exc})")
+        return False
 def untested(ctx):
     """"" when the last complete QA passed on exactly this install with this QA code, else what differs."""
     if not (seal := proof(ctx)).get("tested"): return "no complete QA pass is on record for this install"
