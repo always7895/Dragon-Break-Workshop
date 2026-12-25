@@ -159,18 +159,28 @@ def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's 
     GITHUB_ETAGS = None  # errors stay in their futures
     if cache and cache.rows: cache.save()
     return futures
-def newer_files(entry, files, installed, own):  # same title first, then its prefix; never an older upload
-    import modops
-    title, name, epoch = str(entry.get("file_name") or "").casefold(), lambda f: str(f.get("name") or "").casefold(), modops._upload_epoch
-    patch, bare, cat = title and entry.get("patch_for"), lambda s: re.sub(r"(?i)[\s_-]*(?<![a-z0-9])\(?v?\d+(?:[._]\d+)+\w*\)?|[\s_-]+v\d+\b", "", s).strip(), lambda f: str(f.get("category", "")).upper()
-    rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "UPDATE", "1", "4"))]
+_RES_TIER = re.compile(r"(?i)(?<![a-z0-9])([1248]k)(?![a-z0-9])")
+_ARC_TAIL = re.compile(r"(?i)\.(?:zip|7z|rar)$")
+def newer_files(entry, files, installed, own):  # same title first, then its prefix; never an older upload, hotfix-over-main, or resolution downgrade
+    import html, modops
+    title, name, epoch = html.unescape(str(entry.get("file_name") or "")).casefold(), lambda f: html.unescape(str(f.get("name") or "")).casefold(), modops._upload_epoch
+    patch = bool(title and entry.get("patch_for"))
+    bare = lambda s: re.sub(r"(?i)[\s_-]*(?<![a-z0-9])\(?v?\d+(?:[._]\d+)+\w*\)?|[\s_-]+v\d+\b", "", _ARC_TAIL.sub("", s)).strip()
+    cat = lambda f: str(f.get("category", "")).upper()
+    rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "1"))]
     named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(title)])
     since = next((epoch(f) for f in files if str(f.get("fileId")) == str(own)), 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
     listed = any(str(f.get("fileId")) == str(own) for f in rows)
+    cur_res = (m.group(1).casefold() if (m := _RES_TIER.search(title)) else "")
+    def wrong_res(f):
+        if not cur_res: return False
+        cand = m.group(1).casefold() if (m := _RES_TIER.search(name(f))) else ""
+        return bool(cand) and cand != cur_res
     def variant(f):  # undated 1.2L and 1.2S offered side by side are editions; 1.0a that left the page for 1.0b was patched
         (a, x, *b), (c, y, *d) = modops.version_key(f.get("version", "")), modops.version_key(installed)
         return listed and not (epoch(f) or since) and bool(x and y) and (a, b) == (c, d)
-    return [f for f in (named if named or patch else rows) if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since and not variant(f)]
+    pool = named if named or patch else (rows if not title else [])
+    return [f for f in pool if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since and not variant(f) and not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
     """(nexus, github) lookups. query: 35 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
     import modops, modops_sources

@@ -16,7 +16,15 @@ TUNE_FG_MIN_HZ = FG_MIN_HZ  # one FG threshold: the upscaler plan and modops_sta
 def vrr_frame_cap(refresh, fg): return max(1, refresh // 2 - 3 if fg else refresh - (5 if refresh >= 200 else 3))
 # DLSS Frame Generation needs Ada (AD10x from 0x2680) or Blackwell; Turing/Ampere RTX use FSR FG instead.
 ADA_MIN_DEVICE = 0x2680
-FG_GPU_RE = re.compile(r"\bRTX [4-9]0[5-9]0\b|\b(?:Ada|Blackwell|Arc)\b|\bRadeon(?:\(TM\))? (?:RX|PRO)\b", re.I)
+FG_GPU_RE = re.compile(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell|Arc)\b|\bRadeon(?:\(TM\))? (?:RX [6-9]\d{3}|PRO)\b", re.I)
+def cpu_isa():
+    """Highest supported x86 SIMD level for physics DLL selection (Faster HDT-SMP): avx512, avx2, avx, or none."""
+    try:
+        fn = _api("kernel32", "IsProcessorFeaturePresent", w.BOOL, w.DWORD)
+        for name, feat in (("avx512", 41), ("avx2", 40), ("avx", 39)):
+            if fn(feat): return name
+        return "none"
+    except (OSError, AttributeError): return "avx"
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
 NON_RT_RANGES = ((0x1F80, 0x1FFF), (0x2180, 0x21FF))
 D3D12_RAYTRACING_TIER_1_0 = 10
@@ -266,17 +274,18 @@ def pc_facts(*, backend=None):
     try: gpu = select_primary_gpu(probe_dxgi_adapters(backend=b))
     except HardwareError: gpu = None
     native = _reg_read("HKLM", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "PROCESSOR_ARCHITECTURE")  # an emulated x64 process sees AMD64
-    return {"ram_gib": b.system_memory_bytes() / GIB, "gpu": gpu,
+    return {"ram_gib": b.system_memory_bytes() / GIB, "gpu": gpu, "cpu_isa": cpu_isa(),
             "display": probe_hdr_display(gpu["luid"], backend=b) if gpu else {}, "drives": b.drives(),
             "build": sys.getwindowsversion().build, "arm64": native == "ARM64", "on_battery": on_battery(), "audio": __import__("modops_audio").probe_default_audio_format()["code"]}
 def best_drive(drives, need=SIZE_LADDER[0][3]): return max(drives, key=lambda d: (d["free_gib"] >= need, d["hdd"] is not True, d["free_gib"]), default=None)
 def plan_pc(pc, *, scale_cfg, free_gib=None):
     """List size, textures and start preset for this PC, or `refuse` with the reason; free_gib overrides the best drive (None: do not judge the disk)."""
-    ram, vram, build = pc["ram_gib"], vram_gib(pc["gpu"]["vram_bytes"]), pc["build"]
+    if pc.get("arm64"): return {"refuse": say("pc", "arm")}
+    if (build := pc["build"]) < MIN_WINDOWS_BUILD: return {"refuse": say("pc", "windows", build)}
+    if not (gpu := pc.get("gpu")): return {"refuse": say("pc", "vram", SIZE_LADDER[-1][2])}
+    ram, vram = pc["ram_gib"], vram_gib(gpu["vram_bytes"])
     # 0.85: firmware and integrated graphics keep a share of the RAM
     size = next((n for n, r, v, d in SIZE_LADDER if ram >= r * 0.85 and vram >= v and (free_gib is None or free_gib >= d)), None)
-    if pc["arm64"]: return {"refuse": say("pc", "arm")}
-    if build < MIN_WINDOWS_BUILD: return {"refuse": say("pc", "windows", build)}
     if size is None:
         _, least, _, disk = SIZE_LADDER[-1]
         if ram < least * 0.85: return {"refuse": say("pc", "ram_short", f"{ram:.0f}", least)}

@@ -1802,13 +1802,14 @@ def sort_plugins(ctx: Context, entries, mod_order=None, previous=None):
     selected = [by_name[n.casefold()]["name"] for n in (mod_order or ()) if n.casefold() in by_name]
     present = {n.casefold() for n in selected}
     sorted_mod_names = selected + [n for n in sort_mods(entries, ctx.mo2) if n.casefold() not in present]
-    priority = {n: i for i, n in enumerate(sorted_mod_names)}
-    rows = observed_plugins(ctx, (low_first := [by_name[n.casefold()] for n in reversed(sorted_mod_names)]))
+    low_first = [by_name[n.casefold()] for n in reversed(sorted_mod_names)]
+    priority = {e["name"]: i for i, e in enumerate(low_first)}
+    rows = observed_plugins(ctx, low_first)
     masters, previous_pos = {k: [m.casefold() for m in plugin_masters(f) if m.casefold() in rows] for k, (_, f, _) in rows.items()}, {}
     for name in previous or (): previous_pos.setdefault(name.casefold(), len(previous_pos))
-    master_flags = {}
+    master_flags, imp = {}, {n.casefold(): i for i, n in enumerate(implicit_game_plugins(ctx))}
     hoisted = hoisted_plugins([n for n, _, _ in rows.values()], {k: {"path": f} for k, (_, f, _) in rows.items()}, master_flags)
-    rank = {k: (0 if name in BASE_MASTERS else 1 if k in hoisted or is_master_plugin(name, file, master_flags) else 2, previous_pos.get(k, len(previous_pos)), priority.get(low_first[idx]["name"], idx) if idx >= 0 else -1, name.casefold()) for k, (name, file, idx) in rows.items()}
+    rank = {k: (0 if k in imp else 1 if k in hoisted or is_master_plugin(name, file, master_flags) else 2, imp[k] if k in imp else previous_pos.get(k, len(previous_pos)), priority.get(low_first[idx]["name"], idx) if idx >= 0 else -1, name.casefold()) for k, (name, file, idx) in rows.items()}
     try: return [rows[k][0] for k in sort_plugin_order(list(rows), masters, rank=rank)]
     except ValueError as exc: raise ModopsError(f"plugin master sort failed: {exc}") from exc
 def implicit_game_plugins(ctx):
@@ -3238,7 +3239,7 @@ def go_classic_mcm(ctx):  # Q2: MCM GLOB overrides in one ESL-flagged .esp, rewr
     if status == "GENERATED": cm._commit(folder, {cm.CLASSIC_ESP_NAME: data})
     elif status == "OFF":
         if folder.is_dir(): (folder / cm.CLASSIC_ESP_NAME).unlink(missing_ok=True)
-        elif getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() and any(isinstance(e, dict) and str(e.get("name", "")).casefold() == cm.CLASSIC_MOD_NAME.casefold() for e in (load_json(ctx.catalogue).get("mods") or ())): folder.mkdir(parents=True, exist_ok=True)
+        elif getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() and (cat := load_json(ctx.catalogue)) and any(isinstance(e, dict) and str(e.get("name", "")).casefold() == cm.CLASSIC_MOD_NAME.casefold() for e in (cat.get("entries") or cat.get("mods") or ())): folder.mkdir(parents=True, exist_ok=True)
     _conflict_patch_rows(ctx, [cm.CLASSIC_ESP_NAME] if data else [], cm.CLASSIC_MOD_NAME, own, append_mod=True)
     count = len(wanted) if data else 0
     return _log_ret(f"[classic-mcm] {status}: {count} global override(s)", {"status": status, "globals": count})
@@ -4247,7 +4248,8 @@ def go_recover(go):
     autogen.forgive_failures(ctx)
 def go_plan(go):
     ctx, args = go.ctx, go.args
-    modops_lean.run(ctx, entries=go.entries)
+    lean_rep = modops_lean.run(ctx, entries=go.entries)
+    if isinstance(lean_rep, dict) and any(r.get("rule") == "shadowed_mod" for r in lean_rep.get("removed") or ()): go.entries = read_catalogue(ctx)
     go_texture_tier(ctx, go.entries)
     describe_go_resize(ctx, load_json(ctx.catalogue), go.entries, allow_save_loss=bool(getattr(args, "allow_save_loss", False)))
     enforce_install_budget(ctx, go.entries)
@@ -4259,10 +4261,11 @@ def go_plan(go):
     print(modops_models.go_status_line(ctx.profile_dir))
     due = _json_dict(ctx.profile_dir / "modops-due.json")
     weekly_due = due.get("run") == "WEEKLY_CHECK" and due.get("checked", 0) > (_json_dict(ctx.profile_dir / "modops-done.json").get("go_started") or 0)
-    if not ctx.acquire_only and not weekly_due and (fast_code := go_decide(go)) is not None: return fast_code
+    renew_ready = bool((_json_dict(ctx.profile_dir / "modops-plan-review.json").get("ready")))
+    if not ctx.acquire_only and not weekly_due and not renew_ready and (fast_code := go_decide(go)) is not None: return fast_code
     if weekly_due:  # updates whose files are here or need no click; the rest goes to the download page
         try: run_update(argparse.Namespace(**{**vars(args), "apply": True, "wait_seconds": 0, "weekly": True}))
-        except (ModopsError, OSError, ValueError) as exc: print(f"[update] 每週更新檢查沒有完成（{_err(exc)}），沿用目前的版本")
+        except (ModopsError, RuntimeError, OSError, ValueError) as exc: print(f"[update] 每週更新檢查沒有完成（{_err(exc)}），沿用目前的版本")
         go.entries = read_catalogue(ctx)
     ctx._fomod_decider = functools.partial(__import__("modops_systemone").decide_fomod_choice, texture_tier=getattr(ctx, "_texture_tier", None))
     go_compat_patches(ctx, go.entries)
@@ -4300,8 +4303,12 @@ def go_decide(go):
     if ctx._go_report["mode"] != "VERIFY": return None
     since, size = fastpath.stored_pipeline_started(ctx), _json_dict(ctx.profile_dir / "modops-size.json")
     if go.progressive and since and size.get("deferred_names") and not size.get("deferred_retry") and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and not any(a.stat().st_mtime >= since and _archive_ext(a) for a in _nexus_watch_files(ctx)): entries = [e for e in entries if e["name"].casefold() not in {str(x).casefold() for x in size["deferred_names"]}]  # no new archive since the seal
-    if not fastpath.current(ctx, entries, requires_install=requires_install): return None
-    if gates := critical_gate_failures(ctx, pipeline_started=since): return print(f"[fastpath] critical gate open ({', '.join(r['id'] for r in gates)}): full prelaunch pipeline required")
+    if not fastpath.current(ctx, entries, requires_install=requires_install):
+        go.rebuild = True
+        return None
+    if gates := critical_gate_failures(ctx, pipeline_started=since):
+        go.rebuild = True
+        return print(f"[fastpath] critical gate open ({', '.join(r['id'] for r in gates)}): full prelaunch pipeline required")
     print("[fastpath] SHA-256 receipt current: unchanged install, every offline step skipped")
     go.entries, go.rebuild, go.pipeline_started = entries, False, since
     if not go_tested(go): return None
@@ -5388,11 +5395,14 @@ def texture_tier(hardware, scale, override=None):
     _req(not any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in (four_vram, four_h, two_vram)), "texture tier thresholds must be nonnegative numbers")
     h = hardware.get("display_height")
     return "4K" if vram >= four_vram * 2**30 and h is not None and h >= four_h else "2K" if vram >= two_vram * 2**30 else "1K"
-def _variant_rank(key): return int(m[1]) if (m := re.match(r"([1248])k(?![a-z0-9])", str(key), re.I)) else None  # "4k (FOMOD)", "4k-2k"
+def _variant_rank(key):
+    s = str(key).strip()
+    if m := re.match(r"([1248])k(?![a-z0-9])", s, re.I): return int(m[1])
+    return 1 if re.match(r"(?i)(?:512|half|low)(?:\b|_|-)", s) else None
 def texture_variants(entries, tier):
     changes, unavailable = [], []
     if tier is None: return changes, unavailable
-    allowed = {"4K": (4, 8, 2, 1), "2K": (2, 1), "1K": (1,)}[tier]  # 8K: 4K hosts only, when no 4K file exists
+    allowed = {"4K": (4, 8, 2, 1), "2K": (2, 1), "1K": (1, 2)}[tier]  # 8K: 4K hosts only; 1K falls back to 2K before staying on 4K/8K
     for entry in entries:
         if not (variants := entry.get("variants") or {}): continue
         _req(isinstance(variants, dict), f"{entry['name']}: variants must be an object")
@@ -5413,7 +5423,8 @@ KEEP_INSTALLED = "KEEP_INSTALLED"
 def _variant_fileid(value): return value.get("fileid") if isinstance(value, dict) else value
 def _apply_variant_row(row, target, metadata, old_fileid, choices):
     row["fileid"] = target
-    for field in ("file_name", "file_version", "version", "archive"): row[field] = metadata.get(field, "")
+    if metadata.get("file_name"): row["file_name"] = metadata["file_name"]
+    for field in ("file_version", "version", "archive"): row[field] = metadata.get(field, "")
     row.pop("archive_size_bytes", None)
     old_pin = row.get("fomod_choice_fileid", old_fileid)
     if isinstance(choices, dict) and type(old_pin) is int and f"{row.get('modid')}:{old_pin}" in choices: row["fomod_choice_fileid"] = old_pin
@@ -5728,7 +5739,7 @@ def main(argv=None):
         if cmd in stability: return run_scale_command(args)
         restore(args.snapshot, catalogue=True)
         return 0
-    except (ModopsError, DesktopLeaseError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
+    except (ModopsError, DesktopLeaseError, RuntimeError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     finally: watch and __import__("modops_catalog").seal(watch, True)

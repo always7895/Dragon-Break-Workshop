@@ -18,11 +18,17 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     if not found: return names
     rest = [n for n in names if n.casefold() not in found]
     in_tail = {k for n in rest if (k := n.casefold()).startswith(LOD_TAIL_PREFIXES) or k in extra}
-    needs_tail = lambda n: n.casefold() not in in_tail and {str(m).casefold() for m in masters_of(n) or ()} & (in_tail | set(LOD_PLUGIN_KEYS))
+    needs_tail = lambda n: n.casefold() not in in_tail and not is_master(n) and {str(m).casefold() for m in masters_of(n) or ()} & (in_tail | set(LOD_PLUGIN_KEYS))
     while masters_of is not None and (grew := {n.casefold() for n in rest if needs_tail(n)}): in_tail |= grew
-    head = [n for n in rest if n.casefold() not in in_tail]
+    esm_deps = {n.casefold() for n in rest if is_master(n) and masters_of is not None and LOD_ESM in {str(m).casefold() for m in masters_of(n) or ()}}
+    head = [n for n in rest if n.casefold() not in in_tail and n.casefold() not in esm_deps]
     masters = [i for i, n in enumerate(head) if is_master(n)]
-    if LOD_ESM in found: head.insert(masters[-1] + 1 if masters else 0, found[LOD_ESM])
+    at = masters[-1] + 1 if masters else 0
+    if LOD_ESM in found and masters_of is not None:
+        own_m = {str(m).casefold() for m in masters_of(found[LOD_ESM]) or ()}
+        at = max([at, *(i + 1 for i, n in enumerate(head) if n.casefold() in own_m)])
+    if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *(n for n in rest if n.casefold() in esm_deps)]
+    else: head += [n for n in rest if n.casefold() in esm_deps]
     return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + [n for n in rest if n.casefold() in in_tail]
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names = list(names)

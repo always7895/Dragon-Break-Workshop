@@ -28,7 +28,7 @@
   "pgpatcher": {
    "label": "PGPatcher",
    "receipt": {"mod": "PGPatcher Output*", "file": ".modops-generate.json", "field": "input_fingerprint"},
-   "types": ["STAT", "ACTI", "ARMA", "ARMO", "BOOK", "CONT", "DOOR", "INGR", "MISC", "MSTT", "FLOR", "FURN", "WEAP", "ALCH", "TXST", "HDPT", "AMMO", "TREE", "LIGH", "KEYM", "SLGM", "SCRL", "PROJ", "EXPL", "HAZD", "GRAS", "ANIO", "ARTO", "BPTD", "CAMS", "CLMT", "IDLM", "IPCT", "LVLN", "MATO", "TACT"],
+   "types": ["STAT", "ACTI", "ARMA", "ARMO", "BOOK", "CONT", "DOOR", "INGR", "MISC", "MSTT", "FLOR", "FURN", "WEAP", "ALCH", "TXST", "HDPT", "AMMO", "TREE", "LIGH", "KEYM", "SLGM", "SCRL", "PROJ", "EXPL", "HAZD", "GRAS", "ANIO", "ARTO", "BPTD", "CAMS", "CLMT", "IDLM", "IPCT", "LVLN", "MATO", "TACT", "RACE"],
    "pins": ["pgpatcher"],
    "files": "(meshes/.*\\.nif|textures/.*\\.dds|(pbrnifpatcher|pbrtexturesets|lightplacer|parallaxgen|pgpatcher)/.*\\.json)$",
    "bsa": true,
@@ -38,7 +38,7 @@
    "label": "TexGen",
    "receipt": {"mod": "TexGen Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"]},
    "types": ["STAT", "TREE", "TXST", "GRAS"],
-   "files": "textures/(architecture|landscape|lod|terrain|dungeons|plants)/.*\\.dds$|textures/pbr/(architecture|dungeons|plants)/.*\\.dds$",
+   "files": "textures/(architecture|landscape|lod|terrain|dungeons|plants|trees|dlc01|dlc02)/.*\\.dds$|textures/pbr/(architecture|dungeons|plants|trees)/.*\\.dds$",
    "bsa": true,
    "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
    "pins": ["texgen"]
@@ -59,7 +59,7 @@
    "receipt": {"mod": "xLODGen*Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"], "failed": ["modops-lod-auto.json", "tools", "xlodgen", "tried"]},
    "facts": {"moved ground": ["modops-conflict-patch.json", "world", "ground_moved"]},
    "types": ["WRLD", "LTEX", "TXST"],
-   "files": "textures/(pbr/)?landscape/.*\\.dds$",
+   "files": "textures/(pbr/)?(landscape|dlc01/landscape|dlc02/landscape)/.*\\.dds$",
    "bsa": true,
    "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
    "pins": ["xlodgen"]
@@ -113,7 +113,7 @@
    "label": "face-forward",
    "receipt": {"file": "modops-tool-marks.json", "field": "face_forward"},
    "types": ["NPC_", "HDPT", "RACE"],
-   "files": "meshes/actors/character/facegendata/|strings/",
+   "files": "(meshes|textures)/actors/character/facegendata/|strings/",
    "bsa": true,
    "ignore": ["ModOps - Face Forward*"],
    "code": ["modops_faceforward"]
