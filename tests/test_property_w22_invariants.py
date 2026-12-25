@@ -277,6 +277,63 @@ class PropertyW22Invariants(unittest.TestCase):
             self.assertEqual([], add.settle(ctx, 1, "Service error occurred"))
             self.assertEqual([], add.settle(ctx, 3, "Ice failed"))
 
+    def test_prop_w27_visual_first_dlss5_spell_and_autodebug(self):
+        import json, struct, modops_conflict_patch as cp, modops_conflicts as mc, modops_loggates as lg, modops_stability as st, modops_worldqa as wqa
+        # 1. TRP DLSS 5 Neural Rendering quality-first keys & C1 qualityMode -> UpscaleType/QualityLevel sync
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", game=root / "game", ini=root / "ini", catalogue=root / "cat.json", lang="zh")
+            for d in (ctx.profile_dir, ctx.game / "Data", ctx.ini): d.mkdir(parents=True, exist_ok=True)
+            _put(ctx.catalogue, json.dumps({"entries": []}))
+            _put(ctx.profile_dir / "modlist.txt", "+Base\n+TRP\n")
+            _put(ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n")
+            _put(ctx.mo2 / "mods/Base/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n")
+            _put(ctx.mo2 / "mods/Base/SKSE/Plugins/SSEDisplayTweaks.ini", "[Main]\nLogLevel=message\n[Render]\nFullscreen=false\n")
+            _put(ctx.mo2 / "mods/Base/SKSE/Plugins/CommunityShaders/SettingsUser.json", json.dumps({"Version": "2-0-8-0", "Upscaling": {}}))
+            _put(ctx.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.dll", b"MZ")
+            _put(ctx.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.ini", "[Settings]\nUpscaleType=3\nQualityLevel=2\n[FrameGeneration]\nEnabled=false\n[SourceDLSSG]\nNeuralRenderingEnabled=false\nNRBeforeUpscaling=false\nNRModelRate=1\nUIRecomposition=false\n[Performance]\nEnableGPUTimings=true\nDirectDLSSOutput=false\nDirectRCASOutput=false\n")
+            hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": True, "gpu": "NVIDIA GeForce RTX 5090"}
+            r_ref = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "reference", "cs": {"Upscaling": {"qualityMode": 0, "frameGenerationMode": 1}}, "cs2": {}})
+            got_ref = {(s["section"], s["key"]): s["new"] for f in r_ref["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
+            self.assertEqual(("3", "true", "true", "0", "true", "false", "true", "true"), tuple(got_ref[k] for k in (("Settings", "UpscaleType"), ("SourceDLSSG", "NeuralRenderingEnabled"), ("SourceDLSSG", "NRBeforeUpscaling"), ("SourceDLSSG", "NRModelRate"), ("SourceDLSSG", "UIRecomposition"), ("Performance", "EnableGPUTimings"), ("Performance", "DirectDLSSOutput"), ("Performance", "DirectRCASOutput"))))
+            r_q = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "ultra-gi", "cs": {"Upscaling": {"qualityMode": 1, "frameGenerationMode": 1}}, "cs2": {}})
+            got_q = {(s["section"], s["key"]): s["new"] for f in r_q["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
+            self.assertEqual(("0", "2"), (got_q[("Settings", "UpscaleType")], got_q[("Settings", "QualityLevel")]))
+        # 2. gate_trp live log verification (PASS w/ DLSS 5 NR + DLSS-G, FAIL on error, UNVERIFIED on missing init)
+        ok_log = "[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [I] TheosRenderPipeline loaded\n[06:37:05.539] [1] [I] [SourceDLSSG NR] frame=10 active=true evaluations=10\n[06:37:05.540] [1] [I] runtime DLSS-G state status=0 actuallyPresented=2\n"
+        g_ok = lg.gate_trp(ok_log)
+        self.assertEqual(("PASS", True, True), (g_ok["status"], g_ok["nr_active"], g_ok["dlssg_active"]))
+        self.assertEqual("FAIL", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [E] DLSS NR init failed\n")["status"])
+        self.assertEqual("UNVERIFIED", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [I] startup\n")["status"])
+        # 3. SPEL record conflict merging supported in modops_conflict_patch + conflict-patch-rules.json
+        self.assertIn("SPEL", cp.LAYOUT)
+        self.assertIn("SPEL", cp.ORDER)
+        spit = b"\x00" * 32 + struct.pack("<I", 0x00012345)
+        dec = cp.decode_sub("SPEL", "SPIT", spit, ["Skyrim.esm"], "ModA.esp")
+        self.assertEqual(2, len(dec))
+        # 4. Tour auto-repair wiring + expanded 11-domain crash hints + asset-level crash culprit fallback
+        repo_root = Path(__file__).resolve().parents[1]
+        tour_cfg = json.loads((repo_root / "config/tour.json").read_text(encoding="utf-8"))
+        for d in ("ground_hole", "floating_or_buried", "bad_light", "flicker"): self.assertEqual("conflict_patch", tour_cfg["defects"][d]["tool"])
+        self.assertEqual("pandora", tour_cfg["defects"]["side_saddle"]["tool"])
+        hint_codes = {row[0] for row in json.loads((repo_root / "config/crash-hints.json").read_text(encoding="utf-8"))}
+        self.assertTrue({"SHADER_UPSCALER", "SPELL_MAGIC_EFFECT", "PAPYRUS_VM_SCRIPT", "NAVMESH_PATHING", "AUDIO_XAUDIO"} <= hint_codes)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P")
+            ctx.profile_dir.mkdir(parents=True)
+            _put(ctx.mo2 / "mods/BadMeshMod/meshes/clutter/broken.nif", b"NIF")
+            _put(ctx.profile_dir / "modlist.txt", "+BadMeshMod\n")
+            log = 'Unhandled exception at 0x0001 SkyrimSE.exe+0010\nPOSSIBLE RELEVANT OBJECTS:\n\tName: "clutter\\broken.nif"\n'
+            mapped = wqa.map_crash_to_mods(ctx, log)
+            self.assertEqual(("BadMeshMod", "asset:clutter\\broken.nif"), (mapped["probable_mod"], mapped["via"]))
+        # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades
+        cat = json.loads((repo_root / "config/modlist-catalog.json").read_text(encoding="utf-8"))
+        trp_row = next(e for e in cat["entries"] if e.get("modid") == 192113)
+        self.assertEqual(1000, trp_row["tier"])
+        ren = json.loads((repo_root / "config/renewal-slots.json").read_text(encoding="utf-8"))
+        self.assertIn("upscaler-to-trp", {c["id"] for c in ren["upgrade_chains"]})
+
 
 if __name__ == "__main__":
     unittest.main()

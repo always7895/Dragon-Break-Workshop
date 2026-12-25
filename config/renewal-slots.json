@@ -27,7 +27,8 @@
     {"id": "unp-vanilla-to-cbbe-3ba", "legacy": "^Vanilla Body with UNP Textures\\b", "successor": "^(?:CBBE 3BA|BnP Female Skin)\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
     {"id": "vanilla-hair-efm-fix-to-vhr", "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)", "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"},
     {"id": "helmet-toggle-smp-cfg-to-fsmp", "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b", "successor": "^Faster HDT-SMP\\b"},
-    {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"}
+    {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"},
+    {"id": "upscaler-to-trp", "legacy": "^Skyrim Upscaler\\b", "successor": "^Theo'?s Render Pipeline\\b"}
   ],
   "slots": [
     {
@@ -299,7 +300,8 @@
       "save_safe_default": true,
       "known_candidates": [
         {"id": "skyrim-hd-29885", "modid": 29885, "name": "Skyrim HD SE", "quality_tier": 1, "save_safe": true},
-        {"id": "skyrim-202x-2347", "modid": 2347, "name": "Skyrim 202X by Pfuscher", "quality_tier": 3, "supersedes": ["skyrim-hd-29885"], "save_safe": true}
+        {"id": "skyrim-202x-2347", "modid": 2347, "name": "Skyrim 202X by Pfuscher", "quality_tier": 3, "supersedes": ["skyrim-hd-29885"], "save_safe": true},
+        {"id": "vanilla-pbr-aio-141990", "modid": 141990, "name": "Vanilla PBR AIO", "quality_tier": 4, "supersedes": ["skyrim-hd-29885", "skyrim-202x-2347"], "save_safe": true}
       ]
     },
     {
@@ -333,7 +335,8 @@
       "known_candidates": [
         {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
         {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
-        {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true}
+        {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true},
+        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
       ]
     },
     {
@@ -449,7 +452,8 @@
       "known_candidates": [
         {"id": "septentrional-landscapes", "name": "Septentrional Landscapes SE - 2K 4K 8K", "quality_tier": 1, "save_safe": true},
         {"id": "cathedral-landscapes", "name": "Cathedral Landscapes", "quality_tier": 2, "supersedes": ["septentrional-landscapes"], "plugins": ["Cathedral Landscapes.esp"], "save_safe": false},
-        {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false}
+        {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false},
+        {"id": "vanaheimr-landscapes-pbr-145439", "modid": 145439, "name": "Vanaheimr Landscapes - PBR", "quality_tier": 4, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "save_safe": true}
       ]
     },
     {

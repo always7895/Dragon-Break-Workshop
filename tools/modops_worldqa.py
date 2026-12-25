@@ -2054,7 +2054,15 @@ class ModIndex:
             dlls, root = self._files[mod]
             if key in (dlls if key.endswith(".dll") else root): return mod
         return None
-_CORE_HOOK_DLLS = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll"))
+    def asset_winner(self, rel):
+        norm = rel.replace("\\", "/").lstrip("/")
+        if norm.lower().endswith(".nif") and not norm.lower().startswith("meshes/"): norm = "meshes/" + norm
+        elif norm.lower().endswith(".dds") and not norm.lower().startswith("textures/"): norm = "textures/" + norm
+        for mod in self.order:
+            folder = Path(self.ctx.mo2) / ("overwrite" if mod == "overwrite" else Path("mods") / mod)
+            if (folder / norm).is_file(): return mod
+        return None
+_CORE_HOOK_DLLS, _CRASH_ASSET_RE = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll")), re.compile(r"[\"'`]([^\"'`\r\n]+\.(?:nif|dds|hkx))[\"'`]", re.I)
 def map_crash_to_mods(ctx, text):
     parsed, index = parse_crash_log(text), ModIndex(ctx)
     modules, plugins = {d: index.winner(d) for d in parsed["stack_modules"]}, {p: index.winner(p) for p in parsed["plugins"]}
@@ -2064,6 +2072,7 @@ def map_crash_to_mods(ctx, text):
     probable, via, source = next(((m, f"dll:{d}", parsed["stack_sources"][d]) for d, m in modules.items() if m and not is_hook(d)), (None, None, None))
     if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"]) and not str(plugins[e["plugin"]]).startswith("ModOps - CHT Fill")), (None, None))
     if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m and not str(m).startswith("ModOps - CHT Fill")), (None, None))
+    if probable is None: probable, via = next(((m, f"asset:{a}") for a in dict.fromkeys(_CRASH_ASSET_RE.findall(text)) if (m := index.asset_winner(a)) and not str(m).startswith("ModOps - CHT Fill")), (None, None))
     return {"probable_mod": probable, "via": via, "stack_source": source, "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
 def crash_mod_report(ctx, crash): return crash if not crash or "mapping" in crash else _try_or(lambda: dict(crash, mapping=map_crash_to_mods(ctx, Path(crash["log"]).read_text(encoding="utf-8", errors="replace"))), None, (OSError, ValueError), lambda exc: dict(crash, mapping={"error": str(exc), "probable_mod": None}))
 _PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")

@@ -4,5 +4,10 @@
  ["GPU_VRAM_D3D11", "(?i)DXGI_ERROR_DEVICE_REMOVED|E_OUTOFMEMORY|\\bd3d11\\.dll\\+|nvwgf2umx\\.dll|nvldumdx\\.dll|amdxx64\\.dll", "GPU, VRAM or D3D11 fault: lower the texture tier or C1 preset, update the driver, close VRAM-heavy apps"],
  ["MESH_NIF", "(?i)\\.nif\\b", "a mesh (.nif) is near the crash: reinstall or disable the mod that supplies it, then check it in NifSkope"],
  ["ANIMATION_HKX", "(?i)\\.hkx\\b", "an animation (.hkx) is near the crash: rerun Pandora and check the animation mod"],
- ["TEXTURE_DDS", "(?i)\\.dds\\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"]
+ ["TEXTURE_DDS", "(?i)\\.dds\\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"],
+ ["SHADER_UPSCALER", "(?i)(?:CommunityShaders|TheosRenderPipeline|nvngx_dlss|sl\\.dlss_g|sl\\.interposer)\\.dll", "Community Shaders or DLSS/TRP render pipeline fault: verify GPU driver, ShaderCache rebuild, and TRP/CS versions"],
+ ["SPELL_MAGIC_EFFECT", "(?i)\\b(?:SpellItem|MagicTarget|ActiveEffect|MagicCaster|EffectSetting)\\b", "spell or magic effect record fault: rebuild ModOps - Conflict Patch and inspect magic overhaul plugins"],
+ ["PAPYRUS_VM_SCRIPT", "(?i)\\b(?:BSScript|SkyrimVM|VirtualMachine|ObjectBindPolicy)\\b", "Papyrus VM or script binding fault: check Papyrus.0.log unbound scripts and VMAD fixes"],
+ ["NAVMESH_PATHING", "(?i)\\b(?:NavMesh|BSPathing|PathingCell|ActorPathHandler)\\b", "navmesh or NPC pathing fault: check deleted navmeshes and rebuild ModOps - Conflict Patch"],
+ ["AUDIO_XAUDIO", "(?i)(?:XAudio2_7\\.dll|\\bXAudio2\\b|BSAudioManager|BSXAudio2|LowPass\\.cpp)", "audio/XAudio2 hook fault: inspect SKSE audio plugins (e.g. LowPass/reverb hooks) and audio endpoint rate"]
 ]

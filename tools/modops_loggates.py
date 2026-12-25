@@ -243,7 +243,14 @@ def gate_grass_cache(text):
     return {"status": "PASS", "reason": "GRASS_CACHE_LOADED",
         "blocking": False, "evidence": ev, "runtime_evidence": "VERIFIED"} if helper and CACHE_ENABLED_LINE in text and idx and int(idx[-1][0]) > 0 else _e4_unverified("GRASS_CACHE_NOT_CONFIRMED",
         evidence=ev, runtime_evidence="UNVERIFIED")
-_TRP_FRAMEGEN = re.compile(r"runtime DLSS-G state\b.*\bstatus=0\b.*\bactuallyPresented=([2-9]|\d{2,})\b")
+_TRP_FRAMEGEN, _TRP_NR_ACTIVE = re.compile(r"runtime DLSS-G state\b.*\bstatus=0\b.*\bactuallyPresented=([2-9]|\d{2,})\b"), re.compile(r"\[SourceDLSSG NR\].*\bactive=true\b")
+def gate_trp(text):
+    if not (rows := [m.groups() for m in map(_CS_LINE.match, _last_session(text, "TheosRenderPipeline v").splitlines()) if m]): return _e4_unverified("TRP_FORMAT_UNKNOWN")
+    errors = [f"[{lv}] {msg}"[:300] for lv, msg in rows if lv in ("E", "C")]
+    loaded, nr, fg = any("TheosRenderPipeline loaded" in m for _, m in rows), any(_TRP_NR_ACTIVE.search(m) for _, m in rows), any(_TRP_FRAMEGEN.search(m) for _, m in rows)
+    ev = [f"loaded={loaded} nr_active={nr} dlssg_active={fg} errors={len(errors)}", *errors[:MAX_LISTED]]
+    if errors: return {"status": "FAIL", "reason": "TRP_RUNTIME_ERROR", "blocking": True, "evidence": ev, "errors": len(errors), "nr_active": nr, "dlssg_active": fg}
+    return {"status": "PASS", "reason": "TRP_CLEAN_ACTIVE", "blocking": False, "evidence": ev, "nr_active": nr, "dlssg_active": fg} if loaded else _e4_unverified("TRP_INIT_NOT_CONFIRMED", evidence=ev)
 def frame_generation_enabled(ctx, launched_at):
     text, _ = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
     if text and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None: return True
@@ -296,6 +303,11 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
         except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=_err(exc))
         out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}),
             **row, "path": str(path)}
+    trp_path = ini_skse / "TheosRenderPipeline.log"
+    if _try(lambda: "theosrenderpipeline.dll" in enabled_plugin_dlls(ctx), False, Exception):
+        text, prob = read_run_log(trp_path, launched_at)
+        out["trp"] = {**(gate_trp(text) if text is not None else _e4_unverified(f"TRP_{prob}")), "path": str(trp_path)}
+    else: out["trp"] = {"status": "N/A", "reason": "trp_not_enabled", "blocking": False, "path": str(trp_path)}
     return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
 def merge_e4(gates, e4):
     gates["e4"] = e4
