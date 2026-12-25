@@ -1,5 +1,5 @@
 """config/tool-rules.json says what each tool, generator and expensive pass reads; this module decides when one must start."""
-import contextlib, fnmatch, io, json, os, re, struct, time
+import contextlib, fnmatch, io, json, marshal, os, re, struct, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import _err, atomic_replace_bytes, active_plugins_list, hash_file, read_json, read_json_or, sha256_bytes, sha256_json, write_json
@@ -9,13 +9,27 @@ TABLE = read_json(ROOT / "config" / "tool-rules.json")
 RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in ("never", "runtime", "blames_inputs"))
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
 _LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
-_PARSED, _SUMS, _POOL = {}, {}, ThreadPoolExecutor(12)
-def _once(kind, path, size, mtime, parse):  # one parse per unchanged file and process; a file written within the last minute may change again in the same clock tick
+_PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
+def _disk_path(ctx): return Path(ctx.mo2) / "modops" / "rules-parsed-v1.marshal" if getattr(ctx, "mo2", None) else None
+def _disk_load(ctx):
+    if not (p := _disk_path(ctx)) or str(p) in _DISK_LOADED: return
+    _DISK_LOADED.add(str(p))
+    if not p.is_file(): return
+    with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
+        if isinstance(raw := marshal.loads(p.read_bytes()), dict): _PARSED.update(raw)
+def _disk_save(ctx):
+    if not (p := _disk_path(ctx)) or not _DISK_DIRTY.pop(str(p), False) or getattr(ctx, "dry", False): return
+    with contextlib.suppress(OSError, ValueError, TypeError): atomic_replace_bytes(p, marshal.dumps(_PARSED), make_parents=True)
+def _once(kind, path, size, mtime, parse, ctx=None):  # one parse per unchanged file and process; a file written within the last minute may change again in the same clock tick
     if time.time_ns() - mtime < 60_000_000_000: return parse(path)
-    if (key := (kind, path, size, mtime)) not in _PARSED: _PARSED[key] = parse(path)
+    if ctx is not None: _disk_load(ctx)
+    if (key := (kind, path, size, mtime)) not in _PARSED:
+        _PARSED[key] = parse(path)
+        if ctx is not None and (p := _disk_path(ctx)): _DISK_DIRTY[str(p)] = True
     return _PARSED[key]
+_NEVER_END = (".log", ".dmp", ".tmp", ".mohidden", "/meta.ini")
 def _tree(root, overwrite):
-    rows, todo = [], [(str(root), "")]
+    rows, todo, never_end = [], [(str(root), "")], _NEVER_END
     while todo:
         folder, rel = todo.pop()
         try: entries = os.scandir(folder)
@@ -25,7 +39,7 @@ def _tree(root, overwrite):
                 name = rel + e.name.casefold()
                 if e.is_dir(follow_symlinks=False): todo.append((e.path, name + "/"))
                 elif e.is_symlink(): raise OSError(f"linked file or folder cannot be tracked: {e.path}")
-                elif not NEVER.search(name) and not (overwrite and RUNTIME.fullmatch(name)): rows.append((name, e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
+                elif name != "meta.ini" and not name.startswith(".modops-") and not name.endswith(never_end) and not (overwrite and RUNTIME.fullmatch(name)): rows.append((name, e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
     return rows
 def _owned(owner, patterns): return any(fnmatch.fnmatchcase(owner.casefold(), p.casefold()) for p in patterns)
 def scan(ctx):
@@ -35,9 +49,13 @@ def scan(ctx):
     return [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
 def winners(rule, trees):
     """{Data path: (path, size, mtime_ns)} of the winning files; a mod in `ignore` never hides the file below it."""
-    wanted, bsa, found = re.compile(rule.get("files", "(?!)")).match, rule.get("bsa"), {}
+    pat, bsa, ignore, found = rule.get("files", "(?!)"), rule.get("bsa"), rule.get("ignore", ()), {}
+    all_files = pat == "."
+    wanted = None if all_files else re.compile(pat).match
     for owner, rows in trees:
-        if not _owned(owner, rule.get("ignore", ())): found.update((r[0], r[1:]) for r in rows if wanted(r[0]) or "/" not in r[0] and (r[0].endswith(PLUGIN_EXTS) or bsa and r[0].endswith(".bsa")))
+        if ignore and _owned(owner, ignore): continue
+        if all_files: found.update((r[0], r[1:]) for r in rows)
+        else: found.update((r[0], r[1:]) for r in rows if wanted(r[0]) or "/" not in r[0] and (r[0].endswith(PLUGIN_EXTS) or bsa and r[0].endswith(".bsa")))
     return found
 _TYPES = {t for rule in RULES.values() for t in rule.get("types", ())}
 def _overrides(data, pos, end, names):
@@ -97,7 +115,7 @@ def inputs(ctx, tool, trees=None, **facts):
         touched, whole = {}, rule.get("types") == ["*"]
         for name in active:
             if name in found and (types := rule.get("types")):
-                head, sums, over = _once("plugin", *found[name], _groups)
+                head, sums, over = _once("plugin", *found[name], _groups, ctx)
                 if types == ["*"] or sums is None or (hits := [sums[t] for t in types if t in sums]): names[name] = 0
                 else: continue
                 whole |= sums is None
@@ -106,9 +124,10 @@ def inputs(ctx, tool, trees=None, **facts):
         rows["~plugin order"] = sha256_json(list(names) if whole else sorted((k, v) for k, v in touched.items() if len(v) > 1))  # the order counts only where two plugins change one record
         for name, (path, size, mtime) in found.items():
             if name in rows or name.endswith(PLUGIN_EXTS) and not wanted.match(name): continue
-            if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names)) is None or wanted.search(inner)): continue
+            if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names, ctx)) is None or wanted.search(inner)): continue
             rows[name] = f"{size}:{mtime}"
-        if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if (stem := n.rsplit(".", 1)[0]) + ".bsa" in rows or stem + " - textures.bsa" in rows])  # an archive loads with its plugin
+        bsa_stems = {r[:-4].partition(" - ")[0] for r in rows if r.endswith(".bsa")}
+        if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if n.rsplit(".", 1)[0] in bsa_stems])  # an archive loads with its plugin
         read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
         for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
@@ -182,7 +201,9 @@ def pending(ctx):
         rows, (tried, *keys) = inputs(ctx, tool, trees), at.get("failed", [""])
         failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
+        if stored and stored == digest(rows): continue
         if why := why_changed(listed(ctx, tool + "-mark" * (at["file"] == MARKS)), stored, rows, "~fact "): out[tool] = why
+    _disk_save(ctx)
     return out
 def terrain_lod_stale(ctx, trees=None):
     """"" or how many winning landscape textures were installed after the terrain LOD was built."""

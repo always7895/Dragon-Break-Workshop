@@ -473,7 +473,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         else:
             try:
                 current = _items(name, [(t, p) for t, p in dsubs if t in fam["subs"]])
-                for fw in sorted(fws, key=lambda x: positions[x["loser"]]):
+                for fw in sorted(fws, key=lambda x: (x["class"] != R.FORWARD_A, positions[x["loser"]])):
                     litems = _items(name, _decode_all(reader.record(fw["loser"], rk), owner_type, set(fam["subs"])))
                     modes = {"merge": True, "add": True, "remove": False, "change": False} if fw["reason"] == "B_PURE_ADDITION" else (_modes(name, fw["tags"]) if fw["class"] == R.FORWARD_TAGGED else {"merge": False})
                     current = merge_items(current, _items(name, _decode_all(reader.record(fw["base"], rk), owner_type, set(fam["subs"]))), litems, add=modes["add"], remove=modes["remove"], change=modes["change"], ordered=name == "packages") if modes["merge"] else litems
@@ -487,7 +487,9 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
             try:
                 fw = max(fws, key=lambda x: positions[x["loser"]])
                 new = _decode_all(reader.record(fw["loser"], rk), owner_type, tags := set(ATOMS.get(rtype, {}).get(sub, (sub,))))
-                if sub == "ACBS" and new[0][1][0][18:20] != next(p for t, p in wrec["subs"] if t == b"ACBS")[18:20]: raise Skip("TEMPLATE_FLAGS_DIFFER")  # they decide which other fields count
+                if sub == "ACBS":
+                    w_acbs = next((p for t, p in wrec["subs"] if t == b"ACBS"), None)
+                    if not new or not w_acbs or len(new[0][1][0]) < 20 or len(w_acbs) < 20 or new[0][1][0][18:20] != w_acbs[18:20]: raise Skip("TEMPLATE_FLAGS_DIFFER")  # they decide which other fields count
                 dsubs = _replace_subs(dsubs, rtype, tags, new)
                 applied.append({"group": f"{rtype}.{sub}", "loser": fw["loser"], "class": fw["class"], "tags": list(fw["tags"])})
                 changed |= tags
@@ -573,9 +575,11 @@ def leveled_rows(plans, t11, meta, positions):
                     kept = [e for e in row["entries"] if e[0] not in (set(base_by) - {e[0] for e in lrec["entries"]})]
                     changed, row["entries"] = changed | (len(kept) != len(row["entries"])), kept
                 if "Relev" in tags:
-                    changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if e[0] not in base_by], key=lambda e: e[0]))
+                    base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
+                    changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if e[0] not in base_by], key=lambda e: (e[0], e[1])))
                     for e in lrec["entries"]:
-                        if e[0] in base_by and (e[1], e[2]) != base_by[e[0]]: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
+                        if (e[0], e[1]) in base_lv and e[2] != base_lv[(e[0], e[1])]: row["entries"], changed = [(e if (x[0], x[1]) == (e[0], e[1]) else x) for x in row["entries"]], True
+                        elif e[0] in base_by and (e[0], e[1]) not in base_lv and sum(1 for x in brec["entries"] if x[0] == e[0]) == 1: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
                     for tag in (b"LVLD", b"LVLF", b"LVLG"):
                         if (new := next((p for t, p in lrec["subs"] if t == tag), None)) is not None and new != next((p for t, p in brec["subs"] if t == tag), None) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]

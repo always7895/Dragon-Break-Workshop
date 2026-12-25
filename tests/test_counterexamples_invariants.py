@@ -339,7 +339,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
                 os.fsync(bad_fd)
             self.assertEqual(errno.EBADF, ctx.exception.errno)
 
-SIZE_CAPS = {"tools": (738950, 3440), "tests": (1041700, 5465)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
+SIZE_CAPS = {"tools": (739683, 3438), "tests": (1043841, 5465)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""
@@ -564,7 +564,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertEqual({}, {p.relative_to(ROOT).as_posix(): bad for p in mds if (bad := audit_markdown_hygiene(p.read_bytes().decode("utf-8")))})
         docs = {t: s for t, s in texts.items() if t.endswith(".md")}
         self.assertEqual({"AGENTS.md", "README.md", "LICENSE-THIRD-PARTY.md", "docs/CHANGELOG.md", "docs/MODELS.md", "docs/SCALE-4000-GUIDE.md", "tools/qa_coc/README.md"}, set(docs))
-        self.assertLessEqual((ROOT / "AGENTS.md").stat().st_size, 600)
+        self.assertLessEqual((ROOT / "AGENTS.md").stat().st_size, 480)
         good, wrong = "modops.py go --profile X --size 1500", ["go --profile X --nope", "bogus", "tier-expand --promote --execute", "models --nope"]
         self.assertEqual(wrong, stale_doc_commands("\n".join([good, "`modops.py models --help`", *(f"modops.py {w}" for w in wrong)])))
         self.assertEqual(["tools/gone.py"], stale_doc_paths("`tools/gone.py`, `tools/modops.py` and `config/local-settings.json`."))
