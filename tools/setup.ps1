@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path $PSScriptRoot -Parent
 $state = Join-Path $env:LOCALAPPDATA 'DragonBreak'
 if (-not $To) { $To = if ($Remove) { $here } else { Join-Path $env:LOCALAPPDATA 'Programs\DragonBreak' } }
-$parts = 'DragonBreak.exe', 'go.cmd', 'uninstall.cmd', 'README.md', 'LICENSE-THIRD-PARTY.md', 'tools', 'config', 'docs'
+$parts = 'DragonBreak.exe', 'go.cmd', 'uninstall.cmd', 'README.md', 'LICENSE', 'LICENSE-THIRD-PARTY.md', 'tools', 'config', 'docs'
 $link = 'Dragon Break Workshop.lnk'
 $settings = Join-Path $To 'config\local-settings.json'
 $local = if (Test-Path -LiteralPath $settings) { Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json }
@@ -48,7 +48,7 @@ Say "程式資料夾：$To" "Program folder: $To"
 $places[0..1] | ForEach-Object { Say "捷徑：$(Join-Path $_ $link)" "Shortcut: $(Join-Path $_ $link)" }
 if (-not $Apply) { Say '這是預覽。加上 -Apply 才會執行。' 'This is a preview. Add -Apply to do it.'; exit 0 }
 New-Item -ItemType Directory -Path $To -Force | Out-Null
-foreach ($part in $parts[1..7] + '.bootstrap' + $parts[0]) { # the exe last: without it the folder does not count as installed
+foreach ($part in $parts[1..($parts.Count - 1)] + '.bootstrap' + $parts[0]) { # the exe last: without it the folder does not count as installed
     $from = Join-Path $here $part
     if (Test-Path -LiteralPath $from -PathType Container) {
         & robocopy.exe $from (Join-Path $To $part) /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XD __pycache__ bin /XF *.old *.pre-* *.backup-* | Out-Null

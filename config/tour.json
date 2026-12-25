@@ -71,6 +71,7 @@
   "place": "A screenshot of modded Skyrim in this place: {}. Look for one clear rendering or world defect a player would notice. Darkness at night, fog, rain, snow, fantasy architecture and the normal HUD are no defects. If nothing is clearly wrong, answer clean.",
   "state": "A screenshot of modded Skyrim that shows the player character: {}. Look for one clear defect of the body, its armour, its movement pose or the scene. Darkness at night is no defect. If nothing is clearly wrong, answer clean.",
   "menu": "A screenshot of a menu of modded Skyrim that must be in Traditional Chinese: {}. Look for one clear defect of text or layout. If nothing is clearly wrong, answer clean.",
+  "menu_en": "A screenshot of a menu of modded Skyrim: {}. Look for one clear defect of text or layout. If nothing is clearly wrong, answer clean.",
   "words": " For error_notice and english_text also give the exact words on screen in english_text."
  },
  "defects": {
@@ -114,15 +115,15 @@
   },
   "en": {
    "head": "World tour: {} places seen, {} fine, {} with faults, {} in doubt, {} not reached; {} left for the next time",
-   "not_viewed": "・Pictures not judged: {} places, no model that can look at pictures; they do not count as fine",
-   "setting": "・Game setting {}: should be {:g}, is {}",
-   "notice": "・{}: there may be an error message on screen{}, in doubt.",
+   "not_viewed": "- Pictures not judged: {} places, no model that can look at pictures; they do not count as fine",
+   "setting": "- Game setting {}: should be {:g}, is {}",
+   "notice": "- {}: there may be an error message on screen{}, in doubt.",
    "who": "a mod that is not known yet",
-   "defect": "・{}: {}{}. ",
+   "defect": "- {}: {}{}. ",
    "once": "Seen once, looked at again next time.",
    "redo": "{} will run again, then it is looked at once more.",
    "advice": "Advice: {}.",
-   "long": "・Long play: {}",
+   "long": "- Long play: {}",
    "steady": "memory, speed and scripts are steady",
    "quote": " \"{}\"",
    "join": ", ",

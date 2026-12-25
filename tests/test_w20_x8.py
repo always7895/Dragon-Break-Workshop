@@ -89,7 +89,7 @@ class PlayGuard(unittest.TestCase):
 class RepositoryWiring(unittest.TestCase):
     def test_workflows_and_first_run_plugin(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertTrue("self-hosted" in ci and "pull_request" not in ci)
+        self.assertTrue("runs-on: windows-latest" in ci and "pull_request" not in ci)
         steps = lambda text: text[text.index("- name: Provision pinned portable Python"):].split("- name: Build SHA")[0].replace("release-suite", "ci-suite").rstrip()
         self.assertEqual(steps(ci), steps((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")))  # a release proves exactly what CI proved
         src = (ROOT / "tools/first_run/ModOpsFirstRun.cpp").read_text(encoding="utf-8")

@@ -155,7 +155,7 @@ def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", 
         keep_list(ctx, tool, known, stored, rows)
     status, reason = start if why else "CURRENT", why or "inputs and output unchanged"
     last = ((getattr(ctx, "_go_report", None) or {}).get("tools", {}).get(label) or [{}])[-1]
-    if status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason): __import__("modops").record_tool(ctx, label, status, reason)
+    if start and (status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason)): __import__("modops").record_tool(ctx, label, status, reason)
     return fp, why
 def mark(ctx):
     """End of the offline stage: record what the tools with their own content hashes have now read, so `pending` answers for them too."""

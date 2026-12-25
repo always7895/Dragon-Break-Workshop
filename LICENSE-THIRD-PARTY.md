@@ -1,9 +1,12 @@
-# Licences of the parts
+# Licences of the parts / 授權與第三方元件
+
+Dragon Break Workshop itself is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)).
 
 | Part | Licence | Where |
 |---|---|---|
+| Dragon Break Workshop toolkit, launcher and scripts | GPL-3.0-or-later | [LICENSE](LICENSE) |
 | `ModOpsQACoc.dll` and its source, adapted from [CocOnLoad](https://github.com/Dylbill-Iroh/Skyrim_CocOnLoad) by Dylbill-Iroh | GPL-3.0-or-later | [tools/qa_coc](tools/qa_coc/LICENSE) |
-| `ModOpsFirstRun.dll` and its source | GPL-3.0-or-later | `tools/first_run`, same licence text |
+| `ModOpsFirstRun.dll` and its source | GPL-3.0-or-later | [tools/first_run](tools/first_run/LICENSE) |
 | [OpenCC](https://github.com/BYVoid/OpenCC) 1.2.0 word tables | Apache-2.0 | [config/opencc](config/opencc/LICENSE) |
 
 Both plugins are built with these libraries:
@@ -16,6 +19,8 @@ Both plugins are built with these libraries:
 The dragon ring, the background and the icon in `tools/launcher` were made with Google Flow for this project. They contain no game files. No fonts are shipped; the window uses the ones Windows has.
 
 Python, Mod Organizer 2, SKSE, 7-Zip, the mods and the tools are not in this package. The program downloads them from their authors' pages, each under its own licence. Skyrim is a trademark of Bethesda Softworks; this project is not connected with Bethesda, Nexus Mods or Valve.
+
+**繁體中文說明**：龍破工坊本體與內附之兩個 SKSE 外掛皆採 **GPL-3.0-or-later** 授權（見 [LICENSE](LICENSE)）；`tools/launcher` 內的龍環、背景與圖示皆為本專案原創素材，不含任何遊戲原檔，亦不隨附字型。Python、MO2、SKSE、7-Zip、模組與工具皆由程式自原作者頁面下載，各自適用原授權。Skyrim 為 Bethesda Softworks 商標，本專案與 Bethesda、Nexus Mods 或 Valve 無關。
 
 ## MIT licence
 

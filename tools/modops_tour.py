@@ -91,7 +91,7 @@ class Install:
             edid, at = self.edid(plugin, pos)
             if world: edid = next((self.edid(plugin, -p)[0] for n, _, p, _ in self.index.get(world, ()) if n == plugin and p < 0), "")
             if world and not at or not world and size < LIMITS["min_interior_bytes"] or not re.fullmatch(r"\w{1,60}", edid): continue
-            yield {"id": f"{plugin}:{fid:06x}", "zh": f"{self.owner(plugin)}：{edid}", "cell": f"{plugin}:{fid:06X}",
+            yield {"id": f"{plugin}:{fid:06x}", "zh": f"{self.owner(plugin)}：{edid}", "en": f"{self.owner(plugin)}: {edid}", "cell": f"{plugin}:{fid:06X}",
                 "go": f"cow {edid} {at[0]} {at[1]}" if world else f"coc {edid}", "out": bool(world), "sky": False}
 def fingerprint(stop, row, install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in row.get("files", ())], list(install.records(_key(stop["cell"])))])
 def plan(receipt, install):
@@ -197,7 +197,8 @@ def endurance(laps):
 def judge(row, stop, look, lang="zh"):
     """The verdict of one stop. A class counts when two frames show it, or one frame and a fact; anything less is a doubt."""
     choices = {"clean": "No clear defect", **{k: d["see"] for k, d in DEFECTS.items() if "see" in d and d.get("of") in (None, stop["kind"], stop.get("id")) and not (k == "english_text" and lang == "en")}}
-    question = (stop.get("ask") or CFG["questions"][stop["kind"]]).format(stop["zh"], sex="woman" if row["facts"].get("female") else "man") + CFG["questions"]["words"]
+    tpl = stop.get("ask") or CFG["questions"].get(f"{stop['kind']}_{lang}") or CFG["questions"][stop["kind"]]
+    question = tpl.format(stop.get(lang) or stop["zh"], sex="woman" if row["facts"].get("female") else "man") + CFG["questions"]["words"]
     asked = [look(p, question, choices, "clean") for p in row["frames"]]
     if not asked: return dict(row, status="UNREACHED", why="NO_FRAME")
     if any(str(a.get("reason")).startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row, status="SEEN" if (n := row.get("unjudged", 0) + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
@@ -253,7 +254,8 @@ def unjudged(receipt): return sum(r.get("why") == "NO_JUDGE" for r in receipt["s
 def state(ctx):
     """(key of ready-messages details, number): what the gate may claim about the tour."""
     n = unjudged(receipt := load(ctx))
-    return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", len(receipt["stops"]))
+    seen = sum(r.get("status") not in ("AGAIN", "UNREACHED") for r in receipt["stops"].values())
+    return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
     """[name, expected, what the running game holds]; expected null in tour.json: the value of the profile."""
     text = "\n".join(profile_text(p) for n in ("Skyrim.ini", "SkyrimPrefs.ini") if (p := Path(ctx.profile_dir) / n).is_file())

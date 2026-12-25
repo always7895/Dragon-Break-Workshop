@@ -50,5 +50,5 @@ def settings(values, policy=()):
     return sorted([list(k), v] for k, v in out.items())
 def fingerprint(ctx):
     import modops_stability as st
-    if fp := _try(lambda: st._grass_inputs(ctx, st._grass_config(ctx))[0], None, (OSError, ValueError, KeyError)): return fp
+    if fp := _try(lambda: st._grass_inputs(ctx, st._grass_config(ctx), start=None)[0], None, (OSError, ValueError, KeyError)): return fp
     return sha256_json({"game": str(ctx.game), **{n: hash_file(p) if (p := ctx.profile_dir / n).is_file() else None for n in ("modlist.txt", "plugins.txt")}})

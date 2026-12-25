@@ -19,7 +19,7 @@ import modops_size as size
 import modops_sources as sources
 import modops_toolpins as toolpins
 
-LIVE_BSARCH = Path(r"E:\Modding\Skyrim\ModOps-Tools\xEdit-4.1.5f\BSArch64.exe")
+LIVE_BSARCH = Path(os.environ.get("MODOPS_LIVE_BSARCH", "__none__"))
 BSARCH_SHA256 = "5a8f1fd36adb183fcf3eec04e092f61f2afa5e9a869ab181f81bd65a55e5b267"
 
 GATES = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")

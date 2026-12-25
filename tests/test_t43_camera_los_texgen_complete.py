@@ -45,7 +45,7 @@ class CameraYawAndGuardTests(unittest.TestCase):
                                                    "COL_LAYER::kLOS", "cameraRoot->world.translate", '"los_checked":{}', '"los_head_clear":{}', '"los_feet_clear":{}',
                                                    'command != "camera_los" && command != "yaw_step"'))
                         and {"camera_los", "yaw_step"} <= set(wq.NativeQAControl.COMMANDS))
-        deps = Path("D:/AI/temp/qa_coc_deps/commonlib-src-v16.5.0/include/RE")
+        deps = Path(__import__("os").environ.get("MODOPS_COMMONLIB_RE", "__none__"))
         if deps.is_dir():
             bhk = (deps / "B/bhkWorld.h").read_text()
             self.assertTrue("virtual bool PickObject(bhkPickData& a_pickData)" in bhk and "static float GetWorldScale()" in bhk and "kLOS = kLineOfSight" in (deps / "C/CollisionLayers.h").read_text())

@@ -31,7 +31,7 @@
   "depth": 1,
   "enabled": true,
   "id": "ContentLink",
-  "name": "The zip option will only pack the relevant files into the zip file and permanently delete everything in the dedicated output folder E:\\Modding\\Skyrim\\ModOps-Tools\\dyndolod-standalone\\TexGen_Output\\!",
+  "name": "The zip option will only pack the relevant files into the zip file and permanently delete everything in the dedicated output folder X:\\Games\\Skyrim\\ModOps-Tools\\dyndolod-standalone\\TexGen_Output\\!",
   "offscreen": false,
   "type": "ControlType.Hyperlink"
  },

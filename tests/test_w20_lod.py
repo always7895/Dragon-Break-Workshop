@@ -22,7 +22,7 @@ class Options(unittest.TestCase):
         self.assertTrue((row["exe"], row["source"]["tag"]) == (manifest("xlodgen")["defaults"]["exe"], "v" + pins.TOOL_PINS["xlodgen"]["version"]) and all(b["why"] for b in manifest("xlodgen")["options"]))
 class Window(unittest.TestCase):
     def pick(self, names, worlds):
-        ticks, sent, sel, exe = {0}, [], [0], Path("C:/t/xLODGenx64.exe").resolve()
+        ticks, sent, sel, exe = {0}, [], [0], Path("X:/Tools/xLODGenx64.exe").resolve()
         kids = {10: ("TCheckListBox", ""), 11: ("TButton", "Cancel"), 12: ("TButton", "Generate")}
         class User:
             FindWindowW = IsWindowVisible = IsWindowEnabled = GetWindowThreadProcessId = lambda self, *_: 1
@@ -48,7 +48,7 @@ class Window(unittest.TestCase):
             tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
             with tempfile.TemporaryDirectory() as tmp, contextlib.nullcontext() if ok else self.assertRaises(gr.AutogenError): self.assertEqual("SUCCESS", gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e")["status"])
     def test_a_finished_tool_that_stays_open_is_closed_and_never_costs_the_whole_timeout(self):
-        exe, done = Path("C:/t/xLODGenx64.exe").resolve(), "[00:27] LOD generation done."
+        exe, done = Path("X:/Tools/xLODGenx64.exe").resolve(), "[00:27] LOD generation done."
         for text, code, image, closed in ((done, "ascii", exe, 1), (done, "utf-16-le", exe, 1), ("[00:20] Building terrain LOD textures", "ascii", exe, 0), (None, "ascii", exe, 0), (done, "ascii", Path("C:/other.exe"), 0)):
             sent, raw = [], (text or "").encode(code) + b"\0\0"
             class User:
@@ -68,7 +68,7 @@ class Window(unittest.TestCase):
         tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, "timeout_seconds": 14400, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
         with tempfile.TemporaryDirectory() as tmp: self.assertEqual(("SUCCESS", True), ((r := gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e"))["status"], r["seconds"] < 60))
     def test_grass_lod_window_gets_mode_and_density(self):
-        exe = Path("C:/t/DynDOLODx64.exe").resolve()
+        exe = Path("X:/Tools/DynDOLODx64.exe").resolve()
         kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100%", "50%", "5%"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK"), 9: ("TCheckListBox", ["Tamriel", "Falskaar"], 0, 0)}
         for ticked, bad in ((0, None), (1, None), (0, "density")):
             sent, picked, ticks, row = [], {}, set(), [0]

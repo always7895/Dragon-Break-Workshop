@@ -204,7 +204,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(*(set(w) for w in t.CFG["words"].values()))
         rows = {x["id"]: {"status": s, "zh": x["zh"], "en": x["en"], "defects": [*t.DEFECTS], "doubts": ["error_notice"], "why": "NO_JUDGE"} for x, s in zip(t.CFG["places"], ("DEFECT", "REPAIRING", "AGAIN", "CRASH"))}
         receipt = {"stops": rows, "settings": [["x", 1, 2]], "endurance": {"status": "FAIL", "bad": ["memory", "vram", "slower", "scripts"]}}
-        self.assertNotRegex("".join(t.report(receipt, "en")), "[\u4e00-\u9fff：。、「」]")
+        self.assertNotRegex("".join(t.report(receipt, "en")), "[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]")
         self.assertEqual(len(t.report(receipt)), len(t.report(receipt, "en")))
         with mock.patch.object(t, "load", return_value=receipt): self.assertEqual(["Whiterun: Purple texture or missing model", "白漫城：紫色材質或缺少的模型"], [t.blockers(types.SimpleNamespace(lang=x))[0] for x in ("en", "zh")])
     def test_every_configured_step_is_accepted_by_both_sides(self):

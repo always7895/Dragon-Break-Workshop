@@ -16,7 +16,7 @@ KEY = ("HKCU", hw.AUTOHDR_KEY, EXE)
 class AutoHdr(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.ctx = SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.tmp, game_exe=EXE)
+        self.ctx = SimpleNamespace(mo2=Path("X:/Games/MO2"), profile_dir=self.tmp, game_exe=EXE)
     def apply(self, fake, **kw):
         return hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, runner=fake.run, reg_reader=fake.read, reg_writer=fake.write, cache_dirs=[], **kw)
     def test_bit_zero_is_the_switch(self):

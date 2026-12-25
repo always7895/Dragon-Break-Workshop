@@ -385,6 +385,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             checks[:] = [c for c in checks if c["name"] != name + "_closed" or c["status"] == "PASS"]
     def native_start(command): return lambda: native.request(command, guard=sender.guard).get("ok") is True
     def open_crafting():
+        if phase == "mcm": native.request("spot", guard=sender.guard)
         open_optional("crafting", native_start("craft"), settle=5.5)
         for _ in range(20):  # the player stands up again before the walk
             if state().get("sitting") is not True: break

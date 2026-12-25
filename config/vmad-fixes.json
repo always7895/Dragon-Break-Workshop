@@ -1,7 +1,7 @@
 {
  "schema": "modops.vmad-fixes.v1",
  "note": "Add missing Object properties to a script entry of an existing record VMAD (scripts-only). Written by modops_conflict_patch (VERSION 3) from the final winner of the record; never changes an existing property. object_id values are plugin-local (no master index).",
- "source_review": "D:/t/dbw-plan/work/P4/REVIEW-E14.md cases 3 and 4",
+ "source_review": "REVIEW-E14.md cases 3 and 4",
  "fixes": [
   {
    "id": "pilgrim-priest-faction-script",

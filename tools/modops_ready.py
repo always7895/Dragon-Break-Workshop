@@ -7,8 +7,9 @@ from modops_shared import active_plugins_list, enabled_mods, hash_file, process_
 ROOT = Path(__file__).resolve().parents[1]
 TEXT, MAX_TRIES, WEEK_S, FILES = read_json(ROOT / "config" / "ready-messages.json"), 2, 604800, ("toolkit", "catalogue")
 DAY_S, DAY_RUNS, TRY_FOR_S, PAUSE_S = 86400, 8, 12 * 3600, 3600
-PASSING = re.compile(r"(?i)URLError|HTTPError|Connection\w*Error|RemoteDisconnected|getaddrinfo|timed out|host lock|launch refused|free VRAM|AI 額度用完")
+PASSING = re.compile(r"(?i)URLError|HTTPError|Connection\w*Error|RemoteDisconnected|getaddrinfo|timed out|host lock|launch refused|free VRAM|AI 額度用完|AI quota")
 def words(ctx): return TEXT["en"] if getattr(ctx, "lang", "zh") == "en" else TEXT
+def _sep(ctx, semi=False): return ("; " if semi else ", ") if words(ctx) is not TEXT else ("；" if semi else "、")
 def _say(ctx, key, *args): return words(ctx)["details"][key].format(*args)
 def _dict(path): return d if isinstance(d := read_json_or(Path(path), {}), dict) else {}
 def _at(ctx, name): return Path(ctx.profile_dir) / name
@@ -34,7 +35,7 @@ def dry_judges(ctx):
     return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
 def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and names them
     kept = _dict(lock.lock_path().with_name("gpu-kept.json"))
-    return _say(ctx, "gpu_kept", "、".join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""
+    return _say(ctx, "gpu_kept", _sep(ctx).join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""
 def low_disk(ctx):
     """One sentence while the drive of the mods or of the saves has less than 20 GB free."""
     drives = {Path(p).drive: p for p in (ctx.mo2, ctx.ini) if Path(p).is_dir()}
@@ -42,11 +43,11 @@ def low_disk(ctx):
 def _game_version(ctx, s):
     import modops
     now, skse = modops.file_version(Path(ctx.game) / "SkyrimSE.exe"), [p.stem[7:].replace("_", ".") for p in Path(ctx.game).glob("skse64_*.dll")]
-    return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, "、".join(skse) or "-")
+    return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
 def _done_rows(ctx, s):
     if not (rows := s["done"].get("rows")): return _say(ctx, "no_report")
     names = [r["criterion"] if words(ctx) is not TEXT else __import__("modops_done").LABEL_ZH.get(r["id"], r["id"]) for r in rows if r["status"] != "DONE"]
-    return "、".join(names[:4]) + (" " + _say(ctx, "count", len(names)) if len(names) > 4 else "")
+    return _sep(ctx).join(names[:4]) + (" " + _say(ctx, "count", len(names)) if len(names) > 4 else "")
 def _tested_set(ctx, s):
     if _receipt(ctx, "modops-world.json").get("vision_mode"): s["advice"]["tested_set"] = _say(ctx, "not_viewed")
     if not (tested := s["verify"].get("state_hash")): return _say(ctx, "not_tested")
@@ -55,13 +56,13 @@ def _qa_leftovers(ctx, s):
     import modops_worldqa as wq
     roots = [Path(ctx.mo2) / "overwrite", Path(ctx.game) / "Data"]
     found = [n for n in enabled_mods(ctx.profile_dir) if n.startswith(wq.QA_MOD_PREFIX)] + [p.name for p in Path(ctx.profile_dir).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
-    return "、".join((found + [str(p) for r in roots for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if (p := r / d).is_file()])[:4])
+    return _sep(ctx).join((found + [str(p) for r in roots for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if (p := r / d).is_file()])[:4])
 def _play_settings(ctx, s):
     fade, text = read_json(ROOT / "config/settings-surface/skyrim_ini.json")["grass_fade"], "\n".join(profile_text(_at(ctx, n)) for n in ("Skyrim.ini", "SkyrimPrefs.ini"))
     have = lambda key: re.findall(rf"(?mi)^{key}[ \t]*=[ \t]*([\d.]+)", text)
     off = any(float(v) >= 9999 for v in have("fAutosaveEveryXMins"))  # the QA override
     near = [v for v in have("fGrassMaxStartFadeDistance") if float(v) < float(fade) and not __import__("modops_done").grass_off(ctx)]
-    return "、".join([_say(ctx, "autosave_off")] * off + [_say(ctx, "grass_near", near[:1] and near[0], fade)] * bool(near))
+    return _sep(ctx).join([_say(ctx, "autosave_off")] * off + [_say(ctx, "grass_near", near[:1] and near[0], fade)] * bool(near))
 def _mo2_entry(ctx, s):
     text = (Path(ctx.mo2) / "ModOrganizer.ini").read_text(encoding="utf-8-sig")
     if not re.search(rf"(?m)^selected_profile=(?:@ByteArray\()?{re.escape(Path(ctx.profile_dir).name)}\)?\s*$", text): return _say(ctx, "mo2_profile")
@@ -100,10 +101,10 @@ def _newest_save(ctx, s):
 def _install_health(ctx, s):
     s["advice"]["install_health"] = low_disk(ctx) + ai_note(ctx)
     crash = __import__("modops_audit")._latest_crash(ctx)
-    return "、".join([_say(ctx, "over_capacity")] * (_receipt(ctx, "modops-capacity.json").get("over_capacity") is True) + [_say(ctx, "crash", crash.get("module") or crash.get("log"))] * (crash.get("status") == "DIAGNOSED" and not crash.get("stale")))
+    return _sep(ctx).join([_say(ctx, "over_capacity")] * (_receipt(ctx, "modops-capacity.json").get("over_capacity") is True) + [_say(ctx, "crash", crash.get("module") or crash.get("log"))] * (crash.get("status") == "DIAGNOSED" and not crash.get("stale")))
 def _world_tour(ctx, s):
     s["advice"]["world_tour"] = _say(ctx, *(tour := __import__("modops_tour")).state(ctx))
-    return "；".join(tour.blockers(ctx)[:3]) if s["live"] else ""  # a go ends before the next look
+    return _sep(ctx, True).join(tour.blockers(ctx)[:3]) if s["live"] else ""  # a go ends before the next look
 CHECKS = {name: globals()["_" + name] for name in TEXT["checks"]}
 def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
     """{"ready", "blockers", "checks"}. A check that raises blocks. done, verify: the reports of a go that still runs."""
@@ -125,12 +126,12 @@ def reconfirm(ctx):
     return gate(ctx)
 def gate_lines(result):
     ask, yes, no, good, bad, colon, _ = result.get("words") or TEXT["gate"]
-    return [ask + (yes if result["ready"] else no)] + [good + r["label"] + (colon + r["zh"]) * bool(r["zh"]) if r["ok"] else bad + r["zh"] for r in result["checks"]]
+    return [ask + (yes if result["ready"] else no)] + [good + r["label"] + (colon + r["zh"].lstrip()) * bool(r["zh"].strip()) if r["ok"] else bad + r["zh"] for r in result["checks"]]
 def due(ctx, *, count=True):
     """{"action", "reason", "zh"}: what the service does now. Two failed tries for the same inputs: a pause."""
     import modops_saves as saves
     from modops_stability import _toolhelp_processes
-    say = lambda action, reason, *details: {"action": action, "reason": reason, "zh": ended + words(ctx)["due"][reason].format(*details) + low_disk(ctx) * (reason != "DISK_SHORT")}
+    say = lambda action, reason, *details: {"action": action, "reason": reason, "zh": (ended + " " * bool(ended and not ended.endswith(" ") and words(ctx) is not TEXT)) + words(ctx)["due"][reason].format(*details) + low_disk(ctx) * (reason != "DISK_SHORT")}
     ended = ""
     if not Path(ctx.profile_dir, "plugins.txt").is_file(): return say("WAIT", "NOT_INSTALLED")
     s = {"processes": _toolhelp_processes(strict=True)}
@@ -151,7 +152,7 @@ def due(ctx, *, count=True):
         if sum(r[1] == "TOUR" and time.time() - r[0] < TRY_FOR_S for r in runs) < MAX_TRIES and not lock.hold(s["processes"], ctx.mo2, growing)[0] and tour.wanted(ctx):
             store(checked=checked, runs=[*runs, [time.time(), "TOUR"]], run="TOUR")
             return say("TOUR", "TOUR")
-        if not result["ready"]: return say("WAIT", "WORLD_TOUR", "；".join(tour.blockers(ctx)[:3]))
+        if not result["ready"]: return say("WAIT", "WORLD_TOUR", _sep(ctx, True).join(tour.blockers(ctx)[:3]))
         return {**(answer := say("READY", "READY")), "zh": answer["zh"] + ai_note(ctx) + gpu_note(ctx) + saves.notice(ctx)}
     key = sha256_json([why, now, state_hash(ctx), new])
     verify, last = _receipt(ctx, "modops-verify.json"), next((r for r in reversed(runs) if r[1] != "TOUR"), None)
@@ -160,9 +161,10 @@ def due(ctx, *, count=True):
     if used and not back:
         error = str(verify.get("error") or "")
         if missing and re.search(r"(?i)nexus|下載", error): return say("WAIT", "NEXUS_DOWNLOADS", len(missing))
-        cause = error if re.search("[一-鿿]", error) else next((r["zh"] for r in result["checks"] if not r["ok"]), why)
+        has_zh = bool(re.search("[一-鿿]", error))
+        cause = error if (has_zh if words(ctx) is TEXT else bool(error and not has_zh and "\n" not in error)) else next((r["zh"] for r in result["checks"] if not r["ok"]), why)
         return say("WAIT", "TRIES_USED", cause)
-    if len(runs) >= DAY_RUNS: return say("WAIT", "DAY_LIMIT", DAY_RUNS)
+    if sum(r[1] != "TOUR" for r in runs) >= DAY_RUNS: return say("WAIT", "DAY_LIMIT", DAY_RUNS)
     if passing and time.time() - last[0] < PAUSE_S: return say("WAIT", "RETRY_LATER")
     held, detail = lock.hold(s["processes"], ctx.mo2, growing)
     if held: return say("WAIT", held, detail)

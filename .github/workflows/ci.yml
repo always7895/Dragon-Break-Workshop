@@ -11,13 +11,9 @@ permissions:
 jobs:
   smoke:
     if: github.actor != 'dependabot[bot]'
-    runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
+    runs-on: windows-latest
     timeout-minutes: 55
     steps:
-      - name: Check authorized runner
-        shell: powershell
-        run: |
-          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw 'Unexpected runner' }
       - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -65,8 +61,10 @@ jobs:
           Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC|OPENAI_|GEMINI_|OPENROUTER_)' -or $_.Name -in @('CI', 'MODOPS_ALLOW_PAID_API', 'HTTP_PROXY', 'HTTPS_PROXY') } | ForEach-Object { Remove-Item ('Env:' + $_.Name) }
           $env:MODOPS_NO_MODEL_CONFIG='1'
           $env:PYTHONDONTWRITEBYTECODE='1'
-          $env:TEMP='C:\t\LONGTE~1'
-          $env:TMP='C:\t\LONGTE~1'
+          $t = Join-Path $env:RUNNER_TEMP 't'
+          New-Item -ItemType Directory -Path $t -Force | Out-Null
+          $env:TEMP=$t
+          $env:TMP=$t
           $env:MODOPS_TEST_ROOT=(Get-Location).Path
           # The host lock starts the suite without a console, so its output goes to a file.
           $log = Join-Path $env:TEMP 'ci-suite.log'

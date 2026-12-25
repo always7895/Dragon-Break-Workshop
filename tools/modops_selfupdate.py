@@ -3,7 +3,7 @@ import os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from modops_shared import read_json_or, run_hidden, say
 VERSION, REPO, ROOT = "2.0.0", "always7895/Dragon-Break-Workshop", Path(__file__).resolve().parents[1]
-PARTS = ("go.cmd", "uninstall.cmd", "README.md", "LICENSE-THIRD-PARTY.md", "tools", "config", "docs", "DragonBreak.exe")
+PARTS = ("go.cmd", "uninstall.cmd", "README.md", "LICENSE", "LICENSE-THIRD-PARTY.md", "tools", "config", "docs", "DragonBreak.exe")
 SCANNER = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "Windows Defender" / "MpCmdRun.exe"
 class Refused(OSError): pass  # this version is broken here: not tried again
 def defender_hit(folder, label, *, run=run_hidden):

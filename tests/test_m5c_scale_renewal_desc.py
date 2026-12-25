@@ -218,7 +218,7 @@ def pex(*strings):
     w = lambda t: struct.pack(">H", len(t)) + t.encode()
     return b"\xfa\x57\xc0\xde" + b"\0" * 12 + w("a.psc") + w("u") + w("m") + struct.pack(">H", len(strings)) + b"".join(map(w, strings))
 
-LIVE_DESC = Path(r"E:\Modding\Skyrim\MO2")
+LIVE_DESC = Path(os.environ.get("MODOPS_LIVE_MO2", "")) if os.environ.get("MODOPS_LIVE_MO2") else Path("__none__")
 
 class DescIniDictionary(unittest.TestCase):
     def test_every_new_desc_entry_is_clean_taiwan_cht(self):

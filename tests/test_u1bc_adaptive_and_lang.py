@@ -97,7 +97,7 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         self.assertIn(("Display", "iShadowMapResolution", "2048"), [(r["section"], r["key"], r["new"]) for f in res["files"] for r in f["settings"]])
 
     def test_h6_high_plan_upgrades_to_ultimate_without_elevation(self):
-        fake, ctx = _m5b.FakeOS(), SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.base)
+        fake, ctx = _m5b.FakeOS(), SimpleNamespace(mo2=Path("X:/Games/MO2"), profile_dir=self.base)
         fake.active, kw = hw.HIGH_PLAN, {"runner": fake.run, "reg_reader": fake.read, "cache_dirs": []}
         self.assertEqual("OPTIMAL", hw.audit_os_optimization(ctx, **kw)["checks"]["power_plan"]["status"])  # Ultimate not offered: High stays
         fake.schemes.add(hw.ULTIMATE_PLAN)

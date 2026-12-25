@@ -50,7 +50,7 @@ class OsOptimizer(unittest.TestCase):
         self.tmp = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
         (cache := self.tmp / "DXCache").mkdir()
         (cache / "a.bin").write_bytes(b"x" * 1234)
-        self.cache, self.ctx = [cache], SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.tmp)
+        self.cache, self.ctx = [cache], SimpleNamespace(mo2=Path("X:/Games/MO2"), profile_dir=self.tmp)
     def kw(self, fake): return {"runner": fake.run, "reg_reader": fake.read, "cache_dirs": self.cache}
     def test_audit_is_read_only_and_flags_each_setting(self):
         fake = FakeOS()
@@ -61,7 +61,7 @@ class OsOptimizer(unittest.TestCase):
         got = {n: c[n]["status"] for n in ("ntfs_last_access", "ntfs_8dot3", "power_plan", "hags", "game_mode", "game_dvr", "mpo", "nvidia", "audio")}
         self.assertEqual({"ntfs_last_access": "CHANGE", "ntfs_8dot3": "CHANGE", "power_plan": "CHANGE", "hags": "OPTIMAL", "game_mode": "CHANGE",
                           "game_dvr": "CHANGE", "mpo": "ADVISORY", "nvidia": "ADVISORY", "audio": "CHANGE"}, got)
-        self.assertEqual(("E:", "P8", 1234, 96000), (c["ntfs_8dot3"]["drive"], c["nvidia"]["pstate"], c["nvidia"]["shader_cache_bytes"], c["audio"]["devices"][0]["sample_rate_hz"]))
+        self.assertEqual(("X:", "P8", 1234, 96000), (c["ntfs_8dot3"]["drive"], c["nvidia"]["pstate"], c["nvidia"]["shader_cache_bytes"], c["audio"]["devices"][0]["sample_rate_hz"]))
         fake.active = hw.HIGH_PLAN
         pw = hw.audit_os_optimization(self.ctx, **self.kw(fake))["checks"]["power_plan"]
         self.assertEqual(("OPTIMAL", True), (pw["status"], pw["ultimate_upgrade_available"]))

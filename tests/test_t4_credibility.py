@@ -75,7 +75,7 @@ class ShortInstallRoot(_Case):
         self.assertEqual((limit, 56), (boot.deepest_mod_path_length(fits), boot.INSTALL_STAGING_PREFIX))
         boot.require_short_install_root(fits)
         with self.assertRaisesRegex(boot.BootstrapError, "太長.*DBW"): boot.require_short_install_root(fits + "b")
-        for root in ("C:\\DBW\\MO2", "E:\\DBW-Rehearsal\\mo2", "E:\\Modding\\Skyrim\\MO2"):
+        for root in ("C:\\DBW\\MO2", "X:\\DBW-Rehearsal\\mo2", "X:\\Games\\Skyrim\\MO2"):
             with self.subTest(root=root): boot.require_short_install_root(root)
     def test_long_roots_refused_without_writing_settings(self):
         deep = self.base / ("DragonBreak-Workshop-v0.0.0-rc21-" + "x" * 200)

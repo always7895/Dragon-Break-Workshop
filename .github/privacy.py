@@ -3,7 +3,7 @@ import io, os, re, subprocess, sys, zipfile
 from pathlib import Path
 AUTHOR = {"NAME": "Dragon Break Workshop", "EMAIL": "dragon-break-workshop@users.noreply.github.com"}
 MAIL = re.compile(r"[A-Za-z0-9._%+-]{2,}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
-SAFE_MAIL = re.compile(r"@(?:[\w-]+\.)*(?:example(?:\.\w+)?|invalid|local|test|noreply\.github\.com)$")
+SAFE_MAIL = re.compile(r"(?:^noreply@github\.com$|@(?:[\w-]+\.)*(?:example(?:\.\w+)?|invalid|local|test|noreply\.github\.com)$)")
 FIXTURE = re.compile(r"(?i)^(?:u|a\.txt|alice|bob|me|x|test|someone|public|user|name|owner|runner)$")  # invented names in tests and texts
 USER_PATH = re.compile(r"(?i)[a-z]:[\\/]{1,2}users[\\/]{1,2}([\w.-]+)")
 SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|AIza[\w-]{35}|AKIA[A-Z0-9]{16}|xox[abpr]-[\w-]{20,})"
@@ -14,7 +14,7 @@ def private_words(repo):
     """The e-mail names and the Windows account of this PC and of the old history: they are never written down here."""
     mails = {m for m in git(repo, "log", "--all", "--format=%ae%n%ce").decode("utf-8", "replace").split() if "@" in m and not SAFE_MAIL.search(m)}
     words = {m for mail in mails for m in (mail, mail.split("@")[0])} | {os.environ.get("USERNAME", "")}
-    return {w.casefold() for w in words if len(w) > 4 and w.casefold() not in {"administrator", "runneradmin", "codex", "agent", "noreply"}}
+    return {w.casefold() for w in words if len(w) > 4 and w.casefold() not in {"administrator", "runner", "runneradmin", "codex", "agent", "noreply"}}
 def hits(name, data, words):
     """What is private in one file; a DLL or EXE is also read as UTF-16."""
     texts, found = [data.decode("utf-8", "replace")], set()
