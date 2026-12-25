@@ -594,7 +594,7 @@ namespace DragonBreak {
         }
         // Acts as `due` (prints due.json), as the play guard, or as a go that ends with 7.
         internal static int FakeChild(string[] args) {
-            try { Console.OutputEncoding = new UTF8Encoding(false); } catch (IOException) { }
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
             string line = String.Join(" ", args);
             if (line.Contains(" due ")) { Console.WriteLine("noise\n" + File.ReadAllText("due.json")); return 0; }
             if (line.Contains(" after-play ")) { Console.WriteLine("{\"action\":\"WAIT\",\"reason\":\"PLAYED\",\"zh\":\"\u5df2\u5099\u4efd\"}"); return 0; }

@@ -17,8 +17,8 @@ class LauncherBootstrapOffline(unittest.TestCase):
         src.write_text(HARNESS, encoding="utf-8")
         msrc.write_text('using System; using System.IO; using System.Reflection;\ninternal static class Marker { private static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("DRAGONBREAK_TEST_MARKER"), "unverified marker ran"); Console.WriteLine(Assembly.GetExecutingAssembly().Location); } }\n', encoding="utf-8")
         cls.harness, cls.marker = d / "BootstrapHarness.exe", d / "Marker.exe"
-        for cmd in ([str(CSC), "/nologo", "/target:exe", f"/out:{cls.harness}", "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll", "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll", str(ROOT / "tools/launcher/Bootstrap.cs"), str(src)],
-                    [str(CSC), "/nologo", f"/out:{cls.marker}", str(msrc)]):
+        for cmd in ([str(CSC), "/nologo", "/codepage:65001", "/target:exe", f"/out:{cls.harness}", "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll", "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll", str(ROOT / "tools/launcher/Bootstrap.cs"), str(src)],
+                    [str(CSC), "/nologo", "/codepage:65001", f"/out:{cls.marker}", str(msrc)]):
             b = subprocess.run(cmd, capture_output=True, text=True, timeout=CHILD_LIMIT)
             if b.returncode: raise AssertionError(b.stdout + b.stderr)
 
@@ -49,7 +49,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.lock.write_text(json.dumps(self.pins), encoding="utf-8")
 
     def run_bootstrap(self, mode="normal"):
-        r = subprocess.run([str(self.harness), str(self.project), str(self.archive), mode, str(self.marker)], capture_output=True, text=True, timeout=CHILD_LIMIT)
+        r = subprocess.run([str(self.harness), str(self.project), str(self.archive), mode, str(self.marker)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
         self.assertEqual(0, r.returncode, r.stderr)
         return json.loads(r.stdout)
 

@@ -86,6 +86,7 @@ jobs:
           $env:MODOPS_NO_MODEL_CONFIG='1'
           $env:PYTHONDONTWRITEBYTECODE='1'
           $env:PYTHONIOENCODING='utf-8'
+          $env:PYTHONUTF8='1'
           $t = Join-Path $env:RUNNER_TEMP 't'
           New-Item -ItemType Directory -Path $t -Force | Out-Null
           $env:TEMP=$t
@@ -96,8 +97,8 @@ jobs:
           if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
           python -B .\tools\modops_hostlock.py run --timeout 600 --beside release-suite -- cmd /c "python -B .\tests\run_parallel.py > %TEMP%\release-suite.log 2>&1"
           $code = $LASTEXITCODE
-          Get-Content $log -ErrorAction SilentlyContinue | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
-          if ($code -ne 0) { Get-Content $log -Tail 120 -ErrorAction SilentlyContinue; throw 'tests failed' }
+          Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
+          if ($code -ne 0) { Get-Content $log -Encoding UTF8 -Tail 120 -ErrorAction SilentlyContinue; throw 'tests failed' }
       - name: Build SHA-stamped DragonBreak.exe
         shell: powershell
         run: |

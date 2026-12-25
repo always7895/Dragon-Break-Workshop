@@ -72,7 +72,7 @@ class LodChainTests(FakeLod, unittest.TestCase):
         h_nt = self.hooks_for_success()
         r_nt = self.run_lod(h_nt, offline=True)
         kept = ["DynDOLOD Output", "TexGen Output"]
-        self.assertEqual((["TexGen.exe", "DynDOLOD.exe"], "CURRENT", False, kept, 0, "CURRENT"), (h_nt.started, r_nt["status"], "rolled_back" in r_nt, self.outputs_on_disk(), modops.lod_exit_code(r_nt), json.loads((self.profile / "modops-lod-auto.json").read_text())["status"]))
+        self.assertEqual((["TexGen.exe", "DynDOLOD.exe"], "CURRENT", False, kept, 0, "CURRENT"), (h_nt.started, r_nt["status"], "rolled_back" in r_nt, self.outputs_on_disk(), modops.lod_exit_code(r_nt), json.loads((self.profile / "modops-lod-auto.json").read_text(encoding="utf-8"))["status"]))
         self.assertIn("遠處地形 LOD 維持原狀", r_nt["reason"])
         for b in kept: shutil.rmtree(self.mo2 / "mods" / b)
         (self.profile / "modops-lod-auto.json").unlink()
@@ -100,7 +100,7 @@ class LodChainTests(FakeLod, unittest.TestCase):
         self.profile_files(modlist="+TexGen Output\n+DynDOLOD Output\n+Lux\n", plugins="*Lux.esp\n*DynDOLOD.esm\n")
         with mock.patch.object(ag, "autogen_lod", return_value={"status": "CURRENT"}), mock.patch("modops_plugincheck.gate"), mock.patch.object(modops, "repair_active_masters"):
             rp = modops.run_lod_chain(self.ctx, [])
-        self.assertEqual(("PARTIAL_DISABLED", 1, "-TexGen Output\n-DynDOLOD Output\n+Lux\n", "*Lux.esp\n", {"TexGen Output", "DynDOLOD Output"}), (rp["status"], modops.lod_exit_code(rp), self.modlist(), self.plugins(), set(json.loads((self.profile / "modops-quarantine.json").read_text()))))
+        self.assertEqual(("PARTIAL_DISABLED", 1, "-TexGen Output\n-DynDOLOD Output\n+Lux\n", "*Lux.esp\n", {"TexGen Output", "DynDOLOD Output"}), (rp["status"], modops.lod_exit_code(rp), self.modlist(), self.plugins(), set(json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8")))))
         ents = lod_entries()
         ents[3]["plugins"] = ["DynDOLOD.esm"]
         for _ in range(2):

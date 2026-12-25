@@ -45,11 +45,11 @@ class AutoHdr(unittest.TestCase):
         (self.tmp / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Main"}), encoding="utf-8")
         args = SimpleNamespace(audit=False, apply=True, restore_os=None, elevate=True, no_elevate=False, include_mpo=False, os_only=True, fix_autohdr=True, json=False, result_file=None)
         ctx = SimpleNamespace(profile="Main", mo2=self.tmp, game=self.tmp, catalogue=self.tmp / "c.json", profile_dir=self.tmp, dry=True)
-        with mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
+        with mock.patch("modops_elevate.is_admin", return_value=False), mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
             out = modops._run_optimize(args, ctx)
         self.assertEqual("auto_hdr", out["steps"][-1]["name"])
         self.assertEqual("SKIPPED_ELEVATED", out["steps"][-1]["result"]["status"])
-        with mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {"auto_hdr": {"status": "OPTIMAL"}}, "summary": {}}):
+        with mock.patch("modops_elevate.is_admin", return_value=False), mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {"auto_hdr": {"status": "OPTIMAL"}}, "summary": {}}):
             out_opt = modops._run_optimize(args, ctx)
         self.assertEqual([], out_opt["steps"])
     def test_token_boundary_whitespace_case_and_unc_refusal(self):

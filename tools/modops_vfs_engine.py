@@ -1512,7 +1512,7 @@ def vmad_scan_plugin(path):
                         if len(report["errors"]) >= 20: break
     except READ_ERRORS as exc: report["errors"].append(f"SCAN_UNREADABLE: {_err(exc)}")
     report["status"] = "MALFORMED" if report["errors"] else "REVIEW" if report["review"] else "WATCH" if report["watch"] else "PASS"
-    if seen and not report["errors"]: _VMAD_SEEN[seen] = report  # a failed read is tried again
+    if seen and not report["errors"] and time.time_ns() - seen[2] > 2_000_000_000: _VMAD_SEEN[seen] = report  # a failed read or same-tick rewrite is tried again
     return dict(report)
 def _proven_vmad(result): return result.get("status") == "MALFORMED" and bool(result.get("vmad_errors") or any("VmadError:" in str(m) for m in result.get("errors", ())))
 def _deactivatable(result): return result.get("status") == "MISSING" or _proven_vmad(result)

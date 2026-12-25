@@ -1,5 +1,6 @@
 using System; using System.IO; using System.Web.Script.Serialization;
 namespace DragonBreak { internal static class Harness { private static int Main(string[] args) {
+    Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
     int downloads = 0, probes = 0, unverifiedProbes = 0; bool badExecuted = false;
     try {
         Func<string[]> find = () => args[2] == "installed" ? new[] { "compatible-python.exe", "" } : null;
