@@ -28498,7 +28498,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "purpose_zh": "提高螞蟻的材質品質，檔案很小且不影響效能",
    "why": "Improves ant textures with a tiny file size and no performance hit",
-   "tier": 1000,
+   "tier": 2500,
    "priority": 2523,
    "requires": [],
    "patch_for": []
@@ -48487,9 +48487,9 @@
    "enabled": true,
    "plugins": [],
    "category": "4 Lighting, weather, water, sky",
-   "purpose_zh": "實驗性的 DLSS 算繪流程，含畫面生成與 Reflex",
-   "why": "Experimental DLSS 5 Neural Rendering, DLSS-G frame generation and Reflex pipeline for RTX 5090",
-   "tier": 2500,
+   "purpose_zh": "DLSS 5 神經算繪、畫格生成與 Reflex 畫質優先管線",
+   "why": "DLSS 5 Neural Rendering, DLSS-G frame generation and Reflex pipeline alongside Community Shaders",
+   "tier": 1000,
    "priority": 3743,
    "requires": [
     "Community Shaders 2.0.6"
