@@ -147,15 +147,15 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True, runner=None, evid
         _swap_dir(output, target, temp / "previous")
         return {**report, "receipt": str(target / BODY_RECEIPT), "snapshot": str(snapshot)}
 def _target_has_nifs(target): return _plain_dir(target) and _nif_count(rel for rel, _ in _safe_tree(target).values()) > 0
-def _cold_config(ctx, config):
+def _cold_config(ctx, config, *, cold=True):
     if "himbo" in config.get("receipt", BODY_ADDITIONS).casefold(): return config
-    if config.get("cold_install_groups"): return {**config, "groups": list(config["cold_install_groups"])}
-    if config.get("cold_install_all_groups") is False: return config
+    if cold and config.get("cold_install_groups"): return {**config, "groups": list(config["cold_install_groups"])}
+    if cold and config.get("cold_install_all_groups") is False: return config
     from modops_conflicts import ordered_mods
-    base, sources, found = _cf(config["source_mods"]), list(config["source_mods"]), set()
+    base, sources, found = _cf(config["source_mods"]), list(config["source_mods"]), set(config["groups"] if not cold else ())
     for mod in ordered_mods(ctx.profile_dir):  # lowest priority first: later files win, as in MO2
         root, extra = _slider_dir(ctx, mod), mod.casefold() not in base
-        if extra and mod.casefold() in _cf((config["tool_mod"], config["output_mod"])) or not (root / "SliderSets" if extra else root).is_dir(): continue
+        if (not cold and not extra) or (extra and mod.casefold() in _cf((config["tool_mod"], config["output_mod"]))) or not (root / "SliderSets" if extra else root).is_dir(): continue
         try: files, groups = _safe_tree(root), _body_xml_names(root)[1]
         except (ValueError, OSError, ET.ParseError) as exc:
             if not extra: raise
@@ -164,7 +164,7 @@ def _cold_config(ctx, config):
         if extra and not any(k.startswith("slidersets/") for k in files): continue
         sources += [mod] * extra
         found.update(g for g in groups if _valid_groups([g]) and "himbo" not in g.casefold())  # HIMBO runs with its own preset
-    return {**config, "source_mods": sources, "groups": sorted(found) or list(config["groups"])}
+    return {**config, "source_mods": sources, "groups": sorted(found) if (cold or sources != config["source_mods"]) and found else list(config["groups"])}
 def _merge_current(target, receipt, fingerprint):
     files = receipt.get("files")
     if receipt.get("schema") != "modops.bodyslide-additions.v1" or receipt.get("input_fingerprint") != fingerprint: return False
@@ -180,7 +180,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         receipt = r if _plain(receipt_path) and isinstance(r := read_json_or(receipt_path, {}), dict) else {}
         recorded, known = (r if isinstance(r := receipt.get("source_fingerprints"), dict) else {}), receipt.get("schema") == "modops.bodyslide-additions.v1"
         cold = (not has_nifs) or bool(known and receipt.get("cold_install"))
-        extra, active_cfg = ({"cold_install": True} if cold else {}), (_cold_config(ctx, config) if cold else config)
+        extra, active_cfg = ({"cold_install": True} if cold else {}), _cold_config(ctx, config, cold=cold)
         if active_cfg["source_mods"] != config["source_mods"]: _, _, data, base_manifest, _ = _body_files(ctx, active_cfg)
         manifest = {k: v for k, v in {**base_manifest, "config": active_cfg}.items() if k != "modlist_sha256"}
         fingerprint, source_fp = _digest(manifest), {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
@@ -255,6 +255,8 @@ def loose_winner_check(mo2, ordered, *, skeleton_allowed=SKELETON_ALLOWED, behav
 def sliderset_coverage(ctx, body, *, himbo=None):
     from modops_conflicts import ordered_mods
     enabled, sources = ordered_mods(ctx.profile_dir), [str(n) for n in body.get("source_mods", [])]
+    built_rec = read_json_or(ctx.mo2 / "mods" / str(body.get("output_mod", "")) / str(body.get("receipt", BODY_ADDITIONS)), {}) or {}
+    sources += [str(n) for n in (built_rec.get("source_fingerprints") or ()) if str(n).casefold() not in _cf(sources)]
     himbo_status, himbo_sources = None, []
     if isinstance(himbo, dict) and himbo.get("enabled"):
         picked = __import__("modops_autogen").resolve_himbo(ctx, body, himbo)

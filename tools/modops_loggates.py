@@ -305,8 +305,11 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
             **row, "path": str(path)}
     trp_path = ini_skse / "TheosRenderPipeline.log"
     if _try(lambda: "theosrenderpipeline.dll" in enabled_plugin_dlls(ctx), False, Exception):
-        text, prob = read_run_log(trp_path, launched_at)
-        out["trp"] = {**(gate_trp(text) if text is not None else _e4_unverified(f"TRP_{prob}")), "path": str(trp_path)}
+        try:
+            text, prob = read_run_log(trp_path, launched_at)
+            row = gate_trp(text) if text is not None else _e4_unverified(f"TRP_{prob}")
+        except Exception as exc: row = _e4_unverified("TRP_ERROR", error=_err(exc))
+        out["trp"] = {**row, "path": str(trp_path)}
     else: out["trp"] = {"status": "N/A", "reason": "trp_not_enabled", "blocking": False, "path": str(trp_path)}
     return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
 def merge_e4(gates, e4):

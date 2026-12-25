@@ -14,7 +14,7 @@ RECEIPT_NAME = ".modops-generate.json"
 VERSION, MAX_MASTERS, DELETED, DISABLED = 7, 253, 0x20, 0x800
 LVL_TYPES, PLAYER = (b"LVLI", b"LVLN", b"LVSP"), ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
 SKIP_TYPES = {b"REFR", b"ACHR", b"ACRE", b"PGRE", b"PMIS", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PHZD", b"NAVM", b"NAVI", b"LAND", b"TES4"}
-RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1"}
+RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1", b"OBND", b"EFIT", b"CIS1", b"CIS2"}
 RAW_CNAM_TYPES = {b"BOOK", b"INFO", b"QUST", b"MESG", b"DIAL"}
 SET_TAGS = {b"CNTO", b"COED", b"XCLR", b"KWDA", b"SPLO", b"PKID", b"PRKR", b"PRKZ", b"LVLO", b"SNAM"}
 class Skip(Exception):
@@ -53,6 +53,7 @@ class F:
     def __hash__(self): return hash(self.key)
     def __repr__(self): return f"F({self.key})"
 def resolve(form_id, masters, own):
+    if form_id in (0x07, 0x14) and (not masters or masters[0].casefold() != "skyrim.esm"): return ("skyrim.esm", form_id)  # Player / PlayerRef engine constants
     try: return resolve_formid(form_id, masters, own)
     except PluginError: raise Skip(f"FORMID_MASTER_INDEX_{(form_id >> 24) & 0xff}")
 CTDA_FUNCTIONS = {k: v for v, ks in _RULES["ctda"].items() for k in ks}
@@ -65,7 +66,7 @@ def _ctda_offsets(payload, rtype, tag):
     param1 = struct.unpack_from("<i", payload, 12)[0]
     for at, code in ((12, codes[0]), (16, codes[1])):
         if (code == "r" and not kind & 0x0a) or code == "f" or (code == "v" and param1 in VATS_FORMID_PARAMS): offsets.append(at)
-    if struct.unpack_from("<I", payload, 20)[0] == 2: offsets.append(24)
+    if struct.unpack_from("<I", payload, 20)[0] in (2, 4): offsets.append(24)
     return tuple(sorted(offsets))
 def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
     pos, end, offsets = 0, len(raw), []
@@ -162,8 +163,14 @@ def scan_plugin(path, own):
             if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters): recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
             elif kind == b"REFR" and (idx := fid >> 24) < len(masters): refs[masters[idx].casefold(), fid & 0xffffff] = (pos, end, flags)
     return {"masters": masters, "flags": tes4["flags"], "recs": recs, "refs": refs}
+def _vfs_roots(tagger):
+    facts = getattr(getattr(tagger, "__self__", tagger), "facts", None)
+    return list(reversed(getattr(facts, "data_roots", None) or getattr(facts, "roots", None) or ()))
 class Reader:
-    def __init__(self, meta, cap=48): self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
+    def __init__(self, meta, cap=48, roots=()):
+        self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
+        self.roots = list(dict.fromkeys(Path(r) for r in roots))
+        self.fallback = list(dict.fromkeys(Path(m["path"]).parent for m in meta.values()))
     def __enter__(self): return self
     def __exit__(self, *exc): self.close()
     def close(self):
@@ -181,17 +188,38 @@ class Reader:
         return {"type": rk[2], "flags": flags, "header": hdr, "subs": list(iter_subrecords(body)), "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
     def strings(self, pk):
         if not self.meta[pk].get("flags", 0) & 0x80: return None
-        return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"])).resolve
+        return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"], self.roots, self.fallback)).resolve
 class StringTables:
-    def __init__(self, plugin_path): self.plugin, self.tables = Path(plugin_path), {}
+    def __init__(self, plugin_path, roots=(), fallback=()): self.plugin, self.roots, self.fallback, self.tables = Path(plugin_path), [Path(r) for r in roots], [Path(r) for r in fallback], {}
+    def _folders(self): return list(dict.fromkeys([*self.roots, self.plugin.parent])) if self.roots else list(dict.fromkeys([self.plugin.parent, *self.fallback]))
     def _find(self, kind):
-        ours = [f for f in string_files(self.plugin) if f.suffix.casefold() == "." + kind]
-        return next((f for f in ours if f.stem.casefold() == self.plugin.stem.casefold() + "_english"), ours[0] if ours else None)
+        for folder in self._folders():
+            ours = [f for f in string_files(folder / self.plugin.name) if f.suffix.casefold() == "." + kind]
+            if ours: return next((f for f in ours if f.stem.casefold() == self.plugin.stem.casefold() + "_english"), ours[0])
+        return None
+    def _from_bsa(self, kind):
+        from modops_vfs_engine import bsa_inventory, bsa_member_data
+        stem = self.plugin.stem.casefold()
+        want_eng, want_any = f"strings/{stem}_english.{kind}", f"strings/{stem}_"
+        bsas = [p for folder in self._folders() for p in (folder / f"{self.plugin.stem}.bsa", folder / f"{self.plugin.stem} - Interface.bsa", folder / "Skyrim - Interface.bsa") if p.is_file()]
+        for bsa in bsas:
+            try:
+                rows = bsa_inventory(bsa)
+                hit = next((r for r in rows if r["name"].casefold() == want_eng), None) or next((r for r in rows if (n := r["name"].casefold()).startswith(want_any) and n.endswith("." + kind)), None)
+                if hit is not None:
+                    with bsa.open("rb") as f: return bsa_member_data(f, hit, bsa.stat().st_size)
+            except (OSError, ValueError, struct.error): continue
+        return None
     def table(self, kind):
         if kind not in self.tables:
             from modops_translate import parse_strings
-            if (path := self._find(kind)) is None: raise Skip("LOCALIZED_STRINGS_NOT_FOUND")
-            try: self.tables[kind] = parse_strings(path.read_bytes(), kind)
+            raw = None
+            if (path := self._find(kind)) is not None:
+                try: raw = path.read_bytes()
+                except OSError: raise Skip("LOCALIZED_STRINGS_UNREADABLE")
+            else: raw = self._from_bsa(kind)
+            if raw is None: raise Skip("LOCALIZED_STRINGS_NOT_FOUND")
+            try: self.tables[kind] = parse_strings(raw, kind)
             except (OSError, ValueError, struct.error): raise Skip("LOCALIZED_STRINGS_UNREADABLE")
         return self.tables[kind]
     def resolve(self, rtype, tag, payload):
@@ -211,18 +239,33 @@ def _norm_payload(payload, masters, own, tag, rtype):
         else: out.append(w)
     return (tuple(out), payload[n * 4:]) if changed else payload
 def groups_of(rec):
-    grp = {}
+    grp, rtype_str, eff_tags = {}, rec["type"].decode("latin-1"), {"EFID", "EFIT", "CTDA", "CIS1", "CIS2"}
+    eff_seq = [] if "EFID" in ATOMS.get(rtype_str, {}) else None
     for tag, payload in rec["subs"]:
         if tag == b"XCLC": payload = payload[:9]
-        if (tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT")) and not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
-        grp.setdefault(tag, []).append((payload, _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])))
-    for tag in SET_TAGS & set(grp): grp[tag].sort(key=lambda pair: pair[0])
+        tag_str = tag.decode("latin-1")
+        norm = None
+        if rtype_str in LAYOUT and tag_str in LAYOUT[rtype_str]:
+            try:
+                dec = decode_sub(rtype_str, tag_str, payload, rec["masters"], rec["own"], strings=rec.get("strings"))
+                norm = tuple(("F", p.key) if isinstance(p, F) else p for p in dec)
+            except Skip: norm = None
+        if norm is None: norm = _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])
+        if tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT"):
+            if isinstance(norm, tuple) and len(norm) == 2 and isinstance(norm[0], tuple) and isinstance(norm[1], bytes): norm = (tuple(sorted(norm[0], key=repr)), norm[1])
+            elif isinstance(norm, tuple): norm = tuple(sorted(norm, key=repr))
+            elif not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
+        if eff_seq is not None and tag_str in eff_tags: eff_seq.append(((tag_str, tag_str), (payload, norm)))
+        else: grp.setdefault(tag, []).append((payload, norm))
+    for tag in SET_TAGS & set(grp): grp[tag].sort(key=lambda pair: repr(pair[1]))
     out = {k.decode("latin-1"): tuple(v) for k, v in grp.items()}
-    for head, atom in ATOMS.get(rec["type"].decode("latin-1"), {}).items():
-        if len(atom) > 1 and (parts := [((t, t), *out.pop(t)) for t in atom if t in out]): out[head] = sum(parts, ())
+    for head, atom in ATOMS.get(rtype_str, {}).items():
+        if head == "EFID" and eff_seq is not None:
+            if eff_seq: out["EFID"] = tuple(x for pair in eff_seq for x in pair)
+        elif len(atom) > 1 and (parts := [((t, t), *out.pop(t)) for t in atom if t in out]): out[head] = sum(parts, ())
     out[B.HEADER_FLAGS] = ((None, rec["flags"] & ~COMPRESSED & ~0x00008000),)
     return out
-def same(a, b): return (a is b) if (a is None or b is None) else (len(a) == len(b) and all(x[0] == y[0] or x[1] == y[1] for x, y in zip(a, b)))
+def same(a, b): return (a is b) if (a is None or b is None) else (len(a) == len(b) and all(x[1] == y[1] for x, y in zip(a, b)))
 class FileFacts(B.DataFileResolver):
     index = property(lambda self: self._index)
 class Tagger:
@@ -262,7 +305,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
             if rk[0] != pk: (gen_by if pk in generated else by)[rk].append(pk)
     cand, masters = [rk for rk, v in by.items() if len(v) >= 2 and rk != PLAYER], {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
     final, row_reason, plans, errors, records = collections.Counter(), collections.Counter(), [], [], []
-    with Reader(meta) as reader:
+    with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         for rk in cand:
             ov, origin, rtype = sorted(by[rk], key=pos.get), rk[0], rk[2].decode()
             label, later_gen = f"{rtype} {origin}:{rk[1]:06X}", [g for g in gen_by.get(rk, []) if pos[g] > pos[ov[-1]] and not g.startswith("modops - ")]
@@ -354,6 +397,22 @@ def _items(name, dsubs):
         elif name in ("spells", "packages") and tag in ("SPLO", "PKID"): items.append((parts[0].key, None))
         elif name == "factions" and tag == "SNAM": items.append((parts[0].key, bytes(parts[1])))
     return [tuple(i) if isinstance(i, list) else i for i in items]
+def _validate_effects(rtype, dsubs):
+    if not any(t == "OBND" and len(p) == 1 and isinstance(p[0], bytes) and len(p[0]) == 12 for t, p in dsubs): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:OBND")
+    state, count = 0, 0  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
+    for t, _ in dsubs:
+        if t == "EFID":
+            if state == 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFID")
+            state, count = 1, count + 1
+        elif t == "EFIT":
+            if state != 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFIT")
+            state = 2
+        elif t == "CTDA":
+            if state not in (2, 3): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:CTDA")
+            state = 3
+        elif t in ("CIS1", "CIS2"):
+            if state != 3: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:{t}")
+    if state == 1 or count < 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EMPTY")
 def _build_family(name, items):
     count = struct.pack("<I", len(items))
     if name in ("keywords", "outfit", "regions"): return ([] if not items else ([("KSIZ", [count])] if name == "keywords" else []) + [({"keywords": "KWDA", "outfit": "INAM", "regions": "XCLR"}[name], [F(i[0]) for i in items])])
@@ -491,6 +550,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
                     w_acbs = next((p for t, p in wrec["subs"] if t == b"ACBS"), None)
                     if not new or not w_acbs or len(new[0][1][0]) < 20 or len(w_acbs) < 20 or new[0][1][0][18:20] != w_acbs[18:20]: raise Skip("TEMPLATE_FLAGS_DIFFER")  # they decide which other fields count
                 dsubs = _replace_subs(dsubs, rtype, tags, new)
+                if rtype in ("SPEL", "SCRL", "ALCH", "INGR") and tags & {"EFID", "EFIT", "CTDA", "CIS1", "CIS2", "OBND"}: _validate_effects(rtype, dsubs)
                 applied.append({"group": f"{rtype}.{sub}", "loser": fw["loser"], "class": fw["class"], "tags": list(fw["tags"])})
                 changed |= tags
             except Skip as exc: notes.append({"group": f"{rtype}.{sub}", "reason": exc.reason})
@@ -668,14 +728,14 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
     elif kind == b"LAND":
         if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or chain[4][1] != chain[5][1]: raise ValueError(f"conflict patch: LAND {form_id:08X} is not below its cell")
     elif chain != [(0, kind)]: raise ValueError(f"conflict patch: {kind.decode()} record in the wrong group")
-def validate_plugin(path, expected, order, visible, owner_type=None, meta=None):
+def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=()):
     tes4, present = lv.validate_light_header(path := Path(path), expected["records"], order, "conflict patch")
     if [m.casefold() for m in tes4["masters"]] != [m.casefold() for m in expected["masters"]]: raise ValueError("conflict patch masters differ from the plan")
     with path.open("rb") as f: records = _walk_plugin(f, tes4["start"], path.stat().st_size, tes4["masters"], path.name, owner_type)
     index_of = {m.casefold(): i for i, m in enumerate(tes4["masters"])}
     fid = lambda k: (index_of[k[0]] << 24) | k[1]
     keys, world_ids, sources = [], [], (expected.get("sources") if meta is not None else None)
-    reader = Reader(meta) if sources else None
+    reader = Reader(meta, roots=roots) if sources else None
     try:
         for kind, form_id, raw, chain in records:
             if struct.unpack_from("<I", raw, 8)[0] & COMPRESSED: raise ValueError("conflict patch record is compressed")
@@ -825,7 +885,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
     meta, positions, owner_type = analysis["meta"], analysis["positions"], type_lookup(analysis["meta"])
     for item in meta.values(): item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
     items, skipped, reasons, applied_rows, notes, no_change = [], [], collections.Counter(), collections.Counter(), [], []
-    with Reader(meta) as reader:
+    with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         worlds = Worlds(meta, positions, reader, owner_type)
         for plan in analysis["plans"]:
             if plan["rk"][2] in LVL_TYPES: continue

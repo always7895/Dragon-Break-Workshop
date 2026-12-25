@@ -336,7 +336,7 @@
         {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
         {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
         {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true},
-        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
+        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961", "tomato-pbr-trees"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
       ]
     },
     {
@@ -453,7 +453,7 @@
         {"id": "septentrional-landscapes", "name": "Septentrional Landscapes SE - 2K 4K 8K", "quality_tier": 1, "save_safe": true},
         {"id": "cathedral-landscapes", "name": "Cathedral Landscapes", "quality_tier": 2, "supersedes": ["septentrional-landscapes"], "plugins": ["Cathedral Landscapes.esp"], "save_safe": false},
         {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false},
-        {"id": "vanaheimr-landscapes-pbr-145439", "modid": 145439, "name": "Vanaheimr Landscapes - PBR", "quality_tier": 4, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "save_safe": true}
+        {"id": "vanaheimr-landscapes-pbr-145439", "modid": 145439, "name": "Vanaheimr Landscapes - PBR", "quality_tier": 4, "supersedes": ["septentrional-landscapes", "cathedral-landscapes", "sloppy-landscapes-pbr"], "save_safe": true}
       ]
     },
     {
@@ -725,7 +725,6 @@
     "113445": "External XTTS Mantella API server",
     "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys",
     "3182": "Run 10 SUPERSEDED: Auto Unequip Shield to Back - Backshields SE replaced by Immersive Equipment Displays",
-    "14505": "Run 10 SUPERSEDED: legacy backshield/dual sheath superseded by Immersive Equipment Displays",
     "64132": "QUALITY_FIRST_POTATO_STRIPPER: Remove Landscape Vertex Color strips terrain AO and vertex blending",
     "5679": "QUALITY_FIRST_POTATO_STRIPPER: Remove Clouds deletes sky cloud layers",
     "38196": "QUALITY_FIRST_POTATO_STRIPPER: Remove Dust Fog Smoke Mist Glow strips volumetric atmosphere and glow",

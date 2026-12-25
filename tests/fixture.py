@@ -25,7 +25,7 @@ import modops, modops_models, modops_stability  # modops_models copies names of 
 class HostProbe(BaseException):
     """A test asked this PC about its programs or GPU, sent it input, or touched files that are not its own: use a fake, or real_host() to test the probe itself."""
 QUIET_ANSWERS = {"GetForegroundWindow": 0, "EnumWindows": 1, "GetSystemMetrics": 0, "GetSystemPowerStatus": 0, "EnumDisplaySettingsW": 0, "EnumDisplayDevicesW": 0,
-                 "CredReadW": 0, "CreateDXGIFactory1": -2147467259, "CoCreateInstance": -2147467259}  # no window, display, saved key, GPU or sound device
+                 "CredReadW": 0, "CreateDXGIFactory1": -2147467259, "CreateDXGIFactory2": -2147467259, "PdhOpenQueryW": -1, "CoCreateInstance": -2147467259}  # no window, display, saved key, GPU or sound device
 NEVER = {"SendInput", "keybd_event", "mouse_event", "SetForegroundWindow", "SetCursorPos", "CreateToolhelp32Snapshot"}
 os.environ.setdefault("MODOPS_NO_MODEL_CONFIG", "1")  # no test looks for the AIs of this PC by accident
 MODEL_PORTS = {int(m) for m in re.findall(r"\b(?:127\.0\.0\.1:|\"?port\"?: *|: )(\d{4,5})\b", (ROOT / "config/model-presets.json").read_text(encoding="utf-8"))} | {9931, 9932, 8095, 11434, 19931}

@@ -57,10 +57,17 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
         _HASH_MEMO[key] = h.hexdigest()
     return h.hexdigest()
 def folder_digest(folder: Path, hash_suffixes=None) -> str:
-    base, rows = Path(folder), []
-    for path in sorted(base.rglob("*")):
-        if path.is_file() and path.name != "meta.ini" and not path.name.startswith(".modops-"):
-            (by_content := hash_suffixes is None or path.suffix.casefold() in hash_suffixes, rows.append([path.relative_to(base).as_posix(), hash_file(path) if by_content else path.stat().st_size]))
+    if not Path(folder).is_dir(): return sha256_bytes(b"[]")
+    rows, stack = [], [("", Path(folder))]
+    while stack:
+        rel_dir, cur = stack.pop()
+        with os.scandir(cur) as it:
+            for e in it:
+                if e.is_dir(follow_symlinks=False): stack.append((f"{rel_dir}{e.name}/", Path(e.path)))
+                elif e.is_file(follow_symlinks=False) and e.name != "meta.ini" and not e.name.startswith(".modops-"):
+                    by_content = hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes
+                    rows.append([f"{rel_dir}{e.name}", hash_file(Path(e.path)) if by_content else e.stat(follow_symlinks=False).st_size])
+    rows.sort(key=lambda r: tuple(p.casefold() for p in r[0].split("/")))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path: Path, output_mod: str):
     path = Path(path)

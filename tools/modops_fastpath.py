@@ -20,17 +20,20 @@ def install_digests(ctx):
     for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items() if not LISTS.fullmatch(n)): groups.setdefault("install/" + "/".join(name.split("/")[:3]), []).append([name, value])
     return {**{k: modops_rules.digest(v) for k, v in groups.items()}, "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir))}
 def manifest(ctx, entries):
-    metadata, files = watched(ctx, entries)
-    base = Path(__file__).resolve().parents[1] / "config"
-    files.update({f"watch/config/{p.relative_to(base).as_posix()}": p for g in CONFIG_GLOBS for p in base.glob(g)})
-    if (catalogue := getattr(ctx, "catalogue", None)) and Path(catalogue).is_file(): files["catalogue"] = Path(catalogue)
-    if not all(map(_safe_file, files.values())): raise OSError("watched file is missing or linked")
-    read = {name: digest(p) for name, p in files.items() if not LISTS.fullmatch(name)}
-    return {"metadata": metadata, "choices": __import__("modops_audit").choices(ctx), "files": {**{n: d for n, d in read.items() if not QA_FILE.fullmatch(n)}, **install_digests(ctx)}, "qa": {n: d for n, d in read.items() if QA_FILE.fullmatch(n)}}
+    with modops_rules.shared_scan(ctx):
+        metadata, files = watched(ctx, entries)
+        base = Path(__file__).resolve().parents[1] / "config"
+        files.update({f"watch/config/{p.relative_to(base).as_posix()}": p for g in CONFIG_GLOBS for p in base.glob(g)})
+        if (catalogue := getattr(ctx, "catalogue", None)) and Path(catalogue).is_file(): files["catalogue"] = Path(catalogue)
+        if not all(map(_safe_file, files.values())): raise OSError("watched file is missing or linked")
+        read = {name: digest(p) for name, p in files.items() if not LISTS.fullmatch(name)}
+        inst = install_digests(ctx)
+    return {"metadata": metadata, "choices": __import__("modops_audit").choices(ctx), "files": {**{n: d for n, d in read.items() if not QA_FILE.fullmatch(n)}, **inst}, "qa": {n: d for n, d in read.items() if QA_FILE.fullmatch(n)}}
 def _receipt(ctx): return Path(ctx.profile_dir) / RECEIPT
 def proof(ctx): return d if isinstance(d := read_json_or(_receipt(ctx)), dict) and d.get("schema") == SCHEMA and d.get("prelaunch_complete") is True and isinstance(m := d.get("manifest"), dict) and m.get("files") else {}
 def current(ctx, entries, *, requires_install):
     """True when no input of any offline step changed since the seal."""
+    ctx._fastpath_install = None
     try:
         if not (before := proof(ctx).get("manifest")): return False
         if any((now := manifest(ctx, entries))[k] != before.get(k) for k in ("files", "metadata")):
@@ -40,18 +43,20 @@ def current(ctx, entries, *, requires_install):
         from modops_overwrite import pending
         why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if pending(ctx, entries)
                else "tour repair" if (Path(ctx.profile_dir) / "modops-tour.json").is_file() and __import__("modops_tour").repairs_pending(ctx) else "")
+        if not why: ctx._fastpath_install = now["files"]
         return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         print(f"[tool] fast path RAN ({type(exc).__name__}: {exc})")
         return False
-def untested(ctx):
+def untested(ctx, *, install_files=None):
     """"" when the last complete QA passed on exactly this install with this QA code, else what differs."""
     if not (seal := proof(ctx)).get("tested"): return "no complete QA pass is on record for this install"
     root = Path(__file__).resolve().parents[1]
     try:
         now = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in seal["manifest"].get("qa") or {}}
         was = {n: d for n, d in seal["manifest"]["files"].items() if n.startswith("install/")}
-        return modops_rules.changed(seal["manifest"].get("qa") or {}, now) or modops_rules.changed(was, install_digests(ctx))
+        now_inst = {n: d for n, d in install_files.items() if n.startswith("install/")} if isinstance(install_files, dict) else install_digests(ctx)
+        return modops_rules.changed(seal["manifest"].get("qa") or {}, now) or modops_rules.changed(was, now_inst)
     except (OSError, ValueError, TypeError, AttributeError) as exc: return "install unreadable: " + type(exc).__name__
 def stored_pipeline_started(ctx):
     value = proof(ctx).get("pipeline_started")

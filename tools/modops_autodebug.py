@@ -193,7 +193,9 @@ def add_ons(culprit, entries):
 def can_quarantine(ctx, culprit, entries):
     if not culprit or culprit == "unknown": return False, "NO_EVIDENCE"
     if (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file(): return True, "AUTOGEN_OUTPUT"
-    if protected_framework(culprit): return False, "PROTECTED_FRAMEWORK"
+    if protected_framework(culprit) or culprit.startswith("ModOps - "): return False, "PROTECTED_FRAMEWORK"
+    raw_cat = (read_json_or(cat, {}) or {}) if (cat := getattr(ctx, "catalogue", None)) else {}
+    if culprit.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if x}: return False, "PROTECTED_FRAMEWORK"
     if entries is None: return False, "CATALOGUE_REQUIRES_UNVERIFIED"
     entries = list(entries)
     match = next((r for r in entries if r.get("name", "").casefold() == culprit.casefold()), None)

@@ -43,11 +43,21 @@ def _tree(root, overwrite):
                 elif name != "meta.ini" and not name.startswith(".modops-") and not name.endswith(never_end) and not (overwrite and RUNTIME.fullmatch(name)): rows.append((name, e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
     return rows
 def _owned(owner, patterns): return any(fnmatch.fnmatchcase(owner.casefold(), p.casefold()) for p in patterns)
+@contextlib.contextmanager
+def shared_scan(ctx):
+    had = hasattr(ctx, "_scan_trees")
+    if not had: ctx._scan_trees = None
+    try: yield ctx
+    finally:
+        if not had and hasattr(ctx, "_scan_trees"): delattr(ctx, "_scan_trees")
 def scan(ctx):
     """[(owner, files)] from the lowest to the highest MO2 priority: the whole install, read afresh."""
+    if getattr(ctx, "_scan_trees", None) is not None: return ctx._scan_trees
     roots = [("<game>", Path(game) / "Data")] if (game := getattr(ctx, "game", None)) else []
     roots += [(n, Path(ctx.mo2) / "mods" / n) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
-    return [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
+    res = [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
+    if hasattr(ctx, "_scan_trees"): ctx._scan_trees = res
+    return res
 def winners(rule, trees):
     """{Data path: (path, size, mtime_ns)} of the winning files; a mod in `ignore` never hides the file below it."""
     pat, bsa, ignore, found = rule.get("files", "(?!)"), rule.get("bsa"), rule.get("ignore", ()), {}
@@ -80,7 +90,7 @@ def _groups(path):
             sums[key] = sums.get(key := label.decode("latin-1"), "") + sha256_bytes(memoryview(data)[pos + 24:pos + size])
             if head["masters"] and key in _TYPES: over.setdefault(key, set()).update(_overrides(data, pos + 24, pos + size, names))
             pos += size
-        return [head["flags"], head["masters"]], sums, over
+        return [head["flags"], head["masters"], sha256_bytes(memoryview(data)[:head["start"]])], sums, over
     except (ValueError, struct.error): return [sha256_bytes(data)], None, {}
 def _sums(ctx, files, trees):
     """Content hashes in the order of `files`: same bytes = same input. Kept on disk by path, size and time, so only new or touched files are read."""
@@ -127,8 +137,8 @@ def inputs(ctx, tool, trees=None, **facts):
             if name in rows or name.endswith(PLUGIN_EXTS) and not wanted.match(name): continue
             if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names, ctx)) is None or wanted.search(inner)): continue
             rows[name] = f"{size}:{mtime}"
-        bsa_stems = {s for r in rows if r.endswith(".bsa") for s in (r[:-4], r[:-4].partition(" - ")[0])}
-        if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if n.rsplit(".", 1)[0] in bsa_stems])  # an archive loads with its plugin
+        bsa_names = [r[:-4] for r in rows if r.endswith(".bsa")]
+        if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if (s := n.rsplit(".", 1)[0]) and any(b == s or b == s + " - textures" or b.startswith(s + " - ") for b in bsa_names)])  # an archive loads with its plugin
         read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
         for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
@@ -144,6 +154,7 @@ def inputs(ctx, tool, trees=None, **facts):
         for k in keys: value = value.get(k) if isinstance(value, dict) else None
         rows[f"~{name}"] = sha256_json(value)
     if keys := rule.get("catalogue"): rows.update({f"~catalogue {k}": sha256_json((read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) else {}).get(k)) for k in keys})
+    if _DISK_DIRTY and not getattr(ctx, "dry", False): _disk_save(ctx)
     return {**rows, "~rule": sha256_json([SCHEMA, rule]), **{f"~fact {k}": sha256_json(v) for k, v in facts.items()}}
 digest = sha256_json
 def changed(was, now):
@@ -180,9 +191,7 @@ def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", 
     return fp, why
 def mark(ctx):
     """End of the offline stage: record what the tools with their own content hashes have now read, so `pending` answers for them too."""
-    path, marks = Path(ctx.profile_dir) / MARKS, {}
-    path.unlink(missing_ok=True)
-    trees = scan(ctx)
+    path, marks, trees = Path(ctx.profile_dir) / MARKS, {}, scan(ctx)
     for tool in (t for t, rule in RULES.items() if rule.get("receipt", {}).get("file") == MARKS and t not in getattr(ctx, "_tools_failed", ())):
         marks[tool] = digest(rows := inputs(ctx, tool, trees))
         keep_list(ctx, tool + "-mark", listed(ctx, tool + "-mark"), None, rows)
@@ -201,6 +210,10 @@ def pending(ctx):
         stored = receipt.get(at["field"]) if all(receipt.get(k) == v for k, v in at.get("ok", {}).items()) else None
         rows, (tried, *keys) = inputs(ctx, tool, trees), at.get("failed", [""])
         failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
+        if tool == "easynpc" and not mods:
+            if ((read_json_or(Path(ctx.profile_dir) / "modops-autogen.json", {}) or {}).get("easynpc") or {}).get("status") == "DISABLED": continue
+            en_auto = read_json_or(Path(ctx.profile_dir) / "modops-easynpc-auto.json", {}) or {}
+            if en_auto.get("status") in ("REJECTED", "OUTPUT_INCOMPLETE", "GENERATION_FAILURE", "OUTPUT_EMPTY") or (en_auto.get("status") == "FAILED" and BLAMES_INPUTS.search(str(en_auto.get("error") or ""))): failed = en_auto.get("input_fingerprint")
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
         if stored and stored == digest(rows): continue
         if why := why_changed(listed(ctx, tool + "-mark" * (at["file"] == MARKS)), stored, rows, "~fact "): out[tool] = why

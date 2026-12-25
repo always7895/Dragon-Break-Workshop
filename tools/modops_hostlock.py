@@ -146,10 +146,9 @@ def _ram(field) -> int:
     return getattr(status, field)
 def free_ram_bytes() -> int: return _ram("q0")  # ullAvailPhys
 def _vram_mib(field, index) -> int:
+    if (dxgi := query_dxgi_vram_usage()) is not None: return dxgi[index] >> 20
     try: return max(int(l) for l in run_hidden(["nvidia-smi", "--query-gpu=memory." + field, "--format=csv,noheader,nounits"], timeout=30, check=True).stdout.split())
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        if (dxgi := query_dxgi_vram_usage()) is None: raise HostLockError(f"cannot read VRAM via nvidia-smi or DXGI: {exc}") from None
-        return dxgi[index] >> 20  # AMD and Intel
+    except (OSError, subprocess.SubprocessError, ValueError) as exc: raise HostLockError(f"cannot read VRAM via DXGI or nvidia-smi: {exc}") from None
 def free_vram_mib() -> int: return _vram_mib("free", 0)
 def launch_floor(ram=None, vram=None) -> tuple[int, int]:  # what must be free: 64/24 GB, or the share of a smaller PC a launch can really get
     return min(RAM_MIN_BYTES, (_ram("total_phys") if ram is None else ram) // 2), min(VRAM_MIN_MIB, (_vram_mib("total", 1) if vram is None else vram) * 3 // 4)

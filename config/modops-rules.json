@@ -3207,14 +3207,6 @@
         ]
       }
     },
-    "Faster HDT-SMP": {
-      "AVX/AVX": {
-        "candidates_sha256": "27f3bcaeb153defa6a4528ef2fb7c4e075603c0ef8c3df0a63925291b0618947",
-        "choice": [
-          "AVX (recommended)"
-        ]
-      }
-    },
     "4745:136339": {
       " - Main/Install Sword Retexture": {
         "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",

@@ -333,7 +333,7 @@ def holistic_qa(ctx):
         low, usr = (so._read_low(f) if f else "" for f in (ini or next(trp.rglob("TheosRenderPipeline.ini"), None), usr))
         sharp = re.search(r"(?m)^\s*sharpening\s*=\s*(?:true|1)\b", usr if re.search(r"(?m)^\s*sharpening\s*=", usr) else low)
         checks = (("TRP_DLL", any(trp.rglob("*.dll"))), ("TRP_INI_NEURAL", "neuralrenderingenabled" in low), ("TRP_DOUBLE_SHARPENING", not sharp))
-        gfx = [k for k, ok in (*checks, ("TRP_LANG_ZH_TW", any(trp.rglob("zh-TW.ini")))) if not ok]
+        gfx = [k for k, ok in (*checks, *(("TRP_LANG_ZH_TW", any(trp.rglob("zh-TW.ini"))),) * (getattr(ctx, "lang", "zh") != "en")) if not ok]
     cs = _read_json(w[1]) if (w := winning_file(ctx, order, "skse/plugins/communityshaders/settingsuser.json")) else None
     if isinstance(cs, dict) and re.match(r"[2-9]|\d\d", str(cs.get("Version"))):
         hdr, en = ((_read_json(prof / "modops-hardware-report.json") or {}).get("display") or {}).get("hdr_active"), (cs.get("HDR Display") or {}).get("enableHDR") is True

@@ -32,7 +32,11 @@ namespace DragonBreak {
         internal bool Failed; internal string DownloadPage;
         internal string Ahead = ""; private string told = "", english = ""; // what a first installation will take; the last sentence the tools wrote for the owner
         internal string Told(string lang) { return lang == "en" ? english : told; }
-        private void Tell(string text) { string[] both = text.Split(new[] { " / " }, StringSplitOptions.None); told = both[0]; english = both[both.Length - 1]; } // some lines carry both languages
+        private void Tell(string text) {
+            string[] both = text.Split(new[] { " / " }, StringSplitOptions.None);
+            told = both.Length > 1 || Chinese.IsMatch(both[0]) ? both[0] : "";
+            english = both.Length > 1 ? both[both.Length - 1] : (Chinese.IsMatch(text) ? "" : text);
+        } // some lines carry both languages
         internal bool Asks { get { return Missing > 0 || !Started && Regex.IsMatch(told + english, "請|please|press|choose|sign in|install it|turn it", RegexOptions.IgnoreCase); } } // waits for the owner
         internal Func<DateTime> Clock = () => DateTime.UtcNow;
         internal int InstalledCount { get { return names.Count; } }
@@ -41,7 +45,7 @@ namespace DragonBreak {
         internal string Phase(string lang) { return phase == null ? "" : phase[lang == "en" ? 3 : 2]; }
         internal string Reason(string lang) { return reason != null ? reason[lang == "en" ? 2 : 1] : Told(lang); }
         internal float Percent { get {
-            if (phase == null) { Match m = Part.Match(told); return m.Success ? Math.Min(100, Int32.Parse(m.Groups[1].Value)) : 0; }
+            if (phase == null) { Match m = Part.Match(told + english); return m.Success ? Math.Min(100, Int32.Parse(m.Groups[1].Value)) : 0; }
             // A first installation is nearly all installing; a later run is nearly all testing.
             bool first = fresh * 2 > names.Count; float at = Single.Parse(phase[1], CultureInfo.InvariantCulture);
             if (Installing) at += (first ? 78 : 10) * Math.Min(1f, names.Count / (float)Planned);
@@ -65,7 +69,7 @@ namespace DragonBreak {
             else if (line.StartsWith("[acquire] DEFERRED ", StringComparison.Ordinal) || bootstrap && line.Contains("Skyrim 1.7.104")) Missing = 0;
             foreach (string[] known in Reasons) if (Regex.IsMatch(line, known[0])) reason = known;
             bool error = line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase);
-            if ((error || bootstrap || line.StartsWith("[launcher] ", StringComparison.Ordinal)) && (Chinese.IsMatch(line) || bootstrap && !line.Contains("Owner download required"))) Tell(line.Substring(line.IndexOf(' ') + 1).Replace("（waiting for the files）", ""));
+            if ((error || bootstrap || line.StartsWith("[launcher] ", StringComparison.Ordinal)) && (error || Chinese.IsMatch(line) || bootstrap && !line.Contains("Owner download required"))) Tell(line.Substring(line.IndexOf(' ') + 1).Replace("（waiting for the files）", ""));
             if ((m = Stopped.Match(line)).Success && (Chinese.IsMatch(m.Groups[2].Value) || line.StartsWith("[go] stopped", StringComparison.Ordinal))) Tell(m.Groups[2].Value);
             if (bootstrap && !Part.IsMatch(line) && Cost.IsMatch(line)) Ahead = line.Substring(12);
             if (error || line.StartsWith("[go] failure", StringComparison.OrdinalIgnoreCase)) Failed = true; }
@@ -132,11 +136,13 @@ namespace DragonBreak {
                 if (run.Stopped) return new Ring { Head = L.Get(run.Tool == null ? "stopped" : "cancelled", lang), Sub = L.Get("stoppedSub", lang), Small = L.Get("stoppedSmall", lang), Action = "now" };
                 if (!run.Succeeded) return new Ring { Head = L.Get("failed", lang), Sub = Plain(run.Stages.Reason(lang).Length > 0 ? run.Stages.Reason(lang) : L.Get("noReason", lang)),
                     Small = (run.Stages.Started ? (lang == "en" ? "while " + run.Stages.Phase(lang).ToLowerInvariant() : run.Stages.Phase(lang).Replace("正在", "停在")) + "・" : "") + When(run.At.ToLocalTime(), lang), Action = "retry" };
-                return new Ring { Head = L.Get(run.Tool == "restore" ? "restored" : "finished", lang), Sub = L.Get("finishedSub", lang), Action = "" }; }
+                return new Ring { Head = L.Get(run.Tool == "restore" ? "restored" : "finished", lang), Sub = L.Get(run.Tool == "restore" ? "stoppedSub" : "finishedSub", lang), Action = run.Tool == "restore" ? "now" : "" }; }
             string history = facts.Mods == 0 ? "" : String.Format(L.Get("mods", lang), Number(facts.Mods));
             if (said.Reason == "FIRST_FAILED") return new Ring { Head = L.Get("failed", lang), Sub = Plain(said.Zh), Small = When(said.At.ToLocalTime(), lang), Action = "retry" };
             if (said.Reason == "READY") return new Ring { Head = L.Get("play", lang), Sub = L.Get(OnDesktop() ? "playDesk" : "playSub", lang), Action = "update", Warns = said.Note.Length > 0,
                 Small = said.Note.Length > 0 ? Plain(said.Note) : history + (history.Length > 0 && facts.Tested != null ? "・" : "") + (facts.Tested == null ? "" : String.Format(L.Get("passed", lang), When(facts.Tested.Value, lang))) };
+            if (said.Reason == "PLAYED") return new Ring { Head = L.Get("play", lang), Sub = Plain(said.Zh), Small = history, Action = "update" };
+            if (said.Reason == "BACKUP_FAILED") return new Ring { Head = L.Get("failed", lang), Sub = Plain(said.Zh), Small = history, Action = "retry", Warns = true };
             if (said.Reason == "NOT_INSTALLED" || said.Reason.Length == 0 && !facts.Installed) return new Ring { Head = L.Get("fresh", lang), Sub = L.Get("freshSub", lang), Small = L.Get("freshSmall", lang) };
             if (said.Reason.Length == 0) return new Ring { Head = L.Get("look", lang), Sub = L.Get("lookSub", lang), Small = history };
             if (said.Reason == "NEXUS_DOWNLOADS") { string number = Regex.Match(said.Zh, @"\d+").Value; return Clicks(number.Length > 0 ? number : "1", lang); }

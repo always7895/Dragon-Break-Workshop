@@ -438,7 +438,7 @@ namespace DragonBreak {
         }
         // While the owner plays from MO2, `play` frees the GPU as QA does before a launch. No time limit and no job: an update outlives this program.
         private void Background(string script, Action done) {
-            var psi = Command(options.Worktree, script);
+            var psi = Command(script.Contains("modops_selfupdate.py") ? root : options.Worktree, script);
             new Thread(delegate() {
                 int code; string error;
                 try { PythonRun.Capture(psi, Int32.MaxValue, out code, out error); } catch (Exception) { }
@@ -454,9 +454,10 @@ namespace DragonBreak {
                 current = run = new ToolRun(tool, log);
                 if (tool == null) { exit = Path.ChangeExtension(log, ".exit"); runs++; }
             }
-            if (manual) paused = false;
+            if (manual) paused = tool == "restore";
             if (tool == null && Said.Reason == "FIRST_FAILED") { Said = new Report("NOT_INSTALLED", ""); Remember(); }
             Action<int> ended = delegate(int code) {
+                if (tool == "restore" && code != 0) paused = false;
                 nextDue = DateTime.UtcNow.AddSeconds(SettleSeconds); asked = true; updated = tool == "update" && code == 0 && !run.Stopped;
                 if (exit == null || WindowsEnding) return;
                 try {
@@ -468,7 +469,7 @@ namespace DragonBreak {
                 try {
                     if (exit != null) Append("[runner] run " + runs + " -> " + run.LogPath);
                     if (manual) PythonBootstrap.Ensure(root, line => { if (run.Stopped) throw new OperationCanceledException("已停止 / stopped"); run.Feed(line); }); // may download the pinned Python
-                    ProcessStartInfo psi = Command(manual ? root : options.Worktree, "-u " + arguments);
+                    ProcessStartInfo psi = Command(options.Worktree, "-u " + arguments);
                     if (manual) psi.EnvironmentVariables["DBW_OWNER_CLICK"] = "1"; // someone is here to answer UAC
                     if (run.Stopped) throw new OperationCanceledException("已停止 / stopped");
                     run.Start(psi, ended);
@@ -476,7 +477,7 @@ namespace DragonBreak {
             });
             return true;
         }
-        internal void Update(LauncherSettings s) { Start("update", "tools/modops.py update --profile " + PythonRun.Quote(s.Service.Profile) + " --apply --include-tools --renew", true); }
+        internal void Update(LauncherSettings s) { Start("update", "tools/modops.py update --profile " + PythonRun.Quote(s.Service.Profile) + " --mo2 " + PythonRun.Quote(s.Mo2Root) + (s.Mods > 0 ? " --size " + s.Mods : "") + " --apply --include-tools --renew", true); }
         // The owner's stop also holds the automatic runs until the next manual start or launcher start.
         internal void Stop() { paused = true; ToolRun run = current; if (run != null && !run.Ended) run.Stop(); }
     }
