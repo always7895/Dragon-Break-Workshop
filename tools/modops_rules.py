@@ -43,11 +43,21 @@ def _tree(root, overwrite):
                 elif name != "meta.ini" and not name.startswith(".modops-") and not name.endswith(never_end) and not (overwrite and RUNTIME.fullmatch(name)): rows.append((name, e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
     return rows
 def _owned(owner, patterns): return any(fnmatch.fnmatchcase(owner.casefold(), p.casefold()) for p in patterns)
+@contextlib.contextmanager
+def shared_scan(ctx):
+    had = hasattr(ctx, "_scan_trees")
+    if not had: ctx._scan_trees = None
+    try: yield ctx
+    finally:
+        if not had and hasattr(ctx, "_scan_trees"): delattr(ctx, "_scan_trees")
 def scan(ctx):
     """[(owner, files)] from the lowest to the highest MO2 priority: the whole install, read afresh."""
+    if getattr(ctx, "_scan_trees", None) is not None: return ctx._scan_trees
     roots = [("<game>", Path(game) / "Data")] if (game := getattr(ctx, "game", None)) else []
     roots += [(n, Path(ctx.mo2) / "mods" / n) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
-    return [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
+    res = [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
+    if hasattr(ctx, "_scan_trees"): ctx._scan_trees = res
+    return res
 def winners(rule, trees):
     """{Data path: (path, size, mtime_ns)} of the winning files; a mod in `ignore` never hides the file below it."""
     pat, bsa, ignore, found = rule.get("files", "(?!)"), rule.get("bsa"), rule.get("ignore", ()), {}
@@ -200,6 +210,10 @@ def pending(ctx):
         stored = receipt.get(at["field"]) if all(receipt.get(k) == v for k, v in at.get("ok", {}).items()) else None
         rows, (tried, *keys) = inputs(ctx, tool, trees), at.get("failed", [""])
         failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
+        if tool == "easynpc" and not mods:
+            if ((read_json_or(Path(ctx.profile_dir) / "modops-autogen.json", {}) or {}).get("easynpc") or {}).get("status") == "DISABLED": continue
+            en_auto = read_json_or(Path(ctx.profile_dir) / "modops-easynpc-auto.json", {}) or {}
+            if en_auto.get("status") in ("REJECTED", "OUTPUT_INCOMPLETE", "GENERATION_FAILURE", "OUTPUT_EMPTY") or (en_auto.get("status") == "FAILED" and BLAMES_INPUTS.search(str(en_auto.get("error") or ""))): failed = en_auto.get("input_fingerprint")
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
         if stored and stored == digest(rows): continue
         if why := why_changed(listed(ctx, tool + "-mark" * (at["file"] == MARKS)), stored, rows, "~fact "): out[tool] = why

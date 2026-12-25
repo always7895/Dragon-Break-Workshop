@@ -1844,6 +1844,7 @@ def scan(ctx, entries):
         low = (rel := path.relative_to(overwrite).as_posix()).casefold()
         if low.startswith("data/"): reason, regen = "NESTED_DATA", False
         elif _is_behavior(low): reason, regen = "STALE_BEHAVIOR", True
+        elif re.fullmatch(r"grass/[^/]+\.cgid", low): reason, regen = "STALE_GRASS_CACHE", False
         elif re.fullmatch(r"mcm/settings/[^/]+\.ini", low): reason, regen = _stale_menu_setting(ctx, path), False
         else: reason, regen = (f"SHADOWS_GENERATOR_OUTPUT:{hit.name}", hit in pandora) if (hit := next((g for g in gens if (g / rel).is_file()), None)) else (None, False)
         if reason: rows.append({"path": rel, "reason": reason, "regenerate": regen})

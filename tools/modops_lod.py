@@ -26,8 +26,13 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     masters = [i for i, n in enumerate(head) if is_master(n)]
     at = masters[-1] + 1 if masters else 0
     if LOD_ESM in found and masters_of is not None:
-        own_m = {str(m).casefold() for m in masters_of(found[LOD_ESM]) or ()}
-        at = max([at, *(i + 1 for i, n in enumerate(head) if n.casefold() in own_m and is_master(n))])
+        own_m = {str(m).casefold() for n in (found[LOD_ESM], *(x for x in rest if x.casefold() in esm_deps)) for m in masters_of(n) or ()}
+        while grew_m := {str(m).casefold() for n in head[at:] if n.casefold() in own_m for m in masters_of(n) or ()} - own_m: own_m |= grew_m
+        hoisted = [n for n in head[at:] if n.casefold() in own_m]
+        if hoisted:
+            hk = {n.casefold() for n in hoisted}
+            head = head[:at] + hoisted + [n for n in head[at:] if n.casefold() not in hk]
+            at += len(hoisted)
     if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *(n for n in rest if n.casefold() in esm_deps)]
     else: head += [n for n in rest if n.casefold() in esm_deps]
     return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + [n for n in rest if n.casefold() in in_tail]

@@ -50,7 +50,7 @@ namespace DragonBreak {
             try { var data = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(json);
                 if (lang != "en") return Convert.ToString(data["zh"]);
                 var names = new List<string>(); int local = 0; object rows;
-                if (data.TryGetValue("ready", out rows)) foreach (Dictionary<string, object> row in (object[])rows) if (Convert.ToString(row["kind"]) == "local") local++; else names.Add(Convert.ToString(row["zh"]));
+                if (data.TryGetValue("ready", out rows)) foreach (Dictionary<string, object> row in (object[])rows) if (Convert.ToString(row["kind"]) == "local") local++; else names.Add(Convert.ToString(row["zh"]).Replace("（付費 API）", " (paid API)"));
                 if (local > 0) names.Add(String.Format(L.Get("aiLocal", lang), local));
                 return names.Count == 0 ? L.Get("aiNone", lang) : L.Get("aiSome", lang) + String.Join(", ", names.ToArray());
             } catch (Exception) { return ""; } }

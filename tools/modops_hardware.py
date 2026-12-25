@@ -238,7 +238,7 @@ def pdh_dedicated_vram_bytes(luid=None):
             vals = [it.v.val for it in (_I * cnt.value).from_buffer(buf) if it.v.status == 0 and (not tag or tag in (it.name or "").lower())]
             return sum(vals) if tag and vals else (max(vals) if vals else None)
         finally: pdh.PdhCloseQuery(q)
-    except (OSError, AttributeError, ValueError): return None
+    except (OSError, AttributeError, ValueError, IndexError, TypeError): return None
 def query_dxgi_vram_usage(*, backend=None):
     if os.name != "nt" and backend is None: return None
     best = None
@@ -246,10 +246,11 @@ def query_dxgi_vram_usage(*, backend=None):
         for _, ad in (backend or DxgiDisplayBackend())._adapters():
             d, info = ADAPTER_DESC3(), (ctypes.c_uint64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
             if _com(ad, 18, ctypes.POINTER(ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0 or d.vendor == SOFTWARE_VENDOR or d.flags & FLAG3_SOFTWARE: continue
-            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]):
-                used = pdh_dedicated_vram_bytes([d.luid.high, d.luid.low])
+            key = (d.vram, d.vendor, d.device, (d.luid.high, d.luid.low))
+            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or key > best[0]):
+                used = pdh_dedicated_vram_bytes([d.luid.high, d.luid.low]) if backend is None else None
                 free = max(0, d.vram - used) if used is not None else max(0, info[0] - info[1])
-                best = (d.vram, free, max(d.vram, info[0]))
+                best = (key, free, max(d.vram, info[0]))
     except (OSError, ValueError, HardwareError): return None
     return best and best[1:]
 def has_rt_cores(a):

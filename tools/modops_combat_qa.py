@@ -399,7 +399,9 @@ def dxgi_used_mib():
         used = hw.pdh_dedicated_vram_bytes(ad.get("luid"))
         return int(used // (1024 * 1024)) if used is not None else None
     return _try_or(_q, None, Exception)
-def gpu_vram_used_mib(run=subprocess.run): return v if (v := nvidia_smi_used_mib(run)) is not None else dxgi_used_mib()
+def gpu_vram_used_mib(run=subprocess.run):
+    if run is not subprocess.run: return v if (v := nvidia_smi_used_mib(run)) is not None else dxgi_used_mib()
+    return v if (v := dxgi_used_mib()) is not None else nvidia_smi_used_mib(run)
 class VramMonitor:
     def __init__(self, query=gpu_vram_used_mib, *, interval_s=3.0, sleep=time.sleep):
         self.query, self.interval_s, self.sleep = query, interval_s, sleep
@@ -438,9 +440,10 @@ def _frame_failure(frames, median, frame_generation, *, avg=None):
     if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > median_min: return None  # sustained average: isolated loading spikes are report-only
     if frames["p1_low_fps"] < low_min: return "PERF_P1_LOW_FPS_BELOW_%d" % low_min
     return ("PERF_HITCH_ABOVE_%dMS" % PERF_HITCH_MAX_MS) if frames["max_frame_ms"] > PERF_HITCH_MAX_MS else ("PERF_MEDIAN_FPS_BELOW_%d" % median_min) if _num(avg) and avg < median_min else None
-def evaluate_perf(frames, monitor, active=None, frame_generation=None):
+def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_total_mib=None):
     median_min, low_min = perf_floors(frame_generation)
-    out = _unverified("PERF_NOT_RUN", target_seconds=PERF_SECONDS_TARGET, frame_generation=frame_generation, gates={"median_fps_min": median_min, "p1_low_fps_min": low_min, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB})
+    vram_cap = max(4096, min(PERF_VRAM_DELTA_MAX_MIB, int(vram_total_mib * 0.85))) if _num(vram_total_mib) and vram_total_mib > 0 else PERF_VRAM_DELTA_MAX_MIB
+    out = _unverified("PERF_NOT_RUN", target_seconds=PERF_SECONDS_TARGET, frame_generation=frame_generation, gates={"median_fps_min": median_min, "p1_low_fps_min": low_min, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": vram_cap})
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_SAMPLE_UNAVAILABLE")
     base, peak = monitor.baseline_mib, monitor.peak_mib
     out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": (peak - base) if base is not None and peak is not None else None})
@@ -455,7 +458,7 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None):
     if not failure and (frames["p1_low_fps"] < low_min or frames["max_frame_ms"] > PERF_HITCH_MAX_MS): out["spike_exempted"] = True
     if failure: out.update(status="FAIL", reason=failure)
     elif delta is None: out["reason"] = "PERF_VRAM_UNAVAILABLE"
-    elif delta >= PERF_VRAM_DELTA_MAX_MIB: out.update(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB")
+    elif delta >= vram_cap: out.update(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB" if vram_cap == PERF_VRAM_DELTA_MAX_MIB else f"PERF_VRAM_DELTA_ABOVE_{vram_cap}MIB")
     else: out.update(status="PASS", reason="PERF_GATES_MET")
     return out
 def evaluate_vista_perf(frames, locked, frame_generation=None):

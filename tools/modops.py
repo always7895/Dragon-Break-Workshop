@@ -775,6 +775,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             elif preferred: selected = preferred
             elif not one_of and kind != "SelectAtLeastOne": selected = recommended
             elif required and one_of: selected = required
+            elif one_of and (isa := __import__("modops_systemone")._by_isa([c.get("name", "") for c in usable])): selected = [c for c in usable if c.get("name") == isa]
             else: selected = forced(step_idx, step_name, group_name, kind, choices, rc if one_of and (rc := runtime_compatible(usable)) else usable, types)
             visible_choices += choices
             for choice in (selected := (required or selected)[:1] if one_of else list(dict.fromkeys(required + selected))):
@@ -1138,6 +1139,7 @@ def go_loot(ctx: Context, loot_sort):
     result.setdefault("masterlist", {"commit": LOOT_MASTERLIST_PIN["commit"], "sha256": LOOT_MASTERLIST_PIN["sha256"]})
     result.setdefault("prelude", {"commit": LOOT_PRELUDE_PIN["commit"], "sha256": LOOT_PRELUDE_PIN["sha256"]})
     note = ("load order unchanged; LOOT completion unverified" if result.get("reason_code") == "UNCHANGED_UNVERIFIED" else "deterministic load order kept (not LOOT-sorted)")
+    ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "loot"}
     return _log_ret(f"[loot] FALLBACK: {result['reason']}; {note}", result)
 def require_job_breakaway():
     if os.name != "nt" or os.environ.get("MODOPS_SKIP_JOB_CHECK"): return
@@ -1584,6 +1586,7 @@ def _restore_in_place(source, target):
     return failed
 def restore(snapshot_dir: Path, keep=None, *, catalogue=False):
     """catalogue: also put the mod list back, and hold the versions this undoes until a newer one appears."""
+    if catalogue: _req(not (skyrim_running() or modops_worldqa.mo2_running()), "restore: Skyrim or Mod Organizer 2 is running")
     _req((manifest := load_json(snapshot_dir / "manifest.json")).get("schema") == "modops.minimal-snapshot.v1", "not a minimal snapshot")
     items, roots = [], manifest["roots"]
     for i, rec in enumerate(manifest["records"]):
@@ -2068,8 +2071,9 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
         available.remove(grass_name)
         available.insert(sum(n.casefold() in above for n in available), grass_name)
         available = repair_lowest_priority(available)
-    hw_gpu = str(((read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu") or {}).get("description") or "")
-    if hw_gpu and not re.search(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell)\b", hw_gpu, re.I):
+    hw_gpu_obj = (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu") or {}
+    hw_gpu = str(hw_gpu_obj.get("description") or "")
+    if hw_gpu and hw_gpu_obj.get("fg_family") != "dlss_g" and not re.search(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell)\b", hw_gpu, re.I):
         disabled.update(n for n in available if n.casefold() == "theo's render pipeline")  # Standard 0.8.1 requires native Ada/Blackwell DLSS-G host
     if not getattr(ctx, "dry", False): modops_repair.prune(ctx.mo2, [n for n in reversed(available) if n not in disabled], profile_dir=ctx.profile_dir)
     enabled_names = {n.casefold() for n in available if n not in disabled}
@@ -2690,13 +2694,19 @@ def generate(ctx: Context, entries):
             if not build_spec["bodyslide"].get("merge_missing"): raise
             body = _unverified(str(exc))
         ctx._bodyslide_status = body.get("status")
+        if ctx._bodyslide_status in ("FAILED", "UNVERIFIED", "UNOWNED_OR_TAMPERED_OUTPUT"): ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "bodyslide"}
         record_tool(ctx, "BodySlide", "CURRENT" if body.get("status") == "CURRENT" else "RAN", body.get("reason", ""))
         print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes" + (f"; {body['added_count']} added" if "added_count" in body else "") + (f" ({body['reason']})" if body.get("reason") else ""))
         touched = touched or body["status"] == "GENERATED"
     if (himbo_report := run_himbo_early(ctx)) is not None:
-        record_tool(ctx, "HIMBO", "CURRENT" if himbo_report.get("status") == "CURRENT" else "RAN", himbo_report.get("reason", ""))
-        print(f"[generate] HIMBO {himbo_report.get('status')}" + (f" ({himbo_report['reason']})" if himbo_report.get("reason") else ""))
-        touched = touched or himbo_report.get("status") == "GENERATED"
+        h_st = himbo_report.get("status")
+        if h_st in ("FAILED", "UNVERIFIED", "UNOWNED_OR_TAMPERED_OUTPUT"):
+            ctx._bodyslide_status = h_st
+            ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "bodyslide"}
+        elif h_st == "GENERATED" and getattr(ctx, "_bodyslide_status", None) == "CURRENT": ctx._bodyslide_status = "GENERATED"
+        record_tool(ctx, "HIMBO", "CURRENT" if h_st == "CURRENT" else "RAN", himbo_report.get("reason", ""))
+        print(f"[generate] HIMBO {h_st}" + (f" ({himbo_report['reason']})" if himbo_report.get("reason") else ""))
+        touched = touched or h_st == "GENERATED"
     if early := run_autogen(ctx, entries, himbo_report=himbo_report) or getattr(ctx, "_bodyslide_status", None) == "GENERATED":
         write_profile(ctx, entries, keep_plugin_order=True)  # PGPatcher reads the new face and body meshes
         touched = False
@@ -2853,15 +2863,21 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
             latest = github_lookup(ref) if kind == "github" else max((str(f.get("version")) for f in nexus_lookup(ref) if str(f.get("category")).casefold() in ("main", "1")), key=version_key) if kind == "nexus" else "unknown"
             row.update(available=latest, update=" " not in installed and version_newer(latest, installed))
         except (ModopsError, KeyError, TypeError, ValueError): pass
-    dark = {}
+    dark, mid_counts = {}, {}
+    for e in entries:
+        if e.get("modid"): mid_counts[int(e["modid"])] = mid_counts.get(int(e["modid"]), 0) + 1
     for e in entries:
         found = []
         for side in sides(e):
             try:
                 if side == "nexus":
-                    candidates, title, current = nexus_lookup(int(e["modid"])), e.get("file_name"), versions[e["name"]]
+                    own_fid = installed_meta(ctx, e).get("fileid") or e.get("fileid")
+                    candidates = nexus_lookup(int(e["modid"]))
+                    current = versions[e["name"]] or next((str(f.get("version") or "") for f in candidates if str(f.get("fileId")) == str(own_fid) and f.get("version")), "")
                     if (ts := next((_upload_epoch(f) for f in candidates if str(f.get("fileId")) == str(e.get("fileid"))), 0)): e["file_date_epoch"] = ts
-                    if options := modops_nexus_api.newer_files(e, candidates, current, installed_meta(ctx, e).get("fileid") or e.get("fileid")):
+                    vt = next((k for k, v in (e.get("variants") or {}).items() if _variant_fileid(v) == own_fid), None) if isinstance(e.get("variants"), dict) else None
+                    probe = dict(e, _shared_modid=mid_counts.get(int(e["modid"]), 0) > 1, **({"file_name": re.sub(r"(?i)\b[1248]k\b", str(vt), str(e.get("file_name") or ""))} if vt and e.get("file_name") else {}))
+                    if options := modops_nexus_api.newer_files(probe, candidates, current, own_fid):
                         best = max(options, key=lambda x: version_key(x.get("version")))
                         found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None, "size_bytes": best.get("sizeInBytes")})
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
@@ -4270,7 +4286,11 @@ def go_plan(go):
     due = _json_dict(ctx.profile_dir / "modops-due.json")
     weekly_due = due.get("run") == "WEEKLY_CHECK" and due.get("checked", 0) > (_json_dict(ctx.profile_dir / "modops-done.json").get("go_started") or 0)
     renew_ready = bool((_json_dict(ctx.profile_dir / "modops-plan-review.json").get("ready")))
-    if not ctx.acquire_only and not weekly_due and not renew_ready and (fast_code := go_decide(go)) is not None: return fast_code
+    if not ctx.acquire_only and not weekly_due and not renew_ready:
+        if (fast_code := go_decide(go)) is not None: return fast_code
+        if not go.rebuild:
+            go._decided = True
+            return None
     if weekly_due:  # updates whose files are here or need no click; the rest goes to the download page
         try: run_update(argparse.Namespace(**{**vars(args), "apply": True, "wait_seconds": 0, "weekly": True}))
         except (ModopsError, RuntimeError, OSError, ValueError) as exc: print(f"[update] 每週更新檢查沒有完成（{_err(exc)}），沿用目前的版本")
@@ -4301,14 +4321,19 @@ def go_renewal(ctx):
         spec = modops_sources.discover_renewal_spec(ctx, discover=True, write=False, save_mode=modops_saves.mode(ctx))
         name = lambda s: next(modops_size._mod_name(c) for c in spec["slots"][s]["candidates"] if c["id"] == spec["plan"][s]["id"])
         live_ready = [s for s in ready if (spec["plan"].get(s) or {}).get("decision") == "UPGRADE_REPLACE"]
-        if live_ready != list(ready): write_json(path, {**rev, "ready": live_ready})
-        if not (slot := next((s for s in live_ready if not modops_saves.waits(ctx, name(s))), None)): return None
+        held = [s for s in live_ready if modops_saves.waits(ctx, name(s))]
+        unheld = [s for s in live_ready if s not in held]
+        if live_ready != list(ready) or (not unheld and held): write_json(path, {**rev, "ready": unheld, **({"held": sorted({*(rev.get("held") or ()), *held})} if held else {})})
+        if not (slot := unheld[0] if unheld else None): return None
         why = _promote_renewals(ctx, {**spec, "slots": {slot: spec["slots"][slot]}})
-        if not why: write_json(path, {**rev, "ready": [s for s in live_ready if s != slot]})
+        write_json(path, {**rev, "ready": [s for s in unheld if s != slot], **({"held": sorted({*(rev.get("held") or ()), *held})} if held else {}), **({"failed": {**(rev.get("failed") or {}), slot: why}} if why else {})})
     except (ModopsError, RuntimeError, OSError, ValueError, KeyError) as exc: why = _err(exc)
     return _log_ret(f"[renew] {slot or 'renewal'}: " + (f"沒有替換（{why}），維持原本的模組" if why else "已換成較新的模組"), not why)
 def go_decide(go):
     """An install nothing touched since the last complete go needs no offline step; when its QA passed too, the go ends here."""
+    if getattr(go, "_decided", False):
+        go._decided = False
+        return None
     ctx, entries = go.ctx, go.entries
     go.progressive = ctx._size_selected > __import__("modops_size").VERIFIED_MAX or (ctx.mo2 / "modops" / modops_lean.LAST_GOOD).is_file()  # once a list passed, growing never waits for every click
     if ctx._go_report["mode"] != "VERIFY": return None
@@ -4328,8 +4353,10 @@ def go_decide(go):
 def go_tested(go):
     """The last complete QA passed on exactly this install with this QA code, and the final gate is open: no reason to start the game."""
     import modops_ready
+    inst = getattr(go.ctx, "_fastpath_install", None)
+    go.ctx._fastpath_install = None
     if go.ctx._go_report["mode"] != "VERIFY" or go.relaunches or getattr(go.args, "retest", False): return False
-    why = fastpath.untested(go.ctx) or _c1_due(go.ctx) or ("" if (gate := modops_ready.gate(go.ctx))["ready"] else "final gate: " + ", ".join(gate["blockers"]))
+    why = fastpath.untested(go.ctx, install_files=inst) or _c1_due(go.ctx) or ("" if (gate := modops_ready.gate(go.ctx))["ready"] else "final gate: " + ", ".join(gate["blockers"]))
     return _log_ret("[go] " + (f"game QA due: {why}" if why else "這組模組上次已通過測試，內容沒有變動，不必再啟動遊戲"), not why)
 def go_final_gate(ctx, result=None):
     import modops_ready
@@ -5120,7 +5147,11 @@ def run_update(args):
     updated = []
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])
-        if "fileid" in ch: e.update(fileid=ch["fileid"], file_name=ch.get("file_name", ""), file_version=ch.get("file_version") or ch["available"], file_date_epoch=ch.get("file_date_epoch") or e.get("file_date_epoch"), size_bytes=ch.get("size_bytes"))
+        if "fileid" in ch:
+            old_fid = ch["entry"].get("fileid")
+            e.update(fileid=ch["fileid"], file_name=ch.get("file_name", ""), file_version=ch.get("file_version") or ch["available"], file_date_epoch=ch.get("file_date_epoch") or e.get("file_date_epoch"), size_bytes=ch.get("size_bytes"))
+            if isinstance(vs := e.get("variants"), dict) and old_fid is not None:
+                e["variants"] = {k: ({**v, "fileid": ch["fileid"]} if isinstance(v, dict) else ch["fileid"]) if _variant_fileid(v) == old_fid else v for k, v in vs.items()}
         if mir := ch.get("mirror"): e.update({k: mir[k] for k in ("repo", "tag", "archive", "url", "sha256", "platform") if mir.get(k) is not None}, kind=mir["kind"], preferred_source=mir["source_policy"])
         elif ch["source"] == "nexus": e = {k: v for k, v in e.items() if k not in ("sha256", "md5") and not (e.get("preferred_source") and k in ("repo", "tag", "url", "preferred_source", "platform"))} | {"kind": "nexus", "archive": ""}  # a newer Nexus file turns a mirror install back into a click card
         else:

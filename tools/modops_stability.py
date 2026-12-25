@@ -523,7 +523,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     measured, preset = preset is not None, (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
     explicit_hw, hardware = hardware is not None, dict(_tune_hardware() if hardware is None else hardware)
     seen = (read_json_or(ctx.profile_dir / "modops-tune.json", {}) or {}).get("hardware") or {}
-    if not explicit_hw and ({**seen, "vrr": None} == hardware or (hardware.get("refresh_hz") is None and seen.get("refresh_hz") and seen.get("gpu") == hardware.get("gpu"))): hardware = seen  # a sleeping display hides VRR/mode: keep the last answer
+    if not explicit_hw and ({**seen, "vrr": None} == hardware or (hardware.get("refresh_hz") in (None, 0, 1) and seen.get("refresh_hz") and seen.get("gpu") == hardware.get("gpu"))): hardware = seen  # a sleeping display hides VRR/mode: keep the last answer
     hdr_disp = hardware if "hdr_active" in hardware else rep_d if isinstance(rep_d := (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display"), dict) and "hdr_active" in rep_d else _try(_hw.probe_hdr_display, {}) if not explicit_hw and os.name == "nt" else {}
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue.is_file() else {}
     settings, saved = _tune_overrides(ctx, fps, vrr)
@@ -550,7 +550,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_v2 = isinstance(cs_data, dict) and (v0 := re.split(r"[-.]", str(cs_data.get("Version") or ""), 1)[0]).isdigit() and int(v0) >= 2
     hdr = hdr_disp.get("hdr_active") if cs_v2 else None
     vram_b = hardware.get("vram_bytes") or ((hardware.get("vram_mib") or 0) << 20)
-    low_vram_fg = bool(vram_b and vram_b < _hw.INTEL_FG_MIN_GIB * _hw.GIB)
+    low_vram_fg = bool(vram_b and _hw.vram_gib(vram_b) < _hw.INTEL_FG_MIN_GIB)
     fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and _hw.FG_GPU_RE.search(gpu) and not low_vram_fg and not preset.get("fallback"))
     fg = bool(fg_ok and (trp or (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale))) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if (upscale is None if cs_v2 else not upscale) else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
@@ -588,14 +588,16 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
     # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
     inis, qm = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else (), preset_cs.get(("Upscaling", "qualityMode"), 0)
-    trp_up = {"UpscaleType": "3"} if (cs or qm == 0) else {"UpscaleType": "0", "QualityLevel": {1: "2", 2: "1", 3: "0", 4: "3"}.get(qm, "2")}  # CS owns render-scale upscaling when active; TRP stays native DLAA pass + FG/Reflex/NR
-    trp_opt = {("Performance", "EnableGPUTimings"): "false", ("SourceDLSSG", "NRBeforeUpscaling"): "true", ("SourceDLSSG", "NRModelRate"): "0", ("SourceDLSSG", "UIRecomposition"): "true", ("Performance", "DirectDLSSOutput"): "true", ("Performance", "DirectRCASOutput"): "true", **({("Settings", "QualityLevel"): "2"} if cs or qm == 0 else {})}
+    has_cs = bool(cs or _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"))
+    trp_up = {"UpscaleType": "3"} if (has_cs or qm == 0) else {"UpscaleType": "0", "QualityLevel": {1: "2", 2: "1", 3: "0", 4: "3"}.get(qm, "2")}  # CS owns render-scale upscaling when active; TRP stays native DLAA pass + FG/Reflex/NR
+    trp_opt = {("Performance", "EnableGPUTimings"): "false", ("SourceDLSSG", "NRBeforeUpscaling"): "true", ("SourceDLSSG", "NRModelRate"): "0", ("SourceDLSSG", "UIRecomposition"): "true", ("Performance", "DirectDLSSOutput"): "true", ("Performance", "DirectRCASOutput"): "true", **({("Settings", "QualityLevel"): "2"} if has_cs or qm == 0 else {})}
     for t in filter(None, inis):
         trp_vals = _tune_values(_tune_text(t)[0])
+        seed_trp = not trp_vals
         updates[t].update({("FrameGeneration", "Enabled"): str(bool(fg)).lower(), ("FrameGeneration", "Provider"): "0", ("FrameGeneration", "VSync"): "1", ("SourceDLSSG", "ReflexMode"): "2",
             **{("Settings", k): v for k, v in trp_up.items()}, ("Settings", "Sharpening"): "false", ("Settings", "Sharpness"): "0.0",
             ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
-            **{k: v for k, v in trp_opt.items() if (k[0].casefold(), k[1].casefold()) in trp_vals},
+            **{k: v for k, v in trp_opt.items() if seed_trp or (k[0].casefold(), k[1].casefold()) in trp_vals},
             ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
     existing_engine = _tune_values(_tune_text(engine)[0])
     updates[engine].update({k: v for k, v in engine_values.items() if tuple(map(str.casefold, k)) in existing_engine})
@@ -1221,25 +1223,46 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
     control = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
     settings = __import__("modops_ngio").settings(_grass_ini_values(_tune_text(control)[0]) if control else {}, policy)
     return (*modops_rules.decide(ctx, "grass", stored, start=start, generator=config, engine=engine, settings=settings), ini_dir)
+_CGID_MEMO = {}
 def _grass_files(root):
     cands, todo = {}, [root := Path(root)]
     if not root.is_dir(): return {}
     for cur in todo:
         with os.scandir(cur) as it: entries = sorted(it, key=lambda x: x.name)
         for e in entries:
-            if e.is_symlink() or (getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400 and Path(e.path).is_junction()): raise ValueError(f"linked grass cache is not supported: {e.path}")
+            st = e.stat(follow_symlinks=False)
+            if e.is_symlink() or (getattr(st, "st_file_attributes", 0) & 0x400 and Path(e.path).is_junction()): raise ValueError(f"linked grass cache is not supported: {e.path}")
             if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
             elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and name != ".cgid":
                 if cur != root or name in cands: raise ValueError("grass cache must have unique flat filenames")
-                cands[name] = e.path
+                cands[name] = (e.path, st.st_size, st.st_mtime_ns)
+    store = (mo2 / "modops" / "grass-cgid-hashes.marshal") if len(root.parents) >= 3 and ((mo2 := root.parents[2]) / "ModOrganizer.exe").is_file() else None
+    if store and str(store) not in _CGID_MEMO:
+        _CGID_MEMO[str(store)] = True
+        with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
+            if store.is_file() and isinstance(raw := __import__("marshal").loads(store.read_bytes()), dict): _CGID_MEMO.update(raw)
+    cutoff, cached, fresh, dirty = time.time_ns() - 60_000_000_000, {}, {}, False
+    for name, (path, sz, mt) in cands.items():
+        if mt <= cutoff and sz >= 4 and (hit := _CGID_MEMO.get((path, sz, mt))): cached[name] = {"sha256": hit, "size": sz}
+        else: fresh[name] = (path, sz, mt)
     def one(item):
-        raw = Path(item[1]).read_bytes()
-        if len(raw) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {item[0]}")
-        return item[0], {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
-    if len(cands) < 256: return dict(map(one, cands.items()))
-    from concurrent.futures import ThreadPoolExecutor
-    items, step = tuple(cands.items()), (len(cands) + 15) // 16
-    with ThreadPoolExecutor(max_workers=16) as pool: return {k: v for b in pool.map(lambda s: [one(x) for x in s], (items[i:i + step] for i in range(0, len(items), step))) for k, v in b}
+        nm, (p, _sz, mt) = item
+        raw = Path(p).read_bytes()
+        if len(raw) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {nm}")
+        return nm, {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}, (p, len(raw), mt)
+    if len(fresh) < 256: ran = list(map(one, fresh.items()))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        items, step = tuple(fresh.items()), (len(fresh) + 15) // 16
+        with ThreadPoolExecutor(max_workers=16) as pool: ran = [x for b in pool.map(lambda s: [one(i) for i in s], (items[i:i + step] for i in range(0, len(items), step))) for x in b]
+    for nm, val, key in ran:
+        cached[nm] = val
+        if key[2] <= cutoff:
+            _CGID_MEMO[key] = val["sha256"]
+            dirty = True
+    if dirty and store:
+        with contextlib.suppress(OSError, ValueError): atomic_replace_bytes(store, __import__("marshal").dumps({k: v for k, v in _CGID_MEMO.items() if isinstance(k, tuple)}), make_parents=True)
+    return {k: cached[k] for k in cands}
 def _grass_completion(folder, log, config, empty=()):
     """What the log promises and the folder holds; `empty`: cells without grass whose files were removed."""
     worlds, selected, current, final = {}, None, None, None

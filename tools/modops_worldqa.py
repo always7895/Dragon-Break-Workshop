@@ -2056,11 +2056,13 @@ class ModIndex:
                 if not base: return mod
                 hits.append(mod)
         if not hits: return None
-        real = [m for m in hits if not _SKIP_CRASH_OWNERS.match(m) and not re.search(r"\b(?:cht|traditional chinese)\b", m, re.I)]
-        return real[-1] if real else next((m for m in hits if not _SKIP_CRASH_OWNERS.match(m)), None)
+        is_cht = lambda m: re.search(r"(?<![a-z0-9])(?:cht|traditional chinese)(?![a-z0-9])|繁體|繁中|漢化|中文|^zz\s*[-_]", m, re.I)
+        real = [m for m in hits if not _SKIP_CRASH_OWNERS.match(m) and not is_cht(m)]
+        return real[0] if real else next((m for m in hits if not _SKIP_CRASH_OWNERS.match(m)), None)
     def asset_winner(self, rel):
-        norm = re.sub(r"(?i)^(?:[a-z]:)?.*?/data/", "", rel.replace("\\", "/")).lstrip("/")
-        if norm.lower().startswith("data/"): norm = norm[5:]
+        norm = rel.replace("\\", "/")
+        if re.match(r"(?i)^(?:[a-z]:|/|data/)", norm): norm = re.sub(r"(?i)^(?:[a-z]:)?(?:/.*?)?/data/|^data/", "", norm)
+        norm = norm.lstrip("/")
         low = norm.lower()
         if low.endswith((".nif", ".hkx")) and not low.startswith("meshes/"): norm = "meshes/" + norm
         elif low.endswith(".dds") and not low.startswith("textures/"): norm = "textures/" + norm
@@ -3426,7 +3428,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             vram.stop()
             import modops_loggates
             fg = modops_loggates.frame_generation_enabled(ctx, state["launched"])
-            res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None, frame_generation=fg)
+            vram_tot = _try_or(lambda: (__import__("modops_hardware").select_primary_gpu(__import__("modops_hardware").probe_dxgi_adapters()).get("vram_bytes") or 0) >> 20, None, Exception)
+            res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None, frame_generation=fg, vram_total_mib=vram_tot)
             if (vista := run_vista_perf(perf_request, wait, budget, fg, night=lambda: health_job("night", shot("night"), "night_world_hud"))) is None: return
             combat_qa.merge_vista(res["perf"], vista)
             mark("perf_end")
