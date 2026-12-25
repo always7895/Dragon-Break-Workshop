@@ -2270,13 +2270,13 @@ LEAN_SCHEMA = "modops.lean.v1"
 _META_FILES = {"meta.ini", "readme.txt", "readme.md", "changelog.txt", "license.txt"}
 _UNSAFE_SHADOW_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2", ".dll", ".exe", ".ini", ".toml", ".json", ".cfg", ".yaml", ".yml", ".hkx", ".pex", ".psc")
 def os_backup_victims(ctx):
-    """Empty os-optimize-backup-*.json files plus older non-empty ones beyond the newest 2."""
+    """Empty os-optimize-backup-*.json files plus intermediate non-empty ones (always keeps oldest baseline + newest)."""
     out = []
     for folder in (*_attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), []), ctx.backup):
         if not folder.is_dir(): continue
         files = _newest((p for p in folder.glob("os-optimize-backup-*.json") if p.is_file() and not is_link(p)), lambda p: (_mtime(p), p.name))
         non_empty = [p for p in files if isinstance((d := read_json_or(p, {})), dict) and d.get("steps")]
-        keep = set(non_empty[:2])
+        keep = {non_empty[0], non_empty[-1]} if non_empty else set()
         out += [(p, folder) for p in files if p not in keep]
     return out
 def retired_owned_mod_victims(ctx, entries):
@@ -2295,13 +2295,20 @@ def retired_owned_mod_victims(ctx, entries):
 def shadowed_mod_victims(ctx, entries):
     """Toolkit-owned pure-asset active mods whose every Data file is 100% overwritten by higher-priority non-generated active mods."""
     if not entries or not (ctx.profile_dir / "modlist.txt").is_file(): return []
+    if not getattr(ctx, "catalogue", None) or not Path(ctx.catalogue).is_file() or Path(ctx.catalogue).resolve() == (_modops().ROOT / "config" / "modlist-catalog.json").resolve(): return []
+    raw_cat = read_json_or(ctx.catalogue, {})
+    baseline = {str(x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if isinstance(x, str)} if isinstance(raw_cat, dict) else set()
+    other_prof = set()
+    for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
+        if p.parent.resolve() != ctx.profile_dir.resolve():
+            with suppress(OSError): other_prof.update(ln[1:].strip().casefold() for ln in p.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if ln.startswith("+"))
     by_name = {e["name"].casefold(): e for e in entries if isinstance(e, dict) and e.get("name")}
-    depended = {r.casefold() for e in entries if isinstance(e, dict) for k in ("requires", "patch_for") for r in (e.get(k) if isinstance(e.get(k), list) else ([e[k]] if isinstance(e.get(k), str) else ()))}
+    depended = {r.casefold() for e in entries if isinstance(e, dict) for k in ("requires", "patch_for", "dependencies", "after") for r in (e.get(k) if isinstance(e.get(k), list) else ([e[k]] if isinstance(e.get(k), str) else ()))} | baseline | other_prof
     ordered, mods, seen, victims = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods", set(), []
     for name in reversed(ordered):
         folder, entry, low = mods / name, by_name.get(name.casefold()), name.casefold()
         if not folder.is_dir() or is_link(folder): continue
-        if (entry and entry.get("kind") in ("generated", "tool")) or name.startswith("ModOps - ") or low.endswith((" output", "_output", " cache")) or any((folder / r).is_file() for r in GENERATOR_RECEIPTS): continue
+        if (entry and entry.get("kind") in ("generated", "tool")) or name.startswith("ModOps - ") or low.endswith((" output", "_output", " cache")) or any((folder / r).is_file() for r in (*GENERATOR_RECEIPTS, ".modops-repair.json")): continue
         rels, safe = [], True
         for p in folder.rglob("*"):
             if not p.is_file(): continue

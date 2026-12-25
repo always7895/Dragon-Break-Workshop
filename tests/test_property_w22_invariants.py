@@ -201,7 +201,48 @@ class PropertyW22Invariants(unittest.TestCase):
             self.assertTrue((ctx.mo2 / "mods/ShadowedWithEsp").exists())
             self.assertTrue((ctx.mo2 / "mods/UserUnowned").exists())
             kept_os = sorted(p.name for p in ctx.profile_dir.glob("os-optimize-backup-*.json"))
-            self.assertEqual(["os-optimize-backup-20260104-000000.json", "os-optimize-backup-20260105-000000.json"], kept_os)
+            self.assertEqual(["os-optimize-backup-20260103-000000.json", "os-optimize-backup-20260105-000000.json"], kept_os)
+
+    def test_prop_w25_hw_update_order_and_crash_guards(self):
+        import modops, modops_hardware as hw, modops_lod as lod, modops_nexus_api as nx, modops_vfs_engine as vfs, modops_worldqa as wqa
+        # 1. newer_files blocks UPDATE hotfix over MAIN and blocks 4K->2K downgrade
+        entry = {"name": "Caves PBR", "file_name": "Exist's Caves PBR - 4k", "fileid": 100, "version": "1.0"}
+        files = [
+            {"fileId": 101, "name": "Exist's Caves PBR - 2k", "version": "1.1", "category": "MAIN"},
+            {"fileId": 102, "name": "Exist's Caves PBR Hotfix", "version": "1.2", "category": "UPDATE"},
+            {"fileId": 103, "name": "Exist's Caves PBR - 4k", "version": "1.1", "category": "MAIN"},
+        ]
+        picked = nx.newer_files(entry, files, "1.0", 100)
+        self.assertEqual([103], [f["fileId"] for f in picked])
+        # 2. 1K variant falls back to 2K instead of 4K; _apply_variant_row preserves version/file_name on raw int
+        row = {"name": "Tex", "modid": 1, "fileid": 40, "file_name": "Tex 4K", "version": "2.0", "variants": {"4k": 40, "2k": 20}}
+        ch, _ = modops.texture_variants([row], "1K")
+        self.assertEqual(20, ch[0]["planned_fileid"])
+        modops._apply_variant_row(row, 20, {}, 40, {})
+        self.assertEqual((20, "Tex 4K"), (row["fileid"], row["file_name"]))
+        # 3. Hardware guards: gpu=None safe, RTX 4090D/5090D matched, RX 580 rejected, cpu_isa valid
+        self.assertIn("refuse", hw.plan_pc({"ram_gib": 32, "gpu": None, "display": {}, "build": 22631, "arm64": False}, scale_cfg={"texture_tiers": {"4K": {"min_vram_gib": 20}, "2K": {"min_vram_gib": 10}}}))
+        self.assertIsNotNone(hw.FG_GPU_RE.search("NVIDIA GeForce RTX 4090D"))
+        self.assertIsNotNone(hw.FG_GPU_RE.search("NVIDIA GeForce RTX 5090D"))
+        self.assertIsNone(hw.FG_GPU_RE.search("AMD Radeon RX 580"))
+        self.assertIn(hw.cpu_isa(), ("avx512", "avx2", "avx", "none"))
+        # 4. Ordering: _UI_PINNED rejects non-generators; place_lod_plugins keeps master-flagged DynDOLOD.esm dep in master block
+        self.assertIsNone(ms._UI_PINNED.search("Grass Cache Helper NG 1.0.3"))
+        self.assertIsNone(ms._UI_PINNED.search("EasyNPC"))
+        self.assertIsNotNone(ms._UI_PINNED.search("EasyNPC Output"))
+        ordered = lod.place_lod_plugins(["Skyrim.esm", "Dep.esm", "Mod.esp", "DynDOLOD.esm", "DynDOLOD.esp"], lambda n: n.endswith(".esm"), masters_of=lambda n: ["DynDOLOD.esm"] if n == "Dep.esm" else [])
+        self.assertLess(ordered.index("DynDOLOD.esm"), ordered.index("Dep.esm"))
+        self.assertLess(ordered.index("Dep.esm"), ordered.index("Mod.esp"))
+        # 5. Crash triage ignores CrashLogger.dll and prefers real mod over ModOps - CHT Fill
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P")
+            (ctx.profile_dir).mkdir(parents=True)
+            _put(ctx.mo2 / "mods/Crash Logger 1.27.0/SKSE/Plugins/CrashLogger.dll", b"MZ")
+            _put(ctx.mo2 / "mods/BadDll/SKSE/Plugins/BadMod.dll", b"MZ")
+            _put(ctx.profile_dir / "modlist.txt", "+Crash Logger 1.27.0\n+BadDll\n")
+            log = "Unhandled exception at 0x0001 CrashLogger.dll+0010\nPROBABLE CALL STACK:\n[0] 0x0001 CrashLogger.dll+0010\n[1] 0x0002 BadMod.dll+0020\n"
+            self.assertEqual("BadDll", wqa.map_crash_to_mods(ctx, log)["probable_mod"])
 
 
 if __name__ == "__main__":

@@ -2054,14 +2054,16 @@ class ModIndex:
             dlls, root = self._files[mod]
             if key in (dlls if key.endswith(".dll") else root): return mod
         return None
+_CORE_HOOK_DLLS = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll"))
 def map_crash_to_mods(ctx, text):
     parsed, index = parse_crash_log(text), ModIndex(ctx)
     modules, plugins = {d: index.winner(d) for d in parsed["stack_modules"]}, {p: index.winner(p) for p in parsed["plugins"]}
+    is_hook = lambda d: d.casefold() in _CORE_HOOK_DLLS
     fault = re.search(r"(?m)^Unhandled exception\b.* at 0x[0-9A-Fa-f]+ ([^+\r\n]+\.dll)\+", text)  # the log can end before its call stack; the failing instruction itself still names its DLL
-    if fault and (mod := index.winner(fault[1].strip())): return {"probable_mod": mod, "via": f"fault:{fault[1].strip()}", "stack_source": "P", "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
-    probable, via, source = next(((m, f"dll:{d}", parsed["stack_sources"][d]) for d, m in modules.items() if m), (None, None, None))
-    if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"])), (None, None))
-    if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m), (None, None))
+    if fault and not is_hook(fault[1].strip()) and (mod := index.winner(fault[1].strip())): return {"probable_mod": mod, "via": f"fault:{fault[1].strip()}", "stack_source": "P", "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
+    probable, via, source = next(((m, f"dll:{d}", parsed["stack_sources"][d]) for d, m in modules.items() if m and not is_hook(d)), (None, None, None))
+    if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"]) and not str(plugins[e["plugin"]]).startswith("ModOps - CHT Fill")), (None, None))
+    if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m and not str(m).startswith("ModOps - CHT Fill")), (None, None))
     return {"probable_mod": probable, "via": via, "stack_source": source, "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
 def crash_mod_report(ctx, crash): return crash if not crash or "mapping" in crash else _try_or(lambda: dict(crash, mapping=map_crash_to_mods(ctx, Path(crash["log"]).read_text(encoding="utf-8", errors="replace"))), None, (OSError, ValueError), lambda exc: dict(crash, mapping={"error": str(exc), "probable_mod": None}))
 _PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")

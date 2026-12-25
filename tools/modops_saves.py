@@ -302,6 +302,10 @@ def after_play(ctx):
 def repair(ctx, entries):
     """The mod that crashed the owner's own session goes off before this run builds and tests the set."""
     if not (name := (state := load(ctx)).pop("repair", None)) or getattr(ctx, "dry", False): return None
+    raw = read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() else {}
+    if name.casefold() in {str(x).casefold() for x in (raw.get("stability_baseline") or ()) if isinstance(x, str)}:
+        _store(ctx, {**state, "repaired": {"mod": name, "in_save": False, "kept": "stability_baseline"}})
+        return None
     from modops_autodebug import quarantine
     save, row = playthrough(ctx), quarantine(ctx, name, entries)
     held = bool(save and Files([Path(ctx.mo2) / "mods" / name]).plugins.keys() & save["plugins"])

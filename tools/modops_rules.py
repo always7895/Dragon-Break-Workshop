@@ -10,7 +10,8 @@ RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_con
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
 _LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
 _PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
-def _disk_path(ctx): return Path(ctx.mo2) / "modops" / "rules-parsed-v1.marshal" if getattr(ctx, "mo2", None) else None
+_CACHE_SIG = sha256_json([SCHEMA, sorted({t for rule in RULES.values() for t in rule.get("types", ())})])[:12]
+def _disk_path(ctx): return Path(ctx.mo2) / "modops" / f"rules-parsed-{_CACHE_SIG}.marshal" if getattr(ctx, "mo2", None) else None
 def _disk_load(ctx):
     if not (p := _disk_path(ctx)) or str(p) in _DISK_LOADED: return
     _DISK_LOADED.add(str(p))
@@ -126,7 +127,7 @@ def inputs(ctx, tool, trees=None, **facts):
             if name in rows or name.endswith(PLUGIN_EXTS) and not wanted.match(name): continue
             if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names, ctx)) is None or wanted.search(inner)): continue
             rows[name] = f"{size}:{mtime}"
-        bsa_stems = {r[:-4].partition(" - ")[0] for r in rows if r.endswith(".bsa")}
+        bsa_stems = {s for r in rows if r.endswith(".bsa") for s in (r[:-4], r[:-4].partition(" - ")[0])}
         if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if n.rsplit(".", 1)[0] in bsa_stems])  # an archive loads with its plugin
         read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))

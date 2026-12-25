@@ -231,7 +231,7 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
     return unsafe
 CORE_SKYUI_SWFS = frozenset(("inventorymenu.swf", "magicmenu.swf", "favoritesmenu.swf", "bartermenu.swf", "containermenu.swf", "craftingmenu.swf", "map.swf", "quest_journal.swf"))
 NORDIC_UI = "nordic ui - interface overhaul"
-_UI_PINNED = re.compile(r"^(?:modops - |easynpc|(?:dyndolod|texgen|xlodgen terrain|pgpatcher|pandora|bodyslide) output|grass cache)", re.I)
+_UI_PINNED = re.compile(r"^(?:modops - |easynpc(?: output|\b.*\boutput|\b.*missing asset)|(?:dyndolod|texgen|xlodgen(?: terrain)?|pgpatcher|pandora|bodyslide)[ _]output|grass cache(?:\s*\(|$|\s+\d))", re.I)
 _UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
 _UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
 _UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
