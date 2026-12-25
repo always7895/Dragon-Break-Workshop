@@ -336,7 +336,7 @@
         {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
         {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
         {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true},
-        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961", "tomato-pbr-trees"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
+        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
       ]
     },
     {

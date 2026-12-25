@@ -191,7 +191,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         except (TypeError, KeyError, ValueError): return data, False
     def prefetch():
         nonlocal fetched, cache_hits, failed_calls, next_cursor
-        waiting = []
+        priority, refresh = [], []
+        mods_root = Path(ctx.mo2) / "mods"
         for e in working["entries"]:
             if not isinstance(e, dict) or e.get("kind") != "nexus" or type(e.get("modid")) is not int or not e.get("enabled", True) or not selected_entry(e, working, chosen): continue
             data, fresh = cached_value(e)
@@ -199,11 +200,16 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 if data is not None:
                     parent_requirements[entry_key(e)] = data
                     cache_hits += 1
-            else: waiting.append(e)
+            elif data is None and not _is_real_dir(mods_root / str(e.get("name") or "")): priority.append(e)
+            else: refresh.append(e)
         width = w if type(w := getattr(adapter, "requirements_batch_size", 1)) is int and 1 <= w <= 12 else 1
-        if waiting:
-            rot = cache_cursor % len(waiting)
-            next_cursor, waiting = cache_cursor + width, waiting[rot:] + waiting[:rot]
+        if priority:
+            rot = cache_cursor % len(priority)
+            next_cursor, priority = cache_cursor + width, priority[rot:] + priority[:rot]
+        elif refresh:
+            rot = cache_cursor % len(refresh)
+            next_cursor, refresh = cache_cursor + width, refresh[rot:] + refresh[:rot]
+        waiting = priority + refresh
         stopped = False
         def save(e, val):
             val, k = val if isinstance(val, dict) else {"requirements_unverified": True, "requirements": []}, entry_key(e)

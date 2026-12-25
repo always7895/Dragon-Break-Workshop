@@ -266,6 +266,146 @@
       "mod_glob": "Completionist*",
       "group": "Select Default UI Pack",
       "option_substring": "None"
+    },
+    {
+      "mod_glob": "Unslaad SE*",
+      "group": "Please select a language.",
+      "option_substring": "English"
+    },
+    {
+      "mod_glob": "RS Children Overhaul*",
+      "group": "Main Patches",
+      "option_substring": "USSEP"
+    },
+    {
+      "mod_glob": "CS Light*",
+      "group": "Choose One",
+      "option_substring": "None"
+    },
+    {
+      "mod_glob": "CS Light*",
+      "group": "Soulgems",
+      "option_substring": "Rustic soulgems"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "Choose Flat Map Markers edition:",
+      "option_substring": "1.6.629-1.7.104"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "Whitelisted worldspaces:",
+      "option_substring": "Skyrim + Regional maps + DLCs + Add-ons"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "World Map FoV",
+      "option_substring": "16:9 max zoom (Map FOV 105)"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "World Map Filter",
+      "option_substring": "No"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "FWMF packages:",
+      "option_substring": "FWMF for Fantasy Paper Maps"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "Choose background for Skyrim map:",
+      "option_substring": "Anniversary Edition"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "Weather Overhaul:",
+      "option_substring": "Community Shaders Vanilla HDR Fix"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "EVLaS patch:",
+      "option_substring": "No"
+    },
+    {
+      "mod_glob": "Flat World Map Framework*",
+      "group": "Lux patch:",
+      "option_substring": "Yes"
+    },
+    {
+      "mod_glob": "Respect for the Arch-Mage*",
+      "group": "Choose Version",
+      "option_substring": "RDO"
+    },
+    {
+      "mod_glob": "Respect for the Arch-Mage*",
+      "group": "Sergius",
+      "option_substring": "Polite"
+    },
+    {
+      "mod_glob": "Respect for the Arch-Mage*",
+      "group": "Farengar",
+      "option_substring": "Sensible"
+    },
+    {
+      "mod_glob": "SCAR - Skyrim Combos AI Revolution*",
+      "group": "Optional Files",
+      "option_substring": "Default Animations Pack"
+    },
+    {
+      "mod_glob": "SCAR - Skyrim Combos AI Revolution*",
+      "group": "Optional Files",
+      "option_substring": "CPR patched Animations Pack"
+    },
+    {
+      "mod_glob": "Vanaheimr - Landscapes*",
+      "group": "Mountains [ Required ]",
+      "option_substring": "Grey Mountains"
+    },
+    {
+      "mod_glob": "Vanaheimr - Landscapes*",
+      "group": "Ice [ Required ]",
+      "option_substring": "Blue"
+    },
+    {
+      "mod_glob": "Vanaheimr - Landscapes*",
+      "group": "Fieldgrass01 [ Required ]",
+      "option_substring": "Fieldgrass01 Mixed"
+    },
+    {
+      "mod_glob": "Vanaheimr - Landscapes*",
+      "group": "Tundra01 [ Required ]",
+      "option_substring": "Tundra01 Mixed"
+    },
+    {
+      "mod_glob": "Vanaheimr - Landscapes*",
+      "group": "Patch",
+      "option_substring": "Seasons of Skyrim"
+    },
+    {
+      "mod_glob": "Skyking Carriages*",
+      "group": "Select Resolution",
+      "option_substring": "4k"
+    },
+    {
+      "mod_glob": "Skyking Carriages*",
+      "group": "Install parallax meshes?",
+      "option_substring": "Yes"
+    },
+    {
+      "mod_glob": "Witchy Wizard Hats*",
+      "group": "Mesh Selection",
+      "option_substring": "Standard SMP"
+    },
+    {
+      "mod_glob": "Better Facial Animations*",
+      "group": "Independent GPU mode (opt-in; read the requirements first)",
+      "option_substring": "Community Shaders"
+    },
+    {
+      "mod_glob": "Better Facial Animations*",
+      "group": "Audio2Face — facial animation",
+      "option_substring": "V3 — full facial detail"
     }
   ],
   "exclusive_groups": [

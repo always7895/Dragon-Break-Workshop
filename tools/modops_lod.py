@@ -92,7 +92,8 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
     elif fingerprint_now != built: problems.append("ORDER_DRIFT: the load order differs from the one LOD was generated for")
     extra, counts = [n for n in implicit if n.casefold() not in {a.casefold() for a in active}], capacity.get("counts") or {}
     lights = sum(bool(is_light(n)) for n in extra)
-    full, light = int(counts.get("full", 0)) + len(extra) - lights, int(counts.get("light", 0)) + lights
+    if capacity.get("implicit_included"): full, light = int(counts.get("full", 0)), int(counts.get("light", 0))
+    else: full, light = int(counts.get("full", 0)) + len(extra) - lights, int(counts.get("light", 0)) + lights
     if capacity.get("issues"): problems.append(f"PLUGIN_BUDGET_UNVERIFIED: {len(capacity['issues'])} active plugin(s) missing or unreadable")
     if full > FULL_LIMIT or light > LIGHT_LIMIT: problems.append(f"PLUGIN_BUDGET: full {full}/{FULL_LIMIT}, light {light}/{LIGHT_LIMIT}")
     refs = count_refs(ctx.mo2, profile, (Path(game) / "Data") if (game := getattr(ctx, "game", None)) else None, implicit=extra)

@@ -212,7 +212,10 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         if not manifest["known"]: _reason(result, "archive contents unverified; inspect after owner download", "REVIEW")
         if foreign_page(info, chosen.get("name")): _reason(result, "translation page in another language", "REJECT")
         if info.get("adult") is True: _reason(result, "adult content requires review", "REVIEW")
-        if manifest["fomod"] and not _table(rules, "fomod_choices", {}).get(f"{modid}:{chosen['fileId']}"): _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
+        fkey = f"{modid}:{chosen['fileId']}"
+        locks = _table(rules, "fomod_locks", {})
+        if manifest["fomod"] and not (_table(rules, "fomod_choices", {}).get(fkey) or locks.get(fkey) or locks.get(result["entry"].get("name"))):
+            _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
         if manifest["dlls"]: _check_dll_runtime(result, " ".join(str(chosen.get(k) or "") for k in ("name", "description", "version")))
         already = ids.get(modid)
         if additional_file and already is not None:
@@ -443,7 +446,7 @@ def find_source(ctx, text, search):
     if m := re.search(r"(?i)nexusmods\.com/(?:games/)?([a-z0-9]+)/(mods|collections)/(\w+)|nxm://([a-z0-9]+)/(mods)/(\d+)", text):
         game, kind, mid = (m[i] or m[i + 3] for i in (1, 2, 3))
         if kind.lower() == "collections": raise Verdict("no", SAY["collection"])
-        if game.lower() != "skyrimspecialedition": raise Verdict("no", SAY["oldrim" if game.lower() == "skyrim" else "other_game"])
+        if game.lower() not in ("skyrimspecialedition", "skyrimse"): raise Verdict("no", SAY["oldrim" if game.lower() == "skyrim" else "other_game"])
         fid = re.search(r"(?:file_id=|/files/)([1-9]\d*)", text)
         return parse_url(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}" + (f"?file_id={fid[1]}" if fid else "")), None
     if m := re.search(r"(?i)github\.com/([\w.-]+)/([\w.-]+)(?:/releases/(?:tag|download)/([^/?#\s]+)(?:/([^/?#\s]+))?)?", text):
@@ -451,10 +454,21 @@ def find_source(ctx, text, search):
         if "verdict" not in parsed: return {**parsed, "asset": urllib.parse.unquote(m[4] or "")}, None
     if "://" in text or re.match(r"(?i)www\.", text): raise Verdict("no", SAY["site"], SAY["site_hint"])
     from modops_size import subject
-    from modops_sources import _norm_title
-    try: found = search(re.sub(r'[*?"\\]', " ", text)) if len(text) > 2 else []
+    from modops_sources import _VER, _norm_title
+    from modops_sort import _ADDON
+    clean = re.sub(r'[*?"\\]', " ", text).strip()
+    try:
+        found = search(clean) if len(clean) > 2 else []
+        if not found and (stripped := _VER.sub("", clean).strip()) and stripped != clean and len(stripped) > 2: found = search(stripped)
     except modops.ModopsError: raise Verdict("busy", reason("Nexus metadata")) from None
-    best = max(found, key=lambda n: (_norm_title(n["name"]) == _norm_title(text), -len(subject(n["name"]) - subject(text)), n.get("endorsements") or 0), default=None)
+    qtoks = set(re.findall(r"[a-z0-9]{2,}", clean.casefold()))
+    def _rank(n):
+        nm = str(n.get("name") or "")
+        ntoks = set(re.findall(r"[a-z0-9]{2,}", nm.casefold()))
+        exact = _norm_title(nm) == _norm_title(clean) or (len(qtoks) == 1 and qtoks <= ntoks and not _ADDON.search(nm))
+        recall = len(qtoks & ntoks) / max(1, len(qtoks))
+        return (exact, recall >= 1.0, not _ADDON.search(nm), n.get("endorsements") or 0, -len(subject(nm) - subject(clean)))
+    best = max(found, key=_rank, default=None)
     if best is None: raise Verdict("no", SAY["not_found"], SAY["not_found_hint"])
     return parse_url(f"https://www.nexusmods.com/skyrimspecialedition/mods/{best['modId']}"), None
 def overlaps(root, mods, paths):
@@ -551,7 +565,7 @@ def check(ctx, catalogue, text, **sources):
     return card, plan
 def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=github_metadata, contents=file_rows, search=None, opinion=second_opinion):
     import modops, modops_requirements as reqs, modops_size as size, modops_sources as src
-    parsed, path = find_source(ctx, text, search or (lambda t: src._gql_category_mods(modops.nexus_query, None, term=t, count=20)))
+    parsed, path = find_source(ctx, text, search or (lambda t: src._gql_category_mods(modops.nexus_query, None, term=t, count=20, include_adult=True)))
     if "verdict" in parsed: raise Verdict("no", SAY["site"], SAY["site_hint"])
     if parsed["kind"] == "github":
         try: found = dict(github(parsed["repo"], parsed.get("tag")))

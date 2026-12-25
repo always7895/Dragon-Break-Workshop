@@ -757,7 +757,11 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             option_types.update((types := {id(c): option_type(c) for c in choices}))
             usable = [c for c in choices if types[id(c)] != "NotUsable"]
             required, recommended = [c for c in usable if types[id(c)] == "Required"], [c for c in usable if types[id(c)] == "Recommended"]
-            preferred = [c for c in usable if any((g is None or g.casefold() == group_name.casefold()) and flat(p) in flat(f"{step_name} / {group_name} / {c.get('name', '')}") for g, p in prefs)]
+            def _pref_hit(c):
+                cn = flat(c.get("name", ""))
+                return any((flat(g) == flat(group_name) and flat(p) in cn) if g is not None else (flat(p) in flat(f"{step_name} / {group_name} / {c.get('name', '')}")) for g, p in prefs)
+            exact_p = [c for c in usable if any(g is not None and flat(g) == flat(group_name) and flat(p) == flat(c.get("name", "")) for g, p in prefs)]
+            preferred = exact_p or [c for c in usable if _pref_hit(c)]
             if plugin_wanted: preferred += [c for c in usable if c not in preferred and provides_wanted(c)]
             locked_pick = None  # an empty lock is a real answer for SelectAtMostOne/SelectAny, never a falsy fall-through
             if (lock := locks.get(f"{step_idx}:{step_name}/{group_name}", locks.get(f"{step_name}/{group_name}", locks.get(group_name)))) is not None:  # bound to the full candidate set it saw
@@ -1348,7 +1352,8 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                     import modops_nexus_api as nx  # GraphQL is rate limited: fail over to REST v1 with the MO2 key
                     if "rate limited" in str(exc).casefold() and (sec := nx.read_credential()) is not None:
                         with sec:
-                            br, mc = nx.Breaker(), nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
+                            br = nx.Breaker(cap=max(nx.MAX_KEYED_CALLS, len(unknown) + 10))
+                            mc = nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
                             for d in unknown[i:]:
                                 if not br.allow(): break
                                 try: rows = nx.md5_search(d, secret=sec, breaker=br, cache=mc)
@@ -1756,10 +1761,11 @@ def ensure_skse(ctx: Context):
 def sort_mods(entries, mo2_dir=None):
     mods = [x["name"] for x in entries]
     selected, rank = {n.casefold(): n for n in mods}, {e["name"]: quality_vfs_rank(e["name"], e, Path(mo2_dir) / "mods" / e["name"] if mo2_dir else None) for e in entries}
+    def _vals(e, k): return [e.get(k)] if isinstance(e.get(k), str) else (e.get(k) or ())
     def deps(keys, before):
-        out = {e["name"]: [selected[d.casefold()] for k in keys for d in (e.get(k) or ()) if d.casefold() in selected and selected[d.casefold()] != e["name"]] for e in entries}
+        out = {e["name"]: [selected[d.casefold()] for k in keys for d in _vals(e, k) if d.casefold() in selected and selected[d.casefold()] != e["name"]] for e in entries}
         for e in entries if before else ():
-            for b in (e.get("before") or ()):
+            for b in _vals(e, "before"):
                 if b.casefold() in selected and selected[b.casefold()] != e["name"]: out[selected[b.casefold()]].append(e["name"])
         return {n: list(dict.fromkeys(v)) for n, v in out.items()}
     order = lambda d: sort_mod_priority(mods, d, [], sealed_rules=[], name_key=str.casefold, rank=rank)
@@ -1811,7 +1817,8 @@ def sort_plugins(ctx: Context, entries, mod_order=None, previous=None):
     masters, previous_pos = {k: [m.casefold() for m in plugin_masters(f) if m.casefold() in rows] for k, (_, f, _) in rows.items()}, {}
     for name in previous or (): previous_pos.setdefault(name.casefold(), len(previous_pos))
     master_flags, imp = {}, {n.casefold(): i for i, n in enumerate(implicit_game_plugins(ctx))}
-    hoisted = hoisted_plugins([n for n, _, _ in rows.values()], {k: {"path": f} for k, (_, f, _) in rows.items()}, master_flags)
+    dis = {str(p).casefold() for e in entries for p in (e.get("disabled_plugins") or ())}
+    hoisted = hoisted_plugins([n for k, (n, _, _) in rows.items() if k not in dis], {k: {"path": f} for k, (_, f, _) in rows.items() if k not in dis}, master_flags)
     rank = {k: (0 if k in imp else 1 if k in hoisted or is_master_plugin(name, file, master_flags) else 2, imp[k] if k in imp else previous_pos.get(k, len(previous_pos)), priority.get(low_first[idx]["name"], idx) if idx >= 0 else -1, name.casefold()) for k, (name, file, idx) in rows.items()}
     try: return [rows[k][0] for k in sort_plugin_order(list(rows), masters, rank=rank)]
     except ValueError as exc: raise ModopsError(f"plugin master sort failed: {exc}") from exc
@@ -1886,9 +1893,10 @@ def require_valid_load_order(ctx: Context):
 def repair_active_masters(ctx: Context):
     if not (path := ctx.profile_dir / "plugins.txt").is_file(): return []
     lines, visible, loadorder = _lines(path), plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir)), ctx.profile_dir / "loadorder.txt"
-    names = [x.strip().lstrip("*") for x in (_lines(loadorder) if loadorder.is_file() else []) if x.strip() and not x.startswith("#")]
+    names = [x.lstrip("*").strip() for x in lines if x.strip() and not x.startswith("#")]
     seen_names = {n.casefold() for n in names}
-    names += [x.lstrip("*") for x in lines if x and not x.startswith("#") and x.lstrip("*").casefold() not in seen_names]
+    if loadorder.is_file():
+        names += [x.strip().lstrip("*") for x in _lines(loadorder) if x.strip() and not x.startswith("#") and x.strip().lstrip("*").casefold() not in seen_names]
     eff = conflicts.effective_load_order(names, visible, implicit=implicit_game_plugins(ctx))
     positions, protected = {n.casefold(): i for i, n in enumerate(eff)}, {n.casefold() for n in BASE_MASTERS}
     listed = {l.lstrip("*").strip().casefold() for l in lines if _is_row(l)}
@@ -2111,7 +2119,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     existing = {p.name.casefold(): p for p in mods_dir.iterdir()} if mods_dir.is_dir() else {}
     reserved, shown = set(_separator_inputs(ctx, entries)) | {n.casefold() for n in available}, [*available, *more]
     themes, turns, used, lines, off_mods = {n: theme(row_of(n)) for n in shown}, Counter(), set(), [], disabled | set(more)
-    rules = [(e["name"], n) for e in entries for k in ("after", "before", "requires", "patch_for", "dependencies") for n in ([e.get(k)] if isinstance(e.get(k), str) else (e.get(k) or ()))]
+    rules = [(e["name"], n) for e in modops_sort.with_patches_above(ctx, entries) for k in ("after", "before", "requires", "patch_for", "dependencies") for n in ([e.get(k)] if isinstance(e.get(k), str) else (e.get(k) or ()))]
     for place, names in group_mods(mods_dir, shown, off_mods, themes, rules):  # MO2 shows the lowest priority first
         folder, turns[place] = _separator_folder(ctx, place, reserved | used, turns[place] + 1)
         used.add(folder.name.casefold())
@@ -5451,7 +5459,9 @@ def texture_tier(hardware, scale, override=None):
 def _variant_rank(key):
     s = str(key).strip()
     if m := re.match(r"([1248])k(?![a-z0-9])", s, re.I): return int(m[1])
-    return 1 if re.match(r"(?i)(?:512|half|low)(?:\b|_|-)", s) else None
+    if re.match(r"(?i)high(?:$|[_ -](?:res(?:olution)?|sized)(?:\b|_|-))", s): return 4
+    if re.match(r"(?i)half(?:\b|_|-)", s): return 2
+    return 1 if re.match(r"(?i)(?:512|low|potato)(?:\b|_|-)", s) else None
 def texture_variants(entries, tier):
     changes, unavailable = [], []
     if tier is None: return changes, unavailable
@@ -5461,6 +5471,10 @@ def texture_variants(entries, tier):
         _req(isinstance(variants, dict), f"{entry['name']}: variants must be an object")
         ranked, norm = {}, {}
         for k, v in variants.items(): ranked.setdefault(_variant_rank(k), {})[str(k).upper()] = v
+        if "DEFAULT" in ranked.get(None, {}):
+            if 4 not in ranked and 2 in ranked: ranked[4] = {"4K": ranked[None]["DEFAULT"]}
+            elif 2 not in ranked and 1 in ranked and 4 not in ranked: ranked[2] = {"2K": ranked[None]["DEFAULT"]}
+        if 1 in ranked and "LOW_RESOLUTION" in ranked[1]: ranked[1] = {"1K": ranked[1]["LOW_RESOLUTION"]}
         for rank, vs in ranked.items():  # 4k_gray vs 4k_black is a content choice, not a tier
             if (nm := f"{rank}K") in vs or len({_variant_fileid(v) for v in vs.values()}) == 1: norm[nm] = vs.get(nm, next(iter(vs.values())))
         if (choice := next((nm for r in allowed if (nm := f"{r}K") in norm), None)) is None:

@@ -2040,19 +2040,36 @@ def plugin_records(path):
     except READ_ERRORS as exc: errors.append(f"parse error: {_err(exc)}")
     return {"masters": masters, "records": records, "compressed_records_skipped": compressed, "errors": errors}
 def load_order_problems(profile, visible, implicit=BASE_PLUGINS):
-    active = read_plugin_list(Path(profile) / "plugins.txt", active_only=True)
-    cache, problems, first_other, hoisted, skip = {}, [], None, hoisted_plugins(active, visible, {}), _folded(map(str, implicit))
+    pdir = Path(profile)
+    active = read_plugin_list(pdir / "plugins.txt", active_only=True)
+    imp_list = tuple(implicit) or BASE_PLUGINS
+    imp_rank = {str(n).casefold(): i for i, n in enumerate(imp_list)}
+    cache, problems, first_other, hoisted, skip = {}, [], None, hoisted_plugins(active, visible, {}), _folded(map(str, imp_list))
+    last_imp = -1
     for name in active:
-        if (item := visible.get(name.casefold())) is None or name.casefold() in hoisted: continue
+        key = name.casefold()
+        if key in imp_rank:
+            if imp_rank[key] < last_imp: problems.append(f"{name} is out of canonical official/implicit order in plugins.txt")
+            else: last_imp = imp_rank[key]
+        if (item := visible.get(key)) is None or key in hoisted: continue
         if is_master_plugin(name, item["path"], cache):
             if first_other is not None: problems.append(f"{name} is master-flagged but listed after non-master {first_other} in plugins.txt")
         elif first_other is None: first_other = name
-    effective = effective_load_order(active, visible, cache, implicit=tuple(implicit) or BASE_PLUGINS)
+    if (lo_path := pdir / "loadorder.txt").is_file():
+        all_pl = [n.casefold() for n in read_plugin_list(pdir / "plugins.txt", active_only=False)]
+        all_lo = [n.casefold() for n in read_plugin_list(lo_path, active_only=False)]
+        shared = set(all_pl) & set(all_lo)
+        if [n for n in all_pl if n in shared] != [n for n in all_lo if n in shared]:
+            problems.append("plugins.txt and loadorder.txt disagree on shared plugin order")
+    effective = effective_load_order(active, visible, cache, implicit=imp_list)
     pos = _ranks(effective)
     for name in effective:
         if (item := visible.get(name.casefold())) is None: continue
         for master in _plugin_masters(item):
-            if (ref := master.casefold()) not in skip and ref in pos and pos[ref] >= pos[name.casefold()]: problems.append(f"{name} loads before its master {master} in the effective load order")
+            if (ref := master.casefold()) in skip: continue
+            if ref not in visible: problems.append(f"{name} requires missing master {master}")
+            elif ref not in pos: problems.append(f"{name} requires inactive master {master}")
+            elif pos[ref] >= pos[name.casefold()]: problems.append(f"{name} loads before its master {master} in the effective load order")
     return problems
 def scan_plugins(mo2, game, profile, enabled_mods):
     active = effective_load_order(read_plugin_list(profile / "plugins.txt", active_only=True), visible := plugin_paths(mo2, game, enabled_mods))

@@ -11,7 +11,7 @@ OPTIONAL_LISTS = ("optional_4k", "reinstalls", "repicks", "renewals", "expansion
 _VERIFIED = {}
 _STYLE = '<style>body{font:16px/1.65 system-ui,"Microsoft JhengHei",sans-serif;max-width:960px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}.cards{padding-left:1.6em}.cards li{margin:.7em 0;padding:.6em .8em;border:1px solid #d0d7de;border-radius:8px;background:#fff;overflow-wrap:anywhere}.cards a:link,.cards a:visited{display:inline-block;background:#0b57d0;color:#fff;border-radius:6px;padding:4px 12px;text-decoration:none;font-weight:600}.cards .done a:link,.cards .done a:visited{background:#e6f4ea;color:#3c4043;text-decoration:line-through}.unmark{display:none}.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>'  # :visited looks unclicked: browser history from older pages must not fake a click
 _CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text(encoding="utf-8")
-_COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text", "size_bytes", "file_version", "file_category", "checked_at")
+_COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_files", "patch_for", "trigger_plugin", "url_text", "size_bytes", "file_version", "file_category", "checked_at")
 def _exact_id(value): return type(value) is int and value > 0
 def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid": fileid})
 def _esc(value): return html.escape(str(value), quote=True)
@@ -60,7 +60,8 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
         if e.get("kind", "nexus") == "nexus": take("required", e, e.get("modid"), e.get("fileid"), str(e.get("name") or ""), e.get("patch_for"))
     for e in wanted(compat_candidates):
         if e.get("status") in ("PENDING_OWNER_CLICK", "NEEDS_FILE", "MASTERLIST_URL_ONLY") and _exact_id(e.get("nexus_modid")):
-            take("compat", e, e["nexus_modid"], e["file_id"] if compat_download_ok(e) else None, str((e.get("patch_plugins") or [e.get("trigger_plugin") or ""])[0]), e.get("patch_for"))
+            lbl = (e.get("patch_plugins") or ([e["file_name"]] if e.get("file_name") else []) or [Path(p).name for p in e.get("patch_files") or ()] or [e.get("trigger_plugin") or ""])[0]
+            take("compat", e, e["nexus_modid"], e["file_id"] if compat_download_ok(e) else None, str(lbl), e.get("patch_for"))
     for e in wanted(optional_4k): take("4k", e, e.get("modid"), e.get("fileid"), str(e.get("name") or ""), e.get("patch_for"))
     index, done = _cache_index_map(cache_roots), {(int(a), int(b)) for a, b in arrived}
     open_ = [r for k, r in cards.items() if k not in done and not (r["group"] in cache_groups and _verified_in_cache(index, k))]
@@ -116,11 +117,13 @@ def save_state(downloads, **changes):
     changes = {k: [{ck: i.get(ck) for ck in _COMPAT_KEYS} for i in v if isinstance(i, dict) and i.get("enabled") is not False and i.get("profile_disabled") is not True] if k == "compat_candidates" else v for k, v in changes.items() if v is not None}
     try:
         state = {**load_state(downloads), **changes}
+        state.pop("tier_expansions", None)
         atomic_replace_bytes(Path(downloads) / OWNER_CLICK_STATE, (json.dumps(state, indent=1, sort_keys=True) + "\n").encode("utf-8"), make_parents=True)
     except OSError: return changes
     return state
 def save_optional(downloads, group, rows):  # GitHub-only rows need no click
-    return save_state(downloads, **{group: [{"kind": group[:-1], **r} for r in rows if _exact_id(r.get("modid"))]})
+    kind = "optional" if group == "optional_4k" else group.removesuffix("s")
+    return save_state(downloads, **{group: [{"kind": kind, **r} for r in rows if _exact_id(r.get("modid"))]})
 def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini first, else our receipt
     from modops_vfs_engine import ordered_mods
     found, mods = set(), Path(ctx.mo2) / "mods"
@@ -132,7 +135,7 @@ def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini fi
     return found
 def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big it is and who needs it
     cat = [e for e in (read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}).get("entries", ()) if isinstance(e, dict)]
-    on, users = [e for e in cat if e.get("enabled", True)], collections.defaultdict(list)
+    on, users = [e for e in cat if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")], collections.defaultdict(list)
     for e in on:
         for name in e.get("requires") or (): users[str(name).casefold()].append(e["name"])
     known, ids = {(e.get("modid"), e.get("fileid")): e for e in on}, {e.get("modid") for e in on}
@@ -142,11 +145,34 @@ def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big i
 def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=None, pins=None):
     state = save_state(downloads := Path(ctx.downloads), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
     roots = [p for p in (getattr(ctx, "download_cache", None), downloads) if p]
-    extra, patches = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if isinstance(e, dict)], state.get("compat_candidates") or ()
-    have = _installed_files(ctx) if (extra or patches) and getattr(ctx, "mo2", None) and getattr(ctx, "profile_dir", None) else ()
+    extra, patches = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if isinstance(e, dict)], list(state.get("compat_candidates") or ())
+    cat_doc = read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}
+    cat_rows = [e for e in cat_doc.get("entries", ()) if isinstance(e, dict)]
+    if cat_rows:
+        on_rows = [e for e in cat_rows if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")]
+        on_mids = {e.get("modid") for e in on_rows if _exact_id(e.get("modid"))}
+        on_names = {str(e.get("name") or "").casefold() for e in on_rows}
+        off_rows = [e for e in cat_rows if e.get("enabled") is False or e.get("keep_disabled") or e.get("profile_disabled")]
+        off_mids = {e.get("modid") for e in off_rows if _exact_id(e.get("modid"))} - on_mids
+        off_pairs = {(e.get("modid"), e.get("fileid")) for e in off_rows if _exact_id(e.get("modid")) and _exact_id(e.get("fileid"))}
+        off_names = {str(e.get("name") or "").casefold() for e in off_rows} - on_names
+        import modops_sources as _src
+        blocked = _src.blocked_fn()
+        def _keep_extra(e):
+            if _src._NON_MOD.search(str(e.get("name") or "")) or blocked(e): return False
+            mid, fid = e.get("modid"), e.get("fileid")
+            if mid in off_mids or (mid, fid) in off_pairs: return False
+            if e.get("old_fileid") and (mid, e.get("old_fileid")) in off_pairs: return False
+            if e.get("kind") == "renewal" and str(e.get("replaces") or "").casefold() in off_names: return False
+            return True
+        extra = [e for e in extra if _keep_extra(e)]
+        patches = [c for c in patches if c.get("nexus_modid") not in off_mids and not blocked({"modid": c.get("nexus_modid"), "name": str(c.get("file_name") or "")})]
+    inst_have = _installed_files(ctx) if (extra or patches) and getattr(ctx, "mo2", None) and getattr(ctx, "profile_dir", None) else set()
     cached = read_json_or(downloads / ".modops-nexus-cache.json", {}) or {}  # files already on disk are used, never asked for again
-    have = {*have, *((int(m["modId"]), int(m["fileId"])) for k, r in cached.items() if isinstance(r, dict) and r.get("matches") and Path(k.rsplit("|", 2)[0]).is_file() for m in r["matches"])}
-    extra, patches = [e for e in extra if e.get("kind") == "reinstall" or (e.get("modid"), e.get("fileid")) not in have], [c for c in patches if (c.get("nexus_modid"), c.get("file_id")) not in have]
+    disk_have = {(int(m["modId"]), int(m["fileId"])) for k, r in cached.items() if isinstance(r, dict) and r.get("matches") and Path(k.rsplit("|", 2)[0]).is_file() for m in r["matches"]}
+    have = inst_have | disk_have
+    extra = [e for e in extra if ((e.get("modid"), e.get("fileid")) not in disk_have if e.get("kind") == "reinstall" else (e.get("modid"), e.get("fileid")) not in have)]
+    patches = [c for c in patches if (c.get("nexus_modid"), c.get("file_id")) not in have]
     try: write_owner_page(page := downloads / OWNER_CLICK_PAGE, required=_wanted(ctx, required), optional_4k=extra, compat_candidates=patches, needs_fomod_pin=state.get("needs_fomod_pin") or (), cache_roots=roots, arrived=set(arrived), cache_groups=("compat", "4k"), lang=getattr(ctx, "lang", "zh"))
     except ValueError as exc: raise modops.ModopsError(str(exc)) from exc
     for old in (p for d in (downloads, Path(getattr(ctx, "mo2", None) or downloads) / "modops") for ext in ("html", "json") for p in d.glob(f"modops-nexus-*.{ext}") if p != page):
@@ -165,14 +191,27 @@ def arrived(ctx, want=()):  # {(modid, fileid): path} of wanted pages' files; a 
     new = sorted({r["md5"] for r in found.values() if r.get("matches") is None or not r["matches"] and time.time() - r.get("checked", 0) > 3600})  # Nexus may learn a new file later
     for i in range(0, len(new), 12):
         try: hits = modops.nexus_hash_batch(new[i:i + 12])
-        except modops.ModopsError: break
+        except modops.ModopsError as exc:
+            import modops_nexus_api as nx
+            if "rate limited" in str(exc).casefold() and (sec := nx.read_credential()) is not None:
+                with sec:
+                    br = nx.Breaker(cap=max(nx.MAX_KEYED_CALLS, len(new) + 10))
+                    mc = nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
+                    for d in new[i:]:
+                        if not br.allow(): break
+                        try: rows = nx.md5_search(d, secret=sec, breaker=br, cache=mc)
+                        except nx.NexusApiError: break
+                        for r in found.values():
+                            if r["md5"] == d: r.update({"matches": rows, "checked": time.time()})
+            break
         for r in found.values(): r.update({"matches": hits[r["md5"]], "checked": time.time()} if r["md5"] in hits else {})
     if new: modops.write_json(path, cache)
     return {(int(m["modId"]), int(m["fileId"])): f for f, r in found.items() for m in r.get("matches") or ()}
 def publish_optional(ctx, group, rows, output=None, save=True):  # on the one owner page; an explicit output gets its own copy
     from modops_add import pending_nexus_click_entries
+    kind = "optional" if group == "optional_4k" else group.removesuffix("s")
     for r in rows if save else ():
         if not r.get("modid"): print(f"[plan] GitHub release to check by hand: {r.get('name')} {r.get('url')}")
     if save: save_optional(ctx.downloads, group, rows)
-    if output: return write_owner_page(output, optional_4k=[{**r, "kind": group[:-1]} for r in rows if r.get("modid")], lang=getattr(ctx, "lang", "zh"))["page"]
+    if output: return write_owner_page(output, optional_4k=[{**r, "kind": kind} for r in rows if r.get("modid")], lang=getattr(ctx, "lang", "zh"))["page"]
     return str(write_page_with_state(ctx, pending_nexus_click_entries(Path(ctx.downloads) / OWNER_CLICK_PAGE))) if save else None

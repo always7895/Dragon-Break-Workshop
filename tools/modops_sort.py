@@ -107,16 +107,18 @@ def quality_vfs_rank(name, entry=None, root=None):
     try: pbr = root is not None and any(c.name.casefold() == "pbrnifpatcher" and c.is_dir() for c in Path(root).iterdir())
     except OSError: pbr = False
     f = lambda pat: re.search(pat, str(name), re.I)
+    fn = lambda pat: re.search(pat, f"{name} {(entry or {}).get('file_name') or ''}", re.I)
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in ("requires", "patch_for", "dependencies", "after", "before")): return 0
     if f(r"(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b"): return 1
+    if f(r"(?:skurkbro'?s\s+retexture\s+project|vanaheimr\s*-\s*landscapes\s*-\s*aio)\b"): return 0.95
     if pbr or f(r"\b(?:true\s*pbr|pbr(?:ed)?)\b"):  # 0 for 8K and unknown sizes, just under 1 for tiny ones: the sharper pack wins the whole texture set
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
         return 0 if size is None else 0.9 * (1 - min(size, 8192) / 8192)
-    if f(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
-    if f(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not f(r"\bdownscale\b"): return 3
-    if f(_RES("2k") + r"|\bhd[- ]2k\b|^skyland\b"): return 5
-    return 6 if f(_RES("1k|512|x1024") + r"|\(\s*leg[ae]cy\s*\)|\b201[67]\b|\b(?:osmodius|noble skyrim)\b") else 4
+    if fn(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
+    if fn(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not fn(r"\bdownscale\b"): return 3
+    if fn(_RES("2k") + r"|\bhd[- ]2k\b|^skyland\b"): return 5
+    return 6 if fn(_RES("1k|512|x1024") + r"|\(\s*leg[ae]cy\s*\)|\b201[67]\b|\b(?:osmodius|noble skyrim)\b") else 4
 def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, name_key=str.casefold, rank=None):
     selected = list(selected)
     deps = {n: list(dependencies.get(n, ())) for n in selected}
@@ -131,7 +133,7 @@ def pgpatcher_priority(names):
     names = list(names)
     pg, built = [n for n in names if n.casefold() == "pgpatcher output"], [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
     if not pg and not built: return names
-    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|mcm presets|first run|face forward|conflict patch|classic mcm globals)|easynpc[ _]output|(?:dyndolod|texgen|xlodgen(?: terrain)?)[ _]output(?: - e\d+)?)\Z")
+    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|cht skypatcher name preserve|cleaned vanilla masters|mcm presets|first run|face forward|conflict patch|classic mcm globals)|easynpc[ _]output|(?:dyndolod|texgen|xlodgen(?: terrain)?)[ _]output(?: - e\d+)?)\Z")
     top = [n for n in names if keep.match(n.casefold())] if pg else []
     return top + pg + built + [n for n in names if n not in top and n not in pg and n not in built]
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)
@@ -341,7 +343,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         moves.append({"mod": name, "action": f"{'below' if below else 'above'} {base}"})
     has_plugin = lambda n: any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
     plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {str(p).casefold() for p in extra_plugins}
-    if "fwmf.esp" not in plugins: off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
+    if not any(p.startswith("fwmf") and p.endswith(".esp") for p in plugins): off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
     off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in free() if _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
