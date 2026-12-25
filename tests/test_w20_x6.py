@@ -133,6 +133,7 @@ class DeletedAndDirty(F.DeletedRecordsBase):
                 self.assertEqual(want, [r["reason"] for r in v.scan(self.ctx, [])])
     def test_a_plugin_is_scanned_once_while_its_bytes_stay(self):
         path = self.mod / "Base.esm"
+        os.utime(path, (t := path.stat().st_mtime - 5, t))
         with mock.patch.object(v, "iter_records", wraps=v.iter_records) as walk:
             first, again = v.vmad_scan_plugin(path), v.vmad_scan_plugin(path)
             self.assertEqual((first, 1), (again, walk.call_count))
