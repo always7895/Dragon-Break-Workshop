@@ -1766,7 +1766,7 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
         call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=CHILD_LIMIT)
         built = call("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest")
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
-        res = call(app, "--render", out, "192")
+        res = call(app, "--render", out, "192", "run")
         self.assertEqual((0, (2360, 1440)), (res.returncode, struct.unpack(">II", (out / "run-zh-192.png").read_bytes()[16:24])), res.stderr)
         code = re.search(r"class PreviewCapture.*", (ROOT / "tools/launcher/Runtime.cs").read_text(encoding="utf-8"), re.S)[0]  # a large desktop hides the clamp, so pin its cause too
         self.assertTrue(0 < code.find("TopLevel = false") < code.find("SetWindowPos(form.Handle"))

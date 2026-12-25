@@ -214,6 +214,8 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(), ambiguous_k
     for row in batch:
         src, ui_row = row["text"] if "segment" in row else row["en"], _is_ui_item(row)
         it = {"text": src, "class": row.get("class"), "where": row.get("where"),
+              **({"mod": row["mod"]} if isinstance(row.get("mod"), str) and row["mod"] else {}),
+              **({"ctx": row["ctx"]} if isinstance(row.get("ctx"), str) and row["ctx"] else {}),
               "terms": [[t[0], _vmad_unified(t[1])] if ui_row else t for t in row.get("terms", []) if _active_term(src, t[0], t[1], lowercase_words, ambiguous_keys, taiwan)]}
         if (raw_base := tr._s2twp_output(src)) != src:
             base = tr.taiwan_unify(raw_base, surface="vmad" if ui_row else "plugin", include_owner=False)
@@ -383,9 +385,10 @@ def _model_failure(result):
     for tag, keys in (("TIMEOUT", ("TIMEOUT", "DEADLINE_EXCEEDED")), ("QUOTA_EXHAUSTED", ("QUOTA_EXHAUSTED", "USAGE_LIMIT")), ("RATE_LIMITED", ("RATE_LIMIT", "TOO_MANY_REQUESTS"))):
         if any(k in comb for k in keys): return tag
     return rsn[:120]
-def _second_look(en, cht):  # a sample of one text in eight; one doubt buys one new try and the second answer stands, so nothing stays English
+def _second_look(en, cht, where="", terms=()):  # a sample of one text in eight; one doubt buys one new try and the second answer stands, so nothing stays English
     if sha256_bytes(en.encode("utf-8"))[0] not in "01": return None
-    got = __import__("modops_systemone").ask("translation_ok", {"english": en, "chinese": cht})
+    payload = {"english": en, "chinese": cht, **({"where": where} if where else {}), **({"terms": terms[:6]} if terms else {})}
+    got = __import__("modops_systemone").ask("translation_ok", payload)
     return "the Chinese does not say what the English says" if got and got["choice"] == "wrong" else None
 def _translate_batch(batch, *, choices, deadline, runner, settings, listing, profile, taiwan, ambiguous, fixed, lowercase_words=(), ambiguous_keys=()):
     accepted, failures, calls, pending = {}, {}, 0, list(batch)
@@ -414,7 +417,7 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing, pro
             unexpected, asked, pending = ans.keys() - {r["en"] for r in pending}, pending, []
             for r in asked:
                 k = r["en"]
-                if rsn := "MISSING_ANSWER" if k not in ans else check_answer(r, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints) or (not again and _second_look(k, ans[k])):
+                if rsn := "MISSING_ANSWER" if k not in ans else check_answer(r, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints) or (not again and _second_look(k, ans[k], r.get("where", ""), r.get("terms", ()))):
                     failures[k] = rsn
                     pending.append(r)
                 else:

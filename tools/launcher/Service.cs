@@ -302,6 +302,7 @@ namespace DragonBreak {
         internal void Configure(LauncherSettings chosen, bool service) {
             Release();
             settings = chosen; options = settings.Service;
+            if (Said.Reason.StartsWith("DBW_", StringComparison.Ordinal)) Said = new Report("", "");
             if (settings.Problem != null) { Said = Own("DBW_SETTINGS", "dbwSettings"); return; }
             Recall();
             if (!service && !settings.ServiceAutostart) return;
@@ -424,7 +425,9 @@ namespace DragonBreak {
         }
         private Report Ask(string question) {
             int code; string error;
-            var answer = Answer(PythonRun.Capture(Command(options.Worktree, "tools/modops.py " + question + " --profile " + PythonRun.Quote(options.Profile) + (question == "due" && settings.Mods > 0 ? " --size " + settings.Mods : "")), 120000, out code, out error));
+            var psi = Command(options.Worktree, "tools/modops.py " + question + " --profile " + PythonRun.Quote(options.Profile) + (question == "due" && settings.Mods > 0 ? " --size " + settings.Mods : ""));
+            psi.EnvironmentVariables["MODOPS_LANG"] = settings.Language;
+            var answer = Answer(PythonRun.Capture(psi, 120000, out code, out error));
             if (answer != null && Convert.ToString(answer["reason"]) == "CHECK_ERROR") return Own("CHECK_ERROR", "dbwCheck"); // the settings may be what it could not read
             return answer == null ? null : new Report(Convert.ToString(answer["reason"]), Convert.ToString(answer["zh"])) { Run = Convert.ToString(answer["action"]) == "RUN" };
         }
@@ -470,6 +473,7 @@ namespace DragonBreak {
                     if (exit != null) Append("[runner] run " + runs + " -> " + run.LogPath);
                     if (manual) PythonBootstrap.Ensure(root, line => { if (run.Stopped) throw new OperationCanceledException("已停止 / stopped"); run.Feed(line); }); // may download the pinned Python
                     ProcessStartInfo psi = Command(options.Worktree, "-u " + arguments);
+                    psi.EnvironmentVariables["MODOPS_LANG"] = settings.Language;
                     if (manual) psi.EnvironmentVariables["DBW_OWNER_CLICK"] = "1"; // someone is here to answer UAC
                     if (run.Stopped) throw new OperationCanceledException("已停止 / stopped");
                     run.Start(psi, ended);
@@ -493,16 +497,16 @@ namespace DragonBreak {
         private readonly DateTime build = File.GetLastWriteTimeUtc(Application.ExecutablePath);
         private LauncherForm window;
         private string waiting = ""; private DateTime since; private bool linked;
-        private string told; private DateTime spoke; private readonly DateTime started = DateTime.UtcNow; // the last message must stay readable
+        private string told, toldReason = "", toldLang = "zh"; private DateTime spoke; private readonly DateTime started = DateTime.UtcNow; // the last message must stay readable
         private bool leaving;
         internal string Next; // arguments that start a newer build, or null
         internal TrayApp(string repo, bool asService, bool open) {
             root = repo; service = asService; runner = new Runner(root);
-            var settings = LauncherSettings.Load(root, LauncherSettings.UserFile);
+            var settings = LauncherSettings.Load(root, LauncherSettings.UserFile); toldLang = settings.Language;
             var menu = new ContextMenuStrip { ShowImageMargin = false };
-            menu.Items.Add("open", null, (s, e) => OpenWindow()); menu.Items.Add("exit", null, (s, e) => RequestExit());
-            menu.Opening += (s, e) => { menu.Items[0].Text = L.Get("open", Language); menu.Items[1].Text = L.Get("exit", Language); };
-            tray = new NotifyIcon { Icon = Scene.Icon(SystemInformation.SmallIconSize.Width), Text = L.Get("name", Language), Visible = true, ContextMenuStrip = menu };
+            menu.Items.Add(L.Get("open", toldLang), null, (s, e) => OpenWindow()); menu.Items.Add(L.Get("exit", toldLang), null, (s, e) => RequestExit());
+            menu.Opening += (s, e) => { string lang = Language; menu.Items[0].Text = L.Get("open", lang); menu.Items[1].Text = L.Get("exit", lang); };
+            tray = new NotifyIcon { Icon = Scene.Icon(SystemInformation.SmallIconSize.Width), Text = L.Get("name", toldLang), Visible = true, ContextMenuStrip = menu };
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
             tray.BalloonTipClicked += (s, e) => { if (!(runner.Running ? runner.Current.Stages.Missing > 0 : runner.WantsDownload) || !DownloadPage.Open(root, null)) OpenWindow(); };
             receiver = new Receiver(this); ThreadPool.QueueUserWorkItem(delegate { Print.Warm(); });
@@ -515,7 +519,7 @@ namespace DragonBreak {
             timer.Start();
             if (open) OpenWindow();
         }
-        private string Language { get { return LauncherSettings.Load(root, LauncherSettings.UserFile).Language; } }
+        private string Language { get { return window != null && !window.IsDisposed ? window.Settings.Language : LauncherSettings.Load(root, LauncherSettings.UserFile).Language; } }
         [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
         private uint awake;
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int RegisterApplicationRestart(string arguments, int flags);
@@ -534,28 +538,33 @@ namespace DragonBreak {
             if (leaving) { if (!runner.Current.Stopped) runner.Stop(); return; }
             runner.Tick(); StayAwake();
             if (window != null) window.Sync(false);
-            string lang = Language, text = Ring.Of(runner.Current, runner.Said, new Facts { Installed = true }, lang).Sentence;
-            tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // NotifyIcon's limit
+            string lang = Language; RefreshTray(lang);
             Report said = runner.Said; ToolRun run = runner.Current;
             if (runner.Running) { // every finished run is news again; a run that needs the owner says so once
-                string wait = !run.Stages.Asks ? "" : run.Stages.Missing > 0 ? "clicks" : run.Stages.Told(lang); told = "";
+                string wait = !run.Stages.Asks ? "" : run.Stages.Missing > 0 ? "clicks" : run.Stages.Told(lang); told = toldReason = ""; toldLang = lang;
                 if (wait != waiting) { waiting = wait; since = DateTime.UtcNow; }
-                else if (wait.Length > 0 && since != DateTime.MaxValue && DateTime.UtcNow - since > TimeSpan.FromSeconds(20)) { since = DateTime.MaxValue; if (window == null || !window.ContainsFocus) tray.ShowBalloonTip(10000, L.Get("name", lang), text, ToolTipIcon.Info); }
+                else if (wait.Length > 0 && since != DateTime.MaxValue && DateTime.UtcNow - since > TimeSpan.FromSeconds(20)) { since = DateTime.MaxValue; if (window == null || !window.ContainsFocus) tray.ShowBalloonTip(10000, L.Get("name", lang), tray.Text, ToolTipIcon.Info); }
                 return; }
             if (run != null && run.At > said.At) return; // not asked again yet
             if (said.Reason == "READY" && !linked) { linked = true; try { Mo2Link.Put(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, Mo2Link.Link, LauncherSettings.UserFile); } catch (Exception ex) { Console.Error.WriteLine("Desktop shortcut: " + ex.Message); } }
             if (said.Zh == told) return;
-            bool first = told == null; told = said.Zh; // what the last session already said is not news
-            if (told.Length > 0 && !(first && said.At < started) && !said.Run && said.Reason != "TOUR") { spoke = DateTime.UtcNow; tray.ShowBalloonTip(10000, L.Get("name", lang), told, said.Reason == "BACKUP_FAILED" || said.Reason == "FIRST_FAILED" ? ToolTipIcon.Warning : ToolTipIcon.Info); }
+            bool first = told == null, translated = !first && lang != toldLang && said.Reason == toldReason;
+            told = said.Zh; toldReason = said.Reason; toldLang = lang; // what the last session or a language switch already said is not news
+            if (!translated && told.Length > 0 && !(first && said.At < started) && !said.Run && said.Reason != "TOUR") { spoke = DateTime.UtcNow; tray.ShowBalloonTip(10000, L.Get("name", lang), told, said.Reason == "BACKUP_FAILED" || said.Reason == "FIRST_FAILED" ? ToolTipIcon.Warning : ToolTipIcon.Info); }
         }
         // build.ps1 renames a running exe and writes the new one beside it.
         private bool NewBuild() {
             DateTime now = File.GetLastWriteTimeUtc(Application.ExecutablePath);
             return File.Exists(Application.ExecutablePath) && now != build && DateTime.UtcNow - now > TimeSpan.FromSeconds(10);
         }
+        private void RefreshTray(string lang) {
+            string text = Ring.Of(runner.Current, runner.Said, window != null && !window.IsDisposed ? window.Facts : new Facts { Installed = true }, lang).Sentence;
+            tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // NotifyIcon's limit
+            tray.ContextMenuStrip.Items[0].Text = L.Get("open", lang); tray.ContextMenuStrip.Items[1].Text = L.Get("exit", lang);
+        }
         private void OpenWindow() {
             if (window == null) {
-                window = new LauncherForm(root, runner, service, null);
+                window = new LauncherForm(root, runner, service, null) { Changed = () => RefreshTray(Language) };
                 window.FormClosed += (s, e) => { window = null; };
             }
             window.Show();

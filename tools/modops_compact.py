@@ -121,7 +121,10 @@ def compact_capacity(ctx, candidates, *, allow=False, reference_index=None):
         (compacted if res["status"] in ("COMPACTED", "ALREADY_COMPACTED") else skipped).append(res)
     return compacted, skipped
 def restore_compact_cli(ctx, plugin, *, provider=None):
-    from modops import ModopsError
+    from modops import ModopsError, skyrim_running
+    from modops_worldqa import mo2_running
+    if skyrim_running(): raise ModopsError("SKYRIM_ALREADY_RUNNING: close SkyrimSE.exe before restore-compact")
+    if mo2_running(): raise ModopsError("MO2_ALREADY_RUNNING: close ModOrganizer.exe before restore-compact")
     if Path(plugin).name != plugin or not plugin.lower().endswith(".esp"): raise ModopsError("restore-compact requires an exact ESP filename")
     root = Path(ctx.mo2) / "mods"
     cands = [p for f in (root.iterdir() if root.is_dir() else ()) if f.is_dir() and (provider is None or f.name.casefold() == provider.casefold()) for p in f.iterdir() if p.is_file() and p.name.casefold() == plugin.casefold()]

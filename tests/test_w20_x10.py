@@ -57,7 +57,8 @@ class SuiteItself(unittest.TestCase):
                     if name in reached or name.startswith("modops"): return name
         self.assertEqual({}, {m: name for m, t in trees.items() if m != "fixture" and (name := first(t)) and name not in reached})
         self.assertEqual(("modops", "fixture"), tuple(first(ast.parse(text)) for text in ("import os, modops\nimport fixture", "import os\nimport fixture, modops")))
-        short = [f"{m}:{n.lineno}" for m, t in trees.items() for n in ast.walk(t) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("subprocess.run", "subprocess.check_output", "run_hidden")
+        is_sp = lambda f: (isinstance(f, ast.Name) and f.id == "run_hidden") or (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "subprocess" and f.attr in ("run", "check_output"))
+        short = [f"{m}:{n.lineno}" for m, t in trees.items() for n in ast.walk(t) if isinstance(n, ast.Call) and is_sp(n.func)
                  for k in n.keywords if k.arg == "timeout" and isinstance(k.value, ast.Constant) and k.value.value < CHILD_LIMIT]
         self.assertEqual([], short)
     def test_a_test_file_without_tests_is_a_mistake(self):

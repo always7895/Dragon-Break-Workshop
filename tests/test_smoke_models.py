@@ -187,7 +187,7 @@ class ModelsSmoke(unittest.TestCase):
                          ((out["status"], out["reason"]), (huge["status"], huge["reason"], huge["stdout"], huge["stderr"])))
         if os.name == "nt":
             pf1, pf2 = self.root / "spawned-child.pid", self.root / "orphan-child.pid"
-            o1 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_timeout", "--fixture-child-pid-file=" + str(pf1)], timeout=6, prompt="one")
+            o1 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_timeout", "--fixture-child-pid-file=" + str(pf1)], timeout=1.5, prompt="one")
             self.assertEqual("TIMEOUT_TREE_TERMINATED", o1["reason"])
             self._assert_pid_gone(pf1, "timeout left owned child process alive")
             o2 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_orphan", "--fixture-child-pid-file=" + str(pf2)], timeout=8, prompt="bounded")

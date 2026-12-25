@@ -73,7 +73,7 @@ def generator_modlist_sha256(path: Path, output_mod: str):
     path = Path(path)
     if not path.is_file(): return None
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
-    (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
+    (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig', errors='replace').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
     return sha256_bytes(stable.encode("utf-8"))
 def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def _err(exc): return f"{type(exc).__name__}: {exc}"

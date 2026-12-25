@@ -52,7 +52,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "PLAYER_NOT_READY_FOR_INPUT")
         return reply
     def ensure_drawn():
-        if (drawn := until(flag("weapon_drawn"), 1.8))[1]: return drawn[0]
+        if (drawn := until(flag("weapon_drawn"), 2.5))[1]: return drawn[0]
         for _ in range(3):  # bow/shield swaps auto-redraw 1-2 s late; R during that cancels the draw
             if (reply := state()).get("weapon_drawn") is True: return reply
             (_must_rt(until(flag("ready_weapon_input_enabled"), 3.5)[1], 'READY_WEAPON_PERMISSION_UNVERIFIED'), settle_for_input(), sender.key(COMBAT_KEYS['ready_weapon']['key']))
@@ -119,9 +119,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and s.get("weapon_drawn") is False and _num(s.get("face_distance")) and 60.0 <= s["face_distance"] <= 160.0)
     def face(name, command):
         if state().get("mounted") is True: return _unverified("FACE_SKIPPED_MOUNTED", subject=name)  # a mounted teleport freezes the game
+        off_grid = name == "khajiit"
         with pause():
-            for _ in range(2):
-                reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+            for _ in range(1 if off_grid else 2):
+                reply, ok = until(face_framed, 4.5 if off_grid else FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
                 end = clock() + FACE_SETTLE_S
                 while ok and clock() < end: (sleep(0.25), reply := ask(command, must_ok=False), ok := face_framed(reply))
                 if ok: break
@@ -284,7 +285,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if placement: (ask('combat_remove'), until(flag("horse_present", False), 4.0))
                 ask("combat_horse")
                 if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]: return _unverified("HORSE_NOT_LOADED")
-            mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and (sleep(0.6), frame("mounting"), until(flag("mounted"), 3.0))[2][1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
+            mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and (sleep(0.5), frame("mounting"), until(flag("mounted"), 2.2))[2][1]) or (r.get("ok") is not True and (sleep(0.25), False)[1]) for _ in range(2 if placement else 1))
             if mounted: break
         tpose_path = None
         if mounted:

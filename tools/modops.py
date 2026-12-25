@@ -1146,7 +1146,7 @@ def require_job_breakaway():
     k32, in_job, info = ctypes.windll.kernel32, ctypes.c_int(0), ctypes.create_string_buffer(144)
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     if (k32.IsProcessInJob(ctypes.c_void_p(k32.GetCurrentProcess()), None, ctypes.byref(in_job)) and in_job.value and k32.QueryInformationJobObject(None, 9, info, 144, None)):
-        _req(int.from_bytes(info.raw[16:20], "little") & 0x0800, "這個視窗會擋住 MO2 啟動遊戲（Windows job，error 5）；請改用 DragonBreak.exe 或一般的終端機執行")
+        _req(int.from_bytes(info.raw[16:20], "little") & 0x0800, "這個視窗會擋住 MO2 啟動遊戲（Windows job，error 5）；請改用 DragonBreak.exe 或一般的終端機執行 / This terminal blocks MO2 from launching the game (Windows job, error 5); use DragonBreak.exe or a normal terminal.")
 def _browser_download_dirs(ctx):
     if env := os.environ.get("MODOPS_BROWSER_DOWNLOADS"): return [Path(env)]
     if Path(ctx.downloads).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()): return []  # a test in TEMP must never see, let alone clean, the host's folders
@@ -2392,7 +2392,8 @@ def run_health_command(args):
 def go_c1(ctx):
     import modops_c1, modops_stability, modops_worldqa
     cfg = modops_c1.load_config()
-    fg_cap = bool(modops_stability._try(lambda: modops_stability.tune(ctx, dry_run=True, preset=modops_c1._with_fg(cfg["presets"][0], 1)).get("frame_generation"), True))
+    probe_fg = modops_stability._try(lambda: modops_stability.tune(ctx, dry_run=True, preset=modops_c1._with_fg(cfg["presets"][0], 1)), {})
+    fg_cap = bool(probe_fg.get("frame_generation")) and not probe_fg.get("trp")  # TRP owns DLSS-G; pre-present C1 FPS cannot prove TRP swapchain gain
     idle = lambda: modops_stability._try(lambda: modops_stability.await_helpers_exit(("SkyrimSE.exe",), timeout_s=120.0), None, ValueError)  # noqa: E731 (still alive: the launch reports SKYRIM_ALREADY_RUNNING)
     report = modops_c1.run_ladder(cfg, run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", {**data, "card": modops_stability.graphics_card(ctx)}), readback=lambda: go_readback(ctx), idle=idle, fg_capable=fg_cap)
     return _log_ret(f"[c1] {report['status']} ({report['reason']}): winner {(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}", report)
@@ -3725,6 +3726,7 @@ def repair_lstring_defects(ctx):
         write_text(modlist, "\n".join([("-" if listed and rows[listed[0]][:1] == "-" else "+") + name, *kept]) + "\n")
     return report
 def go_lstring_repair(ctx):
+    if getattr(ctx, "lang", "zh") == "en": return None
     try: return repair_lstring_defects(ctx)
     except Exception as exc: return _log_ret(f"[lstring] warning: repair failed: {type(exc).__name__}: {exc}", None)
 def _face_forward_needs_profile(ctx, faceforward):
@@ -4622,7 +4624,7 @@ def go_gates(go):
     plugin_gate(ctx, fix=True)
     repair_active_masters(ctx)
     import modops_saves
-    _req(not (gone := modops_saves.lost(ctx)), modops_saves._say(ctx, "lost", "、".join(gone[:3])))
+    _req(not (gone := modops_saves.lost(ctx)), modops_saves._say(ctx, "lost", (", " if getattr(ctx, "lang", "zh") == "en" else "、").join(gone[:3])))
     require_generator_ownership(ctx)
     require_valid_load_order(ctx)
     write_json(ctx.profile_dir / "modops-order.json", {"schema": "modops.order.v1", "problems": (wrong := modops_sort.problems(ctx))})
@@ -4652,7 +4654,8 @@ def go_final_scan(go):
 def go_gpu_wait(go):
     """Wait for a busy graphics card here, not inside the QA; claims no launch. An AI without quota judges nothing: the next try starts here."""
     import modops_ready
-    if dry := modops_ready.dry_judges(go.ctx): raise ModopsError(f"AI 額度用完（{'、'.join(dry)}），測試畫面沒有人能判讀；額度恢復後會自動接續")
+    if dry := modops_ready.dry_judges(go.ctx):
+        raise ModopsError(f"AI quota exhausted ({', '.join(dry)}); no model can review the game screen. Testing resumes automatically when quota returns." if getattr(go.ctx, "lang", "zh") == "en" else f"AI 額度用完（{'、'.join(dry)}），測試畫面沒有人能判讀；額度恢復後會自動接續")
     check_cht_fill_receipt(go.ctx.mo2 / "mods" / "ModOps - CHT Fill", "before-launch", cht_fill_enabled(go.ctx.profile_dir))
     game_launch_claim(None)
 def go_again(go):
@@ -5703,6 +5706,7 @@ def main(argv=None):
     def add_ctx(sub, req=False):
         sub.add_argument("--profile", **({"required": True} if req else {"default": "ModOps-Main"}))
         sub.add_argument("--catalog", default=default_cat)
+        sub.add_argument("--lang", dest="game_lang", choices=("zh", "en"))
         for opt in ("mo2", "game-root", "ini-dir", "downloads", "download-cache", "backup-dir", "tools-dir"): sub.add_argument("--" + opt)
     def flags(sub, *names): opts(sub, *names, action="store_true")
     def opts(sub, *names, **kw):
@@ -5718,7 +5722,6 @@ def main(argv=None):
         sub = subs.add_parser(command, parents=[size_parent])
         add_ctx(sub, req=True)
         sub.add_argument("--wait-seconds", type=int, default=None)
-        sub.add_argument("--lang", dest="game_lang", choices=("zh", "en"))  # game language; add --lang is the report language
         if command in ("go", "capacity"):
             flags(sub, "--compact")
             sub.add_argument("--compact-plugin", action="append", default=[])
@@ -5790,7 +5793,13 @@ def main(argv=None):
     finally: watch and __import__("modops_catalog").seal(watch, True)
 def _skip_hostlock(argv):  # read-only calls never wait
     cmd, flags = "".join(argv[1:2]), {a.partition("=")[0] for a in argv[1:] if a.startswith("-")}
-    return bool(flags & {"-h", "--help"} or cmd in ("due", "doctor") or cmd == "add" and "--accept" not in flags or cmd == "plan" and "--sizes-json" in flags or cmd == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= flags or cmd == "models" or cmd == "go" and "--dry-run" in flags)
+    ro = (cmd in ("due", "doctor", "models", "sort", "preflight", "baseline") or (cmd == "add" and "--accept" not in flags)
+          or (cmd == "plan" and "--sizes-json" in flags) or (cmd == "plugin-light" and "--write" not in flags)
+          or (cmd in ("conflicts", "capacity", "compat", "skse-scan") and "--fix" not in flags)
+          or (cmd == "update" and "--apply" not in flags) or (cmd == "grass" and "--execute" not in flags)
+          or (cmd == "translate" and "--export-queue" in flags) or (cmd == "tune" and bool(flags & {"--dry-run", "--readback"}) and "--c1" not in flags)
+          or (cmd in ("go", "grow", "requirements") and "--dry-run" in flags) or (cmd == "optimize" and ({"--os-only", "--no-elevate", "--result-file"} <= flags or "--audit" in flags)))
+    return bool(flags & {"-h", "--help"} or ro)
 if __name__ == "__main__":
     try:
         if _skip_hostlock(sys.argv): code = main()

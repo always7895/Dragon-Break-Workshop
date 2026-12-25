@@ -530,7 +530,7 @@ def _skse_values(sc, vt):
                 if vis or (filled and (s is None or v != s)):
                     add(tv, k, surface=surf, tag=f" {k}", drift=filled and vis and not tr.is_translation_key(v) and _od(s, tv), unv=filled and _unv_pair(vt, surf, (rel, i), s, v))
             bare = len(out) == shown
-            if filled and rel.endswith((".json", ".ini")):
+            if filled and rel.endswith((".json", ".ini", ".txt")):
                 orig_cs_zh = _orig_prov(sc, rel) if zhtw else None
                 cs_from_en = zhtw and orig_cs_zh is None
                 allow_k = (lambda k, il: not il and k in ("menuName", "top", "left", "right", "bottom")) if surf == "tween_json" else (lambda k, il: not il and (p := tr.skse_ui_pattern(tr._CS_EN if cs_from_en else rel)) is not None and bool(p.search(k)))

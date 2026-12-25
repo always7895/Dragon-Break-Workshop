@@ -49,7 +49,10 @@
   "keyinfo": "(總計 : T, 平均 : A, 最大 : M)"
  },
  "values": {
-  "[npc]'s [ashpile]": "[npc]的[ashpile]"
+  "[npc]'s [ashpile]": "[npc]的[ashpile]",
+  "\" \\((Persuade)\\)$\"": "\" [\\(（](Persuade|說服)[\\)）]$\"",
+  "\" \\((Intimidate)\\)$\"": "\" [\\(（](Intimidate|威脅)[\\)）]$\"",
+  "\" \\((\\d+ gold)\\)$\"": "\" [\\(（](\\d+\\s*(?:gold|金幣))[\\)）]$\""
  },
  "files": {
   "skse/plugins/compareequipmentng_translation.ini": "^(?!(?:notapplicable|.*wrapper.*)$)[^;#=]+$",
@@ -64,8 +67,16 @@
   "skse/plugins/journeyman.ini": "(?-i:^s[A-Z])",
   "skse/plugins/po3_tweaks.ini": "(?-i:^s[A-Z])",
   "skse/plugins/po3_namethoseashpiles.ini": "^name$",
-  "skse/plugins/customskills/dragonborn.json": "^(?:name|description)$",
+  "skse/plugins/customskills/*.json": "^(?:name|description)$",
   "skse/plugins/mcm-unlocked_userdata.json": "^name$",
-  "skse/plugins/swiftpotionng_translation.json": "."
+  "skse/plugins/swiftpotionng_translation.json": ".",
+  "skse/plugins/wheeler/translations.txt": "^[^;#=]+$",
+  "skse/plugins/theosrenderpipeline/lang/zh-tw.ini": "^\"",
+  "skse/plugins/ricochetframework.ini": "(?i:_english$)",
+  "skse/plugins/po3_simpleactivateskse.ini": "^sCustomLockedTag$",
+  "skse/plugins/heliosphansettings.json": "^notification$",
+  "skse/plugins/predictablepersuasion.ini": "(?-i:^s(?:Persuade|Intimidate|Bribe)(?:TopicFormat|TagPlaceholder|TagRegex)$|^s(?:Success|Failure|NoCheck)Text$)",
+  "skse/plugins/prismauisettingsmenu/*.json": "^(?:modName|tab|label|description|title|what|when|where|example)$",
+  "skse/plugins/craftingcategories/*.json": "^(?:section|label)$"
  }
 }

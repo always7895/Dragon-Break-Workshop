@@ -233,7 +233,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             built = subprocess.run([str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
             runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list] if built.returncode == 0 else []
             return built, runs
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=5) as pool:
             outcomes = list(pool.map(_run_fx, enumerate(jobs)))
         for built, runs in outcomes:
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)

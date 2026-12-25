@@ -1,5 +1,5 @@
 """The last gate, "playable from MO2", and `due`: may the service start a go now? Starts nothing."""
-import ctypes, json, os, re, shutil, time
+import contextlib, ctypes, json, os, re, shutil, time
 from pathlib import Path
 import modops_hostlock as lock
 from modops_hostlock import MIN_FREE
@@ -160,7 +160,12 @@ def due(ctx, *, count=True):
     back = (used := sum(r[1] == key and time.time() - r[0] < TRY_FOR_S for r in runs) >= MAX_TRIES) and not result["ready"] and saves.can_fall_back(ctx)
     if used and not back:
         error = str(verify.get("error") or "")
-        if missing and re.search(r"(?i)nexus|下載", error): return say("WAIT", "NEXUS_DOWNLOADS", len(missing))
+        if missing and re.search(r"(?i)nexus|下載", error):
+            with contextlib.suppress(Exception):
+                if (pg := Path(ctx.downloads) / "modops-nexus-click.html").is_file() and f'lang="{words(ctx)["page"]["html"]}"' not in pg.read_text(encoding="utf-8", errors="ignore")[:256]:
+                    import modops_owner_click as oc
+                    oc.write_page_with_state(ctx, oc.pending_nexus_click_entries(pg))
+            return say("WAIT", "NEXUS_DOWNLOADS", len(missing))
         has_zh = bool(re.search("[一-鿿]", error))
         cause = error if (has_zh if words(ctx) is TEXT else bool(error and not has_zh and "\n" not in error)) else next((r["zh"] for r in result["checks"] if not r["ok"]), why)
         return say("WAIT", "TRIES_USED", cause)
@@ -173,6 +178,6 @@ def due(ctx, *, count=True):
     return say("RUN", why)
 def run_due(make_context):
     try: answer = due(make_context())
-    except Exception as exc: answer = {"action": "WAIT", "reason": "CHECK_ERROR", "zh": TEXT["due"]["CHECK_ERROR"].format(type(exc).__name__)}
+    except Exception as exc: answer = {"action": "WAIT", "reason": "CHECK_ERROR", "zh": __import__("modops_shared").say("due", "CHECK_ERROR", type(exc).__name__)}
     print(json.dumps(answer, ensure_ascii=False))
     return 0

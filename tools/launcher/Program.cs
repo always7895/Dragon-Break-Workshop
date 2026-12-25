@@ -22,9 +22,9 @@ namespace DragonBreak { internal static class Program {
                 if (only == "--service-self-test") return ServiceSelfTest.Run();
                 if (args[0] == "--service-fake-child") return ServiceSelfTest.FakeChild(args);
             }
-            // --render <folder> [96|144|192]: every page and state as a picture, without a window.
-            if ((args.Length == 2 || args.Length == 3) && args[0] == "--render") {
-                try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); PreviewCapture.Save(args[1], args.Length == 3 ? args[2] : null); Console.WriteLine("RENDERED " + args[1]); return 0; }
+            // --render <folder> [96|144|192] [shot]: every page and state as a picture, without a window.
+            if (args.Length >= 2 && args.Length <= 4 && args[0] == "--render") {
+                try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); PreviewCapture.Save(args[1], args.Length >= 3 ? args[2] : null, args.Length == 4 ? args[3] : null); Console.WriteLine("RENDERED " + args[1]); return 0; }
                 catch (Exception ex) { Console.Error.WriteLine("RENDER FAILED " + ex); return 1; } }
             if (Array.Exists(args, a => a != "--service" && a != "--open" && a != "--restarted" && a != "--install-service")) return 2;
             Func<string, bool> has = name => Array.IndexOf(args, name) >= 0;
@@ -230,7 +230,13 @@ namespace DragonBreak { internal static class Program {
                 Action<double> wait = s => now = now.AddSeconds(s); form.Key(Keys.Enter, false); wait(.3); form.Key(Keys.Enter, false); wait(5); for (int i = 0; i < 40; i++) form.Key(Keys.Enter, true); Check(!shot.Run.Stopped, "a held Enter and a double press do not stop a run");
                 form.Key(Keys.Enter, false); Check(shot.Run.Stopped, "a second press does"); PreviewCapture.Pose(form, shots.Find(s => s.Name == "set")); Word mods = form.Words.Find(w => w.Note == "noteMods"); using (var b = new Bitmap(form.Width, form.Height)) form.DrawToBitmap(b, new Rectangle(Point.Empty, form.Size));
                 foreach (int x in new[] { 5, mods.Width / 2, (mods.Arrow + mods.Width) / 2 }) mods.ClickAt(x); form.Key(Keys.Enter, false); mods.ClickAt(mods.Arrow); Check(form.Settings.Mods == 0, "a click on the value, and left of the first position, change nothing");
-                mods.ClickAt(mods.Width - 3); form.Key(Keys.Right, true); form.Key(Keys.Right, false); Check(form.Settings.Mods == 1000, "one step, no wrap at the end"); form.Key(Keys.Left, false); Check(form.Settings.Mods == 0, "back to automatic"); } }
+                mods.ClickAt(mods.Width - 3); form.Key(Keys.Right, true); form.Key(Keys.Right, false); Check(form.Settings.Mods == 1000, "one step, no wrap at the end"); form.Key(Keys.Left, false); Check(form.Settings.Mods == 0, "back to automatic");
+                form.Words[2].ClickAt(10); Check(form.Settings.Language == "en" && ((Word)form.ActiveControl).Note == "noteMods" && form.Words[2].AccessibleName == "ZH 繁體中文", "switch on set preserves row");
+                PreviewCapture.Pose(form, shots.Find(s => s.Name == "ready")); form.Words[2].ClickAt(10); Check(form.Settings.Language == "zh" && form.Words[3].AccessibleName == "檢查更新", "switch on main");
+                PreviewCapture.Pose(form, shots.Find(s => s.Name == "add"));
+                foreach (Control c in form.Controls) if (c is TextBox) ((TextBox)c).Text = "SkyUI";
+                form.Words[2].ClickAt(10);
+                Check(form.Settings.Language == "en" && form.ActiveControl is TextBox && ((TextBox)form.ActiveControl).Text == "SkyUI", "switch on add preserves field"); } }
         // Every page and state: named elements inside the window, no two on top of each other, contrast at least 4.5 to 1.
         private static void TestPages() {
             var time = Stopwatch.StartNew(); using (var form = new LauncherForm(ServiceOptions.AppRoot, new Runner(ServiceOptions.AppRoot), false, new LauncherSettings())) Console.Write("picture after " + time.ElapsedMilliseconds + " ms, ");

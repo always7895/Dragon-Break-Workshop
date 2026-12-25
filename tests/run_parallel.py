@@ -22,16 +22,18 @@ SKIPPED_RE = re.compile(r"^(?:OK|FAILED)\b[^\n]*\bskipped=(\d+)", re.M)
 DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 120 * 1024
 SHARD_SIZE = 8
-SHARD_MAX_CHUNKS = 4
-BATCH_GROUPS = 24
-SERIAL_MODULES = frozenset(("test_f10_clean_profile",))
+SHARD_MAX_CHUNKS = 8
+BATCH_GROUPS = 20
+SERIAL_MODULES = frozenset()
 UNSHARDABLE_MODULES = frozenset((
     "test_smoke_models", "test_p8_v1_vision_route", "test_smoke_xedit_go",
     "test_loot_timeout", "test_property_invariants",
 ))
 SHARD_HEAVY = frozenset((
     "test_smoke_install", "test_smoke_worldqa", "test_smoke_model_translate",
-    "test_smoke_translate", "test_cht_v140_engine",
+    "test_smoke_translate", "test_cht_v140_engine", "test_formal_invariants_proofs",
+    "test_u1_master_pipeline_gates", "test_w20_go", "test_property_bug_regressions",
+    "test_counterexamples_invariants",
 ))
 CRITICAL_MODULES = frozenset((
     "test_smoke_service", "test_smoke_models_zero_dependency", "test_smoke_models",
@@ -43,6 +45,7 @@ WAIT_BOUND = frozenset((
     "test_smoke_service", "test_f14_native_session_expiry", "test_smoke_models_zero_dependency",
     "test_smoke_models", "test_action_qa", "test_qa_coc_fork",
     "test_smoke_grass", "test_rc20_lease_prune_guards",
+    "test_smoke_launcher", "test_f6_kill_resume", "test_w20_release", "test_f10_clean_profile",
 ))
 STANDALONE_STAGGER = {"test_m2_bootstrap_hw": 33_000_000, "test_release_pipeline": 25_000_000}
 # measured standalone milliseconds; unlisted modules use max(250, size // 12)
@@ -314,19 +317,9 @@ def main(argv=None):
                 continue
             for idx, targets in enumerate(shards):
                 label = f"{mod}#{idx}" if len(shards) > 1 else mod
-                # LPT scheduling: the wait lane is its own pool, so it orders by cost alone; elsewhere critical and heavy/sharded modules start first.
-                if mod in WAIT_BOUND:
-                    weight = 60_000_000 + cost
-                elif mod in CRITICAL_MODULES:
-                    weight = 50_000_000 + cost
-                elif mod in SHARD_HEAVY or len(shards) > 1:
-                    weight = 40_000_000 + cost
-                elif mod in STANDALONE_STAGGER:
-                    weight = STANDALONE_STAGGER[mod] + cost
-                elif mod in UNSHARDABLE_MODULES:
-                    weight = 20_000_000 + cost
-                else:
-                    weight = cost
+                # True LPT scheduling: order every task by estimated duration descending (no tier inversion).
+                est = (cost // len(shards) + 600) if len(shards) > 1 else cost
+                weight = (60_000_000 + est) if mod in WAIT_BOUND else est
                 tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout, pycache_dir)))
         warm = prewarm.result()
         found = pool.submit(_discovered, tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
@@ -340,7 +333,7 @@ def main(argv=None):
                 b[1].append(mod)
             for idx, (b_wt, mods_grp) in enumerate(buckets):
                 if mods_grp:
-                    tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
+                    tasks.append((b_wt + 600, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
         tasks.sort(key=lambda item: (-item[0], item[1][1]))
         for mod in modules:
             if mod in SERIAL_MODULES:
