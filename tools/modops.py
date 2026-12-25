@@ -1885,9 +1885,10 @@ def repair_active_masters(ctx: Context):
     names = [x.strip().lstrip("*") for x in (_lines(loadorder) if loadorder.is_file() else []) if x.strip() and not x.startswith("#")]
     seen_names = {n.casefold() for n in names}
     names += [x.lstrip("*") for x in lines if x and not x.startswith("#") and x.lstrip("*").casefold() not in seen_names]
-    positions, protected = {n.casefold(): i for i, n in enumerate(names)}, {n.casefold() for n in BASE_MASTERS}
+    eff = conflicts.effective_load_order(names, visible, implicit=implicit_game_plugins(ctx))
+    positions, protected = {n.casefold(): i for i, n in enumerate(eff)}, {n.casefold() for n in BASE_MASTERS}
     listed = {l.lstrip("*").strip().casefold() for l in lines if _is_row(l)}
-    implicit, deactivated = ({n.casefold() for n in implicit_game_plugins(ctx)} & visible.keys()) - listed, []
+    implicit, deactivated = ({n.casefold() for n in implicit_game_plugins(ctx)} & visible.keys()), []
     while True:
         active, found = {l[1:].strip().casefold() for l in lines if l.startswith("*")} | implicit, []
         for idx, line in enumerate(lines):
@@ -2102,7 +2103,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     existing = {p.name.casefold(): p for p in mods_dir.iterdir()} if mods_dir.is_dir() else {}
     reserved, shown = set(_separator_inputs(ctx, entries)) | {n.casefold() for n in available}, [*available, *more]
     themes, turns, used, lines, off_mods = {n: theme(row_of(n)) for n in shown}, Counter(), set(), [], disabled | set(more)
-    rules = [(e["name"], n) for e in entries for k in ("after", "before", "requires", "patch_for", "dependencies") for n in e.get(k) or ()]
+    rules = [(e["name"], n) for e in entries for k in ("after", "before", "requires", "patch_for", "dependencies") for n in ([e.get(k)] if isinstance(e.get(k), str) else (e.get(k) or ()))]
     for place, names in group_mods(mods_dir, shown, off_mods, themes, rules):  # MO2 shows the lowest priority first
         folder, turns[place] = _separator_folder(ctx, place, reserved | used, turns[place] + 1)
         used.add(folder.name.casefold())
@@ -3198,7 +3199,7 @@ def generate_conflict_patch(ctx, entries=None):
     with inherited_temp_dir(ctx.mo2, ".modops-cpatch-") as temp:
         for name, data, info in data_parts:
             (staged := Path(temp) / name).write_bytes(data)
-            cp.validate_plugin(staged, info, order, visible, owner_type)
+            cp.validate_plugin(staged, info, order, visible, owner_type, meta=result["analysis"]["meta"])
         if output.is_dir(): _rmtree(output)
         output.mkdir(parents=True)
         for name, _d, _i in data_parts: shutil.copy2(Path(temp) / name, output / name)
@@ -4257,7 +4258,9 @@ def go_plan(go):
     import modops_models
     print(modops_models.go_status_line(ctx.profile_dir))
     due = _json_dict(ctx.profile_dir / "modops-due.json")
-    if due.get("run") == "WEEKLY_CHECK" and due.get("checked", 0) > (_json_dict(ctx.profile_dir / "modops-done.json").get("go_started") or 0):  # updates whose files are here or need no click; the rest goes to the download page
+    weekly_due = due.get("run") == "WEEKLY_CHECK" and due.get("checked", 0) > (_json_dict(ctx.profile_dir / "modops-done.json").get("go_started") or 0)
+    if not ctx.acquire_only and not weekly_due and (fast_code := go_decide(go)) is not None: return fast_code
+    if weekly_due:  # updates whose files are here or need no click; the rest goes to the download page
         try: run_update(argparse.Namespace(**{**vars(args), "apply": True, "wait_seconds": 0, "weekly": True}))
         except (ModopsError, OSError, ValueError) as exc: print(f"[update] 每週更新檢查沒有完成（{_err(exc)}），沿用目前的版本")
         go.entries = read_catalogue(ctx)
@@ -4265,6 +4268,7 @@ def go_plan(go):
     go_compat_patches(ctx, go.entries)
     go_renewal(ctx)
     from modops_requirements import curated_only
+    before_names = [e.get("name") for e in go.entries]
     try:
         from modops_requirements import audit as requirements_audit, print_summary
         go.entries, go.requirements = requirements_audit(ctx)
@@ -4555,7 +4559,7 @@ def go_grass(go):
     try: inputs = modops_ngio.fingerprint(ctx)
     except Exception: inputs = ""
     result = autogen.grass_after_verify(ctx, load_json(ctx.catalogue).get("scale", {}), autogen.default_hooks(ctx), grass_precache=build, fingerprint=inputs)
-    try: grass = {} if unsafe else build(ctx, execute=False)
+    try: grass = {} if unsafe else ({"status": result["cache"]} if result.get("status") == "CURRENT" and result.get("cache") else build(ctx, execute=False))
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc: grass = {"status": "SKIPPED", "reason": str(exc)}
     if unsafe: raise unsafe[0]
     grass.update(runtime_evidence="UNVERIFIED", policy=grass_apply_policy(ctx, grass), **({"build": result} if result.get("status") not in ("CURRENT", "DISABLED") else {}))

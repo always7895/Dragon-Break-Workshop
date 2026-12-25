@@ -619,7 +619,8 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
     pbr_base = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
     pbr_spec = {n for n in on if not pbr_base.search(n) and (re.search(r"(?i)\b(?:true\s*pbr|pbr(?:ed)?)\b", n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
     for base in (n for n in on if pbr_base.search(n)): above[base].update(m for m in pbr_spec if at[base] < at[m])
-    for a, b in (sorted(pair, key=at.__getitem__) for pair in rules if pair[0] != pair[1] and set(pair) <= used): above[a].add(b)
+    by_cf = {n.casefold(): n for n in on}
+    for a, b in (sorted((by_cf[p[0].casefold()], by_cf[p[1].casefold()]), key=at.__getitem__) for p in rules if isinstance(p[0], str) and isinstance(p[1], str) and p[0].casefold() != p[1].casefold() and {p[0].casefold(), p[1].casefold()} <= by_cf.keys()): above[a].add(b)
     order = {n: [*LABELS["themes"][t]["kinds"]].index(k) if k else -1 for n, (t, k) in places.items()}
     for t, block in _blocks(low, above, {n: p[0] for n, p in places.items()}):
         rows.append(((t, ""), []))

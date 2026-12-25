@@ -1,0 +1,148 @@
+"""Property-based tests for W22 bug fixes, overwrite-first sorting, and formal invariants."""
+import os, random, struct, sys, tempfile, unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401
+import modops_autodebug as ad, modops_fastpath as fp, modops_loggates as lg, modops_mcm as mcm
+import modops_rules as rules, modops_sort as ms, modops_sources as sources, modops_stability as st
+
+
+def _put(path, data=b""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+    return path
+
+
+class PropertyW22Invariants(unittest.TestCase):
+    def test_prop_group_mods_preserves_overwrite_order_under_random_themes(self):
+        rng = random.Random(20261225)
+        with tempfile.TemporaryDirectory() as td:
+            mods_dir = Path(td) / "mods"
+            for trial in range(25):
+                sub = mods_dir / f"t{trial}"
+                names = [f"Mod_{i}" for i in range(8)] + [
+                    "Tomato's Solitude PBR",
+                    "Static Mesh Improvement Mod - SMIM PBR 2.1",
+                    "Vanilla PBR AIO 1.33.1",
+                    ms.SOURCES,
+                    ms.REPAIR_MOD,
+                ]
+                for n in names:
+                    (sub / n).mkdir(parents=True, exist_ok=True)
+                shared = {}
+                for i in range(8):
+                    for k in range(rng.randint(1, 3)):
+                        rel = f"meshes/f{rng.randint(0, 4)}.nif"
+                        _put(sub / names[i] / rel, f"{trial}-{i}-{k}")
+                        shared.setdefault(rel, []).append(names[i])
+                # high_first respects PBR baseline below specialized PBR and SOURCES/REPAIR_MOD at bottom
+                mid = names[:8]
+                rng.shuffle(mid)
+                hi = ["Tomato's Solitude PBR", *mid, "Static Mesh Improvement Mod - SMIM PBR 2.1", "Vanilla PBR AIO 1.33.1", ms.SOURCES, ms.REPAIR_MOD]
+                places = {n: (rng.randint(1, 10), "") for n in hi}
+                # Include case-mismatched rules (CE-1)
+                c_rules = [(mid[0].lower(), mid[1].upper())] if len(mid) >= 2 else []
+                grouped = [m for _, grp in ms.group_mods(sub, hi, set(), places, c_rules) for m in grp]
+                pos = {m: idx for idx, m in enumerate(grouped)}  # lowest priority first
+                # Every shared file must keep the exact same highest-priority winner as hi
+                for rel, providers in shared.items():
+                    expected_winner = min(providers, key=hi.index)
+                    actual_winner = max(providers, key=pos.__getitem__)
+                    self.assertEqual(expected_winner, actual_winner, (trial, rel))
+                # Case-insensitive rule order must be preserved
+                if c_rules:
+                    a, b = mid[0], mid[1]
+                    self.assertEqual(hi.index(a) < hi.index(b), pos[a] > pos[b], trial)
+                # Specialized PBR always above baseline PBR
+                self.assertGreater(pos["Tomato's Solitude PBR"], pos["Static Mesh Improvement Mod - SMIM PBR 2.1"])
+                self.assertGreater(pos["Tomato's Solitude PBR"], pos["Vanilla PBR AIO 1.33.1"])
+                # Bottom-pinned mods stay below every regular mod
+                for regular in mid:
+                    self.assertLess(pos[ms.SOURCES], pos[regular])
+                    self.assertLess(pos[ms.REPAIR_MOD], pos[regular])
+
+    def test_prop_install_digests_invariant_to_input_dict_permutation(self):
+        rng = random.Random(42)
+        base_items = [(f"mods/M{i}/meshes/a{j}.nif", f"{i * 100 + j}:1000") for i in range(6) for j in range(5)]
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "prof"
+            _put(prof / "modlist.txt", "+M0\n+M1\n")
+            ctx = SimpleNamespace(profile_dir=prof)
+            ref = None
+            for _ in range(20):
+                shuffled = list(base_items)
+                rng.shuffle(shuffled)
+                with mock.patch.object(rules, "inputs", return_value=dict(shuffled)):
+                    got = fp.install_digests(ctx)
+                if ref is None:
+                    ref = got
+                else:
+                    self.assertEqual(ref, got)
+
+    def test_prop_trp_dlssg_and_preset_id_and_minidump_and_graphql_bound(self):
+        rng = random.Random(99)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(ini=root / "ini")
+            for n in range(0, 10):
+                _put(ctx.ini / "SKSE/TheosRenderPipeline.log", f"TheosRenderPipeline v0-8-1-0\nruntime DLSS-G state status=0 actuallyPresented={n} maxGenerated=5\n")
+                self.assertEqual(n >= 2, lg.frame_generation_enabled(ctx, 0), n)
+            for good in ("trade & barter", "Precision", "MCM_Helper 1.6-3", "A & B - C.1"):
+                self.assertIsNotNone(mcm.PRESET_ID.fullmatch(good), good)
+            for bad in ("../evil", "a/b", "a\\b", "x;y", "x:y"):
+                self.assertIsNone(mcm.PRESET_ID.fullmatch(bad), bad)
+            for sz in (0, 1, 4, 15, 31):
+                p = _put(root / f"d{sz}.dmp", bytes(rng.getrandbits(8) for _ in range(sz)))
+                with self.assertRaises(ad.DumpError):
+                    ad.read_minidump(p)
+            # GraphQL batch complexity guard: _batch_mod_contents must batch at <= 20 pairs per call
+            calls = []
+            pairs = [(i, 1000 + i) for i in range(45)]
+            sources._batch_mod_contents(pairs, query_fn=lambda q, _: (calls.append(q), {})[1], contents_fn=None, calls=[0], cap=10, sample=40)
+            self.assertGreaterEqual(len(calls), 3)
+            for q in calls:
+                self.assertLessEqual(q.count(":modFileContents("), 40)  # <= 20 pairs * 2 aliases = 40 -> complexity <= 6000 <= 10000
+
+    def test_prop_named_bsa_order_tracked(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", game=root / "game", profile_dir=root / "mo2/profiles/P", catalogue=root / "c.json", dry=True)
+            for d in (ctx.game / "Data", ctx.profile_dir, ctx.mo2 / "overwrite"):
+                d.mkdir(parents=True)
+            _put(ctx.catalogue, "{}")
+            tes4 = b"TES4" + struct.pack("<IIIIHH", 16, 0, 0, 0, 44, 0) + b"HEDR" + struct.pack("<HfII", 12, 1.71, 0, 0x800)
+            _put(ctx.mo2 / "mods/A/A.esp", tes4)
+            _put(ctx.mo2 / "mods/A/A - Meshes.bsa", b"not-a-bsa")
+            _put(ctx.mo2 / "mods/B/B.esp", tes4)
+            _put(ctx.mo2 / "mods/B/B - Meshes.bsa", b"not-a-bsa")
+            _put(ctx.profile_dir / "modlist.txt", "+A\n+B\n")
+            _put(ctx.profile_dir / "plugins.txt", "*A.esp\n*B.esp\n")
+            r1 = rules.inputs(ctx, "pgpatcher")
+            # Reversing plugin order must change ~archive order for A - Meshes.bsa / B - Meshes.bsa (CE-6)
+            _put(ctx.profile_dir / "plugins.txt", "*B.esp\n*A.esp\n")
+            r2 = rules.inputs(ctx, "pgpatcher")
+            self.assertNotEqual(r1["~archive order"], r2["~archive order"])
+
+    def test_prop_ssedisplaytweaks_utf8_and_utf16_bom_stripped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", game=root / "game", profile_dir=root / "mo2/profiles/P", profile="P", ini=root / "ini", catalogue=root / "c.json", backup=root / "bak", lang="zh")
+            for d in (ctx.game / "Data", ctx.profile_dir, ctx.mo2 / "overwrite", ctx.ini):
+                d.mkdir(parents=True)
+            _put(ctx.profile_dir / "modlist.txt", "+Base\n+Custom\n")
+            _put(ctx.profile_dir / "plugins.txt", "")
+            _put(ctx.mo2 / "mods/Base/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n")
+            base_ini = _put(ctx.mo2 / "mods/Base/SKSE/Plugins/SSEDisplayTweaks.ini", b"\xef\xbb\xbf[Main]\nLogLevel = info\n[Render]\nFullscreen = true\n")
+            custom_ini = _put(ctx.mo2 / "mods/Custom/SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "[Render]\nFramerateLimit = 60\n".encode("utf-16"))
+            hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": True, "gpu": "NVIDIA GeForce RTX 5090"}
+            st.tune(ctx, hardware=hw)
+            for p in (base_ini, custom_ini):
+                raw = p.read_bytes()
+                self.assertFalse(raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")), p.name)
+                self.assertIn("[Render]", raw.decode("utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

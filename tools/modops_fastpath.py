@@ -17,7 +17,7 @@ def _safe_file(path):
 def install_digests(ctx):
     """Digest of every winning file, root file and profile list per folder, so a mismatch can name the place."""
     groups = {}
-    for name, value in {n: v for n, v in modops_rules.inputs(ctx, "install").items() if not LISTS.fullmatch(n)}.items(): groups.setdefault("install/" + "/".join(name.split("/")[:3]), []).append([name, value])
+    for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items() if not LISTS.fullmatch(n)): groups.setdefault("install/" + "/".join(name.split("/")[:3]), []).append([name, value])
     return {**{k: modops_rules.digest(v) for k, v in groups.items()}, "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir))}
 def manifest(ctx, entries):
     metadata, files = watched(ctx, entries)
