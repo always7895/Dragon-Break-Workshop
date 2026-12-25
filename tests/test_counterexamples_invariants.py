@@ -339,7 +339,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
                 os.fsync(bad_fd)
             self.assertEqual(errno.EBADF, ctx.exception.errno)
 
-SIZE_CAPS = {"tools": (739683, 3438), "tests": (1043841, 5465)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
+SIZE_CAPS = {"tools": (741020, 3447), "tests": (1044610, 5467)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""

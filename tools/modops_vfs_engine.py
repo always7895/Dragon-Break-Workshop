@@ -2267,6 +2267,53 @@ def collect_save_plugins(ctx, *, all_profiles=False):
         with suppress(OSError): write_json(cache_path, {"schema": SAVE_CACHE_SCHEMA, "entries": latest}, indent=2, sort_keys=False)
     return plugins, unknown, reports
 LEAN_SCHEMA = "modops.lean.v1"
+_META_FILES = {"meta.ini", "readme.txt", "readme.md", "changelog.txt", "license.txt"}
+_UNSAFE_SHADOW_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2", ".dll", ".exe", ".ini", ".toml", ".json", ".cfg", ".yaml", ".yml", ".hkx", ".pex", ".psc")
+def os_backup_victims(ctx):
+    """Empty os-optimize-backup-*.json files plus older non-empty ones beyond the newest 2."""
+    out = []
+    for folder in (*_attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), []), ctx.backup):
+        if not folder.is_dir(): continue
+        files = _newest((p for p in folder.glob("os-optimize-backup-*.json") if p.is_file() and not is_link(p)), lambda p: (_mtime(p), p.name))
+        non_empty = [p for p in files if isinstance((d := read_json_or(p, {})), dict) and d.get("steps")]
+        keep = set(non_empty[:2])
+        out += [(p, folder) for p in files if p not in keep]
+    return out
+def retired_owned_mod_victims(ctx, entries):
+    """Toolkit-owned (.modops-install.json) mod folders explicitly disabled in catalogue and inactive across all profiles."""
+    if not getattr(ctx, "catalogue", None) or not Path(ctx.catalogue).is_file(): return []
+    raw = read_json_or(ctx.catalogue, {})
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list): return []
+    active_cat = {e["name"].casefold() for e in (entries or ()) if isinstance(e, dict) and e.get("name")}
+    active_prof = set()
+    for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
+        with suppress(OSError): active_prof.update(ln[1:].strip().casefold() for ln in p.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if ln.startswith("+"))
+    switched = _attempt(lambda: __import__("modops_saves").switched_off(ctx), set())
+    disabled = {e["name"].casefold() for e in raw["entries"] if isinstance(e, dict) and isinstance(e.get("name"), str) and e.get("enabled", True) is False and e.get("keep_installed") is not True}
+    mods = ctx.mo2 / "mods"
+    return [f for f in _attempt(lambda: sorted(mods.iterdir()), []) if f.is_dir() and not is_link(f) and (k := f.name.casefold()) in disabled and k not in active_cat and k not in active_prof and k not in switched and (f / ".modops-install.json").is_file()]
+def shadowed_mod_victims(ctx, entries):
+    """Toolkit-owned pure-asset active mods whose every Data file is 100% overwritten by higher-priority non-generated active mods."""
+    if not entries or not (ctx.profile_dir / "modlist.txt").is_file(): return []
+    by_name = {e["name"].casefold(): e for e in entries if isinstance(e, dict) and e.get("name")}
+    depended = {r.casefold() for e in entries if isinstance(e, dict) for k in ("requires", "patch_for") for r in (e.get(k) if isinstance(e.get(k), list) else ([e[k]] if isinstance(e.get(k), str) else ()))}
+    ordered, mods, seen, victims = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods", set(), []
+    for name in reversed(ordered):
+        folder, entry, low = mods / name, by_name.get(name.casefold()), name.casefold()
+        if not folder.is_dir() or is_link(folder): continue
+        if (entry and entry.get("kind") in ("generated", "tool")) or name.startswith("ModOps - ") or low.endswith((" output", "_output", " cache")) or any((folder / r).is_file() for r in GENERATOR_RECEIPTS): continue
+        rels, safe = [], True
+        for p in folder.rglob("*"):
+            if not p.is_file(): continue
+            rel = p.relative_to(folder).as_posix().casefold()
+            if rel.startswith((".modops-", "fomod/", "docs/")) or rel in _META_FILES: continue
+            if rel.endswith(_UNSAFE_SHADOW_EXT): safe = False
+            rels.append(rel)
+        if safe and rels and entry and low not in depended and (folder / ".modops-install.json").is_file() and all(r in seen for r in rels):
+            victims.append(folder)
+        else:
+            seen.update(rels)
+    return victims
 def work_victims(ctx, now):
     """[(path, its folder)]: second copies and old builds nobody reads again. The output of every finished tool is a mod; a tool starts from nothing the next time."""
     auto, rows = ctx.mo2 / "modops" / "autogen", []
@@ -2282,6 +2329,8 @@ def work_victims(ctx, now):
     if unpacked := _attempt(lambda: list(cache.glob("*.decomp")), []):
         archives = {p.name.casefold() for root in (*(ctx.mo2 / "mods").glob("*"), *([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else [])) if root.is_dir() for p in root.glob("*.bsa")}
         rows += [(p, cache) for p in unpacked if archives and p.name.casefold().removesuffix(".decomp") not in archives]
+    for folder in (ctx.profile_dir, ctx.mo2 / "modops"):
+        if folder.is_dir(): rows += [(p, folder) for p in folder.iterdir() if p.is_file() and not is_link(p) and p.name.casefold().endswith((".tmp", ".dbw-tmp")) and now - _mtime(p) > 86400]
     return rows
 def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, protect=(), entries=None):
     dry = bool(ctx.dry) if dry is None else dry
@@ -2310,7 +2359,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
             try: os.listdir(stale)
             except OSError as exc: state.failed.append({"path": str(stale), "rule": "models_temp", "error": type(exc).__name__})
             else: drop(temp_victims(stale, stamp), stale, "models_temp")
-    for path, root in work_victims(ctx, stamp): drop([path], root, "work_copy")
+    for path, root in (*work_victims(ctx, stamp), *os_backup_victims(ctx)): drop([path], root, "os_backup" if path.name.startswith("os-optimize-backup-") else "work_copy")
     try:
         import modops_overwrite
         cleaned = modops_overwrite.cleanup(ctx, dry_run=dry, now=stamp)
@@ -2325,6 +2374,20 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         keep_all = set(keep_names) | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), "modops - cht lstring repair", "modops - face forward", "modops - conflict patch"}
         if cfg := _modops()._configured_grass_output(ctx): keep_all.add(cfg.casefold())
         drop([p for p in empty_mod_victims(ctx, keep_all) if not p.name.endswith("_separator")], ctx.mo2 / "mods", "empty_mod")
+        retired = retired_owned_mod_victims(ctx, entries)
+        drop(retired, ctx.mo2 / "mods", "retired_mod")
+        shadowed = shadowed_mod_victims(ctx, entries)
+        drop(shadowed, ctx.mo2 / "mods", "shadowed_mod")
+        if not dry and (gone := [p.name for p in (*retired, *shadowed) if not p.exists()]):
+            with suppress(OSError): _modops().drop_modlist_entries(ctx, gone)
+            if (shad_keys := {p.name.casefold() for p in shadowed if not p.exists()}) and getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() and Path(ctx.catalogue).resolve() != (_modops().ROOT / "config" / "modlist-catalog.json").resolve():
+                with suppress(OSError, ValueError):
+                    raw = read_json(ctx.catalogue)
+                    for row in raw.get("entries", ()):
+                        if isinstance(row, dict) and str(row.get("name", "")).casefold() in shad_keys:
+                            row["enabled"], row["exclude_reason"] = False, "100% shadowed in VFS"
+                            row.pop("tier", None)
+                    _modops().write_catalogue(ctx.catalogue, raw)
     unknown = []
     if entries is not None and ctx.downloads.is_dir():
         m = _modops()

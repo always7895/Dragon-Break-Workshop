@@ -143,6 +143,66 @@ class PropertyW22Invariants(unittest.TestCase):
                 self.assertFalse(raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")), p.name)
                 self.assertIn("[Render]", raw.decode("utf-8"))
 
+    def test_prop_lean_auto_prune_preserves_vfs_and_protects_generators(self):
+        import json, modops_lean as lean
+        rng = random.Random(20261225)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(mo2=root / "mo2", game=root / "game", profile_dir=root / "mo2/profiles/P", backup=root / "bak", downloads=root / "dl", tools=root / "tools", catalogue=root / "cat.json", dry=False, local_settings={})
+            for d in (ctx.game / "Data", ctx.profile_dir, ctx.mo2 / "mods", ctx.mo2 / "overwrite", ctx.backup, ctx.downloads, ctx.tools):
+                d.mkdir(parents=True)
+            # 1. OS backups: 3 empty + 3 non-empty -> keeps only newest 2 non-empty
+            for i in range(3): _put(ctx.profile_dir / f"os-optimize-backup-2026010{i}-000000.json", '{"schema":"modops.os-optimize-backup.v1","steps":[]}')
+            for i in range(3, 6): _put(ctx.profile_dir / f"os-optimize-backup-2026010{i}-000000.json", '{"schema":"modops.os-optimize-backup.v1","steps":[{"name":"s"}]}')
+            # 2. Retired owned vs unowned disabled mod
+            _put(ctx.mo2 / "mods/RetiredOwned/.modops-install.json", '{"ok":true}')
+            _put(ctx.mo2 / "mods/RetiredOwned/textures/x.dds", b"dead")
+            _put(ctx.mo2 / "mods/UserUnowned/textures/u.dds", b"keep")
+            # 3. Generator output shadows SourceForGen (MUST NOT prune SourceForGen!)
+            _put(ctx.mo2 / "mods/PGPatcher Output/.modops-generate.json", '{"ok":true}')
+            _put(ctx.mo2 / "mods/PGPatcher Output/meshes/gen.nif", b"patched")
+            _put(ctx.mo2 / "mods/SourceForGen/.modops-install.json", '{"ok":true}')
+            _put(ctx.mo2 / "mods/SourceForGen/meshes/gen.nif", b"orig")
+            # 4. Real source mod Winner shadows ShadowedAsset (100% pure asset -> MUST prune) & ShadowedWithEsp (has esp -> MUST keep)
+            pool = [f"textures/t{i}.dds" for i in range(6)]
+            _put(ctx.mo2 / "mods/Winner/.modops-install.json", '{"ok":true}')
+            for rel in pool: _put(ctx.mo2 / "mods/Winner" / rel, f"win-{rel}".encode())
+            _put(ctx.mo2 / "mods/ShadowedAsset/.modops-install.json", '{"ok":true}')
+            for rel in rng.sample(pool, 4): _put(ctx.mo2 / "mods/ShadowedAsset" / rel, b"loser")
+            _put(ctx.mo2 / "mods/ShadowedWithEsp/.modops-install.json", '{"ok":true}')
+            _put(ctx.mo2 / "mods/ShadowedWithEsp" / pool[0], b"loser")
+            _put(ctx.mo2 / "mods/ShadowedWithEsp/keep.esp", b"TES4")
+            entries = [
+                {"name": "PGPatcher Output", "kind": "generated", "enabled": True},
+                {"name": "Winner", "kind": "nexus", "enabled": True},
+                {"name": "SourceForGen", "kind": "nexus", "enabled": True},
+                {"name": "ShadowedAsset", "kind": "nexus", "enabled": True},
+                {"name": "ShadowedWithEsp", "kind": "nexus", "enabled": True},
+                {"name": "RetiredOwned", "kind": "nexus", "enabled": False},
+                {"name": "UserUnowned", "kind": "nexus", "enabled": False},
+            ]
+            _put(ctx.catalogue, json.dumps({"entries": entries}))
+            _put(ctx.profile_dir / "modlist.txt", "+PGPatcher Output\n+Winner\n+SourceForGen\n+ShadowedAsset\n+ShadowedWithEsp\n-RetiredOwned\n-UserUnowned\n")
+            def vfs_snapshot():
+                out = {}
+                for ln in reversed((ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()):
+                    if not ln.startswith("+"): continue
+                    base = ctx.mo2 / "mods" / ln[1:]
+                    if not base.is_dir(): continue
+                    for p in base.rglob("*"):
+                        if p.is_file() and not p.name.startswith(".modops-"): out[p.relative_to(base).as_posix().casefold()] = p.read_bytes()
+                return out
+            before = vfs_snapshot()
+            lean.run(ctx, dry=False, runner_dir=None, temp_dir=root / "tmp", entries=[e for e in entries if e["enabled"]])
+            self.assertEqual(before, vfs_snapshot())
+            self.assertFalse((ctx.mo2 / "mods/ShadowedAsset").exists())
+            self.assertFalse((ctx.mo2 / "mods/RetiredOwned").exists())
+            self.assertTrue((ctx.mo2 / "mods/SourceForGen").exists())
+            self.assertTrue((ctx.mo2 / "mods/ShadowedWithEsp").exists())
+            self.assertTrue((ctx.mo2 / "mods/UserUnowned").exists())
+            kept_os = sorted(p.name for p in ctx.profile_dir.glob("os-optimize-backup-*.json"))
+            self.assertEqual(["os-optimize-backup-20260104-000000.json", "os-optimize-backup-20260105-000000.json"], kept_os)
+
 
 if __name__ == "__main__":
     unittest.main()
