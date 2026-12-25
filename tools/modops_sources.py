@@ -167,9 +167,9 @@ def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, c
     if calls is not None: calls[0] += 1
     nodes = ((query_fn("query { " + _mods_frag(category, term, count, offset) + " }", {}) or {}).get("mods") or {}).get("nodes") or []
     return (lambda ns: ns if raw else _published(ns))(nodes if isinstance(nodes, list) else [])
-def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None):
-    """One call per key through single, else 35 aliased GraphQL fragments per call, up to the call cap."""
-    out, step = (sink if sink is not None else {}), 1 if single is not None else 35
+def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None, step=35):
+    """One call per key through single, else `step` aliased GraphQL fragments per call, up to the call cap."""
+    out, step = (sink if sink is not None else {}), 1 if single is not None else step
     for i in range(0, len(keys), step):
         if calls[0] >= cap: break
         calls[0], chunk = calls[0] + 1, keys[i:i + step]
@@ -186,7 +186,7 @@ _ORS = '[{op:OR,fileExtensionExact:[{value:".esp"},{value:".esm"},{value:".esl"}
 def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap, sink=None, sample=0):  # None: unknown; sample: other files too
     frag = lambda j, p: f'a{j}:modFileContents(filter:{{fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}]}},count:{sample or 1}){{totalCount nodes{{filePath}}}} c{j}:modFileContents(filter:{{op:AND,fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}],filter:{_ORS}}},count:60){{nodes{{modId filePath}}}}'
     return _batched(pairs, contents_fn and (lambda p: contents_fn(*p)), frag, lambda res, j: ((res.get(f"c{j}") or {}).get("nodes") or []) + (a.get("nodes") or [])[:sample] if (a := res.get(f"a{j}") or {}).get("totalCount") else None,
-                    key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap, sink=sink)
+                    key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap, sink=sink, step=20)
 TEX_TIERS = ("1K", "2K", "4K")
 def _tex_key(f, tier):
     nm = str(f.get("name") or "").casefold()
