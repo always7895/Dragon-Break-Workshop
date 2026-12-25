@@ -233,4 +233,31 @@ class Small(unittest.TestCase):
         merged = uiqa.merge_ui_results(a, b)
         self.assertEqual([("inventory", "PASS"), ("crafting", "PASS"), ("mcm_page", "PASS")], [(c["name"], c["status"]) for c in merged["checks"]])
 
+    def test_w22_trp_fg_pbr_xpmf_quarantine_and_tour_unwrap(self):
+        from types import SimpleNamespace
+        import modops_autodebug as ad, modops_autogen as ag, modops_loggates as lg, modops_sort as ms, modops_tour as tour
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = SimpleNamespace(ini=root / "ini", mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", game=root / "game", catalogue=root / "c.json")
+            put(ctx.ini / "SKSE/TheosRenderPipeline.log", "TheosRenderPipeline v0-8-1-0\nruntime DLSS-G state status=0 actuallyPresented=1 maxGenerated=5\n")
+            self.assertFalse(lg.frame_generation_enabled(ctx, 0))
+            put(ctx.ini / "SKSE/TheosRenderPipeline.log", "TheosRenderPipeline v0-8-1-0\nruntime DLSS-G state status=0 actuallyPresented=2 maxGenerated=5\n")
+            self.assertTrue(lg.frame_generation_enabled(ctx, 0))
+            self.assertEqual(1, ms.quality_vfs_rank("Static Mesh Improvement Mod - SMIM PBR 2.1", {}))
+            self.assertLess(ms.quality_vfs_rank("Tomato's Solitude PBR", {}), ms.quality_vfs_rank("Static Mesh Improvement Mod - SMIM PBR 2.1", {}))
+            put(ctx.mo2 / "mods/XPMF/SKSE/Plugins/XPMF/snow.json", "{}")
+            put(ctx.mo2 / "mods/BDS/SKSE/Plugins/XPMF/snow.json", "{}")
+            put(ctx.mo2 / "mods/BDS/BDS.esp", b"TES4" + b"\x00" * 20)
+            self.assertEqual(["XPMF"], ms.patch_edges(ctx.mo2, ["XPMF", "BDS"]).get("BDS"))
+            put(ctx.mo2 / "mods/NoReceipt/SKSE/Plugins/Foo.dll", b"v1")
+            d1 = ag.quarantine_digest(ctx.mo2 / "mods/NoReceipt")
+            put(ctx.mo2 / "mods/NoReceipt/SKSE/Plugins/Foo.dll", b"v2")
+            self.assertTrue(d1 and d1 != ag.quarantine_digest(ctx.mo2 / "mods/NoReceipt"))
+            inst = SimpleNamespace(index={("skyrim.esm", 0x1A27F): [("Skyrim.esm", None, 0, 10), ("Lux.esp", None, 10, 20), ("ModOps - CHT Fill - Lux.esp", None, 20, 30)]},
+                owner=lambda p: {"Lux.esp": "Lux", "ModOps - CHT Fill - Lux.esp": "ModOps - CHT Fill"}.get(p), files=lambda *_: [], mods=lambda *_: [])
+            self.assertEqual(["Lux"], tour.attribute({"facts": {"cell_winner": "ModOps - CHT Fill - Lux.esp"}, "suspects": []}, "bad_light", inst, {"cell": "Skyrim.esm:0001A27F"}))
+            self.assertEqual([], tour.attribute({"facts": {"cell_winner": "ModOps - CHT Fill - Lux.esp"}, "suspects": []}, "bad_light", inst, {"cell": None}))
+            empty = put(root / "empty.dmp", b"") or (root / "empty.dmp")
+            with self.assertRaises(ad.DumpError): ad.read_minidump(empty)
+
 if __name__ == "__main__": unittest.main()

@@ -1,4 +1,9 @@
 {
+  "trade & barter": {
+    "BarterRates": {
+      "iPresetChoice": 5
+    }
+  },
   "BetterThirdPersonSelection": {
     "General": {
       "bIsEnabledInFirstPerson": 0,
@@ -241,7 +246,8 @@
       "DialogueHistory",
       "fth_ItJustWorks",
       "CombatMusicFixNG",
-      "PhotoMode"
+      "PhotoMode",
+      "trade & barter"
     ],
     "intentional_owners": {
       "TrueHUD": [
@@ -260,7 +266,6 @@
       "Sidequests of Skyrim": "Unvoiced dialogue is off, 50% chance of no quest keeps villagers from all being quest givers.",
       "Simple Offence Suppression MCM": "Friends and innocents cannot be hurt by accident; no toggle key is bound.",
       "Smart_NPC_Potions": "40% use, 4 potions at most and 15% drops are the author's tested balance.",
-      "trade & barter": "Vanilla barter rates; region, race and relationship factors are on.",
       "Vigilant": "Boss difficulty 0 is the designed fight; the scene skip key is Pause, which nothing else uses.",
       "Wyrmstooth": "Starts after The Way of the Voice at level 10, with quest markers."
     }

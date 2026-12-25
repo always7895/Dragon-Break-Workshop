@@ -209,14 +209,17 @@ def judge(row, stop, look, lang="zh"):
     flicker = ["flicker"] * ((facts["flicker"] or 0) > LIMITS["flicker_luma"])  # lightning does it too, so never more than a doubt
     unsure = sorted({*flicker, *((a.get("answer") or {}).get("choice") or "?" for a in asked if a.get("status") != "PASS")} - set(sure))
     return {**row, "status": "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "why": "", "defects": sure, "doubts": unsure, "text": text}
-def attribute(row, defect, install):
+def attribute(row, defect, install, stop=None):
     """The mods that own what stands at that spot, the best evidence first; the game's own files are nobody's fault."""
     if "{}" not in DEFECTS[defect]["fix"]: return []  # what stands nearby says nothing about words, layout or movement
+    internal = ("ModOps - ", "DynDOLOD Output", "TexGen Output", "xLODGen")
     if defect == "missing_file": votes = [install.owner(by) for _, by in row["missing"]]
     elif defect in ("ground_hole", "floating_or_buried", "flicker", "bad_light"):
-        votes = [m for m in ([install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and defect[0] == "f"]
-                             + [install.owner(row["facts"]["cell_winner"])])
-                 if m and not m.startswith(("ModOps - ", "DynDOLOD Output", "TexGen Output", "xLODGen"))]
+        cell_owner = install.owner(row["facts"]["cell_winner"])
+        if stop and ":" in str(stop.get("cell") or "") and (not cell_owner or cell_owner.startswith(internal)):
+            cell_owner = next((o for row in reversed(install.index.get(_key(stop["cell"]), ())) if (o := install.owner(row[0] if isinstance(row, tuple) else row)) and not o.startswith(internal)), None)
+        votes = [m for m in ([install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and defect[0] == "f"] + [cell_owner])
+                 if m and not m.startswith(internal)]
     else: votes = [(install.file(n) or (None,))[0] for n in row["files"]]
     return [m for m, _ in Counter(m for m in votes if m and m != "<game>").most_common(3)]
 def _homes(ctx, tool):
@@ -243,7 +246,7 @@ def finish(ctx, receipt, stops, install, look):
             tools = {t for d in row.get("defects", ()) if (t := DEFECTS[d]["tool"]) and stop["id"] not in receipt["tried"].get(t, ())}
             if again := [t for t in sorted(tools) if t in receipt["redo"] or stale(ctx, t)]: row["status"] = "REPAIRING"
             for t in again: receipt["redo"], receipt["tried"][t] = sorted({*receipt["redo"], t}), [*receipt["tried"].get(t, ()), stop["id"]]
-            row.update(print=fingerprint(stop, row, install), mods={d: attribute(row, d, install) for d in row.get("defects", ())})
+            row.update(print=fingerprint(stop, row, install), mods={d: attribute(row, d, install, stop) for d in row.get("defects", ())})
             if row["status"] == "CLEAN":
                 for p in row.pop("frames"): Path(p).unlink(missing_ok=True)
                 row.pop("crashes", None)

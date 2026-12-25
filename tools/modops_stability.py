@@ -585,9 +585,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
     inis = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else ()
     for t in filter(None, inis):
-        updates[t].update({("FrameGeneration", "Enabled"): str(fg is not False).lower(), ("FrameGeneration", "Provider"): "0", ("FrameGeneration", "VSync"): "1", ("SourceDLSSG", "ReflexMode"): "2",
+        trp_vals = _tune_values(_tune_text(t)[0])
+        updates[t].update({("FrameGeneration", "Enabled"): str(bool(fg)).lower(), ("FrameGeneration", "Provider"): "0", ("FrameGeneration", "VSync"): "1", ("SourceDLSSG", "ReflexMode"): "2",
             ("Settings", "UpscaleType"): "3", ("Settings", "Sharpening"): "false", ("Settings", "Sharpness"): "0.0",
             ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
+            **({("Performance", "EnableGPUTimings"): "false"} if ("performance", "enablegputimings") in trp_vals else {}),
             ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
     existing_engine = _tune_values(_tune_text(engine)[0])
     updates[engine].update({k: v for k, v in engine_values.items() if tuple(map(str.casefold, k)) in existing_engine})
@@ -601,6 +603,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     outputs, changes, files = {}, [], []
     for path, values in updates.items():
         text, enc, bom = _tune_text(ctx.ini / path.name if (not path.is_file() and path.parent == ctx.profile_dir and path.name != "settings.ini") else path)
+        if path.name.casefold() in ("ssedisplaytweaks.ini", "ssedisplaytweaks_custom.ini", "pressedisplaytweaks.ini") and bom: enc, bom = "utf-8", b""  # BOM mangles the first [Main] header in SSEDisplayTweaks
         old, content = _tune_values(text), bom + _section_values(text, values).encode(enc)
         if (path.read_bytes() if path.is_file() else None) != content: outputs[path] = content
         entries = [{"section": sec, "key": k, "old": old.get((sec.casefold(), k.casefold()), []), "new": v} for (sec, k), v in values.items()]

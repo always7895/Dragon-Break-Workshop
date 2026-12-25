@@ -71,8 +71,9 @@ def _eligible(entry, selected, ctx, *, _memo=None):  # _memo: one audit's quaran
     if not isinstance(q := m["q"], dict): return "quarantine inventory unverified"
     if (name := str(entry.get("name") or "")) in q:
         try:
-            if name not in m["hashes"]: m["hashes"][name] = hash_file(rec) if (rec := Path(ctx.mo2) / "mods" / name / ".modops-install.json").is_file() else ""
-            if m["hashes"][name] == q[name]: return "quarantined by startup isolation"
+            if name not in m["hashes"]: m["hashes"][name] = __import__("modops_autogen").quarantine_digest(Path(ctx.mo2) / "mods" / name)
+            mod_dir = Path(ctx.mo2) / "mods" / name
+            if m["hashes"][name] == q[name] or (not q[name] and not any((mod_dir / r).is_file() for r in (".modops-install.json", ".modops-autogen.json"))): return "quarantined by startup isolation"
         except (OSError, ValueError, TypeError): return "quarantine inventory unverified"
     if not selected_entry(entry, {}, selected): return "above selected size"
     if entry.get("enabled") is False: return "disabled"

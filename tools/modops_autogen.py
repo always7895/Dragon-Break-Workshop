@@ -146,7 +146,11 @@ def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
 def disable_output(ctx, mod):
     text = _os_or(lambda: (Path(ctx.profile_dir) / "modlist.txt").read_text(encoding="utf-8-sig"), "")
     return bool(_disable_rows(Path(ctx.profile_dir) / "modlist.txt", text, {str(mod).casefold()}))
-def quarantine_digest(folder): return next((hashlib_sha256(r) for name in (".modops-install.json", ".modops-autogen.json") if (r := Path(folder) / name).is_file()), "")
+def quarantine_digest(folder):
+    folder = Path(folder)
+    if hit := next((hashlib_sha256(r) for name in (".modops-install.json", ".modops-autogen.json") if (r := folder / name).is_file()), ""): return hit
+    dlls = sorted((p.relative_to(folder).as_posix().casefold(), hashlib_sha256(p)) for p in folder.rglob("*.dll") if p.is_file()) if folder.is_dir() else []
+    return sha256_text(json.dumps(dlls)) if dlls else ""
 def hashlib_sha256(path): return hash_file(path)
 def update_quarantine_file(path, mutator):
     """Edit modops-quarantine.json in place; an unreadable or corrupt file raises, because an empty one would re-enable crashing mods."""
@@ -420,8 +424,12 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
     if not execute: return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint}
     try: paths["xlodgen"] = ensure_xlodgen(ctx)
     except (OSError, ValueError, _modops().ModopsError) as exc: paths["xlodgen"], failed = Path(DEFAULT_TOOLS["xlodgen"]["exe"]), failed or f"拿不到 xLODGen（{_err(exc)}）"
-    for key in ("texgen", "dyndolod"): paths[key] = toolpins.require(key, stage_standalone_tool(ctx, paths[key]), origin="staged copy")
-    work, preset = ctx.mo2 / "modops" / "autogen" / "lod", choose_preset(automation, free_ram_gb)
+    work_base = Path(ctx.tools) if getattr(ctx, "tools", None) else ctx.mo2.parent / "ModOps-Tools"
+    outside = work_base if not work_base.resolve().is_relative_to(ctx.mo2.resolve()) else ctx.mo2.parent / "ModOps-LodWork"
+    for key in ("texgen", "dyndolod"):
+        staged_ctx = ctx if outside == work_base else type("Ctx", (), {"tools": outside})()
+        paths[key] = toolpins.require(key, stage_standalone_tool(staged_ctx, paths[key]), origin="staged copy")
+    work, preset = outside / "lod-work", choose_preset(automation, free_ram_gb)
     shutil.rmtree(work, ignore_errors=True)
     (work / "tmp").mkdir(parents=True, exist_ok=True)
     write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})

@@ -11,7 +11,7 @@ GAME = {"final_scan", "new_game"}  # every script and menu
 RECORD = GAME | {"loot", "conflict_patch", "cht_fill"}  # every plugin record
 GROUPS = {  # record group -> the generators that read it (A17 impact matrix)
     "WRLD": {"dyndolod", "grass", "xlodgen"}, "STAT": {"pgpatcher", "texgen", "dyndolod", "grass"}, "GRAS": {"pgpatcher", "texgen", "dyndolod", "grass"}, "LTEX": {"dyndolod", "grass", "xlodgen"},
-    "WEAP": {"pgpatcher"}, "PERK": set(), "SPEL": set(), "QUST": set(), "NPC_": {"easynpc", "face_forward"}, "MATO": {"dyndolod"}, "CLFM": {"easynpc"}}
+    "WEAP": {"pgpatcher"}, "PERK": set(), "SPEL": set(), "QUST": set(), "NPC_": {"easynpc", "face_forward"}, "MATO": {"dyndolod", "pgpatcher"}, "CLFM": {"easynpc"}}
 FACE = "meshes/actors/character/facegendata/facegeom/n.esp/0{}.nif"
 FILES = {  # path -> what must start when the winning file changes; everything else must stay
     "textures/armor/{}.dds": {"pgpatcher"}, "textures/landscape/{}.dds": {"pgpatcher", "texgen", "xlodgen"}, "meshes/armor/{}.nif": {"pgpatcher"}, "meshes/architecture/{}.nif": {"pgpatcher", "grass"},

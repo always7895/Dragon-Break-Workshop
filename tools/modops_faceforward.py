@@ -149,7 +149,11 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         if (removed := folder.is_dir()): shutil.rmtree(folder)
         return {"status": "DISABLED", "changed": removed}
     digest = fingerprint(ctx_like, mo2, Path(state_path).parent)
-    if digest and state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")): return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
+    mark = read_json_or(Path(state_path).parent / "modops-tool-marks.json", {})
+    stale_mark = isinstance(mark, dict) and bool(mark) and not mark.get("face_forward")
+    rec = read_json_or(folder / RECEIPT, {})
+    bad_out = bool(state.get("npcs")) and bool(__import__("modops_rules").damaged(folder, rec.get("files") if isinstance(rec, dict) else None))
+    if digest and not stale_mark and not bad_out and state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")): return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
     flagged = detect(model := _load_order(ctx_like))
     data, kept, skipped = build(model, flagged)
     (unfixed), (changed) = ([(f"{k[0]}:{k[1]}", "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(f"{k[0]}:{k[1]}", r) for k, r in skipped]), (False)

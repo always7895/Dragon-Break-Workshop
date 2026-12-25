@@ -1830,7 +1830,8 @@ def _stale_menu_setting(ctx, path):
     if menu in _folded(policy["required"]) or menu not in _folded([*presets, *policy["defaults_ok"]]): return None  # required menus are adopted by the MCM step
     low = lambda file: {(s.casefold(), k.casefold()): _attempt(lambda v=v: float(v), v, ValueError) for s, keys in (mcm._written_pairs(file.read_bytes()) if file else {}).items() for k, v in keys.items()}
     shipped = next((f for n in enabled if (f := mods / n / "MCM/Settings" / path.name).is_file()), None)
-    try: managed, mine = {**low(mcm._defaults(mods, enabled, path.stem)[1]), **low(shipped)}, low(path)
+    preset_pairs = {(s.casefold(), k.casefold()): _attempt(lambda v=v: float(v), str(v), ValueError) for pid, secs in presets.items() if pid != "__policy__" and pid.casefold() == menu for s, keys in secs.items() for k, v in keys.items()}
+    try: managed, mine = {**low(mcm._defaults(mods, enabled, path.stem)[1]), **low(shipped), **preset_pairs}, low(path)
     except mcm.MCMPresetError: return "CORRUPT_SETTINGS"
     return "SETTINGS_BEAT_MANAGED_VALUE" if any(managed.get(k, v) != v for k, v in mine.items()) else None
 def scan(ctx, entries):

@@ -243,9 +243,12 @@ def gate_grass_cache(text):
     return {"status": "PASS", "reason": "GRASS_CACHE_LOADED",
         "blocking": False, "evidence": ev, "runtime_evidence": "VERIFIED"} if helper and CACHE_ENABLED_LINE in text and idx and int(idx[-1][0]) > 0 else _e4_unverified("GRASS_CACHE_NOT_CONFIRMED",
         evidence=ev, runtime_evidence="UNVERIFIED")
+_TRP_FRAMEGEN = re.compile(r"runtime DLSS-G state\b.*\bstatus=0\b.*\bactuallyPresented=([2-9]|\d{2,})\b")
 def frame_generation_enabled(ctx, launched_at):
     text, _ = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
-    return bool(text) and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None
+    if text and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None: return True
+    trp, _ = read_run_log(Path(ctx.ini) / "SKSE" / "TheosRenderPipeline.log", launched_at)
+    return bool(trp) and _TRP_FRAMEGEN.search(_last_session(trp, "TheosRenderPipeline v")) is not None
 def _skse_plugin_map(log_text):
     lines = log_text.splitlines()
     if not (starts := [i for i, l in enumerate(lines) if _SKSE_PLUGIN_LIST.match(l.strip())]): return None
