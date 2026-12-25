@@ -142,7 +142,7 @@ class FaultInjectionSmoke(ZeroDependencyBase):
                         self.assert_degraded(models.run("choice", "yes?", backend="systemone", listing=listing_for("systemone"), settings=self.settings))
         with LocalStub("sleep") as stub:
             t1 = time.perf_counter()
-            self.assert_degraded(self.local_run(stub.port, timeout=0.5))
+            self.assert_degraded(self.local_run(stub.port, timeout=0.25))
             self.assertLess(time.perf_counter() - t1, 6.0)
         timed = models.run("translate", "x", backend="claude-cli", listing=listing_for("claude-cli"), settings=self.settings, runner=lambda *a, **k: {"status": "ERROR", "reason": "TIMEOUT_TREE_TERMINATED"})
         self.assert_degraded(timed)
@@ -155,7 +155,7 @@ class FaultInjectionSmoke(ZeroDependencyBase):
         for mode in ("drip_body", "drip_chunked", "drip_headers"):
             with self.subTest(mode=mode), LocalStub(mode) as stub:
                 t0 = time.perf_counter()
-                res = self.local_run(stub.port, timeout=0.3)
+                res = self.local_run(stub.port, timeout=0.18)
                 self.assertLess(time.perf_counter() - t0, 6.0)
                 self.assert_degraded(res)
         for mode in ("drip_body", "drip_headers"):

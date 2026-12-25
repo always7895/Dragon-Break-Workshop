@@ -1930,17 +1930,19 @@ def ensure_fonts(ctx, snapshot, write_json):
 MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}
 MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
 def build_reference_index(ctx, candidates, *, progress_every=5000):
-    keys = {name.casefold(): {"ascii": name.encode("utf-8").lower(), "wide": name.encode("utf-16le").lower(), "provider": str(r.get("mod") or "")} for r in candidates if (name := str(r.get("plugin", ""))).lower().endswith(".esp")}
+    keys = {name.casefold(): {"ascii": name.casefold().encode("utf-8"), "wide": name.casefold().encode("utf-16le"), "provider": str(r.get("mod") or "")} for r in candidates if (name := str(r.get("plugin", ""))).lower().endswith(".esp")}
     hits, symlinks, path_hits, archive_blocks, unreadable_blocks = {k: None for k in keys}, [], [], [], []
     count_files = count_archives = 0
     owners = _attempt(lambda: ordered_mods(ctx.profile_dir), [], (OSError, ValueError))
     owners = list(dict.fromkeys([v["provider"] for v in keys.values() if v["provider"]] + owners))
     folders = [Path(ctx.mo2) / "mods" / n for n in owners] + [Path(ctx.mo2) / "overwrite"] + ([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else [])
     seen, overlap = set(), max((max(len(v["ascii"]), len(v["wide"])) - 1 for v in keys.values()), default=0)
+    pat_map = {k: re.compile(re.escape(v["ascii"]) + b"|" + re.escape(v["wide"]), re.I) for k, v in keys.items()}
+    any_rx = re.compile(b"|".join(re.escape(b) for v in keys.values() for b in (v["ascii"], v["wide"])), re.I) if keys else None
     def compare_blob(raw, reason):
-        low = raw.lower()
-        for k, ident in keys.items():
-            if hits[k] is None and (ident["ascii"] in low or ident["wide"] in low): hits[k] = reason
+        if any_rx is None or not any(v is None for v in hits.values()) or not any_rx.search(raw): return
+        for k in keys:
+            if hits[k] is None and pat_map[k].search(raw): hits[k] = reason
     def block_everything(reason): hits.update({k: reason for k in keys if hits[k] is None})
     def block_sym(p): return (symlinks.append(str(p)), block_everything("EXTERNAL_LINK_UNVERIFIED"))[1]
     def block_arc(p, reason, code="ARCHIVE_UNVERIFIED"): return (archive_blocks.append({"path": str(p), "reason": reason}), block_everything(code))[1]
@@ -2300,7 +2302,7 @@ def retired_owned_mod_victims(ctx, entries):
     active_cat = {e["name"].casefold() for e in (entries or ()) if isinstance(e, dict) and e.get("name")}
     active_prof = set()
     for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
-        with suppress(OSError): active_prof.update(ln[1:].strip().casefold() for ln in p.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if ln.startswith("+"))
+        with suppress(OSError): active_prof.update(ln[1:].strip().casefold() for ln in read_modlist_lines(p.parent) if ln.startswith("+"))
     switched = _attempt(lambda: __import__("modops_saves").switched_off(ctx), set())
     disabled = {e["name"].casefold() for e in raw["entries"] if isinstance(e, dict) and isinstance(e.get("name"), str) and e.get("enabled", True) is False and e.get("keep_installed") is not True}
     mods = ctx.mo2 / "mods"
@@ -2314,7 +2316,7 @@ def shadowed_mod_victims(ctx, entries):
     other_prof = set()
     for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
         if p.parent.resolve() != ctx.profile_dir.resolve():
-            with suppress(OSError): other_prof.update(ln[1:].strip().casefold() for ln in p.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if ln.startswith("+"))
+            with suppress(OSError): other_prof.update(ln[1:].strip().casefold() for ln in read_modlist_lines(p.parent) if ln.startswith("+"))
     by_name = {e["name"].casefold(): e for e in entries if isinstance(e, dict) and e.get("name")}
     depended = {r.casefold() for e in entries if isinstance(e, dict) for k in ("requires", "patch_for", "dependencies", "after") for r in (e.get(k) if isinstance(e.get(k), list) else ([e[k]] if isinstance(e.get(k), str) else ()))} | baseline | other_prof
     ordered, mods, seen, victims = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods", set(), []

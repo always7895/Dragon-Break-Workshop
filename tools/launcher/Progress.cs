@@ -32,10 +32,11 @@ namespace DragonBreak {
         internal bool Failed; internal string DownloadPage;
         internal string Ahead = ""; private string told = "", english = ""; // what a first installation will take; the last sentence the tools wrote for the owner
         internal string Told(string lang) { return lang == "en" ? english : told; }
-        private void Tell(string text) {
+        private void Tell(string text, bool isEnglish = false) {
             string[] both = text.Split(new[] { " / " }, StringSplitOptions.None);
-            told = both.Length > 1 || Chinese.IsMatch(both[0]) ? both[0] : "";
-            english = both.Length > 1 ? both[both.Length - 1] : (Chinese.IsMatch(text) ? "" : text);
+            bool enOnly = both.Length == 1 && (isEnglish || Regex.IsMatch(text, @"^[A-Za-z]{2,}\s+[A-Za-z]") && !Regex.IsMatch(text, "[，。；：「」]"));
+            told = both.Length > 1 || !enOnly && Chinese.IsMatch(both[0]) ? both[0] : "";
+            english = both.Length > 1 ? both[both.Length - 1] : (enOnly || !Chinese.IsMatch(text) ? text : "");
         } // some lines carry both languages
         internal bool Asks { get { return Missing > 0 || !Started && Regex.IsMatch(told + english, "請|please|press|choose|sign in|install it|turn it", RegexOptions.IgnoreCase); } } // waits for the owner
         internal Func<DateTime> Clock = () => DateTime.UtcNow;
@@ -70,7 +71,7 @@ namespace DragonBreak {
             foreach (string[] known in Reasons) if (Regex.IsMatch(line, known[0])) reason = known;
             bool error = line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase);
             if ((error || bootstrap || line.StartsWith("[launcher] ", StringComparison.Ordinal)) && (error || Chinese.IsMatch(line) || bootstrap && !line.Contains("Owner download required"))) Tell(line.Substring(line.IndexOf(' ') + 1).Replace("（waiting for the files）", ""));
-            if ((m = Stopped.Match(line)).Success && (Chinese.IsMatch(m.Groups[2].Value) || line.StartsWith("[go] stopped", StringComparison.Ordinal))) Tell(m.Groups[2].Value);
+            if ((m = Stopped.Match(line)).Success && (Chinese.IsMatch(m.Groups[2].Value) || line.StartsWith("[go] stopped", StringComparison.Ordinal))) Tell(m.Groups[2].Value, line.StartsWith("[go] stopped", StringComparison.Ordinal));
             if (bootstrap && !Part.IsMatch(line) && Cost.IsMatch(line)) Ahead = line.Substring(12);
             if (error || line.StartsWith("[go] failure", StringComparison.OrdinalIgnoreCase)) Failed = true; }
     }
@@ -92,7 +93,7 @@ namespace DragonBreak {
                 if (f.Snapshot != null && DateTime.TryParseExact(Path.GetFileName(f.Snapshot).Substring(9, 15), "yyyyMMddTHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out at)) f.Saved = at;
                 object raw; if (JsonStore.Read(Path.Combine(profile, "modops-saves.json")).TryGetValue("waiting", out raw) && raw is Dictionary<string, object>) f.Waiting = ((Dictionary<string, object>)raw).Count;
                 if (File.Exists(added) && DateTime.Now - File.GetLastWriteTime(added) < TimeSpan.FromDays(1) && JsonStore.Read(added).TryGetValue("removed", out raw)) {
-                    var rows = raw as object[]; if (rows != null && rows.Length > 0) f.Removed = Convert.ToString(((Dictionary<string, object>)rows[rows.Length - 1])["zh"]); }
+                    var rows = raw as object[]; if (rows != null && rows.Length > 0) { var last = (Dictionary<string, object>)rows[rows.Length - 1]; object msg; f.Removed = Convert.ToString(s.Language == "en" && last.TryGetValue("en", out msg) ? msg : last["zh"]); } }
             } catch (Exception) { } // a file in use or damaged: `due` tells what is wrong, this is only decoration
             return f; }
         // The report of the last run, or the log of a run that wrote none.

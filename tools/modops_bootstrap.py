@@ -653,18 +653,25 @@ class Bootstrap:
         grow = self.load_state().get("grow_to")
         return ["smoke"] * (saved is None) + [str(grow)] * bool(grow) if saved in (None, "smoke") and grow is not None else [None]
 def repair_game_version(ctx, *, project=PIN_FILE.parents[1], **kw):
-    """For go after Steam updated the game: "" when it is 1.7.104 afterwards, else one Chinese sentence for the owner. Without an owner it never waits."""
-    boot = Bootstrap(project, profile=ctx.profile, **kw)
+    """For go after Steam updated the game: "" when it is 1.7.104 afterwards, else one sentence for the owner. Without an owner it never waits."""
+    old_lang = os.environ.get("MODOPS_LANG")
+    if lang := getattr(ctx, "lang", None): os.environ["MODOPS_LANG"] = str(lang)
     try:
+        boot = Bootstrap(project, profile=ctx.profile, **kw)
         if version_tuple(actual := boot.ops.runtime_version(ctx.game / "SkyrimSE.exe"))[:3] != SUPPORTED_RUNTIME: boot.fix_version(ctx.game, actual)
     except (BootstrapError, OSError) as exc: return str(exc)
+    finally:
+        if old_lang is None: os.environ.pop("MODOPS_LANG", None)
+        else: os.environ["MODOPS_LANG"] = old_lang
     return ""
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     i = args.index("--profile") if "--profile" in args else None
     dangling = i is not None and (i + 1 >= len(args) or args[i + 1].startswith("-"))  # go --profile --size 1000
     if not args or args[0] != "go" or dangling: return print("Use modops_bootstrap.py go --profile <profile> [go options]", file=sys.stderr) or 2
-    profile = args[i + 1] if i is not None else "ModOps-Main"
+    profile, cli_lang = args[i + 1] if i is not None else "ModOps-Main", next((a.split("=", 1)[1] for a in args if a.startswith("--lang=")), args[args.index("--lang") + 1] if "--lang" in args and args.index("--lang") + 1 < len(args) else None)
+    old_lang = os.environ.get("MODOPS_LANG")
+    if cli_lang in ("zh", "en"): os.environ["MODOPS_LANG"] = cli_lang
     if os.name == "nt": ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED until this process ends: no sleep, but the display may turn off
     try:
         (boot := Bootstrap(Path(__file__).resolve().parents[1], profile=profile)).prepare()
@@ -674,6 +681,10 @@ def main(argv=None):
     except (BootstrapError, OSError, ValueError, KeyError) as exc:
         print(f"[bootstrap] {exc}", file=sys.stderr)
         return 2
+    finally:
+        if cli_lang in ("zh", "en"):
+            if old_lang is None: os.environ.pop("MODOPS_LANG", None)
+            else: os.environ["MODOPS_LANG"] = old_lang
 if __name__ == "__main__":
     import modops_hostlock  # GUI go: provision + modops.main() must not overlap a runner or CLI go/restore/update
     if sys.argv[1:2] != ["go"] or {"-h", "--help"} & set(sys.argv): raise SystemExit(main())

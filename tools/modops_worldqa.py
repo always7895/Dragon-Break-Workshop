@@ -3767,6 +3767,7 @@ def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s
         try: native.request("state", timeout=12.0)
         except (NativeQAError, OSError, ValueError) as exc: return {"status": "FAIL", "reason": "FOCUS_LOSS_FREEZES_THE_GAME", "error": str(exc), "cycle": n + 1}
         moved += took and back
+        if not moved and not back and why and any(k in str(why).lower() for k in ("refusing", "lease", "changed")): break
     return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved, "took_and_back": seen} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""

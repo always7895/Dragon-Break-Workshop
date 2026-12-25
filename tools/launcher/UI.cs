@@ -83,7 +83,7 @@ namespace DragonBreak {
         private readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer { Interval = 500 }; // only while a run is on screen
         private readonly List<Word> words = new List<Word>();
         private LauncherSettings settings; private SizeInventory sizes; private ToolRun wasRun; private bool wasRunning;
-        private Word centre, first, foot; private TextBox field; private string page = "main", asking = "", trouble = ""; private DateTime askedAt; internal Func<DateTime> Clock = () => DateTime.UtcNow;
+        private Word centre, first, foot, lang; private TextBox field; private string page = "main", asking = "", trouble = ""; private DateTime askedAt; internal Func<DateTime> Clock = () => DateTime.UtcNow; internal Action Changed;
         private Verdict verdict; private bool judging; private int asked; // asked: only the newest answer counts
         internal Scene Scene; internal Facts Facts = new Facts(); internal Ring Ring = new Ring(); internal string Ai = "";
         internal LauncherForm(string repository, Runner owner, bool asService, LauncherSettings shown) {
@@ -127,10 +127,15 @@ namespace DragonBreak {
             foreach (Control c in new System.Collections.ArrayList(Controls)) c.Dispose();
             words.Clear(); Ring = Now();
             centre = Add(new Word(Ring.Sentence, new RectangleF(243, 206, 280, 240), PaintCentre));
-            foot = Add(new Word(Foot(), new RectangleF(40, 684, name == "main" ? 920 : 720, 34), delegate(Graphics g, bool on) {
+            foot = Add(new Word(Foot(), new RectangleF(146, 684, name == "set" ? 594 : 788, 34), delegate(Graphics g, bool on) {
                 float px = 12.5f, k = Scene.Scale, wide = (foot.Place.Width - 4) * k; while (px > 11.5f && Print.Width(foot.AccessibleName, Print.Get(Face.Sans, px * k), .5f * k) > wide) px -= .5f;
                 List<string> all = Print.Wrap(foot.AccessibleName, Print.Get(Face.Sans, px * k), .5f * k, wide, 2, 0); FootFits = !String.Concat(all.ToArray()).Contains("…");
-                for (int i = 0; i < all.Count; i++) Draw(g, all[i], Face.Sans, px, Ink.Dim, 40, 701 + (i * 2 - all.Count + 1) * 7.5f, .5f, 0); }));
+                for (int i = 0; i < all.Count; i++) Draw(g, all[i], Face.Sans, px, Ink.Dim, 146, 701 + (i * 2 - all.Count + 1) * 7.5f, .5f, 0); }));
+            string lCap = English ? "ZH" : "EN", lText = L.Get("this", English ? "zh" : "en");
+            float lWide = Print.Width(lText, Print.Get(Face.Sans, 12.5f * 4), 2) / 4, lBox = (float)Math.Ceiling(Print.Width(lCap, Print.Get(Face.Keys, 11 * 4), 0) / 4) + 14;
+            lang = Add(new Word(lCap + " " + lText, new RectangleF(38, 688, lBox + 7 + lWide + 4, 26), delegate(Graphics g, bool on) {
+                using (var brush = new SolidBrush(on ? Ink.Bright : Ink.Key)) using (GraphicsPath cut = Rounded(Scene.Box(40, 691, lBox, 21), 2 * Scene.Scale)) g.FillPath(brush, cut);
+                Draw(g, lCap, Face.Keys, 11, Ink.KeyText, 40 + lBox / 2, 701, 0, .5f); Draw(g, lText, Face.Sans, 12.5f, on ? Ink.Bright : Ink.Dim, 40 + lBox + 7, 701, .5f, 0); })).Does(() => Change(() => settings.Language = English ? "zh" : "en", true), null, false);
             if (name == "main") {
                 first = Item(T(Ring.Action), 218, 758, 330, FirstWord); first.LostFocus += (s, e) => { if (asking.Length > 0) { asking = ""; Sync(false); } }; Item(T("add"), 281, 758, 330, () => Show("add")); Item(T("set"), 344, 758, 330, () => Show("set"));
                 Hints("↑ ↓", "kPick", "Enter", "kDo"); }
@@ -239,9 +244,15 @@ namespace DragonBreak {
             int count = 0; if (sizes != null) sizes.Counts.TryGetValue(settings.Mods, out count);
             return count > 0 && Facts.Mods > count + 20 ? String.Format(T("noteLess"), (Facts.Mods - count).ToString("N0")) : sizes != null && sizes.Unverified.Contains(settings.Mods) ? T("noteNew") : T("noteMods"); }
         private void Change(Action set, bool rebuild) {
-            set(); if (!preview) try { settings.Save(root, LauncherSettings.UserFile); Autostart.Set(settings.ServiceAutostart, Autostart.Link); if (!settings.ServiceAutostart) Autostart.RemoveOldTask(); runner.Configure(settings, service); runner.Look(); }
+            bool wasAuto = settings.ServiceAutostart; Word focused = ActiveControl as Word;
+            string at = page, row = focused != null && focused.Note.Length > 0 ? focused.Note : "noteLanguage", typed = field != null ? field.Text : "";
+            bool hadVerdict = verdict != null || judging;
+            set(); if (!preview) try { settings.Save(root, LauncherSettings.UserFile); if (settings.ServiceAutostart != wasAuto) { Autostart.Set(settings.ServiceAutostart, Autostart.Link); if (!settings.ServiceAutostart) Autostart.RemoveOldTask(); } runner.Configure(settings, service); runner.Look(); runner.Tick(); Ask(); }
                 catch (Exception) { trouble = T("notSaved"); }
-            Text = T("name"); if (rebuild) { string kept = trouble; Show("set"); trouble = kept; foreach (Word w in words) if (w.Note == "noteLanguage") ActiveControl = w; } Sync(true); }
+            Text = T("name"); if (rebuild) { string kept = trouble; Show(at); trouble = kept;
+                if (at == "set") { foreach (Word w in words) if (w.Note == row) ActiveControl = w; }
+                else if (field != null && typed.Length > 0) { field.Text = typed; field.SelectionStart = typed.Length; if (hadVerdict) Judge(); } }
+            Sync(true); if (Changed != null) Changed(); }
         private void Restore() {
             if (Facts.Snapshot == null || runner.Running || !Sure("restore")) return;
             runner.Start("restore", "tools/modops.py restore --snapshot " + PythonRun.Quote(Facts.Snapshot), true); Show("main"); }
@@ -254,7 +265,7 @@ namespace DragonBreak {
             Add(new Word("", new RectangleF(672, 209, 430, 3), (g, on) => { using (var brush = new SolidBrush(Ink.Line)) { Rectangle r = Scene.Box(672, 210, 430, 1); r.Height = Math.Max(1, r.Height); g.FillRectangle(brush, r); } })).AccessibleRole = AccessibleRole.Separator;
             Verdicts(); }
         private void Verdicts() {
-            for (int i = words.Count - 1; i >= 0; i--) if (words[i].Place.Y > 212 && words[i] != centre && words[i] != foot) { Word gone = words[i]; words.RemoveAt(i); gone.Dispose(); }
+            for (int i = words.Count - 1; i >= 0; i--) if (words[i].Place.Y > 212 && words[i] != centre && words[i] != foot && words[i] != lang) { Word gone = words[i]; words.RemoveAt(i); gone.Dispose(); }
             if (verdict != null) { Verdict v = verdict;
                 var lines = new List<string>(); string head = v.Text; List<string> heads = Print.Wrap(head, Print.Get(Face.SerifStrong, 24 * 2), English ? 1 : 3, 400 * 2, 2, .2f);
                 foreach (string s in v.Lines) lines.AddRange(Print.Wrap(s, Print.Get(Face.Sans, 15 * 2), 0, 428 * 2, 3, .16f));

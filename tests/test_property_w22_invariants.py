@@ -431,6 +431,45 @@ class PropertyW22Invariants(unittest.TestCase):
         self.assertIn("log_trp", done.LABEL_ZH)
         with rules.shared_scan(SimpleNamespace(mo2=Path("."), profile_dir=Path("."))): pass
 
+    def test_prop_w31_w33_lang_translate_speed_invariants(self):
+        import json, unittest.mock as _um, modops_model_translate as mt, modops_translate as tr, modops_worldqa as wq
+        d = {"Flames": "烈焰術", "Iron Sword": "鐵劍", "Success": "成功", "Locked": "已上鎖", "Display": "顯示", "Whiterun": "白漫城"}
+        self.assertEqual("法術書：烈焰術", tr._translation_for("Spell Tome: Flames", d, "plugin"))
+        self.assertEqual("烈焰術之鐵劍", tr._translation_for("Iron Sword of Flames", d, "plugin"))
+        self.assertEqual("極致烈焰術之鐵劍", tr._translation_for("Iron Sword of Extreme Flames", d, "plugin"))
+        self.assertEqual('"成功"', tr._translation_for('"Success"', d, "skse_ui"))
+        self.assertEqual("<img src='X'>已上鎖", tr._translation_for("<img src='X'>Locked", d, "skse_ui"))
+        self.assertEqual("[顯示]", tr._translation_for("[Display]", d, "skse_ui"))
+        self.assertEqual("5 秒", tr._translation_for("5 Seconds", d, "skse_ui"))
+        self.assertEqual("白漫城的鑰匙", tr._translation_for("Whiterun's Key", d, "plugin"))
+        self.assertFalse(tr._numbers_differ("Costs 200,000 gold.", "花費 200，000 金幣。"))
+        self.assertNotIn("肴", tr.SIMPLIFIED_ONLY)
+        self.assertEqual("CHT", tr.classify("佳肴"))
+        self.assertEqual("影格率反鋸齒滑桿分頁", tr.taiwan_unify("幀率抗鋸齒滑塊選項卡", surface="skse_ui"))
+        # UI hotkeys & non-equipment heads are never mis-composed
+        self.assertIsNone(tr._translation_for("Custom Key", {"Custom": "自訂"}, "skse_ui"))
+        self.assertIsNone(tr._translation_for("Font of Magicka", {"Font": "字型", "Magicka": "法力"}, "plugin"))
+        # PredictablePersuasion TagRegex (with 威嚇) & DynamicRegionPopup HoldRegions CHT aliases & quoted '=' INI key
+        pp = b'[TagRegex]\nsPersuadeTagRegex = " \\((Persuade)\\)$"\nsIntimidateTagRegex = " \\((Intimidate)\\)$"\n[CheckResults]\nsSuccessText = "Success"\n'
+        pp_out, pp_chg = tr.fill_skse_ui(pp, "skse/plugins/predictablepersuasion.ini", d)
+        self.assertTrue("說服" in pp_out.decode("utf-8") and "威嚇" in pp_out.decode("utf-8") and '"成功"' in pp_out.decode("utf-8"))
+        self.assertEqual(3, len(pp_chg))
+        trp_line = '"Intel XeFG presenter; latency owner=XeLL" = "當前幀率"\n'.encode("utf-8")
+        trp_out, trp_chg = tr.fill_skse_ui(trp_line, "skse/plugins/theosrenderpipeline/lang/zh-tw.ini", d)
+        self.assertEqual('"Intel XeFG presenter; latency owner=XeLL" = "目前影格率"\n', trp_out.decode("utf-8"))
+        self.assertEqual(1, len(trp_chg))
+        drp = b"[HoldRegions]\nHaafingar = Haafingar\nWhiterunHold = Whiterun Hold\nThePale = The Pale\n"
+        drp_out, drp_chg = tr._patch_drp_ini(drp)
+        self.assertTrue("海芬加領" in drp_out.decode("utf-8") and "Whiterun Hold, 白漫領, 白漫" in drp_out.decode("utf-8") and "蒼原領" in drp_out.decode("utf-8"))
+        self.assertEqual(3, len(drp_chg))
+        self.assertEqual({}, tr._patch_drp_ini(drp_out)[1])
+        # Prompt context carries mod & ctx; focus_qa aborts immediately on desktop refusal
+        pr = json.loads(mt._batch_prompt([{"en": "Charge", "class": "EN", "where": "PERK.FULL M.esp", "mod": "CombatMod", "ctx": "edid=PerkShieldCharge", "terms": []}]))
+        self.assertEqual(("CombatMod", "edid=PerkShieldCharge"), (pr["items"][0]["mod"], pr["items"][0]["ctx"]))
+        st = _um.Mock(_foreground_skyrim=lambda pid, allow_alt: (False, "foreground/input changed; refusing Alt fallback"))
+        fq = wq.focus_qa(_um.Mock(), 7, st, check=lambda: None, steal=lambda *a: True, sleep=lambda s: None)
+        self.assertEqual(("UNVERIFIED", "FOCUS_NOT_MOVED", 1), (fq["status"], fq["reason"], len(fq["took_and_back"])))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,7 +95,7 @@ jobs:
           # The host lock starts the suite without a console, so its output goes to a file.
           $log = Join-Path $env:TEMP 'release-suite.log'
           if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-          python -B .\tools\modops_hostlock.py run --timeout 600 --beside release-suite -- cmd /c "python -B .\tests\run_parallel.py > %TEMP%\release-suite.log 2>&1"
+          python -B .\tools\modops_hostlock.py run --timeout 600 --beside release-suite -- python -B -c "import subprocess, sys; f = open(sys.argv[1], 'wb'); raise SystemExit(subprocess.call([sys.executable, *r'python -B .\tests\run_parallel.py'.split()[1:]], stdout=f, stderr=subprocess.STDOUT))" $log
           $code = $LASTEXITCODE
           Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
           if ($code -ne 0) { Get-Content $log -Encoding UTF8 -Tail 120 -ErrorAction SilentlyContinue; throw 'tests failed' }

@@ -783,7 +783,8 @@ def settle(ctx, code, why=""):
             continue
         old = {e["name"]: e for e in job["before"]}
         cat["entries"] = [old.pop(e["name"], e) for e in cat["entries"] if e not in mine] + list(old.values())
-        out.append({"name": job["names"][0], "zh": SAY["removed"].format(job["names"][0], SAY["removed_test" if blamed[0] in held else "removed_run"])})
+        why_k = "removed_test" if blamed[0] in held else "removed_run"
+        out.append({"name": job["names"][0], "zh": SAY["removed"].format(job["names"][0], SAY[why_k]), "en": JUDGE["en"]["removed"].format(job["names"][0], JUDGE["en"][why_k])})
     if out: modops.write_catalogue(Path(ctx.catalogue), cat)
     modops.write_json(at, {**state, "pending": left, "removed": [*(state.get("removed") or ()), *out][-20:]})
     return out

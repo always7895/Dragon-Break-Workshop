@@ -144,6 +144,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         perf, last, surveys = cq.native_perf(ask("perf_stop")) or {}, seen[-1], [r.get("survey") or {} for r in seen]
         s = surveys[-1]
         if kind == "menu": ask("menus_close")
+        if stop["id"] == "m-race": native.request("equipment_restore")  # undo race-menu edits before endurance laps & final restore
         images, want = [f["image"] for f in frames if f.get("image")], stop.get("want") or {}
         reached = want in (last.get("open_menus") or ()) if isinstance(want, str) else all({**last, **s}.get(k) == x for k, x in want.items())
         why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(not f.get("path") for f in frames) else ""
@@ -175,6 +176,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         tour["save"](stop, row)
         tour["done"] += 1
     places = [p for p in tour["stops"] if p["kind"] == "place" and rows[p["id"]]["status"] == "SEEN"]
+    if callable(kick := tour.get("start_judge")): kick()  # overlap VLM judging with screenshot-free endurance laps
     while len(places) >= LIMITS["stops"] // 3 and (clock() - start < LIMITS["full_seconds"] or len(laps) < 2):
         laps.append(lap := {})
         for stop in places:
@@ -234,18 +236,20 @@ def stale(ctx, tool):
     for path, data, field in (homes := _homes(ctx, tool)): write_json(path, {**data, field: None})
     return bool(homes)
 def repairs_pending(ctx): return [t for t in load(ctx).get("redo", ()) if any(not data.get(field) for _, data, field in _homes(ctx, t))]
-def finish(ctx, receipt, stops, install, look):
+def _prep_row(row, install):
+    if "objects" not in row: return row
+    models = {_model(o[3]): o[2] for o in row.pop("objects") if o[3]}
+    skins = {t: main for m in models for t, main in install.textures(m)}
+    lost = [[m, r[2]] for why, r in row["suspects"] if why == "unloaded" and r[3] and install.owner(r[2]) and not install.file(m := _model(r[3]))]
+    row.update(files=sorted({*models, *skins}), missing=lost, untextured=[t for t, main in skins.items() if main and not install.file(t)][:8])
+    return row
+def finish(ctx, receipt, stops, install, look, *, pre=None):
     """After the game: judge what was seen, run each repairing tool once more per stop, name the mods behind the rest."""
-    todo = [(s, receipt["stops"][s["id"]]) for s in stops if (receipt["stops"].get(s["id"]) or {}).get("status") == "SEEN"]
-    for row in (r for _, r in todo if "objects" in r):  # a resumed judging has its file list already
-        models = {_model(o[3]): o[2] for o in row.pop("objects") if o[3]}
-        skins = {t: main for m in models for t, main in install.textures(m)}
-        lost = [[m, r[2]] for why, r in row["suspects"]
-                if why == "unloaded" and r[3] and install.owner(r[2]) and not install.file(m := _model(r[3]))]
-        row.update(files=sorted({*models, *skins}), missing=lost, untextured=[t for t, main in skins.items() if main and not install.file(t)][:8])
+    todo = [(s, _prep_row(receipt["stops"][s["id"]], install)) for s in stops if (receipt["stops"].get(s["id"]) or {}).get("status") == "SEEN"]
     with ThreadPoolExecutor(5) as pool:
-        judged = pool.map(lambda sr: judge(sr[1], sr[0], look, _lang(ctx)), todo)
-        for (stop, _), row in zip(todo, judged):  # kept one by one: verdicts cost time
+        futs = [pre[s["id"]] if pre and s["id"] in pre else pool.submit(judge, r, s, look, _lang(ctx)) for s, r in todo]
+        for (stop, _), fut in zip(todo, futs):  # kept one by one: verdicts cost time
+            row = fut.result()
             tools = {t for d in row.get("defects", ()) if (t := DEFECTS[d]["tool"]) and stop["id"] not in receipt["tried"].get(t, ())}
             if again := [t for t in sorted(tools) if t in receipt["redo"] or stale(ctx, t)]: row["status"] = "REPAIRING"
             for t in again: receipt["redo"], receipt["tried"][t] = sorted({*receipt["redo"], t}), [*receipt["tried"].get(t, ()), stop["id"]]
@@ -313,22 +317,32 @@ def run(ctx, *, probe=None, look=None, install=None):
             row = {**row, "zh": stop["zh"], "en": stop.get("en"), "tries": tries, "crashes": old.get("crashes", 0), "at": time.strftime("%Y-%m-%d %H:%M")}
             receipt["stops"][stop["id"]] = {**row, "print": fingerprint(stop, row, install)}
             _save(ctx, receipt)
-        tour = {"stops": stops, "save": save, "rows": receipt["stops"], "session_s": LIMITS["session_seconds"], "done": 0}
+        bg_pool, bg_futs = None, {}
+        def start_judge():
+            nonlocal bg_pool
+            if bg_pool is not None: return
+            bg_pool = ThreadPoolExecutor(5)
+            for s in stops:
+                if (r := receipt["stops"].get(s["id"]) or {}).get("status") == "SEEN" and r.get("frames"): bg_futs[s["id"]] = bg_pool.submit(judge, dict(_prep_row(r, install)), s, look, _lang(ctx))
+        tour = {"stops": stops, "save": save, "rows": receipt["stops"], "session_s": LIMITS["session_seconds"], "done": 0, "start_judge": start_judge}
         modops.game_save_backup(ctx)
-        world = (probe or wq.live_world_probe)(ctx, tour=tour)
-        receipt["last"] = {"status": world.get("status"), "reason": world.get("reason"), "why": tour.get("why"), "seconds": tour.get("seconds"), "evidence_dir": world.get("evidence_dir")}
-        if world.get("status") == "CRASH" and tour.get("at"):
-            row, blame = receipt["stops"][tour["at"]], {}
-            menu = next(s["kind"] for s in stops if s["id"] == tour["at"]) == "menu"  # opened by the tour in its own way: maybe its own fault
-            off = [] if menu else (modops.verify_crash_diagnosis(ctx, blame), modops.crash_culprit(ctx, blame, world))[1]  # both can switch a mod off
-            row["crashes"] = row.get("crashes", 0) + 1  # one crash can be chance: look once more before it blocks
-            row.update(status="DOUBT" if menu else "AGAIN" if off or row["crashes"] < 2 else "CRASH", why=str(world.get("reason")), doubts=["crash"], defects=[] if menu else ["crash"],
-                mods={"crash": off or [m for m in [world.get("probable_mod")] if m and m != "unknown"]})
-        elif (at := tour.get("at")) and receipt["stops"][at]["status"] == "AGAIN": save(next(s for s in stops if s["id"] == at), {"status": "UNREACHED", "why": str(world.get("reason"))})  # a message box, a hang
-        receipt["left"] += len(stops) - tour["done"]
-        if ts := tour.get("settings"): receipt["settings"] = settings(ctx, ts)
-        if len(tour.get("laps", ())) > 1: receipt["endurance"] = endurance(tour["laps"])
-        finish(ctx, receipt, stops, install, look)
+        try:
+            world = (probe or wq.live_world_probe)(ctx, tour=tour)
+            receipt["last"] = {"status": world.get("status"), "reason": world.get("reason"), "why": tour.get("why"), "seconds": tour.get("seconds"), "evidence_dir": world.get("evidence_dir")}
+            if world.get("status") == "CRASH" and tour.get("at"):
+                row, blame = receipt["stops"][tour["at"]], {}
+                menu = next(s["kind"] for s in stops if s["id"] == tour["at"]) == "menu"  # opened by the tour in its own way: maybe its own fault
+                off = [] if menu else (modops.verify_crash_diagnosis(ctx, blame), modops.crash_culprit(ctx, blame, world))[1]  # both can switch a mod off
+                row["crashes"] = row.get("crashes", 0) + 1  # one crash can be chance: look once more before it blocks
+                row.update(status="DOUBT" if menu else "AGAIN" if off or row["crashes"] < 2 else "CRASH", why=str(world.get("reason")), doubts=["crash"], defects=[] if menu else ["crash"],
+                    mods={"crash": off or [m for m in [world.get("probable_mod")] if m and m != "unknown"]})
+            elif (at := tour.get("at")) and receipt["stops"][at]["status"] == "AGAIN": save(next(s for s in stops if s["id"] == at), {"status": "UNREACHED", "why": str(world.get("reason"))})  # a message box, a hang
+            receipt["left"] += len(stops) - tour["done"]
+            if ts := tour.get("settings"): receipt["settings"] = settings(ctx, ts)
+            if len(tour.get("laps", ())) > 1: receipt["endurance"] = endurance(tour["laps"])
+            finish(ctx, receipt, stops, install, look, pre=bg_futs)
+        finally:
+            if bg_pool is not None: bg_pool.shutdown(wait=True)
     receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))
     _save(ctx, receipt)
     path = Path(ctx.profile_dir) / "modops-report.txt"  # what the window opens: Settings -> Report

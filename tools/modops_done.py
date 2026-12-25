@@ -371,6 +371,8 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
     report["summary_zh"] += "\n".join(modops_ready.gate_lines(report["ready"])) + "\n"
     if write:
         write_json(_profile(ctx) / OUT_NAME, report, indent=2, sort_keys=False)
-        (_profile(ctx) / "modops-report.txt").write_text("\n".join([report["summary_zh"], *(_object(_profile(ctx) / "modops-tour.json").get("report") or ())]), encoding="utf-8-sig")
+        tour_doc = _object(_profile(ctx) / "modops-tour.json")
+        tour_lines = __import__("modops_tour").report(tour_doc, "en" if getattr(ctx, "lang", "zh") == "en" else "zh") if isinstance(tour_doc.get("stops"), list) else (tour_doc.get("report") or ())
+        (_profile(ctx) / "modops-report.txt").write_text("\n".join([report["summary_zh"], *tour_lines]), encoding="utf-8-sig")
         if overall == DONE: write_json(_profile(ctx) / PAPYRUS_ACCEPTED, {"signatures": sorted({*(known.get("signatures") or ()), *_papyrus_seen(world["log_gates"]["e4"]["papyrus"])})})
     return report
