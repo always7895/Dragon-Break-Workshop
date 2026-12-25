@@ -70,7 +70,7 @@ $refs = @("/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll"
           "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll",
           "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll",
           "/reference:Microsoft.CSharp.dll")
-$arguments = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
+$arguments = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/codepage:65001",
                "/out:$OutputFile", "/win32icon:$icon") + $refs + $resources
 if ($NoManifest) { $arguments += "/nowin32manifest" }
 else { $arguments += "/win32manifest:$manifest" }

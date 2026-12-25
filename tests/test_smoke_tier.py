@@ -75,9 +75,9 @@ class SmokeTierTests(unittest.TestCase):
         with patch.object(modops_size, "SMOKE_FILE", Path(self.tmp.name) / "missing.json"):
             self.assertEqual(1000, len(modops.read_catalogue(self.ctx)))
         base = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--size", "smoke", "--dry-run"]
-        res = subprocess.run(base, capture_output=True, text=True, timeout=CHILD_LIMIT)
+        res = subprocess.run(base, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
         self.assertTrue(res.returncode == 0 and "DRY-RUN: 14 enabled entries" in res.stdout and "[save-check] enabled by smoke" in res.stdout, res.stderr)
-        ref = subprocess.run(base + ["--no-world-qa"], capture_output=True, text=True, timeout=CHILD_LIMIT)
+        ref = subprocess.run(base + ["--no-world-qa"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
         self.assertTrue(ref.returncode != 0 and "smoke requires world QA" in ref.stdout + ref.stderr)
         profile = Path(self.tmp.name) / "profiles" / "Smoke"
         profile.mkdir(parents=True, exist_ok=True)
@@ -86,9 +86,9 @@ class SmokeTierTests(unittest.TestCase):
         base2 = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--dry-run", "--no-save-check"]
         for sel in (("--size", "smoke"), ()):
             with self.subTest(selection=sel):
-                r = subprocess.run(base2 + list(sel), env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
+                r = subprocess.run(base2 + list(sel), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
                 self.assertTrue(r.returncode != 0 and "smoke requires save-check" in r.stderr and "DRY-RUN" not in r.stdout)
-        norm = subprocess.run(base2 + ["--size", "1000"], env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
+        norm = subprocess.run(base2 + ["--size", "1000"], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
         self.assertTrue(norm.returncode == 0 and "DRY-RUN" in norm.stdout and "[save-check] enabled" not in norm.stdout, norm.stderr)
         args = SimpleNamespace(_smoke=True, save_check=False, play=False, no_world_qa=False)
         for st in (None, "FAIL", "UNVERIFIED", "PASS"):
