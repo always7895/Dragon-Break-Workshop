@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure") and getattr(_s, "encoding", "").casefold().replace("_", "-") != "utf-8":
+        _s.reconfigure(encoding="utf-8", errors="replace")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LEASE_ENV_KEYS = ("DBW_LEASE_STATE_PATH", "DBW_LEASE_RUN_ID", "DBW_LEASE_ATTEMPT_ID", "DBW_LEASE_SESSION_ID", "DBW_LEASE_FENCE_PATH", "DBW_LEASE_HOLDER_PID", "DBW_LEASE_START_FILETIME")
 _LEASE_FIELDS = frozenset(("run_id", "attempt_id", "user", "session_id", "pid", "start_filetime", "issued_at", "expires_at", "ttl_seconds", "port", "key"))
@@ -120,8 +123,12 @@ def game_launch_env(base_env=None):
 ANSI = "mbcs" if os.name == "nt" else "utf-8"
 def profile_text(path) -> str:  # MO2 writes plugins.txt in the system code page
     raw = Path(path).read_bytes()
+    if b"\x00" in raw: raise UnicodeDecodeError("utf-8", raw, raw.index(0), raw.index(0) + 1, "null byte in profile text")
     try: return raw.decode("utf-8-sig")
-    except UnicodeDecodeError: return raw.decode(ANSI)
+    except UnicodeDecodeError:
+        text = raw.decode(ANSI)
+        if any(0x80 <= ord(ch) <= 0x9F for ch in text): raise UnicodeDecodeError(ANSI, raw, 0, min(1, len(raw)), "control byte in profile text")
+        return text
 def write_profile_text(path, text: str) -> None:  # durable: a power cut must never leave a zeroed list
     try: data = text.encode(ANSI if Path(path).name.casefold() == "plugins.txt" else "utf-8")
     except UnicodeEncodeError: data = text.encode("utf-8")

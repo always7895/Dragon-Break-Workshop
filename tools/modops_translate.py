@@ -663,7 +663,9 @@ def _bsa_resources(path, *, all_pex=False, scripts=False):
     return resources
 def _decode_ini_bytes(data):
     for codec in ("utf-8-sig", "cp1252", "mbcs"):
-        with suppress(UnicodeDecodeError, LookupError): return data.decode(codec)
+        with suppress(UnicodeDecodeError, LookupError):
+            text = data.decode(codec)
+            if codec != "mbcs" or not any(0x80 <= ord(ch) <= 0x9F for ch in text): return text
     raise UnicodeDecodeError("utf-8", data, 0, min(1, len(data)), "no supported INI text encoding")
 def _lenient_main_ini(data):
     lines, section, seen = [], None, set()
