@@ -67,7 +67,7 @@ def folder_digest(folder: Path, hash_suffixes=None) -> str:
                 elif e.is_file(follow_symlinks=False) and e.name != "meta.ini" and not e.name.startswith(".modops-"):
                     by_content = hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes
                     rows.append([f"{rel_dir}{e.name}", hash_file(Path(e.path)) if by_content else e.stat(follow_symlinks=False).st_size])
-    rows.sort(key=lambda r: r[0])
+    rows.sort(key=lambda r: tuple(p.casefold() for p in r[0].split("/")))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path: Path, output_mod: str):
     path = Path(path)

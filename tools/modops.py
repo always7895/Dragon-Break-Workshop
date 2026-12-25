@@ -2864,7 +2864,8 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
             row.update(available=latest, update=" " not in installed and version_newer(latest, installed))
         except (ModopsError, KeyError, TypeError, ValueError): pass
     dark, mid_counts = {}, {}
-    for e in entries:
+    all_cat = (load_json(ctx.catalogue).get("entries") or ()) if getattr(ctx, "catalogue", None) and ctx.catalogue.is_file() else entries
+    for e in all_cat:
         if e.get("modid"): mid_counts[int(e["modid"])] = mid_counts.get(int(e["modid"]), 0) + 1
     for e in entries:
         found = []
@@ -2879,7 +2880,7 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                     probe = dict(e, _shared_modid=mid_counts.get(int(e["modid"]), 0) > 1, **({"file_name": re.sub(r"(?i)\b[1248]k\b", str(vt), str(e.get("file_name") or ""))} if vt and e.get("file_name") else {}))
                     if options := modops_nexus_api.newer_files(probe, candidates, current, own_fid):
                         best = max(options, key=lambda x: version_key(x.get("version")))
-                        found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None, "size_bytes": best.get("sizeInBytes")})
+                        found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "old_fileid": own_fid, "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None, "size_bytes": best.get("sizeInBytes")})
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: dark[e["name"]] = type(exc).__name__
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
@@ -3223,7 +3224,7 @@ def generate_conflict_patch(ctx, entries=None):
     with inherited_temp_dir(ctx.mo2, ".modops-cpatch-") as temp:
         for name, data, info in data_parts:
             (staged := Path(temp) / name).write_bytes(data)
-            cp.validate_plugin(staged, info, order, visible, owner_type, meta=result["analysis"]["meta"])
+            cp.validate_plugin(staged, info, order, visible, owner_type, meta=result["analysis"]["meta"], roots=cp._vfs_roots(tagger))
         if output.is_dir(): _rmtree(output)
         output.mkdir(parents=True)
         for name, _d, _i in data_parts: shutil.copy2(Path(temp) / name, output / name)
@@ -5148,7 +5149,7 @@ def run_update(args):
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])
         if "fileid" in ch:
-            old_fid = ch["entry"].get("fileid")
+            old_fid = ch.get("old_fileid") or ch["entry"].get("fileid")
             e.update(fileid=ch["fileid"], file_name=ch.get("file_name", ""), file_version=ch.get("file_version") or ch["available"], file_date_epoch=ch.get("file_date_epoch") or e.get("file_date_epoch"), size_bytes=ch.get("size_bytes"))
             if isinstance(vs := e.get("variants"), dict) and old_fid is not None:
                 e["variants"] = {k: ({**v, "fileid": ch["fileid"]} if isinstance(v, dict) else ch["fileid"]) if _variant_fileid(v) == old_fid else v for k, v in vs.items()}

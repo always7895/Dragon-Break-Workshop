@@ -163,10 +163,14 @@ def scan_plugin(path, own):
             if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters): recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
             elif kind == b"REFR" and (idx := fid >> 24) < len(masters): refs[masters[idx].casefold(), fid & 0xffffff] = (pos, end, flags)
     return {"masters": masters, "flags": tes4["flags"], "recs": recs, "refs": refs}
+def _vfs_roots(tagger):
+    facts = getattr(getattr(tagger, "__self__", tagger), "facts", None)
+    return list(reversed(getattr(facts, "data_roots", None) or getattr(facts, "roots", None) or ()))
 class Reader:
     def __init__(self, meta, cap=48, roots=()):
         self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
-        self.roots = list(dict.fromkeys([*(Path(r) for r in roots), *(Path(m["path"]).parent for m in meta.values())]))
+        self.roots = list(dict.fromkeys(Path(r) for r in roots))
+        self.fallback = list(dict.fromkeys(Path(m["path"]).parent for m in meta.values()))
     def __enter__(self): return self
     def __exit__(self, *exc): self.close()
     def close(self):
@@ -184,10 +188,10 @@ class Reader:
         return {"type": rk[2], "flags": flags, "header": hdr, "subs": list(iter_subrecords(body)), "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
     def strings(self, pk):
         if not self.meta[pk].get("flags", 0) & 0x80: return None
-        return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"], self.roots)).resolve
+        return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"], self.roots, self.fallback)).resolve
 class StringTables:
-    def __init__(self, plugin_path, roots=()): self.plugin, self.roots, self.tables = Path(plugin_path), [Path(r) for r in roots], {}
-    def _folders(self): return list(dict.fromkeys([*self.roots, self.plugin.parent]))
+    def __init__(self, plugin_path, roots=(), fallback=()): self.plugin, self.roots, self.fallback, self.tables = Path(plugin_path), [Path(r) for r in roots], [Path(r) for r in fallback], {}
+    def _folders(self): return list(dict.fromkeys([*self.roots, self.plugin.parent])) if self.roots else list(dict.fromkeys([self.plugin.parent, *self.fallback]))
     def _find(self, kind):
         for folder in self._folders():
             ours = [f for f in string_files(folder / self.plugin.name) if f.suffix.casefold() == "." + kind]
@@ -248,7 +252,8 @@ def groups_of(rec):
             except Skip: norm = None
         if norm is None: norm = _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])
         if tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT"):
-            if isinstance(norm, tuple): norm = tuple(sorted(norm, key=repr))
+            if isinstance(norm, tuple) and len(norm) == 2 and isinstance(norm[0], tuple) and isinstance(norm[1], bytes): norm = (tuple(sorted(norm[0], key=repr)), norm[1])
+            elif isinstance(norm, tuple): norm = tuple(sorted(norm, key=repr))
             elif not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
         if eff_seq is not None and tag_str in eff_tags: eff_seq.append(((tag_str, tag_str), (payload, norm)))
         else: grp.setdefault(tag, []).append((payload, norm))
@@ -300,8 +305,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
             if rk[0] != pk: (gen_by if pk in generated else by)[rk].append(pk)
     cand, masters = [rk for rk, v in by.items() if len(v) >= 2 and rk != PLAYER], {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
     final, row_reason, plans, errors, records = collections.Counter(), collections.Counter(), [], [], []
-    vfs_roots = list(reversed(getattr(getattr(tagger, "facts", None), "roots", ()) or ()))
-    with Reader(meta, roots=vfs_roots) as reader:
+    with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         for rk in cand:
             ov, origin, rtype = sorted(by[rk], key=pos.get), rk[0], rk[2].decode()
             label, later_gen = f"{rtype} {origin}:{rk[1]:06X}", [g for g in gen_by.get(rk, []) if pos[g] > pos[ov[-1]] and not g.startswith("modops - ")]
@@ -724,14 +728,14 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
     elif kind == b"LAND":
         if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or chain[4][1] != chain[5][1]: raise ValueError(f"conflict patch: LAND {form_id:08X} is not below its cell")
     elif chain != [(0, kind)]: raise ValueError(f"conflict patch: {kind.decode()} record in the wrong group")
-def validate_plugin(path, expected, order, visible, owner_type=None, meta=None):
+def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=()):
     tes4, present = lv.validate_light_header(path := Path(path), expected["records"], order, "conflict patch")
     if [m.casefold() for m in tes4["masters"]] != [m.casefold() for m in expected["masters"]]: raise ValueError("conflict patch masters differ from the plan")
     with path.open("rb") as f: records = _walk_plugin(f, tes4["start"], path.stat().st_size, tes4["masters"], path.name, owner_type)
     index_of = {m.casefold(): i for i, m in enumerate(tes4["masters"])}
     fid = lambda k: (index_of[k[0]] << 24) | k[1]
     keys, world_ids, sources = [], [], (expected.get("sources") if meta is not None else None)
-    reader = Reader(meta) if sources else None
+    reader = Reader(meta, roots=roots) if sources else None
     try:
         for kind, form_id, raw, chain in records:
             if struct.unpack_from("<I", raw, 8)[0] & COMPRESSED: raise ValueError("conflict patch record is compressed")
@@ -881,8 +885,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
     meta, positions, owner_type = analysis["meta"], analysis["positions"], type_lookup(analysis["meta"])
     for item in meta.values(): item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
     items, skipped, reasons, applied_rows, notes, no_change = [], [], collections.Counter(), collections.Counter(), [], []
-    vfs_roots = list(reversed(getattr(getattr(tagger, "facts", None), "roots", ()) or ()))
-    with Reader(meta, roots=vfs_roots) as reader:
+    with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         worlds = Worlds(meta, positions, reader, owner_type)
         for plan in analysis["plans"]:
             if plan["rk"][2] in LVL_TYPES: continue

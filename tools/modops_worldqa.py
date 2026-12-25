@@ -2061,7 +2061,8 @@ class ModIndex:
         return real[0] if real else next((m for m in hits if not _SKIP_CRASH_OWNERS.match(m)), None)
     def asset_winner(self, rel):
         norm = rel.replace("\\", "/")
-        if re.match(r"(?i)^(?:[a-z]:|/|data/)", norm): norm = re.sub(r"(?i)^(?:[a-z]:)?(?:/.*?)?/data/|^data/", "", norm)
+        if re.match(r"(?i)^/?data/", norm): norm = re.sub(r"(?i)^/?data/", "", norm)
+        elif re.match(r"(?i)^(?:[a-z]:|/)", norm): norm = re.sub(r"(?i)^(?:[a-z]:)?(?:/.*?)?/data/", "", norm)
         norm = norm.lstrip("/")
         low = norm.lower()
         if low.endswith((".nif", ".hkx")) and not low.startswith("meshes/"): norm = "meshes/" + norm

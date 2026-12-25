@@ -375,6 +375,11 @@ class PropertyW22Invariants(unittest.TestCase):
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800)), (b"SPLO", struct.pack("<I", 0x01000800)), (b"SPLO", struct.pack("<I", 0x02000800))]}
         g1, g2 = cp.groups_of(p1), cp.groups_of(p2)
         self.assertTrue(cp.same(g1["KWDA"], g2["KWDA"]) and cp.same(g1["SPLO"], g2["SPLO"]))
+        m1 = {"type": b"MISC", "flags": 0, "masters": ["Skyrim.esm", "Dawnguard.esm", "ModA.esp"], "own": "P1.esp",
+              "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800))]}
+        m2 = {"type": b"MISC", "flags": 0, "masters": ["Skyrim.esm", "ModA.esp", "Dawnguard.esm"], "own": "P2.esp",
+              "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800))]}
+        self.assertTrue(cp.same(cp.groups_of(m1)["KWDA"], cp.groups_of(m2)["KWDA"]))
         self.assertEqual(("lightmaster.esl", 0x100), cp.resolve(0x100, ["LightMaster.esl", "Skyrim.esm"], "Patch.esp"))
         self.assertEqual(("skyrim.esm", 0x14), cp.resolve(0x14, [], "Standalone.esp"))
         with self.assertRaises(cp.Skip):
@@ -398,7 +403,20 @@ class PropertyW22Invariants(unittest.TestCase):
             idx = wqa.ModIndex(ctx)
             self.assertEqual("ModA_Hotfix", idx.winner("ModA.esp", base=True))
             self.assertEqual("Scrolls", idx.asset_winner("meshes/clutter/data/scroll.nif"))
+            self.assertEqual("Scrolls", idx.asset_winner(r"\Data\meshes\clutter\data\scroll.nif"))
             self.assertTrue(any(r["reason"] == "STALE_GRASS_CACHE" for r in vfs.scan(ctx, [])))
+            # _vfs_roots unwraps bound method tagger.tags -> reversed data_roots; Reader prefers plugin.parent when roots=()
+            ff = cp.FileFacts([root / "game/Data", root / "mo2/mods/ModBase", root / "mo2/mods/ModCHT"])
+            tg = cp.Tagger([], {}, None, ff)
+            self.assertEqual([root / "mo2/mods/ModCHT", root / "mo2/mods/ModBase", root / "game/Data"], cp._vfs_roots(tg.tags))
+            st_no_roots = cp.StringTables(root / "mo2/mods/ModCHT/Foo.esp", (), [root / "game/Data"])
+            self.assertEqual([root / "mo2/mods/ModCHT", root / "game/Data"], st_no_roots._folders())
+            # folder_digest matches WindowsPath case-insensitive component sort order
+            import modops_shared as sh
+            fd = root / "fd_test"
+            for rel in ("B/x.txt", "a/y.txt", "a_2/z.txt", "A/b.txt"): _put(fd / rel, rel.encode())
+            want = sh.sha256_bytes(json.dumps([[p.relative_to(fd).as_posix(), p.stat().st_size] for p in sorted(fd.rglob("*")) if p.is_file()], ensure_ascii=False).encode("utf-8"))
+            self.assertEqual(want, sh.folder_digest(fd, hash_suffixes=set()))
             arc = _put(root / "Test Mod.7z", b"7z")
             import unittest.mock as _um, modops as _mo
             with _um.patch.object(_mo, "nexus_hash_batch", lambda hs: {h: [] for h in hs}):
