@@ -1,0 +1,23 @@
+Skyrim SSE v1.6.1170
+CrashLoggerSSE v1-17-0-0
+
+Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF71C6CB3A9 {fault}	mov rcx, [rax+0x08]
+
+SYSTEM SPECS:
+	OS: Windows 11
+
+PROBABLE CALL STACK:
+	[ 0] 0x7FF71C6CB3A9 SkyrimSE.exe+012B3A9
+	[ 1] 0x7FFA1B2C1234 EngineFixes.dll+0012345
+	[ 2] 0x7FFA1B2C9999 po3_Tweaks.dll+0001111
+	[ 3] 0x7FFA1B2CAAAA CommunityShaders.dll+0002222
+	[ 4] 0x7FFA1B2CBBBB usvfs_x64.dll+0003333
+{extra}
+REGISTERS:
+	RAX 0x1EB4A1C2340      (TESObjectREFR*)
+		FormID: 0x0A013BBF
+		File: "{plugin}"
+	RBX 0x1EB4A1C9999      (char*) "meshes\\armor\\bad\\cuirass.nif"
+
+MODULES:
+	BadMod.dll 0x7FFA1B2D0000

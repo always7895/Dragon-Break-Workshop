@@ -1,0 +1,65 @@
+{
+  "schema": "modops.model-presets.v2",
+  "note": "harnesses: exactly these calls were proved to offer the model no tool (fake server, 2026-12-23). harnesses_out: found, but not used, and why.",
+  "harnesses": {
+    "claude-cli": {"zh": "Claude", "exe": "claude", "login": ".claude/.credentials.json", "status": ["auth", "status"], "free": "\"authmethod\": *\"(claude\\.ai|oauth_token)\"", "paid": "\"authmethod\": *\"(api_key|api_key_helper|third_party)\"", "out": "\"loggedin\": *false"},
+    "codex-cli": {"zh": "Codex", "exe": "codex", "login": ".codex/auth.json", "status": ["login", "status"], "free": "logged in using chatgpt", "paid": "logged in using", "out": "not logged in"},
+    "agy": {"zh": "Antigravity", "exe": "agy"},
+    "omp": {"zh": "Oh My Pi", "exe": "omp"},
+    "pi": {"zh": "Pi", "exe": "pi", "local": true, "output": "pi-json", "supports_vision": true, "argv": ["-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--model", "{model}", "@{prompt_file}"]},
+    "opencode": {"zh": "OpenCode", "exe": "opencode", "local": true, "models": ["models", "--verbose"], "output": "opencode-json", "argv": ["run", "--pure", "--format", "json", "--title", "modops", "-m", "{model}", "-f", "{prompt_file}", "--", "Do what prompt.txt says. Return only the JSON object."], "env": {"OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"*\":\"deny\"},\"tools\":{\"*\":false},\"share\":\"disabled\",\"autoupdate\":false,\"provider\":{providers}}", "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}},
+    "claude-local": {"zh": "Claude Code", "exe": "claude", "local": true, "stdin": "prompt", "output": "json:result", "argv": ["-p", "--model={id}", "--output-format", "json", "--tools", "", "--allowedTools", "", "--permission-mode", "plan", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--settings", "{\"disableAllHooks\":true,\"enabledPlugins\":{}}", "--system-prompt", "Return only the JSON object that is asked for."], "env": {"ANTHROPIC_BASE_URL": "{root}", "ANTHROPIC_AUTH_TOKEN": "local", "CLAUDE_CONFIG_DIR": "{folder}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}},
+    "copilot-cli": {"zh": "Copilot", "exe": "copilot", "stdin": "prompt", "output": "json", "argv": ["-s", "--available-tools=", "--no-custom-instructions", "--disable-builtin-mcps", "--no-auto-update", "--no-ask-user", "--model", "{model}"]}
+  },
+  "harnesses_out": {
+    "qwen-code": ["Qwen Code", "qwen", "--core-tools none still offers read_file, glob, grep_search, skill, tool_call and tool_search (0.x, checked 2026-12-23)"],
+    "gemini-cli": ["Gemini CLI", "gemini", "replaced by Antigravity CLI for personal accounts on 2026-06-18"],
+    "cursor-agent": ["Cursor", "cursor-agent", "deny rules only; ask mode still ran terminal commands"],
+    "kimi-cli": ["Kimi", "kimi", "tools: [] works, but the user's hooks and plugins still load"],
+    "grok": ["Grok Build", "grok", "no documented meaning for an empty --tools list"],
+    "goose": ["Goose", "goose", "no documented proof that --no-profile leaves no tool"],
+    "cline": ["Cline", "cline", "approves its own tools in headless mode"],
+    "aider": ["Aider", "aider", "edits files by design"],
+    "amp": ["Amp", "amp", "a workspace settings file can switch tools on again"],
+    "kilo": ["Kilo", "kilo", "not checked"],
+    "droid": ["Droid", "droid", "no documented way to leave out every tool"],
+    "crush": ["Crush", "crush", "not checked"],
+    "kiro": ["Kiro", "kiro-cli", "not checked"],
+    "devin": ["Devin", "devin", "not checked"]
+  },
+  "local_engines": [
+    [11434, "ollama", "Ollama", "ollama", ""],
+    [1234, "lm-studio", "LM Studio", "openai", "/v1"],
+    [8080, "llamacpp", "llama.cpp", "openai", "/v1"],
+    [8000, "vllm", "vLLM", "openai", "/v1"],
+    [13305, "lemonade", "Lemonade", "openai", "/api/v1"],
+    [30000, "sglang", "SGLang", "openai", "/v1"],
+    [5001, "koboldcpp", "KoboldCpp", "openai", "/v1"],
+    [1337, "jan", "Jan", "openai", "/v1"],
+    [8081, "localai", "LocalAI", "openai", "/v1"],
+    [4891, "gpt4all", "GPT4All", "openai", "/v1"],
+    [12434, "docker-model", "Docker Model Runner", "openai", "/engines/v1"],
+    [5000, "textgen", "text-generation-webui", "openai", "/v1"],
+    [5273, "foundry-local", "Foundry Local", "openai", "/v1"],
+    [8001, "basalt", "Basalt", "openai", "/v1"],
+    [8095, "abyss", "Abyss", "openai", "/v1"],
+    [4000, "litellm", "LiteLLM", "openai", "/v1"]
+  ],
+  "engine_processes": {"Inference.Service.Agent.exe": "foundry-local", "LemonadeServer.exe": "lemonade", "koboldcpp.exe": "koboldcpp", "llama-server.exe": "llamacpp", "LM Studio.exe": "lm-studio"},
+  "paid_calls_per_day": 20,
+  "problems": {
+    "SIGNED_OUT": ["{zh} 尚未登入", "開啟 {zh} 登入一次，再按「重新偵測」。"],
+    "ISOLATED_NO_AUTH": ["{zh} 尚未登入", "在終端機執行一次 omp --profile=modops login openai-codex，再按「重新偵測」。"],
+    "NO_MODELS_IN_ISOLATED_PROFILE": ["{zh} 尚未登入", "在終端機執行一次 omp --profile=modops login openai-codex，再按「重新偵測」。"],
+    "QUOTA_EXHAUSTED": ["{zh} 的額度或點數用完了", "不用處理：現在先用其他 AI，約一小時後自動再試。"],
+    "AGY_CANARY_FAILED": ["{zh} 沒有通過唯讀檢查", "開啟 {zh} 確認已登入，再按「重新偵測」。"],
+    "NO_ANSWER": ["{zh} 沒有回答", "按「重新偵測」再試一次；其他 AI 不受影響。"],
+    "PAID_CALL_LIMIT": ["今天的付費 API 次數已用完", "不用處理，明天會繼續。上限是 local-settings.json 的 models.paid_calls_per_day。"],
+    "NONE": ["沒有找到可用的 AI", "不裝也能遊玩。想補齊中文翻譯，請安裝並登入 Claude Code，或安裝 Ollama 與一個模型。"]
+  },
+  "launchers": {
+    "Start-Nemotron-Decision-CPU.ps1": {"id": "nemotron-decision", "role": "decision", "model": "nemotron-3.5-decision", "url": "http://127.0.0.1:9931", "port": 9931, "protocol": "systemone", "cpu_only": true, "vram_mib": 0},
+    "Start-Piccolo-4B-VL-CPU.ps1": {"id": "piccolo-vl", "role": "vision_decision", "model": "piccolo-4b-vl", "url": "http://127.0.0.1:9932", "port": 9932, "protocol": "systemone", "cpu_only": true, "supports_vision": true, "ocr": true, "vram_mib": 0},
+    "Start-Mistral5-Nano-Basalt.ps1": {"id": "basalt", "role": "executor", "harness": "pi", "model": "mistral-5-nano-uncensored", "url": "http://127.0.0.1:8001/v1", "port": 8001, "protocol": "openai", "cpu_only": false, "supports_vision": true}
+  }
+}

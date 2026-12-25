@@ -1,0 +1,810 @@
+{
+  "schema": "modops.renewal-slots.v1",
+  "policy": {"quality_first": true, "min_fps_floor": 30, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
+    "staleness_months": 18, "hardware_ceiling_maximize": true, "auto_replace_stale_same_category": true},
+  "upgrade_chains": [
+    {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "^Open Animation Replacer\\b"},
+    {"id": "fnis-nemesis-to-pandora", "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b", "successor": "^Pandora Behaviou?r Engine\\b"},
+    {"id": "mco-skysa-to-bfco", "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b", "successor": "^BFCO\\b"},
+    {"id": "power-attack-to-bfco", "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b", "successor": "^BFCO\\b"},
+    {"id": "enb-evlas-to-community-shaders", "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b", "successor": "^Community Shaders\\b"},
+    {"id": "controlmap-to-kontrol", "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)", "successor": "^Kontrol\\b"},
+    {"id": "legacy-textures-to-pbr-parallax", "legacy": "^(?:Skyrim HD(?: SE| - 2K Textures)?|Skyrim 201[789]|Skyrim 2020|CleverCharff'?s AIO|Real Mountains|HORNCANDLES|HD Baskets Textures|HD Reworked Baskets|Frankly HD Markarth|Fine Face Textures for Men|Botox for MEN|Project SNNR|LushAMP|Iconic'?s Real Hay|Skyrim 202X Downscale|Tamriel Retextured|MystiriousDawn's HD Skyrim Overhaul|Optimized SSE Textures|Septentrional Landscapes|Tamrielic Textures)\\b", "successor": "\\b(?:Complex Parallax|Complex Material|PBR)\\b"},
+    {"id": "legacy-face-skin-to-high-poly", "legacy": "^(?:EBD SSE|EveryBody'?s Different)\\b", "successor": "\\b(?:High[- ]Poly Head|EasyNPC)\\b"},
+    {"id": "legacy-lighting-to-lux", "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b", "successor": "^Lux\\b(?!\\s*(?:[-—]\\s*)?(?:Via|Orbis|Patch)\\b)"},
+    {"id": "nsf-to-crash-logger", "legacy": "^\\.NET Script Framework\\b", "successor": "^Crash Logger\\b"},
+    {"id": "hdt-smp-to-fsmp", "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)", "successor": "^(?:FSMP|Faster HDT-SMP)\\b"},
+    {"id": "bees-ssefixes-to-engine-fixes", "legacy": "^(?:SSE Fixes|DLL Plugin Loader|Backported Extended ESL Support)\\b", "successor": "^SSE Engine Fixes\\b"},
+    {"id": "sfo-to-modern-trees", "legacy": "^Skyrim Flora Overhaul\\b", "successor": "^(?:Happy Little Trees|Nature of the Wild Lands|Ulvenwald|Traverse the Ulvenwald)\\b"},
+    {"id": "immersive-citizens-to-ai-overhaul", "legacy": "^Immersive Citizens - AI Overhaul\\b", "successor": "^AI Overhaul\\b"},
+    {"id": "legacy-needs-to-modern-survival", "legacy": "^(?:iNeed - Food,? Water and Sleep|Frostfall - Hypothermia)\\b", "successor": "^(?:Starfrost|SunHelm)\\b"},
+    {"id": "aft-ufo-eff-to-nff", "legacy": "^(?:Amazing Follower Tweaks|Ultimate Follower Overhaul|Extensible Follower Framework)\\b", "successor": "^Nether'?s Follower Framework\\b"},
+    {"id": "open-cities-to-sr-exterior", "legacy": "^Open Cities Skyrim\\b", "successor": "^SR Exterior Cities\\b"},
+    {"id": "legacy-sos-split-to-audio-overhaul", "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b", "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"},
+    {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"},
+    {"id": "backshields-to-ied", "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b", "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"},
+    {"id": "male-skin-zzjay-to-bnp", "legacy": "^Males Of Skyrim by zzjay\\b", "successor": "^BnP Male Skin\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
+    {"id": "unp-vanilla-to-cbbe-3ba", "legacy": "^Vanilla Body with UNP Textures\\b", "successor": "^(?:CBBE 3BA|BnP Female Skin)\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
+    {"id": "vanilla-hair-efm-fix-to-vhr", "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)", "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"},
+    {"id": "helmet-toggle-smp-cfg-to-fsmp", "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b", "successor": "^Faster HDT-SMP\\b"},
+    {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"}
+  ],
+  "slots": [
+    {
+      "slot_id": "animation-replacer",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Animation",
+      "search_terms": ["Open Animation Replacer"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "dar-33746", "modid": 33746, "name": "Dynamic Animation Replacer", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "oar-92109", "modid": 92109, "name": "Open Animation Replacer", "quality_tier": 3, "supersedes": ["dar-33746"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "behavior-engine",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Pandora Behaviour Engine"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "fnis-3038", "modid": 3038, "name": "Fores New Idles in Skyrim SE - FNIS SE", "quality_tier": 0, "dll": false, "plugins": ["FNIS.esp"], "save_safe": false},
+        {"id": "nemesis-60033", "modid": 60033, "name": "Nemesis Unlimited Behavior Engine", "quality_tier": 1, "supersedes": ["fnis-3038"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true},
+        {"id": "pandora", "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus", "name": "Pandora Behaviour Engine", "quality_tier": 3, "supersedes": ["fnis-3038", "nemesis-60033"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "crash-logger",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["Crash Logger SSE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "nsf-21294", "modid": 21294, "name": ".NET Script Framework", "quality_tier": 0, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "crashlogger-59596", "modid": 59596, "name": "Crash Logger", "quality_tier": 1, "supersedes": ["nsf-21294"], "dll": true, "runtimes": ["1.6.353"], "save_safe": true},
+        {"id": "crashlogger-59818", "modid": 59818, "name": "Crash Logger SSE AE VR - PDB support", "quality_tier": 3, "supersedes": ["nsf-21294", "crashlogger-59596"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "cloth-physics",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["Faster HDT-SMP"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "hdtsmp-30872", "modid": 30872, "name": "HDT-SMP (Skinned Mesh Physics)", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "fsmp-57339", "modid": 57339, "name": "Faster HDT-SMP", "repo": "alandtse/hdtSMP64", "quality_tier": 3, "supersedes": ["hdtsmp-30872"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "shader-framework",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Community Shaders"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "cs-86492", "modid": 86492, "name": "Community Shaders", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "skeleton-rig",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Animation",
+      "search_terms": ["XP32 Maximum Skeleton"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "xpmsse-1988", "modid": 1988, "name": "XP32 Maximum Skeleton Special Extended - XPMSSE", "quality_tier": 3, "plugins": ["XPMSE.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "ui-base",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["SkyUI"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "skyui-12604", "modid": 12604, "name": "SkyUI", "quality_tier": 3, "plugins": ["SkyUI_SE.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "lod-engine",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Utilities",
+      "search_terms": ["DynDOLOD"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "dyndolod-68518", "modid": 68518, "name": "DynDOLOD 3", "quality_tier": 3, "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "grass-cache-framework",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["No Grass In Objects"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "ngio-42161", "modid": 42161, "name": "No Grass In Objects NG", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "movement-overhaul",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Gameplay",
+      "search_terms": ["True Directional Movement"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "tdm-51614", "modid": 51614, "name": "True Directional Movement", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueDirectionalMovement.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "combat-hitboxes",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["Precision"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "precision-72347", "modid": 72347, "name": "Precision", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["Precision.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "loot-menu",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["QuickLoot"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "quickloot-re-21085", "modid": 21085, "name": "Quick Loot RE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "quickloot-ee-69980", "modid": 69980, "name": "QuickLoot EE", "quality_tier": 2, "supersedes": ["quickloot-re-21085"], "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "quickloot-ie-120075", "modid": 120075, "name": "QuickLoot IE - A QuickLoot EE Fork", "quality_tier": 3, "supersedes": ["quickloot-re-21085", "quickloot-ee-69980"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "plugins": ["QuickLootIE.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "console-util",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["ConsoleUtilSSE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "consoleutil-24858", "modid": 24858, "name": "ConsoleUtilSSE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.353"], "save_safe": true},
+        {"id": "consoleutil-ng-76649", "modid": 76649, "name": "ConsoleUtilSSE NG", "quality_tier": 3, "supersedes": ["consoleutil-24858"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "engine-fixes",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["SSE Engine Fixes"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "enginefixes-17230", "modid": 17230, "name": "SSE Engine Fixes (skse64 plugin)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "display-tweaks",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["SSE Display Tweaks"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "displaytweaks-34705", "modid": 34705, "name": "SSE Display Tweaks", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "papyrus-tweaks",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["Papyrus Tweaks NG"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "papyrustweaks-77779", "modid": 77779, "name": "Papyrus Tweaks NG", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "description-framework",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["Description Framework"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "descframework-105799", "modid": 105799, "name": "Description Framework", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "hud-framework",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["TrueHUD"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "truehud-62775", "modid": 62775, "name": "TrueHUD - HUD Additions", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueHUD.esl"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "compass",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["Compass Navigation Overhaul"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "cno-74484", "modid": 74484, "name": "Compass Navigation Overhaul", "quality_tier": 2, "dll": true, "runtimes": ["1.5.97", "1.6.1170"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true},
+        {"id": "cno-ae-191684", "modid": 191684, "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0", "quality_tier": 3, "dll": true, "runtimes": ["1.7.104"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "attack-framework",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["BFCO"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bfco-117052", "modid": 117052, "name": "BFCO - Attack Behavior Framework (SSE AE VR)", "quality_tier": 3, "plugins": ["SCSI-ACTbfco-Main.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "dodge-framework",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["TK Dodge RE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "tkdodge-56956", "modid": 56956, "name": "TK Dodge RE - Script Free", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "spell-perk-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Spell Perk Item Distributor"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "spid-36869", "modid": 36869, "name": "Spell Perk Item Distributor (SPID)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "keyword-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Keyword Item Distributor"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "kid-55728", "modid": 55728, "name": "Keyword Item Distributor", "repo": "powerof3/Keyword-Item-Distributor", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "base-object-swapper",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["Base Object Swapper"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bos-60805", "modid": 60805, "name": "Base Object Swapper", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "core-address-library",
+      "category": "Core",
+      "nexus_category": "Modders Resources",
+      "search_terms": ["Address Library for SKSE Plugins"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bees-106441", "modid": 106441, "name": "Backported Extended ESL Support", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "addrlib-32444", "modid": 32444, "name": "Address Library for SKSE Plugins", "quality_tier": 3, "supersedes": ["bees-106441"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "core-architecture-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Skyrim 202X"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "skyrim-hd-29885", "modid": 29885, "name": "Skyrim HD SE", "quality_tier": 1, "save_safe": true},
+        {"id": "skyrim-202x-2347", "modid": 2347, "name": "Skyrim 202X by Pfuscher", "quality_tier": 3, "supersedes": ["skyrim-hd-29885"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "interior-lighting",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Lux"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "elfx-2424", "modid": 2424, "name": "Enhanced Lights and FX", "quality_tier": 1, "plugins": ["EnhancedLightsandFX.esp"], "save_safe": false},
+        {"id": "lux-43158", "modid": 43158, "name": "Lux", "quality_tier": 3, "supersedes": ["elfx-2424"], "plugins": ["Lux.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "neural-upscaler",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Utilities",
+      "search_terms": ["Theo's Render Pipeline"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "upscaler-80343", "modid": 80343, "name": "Skyrim Upscaler - DLSS FSR2 XeSS", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "trp-192113", "modid": 192113, "name": "Theo's Render Pipeline", "quality_tier": 3, "supersedes": ["upscaler-80343"], "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "tree-flora-overhaul",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Environmental",
+      "search_terms": ["Happy Little Trees"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
+        {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
+        {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "npc-ai-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "NPC",
+      "search_terms": ["AI Overhaul SSE"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ic-173", "modid": 173, "name": "Immersive Citizens - AI Overhaul SE", "quality_tier": 1, "plugins": ["Immersive Citizens - AI Overhaul.esp"], "save_safe": false},
+        {"id": "aio-21654", "modid": 21654, "name": "AI Overhaul SSE", "quality_tier": 3, "supersedes": ["ic-173"], "plugins": ["AI Overhaul.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "survival-needs",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "search_terms": ["Starfrost"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ineed-645", "modid": 645, "name": "iNeed - Food, Water and Sleep", "quality_tier": 1, "plugins": ["iNeed.esp"], "save_safe": false},
+        {"id": "starfrost-97536", "modid": 97536, "name": "Starfrost - A Survival Overhaul", "quality_tier": 3, "supersedes": ["ineed-645"], "esl": true, "plugins": ["Starfrost.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "auri-follower-integrated",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "nexus_category": "Followers & Companions",
+      "search_terms": ["Song of the Green Auri"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "auri-dismount-57976", "modid": 57976, "name": "Auri - Dismount AI fix", "quality_tier": 1, "plugins": ["Auri - Dismount AI fix.esp"], "save_safe": true},
+        {"id": "auri-11278", "modid": 11278, "name": "Song of the Green (Auri Follower)", "quality_tier": 3, "supersedes": ["auri-dismount-57976"], "plugins": ["018Auri.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "audio-reverb-overhaul",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": ["Acoustic Space Improvement Fixes"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "rao-701", "modid": 701, "name": "Reverb and Ambiance Overhaul", "quality_tier": 1, "plugins": ["Reverb and Ambiance Overhaul - Skyrim.esp"], "save_safe": false},
+        {"id": "asif-78992", "modid": 78992, "name": "Acoustic Space Improvement Fixes", "quality_tier": 2, "supersedes": ["rao-701"], "esl": true, "plugins": ["AcousticTemplateFixes.esp"], "save_safe": true},
+        {"id": "rise-installed", "name": "Reverb Interior Sounds Expansion (SRD - Rain Thunder Ambience - Fixes)", "quality_tier": 3, "supersedes": ["rao-701"], "plugins": ["Reverb Interior Sounds Expansion.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Rain.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Thunder.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "leveled-list-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["SkyPatcher"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "alla-25395", "modid": 25395, "name": "Automated Leveled List Addition", "quality_tier": 1, "save_safe": true},
+        {"id": "skypatcher-106659", "modid": 106659, "name": "SkyPatcher", "quality_tier": 3, "supersedes": ["alla-25395"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "vanilla-hair-replacer",
+      "complementary": true,
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Hair and Face",
+      "search_terms": ["Vanilla hair remake"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "salt-wind-45147", "modid": 45147, "name": "Vanilla hair - Salt and Wind", "quality_tier": 1, "save_safe": true},
+        {"id": "vhr-smp-63979", "modid": 63979, "name": "Vanilla hair remake", "quality_tier": 3, "supersedes": ["salt-wind-45147"], "esl": true, "plugins": ["Vanilla hair remake SMP.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "weather-overhaul",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Environmental",
+      "search_terms": ["Weathers"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "obsidian-weathers", "name": "Obsidian Weathers and Seasons", "quality_tier": 1, "plugins": ["Obsidian Weathers.esp"], "save_safe": false},
+        {"id": "cathedral-weathers", "name": "Cathedral Weathers and Seasons", "quality_tier": 2, "supersedes": ["obsidian-weathers"], "plugins": ["Cathedral Weathers.esp"], "save_safe": false},
+        {"id": "azurite-weathers-3", "name": "Azurite Weathers III", "quality_tier": 3, "supersedes": ["obsidian-weathers", "cathedral-weathers"], "plugins": ["Azurite Weathers III.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "water-overhaul",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Water"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "realistic-water-two", "name": "Realistic Water Two SE (RWT)", "quality_tier": 1, "plugins": ["RealisticWaterTwo - Resources.esm"], "save_safe": false},
+        {"id": "water-for-enb", "name": "Water for ENB", "quality_tier": 2, "supersedes": ["realistic-water-two"], "plugins": ["Water for ENB.esm"], "save_safe": false},
+        {"id": "simplicity-of-sea", "name": "Simplicity of Sea", "quality_tier": 3, "supersedes": ["realistic-water-two", "water-for-enb"], "plugins": ["water mod.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "mountain-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Mountains"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "authentic-mountains", "name": "Authentic Mountains and Rocks", "quality_tier": 1, "save_safe": true},
+        {"id": "majestic-mountains", "name": "Majestic Mountains", "quality_tier": 2, "supersedes": ["authentic-mountains"], "plugins": ["MajesticMountains.esp"], "save_safe": false},
+        {"id": "enhanced-rocks-mountains", "name": "Enhanced Rocks and Mountains - Complex Material and PBR", "quality_tier": 3, "supersedes": ["authentic-mountains", "majestic-mountains"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "landscape-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Landscapes"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "septentrional-landscapes", "name": "Septentrional Landscapes SE - 2K 4K 8K", "quality_tier": 1, "save_safe": true},
+        {"id": "cathedral-landscapes", "name": "Cathedral Landscapes", "quality_tier": 2, "supersedes": ["septentrional-landscapes"], "plugins": ["Cathedral Landscapes.esp"], "save_safe": false},
+        {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "snow-shader",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Environmental",
+      "search_terms": ["Snow"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-dynamic-snow", "name": "Better Dynamic Snow SE", "quality_tier": 3, "plugins": ["Better Dynamic Snow SE.esp"], "save_safe": false},
+        {"id": "simplicity-of-snow", "name": "Simplicity of Snow", "quality_tier": 2, "plugins": ["Simplicity of Snow.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "grass-overhaul",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Environmental",
+      "search_terms": ["Grass"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "verdant-grass", "name": "Verdant - A Skyrim Grass Plugin", "quality_tier": 1, "plugins": ["Verdant - A Skyrim Grass Plugin SSE Version.esp"], "save_safe": false},
+        {"id": "folkvangr-grass", "name": "Folkvangr - Grass and Landscape Overhaul", "quality_tier": 2, "supersedes": ["verdant-grass"], "plugins": ["Folkvangr - Grass and Landscape Overhaul.esp"], "save_safe": false},
+        {"id": "veydosebrom-grass", "name": "Veydosebrom Regions - A Skyrim Grass Overhaul - ENB Complex Grass", "quality_tier": 3, "supersedes": ["verdant-grass", "folkvangr-grass"], "plugins": ["Veydosebrom Regions.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "female-skin",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": ["Skin"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "fried-female-skin", "name": "Fried's Female Skin Textures - 4k Female Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
+        {"id": "bnp-female-skin", "name": "BnP Female Skin 4K CBBE", "quality_tier": 3, "supersedes": ["fried-female-skin"], "plugins": ["BnP - Skinfix.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "male-skin",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": ["Male Skin"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "fried-male-skin", "name": "Fried's Male Skin Textures - 4k Male Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
+        {"id": "bnp-male-skin", "name": "BnP Male Skin 4K", "quality_tier": 3, "supersedes": ["fried-male-skin"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "perk-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": ["Perk"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ordinator", "name": "Ordinator - Perks of Skyrim", "quality_tier": 2, "plugins": ["Ordinator - Perks of Skyrim.esp"], "save_safe": false},
+        {"id": "vokrii", "name": "Vokrii - Minimalistic Perks of Skyrim", "quality_tier": 2, "plugins": ["Vokrii - Minimalistic Perks of Skyrim.esp"], "save_safe": false},
+        {"id": "adamant", "name": "Adamant", "quality_tier": 3, "plugins": ["Adamant.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "magic-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Magic - Spells & Enchantments",
+      "search_terms": ["Magic Overhaul"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "odin", "name": "Odin - Skyrim Magic Overhaul", "quality_tier": 2, "plugins": ["Odin - Skyrim Magic Overhaul.esp"], "save_safe": false},
+        {"id": "mysticism", "name": "Mysticism", "quality_tier": 3, "plugins": ["MysticismMagic.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "combat-ai",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["Enemies"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "smart-npc-potions", "name": "Smart NPC Potions - Enemies Use Potions and Poisons", "quality_tier": 3, "plugins": ["Smart_NPC_Potions.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "creature-bears",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Bears"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-bears", "name": "Better Bears", "quality_tier": 1, "save_safe": true},
+        {"id": "hd-reworked-bears", "name": "HD Reworked Bears 4K", "quality_tier": 2, "supersedes": ["better-bears"], "save_safe": true},
+        {"id": "bears-of-the-north", "name": "Bears of the North", "quality_tier": 3, "supersedes": ["better-bears", "hd-reworked-bears"], "plugins": ["Bears of the North.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "creature-wolves",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Creatures and Mounts",
+      "search_terms": ["Wolves"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-skyrim-wolves", "name": "Better Skyrim Wolves", "quality_tier": 1, "save_safe": true},
+        {"id": "simply-better-wolves", "name": "Simply Better Wolves", "quality_tier": 3, "supersedes": ["better-skyrim-wolves"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "city-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Cities, Towns, Villages, and Hamlets",
+      "search_terms": ["Cities"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "dawn-of-skyrim", "name": "Dawn of Skyrim (Director's Cut) SE", "quality_tier": 1, "plugins": ["Dawn of Skyrim.esp"], "save_safe": false},
+        {"id": "jks-skyrim", "name": "JK's Skyrim", "quality_tier": 2, "supersedes": ["dawn-of-skyrim"], "plugins": ["JKs Skyrim.esp"], "save_safe": false},
+        {"id": "spaghetti-cities", "name": "Spaghetti's Cities - AIO", "quality_tier": 3, "supersedes": ["dawn-of-skyrim"], "plugins": ["Spaghetti's Cities - AIO.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "town-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Cities, Towns, Villages, and Hamlets",
+      "search_terms": ["Towns"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "great-cities", "name": "The Great Cities - Minor Cities and Towns SSE Edition", "quality_tier": 2, "plugins": ["The Great Cities - Minor Cities and Towns.esp"], "save_safe": false},
+        {"id": "spaghetti-towns", "name": "Spaghetti's Towns - AIO", "quality_tier": 3, "plugins": ["Spaghetti's Towns - AIO.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "music-soundtrack",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": ["Music"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "chapter-ii-music", "name": "Chapter II - Jeremy Soule Inspired Music v4 ESL", "quality_tier": 3, "plugins": ["Chapter II - Soundtrack mod by Dreyma Music.esp"], "save_safe": false}
+      ]
+    }
+  ],
+  "tier_expansion_categories": [
+    {"nexus_category": "Creatures and Mounts", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 25},
+    {"nexus_category": "Buildings", "category": "3 Textures: landscape, architecture, clutter", "quota": 20},
+    {"nexus_category": "Items and Objects - World", "category": "3 Textures: landscape, architecture, clutter", "quota": 20},
+    {"nexus_category": "Weapons and Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"term": "SPID", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"term": "Keyword Item Distributor", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 10},
+    {"term": "Base Object Swapper", "category": "3 Textures: landscape, architecture, clutter", "quota": 10},
+    {"term": "Open Animation Replacer", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 15},
+    {"nexus_category": "Bug Fixes", "category": "1 Fixes, engine and SKSE frameworks", "quota": 50},
+    {"nexus_category": "Utilities", "category": "1 Fixes, engine and SKSE frameworks", "quota": 25},
+    {"nexus_category": "User Interface", "category": "2 UI, HUD, QoL", "quota": 40},
+    {"nexus_category": "Models and Textures", "category": "3 Textures: landscape, architecture, clutter", "quota": 90},
+    {"nexus_category": "Visuals and Graphics", "category": "4 Lighting, weather, water, sky", "quota": 25},
+    {"nexus_category": "Environmental", "category": "5 Flora, trees, grass", "quota": 30},
+    {"nexus_category": "NPC", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 35},
+    {"nexus_category": "Animation", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 40},
+    {"nexus_category": "Combat", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 20},
+    {"nexus_category": "Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 35},
+    {"nexus_category": "Magic - Spells & Enchantments", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
+    {"nexus_category": "Cities, Towns, Villages, and Hamlets", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
+    {"nexus_category": "Audio", "category": "10 Audio, music, immersion", "quota": 20},
+    {"nexus_category": "Immersion", "category": "10 Audio, music, immersion", "quota": 25},
+    {"nexus_category": "Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Weapons", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Quests and Adventures", "category": "9 Quests, new lands, dungeons, followers", "quota": 30},
+    {"nexus_category": "Dungeons", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Followers & Companions", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Locations - New", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Locations - Enhanced", "category": "9 Quests, new lands, dungeons, followers", "quota": 15},
+    {"nexus_category": "Player Homes", "category": "9 Quests, new lands, dungeons, followers", "quota": 10},
+    {"nexus_category": "Hair and Face", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 15},
+    {"nexus_category": "Clothing and Accessories", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Items and Objects - Player", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Magic - Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
+    {"nexus_category": "Crafting", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 15},
+    {"nexus_category": "Books and Scrolls", "category": "10 Audio, music, immersion", "quota": 10},
+    {"term": "SkyPatcher", "category": "1 Fixes, engine and SKSE frameworks", "quota": 10},
+    {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
+  ],
+  "blocked_modids": {
+    "1970": "C18 VANILLA_SWF_REGRESSION: 2016 pre-SkyUI QD Inventory SSE overwrites 18 SkyUI/Nordic UI menus with vanilla SWFs",
+    "21384": "C18 CORRUPT_SWF: Immersive Loading Icon ships 0-byte Interface/loadwaitspinner.swf",
+    "44174": "C18 ORPHAN_UI_SKIN: Wood and Paper - SkyUI - Dear Diary Skin lacks Dear Diary base framework",
+    "84112": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "53788": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "64493": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "54710": "C18 ORPHAN_PAPER_MAP: Immersive Paper Map 2D level-32 flat mesh breaks 3D A Quality World Map into solid blue fog",
+    "85740": "Run 29e ORPHAN_DLL: dTry Plugin Updates ships dTryHitStop.dll without base Stop On Slash AE INI (63 missing-INI errors) and injects hit-stop main-thread frame freezes on melee impact",
+    "27859": "Run 27: hardcoded English EngineFixes v7 false-positive startup MessageBoxMenu and unpaused menus break UI pause/movement invariants",
+    "166751": "Run 9 CTD: dmenu.dll font atlas build",
+    "174136": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
+    "175254": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
+    "97221": "superseded by dMenu NG (166751), same CTD",
+    "175504": "RaySense core: pre-1.7.104 Address Library DLL",
+    "175506": "RaySense: OAR needs the missing RaySense plugin",
+    "175514": "RaySense: OAR needs the missing RaySense plugin",
+    "71123": "Paraglider.dll needs the original Paragliding.esp (startup MessageBox)",
+    "72650": "Paraglider Fix: inert without Paragliding.esp",
+    "175093": "SimplePowerAttack.dll binds right mouse to power attack",
+    "87228": "ForHonorPowerAttack.dll remaps right mouse to power attack",
+    "100149": "OUTDATED Malignis idle: preset-less OAR config overrides",
+    "44160": "pre-AE controlmap.txt lacks Creations context and Esc",
+    "1237": "controlmap.txt binds Menu Mode Cancel to Tab only",
+    "42492": "pre-AE controlmap.txt overrides the current one",
+    "73081": "NPCs Names Distributor obscures names with no name packs",
+    "59435": "English tempering names over CHT",
+    "27776": "ImprovementNamesCustomizedSSE.dll fails the 1.7.104 header",
+    "190139": "English region names injected over CHT map/HUD",
+    "164388": "SkyPatcher English book names over CHT",
+    "63725": "EVLaS.dll is incompatible with Community Shaders",
+    "129909": "Modding My Business (M.M.B) archive misidentified as the NPC AI Process Position Fix AP patch: images only",
+    "70035": "C6 DELETED_NAVMESH: ELAF POI.esl deletes Skyrim.esm navmeshes 0010876C/001086F8/0010887B (CTD)",
+    "54061": "C6 LOOT masterlist error: Vanilla Script MicroOptimizations already included in UOSC 122999 (cancels auto-sort)",
+    "148132": "C6 ORPHAN_ASSET: base 63604 Nature of the Wild Lands missing (721 purple meshes)",
+    "133619": "C6 ORPHAN_ASSET: NOTWL family addon, base 63604 missing",
+    "150319": "C6 ORPHAN_ASSET: NOTWL family PBR addon, base 63604 missing",
+    "120190": "C6 ORPHAN_ASSET: base 95089 Aegis Anuad missing (178 purple meshes)",
+    "40264": "C6 ORPHAN_ASSET: base 12371 Skyrim 3D Trees and Plants missing (52 purple meshes)",
+    "120726": "C6 ORPHAN_ASSET: resources file without the main file (49 purple meshes)",
+    "117190": "C6 ORPHAN_ASSET: base 114751 Crown Plate Set missing (45 purple meshes)",
+    "112298": "C6 ORPHAN_ASSET: base 110420 Balfieran Knight Set missing (40 purple meshes)",
+    "136348": "C6 ORPHAN_ASSET: base 135136 Riverfolk Clothes Set missing (35 purple meshes)",
+    "148172": "C6 ORPHAN_ASSET: base 147529 Woodland Wizard Robes missing (32 purple meshes)",
+    "128731": "C6 ORPHAN_ASSET: base 126178 Pig Iron Set missing (31 purple meshes)",
+    "95578": "C6 ORPHAN_ASSET: base 82340 Hanging Dead Chickens missing (6 purple meshes)",
+    "12625": "C6 ORPHAN_ASSET: missing-meshes fix file without the main file (5 purple meshes)",
+    "39359": "C6 ORPHAN_ASSET: base 2650 RS Children Overhaul missing (4 purple meshes)",
+    "23536": "C6 ORPHAN_ASSET: Skytest husky textures missing (3 purple meshes)",
+    "52319": "C6 ORPHAN_ASSET: base 32998 GLEN-MORIL SE missing (2 purple meshes)",
+    "20346": "C6 ORPHAN_ASSET: base 2011 Immersive Laundry missing (1 purple mesh)",
+    "130725": "C6 ORPHAN_ASSET: base 2011 Immersive Laundry missing (PBR textures/PBRNifPatcher for absent meshes)",
+    "1333": "C6 FOREIGN_LANG: Simplified Chinese translation clobbers the zh-TW CHT stack",
+    "2880": "C6 FONT_CLOBBER: replaces fonts_*.swf and breaks the zh-TW CJK font overlay",
+    "58890": "C6 TOOL: Anniversary Edition Content Picker repackages Creation Club content (outside the go contract)",
+    "62705": "C6 EXCLUSIVE: duplicate FWMF paper map; Mirhayasu map kept",
+    "139795": "C6 ORPHAN_ASSET: FOMOD yields no files (options gated on absent base plugins)",
+    "14505": "C6 ORPHAN_ASSET: FOMOD yields no files (base not active)",
+    "137994": "C6 ORPHAN_ASSET: FOMOD yields no files (base not active)",
+    "8010": "C6 ORPHAN_ASSET: FOMOD yields no files (base not active)",
+    "144911": "C6 ORPHAN_ASSET: SkyPatcher patch for an absent base",
+    "62248": "C6 ORPHAN_ASSET: Lux VIA parallax patch without Lux VIA/Lux Orbis",
+    "19176": "C6 ORPHAN_ASSET: WACCF CBBE patch without its base",
+    "38438": "C6 SUPERSEDED: SSE FPS Stabilizer DLL/INI fights Community Shaders 2.0.6 frame pacing and DynDOLOD 3",
+    "146099": "C6 SUPERSEDED: SSE FPS Stabilizer settings, parent evicted",
+    "18138": "C6 SUPERSEDED: Simple Lock-On reticles, lock-on provided by True Directional Movement",
+    "14997": "C6 SKELETON_CLOBBER: ships 2016 skeleton*.nif that overwrite XPMSSE; superseded by Immersive Equipment Displays",
+    "87496": "C6 GATE: G1_MISSING_MASTERS FemaleHeelSound.esl: Heels Sound.esm",
+    "58689": "C6 GATE: G1_MISSING_MASTERS Creation EmpowermentESL.esl: ccasvsse001-almsivi.esm, ccbgssse004-ruinsedge.esl, ccbgssse005-goldbrand.esl, ccbgssse006-stendarshammer.esl, ccbgssse007-chrysamere.esl, ccbgssse019-staffofsheogorath.esl, ccbgssse020-graycowl.esl",
+    "32189": "C6 GATE: G4_HKX_32BIT 3: meshes/actors/character/behaviors/0_master.hkx",
+    "58330": "C6 GATE: G5_NO_GAME_PAYLOAD",
+    "18975": "C6 GATE: G5_NO_GAME_PAYLOAD",
+    "28463": "C6 GATE: G5_NO_GAME_PAYLOAD",
+    "31989": "C6 INSTALL: FOMOD references missing payload (Aimed Spell); archive cannot install",
+    "35068": "C6 INSTALL: FOMOD references missing payload (no folder); archive cannot install",
+    "144810": "C6 ORPHAN_ASSET: textures/upotion base (Mega Dynamic Potions Replacer) missing (112 purple meshes)",
+    "145164": "Run 29 ORPHAN_ASSET: base 56098 Redbag's Falkreath missing (27 purple meshes)",
+    "152794": "Run 29 ORPHAN_ASSET: base 31679 Vanilla Armor Replacer missing (9 purple meshes)",
+    "52963": "Run 29 ORPHAN_ASSET: base 42510 Rodryk's Dragon Bridge missing (5 purple meshes)",
+    "44010": "Run 29 ORPHAN_ASSET: base 42602 Eating Animations and Sounds SE missing (3 purple meshes)",
+    "86467": "Run 29 HEADER_BAD: PowerAttackKey.dll declared runtimes exclude 1.7.104; BFCO active",
+    "60878": "Run 29c INPUT_HIJACK: OneClickPowerAttack.dll default iKeycode=257 (RMB) hijacks left-hand spell casting (Flames/Healing) into right-hand power attacks and iLongPressMode=2 breaks vanilla hold power attacks; superseded by BFCO",
+    "168593": "Run 29c ORPHAN_ASSET: SCR LL Integration SkyPatcher patch references absent Spell Casting Reworked.esp (768 SkyPatcher critical errors)",
+    "21703": "Run 29 LEGACY_QUERY: GlowBeGoneSSE.dll lacks SKSEPlugin_Version; superseded by Glow Be Gone - SkyPatcher",
+    "34148": "Run 29 LEGACY_QUERY: GlowBeGoneSSE.dll lacks SKSEPlugin_Version; superseded by Glow Be Gone - SkyPatcher",
+    "39412": "Run 29 LEGACY_QUERY: Oblivion Camera SE AlternateConversationCamera.dll lacks SKSEPlugin_Version and collides with Alternate Conversation Camera",
+    "34620": "Run 29 SUPERSEDED: author-marked (Outdated) Enigma Series AIO superseded by installed Enigma Remaster chapters",
+    "47377": "Run 29 SUPERSEDED: author-marked (Redundant) Book Of The Wild Enigma C3 AIO superseded by installed Enigma Remaster chapters",
+    "135771": "Run 29 SUPERSEDED: author-marked (OLD) Tomato's PBR Whiterun",
+    "77285": "Run 29d ORPHAN_DLL: SCAR AE Support ships SCAR.dll and Nemesis_Engine/mod/scar without base 72014 SCAR.esp, firing SCARActionData.cpp:102 ADXP_NPCNormalAttack modal dialog on NPC combat; BFCO Vanilla Attack NPC active",
+    "98631": "External desktop LLM/TTS server requiring API keys; zip ships duplicate archive paths",
+    "113445": "External XTTS Mantella API server",
+    "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys",
+    "3182": "Run 10 SUPERSEDED: Auto Unequip Shield to Back - Backshields SE replaced by Immersive Equipment Displays",
+    "14505": "Run 10 SUPERSEDED: legacy backshield/dual sheath superseded by Immersive Equipment Displays",
+    "64132": "QUALITY_FIRST_POTATO_STRIPPER: Remove Landscape Vertex Color strips terrain AO and vertex blending",
+    "5679": "QUALITY_FIRST_POTATO_STRIPPER: Remove Clouds deletes sky cloud layers",
+    "38196": "QUALITY_FIRST_POTATO_STRIPPER: Remove Dust Fog Smoke Mist Glow strips volumetric atmosphere and glow",
+    "7787": "QUALITY_FIRST_POTATO_STRIPPER: Skyrim Performance - More FPS strips clutter and degrades INI fidelity",
+    "18437": "QUALITY_FIRST_POTATO_STRIPPER: Remove Useless Plants strips ground flora",
+    "8733": "QUALITY_FIRST_POTATO_STRIPPER: Remove Small Rocks strips ground detail",
+    "8734": "QUALITY_FIRST_POTATO_STRIPPER: Remove Underwater Grass strips underwater flora",
+    "3168": "QUALITY_FIRST_POTATO_STRIPPER: Pebbles and Underwater Grass Remover strips ground and water detail",
+    "21615": "QUALITY_FIRST_POTATO_STRIPPER: Ugly Wind-and-Snow Effect Remover strips weather particles",
+    "38358": "QUALITY_FIRST_POTATO_STRIPPER: Remove Blurry Snowflakes strips snow particles",
+    "4298": "QUALITY_FIRST_POTATO_STRIPPER: Interior Floating Fog Remover strips interior atmosphere",
+    "76924": "QUALITY_FIRST_POTATO_STRIPPER: Remove All Ugly Dead Shrubs and Thickets strips flora",
+    "112540": "QUALITY_FIRST_POTATO_STRIPPER: Excessive Shrubs Removed strips landscape shrubs",
+    "89992": "QUALITY_FIRST_POTATO_CONFIG: Faster HDT-SMP - Ultra Performance Config degrades cloth and hair physics",
+    "2477": "QUALITY_FIRST_SUPERSEDED: Frame Rate Stutter Fix - Steady FPS fights CS 2.0.6 and Display Tweaks",
+    "151035": "LIGHTING_CONFLICT: Skyrim is Luminous - SkyPatcher conflicts with Lux interior lighting overhaul",
+    "103052": "LIGHTING_CONFLICT: DALC Fix KreatE Preset conflicts with Lux CS 2.6.0 and Community Shaders IBL",
+    "187914": "LIGHTING_CONFLICT: Interior DALC Fix conflicts with Lux CS 2.6.0 and Community Shaders IBL",
+    "83757": "LIGHTING_CONFLICT: KreatE legacy preset tool superseded by Community Shaders 2.0.6 Scene Manager",
+    "144637": "REDUNDANT_INI: DisplayTweaks settings for Frame Generation shadows hardware-tuned SSEDisplayTweaks_Custom.ini",
+    "37890": "OBSOLETE_PRE_PBR: HD Vanilla Tree Bark - ESRGAN AI Upscale superseded by Tomato's PBR Vanilla Trees",
+    "1782": "OBSOLETE_PRE_PBR: SSE Texture Pack - Osmodius superseded by Skyrim 202X and Vanilla PBR AIO",
+    "21423": "OBSOLETE_PRE_PBR: Noble Skyrim Mod HD-2K superseded by Vanilla PBR AIO and TruePBR overhauls",
+    "21034": "OBSOLETE_PRE_PBR: SMIM - Noble Skyrim Patch orphaned after Noble Skyrim retirement",
+    "5488": "OBSOLETE_PRE_PBR: Vivid Landscapes - All in One superseded by Complex Parallax and TruePBR",
+    "23419": "SUPERSEDED_AUDIO: Bow Before The Dead Legacy Edition superseded by Enigma Remaster",
+    "23420": "SUPERSEDED_AUDIO: Falmer Sounds Legacy Edition superseded by Falmer Sounds Remaster",
+    "37485": "SKIN_UV_SEAM_CLOBBER: Males Of Skyrim by zzjay ships vanilla-UV 1K/2K head and body maps that clobber BnP Male Skin 4K and HIMBO BodySlide meshes, causing grey neck seam",
+    "49327": "PLAYER_00000007_OVERRIDE: Skip The Opening Video overrides Player (0x00000007) and MQ101, corrupting pre-RaceMenu player FaceGen tint and conflicting with Alternate Perspective",
+    "20517": "BODY_UV_MISMATCH: Vanilla Body with UNP Textures conflicts with CBBE 3BA and BnP Female Skin 4K CBBE",
+    "160357": "ORPHAN_HPH_MESH: LDD - MEEP for HPH installs High Poly Head offset eye and mouth NIFs without High Poly Head base mesh",
+    "70691": "ORPHAN_HPH_MORPH: Waifu Expression Redux (With High Poly Head Support) installs 354KB HPH FemaleHead.tri onto 83KB non-HPH FemaleHead.nif",
+    "82271": "SUPERSEDED_HAIR_FIX: Vanilla Hairs Fixes (EFM Compatibility) is superseded by Vanilla hair remake 1.0.3 which bundles EFM morphs",
+    "133392": "FSMP_CONFIG_CLOBBER: Helmet Toggle 2 - SMP Hair Fix ships an unpinned configs.json with windStrength=2.0 that blows 0.01-mass Vanilla hair remake SMP horizontally"
+  },
+  "blocked_names": {
+    "Map Marker Framework": "2.2.2 hook CTD",
+    "Exit-9B/MapMarkerFramework": "2.2.2 hook CTD",
+    "Company Quartermaster": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/company-quartermaster": "Run 14 startup modal MessageBox",
+    "Scarred Steel": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/scarred-steel": "Run 14 startup modal MessageBox",
+    "Steel Oath": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox"
+,
+    "Scrolling Speed 2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
+    "CageTV/Scrolling_Speed_2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
+    "Whereabouts NPC Tracker": "Run 23 confirmed CTD on 1.7.104: v2.2.0 Whereabouts.dll+00DE9A0 EXCEPTION_ACCESS_VIOLATION in the SKSE kNewGame callback",
+    "Soulslyly/Whereabouts": "Run 23 confirmed CTD on 1.7.104: v2.2.0 Whereabouts.dll+00DE9A0 EXCEPTION_ACCESS_VIOLATION in the SKSE kNewGame callback"
+  },
+  "exclude_patterns": [
+    "^Scrolling Speed 2026\\b",
+    "^dTry Plugin Updates\\b",
+    "\\bVR\\s+only\\b",
+    "\\bLE\\s+only\\b",
+    "\\b1\\.5\\.97\\s+only\\b",
+    "\\bENB\\s+only\\b",
+    "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b",
+    "\\b(?:racemenu|cbbe|bodyslide|char(?:acter)?|face|enb|reshade)\\s+presets?\\b",
+    "\\b(?:savegames?|wabbajack\\s+modlists?)\\b",
+    "(?s:^(?!.*\\b(?:SE|AE|SSE|SKSE64|1\\.[567]\\.\\d+)\\b)(?=.*\\b(?:VR|VRIK)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:in|with)|also for|supports)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:VR|VRIK)\\b)",
+    "(?s:^(?=.*\\b(?:DMCO|SkySA)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:great )?with|conflicts with|combos from|replaces?)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:DMCO|SkySA)\\b(?!\\s+(?:version|patch|compat)))",
+    "(?s:^(?!.*\\bBFCO\\b)(?=.*\\bMCO\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:great )?with|conflicts with|combos from)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bMCO\\b)",
+    "(?s:^(?=.*\\b(?:Dynamic Animation Replacer|Nemesis Unlimited Behaviou?r|DLL Plugin Loader|SSE Fixes|BethINI|SSEEdit|xTranslator|SSE NIF Optimizer|Creation ?Kit Fixes|Backported Extended ESL Support)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replacements? for|replaces?|supersedes?|instead of|cleaned\\b[^.!?\\n]{0,30}\\bwith|translated with|for 1\\.5\\.97\\b[^!?\\n]{0,30}\\binstall)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:Dynamic Animation Replacer|Nemesis Unlimited Behaviou?r|DLL Plugin Loader|SSE Fixes|BethINI|SSEEdit|xTranslator|SSE NIF Optimizer|Creation ?Kit Fixes|Backported Extended ESL Support)\\b)",
+    "(?s:^(?=.*\\.NET Script Framework\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replacements? for|replaces?|port of|not require)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\.NET Script Framework\\b)",
+    "(?s:^(?=.*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaa?l)).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:(?:includes?|supports?|bundled with)\\b[^.!?\\n]{0,80}\\btranslations)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaa?l))",
+    "\\b(?:Tradu[cç][aã]o|Traducci[oó]n|Traduction|Traduzione|[ÜU]bersetzung|Unofficial Chinese Translation)\\b",
+    "(?s:^(?!.*\\b16:9\\b).*(?:\\bultra-?wide\\b|\\b(?:21|32):9\\b))|\\bWidescreen Fix\\b",
+    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?=.*\\bSovngarde\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replaces?|replacements? for)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bFont\\b(?!\\s+of\\b)|.*\\bFont Overhaul\\b))",
+    "(?-i:\\b(?:OUTDATED|DEPRECATED|OBSOLETE|DISCONTINUED|ABANDONED|SUPER[CS]EDED)\\b)|[\\[(](?:outdated|deprecated|obsolete|discontinued|legacy|old(?: version)?|redundant|super[cs]eded)[\\])]|\\bno longer (?:supported|maintained|updated)\\b",
+    "(?s:^(?!.*\\bSteam\\b)(?=.*\\bGOG\\b).*?(?:\\bGOG\\s+(?:only|version|edition|exclusive|build|release)\\b|\\bfor\\s+(?:the\\s+)?GOG\\b|[\\[(]GOG(?:\\s+only)?[\\])]))",
+    "\\b1\\.6\\.(?:353|640|659|1130|1170)\\s+only\\b",
+    "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b",
+    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?:Improvement Names(?: Customized)?|Unique Region Names|Book Names(?: SkyPatcher)?|Better Names|Soul Gem Universal Sorting)\\b|.*?\\b(?:requires?|needs|for)\\s+(?:the\\s+)?(?:NPCs Names Distributor|NND)\\b))",
+    "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS)\\b|\\b(?:requires?|needs)\\s+(?:EVLaS|Enhanced Volumetric Lighting and Shadows)\\b",
+    "^Paraglider\\b[^\\n]{0,60}?\\b(?:no[- ]?esps?|esp[- ]?less|without (?:an?\\s+|the\\s+)?esp)\\b",
+    "(?s:^(?!.*\\b(?:Kontrol|AE|1\\.6\\.\\d+|1\\.7\\.\\d+)\\b).*?\\bcontrol ?map(?:\\.txt)?\\b)",
+    "^hank's gamepad and controller fixes\\b",
+    "^SCAR AE Support\\b",
+    "\\b(?:FWMF|Flat World Map Framework|Paper Maps?)\\b",
+    "\\bQD Inventory\\b",
+    "\\bMantella\\b",
+    "^Remove (?:Landscape Vertex Color|Clouds|Dust Fog Smoke|Useless Plants|Small Rocks|Underwater Grass|Blurry Snowflakes|All Ugly Dead Shrubs)\\b",
+    "^(?:Skyrim Performance - More FPS|Interior Floating Fog Remover|Ugly Wind-and-Snow Effect Remover|Pebbles and Underwater Grass Remover|Faster HDT-SMP - Ultra Performance Config|Skyrim is Luminous|DALC Fix KreatE|Interior DALC Fix)\\b"
+  ]
+}

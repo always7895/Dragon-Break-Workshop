@@ -1,0 +1,24 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "fasterngio",
+  "display_name": "FasterNGIO",
+  "phase": "grass_cache",
+  "mode": "mo2_cli",
+  "pin": {
+    "label": "FasterNGIO",
+    "version": "1.6",
+    "source": "https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip",
+    "sha256": {
+      "e955a84cc48b1d1448adf92c796da896190e40c6ea1ac46d1b83282d3970331c": "FasterNGIO.exe 1.6"
+    },
+    "dotnet": null
+  },
+  "trial": [
+    {
+      "argv": [
+        "--help"
+      ],
+      "says": "(?=[\\s\\S]*--data\\b)(?=[\\s\\S]*--plugins\\b)(?=[\\s\\S]*--out\\b)(?=[\\s\\S]*--world\\b)(?=[\\s\\S]*--reject\\b)(?=[\\s\\S]*--placement\\b)(?=[\\s\\S]*--game-ini-dir\\b)(?=[\\s\\S]*--seasons\\b)(?=[\\s\\S]*--write-empty-cells\\b)"
+    }
+  ]
+}

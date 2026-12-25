@@ -1,0 +1,705 @@
+{
+ "schema": "modops.ready-messages.v1",
+ "note": "Owner-facing text of modops_ready.py and modops_done.py. checks: [what is checked, what is wrong ({} = detail), what repairs it by itself]. due: the tray sentence for each reason. words, logs, scan: Chinese for status ids, log reason endings and scan counters. en: the same texts for English. page: the download page in both languages. saves: modops_saves.py. first_run, steps, pc: the first installation (modops_shared.say).",
+ "checks": {
+  "game_version": [
+   "遊戲版本和 SKSE、模組清單相符",
+   "{}",
+   "下一次自動執行會改回相容的版本"
+  ],
+  "done_rows": [
+   "所有測試項目都已完成",
+   "還有項目未完成：{}",
+   "下一次自動執行會重做這些項目"
+  ],
+  "tested_set": [
+   "目前啟用的模組與外掛就是測試過的那一組",
+   "{}",
+   "下一次自動執行會重新測試目前這一組"
+  ],
+  "qa_leftovers": [
+   "測試用的模組與檔案都已移除",
+   "還留著測試用的東西：{}",
+   "下一次自動執行開始時會先清除並還原"
+  ],
+  "play_settings": [
+   "自動存檔與草地距離是遊玩用的設定",
+   "設定不對：{}",
+   "下一次自動執行會重寫設定；草地距離要等草地快取建好"
+  ],
+  "mo2_entry": [
+   "MO2 選的是測試過的設定檔，SKSE 項目正確",
+   "{}",
+   "下一次自動執行會改回來"
+  ],
+  "load_order": [
+   "載入順序檔與外掛清單一致",
+   "{}",
+   "下一次自動執行會依外掛清單重寫"
+  ],
+  "mo2_process": [
+   "MO2 已關閉，或開啟得夠新、可以啟動遊戲",
+   "{}",
+   "關閉 MO2，再從它自己的圖示開啟；測試會自動繼續"
+  ],
+  "newest_save": [
+   "最新的存檔是玩家自己的，而且能讀取",
+   "{}",
+   "測試存檔會由下一次自動執行移除；自己的存檔不會被動到"
+  ],
+  "install_health": [
+   "外掛數量沒有超過上限，也沒有未處理的當機",
+   "{}",
+   "下一次自動執行會找出原因並修復"
+  ],
+  "world_tour": [
+   "巡迴各地的結果",
+   "{}",
+   "能自動修的會重做並再看一次；其他的要換掉完成報告點名的模組"
+  ]
+ },
+ "due": {
+  "READY": "可以從 MO2 直接玩了。",
+  "NEXUS_DOWNLOADS": "還差 {} 個 Nexus 下載，點這裡開啟下載頁。",
+  "MO2_OPEN": "請關閉 MO2，測試會自動繼續。",
+  "NEW_ARCHIVE": "有新下載好的模組，開始安裝並測試。",
+  "TOOLKIT_CHANGED": "工具已更新，開始重新檢查並測試。",
+  "CATALOGUE_CHANGED": "模組清單有變動，開始更新並測試。",
+  "DONE_ROWS": "上次還有項目沒完成，開始接著做。",
+  "TESTED_SET": "目前的模組組合還沒測試過，開始測試。",
+  "QA_LEFTOVERS": "有測試用的檔案沒清乾淨，開始清理並測試。",
+  "PLAY_SETTINGS": "遊戲設定需要修正，開始修正並測試。",
+  "MO2_ENTRY": "MO2 的啟動設定需要修正，開始修正並測試。",
+  "LOAD_ORDER": "載入順序需要修正，開始修正並測試。",
+  "NEWEST_SAVE": "有測試存檔沒清掉或存檔損壞，開始清理並測試。",
+  "INSTALL_HEALTH": "發現當機或外掛數量超過上限，開始修復並測試。",
+  "NOT_INSTALLED": "尚未安裝，請按「安裝並測試」。",
+  "GAME_RUNNING": "遊戲執行中，結束後會自動繼續測試。",
+  "SCREEN_LOCKED": "螢幕已鎖定，解鎖後會自動繼續測試。",
+  "OWNER_ACTIVE": "電腦使用中，閒置十分鐘後會自動繼續測試。",
+  "HOST_BUSY": "另一項安裝或測試正在執行，結束後會自動繼續。",
+  "DOWNLOADING": "還有檔案正在下載，下載完會自動繼續。",
+  "DISK_SHORT": "磁碟空間不足（剩 {} GB），清出空間後會自動繼續。",
+  "GPU_BUSY": "顯示卡記憶體被其他程式占用，釋出後會自動繼續測試。",
+  "TRIES_USED": "試了兩次仍未通過：{} 十二小時後會再試一次。完整報告：設定 → 執行報告",
+  "CHECK_ERROR": "暫時無法檢查狀態（{}），稍後會再試。",
+  "FALL_BACK": "新版本兩次都沒通過測試，開始改回上次能玩的版本。",
+  "GAME_UPDATED": "Steam 更新了遊戲，正在改回相容的版本。",
+  "WEEKLY_CHECK": "每週檢查：正在尋找新版本和更好的模組。",
+  "LANGUAGE_CHANGED": "語言改了，開始更換遊戲文字並測試。",
+  "SIZE_CHANGED": "模組數量改了，開始調整並測試。",
+  "HARDWARE_CHANGED": "顯示卡、記憶體或主螢幕換了，開始重新調整畫質並測試。",
+  "MO2_OLD": "請關閉 MO2 再重新開啟，就可以玩了。",
+  "ON_BATTERY": "筆電正在用電池，接上電源後會自動繼續測試。",
+  "FULL_SCREEN": "有全螢幕的影片、遊戲或簡報，結束後會自動繼續測試。",
+  "DAY_LIMIT": "今天已經自動執行 {} 次，明天再繼續；想現在執行，請按「現在開始」。",
+  "RETRY_LATER": "上次因為網路、顯示卡或其他工作忙碌而沒有做完，一小時內會自動再試。",
+  "TOUR": "可以從 MO2 直接玩；趁電腦閒置，到遊戲各地巡迴檢查。",
+  "TOUR_REPAIR": "巡迴檢查發現問題，開始重做相關的檔案。",
+  "WORLD_TOUR": "巡迴檢查發現嚴重問題：{}。建議：設定 → 執行報告"
+ },
+ "details": {
+  "no_report": "尚無完成報告",
+  "not_tested": "沒有測試過的清單紀錄，無法證明",
+  "tour_none": "還沒巡迴", "tour_not_viewed": "{} 處的畫面沒有經過判讀", "tour_done": "看過 {} 處，沒有當機或嚴重的畫面問題", "not_viewed": "畫面沒有經過判讀：測試時沒有可用的 AI，只確認了量得到的項目",
+  "set_differs": "模組或外掛清單在測試之後改過",
+  "autosave_off": "自動存檔被關閉",
+  "grass_near": "草地距離是 {}，應為 {}",
+  "mo2_profile": "MO2 選了別的設定檔",
+  "mo2_bad_skse": "MO2 的 SKSE 啟動項目不見了、指向錯誤的程式，或帶有參數",
+  "order_differs": "loadorder.txt 與 plugins.txt 不一致",
+  "mo2_in_job": "MO2 是從瀏覽器或其他程式開啟的，按「執行」會失敗",
+  "mo2_old": "MO2 在測試結束前就開著，裡面的清單是舊的",
+  "test_save": "最新的存檔是測試存檔 {}",
+  "bad_save": "最新的存檔 {} 已損壞",
+  "over_capacity": "外掛數量超過上限",
+  "crash": "有未處理的當機：{}",
+  "unreadable": "無法檢查（{}）",
+  "count": "等 {} 項",
+  "game_version": "遊戲是 {}，清單需要 {}，安裝的 SKSE 適用 {}",
+  "low_disk": "{} 剩不到 20 GB，可能存不了檔，請清出空間。",
+  "files_differ": "測試之後有檔案變動：{}",
+  "world_conflicts": "警告（不阻擋）：兩個模組改到同一處，要找相容補丁：擺設重疊 {} 組、地面高低 {} 處、導航網格邊界 {} 組（{}）",
+  "gpu_kept": "剛才遊玩時，{} 還占用顯示卡記憶體；想更順暢，下次遊玩前請先關閉它。"
+ },
+ "words": {
+  "PASS": "通過",
+  "FAIL": "失敗",
+  "UNVERIFIED": "未能證明",
+  "FALLBACK": "未完成排序，沿用固定順序",
+  "CURRENT": "已是最新",
+  "GENERATED": "已產生",
+  "NOT_RUN": "沒有執行",
+  "SKIPPED": "已略過",
+  "VERIFY_UNVERIFIED": "遊戲內驗證沒有全部通過",
+  "FAILED": "執行失敗",
+  "POST_VERIFY_FAILED": "驗證後的檢查失敗",
+  "INCOMPLETE": "沒有執行到最後",
+  "NEEDS_PRECACHE": "需要重新產生",
+  "NEEDS_CONSUMER_CONFIG": "還沒設定成讀取快取"
+ },
+ "logs": {
+  "STALE_LOG": "日誌不是這次執行產生的",
+  "LOG_MISSING": "找不到日誌",
+  "EMPTY_LOG": "日誌是空的",
+  "FORMAT_UNKNOWN": "日誌格式無法辨認",
+  "PLUGIN_LIST_NOT_FOUND": "這次沒有讀取過存檔",
+  "PLUGIN_REJECTED": "SKSE 拒絕載入外掛",
+  "STACK_DUMP": "指令碼卡住或 QA 指令碼出錯"
+ },
+ "scan": {
+  "english_left": "殘留英文",
+  "japanese_left": "殘留日文",
+  "raw_keys": "原始 $ 鍵",
+  "translation_file_problems": "翻譯檔問題"
+ },
+ "page": {
+  "zh": {
+   "html": "zh-Hant",
+   "title": "需要你下載的檔案",
+   "groups": {
+    "required": "必要下載",
+    "compat": "相容補丁",
+    "4k": "選用：畫質升級、更新、新增"
+   },
+   "cards": {
+    "required": [
+     "",
+     "清單中的模組",
+     "這個模組和需要它的模組不會安裝，其他照常"
+    ],
+    "compat": [
+     "",
+     "相容補丁",
+     "兩個模組可能互相衝突"
+    ],
+    "optional": [
+     "畫質升級",
+     "提高材質解析度",
+     "沿用目前版本"
+    ],
+    "repick": [
+     "畫質升級",
+     "提高材質解析度",
+     "沿用目前版本"
+    ],
+    "fix": [
+     "更新",
+     "換成正確或較新的檔案",
+     "沿用目前版本"
+    ],
+    "reinstall": [
+     "更新",
+     "加裝新模組需要的相容檔案",
+     "沿用目前版本"
+    ],
+    "renewal": [
+     "更新",
+     "換成較新的同類模組",
+     "沿用目前版本"
+    ],
+    "expansion": [
+     "新增",
+     "新增模組",
+     "不新增這個模組，其他照常"
+    ]
+   },
+   "name": "〈{}〉",
+   "and": "和",
+   "comma": "、",
+   "semi": "；",
+   "more": "等 {} 個模組",
+   "match": "讓{}相容",
+   "patch": "{}的補丁",
+   "needed": "{}需要它",
+   "replaces": "取代{}",
+   "get": "下載〈{}〉",
+   "unmark": "取消標記",
+   "file": "檔案：{} ｜ 版本：{} ｜ {}",
+   "no_version": "未標示",
+   "size": "大小：{}",
+   "no_size": "大小未知",
+   "purpose": "用途：{}",
+   "without": "不下載：{}",
+   "files": "<b>{}</b> 個檔案",
+   "sum": "，共 <b>{}</b>",
+   "unknown": "（{} 個大小未知）",
+   "todo": "還要下載 {}。",
+   "nothing": "目前沒有需要你下載的檔案。",
+   "optional": "另外可選擇下載 {}。",
+   "time": "清單時間：{}",
+   "heading": "{}：{}",
+   "steps": "1. 按藍色按鈕，登入 Nexus（免費帳號即可），再按「Slow download」。<br>2. 瀏覽器會存到「下載」資料夾，檔案留在那裡即可，不用改名或解壓縮。<br>3. 下載好的檔案會自動檢查並安裝，可以分次下載。",
+   "search": "搜尋模組",
+   "hide": "隱藏已點選",
+   "reset": "重設全部為未點選",
+   "clicked": "已點選 ",
+   "wait": "工具待處理，不用你下載",
+   "options": "{}：安裝選項尚未設定",
+   "no_file": "{}：還找不到確定的檔案"
+  },
+  "en": {
+   "html": "en",
+   "title": "Files for you to download",
+   "groups": {
+    "required": "Needed",
+    "compat": "Compatibility patches",
+    "4k": "Optional: better textures, updates, additions"
+   },
+   "cards": {
+    "required": [
+     "",
+     "A mod on the list",
+     "This mod and the mods that need it are not installed; everything else is"
+    ],
+    "compat": [
+     "",
+     "Compatibility patch",
+     "The two mods may conflict"
+    ],
+    "optional": [
+     "Better textures",
+     "Higher texture resolution",
+     "The version you have stays"
+    ],
+    "repick": [
+     "Better textures",
+     "Higher texture resolution",
+     "The version you have stays"
+    ],
+    "fix": [
+     "Updates",
+     "The correct or a newer file",
+     "The version you have stays"
+    ],
+    "reinstall": [
+     "Updates",
+     "Adds the compatibility files new mods need",
+     "The version you have stays"
+    ],
+    "renewal": [
+     "Updates",
+     "A newer mod of the same kind",
+     "The version you have stays"
+    ],
+    "expansion": [
+     "Additions",
+     "A new mod",
+     "This mod is not added; everything else stays"
+    ]
+   },
+   "name": "“{}”",
+   "and": " and ",
+   "comma": ", ",
+   "semi": "; ",
+   "more": " and others ({} mods)",
+   "match": "Makes {} work together",
+   "patch": "Patch for {}",
+   "needed": "needed by {}",
+   "replaces": "Replaces {}",
+   "get": "Download “{}”",
+   "unmark": "Unmark",
+   "file": "File: {} | Version: {} | {}",
+   "no_version": "not given",
+   "size": "Size: {}",
+   "no_size": "Size unknown",
+   "purpose": "Purpose: {}",
+   "without": "Without it: {}",
+   "files": "<b>{}</b> files",
+   "sum": ", <b>{}</b> in total",
+   "unknown": " ({} of unknown size)",
+   "todo": "Still to download: {}. ",
+   "nothing": "There is nothing for you to download. ",
+   "optional": "Optional: {}. ",
+   "time": "List made {}",
+   "heading": "{}: {}",
+   "steps": "1. Press a blue button, sign in to Nexus (a free account is enough), then press “Slow download”.<br>2. The browser saves to your Downloads folder. Leave the file there; do not rename or unpack it.<br>3. Finished downloads are installed by themselves; take breaks if you like.",
+   "search": "Search mods",
+   "hide": "Hide clicked",
+   "reset": "Mark all as not clicked",
+   "clicked": "Clicked ",
+   "wait": "The program still has to do these; nothing for you to download",
+   "options": "{}: install options not set yet",
+   "no_file": "{}: no certain file found yet"
+  }
+ },
+ "go": {
+  "stopped": "[go] 停在「{}」：{}。已完成的部分都保留，下次會接著做。",
+  "threat": "Windows Defender 在「{}」裡發現威脅（{}），這個檔案不會安裝。",
+  "preconditions": "確認可以開始",
+  "recover": "收拾上次中斷的工作",
+  "plan": "規劃要裝的模組",
+  "decide": "判斷有沒有東西要做",
+  "snapshot": "備份目前的設定檔",
+  "install": "下載並安裝模組",
+  "profile": "寫入模組清單",
+  "settings": "套用遊戲與模組設定",
+  "sort": "排序外掛",
+  "texture_qa": "檢查貼圖與導航網格",
+  "generate": "產生動畫、身形與臉部檔案",
+  "conflict_patch": "產生衝突補丁",
+  "first_start": "第一次開啟遊戲",
+  "grass": "建立草地快取",
+  "lod": "建立遠景 LOD",
+  "lod_patch": "更新衝突補丁",
+  "cht_fill": "補上繁體中文",
+  "face_forward": "修復人物臉部",
+  "gates": "啟動前檢查",
+  "final_scan": "檢查殘留的英文",
+  "gpu_wait": "等顯示卡空出來",
+  "game": "啟動遊戲測試",
+  "quality": "測試畫質設定",
+  "new_game": "測試開新遊戲"
+ },
+ "ai": {
+  "SIGNED_OUT": "{0} 需要重新登入，開啟 {0} 登入一次即可；在那之前新文字會先保留原文。",
+  "QUOTA_EXHAUSTED": "{0} 的額度用完了，恢復後會自動補上翻譯；在那之前新文字會先保留原文。",
+  "PAID": "含付費 API，本次 {} 次。"
+ },
+ "gate": [
+  "可以從 MO2 直接玩：",
+  "是",
+  "還不行",
+  "[通過] ",
+  "[未通過] ",
+  "：",
+  "。"
+ ],
+ "saves": {
+  "waiting": "有 {} 項更新要開新遊戲才套用。",
+  "new_game": "這次換掉了很多模組，舊存檔接不上，請開始新遊戲。",
+  "held": "正在玩的存檔會用到（{}），先保持原樣，等開新遊戲再套用",
+  "repaired": "上次遊玩當機的原因是「{}」，已關閉並重新測試。",
+  "urgent": "存檔裡用到它，但不關閉就會一直當機。",
+  "kept": "上次遊玩當機可能和「{}」有關，但其他模組需要它，所以先保留。",
+  "backed_up": "已備份 {} 個新存檔。",
+  "backup_failed": "存檔備份失敗（{}），請確認備份資料夾的磁碟可以寫入。",
+  "ended": {
+   "CRASH_FOUND": "剛才的當機原因是「{}」，關閉 MO2 後會自動修復並重新測試。",
+   "CRASH_UNCLEAR": "剛才遊戲當機，還找不到確定的原因，已記下來和下一次比對。",
+   "GAME_HUNG": "剛才遊戲沒有回應，Windows 留有紀錄，但找不到確定的原因，已記下來。"
+  },
+  "add_later": "等你開新遊戲時才會加入",
+  "fell_back": "新版本有問題，已改回昨天能玩的版本。",
+  "lost": "這次更新會拿掉正在玩的存檔用到的外掛（{}），已經還原，沒有套用"
+ },
+ "first_run": {
+  "path_long": "安裝資料夾的路徑太長，請把龍破工坊移到 C:\\DBW 再開啟。",
+  "clock": "安全連線失敗：這台電腦的時間是 {0}。如果不對，請在開啟的設定頁按「立即同步」，之後會自動繼續。",
+  "offline": "網路中斷，恢復後會自動繼續。",
+  "scanner": "防毒軟體正在檢查下載的檔案，完成後會自動繼續。",
+  "reboot": "Windows 的媒體功能套件已加入，要重新開機才會生效。請重新開機，再按「再試一次」；會從這一步接續。",
+  "components": "還缺遊戲需要的 Windows 元件：{0}（{1}）。請再按「再試一次」，並在 Windows 的權限視窗按「是」。",
+  "by_hand": "無法自動安裝 {0}，常見原因是別的防毒軟體取代了 Windows Defender。請從已開啟的微軟頁面下載並安裝；裝好後會自動繼續。",
+  "driver_old": "顯示卡驅動程式是 {0} 的版本，已超過一年。可以繼續；建議之後從 {1} 更新。",
+  "driver_site": "顯示卡廠商網站",
+  "too_long": "{0}（等了太久，先停在這裡。再按「再試一次」，會從這一步接續。）",
+  "page_lang": "zh-Hant",
+  "page_title": "龍破工坊：官方檔案下載",
+  "page_head": "請下載這些官方檔案",
+  "page_text": "點擊連結（需要時先登入），下載列出的版本，存到平常的「下載」資料夾即可。檔案到齊並驗證後會自動繼續。",
+  "clicks": "等待你點擊下載：{0}",
+  "take_over": "找到既有的安裝：{0}，直接接手；已安裝的模組不會重新下載。",
+  "nothing_done": "{0}（還沒有下載或更改任何東西。）",
+  "first_step": "第一步：基本清單，免費帳號要點擊約 {0} 個檔案，測試通過就能玩。",
+  "later": "之後會在背景逐步增加模組：全部約 {0} 次點擊、至少 {1} GB；點多少就裝多少。",
+  "drive_gone": "磁碟 {0} 現在讀不到，你的遊戲或模組在上面。接上並解鎖後會自動繼續；設定和檔案都不會更動。",
+  "bad_setting": "config/local-settings.json 的 {0} 是空的或不是完整路徑",
+  "not_writable": "Windows 不允許寫入 {0}。請把整個龍破工坊資料夾移到 C:\\DBW 這類位置再開啟。",
+  "steam_opens": "正在開啟 Steam。",
+  "steam_login": "請在 Steam 視窗登入你的帳號。登入後會自動下載遊戲。",
+  "steam_loads": "Steam 正在下載 Skyrim：{0}%。可以離開，完成後會自動繼續。",
+  "steam_waits": "Steam 還沒有開始下載。如果 Steam 問安裝位置，請選磁碟 {0}，再按「安裝」；如果出現購買頁，這個帳號要先擁有 Skyrim Special Edition。",
+  "rolled_back": "Steam 把遊戲更新到 {0}，已用自己的備份還原成 1.7.104。",
+  "wrong_version": "遊戲版本 {0} 不支援，需要 1.7.104。{1}",
+  "updated": "Steam 把遊戲更新到 {0}，模組需要 1.7.104。請開啟龍破工坊按「再試一次」，再照畫面貼上一行指令。",
+  "console": "Steam 給的遊戲是 {0}，需要 1.7.104。請在開啟的 Steam 主控台按 Ctrl+V，再按 Enter（第 {1}/{2} 份）；其餘會自動完成。",
+  "masters": "{0} 缺少遊戲主檔：{1}。請還原同版本的遊戲檔案，再按「再試一次」。",
+  "voices_hint": "請在開啟的 Steam 視窗選「語言 > English」（只影響語音，中文文字不變）。",
+  "missing": "遊戲缺少 {0}。{1}Steam 補齊後會自動繼續。",
+  "other_game": "現有的 MO2 綁定了另一個遊戲資料夾",
+  "resume": "接續上次等待下載的進度（{0}）；已完成：{1}",
+  "none": "無",
+  "found_game": "已找到 Skyrim 1.7.104，準備必要元件"
+ },
+ "pc": {
+  "arm": "這台電腦是 ARM 處理器，Mod Organizer 2 無法在上面啟動 Skyrim。",
+  "windows": "這台電腦的 Windows 太舊（組建 {0}）。請先用 Windows Update 更新，再按「再試一次」。",
+  "ram_short": "記憶體只有 {0} GB，Skyrim 至少需要 {1} GB。",
+  "disk_short": "最適合的磁碟只剩 {0} GB，至少需要 {1} GB。清出空間後再按「再試一次」。",
+  "ram": "{0} GB 記憶體",
+  "vram": "{0} GB 顯示記憶體",
+  "disk": "{0} GB 磁碟空間",
+  "no_card": "內建顯示卡",
+  "list": " {0} 模組清單",
+  "basic": "精簡基本清單",
+  "plan": "這台電腦有 {0} GB 記憶體、{1}，會安裝{2}，材質 {3}",
+  "larger": "；更大的清單需要 {0}",
+  "and": "、",
+  "battery": "；筆電正在用電池，請接上電源",
+  "audio": "；喇叭的取樣率高於 48 kHz，遊戲可能一開就當機，請在 Windows 音效設定改成 48 kHz",
+  "end": "。"
+ },
+ "steps": {
+  "steam": "這台電腦還沒有 Steam。請從開啟的 Steam 官方網頁安裝；裝好後會自動繼續。",
+  "runtime": "請用 Steam 版的遊戲，或還原遊戲版本 1.7.104 的備份，再按「再試一次」。",
+  "auto_update": "Steam 開著，所以自動更新設定還沒改。下次開始時如果 Steam 已關閉，會自動改成「只在我啟動時更新」。",
+  "driver": "Windows 還沒裝好顯示卡驅動程式。Windows Update 已開啟，請按「檢查更新」；裝好後會自動繼續。沒有顯示卡的電腦無法遊玩。",
+  "smart_app_control": "Windows 的「智慧型應用程式控制」會擋住 Skyrim 的外掛。請在開啟的視窗把它關閉；之後會自動繼續。",
+  "hags": "顯示卡的硬體加速排程沒有開，畫格生成無法使用。可以繼續；要用時到「設定 > 系統 > 顯示器 > 圖形」開啟，再重新開機。",
+  "defender_exclusions": "防毒軟體會逐一掃描模組檔案，安裝會變慢；可以繼續。",
+  "pagefile": "系統磁碟空間不足，無法加大分頁檔；記憶體不夠時遊戲可能關閉。可以繼續，清出空間後下次會自動處理。",
+  "long_paths": "Windows 長路徑還沒開啟；可以繼續，下次開始會再處理。"
+ },
+ "en": {
+  "go": {
+   "stopped": "[go] stopped at “{}”: {}. What is done is kept; the next run goes on from there.",
+   "threat": "Windows Defender found a threat in “{}” ({}). This file is not installed.",
+   "preconditions": "checking that it can start",
+   "recover": "tidying up after the last run",
+   "plan": "planning the mods",
+   "decide": "looking for work",
+   "snapshot": "backing up the profile",
+   "install": "downloading and installing mods",
+   "profile": "writing the mod list",
+   "settings": "game and mod settings",
+   "sort": "sorting the plugins",
+   "texture_qa": "checking textures and navmesh",
+   "generate": "building animations, bodies and faces",
+   "grass": "building the grass cache",
+   "lod": "building distant terrain",
+   "conflict_patch": "building the conflict patch",
+   "first_start": "opening the game once",
+    "lod_patch": "updating the conflict patch",
+   "cht_fill": "translation",
+   "face_forward": "repairing faces",
+   "gates": "checks before the start",
+   "final_scan": "looking for leftovers",
+   "gpu_wait": "waiting for the graphics card",
+   "game": "testing in the game",
+   "quality": "testing the graphics",
+   "new_game": "testing a new game"
+  },
+  "ai": {
+   "SIGNED_OUT": " {0} needs a new sign-in: open {0} and sign in once. Until then new text stays as it is.",
+   "QUOTA_EXHAUSTED": " The quota of {0} is used up. Translation continues by itself when it returns; until then new text stays as it is.",
+   "PAID": " Paid API used: {} calls in this run."
+  },
+  "checks": {
+   "game_version": [
+    "The game version fits SKSE and the mod list",
+    "{}",
+    "The next automatic run puts the matching version back"
+   ],
+   "done_rows": [
+    "Every test is complete",
+    "Still open: {}",
+    "The next automatic run does these again"
+   ],
+   "tested_set": [
+    "The active mods and plugins are the tested set",
+    "{}",
+    "The next automatic run tests the current set again"
+   ],
+   "qa_leftovers": [
+    "All test mods and files are gone",
+    "Test files are still there: {}",
+    "The next automatic run removes them first"
+   ],
+   "play_settings": [
+    "Autosave and grass distance are set for playing",
+    "Wrong settings: {}",
+    "The next automatic run writes the settings again; the grass distance waits for the grass cache"
+   ],
+   "mo2_entry": [
+    "MO2 has the tested profile selected and a correct SKSE entry",
+    "{}",
+    "The next automatic run puts it right"
+   ],
+   "load_order": [
+    "The load order file matches the plugin list",
+    "{}",
+    "The next automatic run writes it again from the plugin list"
+   ],
+   "mo2_process": [
+    "MO2 is closed, or was opened late enough to start the game",
+    "{}",
+    "Close MO2 and open it from its own icon; testing continues by itself"
+   ],
+   "newest_save": [
+    "The newest save is the player's own and can be read",
+    "{}",
+    "The next automatic run removes test saves; your own saves are never touched"
+   ],
+   "install_health": [
+    "The plugin count is within the limit and no crash is open",
+    "{}",
+    "The next automatic run finds the cause and repairs it"
+   ],
+   "world_tour": [
+    "World tour",
+    "{}",
+    "What can be repaired is made again and looked at once more; otherwise replace the mod the report names"
+   ]
+  },
+  "due": {
+   "READY": "Ready to play from MO2.",
+   "NEXUS_DOWNLOADS": "{} Nexus downloads are missing. Click here for the download page.",
+   "MO2_OPEN": "Please close MO2. Testing continues by itself.",
+   "NEW_ARCHIVE": "New downloads arrived. Installing and testing.",
+   "TOOLKIT_CHANGED": "The program was updated. Checking and testing again.",
+   "CATALOGUE_CHANGED": "The mod list changed. Updating and testing.",
+   "DONE_ROWS": "Something was left open last time. Continuing.",
+   "TESTED_SET": "This set of mods was not tested yet. Testing.",
+   "QA_LEFTOVERS": "Test files were left behind. Cleaning up and testing.",
+   "PLAY_SETTINGS": "Game settings need a correction. Repairing and testing.",
+   "MO2_ENTRY": "The MO2 start entry needs a correction. Repairing and testing.",
+   "LOAD_ORDER": "The load order needs a correction. Repairing and testing.",
+   "NEWEST_SAVE": "A test save is left or a save is damaged. Cleaning up and testing.",
+   "INSTALL_HEALTH": "A crash or too many plugins were found. Repairing and testing.",
+   "NOT_INSTALLED": "Not installed yet. Press “Install and test”.",
+   "GAME_RUNNING": "The game is running. Testing continues when it ends.",
+   "SCREEN_LOCKED": "The screen is locked. Testing continues after you unlock it.",
+   "OWNER_ACTIVE": "The PC is in use. Testing continues after ten idle minutes.",
+   "HOST_BUSY": "Another install or test is running. This one follows by itself.",
+   "DOWNLOADING": "Files are still downloading. This continues when they are done.",
+   "DISK_SHORT": "Not enough disk space ({} GB left). This continues when there is room.",
+   "GPU_BUSY": "Another program uses the graphics memory. Testing continues when it is free.",
+   "TRIES_USED": "Two tries failed: {} It tries again after twelve hours. Full report: Settings → Report",
+   "CHECK_ERROR": "The state cannot be checked now ({}). Trying again later.",
+   "FALL_BACK": "The new versions failed their test twice; going back to the last playable set.",
+   "GAME_UPDATED": "Steam updated the game. Putting the matching version back.",
+   "WEEKLY_CHECK": "Weekly check: looking for new versions and better mods.",
+   "LANGUAGE_CHANGED": "The language changed. Replacing the game text and testing.",
+   "SIZE_CHANGED": "The number of mods changed. Adjusting and testing.",
+   "HARDWARE_CHANGED": "The graphics card, memory or main screen changed. Adjusting the graphics and testing.",
+   "MO2_OLD": "Close MO2 and open it again, then you can play.",
+   "ON_BATTERY": "The laptop runs on battery. Testing continues when it is plugged in.",
+   "FULL_SCREEN": "A full-screen video, game or presentation is open. Testing continues afterwards.",
+   "DAY_LIMIT": "{} automatic runs today; it continues tomorrow. Press “Start now” to run now.",
+   "RETRY_LATER": "The network, the graphics card or another job was busy. It tries again within an hour.",
+   "TOUR": "Ready to play from MO2. While the PC is idle, the world tour looks at many places.",
+   "TOUR_REPAIR": "The world tour found a fault. Making the files again.",
+   "WORLD_TOUR": "The world tour found a serious fault: {}. Advice: Settings → Report"
+  },
+  "details": {
+   "no_report": "there is no report yet",
+   "not_tested": "No record of a tested list, so nothing is proven",
+   "tour_none": "not toured yet", "tour_not_viewed": "the pictures of {} places were not judged", "tour_done": "{} places seen, no crash and no serious picture fault", "not_viewed": "The pictures were not judged: no AI was available, only the measured parts are proven",
+   "set_differs": "The mod or plugin list changed after the test",
+   "autosave_off": "autosave is off",
+   "grass_near": "grass distance is {}, should be {}",
+   "mo2_profile": "MO2 has another profile selected",
+   "mo2_bad_skse": "The SKSE entry in MO2 is missing, points to the wrong program or has arguments",
+   "order_differs": "loadorder.txt and plugins.txt differ",
+   "mo2_in_job": "MO2 was opened by a browser or another program, so its Run button fails",
+   "mo2_old": "MO2 was open before the test ended and shows an old list",
+   "test_save": "The newest save is the test save {}",
+   "bad_save": "The newest save {} is damaged",
+   "over_capacity": "There are too many plugins",
+   "crash": "A crash is open: {}",
+   "unreadable": "Cannot be checked ({})",
+   "count": "({} in total)",
+   "game_version": "the game is {}, the list needs {}, the installed SKSE fits {}",
+   "low_disk": " Drive {} has less than 20 GB left, so saving may fail. Please make room.",
+   "files_differ": "Files changed after the test: {}",
+   "world_conflicts": "Warning (not blocking): two mods change the same place and need a patch: objects {}, ground {}, navmesh borders {} ({})",
+   "gpu_kept": " While you played, {} kept using graphics memory. Close it before the next session for a smoother game."
+  },
+  "gate": [
+   "Ready to play from MO2: ",
+   "yes",
+   "not yet",
+   "[OK] ",
+   "[OPEN] ",
+   ": ",
+   ". "
+  ],
+  "saves": {
+   "waiting": " {} updates wait for a new game.",
+   "new_game": " Many mods were replaced and the old save no longer fits; please start a new game.",
+   "held": "the save you are playing uses it ({}); it stays as it is until a new game",
+   "repaired": " The crash in your last session came from \"{}\"; it is switched off and the set was tested again.",
+   "urgent": " Your save uses it, but with it the game would keep crashing.",
+   "kept": " The crash in your last session may come from \"{}\"; other mods need it, so it stays for now.",
+   "backed_up": "{} new saves backed up. ",
+   "backup_failed": "The save backup failed ({}); check that the backup drive can be written.",
+   "add_later": "It is added when you start a new game",
+   "fell_back": " The new versions had a problem; yesterday's playable set is back.",
+   "ended": {
+    "CRASH_FOUND": "The crash came from \"{}\"; close MO2 and it is repaired and tested by itself.",
+    "CRASH_UNCLEAR": "The game crashed without a clear cause; it is remembered and compared with the next one.",
+    "GAME_HUNG": "The game stopped responding; Windows recorded it, but without a clear cause. It is remembered."
+   },
+   "lost": "this update would take plugins away that the save you are playing uses ({}); it was undone"
+  },
+  "first_run": {
+   "path_long": "The path of the install folder is too long. Move Dragon Break Workshop to C:\\DBW and open it again.",
+   "clock": "The secure connection failed: this PC says it is {0}. If that is wrong, press “Sync now” on the settings page that opened. This continues by itself.",
+   "offline": "The network is down. This continues when it is back.",
+   "scanner": "The virus scanner is checking the downloaded file. This continues when it is done.",
+   "reboot": "The Windows media feature pack was added and needs a restart. Restart the PC and press “Try again”; it goes on from here.",
+   "components": "Windows components the game needs are missing: {0} ({1}). Press “Try again” and answer “Yes” in the Windows permission window.",
+   "by_hand": "{0} could not be installed automatically, usually because another virus scanner has replaced Windows Defender. Download and install it from the Microsoft page that opened; this then continues by itself.",
+   "driver_old": "The graphics driver is from {0}, more than a year old. You can go on; update it later from {1}.",
+   "driver_site": "the site of the graphics card maker",
+   "too_long": "{0} (This took too long, so it stops here. Press “Try again”; it goes on from this step.)",
+   "page_lang": "en",
+   "page_title": "Dragon Break Workshop: official downloads",
+   "page_head": "Please download these official files",
+   "page_text": "Click each link (sign in if asked) and download the version shown to your usual Downloads folder. This continues by itself when the files are there and checked.",
+   "clicks": "Waiting for you to click the download: {0}",
+   "take_over": "Found an installation at {0} and taking it over; installed mods are not downloaded again.",
+   "nothing_done": "{0} (Nothing was downloaded or changed.)",
+   "first_step": "Step one: the basic list, about {0} clicks with a free account. You can play once it passes the test.",
+   "later": " Then it adds mods in the background: about {0} clicks and at least {1} GB in all; it installs whatever you clicked.",
+   "drive_gone": "Drive {0} cannot be read right now; your game or mods are on it. This continues once the drive is connected and unlocked. No setting or file is changed.",
+   "bad_setting": "{0} in config/local-settings.json is empty or not a full path",
+   "not_writable": "Windows does not allow writing to {0}. Move the whole Dragon Break Workshop folder to a place like C:\\DBW and open it again.",
+   "steam_opens": "Opening Steam.",
+   "steam_login": "Sign in to your account in the Steam window. The game then downloads by itself.",
+   "steam_loads": "Steam is downloading Skyrim: {0}%. You can leave; this continues when it is done.",
+   "steam_waits": "Steam has not started the download. If Steam asks where to install, choose drive {0} and press “Install”; if a store page appears, this account must first own Skyrim Special Edition.",
+   "rolled_back": "Steam updated the game to {0}; it was put back to 1.7.104 from our own backup.",
+   "wrong_version": "Game version {0} is not supported; 1.7.104 is needed. {1}",
+   "updated": "Steam updated the game to {0}; the mods need 1.7.104. Open Dragon Break Workshop, press “Try again” and paste the one line it shows.",
+   "console": "Steam delivered game version {0}; 1.7.104 is needed. In the Steam console that opened press Ctrl+V, then Enter (part {1} of {2}); the rest is automatic.",
+   "masters": "{0} lacks master files of the game: {1}. Restore the game files of the same version and press “Try again”.",
+   "voices_hint": "In the Steam window that opened choose “Language > English”. ",
+   "missing": "The game lacks {0}. {1}This continues when Steam has added it.",
+   "other_game": "The existing MO2 belongs to another game folder",
+   "resume": "Going on where the last start waited for downloads ({0}); done: {1}",
+   "none": "nothing",
+   "found_game": "Found Skyrim 1.7.104. Preparing what it needs"
+  },
+  "pc": {
+   "arm": "This PC has an ARM processor, on which Mod Organizer 2 cannot start Skyrim.",
+   "windows": "Windows on this PC is too old (build {0}). Update it with Windows Update, then press “Try again”.",
+   "ram_short": "There is only {0} GB of memory; Skyrim needs at least {1} GB.",
+   "disk_short": "The best drive has only {0} GB left; at least {1} GB is needed. Free some space and press “Try again”.",
+   "ram": "{0} GB of memory",
+   "vram": "{0} GB of graphics memory",
+   "disk": "{0} GB of disk space",
+   "no_card": "built-in graphics",
+   "list": "the list of {0} mods",
+   "basic": "the small basic list",
+   "plan": "This PC has {0} GB of memory and {1}. It gets {2} with {3} textures",
+   "larger": "; a larger list needs {0}",
+   "and": ", ",
+   "battery": "; the laptop runs on battery, please plug it in",
+   "audio": "; the speakers run above 48 kHz, which can crash the game at the start: set them to 48 kHz in the Windows sound settings",
+   "end": "."
+  },
+  "steps": {
+   "steam": "This PC has no Steam yet. Install it from the official Steam page that opened; this continues by itself.",
+   "runtime": "Use the Steam version of the game, or restore a backup of game version 1.7.104, then press “Try again”.",
+   "auto_update": "Steam is open, so its automatic updates were not changed. When Steam is closed at the next start they are set to “only when I launch the game”.",
+   "driver": "Windows has no graphics driver yet. Windows Update is open: press “Check for updates”. This continues when the driver is there. A PC without a graphics card cannot run the game.",
+   "smart_app_control": "“Smart App Control” in Windows blocks Skyrim plugins. Turn it off in the window that opened; this continues by itself.",
+   "hags": "Hardware-accelerated GPU scheduling is off, so frame generation cannot be used. You can go on; turn it on under “Settings > System > Display > Graphics” and restart when you want it.",
+   "defender_exclusions": "The virus scanner checks every mod file, so installing is slower. You can go on.",
+   "pagefile": "There is not enough space on the system drive for a larger page file; the game may close when memory runs out. You can go on; it is done by itself once there is space.",
+   "long_paths": "Long paths are not enabled in Windows yet. You can go on; the next start tries again."
+  }
+ }
+}

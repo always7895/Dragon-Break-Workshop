@@ -1,0 +1,988 @@
+{
+ "note": "Baselines for the world QA log gates (modops_loggates). Each entry carries a reason; a line outside the list is reported, and only the named gates can make the world UNVERIFIED.",
+ "papyrus_stack_allowlist": [
+  {
+   "pattern": "File \"fiss\\.esp\" does not exist or is not currently loaded",
+   "script": "fissfactory",
+   "reason": "FISS probe (logs of 2026-12-23): SkyUI menus ask for the optional FISS mod whenever QA opens their page"
+  },
+  {
+   "pattern": "Cannot call Play\\(\\) on a None object|Attempting to stop an invalid sound instance|Assigning None to a non-object variable",
+   "script": "FXBirdFleeSCRIPT",
+   "reason": "Bird flock without a flee sound (log of 2026-12-23): appears only when that cell loads, so it would look new at random"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "JR_ModChecker",
+   "reason": "Lucien 1.7.2 probe (row 1): soft-dependency check for optional followers and CC content via GetFormFromFile"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "VVTAL_ModChecker",
+   "reason": "Taliesin 1.05 probe (row 2): about 37 optional follower mods are probed by GetFormFromFile"
+  },
+  {
+   "pattern": "Cannot call (Clear|ForceRefTo)\\(\\) on a None object",
+   "script": "VVTAL_ModChecker",
+   "reason": "Taliesin (row 3): follow-on of the optional-follower probe; acts on forms the probe did not find"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "BPUFModDetectionScript|BPUFXelzazBackupModDetection",
+   "reason": "Xelzaz 1.13.2 probe (row 4): optional followers Khash, Thogra and MVF"
+  },
+  {
+   "pattern": "Cannot check to for a None item to be equipped",
+   "script": "BPUFXelzazSpellswordArmorScript",
+   "reason": "Xelzaz 1.13.2 (row 4): equip check on an optional item the mod does not fill"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "HLIOModCheckerScript|HLIOBackupChecker",
+   "reason": "Remiel 1.7.6 probe (row 5): optional follower probe"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "ssgwaNebarraMaintanceScript|ssgwaferrymaninit",
+   "reason": "Nebarra 1.6.1 probe (row 6): optional integrations AFT, AI Overhaul and CFTO"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "FA01ModDetectionScript",
+   "reason": "Redcap the Riekling 1.4.20 probe (row 7): optional integrations Nessa and ezPG"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "KWFInteractionHandlerScript",
+   "reason": "Khajiit Will Follow 4.7.5 probe (row 8): optional integration probe"
+  },
+  {
+   "pattern": "Cannot call BlockActivation\\(\\) on a None object",
+   "script": "KWFBlockActivation",
+   "reason": "Khajiit Will Follow 4.7.5 (row 8): TreasureBook alias is empty at OnInit, before the quest starts"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "ACFRiftenModCompatibility|ACFFalkreathModCompatibility|ACFModCompatibility",
+   "reason": "More to Say 9.0.2 compatibility probes (row 9): optional CFTO and Thieves Guild Requirements"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "VV_AFTPatch",
+   "reason": "Taliesin 1.05 (row 10): optional AmazingFollowerTweaks patch probe"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "_WetQuestScript",
+   "reason": "Wet and Cold SE 2.4.0 (row 11): optional integration probe for Frostfall, Campfire and iNeed"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "SoSeedingAliasScript",
+   "reason": "Simplicity of Seeding 0.7.1 (row 12): probes for CC farming content (ccvsvsse004-beafarmer.esl) that is not installed"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "Ecks_IADistributionScript|IAStartupQuestScript",
+   "reason": "Immersive Armors 8.1 (row 13): probes the LE SkyUI.esp name; SkyUI SE is SkyUI_SE.esp and IA works without it"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "AR_MCMScript",
+   "reason": "Immersive Interactions 1.78 (row 14): optional Wintersun integration"
+  },
+  {
+   "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
+   "script": "ARTH_LAL_FarmhouseProfitsScript",
+   "reason": "Alternate Start LAL 4.2.6a (row 15): optional storefront.esp integration"
+  },
+  {
+   "pattern": "cannot be dropped, it has no 3d",
+   "script": "OBIS_McMenu",
+   "reason": "OBIS SE 2.76 (row 16): MCM init runs before the player has 3D"
+  },
+  {
+   "pattern": "is not in a loaded cell and so cannot have a visual effect applied",
+   "script": "oghf_LadyIlinataScript",
+   "reason": "Falkreath Hauntings 2.0 (row 17): init-time visual effect on a reference in an unloaded cell"
+  },
+  {
+   "pattern": "Cannot call IsAttached\\(\\) on a None object",
+   "script": "oghf_LadyWispGuideNightOnlyScript|oghf_HagfeatherHauntingScript",
+   "reason": "Falkreath Hauntings 2.0 (row 17): init-time reference is empty in an unloaded cell"
+  },
+  {
+   "pattern": "Assigning None to a non-object variable",
+   "script": "oghf_LadyWispGuideNightOnlyScript|oghf_HagfeatherHauntingScript",
+   "reason": "Falkreath Hauntings 2.0 (row 17): None-to-temp warning that follows the init-time empty reference"
+  },
+  {
+   "pattern": "Cannot call BlockActivation\\(\\) on a None object",
+   "script": "AK69DoorHideoutSealedScript",
+   "reason": "Katana 3.0.5 (row 18): SealedDoor alias is empty before the quest starts"
+  },
+  {
+   "pattern": "Cannot call GetItemCount\\(\\) on a None object",
+   "script": "ZWT_V7_AliasScript|ZBB_V7_AliasScript|ZSM_V7_AliasScript",
+   "reason": "Zim's Immersive Artifacts 1.7.4 (row 19; run 33 added Bloodskal Blade and Staff of Magnus): every artifact alias script runs the same OnItemAdded -> *Owned() GetItemCount on an optional alias not filled, logged together at 01:34:07 with Wuuthrad; benign"
+  },
+  {
+   "pattern": "Assigning None to a non-object variable",
+   "script": "ZWT_V7_AliasScript|ZBB_V7_AliasScript|ZSM_V7_AliasScript",
+   "reason": "Zim's Immersive Artifacts 1.7.4 (row 19): None-to-temp warning that follows the unfilled alias"
+  },
+  {
+   "pattern": "Cannot call IsInDialogueWithPlayer\\(\\) on a None object",
+   "script": "followerstats_script",
+   "reason": "Follower Stats 1.0.12 (row 20): no dialogue target outside a dialogue"
+  },
+  {
+   "pattern": "Assigning None to a non-object variable",
+   "script": "followerstats_script",
+   "reason": "Follower Stats 1.0.12 (row 20): None-to-temp warning from the same empty dialogue target"
+  },
+  {
+   "pattern": "info: Object reference is None",
+   "script": "hideQuestItemsQuestScript",
+   "reason": "Hide Quest Items 0.9 (row 21): the mod's own info-level trace"
+  },
+  {
+   "pattern": "Cannot add None to a container",
+   "script": "_StarQuestScript",
+   "reason": "Shooting Stars SE 1.3 (row 22): load-time empty item"
+  },
+  {
+   "pattern": "Cannot add a None spell to the actor",
+   "script": "DLC2HMDaedraDeathScript",
+   "reason": "USSEP daedra death script (row 23): reused vanilla script with the spell property unfilled; cosmetic"
+  },
+  {
+   "pattern": "cannot find variable named (bNoStagger|bSprintOK)\\.",
+   "script": "_VBM_BossAIScript",
+   "reason": "Depths of the Reach 2.0 (row 24): SetAnimationVariableBool in OnInit runs before the boss 3D and graph load"
+  },
+  {
+   "pattern": "Cannot call Enable\\(\\) on a None object",
+   "script": "_VBM_BossSummonStormOnLoadScript",
+   "reason": "Depths of the Reach 2.0 (row 24): boss summon reference is empty at load"
+  },
+  {
+   "pattern": "Cannot add a None inventory event filter to this reference alias",
+   "script": "Completionist_LoadScript",
+   "reason": "Completionist NG 5.0.0.4 (latest MAIN, fileid 797550) calls AddInventoryEventFilter(None) in OnPlayerLoadGame on every load (Completionist_LoadScript.psc line 19); the engine rejects the None filter and the alias keeps receiving every item event. The plugin VMAD and ItemScript/PinnedItemScript pex are consistent in the original and the FastLean overlay copy, so this is upstream and has no catalogue fix"
+  },
+  {
+   "pattern": "Cannot call OnGameReload\\(\\) on a None object",
+   "script": "SKI_PlayerLoadGameAlias",
+   "quest": "vvvMarkHomeQuest",
+   "reason": "My Home is Your Home 1.21sse attaches SkyUI SKI_PlayerLoadGameAlias to alias Player of vvvMarkHomeQuest (ski_playerloadgamealias is in the plugin, lower case) but vvvMarkHomeQuest extends Quest, not SKI_QuestBase, so the cast gives None on every save load. No MHIYH script defines OnGameReload, so nothing is lost. Scoped to this quest: the same script under another quest still FAILs"
+  },
+  {
+   "pattern": "Cannot access an element of a None array",
+   "script": "ski_favoritesmanager",
+   "quest": "SKI_FavoritesManagerInstance",
+   "reason": "SkyUI 6.11: on the first start of a fresh game SKI_ConfigMenu.OnInit runs OnConfigInit, which reads the favorites group hotkeys (GetGroupHotkeys) before SKI_FavoritesManager has filled its arrays; live L1 run 3 logged 8 identical blocks (one per group) at 02:00:50, every stack ends in SKI_ConfigMenu.OnInit via MCM_ConfigBase.OnGameReload, and none appeared in the three earlier sessions. MCM Recorder 1.0.7 ships Scripts/SKI_ConfigBase.pex that overrides SkyUI's base script and may be part of the cause (inference: the manager fills its arrays right after, so only the first hotkey read is lost). Scoped to the SkyUI favorites manager script and quest; the rule format has no function field, so any None-array dump in another function of that script on that quest is hidden too"
+  },
+  {
+   "pattern": "UICosmeticMenu\\.OnGameReload\\(\\) being called on an invalid object",
+   "script": "UIMenuLoad",
+   "quest": "UICosmeticMenu",
+   "reason": "UIExtensions 1.2.0: every start logs 'Script CosmeticMenu cannot be bound to UICosmeticMenu' and 'Unable to link types' for OpenMenu/OnLoadMenu (a type the script needs is not loaded; CosmeticMenu.pex and UIMenuLoad.pex are both in UIExtensions.bsa, so the cause is a missing dependency, not a lost file; not traced further), so the quest script object is invalid and the alias UIMenuLoad.OnPlayerLoadGame call is aborted on each save load. The dump first showed in L1 run 6 (07:04:34) because that was the first run whose save-check reload passed; the bind errors were already in runs 3-5. Only the unused cosmetic menu is lost. Scoped to the UIMenuLoad script on the UICosmeticMenu quest"
+  },
+  {
+   "pattern": "Unable to call RegisterForSingleUpdate - no native object bound to the script object",
+   "script": "MAG_ResistanceTracker_Script",
+   "reason": "Adamant 6.0.4 (Adamant.esp references MAG_ResistanceTracker_Script and Adamant.bsa ships its pex): L1 run 8 logged one block at 09:59:04, the save-check reload, from OnEffectStart of an active magic effect whose native object was already gone while the save was loading ([None] owner, no quest). Only that effect instance's resistance poll is not registered; the run 5-7 Papyrus logs do not contain it (the run 7 reload crashed before this point). Scoped to this script and message; any other RegisterForSingleUpdate failure still FAILs"
+  },
+  {
+   "pattern": "Cannot clear a non-optional alias",
+   "script": "REL_SeekerScript",
+   "quest": "REL_SearchQuest",
+   "reason": "Seeking Out Sneaks 1.0.0 (REL_SeekerScript.psc, source shipped in the mod): L1 run 20 logged one block at 09:31:16, the QA kill row killing the QA bandit dummy while it was the REL_Seeker1 alias. OnDeath calls Self.Clear() on a non-optional alias (the native call aborts with this error), then SeekerQuest.Stop() and Start() still run and reset every alias, which is what the script wants. Only the failed Clear() is lost; scoped to this script, this quest and this message"
+  },
+  {
+   "pattern": "does not have any 3d and so cannot be moved to",
+   "script": "critterMoth",
+   "reason": "Critter Master - Script Call Reduction 7.1 (its critterMoth.pex and Critter.psc, source shipped): L1 run 20 logged one block at 09:31:00 from OnLoad -> GoToNewPlant -> PlaceDummyMarker -> MoveToNode on a flight marker whose 3D was not loaded yet (a race after the script's own CheckFor3D guard). Only that moth's flight step fails and the script then deletes the critter or retries; ambient wildlife, unrelated to the QA actions (no QA dummy or horse is involved); scoped to this script and message"
+  },
+  {
+   "pattern": "Cannot call Master\\(\\) on a None object",
+   "script": "Firefly",
+   "reason": "Critter Master - Script Call Reduction 7.1 (Firefly extends Critter.psc): L1 run 29 logged one block at 02:56:51 (Firefly.OnTranslationFailed -> OnCritterGoalFailed -> RequestMasterTick -> RequestMasterTickIn) in the same second as the CritterSpawn/CritterMaster cell-detach blocks, when the QA visit hop (console COC) unloaded the cell and the master quest reference was already gone. Only that firefly's tick request is skipped; ambient wildlife; scoped to this script and message"
+  },
+  {
+   "pattern": "Array index [0-9]+ is out of range",
+   "script": "(?:CritterSpawn|critterSpawn01|CritterMaster)",
+   "reason": "Vanilla CritterSpawn.psc (Critter Master - Script Call Reduction 7.1 / CritterSpawn Congestion Fix 1.54): L1 run 23 logged 8 blocks at 14:27:31 (run 24: 8 more, incl. the critterSpawn01 subclass and CritterMaster.DropCrittersInQueue) from OnCellDetach/OnUnload -> _HandleDetach when the native QA visit hop (console COC) unloaded the cell before the spawner had registered any critter (empty array). Only that spawner's cleanup loop aborts; the critters are unloaded with the cell; scoped to this script and message"
+  },
+  {
+   "pattern": "Cannot call fEndSpawnTime\\(\\) on a None object",
+   "script": "CritterMaster",
+   "reason": "Critter Master - Script Call Reduction 7.1 (CritterMaster.psc): L1 run 23 logged one block at 14:27:31, SpawnerDetach from a spawner detached by the QA visit hop (console COC) before it had a spawn record. The master skips that detach; scoped to this script and message"
+  },
+  {
+   "pattern": "Assigning None to a non-object variable",
+   "script": "CritterMaster",
+   "reason": "Same L1 run 23 SpawnerDetach call as the fEndSpawnTime entry (warning that follows it); scoped to this script and message"
+  },
+  {
+   "pattern": "Unable to call UnregisterForUpdate - no native object bound to the script object",
+   "script": "_RASS_CameraVFX",
+   "reason": "R.A.S.S. Rain Ash And Snow Shaders 3.5.1 (RASS - Visual Effects.esl): L1 run 23 logged one block at 14:27:31, OnEffectFinish of a camera VFX effect whose native object was already gone when the QA visit hop changed cells ([None] owner). The effect has already ended; only the unregister call is lost; scoped to this script and message"
+  },
+  {
+   "pattern": "cannot start scene because its parent quest was not running",
+   "script": "StartSceneTriggerSpecificTime",
+   "reason": "Vanilla StartSceneTriggerSpecificTime.psc: L1 run 23 logged one block at 14:27:30, OnTriggerEnter of trigger 00107055 for scene 0003A15B when the QA visit hop (console COC) placed the player inside it while the scene's quest was stopped. Vanilla behaviour: the scene does not start; scoped to this script and message"
+  }
+ ],
+ "pandora_warn_allowlist": [
+  {
+   "pattern": "^WARN : Dispatcher > Mod \\\"Assorted Behavior Fixes [0-9.]+\\\" > PackFile \\\"firstperson~0_master\\\" > Apply > FAILED > Replace Text at #0096/quadVariableValues",
+   "reason": "Assorted Behavior Fixes edits a first person variable value that a later patch already changed; the other 91 nodes of the patch apply and the ABF_EEM verify rule passes"
+  },
+  {
+   "pattern": "^WARN : Dispatcher > Mod \\\"USSEP Behaviour Patch\\\" > PackFile \\\"defaultmale~0_master\\\" > Apply > FAILED > Remove Element at #(0755/triggers/Element[03]|0768/triggers/Element[02])$",
+   "reason": "T7 Run 11: the USSEP patch's #0755 and #0768 trigger removals are identical (after the mod code) to the built-in Pandora Nemesis Base patch, which applies first, so the elements are already gone; the patch's other nodes (#0748, 1hm_behavior, _1stperson) still apply"
+  },
+  {
+   "pattern": "^WARN : Validator > defaultfemale~1hm_behavior > Duplicate Event > (Voice_SpellFire_Event|PIE|Collision_Cancel|Collision_AttackEnd) > Index > [0-9]+ > SKIPPED",
+   "reason": "Two patches declare the same event in the shared 1hm_behavior graph; Pandora keeps the first and skips the duplicate"
+  },
+  {
+   "pattern": "^WARN : Validator > (defaultmale|defaultfemale)~magicbehavior > Duplicate Variable > bAllowRotation > Index > [0-9]+ > SKIPPED",
+   "reason": "T7 Run 11: TK Dodge RE (tkuc) and Enemy Magelock (altmag) both declare bAllowRotation in magicbehavior #0077; Pandora keeps the first and skips the duplicate"
+  },
+  {
+   "pattern": "^WARN : FNIS Parser > Scan FNIS Animations > (male|female|horse_rider|dlc01|TKDodge|Precision|OpenAnimationReplacer|NickNak|DynamicAnimationReplacer) in (defaultmale|defaultfemale) > FAILED",
+   "reason": "FNIS style folder scan (horse_rider, male, female, dlc01 and the OAR, DAR, Precision, NickNak and TKDodge folders) finds no FNIS list file; these animations load through OAR instead"
+  },
+  {
+   "pattern": "^WARN : FNIS Parser > ProcessFNISAnimationsCreature > (_1stperson/DynamicAnimationReplacer in firstperson|_1stperson/OpenAnimationReplacer in firstperson|atronachfrost/DynamicAnimationReplacer in atronachfrostproject|benthiclurker/openAnimationReplacer in benthiclurkerproject|canine/DynamicAnimationReplacer in dogproject|canine/DynamicAnimationReplacer in wolfproject|canine/OpenAnimationReplacer in dogproject|canine/OpenAnimationReplacer in wolfproject|dragon/OpenAnimationReplacer in dragonproject|draugr/dlc01 in draugrproject|draugr/dlc01 in draugrskeletonproject|falmer/openAnimationReplacer in falmerproject|giant/openAnimationReplacer in giantproject|goat/DynamicAnimationReplacer in goatproject|riekling/openAnimationReplacer in rieklingproject|vampirelord/DynamicAnimationReplacer in vampirelord|_1stperson/dlc01 in firstperson|_1stperson/NickNak in firstperson|draugr/DynamicAnimationReplacer in draugrproject|draugr/OpenAnimationReplacer in draugrproject|draugr/DynamicAnimationReplacer in draugrskeletonproject|draugr/OpenAnimationReplacer in draugrskeletonproject|frostbitespider/OpenAnimationReplacer in frostbitespiderproject|troll/OpenAnimationReplacer in trollproject|werewolfbeast/OpenAnimationReplacer in werewolfbeastproject) > FAILED",
+   "reason": "Creature OAR and DAR folders hold no FNIS list file; they are read by OAR, not by FNIS"
+  },
+  {
+   "pattern": "^WARN : FNISAA .*Missing animation file .*xpe0_mt_sprintforward\\.hkx",
+   "reason": "XPMSE does not ship the xpe0 sprint file; the sprint set uses the other variants"
+  },
+  {
+   "pattern": "^WARN : Failed to detect parent process\\.System\\.IO\\.FileNotFoundException: .*Vanara\\.PInvoke\\.Shared",
+   "reason": "Pandora cannot load Vanara.PInvoke.Shared to detect the launching mod manager; only the parent detection is lost"
+  },
+  {
+   "pattern": "^WARN : Dispatcher > Mod \\\"Extra Drawing Animations\\\" > PackFile \\\"defaultfemale~weapequip\\\" > Apply > FAILED > Replace Text at #01(09|11)/boneWeights$",
+   "reason": "T9 Run 12: baseline Weapon Styles ships its draws patch under the name Extra Drawing Animations; it edits only weapequip #0109 and #0111 boneWeights, no other active mod touches them, and the defaultmale copy applies (no FAILED line); only the Pandora-generated defaultfemale copy has a different boneWeights list, so female actors keep vanilla draw blend weights"
+  }
+ ],
+ "bdi_baseline": [
+  {
+   "reason": "Behavior Data Injector 0.1.3 injects the Precision Collision_* events into every character graph and the graphs that lack the event slot refuse it; baseline of the 106 lines (105 distinct pairs) seen on the verified launch of this modlist",
+   "pairs": [
+    {
+     "event": "Collision_AttackStart",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  },
+  {
+   "reason": "Behavior Data Injector 0.1.3 injects the same Precision Collision_* events into DraugrBehavior.hkb, which lacks the event slots; first seen on L1 run 23 when the native visit hops loaded draugr (same class as the character-graph baseline)",
+   "pairs": [
+    {
+     "event": "Collision_AttackStart",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "DraugrBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  },
+  {
+   "reason": "Behavior Data Injector 0.1.3 injects the same Precision Collision_* events into DragonBehavior.hkb, which lacks the event slots; first seen on L3 run 10 when the 11-grid Tamriel global-tcl flight loaded a dragon (same class as the character-graph and DraugrBehavior baselines)",
+   "pairs": [
+    {
+     "event": "Collision_AttackStart",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  },
+  {
+   "reason": "T10 Run 13: Pandora already bakes the 7 Precision Collision_* events into Pandora Output werewolfbeast/Behaviors/WerewolfBehavior.hkx (all 7 strings present), so BDI 0.1.3 refuses the duplicate from Precision_BDI.json (projectPath Actors); first seen when Run 13 loaded the werewolf graph (same class as the DraugrBehavior and DragonBehavior baselines; GiantBehavior.hkx has none of the strings)",
+   "pairs": [
+    {
+     "event": "Collision_AttackStart",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "WerewolfBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  },
+  {
+   "reason": "T7 Run 11: the events are already in the graph, so BDI 0.1.3 refuses the duplicate. attackStart is a vanilla event of 0_Master, HorseBehavior, 1HM_Behavior and BashBehavior (Directional Movement Keys BDI asks only for notify); DisableShieldAdjustment and EnableShieldAdjustment are added to 0_Master by the Dual Wielding Unlocker Pandora patch (dwulkr #0106), which ships the same events as BDI json; both strings are present in the Pandora Output 0_Master.hkx",
+   "pairs": [
+    {
+     "event": "attackStart",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "DisableShieldAdjustment",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "EnableShieldAdjustment",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    }
+   ]
+  }
+ ],
+ "startup_modal_allowlist": [
+  {
+   "plugin": "ContractHunter.esp",
+   "script": "CHT_HunterScript",
+   "reason": "CE-L9: OnUpdate courier intro is gated by CHT_CourierEnabled=0 (off) and player level >= CHT_IntroMinLevel=3 (T11 audit kept_conditional)"
+  }
+ ],
+ "tdm_ignore": [
+  {
+   "pattern": "SmoothCam",
+   "absent_dll": "SmoothCam.dll",
+   "reason": "TDM asks SmoothCam for its API; dropped only while SmoothCam.dll is not installed"
+  },
+  {
+   "pattern": "IDRC",
+   "absent_dll": "IntuitiveDragonRideControl.dll",
+   "reason": "TDM asks Intuitive Dragon Ride Control for its API; dropped only while IntuitiveDragonRideControl.dll is not installed"
+  },
+  {
+   "pattern": "Dodge Framework API",
+   "absent_dll": "DodgeFramework.dll",
+   "reason": "TDM asks Dodge Framework for its API (TK Dodge RE is a different DLL); dropped only while DodgeFramework.dll is not installed"
+  }
+ ]
+}

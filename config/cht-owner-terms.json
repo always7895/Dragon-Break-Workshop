@@ -1,0 +1,84 @@
+{
+  "schema": "modops.owner-terms.v1",
+  "note": "Owner terminology layer (updated 2026-12-13). Aedra and Daedra are no longer force-rewritten to 聖靈 / 魔神; context-appropriate official Bethesda CHT and community Traditional Chinese terms are accepted without mechanical replacement.",
+  "rules": [
+    {
+      "id": "aedra",
+      "trigger": "(?<![>A-Za-z])Aedra\\b",
+      "flags": "i",
+      "replace": [],
+      "scope": "Every CHT text whose English source contains the word Aedra.",
+      "reason": "Owner decision 2026-12-13: allow context-appropriate official and community translations (伊德拉, 聖靈, 創世神, 阿埃德拉, 眾神, 諸神) instead of forcing 聖靈.",
+      "accept": [
+        "伊德拉",
+        "聖靈",
+        "創世神",
+        "阿埃德拉",
+        "眾神",
+        "諸神",
+        "神靈",
+        "神族",
+        "神明",
+        "創世者"
+      ]
+    },
+    {
+      "id": "aedric",
+      "trigger": "(?<![>A-Za-z])Aedric\\b",
+      "flags": "i",
+      "replace": [],
+      "scope": "Every CHT text whose English source contains the adjective Aedric.",
+      "reason": "Owner decision 2026-12-13: allow context-appropriate official and community translations for Aedric.",
+      "accept": [
+        "伊德拉",
+        "聖靈",
+        "創世神",
+        "阿埃德拉",
+        "眾神",
+        "諸神",
+        "神靈",
+        "神族",
+        "神明",
+        "創世者"
+      ]
+    },
+    {
+      "id": "daedra",
+      "trigger": "\\bDaedra\\b",
+      "flags": "i",
+      "replace": [],
+      "scope": "Every CHT text whose English source contains the word Daedra.",
+      "reason": "Owner decision 2026-12-13: allow context-appropriate official and community translations (迪德拉, 魔神, 魔族, 魔侯, 外來神, 魔裔, 達德拉) instead of forcing 魔神.",
+      "accept": [
+        "迪德拉",
+        "魔神",
+        "魔族",
+        "魔侯",
+        "外來神",
+        "魔裔",
+        "達德拉",
+        "魔君",
+        "魔人"
+      ]
+    },
+    {
+      "id": "daedric",
+      "trigger": "\\bDaedric\\b",
+      "flags": "i",
+      "replace": [],
+      "scope": "Every CHT text whose English source contains the adjective Daedric.",
+      "reason": "Owner decision 2026-12-13: allow context-appropriate official and community translations for Daedric (e.g. 迪德拉/魔神/魔族/魔侯).",
+      "accept": [
+        "迪德拉",
+        "魔神",
+        "魔族",
+        "魔侯",
+        "外來神",
+        "魔裔",
+        "達德拉",
+        "魔君",
+        "魔人"
+      ]
+    }
+  ]
+}

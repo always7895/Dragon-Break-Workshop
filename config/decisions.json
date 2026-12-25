@@ -1,0 +1,14 @@
+{
+ "schema": "modops.decisions.v1",
+ "note": "One row per question code cannot settle. on: at least 20 decided cases showed 90 % right among the clear answers, so System One acts at or above the threshold when both models agree. off, doubtful or split: doubt=claude asks the harness, doubt=default keeps the rule of today.",
+ "budget_s": 240,
+ "topics": {
+  "same_function": {"on": true, "question": "Do these two Skyrim mods do the same job, so that only one of them should be installed?", "choices": {"yes": "Same job: one replaces the other or is its newer version", "no": "Different jobs: both can be installed together"}, "threshold": 0.8, "doubt": "claude"},
+  "fits_list": {"on": true, "question": "The list is for flat-screen Skyrim SE 1.7.104 with Community Shaders (no ENB, no VR), SkyUI with Nordic UI, BFCO combat, English or Traditional Chinese. Is this file a game mod that belongs in it?", "choices": {"yes": "A game mod that works in this setup", "no": "An external tool, a VR, ENB, MCO or other-language file, or a replacement of the interface or main menu"}, "threshold": 0.8, "doubt": "claude"},
+  "translation_ok": {"on": true, "question": "Does the Traditional Chinese text say the same as the English game text?", "choices": {"right": "Same meaning, natural Chinese", "wrong": "Wrong meaning, wrong word, or text of another line"}, "threshold": 0.8, "doubt": "default"},
+  "picture_ok": {"on": false, "threshold": 0.9, "doubt": "default"},
+  "renewal_tie": {"on": false, "question": "Which of these Skyrim SE mods is the newest and best maintained choice for runtime 1.7.104?", "threshold": 0.7, "doubt": "claude"},
+  "fomod_option": {"on": false, "question": "Pick the installer option that best fits the setup.", "threshold": 0.7, "doubt": "claude"},
+  "crash_culprit": {"on": false, "question": "Which mod most likely caused this Skyrim crash?", "threshold": 0.75, "doubt": "claude"}
+ }
+}

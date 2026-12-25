@@ -1,0 +1,42 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "7zip",
+  "display_name": "7-Zip",
+  "phase": "bootstrap",
+  "mode": "cli",
+  "pin": {
+    "label": "7-Zip",
+    "version": "26.06",
+    "source": "https://github.com/ip7z/7zip/releases/tag/26.06 (7z2606-x64.exe; 7za.exe of the extra package cannot open RAR)",
+    "env": "MODOPS_7Z",
+    "sha256": {
+      "dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8eeba4df302e98cef76": "7z.exe 26.06 x64"
+    },
+    "dotnet": null
+  },
+  "trial": [
+    {
+      "argv": [
+        "a",
+        "t.7z",
+        "{exe}"
+      ],
+      "says": "7-Zip {tag}[\\s\\S]*Everything is Ok"
+    },
+    {
+      "argv": [
+        "l",
+        "-slt",
+        "-sccUTF-8",
+        "t.7z"
+      ],
+      "says": "\\n--\\n[\\s\\S]*Type = 7z\\n[\\s\\S]*\\n----------\\nPath = 7z\\.exe\\n"
+    },
+    {
+      "argv": [
+        "i"
+      ],
+      "says": " Rar5 "
+    }
+  ]
+}

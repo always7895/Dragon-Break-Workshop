@@ -1,0 +1,61 @@
+SKSE64 runtime: initialize (version = 2.3.1 01070680 01DD7CD55003B804, os = 6.2 (9200))
+imagebase = 00007FF7D5A10000
+reloc mgr imagebase = 00007FF7D5A10000
+sending message type 4 to plugin 159
+sending message type 4 to plugin 160
+sending message type 4 to plugin 161
+sending message type 4 to plugin 166
+dispatched message.
+creating co-save
+Saving plugin list:
+	[0]	Skyrim.esm
+	[1]	Update.esm
+	[2]	Dawnguard.esm
+	[3]	HearthFires.esm
+	[4]	Dragonborn.esm
+	[5]	ccBGSSSE001-Fish.esm
+	[FE:0]	ccQDRSSE001-SurvivalMode.esl
+	[FE:1]	ccBGSSSE037-Curios.esl
+	[6]	ccBGSSSE025-AdvDSGS.esm
+	[FE:2]	_ResourcePack.esl
+	[7]	Embers XD.esm
+	[8]	HammetDungeon01.esm
+	[FE:3]	Lux - Master plugin.esm
+	[FE:4]	Lux Orbis - Master plugin.esm
+sending message type 2 to plugin 157
+sending message type 2 to plugin 159
+sending message type 2 to plugin 160
+sending message type 2 to plugin 161
+sending message type 2 to plugin 166
+dispatched message.
+loading co-save
+Loading plugin list:
+	(0 -> 0)	Skyrim.esm
+	(1 -> 1)	Update.esm
+	(2 -> 2)	Dawnguard.esm
+	(3 -> 3)	HearthFires.esm
+	(4 -> 4)	Dragonborn.esm
+	(5 -> 5)	ccBGSSSE001-Fish.esm
+	(1040384 -> 1040384)	ccQDRSSE001-SurvivalMode.esl
+	(1040385 -> 1040385)	ccBGSSSE037-Curios.esl
+	(6 -> 6)	ccBGSSSE025-AdvDSGS.esm
+	(1040386 -> 1040386)	_ResourcePack.esl
+	(7 -> 7)	Embers XD.esm
+	(8 -> 8)	HammetDungeon01.esm
+	(1040387 -> 1040387)	Lux - Master plugin.esm
+	(1040821 -> 1040821)	Fish Anywhere.esp
+	(1040822 -> 1040822)	Seeking Out Sneaks.esp
+	(1040823 -> 1040823)	Dynamic Activation Key.esp
+	(125 -> 125)	ImmersiveInteractions.esp
+	(1040824 -> 1040824)	MCMHelper.esp
+	(1040825 -> 1040825)	DialogueHistory.esp
+	(1040826 -> 1040826)	AutoSave_Minimalistic.esp
+	(1040827 -> 1040827)	AutoSave_10_min.esp
+	(1040828 -> 1040828)	DaedricInvocationsAddon.esp
+	(1040829 -> 1040829)	Environs - Greenwood Shack.esp
+	(1040830 -> 1040830)	Cloaks - USSEP Patch.esp
+sending message type 3 to plugin 160
+sending message type 3 to plugin 161
+sending message type 3 to plugin 166
+dispatched message.
+cleared save path

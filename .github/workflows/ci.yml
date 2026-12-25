@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, 'develop/**', 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout exact ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Provision pinned portable Python
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.14.11-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '52B9775FE08EB7344068FB2EA161482CD78FDCCBBE921603271CD60AAAEC5964') { throw 'Python SHA256 mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'python-3.14.11'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+      - name: Python syntax
+        shell: powershell
+        run: |
+          $env:PYTHONPYCACHEPREFIX = Join-Path $env:RUNNER_TEMP 'pyc'
+          $files = @(Get-ChildItem .\tools, .\tests -Filter '*.py' -File | ForEach-Object { $_.FullName })
+          $i = 0
+          while ($i -lt $files.Count) {
+            $end = [Math]::Min($i + 79, $files.Count - 1)
+            $batch = @($files[$i..$end])
+            python -B -m py_compile @batch
+            if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+            $i += 80
+          }
+      - name: PowerShell 5.1 parse and BOM
+        shell: powershell
+        run: |
+          $bad = @()
+          foreach ($file in (Get-ChildItem . -Recurse -File -Filter '*.ps1')) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $bad += "missing BOM: $file" }
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors) { $bad += $parseErrors }
+            if ((Get-Content -LiteralPath $file.FullName -Raw) -match 'Invoke-Expression|\biex\b') { $bad += "unsafe syntax: $file" }
+          }
+          if ($bad) { $bad; throw 'PowerShell validation failed' }
+      - name: Offline test suite
+        shell: powershell
+        run: |
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC|OPENAI_|GEMINI_|OPENROUTER_)' -or $_.Name -in @('CI', 'MODOPS_ALLOW_PAID_API', 'HTTP_PROXY', 'HTTPS_PROXY') } | ForEach-Object { Remove-Item ('Env:' + $_.Name) }
+          $env:MODOPS_NO_MODEL_CONFIG='1'
+          $env:PYTHONDONTWRITEBYTECODE='1'
+          $t = Join-Path $env:RUNNER_TEMP 't'
+          New-Item -ItemType Directory -Path $t -Force | Out-Null
+          $env:TEMP=$t
+          $env:TMP=$t
+          $env:MODOPS_TEST_ROOT=(Get-Location).Path
+          # The host lock starts the suite without a console, so its output goes to a file.
+          $log = Join-Path $env:TEMP 'ci-suite.log'
+          if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+          python -B .\tools\modops_hostlock.py run --timeout 300 --beside ci-suite -- cmd /c "python -B .\tests\run_parallel.py > %TEMP%\ci-suite.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log -ErrorAction SilentlyContinue | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
+          if ($code -ne 0) { Get-Content $log -Tail 120 -ErrorAction SilentlyContinue; throw 'tests failed' }

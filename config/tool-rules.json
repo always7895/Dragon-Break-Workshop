@@ -1,0 +1,154 @@
+{
+ "schema": "modops.tool-rules.v2",
+ "note": "One row per tool, generator or expensive pass: what it reads. files: regex on the lower-case Data path of the winning file; bsa: an archive counts when it holds a matching path; types: top-level record groups of the active plugins in load order ([\"*\"] = whole plugin, an unreadable plugin always counts whole); ignore: mods whose output the tool must not see, so the file below them wins (the top-level ignore list holds for every rule: a grass cache is checked by its own receipt); root, profile, config: regex on game-root, profile (plus ModOrganizer.ini) and config/ files; code: tools modules and what they import at top level; pins: tool ids of the pin table; catalogue: catalogue keys. blames_inputs names the failures that may block a retry with the same inputs; every other failure is environmental and is tried again. receipt says where the fingerprint of the last good run is; modops-tool-marks.json holds those of the tools that decide by their own content hashes (LOOT, BodySlide, conflict patch, CHT fill, Face Forward). moved_outputs are generator files the MCM step moves to where the game reads them, so their absence is no damage. never and runtime name files that are no input anywhere or in overwrite only. Every file counts by its content; only a by_time rule (the whole install, for the fast path) takes size and mtime for everything but the by_content suffixes, which the game rewrites unchanged.",
+ "ignore": ["Grass Cache*"],
+ "never": "(^|/)meta\\.ini$|^\\.modops-|\\.(log|dmp|tmp|mohidden)$",
+ "runtime": "shadercache/.*|seasons/serialization\\.ini|prismaui/views/.*/report\\.html|kreate/presets/default/presetinfo\\.ini|alchemyeffectrandomizer/ingredientknowneffects\\.json|grass/[^/]+\\.cgid|storageutildata/[^/]+\\.json|skse/plugins/(?:(?:fasterfilecopy_cache|logwatcher/watch|recast/state|wearablelanternsdata)/.*|mcm-unlocked_userdata\\.json)|.*(?:_questcache\\.json|\\.(?:bak|pso|vso|cso|decomp|decomp\\.lock))",
+ "by_content": [".ini", ".json", ".toml", ".txt", ".xml", ".yaml", ".esp", ".esm", ".esl"],
+ "moved_outputs": "[^/]+_swap\\.ini$",
+ "blames_inputs": "OUTPUT_INCOMPLETE|TimeoutExpired|FasterNGIO exited \\d+|grass (run|output|file count|cell)|(incomplete|duplicate|inconsistent|missing|invalid|unexpected) .*grass",
+ "tools": {
+  "pandora": {
+   "label": "Pandora",
+   "receipt": {"mod": "Pandora Output", "file": ".modops-generate.json", "field": "input_fingerprint"},
+   "files": "(nemesis_engine|pandora_engine)/|meshes/(?!.*/(openanimationreplacer|dynamicanimationreplacer)/).*\\.(hkx|txt|xml)$",
+   "ignore": ["Pandora Output", "DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*"],
+   "pins": ["pandora"]
+  },
+  "easynpc": {
+   "label": "EasyNPC",
+   "receipt": {"mod": "EasyNPC Output*", "file": ".modops-autogen.json", "field": "input_fingerprint", "enabled": ["easynpc_generation", "enabled"]},
+   "types": ["NPC_", "HDPT", "RACE", "ARMO", "ARMA", "TXST", "CLFM"],
+   "files": "(meshes|textures)/actors/character/facegendata/",
+   "bsa": true,
+   "ignore": ["EasyNPC*", "PGPatcher Output*", "DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "ModOps - CHT Fill*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "pins": ["easynpc"],
+   "catalogue": ["easynpc_generation"]
+  },
+  "pgpatcher": {
+   "label": "PGPatcher",
+   "receipt": {"mod": "PGPatcher Output*", "file": ".modops-generate.json", "field": "input_fingerprint"},
+   "types": ["STAT", "ACTI", "ARMA", "ARMO", "BOOK", "CONT", "DOOR", "INGR", "MISC", "MSTT", "FLOR", "FURN", "WEAP", "ALCH", "TXST", "HDPT", "AMMO", "TREE", "LIGH", "KEYM", "SLGM", "SCRL", "PROJ", "EXPL", "HAZD", "GRAS"],
+   "pins": ["pgpatcher"],
+   "files": "(meshes/.*\\.nif|textures/.*\\.dds|(pbrnifpatcher|pbrtexturesets|lightplacer|parallaxgen|pgpatcher)/.*\\.json)$",
+   "bsa": true,
+   "ignore": ["PGPatcher Output*", "DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "ModOps - CHT Fill*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"]
+  },
+  "texgen": {
+   "label": "TexGen",
+   "receipt": {"mod": "TexGen Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"]},
+   "types": ["STAT", "TREE", "TXST", "GRAS"],
+   "files": "textures/(architecture|landscape|lod|terrain|dungeons|plants)/.*\\.dds$",
+   "bsa": true,
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "pins": ["texgen"]
+  },
+  "dyndolod": {
+   "label": "DynDOLOD",
+   "receipt": {"mod": "DynDOLOD Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"]},
+   "types": ["WRLD", "STAT", "TREE", "ACTI", "MSTT", "FURN", "CONT", "DOOR", "FLOR", "LIGH", "TXST", "LTEX", "GRAS", "MATO"],
+   "files": "((meshes|textures)/(lod|dyndolod|terrain)|dyndolod|seasons)/",
+   "bsa": true,
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "pins": ["dyndolod"],
+   "catalogue": ["lod_generation"]
+  },
+  "xlodgen": {
+   "label": "xLODGen",
+   "output": "xLODGen*Output*",
+   "receipt": {"mod": "xLODGen*Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"], "failed": ["modops-lod-auto.json", "tools", "xlodgen", "tried"]},
+   "facts": {"moved ground": ["modops-conflict-patch.json", "world", "ground_moved"]},
+   "types": ["WRLD", "LTEX", "TXST"],
+   "files": "textures/(pbr/)?landscape/.*\\.dds$",
+   "bsa": true,
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "pins": ["xlodgen"]
+  },
+  "grass": {
+   "label": "grass",
+   "facts": {"moved ground": ["modops-conflict-patch.json", "world", "ground_moved"]},
+   "receipt": {"mod": "Grass Cache", "file": ".modops-grass.json", "field": "input_fingerprint", "enabled": ["scale", "grass_precache"]},
+   "types": ["GRAS", "LTEX", "WRLD", "STAT", "TREE", "ACTI", "MSTT", "FURN", "CONT", "DOOR", "FLOR"],
+   "pins": ["fasterngio"],
+   "files": "seasons/.*\\.ini$|skse/plugins/(ngio-ng\\.dll|po3_seasonsofskyrim\\.(dll|ini)|po3_tweaks\\.dll)$|[^/]+_ngio\\.ini$|skse/plugins/[^/]+_ngio\\.ini$|meshes/(?!(actors|armor|clothes|animobjects|loadscreenart|weapons)/).*\\.nif$",
+   "bsa": true,
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT*", "ModOps - Conflict Patch*", "ModOps - Face Forward*"]
+  },
+  "loot": {
+   "label": "LOOT",
+   "receipt": {"file": "modops-tool-marks.json", "field": "loot"},
+   "types": ["*"],
+   "files": "skse/plugins/[^/]+\\.(dll|ini)$",
+   "ignore": ["ModOps - CHT Fill*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "root": ".*\\.(exe|dll|ccc|ini)$",
+   "pins": ["loot"]
+  },
+  "bodyslide": {
+   "label": "BodySlide and HIMBO",
+   "receipt": {"file": "modops-tool-marks.json", "field": "bodyslide", "enabled": ["build_pipeline", "bodyslide", "enabled"]},
+   "files": "calientetools/bodyslide/",
+   "pins": ["bodyslide"],
+   "catalogue": ["build_pipeline"]
+  },
+  "conflict_patch": {
+   "label": "conflict-patch",
+   "receipt": {"file": "modops-tool-marks.json", "field": "conflict_patch"},
+   "types": ["*"],
+   "ignore": ["ModOps - CHT Fill*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "config": "(conflict-patch-rules|bash-tag-facts|vmad-fixes)\\.json$",
+   "code": ["modops_conflict_patch"]
+  },
+  "cht_fill": {
+   "label": "CHT fill",
+   "receipt": {"file": "modops-tool-marks.json", "field": "cht_fill"},
+   "types": ["*"],
+   "files": "strings/|interface/.*\\.(txt|ini|json)$|mcm/config/|skse/plugins/.*\\.(json|ini)$|scripts/[^/]+\\.pex$|[^/]+_desc\\.ini$",
+   "bsa": true,
+   "ignore": ["ModOps - CHT Fill*", "ModOps - Face Forward*"],
+   "config": "cht-.*",
+   "profile": "modops-translate-dictionary\\.json$",
+   "code": ["modops_translate"]
+  },
+  "face_forward": {
+   "label": "face-forward",
+   "receipt": {"file": "modops-tool-marks.json", "field": "face_forward"},
+   "types": ["NPC_", "HDPT", "RACE"],
+   "files": "meshes/actors/character/facegendata/|strings/",
+   "bsa": true,
+   "ignore": ["ModOps - Face Forward*"],
+   "code": ["modops_faceforward"]
+  },
+  "final_scan": {
+   "label": "Chinese scan",
+   "receipt": {"file": "modops-finalscan.json", "field": "input_fingerprint", "ok": {"ok": true}},
+   "types": ["*"],
+   "files": "strings/|interface/|mcm/config/|skse/plugins/.*\\.(json|ini)$|scripts/[^/]+\\.pex$|[^/]+_desc\\.ini$",
+   "bsa": true,
+   "config": "cht-.*|final-english-allowlist\\.json$",
+   "profile": "modops-translate-dictionary\\.json$",
+   "code": ["modops_finalscan", "modops_translate"]
+  },
+  "new_game": {
+   "label": "new-game test",
+   "receipt": {"file": "modops-newgame-e3.json", "field": "input_fingerprint", "ok": {"status": "PASS"}, "enabled": ["new_game", "enabled"]},
+   "types": ["*"],
+   "files": "scripts/[^/]+\\.pex$|seq/|interface/(?!translations/)|skse/plugins/.*\\.(dll|ini|toml|json)$|[^/]+\\.ini$|(nemesis_engine|pandora_engine)/|meshes/(?!.*/(openanimationreplacer|dynamicanimationreplacer)/).*\\.(hkx|txt|xml)$",
+   "bsa": true,
+   "ignore": ["ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*"],
+   "root": ".*\\.(exe|dll)$",
+   "profile": "(skyrim|skyrimprefs|skyrimcustom|settings|modorganizer)\\.ini$",
+   "catalogue": ["new_game"],
+   "code": ["modops_newgame", "modops_saverefs"]
+  },
+  "install": {
+   "by_time": true,
+   "types": ["*"],
+   "files": ".",
+   "root": ".*\\.(exe|dll)$",
+   "profile": ".*\\.(ini|txt)$"
+  },
+  "cht_priority": {
+   "code": ["modops_sort", "modops_translate"]
+  }
+ }
+}

@@ -1,0 +1,596 @@
+{
+ "schema": "modops.hotkey-defaults.v2",
+ "note": "Registry for the keyboard hotkeys the toolkit assigns through config/mcm-presets.json. Values are DirectInput scan codes (DIK). A test checks that assigned keys are unique and avoid vanilla_controls and mod_keys. assignments_ini holds the keys set outside MCM Helper (runtime-settings-presets.json); mod_keys rows with context gameplay never share a key with another gameplay row. Combos are treated as the scan code alone, the conservative reading. v2 (C-4): assignments stay keyboard DIK (0 < dik < 0xDE); mouse 256-265 and gamepad 266-281 live in assignments_mouse and assignments_gamepad.",
+ "assignments": [
+  {
+   "feature": "Photo Mode: open photo mode",
+   "preset": "PhotoMode",
+   "section": "Controls",
+   "key": "iOpenPhotoModeKey",
+   "label": "F7",
+   "dik": 65
+  },
+  {
+   "feature": "Photo Mode: open gallery",
+   "preset": "PhotoMode",
+   "section": "Controls",
+   "key": "iOpenGalleryKey",
+   "label": "F8",
+   "dik": 66
+  },
+  {
+   "feature": "Photo Mode: take photo",
+   "preset": "PhotoMode",
+   "section": "Controls",
+   "key": "iTakePhotoKey",
+   "label": "Numpad 0",
+   "dik": 82
+  },
+  {
+   "feature": "Follower Stats: open window",
+   "preset": "Follower Stats",
+   "section": "Main",
+   "key": "iHotkey",
+   "label": "F6",
+   "dik": 64
+  },
+  {
+   "feature": "True Directional Movement: switch target left",
+   "preset": "TrueDirectionalMovement",
+   "section": "Keys",
+   "key": "uSwitchTargetLeftKey",
+   "label": "Numpad 4",
+   "dik": 75
+  },
+  {
+   "feature": "True Directional Movement: switch target right",
+   "preset": "TrueDirectionalMovement",
+   "section": "Keys",
+   "key": "uSwitchTargetRightKey",
+   "label": "Numpad 6",
+   "dik": 77
+  },
+  {
+   "feature": "True Directional Movement: lock behind target",
+   "preset": "TrueDirectionalMovement",
+   "section": "Keys",
+   "key": "uTargetLockBehindTargetKey",
+   "label": "Numpad 8",
+   "dik": 72
+  },
+  {
+   "feature": "BFCO: power attack",
+   "preset": "SCSI-ACTbfco-Main",
+   "section": "Controls",
+   "key": "iKeyAttackPowerNUM",
+   "label": "Numpad 1",
+   "dik": 79
+  },
+  {
+   "feature": "BFCO: combo power attack",
+   "preset": "SCSI-ACTbfco-Main",
+   "section": "Controls",
+   "key": "iKeyAttackComb",
+   "label": "Numpad 3",
+   "dik": 81
+  }
+ ],
+ "assignments_ini": [
+  {
+   "feature": "TK Dodge RE: dodge",
+   "label": "G",
+   "dik": 34,
+   "file": "SKSE/Plugins/tk-dodge_custom.toml",
+   "section": "Settings",
+   "key": "uDodgeKey"
+  },
+  {
+   "feature": "Wheeler: open wheel (moved off G)",
+   "label": "H",
+   "dik": 35,
+   "file": "SKSE/Plugins/wheeler/Controls.ini",
+   "section": "InputBindings.MKB",
+   "key": "toggleWheel"
+  },
+  {
+   "feature": "Wheeler: edit hints",
+   "label": "U",
+   "dik": 22,
+   "file": "SKSE/Plugins/wheeler/Controls.ini",
+   "section": "InputBindings.MKB",
+   "key": "toggleEditHints"
+  },
+  {
+   "feature": "Swift Potion: health (moved off Numpad 0, the photo key)",
+   "label": "Numpad 7",
+   "dik": 71,
+   "file": "SKSE/Plugins/SwiftPotionNG.ini",
+   "section": "Health System",
+   "key": "H_Hotkey"
+  },
+  {
+   "feature": "Swift Potion: stamina (moved off Numpad +, the CBBE 3BA key)",
+   "label": "Numpad -",
+   "dik": 74,
+   "file": "SKSE/Plugins/SwiftPotionNG.ini",
+   "section": "Stamina System",
+   "key": "S_Hotkey"
+  },
+  {
+   "feature": "No Follower Attack Collision: toggle (moved off Insert)",
+   "label": "Home",
+   "dik": 199,
+   "file": "SKSE/Plugins/loki_NFAC.ini",
+   "section": "SETTINGS",
+   "key": "key"
+  },
+  {
+   "feature": "Toggle Compass Hotkey (moved off tapping E)",
+   "label": "K",
+   "dik": 37,
+   "file": "toggle compass hotkey.esp",
+   "section": "GLOB",
+   "key": "hcomDefToggleKey"
+  },
+  {
+   "feature": "Wheeler: ammo wheel (moved off 4, favorite 4)",
+   "label": "B",
+   "dik": 48,
+   "file": "SKSE/Plugins/wheeler/AmmoWheel.ini",
+   "section": "Input",
+   "key": "ToggleKeyMKB"
+  },
+  {
+   "feature": "Dialogue More NPC Info, in dialogue (moved off G)",
+   "label": "L",
+   "dik": 38,
+   "file": "SKSE/Plugins/DialogueMoreNPCInfo.ini",
+   "section": "General",
+   "key": "iToggleButton"
+  }
+ ],
+ "assignments_mouse": [
+  {
+   "feature": "True Directional Movement: lock-on",
+   "label": "Middle mouse (TDM default)",
+   "code": 258
+  }
+ ],
+ "assignments_gamepad": [],
+ "not_assigned": [
+  {
+   "feature": "It Just Works: hotkey",
+   "reason": "unbound on purpose in mcm-presets.json; the watchdog runs without a key"
+  },
+  {
+   "feature": "Follower Equip Control: quick trade and SkyUI equip key",
+   "reason": "INI-only keys with no preset channel; optional convenience, default behaviour is playable"
+  },
+  {
+   "feature": "Precision debug keys",
+   "reason": "debug only, stay unbound"
+  },
+  {
+   "feature": "SkyUI favorite groups 1-4 and Extended Hotkey System F1-F4",
+   "reason": "unbound: F1 opens the SKSE Menu Framework and F3 the quest search; items keep the number row, groups the wheel"
+  },
+  {
+   "feature": "Community Shaders performance overlay",
+   "reason": "unbound (OverlayToggleKey 0): Theo's Render Pipeline opens with the same F10"
+  }
+ ],
+ "vanilla_controls": {
+  "1": "Esc",
+  "2": "1 (favorite 1)",
+  "3": "2",
+  "4": "3",
+  "5": "4",
+  "6": "5",
+  "7": "6",
+  "8": "7",
+  "9": "8",
+  "10": "9",
+  "11": "0",
+  "12": "-",
+  "13": "=",
+  "14": "Backspace",
+  "15": "Tab (menu)",
+  "16": "Q (favorites)",
+  "17": "W (forward)",
+  "18": "E (activate)",
+  "19": "R (ready weapon)",
+  "20": "T (wait)",
+  "21": "Y",
+  "22": "U",
+  "23": "I",
+  "24": "O",
+  "25": "P",
+  "26": "[",
+  "27": "]",
+  "28": "Enter",
+  "29": "Left Ctrl (sneak)",
+  "30": "A (left)",
+  "31": "S (back)",
+  "32": "D (right)",
+  "33": "F",
+  "34": "G",
+  "35": "H",
+  "36": "J",
+  "37": "K",
+  "38": "L",
+  "39": ";",
+  "40": "'",
+  "41": "~ (console)",
+  "42": "Left Shift",
+  "43": "\\",
+  "44": "Z (shout)",
+  "45": "X (auto-move)",
+  "46": "C",
+  "47": "V",
+  "48": "B",
+  "49": "N",
+  "50": "M (map)",
+  "51": ",",
+  "52": ".",
+  "53": "/",
+  "54": "Right Shift",
+  "56": "Left Alt (sprint)",
+  "57": "Space (jump)",
+  "58": "Caps Lock (run)",
+  "63": "F5 (quicksave)",
+  "67": "F9 (quickload)",
+  "157": "Right Ctrl",
+  "184": "Right Alt",
+  "200": "Up arrow",
+  "203": "Left arrow",
+  "205": "Right arrow",
+  "208": "Down arrow"
+ },
+ "mod_keys": [
+  {
+   "dik": 1,
+   "use": "Esc: MCM cancel, Community Shaders skip, SSE Display Tweaks combo",
+   "context": "menu"
+  },
+  {
+   "dik": 14,
+   "use": "Immersive Equipment Displays UI toggle (Backspace)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 16,
+   "use": "Photo Mode previous tab",
+   "context": "menu"
+  },
+  {
+   "dik": 18,
+   "use": "Photo Mode next tab, gallery enlarge",
+   "context": "menu"
+  },
+  {
+   "dik": 19,
+   "use": "Photo Mode reset, MCM Unlocked reset, SkyUI group use",
+   "context": "menu"
+  },
+  {
+   "dik": 20,
+   "use": "Photo Mode toggle menus, Follower Equip Control recharge, SkyUI save equip state",
+   "context": "menu"
+  },
+  {
+   "dik": 24,
+   "use": "Open Animation Replacer UI (Shift+O)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 29,
+   "use": "Follower Equip Control mod key, Console++, Copy Paste, Dialogue History",
+   "context": "menu"
+  },
+  {
+   "dik": 32,
+   "use": "Dialogue History global modifier",
+   "context": "menu"
+  },
+  {
+   "dik": 33,
+   "use": "Photo Mode freeze time, SkyUI group add",
+   "context": "menu"
+  },
+  {
+   "dik": 42,
+   "use": "Read Or Take Books, Photo Mode pan, Dialogue History, BTPS cycle modifier, SkyUI equip mode",
+   "context": "menu"
+  },
+  {
+   "dik": 45,
+   "use": "Archery Techniques multishot (X)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 47,
+   "use": "Followers Follow call (V); Compare Equipment NG, Console++ and Copy Paste in menus",
+   "context": "gameplay"
+  },
+  {
+   "dik": 48,
+   "use": "JunkIt trash junk, in item menus (B)",
+   "context": "menu"
+  },
+  {
+   "dik": 49,
+   "use": "JunkIt transfer junk",
+   "context": "menu"
+  },
+  {
+   "dik": 50,
+   "use": "JunkIt junk toggle",
+   "context": "menu"
+  },
+  {
+   "dik": 55,
+   "use": "Community Shaders effect toggle (numpad *)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 56,
+   "use": "SkyUI switch tab, set group icon",
+   "context": "menu"
+  },
+  {
+   "dik": 57,
+   "use": "SkyUI search, toggle focus",
+   "context": "menu"
+  },
+  {
+   "dik": 59,
+   "use": "SKSE Menu Framework toggle (F1)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 60,
+   "use": "Inventory Renamer in the inventory, Quest Journal Search filter (F2)",
+   "context": "menu"
+  },
+  {
+   "dik": 61,
+   "use": "Quest Journal Search open (F3)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 62,
+   "use": "Quest Journal Search hidden quests (F4)",
+   "context": "menu"
+  },
+  {
+   "dik": 68,
+   "use": "Theo's Render Pipeline overlay (F10)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 73,
+   "use": "CBBE 3BA NPCDKEY (Numpad 9, script default)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 78,
+   "use": "CBBE 3BA PKEY (Numpad +, script default)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 83,
+   "use": "Swift Potion magicka (Numpad .)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 87,
+   "use": "A Matter of Time and STB Widgets hide the HUD widgets together (F11)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 157,
+   "use": "In-Game Equipment Editor, Free Menu Cursor (Right Ctrl)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 183,
+   "use": "Community Shaders screenshot (Print Screen); Photo Mode moved to Numpad 0",
+   "context": "gameplay"
+  },
+  {
+   "dik": 201,
+   "use": "Community Shaders shader block previous (Page Up)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 207,
+   "use": "Community Shaders menu toggle (End)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 209,
+   "use": "Community Shaders shader block next (Page Down)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 210,
+   "use": "SSE Display Tweaks toggle (Insert)",
+   "context": "gameplay"
+  },
+  {
+   "dik": 211,
+   "use": "Photo Mode gallery delete (Delete)",
+   "context": "menu"
+  }
+ ],
+ "sources_note": "Every key setting found by rule in the winning INI, TOML, JSON and MCM files of the enabled mods (modops_mcm.key_problems). A name means the key acts during play and must be unique; an empty text means a menu-only key, a modifier, a gamepad button, a Windows key code (Community Shaders, Theo's Render Pipeline) or a switched-off function. fixed: keys no settings file holds.",
+ "fixed": {
+  "the game's own controls": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   23,
+   25,
+   29,
+   30,
+   31,
+   32,
+   33,
+   36,
+   44,
+   46,
+   50,
+   53,
+   56,
+   57,
+   58,
+   63,
+   67
+  ],
+  "Quest Journal Search": [
+   61
+  ],
+  "CBBE 3BA": [
+   73,
+   78
+  ],
+  "Toggle Compass Hotkey": [
+   37
+  ]
+ },
+ "sources": {
+  "archerytechniques.ini|multishot.ikeycode": "Archery Techniques multishot",
+  "communityshaders/settingsdefault.json|.effecttogglekey": "",
+  "communityshaders/settingsdefault.json|.overlaytogglekey": "",
+  "communityshaders/settingsdefault.json|.screenshotkey": "",
+  "communityshaders/settingsdefault.json|.shaderblocknextkey": "",
+  "communityshaders/settingsdefault.json|.shaderblockprevkey": "",
+  "communityshaders/settingsdefault.json|.skipcompilationkey": "",
+  "communityshaders/settingsdefault.json|.togglekey": "",
+  "communityshaders/settingsuser.json|.effecttogglekey": "",
+  "communityshaders/settingsuser.json|.overlaytogglekey": "",
+  "communityshaders/settingsuser.json|.screenshotkey": "",
+  "communityshaders/settingsuser.json|.shaderblocknextkey": "",
+  "communityshaders/settingsuser.json|.shaderblockprevkey": "",
+  "communityshaders/settingsuser.json|.skipcompilationkey": "",
+  "communityshaders/settingsuser.json|.togglekey": "",
+  "compareequipmentng.ini|controls.compare key": "",
+  "dialoguemorenpcinfo.ini|general.itogglebutton": "",
+  "extendedhotkeysystem.ini|general.iassignmentkey": "",
+  "followerequipcontrol.ini|keyboardcontrols.modkeydik": "",
+  "followerequipcontrol.ini|weaponenchantmentrecharge.rechargekeydik": "",
+  "followersfollow.ini|hotkey.ihotkey": "Followers Follow",
+  "free menu cursor.ini|general.ifreecursorkey": "",
+  "immersiveequipmentdisplays.ini|gui.togglekeys": "Immersive Equipment Displays menu",
+  "inventoryrenamer.ini|general.key": "",
+  "junkit.ini|hotkey.igamepadtransferholdtime": "",
+  "junkit.ini|hotkey.ijunkkey": "",
+  "junkit.ini|hotkey.itransferjunkkey": "",
+  "junkit.ini|hotkey.itrashjunkkey": "",
+  "loki_nfac.ini|settings.key": "No Follower Attack Collision",
+  "mcm-unlocked.ini|input.ireorderkey": "",
+  "mcm-unlocked.ini|input.iresetkey": "",
+  "mcm/amatteroftime|settings.iigclockhotkey": "HUD widgets",
+  "mcm/amatteroftime|settings.iigdatehotkey": "HUD widgets",
+  "mcm/amatteroftime|settings.irlclockhotkey": "HUD widgets",
+  "mcm/amatteroftime|settings.irldatehotkey": "HUD widgets",
+  "mcm/amatteroftime|settings.isymbol1hotkey": "HUD widgets",
+  "mcm/amatteroftime|settings.isymbol2hotkey": "HUD widgets",
+  "mcm/betterthirdpersonselection|general.iobjectcyclemodifierkey": "",
+  "mcm/dialoguehistory|controls.iglobalhistorykey": "",
+  "mcm/dialoguehistory|controls.iglobalhistorykeymodifier": "",
+  "mcm/dialoguehistory|controls.ilocalhistorykey": "",
+  "mcm/follower stats|main.ihotkey": "Follower Stats",
+  "mcm/photomode|controls.ifreezetimekey": "",
+  "mcm/photomode|controls.igallerydeletekey": "",
+  "mcm/photomode|controls.igalleryenlargekey": "",
+  "mcm/photomode|controls.igalleryloadscreenkey": "",
+  "mcm/photomode|controls.inexttabkey": "",
+  "mcm/photomode|controls.iopengallerykey": "Photo Mode",
+  "mcm/photomode|controls.iopenphotomodekey": "Photo Mode",
+  "mcm/photomode|controls.ipancamerakey": "",
+  "mcm/photomode|controls.iprevioustabkey": "",
+  "mcm/photomode|controls.iresetkey": "",
+  "mcm/photomode|controls.itakephotokey": "Photo Mode",
+  "mcm/photomode|controls.itogglemenuskey": "",
+  "mcm/scsi-actbfco-main|controls.ikeyattackcomb": "BFCO ikeyattackcomb",
+  "mcm/scsi-actbfco-main|controls.ikeyattackpowernum": "BFCO ikeyattackpowernum",
+  "mcm/skyui_se|controls.iequipmodekey": "",
+  "mcm/skyui_se|controls.ifavoriteequipstatekey": "",
+  "mcm/skyui_se|controls.ifavoritegroupaddkey": "",
+  "mcm/skyui_se|controls.ifavoritegroupusehotkey1": "SkyUI favorite groups",
+  "mcm/skyui_se|controls.ifavoritegroupusehotkey2": "SkyUI favorite groups",
+  "mcm/skyui_se|controls.ifavoritegroupusehotkey3": "SkyUI favorite groups",
+  "mcm/skyui_se|controls.ifavoritegroupusehotkey4": "SkyUI favorite groups",
+  "mcm/skyui_se|controls.ifavoritegroupusekey": "",
+  "mcm/skyui_se|controls.ifavoriteseticonkey": "",
+  "mcm/skyui_se|controls.ifavoritetogglefocuskey": "",
+  "mcm/skyui_se|controls.isearchkey": "",
+  "mcm/skyui_se|controls.iswitchtabkey": "",
+  "mcm/truedirectionalmovement|keys.uswitchtargetleftkey": "True Directional Movement",
+  "mcm/truedirectionalmovement|keys.uswitchtargetrightkey": "True Directional Movement",
+  "mcm/truedirectionalmovement|keys.utargetlockbehindtargetkey": "True Directional Movement",
+  "mcm/vigilant|debug.ivigsceneskipkey": "VIGILANT scene skip",
+  "mufacialexpressionextended.ini|ui.categoryleftkey": "",
+  "mufacialexpressionextended.ini|ui.categoryrightkey": "",
+  "mufacialexpressionextended.ini|ui.scrolldownkey": "",
+  "mufacialexpressionextended.ini|ui.scrollupkey": "",
+  "navmeshinfocrashfix.ini|visualdebugger.stogglekey": "",
+  "openanimationreplacer.ini|ui.utoggleuikey": "Open Animation Replacer menu (Shift)",
+  "partylight.json|.vrbutton": "",
+  "po3_consoleplusplus.ini|copypaste.iprimarykey": "",
+  "po3_consoleplusplus.ini|copypaste.isecondarykey": "",
+  "po3_copypasteinmenus.ini|copypaste.iprimarykey": "",
+  "po3_copypasteinmenus.ini|copypaste.isecondarykey": "",
+  "po3_readortakebooks.ini|settings.ialternateactionhotkey": "",
+  "quicklootie.json|.quickloot.button.white": "",
+  "sksemenuframework.ini|general.togglekey": "SKSE Menu Framework",
+  "smoothcampreset3.json|.shoulderswapkey": "",
+  "smoothcampreset3.json|.toggleuserdefinedoffsetgroupkey": "",
+  "ssedisplaytweaks.ini|osd.togglekey": "SSE Display Tweaks (Shift)",
+  "stb_widgets.ini|keys.hidewidgets": "HUD widgets",
+  "swiftpotionng.ini|health system.h_hotkey": "Swift Potion health",
+  "swiftpotionng.ini|magicka system.m_hotkey": "Swift Potion magicka",
+  "swiftpotionng.ini|stamina system.s_hotkey": "Swift Potion stamina",
+  "theosrenderpipeline.ini|hotkeys.toggleoverlay": "",
+  "theosrenderpipeline.user.ini|hotkeys.toggleoverlay": "",
+  "tk dodge re.ini|main.dodgehotkey": "",
+  "tk-dodge_custom.toml|settings.udodgekey": "TK Dodge RE",
+  "wheeler/ammowheel.defaults.ini|input.togglekeymkb": "Wheeler ammo wheel",
+  "wheeler/ammowheel.ini|input.togglekeymkb": "Wheeler ammo wheel",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.addemptyentry": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.addwheel": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.closewheel": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.moveentryback": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.moveentryforward": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.movewheelback": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.movewheelforward": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.nextitem": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.previtem": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.toggleedithints": "",
+  "wheeler/controls.defaults.ini|inputbindings.mkb.togglewheel": "Wheeler wheel",
+  "wheeler/controls.ini|inputbindings.mkb.addemptyentry": "",
+  "wheeler/controls.ini|inputbindings.mkb.addwheel": "",
+  "wheeler/controls.ini|inputbindings.mkb.closewheel": "",
+  "wheeler/controls.ini|inputbindings.mkb.moveentryback": "",
+  "wheeler/controls.ini|inputbindings.mkb.moveentryforward": "",
+  "wheeler/controls.ini|inputbindings.mkb.movewheelback": "",
+  "wheeler/controls.ini|inputbindings.mkb.movewheelforward": "",
+  "wheeler/controls.ini|inputbindings.mkb.nextitem": "",
+  "wheeler/controls.ini|inputbindings.mkb.previtem": "",
+  "wheeler/controls.ini|inputbindings.mkb.toggleedithints": "",
+  "wheeler/controls.ini|inputbindings.mkb.togglewheel": "Wheeler wheel"
+ }
+}

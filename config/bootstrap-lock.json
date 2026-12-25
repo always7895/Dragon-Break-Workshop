@@ -1,0 +1,100 @@
+{
+  "schema": "dragonbreak.bootstrap-lock.v1",
+  "runtime": "1.7.104",
+  "steam_app_id": "489830",
+  "artifacts": {
+    "mo2": {
+      "version": "2.5.2",
+      "url": "https://github.com/ModOrganizer2/modorganizer/releases/download/v2.5.2/Mod.Organizer-2.5.2.7z",
+      "sha256": "e6376efd87fd5ddd95aee959405e8f067afa526ea6c2c0c5aa03c5108bf4a815",
+      "filename": "Mod.Organizer-2.5.2.7z"
+    },
+    "engine_part2": {
+      "version": "2020.3 (6.0.2 publisher release)",
+      "url": "https://github.com/aers/EngineFixesSkyrim64/releases/download/6.0.2/Part.2.skse64.Preloader.TBB.Lib.7z",
+      "sha256": "84ece4027a93b993894ce9e3b03040e4262310afbf1c199d5c5391eb606520ee",
+      "filename": "Part.2.skse64.Preloader.TBB.Lib.7z",
+      "filename_prefixes": [
+        "Part.2.skse64.Preloader.TBB.Lib",
+        "Part 2 - Engine Fixes",
+        "SSE Engine Fixes Part 2"
+      ]
+    },
+    "sevenzip": {
+      "version": "26.06",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+      "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+      "filename": "7zr.exe"
+    },
+    "python": {
+      "version": "3.14.11",
+      "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+      "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964",
+      "filename": "python-3.14.11-embed-amd64.zip"
+    },
+    "dotnet": {
+      "version": "10.0.16",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+      "sha256": "d1259eddbd6dcbceee3ec848373bbd22dffc49961807fea1912e2da29ce61e74",
+      "filename": "dotnet-runtime-10.0.16-win-x64.zip"
+    },
+    "vcredist": {
+      "version": "14.52.37025.0",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe",
+      "sha256": "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835",
+      "filename": "VC_redist.x64.exe"
+    },
+    "skse": {
+      "version": "2.3.1",
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files",
+      "sha256": "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250",
+      "filename": "skse64_2_03_01.7z",
+      "owner_click": true,
+      "filename_prefixes": [
+        "skse64_2_03_01",
+        "Skyrim Script Extender (SKSE64) Steam 30379 2.3.1"
+      ]
+    },
+    "steam": {
+      "version": "2024-05-20",
+      "url": "https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe",
+      "sha256": "7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb",
+      "filename": "SteamSetup.exe"
+    },
+    "directx": {
+      "version": "June 2010",
+      "url": "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
+      "sha256": "053f76dcbb28802e23341b6a787e3b0791c0fa5c8d4d011b1044172dbf89c73b",
+      "filename": "directx_Jun2010_redist.exe"
+    }
+  },
+  "driver_pages": {
+    "nvidia": "https://www.nvidia.com/en-us/drivers/",
+    "amd": "https://www.amd.com/en/support/download/drivers.html",
+    "intel": "https://www.intel.com/content/www/us/en/download-center/home.html"
+  },
+  "root_packages": [
+    {
+      "artifact": "engine_part2",
+      "files": [
+        "d3dx9_42.dll",
+        "tbb.dll",
+        "tbbmalloc.dll"
+      ]
+    }
+  ],
+  "game_depots": {
+    "489831": {
+      "manifest": "4940892828028256588",
+      "size": 7490529657
+    },
+    "489832": {
+      "manifest": "5728778377666085157",
+      "size": 8564093002
+    },
+    "489833": {
+      "manifest": "4886117324142477814",
+      "size": 37910440
+    }
+  }
+}

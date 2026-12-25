@@ -1,0 +1,16 @@
+{
+  "schema": "modops.first-run-policy.v1",
+  "normal_go_play": true,
+  "plugin": "ModOpsFirstRun",
+  "mo2_mod": "ModOps - First Run",
+  "runtime": "1.7.104",
+  "source_sha256": "39d06c5e0443d41a188713a68567eb2a3c5c624b6b0c651dcb267df5c5eda3fa",
+  "dll_sha256": "2d6c531d3154bf0a08b2f6942c5134eb6834b15ec0aa7975e795f56f47eca2a2",
+  "survival": {
+    "plugin": "ccQDRSSE001-SurvivalMode.esl",
+    "prompted_form": "0x8DF",
+    "enabled_form": "0x826",
+    "toggle_form": "0x828",
+    "action": "set prompted=1 only when previously unprompted and both enabled/toggle=0; otherwise preserve state"
+  }
+}

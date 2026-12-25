@@ -1,0 +1,268 @@
+{
+  "BetterThirdPersonSelection": {
+    "General": {
+      "bIsEnabledInFirstPerson": 0,
+      "bIsEnabledInThirdPerson": 1,
+      "bIsEnabledOnHorseBack": 1,
+      "fMaxInteractionRange": 200.0,
+      "fMaxInteractionRange_HorseBack": 350.0
+    },
+    "Debug": {
+      "bDraw_RayTraces": 0,
+      "bDraw_Bounds_Box": 0,
+      "bDraw_Bounds_Sphere": 0,
+      "bDraw_Bounds_MinMax": 0
+    }
+  },
+  "Precision": {
+    "AttackCollisions": {
+      "bAttackCollisionsEnabled": 1,
+      "bEnableJumpIframes": 1,
+      "bNoPlayerTeammateAttackCollision": 1
+    },
+    "Debug": {
+      "bDebug": 0
+    },
+    "Trails": {
+      "bDisplayTrails": 1
+    },
+    "Hitstop": {
+      "bEnableHitstop": 1,
+      "bApplyHitstopToTarget": 1
+    },
+    "Recoil": {
+      "bRecoilPlayer": 1,
+      "bRecoilNPC": 1,
+      "bRecoilPowerAttack": 1
+    }
+  },
+  "TrueHUD": {
+    "General": {
+      "bEnableActorInfoBars": 1,
+      "bEnableBossBars": 1,
+      "bEnablePlayerWidget": 1,
+      "bEnableRecentLoot": 1,
+      "bEnableFloatingText": 0
+    },
+    "BossBars": {
+      "uBossBarMaxCount": 3
+    },
+    "FloatingText": {
+      "bEnableFloatingCombatText": 0
+    }
+  },
+  "FEC": {
+    "FireVisuals": {
+      "iFireParticleCount": 100
+    },
+    "Sun": {
+      "iSunParticleCount": 100
+    }
+  },
+  "DialogueHistory": {
+    "Settings": {
+      "bOpenFromPauseMenu": 1,
+      "b12HourFormat": 0
+    }
+  },
+  "fth_ItJustWorks": {
+    "Watchdog": {
+      "iPollSeconds": 30,
+      "iWarnMinutes": 6,
+      "bRealert": 0
+    },
+    "Diagnostics": {
+      "iLogLevel": 0
+    },
+    "Control": {
+      "iHotkey": -1
+    }
+  },
+  "CombatMusicFixNG": {
+    "CombatMusic": {
+      "bDebugLogging": 0,
+      "bOnlyAtSaveLoad": 0
+    }
+  },
+  "PhotoMode": {
+    "Controls": {
+      "iOpenPhotoModeKey": 65,
+      "iOpenGalleryKey": 66,
+      "iTakePhotoKey": 82
+    },
+    "Settings": {
+      "bFreezeTimeOnStart": 0
+    }
+  },
+  "Follower Stats": {
+    "Main": {
+      "iHotkey": 64
+    }
+  },
+  "TrueDirectionalMovement": {
+    "Headtracking": {
+      "bHeadtracking": 1
+    },
+    "Keys": {
+      "uSwitchTargetLeftKey": 75,
+      "uSwitchTargetRightKey": 77,
+      "uTargetLockBehindTargetKey": 72
+    },
+    "TargetLock": {
+      "bAutoTargetNextOnDeath": 1,
+      "bTargetLockHideCrosshair": 1
+    },
+    "HUD": {
+      "bEnableTargetLockReticle": 1
+    },
+    "Misc": {
+      "bOverrideAcrobatics": {"when": "SKSE/Plugins/BobbingFramework.dll", "value": 0}
+    }
+  },
+  "SCSI-ACTbfco-Main": {
+    "Controls": {
+      "iKeyAttackPowerNUM": 79,
+      "iKeyAttackComb": 81,
+      "bKeyAttackComb": 1
+    }
+  },
+  "AMatterOfTime": {
+    "Settings": {
+      "bSymbol1Shown": "true",
+      "bIGClockShown": "true",
+      "bIGDateShown": "true"
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "Atlas Map Markers": {
+    "General": {
+      "iATLASMainVisibilityInt": 1
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "Azurite Weathers - MCM": {
+    "Options": {
+      "iNightBrightness": 1,
+      "iInteriorBrightness": 1,
+      "iSunBrightness": 0,
+      "bSomberWeather": 0,
+      "bSeasons": 0
+    }
+  },
+  "FloatingSubtitles": {
+    "Settings": {
+      "bGeneralSubtitles": 1,
+      "bDialogueSubtitles": 1,
+      "bUseBTPSWidgetPosition": 1,
+      "bUseTrueHUDWidgetPosition": 1,
+      "bRequireLineOfSight": 1
+    }
+  },
+  "Missives": {
+    "General": {
+      "fQuestRefresh": 3
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "PotionDrinkingGrantsAlchemyXP": {
+    "General": {
+      "fXPMult": 1.0
+    },
+    "Main": {
+      "fPotionMult": 1.0,
+      "fPoisonMult": 1.0,
+      "fFoodMult": 0.0
+    }
+  },
+  "SkyUI_SE": {
+    "ItemList": {
+      "iFontSize": 1,
+      "iQuantityMinCount": 6,
+      "bNoIconColors": 0
+    },
+    "EffectWidget": {
+      "bEnabled": {"when": "SKSE/Plugins/STB_ActiveEffects.dll", "value": 0}
+    },
+    "Controls": {
+      "iFavoriteGroupUseHotkey1": -1,
+      "iFavoriteGroupUseHotkey2": -1,
+      "iFavoriteGroupUseHotkey3": -1,
+      "iFavoriteGroupUseHotkey4": -1
+    },
+    "FavoritesMenu": {
+      "bHelpEnabled": 1
+    }
+  },
+  "CompassNavigationOverhaul": {
+    "Display": {
+      "bUseMetricUnits": 1,
+      "bShowUndiscoveredLocationMarkers": 1,
+      "bShowEnemyMarkers": 1,
+      "bShowObjectiveAsTarget": 1,
+      "bShowInteriorMarkers": 1
+    },
+    "QuestList": {
+      "bShowInExteriors": 1,
+      "bShowInInteriors": 1,
+      "bHideInCombat": 0
+    }
+  },
+  "WetandCold": {
+    "Player": {
+      "bDripPlayer": {"when": "RASS - Visual Effects.esl", "value": 0},
+      "iRainBlindPlayer": {"when": "RASS - Visual Effects.esl", "value": 0},
+      "iBreathPlayer": {"when": "RASS - Visual Effects.esl", "value": 0},
+      "bDustPlayer": {"when": "RASS - Visual Effects.esl", "value": 0}
+    },
+    "NPCs": {
+      "bDripActor": {"when": "RASS - Visual Effects.esl", "value": 0},
+      "bBreathActor": {"when": "RASS - Visual Effects.esl", "value": 0},
+      "bDustActor": {"when": "RASS - Visual Effects.esl", "value": 0}
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "__policy__": {
+    "required": [
+      "BetterThirdPersonSelection",
+      "Precision",
+      "FEC",
+      "DialogueHistory",
+      "fth_ItJustWorks",
+      "CombatMusicFixNG",
+      "PhotoMode"
+    ],
+    "intentional_owners": {
+      "TrueHUD": [
+        "Nordic UI - TrueHUD Patch Style 2 1.2"
+      ]
+    },
+    "defaults_ok": {
+      "CancelAttackSKSE": "Block cancels a swing, no stamina cost and no extra key: works with BFCO as shipped.",
+      "CriticalHitsMakeSense": "Level scaling 0.5 and enchantment/potion scaling 1.0 are the balance the mod exists for.",
+      "DynamicCollisionAdjustment": "Scale and stance fixes are on, debug shapes are off.",
+      "EVGConditionalIdles": "Every idle is on where it should be; its settings loader script wins over the mod's older copy, so the values set here apply.",
+      "Extended Encounters": "50% road and wilderness, 5% dragon, 10% location chances; draugr swarm and bandit raids stay off next to OBIS.",
+      "Hothtrooper44_ArmorCompilation": "Alternate Start is already on, which Alternate Perspective needs; armours the author left out of loot stay out.",
+      "RASS - Visual Effects": "Owns drips, cold breath, dust and lens drops; the same effects of Wet and Cold are switched off instead.",
+      "ReadingIsGood": "Notice, sound and 4% per book are the mod's purpose.",
+      "Sidequests of Skyrim": "Unvoiced dialogue is off, 50% chance of no quest keeps villagers from all being quest givers.",
+      "Simple Offence Suppression MCM": "Friends and innocents cannot be hurt by accident; no toggle key is bound.",
+      "Smart_NPC_Potions": "40% use, 4 potions at most and 15% drops are the author's tested balance.",
+      "trade & barter": "Vanilla barter rates; region, race and relationship factors are on.",
+      "Vigilant": "Boss difficulty 0 is the designed fight; the scene skip key is Pause, which nothing else uses.",
+      "Wyrmstooth": "Starts after The Way of the Voice at level 10, with quest markers."
+    }
+  }
+}

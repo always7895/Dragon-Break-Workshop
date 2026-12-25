@@ -1,0 +1,13 @@
+{
+  "schema": "modops.settings-surface.v1",
+  "surface_id": "mcm_helper_settings",
+  "format": "ini",
+  "target": "MCM/Settings/*.ini",
+  "mod_name": "ModOps - MCM Presets",
+  "receipt": ".modops-mcm-presets.json",
+  "receipt_schema": "modops.mcm-presets.v1",
+  "overwrite_adoption_cap": 65536,
+  "overwrite_snapshot_schema": "modops.mcm-overwrite.v1",
+  "audit_file": "modops-settings-audit.json",
+  "audit_schema": "modops.settings-audit.v1"
+}

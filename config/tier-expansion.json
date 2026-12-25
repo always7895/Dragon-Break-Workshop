@@ -1,0 +1,11 @@
+{
+  "schema": "modops.tier-expansion.v1",
+  "verified_tiers": [1000, 1500],
+  "staged_targets": [2000, 2500, 3000, 3500, 4000, 4500, 5000],
+  "max_tier_step": 500,
+  "max_ref_handles": 800000,
+  "max_full_plugins": 244,
+  "max_light_plugins": 3800,
+  "esl_bias_min_pct": 90.0,
+  "required_live_gates": ["ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake"]
+}

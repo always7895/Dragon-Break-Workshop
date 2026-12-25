@@ -1,0 +1,13 @@
+# Keep machine-verifiable text byte identities stable on every platform.
+* text=auto eol=lf
+*.cmd text eol=crlf
+
+# Explicit binary evidence and build artifacts.
+*.exe binary
+*.zip binary
+*.7z binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary

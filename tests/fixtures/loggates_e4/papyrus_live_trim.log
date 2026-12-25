@@ -1,0 +1,36 @@
+[11/25/2026 - 08:06:23PM] Papyrus log opened (PC)
+[11/25/2026 - 08:06:23PM] Update budget: 1.200000ms (Extra tasklet budget: 1.200000ms, Load screen budget: 500.000000ms)
+[11/25/2026 - 08:06:23PM] Memory page: 128 (min) 512 (max) 153600 (max total)
+[11/25/2026 - 08:06:23PM] warning: Failed to load script order file - initial load time may be slow
+[11/25/2026 - 08:06:26PM] Cannot open store for class "nwsfollowercontrollerscript", missing file?
+[11/25/2026 - 08:07:17PM] error: Native static function GetSecondsSinceLastAmiiboUsage could find no matching static function on linked type Game. Function will not be bound.
+[11/25/2026 - 08:07:17PM] error: Native static function GetLocalizedNameForAmiibo could find no matching static function on linked type Game. Function will not be bound.
+[11/25/2026 - 08:07:17PM] error: Native static function IsAmiiboSupported could find no matching static function on linked type Game. Function will not be bound.
+[11/25/2026 - 08:07:17PM] error: File "CFTO.esp" does not exist or is not currently loaded.
+stack:
+	<unknown self>.Game.GetFormFromFile() - "<native>" Line ?
+	[alias PlayerAlias on quest ACFFalkreathModCompatibility (FE087A30)].ACFFalkreathModCompatibility.fillModNPCAlias() - "ACFFalkreathModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFFalkreathModCompatibility (FE087A30)].ACFFalkreathModCompatibility.checkMods() - "ACFFalkreathModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFFalkreathModCompatibility (FE087A30)].ACFFalkreathModCompatibility.OnInit() - "ACFFalkreathModCompatibility.psc" Line ?
+[11/25/2026 - 08:07:17PM] error: File "CFTO.esp" does not exist or is not currently loaded.
+stack:
+	<unknown self>.Game.GetFormFromFile() - "<native>" Line ?
+	[alias PlayerAlias on quest ACFMTSRiftenModCompatibilityQuest (FE08AC20)].ACFRiftenModCompatibility.fillModNPCAlias() - "ACFRiftenModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFMTSRiftenModCompatibilityQuest (FE08AC20)].ACFRiftenModCompatibility.checkMods() - "ACFRiftenModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFMTSRiftenModCompatibilityQuest (FE08AC20)].ACFRiftenModCompatibility.OnInit() - "ACFRiftenModCompatibility.psc" Line ?
+[11/25/2026 - 08:07:17PM] error: File "Thieves Guild Requirements.esp" does not exist or is not currently loaded.
+stack:
+	<unknown self>.Game.GetFormFromFile() - "<native>" Line ?
+	[alias PlayerAlias on quest ACFMTSRiftenModCompatibilityQuest (FE08AC20)].ACFRiftenModCompatibility.checkMods() - "ACFRiftenModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFMTSRiftenModCompatibilityQuest (FE08AC20)].ACFRiftenModCompatibility.OnInit() - "ACFRiftenModCompatibility.psc" Line ?
+[11/25/2026 - 08:07:17PM] error: File "CFTO.esp" does not exist or is not currently loaded.
+stack:
+	<unknown self>.Game.GetFormFromFile() - "<native>" Line ?
+	[alias PlayerAlias on quest ACFWhiterunModCompatibilityQuest (FE08EC29)].ACFModCompatibility.fillModNPCAlias() - "ACFModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFWhiterunModCompatibilityQuest (FE08EC29)].ACFModCompatibility.checkMods() - "ACFModCompatibility.psc" Line ?
+	[alias PlayerAlias on quest ACFWhiterunModCompatibilityQuest (FE08EC29)].ACFModCompatibility.OnInit() - "ACFModCompatibility.psc" Line ?
+[11/25/2026 - 08:07:17PM] error: Cannot call BlockActivation() on a None object, aborting function call
+stack:
+	[alias TreasureBook on quest KWFWikkyQuest (5506D901)].KWFBlockActivation.OnInit() - "KWFBlockActivation.psc" Line ?
+[11/25/2026 - 08:07:17PM] error: File "CFTO.esp" does not exist or is not currently loaded.
+stack:

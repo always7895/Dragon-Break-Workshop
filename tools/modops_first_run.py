@@ -1,0 +1,45 @@
+"""Normal GO/PLAY pinned first-run native component (offline, snapshot-owned)."""
+from __future__ import annotations
+import json
+from pathlib import Path
+from modops_shared import atomic_replace_bytes, hash_file, read_json
+from modops_tool_engine import ROOT
+SOURCE, DLL, POLICY = ROOT / "tools" / "first_run" / "ModOpsFirstRun.cpp", ROOT / "tools" / "first_run" / "dist" / "ModOpsFirstRun.dll", ROOT / "config" / "first-run-policy.json"
+MOD_NAME, REL, RECEIPT, SCHEMA = "ModOps - First Run", "SKSE/Plugins/ModOpsFirstRun.dll", ".modops-first-run.json", "modops.first-run.v1"
+sha256 = hash_file
+class FirstRunError(RuntimeError): pass
+def verify_pin():
+    try: policy = read_json(POLICY, encoding="utf-8")
+    except (OSError, ValueError) as exc: raise FirstRunError("missing first-run policy") from exc
+    if policy.get("schema") != "modops.first-run-policy.v1" or policy.get("runtime") != "1.7.104" or policy.get("plugin") != "ModOpsFirstRun" or policy.get("mo2_mod") != MOD_NAME or policy.get("normal_go_play") is not True: raise FirstRunError("invalid normal GO/PLAY first-run policy")
+    for path, key in ((SOURCE, "source_sha256"), (DLL, "dll_sha256")):
+        if not path.is_file() or sha256(path) != policy.get(key): raise FirstRunError(f"first-run {key} pin mismatch")
+    header = __import__("modops_stability").parse_skse_version(DLL)
+    if header.get("status") != "HEADER_OK" or header.get("name") != "ModOpsFirstRun" or not header.get("compatible"): raise FirstRunError("first-run native DLL header is not compatible")
+    return policy
+def _no_links(path: Path):
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)(): raise FirstRunError(f"first-run destination is a link: {path}")
+def install(ctx):
+    policy, mods = verify_pin(), Path(ctx.mo2) / "mods"
+    folder = mods / MOD_NAME
+    target, receipt = folder / REL, folder / RECEIPT
+    for comp in (mods, folder, folder / "SKSE", folder / "SKSE" / "Plugins", target, receipt): _no_links(comp)
+    if folder.exists() and not folder.is_dir(): raise FirstRunError("first-run managed folder is not a directory")
+    if folder.is_dir():
+        if not receipt.is_file(): raise FirstRunError("first-run mod folder exists without owned receipt")
+        try: saved = read_json(receipt, encoding="utf-8")
+        except (OSError, ValueError) as exc: raise FirstRunError("invalid first-run receipt") from exc
+        if not isinstance(saved, dict) or saved.get("schema") != SCHEMA or saved.get("name") != MOD_NAME or not target.is_file(): raise FirstRunError("existing first-run mod modified; refusing overwrite")
+        on_disk = sha256(target)
+        if saved.get("dll_sha256") == policy["dll_sha256"] and on_disk == policy["dll_sha256"]: return {"status": "EXACT", "path": str(target), "sha256": policy["dll_sha256"]}
+        if on_disk not in (saved.get("dll_sha256"), policy["dll_sha256"]): raise FirstRunError("existing first-run mod modified; refusing overwrite")
+        _write_component(target, receipt, policy)
+        return {"status": "UPGRADED", "path": str(target), "sha256": policy["dll_sha256"]}
+    folder.mkdir(parents=True, exist_ok=False)
+    _write_component(target, receipt, policy)
+    return {"status": "INSTALLED", "path": str(target), "sha256": policy["dll_sha256"]}
+def _write_component(target, receipt, policy):
+    atomic_replace_bytes(target, DLL.read_bytes(), make_parents=True, durable=True)
+    if sha256(target) != policy["dll_sha256"]: raise FirstRunError("first-run installed DLL verification failed")
+    saved = {"schema": SCHEMA, "name": MOD_NAME, "dll_sha256": policy["dll_sha256"], "source_sha256": policy["source_sha256"], "runtime": policy["runtime"], "normal_go_play": True, "file": REL}
+    atomic_replace_bytes(receipt, (json.dumps(saved, sort_keys=True, indent=2) + "\n").encode("utf-8"), make_parents=True, durable=True)

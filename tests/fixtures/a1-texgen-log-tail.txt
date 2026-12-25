@@ -1,0 +1,5 @@
+[01:06] 	Creating billboard X:\Games\ModOps-Tools\dyndolod-standalone\TexGen_Output\textures\terrain\lodgen\skyrim.esm\treepineforestdeadsnowl01_000ef5a0 with Meshes\landscape\trees\treepineforestdeadsnowl01.nif Skyrim.esm TreePineForestSnowL01Dead [TREE:000EF5A0]
+[01:06] Waiting for Texconv to convert 1523 textures
+[02:32] TexGen completed successfully
+[02:32] Created a summary of log messages X:\Games\ModOps-Tools\dyndolod-standalone\Summary\TexGen_Index.html.
+[02:32] [Browser] Executing file:///X:/Games/ModOps-Tools/dyndolod-standalone/Summary/TexGen_Index.html

@@ -1,0 +1,71 @@
+{
+ "schema": "modops.cht-skse-ui.v1",
+ "mcm_unlocked": {
+  "RenameMenu_English": "重新命名：%s",
+  "AutoSort_English": "+ 自動排序",
+  "DisableMenu_English": "+ 停用選單",
+  "EnableMenu_English": "+ 啟用選單",
+  "PlaceFirst_English": "> 移至最前",
+  "PlaceAfter_English": "> 移至其後：%s",
+  "ResetWarning_English": "請選擇要完全重設所有 MCM 設定，或僅重建選單索引並保留個人設定。",
+  "ResetWarningAll_English": "完全重設",
+  "ResetWarningMarkers_English": "重建索引"
+ },
+ "mcm_unlocked_en": {
+  "RenameMenu_English": "Rename: %s",
+  "AutoSort_English": "+ Auto sort",
+  "DisableMenu_English": "+ Disable menu",
+  "EnableMenu_English": "+ Enable menu",
+  "PlaceFirst_English": "> Place first",
+  "PlaceAfter_English": "> Place after: %s",
+  "ResetWarning_English": "Choose whether to fully reset all MCM settings or simply rebuild menu instance indexing while preserving your personal settings.",
+  "ResetWarningAll_English": "Full reset",
+  "ResetWarningMarkers_English": "Rebuild indexing"
+ },
+ "compare_equipment": {
+  "quickloot ie hint text": "比較",
+  "buttoncomparetext": "比較",
+  "comparingto": "比較對象",
+  "damagelabeltext": "傷害:",
+  "critlabeltext": "暴擊:",
+  "nonetext": "無",
+  "armortypelabeltext": "護甲類型:",
+  "heavyarmor": "重甲",
+  "lightarmor": "輕甲",
+  "clotharmor": "布衣",
+  "armorratinglabeltext": "護甲值:",
+  "goldlabeltext": "金幣價值:",
+  "effectslabeltext": "效果:",
+  "equippedto": "裝備於",
+  "slotslabeltext": "部位:",
+  "lefthand": "左手",
+  "righthand": "右手",
+  "bothhands": "雙手",
+  "speedlabeltext": "速度:",
+  "reachlabeltext": "攻擊距離:",
+  "staggerlabeltext": "硬直:",
+  "keytext": "圖例:",
+  "settingsreloaded": "CompareEquipmentNG：設定已重新載入",
+  "keyinfo": "(總計 : T, 平均 : A, 最大 : M)"
+ },
+ "values": {
+  "[npc]'s [ashpile]": "[npc]的[ashpile]"
+ },
+ "files": {
+  "skse/plugins/compareequipmentng_translation.ini": "^(?!(?:notapplicable|.*wrapper.*)$)[^;#=]+$",
+  "skse/plugins/followerequipcontrol/localization/en.ini": ".",
+  "skse/plugins/communityshaders/translations/en.json": "^(?!(?:language|locale|generator|note|auto_generated)$)",
+  "skse/plugins/communityshaders/translations/zh_tw.json": "^(?!(?:language|locale|generator|note|auto_generated)$)",
+  "skse/plugins/communityshaders/translations/zh-tw.json": "^(?!(?:language|locale|generator|note|auto_generated)$)",
+  "skse/plugins/communityshaders/themes/*.json": "^(?:name|displayname|description)$",
+  "skse/plugins/moreinformativeconsoletranslations.ini": "^\\$",
+  "skse/plugins/sksemenuframeworkstrings.json": ".",
+  "skse/plugins/sksemenuframeworkstrings_en.json": ".",
+  "skse/plugins/journeyman.ini": "(?-i:^s[A-Z])",
+  "skse/plugins/po3_tweaks.ini": "(?-i:^s[A-Z])",
+  "skse/plugins/po3_namethoseashpiles.ini": "^name$",
+  "skse/plugins/customskills/dragonborn.json": "^(?:name|description)$",
+  "skse/plugins/mcm-unlocked_userdata.json": "^name$",
+  "skse/plugins/swiftpotionng_translation.json": "."
+ }
+}

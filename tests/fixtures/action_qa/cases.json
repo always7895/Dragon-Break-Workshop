@@ -1,0 +1,22 @@
+{
+  "schema": "modops.action-qa-cases.v1",
+  "cases": [
+    {"fault": "none", "status": "PASS"},
+    {"fault": "crash", "status": "FAIL"},
+    {"fault": "hung", "status": "FAIL"},
+    {"fault": "log_error", "status": "FAIL"},
+    {"fault": "missing_log", "status": "UNVERIFIED"},
+    {"fault": "unreadable", "status": "UNVERIFIED"},
+    {"fault": "static", "status": "UNVERIFIED"},
+    {"fault": "unknown_window", "status": "UNVERIFIED"},
+    {"fault": "unconfirmed_sprint", "status": "UNVERIFIED"},
+    {"fault": "unconfirmed_block", "status": "UNVERIFIED"},
+    {"fault": "unconfirmed_cast", "status": "UNVERIFIED"},
+    {"fault": "unconfirmed_attack", "status": "UNVERIFIED"},
+    {"fault": "combat", "status": "UNVERIFIED"},
+    {"fault": "actor_target", "status": "UNVERIFIED"},
+    {"fault": "nonstandard_keys", "status": "UNVERIFIED"},
+    {"fault": "focus", "status": "UNVERIFIED"},
+    {"fault": "deadline", "status": "UNVERIFIED"}
+  ]
+}

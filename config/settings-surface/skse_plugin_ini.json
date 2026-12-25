@@ -1,0 +1,28 @@
+{
+  "schema": "modops.settings-surface.v1",
+  "surface_id": "skse_plugin_ini",
+  "format": "ini",
+  "target": "SKSE/Plugins/GrassControl.ini",
+  "grass_consumer": [
+    "GrassConfig",
+    "Use-grass-cache"
+  ],
+  "grass_policy_keys": [
+    [
+      "GrassConfig",
+      "Use-grass-cache",
+      "true"
+    ],
+    [
+      "GrassConfig",
+      "Extend-grass-distance",
+      "true"
+    ],
+    [
+      "GrassConfig",
+      "Only-load-from-cache",
+      "true"
+    ]
+  ],
+  "grass_consumer_edit": "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini"
+}

@@ -1,0 +1,32 @@
+plugins:
+  - name: 'Target.esp'
+    msg:
+      - {type: say, content: 'Patch for {0}: {1}', subs: ['Target', '[Target - Other Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)'], condition: 'active("Other.esp") and not active("Target - Other Patch.esp")'}
+      - {type: warn, content: 'A compatibility patch is on the Target mod page.', condition: 'active("Other2.esp") and not active("Target - Other2 Patch.esp")'}
+      - {type: say, content: 'Install the patch from somewhere without a link.', condition: 'active("Other3.esp") and not active("Target - Other3 Patch.esp")'}
+      - {type: say, content: 'Compatibility patch needed for the new runtime.', condition: 'product_version("../SkyrimSE.exe", >=, "1.6.0.0")'}
+      - {type: say, content: 'Compatibility patch needed for old runtime.', condition: 'product_version("../SkyrimSE.exe", ==, "1.5.97.0")'}
+      - {type: say, content: 'Patch for the loader.', condition: 'version("../skse64_loader.exe", <, "2.0.20.0") and file("meshes/x.nif")'}
+      - {type: say, content: 'Patch only for old Other.', condition: 'version("Other.esp", <, "2.0")'}
+      - {type: say, content: 'A patch is described at [the page](https://www.nexusmods.com/skyrimspecialedition/mods/999/).', condition: 'active("Other4.esp")'}
+      - {type: say, content: 'Patch needed when many.', condition: 'many_active("Many.*[.]esp")'}
+  - name: 'Extra.esp'
+    msg:
+      - {type: say, content: 'Patch for a checksum.', condition: 'checksum("Other.esp", DEADBEEF)'}
+      - {type: say, content: 'Patch when master.', condition: 'is_master("Master.esm")'}
+  - name: 'Patch X.esp'
+    req: ['Missing.esp']
+    msg: [{type: say, content: 'Obsolete. Already included in Y.', condition: 'active("Y.esp")'}]
+  - name: 'Plain.esp'
+    inc: [{name: 'Clash.esp', display: 'Clash'}]
+    req: ['Absent.esm']
+    msg: [{type: error, content: 'Plain is incompatible with something.'}]
+  - name: 'Unknowable.esp'
+    tag: [{name: Names, condition: 'version("../nothing.exe", >, "1.0")'}]
+    msg: [{type: say, content: 'Patch to look at.', condition: 'version("Unversioned.esp", <, "1.0")'}]
+  - name: 'Scoped.esp'
+    msg: [{type: say, content: 'Patch {0}.', subs: ['for Gone'], condition: 'active("Gone.esp") and not active("Gone Patch.esp")'}]
+  - name: 'OpulentThievesGuild.esp'
+    msg: [{type: say, content: 'You seem to be using ELFX, but you have not enabled a compatibility patch for it.', condition: 'active("EnhancedLightsandFX.esp") and not active("Embers XD.esp") and not active("Ragged Flagon.esp") and not active("Opulent Thieves Guild - ELFX Patch.esp")'}]
+  - name: 'imp_helm_legend.esp'
+    msg: [{type: say, content: 'You seem to be using USSEP, but you have not enabled a compatibility patch. A third party patch is available here: [Helmets](https://www.nexusmods.com/skyrimspecialedition/mods/12405/)', condition: 'active("USSEP.esp") and not active("imp_helm_USSEP.esp") and not active("WACCF.esp") and not active("Requiem.esp") and not active("ApothecaryAnniversaryUpdate.esp")'}]

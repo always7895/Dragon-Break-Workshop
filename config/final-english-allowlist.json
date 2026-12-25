@@ -1,0 +1,542 @@
+{
+  "schema": "modops.final-english-allowlist.v1",
+  "note": "Each entry needs a reason and at least one matcher: surface, mod, plugin, formid, record, subrecord, text.",
+  "entries": [
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Jh - 01",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Ky - 02",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Mn - 03",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Ic - 01",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Jh - 02",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Ak - 03",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "plugin": "3DNPC.esp",
+      "formid": "3dnpc.esp:2967A3",
+      "text": "可以啊，這裡有一些鹿肉，每一個獵人餐桌上的必備佳肴。這裡還有一些酒可以涮鹿肉。",
+      "reason": "Already Traditional Chinese from the CHT overlay; one variant character (呐 or 肴) is read as Simplified, and the localized parent record means the fill cannot rewrite it."
+    },
+    {
+      "plugin": "3DNPC.esp",
+      "formid": "3dnpc.esp:245ABF",
+      "text": "我完全不在意，我的愛人。呐，這是用滿滿的愛還有蔬菜做的。或者說，又健康，又暖心。",
+      "reason": "Already Traditional Chinese from the CHT overlay; one variant character (呐 or 肴) is read as Simplified, and the localized parent record means the fill cannot rewrite it."
+    },
+    {
+      "formid": "vigilant.esm:3F2EB4",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F423B",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F55C4",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F55C6",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:2BC376",
+      "record": "NPC_",
+      "subrecord": "FULL",
+      "text": "???????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51D5D5",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51D5D4",
+      "record": "LCTN",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51C040",
+      "record": "MESG",
+      "subrecord": "ITXT",
+      "text": "????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "katana.esp:925987",
+      "record": "MESG",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "lost heritage - bloodborne inspired quest.esp:0009C9",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "EditorID: %s",
+      "reason": "Technical Community Shaders inspector label mixing identifier with format placeholder."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "EditorID：%s",
+      "reason": "Technical Community Shaders inspector label keeping ASCII EditorID term."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "FormID: %08X",
+      "reason": "Technical Community Shaders hex FormID format label."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "json",
+      "reason": "Technical file format keyword."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "DALC",
+      "reason": "Technical lighting shader acronym (Directional Ambient Lighting Color)."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "X: %.2f, Y: %.2f, Z: %.2f",
+      "reason": "Technical 3D coordinate format string."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "{} ({:.1f}%)",
+      "reason": "Technical percentage bar format string."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "{}（{:.1f}%）",
+      "reason": "Technical percentage bar format string."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{SKYUI V5}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{Space}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{LAlt}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{Shift}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{Back}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{LB}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{RB}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{LS}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{R}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{T}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F1}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F2}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F3}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F4}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F5}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F6}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F7}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$SKI_INFO1{F8}",
+      "reason": "SkyUI translation key $SKI_INFO1{} (預設值：{}) whose argument is a key or button label or the version tag; the key resolves through skyui_se translations."
+    },
+    {
+      "surface": "mcm_config",
+      "plugin": "mcm/config/skyui_se/config.json",
+      "text": "$3D Item",
+      "reason": "SkyUI translation key ($3D Item = 3D項目 in skyui_se translations); the leading digit only fails the strict key pattern."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "%u x %u x %u",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "COC",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "{layer}: {context} ({count})",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "devbench",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Nsight Perf",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "%d ({} MB)",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Base Amount",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "FOV: %.2f° H / %.2f° V",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ISO",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "APS-C",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Super 35",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ASC CDL",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": " (HDR)",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ACEScct",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Focus Plane",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "EV100: %.2f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Multiplier on global Kernel Scale.\n1x = same as global, <1 = sharper, >1 = softer.\nEach distinct value requires a separate FFT pass.",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "LUT",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Mod Amount",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Canon RF 85 mm F1.2 L USM",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Canon RF 24-70 mm F2.8",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ARRI / Zeiss Master Prime 50 mm T1.3",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Sony / Zeiss Planar T* FE 50 mm F1.4 ZA",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Sigma 50 mm F1.4 DG HSM Art",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Leica Summilux-M 35 mm F1.4 Aspherical",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "HDR AVIF",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "HDR PNG",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Alpha",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Beta",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Esc",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ENB / Effects 11",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Community Shaders {version} {build}",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "H:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "S:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "V:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Aperture Blades",
+      "reason": "Community Shaders 2.0.6 technical camera/tonemapper label (not Elder Scrolls Blades/Frostbite spell)."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Frostbite HDR display mapping implementation from RenoDX, based on EA's Frostbite color grading and display presentation work.",
+      "reason": "Community Shaders 2.0.6 technical camera/tonemapper label (not Elder Scrolls Blades/Frostbite spell)."
+    },
+    {
+      "plugin": "Unmarked Locations Pack - All In One.esp",
+      "formid": "unmarked locations pack - all in one.esp:0007DB",
+      "record": "BOOK",
+      "subrecord": "DESC",
+      "reason": "Random letters in a rune font; only single words are readable and they are part of the riddle."
+    },
+    {
+      "plugin": "Unmarked Locations Pack - All In One.esp",
+      "formid": "unmarked locations pack - all in one.esp:0007DD",
+      "record": "BOOK",
+      "subrecord": "DESC",
+      "reason": "Random letters in a rune font; only single words are readable and they are part of the riddle."
+    },
+    {
+      "plugin": "AlternatePerspective.esp",
+      "formid": "alternateperspective.esp:15EFF2",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "The author's own name of a place the player is not meant to know; it holds no words."
+    },
+    {
+      "plugin": "Lux - Alternate Perspective.esp",
+      "formid": "alternateperspective.esp:2C1D00",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "The author's own name of a place the player is not meant to know; it holds no words."
+    }
+  ]
+}

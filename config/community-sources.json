@@ -1,0 +1,80 @@
+{
+  "schema": "modops.community-sources.v1",
+  "phase": "M3",
+  "allow_nsfw": false,
+  "https_port": 443,
+  "max_redirects": 0,
+  "html_scrapers": 0,
+  "auto_clicks": 0,
+  "cookie_reads": 0,
+  "binary_mirrors": 0,
+  "sha256_pattern": "^[0-9a-f]{64}$",
+  "cht_glossary_precedence": ["core", "dbw_curated", "mod_override"],
+  "site_classification": [
+    {"name": "SkyrimGuild", "tier": 3, "host": null, "path_prefixes": [], "robots_txt": "required", "status": "UNRESOLVED_REFUSED"}
+  ],
+  "advisory_registries": {
+    "algorithm": "ed25519",
+    "key_fields": ["key_id", "fingerprint", "valid_from", "expires_at"],
+    "max_validity_days": 730,
+    "keys": [],
+    "status": "NO_TRUSTED_KEYS_REFUSE_ALL"
+  },
+  "risk_classes": {
+    "A": [".nif", ".dds", ".hkx", ".tri", ".wav", ".fuz", ".xwm", ".swf", ".ttf", ".otf", ".ini", ".json", ".toml", ".yaml", ".txt", ".xml"],
+    "B": [".esp", ".esm", ".esl", ".pex", ".seq", ".strings", ".ilstrings", ".dlstrings"],
+    "C": [".dll", ".exe", ".ps1", ".bat", ".cmd", ".msi", ".asi", ".pyd"]
+  },
+  "refusal_codes": {
+    "B": "UNPINNED_PLUGIN_OR_SCRIPT_REFUSED",
+    "C": "BINARY_SOURCE_REFUSED_D9"
+  },
+  "tiers": [
+    {
+      "tier": 0,
+      "name": "core_executables",
+      "automation": "AUTO_PINNED",
+      "sha256_required": true,
+      "tofu_classes": [],
+      "gates": ["owner_pinned_sha256", "winverifytrust_if_signed", "source_tree_sha256_toolkit_dll", "mpcmdrun_scan"],
+      "sources": ["MO2 2.5.2", "7zr", "Python 3.14.11", "SKSE 2.3.1", "EF Part 2", "xEdit", "DynDOLOD", "TexGen", "xLODGen", "BodySlide", "Pandora", "PGPatcher", "FasterNGIO", "ModOps*.dll"],
+      "hosts": []
+    },
+    {
+      "tier": 1,
+      "name": "pure_metadata",
+      "automation": "AUTO_METADATA",
+      "sha256_required": false,
+      "tofu_classes": [],
+      "executable_payloads": 0,
+      "max_bytes": 26214400,
+      "max_calls_per_run": 60,
+      "gates": ["no_redirect", "etag_cache", "credreadw_secretbuffer", "no_eval_no_xxe", "fail_closed_yaml_subset"],
+      "sources": ["LOOT masterlist and prelude", "Wabbajack .wabbajack JSON", "Community Shaders and OAR schemas", "Nexus GraphQL v2 unauthenticated", "Nexus REST v1 keyed metadata (M3 OD-2)", "GitHub, GitLab and Codeberg APIs"],
+      "hosts": ["api.nexusmods.com", "api.github.com", "raw.githubusercontent.com", "gitlab.com", "codeberg.org"]
+    },
+    {
+      "tier": 2,
+      "name": "immutable_oss_releases",
+      "automation": "AUTO_PINNED",
+      "sha256_required": true,
+      "tofu_classes": [],
+      "gates": ["explicit_sha256", "zip_slip_and_reparse_rejection", "pe_1_7_104_import_table", "mpcmdrun_d9"],
+      "sources": ["GitHub, GitLab and Codeberg tag or commit pinned releases", "ModDB and AFK Mods static HTTPS with catalogue sha256"],
+      "hosts": ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "gitlab.com", "codeberg.org", "www.moddb.com", "ismo.moddb.com", "www.afkmods.com"]
+    },
+    {
+      "tier": 3,
+      "name": "human_gated",
+      "automation": "CLICK_OR_CACHE_DROP",
+      "sha256_required": false,
+      "tofu_classes": ["A"],
+      "gates": ["owner_click_only", "ctx_downloads_ingest", "class_a_catalogue_or_tofu_sha256", "cht_kr_jp_sc_ru_fr_de_leak_gate"],
+      "sources": ["Nexus Free (modops-nexus-click.html)", "Patreon free public posts", "ModDB and AFK Mods mirrors", "SkyrimGuild", "9DM", "Bilibili", "Bahamut", "Reddit", "Discord and cloud drive CACHE_DROP", "LoversLab, VectorPlexus and Arca.live", "Europe: Confrerie des Traducteurs, Elder Scrolls Portal, Scharesoft, TESALL, Gamer-Mods", "Asia: Skyrim SE 2game.info, 3DMGame", "Ed25519-signed advisory registries"],
+      "hosts": ["www.nexusmods.com", "nexusmods.com", "www.patreon.com", "c10.patreonusercontent.com", "www.moddb.com", "www.afkmods.com", "www.9dmods.com", "www.bilibili.com", "forum.gamer.com.tw", "www.reddit.com", "cdn.discordapp.com", "www.loverslab.com", "vectorplexus.com", "www.vectorplexus.com", "arca.live", "www.confrerie-des-traducteurs.fr", "confrerie-des-traducteurs.fr", "www.elderscrollsportal.de", "elderscrollsportal.de", "www.scharesoft.de", "scharesoft.de", "tesall.club", "www.tesall.club", "tesall.ru", "www.tesall.ru", "gamer-mods.ru", "www.gamer-mods.ru", "skyrimspecialedition.2game.info", "mod.3dmgame.com", "bbs.3dmgame.com"],
+      "cache_drop_only_hosts": ["cdn.discordapp.com", "c10.patreonusercontent.com"],
+      "nsfw_hosts": ["www.loverslab.com", "vectorplexus.com", "www.vectorplexus.com", "arca.live"],
+      "unresolved_sources": []
+    }
+  ]
+}

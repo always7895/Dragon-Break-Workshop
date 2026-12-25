@@ -1,0 +1,149 @@
+{
+ "schema": "modops.direct-mirrors.v1",
+ "note": "Official public non-Nexus upstreams of catalogue mods with an exact SE Nexus modid and a single SE release archive (asset_regex picks it from multi-asset releases), each verified live against upstream releases on 2026-12-13. Repos without releases, LE/AE third-party ports and name-only rows are excluded. Fetched only through modops_net with SHA-256 verification; Nexus stays the click-card fallback (ToS section 11).",
+ "mirrors": [
+  {
+   "name": "MCM Helper",
+   "modid": 53000,
+   "kind": "github",
+   "repo": "Exit-9B/MCM-Helper"
+  },
+  {
+   "name": "QuickLoot IE",
+   "modid": 120075,
+   "kind": "github",
+   "repo": "MissCorruption/QuickLootIE",
+   "asset_regex": "QuickLootIE-\\d+(?:\\.\\d+)*\\.zip"
+  },
+  {
+   "name": "Spell Perk Item Distributor",
+   "modid": 36869,
+   "kind": "github",
+   "repo": "powerof3/Spell-Perk-Item-Distributor"
+  },
+  {
+   "name": "Base Object Swapper",
+   "modid": 60805,
+   "kind": "github",
+   "repo": "powerof3/BaseObjectSwapper"
+  },
+  {
+   "name": "powerofthree's Tweaks",
+   "modid": 51073,
+   "kind": "github",
+   "repo": "powerof3/po3-Tweaks"
+  },
+  {
+   "name": "powerofthree's Papyrus Extender",
+   "modid": 22854,
+   "kind": "github",
+   "repo": "powerof3/PapyrusExtenderSSE"
+  },
+  {
+   "name": "JContainers SE",
+   "modid": 16495,
+   "kind": "github",
+   "repo": "ryobg/JContainers",
+   "asset_regex": "JContainers64-v\\d+(?:\\.\\d+)*\\.7z"
+  },
+  {
+   "name": "Camera Persistence Fixes",
+   "modid": 94490,
+   "kind": "github",
+   "repo": "powerof3/CameraPersistenceFixes"
+  },
+  {
+   "name": "SSE Engine Fixes",
+   "modid": 17230,
+   "kind": "github",
+   "repo": "aers/EngineFixesSkyrim64"
+  },
+  {
+   "name": "Crash Logger",
+   "modid": 59818,
+   "kind": "github",
+   "repo": "alandtse/CrashLoggerSSE"
+  },
+  {
+   "name": "SkyUI",
+   "modid": 12604,
+   "kind": "github",
+   "repo": "doodlum/SkyUI-Community"
+  },
+  {
+   "name": "Light Placer",
+   "modid": 127557,
+   "kind": "github",
+   "repo": "powerof3/LightPlacer"
+  },
+  {
+   "name": "Floating Subtitles",
+   "modid": 154424,
+   "kind": "github",
+   "repo": "powerof3/FloatingSubtitles"
+  },
+  {
+   "name": "Custom Skills Framework",
+   "modid": 41780,
+   "kind": "github",
+   "repo": "Exit-9B/CustomSkills"
+  },
+  {
+   "name": "Barter Limit Fix",
+   "modid": 77173,
+   "kind": "github",
+   "repo": "powerof3/BarterLimitFix"
+  },
+  {
+   "name": "Moons and Stars",
+   "modid": 73336,
+   "kind": "github",
+   "repo": "powerof3/MoonMod"
+  },
+  {
+   "name": "Menu Zoom",
+   "modid": 117402,
+   "kind": "github",
+   "repo": "powerof3/MenuZoom"
+  },
+  {
+   "name": "Staff Enchanting Plus",
+   "modid": 132680,
+   "kind": "github",
+   "repo": "Exit-9B/StaffEnchanting"
+  },
+  {
+   "name": "Enemy Friendly Fire",
+   "modid": 50483,
+   "kind": "github",
+   "repo": "powerof3/Enemy-Friendly-Fire"
+  },
+  {
+   "name": "Time Format Changer",
+   "modid": 28921,
+   "kind": "github",
+   "repo": "Vermunds/TimeFormatChanger-SE",
+   "asset_regex": "TimeFormatChanger-\\d+(?:\\.\\d+)*-1\\.7\\.104\\.zip"
+  },
+  {
+   "name": "Dialogue Movement Enabler",
+   "modid": 43708,
+   "kind": "github",
+   "repo": "Vermunds/DialogueMovementEnabler-SE",
+   "asset_regex": "DialogueMovementEnabler-\\d+(?:\\.\\d+)*-1\\.7\\.104\\.zip"
+  },
+  {
+   "name": "Remember Lockpick Angle",
+   "modid": 26838,
+   "kind": "github",
+   "repo": "Umgak/RememberLockpickAngle"
+  },
+  {
+   "name": "Animation Motion Revolution",
+   "modid": 191697,
+   "kind": "github",
+   "repo": "DeadOnKeyboard1/AnimationMotionRevolution-V1.5.3-AE-1.7.104.0-",
+   "asset_regex": "AnimationMotionRevolution-v?\\d+(?:\\.\\d+)*(?:-[A-Za-z]+)?\\.zip"
+  }
+ ]
+}

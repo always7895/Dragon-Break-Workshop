@@ -1,0 +1,15 @@
+# Local-only settings and ephemeral Python output
+/config/local-settings.json
+__pycache__/
+*.py[cod]
+/.venv/
+/local-data/
+/private-evidence/
+/out/
+/DragonBreak.exe
+DragonBreak.exe*.old
+/tools/launcher/bin/
+/logs/
+/.bootstrap/
+/MO2/
+/Backups/

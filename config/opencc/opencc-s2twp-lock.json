@@ -1,0 +1,38 @@
+{
+  "schema": "dragon-break-workshop.opencc-s2twp-lock.v1",
+  "repository": "https://github.com/BYVoid/OpenCC",
+  "tag": "ver.1.2.0",
+  "commit": "907bfcbbd3aae86ff04bc8eaca67c8af03108ddf",
+  "files": [
+    {
+      "path": "LICENSE",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/LICENSE",
+      "sha256": "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308"
+    },
+    {
+      "path": "s2twp.json",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/data/config/s2twp.json",
+      "sha256": "72d187574510542be608c862d5359d29480ee61f137082df8a06d74f7bcfc79c"
+    },
+    {
+      "path": "STCharacters.txt",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/data/dictionary/STCharacters.txt",
+      "sha256": "9cedfb8bf13a220087103d9a96d9f56050c341c24a809cbce5c85c9045456557"
+    },
+    {
+      "path": "STPhrases.txt",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/data/dictionary/STPhrases.txt",
+      "sha256": "1ce1869151530b6ea388ace1ae4efb3d51d1faa6e01c957f8d60313083a3969f"
+    },
+    {
+      "path": "TWPhrases.txt",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/data/dictionary/TWPhrases.txt",
+      "sha256": "34e0208f1167dfc8f52ab4560b0d262f4758363578ec4bfa928a863b310d435e"
+    },
+    {
+      "path": "TWVariants.txt",
+      "source_url": "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.2.0/data/dictionary/TWVariants.txt",
+      "sha256": "89473e96e3f61e9bd3f2e303b9d88ac9caa61effb1faadcef94ff5e65b8ed54b"
+    }
+  ]
+}

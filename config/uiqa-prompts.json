@@ -1,0 +1,143 @@
+{
+ "DESCRIPTION": {
+  "inventory": "SkyUI tabular inventory menu on the left/center with category icon bar and item columns (type/weight/value), NOT the unmodded vanilla right-side text list",
+  "magic": "SkyUI tabular magic/spells menu on the left/center with category icon bar and spell columns, NOT the unmodded vanilla right-edge vertical category list",
+  "favorites": "Skyrim Favorites quick-menu popup listing at least one favorited spell or item row",
+  "map": "Skyrim 3D world map menu showing BOTH the bottom control bar AND clearly visible 3D world terrain (mountains, valleys or landmass) or map markers in the main viewport above the bar; if the map viewport is uniform blue/grey haze, solid fog, blank or black, choose other",
+  "skills": "Skyrim skill constellation/perk menu",
+  "journal": "Skyrim quests and journal menu",
+  "book": "Opened book pages with readable text, not an inventory list",
+  "mcm_list": "SkyUI Mod Configuration listing the installed mods",
+  "mcm_page": "A selected mod's MCM configuration page, NOT the mod list",
+  "main_menu": "Skyrim top-level main menu, not a load transition",
+  "tween": "Skyrim Tab (tween) menu: the four direction labels around the light cone (skills, items, magic, map/quests)",
+  "wait": "Skyrim wait menu: the question how long to wait, with an hours slider",
+  "dialogue": "Skyrim dialogue menu: a person in view with a list of topics or the subtitle of the spoken line",
+  "crafting": "Skyrim crafting or tempering menu (grindstone, workbench, forge, cooking or tanning) showing items or recipes to craft or improve",
+  "play": "Skyrim during normal play, without a menu"
+ },
+ "OTHER_CHOICES": {
+  "other": "Different menu or unrelated game scene",
+  "some_english": "Correct menu but AT LEAST ONE menu label (tab, heading, column title, button, direction label or hint) is still English",
+  "english": "Correct menu but ALL primary UI text English, not Traditional Chinese",
+  "missing": "Missing Chinese glyphs, squares, broken or unreadable",
+  "loading": "A loading screen, not the requested menu",
+  "error": "Blocking error or dialog"
+ },
+ "NAV_CHOICES": {
+  "mcm_selected": "Pause/system menu open; Mod Configuration (模組設定) is visibly selected/highlighted and Enter would OPEN it",
+  "mcm_above": "System-menu Mod Configuration row visible ABOVE highlighted row",
+  "mcm_below": "System-menu Mod Configuration row visible BELOW highlighted row",
+  "need_system": "Skyrim Journal/pause system UI open but System tab is not active",
+  "mcm_open": "SkyUI MCM list is ALREADY OPEN, showing multiple mods",
+  "mcm_page": "MCM mod's configuration page already open",
+  "wrong": "Different screen with no Mod Configuration navigation",
+  "loading": "Loading, menu transition or unreadable",
+  "error": "Error or quit/confirmation dialog is visible"
+ },
+ "LANGUAGE_KIND_NOTE": {
+  "main_menu": " EXCLUDED from this question: the Bethesda news panel at the top right (a heading with an English paragraph below it, and the notification bar under it). That text is downloaded online by the game, not part of any mod, so ignore it completely. Every OTHER label on the main menu (the menu entries such as new game, load, create, credits, quit, and any hint) must still be Traditional Chinese.",
+  "mcm_list": " In this MCM screen the entries of the mod list on the left are MOD NAMES, which are proper nouns and are allowed to be English or any language; do not count them. The SkyUI logo picture (text such as 'MCM SKYRIM VERSION 4 SE') is artwork, not a label, and is also allowed. Headers, hints, buttons, the description area and every other label must be Traditional Chinese.",
+  "mcm_page": " Names of mods shown as titles (including the mod's own name as the top entry on the left) and version tags (such as alpha, beta, rc) are proper nouns/versions and are allowed; every other header, page name, option row, hint and button must still be Traditional Chinese.",
+  "dialogue": " Dialogue topics and subtitles count as labels here and must be Traditional Chinese; the person's name may stay.",
+  "play": " This is a frame of normal play, not a menu: judge only HUD text, floating combat text, subtitles and notification lines. Floating combat words such as BLOCK or DODGE are English. Compass letters (N, E, S, W), numbers and units, and words carved or painted on signs in the 3D world are allowed. A frame without HUD text is all_zh."
+ },
+ "MOD_HEALTH_CHOICES": {
+  "mod_healthy": "All HUD/hover/loot text readable Traditional Chinese, widgets intact, scene rendered normally",
+  "unknown_spam": "Repeated 不明, $UNKNOWN or Unknown placeholder rows",
+  "english_or_rawkey": "English text or raw $KEY/<Alias> tokens where Chinese is expected",
+  "tofu_glyph": "Tofu boxes or missing CJK glyph squares in text (ignore compass ? icons for undiscovered map markers)",
+  "ui_overlap_or_broken": "Overlapping, offset, clipped or broken HUD, loot or compare widgets",
+  "visual_artifact": "Purple/missing textures, dark faces, debug overlays or shader corruption",
+  "error_notification": "A notice says that a file, configuration or plugin is missing or failed to load"
+ },
+ "MOD_HEALTH_DIAGNOSIS": {
+  "unknown_spam": {
+   "culprits": [
+    "moreHUD AHZShowIngredientWidget",
+    "Translate_ENGLISH.txt $UNKNOWN"
+   ],
+   "fix": "AHZShowIngredientWidget=0.0; fill the missing $UNKNOWN key"
+  },
+  "english_or_rawkey": {
+   "culprits": [
+    "ModOps - CHT Fill",
+    "Description Framework *_DESC.ini"
+   ],
+   "fix": "regenerate CHT Fill; translate the *_DESC.ini winner"
+  },
+  "tofu_glyph": {
+   "culprits": [
+    "CHT fontconfig",
+    "CS zh_TW font atlas"
+   ],
+   "fix": "restore fontconfig.txt and the zh_TW font SWF winner"
+  },
+  "ui_overlap_or_broken": {
+   "culprits": [
+    "CompareEquipmentNG",
+    "QuickLootIE",
+    "TrueHUD",
+    "STB Widgets clock and carry weight positions",
+    "BTPS offsets"
+   ],
+   "fix": "reset widget offsets in MCM/INI for 16:9"
+  },
+  "visual_artifact": {
+   "culprits": [
+    "purple texture",
+    "dark face",
+    "BTPS debug raytrace",
+    "Community Shaders"
+   ],
+   "fix": "find the missing texture/facegen winner; disable debug overlays; clear CS shader cache"
+  },
+  "error_notification": {
+   "culprits": [
+    "the mod named in the quoted notice"
+   ],
+   "fix": "add the configuration file or plugin that the notice names"
+  }
+ },
+ "MCM_PAGE_SHAPE": "(page names or tabs on the left, option rows with toggles, sliders or menus on the right), as opposed to the list of installed mods, a loading frame or an empty panel?",
+ "MCM_NOT_A_PAGE": "The mod list, a half-drawn panel or any other screen",
+ "CAMERA_PARTS": [
+  [
+   "visibility",
+   "Look at the player character in the third-person view. Is the WHOLE character (head to feet) visible, opaque and not hidden by scenery?",
+   {
+    "yes": "Yes: the whole character from head to feet is visible",
+    "partly": "Partly: head or feet are cut off, hidden by scenery or transparent",
+    "no": "No: the character is not visible at all"
+   },
+   "yes"
+  ],
+  [
+   "position",
+   "Where is the camera relative to the player character?",
+   {
+    "behind_level": "Behind the character and above it or level with it, looking along the ground",
+    "below": "Below the character, looking up at it or at the sky",
+    "first_person": "First person: no character body in view from behind"
+   },
+   "behind_level"
+  ]
+ ],
+ "CAMERA_PRESENCE_PARTS": [
+  [
+   "presence",
+   "Look at the third-person view. Is the player character rendered, opaque and present in the frame? Scenery may hide or crop part of the body; only a missing, invisible or transparent character counts as not present.",
+   {
+    "present": "Yes: the player character is rendered, opaque and present in the frame (parts of the body may be cropped or partly hidden)",
+    "absent": "No: no player character is in the frame (first person, hidden or off-screen)",
+    "transparent": "The character is invisible, transparent, stretched or exploded"
+   },
+   "present"
+  ]
+ ],
+ "OVERLAP_CHOICE": "The right screen, but a line of text is drawn across another text, an icon row or a panel, so that they are hard to read",
+ "OVERLAP_NOTE": "If it is the right screen, then look at the layout: does a line of text (also a quest or status notification) lie across another text, an icon row or a panel? Then choose text_overlap, even when everything else is right. If only some letters vanish in a bright background, choose faded_text. Text that is small, dimmed, far away or cut off at the end of a scrolling list is neither.",
+ "FADED_CHOICE": "The right screen without such an overlap, but some letters vanish in a bright background",
+ "NO_OPTIONS_CHOICE": "One mod's page is open (its name is the title or stands highlighted on the left), but it shows only a picture, a text or an empty panel and no option rows",
+ "NOTICE_NOTE": "If a notice on screen says that a file, a configuration or a plugin is missing or failed to load (any language, for example 找不到設定檔), choose error_notification even when all else is fine, and ALSO add the key english_text to your JSON: a list with the exact words of the notice."
+}

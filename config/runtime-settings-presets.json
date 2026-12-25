@@ -1,0 +1,193 @@
+{
+  "schema": "modops.runtime-settings-presets.v1",
+  "community_shaders": {
+    "path": "SKSE/Plugins/CommunityShaders/SettingsUser.json",
+    "compiler_threads_formula": "max(2, min(physical_cores - 2, total_ram_gb // 2, 12))",
+    "compiler_threads_section": "Advanced",
+    "compiler_threads_key": "Compiler Threads",
+    "min_threads": 2,
+    "max_threads": 12,
+    "ensure": {
+      "Menu": {
+        "FirstTimeSetupCompleted": true,
+        "OverlayToggleKey": [0, 121]
+      },
+      "General": {
+        "Language": "zh_TW"
+      }
+    },
+    "tune_owned_sections": [
+      "Upscaling",
+      "Image Based Lighting",
+      "Extended Materials",
+      "Screen Space Shadows",
+      "Disable at Boot",
+      "Screen Space GI"
+    ]
+  },
+  "fsmp": {
+    "path": "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json",
+    "dll_gate": "SKSE/Plugins/hdtsmp64.dll",
+    "ensure": {
+      "wind": {"enabled": false, "windStrength": 0.0},
+      "smp": {"autoAdjustMaxSkeletons": true, "disable1stPersonViewPhysics": true}
+    },
+    "min_skeletons": 20
+  },
+  "oar": {
+    "path": "SKSE/Plugins/OpenAnimationReplacer.ini",
+    "engine_fixes_path": "SKSE/Plugins/EngineFixes.toml",
+    "gate": {
+      "section": "Fixes",
+      "key": "bAnimationLoadSignedCrash",
+      "value": "true"
+    },
+    "section": "General",
+    "key": "uAnimationLimit",
+    "value": "65534",
+    "extra": {
+      "Experimental": {
+        "bIncreaseAnimationLimit": "true",
+        "bDisablePreloading": "true"
+      },
+      "Filtering": {
+        "bFilterOutDuplicateAnimations": "false"
+      },
+      "General": {
+        "uParsingWorkerCount": "1"
+      }
+    },
+    "tune_owned": [
+      ["UI", "bShowWelcomeBanner"]
+    ]
+  },
+  "ini": {
+    "SkyrimPrefs.ini": {
+      "Interface": {
+        "bGeneralSubtitles": "1",
+        "bDialogueSubtitles": "1"
+      },
+      "MAIN": {
+        "bSaveOnTravel": {"when": "AutoSave_Minimalistic.esp", "value": "0"},
+        "bSaveOnWait": {"when": "AutoSave_Minimalistic.esp", "value": "0"},
+        "bSaveOnRest": {"when": "AutoSave_Minimalistic.esp", "value": "0"}
+      }
+    },
+    "Skyrim.ini": {
+      "VATS": {
+        "bVATSDisable": "0"
+      }
+    },
+    "havok_guard": {
+      "display_tweaks_files": [
+        "SKSE/Plugins/SSEDisplayTweaks.ini",
+        "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
+      ],
+      "section": "HAVOK",
+      "key": "DynamicMaxTimeScaling",
+      "forbidden_skyrim_ini_keys": [
+        ["HAVOK", "fMaxTime"],
+        ["HAVOK", "fMaxTimeComplex"]
+      ]
+    }
+  },
+  "seed_files": {
+    "SKSE/Plugins/CompletionistData/Profiles/CompConfig.json": {"when": "SKSE/Plugins/Completionist.ini", "content": "{\"b_SearchHighlightQuest\":1,\"StateShout_GotColourString\":\"#99FFFF\",\"StateShout_NotColourString\":\"#990033\",\"!b_SearchHighlightQuest\":1,\"!StateShout_GotColourString\":\"#99FFFF\",\"!StateShout_NotColourString\":\"#990033\"}\n"},
+    "SKSE/Plugins/QuickLootIE/DefaultConfig.json": {"when": "Scripts/QuickLootIEMCM.pex", "content": "{\"KeybindingNewFormat\": 1, \"InfoColumns\": [\"value\", \"weight\", \"valuePerWeight\"], \"infoColumns\": [\"value\", \"weight\", \"valuePerWeight\"], \"SortRulesActive\": [\"$qlie_SortRule_Gold\", \"$qlie_SortRule_Gems\", \"$qlie_SortRule_SoulGems\", \"$qlie_SortRule_Lockpicks\", \"$qlie_SortRule_OresIngots\", \"$qlie_SortRule_Potions\", \"$qlie_SortRule_FoodDrinks\", \"$qlie_SortRule_Books\", \"$qlie_SortRule_Notes\", \"$qlie_SortRule_Scrolls\", \"$qlie_SortRule_Weapons\", \"$qlie_SortRule_ArrowsBolts\", \"$qlie_SortRule_Armors\", \"$qlie_SortRule_Clothes\", \"$qlie_SortRule_Jewelry\", \"$qlie_SortRule_Weightless\", \"$qlie_SortRule_ByWeight\", \"$qlie_SortRule_ByValue\", \"$qlie_SortRule_ByV/W\", \"$qlie_SortRule_ByName\", \"$qlie_SortRule_ArtifactNeeded\", \"$qlie_SortRule_CompletionistNeeded\"]}\n"},
+    "SKSE/Plugins/tk-dodge_custom.toml": {"when": "SKSE/Plugins/TK_Dodge_RE.dll", "content": "[Settings]\nuDodgeKey = 34\n"}
+  },
+  "ini_overlays_note": "Each value is [ours, the author's default, our earlier values]: only those are replaced, any other value is the owner's own and stays. STB_Widgets: weight text (9 characters) ends before the gold icon and the clock before the weight icon, 1.81 pixels per unit at 1280x720, same ratio at 3840x2160. Key values: hotkey-defaults-v2.json assignments_ini.",
+  "ini_overlays": {
+    "SKSE/Plugins/STB_Widgets.ini": {"Main": {"fPosWeightWidgetX": ["548.250000", "559.312012"], "fPosGameTimeWidgetX": ["515.750000", "530.804016"]}},
+    "SKSE/Plugins/wheeler/Controls.ini": {"InputBindings.MKB": {"toggleWheel": ["35", "34"], "toggleEditHints": ["22", "35"]}},
+    "SKSE/Plugins/wheeler/Controls.defaults.ini": {"InputBindings.MKB": {"toggleWheel": ["35", "34"], "toggleEditHints": ["22", "35"]}},
+    "SKSE/Plugins/wheeler/AmmoWheel.ini": {"Input": {"ToggleKeyMKB": ["48", "5"]}},
+    "SKSE/Plugins/wheeler/AmmoWheel.defaults.ini": {"Input": {"ToggleKeyMKB": ["48", "5"]}},
+    "SKSE/Plugins/wheeler/wheelBehavior.ini": {"MainWheel.Debug": {"Verbose": ["false", "true"], "LogInput": ["false", "true"]}},
+    "SKSE/Plugins/ExtendedHotkeySystem.ini": {"WHITELIST": {"sWhitelist": ["2,3,4,5,6,7,8,9,10,11", "2,3,4,5,6,7,8,9,10,11,59,60,61,62"]}},
+    "SKSE/Plugins/SwiftPotionNG.ini": {"Health System": {"H_Hotkey": ["71", "82"]}, "Stamina System": {"S_Hotkey": ["74", "78"]}},
+    "SKSE/Plugins/loki_NFAC.ini": {"SETTINGS": {"key": ["199", "210"]}},
+    "SKSE/Plugins/DialogueMoreNPCInfo.ini": {"General": {"iToggleButton": ["38", "34"]}}
+  },
+  "classic_papyrus_mcms": [
+    {"mod": "Simple Fishing Overhaul - Animations and Improved Quest Dialogue 1.2", "plugin": "Simple Fishing Overhaul.esp", "script": "SFO_MCM.pex", "decision": "bait needed, camera mode 0 and the recommended rod height are right"},
+    {"mod": "OBIS SE - Organized Bandits In Skyrim Special Edition 2.76", "plugin": "OBIS SE.esp", "script": "obis_mcmenu.pex", "decision": "the extra spawns stay off: other encounter mods already fill the roads"},
+    {"mod": "Wet and Cold SE 2.4.0", "plugin": "WetandCold.esp", "script": "_wetskyuiconfig.pex", "decision": "values in mcm-presets.json WetandCold"},
+    {"mod": "Hide Quest Items in Container Menu 0.9", "plugin": "hideQuestItems.esp", "script": "hideQuestItemsMCMScript.pex", "decision": "quest items hidden, the only thing the mod does"},
+    {"mod": "Simple Taxes Extended 1.1.1", "plugin": "SimpleTaxes_Extended.esp", "script": "stmcmscript.pex", "decision": "weekly tax with debts and bounties; property counts are per character"},
+    {"mod": "Sidequests of Skyrim 0.8.3", "plugin": "Sidequests of Skyrim.esp", "script": "randomQuestMCMScript.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "Footprints 1.6.1", "plugin": "Footprints.esp", "script": "footprintsconfigmenu.pex", "decision": "50 NPCs and 20 particle prints, above the recommended minimum of 25"},
+    {"mod": "Relationship Dialogue Overhaul - RDO SE Final", "plugin": "Relationship Dialogue Overhaul.esp", "script": "rdo_mcmconfig.pex", "decision": "dialogue toggles are all on, the reason to install it"},
+    {"mod": "Extended Encounters 1.7.1 ESL", "plugin": "Extended Encounters.esp", "script": "ee_mcmscript.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "Trade and Barter 2.2", "plugin": "trade & barter.esp", "script": "tradebarter_mcmscript.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "Run For Your Lives 4.0.8", "plugin": "run for your lives.esp", "script": "arth_rfyl_configmenu.pex", "decision": "both quests run, both debug switches are off"},
+    {"mod": "Shooting Stars SE 1.3", "plugin": "ShootingStars.esp", "script": "_starskyuiconfig.pex", "decision": "a star every 30 seconds, no notices"},
+    {"mod": "R.A.S.S. Rain Ash And Snow Shaders - Wet Frost Cold Dust 3.5.1", "plugin": "RASS - Visual Effects.esl", "script": "_rass_init_mcm.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "EVG Conditional Idles 1.51", "plugin": "EVGConditionalIdles.esp", "script": "EVGCI1p5_MCM.pex", "decision": "all idles on, NPC injured and exhausted idles off as the author ships them"},
+    {"mod": "EVG CLAMBER - Slope Animations 1.0", "plugin": "evgCLAMBER.esp", "script": "CLAMBER_MCMSCRIPT.pex", "decision": "every slope animation on, normal thresholds"},
+    {"mod": "Dynamic Crafting Animations 1.2.2", "plugin": "CraftingAnimations.esp", "script": "CA_MCMScript.pex", "decision": "every station animated; Enter is only read while crafting"},
+    {"mod": "CBBE 3BA", "plugin": "3BBB.esp", "script": "Mus3BAddonMCM.pex", "decision": "physics by gender, logging off; it keeps Numpad + and Numpad 9"},
+    {"mod": "Completionist - Skyrim Completion Tracker NG 5.0.0.4", "plugin": "Completionist.esp", "script": "Completionist_MCMScript.pex", "decision": "seeded profile (seed_files); no key is bound"},
+    {"mod": "Wearable Lanterns 4.0.3", "plugin": "Chesko_WearableLantern.esp", "script": "_wl_skyuiconfigpanelscript.pex", "decision": "automatic lantern with oil, hold Activate to toggle, no hotkey"},
+    {"mod": "Toggle Compass Hotkey 1.4", "plugin": "toggle compass hotkey.esp", "script": "hcommcmscript.pex", "decision": "its default hides the compass whenever Activate is tapped at nothing; use a key instead (K)", "globals": [{"master": "toggle compass hotkey.esp", "formid": "0x000801", "edid": "hcomDefToggleOnActivate", "value": 0.0, "reason": "tapping E must not hide the compass"}, {"master": "toggle compass hotkey.esp", "formid": "0x000802", "edid": "hcomDefToggleKey", "value": 37.0, "reason": "K; the default X is the multishot key of Archery Techniques"}]},
+    {"mod": "Immersive Armors 8.1", "plugin": "Hothtrooper44_ArmorCompilation.esp", "script": "ecks_iaconfigmenu.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "Lucien - Immersive Fully Voiced Male Follower 1.7.2", "plugin": "Lucien.esp", "script": "jr_lucienconfigmenu.pex", "decision": "name and combat style are the player's story choice, the rest is on"},
+    {"mod": "moreHUD Light Master - SE and AE 5.4.7.0", "plugin": "AHZmoreHUD.esp", "script": "ahzconfigmenu.pex", "decision": "everything on except the ingredient widget", "globals": [{"master": "AHZmoreHUD.esp", "formid": "0x0022ED", "edid": "AHZShowIngredientWidget", "value": 0.0, "reason": "Disable 4x '$UNKNOWN' ('不明') ingredient-effect spam next to flowers/herbs and QuickLoot chests while keeping books-read, known-enchantments, weight/value, and enemy stats."}]},
+    {"mod": "Viewable Faction Ranks 1.1.11", "plugin": "ViewableFactionRanks.esp", "script": "FactionRanksMCMBothDLC.pex", "decision": "read-only list, nothing to set"},
+    {"mod": "Quest Journal Search 1.5.0", "plugin": "QuestJournalSearch.esp", "script": "QJS_MCM.pex", "decision": "F3 search, pause and debug as shipped; F1-F4 are free of SkyUI groups and hotkey assignments for it"},
+    {"mod": "Configurable Commentary Rate Slider", "plugin": "ConfigureCommentaryRate.esl", "script": "_ConfigCommentaryRateScript.pex", "decision": "follower remarks every 10 to 20 (author's range)"},
+    {"mod": "Sneak Attack with spells", "plugin": "SneakSpells.esp", "script": "aaa_SS_MCM.pex", "decision": "sneak multiplier 1.0 with sound and cloak"},
+    {"mod": "Agent of mora - Immersive spell tome and scroll crafting", "plugin": "Agent of Mora - Major SpellPackage mods Compatibility.esp", "script": "aaaAoMMenu.pex", "decision": "1 dragon soul, 1 perk and 5 to 10 paper rolls per tome"},
+    {"mod": "TK Dodge SE 3.18", "plugin": "TKDodge.esp", "script": "aaaTKDodgeMCMScript.pex", "decision": "legacy script; TK Dodge RE replaces it, the plugin should be off"},
+    {"mod": "Tomes of power - Immersive magic scaling", "plugin": "TomesofPower.esp", "script": "aaaTOPMenu.pex", "decision": "multipliers 1.0; the optional study rules stay off"},
+    {"mod": "A Matter of Time - A HUD clock widget v3.0.0a4", "plugin": "AMatterOfTime.esp", "script": "amotmenuquestscript.pex", "decision": "values in mcm-presets.json AMatterOfTime"},
+    {"mod": "Immersive Interactions - Animated Actions 1.78", "plugin": "ImmersiveInteractions.esp", "script": "AR_MCMScript.pex", "decision": "all animations on, slow-time and soul effects off"},
+    {"mod": "Atlas Map Markers 3.0.4", "plugin": "atlas map markers.esp", "script": "atlasmcmscript.pex", "decision": "values in mcm-presets.json Atlas Map Markers"},
+    {"mod": "Completionist - Skyrim Completion Tracker NG 5.0.0.4", "plugin": "Completionist.esp", "script": "Completionist_MCMScript2.pex", "decision": "result pages, nothing to set"},
+    {"mod": "Completionist - Skyrim Completion Tracker NG 5.0.0.4", "plugin": "Completionist.esp", "script": "Completionist_MCMScript3.pex", "decision": "result pages, nothing to set"},
+    {"mod": "C.O.I.N. - Coins of Interesting Nature 3.5.3", "plugin": "C.O.I.N.esp", "script": "DES_CoinMenuScript.pex", "decision": "automatic exchange on at the author's rates, no messages"},
+    {"mod": "In-Game Equipment Editor SE", "plugin": "EquipmentStateCopy&Rename.esl", "script": "escMCM.pex", "decision": "Right Ctrl then Enter within half a second, aimed at a dropped item"},
+    {"mod": "EVG Conditional Idles 1.51", "plugin": "EVGConditionalIdles.esp", "script": "EVGCI_MCM.pex", "decision": "empty old menu"},
+    {"mod": "MCM Recorder 1.0.7", "plugin": "McmRecorder.esp", "script": "McmRecorderMCM.pex", "decision": "a tool; no recording has a key"},
+    {"mod": "Morning Fogs SSE 1.3.1", "plugin": "Morning Fogs SSE.esp", "script": "MorningFogsMenu.pex", "decision": "fog between 4 and 7 in the morning"},
+    {"mod": "Afterlife - Resurrected 2.0.1 1.7.99+", "plugin": "Afterlife.esp", "script": "po3_ALMCMScript.pex", "decision": "unique NPCs only, 128 souls each"},
+    {"mod": "QuickLoot IE 4.1.3", "plugin": "QuickLootIE.esp", "script": "QuickLootIEMCM.pex", "decision": "author's defaults in the seeded DefaultConfig.json (seed_files)"},
+    {"mod": "Quest Journal Limit Bug Fixer 0.2.1", "plugin": "Quest Journal Limit Bug Fixer.esp", "script": "RefreshQuestLogScript.pex", "decision": "opening the page is the whole function"},
+    {"mod": "Reading Is Good", "plugin": "ReadingIsGood.esp", "script": "RIG_InfoMenu.pex", "decision": "notice and sound on, see defaults_ok"},
+    {"mod": "DynDOLOD Resources SE", "plugin": "DynDOLOD.esp", "script": "SHESON_DynDOLOD_MCM.pex", "decision": "DynDOLOD writes its own values with each LOD build"},
+    {"mod": "SmoothCam", "plugin": "SmoothCam.esl", "script": "SmoothCamMCM.pex", "decision": "camera values live in SmoothCam.json; no key is bound"},
+    {"mod": "SkyUI", "plugin": "SkyUI_SE.esp", "script": "SKI_ConfigMenu.pex", "decision": "values in mcm-presets.json SkyUI_SE"},
+    {"mod": "MCM Helper 1.6.3", "plugin": "", "script": "MCM_ConfigBase.pex", "decision": "base class of other menus"},
+    {"mod": "SkyUI", "plugin": "", "script": "SKI_ConfigBase.pex", "decision": "base class of other menus"},
+    {"mod": "Campfire - Script Optimization", "plugin": "", "script": "_Camp_SkyUIConfigPanelScript.pex", "decision": "Campfire is not installed, no plugin uses it"},
+    {"mod": "Campfire - Script Optimization", "plugin": "", "script": "ddUnequipMCMScript.pex", "decision": "Campfire is not installed, no plugin uses it"},
+    {"mod": "Immersive Horses Script Fixes", "plugin": "", "script": "ihoConfigMenuScript.pex", "decision": "Immersive Horses is not installed, no plugin uses it"},
+    {"mod": "Denji - Custom Skills Menu for CSF v3", "plugin": "", "script": "metaSkillMenuMCM.pex", "decision": "no active plugin attaches it"},
+    {"mod": "Sofia follower bsa patch", "plugin": "", "script": "SofiaMCMscript.pex", "decision": "Sofia is not installed, no plugin uses it"},
+    {"mod": "XP32 Maximum Skeleton Special Extended - XPMSSE", "plugin": "", "script": "XPMSEMCM.pex", "decision": "its plugin is off, the skeleton needs no menu"}
+  ],
+  "tier_a_skse_configs": [
+    {"path": "SKSE/Plugins/EngineFixes.toml", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Fixes gate check)"},
+    {"path": "SKSE/Plugins/SSEDisplayTweaks.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/CommunityShaders/SettingsUser.json", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Advanced.Compiler Threads, Menu.FirstTimeSetupCompleted, General.Language)"},
+    {"path": "SKSE/Plugins/OpenAnimationReplacer.ini", "managed_by": "modops_stability.tune (UI.bShowWelcomeBanner) + modops_mcm.apply_runtime_settings (General.uAnimationLimit, General.uParsingWorkerCount, Experimental.bIncreaseAnimationLimit, Experimental.bDisablePreloading, Filtering.bFilterOutDuplicateAnimations)"},
+    {"path": "SKSE/Plugins/CrashLogger.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/po3_Tweaks.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/PapyrusTweaks.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ActorLimitFix.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/BugFixesSSE.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ScrambledBugs.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/Precision/Precision_base.toml", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/TrueDirectionalMovement/TrueDirectionalMovement_base.toml", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/TrueHUD/TrueHUD_base.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ImmersiveEquipmentDisplays.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/QuickLootIE.json", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/AnimationMotionRevolution.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/CBPCSystem.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/GrassControl.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/GrassCacheHelperNG.ini", "managed_by": "audit_only", "note": "UseCGID=1 matches the FasterNGIO .cgid cache; AutoGrassDistanceSettings is ignored while GrassControl.ini Extend-grass-distance=true"},
+    {"path": "SKSE/Plugins/tk-dodge.toml", "managed_by": "audit_only", "note": "TK_Dodge_RE.dll 3.3.0 reads tk-dodge.toml, then tk-dodge_custom.toml, which seed_files writes with uDodgeKey=34 (G)"},
+    {"path": "SKSE/Plugins/Fuz Ro D'oh.ini", "managed_by": "audit_only", "note": "WordsPerSecondSilence=2 x WideCharacterPerWord=3: silent CHT lines hold about 6 characters per second"}
+  ]
+}

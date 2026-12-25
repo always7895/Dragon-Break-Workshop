@@ -1,0 +1,30 @@
+{
+  "_notes": {
+    "about": "Copy to config/local-settings.json only to override a default. Every key is optional; a missing key uses the derivation noted here. JSON has no comments, so these notes are data that every reader ignores.",
+    "mo2_root": "Absolute path. Default: <toolkit folder>\\MO2, the portable MO2 that Start (bootstrap) installs.",
+    "game_root": "Absolute path of the Skyrim Special Edition folder. Default: found in the Steam library folders by Start, which then records it here.",
+    "game_data": "Alternative to game_root: <game folder>\\Data.",
+    "backup_dir": "Absolute path. Default: <toolkit folder>\\Backups after Start; otherwise <parent of mo2_root>\\ModOps-Backups.",
+    "tools_dir": "Absolute path. Default: <parent of mo2_root>\\ModOps-Tools.",
+    "downloads_dir": "Absolute path. Default: <mo2_root>\\downloads.",
+    "download_cache_dir": "Absolute path, or \"off\". Default: <drive of mo2_root>\\DBW-Cache when that drive is not the Windows system drive; otherwise no cache.",
+    "ini_dir": "Absolute path. Default: <Documents>\\My Games\\Skyrim Special Edition.",
+    "runner_dir": "Run-log folder that lean trims. Default: service.queue when set; otherwise the launcher default queue for the default mo2_root only.",
+    "studio_root": "Folder holding the System One `studio` package for the optional live advisor. Default: none (the package must be importable).",
+    "service_autostart": "true (default) or false: start with Windows, then install and test by itself.",
+    "service.queue": "Absolute path of the verification service request folder. Default: %LOCALAPPDATA%\\DragonBreak\\runner.",
+    "service.worktree": "Absolute path of the toolkit the service runs go from. Default: the folder DragonBreak.exe runs from.",
+    "models": "Optional. AI programs and local servers are found by themselves; see docs/MODELS.md. These keys are for special cases.",
+    "models.first": "The backend that `models --use-backend` prefers, such as codex-cli.",
+    "models.paid_calls_per_day": "How many calls a day may go to a paid model inside a harness that holds your key. Default 20; 0 switches paid models off.",
+    "models.providers": "More model servers on this PC: [{\"id\": \"mine\", \"protocol\": \"openai\" or \"ollama\", \"base_url\": \"http://127.0.0.1:9000/v1\", \"models\": [\"name\"]}].",
+    "tune": "Optional display tuning overrides persisted by `tune --fps/--vrr`: {\"fps\": <int|\"auto\">, \"vrr\": \"on\"|\"off\"|\"unknown\"|\"auto\"}.",
+    "models.harnesses": "Custom read-only CLI harnesses. Each argv must carry a documented no-tools flag (--no-tools, --tools= or --sandbox read-only); shells and permission-skipping flags are refused. Counts as paid unless it says \"paid\": false.",
+    "models.executables": "Absolute paths for CLIs not on PATH, keyed by backend: claude-cli, agy, omp, codex-cli or harness:<name>.",
+    "models.jobs": "Per-job backend order for translate, screen, triage, choice and vision, such as [{\"backend\": \"provider:ollama\", \"model\": \"qwen2.5:14b\"}]. A missing job uses the built-in order."
+  },
+  "service": {
+    "profile": "ModOps-Main",
+    "wait_seconds": 900
+  }
+}
