@@ -51,8 +51,12 @@
  "values": {
   "[npc]'s [ashpile]": "[npc]的[ashpile]",
   "\" \\((Persuade)\\)$\"": "\" [\\(（](Persuade|說服)[\\)）]$\"",
-  "\" \\((Intimidate)\\)$\"": "\" [\\(（](Intimidate|威脅)[\\)）]$\"",
-  "\" \\((\\d+ gold)\\)$\"": "\" [\\(（](\\d+\\s*(?:gold|金幣))[\\)）]$\""
+  "\" \\((Intimidate)\\)$\"": "\" [\\(（](Intimidate|威脅|威嚇)[\\)）]$\"",
+  "\" \\((\\d+ gold)\\)$\"": "\" [\\(（](\\d+\\s*(?:gold|金幣))[\\)）]$\"",
+  "\"Gamma 2.2\"": "\"伽瑪 2.2\"",
+  "\"Reflex 2\"": "\"Reflex 2 低延遲\"",
+  "\"Skyrim：%.2f GiB\"": "\"天際：%.2f GiB\"",
+  "\"MFG：%s\"": "\"多影格生成：%s\""
  },
  "files": {
   "skse/plugins/compareequipmentng_translation.ini": "^(?!(?:notapplicable|.*wrapper.*)$)[^;#=]+$",
@@ -76,7 +80,6 @@
   "skse/plugins/po3_simpleactivateskse.ini": "^sCustomLockedTag$",
   "skse/plugins/heliosphansettings.json": "^notification$",
   "skse/plugins/predictablepersuasion.ini": "(?-i:^s(?:Persuade|Intimidate|Bribe)(?:TopicFormat|TagPlaceholder|TagRegex)$|^s(?:Success|Failure|NoCheck)Text$)",
-  "skse/plugins/prismauisettingsmenu/*.json": "^(?:modName|tab|label|description|title|what|when|where|example)$",
-  "skse/plugins/craftingcategories/*.json": "^(?:section|label)$"
+  "skse/plugins/prismauisettingsmenu/*.json": "^(?:modName|tab|label|description|title|what|when|where|example)$"
  }
 }

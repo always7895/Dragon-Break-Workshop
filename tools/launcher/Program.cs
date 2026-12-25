@@ -247,7 +247,7 @@ namespace DragonBreak { internal static class Program {
                 using (var bitmap = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(bitmap, inside); double[] shown = Light(bitmap), picture = Light(form.Scene.Picture);
                     foreach (Word w in form.Words) {
                         Check(inside.Contains(w.Bounds) && w.AccessibleRole != AccessibleRole.Default, at + "outside or without a role: " + w.AccessibleName); Check(w.AccessibleName.Length > 0 || w.Place.Height < 5 || w.TabStop == false, at + "no name");
-                        foreach (Word o in form.Words) if (o != w && o.Place.X >= 640 && w.Place.X >= 640) { Rectangle both = Rectangle.Intersect(o.Bounds, w.Bounds); Check(both.Width < 3 || both.Height < 12, at + w.AccessibleName + " covers " + o.AccessibleName); }
+                        foreach (Word o in form.Words) if (o != w && ((o.Place.X >= 640 && w.Place.X >= 640) || (o.Place.Y >= 680 && w.Place.Y >= 680))) { Rectangle both = Rectangle.Intersect(o.Bounds, w.Bounds); Check(both.Width < 3 || both.Height < 12, at + w.AccessibleName + " covers " + o.AccessibleName); }
                         if (w.AccessibleName.Length > 0 && w.AccessibleName != "…") Contrast(shown, picture, form.Width, w, at); } }
                 Check(form.Fits && form.FootFits, at + "too much text: " + form.Ring.Sentence); Check(form.ActiveControl != null, at + "no focus"); }
                 PreviewCapture.Pose(form, samples[0]); using (var bitmap = new Bitmap(form.Width, form.Height)) using (Graphics g = Print.Prepare(Graphics.FromImage(bitmap))) foreach (PreviewCapture.Shot shot in rest) {

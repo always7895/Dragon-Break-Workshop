@@ -163,8 +163,8 @@ def due(ctx, *, count=True):
         if missing and re.search(r"(?i)nexus|下載", error):
             with contextlib.suppress(Exception):
                 if (pg := Path(ctx.downloads) / "modops-nexus-click.html").is_file() and f'lang="{words(ctx)["page"]["html"]}"' not in pg.read_text(encoding="utf-8", errors="ignore")[:256]:
-                    import modops_owner_click as oc
-                    oc.write_page_with_state(ctx, oc.pending_nexus_click_entries(pg))
+                    import modops_add as ma, modops_owner_click as oc
+                    oc.write_page_with_state(ctx, ma.pending_nexus_click_entries(pg))
             return say("WAIT", "NEXUS_DOWNLOADS", len(missing))
         has_zh = bool(re.search("[一-鿿]", error))
         cause = error if (has_zh if words(ctx) is TEXT else bool(error and not has_zh and "\n" not in error)) else next((r["zh"] for r in result["checks"] if not r["ok"]), why)

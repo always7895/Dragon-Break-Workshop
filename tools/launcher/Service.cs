@@ -300,18 +300,20 @@ namespace DragonBreak {
         internal static string Go(LauncherSettings s) { return "go --profile " + PythonRun.Quote(s.Service.Profile) + (s.Mods > 0 ? " --size " + s.Mods : ""); }
         private string InQueue(string name) { return Path.Combine(options.Queue, name); }
         internal void Configure(LauncherSettings chosen, bool service) {
-            Release();
+            bool keepLock = Running && queueLock != null && (service || chosen.ServiceAutostart) && options.Queue == chosen.Service.Queue;
+            if (!keepLock) Release();
             settings = chosen; options = settings.Service;
             if (Said.Reason.StartsWith("DBW_", StringComparison.Ordinal)) Said = new Report("", "");
             if (settings.Problem != null) { Said = Own("DBW_SETTINGS", "dbwSettings"); return; }
             Recall();
             if (!service && !settings.ServiceAutostart) return;
+            if (keepLock) { enabled = true; return; }
             try {
                 Directory.CreateDirectory(options.Queue);
                 queueLock = new FileStream(InQueue("service.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 Append("[runner] started " + DateTime.Now + (CleanStart.IsElevated() ? ", elevated" : ", standard user") +
                        (CleanStart.JobBlocksMo2() ? ", in a job that blocks MO2 breakaway" : ""));
-                Recover();
+                if (!Running) Recover();
                 enabled = true;
             } catch (Exception ex) {
                 Release();
@@ -538,12 +540,12 @@ namespace DragonBreak {
             if (leaving) { if (!runner.Current.Stopped) runner.Stop(); return; }
             runner.Tick(); StayAwake();
             if (window != null) window.Sync(false);
-            string lang = Language; RefreshTray(lang);
+            string lang = Language; string tip = RefreshTray(lang);
             Report said = runner.Said; ToolRun run = runner.Current;
             if (runner.Running) { // every finished run is news again; a run that needs the owner says so once
                 string wait = !run.Stages.Asks ? "" : run.Stages.Missing > 0 ? "clicks" : run.Stages.Told(lang); told = toldReason = ""; toldLang = lang;
                 if (wait != waiting) { waiting = wait; since = DateTime.UtcNow; }
-                else if (wait.Length > 0 && since != DateTime.MaxValue && DateTime.UtcNow - since > TimeSpan.FromSeconds(20)) { since = DateTime.MaxValue; if (window == null || !window.ContainsFocus) tray.ShowBalloonTip(10000, L.Get("name", lang), tray.Text, ToolTipIcon.Info); }
+                else if (wait.Length > 0 && since != DateTime.MaxValue && DateTime.UtcNow - since > TimeSpan.FromSeconds(20)) { since = DateTime.MaxValue; if (window == null || !window.ContainsFocus) tray.ShowBalloonTip(10000, L.Get("name", lang), tip, ToolTipIcon.Info); }
                 return; }
             if (run != null && run.At > said.At) return; // not asked again yet
             if (said.Reason == "READY" && !linked) { linked = true; try { Mo2Link.Put(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, Mo2Link.Link, LauncherSettings.UserFile); } catch (Exception ex) { Console.Error.WriteLine("Desktop shortcut: " + ex.Message); } }
@@ -557,10 +559,11 @@ namespace DragonBreak {
             DateTime now = File.GetLastWriteTimeUtc(Application.ExecutablePath);
             return File.Exists(Application.ExecutablePath) && now != build && DateTime.UtcNow - now > TimeSpan.FromSeconds(10);
         }
-        private void RefreshTray(string lang) {
+        private string RefreshTray(string lang) {
             string text = Ring.Of(runner.Current, runner.Said, window != null && !window.IsDisposed ? window.Facts : new Facts { Installed = true }, lang).Sentence;
             tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // NotifyIcon's limit
             tray.ContextMenuStrip.Items[0].Text = L.Get("open", lang); tray.ContextMenuStrip.Items[1].Text = L.Get("exit", lang);
+            return text;
         }
         private void OpenWindow() {
             if (window == null) {

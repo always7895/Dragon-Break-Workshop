@@ -665,7 +665,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             nl = "\r\n" if "\r\n" in cs_text else "\n"
             outputs[cs] = cs_bom + (json.dumps(cs_data, indent=1, ensure_ascii=False).replace("\n", nl) + (nl if cs_text.endswith(("\n", "\r")) else "")).encode(cs_encoding)
         files.append({"path": str(cs), "settings": cs_entries, "changed": cs in outputs})
-    result = {"schema": "modops.tune.v2", "hardware": hardware, "policy": {"vrr": vrr_value, "vrr_source": vrr_source, "fps_override": int(fps) if fps is not None else None}, "frame_generation": fg, "framerate_limit": frame_limit, "files": files, "changes": changes, "notes": notes, "dry_run": dry_run, "snapshot": None}
+    result = {"schema": "modops.tune.v2", "hardware": hardware, "policy": {"vrr": vrr_value, "vrr_source": vrr_source, "fps_override": int(fps) if fps is not None else None}, "frame_generation": fg, "trp": bool(trp), "framerate_limit": frame_limit, "files": files, "changes": changes, "notes": notes, "dry_run": dry_run, "snapshot": None}
     if dry_run: return result
     if not measured and (why := c1_stale(ctx)):
         notes.append("C1 measurement is stale: " + why)

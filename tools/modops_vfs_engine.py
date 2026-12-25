@@ -1930,7 +1930,7 @@ def ensure_fonts(ctx, snapshot, write_json):
 MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}
 MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
 def build_reference_index(ctx, candidates, *, progress_every=5000):
-    keys = {name.casefold(): {"ascii": name.encode("utf-8").lower(), "wide": name.encode("utf-16le").lower(), "provider": str(r.get("mod") or "")} for r in candidates if (name := str(r.get("plugin", ""))).lower().endswith(".esp")}
+    keys = {name.casefold(): {"ascii": name.casefold().encode("utf-8"), "wide": name.casefold().encode("utf-16le"), "provider": str(r.get("mod") or "")} for r in candidates if (name := str(r.get("plugin", ""))).lower().endswith(".esp")}
     hits, symlinks, path_hits, archive_blocks, unreadable_blocks = {k: None for k in keys}, [], [], [], []
     count_files = count_archives = 0
     owners = _attempt(lambda: ordered_mods(ctx.profile_dir), [], (OSError, ValueError))

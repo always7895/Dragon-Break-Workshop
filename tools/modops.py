@@ -3797,7 +3797,12 @@ def go_cht_fill(ctx, lstring=True):
 SP_NAMES_MOD = "ModOps - CHT SkyPatcher Name Preserve"
 def go_skypatcher_names(ctx):
     if ctx.dry: return None
-    rows = __import__("modops_translate").strip_skypatcher_english_names(ctx.mo2 / "mods", enabled_mods(ctx.profile_dir)[::-1], ctx.mo2 / "mods" / SP_NAMES_MOD)
+    tr = __import__("modops_translate")
+    base = tr.load_dictionary(tr.ROOT / "config/cht-dictionary.json")
+    learned = p if (p := ctx.profile_dir / "modops-translate-dictionary.json").is_file() else None
+    merged = {**base, **(tr.load_dictionary(learned) if learned else {})}
+    usable = tr.usable_dictionary(merged)[0] if merged else None
+    rows = tr.strip_skypatcher_english_names(ctx.mo2 / "mods", enabled_mods(ctx.profile_dir)[::-1], ctx.mo2 / "mods" / SP_NAMES_MOD, dictionary=usable)
     old = _lines(ml) if (ml := ctx.profile_dir / "modlist.txt").is_file() else []
     new = [l for l in old if l[1:].strip().casefold() != SP_NAMES_MOD.casefold()]
     new[(h := next((i for i, l in enumerate(new) if not l.startswith("#")), len(new))):h] = ["+" + SP_NAMES_MOD] if rows else []
@@ -5120,7 +5125,7 @@ def _update_committer(ctx, updated, snap, ready, done):
 def run_update(args):
     require_pinned_rules((ctx := Context(args)))
     entries = read_catalogue(ctx)
-    lean_rep = modops_lean.run(ctx, entries=entries)
+    lean_rep = modops_lean.run(ctx, dry=not args.apply, entries=entries)
     if isinstance(lean_rep, dict) and any(r.get("rule") == "shadowed_mod" for r in lean_rep.get("removed") or ()): entries = read_catalogue(ctx)
     go_texture_tier(ctx, entries)
     import modops_size as size, modops_sources
@@ -5795,9 +5800,8 @@ def _skip_hostlock(argv):  # read-only calls never wait
     cmd, flags = "".join(argv[1:2]), {a.partition("=")[0] for a in argv[1:] if a.startswith("-")}
     ro = (cmd in ("due", "doctor", "models", "sort", "preflight", "baseline") or (cmd == "add" and "--accept" not in flags)
           or (cmd == "plan" and "--sizes-json" in flags) or (cmd == "plugin-light" and "--write" not in flags)
-          or (cmd in ("conflicts", "capacity", "compat", "skse-scan") and "--fix" not in flags)
-          or (cmd == "update" and "--apply" not in flags) or (cmd == "grass" and "--execute" not in flags)
-          or (cmd == "translate" and "--export-queue" in flags) or (cmd == "tune" and bool(flags & {"--dry-run", "--readback"}) and "--c1" not in flags)
+          or (cmd in ("capacity", "skse-scan") and "--fix" not in flags)
+          or (cmd == "translate" and "--export-queue" in flags) or (cmd == "tune" and "--dry-run" in flags and not (flags & {"--c1", "--readback"}))
           or (cmd in ("go", "grow", "requirements") and "--dry-run" in flags) or (cmd == "optimize" and ({"--os-only", "--no-elevate", "--result-file"} <= flags or "--audit" in flags)))
     return bool(flags & {"-h", "--help"} or ro)
 if __name__ == "__main__":
