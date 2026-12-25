@@ -21,8 +21,10 @@ def cpu_isa():
     """Highest supported x86 SIMD level for physics DLL selection (Faster HDT-SMP): avx512, avx2, avx, or none."""
     try:
         fn = _api("kernel32", "IsProcessorFeaturePresent", w.BOOL, w.DWORD)
-        for name, feat in (("avx512", 41), ("avx2", 40), ("avx", 39)):
-            if fn(feat): return name
+        xstate = _api("kernel32", "GetEnabledXStateFeatures", ctypes.c_uint64)() if hasattr(ctypes.windll.kernel32, "GetEnabledXStateFeatures") else 0xE7
+        if (xstate & 0xE0) == 0xE0 and fn(41): return "avx512"
+        if (xstate & 0x4) == 0x4 and fn(40): return "avx2"
+        if (xstate & 0x4) == 0x4 and fn(39): return "avx"
         return "none"
     except (OSError, AttributeError): return "avx"
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
@@ -217,6 +219,26 @@ def _ccd(*, sizes=None, query=None, info=None):
             out[key] = (round(p.hz_num / p.hz_den) if p.hz_den else 0, white, pw, ph)
     return out
 def probe_dxgi_adapters(*, backend=None): return list((backend or DxgiDisplayBackend()).enum_high_perf_adapters())
+def pdh_dedicated_vram_bytes(luid=None):
+    """Adapter-wide dedicated VRAM bytes via Win32 PDH (works across NVIDIA, AMD, and Intel regardless of process)."""
+    if os.name != "nt": return None
+    try:
+        pdh, q, c = ctypes.WinDLL("pdh"), w.HANDLE(), w.HANDLE()
+        class _V(ctypes.Structure): _fields_ = [("status", w.DWORD), ("pad", w.DWORD), ("val", ctypes.c_longlong)]
+        class _I(ctypes.Structure): _fields_ = [("name", w.LPCWSTR), ("v", _V)]
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(q)) != 0: return None
+        try:
+            if pdh.PdhAddEnglishCounterW(q, r"\GPU Adapter Memory(*)\Dedicated Usage", 0, ctypes.byref(c)) != 0 or pdh.PdhCollectQueryData(q) != 0: return None
+            sz, cnt = w.DWORD(0), w.DWORD(0)
+            pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(sz), ctypes.byref(cnt), None)
+            if not sz.value or not cnt.value: return None
+            buf = (ctypes.c_byte * sz.value)()
+            if pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(sz), ctypes.byref(cnt), buf) != 0: return None
+            tag = f"luid_0x{luid[0] & 0xFFFFFFFF:08x}_0x{luid[1] & 0xFFFFFFFF:08x}_phys_" if luid else ""
+            vals = [it.v.val for it in (_I * cnt.value).from_buffer(buf) if it.v.status == 0 and (not tag or tag in (it.name or "").lower())]
+            return sum(vals) if tag and vals else (max(vals) if vals else None)
+        finally: pdh.PdhCloseQuery(q)
+    except (OSError, AttributeError, ValueError): return None
 def query_dxgi_vram_usage(*, backend=None):
     if os.name != "nt" and backend is None: return None
     best = None
@@ -224,7 +246,10 @@ def query_dxgi_vram_usage(*, backend=None):
         for _, ad in (backend or DxgiDisplayBackend())._adapters():
             d, info = ADAPTER_DESC3(), (ctypes.c_uint64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
             if _com(ad, 18, ctypes.POINTER(ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0 or d.vendor == SOFTWARE_VENDOR or d.flags & FLAG3_SOFTWARE: continue
-            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]): best = (d.vram, max(0, info[0] - info[1]), max(d.vram, info[0]))
+            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]):
+                used = pdh_dedicated_vram_bytes([d.luid.high, d.luid.low])
+                free = max(0, d.vram - used) if used is not None else max(0, info[0] - info[1])
+                best = (d.vram, free, max(d.vram, info[0]))
     except (OSError, ValueError, HardwareError): return None
     return best and best[1:]
 def has_rt_cores(a):

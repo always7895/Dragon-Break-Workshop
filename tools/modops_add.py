@@ -430,7 +430,11 @@ def find_source(ctx, text, search):
     import modops
     text = str(text).strip().strip('"')
     if re.match(r"(?i)[a-z]:[\\/]|\\\\|file:", text):
-        path = Path(urllib.parse.unquote(re.sub(r"(?i)^file:/*", "", text)))
+        if text.lower().startswith("file:"):
+            u = urllib.parse.urlsplit(text)
+            raw_p = urllib.parse.unquote(u.path)
+            path = Path(f"//{u.netloc}{raw_p}") if u.netloc else Path(raw_p.lstrip("/") if re.match(r"^/[a-zA-Z]:", raw_p) else raw_p)
+        else: path = Path(text)
         if not path.is_file() or path.suffix.lower() not in ARCHIVES: raise Verdict("no", SAY["missing"])
         try: hit = next(iter(modops.nexus_hash_batch([d := hash_file(path, "md5")])[d]), None)
         except modops.ModopsError: raise Verdict("busy", reason("Nexus metadata")) from None

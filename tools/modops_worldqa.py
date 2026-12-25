@@ -2045,34 +2045,46 @@ class ModIndex:
         self.ctx, self._files = ctx, {}
         self.order = ["overwrite", *(n for n, enabled in profile_mods(ctx.profile_dir) if enabled)]
     def _listing(self, folder, suffixes): return _try_or(lambda: {p.name.casefold() for p in Path(folder).iterdir() if p.is_file() and p.name.casefold().endswith(suffixes)}, set())
-    def winner(self, filename):
-        key = filename.casefold()
+    def winner(self, filename, *, base=False):
+        key, hits = filename.casefold(), []
         for mod in self.order:
             if mod not in self._files:
                 folder = Path(self.ctx.mo2) / ("overwrite" if mod == "overwrite" else Path("mods") / mod)
                 self._files[mod] = (self._listing(folder / "SKSE" / "Plugins", (".dll",)), self._listing(folder, (".esp", ".esm", ".esl", ".exe")))
             dlls, root = self._files[mod]
-            if key in (dlls if key.endswith(".dll") else root): return mod
-        return None
+            if key in (dlls if key.endswith(".dll") else root):
+                if not base: return mod
+                hits.append(mod)
+        if not hits: return None
+        real = [m for m in hits if not _SKIP_CRASH_OWNERS.match(m) and not re.search(r"\b(?:cht|traditional chinese)\b", m, re.I)]
+        return real[-1] if real else next((m for m in hits if not _SKIP_CRASH_OWNERS.match(m)), None)
     def asset_winner(self, rel):
-        norm = rel.replace("\\", "/").lstrip("/")
-        if norm.lower().endswith(".nif") and not norm.lower().startswith("meshes/"): norm = "meshes/" + norm
-        elif norm.lower().endswith(".dds") and not norm.lower().startswith("textures/"): norm = "textures/" + norm
+        norm = re.sub(r"(?i)^(?:[a-z]:)?.*?/data/", "", rel.replace("\\", "/")).lstrip("/")
+        if norm.lower().startswith("data/"): norm = norm[5:]
+        low = norm.lower()
+        if low.endswith((".nif", ".hkx")) and not low.startswith("meshes/"): norm = "meshes/" + norm
+        elif low.endswith(".dds") and not low.startswith("textures/"): norm = "textures/" + norm
+        if ":" in norm or ".." in norm.split("/") or norm.casefold() in _CORE_CRASH_ASSETS: return None
         for mod in self.order:
-            folder = Path(self.ctx.mo2) / ("overwrite" if mod == "overwrite" else Path("mods") / mod)
-            if (folder / norm).is_file(): return mod
+            if _SKIP_CRASH_OWNERS.match(mod): continue
+            folder = (Path(self.ctx.mo2) / "mods" / mod).resolve()
+            cand = (folder / norm).resolve()
+            if cand.is_relative_to(folder) and cand.is_file(): return mod
         return None
-_CORE_HOOK_DLLS, _CRASH_ASSET_RE = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll")), re.compile(r"[\"'`]([^\"'`\r\n]+\.(?:nif|dds|hkx))[\"'`]", re.I)
+_SKIP_CRASH_OWNERS = re.compile(r"^(?:overwrite|modops - |(?:pgpatcher|bodyslide|pandora|easynpc|dyndolod|texgen|xlodgen).*output)", re.I)
+_CORE_CRASH_ASSETS = frozenset(("meshes/actors/character/character assets/skeleton.nif", "meshes/actors/character/character assets female/skeleton_female.nif", "meshes/actors/character/behaviors/0_master.hkx", "meshes/actors/character/characters/defaultmale.hkx", "meshes/actors/character/characters female/defaultfemale.hkx"))
+_CORE_HOOK_DLLS, _CRASH_ASSET_RE = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll")), re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.(?:nif|dds|hkx))\1", re.I)
 def map_crash_to_mods(ctx, text):
+    import modops_loggates as lg
     parsed, index = parse_crash_log(text), ModIndex(ctx)
-    modules, plugins = {d: index.winner(d) for d in parsed["stack_modules"]}, {p: index.winner(p) for p in parsed["plugins"]}
+    modules, plugins = {d: index.winner(d) for d in parsed["stack_modules"]}, {p: index.winner(p, base=True) for p in parsed["plugins"]}
     is_hook = lambda d: d.casefold() in _CORE_HOOK_DLLS
     fault = re.search(r"(?m)^Unhandled exception\b.* at 0x[0-9A-Fa-f]+ ([^+\r\n]+\.dll)\+", text)  # the log can end before its call stack; the failing instruction itself still names its DLL
     if fault and not is_hook(fault[1].strip()) and (mod := index.winner(fault[1].strip())): return {"probable_mod": mod, "via": f"fault:{fault[1].strip()}", "stack_source": "P", "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
     probable, via, source = next(((m, f"dll:{d}", parsed["stack_sources"][d]) for d, m in modules.items() if m and not is_hook(d)), (None, None, None))
-    if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"]) and not str(plugins[e["plugin"]]).startswith("ModOps - CHT Fill")), (None, None))
-    if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m and not str(m).startswith("ModOps - CHT Fill")), (None, None))
-    if probable is None: probable, via = next(((m, f"asset:{a}") for a in dict.fromkeys(_CRASH_ASSET_RE.findall(text)) if (m := index.asset_winner(a)) and not str(m).startswith("ModOps - CHT Fill")), (None, None))
+    if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"])), (None, None))
+    if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m), (None, None))
+    if probable is None: probable, via = next(((m, f"asset:{a}") for _, a in dict.fromkeys(_CRASH_ASSET_RE.findall(lg._crash_focus(text))) if (m := index.asset_winner(a))), (None, None))
     return {"probable_mod": probable, "via": via, "stack_source": source, "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
 def crash_mod_report(ctx, crash): return crash if not crash or "mapping" in crash else _try_or(lambda: dict(crash, mapping=map_crash_to_mods(ctx, Path(crash["log"]).read_text(encoding="utf-8", errors="replace"))), None, (OSError, ValueError), lambda exc: dict(crash, mapping={"error": str(exc), "probable_mod": None}))
 _PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")

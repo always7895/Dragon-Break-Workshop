@@ -110,7 +110,7 @@ def plan(receipt, install):
         s["weather"] = names[(i + turn) % len(names)] if spin and s.get("out") and s.get("sky", True) else None
         s.setdefault("hour", CFG["hours"][(i + turn) % 4] if spin else 12)
     return places + rest
-def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, stability, clock=time.monotonic, vram=cq.nvidia_smi_used_mib, mark=lambda _event: None, **_):
+def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, stability, clock=time.monotonic, vram=cq.gpu_vram_used_mib, mark=lambda _event: None, **_):
     """Visit every stop, then walk the same places again until the run is long enough to show a leak. True = the game stopped."""
     start, first_tick, laps, rows = clock(), stability._last_input_tick(), tour.setdefault("laps", []), tour["rows"]
     owner_is_back = lambda: stability._last_input_tick() not in (first_tick, getattr(sender, "_last_injected_tick", None))
@@ -224,6 +224,9 @@ def attribute(row, defect, install, stop=None):
     return [m for m, _ in Counter(m for m in votes if m and m != "<game>").most_common(3)]
 def _homes(ctx, tool):
     at = rules.RULES[tool]["receipt"]
+    if "mod" not in at and at["file"] == rules.MARKS:
+        p = Path(ctx.profile_dir) / at["file"]
+        return [(p, read_json_or(p, {}) or {}, at["field"])] if p.is_file() else []
     roots = [Path(ctx.mo2) / "mods" / m for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [Path(ctx.profile_dir)]
     return [(r / at["file"], data, at["field"]) for r in roots if (data := read_json_or(r / at["file"], {}))]
 def stale(ctx, tool):

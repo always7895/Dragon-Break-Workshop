@@ -298,41 +298,63 @@ class PropertyW22Invariants(unittest.TestCase):
             self.assertEqual(("3", "true", "true", "0", "true", "false", "true", "true"), tuple(got_ref[k] for k in (("Settings", "UpscaleType"), ("SourceDLSSG", "NeuralRenderingEnabled"), ("SourceDLSSG", "NRBeforeUpscaling"), ("SourceDLSSG", "NRModelRate"), ("SourceDLSSG", "UIRecomposition"), ("Performance", "EnableGPUTimings"), ("Performance", "DirectDLSSOutput"), ("Performance", "DirectRCASOutput"))))
             r_q = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "ultra-gi", "cs": {"Upscaling": {"qualityMode": 1, "frameGenerationMode": 1}}, "cs2": {}})
             got_q = {(s["section"], s["key"]): s["new"] for f in r_q["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
-            self.assertEqual(("0", "2"), (got_q[("Settings", "UpscaleType")], got_q[("Settings", "QualityLevel")]))
+            self.assertEqual(("3", "2"), (got_q[("Settings", "UpscaleType")], got_q[("Settings", "QualityLevel")]))  # CS active: no double-upscaling!
+            # Standalone TRP without CS maps qualityMode -> UpscaleType=0, QualityLevel=2
+            (ctx.mo2 / "mods/Base/SKSE/Plugins/CommunityShaders/SettingsUser.json").unlink()
+            r_no_cs = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "ultra-gi", "cs": {"Upscaling": {"qualityMode": 1, "frameGenerationMode": 1}}, "cs2": {}})
+            got_ncs = {(s["section"], s["key"]): s["new"] for f in r_no_cs["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
+            self.assertEqual(("0", "2"), (got_ncs[("Settings", "UpscaleType")], got_ncs[("Settings", "QualityLevel")]))
         # 2. gate_trp live log verification (PASS w/ DLSS 5 NR + DLSS-G, FAIL on error, UNVERIFIED on missing init)
         ok_log = "[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [I] TheosRenderPipeline loaded\n[06:37:05.539] [1] [I] [SourceDLSSG NR] frame=10 active=true evaluations=10\n[06:37:05.540] [1] [I] runtime DLSS-G state status=0 actuallyPresented=2\n"
         g_ok = lg.gate_trp(ok_log)
         self.assertEqual(("PASS", True, True), (g_ok["status"], g_ok["nr_active"], g_ok["dlssg_active"]))
         self.assertEqual("FAIL", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [E] DLSS NR init failed\n")["status"])
         self.assertEqual("UNVERIFIED", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [I] startup\n")["status"])
-        # 3. SPEL record conflict merging supported in modops_conflict_patch + conflict-patch-rules.json
+        # 3. SPEL record conflict merging + adversarial FormID/CTDA/EffectItem grammar invariants
         self.assertIn("SPEL", cp.LAYOUT)
         self.assertIn("SPEL", cp.ORDER)
         spit = b"\x00" * 32 + struct.pack("<I", 0x00012345)
-        dec = cp.decode_sub("SPEL", "SPIT", spit, ["Skyrim.esm"], "ModA.esp")
-        self.assertEqual(2, len(dec))
-        # 4. Tour auto-repair wiring + expanded 11-domain crash hints + asset-level crash culprit fallback
+        self.assertEqual(2, len(cp.decode_sub("SPEL", "SPIT", spit, ["Skyrim.esm"], "ModA.esp")))
+        self.assertFalse(cp.same(((b"\x00\x08\x00\x01", (("F", ("moda.esp", 0x800)),)),), ((b"\x00\x08\x00\x01", (("F", ("modb.esp", 0x800)),)),)))
+        self.assertEqual(("skyrim.esm", 0x14), cp.resolve(0x14, ["Dawnguard.esm", "Skyrim.esm"], "Mod.esp"))
+        self.assertIn(24, cp._ctda_offsets(struct.pack("<B3sfH2siiII", 0, b"\0\0\0", 1.0, 0, b"\0\0", 0, 0, 4, 0x00012345), "SPEL", "CTDA"))
+        e1, e2, m1, c1 = (b"EFID", struct.pack("<I", 0x01000001)), (b"EFID", struct.pack("<I", 0x01000002)), (b"EFIT", b"\0" * 12), (b"CTDA", struct.pack("<B3sfH2siiII", 0, b"\0\0\0", 1.0, 0, b"\0\0", 0, 0, 0, 0))
+        g1 = cp.groups_of({"type": b"SPEL", "flags": 0, "masters": ["Skyrim.esm"], "own": "A.esp", "subs": [e1, m1, c1, e2, m1]})
+        g2 = cp.groups_of({"type": b"SPEL", "flags": 0, "masters": ["Skyrim.esm"], "own": "A.esp", "subs": [e1, m1, e2, m1, c1]})
+        self.assertFalse(cp.same(g1["EFID"], g2["EFID"]))
+        with self.assertRaises(cp.Skip): cp._validate_effects("SPEL", [("OBND", [b"\0" * 12])])
+        # 4. Tour auto-repair wiring + expanded 11-domain crash hints + hardened asset_winner & baseline quarantine guard
         repo_root = Path(__file__).resolve().parents[1]
         tour_cfg = json.loads((repo_root / "config/tour.json").read_text(encoding="utf-8"))
-        for d in ("ground_hole", "floating_or_buried", "bad_light", "flicker"): self.assertEqual("conflict_patch", tour_cfg["defects"][d]["tool"])
+        for d in ("ground_hole", "floating_or_buried", "bad_light"): self.assertEqual("conflict_patch", tour_cfg["defects"][d]["tool"])
+        self.assertIsNone(tour_cfg["defects"]["flicker"]["tool"])
         self.assertEqual("pandora", tour_cfg["defects"]["side_saddle"]["tool"])
         hint_codes = {row[0] for row in json.loads((repo_root / "config/crash-hints.json").read_text(encoding="utf-8"))}
         self.assertTrue({"SHADER_UPSCALER", "SPELL_MAGIC_EFFECT", "PAPYRUS_VM_SCRIPT", "NAVMESH_PATHING", "AUDIO_XAUDIO"} <= hint_codes)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P")
+            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", catalogue=root / "cat.json")
             ctx.profile_dir.mkdir(parents=True)
-            _put(ctx.mo2 / "mods/BadMeshMod/meshes/clutter/broken.nif", b"NIF")
-            _put(ctx.profile_dir / "modlist.txt", "+BadMeshMod\n")
-            log = 'Unhandled exception at 0x0001 SkyrimSE.exe+0010\nPOSSIBLE RELEVANT OBJECTS:\n\tName: "clutter\\broken.nif"\n'
+            _put(ctx.catalogue, json.dumps({"stability_baseline": [{"name": "Crash Logger 1.27.0"}], "entries": [{"name": "Crash Logger 1.27.0", "enabled": True}]}))
+            _put(ctx.mo2 / "mods/BadMeshMod/meshes/clutter/king's_blade.nif", b"NIF")
+            _put(ctx.mo2 / "mods/Pandora Output/meshes/actors/character/behaviors/0_master.hkx", b"HKX")
+            _put(ctx.profile_dir / "modlist.txt", "+Pandora Output\n+BadMeshMod\n")
+            log = 'Unhandled exception at 0x0001 SkyrimSE.exe+0010\nPOSSIBLE RELEVANT OBJECTS:\n\tName: "Data\\meshes\\clutter\\king\'s_blade.nif"\n'
             mapped = wqa.map_crash_to_mods(ctx, log)
-            self.assertEqual(("BadMeshMod", "asset:clutter\\broken.nif"), (mapped["probable_mod"], mapped["via"]))
-        # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades
+            self.assertEqual(("BadMeshMod", "asset:Data\\meshes\\clutter\\king's_blade.nif"), (mapped["probable_mod"], mapped["via"]))
+            self.assertIsNone(wqa.ModIndex(ctx).asset_winner("C:/Windows/System32/bad.nif"))
+            self.assertIsNone(wqa.ModIndex(ctx).asset_winner("actors\\character\\behaviors\\0_master.hkx"))
+            import modops_autodebug as ad
+            self.assertEqual((False, "PROTECTED_FRAMEWORK"), ad.can_quarantine(ctx, "Crash Logger 1.27.0", [{"name": "Crash Logger 1.27.0", "enabled": True}]))
+        # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades; newer_files guards 1.5.97 & archive filenames
+        import modops_nexus_api as nx
         cat = json.loads((repo_root / "config/modlist-catalog.json").read_text(encoding="utf-8"))
         trp_row = next(e for e in cat["entries"] if e.get("modid") == 192113)
         self.assertEqual(1000, trp_row["tier"])
         ren = json.loads((repo_root / "config/renewal-slots.json").read_text(encoding="utf-8"))
         self.assertIn("upscaler-to-trp", {c["id"] for c in ren["upgrade_chains"]})
+        self.assertEqual([], nx.newer_files({"file_name": "CNO - 1.7.104", "fileid": 10}, [{"fileId": 11, "name": "CNO - 1.5.97", "version": "2.3.0", "category": "MAIN"}], "2.2.0", 10))
+        self.assertEqual([20], [f["fileId"] for f in nx.newer_files({"file_name": "Sky Sync-153543-1-1-0-1777772776.7z", "fileid": 10}, [{"fileId": 10, "name": "Sky Sync", "version": "1.1.0", "category": "MAIN"}, {"fileId": 20, "name": "Sky Sync", "version": "1.2.0", "category": "MAIN"}], "1.1.0", 10)])
 
 
 if __name__ == "__main__":

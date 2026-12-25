@@ -18,8 +18,9 @@ def own_saves(ctx):
     """The owner's saves, newest first: no QA name, and not written while the last go ran."""
     start, end = _doc(ctx, "modops-done.json").get("go_started") or float("inf"), _mtime(Path(ctx.profile_dir) / "modops-verify.json")
     dirs = [Path(ctx.profile_dir) / "saves"]
-    if not any(dirs[0].glob("*.ess")) and getattr(ctx, "ini", None): dirs.append(Path(ctx.ini) / "Saves")
-    found = [p for d in dirs if d.is_dir() for p in d.glob("*.ess") if not p.name.casefold().startswith("modops") and not start <= p.stat().st_mtime <= end]
+    pick = lambda d: [p for p in d.glob("*.ess") if not p.name.casefold().startswith("modops") and not start <= p.stat().st_mtime <= end] if d.is_dir() else []
+    found = pick(dirs[0])
+    if not found and getattr(ctx, "ini", None): found = pick(Path(ctx.ini) / "Saves")
     return sorted(found, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
@@ -305,7 +306,7 @@ def repair(ctx, entries):
     """The mod that crashed the owner's own session goes off before this run builds and tests the set."""
     if not (name := (state := load(ctx)).pop("repair", None)) or getattr(ctx, "dry", False): return None
     raw = read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() else {}
-    if name.casefold() in {str(x).casefold() for x in (raw.get("stability_baseline") or ()) if isinstance(x, str)}:
+    if name.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in (raw.get("stability_baseline") or ()) if x}:
         _store(ctx, {**state, "repaired": {"mod": name, "in_save": False, "kept": "stability_baseline"}})
         return None
     from modops_autodebug import quarantine

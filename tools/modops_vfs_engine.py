@@ -2152,9 +2152,17 @@ def watched(ctx, entries):
     files = {**{f"config/{name}": p for name in sorted(names) if (p := config / name).is_file()}, **{f"tools/{p.name}": p for p in sorted((root / "tools").glob("*.py"))}, **{f"qa_coc/{name}": p for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll") if (p := root / "tools/qa_coc" / name).exists()}, **{f"profile/{name}": p for name in OUTPUT_FILES if (p := ctx.profile_dir / name).exists()}, **({f"state/{p.name}": p for p in sorted(states.glob("*.json"))} if states.is_dir() else {}), **({"engine": exe} if (exe := ctx.game / "SkyrimSE.exe").is_file() else {})}
     from modops_done import _grass_cache_status
     metadata = {"selected": sorted({e["name"].casefold() for e in entries}), "members": sorted(_low(p) for p in mod_dir.iterdir() if p.is_dir()), "game_runtime": str(ctx.game / "SkyrimSE.exe"), "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}  # every winning mod file is in the fast path's own install digest
+    absent_opt = []
     for e in entries:
-        if not (folder := mod_dir / e["name"]).is_dir() or folder.is_symlink(): raise OSError("missing or linked managed mod: " + e["name"])
+        folder = mod_dir / e["name"]
+        if folder.is_symlink(): raise OSError("missing or linked managed mod: " + e["name"])
+        if not folder.is_dir():
+            if e.get("kind") in ("generated", "translation", "local"):
+                absent_opt.append(e["name"].casefold())
+                continue
+            raise OSError("missing or linked managed mod: " + e["name"])
         if (receipt := folder / ".modops-install.json").is_file(): files["receipt/" + e["name"]] = receipt
+    if absent_opt: metadata["absent_optional"] = sorted(absent_opt)
     return metadata, files
 OVERLAY_MOD = "ModOps - CHT Lstring Repair"
 def cht_owned(name): return "cht" in (f := name.casefold()) or f.startswith(("zz - ", "modops"))
@@ -2275,8 +2283,12 @@ def os_backup_victims(ctx):
     for folder in (*_attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), []), ctx.backup):
         if not folder.is_dir(): continue
         files = _newest((p for p in folder.glob("os-optimize-backup-*.json") if p.is_file() and not is_link(p)), lambda p: (_mtime(p), p.name))
-        non_empty = [p for p in files if isinstance((d := read_json_or(p, {})), dict) and d.get("steps")]
-        keep = {non_empty[0], non_empty[-1]} if non_empty else set()
+        non_empty = [(p, d["steps"]) for p in files if isinstance((d := read_json_or(p, {})), dict) and isinstance(d.get("steps"), list) and d["steps"]]
+        seen_steps, keep = set(), ({non_empty[0][0]} if non_empty else set())
+        for p, steps in reversed(non_empty):
+            if names := {str(s.get("name")) for s in steps if isinstance(s, dict) and s.get("name")} - seen_steps:
+                keep.add(p)
+                seen_steps |= names
         out += [(p, folder) for p in files if p not in keep]
     return out
 def retired_owned_mod_victims(ctx, entries):
@@ -2297,7 +2309,7 @@ def shadowed_mod_victims(ctx, entries):
     if not entries or not (ctx.profile_dir / "modlist.txt").is_file(): return []
     if not getattr(ctx, "catalogue", None) or not Path(ctx.catalogue).is_file() or Path(ctx.catalogue).resolve() == (_modops().ROOT / "config" / "modlist-catalog.json").resolve(): return []
     raw_cat = read_json_or(ctx.catalogue, {})
-    baseline = {str(x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if isinstance(x, str)} if isinstance(raw_cat, dict) else set()
+    baseline = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if x} if isinstance(raw_cat, dict) else set()
     other_prof = set()
     for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
         if p.parent.resolve() != ctx.profile_dir.resolve():

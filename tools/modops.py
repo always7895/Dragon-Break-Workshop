@@ -1536,7 +1536,7 @@ def snapshot(ctx: Context, mods=(), game_files=(), mod_files=(), include_profile
     target = ctx.backup / f"snapshot-{stamp}-{os.urandom(3).hex()}"
     target.mkdir(parents=True, exist_ok=False)
     created_identity, roots, records = backup_directory_identity(target) if lease is not None else None, {"profile": str(ctx.mo2 / "profiles"), "ini": str(ctx.ini), "game": str(ctx.game or ""), "mods": str(ctx.mo2 / "mods"), "states": str(ctx.mo2 / "modops" / "states")}, []
-    if include_profile and (mod_list := getattr(ctx, "catalogue", None)) and not mod_list.resolve().is_relative_to(ROOT): roots["catalogue"] = str(mod_list.parent)  # inside the program folder an update of the program owns it
+    if include_profile and (mod_list := getattr(ctx, "catalogue", None)) and mod_list.resolve() != (ROOT / "config" / "modlist-catalog.json").resolve(): roots["catalogue"] = str(mod_list.parent)  # repo catalogue is owned by program updates
     def take(kind, rel):
         path = Path(roots[kind]) / rel
         rec, payload = {"root": kind, "rel": rel.replace("\\", "/"), "exists": path.exists(), "directory": path.is_dir()}, target / "payload" / str(len(records))
@@ -2068,6 +2068,9 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
         available.remove(grass_name)
         available.insert(sum(n.casefold() in above for n in available), grass_name)
         available = repair_lowest_priority(available)
+    hw_gpu = str(((read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu") or {}).get("description") or "")
+    if hw_gpu and not re.search(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell)\b", hw_gpu, re.I):
+        disabled.update(n for n in available if n.casefold() == "theo's render pipeline")  # Standard 0.8.1 requires native Ada/Blackwell DLSS-G host
     if not getattr(ctx, "dry", False): modops_repair.prune(ctx.mo2, [n for n in reversed(available) if n not in disabled], profile_dir=ctx.profile_dir)
     enabled_names = {n.casefold() for n in available if n not in disabled}
     actual_entries = [e for e in entries if e["name"].casefold() in enabled_names]
@@ -2384,8 +2387,10 @@ def run_health_command(args):
     return _log_ret("\n".join(modops_audit.doctor_lines(res) if args.command == "doctor" else _optimize_lines(res)), rc)
 def go_c1(ctx):
     import modops_c1, modops_stability, modops_worldqa
+    cfg = modops_c1.load_config()
+    fg_cap = bool(modops_stability._try(lambda: modops_stability.tune(ctx, dry_run=True, preset=modops_c1._with_fg(cfg["presets"][0], 1)).get("frame_generation"), True))
     idle = lambda: modops_stability._try(lambda: modops_stability.await_helpers_exit(("SkyrimSE.exe",), timeout_s=120.0), None, ValueError)  # noqa: E731 (still alive: the launch reports SKYRIM_ALREADY_RUNNING)
-    report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", {**data, "card": modops_stability.graphics_card(ctx)}), readback=lambda: go_readback(ctx), idle=idle)
+    report = modops_c1.run_ladder(cfg, run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", {**data, "card": modops_stability.graphics_card(ctx)}), readback=lambda: go_readback(ctx), idle=idle, fg_capable=fg_cap)
     return _log_ret(f"[c1] {report['status']} ({report['reason']}): winner {(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}", report)
 def write_state_receipt(ctx, name, report):  # MO2 rewrites unchanged lists: doctor compares this hash before it calls a receipt stale
     import modops_audit
@@ -3165,7 +3170,9 @@ def generate_conflict_patch(ctx, entries=None):
     fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes, exclusions=excluded, tags=tagger.tags)
     if moved := sorted(Path(k).name for k in {**before, **hashes} if before.get(k) != hashes.get(k)): write_json(cache_file, hashes)
     listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
-    if receipt.get("fingerprint") == fingerprint:
+    marks_cp = _json_dict(ctx.profile_dir / "modops-tool-marks.json")
+    stale_mark = (ctx.profile_dir / "modops-tool-marks.json").is_file() and not marks_cp.get("conflict_patch")
+    if not stale_mark and receipt.get("fingerprint") == fingerprint:
         if receipt.get("masterlist") != pin_info and output.is_dir():
             receipt.update(masterlist=pin_info)
             write_json(output / cp.RECEIPT_NAME, receipt)
@@ -3218,6 +3225,7 @@ def go_conflict_patch(ctx, entries=None):
         try:
             if _deactivate_plugins(ctx.profile_dir, {cp.part_name(n).casefold() for n in range(1, 33)}): print("[conflict-patch] deactivated the conflict patch plugin(s) after the failure")
         except Exception as err: print(f"[conflict-patch] warning: could not deactivate the plugin(s): {err}")
+        ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "conflict_patch"}
         result = {"status": "FAILED", "reason": str(exc)}
     if isinstance(report := getattr(ctx, "_go_report", None), dict) and isinstance(result, dict):
         fp = read_json_or(ctx.mo2 / "mods" / cp.MOD_NAME / cp.RECEIPT_NAME, {})
@@ -4286,15 +4294,18 @@ def go_plan(go):
 def go_renewal(ctx):
     """Swap in one downloaded and verified successor per go; the others wait for the next go."""
     path = ctx.profile_dir / "modops-plan-review.json"
-    if ctx.acquire_only or not path.is_file() or path.stat().st_mtime < ctx._go_started - 2 or not (ready := _json_dict(path).get("ready")): return None
+    if ctx.acquire_only or not path.is_file() or not (ready := (rev := _json_dict(path)).get("ready")): return None
     import modops_saves, modops_size, modops_sources
     slot = ""
     try:
         spec = modops_sources.discover_renewal_spec(ctx, discover=True, write=False, save_mode=modops_saves.mode(ctx))
         name = lambda s: next(modops_size._mod_name(c) for c in spec["slots"][s]["candidates"] if c["id"] == spec["plan"][s]["id"])
-        if not (slot := next((s for s in ready if (spec["plan"].get(s) or {}).get("decision") == "UPGRADE_REPLACE" and not modops_saves.waits(ctx, name(s))), None)): return None
+        live_ready = [s for s in ready if (spec["plan"].get(s) or {}).get("decision") == "UPGRADE_REPLACE"]
+        if live_ready != list(ready): write_json(path, {**rev, "ready": live_ready})
+        if not (slot := next((s for s in live_ready if not modops_saves.waits(ctx, name(s))), None)): return None
         why = _promote_renewals(ctx, {**spec, "slots": {slot: spec["slots"][slot]}})
-    except (ModopsError, OSError, ValueError, KeyError) as exc: why = _err(exc)
+        if not why: write_json(path, {**rev, "ready": [s for s in live_ready if s != slot]})
+    except (ModopsError, RuntimeError, OSError, ValueError, KeyError) as exc: why = _err(exc)
     return _log_ret(f"[renew] {slot or 'renewal'}: " + (f"沒有替換（{why}），維持原本的模組" if why else "已換成較新的模組"), not why)
 def go_decide(go):
     """An install nothing touched since the last complete go needs no offline step; when its QA passed too, the go ends here."""
@@ -4304,10 +4315,10 @@ def go_decide(go):
     since, size = fastpath.stored_pipeline_started(ctx), _json_dict(ctx.profile_dir / "modops-size.json")
     if go.progressive and since and size.get("deferred_names") and not size.get("deferred_retry") and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and not any(a.stat().st_mtime >= since and _archive_ext(a) for a in _nexus_watch_files(ctx)): entries = [e for e in entries if e["name"].casefold() not in {str(x).casefold() for x in size["deferred_names"]}]  # no new archive since the seal
     if not fastpath.current(ctx, entries, requires_install=requires_install):
-        go.rebuild = True
+        go.rebuild, go.pipeline_started = True, None
         return None
     if gates := critical_gate_failures(ctx, pipeline_started=since):
-        go.rebuild = True
+        go.rebuild, go.pipeline_started = True, None
         return print(f"[fastpath] critical gate open ({', '.join(r['id'] for r in gates)}): full prelaunch pipeline required")
     print("[fastpath] SHA-256 receipt current: unchanged install, every offline step skipped")
     go.entries, go.rebuild, go.pipeline_started = entries, False, since
@@ -5078,7 +5089,9 @@ def _update_committer(ctx, updated, snap, ready, done):
 def run_update(args):
     require_pinned_rules((ctx := Context(args)))
     entries = read_catalogue(ctx)
-    modops_lean.run(ctx, entries=entries)
+    lean_rep = modops_lean.run(ctx, entries=entries)
+    if isinstance(lean_rep, dict) and any(r.get("rule") == "shadowed_mod" for r in lean_rep.get("removed") or ()): entries = read_catalogue(ctx)
+    go_texture_tier(ctx, entries)
     import modops_size as size, modops_sources
     if args.apply and (getattr(args, "include_tools", False) or getattr(args, "weekly", False)): toolpins.renew(ctx)
     if getattr(args, "expand", False) and (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply), discover=not getattr(args, "mirrors_only", False))
@@ -5739,7 +5752,7 @@ def main(argv=None):
         if cmd in stability: return run_scale_command(args)
         restore(args.snapshot, catalogue=True)
         return 0
-    except (ModopsError, DesktopLeaseError, RuntimeError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
+    except (ModopsError, DesktopLeaseError, modops_hostlock.ModelGuardError, RuntimeError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     finally: watch and __import__("modops_catalog").seal(watch, True)
