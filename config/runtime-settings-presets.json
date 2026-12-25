@@ -119,7 +119,7 @@
     {"mod": "Footprints 1.6.1", "plugin": "Footprints.esp", "script": "footprintsconfigmenu.pex", "decision": "50 NPCs and 20 particle prints, above the recommended minimum of 25"},
     {"mod": "Relationship Dialogue Overhaul - RDO SE Final", "plugin": "Relationship Dialogue Overhaul.esp", "script": "rdo_mcmconfig.pex", "decision": "dialogue toggles are all on, the reason to install it"},
     {"mod": "Extended Encounters 1.7.1 ESL", "plugin": "Extended Encounters.esp", "script": "ee_mcmscript.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
-    {"mod": "Trade and Barter 2.2", "plugin": "trade & barter.esp", "script": "tradebarter_mcmscript.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},
+    {"mod": "Trade and Barter 2.2", "plugin": "trade & barter.esp", "script": "tradebarter_mcmscript.pex", "decision": "values in mcm-presets.json trade & barter"},
     {"mod": "Run For Your Lives 4.0.8", "plugin": "run for your lives.esp", "script": "arth_rfyl_configmenu.pex", "decision": "both quests run, both debug switches are off"},
     {"mod": "Shooting Stars SE 1.3", "plugin": "ShootingStars.esp", "script": "_starskyuiconfig.pex", "decision": "a star every 30 seconds, no notices"},
     {"mod": "R.A.S.S. Rain Ash And Snow Shaders - Wet Frost Cold Dust 3.5.1", "plugin": "RASS - Visual Effects.esl", "script": "_rass_init_mcm.pex", "decision": "menu replaced by its settings loader, see defaults_ok"},

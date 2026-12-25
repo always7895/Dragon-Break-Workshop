@@ -9,5 +9,5 @@
  [9, "\\b(?:quests?|dungeons?|followers?|new lands|forgotten city|missives|headhunter|encounters|dialogue)\\b"],
  [10, "\\b(?:audio|sounds?|music|immersive sounds|jingles)\\b"],
  [11, "\\b(?:armou?r|weapons?|swords?|shields?|bows?|arrows?|equipment|artifacts?|artificer|spid|kid)\\b"],
- [3, "\\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|rustic|high poly|retexture|reworked|4k|2k)\\b"]
+ [3, "\\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|pbr|complex material|rustic|high poly|retexture|reworked|4k|2k)\\b"]
 ]

@@ -2004,8 +2004,10 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
             available.insert(0, ff_name)
     changed = False
     for name in (name for name in available if name in quarantine):
-        if quarantine[name] == _autogen.quarantine_digest(ctx.mo2 / "mods" / name):
+        cur = _autogen.quarantine_digest(mod_dir := ctx.mo2 / "mods" / name)
+        if quarantine[name] == cur or (not quarantine[name] and not any((mod_dir / r).is_file() for r in (".modops-install.json", ".modops-autogen.json"))):
             disabled.add(name)
+            if not quarantine[name] and cur: quarantine[name], changed = cur, True
             print(f"[quarantine] keeping {name} disabled (an earlier start named it; a new version is tried again)")
         else:
             del quarantine[name]
@@ -2698,18 +2700,21 @@ def generate(ctx: Context, entries):
         state, exe, pg_tools = output / ".modops-generate.json", find_pgpatcher(ctx), [(e["name"], e.get("version"), e.get("tag")) for e in entries if "pgpatcher" in e["name"].casefold() and e.get("kind") != "generated"]
         receipt = load_json(state) if state.is_file() else {}
         if (texture_rerun := (purple_signature := pgpatcher_purple_signature(ctx.profile_dir)) is not None and receipt.get("texture_purple_sha256") != purple_signature): print("[generate] PGPatcher output rows still point to missing textures; re-running PGPatcher once")
-        pg_payload = {"versions": pg_tools, "exe_sha256": (exe_hash := sha256(exe) if exe else receipt.get("exe_sha256"))}
+        if exe is not None and not getattr(ctx, "dry", False): carry_pgpatcher_settings(ctx, exe)
+        pg_cfg = (exe.parent / "cfg" / "settings.json") if exe else None
+        settings_hash = sha256(pg_cfg) if pg_cfg and pg_cfg.is_file() else (receipt.get("settings_sha256") if exe is None else None)
+        pg_payload = {"versions": pg_tools, "exe_sha256": (exe_hash := sha256(exe) if exe else receipt.get("exe_sha256")), **({"settings_sha256": settings_hash} if settings_hash else {})}
         active = {p.casefold() for p in active_plugins_list(ctx.profile_dir)} | {m.casefold() for m in BASE_MASTERS}
+        pg_plugins = sorted(p for p in output.glob("*") if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS) if output.is_dir() else []
         bad = ("no receipt" if not (exe_hash and state.is_file() and receipt.get("lod_hidden")) else "PGPatcher.esp missing" if not (output / "PGPatcher.esp").is_file()
-               else "a master of its plugin is inactive" if not all(m.casefold() in active or m.casefold().startswith("cc") for m in plugin_masters(output / "PGPatcher.esp"))
-               else "" if exe is None else "purple texture rows re-run" if texture_rerun else "" if receipt.get("output_sha256") == folder_digest(output, (".esp",)) else "output files changed")
+               else "a master of its plugin is inactive" if not all(m.casefold() in active or m.casefold().startswith("cc") for plug in pg_plugins for m in plugin_masters(plug))
+               else "" if exe is None else "purple texture rows re-run" if texture_rerun else "" if receipt.get("output_sha256") == folder_digest(output, _PLUGIN_EXTS) else "output files changed")
         pg_inputs, why = modops_rules.decide(ctx, "pgpatcher", receipt.get("input_fingerprint"), bad, **pg_payload)
         if not why:
             print("[generate] retaining current PGPatcher output; executable not configured" if exe is None else "[generate] PGPatcher output already current")
             if receipt.get("body_inputs") != body_inputs: write_json(state, {**receipt, "body_inputs": body_inputs})  # rebuilt body meshes came out identical
         else:
             _req(exe is not None, "PGPatcher output is not current: install PGPatcher or set MODOPS_PGPATCHER_EXE")
-            carry_pgpatcher_settings(ctx, exe)
             previous = output.with_name(output.name + ".modops-prev")
             with aside_owner(output):
                 if had_output := output.is_dir(): output.rename(previous)
@@ -2717,7 +2722,10 @@ def generate(ctx: Context, entries):
                 try:
                     with lod_outputs_disabled(ctx): run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher", done_file=output / "PGPatcher.esp")
                     _req((output / "PGPatcher.esp").is_file(), "PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
-                    write_json(state, {"generator": "PGPatcher", "input_fingerprint": pg_inputs, "exe_sha256": exe_hash, "body_inputs": body_inputs, "output_sha256": folder_digest(output, (".esp",)), "lod_hidden": True, "texture_purple_sha256": purple_signature})
+                    if pg_cfg and pg_cfg.is_file() and (post_hash := sha256(pg_cfg)) != settings_hash:
+                        settings_hash = post_hash
+                        pg_inputs, _ = modops_rules.decide(ctx, "pgpatcher", None, "", **{**pg_payload, "settings_sha256": settings_hash})
+                    write_json(state, {"generator": "PGPatcher", "input_fingerprint": pg_inputs, "exe_sha256": exe_hash, **({"settings_sha256": settings_hash} if settings_hash else {}), "body_inputs": body_inputs, "output_sha256": folder_digest(output, _PLUGIN_EXTS), "lod_hidden": True, "texture_purple_sha256": purple_signature})
                 except Exception:
                     shutil.rmtree(output)
                     if had_output: previous.rename(output)
@@ -3326,12 +3334,14 @@ def generate_cht_fill(ctx):
                 sr_ok = (not s_plg) or (isinstance(sr := load_json(root / tr.SOURCE_RECEIPT_NAME), dict) and sr.get("schema") == tr.SOURCE_RECEIPT_SCHEMA and isinstance(fills := sr.get("fills"), dict) and len(fills) == len(ps) and {norm(p) for p in fills} == ps and all(isinstance(v, dict) and isinstance(v.get("entries"), list) and v.get("sha256") == actual.get(norm(p)) for p, v in fills.items()))
                 return s_plg == plgs and sr_ok and ({norm(p) for p in s_plg} | {norm(r["relative"]) for r in s_res} | ({norm(tr.SOURCE_RECEIPT_NAME)} if s_plg else set())) == set(actual) and all(actual.get(norm(r["relative"])) == r.get("sha256") for r in s_res)
             except (OSError, ValueError, KeyError, TypeError, AttributeError): return False
-        cached = receipt.get("fingerprint") == fingerprint and cache_ok(receipt, output, reports_dir)
+        mark_cht = read_json_or(ctx.profile_dir / "modops-tool-marks.json", {})
+        stale_mark = isinstance(mark_cht, dict) and bool(mark_cht) and not mark_cht.get("cht_fill")
+        cached = not stale_mark and receipt.get("fingerprint") == fingerprint and cache_ok(receipt, output, reports_dir)
         was, diff = receipt.get("inputs") or {}, lambda old, new: [k for k in sorted({*old, *new}) if sha256_json(old.get(k)) != sha256_json(new.get(k))]
         why = "; ".join(f"changed {label}: " + ", ".join(ks[:8]) + (f" (+{len(ks) - 8} more)" if len(ks) > 8 else "") for label, ks in (("keys", diff(was, inputs)), ("files", diff(was.get("files") or {}, paths))) if ks)
-        record_tool(ctx, "CHT fill", "CURRENT" if cached else "RAN", "inputs and output files unchanged" if cached else "no receipt" if not receipt.get("fingerprint") else "input fingerprint changed; " + why if receipt.get("fingerprint") != fingerprint else "output missing or changed")
+        record_tool(ctx, "CHT fill", "CURRENT" if cached else "RAN", "inputs and output files unchanged" if cached else "tour repair requested" if stale_mark else "no receipt" if not receipt.get("fingerprint") else "input fingerprint changed; " + why if receipt.get("fingerprint") != fingerprint else "output missing or changed")
         parked = None
-        if not cached and (bkp := getattr(ctx, "backup", None)) and _plain_dir(Path(bkp)) and _plain_dir(pdir := Path(bkp) / CHT_FILL_PARK) and _plain_dir(pout := pdir / "output") and _plain_dir(prep_dir := pdir / "reports") and not _is_link(pout / CHT_FILL_RECEIPT):
+        if not cached and not stale_mark and (bkp := getattr(ctx, "backup", None)) and _plain_dir(Path(bkp)) and _plain_dir(pdir := Path(bkp) / CHT_FILL_PARK) and _plain_dir(pout := pdir / "output") and _plain_dir(prep_dir := pdir / "reports") and not _is_link(pout / CHT_FILL_RECEIPT):
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 if (prec := load_json(pout / CHT_FILL_RECEIPT)).get("schema") == schema and prec.get("mod") == name and prec.get("fingerprint") == fingerprint and cache_ok(prec, pout, prep_dir): parked = prec
         package = temp / "package"
@@ -3721,6 +3731,7 @@ def go_face_forward(ctx, entries):
         _report_face_forward_leftovers(ctx, None)
         return None
     print(f"[face-forward] {result['status']}: {len(result.get('npcs', []))} NPC(s)" + (f"; unfixed {len(result['unfixed'])}" if result.get("unfixed") else ""))
+    if result.get("status") in ("VALIDATION_FAILED", "FOREIGN_FOLDER"): ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "face_forward"}
     if result.get("changed") or (result.get("status") == "CURRENT" and result.get("npcs") and faceforward.owned(ctx.mo2 / "mods" / faceforward.MOD) and _face_forward_needs_profile(ctx, faceforward)): write_profile(ctx, entries, keep_plugin_order=True)
     _report_face_forward_leftovers(ctx, result)
     return result
@@ -3743,6 +3754,7 @@ def go_cht_fill(ctx, lstring=True):
     else: record_tool(ctx, "lstring", "CURRENT", "no tool ran and no plugin or profile list changed since this go's first pass; not rescanned")
     try: return generate_cht_fill(ctx)
     except Exception as exc:
+        ctx._tools_failed = {*getattr(ctx, "_tools_failed", ()), "cht_fill"}
         print(f"[cht] warning: fill generation failed: {exc}")
         if isinstance(exc, FillLockedError) or _is_lock_error(exc): return _log_ret("[cht] warning: CHT_FILL_STALE_LOCKED: previous fill kept enabled", None)
         try:

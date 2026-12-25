@@ -17,8 +17,8 @@ def _receipt(ctx, name): return _dict(_at(ctx, name))
 def _mtime(path): return p.stat().st_mtime if (p := Path(path)).is_file() else 0.0
 def state_hash(ctx): return __import__("modops_audit").receipt_state_hash(Path(ctx.profile_dir).parents[1], Path(ctx.profile_dir).name)
 def inputs(ctx):
-    files = [*(ROOT / "tools").glob("*.py"), *(p for p in (ROOT / "config").glob("*.json") if not p.name.startswith("local-settings") and p != Path(ctx.catalogue))]
-    return {"catalogue": hash_file(ctx.catalogue), "toolkit": sha256_json({p.name: hash_file(p) for p in sorted(files)}), **__import__("modops_audit").choices(ctx)}
+    files = [*(ROOT / "tools").glob("*.py"), *(p for p in (ROOT / "config").rglob("*.json") if not p.name.startswith("local-settings") and p != Path(ctx.catalogue))]
+    return {"catalogue": hash_file(ctx.catalogue), "toolkit": sha256_json({p.relative_to(ROOT).as_posix(): hash_file(p) for p in sorted(files)}), **__import__("modops_audit").choices(ctx)}
 def changed(ctx, now=None):
     """Reasons for inputs that differ from the last report. HARDWARE_CHANGED: the quality ladder is stale."""
     was, now = _receipt(ctx, "modops-done.json").get("inputs") or {}, now or inputs(ctx)

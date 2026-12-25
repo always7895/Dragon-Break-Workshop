@@ -224,7 +224,9 @@ def resolve_hub_files(report, order, by_plugin, files=None, contents=None, *, ca
             if needs_pin({"manifest": row, "entry": {"modid": modid, "fileid": row["fileId"]}}, rules): pins.append({"modid": modid, "fileid": row["fileId"], "name": str(row["name"] or ""), "patches": sorted(hits)})
             elif row["fomod"] or len(hits) == len(row["plugins"]): groups.setdefault(frozenset(o for m in hits.values() for o in m), []).append((row, hits))  # a loose archive installs every plugin, so each one needs its masters
         out += [{**hub, **_file_fields(modid, row, "MATCH"), "id": sha256_bytes(f"{hub['id']}|{row['fileId']}".encode())[:12], "checked_at": found["at"], "patch_plugins": sorted(hits), "file_hint": min(hits), "target_plugins": sorted(own.values()), "patch_for": sorted(own), "master_owners": {**hub["master_owners"], **{p: o for o, p in own.items()}}} for g in groups.values() for row, hits, own in _hub_pick(g, by_plugin, _local(report, modid))] or ([] if modid in rejected and hub["status"] == "MASTERLIST_URL_ONLY" else [hub])
-    return report.update(candidates=out) or report
+    report["candidates"] = out
+    if isinstance(report.get("counts"), dict): report["counts"].update(candidates=len(out), candidates_by_status=_tally(out, "status"))
+    return report
 def add_urls(report): return list(dict.fromkeys(i["nexus_url"] for i in report["candidates"] if i["status"] == "PENDING_OWNER_CLICK" and i["file_id"]))
 def screen_candidates(report, catalogue, *, screen, **kwargs): return screen(urls, catalogue, additional_file=True, **kwargs) if (urls := add_urls(report)) else []
 def _items_for(report, modid, fileid=None):
@@ -458,6 +460,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     rows = [e for e in (catalogue or {}).get("entries", ()) if isinstance(e, dict)]
     now, before = clock(), dict(cache := _cache_load(cache_path := Path(ctx.profile_dir) / FILE_CACHE))
     resolve_hub_files(report, active_plugins_list(ctx.profile_dir), {p: e for p, e in catalogue_index(catalogue)[0].items() if str(e.get("name", "")).casefold() in selected}, files, contents, cache=cache, now=now, rules=getattr(ctx, "rules", None), rejected={e.get("modid") for e in rows if e.get("exclude_reason")} - {e.get("modid") for e in rows if e.get("enabled", True)})
+    if isinstance(report.get("counts"), dict): report["counts"]["candidates"] = len(report["candidates"])
     summary = {"status": "OK", "candidates": len(report["candidates"]), "target_not_selected": len(reasons), "target_not_selected_reasons": reasons}
     _cache_apply(report, cache, now)
     if (todo := [c for c in report["candidates"] if c["status"] == "NEEDS_FILE" and not c.get("cached_miss")]):
@@ -488,6 +491,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
                 if item["file_id"] == fileid: item["status"], item["refused_reason"] = "REFUSED_BY_GATE", refusal["reason"]
         owner_click.save_state(ctx.downloads, compat_candidates=report["candidates"])
     summary.update(applied=list((published.get("applied") or {}).get("applied") or []), selected=len(published["selected"]), mismatches=len(published["mismatches"]), needs_fomod_pin=len(published["needs_fomod_pin"]), by_status=_tally(report["candidates"], "status"))
+    if isinstance(report.get("counts"), dict): report["counts"].update(candidates=len(report["candidates"]), candidates_by_status=summary["by_status"])
     write_report(ctx.profile_dir, report)
     page_path = Path(ctx.downloads) / owner_click.OWNER_CLICK_PAGE  # always rewritten: with nothing pending no later step would clear an old card
     if page_path.is_file() or (state := owner_click.load_state(ctx.downloads)).get("compat_candidates") or state.get("needs_fomod_pin"):

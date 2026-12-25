@@ -8,7 +8,12 @@ SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "
 MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
 class DumpError(ValueError): pass
 def read_minidump(path, *, max_hits=40):
-    with Path(path).open("rb") as f: blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    with Path(path).open("rb") as f:
+        if os.fstat(f.fileno()).st_size == 0: raise DumpError("invalid minidump header")
+        blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    try: return _parse_minidump(blob, max_hits=max_hits)
+    finally: blob.close()
+def _parse_minidump(blob, *, max_hits=40):
     if not 32 <= len(blob) <= MAX_DUMP_BYTES or blob[:4] != b"MDMP": raise DumpError("invalid minidump header")
     _, _, count, directory = struct.unpack_from("<4I", blob)
     if count > 1000 or directory + 12 * count > len(blob): raise DumpError("invalid minidump directory")

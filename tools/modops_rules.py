@@ -144,6 +144,7 @@ def keep_list(ctx, tool, known, stored, rows):  # the list only explains the nex
         if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if stored in (None, k)}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
 def why_changed(known, stored, rows, drop="~none"):
     if not stored: return "no receipt"
+    if stored == digest(rows) and not any(k.startswith(drop) for k in rows): return ""
     return changed({k: v for k, v in known[stored].items() if not k.startswith(drop)}, rows) if isinstance(known.get(stored), dict) else "receipt from another rule set or toolkit version"
 def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", **facts):
     """(fingerprint, reason to start or ""); prints one [tool] line with the first changed input. `stored` is the fingerprint of the tool's last good result, `output` says what is wrong with its own output."""
@@ -186,7 +187,10 @@ def pending(ctx):
 def terrain_lod_stale(ctx, trees=None):
     """"" or how many winning landscape textures were installed after the terrain LOD was built."""
     trees, rule = trees or scan(ctx), RULES["xlodgen"]
-    if (built := max((row[3] for owner, rows in trees if _owned(owner, [rule["output"]]) for row in rows if row[0].endswith(".dds")), default=None)) is None: return ""
+    times = [row[3] for owner, rows in trees if _owned(owner, [rule["output"]]) for row in rows if row[0].endswith(".dds")]
+    if not times: return ""
+    times.extend(rec.stat().st_mtime_ns for owner, _ in trees if _owned(owner, [rule["output"]]) and (rec := Path(ctx.mo2) / "mods" / owner / ".modops-autogen.json").is_file() and read_json_or(rec, {}).get("tool_inputs"))
+    built = max(times)
     ground = {name: max(row[2], os.stat(row[0]).st_ctime_ns) for name, row in winners(rule, trees).items() if "/" in name}  # an archive keeps old file times, so the creation time shows the install
     newer = sorted(n for n, at in ground.items() if at > built)
     return f"terrain LOD of {time.strftime('%Y-%m-%d', time.localtime(built / 1e9))} is older than {len(newer)} of {len(ground)} winning landscape textures, first: {newer[0]}" if newer else ""

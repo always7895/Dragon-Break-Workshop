@@ -108,7 +108,7 @@ def quality_vfs_rank(name, entry=None, root=None):
     except OSError: pbr = False
     f = lambda pat: re.search(pat, str(name), re.I)
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in ("requires", "patch_for", "dependencies", "after", "before")): return 0
-    if f(r"^(?:vanilla|smim) pbr\b"): return 1
+    if f(r"(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b"): return 1
     if pbr or f(r"\b(?:true\s*pbr|pbr(?:ed)?)\b"):  # 0 for 8K and unknown sizes, just under 1 for tiny ones: the sharper pack wins the whole texture set
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
@@ -446,7 +446,7 @@ def _damage(base, copy):
         text, kind = _SUBS.get(was[0], frozenset()) | {b"FULL"}, was[0].decode("latin-1")
         try: a, b = _fields(*was), _fields(*now)
         except (ValueError, struct.error, zlib.error) as exc: return f"{kind} {form:08X}: {exc}"
-        if now[0] != was[0] or [t for t, _ in a] != [t for t, _ in b]: return f"{kind} {form:08X} has other fields"
+        if now[0] != was[0] or (now[1] & ~0x40000) != (was[1] & ~0x40000) or [t for t, _ in a] != [t for t, _ in b]: return f"{kind} {form:08X} has other fields"
         for (tag, x), (_, y) in zip(a, b):
             if x == y or tag in text or tag == b"VMAD" and _bare(x) == _bare(y): continue
             if tag == b"CTDA" and len(x) == len(y) and {i for i, (p, q) in enumerate(zip(x, y)) if p != q} <= {1, 2, 3, 10, 11}: continue  # bytes the game does not read
@@ -456,7 +456,7 @@ def damage(mo2, base, copy):
     """What the copy changes besides texts, "" when nothing; kept until one of the two files changes."""
     from modops_translate import _parsed
     stats = [(str(p), (s := os.stat(p)).st_size, s.st_mtime_ns) for p in (base, copy)]
-    try: return _parsed(mo2, f"{copy}|{base}|truecopy", stats, lambda: _damage(base, copy))
+    try: return _parsed(mo2, f"{copy}|{base}|truecopy2", stats, lambda: _damage(base, copy))
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"unreadable: {exc}"
 def _plugins(folder): return [p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.casefold() in EXTS] if folder.is_dir() else []
 def _chains(mo2, high_first):
@@ -527,12 +527,16 @@ def patch_edges(mo2, names):
             except (OSError, ValueError, struct.error): continue
     trees, out = {}, {}
     def files(n):
-        if n not in trees: trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f)) for top in ("meshes", "textures", "sound") for d, _, fs in os.walk(root / n / top) for f in fs}
+        if n not in trees: trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f)) for top in ("meshes", "textures", "sound", "skse/plugins/xpmf") for d, _, fs in os.walk(root / n / top) for f in fs}
         return trees[n]
     for n, masters in needs.items():
         for other in set().union(*(owner.get(m, ()) for m in masters)) - {n}:
             if needs.get(other, set()) & {p for p, o in owner.items() if n in o}: continue  # they need each other
             if files(n).keys() & files(other).keys(): out.setdefault(n, []).append(other)
+    xpmf = {n: {p.relative_to(root / n).as_posix().casefold() for p in (root / n / "skse/plugins/xpmf").rglob("*.json")} for n in names if not n.startswith("ModOps - ") and not TRANSLATION.search(n) and (root / n / "skse/plugins/xpmf").is_dir()}
+    for fw in (n for n, js in xpmf.items() if js and not _plugins(root / n) and re.search(r"\bxpmf\b", n, re.I) and not re.search(r"\b(?:patch|addon|fix)\b", n, re.I)):
+        for consumer in (o for o, js in xpmf.items() if o != fw and js & xpmf[fw]):
+            if fw not in out.get(consumer, ()): out.setdefault(consumer, []).append(fw)
     def faces(n, kind, ext): return {p.relative_to(root / n / kind).with_suffix("").as_posix().casefold() for p in (root / n / kind).rglob("*" + ext)}
     geom, tint = "meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint"
     tints = {n: faces(n, tint, ".dds") for n in names if not n.startswith("ModOps - ") and (root / n / tint).is_dir()}
@@ -590,8 +594,10 @@ def _blocks(low, above, group):
                     if not left[m]: (todo if group[m] == g else ready[group[m]]).append(m)
             blocks.append(block)
         return blocks if sum(map(len, blocks)) == len(low) else None
-    order = []
-    while (blocks := fill(order)) is None: order += sorted({group[n] for n in low})
+    order, groups = [], sorted({group[n] for n in low})
+    while (blocks := fill(order)) is None:
+        if len(order) > max(1, len(low)) * max(1, len(groups)): raise ValueError("cycle in group_mods constraints")
+        order += groups
     kept = dict(enumerate(order))
     for i in sorted(kept, reverse=True):  # never by size: one more mod would then move the others
         if fill([g for k, g in kept.items() if k != i]) is not None: del kept[i]
@@ -608,6 +614,8 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
                 if _UI_PINNED.match(over): top[key] = name
     used, made = set(on), len(LABELS["themes"]) - 1
     for g in (n for n in on if places[n][0] == made and _UI_PINNED.match(n)): [above[n].add(g) for n in on if at[n] < at[g]]  # what the toolkit made stays on top
+    for bottom in (n for n in on if n == SOURCES or n.casefold() == REPAIR_MOD.casefold()):
+        above[bottom].update(m for m in on if at[bottom] < at[m])
     for a, b in (sorted(pair, key=at.__getitem__) for pair in rules if pair[0] != pair[1] and set(pair) <= used): above[a].add(b)
     order = {n: [*LABELS["themes"][t]["kinds"]].index(k) if k else -1 for n, (t, k) in places.items()}
     for t, block in _blocks(low, above, {n: p[0] for n, p in places.items()}):

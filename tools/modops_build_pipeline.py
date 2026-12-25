@@ -121,7 +121,9 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True, runner=None, evid
     except ValueError as exc:
         if execute: raise
         return {"status": "UNOWNED_OR_TAMPERED_OUTPUT", "note": str(exc), "modlist_sha256": manifest["modlist_sha256"]}
-    if old is not None and old.get("input_fingerprint") == fingerprint:
+    mark_bs = read_json_or(Path(ctx.profile_dir) / "modops-tool-marks.json", {})
+    stale_mark = isinstance(mark_bs, dict) and bool(mark_bs) and not mark_bs.get("bodyslide")
+    if old is not None and not stale_mark and old.get("input_fingerprint") == fingerprint:
         return {"status": "CURRENT", "receipt": str(target / BODY_RECEIPT), "mesh_count": old["mesh_count"], "modlist_sha256": manifest["modlist_sha256"]}
     if not execute: return {"status": "NEEDS_BUILD", "modlist_sha256": manifest["modlist_sha256"], "input_fingerprint": fingerprint}
     _idle()
@@ -183,7 +185,9 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         manifest = {k: v for k, v in {**base_manifest, "config": active_cfg}.items() if k != "modlist_sha256"}
         fingerprint, source_fp = _digest(manifest), {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
         changed = sorted(mod for mod in source_fp if known and recorded.get(mod) != source_fp[mod])
-        if has_nifs and _merge_current(target, receipt, fingerprint):
+        mark_bs = read_json_or(Path(ctx.profile_dir) / "modops-tool-marks.json", {})
+        stale_mark = isinstance(mark_bs, dict) and bool(mark_bs) and not mark_bs.get("bodyslide")
+        if has_nifs and not stale_mark and _merge_current(target, receipt, fingerprint):
             _clear_body_failure_evidence(ctx)
             return {"status": "CURRENT", "mesh_count": 0, "added_count": 0, "receipt": str(receipt_path), **extra}
         if not execute: return {"status": "NEEDS_BUILD", "input_fingerprint": fingerprint, **extra}

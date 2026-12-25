@@ -38,7 +38,7 @@
     ],
     "proof_regex": "Save DynDOLOD plugins, save plugins and zip output"
   },
-  "log_errors": "(?m)^.*(?:\\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: |Occlusion generation aborted|Occlusion\\.esp is not the last plugin|Not all textures were converted|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD).*$",
+  "log_errors": "(?m)^.*(?:\\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: |Occlusion generation aborted|Occlusion\\.esp is not the last plugin|Not all textures were converted|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD|Path not allowed|<Error:[^\\r\\n]*Unresolved FormID).*$",
   "grass_lod": {
     "source": "https://dyndolod.info/Help/Grass-LOD and https://dyndolod.info/Mods/Community-Shaders, read 2026-12-23",
     "files": [

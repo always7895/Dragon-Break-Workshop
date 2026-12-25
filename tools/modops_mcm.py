@@ -11,7 +11,7 @@ from modops_tool_engine import manifest, need
 RULE_HOMES = {"BaseObjectSwapper": "_swap.ini", "KeywordItemDistributor": "_kid.ini", "AnimObjectSwapper": "_anio.ini", "SpellPerkItemDistributor": "_distr.ini"}
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (manifest("mcm_helper_settings", "settings-surface")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
+PRESET_ID = re.compile(r"[A-Za-z0-9_ .&-]+")
 class MCMPresetError(Exception): pass
 _sha256 = sha256_bytes
 def _need(cond, msg): need(cond, msg, MCMPresetError)
@@ -561,6 +561,7 @@ def undecided_menus(ctx, presets=None):
     tr, presets, left = __import__("modops_translate"), _load_presets(presets), []
     done = {n.casefold() for n in (*presets, *presets["__policy__"]["defaults_ok"], *(r["script"] for r in read_json(RUNTIME_PRESETS_FILE)["classic_papyrus_mcms"]))}
     for mod in enabled_mods(Path(ctx.profile_dir)):  # highest priority first: only the winning copy of a script counts
+        if mod.casefold() == "modops - cht fill": continue
         root = Path(ctx.mo2) / "mods" / mod
         left.extend(f"{mod}: {p.parent.name}" for p in root.glob("MCM/Config/*/settings.ini") if p.parent.name.casefold() not in done)
         packed = [r for bsa in root.glob("*.bsa") for r in _try(lambda b=bsa: tr._bsa_resources(b, scripts=True), {}, (OSError, ValueError)).values()]
