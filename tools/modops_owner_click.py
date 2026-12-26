@@ -166,7 +166,12 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
             if e.get("kind") == "renewal" and str(e.get("replaces") or "").casefold() in off_names: return False
             return True
         extra = [e for e in extra if _keep_extra(e)]
-        patches = [c for c in patches if c.get("nexus_modid") not in off_mids and not blocked({"modid": c.get("nexus_modid"), "name": str(c.get("file_name") or "")})]
+        def _keep_patch(c):
+            mid = c.get("nexus_modid")
+            if mid in off_mids or blocked({"modid": mid, "name": str(c.get("file_name") or "")}): return False
+            if c.get("status") == "MASTERLIST_URL_ONLY" and mid in on_mids and not c.get("patch_plugins") and not c.get("patch_files"): return False
+            return True
+        patches = [c for c in patches if _keep_patch(c)]
     inst_have = _installed_files(ctx) if (extra or patches) and getattr(ctx, "mo2", None) and getattr(ctx, "profile_dir", None) else set()
     cached = read_json_or(downloads / ".modops-nexus-cache.json", {}) or {}  # files already on disk are used, never asked for again
     disk_have = {(int(m["modId"]), int(m["fileId"])) for k, r in cached.items() if isinstance(r, dict) and r.get("matches") and Path(k.rsplit("|", 2)[0]).is_file() for m in r["matches"]}

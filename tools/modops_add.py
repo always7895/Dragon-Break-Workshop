@@ -15,6 +15,9 @@ def foreign_page(info, *texts):  # Nexus tags a translation page "Translation"; 
 NEXUS_PATH = re.compile(r"/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?", re.I)
 GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?")
 CONTENT_EXTENSIONS = (".esp", ".esm", ".esl", ".dll", ".bsa")
+_CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
+_ACTIVE_CATS = frozenset(("OPTIONAL", "MISCELLANEOUS", "UPDATE", "2", "3", "4"))
+_SEARCH_NOISE = re.compile(r"(?i)\([^)]*\)|\[[^\]]*\]|\b(?:sse|se|ae|ng|esl|espfe|fomod|pbr|[1248]k)\b")
 CONTENT_NAMES = ("ModuleConfig.xml", "moduleconfig.xml", "MODULECONFIG.XML")
 BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
 ENTRY_FIELDS = frozenset((
@@ -61,12 +64,21 @@ def choose_file(files, selected=None):
         return found, [] if found else [f"file ID {selected} is not available"]
     main = [f for f in files if str(f.get("category", f.get("categoryId", ""))).upper() in MAIN]
     if len(main) == 1: return main[0], []
-    if not main: return None, ["no unique MAIN file; choose --file-id"]
+    if not main:
+        import modops_sources as src
+        active = [f for f in files if str(f.get("category", f.get("categoryId", ""))).upper() in _ACTIVE_CATS
+                  and not foreign(f.get("name")) and not src.wrong_build(f)]
+        if len(active) == 1: return active[0], []
+        return None, ["no unique MAIN file; choose --file-id"]
     def score(item):
         lbl = " ".join(str(item.get(k) or "") for k in ("name", "description", "version"))
         return (3 if OK_RUNTIME.search(lbl) else 0) - (5 if BAD_RUNTIME.search(lbl) else 0)
     ranks = sorted(main, key=score, reverse=True)
     if score(ranks[0]) > 0 and score(ranks[0]) > score(ranks[1]): return ranks[0], []
+    import modops_sources as src
+    prim = [f for f in main if not foreign(f.get("name")) and not src.wrong_build(f)
+            and not src._ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")]
+    if len(prim) == 1: return prim[0], []
     return None, ["ambiguous MAIN files: " + ", ".join(f"{f['fileId']} ({f.get('name', '')})" for f in main[:12])]
 def manifest_paths(paths):
     if not paths: return {"known": False, "plugins": [], "dlls": [], "bsa": [], "scripts": [], "fomod": False}
@@ -81,10 +93,14 @@ def nexus_metadata(modid):
     if data.get("name"): info.update(name=data["name"], author=data.get("author") or "", version=data.get("version") or "", updated=data.get("updatedAt"), adult=data.get("adultContent"), description=data.get("description") or "", summary=data.get("summary") or "", tags=data.get("tags") or [], nexus_category=(data.get("modCategory") or {}).get("name") or "", metadata_complete=True)
     if not isinstance(item := data.get("modRequirements"), dict): return {**info, "requirements_unverified": True}
     return {**info, "requirements": ((item.get("nexusRequirements") or {}).get("nodes") or []) + dlc_rows(item.get("dlcRequirements"))}
-def nexus_file_contents(modid, fileid, *, page=80, max_pages=25):
+def nexus_file_contents(modid, fileid, *, page=80, max_pages=25, raise_on_api_error=False):
     import modops
-    base, wanted = "fileId:[{value:$file}],gameId:[{value:1704}]", "filter:[{op:OR,fileExtensionExact:[" + ",".join(f'{{value:"{e}"}}' for e in CONTENT_EXTENSIONS) + "],fileNameWildcard:[" + ",".join(f'{{value:"{n}"}}' for n in CONTENT_NAMES) + "]}]"
-    query = f"query($file:Int!,$offset:Int!){{all:modFileContents(filter:{{{base}}},count:1){{totalCount nodes{{modId filePath}}}} sel:modFileContents(filter:{{op:AND,{base},{wanted}}},count:{int(page)},offset:$offset){{totalCount nodes{{modId filePath}}}}}}"
+    base = "fileId:[{value:$file}],gameId:[{value:1704}]"
+    exts = ",".join(f'{{value:"{e}"}}' for e in _CONTENT_EXTS_ALL)
+    names = ",".join(f'{{value:"{n}"}}' for n in CONTENT_NAMES)
+    wanted = f"filter:[{{op:OR,fileExtensionExact:[{exts}],fileNameWildcard:[{names}]}}]"
+    query = (f"query($file:Int!,$offset:Int!){{all:modFileContents(filter:{{{base}}},count:25){{totalCount nodes{{modId filePath}}}} "
+             f"sel:modFileContents(filter:{{op:AND,{base},{wanted}}},count:{int(page)},offset:$offset){{totalCount nodes{{modId filePath}}}}}}")
     try:
         found, sample, offset = [], [], 0
         for _ in range(max_pages):
@@ -98,8 +114,10 @@ def nexus_file_contents(modid, fileid, *, page=80, max_pages=25):
             if any(not isinstance(n, dict) or str(n.get("modId")) != str(modid) for n in nodes + sample[:1]): return None
             found.extend(nodes)
             offset += len(nodes)
-            if offset >= total or not nodes: return (found or sample[:1]) if offset >= total else None
-    except (modops.ModopsError, KeyError, TypeError, ValueError): pass
+            if offset >= total or not nodes: return (found or sample) if offset >= total else None
+    except modops.ModopsError:
+        if raise_on_api_error: raise
+    except (KeyError, TypeError, ValueError): pass
     return None
 def github_metadata(repo, tag):
     import modops
@@ -384,7 +402,7 @@ def speak(ctx): return SAY.update(JUDGE["en" if getattr(ctx, "lang", "zh") == "e
 def reason(start): return next(r[1 + SAY["en"]] for r in JUDGE["refuse"] if r[0] == start)
 def listed(names): return SAY["between"].join(names)
 class Verdict(Exception): """(kind, name or reason, sentence): nothing later can change it."""
-def file_rows(modid, fileid):
+def file_rows(modid, fileid, *, raise_on_api_error=False):
     """Every file of a Nexus archive with its unpacked size; the API gives 80 a page. None: not indexed."""
     import modops
     part = lambda k: f"p{k}:modFileContents(filter:{{fileId:[{{value:{int(fileid)}}}],gameId:[{{value:1704}}]}},count:80,offset:{80 * k}){{totalCount nodes{{modId filePath fileSize}}}}"
@@ -392,8 +410,11 @@ def file_rows(modid, fileid):
         first = modops.nexus_query("query{" + part(0) + "}", {})["p0"]
         rows, pages = list(first["nodes"]), -(-first["totalCount"] // 80)
         for i in range(1, min(pages, 41), 10): rows += [n for p in modops.nexus_query("query{" + " ".join(map(part, range(i, min(i + 10, pages)))) + "}", {}).values() for n in p["nodes"]]
-        if pages > 41: rows += nexus_file_contents(modid, fileid) or []  # shortcut: sizes of the first 3,280 files, all plugins and DLLs
-    except (modops.ModopsError, KeyError, TypeError, ValueError): return None
+        if pages > 41: rows += nexus_file_contents(modid, fileid, raise_on_api_error=raise_on_api_error) or []
+    except modops.ModopsError:
+        if raise_on_api_error: raise
+        return None
+    except (KeyError, TypeError, ValueError): return None
     return rows if rows and all(str(r.get("modId")) == str(modid) for r in rows) else None
 def archive_rows(ctx, path): return _listing(ctx, path, path.stat().st_mtime_ns)
 @functools.lru_cache(256)
@@ -466,11 +487,16 @@ def find_source(ctx, text, search):
     from modops_sources import _VER, _norm_title
     from modops_sort import _ADDON
     clean = re.sub(r'[*?"\\]', " ", text).strip()
+    normed = re.sub(r"\s+", " ", re.sub(r"[:\u2019'`_-]+", " ", _SEARCH_NOISE.sub(" ", _VER.sub("", clean)))).strip()
+    words = [w for w in normed.split() if len(w) >= 3]
+    queries = list(dict.fromkeys(q for q in (clean, _VER.sub("", clean).strip(), normed, " ".join(words[:2]) if len(words) >= 3 else "") if len(q) > 2))
+    found = []
     try:
-        found = search(clean) if len(clean) > 2 else []
-        if not found and (stripped := _VER.sub("", clean).strip()) and stripped != clean and len(stripped) > 2: found = search(stripped)
+        for q in queries:
+            if found := search(q): break
     except modops.ModopsError: raise Verdict("busy", reason("Nexus metadata")) from None
     qtoks = set(re.findall(r"[a-z0-9]{2,}", clean.casefold()))
+    if qtoks: found = [n for n in found if qtoks & set(re.findall(r"[a-z0-9]{2,}", str(n.get("name") or "").casefold()))] or found
     def _rank(n):
         nm = str(n.get("name") or "")
         ntoks = set(re.findall(r"[a-z0-9]{2,}", nm.casefold()))

@@ -243,5 +243,54 @@ class Blueprint5000Readiness(unittest.TestCase):
                 self.assertTrue(any(e.get(k) for k in ("requires", "patch_for", "after", "overwrites")), e["name"])
 
 
+class ZeroNotFoundLookupGuards(unittest.TestCase):
+    def test_nexus_file_contents_and_file_rows_raise_on_api_error_when_requested(self):
+        err = modops.ModopsError("rate limited")
+        with mock.patch.object(modops, "nexus_query", side_effect=err):
+            self.assertIsNone(add.nexus_file_contents(94863, 406162))
+            self.assertIsNone(add.file_rows(94863, 406162))
+            with self.assertRaises(modops.ModopsError):
+                add.nexus_file_contents(94863, 406162, raise_on_api_error=True)
+            with self.assertRaises(modops.ModopsError):
+                add.file_rows(94863, 406162, raise_on_api_error=True)
+        seen_q = []
+        small = {
+            "all": {"totalCount": 2, "nodes": [
+                {"modId": 94863, "filePath": "SKSE/Plugins/demo_SWAP.ini"},
+                {"modId": 94863, "filePath": "meshes/a.nif"},
+            ]},
+            "sel": {"totalCount": 0, "nodes": []},
+        }
+        with mock.patch.object(modops, "nexus_query", side_effect=lambda q, v: (seen_q.append(q), small)[1]):
+            got = add.nexus_file_contents(94863, 406162)
+        self.assertEqual(2, len(got))
+        self.assertIn('{value:".ESP"}', seen_q[0])
+
+    def test_choose_file_and_pick_main_resolve_sole_optional_and_supplement_ties(self):
+        opt_only = [
+            {"fileId": 406162, "name": "The Heart of Dibella QE - RS Children patch", "category": "OPTIONAL"},
+            {"fileId": 100000, "name": "Old Build", "category": "OLD_VERSION"},
+        ]
+        self.assertEqual(406162, add.choose_file(opt_only)[0]["fileId"])
+        self.assertEqual(406162, src._pick_main(opt_only)["fileId"])
+        main_vs_fix = [
+            {"fileId": 10, "name": "Dragon Mod", "category": "MAIN"},
+            {"fileId": 20, "name": "Dragon Mod - Hotfix", "category": "MAIN"},
+            {"fileId": 30, "name": "Dragon Mod (French)", "category": "MAIN"},
+        ]
+        self.assertEqual(10, add.choose_file(main_vs_fix)[0]["fileId"])
+
+    def test_find_source_progressive_fallback_finds_tagged_and_punctuated_titles(self):
+        asked = []
+        def fake_search(q):
+            asked.append(q)
+            if q.lower() == "vanaheimr landscapes":
+                return [{"modId": 145439, "name": "Vanaheimr - Landscapes - AIO", "endorsements": 5000}]
+            return []
+        parsed, path = add.find_source(SimpleNamespace(), "Vanaheimr: Landscapes (4K PBR) 2.1 SE", fake_search)
+        self.assertEqual((145439, None), (parsed["modid"], path))
+        self.assertGreaterEqual(len(asked), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

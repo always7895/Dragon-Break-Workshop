@@ -262,6 +262,10 @@ def _pick_main(files, texture_tier=None, mod_name=""):
     is_main = lambda f: str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN
     if any(is_main(f) and not add.foreign(f.get("name")) for f in norm): norm = [f for f in norm if not add.foreign(f.get("name"))]
     mains = [f for f in norm if is_main(f) and type(f.get("fileId")) is int and f["fileId"] > 0]
+    if not mains:
+        active = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add._ACTIVE_CATS
+                  and type(f.get("fileId")) is int and f["fileId"] > 0 and not wrong_build(f) and not _NON_MOD.search(str(f.get("name") or ""))]
+        if len(active) == 1: return active[0]
     ok = [f for f in mains if not wrong_build(f)]
     if ok: norm = [f for f in norm if f not in mains or f in ok]
     strip = lambda s: re.sub(re.escape(mod_name), " ", s, flags=re.I) if mod_name else s
