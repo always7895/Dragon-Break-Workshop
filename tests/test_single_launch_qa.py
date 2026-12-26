@@ -474,4 +474,13 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
              mock.patch.object(modops, "name_crash", side_effect=lambda _c, _r, w, _t: named.append((w.get("status"), w.get("reason")))):
             rc2 = modops.run_one_game_stage(self.ctx, args, [])
         self.assertEqual((1, [("CRASH", "KDATALOADED_STALL")]), (rc2, named))
+        # #158: 60s early-break only fires on pre-kDataLoaded stalls (types 0..7 / SkyLine) when CommunityShaders.log is idle.
+        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "CommunityShaders.dll", "handle": 51}))
+        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "CommunityShaders.dll", "handle": 51, "message_type": 8}))
+        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "handle": 25, "message_type": 0}))
+        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "source": "SkyLine.log"}))
+        cs_log = put(self.ctx.ini / "SKSE/CommunityShaders.log", "[Unified Water] Building disk cache...\n")
+        now_t = cs_log.stat().st_mtime
+        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "message_type": 0}, now_wall=now_t + 20.0))
+        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "message_type": 0}, now_wall=now_t + 65.0))
 

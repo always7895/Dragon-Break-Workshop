@@ -719,6 +719,18 @@
       "subrecord": "FULL",
       "text": "?????",
       "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "0-{max} ms  |  target {target} FPS ({target_ms} ms)",
+      "reason": "Community Shaders 2.0.6 technical performance overlay legend format string."
+    },
+    {
+      "surface": "translation_txt",
+      "plugin": "interface/translations/skyprompt_english.txt",
+      "text": "Icon2Font Ratio",
+      "reason": "SkyPrompt MCM technical identifier label (Icon2Font ratio setting)."
     }
   ]
 }

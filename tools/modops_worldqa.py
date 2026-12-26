@@ -3191,7 +3191,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if (now_m := time.monotonic()) - menu_wait_started >= 60.0:
                 skse_m = st._try(lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").stat().st_mtime, None, OSError)
                 if skse_m != last_skse_mtime: last_skse_mtime, last_skse_change = skse_m, now_m
-                if now_m - last_skse_change >= 60.0 and (early_k := st._try(_stall_check, None, OSError)):
+                if (now_m - last_skse_change >= 60.0 and (early_k := st._try(_stall_check, None, OSError))
+                        and _early_menu_stall_actionable(ctx, early_k)):
                     return stop_run("KDATALOADED_STALL", stall=early_k, keys_sent=sender.sent, crash=crash_now())
         if not loaded and (k := st._try(_stall_check, None, OSError)):
             return stop_run("KDATALOADED_STALL", stall=k, keys_sent=sender.sent, crash=crash_now())
@@ -3839,6 +3840,17 @@ def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s
         moved += took and back
         if not moved and not back and why and any(k in str(why).lower() for k in ("refusing", "lease", "changed")): break
     return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved, "took_and_back": seen} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
+def _early_menu_stall_actionable(ctx, stall, *, now_wall=None):
+    """Allow 60s pre-menu fast-break only for pre-kDataLoaded hangs (types 0..7 or SkyLine) when CommunityShaders.log is idle."""
+    if not isinstance(stall, dict): return False
+    mtype = stall.get("message_type")
+    pre_data = (isinstance(mtype, int) and not isinstance(mtype, bool) and 0 <= mtype < 8) or (
+        stall.get("source") == "SkyLine.log" and mtype != 8)
+    if not pre_data: return False
+    cs_log = Path(ctx.ini) / "SKSE" / "CommunityShaders.log"
+    try: cs_m = cs_log.stat().st_mtime
+    except OSError: cs_m = None
+    return cs_m is None or (time.time() if now_wall is None else now_wall) - cs_m >= 60.0
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""
     s = res.get("stall")
