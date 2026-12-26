@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
 from modops_shared import hash_file, read_json_or, sha256_bytes
 SCHEMA = "modops.translate-model.v1"
-DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 1000, 40, 16  # fast parallel batches for large modlists
+DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 1000, 40, 10  # fast parallel batches without agy CPU thrash
 SAVE_EVERY, SAVE_SECONDS = 10, 30.0  # batch dictionary writes in live multi-worker runs; always flush on exit
-MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 110, 1800, 12000
+MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 180, 1800, 12000
 OFFICIAL_FILE, LEARNED_FILE = "modops-cht-official.json", "modops-translate-dictionary.json"
 STATE_FILE, REJECT_FILE = "modops-translate-state.json", "modops-translate-model-rejected.json"
 CANDIDATE_FILE, QUEUE_SCHEMA = "modops-cht-glossary-candidates.json", "modops.translate-queue.v1"
@@ -821,7 +821,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     plan = _queue_plan(ctx, profile, scan=scan, official_loader=official_loader, live=True)
     learned, stale, completed, rules_id = plan["learned"], plan["stale"], plan["completed"], plan["rules_id"]
     rej = [{"en": r["en"], "reason": "SKIPPED_TWO_REJECTED_RUNS", "rejected_runs": 2} for r in plan["deferred"]] + [{"en": en, "reason": "OVERSIZED_MODEL_INPUT"} for en in plan["skipped_large"]]
-    calls = ok_b = resumed = att = ok_s = b_fails = 0
+    calls = ok_b = resumed = att = ok_s = b_fails = to_fails = 0
     inv, queue, breaker, end_at = runner or models.run, [], None, time.monotonic() + max(0.0, float(wall_budget))
     for batch in plan["batches"]:
         bid = _digest([rules_id, keys := [r["en"] for r in batch]])
@@ -854,6 +854,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                     bid, batch = running.pop(job)
                     saw, (acc, probs, used, stop) = job.result()
                     calls += used
+                    had_ok = ok_b > 0
                     if acc:
                         m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {})
                         if m["problems"] or m["added"] != len(acc):
@@ -874,7 +875,12 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                         dirty_state, unsaved = True, unsaved + 1
                     _flush()
                     b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
-                    reason = "WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None))
+                    if stop == "TIMEOUT":
+                        to_fails += 1
+                        reason = "WALL_BUDGET" if end_at - time.monotonic() < 1 else ("TIMEOUT" if (not had_ok or to_fails >= 3) else None)
+                    else:
+                        if acc or saw[0]: to_fails = 0
+                        reason = stop or ("BACKEND_FAILING" if b_fails >= 2 else None)
                     breaker = breaker or reason
                     if progress_every and ok_b and ok_b % progress_every == 0 and acc:
                         report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
@@ -913,7 +919,8 @@ def go_model_translation(ctx, *, state_dir=None, refill=None, report=print, **li
         result = translate_profile(ctx, state_dir=state_dir, scan=scan, report=report, **limits)
         if result.get("attempted_batches") == 0 and not result.get("breaker"):
             _save(profile / STATE_FILE, {**_dict(_json(profile / STATE_FILE, {})), "nothing_new": key})  # two rejected answers each: wait for new texts or rules
-        return {**result, "refill": refill()} if result.get("accepted_strings") else result
+        need_refill = result.get("accepted_strings") and (not result.get("breaker") or result.get("remaining_strings") == 0)
+        return {**result, "refill": refill()} if need_refill else result
     except Exception as exc:
         report(f"[models-translate] OFF: {type(exc).__name__} (existing CHT fill continues)")
         return {"status": "OFF", "reason": type(exc).__name__, "calls": 0}

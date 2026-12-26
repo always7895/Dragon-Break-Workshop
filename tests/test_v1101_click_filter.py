@@ -287,9 +287,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         self.assertEqual(("agy", "gemini-4-carbon-high", None), next(mt._choices(listing_only_carbon)))
 
     def test_translate_throughput_and_add_replace_cli_flag(self):
-        import modops_model_translate as mt
-        self.assertGreaterEqual(mt.PARALLEL, 12)
-        self.assertEqual(mt.DEFAULT_BATCH_SIZE, 40)
+        import modops_model_translate as mt, modops_models as models
+        self.assertEqual((mt.PARALLEL, mt.DEFAULT_BATCH_SIZE, mt.BATCH_TIMEOUT), (10, 40, 180))
+        self.assertGreaterEqual(models.MAX_TIMEOUT, 180)
         self.assertGreaterEqual(mt.DEFAULT_BATCH_LIMIT, 1000)
         self.assertGreaterEqual(mt.SAVE_EVERY, 5)
         seen = {}
@@ -297,6 +297,37 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
              mock.patch.object(modops, "_skip_hostlock", return_value=True):
             rc = modops.main(["add", "--replace", "Some Quest Mod"])
         self.assertEqual((0, True, ["Some Quest Mod"]), (rc, seen.get("replace"), seen.get("text")))
+        # translate --model-run --no-refill skips go_cht_fill while still using fast _left_scan path.
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "MO2" / "profiles" / "P"
+            prof.mkdir(parents=True)
+            captured = {}
+            def fake_go_mt(ctx, *, refill=None, **kw):
+                captured["refill_out"] = refill() if refill else None
+                return {"status": "COMPLETE", "remaining_strings": 0, "calls": 1}
+            with mock.patch.object(mt, "go_model_translation", side_effect=fake_go_mt), \
+                 mock.patch.object(modops, "go_cht_fill", side_effect=AssertionError("no-refill must not call go_cht_fill")), \
+                 mock.patch.object(modops, "_skip_hostlock", return_value=True):
+                rc2 = modops.main(["translate", "--model-run", "--no-refill", "--profile", "P", "--mo2", str(Path(td) / "MO2"), "--game-root", td])
+            self.assertEqual((0, {"status": "SKIPPED_NO_REFILL"}), (rc2, captured.get("refill_out")))
+            # Transient single batch timeout after a successful batch must NOT abort the run; 3 consecutive timeouts do.
+            scan = types.SimpleNamespace(gaps=[{"text": f"Synthetic lantern {i} glows softly.", "class": "EN", "mod": "M", "surface": "plugin_text",
+                                                "record": "MISC", "subrecord": "FULL", "plugin": "M.esp", "parsed": 0} for i in range(6)],
+                                         parsed=[{"record": {"localized": False}}], winners={}, harvested={})
+            lst = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-neon-medium"]}],
+                   "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]}}
+            idx = [0]
+            def flaky_runner(j, p, **kw):
+                idx[0] += 1
+                txt = json.loads(p)["items"][0]["text"]
+                if idx[0] == 2 or idx[0] >= 4: return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}
+                num = txt.split()[2]
+                return {"ok": True, "status": "OK", "answer": {txt: f"合成燈籠 {num} 柔和發光。"}}
+            ctx_t = types.SimpleNamespace(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json")
+            with mock.patch.object(mt, "DEFAULT_BATCH_SIZE", 1):
+                res = mt.translate_profile(ctx_t, scan=scan, listing=lst, runner=flaky_runner, max_batches=10,
+                                           official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []}, report=lambda *_: None)
+            self.assertEqual(("PAUSED", "TIMEOUT", 2, 6), (res["status"], res["breaker"], res["accepted_batches"], res["attempted_batches"]))
         # grow_plan must honor measured budget when errors is empty (precedence bug fix).
         base = {"schema": "modops.modlist-catalog.v1", "entries": [], "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000}}
         add_doc = {"entries": [{

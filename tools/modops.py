@@ -5650,7 +5650,10 @@ def run_translate_model_command(args):
             export_translation_queue(ctx, args.export_queue)
             return 0
         if args.import_answers is not None: return 0 if import_translation_answers(ctx, args.import_answers)["status"] == "COMPLETE" else 1
-        return _log_ret(f"[models-translate] standalone: {(res := go_model_translation(ctx, refill=lambda: go_cht_fill(ctx), max_batches=100000, wall_budget=args.minutes * 60, progress_every=10))['status']}, remaining={res.get('remaining_strings', '?')}, calls={res.get('calls', 0)}", 1 if res["status"] == "OFF" else 0)
+        refill_fn = (lambda: {"status": "SKIPPED_NO_REFILL"}) if getattr(args, "no_refill", False) else (lambda: go_cht_fill(ctx))
+        res = go_model_translation(ctx, refill=refill_fn, max_batches=100000, wall_budget=args.minutes * 60, progress_every=10)
+        msg = f"[models-translate] standalone: {res['status']}, remaining={res.get('remaining_strings', '?')}, calls={res.get('calls', 0)}"
+        return _log_ret(msg, 1 if res["status"] == "OFF" else 0)
 def run_plugin_light_command(args):
     _req(isinstance((catalogue := load_json((ctx := Context(args)).catalogue)), dict) and isinstance(catalogue.get("entries"), list), "plugin-light requires a catalogue entries list")
     _req(not any(not isinstance(r, dict) for r in catalogue["entries"]), "plugin-light catalogue contains a non-object entry")
@@ -5724,6 +5727,7 @@ def main(argv=None):
     (tmode := (tc := subs.add_parser("translate")).add_mutually_exclusive_group(required=True)).add_argument("--model-run", action="store_true")
     opts(tmode, "--export-queue", "--import-answers", type=Path, metavar="DIR")
     tc.add_argument("--minutes", type=int, default=60)
+    flags(tc, "--no-refill")
     add_ctx(tc)
     flags((pl := subs.add_parser("plugin-light")), "--write")
     add_ctx(pl)

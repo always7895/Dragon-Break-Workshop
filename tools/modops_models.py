@@ -32,7 +32,7 @@ DEFAULT_ORDERS = {
     "choice": ("nemotron-decision", "piccolo-vl", "systemone", {"backend": "claude-cli", "model": "sonnet"}, "agy"),
     "vision": ("claude-cli", {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, "piccolo-vl", "none")}
 _RANK = {"subscription": 0, "local": 1, "http": 2, "paid": 3}  # never a bill while something free can answer
-MAX_PROMPT, MAX_OUTPUT, MAX_TIMEOUT = 20000, 2 << 20, 120
+MAX_PROMPT, MAX_OUTPUT, MAX_TIMEOUT = 20000, 2 << 20, 180
 USER_FOLDER = re.compile(r"(?i)(?:[a-z]:[\\/](?:users|documents and settings)[\\/][^\\/\s'\"<>]+(?:[\\/][^\s'\"<>]+)*|/(?:home|users)/[^/\s'\"<>]+(?:/[^\s'\"<>]+)*)")
 SAVE_NAME = re.compile(r"(?i)\b[\w .(){}\[\]-]{1,110}\.(?:ess|skse)\b")
 DANGEROUS_FLAGS = ("--dangerously-skip-permissions", "--auto-approve", "--approval-mode=yolo", "--skip-permissions", "--yolo")
