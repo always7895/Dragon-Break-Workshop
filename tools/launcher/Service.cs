@@ -267,12 +267,12 @@ namespace DragonBreak {
         internal Func<double> IdleSeconds = delegate {
             var last = new uint[] { 8, 0 }; return GetLastInputInfo(last) ? unchecked((uint)Environment.TickCount - last[1]) / 1000.0 : 0; };
         [DllImport("user32.dll")] private static extern bool GetLastInputInfo([In, Out] uint[] info);
-        internal int DueSeconds = 300, SettleSeconds = 30;
+        internal int DueSeconds = 300, SettleSeconds = 30, TourCooldownSeconds = 600, TourIdleSeconds = 600;
         private readonly string root;
         private readonly object sync = new object();
         private ServiceOptions options = new ServiceOptions(); private LauncherSettings settings = new LauncherSettings();
         private FileStream queueLock;
-        private DateTime nextDue = DateTime.MinValue;
+        private DateTime nextDue = DateTime.MinValue, nextTour = DateTime.MinValue;
         private int busy, runs;
         private bool gameSeen;
         private DateTime nextRenewal = DateTime.MinValue; private volatile bool renewing; // the program's own update, once a day
@@ -418,7 +418,11 @@ namespace DragonBreak {
             if (answer == null) { Said = Own("DBW_CHECK", "dbwCheck"); return; }
             Said = answer.Reason == "READY" ? Warn(answer) : answer; Remember();
             if (resume && answer.Reason == "READY") File.Delete(request);
-            if (answer.Reason == "TOUR" && enabled && !paused) { Start("tour", "tools/modops.py tour --profile " + PythonRun.Quote(options.Profile), false); return; }
+            if (answer.Reason == "TOUR" && enabled && !paused) {
+                if (DateTime.UtcNow >= nextTour && IdleSeconds() >= TourIdleSeconds)
+                    Start("tour", "tools/modops.py tour --profile " + PythonRun.Quote(options.Profile), false);
+                return;
+            }
             if (!answer.Run && enabled && !resume && DateTime.UtcNow >= nextRenewal && IdleSeconds() >= 600) {
                 nextRenewal = DateTime.UtcNow.AddHours(24); renewing = true; Background("tools/modops_selfupdate.py", delegate { renewing = false; }); } // TrayApp.NewBuild restarts
             if (!answer.Run || Running || paused) return;
@@ -463,6 +467,7 @@ namespace DragonBreak {
             if (tool == null && Said.Reason == "FIRST_FAILED") { Said = new Report("NOT_INSTALLED", ""); Remember(); }
             Action<int> ended = delegate(int code) {
                 if (tool == "restore" && code != 0) paused = false;
+                if (tool == null && !run.Stopped) nextTour = DateTime.UtcNow.AddSeconds(TourCooldownSeconds);
                 nextDue = DateTime.UtcNow.AddSeconds(SettleSeconds); asked = true; updated = tool == "update" && code == 0 && !run.Stopped;
                 if (exit == null || WindowsEnding) return;
                 try {
@@ -715,7 +720,13 @@ namespace DragonBreak {
             Check(!run.Succeeded && File.ReadAllText(exit) == "7\n" && Text(run.LogPath).Contains("go --profile ModOps-Main --wait-seconds 900") &&
                   Text(run.LogPath).Contains("[fake-go] finished") && run.Stages.Reason("zh").Contains("Mod Organizer 2"), "log, exit code and a reason in Chinese");
             Check(Text(ledger).Contains("[runner] run 1 -> " + run.LogPath) && Text(ledger).Contains("[runner] run 1 exit 7"), "controller log format");
-            File.WriteAllText(due, "{\"action\":\"TOUR\",\"reason\":\"TOUR\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => !first.Running, "tour ends");
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            System.Reflection.FieldInfo tourAt = typeof(Runner).GetField("nextTour", flags);
+            File.WriteAllText(due, "{\"action\":\"TOUR\",\"reason\":\"TOUR\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll();
+            Check(!first.Running && first.Current.Tool != "tour", "TOUR waits through post-go cooldown");
+            tourAt.SetValue(first, DateTime.MinValue); next.SetValue(first, DateTime.MinValue); first.Poll();
+            Check(!first.Running && first.Current.Tool != "tour", "TOUR waits until owner is idle");
+            away = 900; next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => !first.Running, "tour ends"); away = 0;
             Check(first.Current.Tool == "tour" && Text(first.Current.LogPath).Contains("tour --profile ModOps-Main") && !File.Exists(request) && logs() == 1, "TOUR starts the world tour, not a go");
             playing = true; first.Poll(); first.Poll();
             Until(() => { try { return File.ReadAllText(Path.Combine(temp, "play.txt")) == "x"; } catch (IOException) { return false; } }, "play guard"); // the child may still be writing it

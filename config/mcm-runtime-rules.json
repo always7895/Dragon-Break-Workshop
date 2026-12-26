@@ -1,0 +1,27 @@
+{
+  "schema": "modops.mcm-runtime-rules.v1",
+  "consts": {
+    "RULE_HOMES": {
+      "BaseObjectSwapper": "_swap.ini",
+      "KeywordItemDistributor": "_kid.ini",
+      "AnimObjectSwapper": "_anio.ini",
+      "SpellPerkItemDistributor": "_distr.ini"
+    },
+    "_MANIFEST_KEYS": [
+      "mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap",
+      "overwrite_snapshot_schema", "audit_file", "audit_schema"
+    ],
+    "_KEY_BASES": ["MCM/Settings", "MCM/Config", "SKSE/Plugins"],
+    "_KEY_EXTS": [".ini", ".toml", ".json"],
+    "_SKYRIM_INIS": ["SkyrimPrefs.ini", "Skyrim.ini"],
+    "_AUDIT_SECS": ["community_shaders", "oar", "controlmap", "bos_swap_configs", "fsmp"],
+    "_REC_FIELDS": ["source", "defaults_sha256", "preset_sha256", "keys"],
+    "_OW_OK": {
+      "status": "ok",
+      "outcome": "APPLIED",
+      "file": "kept",
+      "effective_via": "overwrite",
+      "effective_verified": true
+    }
+  }
+}

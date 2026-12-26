@@ -21,30 +21,15 @@ class Skip(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
-def _raw(size=None): return ("raw", size)
-def _fid(size=4, offsets=(0,)): return ("fid", size, tuple(offsets))
-def _arr(element=4, offsets=(0,)): return ("arr", element, tuple(offsets))
-def _lstr(): return ("lstr",)
-def _sized(table): return ("sized", tuple(sorted((s, tuple(o)) for s, o in table.items())))
-_MODEL = {"MODL": _raw(), "MODT": _raw(), "MODS": ("alttex",)}
-_ICON = {"ICON": _raw(), "MICO": _raw()}
-_DEST = {"DEST": _raw(8), "DSTD": _fid(20, (8, 12)), "DMDL": _raw(), "DMDT": _raw(), "DMDS": ("alttex",), "DSTF": _raw(0)}
-_KEYS = {"KSIZ": _raw(4), "KWDA": _arr()}
-_EFFECTS = {"EFID": _fid(), "EFIT": _raw(12), "CTDA": ("ctda",), "CIS1": _raw(), "CIS2": _raw()}
-_SOUNDS = {"YNAM": _fid(), "ZNAM": _fid()}
-_CNTO = {"COCT": _raw(4), "CNTO": _fid(8, (0,)), "COED": ("coed",)}
-LAYOUT = {
-    "LAND": {"DATA": _raw(4), "VNML": _raw(), "VHGT": _raw(), "VCLR": _raw(), "VTEX": _arr(), "BTXT": _fid(8), "ATXT": _fid(8), "VTXT": _raw()},
-    "CELL": {"EDID": _raw(), "FULL": _lstr(), "DATA": _raw(), "XCLC": _raw(12), "XCLL": _raw(), "TVDT": _raw(), "MHDT": _raw(), "LTMP": _fid(), "LNAM": _raw(), "XCLW": _raw(4), "XNAM": _raw(), "XCLR": _arr(), "XLCN": _fid(), "XWCN": _raw(), "XWCS": _raw(), "XWCU": _raw(), "XCWT": _fid(), "XOWN": _fid(), "XRNK": _raw(4), "XGLB": _fid(), "XILL": _fid(), "XWEM": _raw(), "XCCM": _fid(), "XCAS": _fid(), "XEZN": _fid(), "XCMO": _fid(), "XCIM": _fid()},
-    "OTFT": {"EDID": _raw(), "INAM": _arr()}, "QUST": {"EDID": _raw(), "VMAD": ("vmad",), "DNAM": _raw(12), "QTGL": _fid(), "NEXT": _raw(0), "ANAM": _raw(4), "ALST": _raw(4), "ALID": _raw(), "FNAM": _raw(4), "ALPC": _fid(), "VTCK": _fid(), "ALED": _raw(0)}, "COBJ": {"EDID": _raw(), **_CNTO, "CTDA": ("ctda",), "CIS1": _raw(), "CIS2": _raw(), "CNAM": _fid(), "BNAM": _fid(), "NAM1": _raw(2)},
-    "NPC_": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "ACBS": _raw(24), "SNAM": _fid(8, (0,)), "INAM": _fid(), "VTCK": _fid(), "TPLT": _fid(), "RNAM": _fid(), "SPCT": _raw(4), "SPLO": _fid(), "WNAM": _fid(), "ANAM": _fid(), "ATKR": _fid(), "SPOR": _fid(), "OCOR": _fid(), "GWOR": _fid(), "ECOR": _fid(), "PRKZ": _raw(4), "PRKR": _fid(8, (0,)), **_CNTO, "AIDT": _raw(20), "PKID": _fid(), **_KEYS, "CNAM": _fid(), "FULL": _lstr(), "SHRT": _lstr(), "DATA": _raw(0), "DNAM": _raw(), "PNAM": _fid(), "HCLF": _fid(), "ZNAM": _fid(), "GNAM": _fid(), "NAM5": _raw(), "NAM6": _raw(4), "NAM7": _raw(4), "NAM8": _raw(4), "CSCR": _fid(), "DOFT": _fid(), "SOFT": _fid(), "DPLT": _fid(), "CRIF": _fid(), "FTST": _fid(), "QNAM": _raw(12), "NAM9": _raw(), "NAMA": _raw(16), "TINI": _raw(2), "TINC": _raw(4), "TINV": _raw(4), "TIAS": _raw(2)},
-    "ARMO": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), "EITM": _fid(), "EAMT": _raw(2), "MOD2": _raw(), "MO2T": _raw(), "MOD4": _raw(), "MO4T": _raw(), "ICO2": _raw(), "MIC2": _raw(), "BOD2": _raw(), "BODT": _raw(), **_ICON, **_SOUNDS, "BMCT": _raw(), "ETYP": _fid(), "BIDS": _fid(), "BAMT": _fid(), "RNAM": _fid(), **_KEYS, "DESC": _lstr(), "MODL": _fid(), "DATA": _raw(8), "DNAM": _raw(4), "TNAM": _fid()},
-    "WRLD": {"EDID": _raw(), "RNAM": ("wrnam",), "MHDT": _raw(), "FULL": _lstr(), "WCTR": _raw(4), "LTMP": _fid(), "XEZN": _fid(), "XLCN": _fid(), "WNAM": _fid(), "PNAM": _raw(2), "CNAM": _fid(), "NAM2": _fid(), "NAM3": _fid(), "NAM4": _raw(4), "DNAM": _raw(8), "ICON": _raw(), "MODL": _raw(), "MODT": _raw(), "MNAM": _raw(), "ONAM": _raw(16), "NAMA": _raw(4), "DATA": _raw(1), "NAM0": _raw(8), "NAM9": _raw(8), "ZNAM": _fid(), "NNAM": _raw(), "XNAM": _raw(), "TNAM": _raw(), "UNAM": _raw(), "XWEM": _raw()}, "ACTI": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_DEST, **_KEYS, "PNAM": _raw(4), "SNAM": _fid(), "VNAM": _fid(), "WNAM": _fid(), "RNAM": _lstr(), "FNAM": _raw(2), "KNAM": _fid()}, "ALCH": {"EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, "DESC": _lstr(), **_MODEL, **_DEST, **_ICON, **_SOUNDS, "ETYP": _fid(), "DATA": _raw(4), "ENIT": _fid(20, (8, 16)), **_EFFECTS}, "BOOK": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON, "DESC": _lstr(), **_DEST, **_SOUNDS, **_KEYS, "DATA": ("book",), "INAM": _fid(), "CNAM": _lstr()}, "CONT": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_CNTO, **_DEST, "DATA": _raw(5), "SNAM": _fid(), "QNAM": _fid()},
-    "SLGM": {"EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON, **_DEST, **_SOUNDS, **_KEYS, "DATA": _raw(8), "SOUL": _raw(1), "SLCP": _raw(1), "NAM0": _fid()}, "LIGH": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_DEST, **_ICON, "DATA": _raw(), "FNAM": _raw(4), "SNAM": _fid(), "LNAM": _fid()}, "LCTN": {"EDID": _raw(), "ACPR": _arr(12, (0, 4)), "LCPR": _arr(12, (0, 4)), "RCPR": _arr(), "ACUN": _arr(12, (0, 4, 8)), "LCUN": _arr(12, (0, 4, 8)), "RCUN": _arr(), "ACSR": _arr(16, (0, 4, 8)), "LCSR": _arr(16, (0, 4, 8)), "RCSR": _arr(), "ACEC": _fid(None, (0,)), "LCEC": _fid(None, (0,)), "RCEC": _fid(None, (0,)), "ACID": _arr(), "LCID": _arr(), "ACEP": _arr(12, (0, 4)), "LCEP": _arr(12, (0, 4)), "FULL": _lstr(), **_KEYS, "PNAM": _fid(), "NAM1": _fid(), "FNAM": _fid(), "MNAM": _fid(), "RNAM": _raw(4), "NAM0": _fid(), "CNAM": _raw(4)}, "INGR": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, **_MODEL, **_ICON, **_DEST, "ETYP": _fid(), **_SOUNDS, "DATA": _raw(8), "ENIT": _raw(8), **_EFFECTS}, "SCRL": {"EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, "MDOB": _fid(), "ETYP": _fid(), "DESC": _lstr(), **_MODEL, **_DEST, **_SOUNDS, "DATA": _raw(8), "SPIT": _fid(36, (32,)), **_EFFECTS}, "SPEL": {"EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, "MDOB": _fid(), "ETYP": _fid(), "DESC": _lstr(), "SPIT": _fid(36, (32,)), **_EFFECTS}, "MGEF": {"EDID": _raw(), "VMAD": ("vmad",), "FULL": _lstr(), "MDOB": _fid(), **_KEYS, "DATA": _fid(152, (8, 24, 32, 36, 72, 76, 92, 96, 100, 108, 116, 120, 124, 128, 132, 136)), "ESCE": _fid(), "SNDD": _arr(8, (4,)), "DNAM": _lstr(), "CTDA": ("ctda",), "CIS1": _raw(), "CIS2": _raw()}, "WEAP": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON, "EITM": _fid(), "EAMT": _raw(2), **_DEST, "ETYP": _fid(), "BIDS": _fid(), "BAMT": _fid(), **_SOUNDS, **_KEYS, "DESC": _lstr(), "MOD3": _raw(), "MO3T": _raw(), "MO3S": ("alttex",), "NNAM": _raw(), "INAM": _fid(), "WNAM": _fid(), "SNAM": _fid(), "XNAM": _fid(), "NAM7": _fid(), "TNAM": _fid(), "UNAM": _fid(), "NAM9": _fid(), "NAM8": _fid(), "DATA": _raw(10), "DNAM": _raw(), "CRDT": _sized({24: (16,), 16: (12,)}), "VNAM": _raw(4), "CNAM": _fid()},
-}
+def _decode_spec(v):
+    if isinstance(v, str): return {"raw": ("raw", None), "fid": ("fid", 4, (0,)), "arr": ("arr", 4, (0,))}.get(v, (v,))
+    if v[0] == "raw": return ("raw", v[1])
+    if v[0] in ("fid", "arr"): return (v[0], v[1], tuple(v[2]))
+    return ("sized", tuple((s, tuple(o)) for s, o in v[1]))
 _RULES = read_json(Path(__file__).resolve().parent.parent / "config" / "conflict-patch-rules.json")
+LAYOUT = {rt: {sub: _decode_spec(sp) for sub, sp in subs.items()} for rt, subs in _RULES["layout"].items()}
 ORDER = {k: v.split() for k, v in _RULES["order"].items()}
-ATOMS = {k: {g.split()[0]: tuple(g.split()) for g in v.split("|")} for k, v in _RULES["one_sided"].items()}  # forwarded whole when only the loser changed them
+ATOMS = {k: {g.split()[0]: tuple(g.split()) for g in v.split("|")} for k, v in _RULES["one_sided"].items()}
 def layout(rtype, sub): return LAYOUT.get(rtype, {}).get(sub)
 class F:
     __slots__ = ("key",)
@@ -257,7 +242,8 @@ def groups_of(rec):
             elif not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
         if eff_seq is not None and tag_str in eff_tags: eff_seq.append(((tag_str, tag_str), (payload, norm)))
         else: grp.setdefault(tag, []).append((payload, norm))
-    for tag in SET_TAGS & set(grp): grp[tag].sort(key=lambda pair: repr(pair[1]))
+    for tag in (SET_TAGS | ({b"LNAM"} if rec["type"] == b"FLST" else set())) & set(grp):
+        grp[tag].sort(key=lambda pair: repr(pair[1]))
     out = {k.decode("latin-1"): tuple(v) for k, v in grp.items()}
     for head, atom in ATOMS.get(rtype_str, {}).items():
         if head == "EFID" and eff_seq is not None:
@@ -330,7 +316,11 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                         if same(lv_, wv_): saw_equal = True
                         else:
                             cov = B.tags_covering(rtype, sub, tag_set)
-                            pure = R.pure_addition({p[1] for p in (lv_ or ())}, {p[1] for p in (bv_ or ())}, {p[1] for p in (wv_ or ())}) if sub.encode() in SET_TAGS else False
+                            is_set = sub.encode() in SET_TAGS or (rtype == "FLST" and sub == "LNAM")
+                            pure = (
+                                R.pure_addition({p[1] for p in (lv_ or ())}, {p[1] for p in (bv_ or ())}, {p[1] for p in (wv_ or ())})
+                                if is_set else False
+                            )
                             per_sub[sub][loser] = {"tagged": bool(cov), "tag_whitelisted": R.whitelisted(rtype, sub, cov) if cov else False, "pure_add": pure, "cov": tuple(cov),
                                 "newer": any(pos[m] > pos[loser] and same(grp(m).get(sub), wv_) and not same(wv_, grp(base(m)).get(sub)) for m in ov[:-1] if m in known or loser in masters[m])}
                 row_classes, forwards, row_here = [], [], []
@@ -379,13 +369,26 @@ def shown_again(meta, positions, masters, generated):
 def hidden_ini(rows):
     """Base Object Swapper text (Data/BaseObjectSwapper/*_SWAP.ini) that starts these references disabled, or ""."""
     return "[Properties]\n" + "".join("0x{1}~{0}|flags(0x800)\n".format(*r["reference"].rsplit(":", 1)) for r in rows) if rows else ""
-FAMILIES = {"keywords": {"primary": "KWDA", "subs": ("KSIZ", "KWDA"), "bit": 12}, "inventory": {"primary": "CNTO", "subs": ("COCT", "CNTO", "COED"), "bit": 8}, "spells": {"primary": "SPLO", "subs": ("SPCT", "SPLO"), "bit": 3}, "factions": {"primary": "SNAM", "subs": ("SNAM",), "bit": 2}, "packages": {"primary": "PKID", "subs": ("PKID",), "bit": 5}, "outfit": {"primary": "INAM", "subs": ("INAM",), "bit": None}, "regions": {"primary": "XCLR", "subs": ("XCLR",), "bit": None}}
+FAMILIES = {
+    "keywords": {"primary": "KWDA", "subs": ("KSIZ", "KWDA"), "bit": 12},
+    "inventory": {"primary": "CNTO", "subs": ("COCT", "CNTO", "COED"), "bit": 8},
+    "spells": {"primary": "SPLO", "subs": ("SPCT", "SPLO"), "bit": 3},
+    "factions": {"primary": "SNAM", "subs": ("SNAM",), "bit": 2},
+    "packages": {"primary": "PKID", "subs": ("PKID",), "bit": 5},
+    "outfit": {"primary": "INAM", "subs": ("INAM",), "bit": None},
+    "regions": {"primary": "XCLR", "subs": ("XCLR",), "bit": None},
+    "formlist": {"primary": "LNAM", "subs": ("LNAM",), "bit": None},
+}
 SINGLE_SUBS = frozenset({"XCIM", "XCAS", "XEZN", "XLCN", "XCMO", "XILL", "XCCM", "LTMP", "XCLL", "OBND"})
 DERIVED_SUBS = frozenset({"KSIZ", "COCT", "COED", "SPCT", "LLCT"})
 _MODE_TAGS = {"keywords": ("Keywords", "Keywords", None), "inventory": ("Invent.Add", "Invent.Remove", None), "spells": ("Actors.Spells", "Actors.Spells", None), "packages": ("Actors.AIPackages", "Actors.AIPackages", None), "factions": ("Actors.Factions.Add", "Actors.Factions.Remove", "Actors.Factions.Change"), "outfit": ("Outfits.Add", "Outfits.Remove", None)}
 def family_of(rtype, sub):
     for name, fam in FAMILIES.items():
-        if fam["primary"] == sub and not (name == "outfit" and rtype != "OTFT") and not (name in ("spells", "factions", "packages") and rtype != "NPC_"): return name
+        if (fam["primary"] == sub and not (name == "outfit" and rtype != "OTFT")
+                and not (name == "formlist" and rtype != "FLST")
+                and not (name == "spells" and rtype not in ("NPC_", "RACE"))
+                and not (name in ("factions", "packages") and rtype != "NPC_")):
+            return name
     return None
 def forwardable(rtype, sub): return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS or sub in ATOMS.get(rtype, ())
 def _items(name, dsubs):
@@ -394,7 +397,7 @@ def _items(name, dsubs):
         if name in ("keywords", "outfit", "regions") and tag in ("KWDA", "INAM", "XCLR"): items.extend((p.key, None) for p in parts if isinstance(p, F))
         elif name == "inventory" and tag == "CNTO": items.append([parts[0].key, bytes(parts[1]), None])
         elif name == "inventory" and tag == "COED" and items: items[-1][2] = parts
-        elif name in ("spells", "packages") and tag in ("SPLO", "PKID"): items.append((parts[0].key, None))
+        elif name in ("spells", "packages", "formlist") and tag in ("SPLO", "PKID", "LNAM"): items.append((parts[0].key, None))
         elif name == "factions" and tag == "SNAM": items.append((parts[0].key, bytes(parts[1])))
     return [tuple(i) if isinstance(i, list) else i for i in items]
 def _validate_effects(rtype, dsubs):
@@ -418,6 +421,7 @@ def _build_family(name, items):
     if name in ("keywords", "outfit", "regions"): return ([] if not items else ([("KSIZ", [count])] if name == "keywords" else []) + [({"keywords": "KWDA", "outfit": "INAM", "regions": "XCLR"}[name], [F(i[0]) for i in items])])
     if name == "inventory": return ([("COCT", [count])] if items else []) + [s for ident, payload, coed in items for s in ([("CNTO", [F(ident), payload])] + ([("COED", coed)] if coed else []))]
     if name == "spells": return ([("SPCT", [count])] if items else []) + [("SPLO", [F(i[0])]) for i in items]
+    if name == "formlist": return [("LNAM", [F(i[0])]) for i in items]
     return [("SNAM", [F(i[0]), i[1]]) for i in items] if name == "factions" else [("PKID", [F(i[0])]) for i in items] if name == "packages" else []
 def _modes(name, tags):
     if not (spec := _MODE_TAGS.get(name)): return {"merge": False}
@@ -550,7 +554,8 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
                     w_acbs = next((p for t, p in wrec["subs"] if t == b"ACBS"), None)
                     if not new or not w_acbs or len(new[0][1][0]) < 20 or len(w_acbs) < 20 or new[0][1][0][18:20] != w_acbs[18:20]: raise Skip("TEMPLATE_FLAGS_DIFFER")  # they decide which other fields count
                 dsubs = _replace_subs(dsubs, rtype, tags, new)
-                if rtype in ("SPEL", "SCRL", "ALCH", "INGR") and tags & {"EFID", "EFIT", "CTDA", "CIS1", "CIS2", "OBND"}: _validate_effects(rtype, dsubs)
+                if rtype in ("SPEL", "SCRL", "ALCH", "INGR", "ENCH") and tags & {"EFID", "EFIT", "CTDA", "CIS1", "CIS2", "OBND"}:
+                    _validate_effects(rtype, dsubs)
                 applied.append({"group": f"{rtype}.{sub}", "loser": fw["loser"], "class": fw["class"], "tags": list(fw["tags"])})
                 changed |= tags
             except Skip as exc: notes.append({"group": f"{rtype}.{sub}", "reason": exc.reason})

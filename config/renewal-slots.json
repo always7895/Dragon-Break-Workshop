@@ -98,7 +98,15 @@
     {"id": "vanilla-hair-efm-fix-to-vhr", "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)", "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"},
     {"id": "helmet-toggle-smp-cfg-to-fsmp", "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b", "successor": "^Faster HDT-SMP\\b"},
     {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"},
-    {"id": "upscaler-to-trp", "legacy": "^Skyrim Upscaler\\b", "successor": "^Theo'?s Render Pipeline\\b"}
+    {"id": "upscaler-to-trp", "legacy": "^Skyrim Upscaler\\b", "successor": "^Theo'?s Render Pipeline\\b"},
+    {"id": "lingering-subtitle-to-baked-goods", "legacy": "^Lingering Subtitles?(?:\\s*-\\s*Engine)?\\s*Fix\\b", "successor": "^Baked Goods\\b"}
+  ],
+  "exclusive_groups": [
+    {
+      "group": "baked-goods-absorbed", "hard": true, "hard_sides": [[197744], [195784, 172844]],
+      "modids": [197744, 195784, 172844],
+      "reason": "Baked Goods bundles LingeringSubtitleEngineFix.dll and conflicts with standalone Lingering Subtitle fixes"
+    }
   ],
   "quest_overhaul_conflicts": [
     {

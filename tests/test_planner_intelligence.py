@@ -483,6 +483,127 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         self.assertEqual(("fits", "ACCEPT", []), (c_ok["kind"], p_ok["decision"], c_ok["replaces"]))
         self.assertTrue(set(p_ok["rows"][0]["entry"].get("after", [])) & {bfco["name"], oar["name"]})
 
+    def test_z2p_r1_baked_goods_exclusivity_optional_primary_and_active_save_deferral(self):
+        # 1. Z2P-CRIT-02B: Baked Goods (197744) vs Lingering Subtitle - Engine Fix (195784) exclusivity
+        bg = self.installed("Baked Goods - Skyrim Engine Fixes 1.9.4", 197744, category="1 Fixes, engine and SKSE frameworks")
+        ls = self.installed("Lingering Subtitle - Engine Fix", 195784, category="1 Fixes, engine and SKSE frameworks")
+        conflicts = add.exclusive_conflicts({}, [bg, ls])
+        self.assertTrue(any(g == "baked-goods-absorbed" for g, _, _ in conflicts))
+        self.catalog([bg])
+        self.page(195784, "Lingering Subtitle - Engine Fix", ["SKSE/Plugins/LingeringSubtitleEngineFix.dll"],
+                  nexus_category="Bug Fixes", file="Lingering Subtitle 1.6.1170+")
+        c_ls, p_ls = self.check_mod(195784)
+        self.assertEqual(("better", "REJECT"), (c_ls["kind"], p_ls["decision"]))
+        # Replacing 195784 with 197744 works cleanly with --replace
+        self.catalog([ls])
+        self.page(197744, "Baked Goods - Skyrim Engine Fixes", ["SKSE/Plugins/BakedGoods.dll"],
+                  nexus_category="Bug Fixes", file="Baked Goods 1.6.1170+")
+        c_bg, p_bg = self.check_mod(197744, replace=True)
+        self.assertEqual(("replaces", "REPLACE", [ls["name"]]), (c_bg["kind"], p_bg["decision"], c_bg["replaces"]))
+
+        # 2. Z2P-HIGH-05: choose_file resolves sole primary OPTIONAL over hotfix/update supplement when MAIN is empty
+        opt_files = [
+            {"fileId": 100, "name": "My Patch Pack", "category": "OPTIONAL"},
+            {"fileId": 101, "name": "My Patch Pack - Hotfix", "category": "UPDATE"},
+            {"fileId": 102, "name": "My Patch Pack (French)", "category": "OPTIONAL"},
+        ]
+        self.assertEqual(100, add.choose_file(opt_files)[0]["fileId"])
+
+        # 3. Z2P-HIGH-06: active save preserves MO2/mods/<old> and modlist.txt during accept()
+        old_q = self.installed(
+            "Paarthurnax - Quest Expansion 1.13", 51711, ["PaarthurnaxQuestExpansion.esp"],
+            plugins=["PaarthurnaxQuestExpansion.esp"], category="9 Quests, new lands, dungeons, followers",
+        )
+        self.catalog([old_q])
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        ml = self.ctx.profile_dir / "modlist.txt"
+        put(ml, f"+{old_q['name']}\n")
+        self.page(365, "The Paarthurnax Dilemma", ["The Paarthurnax Dilemma.esp"], nexus_category="Quests and Adventures")
+        c_rep, p_rep = self.check_mod(365, replace=True)
+        self.assertEqual(("replaces", True), (c_rep["kind"], c_rep["new_game"]))
+        sha = add.hash_file(self.ctx.catalogue)
+        pj = json.loads(json.dumps(p_rep))
+        c_rep["token"] = add._token(pj, c_rep, sha)
+        modops.write_json(self.ctx.profile_dir / add.STATE, {"token": c_rep["token"], "catalogue_sha256": sha, "card": c_rep, "plan": pj})
+        fake_save = {"path": Path("save.ess"), "key": ["save.ess", 1], "plugins": {"paarthurnaxquestexpansion.esp"}}
+        with mock.patch("modops_saves.playthrough", return_value=fake_save):
+            acc = add.accept(self.ctx, c_rep["token"], allow_replace=True)
+        self.assertTrue(acc["deferred_for_save"])
+        self.assertEqual([], acc["reclaimed"])
+        self.assertTrue((self.mo2 / "mods" / old_q["name"]).is_dir())
+        self.assertIn(f"+{old_q['name']}", ml.read_text(encoding="utf-8"))
+
+    def test_ce_live_7abc_allow_replace_gate_and_case_insensitive_cascade_modlist_pruning(self):
+        old_q = self.installed(
+            "OldQuest 1.0", 96001, ["meshes/terrain/oldrealm/a.btr", "OldQuest.esp"],
+            plugins=["OldQuest.esp"], category="9 Quests, new lands, dungeons, followers",
+        )
+        # Mixed-case requires on both a sole dependent and a multi-mod hub
+        sole_dep = self.installed(
+            "SurvivingAddon", 96002, ["Addon.esp"], plugins=["Addon.esp"],
+            requires=["oldquest 1.0"], category="8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+        )
+        other_base = self.installed("OtherBase", 96003, category="1 Fixes, engine and SKSE frameworks")
+        hub = self.installed(
+            "Multi Patch Hub", 96004, ["Hub.esp"], plugins=["Hub.esp"],
+            requires=["oldquest 1.0", "OtherBase"], patch_for=["oldquest 1.0", "OtherBase", "Third"],
+            category="Patches",
+        )
+        self.catalog([old_q, sole_dep, other_base, hub])
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        ml = self.ctx.profile_dir / "modlist.txt"
+        put(ml, "+Multi Patch Hub\n+SurvivingAddon\n+oldquest 1.0\n+OtherBase\n")
+
+        # _dependents & _replace_cascade match mixed-case requires
+        active = modops.load_json(self.ctx.catalogue)["entries"]
+        self.assertIn("SurvivingAddon", add._dependents(active, ["OldQuest 1.0"]))
+        self.assertEqual(["SurvivingAddon"], add._replace_cascade(active, ["OldQuest 1.0"]))
+
+        # R2-CE-1A: check WITHOUT --replace -> accept WITHOUT allow_replace MUST refuse without mutating anything
+        self.page(96005, "NewQuest Remake", ["meshes/terrain/oldrealm/a.btr", "NewQuest.esp"], nexus_category="Quests and Adventures")
+        c0, p0 = self.check_mod(96005, replace=False)
+        self.assertEqual(("replaces", "REPLACE", False), (c0["kind"], p0["decision"], p0["allow_replace"]))
+        sha = add.hash_file(self.ctx.catalogue)
+        p0j = json.loads(json.dumps(p0))
+        c0["token"] = add._token(p0j, c0, sha)
+        modops.write_json(self.ctx.profile_dir / add.STATE, {"token": c0["token"], "catalogue_sha256": sha, "card": c0, "plan": p0j})
+        with self.assertRaisesRegex(modops.ModopsError, "allow_replace"):
+            add.accept(self.ctx, c0["token"])
+        with self.assertRaisesRegex(modops.ModopsError, "allow_replace"):
+            add.accept(self.ctx, c0["token"], allow_replace=False)
+        self.assertTrue((self.mo2 / "mods" / "OldQuest 1.0").is_dir())
+
+        # R2-CE-1B: check WITH --replace -> accept(allow_replace=False) still refuses, while accept() (allow_replace=None) succeeds!
+        card, plan = self.check_mod(96005, replace=True)
+        self.assertEqual(("replaces", "REPLACE", True), (card["kind"], plan["decision"], plan["allow_replace"]))
+        pj = json.loads(json.dumps(plan))
+        card["token"] = add._token(pj, card, sha)
+        modops.write_json(self.ctx.profile_dir / add.STATE, {"token": card["token"], "catalogue_sha256": sha, "card": card, "plan": pj})
+        with self.assertRaisesRegex(modops.ModopsError, "allow_replace"):
+            add.accept(self.ctx, card["token"], allow_replace=False)
+        self.assertTrue((self.mo2 / "mods" / "OldQuest 1.0").is_dir())
+
+        # Step-1 --replace token accepted cleanly (allow_replace=None): flips mixed-case +oldquest 1.0 & prunes mixed-case hub requires
+        acc = add.accept(self.ctx, card["token"])
+        self.assertEqual(["OldQuest 1.0"], acc["replaced"])
+        self.assertEqual(["SurvivingAddon"], acc["cascade_disabled"])
+        ml_lines = ml.read_text(encoding="utf-8").splitlines()
+        self.assertIn("-oldquest 1.0", ml_lines)
+        self.assertIn("-SurvivingAddon", ml_lines)
+        rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
+        self.assertFalse(rows["OldQuest 1.0"]["enabled"])
+        self.assertFalse(rows["SurvivingAddon"]["enabled"])
+        self.assertEqual(["OtherBase"], rows["Multi Patch Hub"]["requires"])
+        self.assertEqual(["OtherBase", "Third"], rows["Multi Patch Hub"]["patch_for"])
+
+        # Surviving edit to modlist.txt between accept() and settle() is preserved on rollback
+        put(ml, ml.read_text(encoding="utf-8") + "+UserAddedLater\n")
+        add.settle(self.ctx, 1, "NewQuest.esp crashed")
+        restored_ml = ml.read_text(encoding="utf-8").splitlines()
+        self.assertIn("+oldquest 1.0", restored_ml)
+        self.assertIn("+SurvivingAddon", restored_ml)
+        self.assertIn("+UserAddedLater", restored_ml)
+
 
 if __name__ == "__main__":
     unittest.main()

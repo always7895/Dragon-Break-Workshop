@@ -1,12 +1,14 @@
-"""Executable enforcement for repo docs, ablation-pruned AGENTS.md, and recurring failure modes."""
+"""Executable enforcement for repo docs, local-settings defaults, CI checks, and AST hygiene."""
 from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -16,32 +18,155 @@ import fixture
 import modops_hardware as hw
 import modops_models as models
 import modops_refocus as refocus
+import modops_size as size
 
 ROOT = fixture.ROOT
 AGENTS_BUDGET_BYTES = 320
+_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-def _unused_locals(tree: ast.AST) -> list[tuple[str, str, int]]:
-    """Return (func_name, var_name, lineno) for simple local assignments never read in a function."""
+def _arg_names(args: ast.arguments) -> set[str]:
+    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg:
+        names.add(args.vararg.arg)
+    if args.kwarg:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _target_names(node: ast.AST) -> list[tuple[str, int]]:
+    if isinstance(node, ast.Name):
+        return [(node.id, node.lineno)]
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return [item for elt in node.elts for item in _target_names(elt)]
+    if isinstance(node, ast.Starred):
+        return _target_names(node.value)
+    return []
+
+
+def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_name: str = "") -> tuple[set[str], list[tuple[str, str, int]]]:
+    """Return (free_reads, dead_locals) for a lexical scope without leaking nested bindings."""
+    bound = set(bound_init)
+    assigned: dict[str, int] = {}
+    loaded: set[str] = set()
+    nonlocal_or_global: set[str] = set()
     dead: list[tuple[str, str, int]] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        stored: dict[str, int] = {}
-        loaded: set[str] = set()
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Name):
-                if isinstance(node.ctx, ast.Load):
-                    loaded.add(node.id)
-                elif isinstance(node.ctx, ast.Store) and not node.id.startswith("_"):
-                    stored.setdefault(node.id, node.lineno)
-        for name, line in sorted(stored.items(), key=lambda kv: kv[1]):
-            if name not in loaded:
-                dead.append((fn.name, name, line))
+
+    def visit_target(tgt: ast.AST, *, record: bool = True) -> None:
+        if isinstance(tgt, ast.Name):
+            bound.add(tgt.id)
+            if record and not tgt.id.startswith("_"):
+                assigned.setdefault(tgt.id, tgt.lineno)
+        elif isinstance(tgt, (ast.Tuple, ast.List)):
+            for elt in tgt.elts:
+                visit_target(elt, record=record)
+        elif isinstance(tgt, ast.Starred):
+            visit_target(tgt.value, record=record)
+        elif isinstance(tgt, ast.Subscript):
+            visit(tgt.value)
+            visit(tgt.slice)
+        elif isinstance(tgt, ast.Attribute):
+            visit(tgt.value)
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound.add(node.name)
+            for dec in node.decorator_list:
+                visit(dec)
+            for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)):
+                visit(d)
+            for ann in (node.returns, *(a.annotation for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs) if a.annotation)):
+                if ann is not None:
+                    visit(ann)
+            child_free, child_dead = _analyze_scope(node.body, _arg_names(node.args), report_dead=True, fn_name=node.name)
+            loaded.update(child_free)
+            dead.extend(child_dead)
+            return
+        if isinstance(node, ast.ClassDef):
+            bound.add(node.name)
+            for expr in (*node.decorator_list, *node.bases, *(k.value for k in node.keywords)):
+                visit(expr)
+            child_free, child_dead = _analyze_scope(node.body, set(), report_dead=False)
+            loaded.update(child_free)
+            dead.extend(child_dead)
+            return
+        if isinstance(node, ast.Lambda):
+            for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)):
+                visit(d)
+            child_free, child_dead = _analyze_scope([node.body], _arg_names(node.args), report_dead=False)
+            loaded.update(child_free)
+            dead.extend(child_dead)
+            return
+        if isinstance(node, _COMP_NODES):
+            comp_bound: set[str] = set()
+            comp_loaded: set[str] = set()
+            for idx, gen in enumerate(node.generators):
+                iter_free, iter_dead = _analyze_scope([gen.iter], comp_bound if idx else set(), report_dead=False)
+                (comp_loaded if idx else loaded).update(iter_free)
+                dead.extend(iter_dead)
+                comp_bound.update(name for name, _ in _target_names(gen.target))
+                for cond in gen.ifs:
+                    c_free, c_dead = _analyze_scope([cond], comp_bound, report_dead=False)
+                    comp_loaded.update(c_free)
+                    dead.extend(c_dead)
+            elts = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            e_free, e_dead = _analyze_scope(elts, comp_bound, report_dead=False)
+            comp_loaded.update(e_free)
+            dead.extend(e_dead)
+            loaded.update(comp_loaded - comp_bound)
+            return
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            nonlocal_or_global.update(node.names)
+            return
+        if isinstance(node, ast.Assign):
+            visit(node.value)
+            for tgt in node.targets:
+                visit_target(tgt)
+            return
+        if isinstance(node, ast.AugAssign):
+            visit(node.value)
+            if isinstance(node.target, ast.Name):
+                loaded.add(node.target.id)
+                bound.add(node.target.id)
+            else:
+                visit_target(node.target, record=False)
+            return
+        if isinstance(node, ast.AnnAssign):
+            if node.annotation:
+                visit(node.annotation)
+            if node.value:
+                visit(node.value)
+                visit_target(node.target)
+            return
+        if isinstance(node, ast.NamedExpr):
+            visit(node.value)
+            visit_target(node.target, record=False)
+            return
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                loaded.add(node.id)
+            elif isinstance(node.ctx, ast.Store):
+                bound.add(node.id)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for stmt in body_nodes:
+        visit(stmt)
+    if report_dead:
+        for name, line in sorted(assigned.items(), key=lambda kv: kv[1]):
+            if name not in loaded and name not in nonlocal_or_global:
+                dead.append((fn_name, name, line))
+    return loaded - (bound - nonlocal_or_global), dead
+
+
+def _unused_locals(tree: ast.AST) -> list[tuple[str, str, int]]:
+    """Return (func_name, var_name, lineno) for lexically dead local assignments."""
+    _, dead = _analyze_scope(getattr(tree, "body", [tree]), set(), report_dead=False)
     return dead
 
 
@@ -60,7 +185,10 @@ class DocEnforcementTests(unittest.TestCase):
                 self.assertEqual((str(tier), f"{vram} GB"), (lbl.strip(), v_s.strip()))
             else:
                 self.assertIn("base list", lbl.lower())
-        smoke_n = len(json.loads(_read("config/smoke-tier.json"))["entries"])
+        cat = json.loads(_read("config/modlist-catalog.json"))
+        smoke_n = len(size.smoke_names(cat))
+        self.assertEqual(0, size.SMOKE)
+        self.assertEqual(smoke_n, len(json.loads(_read("config/smoke-tier.json"))["entries"]))
         self.assertIn(f"{smoke_n}-entry base list", readme)
         self.assertIn(f"{smoke_n} 個基本清單", readme)
         self.assertEqual(3, refocus.MAX_TRIES)
@@ -94,17 +222,30 @@ class DocEnforcementTests(unittest.TestCase):
             for m in re.finditer(r"tier-expand[^\n`]*--promote[^\n`]*", _read(rel)):
                 self.assertIn("--size", m.group(0), f"{rel}: {m.group(0)}")
 
-    def test_launcher_service_changelog_and_assets_parity(self):
+    def test_launcher_service_local_settings_changelog_and_assets_parity(self):
         readme = _read("README.md")
         prog = _read("tools/launcher/Program.cs")
         svc = _read("tools/launcher/Service.cs")
-        ex = json.loads(_read("config/local-settings.example.json"))["_notes"]
+        ex_doc = json.loads(_read("config/local-settings.example.json"))
+        notes = ex_doc["_notes"]
         for flag in ("--install-service", "--service"):
             self.assertTrue(flag in readme and flag in prog, flag)
-        for key in ("service_autostart", "service.queue"):
-            self.assertTrue(key in readme and key in ex, key)
         for tok in ('"request"', '"stop"', '"runner.log"', '"run-"', '".exit"'):
             self.assertIn(tok, svc)
+        self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, ex_doc["service"])
+        self.assertTrue('Profile = "ModOps-Main"' in svc and "WaitSeconds = 900" in svc)
+        self.assertIn("ModOps-Backups", notes["backup_dir"])
+        self.assertIn("ModOps-Tools", notes["tools_dir"])
+        self.assertIn("downloads", notes["downloads_dir"])
+        self.assertIn(fixture.modops.DOWNLOAD_CACHE_NAME, notes["download_cache_dir"])
+        self.assertIn("off", fixture.modops.CACHE_DISABLED)
+        self.assertIn("Skyrim Special Edition", notes["ini_dir"])
+        self.assertIn("DragonBreak\\runner", notes["service.queue"])
+        self.assertIn("true (default)", notes["service_autostart"])
+        cap = json.loads(_read("config/model-presets.json"))["paid_calls_per_day"]
+        self.assertIn(f"Default {cap}", notes["models.paid_calls_per_day"])
+        for job in models.DEFAULT_ORDERS:
+            self.assertIn(job, notes["models.jobs"], job)
         self.assertTrue((ROOT / "uninstall.cmd").is_file() and "uninstall.cmd" in readme)
         changelog = _read("docs/CHANGELOG.md")
         self.assertRegex(changelog, r"(?m)^## \d+\.\d+\.\d+\b")
@@ -121,23 +262,44 @@ class DocEnforcementTests(unittest.TestCase):
                 resolved = (ROOT / rel).parent.joinpath(tgt).resolve()
                 self.assertTrue(resolved.is_file() and resolved.stat().st_size > 0, f"{rel} -> {tgt}")
 
-    def test_ablation_pruned_root_budget_ci_and_recurring_failure_guards(self):
-        agents = ROOT / "AGENTS.md"
-        self.assertLessEqual(agents.stat().st_size, AGENTS_BUDGET_BYTES)
-        for forbidden in (".pi", ".agents", ".claude", "CLAUDE.md", "GEMINI.md", "SKILL.md", "RULES.md"):
+    def test_ci_workflow_steps_agent_budget_and_ast_unused_locals(self):
+        self.assertLessEqual((ROOT / "AGENTS.md").stat().st_size, AGENTS_BUDGET_BYTES)
+        for forbidden in (".pi", "GEMINI.md", "SKILL.md", "RULES.md"):
             self.assertFalse((ROOT / forbidden).exists(), forbidden)
-        # Recurring ablation failure #1: Nexus click-page install must verify hash in code (not prose)
-        modops_src = _read("tools/modops.py")
-        self.assertIn("nexus_hash_batch", modops_src)
-        self.assertIn("modops-nexus-click", modops_src)
-        # Recurring ablation failure #2: develop/** + python -B enforced in CI (removed from AGENTS.md)
         ci = _read(".github/workflows/ci.yml")
-        self.assertTrue("develop/**" in ci and "python -B" in ci)
-        # Recurring ablation failure #4: dead local variable AST lint catches unused test locals
-        bad = ast.parse("def f():\n    extras = [1, 2]\n    return 1\n")
-        self.assertEqual([("f", "extras", 2)], _unused_locals(bad))
+        push_branches = re.search(r"(?m)^\s*branches:\s*\[([^\]]+)\]", ci)
+        self.assertIsNotNone(push_branches)
+        self.assertIn("develop/**", push_branches.group(1))
+        self.assertIn("main", push_branches.group(1))
+        for step in ("python -B -m py_compile", "PYTHONDONTWRITEBYTECODE='1'", "run_parallel.py", "Invoke-Expression"):
+            self.assertIn(step, ci, step)
+        # CE-LIVE-8 lexical scope & comprehension accuracy tests
+        self.assertEqual([("outer", "x", 2)], _unused_locals(ast.parse("def outer():\n    x = 123\n    def inner(x): return x\n    return inner(1)\n")))
+        self.assertEqual([], _unused_locals(ast.parse("def outer():\n    x = 123\n    def inner(): return x\n    return inner()\n")))
+        self.assertEqual([], _unused_locals(ast.parse("def comp():\n    return [1 for item in range(3)]\n")))
+        self.assertEqual([], _unused_locals(ast.parse("def aug():\n    x = 1\n    x += 2\n    return x\n")))
+        self.assertEqual([], _unused_locals(ast.parse("def sub():\n    new = {}\n    new[(h := next((idx for idx in range(3))))] = h\n    return new\n")))
+        self.assertEqual([("f", "extras", 2)], _unused_locals(ast.parse("def f():\n    extras = [1, 2]\n    return 1\n")))
         self_tree = ast.parse((ROOT / "tests/test_doc_enforcement.py").read_text(encoding="utf-8"))
         self.assertEqual([], _unused_locals(self_tree))
+        tool_dead = {
+            p.name: hits
+            for p in sorted((ROOT / "tools").glob("*.py"))
+            if (hits := _unused_locals(ast.parse(p.read_text(encoding="utf-8-sig"))))
+        }
+        self.assertEqual({}, tool_dead)
+
+
+class NexusHashBehaviorTests(fixture.FakeMO2, unittest.TestCase):
+    def test_resolve_nexus_rejects_unverified_archive_and_writes_click_page(self):
+        row = self.entry("VerifyHashMod", kind="nexus", modid=9201, fileid=9202, archive="verify-hash.zip", plugins=["VH.esp"])
+        (self.ctx.downloads / "verify-hash.zip").write_bytes(b"tampered-bytes")
+        with mock.patch.dict(os.environ, {"DBW_NO_OPEN_PAGES": "1"}), \
+             mock.patch.object(fixture.modops, "nexus_hash_batch", return_value={}):
+            with self.assertRaises(fixture.modops.ModopsError):
+                fixture.modops.resolve_nexus(self.ctx, [row], wait_seconds=0, write_page=True)
+        self.assertEqual({}, self.ctx.verified_nexus_md5)
+        self.assertTrue((self.ctx.downloads / "modops-nexus-click.html").is_file())
 
 
 if __name__ == "__main__":

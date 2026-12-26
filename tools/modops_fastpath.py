@@ -8,8 +8,10 @@ from modops_vfs_engine import watched
 SCHEMA, RECEIPT, DELETED_RECORDS_REPORT = "modops.go-fastpath.v4", "modops-go-fastpath.json", "modops-deleted-records.json"
 CONFIG_GLOBS = ("tools/*.json", "settings-surface/*.json")
 # a change here makes the game QA due again, never an install step
-QA_FILE = re.compile(r"tools/modops_(worldqa\w*|combat_qa|uiqa|actions_extra|visits|vision|newgame|refocus|ime|saverefs|loggates)\.py|qa_coc/.*|config/(uiqa-prompts|log-gate-allowlists)\.json")
-LISTS = re.compile(r"~?profile/(modlist|plugins|loadorder|lockedorder|archives|modops-[^/]*)\.txt")  # our reports are no input, and MO2 rewrites its lists unchanged: their meaning counts, not their bytes
+QA_FILE = re.compile(
+    r"tools/modops_(worldqa\w*|combat_qa|uiqa|actions_extra|visits|vision|newgame|refocus|ime|saverefs|loggates)\.py"
+    r"|qa_coc/.*|config/(uiqa-prompts|log-gate-allowlists)\.json")
+LISTS = re.compile(r"~?profile/(modlist|plugins|loadorder|lockedorder|archives|modops-[^/]*)\.txt")  # reports/lists: meaning counts, not bytes
 OFFLINE_ROWS = ("lod", "grass", "conflict_patch", "second_go")
 def digest(path): return hash_file(path)
 def _safe_file(path, dirs=None):
@@ -56,7 +58,8 @@ def manifest(ctx, entries):
 def _receipt(ctx): return Path(ctx.profile_dir) / RECEIPT
 def proof(ctx):
     d = read_json_or(_receipt(ctx))
-    return d if isinstance(d, dict) and d.get("schema") == SCHEMA and d.get("prelaunch_complete") is True and isinstance(m := d.get("manifest"), dict) and m.get("files") else {}
+    return (d if isinstance(d, dict) and d.get("schema") == SCHEMA and d.get("prelaunch_complete") is True
+            and isinstance(m := d.get("manifest"), dict) and m.get("files") else {})
 def current(ctx, entries, *, requires_install):
     ctx._fastpath_install = ctx._fastpath_meta = None
     try:
@@ -81,7 +84,9 @@ def untested(ctx, *, install_files=None):
         now_qa = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa}
         now_w = {n: digest(p) for n, p in _watch_configs().items()}
         now_i = pref(install_files, "install/") if isinstance(install_files, dict) else install_digests(ctx)
-        if why := (modops_rules.changed(was_qa, now_qa) or modops_rules.changed(pref(was_f, "watch/config/"), now_w) or modops_rules.changed(pref(was_f, "install/"), now_i)):
+        if why := (modops_rules.changed(was_qa, now_qa)
+                   or modops_rules.changed(pref(was_f, "watch/config/"), now_w)
+                   or modops_rules.changed(pref(was_f, "install/"), now_i)):
             return why
         cm = getattr(ctx, "_fastpath_meta", None) if isinstance(install_files, dict) else None
         if bad := _diff_choices(man.get("choices"), cm[1] if cm else __import__("modops_audit").choices(ctx)):

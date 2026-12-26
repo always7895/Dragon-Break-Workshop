@@ -123,8 +123,54 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
                 elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
                 else: return names
     return names
-def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=()):
+_NORM_STEM = re.compile(r"[^a-z0-9]+")
+_ABSORBED_DLL = re.compile(r"([A-Za-z0-9_.-]+\.dll)\s+is\s+already\s+part\s+of", re.I)
+_SKYLINE_BUSY = re.compile(r"main thread busy in:\s*([^\s,;]+\.dll)", re.I)
+_CS_INCOMPAT = re.compile(r"Incompatible DLL\s+(?:[^\r\n/\\]*[/\\])*([A-Za-z0-9_.-]+\.dll)\s+detected", re.I)
+_CL_STACK_HEAD = re.compile(r"^[A-Z ]*CALL STACK\b.*:\s*$", re.I)
+_CL_PROB_FRAME = re.compile(r"^\s*\[\s*\d+\s*\]\[P\]\s+(?:0x[0-9A-Fa-f]+\s+)?([A-Za-z0-9_.-]+\.dll)\+", re.I)
+def _cs_incompat_dlls(ctx, since):
+    if not getattr(ctx, "ini", None): return []
+    path = Path(ctx.ini) / "SKSE" / "CommunityShaders.log"
+    with suppress(OSError):
+        if path.is_file() and path.stat().st_mtime >= since:
+            return list(dict.fromkeys(d.casefold() for d in _CS_INCOMPAT.findall(path.read_text(encoding="utf-8", errors="replace"))))
+    return []
+def _crashlog_probable_dlls(ctx, since):
+    if not getattr(ctx, "ini", None): return []
+    with suppress(OSError):
+        logs = [p for p in (Path(ctx.ini) / "SKSE").glob("crash-*.log") if p.is_file() and p.stat().st_mtime >= since]
+        if not logs: return []
+        text = max(logs, key=lambda p: p.stat().st_mtime).read_text(encoding="utf-8", errors="replace")
+        in_stack, out = False, []
+        for line in text.splitlines():
+            if _CL_STACK_HEAD.match(line): in_stack = "RECONSTRUCTED" not in line.upper()
+            elif line and not line[0].isspace() and line.rstrip().endswith(":"): in_stack = False
+            elif in_stack and (m := _CL_PROB_FRAME.match(line)): out.append(m.group(1).casefold())
+        return list(dict.fromkeys(out))
+    return []
+def _match_provider(token, providers, by_stem, by_mod):
+    low = str(token or "").strip().casefold()
+    if not low: return None
+    dll = low if low.endswith(".dll") else low + ".dll"
+    if dll in providers and dll not in SYSTEM_DLLS: return providers[dll]
+    stem = _NORM_STEM.sub("", dll[:-4])
+    if len(stem) >= 4:
+        if stem in by_stem: return by_stem[stem]
+        if stem in by_mod: return by_mod[stem]
+    return None
+def _skyline_busy_dll(ctx, since):
+    if not getattr(ctx, "ini", None): return None
+    path = Path(ctx.ini) / "SKSE" / "SkyLine.log"
+    with suppress(OSError):
+        if path.is_file() and path.stat().st_mtime >= since:
+            hits = _SKYLINE_BUSY.findall(path.read_text(encoding="utf-8", errors="replace"))
+            if hits: return hits[-1].casefold()
+    return None
+def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), dialog_text=""):
     reasons, providers = [], _providers(ctx)
+    by_stem = {_NORM_STEM.sub("", k[:-4]): m for k, m in providers.items() if k not in SYSTEM_DLLS}
+    by_mod = {_NORM_STEM.sub("", m.casefold()): m for m in providers.values()}
     triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
     if fault in providers and fault not in SYSTEM_DLLS: reasons.append(("SKSE_DLL_FAULT", providers[fault]))
@@ -135,25 +181,45 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
         if row.get("status") == "MALFORMED" and row.get("provider") and plug in active and plug not in deact: reasons.append(("MALFORMED_PLUGIN", row["provider"]))
     mapping = (crash_mapping or {}).get("mapping") or crash_mapping or {}
     if mapping.get("probable_mod") and mapping.get("stack_source") == "P": reasons.append(("CRASHLOGGER_PROBABLE", mapping["probable_mod"]))
-    for k in dict.fromkeys(n if n.endswith(".dll") else n + ".dll" for d in dialog_dlls or () if (n := str(d).strip().casefold())):
-        if k in providers and k not in SYSTEM_DLLS and ("DLL_DIALOG_MODULE", providers[k]) not in reasons: reasons.append(("DLL_DIALOG_MODULE", providers[k]))
+    else:
+        for dll in _crashlog_probable_dlls(ctx, float(triage.get("after") or 0)):
+            if (mod := _match_provider(dll, providers, by_stem, by_mod)):
+                reasons.append(("CRASHLOGGER_PROBABLE", mod))
+                break
+    if not reasons:
+        for dll in _cs_incompat_dlls(ctx, float(triage.get("after") or 0)):
+            if (mod := _match_provider(dll, providers, by_stem, by_mod)) and ("CS_INCOMPATIBLE_DLL", mod) not in reasons:
+                reasons.append(("CS_INCOMPATIBLE_DLL", mod))
+    dtext = str(dialog_text or triage.get("dialog_text") or "")
+    absorbed = [m for tok in _ABSORBED_DLL.findall(dtext) if (m := _match_provider(tok, providers, by_stem, by_mod))]
+    for mod in dict.fromkeys(absorbed):
+        if ("DLL_DIALOG_MODULE", mod) not in reasons: reasons.append(("DLL_DIALOG_MODULE", mod))
+    if not absorbed:
+        for d in (*dict.fromkeys(dialog_dlls or ()), *re.findall(r"[A-Za-z0-9_.-]+\.dll", dtext, re.I)):
+            if (mod := _match_provider(d, providers, by_stem, by_mod)) and ("DLL_DIALOG_MODULE", mod) not in reasons:
+                reasons.append(("DLL_DIALOG_MODULE", mod))
+    if not reasons and (busy := _skyline_busy_dll(ctx, float(triage.get("after") or 0))) and (mod := _match_provider(busy, providers, by_stem, by_mod)):
+        reasons.append(("SKYLINE_MAIN_THREAD_BUSY", mod))
     names = {n for _, n in reasons}
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
     triage["probable_reasons"] = [{"type": t, "mod": m} for t, m in reasons]
+    if triage["probable_mod"] == "unknown" and fault in ("xaudio2_7.dll", "xaudio2_9.dll", "ucrtbase.dll") and (triage.get("audio_sample_rate_hz") or 0) > 48000:
+        triage["audio_hint"] = "Audio sample rate >48 kHz may crash XAudio2 at startup; set Windows default format to 48 kHz."
     if len(names) > 1:  # below the threshold the culprit stays unknown
         state = {k: triage.get(k) for k in ("faulting_module", "rip")} | {"reasons": json.dumps(triage["probable_reasons"]), "papyrus": " | ".join(map(str, (triage.get("papyrus_tail") or [])[:2]))}
         got = __import__("modops_systemone").ask("crash_culprit", state, choices=[*sorted(names)[:8], "Ambiguous or core engine fault"])
         if got and got["choice"] in names: triage["probable_mod"], triage["decision_arbitrated"] = got["choice"], {"mod": got["choice"], "confidence": got["confidence"], "by": got["by"]}
     return triage["probable_mod"]
-def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=()):
+def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=(), dialog_text=""):
     out = {"schema": "modops.triage.v1", "after": launched_at, "dump": None, "event": None, "papyrus_tail": [], "skse_logs": [], "probable_mod": "unknown", "stack_hits": [], "ignored_modules": []}
+    if dialog_text: out["dialog_text"] = str(dialog_text)
     if (dump := (dump_finder or newest_dump)(launched_at, root=dump_root)):
         try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
         except (ValueError, OSError, struct.error, MemoryError) as exc: out["dump_error"] = _err(exc)
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
     out["papyrus_tail"] = (papyrus_reader or _safe_lines)(Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log", 5)
     out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)
-    select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls)
+    select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls, dialog_text=dialog_text)
     print(f"[triage] dump: {out.get('exception_code', 'unavailable')} fault {out.get('faulting_module') or 'unknown'}")
     print(f"[triage] stack modules: {len(out['stack_hits'])}; Application event: {'found' if out['event'] else 'unavailable'}")
     print(f"[triage] probable mod: {out['probable_mod']}; SKSE logs: {len(out['skse_logs'])}; Papyrus lines: {len(out['papyrus_tail'])}")

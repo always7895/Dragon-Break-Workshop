@@ -71,6 +71,10 @@ def choose_file(files, selected=None):
         active = [f for f in files if str(f.get("category", f.get("categoryId", ""))).upper() in _ACTIVE_CATS
                   and not foreign(f.get("name")) and not src.wrong_build(f)]
         if len(active) == 1: return active[0], []
+        non_upd = [f for f in active if str(f.get("category", f.get("categoryId", ""))).upper() not in ("UPDATE", "4")]
+        if len(non_upd) == 1: return non_upd[0], []
+        prim_act = [f for f in (non_upd or active) if not src._ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")]
+        if len(prim_act) == 1: return prim_act[0], []
         return None, ["no unique MAIN file; choose --file-id"]
     def score(item):
         lbl = " ".join(str(item.get(k) or "") for k in ("name", "description", "version"))
@@ -154,8 +158,14 @@ def _provided_offsite(rules, dependency):
 def selection_key(row):
     fid = row.get("file_id")
     return f"{row.get('url') or ''}#{fid if type(fid) is int else 0}"
+def _all_exclusive_groups(rules):
+    base = [g for g in _table(rules, "exclusive_groups", []) if isinstance(g, dict)]
+    seen = {g.get("group") for g in base if g.get("group")}
+    try: extra = __import__("modops_sources")._slots_cfg().get("exclusive_groups") or ()
+    except (OSError, ValueError): extra = ()
+    return base + [g for g in extra if isinstance(g, dict) and g.get("group") not in seen]
 def _exclusive(catalogue, rules, modid, *, name="", category=""):
-    groups, (entries, _), excluded = _table(rules, "exclusive_groups", []), _existing(catalogue), re.compile(r"\b(?:patch|refit|addon|skin|integration|compat)\b", re.I)
+    groups, (entries, _), excluded = _all_exclusive_groups(rules), _existing(catalogue), re.compile(r"\b(?:patch|refit|addon|skin|integration|compat)\b", re.I)
     for item in groups:
         if not isinstance(item, dict): continue
         members, inst_names = {x for x in item.get("modids", ()) if type(x) is int}, {str(x).casefold() for x in item.get("mod_names", ())}
@@ -167,10 +177,12 @@ def _exclusive(catalogue, rules, modid, *, name="", category=""):
         present = [r.get("name") for r in entries if r.get("enabled", True) and (r.get("modid") in members or str(r.get("name", "")).casefold() in inst_names) and r.get("modid") != modid]
         if present: return item.get("group", "exclusive"), present[:5]
     return None, []
-def _exclusive_hard(rules, group, modid): return any(isinstance(i, dict) and i.get("group") == group and i.get("hard") is True and type(modid) is int and modid in i.get("modids", ()) for i in _table(rules, "exclusive_groups", []))
+def _exclusive_hard(rules, group, modid):
+    return any(isinstance(i, dict) and i.get("group") == group and i.get("hard") is True
+               and type(modid) is int and modid in i.get("modids", ()) for i in _all_exclusive_groups(rules))
 def exclusive_conflicts(rules, rows):
     found = []
-    for item in _table(rules, "exclusive_groups", []):
+    for item in _all_exclusive_groups(rules):
         sides = item.get("hard_sides") if isinstance(item, dict) and item.get("hard") is True else None
         if not isinstance(sides, list): continue
         hit = [names for side in sides for ids in [{x for x in side if type(x) is int} if isinstance(side, list) else set()] for names in [[r.get("name") for r in rows if isinstance(r, dict) and r.get("enabled", True) and r.get("modid") in ids]] if names]
@@ -612,32 +624,33 @@ def _is_patch_hub(entry):
 def _replace_cascade(active, roots):
     """Compute orphaned patches, fixes, translations and sole-dependent addons for replaced mod(s)."""
     import modops_sources as src
-    root_set = set(roots)
-    if not root_set: return []
-    dead, changed = set(root_set), True
+    root_cf = {str(n).casefold() for n in roots if n}
+    if not root_cf: return []
+    dead_cf, changed = set(root_cf), True
     while changed:
         changed = False
-        dead_mids = {e["modid"] for e in active if e["name"] in dead and type(e.get("modid")) is int and e["modid"] > 0}
+        dead_mids = {e["modid"] for e in active if e["name"].casefold() in dead_cf and type(e.get("modid")) is int and e["modid"] > 0}
         dead_bases = []
         for e in active:
-            if e["name"] not in dead: continue
+            if e["name"].casefold() not in dead_cf: continue
             base = src._VER.sub("", e["name"]).strip()
             for cand in (base, base.split(" - ")[0].strip(), re.sub(r"(?i)\s*-?\s*quest expansion\b", " qe", base)):
                 if len(cand) >= 10: dead_bases.append(cand.casefold())
-        dead_stems = {Path(p).stem.casefold() for e in active if e["name"] in dead for p in (e.get("plugins") or ()) if len(Path(p).stem) >= 7}
+        dead_stems = {Path(p).stem.casefold() for e in active if e["name"].casefold() in dead_cf
+                      for p in (e.get("plugins") or ()) if len(Path(p).stem) >= 7}
         for e in active:
-            nm = e["name"]
-            if nm in dead or _is_patch_hub(e): continue
-            req, pf = set(e.get("requires") or ()), set(e.get("patch_for") or ())
-            is_addon = bool(ADDON.search(nm) or CHINESE.search(nm) or e.get("kind") == "translation" or pf)
-            hit = ((req and req <= dead) or (pf and pf <= dead) or (is_addon and bool((req | pf) & dead)))
-            if not hit and not req and not pf and is_addon:
-                low = nm.casefold()
-                hit = (type(e.get("modid")) is int and e["modid"] in dead_mids) or any(b in low for b in dead_bases) or any(s in low for s in dead_stems)
+            nm, nm_cf = e["name"], e["name"].casefold()
+            if nm_cf in dead_cf or _is_patch_hub(e): continue
+            req_cf = {str(x).casefold() for x in (e.get("requires") or ()) if x}
+            pf_cf = {str(x).casefold() for x in (e.get("patch_for") or ()) if x}
+            is_addon = bool(ADDON.search(nm) or CHINESE.search(nm) or e.get("kind") == "translation" or pf_cf)
+            hit = ((req_cf and req_cf <= dead_cf) or (pf_cf and pf_cf <= dead_cf) or (is_addon and bool((req_cf | pf_cf) & dead_cf)))
+            if not hit and not req_cf and not pf_cf and is_addon:
+                hit = (type(e.get("modid")) is int and e["modid"] in dead_mids) or any(b in nm_cf for b in dead_bases) or any(s in nm_cf for s in dead_stems)
             if hit:
-                dead.add(nm)
+                dead_cf.add(nm_cf)
                 changed = True
-    return [e["name"] for e in active if e["name"] in dead - root_set]
+    return [e["name"] for e in active if e["name"].casefold() in dead_cf - root_cf]
 def _worldspace_conflicts(active, files, hits, nx_cat, entry_cat):
     """Detect quest/worldspace/cell asset overlap (terrain/LOD/dialogueviews/seq/scripts) against active quest/overhaul mods."""
     import modops_sources as src
@@ -752,7 +765,10 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         if why and (kind in ("no", "base") or same_file): raise Verdict("no", why.split("：")[0].split("。")[0] if CJK.search(why) and not SAY["en"] else said[SAY["en"]])
     for start, *_ in JUDGE["refuse"]:
         if any(r.startswith(start) for r in reasons): raise Verdict("busy" if "metadata" in start else "no", reason(start), *([SAY["site_hint"]] if "SHA256" in start else ()))
-    if opp := next((r for r in reasons if r.startswith("exclusive") and "incompatible with" in r), None): raise Verdict("better", opp.partition("incompatible with ")[2])
+    if opp := next((r for r in reasons if r.startswith("exclusive") and "incompatible with" in r), None):
+        opp_names = [n.strip() for n in opp.partition("incompatible with ")[2].split(",") if n.strip()]
+        if not replace: raise Verdict("better", opp.partition("incompatible with ")[2])
+        replace_targets = [*(replace_targets or ()), *opp_names]
     raw_rows = row_files(info, row)
     files = data_paths(raw_rows)
     cand_q = {
@@ -790,13 +806,14 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     no = [n for n in dict.fromkeys([*no, *more]) if n not in entry["requires"]]
     swap = _yielding(active, list(dict.fromkeys([*no, *same])), allow_replace=replace)
     cascade = _replace_cascade(active, swap) if swap else []
-    all_off = set(swap) | set(cascade)
-    if all_off:
+    all_off_cf = {n.casefold() for n in (*swap, *cascade)}
+    if all_off_cf:
         for k in ("requires", "patch_for", "after", "overwrites"):
-            if entry.get(k): entry[k] = [x for x in entry[k] if x not in all_off]
-        rem = [e for e in active if e["name"] not in all_off]
+            if entry.get(k): entry[k] = [x for x in entry[k] if str(x).casefold() not in all_off_cf]
+        rem = [e for e in active if e["name"].casefold() not in all_off_cf]
         src.auto_wire_edges(entry, rem, paths=row_files(info, row), manifest=row.get("manifest"), wire_requires=False)
-    card["replaces"] = [e["name"] for e in active if e["name"] in swap]
+    swap_cf = {n.casefold() for n in swap}
+    card["replaces"] = [e["name"] for e in active if e["name"].casefold() in swap_cf]
     plan["replaces"], plan["cascade_disable"] = list(card["replaces"]), list(cascade)
     shared = sorted(hits, key=lambda m: -len(hits[m]))
     if swap:
@@ -810,7 +827,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     if questions: zh.insert(2, SAY["open"].format(listed(dict.fromkeys(questions))))
     plan.update(rows=[row, *added, *patch_rows], lights=lights, drop=list(dict.fromkeys(e["name"] for e in (*held, *twins, *(a for a in again if a["modid"] in {d["entry"].get("modid") for d in added})) if not running(e))), patches=", ".join(patches[:3]))
     lights.update({r["entry"]["name"]: False for r in plan["rows"] if not (r.get("manifest") or {}).get("known")})  # an archive nobody has seen counts as one full plugin
-    if table := _budget(ctx, {**view, "entries": [{**e, "enabled": False} if e["name"] in all_off else e for e in view["entries"]]}, lights):
+    if table := _budget(ctx, {**view, "entries": [{**e, "enabled": False} if e["name"].casefold() in all_off_cf else e for e in view["entries"]]}, lights):
         plan["plugins"] = {k: v for k, v in table([r["entry"] for r in plan["rows"]])[0].items() if k in ("full", "light", "full_limit", "light_limit")}
         if plan["plugins"]["full"] > plan["plugins"]["full_limit"] or plan["plugins"]["light"] > plan["plugins"]["light_limit"]: raise Verdict("no", SAY["limit"].format(**plan["plugins"]))
     _cost(ctx, catalogue, card, plan, files, infos, info, here)
@@ -828,7 +845,11 @@ def _dlls(ctx, share, row, info, archive, zh):
     zh.append(SAY["dll_later"])
     return int(chosen.get("date") or since) < since and not re.search(r"1\.7\.(?:99|1\d\d)", text), None
 def row_files(info, row): return (info.get("contents_by_file") or {}).get(row["file_id"]) or info.get("contents") or ()
-def _dependents(active, names): return [e["name"] for e in active if set(names) & set(e.get("requires") or ()) and e["name"] not in names and not set(names) & set(e.get("patch_for") or ())]
+def _dependents(active, names):
+    ncf = {str(n).casefold() for n in names}
+    return [e["name"] for e in active if e["name"].casefold() not in ncf
+            and (ncf & {str(x).casefold() for x in (e.get("requires") or ())})
+            and not (ncf & {str(x).casefold() for x in (e.get("patch_for") or ())})]
 def _needs(row, added, entries, size, zh, here, titles):
     """Refuse a mod whose base or requirement is missing for good."""
     base = [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and d["entry"].get("modid") not in here]
@@ -903,13 +924,14 @@ def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     tools |= {"dyndolod"} if "texgen" in tools else set()  # it reads TexGen's output
     base = sum(v for v in (read_json_or(Path(ctx.profile_dir) / "modops-timings.json") or {}).values() if isinstance(v, (int, float))) / 60 or JUDGE["run_minutes"]
     card["minutes"] = round(max(base, JUDGE["run_minutes"] / 2) + sum(JUDGE["minutes"][k] for k in tools))
-    card["new_game"] = any(active[n].get("plugins") for n in card["replaces"]) or bool(re.search(JUDGE["new_game"], str(info.get("description") or "")))
+    off_mods = (*card["replaces"], *(plan.get("cascade_disable") or ()))
+    card["new_game"] = any(active[n].get("plugins") for n in off_mods if n in active) or bool(re.search(JUDGE["new_game"], str(info.get("description") or "")))
     if card["new_game"]: rows[0]["entry"]["new_game"] = True
     note = f"{note}{SAY['stop']}" if (note := modops_saves.add_note(ctx, card["new_game"])) else SAY["new_game" if card["new_game"] else "save"]
     size = lambda n: f"{n:,} MB" if n else SAY["size"]
     more = SAY["with"].format(listed(a["name"] for a in card["adds"][1:5])) if len(rows) > 1 else ""
     card["zh"] = [*card["zh"][:3 - bool(more)], *filter(None, [more]), SAY["cost"].format(size(mb(sum(fetch))), size(card["disk_mb"]), SAY["click"].format(card["clicks"]) if card["clicks"] else "", card["minutes"]) + note]
-def accept(ctx, token, *, allow_replace=False):
+def accept(ctx, token, *, allow_replace=None):
     """Put judged mods into catalogue; snapshot & disable replaced mods + orphan patches, reclaim replaced folders."""
     import modops
     speak(ctx)
@@ -919,23 +941,27 @@ def accept(ctx, token, *, allow_replace=False):
     rows, new = plan["rows"], plan["rows"][0]["entry"]["name"]
     if token != _token(plan, card, state["catalogue_sha256"]): raise _error("the check was changed; check this mod again")
     replaces, cascade = list(card.get("replaces") or ()), list(plan.get("cascade_disable") or ())
-    rep_set, casc_set = set(replaces), set(cascade)
-    all_off = rep_set | casc_set
+    if (replaces or plan.get("decision") == "REPLACE") and (allow_replace is False or (allow_replace is None and not plan.get("allow_replace"))):
+        raise _error("replacement requires explicit --replace / allow_replace=True confirmation")
+    rep_cf, casc_cf = {str(n).casefold() for n in replaces}, {str(n).casefold() for n in cascade}
+    drop_cf = {str(n).casefold() for n in (plan.get("drop") or ())}
+    all_off_cf = rep_cf | casc_cf
     next_entries, touched = [], []
     for e in before["entries"]:
-        en = e.get("name")
-        if en in plan["drop"]:
+        en_cf = str(e.get("name") or "").casefold()
+        if en_cf in drop_cf:
             touched.append(e)
             continue
-        if en in all_off:
+        if en_cf in all_off_cf:
             touched.append(e)
-            why_off = f"REPLACED_BY:{new}" if en in rep_set else f"ORPHAN_AFTER_REPLACE:{new}"
+            why_off = f"REPLACED_BY:{new}" if en_cf in rep_cf else f"ORPHAN_AFTER_REPLACE:{new}"
             next_entries.append({**e, "enabled": False, "superseded_by": [new], "disabled_reason": why_off})
-        elif all_off and (set(e.get("requires") or ()) & all_off or set(e.get("patch_for") or ()) & all_off):
+        elif all_off_cf and (({str(x).casefold() for x in (e.get("requires") or ())} & all_off_cf)
+                             or ({str(x).casefold() for x in (e.get("patch_for") or ())} & all_off_cf)):
             touched.append(e)
             upd = dict(e)
-            if upd.get("requires"): upd["requires"] = [x for x in upd["requires"] if x not in all_off]
-            if upd.get("patch_for"): upd["patch_for"] = [x for x in upd["patch_for"] if x not in all_off]
+            if upd.get("requires"): upd["requires"] = [x for x in upd["requires"] if str(x).casefold() not in all_off_cf]
+            if upd.get("patch_for"): upd["patch_for"] = [x for x in upd["patch_for"] if str(x).casefold() not in all_off_cf]
             next_entries.append(upd)
         else:
             next_entries.append(e)
@@ -943,8 +969,9 @@ def accept(ctx, token, *, allow_replace=False):
     if plan["archive"] and (src := Path(plan["archive"])).parent.resolve() != Path(ctx.downloads).resolve() and not (dest := Path(ctx.downloads) / src.name).exists(): shutil.copy2(src, dest)
     applied = apply_selected(ctx, cat, rows, include_review=True, selected_keys=[selection_key(r) for r in rows], budget=_budget(ctx, cat, plan["lights"]))
     done = applied["applied"]
-    snap_dir, reclaimed = None, []
-    if all_off:
+    snap_dir, reclaimed, ml_flipped = None, [], []
+    save_protected = bool(all_off_cf and card.get("new_game") and not getattr(ctx, "allow_save_loss", False) and __import__("modops_saves").playthrough(ctx))
+    if all_off_cf and not save_protected:
         mods_root, ml_path = Path(ctx.mo2) / "mods", Path(ctx.profile_dir) / "modlist.txt"
         snap_root = Path(ctx.profile_dir) / "modops-replace-snapshots" / token[:12]
         for old in [*replaces, *cascade]:
@@ -958,15 +985,21 @@ def accept(ctx, token, *, allow_replace=False):
         if ml_path.is_file():
             snap_root.mkdir(parents=True, exist_ok=True)
             atomic_replace_bytes(snap_root / "modlist.txt.bak", ml_path.read_bytes(), durable=True)
-            lines = profile_text(ml_path).splitlines()
-            body = "\n".join("-" + ln[1:] if ln.startswith("+") and ln[1:].strip() in all_off else ln for ln in lines) + ("\n" if lines else "")
-            write_profile_text(ml_path, body)
+            lines, out_ml = profile_text(ml_path).splitlines(), []
+            for ln in lines:
+                if ln.startswith("+") and ln[1:].strip().casefold() in all_off_cf:
+                    ml_flipped.append(ln[1:].strip())
+                    out_ml.append("-" + ln[1:])
+                else:
+                    out_ml.append(ln)
+            write_profile_text(ml_path, "\n".join(out_ml) + ("\n" if out_ml else ""))
         if snap_root.is_dir(): snap_dir = str(snap_root)
-    job = {"names": done, "before": touched, "lights": plan["lights"], "snapshot_dir": snap_dir, "reclaimed": reclaimed}
+    job = {"names": done, "before": touched, "lights": plan["lights"], "snapshot_dir": snap_dir,
+           "reclaimed": reclaimed, "modlist_flipped": ml_flipped}
     modops.write_json(at, {"pending": [*(state.get("pending") or ()), job], "removed": state.get("removed") or []})
     return {
         "accepted": done, "replaced": replaces, "cascade_disabled": cascade, "reclaimed": reclaimed,
-        "backup": applied["backup"], "clicks": card["clicks"],
+        "deferred_for_save": save_protected, "backup": applied["backup"], "clicks": card["clicks"],
         "zh": [SAY["accepted"].format(listed(done)), *([SAY["accepted_click"].format(card["clicks"])] if card["clicks"] else [])],
     }
 def settle(ctx, code, why=""):
@@ -984,15 +1017,20 @@ def settle(ctx, code, why=""):
             if code or not all((Path(ctx.mo2) / "mods" / n).is_dir() for n in job["names"]): left.append(job)
             elif (sd := job.get("snapshot_dir")) and Path(sd).is_dir(): shutil.rmtree(sd, ignore_errors=True)
             continue
-        old = {e["name"]: e for e in job["before"]}
-        cat["entries"] = [old.pop(e["name"], e) for e in cat["entries"] if e not in mine] + list(old.values())
+        old_cf = {str(e.get("name") or "").casefold(): e for e in job["before"]}
+        cat["entries"] = [old_cf.pop(str(e.get("name") or "").casefold(), e) for e in cat["entries"] if e not in mine] + list(old_cf.values())
         if (sd := job.get("snapshot_dir")) and Path(sd).is_dir():
-            snap_root, mods_root = Path(sd), Path(ctx.mo2) / "mods"
+            snap_root, mods_root, ml_path = Path(sd), Path(ctx.mo2) / "mods", Path(ctx.profile_dir) / "modlist.txt"
             for rname in job.get("reclaimed") or ():
                 if (snap_root / rname).is_dir() and not (mods_root / rname).exists():
                     shutil.move(str(snap_root / rname), str(mods_root / rname))
-            if (snap_root / "modlist.txt.bak").is_file():
-                atomic_replace_bytes(Path(ctx.profile_dir) / "modlist.txt", (snap_root / "modlist.txt.bak").read_bytes(), durable=True)
+            flipped_cf = {str(x).casefold() for x in (job.get("modlist_flipped") or ())}
+            if flipped_cf and ml_path.is_file():
+                lines = profile_text(ml_path).splitlines()
+                restored_ml = ["+" + ln[1:] if ln.startswith("-") and ln[1:].strip().casefold() in flipped_cf else ln for ln in lines]
+                write_profile_text(ml_path, "\n".join(restored_ml) + ("\n" if restored_ml else ""))
+            elif (snap_root / "modlist.txt.bak").is_file():
+                atomic_replace_bytes(ml_path, (snap_root / "modlist.txt.bak").read_bytes(), durable=True)
             shutil.rmtree(snap_root, ignore_errors=True)
         why_k = "removed_test" if blamed[0] in held else "removed_run"
         out.append({"name": job["names"][0], "zh": SAY["removed"].format(job["names"][0], SAY[why_k]), "en": JUDGE["en"]["removed"].format(job["names"][0], JUDGE["en"][why_k])})
@@ -1007,7 +1045,7 @@ def run_add(args):
     with contextlib.redirect_stdout(sys.stderr):
         ctx = modops.Context(args)
         if args.accept:
-            try: card = accept(ctx, args.accept, allow_replace=allow_replace)
+            try: card = accept(ctx, args.accept, allow_replace=True if allow_replace else None)
             except modops.ModopsError as exc:
                 print(f"ERROR: {exc}")
                 return 2

@@ -286,7 +286,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             if trial % 5 == 0:
                 rows.append(self.rng.choice(rows).lstrip("*"))
             lo_pool = [n for idx, n in enumerate(ns) if trial % 7 != 0 or idx % 2 == 0]
-            lo = ["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm", *lo_pool] + (["Hidden.esm"] if trial % 3 == 0 else [])
+            lo = ["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm", *lo_pool] + (["Dawnguard.esm"] if trial % 3 == 0 else [])
             (prof / "plugins.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
             (prof / "loadorder.txt").write_text("\n".join(lo) + "\n", encoding="utf-8")
             lod.lock_lod_order(prof, is_m, write)

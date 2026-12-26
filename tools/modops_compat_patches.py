@@ -274,6 +274,7 @@ def resolve_files(report, *, files=None, contents=None):
         except (modops.ModopsError, OSError, ValueError): row, check = None, "API_UNAVAILABLE"
         item["file_check"] = check
         if row is not None: item.update(_file_fields(modid, row, check))
+        elif check == "NO_MATCH": item["status"] = "CHECKED_NO_MATCH"
     report["counts"]["candidates_by_status"] = _tally(report["candidates"], "status")
     return report
 def _hub_key(text): return frozenset(_tokens(str(text).replace("'", "")) - _EDITIONS)
@@ -330,7 +331,7 @@ def resolve_hub_files(report, order, by_plugin, files=None, contents=None, *, ca
         elif (
             hub["status"] == "MASTERLIST_URL_ONLY" and not hub.get("patch_plugins") and not hub.get("patch_files")
             and found_files and hub.get("file_check") != "API_UNAVAILABLE" and not any_hits
-            and all(r.get("plugins") is not None for r in found_files)
+            and any(r.get("plugins") is not None for r in found_files)
         ):
             out.append({**hub, "status": "HUB_CHECKED_NONE_NEEDED", "file_check": "HUB_NONE_NEEDED", "checked_at": found.get("at")})
         else: out.append(hub)
@@ -364,6 +365,7 @@ def prepare_rows(report, results, rules=None):
             continue
         related, entry = _items_for(report, entry["modid"], entry.get("fileid")), dict(entry)
         if (pf := sorted({t for i in related for t in i["patch_for"]})): entry["patch_for"] = pf
+        if not entry.get("plugins") and (pp := sorted({p for i in related for p in i.get("patch_plugins") or ()})): entry["plugins"] = pp
         if (needs := [o for o in sorted({o for i in related for o in (i.get("master_owners") or {}).values() if o}) if o != entry.get("name")]):
             entry["requires"] = list(dict.fromkeys([*entry.get("requires", ()), *needs]))
         out.append({**row, "entry": entry, "patch_check": patch_check(related, row), "needs_pin": needs_pin(row, rules)})
@@ -638,11 +640,33 @@ def summary_line(summary):
     text = summary["status"] + (f" ({summary['reason']})" if summary.get("reason") else "")
     return text + (f"; candidates {summary['candidates']}, " + ", ".join(f"{k} {v}" for k, v in summary["by_status"].items()) + f"; added to the catalogue {len(summary['applied'])}" if "by_status" in summary else "")
 def write_report(profile_dir, report): return (path := Path(profile_dir) / REPORT_NAME) if (write_json(Path(profile_dir) / REPORT_NAME, report, indent=1) or True) else path
+_ORIG_LOAD_ML = B.load_masterlist
+def _load_masterlist(path, expected_sha256, cache_path=None):
+    if B.load_masterlist is not _ORIG_LOAD_ML: return B.load_masterlist(path, expected_sha256)
+    import marshal, sys
+    raw = Path(path).read_bytes()
+    digest = sha256_bytes(raw)
+    if expected_sha256 and digest.casefold() != str(expected_sha256).casefold():
+        raise B.MasterlistError(f"masterlist sha256 {digest} does not match the pin {expected_sha256}")
+    key = f"{digest}:{sys.version_info[0]}.{sys.version_info[1]}"
+    if cache_path and cache_path.is_file():
+        try:
+            cached = marshal.loads(cache_path.read_bytes())
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key: return B.Masterlist(cached[1], digest)
+        except Exception: pass
+    parsed = B.parse_yaml(raw.decode("utf-8-sig"))
+    if cache_path:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_bytes(marshal.dumps((key, parsed), 4))
+        except OSError: pass
+    return B.Masterlist(parsed, digest)
 def compat_patch_report(ctx, entries=None, *, masterlist_path=None):
     import modops, modops_conflict_patch as cp, modops_conflicts as conflicts, modops_translate as tr
     from modops_stability import LOOT_MASTERLIST_PIN
     path = Path(masterlist_path) if masterlist_path else (ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml")
-    try: masterlist = B.load_masterlist(path, LOOT_MASTERLIST_PIN["sha256"])
+    cpath = (Path(ctx.mo2) / "modops" / "tool-inputs" / "masterlist-parsed.marshal") if getattr(ctx, "mo2", None) else None
+    try: masterlist = _load_masterlist(path, LOOT_MASTERLIST_PIN["sha256"], cpath)
     except (B.MasterlistError, OSError, ValueError, KeyError): return {"status": "NO_MASTERLIST"}
     enabled = list(conflicts.ordered_mods(ctx.profile_dir))
     visible = conflicts.plugin_paths(ctx.mo2, ctx.game, enabled)

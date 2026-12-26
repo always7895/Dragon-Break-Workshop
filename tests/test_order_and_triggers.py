@@ -612,6 +612,248 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         glen = [e for e in fe["entries"] if str(e.get("formid", "")).startswith("glenmoril.esm:")]
         self.assertEqual(22, len(glen))
 
+    def test_carbon_r1_dialog_stall_lod_triggers_pbr_rank_and_patch_layouts(self):
+        """#110 Carbon R1 fixes: Z2P-CRIT-02B/2C, Z2P-HIGH-01, Z2P-HIGH-03, Z2P-HIGH-08, Z2P-MED-04."""
+        # 1. Z2P-CRIT-02B: _dialog_dlls parses body DLLs and normalizes space-mismatched titles against skse64.log
+        skse_log = (
+            "plugin BakedGoods.dll (00000001 BakedGoods 01090030) loaded correctly (handle 25)\n"
+            "plugin LingeringSubtitleEngineFix.dll (00000001 Lingering 00010000) loaded correctly (handle 26)\n"
+            "dispatch message (0) to plugin listeners\n"
+            "sending message type 0 to plugin 25\n"
+        )
+        put(self.ctx.ini / "SKSE/skse64.log", skse_log)
+        self.assertEqual(
+            ["LingeringSubtitleEngineFix.dll"],
+            st._dialog_dlls(self.ctx, "Baked Goods", "LingeringSubtitleEngineFix.dll is already part of Baked Goods, please disable it."),
+        )
+        self.assertEqual(["BakedGoods.dll"], st._dialog_dlls(self.ctx, "Baked Goods"))
+
+        # 2. Z2P-CRIT-02C: _data_loaded_stall catches unclosed kPostLoad (type 0..7) AND SkyLine.log stalls
+        self.assertEqual({"plugin": "BakedGoods.dll", "handle": 25, "message_type": 0}, st._data_loaded_stall(skse_log))
+        closed_post = skse_log + "dispatched message.\n"
+        self.assertIsNone(st._data_loaded_stall(closed_post))
+        self.assertEqual(
+            {"plugin": "BakedGoods.dll", "handle": None, "source": "SkyLine.log"},
+            st._data_loaded_stall(closed_post, "[warn] main thread busy in: BakedGoods.dll\n"),
+        )
+
+        # 3. Z2P-HIGH-01: _loot_seed excludes DynDOLOD/Occlusion; ITM WRLD swap doesn't trigger xLODGen; overwrite seasons ignored
+        put(self.ctx.game / "Data/Skyrim.esm", plugin_bytes([]))
+        wrld_a = plugin_bytes([group("WRLD", record("WRLD", 0x3C, [sub("EDID", b"Tamriel\x00"), sub("MHDT", b"\x01" * 16)]))], masters=["Skyrim.esm"])
+        wrld_b = plugin_bytes([group("WRLD", record("WRLD", 0x3C, [sub("EDID", b"Tamriel\x00")]))], masters=["Skyrim.esm"])
+        put(self.mo2 / "mods/M1/ArmorA.esl", wrld_a)
+        put(self.mo2 / "mods/M2/ArmorB.esl", wrld_b)
+        put(self.mo2 / "mods/LOD/DynDOLOD.esm", plugin_bytes([], masters=["Skyrim.esm"]))
+        put(self.mo2 / "mods/LOD/DynDOLOD.esp", plugin_bytes([], masters=["Skyrim.esm", "DynDOLOD.esm"]))
+        put(self.mo2 / "mods/LOD/Occlusion.esp", plugin_bytes([], masters=["Skyrim.esm", "DynDOLOD.esm"]))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+LOD\n+M2\n+M1\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*DynDOLOD.esm\n*ArmorA.esl\n*ArmorB.esl\n*DynDOLOD.esp\n*Occlusion.esp\n")
+        modops.write_text(self.ctx.profile_dir / "loadorder.txt", "Skyrim.esm\nDynDOLOD.esm\nArmorA.esl\nArmorB.esl\nDynDOLOD.esp\nOcclusion.esp\n")
+        _, _, _, seeded = st._loot_seed(self.ctx)
+        self.assertEqual(["ArmorA.esl", "ArmorB.esl"], seeded)
+        xl1 = rules.inputs(self.ctx, "xlodgen")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*DynDOLOD.esm\n*ArmorB.esl\n*ArmorA.esl\n*DynDOLOD.esp\n*Occlusion.esp\n")
+        xl2 = rules.inputs(self.ctx, "xlodgen")
+        self.assertEqual(xl1["~plugin order"], xl2["~plugin order"])
+        # overwrite/seasons/serialization.ini (runtime) and mainformswap_win.ini (po3 runtime cache) are excluded from dyndolod
+        put(self.mo2 / "overwrite/seasons/serialization.ini", b"[Saves]\nuLoadOrderHash=1\n")
+        put(self.mo2 / "overwrite/seasons/mainformswap_win.ini", b"[Forms]\n0x1~Skyrim.esm\n")
+        put(self.mo2 / "mods/M1/seasons/rules_win.ini", b"[Forms]\n0x2~Skyrim.esm\n")
+        dyn_in = rules.inputs(self.ctx, "dyndolod")
+        self.assertNotIn("seasons/serialization.ini", dyn_in)
+        self.assertNotIn("seasons/mainformswap_win.ini", dyn_in)
+        self.assertIn("seasons/rules_win.ini", dyn_in)
+
+        # 4. Z2P-HIGH-08 + Z2P-MED-04: BSA PBR rank, >600-file .pex promotion, patch_edges modern dirs, FLST/ENCH/AMMO/MISC layouts
+        bsa_pbr = self.mo2 / "mods/BSA Pack - PBR"
+        put(bsa_pbr / "BSAPack.bsa", bsa_file({"textures/pbr/a.dds": b"x"}))
+        self.assertGreater(ms.quality_vfs_rank("BSA Pack - PBR", root=bsa_pbr), 0.45)
+        self.assertEqual(0.675, ms.quality_vfs_rank("Clutter - PBR 2K"))
+        self.assertEqual(0, ms.quality_vfs_rank("TruePBR"))
+        # patch_edges covers PBRNifPatcher / LightPlacer / BaseObjectSwapper / SkyPatcher
+        put(self.mo2 / "mods/BaseMod/Base.esp", plugin_bytes([], masters=["Skyrim.esm"]))
+        put(self.mo2 / "mods/BaseMod/PBRNifPatcher/rock.json", b"{}")
+        put(self.mo2 / "mods/PatchMod/Patch.esp", plugin_bytes([], masters=["Skyrim.esm", "Base.esp"]))
+        put(self.mo2 / "mods/PatchMod/PBRNifPatcher/rock.json", b'{"pbr":true}')
+        self.assertIn("BaseMod", ms.patch_edges(self.mo2, ["PatchMod", "BaseMod"]).get("PatchMod", []))
+        # Conflict patch LAYOUT includes FLST, ENCH, MISC (AMMO stays intentionally unsupported per test_p3_conflict_patch)
+        for rtype in ("FLST", "ENCH", "MISC"):
+            self.assertIn(rtype, cp.LAYOUT)
+            self.assertIn(rtype, cp.ORDER)
+        self.assertEqual("formlist", cp.family_of("FLST", "LNAM"))
+        self.assertIsNone(cp.family_of("CELL", "LNAM"))
+
+    def test_carbon_r1_shrink_inv_ce_live_1_2_3_grass_faststat_and_cht_cache(self):
+        """#113 Carbon R1 fixes: CE-LIVE-1A/1B, CE-LIVE-2, CE-LIVE-3, F-09 grass fast-stat, F-04 CHT per-plugin cache."""
+        # 1. CE-LIVE-1A: master-flagged .esl depending on DynDOLOD.esp goes to tail; DynDOLOD.esm stays before non-master Normal.esp
+        names = ["Skyrim.esm", "Normal.esp", "LateMaster.esl", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
+        mflags = {"Skyrim.esm": True, "Normal.esp": False, "LateMaster.esl": True, "DynDOLOD.esm": True, "DynDOLOD.esp": False, "AfterDyn.esl": True}
+        masters = {
+            "Skyrim.esm": [], "Normal.esp": ["Skyrim.esm"], "LateMaster.esl": ["Skyrim.esm"],
+            "DynDOLOD.esm": ["Skyrim.esm"], "DynDOLOD.esp": ["Skyrim.esm", "DynDOLOD.esm"],
+            "AfterDyn.esl": ["Skyrim.esm", "DynDOLOD.esp"],
+        }
+        placed = lod.place_lod_plugins(names, lambda n: mflags[n], masters_of=lambda n: masters[n])
+        self.assertLess(placed.index("DynDOLOD.esm"), placed.index("Normal.esp"))
+        self.assertLess(placed.index("LateMaster.esl"), placed.index("Normal.esp"))
+        self.assertLess(placed.index("DynDOLOD.esp"), placed.index("AfterDyn.esl"))
+        self.assertEqual(placed, lod.place_lod_plugins(placed, lambda n: mflags[n], masters_of=lambda n: masters[n]))
+
+        # 2. CE-LIVE-1B: lock_lod_order drops orphan non-master .esp from loadorder.txt while keeping implicit .esm intact
+        prof = self.base / "ce1b-prof"
+        prof.mkdir()
+        (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
+        (prof / "loadorder.txt").write_text("Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n", encoding="utf-8")
+        lod.lock_lod_order(prof, lambda n: n.lower().endswith(".esm"), lambda p, t: Path(p).write_text(t, encoding="utf-8"))
+        pl = [l.lstrip("*") for l in (prof / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        lo = [l.strip() for l in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(pl, lo)
+        self.assertNotIn("GhostOrphan.esp", lo)
+
+        # 3. CE-LIVE-2: identical WRLD stubs + disjoint exterior CELL REFRs do not trigger xlodgen, but conflicting LAND records DO
+        def _grup(label, body, gtype=0):
+            lbl = label if isinstance(label, bytes) else struct.pack("<I", label)
+            return struct.pack("<4sI4sIII", b"GRUP", 24 + len(body), lbl, gtype, 0, 0) + body
+        def _ext_esl(cell_fid, child_rec, ofst=b""):
+            wb = sub("EDID", b"Tamriel\x00") + (sub("OFST", ofst) if ofst else b"")
+            wrld = record("WRLD", 0x3C, [wb])
+            cell = record("CELL", cell_fid, [sub("EDID", b"Ext\x00")])
+            return plugin_bytes([_grup(b"WRLD", wrld + _grup(0x3C, cell + _grup(cell_fid, child_rec, 6), 1), 0)], masters=["Skyrim.esm"])
+        put(self.ctx.game / "Data/Skyrim.esm", plugin_bytes([group("WRLD", record("WRLD", 0x3C, [sub("EDID", b"Tamriel\x00")]))]))
+        put(self.mo2 / "mods/M/ArmorA.esl", _ext_esl(0x9001, record("REFR", 0x01000800, [sub("NAME", struct.pack("<I", 1))]), b"\x01\x02\x03\x04"))
+        put(self.mo2 / "mods/M/ArmorB.esl", _ext_esl(0x9002, record("REFR", 0x01000801, [sub("NAME", struct.pack("<I", 2))])))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+M\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*ArmorA.esl\n*ArmorB.esl\n")
+        d1 = rules.digest(rules.inputs(self.ctx, "xlodgen"))
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*ArmorB.esl\n*ArmorA.esl\n")
+        d2 = rules.digest(rules.inputs(self.ctx, "xlodgen"))
+        self.assertEqual(d1, d2)
+        # Real LAND collision on same FormID MUST still change xlodgen digest on order swap!
+        put(self.mo2 / "mods/M/LandA.esp", _ext_esl(0x9001, record("LAND", 0x00009010, [sub("VHGT", b"\x01" * 12)])))
+        put(self.mo2 / "mods/M/LandB.esp", _ext_esl(0x9001, record("LAND", 0x00009010, [sub("VHGT", b"\x02" * 12)])))
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*LandA.esp\n*LandB.esp\n")
+        dl1 = rules.digest(rules.inputs(self.ctx, "xlodgen"))
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*LandB.esp\n*LandA.esp\n")
+        dl2 = rules.digest(rules.inputs(self.ctx, "xlodgen"))
+        self.assertNotEqual(dl1, dl2)
+
+        # 4. CE-LIVE-3: post-sort ModOps - CHT Fill / DynDOLOD tail plugins never invalidate loot_reuse
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*ArmorA.esl\n*ArmorB.esl\n")
+        modops.write_text(self.ctx.profile_dir / "loadorder.txt", "Skyrim.esm\nArmorA.esl\nArmorB.esl\n")
+        r0, s0 = st.loot_reuse(self.ctx)
+        self.assertIsNone(r0)
+        st.loot_remember(self.ctx, s0, {"status": "PASS", "completion_evidence": "loadorder_sha256_changed"})
+        put(self.mo2 / "mods/ModOps - CHT Fill/ModOps - CHT Fill - ArmorA.esp", plugin_bytes([], masters=["Skyrim.esm", "ArmorA.esl"]))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - CHT Fill\n+M\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*ArmorA.esl\n*ArmorB.esl\n*ModOps - CHT Fill - ArmorA.esp\n")
+        modops.write_text(self.ctx.profile_dir / "loadorder.txt", "Skyrim.esm\nArmorA.esl\nArmorB.esl\nModOps - CHT Fill - ArmorA.esp\n")
+        r1, _ = st.loot_reuse(self.ctx)
+        self.assertIsNotNone(r1)
+        self.assertEqual("PASS", r1["status"])
+        self.assertIn("*ModOps - CHT Fill - ArmorA.esp", (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+
+        # 5. F-09: Grass Cache ALREADY_DONE fast-stat skips _grass_files on settled unchanged cache and invalidates on drift
+        gc_root = self.mo2 / "mods/Grass Cache"
+        put(gc_root / "Grass/Tamrielx0000y0000.cgid", b"\x01\x00\x00\x00A")
+        put(gc_root / "Grass/Tamrielx0001y0000.cgid", b"\x01\x00\x00\x00B")
+        glog = "1 worldspace(s) with LAND records\nworld Tamriel (0000003C): 2 cell(s) -> out\nwrote 2 file(s), skipped 0, empty 0, failed 0, blades=0\n"
+        put(gc_root / ".modops-grass.log", glog)
+        gcfg = {
+            "backend": "fasterngio", "output_mod": "Grass Cache", "reject": "cpu",
+            "placement": "vanilla", "empty_cells": "write", "seasons": "auto", "worlds": ["all"],
+        }
+        put(self.ctx.catalogue, json.dumps({"entries": [], "grass_generator": gcfg}))
+        put(self.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini", "[GrassConfig]\nUse-grass-cache = true\n")
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Grass Cache\n+M\n")
+        fp, _, _ = st._grass_inputs(self.ctx, gcfg, None, "DUE")
+        comp = st._grass_completion(gc_root / "Grass", glog, gcfg)
+        grec = {"schema": "modops.grass-cache.v1", "status": "COMPLETE", "input_fingerprint": fp, "completeness": comp}
+        put(gc_root / ".modops-grass.json", json.dumps(grec))
+        (self.mo2 / "modops").mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(st, "_GRASS_FAST_MIN", 2):
+            res_cold = st.grass_precache(self.ctx, execute=False)
+            self.assertEqual("ALREADY_DONE", res_cold["status"])
+            future_ns = (gc_root / "Grass").stat().st_mtime_ns + 120_000_000_000
+            fail_gf = mock.patch.object(st, "_grass_files", side_effect=AssertionError("fast-stat should skip _grass_files"))
+            with mock.patch.object(st.time, "time_ns", return_value=future_ns), fail_gf:
+                res_fast = st.grass_precache(self.ctx, execute=False)
+                self.assertEqual("ALREADY_DONE", res_fast["status"])
+                self.assertEqual(2, res_fast["cgid_count"])
+            # Adding an overwrite .cgid invalidates fast-stat immediately
+            put(self.mo2 / "overwrite/Grass/Extra.cgid", b"\x01\x00\x00\x00C")
+            with mock.patch.object(st.time, "time_ns", return_value=future_ns):
+                self.assertEqual("NEEDS_PRECACHE", st.grass_precache(self.ctx, execute=False)["status"])
+            (self.mo2 / "overwrite/Grass/Extra.cgid").unlink()
+
+        # 6. F-04: build_cht_fill per-plugin content-addressed cache hits with 0 _fill_one calls even when unrelated strings shift gap indices
+        put(self.ctx.profile_dir / "Skyrim.ini", b"[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=\n")
+        weap_a = plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("EDID", b"SwA\x00"), sub("FULL", b"Iron Blade\x00")]))], masters=["Skyrim.esm"])
+        weap_b = plugin_bytes([group("WEAP", record("WEAP", 0x01000801, [sub("EDID", b"SwB\x00"), sub("FULL", b"Steel Axe\x00")]))], masters=["Skyrim.esm"])
+        put(self.mo2 / "mods/ModA/ModA.esp", weap_a)
+        put(self.mo2 / "mods/ModB/ModB.esp", weap_b)
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModB\n+ModA\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*ModA.esp\n*ModB.esp\n")
+        modops.write_text(self.ctx.profile_dir / "loadorder.txt", "Skyrim.esm\nModA.esp\nModB.esp\n")
+        out1 = tr.build_cht_fill(self.ctx, {"Iron Blade": "鐵刃", "Steel Axe": "鋼斧"}, self.base / "fill1/ModOps - CHT Fill.esp")
+        self.assertEqual(2, len(out1["files"]))
+        # Second build with extra unrelated dictionary entry must hit per-plugin cache for both plugins (0 _fill_one calls!)
+        with mock.patch.object(tr, "_fill_one", side_effect=AssertionError("per-plugin cache missed")):
+            out2 = tr.build_cht_fill(self.ctx, {"Iron Blade": "鐵刃", "Steel Axe": "鋼斧", "Unrelated Bow": "無關弓"}, self.base / "fill2/ModOps - CHT Fill.esp")
+        self.assertEqual(2, len(out2["files"]))
+        self.assertEqual(out1["strings"], out2["strings"])
+        # Changing ModA's translation invalidates ONLY ModA (1 _fill_one call, ModB stays cached!)
+        seen_calls = []
+        real_fill_one = tr._fill_one
+        def spy_fill_one(plugin, *a, **kw):
+            seen_calls.append(plugin["name"])
+            return real_fill_one(plugin, *a, **kw)
+        with mock.patch.object(tr, "_fill_one", side_effect=spy_fill_one):
+            out3 = tr.build_cht_fill(self.ctx, {"Iron Blade": "精鐵長刃", "Steel Axe": "鋼斧"}, self.base / "fill3/ModOps - CHT Fill.esp")
+        self.assertEqual(["ModA.esp"], seen_calls)
+        self.assertEqual(2, len(out3["files"]))
+
+        # 7. R2-S-HIGH-03: inserting an unrelated early plugin must NOT bust cht-fill-cache for downstream plugins
+        put(self.mo2 / "mods/EarlyMod/Early.esl", plugin_bytes([], masters=["Skyrim.esm"]))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModB\n+ModA\n+EarlyMod\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Early.esl\n*ModA.esp\n*ModB.esp\n")
+        modops.write_text(self.ctx.profile_dir / "loadorder.txt", "Skyrim.esm\nEarly.esl\nModA.esp\nModB.esp\n")
+        with mock.patch.object(tr, "_fill_one", side_effect=AssertionError("early insert busted cht-fill-cache")):
+            out4 = tr.build_cht_fill(self.ctx, {"Iron Blade": "精鐵長刃", "Steel Axe": "鋼斧"}, self.base / "fill4/ModOps - CHT Fill.esp")
+        self.assertEqual(2, len(out4["files"]))
+
+        # 8. R2-S-HIGH-01: LOD_MASTER_HOIST detected + lock_lod_order prunes third-party .esl/.esm orphans while keeping implicit masters
+        hoist_probs = lod.placement_problems(placed, lambda n: mflags[n], masters_of=lambda n: masters[n])
+        self.assertTrue(any(p.startswith("LOD_MASTER_HOIST:") for p in hoist_probs), hoist_probs)
+        prof2 = self.base / "ce2b-prof"
+        prof2.mkdir()
+        (prof2 / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
+        (prof2 / "loadorder.txt").write_text(
+            "Skyrim.esm\nUpdate.esm\nccBGSSSE001-Fish.esm\nGhostOrphan.esl\nGhostOrphan.esm\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n",
+            encoding="utf-8",
+        )
+        lod.lock_lod_order(prof2, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, t: Path(p).write_text(t, encoding="utf-8"))
+        lo2 = [l.strip() for l in (prof2 / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertNotIn("GhostOrphan.esl", lo2)
+        self.assertNotIn("GhostOrphan.esm", lo2)
+        self.assertIn("Update.esm", lo2)
+        self.assertIn("ccBGSSSE001-Fish.esm", lo2)
+
+        # 9. R2-HIGH-04: LOOT ignores SKSE DLLs not referenced by masterlist.yaml; RACE layout & spells family; ESL overflow shard
+        ml_path = self.mo2 / "modops/loot-data/Skyrim Special Edition/masterlist.yaml"
+        put(ml_path, "plugins:\n  - name: 'Skyrim.esm'\n    req:\n      - 'skse/plugins/Referenced.dll'\n")
+        put(self.mo2 / "mods/ModA/SKSE/Plugins/Unreferenced.dll", b"v1")
+        put(self.mo2 / "mods/ModA/SKSE/Plugins/Referenced.dll", b"r1")
+        l_in1 = rules.inputs(self.ctx, "loot")
+        self.assertNotIn("skse/plugins/unreferenced.dll", l_in1)
+        self.assertIn("skse/plugins/referenced.dll", l_in1)
+        put(self.mo2 / "mods/ModA/SKSE/Plugins/Unreferenced.dll", b"v2")
+        self.assertEqual(l_in1, rules.inputs(self.ctx, "loot"))
+        ml_path.unlink()
+        self.assertIn("RACE", cp.LAYOUT)
+        self.assertIn("RACE", cp.ORDER)
+        self.assertEqual("spells", cp.family_of("RACE", "SPLO"))
+        self.assertEqual("keywords", cp.family_of("RACE", "KWDA"))
+
 
 if __name__ == "__main__":
     unittest.main()

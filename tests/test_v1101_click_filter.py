@@ -340,6 +340,187 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             grown = modops.grow_plan(base, add_doc, measured=m_bud)[0]
         self.assertEqual(["M1"], [e["name"] for e in grown["entries"]])
 
+    def test_z2p_r1_self_heal_autodebug_translate_and_click_guards(self):
+        import modops_autodebug as ad, modops_model_translate as mt, modops_models as models
+        # F-11 / CE-LIVE-6: _backend_status tolerates backend rows without 'reason'.
+        self.assertEqual(("AVAILABLE", ""), models._backend_status({"backends": [{"name": "agy", "status": "AVAILABLE"}]}, "agy", "gemini-4-neon-medium"))
+        # Z2P-CRIT-02B/2C: Baked Goods stem + dialog_text absorbed DLL + SkyLine.log busy DLL.
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            prof.mkdir(parents=True)
+            (ini / "SKSE").mkdir(parents=True)
+            for mod, dll in (("Baked Goods - Skyrim Engine Fixes 1.9.4", "BakedGoods.dll"),
+                             ("Lingering Subtitle - Engine Fix", "LingeringSubtitleEngineFix.dll")):
+                d = mo2 / "mods" / mod / "SKSE" / "Plugins"
+                d.mkdir(parents=True)
+                (d / dll).write_bytes(b"MZ")
+            (prof / "modlist.txt").write_text("+Baked Goods - Skyrim Engine Fixes 1.9.4\n+Lingering Subtitle - Engine Fix\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            ctx = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini)
+            # Absorbed standalone DLL in dialog_text takes priority over the bundle title.
+            t1 = {"stack_hits": [], "after": 0}
+            self.assertEqual(
+                "Lingering Subtitle - Engine Fix",
+                ad.select_evidence_culprit(ctx, t1, dialog_dlls=["Baked Goods"],
+                                           dialog_text="LingeringSubtitleEngineFix.dll is already part of Baked Goods, please disable it."),
+            )
+            # Space-separated title still matches BakedGoods.dll via normalized stem.
+            t2 = {"stack_hits": [], "after": 0}
+            self.assertEqual("Baked Goods - Skyrim Engine Fixes 1.9.4", ad.select_evidence_culprit(ctx, t2, dialog_dlls=["Baked Goods"]))
+            # SkyLine.log main thread busy fallback.
+            (ini / "SKSE" / "SkyLine.log").write_text("[warn] main thread busy in: BakedGoods.dll\n", encoding="utf-8")
+            t3 = {"stack_hits": [], "after": 0}
+            self.assertEqual("Baked Goods - Skyrim Engine Fixes 1.9.4", ad.select_evidence_culprit(ctx, t3))
+            # Z2P-CRIT-02A: go_first_start raises ModopsError when CRASH has no switched_off culprit.
+            go = types.SimpleNamespace(
+                ctx=types.SimpleNamespace(profile_dir=prof, mo2=mo2, _go_report={"mode": "VERIFY"}, _go_launch_budget=None),
+                relaunches=0, rebuild=False,
+            )
+            with mock.patch.object(modops, "list_key", return_value="k1"), \
+                 mock.patch.object(modops.modops_rules, "pending", return_value={"dyndolod": True}), \
+                 mock.patch.object(modops.modops_worldqa, "world_qa", return_value={"status": "UNVERIFIED", "reason": "KDATALOADED_STALL"}), \
+                 mock.patch.object(modops, "name_crash"), \
+                 mock.patch.object(modops, "go_again", return_value=False):
+                with self.assertRaises(modops.ModopsError):
+                    modops.go_first_start(go)
+        # Z2P-HIGH-07: English number word "twice" <-> "2", shader term ignored in non-shader prose, non-BOOK >3000 splits.
+        item = {"en": "Poisons last twice as long and gain 50% power.", "where": "PERK.DESC M.esp", "mod": "QuestMod", "terms": [("Diffuse", "漫反射")]}
+        self.assertIsNone(mt.check_answer(item, "毒藥持續時間變為 2 倍，威力提升 50%。"))
+        # #121 #2: _num_words_cover must NOT let dropped tags/placeholders or dropped source digits slip past check_answer.
+        self.assertIsNotNone(mt.check_answer(item, "毒藥持續時間變為 2 倍，威力提升。"))
+        tagged = {"en": "<font color='#fff'>Poisons last twice as long and gain 50% power.</font>", "where": "PERK.DESC M.esp", "mod": "QuestMod"}
+        self.assertIsNotNone(mt.check_answer(tagged, "毒藥持續時間變為 2 倍，威力提升 50%。"))
+        self.assertIsNone(mt.check_answer(tagged, "<font color='#fff'>毒藥持續時間變為 2 倍，威力提升 50%。</font>"))
+        # #121 #4: find_archive uses allow_cloud_leaf=True and skips a bad leaf in Downloads without aborting the loop.
+        import modops_bootstrap as bs
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            dl, good = t / "dl", t / "dl" / "tool-good.zip"
+            dl.mkdir()
+            (dl / "tool-bad.zip").write_bytes(b"bad")
+            good.write_bytes(b"good-data")
+            h = bs.hash_file(good)
+            b_inst = object.__new__(bs.Bootstrap)
+            b_inst.cache = t / "cache"
+            b_inst.settings = {"downloads_dir": str(t / "dl_cache")}
+            b_inst.ops = types.SimpleNamespace(downloads=lambda: dl)
+            b_inst.pins = {"artifacts": {"tool": {"url": "https://github.com/a/b", "sha256": h, "filename": "tool.zip", "filename_prefixes": ["tool"]}}}
+            cloud_calls = []
+            def fake_reg(p, *, allow_cloud_leaf=False):
+                cloud_calls.append((p.name, allow_cloud_leaf))
+                if p.name == "tool-bad.zip": raise bs.BootstrapError("symlink")
+                return p.is_file()
+            with mock.patch.object(bs, "_regular", side_effect=fake_reg):
+                self.assertEqual(good, b_inst.find_archive("tool"))
+            self.assertTrue(any(n == "tool-good.zip" and allow for n, allow in cloud_calls))
+        long_q = ("Paragraph one text here. " * 80) + "\n\n" + ("Paragraph two text here. " * 80)
+        splits = list(mt._iter_book_splits([{"en": long_q, "where": "QUST.CNAM Q.esp", "mod": "Q", "class": "EN"}], live=True))
+        self.assertEqual(1, len(splits))
+        # Z2P-HIGH-05: write_page_with_state prunes higher-tier zombie click cards on downsize.
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            dl, prof, cat = t / "dl", t / "prof", t / "cat.json"
+            dl.mkdir()
+            prof.mkdir()
+            cat.write_text(json.dumps({"entries": [
+                {"name": "Base", "modid": 10, "fileid": 100, "tier": 1000, "enabled": True},
+                {"name": "HighTier", "modid": 20, "fileid": 200, "tier": 4000, "enabled": True},
+            ]}), encoding="utf-8")
+            oc.save_optional(dl, "repicks", [
+                {"name": "Base", "modid": 10, "fileid": 101, "file_name": "Base 4K"},
+                {"name": "HighTier", "modid": 20, "fileid": 201, "file_name": "High 4K"},
+            ])
+            ctx_sz = types.SimpleNamespace(downloads=dl, download_cache=None, mo2=t, profile_dir=prof, catalogue=cat, lang="zh", size=1000)
+            html = oc.write_page_with_state(ctx_sz, []).read_text(encoding="utf-8")
+            self.assertIn("mods/10?", html)
+            self.assertNotIn("mods/20?", html)
+        # #138 live fixes: CrashLoggerSSE v1.29 [ 1][P] frame without 0x address + CommunityShaders.log Incompatible DLL.
+        import modops_worldqa as wq
+        cl_text = "CALL STACK ([P]robable / [S]tack scan):\n[ 0][P] SkyrimSE.exe+041E9E8\n[ 1][P] ItemBasedTempering.dll+005D7DE\n"
+        parsed = wq.parse_crash_log(cl_text)
+        self.assertIn("ItemBasedTempering.dll", parsed["stack_modules"])
+        self.assertEqual("P", parsed["stack_sources"]["ItemBasedTempering.dll"])
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            prof.mkdir(parents=True)
+            (ini / "SKSE").mkdir(parents=True)
+            for mod, dll in (("Item Based Tempering", "ItemBasedTempering.dll"), ("Dynamic Terrain Deformation skse", "NMN_DeformableTerrain.dll")):
+                d = mo2 / "mods" / mod / "SKSE" / "Plugins"
+                d.mkdir(parents=True)
+                (d / dll).write_bytes(b"MZ")
+            (prof / "modlist.txt").write_text("+Item Based Tempering\n+Dynamic Terrain Deformation skse\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            ctx_c = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini)
+            (ini / "SKSE" / "crash-2026-12-27-02-09-23.log").write_text(cl_text, encoding="utf-8")
+            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", encoding="utf-8")
+            # R3-S-HIGH-01: dual-fault (fatal CrashLoggerSSE v1.29 + non-fatal CS Incompatible DLL) attributes fatal crash culprit.
+            self.assertEqual("Item Based Tempering", ad.select_evidence_culprit(ctx_c, {"stack_hits": [], "after": 0}))
+            (ini / "SKSE" / "crash-2026-12-27-02-09-23.log").unlink()
+            self.assertEqual("Dynamic Terrain Deformation skse", ad.select_evidence_culprit(ctx_c, {"stack_hits": [], "after": 0}))
+        # R2-S-HIGH-02: workers=1 survives 1st timeout; workers=10 survives 3 timeouts when 7 siblings succeed.
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "MO2" / "profiles" / "P"
+            prof.mkdir(parents=True)
+            lst = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-neon-medium"]}],
+                   "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]}}
+            ctx_t = types.SimpleNamespace(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json")
+            gaps = [{"text": f"Arcane crystal {i} hums quietly.", "class": "EN", "mod": "M", "surface": "plugin_text",
+                     "record": "MISC", "subrecord": "FULL", "plugin": "M.esp", "parsed": 0} for i in range(4)]
+            sc = types.SimpleNamespace(gaps=gaps, parsed=[{"record": {"localized": False}}], winners={}, harvested={})
+            n = [0]
+            def run_w1(j, p, **kw):
+                n[0] += 1
+                txt = json.loads(p)["items"][0]["text"]
+                if n[0] == 1: return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}
+                return {"ok": True, "status": "OK", "answer": {txt: f"奧術水晶 {txt.split()[2]} 輕聲嗡鳴。"}}
+            with mock.patch.object(mt, "DEFAULT_BATCH_SIZE", 1):
+                r1 = mt.translate_profile(ctx_t, scan=sc, listing=lst, runner=run_w1, workers=1, max_batches=10,
+                                          official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []}, report=lambda *_: None)
+            self.assertEqual((None, 3), (r1["breaker"], r1["accepted_batches"]))
+        # R3-CRIT-01: 1,2,3,4,5 list numbers, Icon2Font leet digit, 2nd->二日, live book editorial brackets, BOOK. advisory glossary.
+        self.assertIsNone(mt.check_answer({"en": "1,2,3,4,5. There are five chicks. Letter says that 6 chicks?", "where": "INFO.NAM1 G.esm"},
+                                          "1、2、3、4、5。這裡有五隻小雞。信上卻說有6隻小雞？"))
+        self.assertIsNone(mt.check_answer({"en": "Icon2Font Ratio", "where": "txt.value s.txt"}, "圖示與字型比例"))
+        self.assertIsNone(mt.check_answer({"en": "2nd of Frostfall", "where": "BOOK.DESC B.esp"}, "霜降月二日"))
+        self.assertTrue(mt._book_live_atoms_match("Read [illegible] by Prince Ebel] [pagebreak] <font size='18'>text</font>",
+                                                  "閱讀［無法辨識］由艾貝爾王子［原文如此］ [pagebreak] <font size='18'>內文</font>"))
+        self.assertFalse(mt._book_live_atoms_match("Read [pagebreak] text", "閱讀內文"))
+        # R3-CRIT-02: rollback_fresh_autogen keeps unrelated fresh autogen when probable_mod names a distinct culprit.
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            mo2, prof = t / "mo2", t / "mo2" / "profiles" / "P"
+            prof.mkdir(parents=True)
+            (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
+            (prof / "modlist.txt").write_text("+DynDOLOD Output\n+Item Based Tempering\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            st_p = prof / "modops-lod-auto.json"
+            st_p.write_text('{"status": "CURRENT"}', encoding="utf-8")
+            fresh_rb = [{"mod": "DynDOLOD Output", "kind": "lod", "state_path": str(st_p), "fingerprint": "f1"}]
+            ctx_rb = types.SimpleNamespace(mo2=mo2, profile_dir=prof, _autogen_fresh=fresh_rb)
+            w_rb = {"status": "CRASH", "reason": "NEW_CRASH_LOG", "probable_mod": "Item Based Tempering"}
+            self.assertEqual([], modops.rollback_fresh_autogen(ctx_rb, {"save_check": {}}, w_rb))
+        # R3-HIGH-01: dispatch_auto_repairs quarantines CS Incompatible DLL from CommunityShaders.log.
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            prof.mkdir(parents=True)
+            (ini / "SKSE").mkdir(parents=True)
+            d = mo2 / "mods" / "Dynamic Terrain Deformation skse" / "SKSE" / "Plugins"
+            d.mkdir(parents=True)
+            (d / "NMN_DeformableTerrain.dll").write_bytes(b"MZ")
+            (prof / "modlist.txt").write_text("+Dynamic Terrain Deformation skse\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", encoding="utf-8")
+            cat_p = t / "cat.json"
+            cat_doc = {"schema": "modops.modlist-catalog.v1", "entries": [{"name": "Dynamic Terrain Deformation skse", "enabled": True}]}
+            cat_p.write_text(json.dumps(cat_doc), encoding="utf-8")
+            ctx_cs = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini, catalogue=cat_p, game=t / "game")
+            cs_res = {"log_gates": {"e4": {"community_shaders": {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR"}}}}
+            rep_cs = wq.dispatch_auto_repairs(ctx_cs, cs_res, apply=False)
+            self.assertTrue(any(a["culprit"] == "Dynamic Terrain Deformation skse" and a["action"] == "skse_dll_quarantine" for a in rep_cs["actions"]))
+
 
 if __name__ == "__main__":
     unittest.main()

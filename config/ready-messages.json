@@ -701,5 +701,61 @@
    "pagefile": "There is not enough space on the system drive for a larger page file; the game may close when memory runs out. You can go on; it is done by itself once there is space.",
    "long_paths": "Long paths are not enabled in Windows yet. You can go on; the next start tries again."
   }
+ },
+ "done": {
+  "allowlists": ["config/log-gate-allowlists.json", "config/texture-qa-allowlist.json"],
+  "optional_allowlists": ["config/final-english-allowlist.json", "config/quick-auto-clean.json"],
+  "body_statuses": ["CURRENT", "GENERATED"],
+  "easynpc_ok": ["CURRENT", "DISABLED"],
+  "skse_ok": ["LOADED", "HEADER_OK"],
+  "easynpc_warn": {
+   "REJECTED": "這組外掛之前產生失敗；外掛組合改變或上述原因排除後會自動重試",
+   "TOOL_MISSING": "輸出維持停用；安裝 EasyNPC 後會自動產生"
+  },
+  "critical_rows": ["generators", "loot", "skse_dlls", "refcount", "masters", "purple"],
+  "state_zh": {"DONE": "完成", "NOT_DONE": "未完成", "MISSING": "缺報告"},
+  "label_zh": {
+   "verify": "遊戲測試通過",
+   "lod": "遠景 LOD 是最新的，重建後的檢查通過",
+   "grass": "草地快取為最新",
+   "loot": "LOOT 排序通過",
+   "world": "世界檢查通過",
+   "combat": "戰鬥檢查通過",
+   "performance": "效能檢查通過",
+   "visits": "白漫城與地城造訪無當機紀錄",
+   "log_papyrus": "Papyrus 日誌閘門通過",
+   "log_d3dx9_preload": "d3dx9_42 預載閘門通過",
+   "log_community_shaders": "Community Shaders 日誌閘門通過",
+   "log_skse_cosave": "SKSE 存檔附屬檔日誌閘門通過",
+   "log_trp": "Theo's Render Pipeline 日誌閘門通過",
+   "purple": "紫色貼圖閘門通過",
+   "english_scan": "遊戲內文字沒有殘留英文或 $ 鍵",
+   "conflict_patch": "模組之間的衝突都已分析",
+   "bodyslide": "BodySlide 最新且 PGPatcher 輸入相符",
+   "xpmsse": "XPMSSE 骨架勝出",
+   "mcm": "MCM 比對相符",
+   "cs": "Community Shaders 設定比對相符",
+   "newgame_e3": "新遊戲、存檔、讀檔與附屬檔閘門通過",
+   "second_go": "再執行一次不會重做任何工具",
+   "skse_inactive": "每個 SKSE 模組都真的在運作",
+   "freshness": "已知本次 go 的開始時間",
+   "allowlists": "所有例外都在附理由的白名單中",
+   "deleted_records": "沒有模組刪掉導航網格",
+   "generators": "工具產生的檔案都在生效，EasyNPC 沒有失敗",
+   "skse_dlls": "啟用的 SKSE 外掛都相容 1.7.104",
+   "refcount": "放置參照數低於 800000",
+   "masters": "沒有外掛因缺少主檔而停用"
+  },
+  "world_blocks": [
+   ["world", "world PASS", null],
+   ["combat", "combat PASS", "combat_qa"],
+   ["performance", "performance PASS", "perf"]
+  ],
+  "log_gates": [
+   ["log_papyrus", "Papyrus: PASS, no script error the last accepted run did not have", "papyrus", true],
+   ["log_d3dx9_preload", "d3dx9_42 preload PASS (UNVERIFIED is NOT_DONE)", "engine_fixes_preload", false],
+   ["log_community_shaders", "CommunityShaders.log gate PASS (UNVERIFIED is NOT_DONE)", "community_shaders", false],
+   ["log_skse_cosave", "SKSE co-save log gate PASS", "skse_cosave", false]
+  ]
  }
 }

@@ -178,7 +178,8 @@ class AddCard(FakeMO2, unittest.TestCase):
             path.write_text(change(old := path.read_text(encoding="utf-8")), encoding="utf-8")
             self.assertEqual((True, (2, "")), (path.read_text(encoding="utf-8") != old, run("--accept", card["token"])))
             path.write_bytes(old.encode("utf-8"))
-        code, text = run("--accept", card["token"])
+        self.assertEqual((2, ""), run("--accept", card["token"]))  # R2-CE-1A: REPLACE token requires explicit --replace
+        code, text = run("--replace", "--accept", card["token"])
         rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
         self.assertEqual((0, [card["adds"][0]["name"]], False, "direct", True), (code, json.loads(text)["accepted"], rows["Twin"]["enabled"], rows["My Rocks"]["kind"], (self.ctx.downloads / archive.name).is_file()))
         self.assertEqual((2, ""), run("--accept", card["token"]))

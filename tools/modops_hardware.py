@@ -85,8 +85,20 @@ def gamepad_used():
 def on_battery():
     try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] & 0xFF == 0  # ACLineStatus
     except (AttributeError, OSError): return False
-def nvapi_vrr():
-    """VRR possible and requested on the primary display; None: unknown (AMD/Intel, asleep)."""
+def dxgi_vrr_fallback(*, backend=None):
+    """Vendor-neutral VRR fallback for AMD/Intel adapters: DXGI tearing + high-refresh (>=120 Hz) primary display."""
+    if os.name != "nt" and backend is None: return None
+    try:
+        b = backend or DxgiDisplayBackend()
+        gpu = select_primary_gpu(list(b.enum_high_perf_adapters()))
+        if gpu["vendor"] not in ("amd", "intel"): return None
+        tearing = b.supports_tearing() if hasattr(b, "supports_tearing") else True
+        if tearing is False: return False
+        hz = int(probe_hdr_display(gpu["luid"], backend=b).get("refresh_hz") or 0)
+        return True if hz >= 120 and tearing is True else None
+    except (AttributeError, OSError, TypeError, ValueError, HardwareError): return None
+def nvapi_vrr(*, backend=None):
+    """VRR possible and requested on the primary display; falls back to DXGI+refresh probe on AMD/Intel."""
     def call(fid, *args):
         fn = query(fid)
         return ctypes.CFUNCTYPE(ctypes.c_int, *map(type, args))(fn)(*args) if fn else -1
@@ -95,9 +107,10 @@ def nvapi_vrr():
         query.restype, query.argtypes = ctypes.c_void_p, [w.UINT]
         display, info = w.UINT(), (w.UINT * 6)(24 | 1 << 16)  # NV_GET_VRR_INFO_VER1
         # Initialize, DISP_GetGDIPrimaryDisplayId, Disp_GetVRRInfo
-        if call(0x0150E828) or call(0x1E9D8A31, ctypes.pointer(display)) or call(0xDF8FDA57, display, ctypes.pointer(info)): return None
-    except (AttributeError, OSError, TypeError, ValueError): return None
-    return info[1] & 6 == 6
+        if not (call(0x0150E828) or call(0x1E9D8A31, ctypes.pointer(display)) or call(0xDF8FDA57, display, ctypes.pointer(info))):
+            return info[1] & 6 == 6
+    except (AttributeError, OSError, TypeError, ValueError): pass
+    return dxgi_vrr_fallback(backend=backend)
 def _release(ptr):
     if ptr: _com(ptr, 2)(ptr)
 def _api(dll, name, restype, *argtypes):
@@ -146,6 +159,12 @@ class DxgiDisplayBackend:
         pw, ph = row[2:4] if len(row) >= 4 else (0, 0)
         return {"width": pw or (d.rect.right - d.rect.left), "height": ph or (d.rect.bottom - d.rect.top), "refresh_hz": hz, "color_space": d.color_space,
                 "max_luminance": round(d.max_lum, 1), "sdr_white_raw": white, "device": d.name}
+    def supports_tearing(self):
+        fac, pp, allow = ctypes.c_void_p(), ctypes.POINTER(ctypes.c_void_p), w.BOOL()
+        hr = _api("dxgi", "CreateDXGIFactory2", ctypes.c_long, w.UINT, ctypes.POINTER(GUID), pp)(0, ctypes.byref(_guid(IID_FACTORY6)), ctypes.byref(fac))
+        if hr < 0: return None
+        try: return bool(allow.value) if _com(fac, 28, w.UINT, ctypes.c_void_p, w.UINT)(fac, 0, ctypes.byref(allow), ctypes.sizeof(allow)) >= 0 else None
+        finally: _release(fac)
     def system_memory_bytes(self): return getattr(memory_status(), "total_phys", 0)
     def _storage(self, path, prop):  # raw answer of IOCTL_STORAGE_QUERY_PROPERTY
         drive = os.path.splitdrive(os.path.abspath(path))[0]

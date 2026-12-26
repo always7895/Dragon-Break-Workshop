@@ -258,9 +258,10 @@ namespace DragonBreak {
         private static string Probe(string command, string prefix) {
             try {
                 var psi = new ProcessStartInfo(command, prefix +
-                    "-I -c \"import sys; print(sys.executable) if sys.version_info >= (3,12) and sys.maxsize > 2**32 else sys.exit(1)\"");
+                    "-I -X utf8 -c \"import sys; print(sys.executable) if sys.version_info >= (3,12) and sys.maxsize > 2**32 else sys.exit(1)\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
                 using (var child = Process.Start(psi)) {
                     if (!child.WaitForExit(5000)) { child.Kill(); return null; }
                     string exe = child.StandardOutput.ReadToEnd().Trim();

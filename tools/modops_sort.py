@@ -114,7 +114,14 @@ def quality_vfs_rank(name, entry=None, root=None):
     if pbr or f(_RES(r"true\s*pbr|pbr(?:ed)?")):
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
-        return 0 if size is None else 0.9 * (1 - min(size, 8192) / 8192)
+        if size is not None: return 0.9 * (1 - min(size, 8192) / 8192)
+        if fn(_RES("8k")): return 0.0
+        if fn(_RES("4k")): return 0.45
+        if fn(_RES("2k")): return 0.675
+        if fn(_RES("1k|512")): return 0.7875
+        try: has_bsa = root is not None and any(c.suffix.casefold() == ".bsa" and c.is_file() for c in Path(root).iterdir())
+        except OSError: has_bsa = False
+        return 0.55 if has_bsa else 0
     if fn(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
     if f(r"^(?:skyrim\s+202x(?!\s+downscale)|skyland\s+aio)\b"): return 3.5
     if fn(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not fn(r"\bdownscale\b"): return 3
@@ -411,10 +418,9 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         rows = [r for r in contested if n in r["mods"]]
         above = [o for o in order[:order.index(n)] if o in on]
         passed = above[above.index(base := min((r["winner"] for r in rows if r["expected"] == n), key=order.index)):]
-        files = list(itertools.islice(_shipped(mods_dir / n), 600))
-        if any(r["expected"] != n and r["winner"] in passed for r in rows) or len(files) == 600: continue  # shortcut: a big mod stays put and is reported by quest_script_audit
+        if any(r["expected"] != n and r["winner"] in passed for r in rows): continue
         wins = lambda f: next((o for o in above if f.split("/")[0] in tops[o] and (_text_mod(o) or not f.endswith(".pex")) and (mods_dir / o / f).is_file()), None)
-        if not any(wins(f) in passed for f in files): move(n, base)
+        if not any(wins(f) in passed for f in _shipped(mods_dir / n)): move(n, base)
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 # Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
@@ -550,8 +556,12 @@ def patch_edges(mo2, names):
                 with open(p, "rb") as f: needs.setdefault(n, set()).update(m.casefold() for m in read_tes4(f, p.stat().st_size)["masters"])
             except (OSError, ValueError, struct.error): continue
     trees, out = {}, {}
+    _PATCH_TOPS = ("meshes", "textures", "sound", "materials", "pbrnifpatcher", "lightplacer", "baseobjectswapper",
+                   "skse/plugins/xpmf", "skse/plugins/skypatcher")
     def files(n):
-        if n not in trees: trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f)) for top in ("meshes", "textures", "sound", "skse/plugins/xpmf") for d, _, fs in os.walk(root / n / top) for f in fs}
+        if n not in trees:
+            trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f))
+                        for top in _PATCH_TOPS for d, _, fs in os.walk(root / n / top) for f in fs}
         return trees[n]
     for n, masters in needs.items():
         for other in set().union(*(owner.get(m, ()) for m in masters)) - {n}:

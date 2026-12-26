@@ -748,6 +748,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         if r["category"] == cat3 and has_other_cats and tot_on >= 20 and (cat3_on + 1) / (tot_on + 1) > cat3_cap: continue
         fid, plugs = r["fileid"], [p for p in r["plugins"] if p.casefold() not in used_plugs]
         if len(plugs) != len(r["plugins"]): continue
+        if add.exclusive_conflicts(getattr(ctx, "rules", None), [*existing, *batch_entries, {"name": r["name"], "modid": mid}]):
+            r["rejected_reason"] = "EXCLUSIVE_CONFLICT"
+            continue
         new = {"new": f"{r['name']}: {r['summary']}"[:400]}
         near = [e["name"] for e in existing if e.get("enabled", True) and e.get("category") == r["category"] and size.same_subject(e["name"], r["name"], r["summary"])]
         if r["summary"] and _says("fits_list", new) == "no" or any(_says("same_function", {**new, "installed": n}) == "yes" for n in near[:3]):

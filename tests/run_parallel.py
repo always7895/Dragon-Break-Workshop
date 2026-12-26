@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.M)
@@ -23,7 +24,7 @@ DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 120 * 1024
 SHARD_SIZE = 8
 SHARD_MAX_CHUNKS = 5
-BATCH_GROUPS = 32
+BATCH_GROUPS = 48
 SERIAL_MODULES = frozenset()
 UNSHARDABLE_MODULES = frozenset((
     "test_smoke_models", "test_p8_v1_vision_route", "test_smoke_xedit_go",
@@ -33,7 +34,11 @@ SHARD_HEAVY = frozenset((
     "test_smoke_install", "test_smoke_worldqa", "test_smoke_model_translate",
     "test_smoke_translate", "test_cht_v140_engine", "test_formal_invariants_proofs",
     "test_u1_master_pipeline_gates", "test_w20_go", "test_property_bug_regressions",
-    "test_counterexamples_invariants",
+    "test_counterexamples_invariants", "test_w20_boot", "test_rc20_lease_prune_guards",
+    "test_smoke_grass", "test_property_history_classes", "test_w20_systemone",
+    "test_w20_tour", "test_f6_kill_resume", "test_t21_qa",
+    "test_smoke_compat", "test_w20_release", "test_a19_crash_points",
+    "test_v190_minimal_oauth_agent", "test_v1101_click_filter",
 ))
 CRITICAL_MODULES = frozenset((
     "test_smoke_service", "test_smoke_models_zero_dependency", "test_smoke_models",
@@ -60,11 +65,64 @@ def _tree_lock(tests_dir: Path):
         print(f"[suite] another suite is running in {tests_dir.parent}; waiting for it", flush=True)
         k32.WaitForSingleObject(handle, 0xFFFFFFFF)
 
-def _discovered(tests_dir: Path, modules, env) -> int | None:
-    """How many tests unittest itself finds; None when it cannot say."""
-    code = "import sys, unittest; print(unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:]).countTestCases())"
-    try: proc = subprocess.run([sys.executable, "-B", "-c", code, *modules], cwd=tests_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", check=False, timeout=DEFAULT_MODULE_TIMEOUT)
-    except subprocess.TimeoutExpired: return None
+def _is_main_guard(node) -> bool:
+    return (
+        isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+        and len(node.test.comparators) == 1 and isinstance(node.test.comparators[0], ast.Constant)
+        and node.test.comparators[0].value == "__main__"
+    )
+
+def _expected_count(tests_dir: Path, modules: list[str], env) -> int | None:
+    """Count tests independently of worker results via AST index + unittest loader for dynamic modules."""
+    index, static_total, dynamic = {}, 0, []
+    for mod in modules:
+        parsed = _module_index(tests_dir, mod, index)
+        if parsed is None:
+            dynamic.append(mod)
+            continue
+        classes, aliases, tree = parsed
+        is_dyn = any(
+            (isinstance(n, ast.FunctionDef) and n.name == "load_tests")
+            or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "load_tests" for t in n.targets))
+            or (isinstance(n, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try, ast.If)) and not _is_main_guard(n))
+            for n in tree.body
+        ) or any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "setattr"
+            for n in ast.walk(tree)
+        )
+        if not is_dyn:
+            for name, (src_mod, attr) in aliases.items():
+                if attr and src_mod != mod and (info := _chain(tests_dir, mod, name, index))[2] and (info[0] or info[3]):
+                    is_dyn = True
+                    break
+        mod_count = 0
+        if not is_dyn:
+            for name in classes:
+                tests, _hook, is_tc, opaque = _chain(tests_dir, mod, name, index)
+                if opaque:
+                    is_dyn = True
+                    break
+                if is_tc:
+                    mod_count += len(tests)
+        if is_dyn:
+            dynamic.append(mod)
+        else:
+            static_total += mod_count
+    code = (
+        "import sys, unittest\n"
+        "mods = sys.argv[2:]\n"
+        "extra = unittest.defaultTestLoader.loadTestsFromNames(mods).countTestCases() if mods else 0\n"
+        "print(int(sys.argv[1]) + extra)"
+    )
+    cmd = [sys.executable, "-B", "-c", code, str(static_total), *dynamic]
+    try:
+        proc = subprocess.run(
+            cmd, cwd=tests_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", check=False, timeout=DEFAULT_MODULE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     last = (proc.stdout.split() or [""])[-1]
     return int(last) if last.isdigit() else None
 
@@ -111,7 +169,10 @@ def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: froz
     if node is None:
         aliases = (_module_index(tests_dir, module_name, cache) or ({}, {}, None))[1]
         head, _, attr = expr.partition(".")
-        std = (aliases.get(head) == ("unittest", "TestCase") and not attr) or (aliases.get(head) == ("unittest", None) and attr == "TestCase")  # "from ext import TestCase" may carry tests
+        std = (
+            (aliases.get(head) == ("unittest", "TestCase") and not attr)
+            or (aliases.get(head) == ("unittest", None) and attr == "TestCase")
+        )  # "from ext import TestCase" may carry tests
         builtin = target is None and not attr and head not in aliases and isinstance(getattr(builtins, head, None), type)
         return {}, False, std, not (std or builtin)
     tests, hook, is_tc, opaque = {}, False, False, False  # tests: an ordered set, own methods first
@@ -157,12 +218,13 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
     for name in classes:
         tests, hook, is_tc, opaque = _chain(tests_dir, module_name, name, index)
         if opaque:
-            return [[module_name]]  # a base the AST cannot see may bring tests or be the TestCase (even under "class Kid(A): pass"): never drop them by method-sharding
+            # A base the AST cannot see may bring tests or be the TestCase: never drop them by method-sharding.
+            return [[module_name]]
         if is_tc and tests:
             (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
     if not shardable:
         return [[module_name]]
-    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 5000))
+    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 4500))
     shard_lim = max(2, (len(shardable) + chunks - 1) // chunks) if module_name in SHARD_HEAVY else SHARD_SIZE
     if len(shardable) <= shard_lim:
         return [[module_name]]
@@ -177,9 +239,16 @@ SELECTABLE = r"(?:tools|tests)/[^/]+\.py|config/[^/]+\.json"
 
 
 def _local_refs(path: Path, local: set, top_only: bool) -> set:
-    """Local module names a file imports (tools: module-level imports only, as Python runs them; tests: any import or dotted string, so mock.patch targets count)."""
+    """Local module names imported by a file (tools: top-level only; tests: any import or dotted string)."""
     tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-    nodes = [n for top in tree.body if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in ast.walk(top)] if top_only else list(ast.walk(tree))
+    if top_only:
+        nodes = [
+            n for top in tree.body
+            if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for n in ast.walk(top)
+        ]
+    else:
+        nodes = list(ast.walk(tree))
     refs = set()
     for n in nodes:
         if isinstance(n, ast.Import):
@@ -196,11 +265,21 @@ def changed_modules(tests_dir: Path, base: str = "HEAD"):
 
     shortcut: a tools module imported only inside a function does not pull in its importers' tests; CI still runs the full suite on every push."""
     root = tests_dir.parent
-    git = lambda *a: subprocess.run(["git", "-c", "core.quotePath=false", *a], cwd=root, capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60).stdout.splitlines()
+    def git(*a):
+        proc = subprocess.run(
+            ["git", "-c", "core.quotePath=false", *a], cwd=root,
+            capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60,
+        )
+        return proc.stdout.splitlines()
     try:
         files = set(git("diff", "--name-only", "--no-renames", base, "--") + git("ls-files", "--others", "--exclude-standard"))
-        # a deleted or renamed module, or a file outside the selectable layout, can hide its dependents: full suite
-        if odd := sorted(f for f in files if re.match(r"(?:tools|tests|config)/", f) and not re.fullmatch(SELECTABLE, f) or f.endswith(".py") and not (root / f).is_file()):
+        # A deleted or renamed module, or a file outside the selectable layout, can hide its dependents: full suite.
+        odd = sorted(
+            f for f in files
+            if (re.match(r"(?:tools|tests|config)/", f) and not re.fullmatch(SELECTABLE, f))
+            or (f.endswith(".py") and not (root / f).is_file())
+        )
+        if odd:
             return None, f"{odd[0]} deleted, renamed or not selectable: full suite"
         files = {f for f in files if re.fullmatch(SELECTABLE, f)}
         if hit := sorted(files & FULL_SUITE_FILES):
@@ -223,40 +302,191 @@ def changed_modules(tests_dir: Path, base: str = "HEAD"):
     return mods, f"{len(files)} changed file(s) against {base}: {len(mods)} impacted test module(s)"
 
 
-def _run_target(args):
-    tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir = args
+_WORKER_CODE = (
+    "import contextlib, io, json, os, pathlib, sys, tempfile, traceback, unittest\n"
+    "from unittest import mock\n"
+    "tdir, out_s = sys.argv[1], sys.stdout\n"
+    "os.chdir(tdir)\n"
+    "if tdir not in sys.path:\n"
+    "    sys.path.insert(0, tdir)\n"
+    "import fixture\n"
+    "base_env, base_path, base_mods = os.environ.copy(), sys.path[:], set(sys.modules)\n"
+    "snaps = {}\n"
+    "for mn, mod in list(sys.modules.items()):\n"
+    "    if mod is not None and (mn == 'fixture' or mn.startswith('modops')):\n"
+    "        md = mod.__dict__\n"
+    "        ctrs = {k: (type(v), v.copy()) for k, v in md.items() if not k.startswith('__') and type(v) in (dict, list, set)}\n"
+    "        vals = {k: v for k, v in md.items() if not k.startswith('__') and k not in ctrs}\n"
+    "        snaps[mn] = (set(md), ctrs, vals)\n"
+    "def _reset():\n"
+    "    mock.patch.stopall()\n"
+    "    for mn in list(sys.modules):\n"
+    "        if mn not in base_mods or mn.startswith('test_'):\n"
+    "            sys.modules.pop(mn, None)\n"
+    "    for mn, (keys, ctrs, vals) in snaps.items():\n"
+    "        mod = sys.modules.get(mn)\n"
+    "        if mod is None:\n"
+    "            continue\n"
+    "        md = mod.__dict__\n"
+    "        for k in list(md):\n"
+    "            if k not in keys and not k.startswith('__'):\n"
+    "                md.pop(k, None)\n"
+    "        for k, (typ, orig) in ctrs.items():\n"
+    "            cur = md.get(k)\n"
+    "            if type(cur) is typ:\n"
+    "                cur.clear()\n"
+    "                if typ is list:\n"
+    "                    cur.extend(orig)\n"
+    "                else:\n"
+    "                    cur.update(orig)\n"
+    "            else:\n"
+    "                md[k] = orig.copy()\n"
+    "        for k, val in vals.items():\n"
+    "            if md.get(k) is not val:\n"
+    "                md[k] = val\n"
+    "            cc = getattr(val, 'cache_clear', None)\n"
+    "            if callable(cc):\n"
+    "                cc()\n"
+    "    os.environ.clear()\n"
+    "    os.environ.update(base_env)\n"
+    "    sys.path[:] = base_path\n"
+    "    tempfile.tempdir = None\n"
+    "    os.chdir(tdir)\n"
+    "for raw in sys.stdin:\n"
+    "    req = json.loads(raw)\n"
+    "    sub, tag = req['temp'], req['tag']\n"
+    "    buf = io.StringIO()\n"
+    "    ok, ran, skipped = False, None, 0\n"
+    "    _reset()\n"
+    "    os.environ['TEMP'] = os.environ['TMP'] = sub\n"
+    "    try:\n"
+    "        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):\n"
+    "            suite = unittest.defaultTestLoader.loadTestsFromNames(req['targets'])\n"
+    "            res = unittest.TextTestRunner(stream=buf, verbosity=1).run(suite)\n"
+    "        ok, ran, skipped = res.wasSuccessful(), res.testsRun, len(res.skipped)\n"
+    "    except Exception:\n"
+    "        traceback.print_exc(file=buf)\n"
+    "    finally:\n"
+    "        _reset()\n"
+    "    (pathlib.Path(sub) / '.dbw-res.json').write_text(\n"
+    "        json.dumps({'ok': ok, 'ran': ran, 'skipped': skipped, 'out': buf.getvalue()}), encoding='utf-8')\n"
+    "    out_s.write(tag + '\\n')\n"
+    "    out_s.flush()\n"
+)
+_WARM_TLS = threading.local()
+_WARM_LOCK = threading.Lock()
+_WARM_PROCS: list = []
+_WARM_TESTS_DIR: str = ""
+_WARM_COUNT = 0
+
+
+def _close_warm_workers():
+    with _WARM_LOCK:
+        procs, _WARM_PROCS[:] = list(_WARM_PROCS), []
+    for p in procs:
+        for fn in (lambda p=p: p.stdin and p.stdin.close(), p.kill, lambda p=p: p.wait(timeout=5)):
+            try:
+                fn()
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
+def _get_warm_worker(tests_dir_str: str, temp_root: str, pycache_dir: str):
+    proc = getattr(_WARM_TLS, "proc", None)
+    if proc is not None and proc.poll() is None and getattr(_WARM_TLS, "tdir", None) == tests_dir_str:
+        return proc, _WARM_TLS.wtemp
+    wtemp = tempfile.mkdtemp(prefix="w-", dir=temp_root)
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "-c", _WORKER_CODE, tests_dir_str], cwd=tests_dir_str,
+        env=_worker_env(Path(tests_dir_str), wtemp, pycache_dir), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1,
+    )
+    _WARM_TLS.proc, _WARM_TLS.tdir, _WARM_TLS.wtemp = proc, tests_dir_str, wtemp
+    with _WARM_LOCK:
+        _WARM_PROCS.append(proc)
+    return proc, wtemp
+
+
+def _run_warm(tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir):
+    global _WARM_COUNT
+    with _WARM_LOCK:
+        _WARM_COUNT += 1
+        tag = f"__DBW_DONE_{_WARM_COUNT}__"
+    proc, wtemp = _get_warm_worker(tests_dir_str, temp_root, pycache_dir)
+    sub, timed_out = tempfile.mkdtemp(prefix=f"{label}-", dir=wtemp), [False]
+    def _kill():
+        timed_out[0] = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    timer = threading.Timer(timeout_s, _kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        proc.stdin.write(json.dumps({"targets": list(targets), "temp": sub, "tag": tag}) + "\n")
+        proc.stdin.flush()
+        for line in proc.stdout:
+            if line.strip() == tag:
+                if (res_file := Path(sub) / ".dbw-res.json").is_file():
+                    d = json.loads(res_file.read_text(encoding="utf-8"))
+                    return d["ok"], d["ran"], d["skipped"], d["out"], False
+                break
+    except (OSError, ValueError):
+        pass
+    finally:
+        timer.cancel()
+        shutil.rmtree(sub, ignore_errors=True)
+    _WARM_TLS.proc = None
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    return False, None, 0, "", timed_out[0]
+
+
+def _run_isolated(tests_dir_str, label, targets, sub, timeout_s, pycache_dir):
     tests_dir = Path(tests_dir_str)
-    sub = tempfile.mkdtemp(prefix=f"{label}-", dir=temp_root)
     env = _worker_env(tests_dir, sub, pycache_dir)
     cmd = [sys.executable, "-B", "-m", "unittest", *targets]
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
-            cmd,
-            cwd=tests_dir_str,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            check=False,
+            cmd, cwd=tests_dir_str, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False,
         )
         elapsed = time.monotonic() - t0
         out = proc.stdout or ""
-        ran_matches = RAN_RE.findall(out)
-        skip_matches = SKIPPED_RE.findall(out)
+        ran_matches, skip_matches = RAN_RE.findall(out), SKIPPED_RE.findall(out)
         ran = int(ran_matches[-1]) if ran_matches else None
         skipped = int(skip_matches[-1]) if skip_matches else 0
-        ok = (proc.returncode == 0 and ran is not None)
-        return label, ok, ran, skipped, elapsed, out
+        return label, (proc.returncode == 0 and ran is not None), ran, skipped, elapsed, out
     except subprocess.TimeoutExpired as exc:
         elapsed = time.monotonic() - t0
         partial = exc.stdout or ""
         if isinstance(partial, bytes):
             partial = partial.decode("utf-8", errors="replace")
         return label, False, None, 0, elapsed, f"{partial}\nTIMEOUT after {timeout_s}s running {label}\n"
+
+
+def _run_target(args):
+    tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir = args
+    use_warm = (
+        bool(_WARM_TESTS_DIR) and tests_dir_str == _WARM_TESTS_DIR
+        and label.split("#", 1)[0] not in UNSHARDABLE_MODULES
+        and not any(t.split(".", 1)[0] in UNSHARDABLE_MODULES for t in targets)
+    )
+    if use_warm:
+        t0 = time.monotonic()
+        ok, ran, skipped, out, timed_out = _run_warm(tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir)
+        elapsed = time.monotonic() - t0
+        if timed_out:
+            return label, False, None, 0, elapsed, f"{out}\nTIMEOUT after {timeout_s}s running {label}\n"
+        if ok and ran is not None:
+            return label, True, ran, skipped, elapsed, out
+    sub = tempfile.mkdtemp(prefix=f"{label}-", dir=temp_root)
+    try:
+        return _run_isolated(tests_dir_str, label, targets, sub, timeout_s, pycache_dir)
     finally:
         shutil.rmtree(sub, ignore_errors=True)
 
@@ -282,7 +512,10 @@ def main(argv=None):
     default_workers = min(16, os.cpu_count() or 8)
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--timeout", type=int, default=DEFAULT_MODULE_TIMEOUT)
-    parser.add_argument("--changed", nargs="?", const="HEAD", default=None, metavar="BASE_REF", help="run only test modules impacted by files changed against BASE_REF (default HEAD)")
+    parser.add_argument(
+        "--changed", nargs="?", const="HEAD", default=None, metavar="BASE_REF",
+        help="run only test modules impacted by files changed against BASE_REF (default HEAD)",
+    )
     parser.add_argument("--timing", action="store_true", help="print the 10 slowest tasks")
     ns = parser.parse_args(argv)
     if ns.workers < 1:
@@ -314,23 +547,28 @@ def main(argv=None):
     pool_w = max(1, min(ns.workers, (os.cpu_count() or ns.workers) - wait_w)) if wait_w else 1
     pool = ThreadPoolExecutor(max_workers=pool_w)  # CPU lanes plus the wait lane never exceed the CPU count
     wait_pool = ThreadPoolExecutor(max_workers=wait_w) if wait_w else pool
+    global _WARM_TESTS_DIR
+    _WARM_TESTS_DIR = str(tests_dir)
     try:
         tasks, batchable = [], []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]
-        prewarm = pool.submit(_prewarm_bytecode, tests_dir, ns.workers, pycache_dir, prewarm_env)
+        warm_box = [None]
+        prewarm_thread = threading.Thread(
+            target=lambda: warm_box.__setitem__(0, _prewarm_bytecode(tests_dir, ns.workers, pycache_dir, prewarm_env)),
+            daemon=True,
+        )
+        prewarm_thread.start()
         for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
             cost = BATCH_WEIGHT_OVERRIDES.get(mod, max(250, (tests_dir / f"{mod}.py").stat().st_size // 12))
-            if len(shards) == 1 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND:
+            if (len(shards) == 1 and cost < 4000 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY
+                    and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND):
                 batchable.append((cost, mod))
                 continue
             for idx, targets in enumerate(shards):
                 label = f"{mod}#{idx}" if len(shards) > 1 else mod
-                est = (cost // len(shards) + 600) if len(shards) > 1 else cost
+                # Keep heavy shards at the front of LPT queues so a single slow method never stalls the tail.
+                est = max(cost // 2, cost // len(shards) + 300) if len(shards) > 1 else cost
                 tasks.append((est, mod in WAIT_BOUND, (str(tests_dir), label, targets, run_temp, ns.timeout, pycache_dir)))
-        warm = prewarm.result()
-        found = pool.submit(_discovered, tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
-        if warm.returncode:
-            results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))
         if batchable:
             buckets = [[0, []] for _ in range(min(BATCH_GROUPS, len(batchable)))]
             for b_wt, mod in sorted(batchable, reverse=True):
@@ -339,22 +577,36 @@ def main(argv=None):
                 b[1].append(mod)
             for idx, (b_wt, mods_grp) in enumerate(buckets):
                 if mods_grp:
-                    tasks.append((b_wt + 600, False, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
+                    tasks.append((b_wt + 300, False, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
         tasks.sort(key=lambda item: (not item[1], -item[0], item[2][1]))
         for mod in modules:
             if mod in SERIAL_MODULES:
                 results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout, pycache_dir)))
-        # Wait-bound modules always go to wait_pool first; remaining LPT tasks balance across both pools so wait_pool never idles.
-        futs, p_load, w_load = [], 0.0, 0.0
-        for est, is_wait, task in tasks:
-            use_wait = bool(wait_w) and (is_wait or w_load < p_load)
-            if use_wait: w_load += est / wait_w
-            else: p_load += est / pool_w
-            futs.append((wait_pool if use_wait else pool).submit(_run_target, task))
+        # Dynamic work-stealing queues: wait_pool drains wait-bound tasks first, then steals CPU tasks (and vice versa).
+        wait_q = [task for _est, is_wait, task in tasks if is_wait]
+        work_q = [task for _est, is_wait, task in tasks if not is_wait]
+        q_lock = threading.Lock()
+        def _drain(first_q, second_q):
+            out = []
+            while True:
+                with q_lock:
+                    task = first_q.pop(0) if first_q else (second_q.pop(0) if second_q else None)
+                if task is None:
+                    return out
+                out.append(_run_target(task))
+        futs = [pool.submit(_drain, work_q, wait_q) for _ in range(pool_w)]
+        if wait_w:
+            futs.extend(wait_pool.submit(_drain, wait_q, work_q) for _ in range(wait_w))
         for fut in as_completed(futs):
-            results.append(fut.result())
-        found = found.result()
+            results.extend(fut.result())
+        prewarm_thread.join()
+        warm = warm_box[0]
+        if warm is not None and warm.returncode:
+            results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))
+        found = _expected_count(tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
     finally:
+        _WARM_TESTS_DIR = ""
+        _close_warm_workers()
         for executor in {pool, wait_pool}:
             executor.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: queued targets never start
         shutil.rmtree(run_temp, ignore_errors=True)

@@ -1,0 +1,1103 @@
+{
+ "record_subrecords": {
+  "CELL": [
+   "FULL"
+  ],
+  "WRLD": [
+   "FULL"
+  ],
+  "LCTN": [
+   "FULL"
+  ],
+  "DIAL": [
+   "FULL"
+  ],
+  "REFR": [
+   "FULL"
+  ],
+  "CONT": [
+   "FULL"
+  ],
+  "DOOR": [
+   "FULL"
+  ],
+  "FURN": [
+   "FULL"
+  ],
+  "SLGM": [
+   "FULL"
+  ],
+  "LIGH": [
+   "FULL"
+  ],
+  "TREE": [
+   "FULL"
+  ],
+  "EXPL": [
+   "FULL"
+  ],
+  "HAZD": [
+   "FULL"
+  ],
+  "ENCH": [
+   "FULL"
+  ],
+  "TACT": [
+   "FULL"
+  ],
+  "PROJ": [
+   "FULL"
+  ],
+  "HDPT": [
+   "FULL"
+  ],
+  "EYES": [
+   "FULL"
+  ],
+  "WEAP": [
+   "FULL",
+   "DESC"
+  ],
+  "ARMO": [
+   "FULL",
+   "DESC"
+  ],
+  "MISC": [
+   "FULL",
+   "DESC"
+  ],
+  "ALCH": [
+   "FULL",
+   "DESC"
+  ],
+  "INGR": [
+   "FULL",
+   "DESC"
+  ],
+  "SPEL": [
+   "FULL",
+   "DESC"
+  ],
+  "KEYM": [
+   "FULL",
+   "DESC"
+  ],
+  "AMMO": [
+   "FULL",
+   "DESC"
+  ],
+  "SCRL": [
+   "FULL",
+   "DESC"
+  ],
+  "SHOU": [
+   "FULL",
+   "DESC"
+  ],
+  "AVIF": [
+   "FULL",
+   "DESC"
+  ],
+  "RACE": [
+   "FULL",
+   "DESC"
+  ],
+  "CLAS": [
+   "FULL",
+   "DESC"
+  ],
+  "APPA": [
+   "FULL",
+   "DESC"
+  ],
+  "BOOK": [
+   "FULL",
+   "DESC",
+   "CNAM"
+  ],
+  "MGEF": [
+   "FULL",
+   "DESC",
+   "DNAM"
+  ],
+  "QUST": [
+   "FULL",
+   "DESC",
+   "NNAM",
+   "CNAM"
+  ],
+  "PERK": [
+   "FULL",
+   "DESC",
+   "EPF2"
+  ],
+  "FACT": [
+   "FULL",
+   "MNAM",
+   "FNAM"
+  ],
+  "NPC_": [
+   "FULL",
+   "SHRT"
+  ],
+  "INFO": [
+   "NAM1",
+   "RNAM"
+  ],
+  "MESG": [
+   "FULL",
+   "DESC",
+   "ITXT"
+  ],
+  "ACTI": [
+   "FULL",
+   "RNAM"
+  ],
+  "FLOR": [
+   "FULL",
+   "RNAM"
+  ],
+  "WOOP": [
+   "FULL",
+   "TNAM"
+  ],
+  "LSCR": [
+   "DESC"
+  ],
+  "REGN": [
+   "RDMP"
+  ],
+  "BPTD": [
+   "BPTN"
+  ],
+  "GMST": [
+   "DATA"
+  ]
+ },
+ "localized_text_layouts": {
+  "MGEF": [
+   "DESC",
+   "DNAM",
+   "FULL"
+  ],
+  "ACTI": [
+   "FULL",
+   "RNAM"
+  ],
+  "FLOR": [
+   "FULL",
+   "RNAM"
+  ],
+  "NPC_": [
+   "FULL",
+   "SHRT"
+  ],
+  "RACE": [
+   "DESC",
+   "FULL"
+  ],
+  "ENCH": [
+   "FULL"
+  ],
+  "FACT": [
+   "FNAM",
+   "FULL",
+   "MNAM"
+  ],
+  "CLAS": [
+   "DESC",
+   "FULL"
+  ],
+  "LSCR": [
+   "DESC"
+  ],
+  "REGN": [
+   "RDMP"
+  ],
+  "BPTD": [
+   "BPTN"
+  ],
+  "TACT": [
+   "FULL"
+  ],
+  "PROJ": [
+   "FULL"
+  ],
+  "APPA": [
+   "DESC",
+   "FULL"
+  ],
+  "HDPT": [
+   "FULL"
+  ],
+  "EYES": [
+   "FULL"
+  ]
+ },
+ "multi_subs": {
+  "INFO": [
+   "NAM1"
+  ],
+  "QUST": [
+   "CNAM",
+   "NNAM"
+  ],
+  "MESG": [
+   "ITXT"
+  ],
+  "PERK": [
+   "EPF2"
+  ],
+  "FACT": [
+   "FNAM",
+   "MNAM"
+  ],
+  "BPTD": [
+   "BPTN"
+  ]
+ },
+ "comp_prefix": [
+  [
+   "^Spell Tome:\\s*(.+)$",
+   "法術書：{}",
+   false
+  ],
+  [
+   "^Recipe:\\s*(.+)$",
+   "配方：{}",
+   false
+  ],
+  [
+   "^Scroll of\\s+(.+)$",
+   "{}卷軸",
+   false
+  ],
+  [
+   "^Staff of\\s+(.+)$",
+   "{}法杖",
+   false
+  ],
+  [
+   "^Potion of\\s+(.+)$",
+   "{}藥水",
+   false
+  ],
+  [
+   "^Draught of\\s+(.+)$",
+   "濃縮{}藥水",
+   false
+  ],
+  [
+   "^Philter of\\s+(.+)$",
+   "精煉{}藥水",
+   false
+  ],
+  [
+   "^Elixir of\\s+(.+)$",
+   "極致{}藥水",
+   false
+  ],
+  [
+   "^Poison of\\s+(.+)$",
+   "{}毒藥",
+   false
+  ],
+  [
+   "^Key to (?:the )?(.+)$",
+   "{}鑰匙",
+   false
+  ],
+  [
+   "^(.+?)\\s+Key$",
+   "{}鑰匙",
+   true
+  ],
+  [
+   "^(?:Conjure|Summon)\\s+(.+)$",
+   "召喚{}",
+   false
+  ]
+ ],
+ "comp_poss_zh": {
+  "Key": "鑰匙",
+  "Journal": "日記",
+  "Diary": "日記",
+  "Note": "便條",
+  "Letter": "信件",
+  "House": "家",
+  "Room": "房間"
+ },
+ "comp_non_equip": [
+  "bar",
+  "button",
+  "color",
+  "font",
+  "group",
+  "key",
+  "label",
+  "line",
+  "list",
+  "menu",
+  "mode",
+  "option",
+  "page",
+  "panel",
+  "scale",
+  "size",
+  "slot",
+  "style",
+  "tab",
+  "text",
+  "title"
+ ],
+ "comp_non_equip_zh": [
+  "字型",
+  "按鈕",
+  "選項",
+  "分頁",
+  "設定",
+  "列表",
+  "欄位",
+  "面板",
+  "樣式",
+  "顏色",
+  "尺寸"
+ ],
+ "comp_tier_zh": {
+  "": "",
+  "Minor": "次級",
+  "Major": "高階",
+  "Extreme": "極致",
+  "Eminent": "卓越",
+  "Peerless": "無雙"
+ },
+ "comp_dur_zh": {
+  "second": "秒",
+  "seconds": "秒",
+  "minute": "分鐘",
+  "minutes": "分鐘",
+  "hour": "小時",
+  "hours": "小時",
+  "day": "天",
+  "days": "天"
+ },
+ "pex_op_args": {
+  "0": 0,
+  "1": 3,
+  "2": 3,
+  "3": 3,
+  "4": 3,
+  "5": 3,
+  "6": 3,
+  "7": 3,
+  "8": 3,
+  "9": 3,
+  "10": 2,
+  "11": 2,
+  "12": 2,
+  "13": 2,
+  "14": 2,
+  "15": 3,
+  "16": 3,
+  "17": 3,
+  "18": 3,
+  "19": 3,
+  "20": 1,
+  "21": 2,
+  "22": 2,
+  "26": 1,
+  "27": 3,
+  "28": 3,
+  "29": 3,
+  "30": 2,
+  "31": 2,
+  "32": 3,
+  "33": 3,
+  "34": 4,
+  "35": 4,
+  "36": 3,
+  "37": 1,
+  "38": 3,
+  "39": 3,
+  "40": 5,
+  "41": 5,
+  "42": 3,
+  "43": 3,
+  "44": 1,
+  "45": 3,
+  "46": 1,
+  "47": 5
+ },
+ "pex_variadic": {
+  "23": 3,
+  "24": 2,
+  "25": 3
+ },
+ "parent_form_ids": {
+  "DIAL": [
+   "BNAM",
+   "QNAM"
+  ],
+  "CELL": [
+   "LTMP",
+   "XCAS",
+   "XCCM",
+   "XCIM",
+   "XCMO",
+   "XCWT",
+   "XEZN",
+   "XGLB",
+   "XILL",
+   "XLCN",
+   "XOWN"
+  ],
+  "WRLD": [
+   "CNAM",
+   "INAM",
+   "LTMP",
+   "NAM2",
+   "NAM3",
+   "WNAM",
+   "XEZN",
+   "XLCN",
+   "ZNAM"
+  ]
+ },
+ "parent_form_id_arrays": {
+  "DIAL": [],
+  "CELL": [
+   "XCLR"
+  ],
+  "WRLD": []
+ },
+ "parent_non_form_ids": {
+  "DIAL": [
+   "DATA",
+   "EDID",
+   "FULL",
+   "PNAM",
+   "SNAM",
+   "TIFC"
+  ],
+  "CELL": [
+   "DATA",
+   "EDID",
+   "FULL",
+   "LNAM",
+   "MHDT",
+   "TVDT",
+   "XCLC",
+   "XCLL",
+   "XCLW",
+   "XNAM",
+   "XRNK",
+   "XWCN",
+   "XWCS",
+   "XWCU",
+   "XWEM"
+  ],
+  "WRLD": [
+   "DATA",
+   "DNAM",
+   "EDID",
+   "FULL",
+   "ICON",
+   "MHDT",
+   "MICO",
+   "MNAM",
+   "MODL",
+   "MODT",
+   "NAM0",
+   "NAM4",
+   "NAM9",
+   "NAMA",
+   "NNAM",
+   "ONAM",
+   "PNAM",
+   "TNAM",
+   "UNAM",
+   "WCTR",
+   "XNAM",
+   "XWEM"
+  ]
+ },
+ "parent_fixed_no_ids": {
+  "DIAL": {
+   "PNAM": [
+    4
+   ],
+   "DATA": [
+    4
+   ],
+   "SNAM": [
+    4
+   ],
+   "TIFC": [
+    4
+   ]
+  },
+  "CELL": {
+   "DATA": [
+    1,
+    2
+   ],
+   "XCLW": [
+    4
+   ],
+   "XRNK": [
+    4
+   ]
+  },
+  "WRLD": {
+   "PNAM": [
+    2
+   ],
+   "NAM4": [
+    4
+   ],
+   "DNAM": [
+    8
+   ],
+   "ONAM": [
+    16
+   ],
+   "NAMA": [
+    4
+   ],
+   "DATA": [
+    1
+   ],
+   "NAM0": [
+    8
+   ],
+   "NAM9": [
+    8
+   ]
+  }
+ },
+ "fill_fids": {
+  "": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI"
+  ],
+  "BOOK": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "MISC": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "ALCH": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "INGR": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "KEYM": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "AMMO": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "SLGM": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "SCRL": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "APPA": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "YNAM",
+   "ZNAM"
+  ],
+  "WEAP": [
+   "BAMT",
+   "BIDS",
+   "CNAM",
+   "EFID",
+   "EITM",
+   "ETYP",
+   "INAM",
+   "MDOB",
+   "NAM7",
+   "NAM8",
+   "NAM9",
+   "SCRI",
+   "SNAM",
+   "TNAM",
+   "UNAM",
+   "WNAM",
+   "XNAM",
+   "YNAM",
+   "ZNAM"
+  ],
+  "ARMO": [
+   "BAMT",
+   "BIDS",
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "MODL",
+   "RNAM",
+   "SCRI",
+   "TNAM",
+   "YNAM",
+   "ZNAM"
+  ],
+  "NPC_": [
+   "ANAM",
+   "ATKR",
+   "CNAM",
+   "CRIF",
+   "CSCR",
+   "DOFT",
+   "DPLT",
+   "ECOR",
+   "EFID",
+   "EITM",
+   "ETYP",
+   "FTST",
+   "GNAM",
+   "GWOR",
+   "HCLF",
+   "INAM",
+   "MDOB",
+   "OCOR",
+   "PKID",
+   "PNAM",
+   "RNAM",
+   "SCRI",
+   "SOFT",
+   "SPLO",
+   "SPOR",
+   "TPLT",
+   "VTCK",
+   "WNAM",
+   "ZNAM"
+  ],
+  "CONT": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "QNAM",
+   "SCRI",
+   "SNAM"
+  ],
+  "DOOR": [
+   "ANAM",
+   "BNAM",
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "SCRI",
+   "SNAM"
+  ],
+  "INFO": [
+   "ANAM",
+   "DNAM",
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "PNAM",
+   "SCRI",
+   "TPIC"
+  ],
+  "REFR": [
+   "EFID",
+   "EITM",
+   "ETYP",
+   "MDOB",
+   "NAME",
+   "SCRI",
+   "XEZN",
+   "XLCN",
+   "XOWN"
+  ]
+ },
+ "drp_holds": {
+  "haafingar": [
+   "海芬加領",
+   "海芬加",
+   "哈芬加爾"
+  ],
+  "hjaalmarch": [
+   "雅爾陲領",
+   "希雅陲",
+   "希亞爾摩奇"
+  ],
+  "thepale": [
+   "蒼原領",
+   "蒼原"
+  ],
+  "winterhold": [
+   "冬堡領",
+   "冬堡"
+  ],
+  "eastmarch": [
+   "東陲領",
+   "東陲",
+   "東境"
+  ],
+  "thereach": [
+   "邊峪領",
+   "邊塞領",
+   "瑞馳領",
+   "瑞馳"
+  ],
+  "whiterunhold": [
+   "白漫領",
+   "白漫"
+  ],
+  "therift": [
+   "裂谷領",
+   "裂痕"
+  ],
+  "falkreathhold": [
+   "佛克瑞斯領",
+   "佛克瑞斯"
+  ]
+ },
+ "cht_font_targets": [
+  [
+   "Dialogue History ",
+   "Interface/DialogueHistory/fonts.ini",
+   [
+    "buttonfont",
+    "globalhistoryfont",
+    "localhistoryfont",
+    "titlefont"
+   ]
+  ],
+  [
+   "Floating Subtitles ",
+   "Interface/FloatingSubtitles/fonts.ini",
+   [
+    "primaryfont",
+    "secondaryfont"
+   ]
+  ],
+  [
+   "Photo Mode ",
+   "Interface/PhotoMode/fonts.ini",
+   [
+    "fonts"
+   ]
+  ]
+ ],
+ "glossary_context_patterns": {
+  "iron": [
+   "\\bIron Maiden\\b",
+   "\\bMeteoric Iron\\b",
+   "\\bAtronach Iron\\b",
+   "\\bIron Hearts\\b",
+   "\\bHot Iron\\b",
+   "\\bIron as Tribute\\b"
+  ],
+  "load": [
+   "\\bHeavy[- ]Load\\b",
+   "\\bHowl Load\\b"
+  ],
+  "dummy": [
+   "\\b(?:Animal Strength|Animal Vitality|Totem Blessing) Dummy\\b",
+   "\\bDummy Ability\\b"
+  ],
+  "vanilla": [
+   "\\bVanilla (?:Cake|Extract|Bean|Powder|Icing|Cream)\\b",
+   "\\bChocolate Vanilla\\b",
+   "\\bExtract from Vanilla Plant\\b",
+   "\\b(?:tsp|teaspoons?|cups?)\\s+(?:of\\s+)?Vanilla\\b"
+  ],
+  "sack": [
+   "\\bSack of Flour\\b"
+  ],
+  "bow": [
+   "\\bBow down\\b"
+  ],
+  "the pale": [
+   "\\bthe Pale Lady\\b"
+  ],
+  "shouts": [
+   "\\bShouts from\\b"
+  ],
+  "vile": [
+   "(?:^|[.!?…]\\s+)Vile[.!?…]"
+  ],
+  "maul": [
+   "\\bSpiked Maul\\b"
+  ],
+  "conditioning": [
+   "\\bConditioning Kit\\b"
+  ],
+  "blades": [
+   "\\bBlades of Akatosh\\b"
+  ],
+  "inhale": [
+   "\\(\\s*Inhale\\s*\\)"
+  ]
+ },
+ "glossary_stopwords": [
+  "a",
+  "about",
+  "above",
+  "across",
+  "after",
+  "against",
+  "ah",
+  "alas",
+  "all",
+  "along",
+  "although",
+  "am",
+  "among",
+  "an",
+  "and",
+  "another",
+  "any",
+  "anybody",
+  "anyone",
+  "anything",
+  "are",
+  "around",
+  "as",
+  "at",
+  "aye",
+  "be",
+  "because",
+  "been",
+  "before",
+  "behind",
+  "being",
+  "below",
+  "beside",
+  "besides",
+  "between",
+  "beyond",
+  "both",
+  "but",
+  "by",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "doing",
+  "done",
+  "down",
+  "during",
+  "each",
+  "either",
+  "enough",
+  "every",
+  "everybody",
+  "everyone",
+  "everything",
+  "few",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "having",
+  "he",
+  "her",
+  "hers",
+  "herself",
+  "hey",
+  "hi",
+  "him",
+  "himself",
+  "his",
+  "hmm",
+  "i",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "itself",
+  "less",
+  "lest",
+  "little",
+  "many",
+  "may",
+  "me",
+  "might",
+  "mine",
+  "more",
+  "most",
+  "much",
+  "must",
+  "my",
+  "myself",
+  "neither",
+  "no",
+  "nobody",
+  "none",
+  "nor",
+  "not",
+  "nothing",
+  "of",
+  "off",
+  "oh",
+  "ok",
+  "okay",
+  "on",
+  "onto",
+  "oops",
+  "or",
+  "other",
+  "others",
+  "our",
+  "ours",
+  "ourselves",
+  "out",
+  "over",
+  "several",
+  "shall",
+  "she",
+  "should",
+  "since",
+  "so",
+  "some",
+  "somebody",
+  "someone",
+  "something",
+  "such",
+  "than",
+  "that",
+  "the",
+  "their",
+  "theirs",
+  "them",
+  "themselves",
+  "then",
+  "these",
+  "they",
+  "this",
+  "those",
+  "though",
+  "through",
+  "throughout",
+  "till",
+  "to",
+  "toward",
+  "towards",
+  "uh",
+  "um",
+  "under",
+  "underneath",
+  "unless",
+  "until",
+  "up",
+  "upon",
+  "us",
+  "was",
+  "we",
+  "were",
+  "what",
+  "whatever",
+  "whereas",
+  "whether",
+  "which",
+  "whichever",
+  "while",
+  "who",
+  "whoever",
+  "whom",
+  "whose",
+  "will",
+  "with",
+  "within",
+  "without",
+  "would",
+  "yes",
+  "yet",
+  "you",
+  "your",
+  "yours",
+  "yourself",
+  "yourselves"
+ ],
+ "keep_codes": [
+  "ARMR",
+  "BFCO",
+  "FEC",
+  "HUD",
+  "MCE",
+  "NOTUSED",
+  "OohQ",
+  "PDGAXP",
+  "PLAYSTATION",
+  "RIT",
+  "Th",
+  "XBOW",
+  "XBOX",
+  "ZAP"
+ ],
+ "script_font_faces": [
+  "daedricfont",
+  "dragonfont",
+  "dwemerfont",
+  "falmerfont",
+  "magescriptfont"
+ ]
+}

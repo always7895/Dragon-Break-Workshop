@@ -17,7 +17,7 @@ Covers all implicit toolkit invariants:
   4K variant monotonicity, save backup/restore safety, MCM owner-edit readback coherence.
 - Repo & live 4000-tier catalog invariants (read-only).
 """
-import collections
+import ast
 import itertools
 import json
 import os
@@ -29,6 +29,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -38,13 +39,17 @@ for _p in (str(TESTS_DIR), str(TOOLS)):
         sys.path.insert(0, _p)
 
 import fixture
+from _helpers import U32, bsa_file, group, plugin_bytes, record, sub
 import modops
+import modops_add as madd
 import modops_conflict_patch as cp
 import modops_conflict_rules as cr
 import modops_fastpath as fp
 import modops_finalscan as fscan
 import modops_lod as mlod
 import modops_mcm as mcm
+import modops_model_translate as mmt
+import modops_models as mmod
 import modops_rules as mrules
 import modops_size as msize
 import modops_sort as msort
@@ -52,63 +57,31 @@ import modops_sources as msrc
 import modops_stability as mstab
 import modops_translate as mtr
 import modops_vfs_engine as vfs
+import test_doc_enforcement as tde
 
 LIVE_4000_CATALOG = Path(r"E:\Modding\Skyrim\MO2\modops\modlist-catalog-4000.json")
 
 
 def _sub(tag, payload):
-    return tag + struct.pack("<H", len(payload)) + payload
+    return sub(tag.decode() if isinstance(tag, bytes) else tag, payload)
 
 
 def _rec(kind, fid, body, flags=0):
-    return kind + struct.pack("<IIIII", len(body), flags, fid, 0, 0) + body
+    return record(kind.decode() if isinstance(kind, bytes) else kind, fid, [body], flags=flags)
 
 
 def _grup(label, body, gtype=0):
-    lb = label if isinstance(label, bytes) else struct.pack("<I", label)
-    return b"GRUP" + struct.pack("<I", 24 + len(body)) + lb + struct.pack("<III", gtype, 0, 0) + body
+    return group(label if isinstance(label, bytes) else U32(label), body, gtype)
 
 
 def _tes4(flags=0, masters=(), recs=b""):
-    sub = _sub(b"HEDR", struct.pack("<fII", 1.7, 1, 0x800))
-    for master in masters:
-        mb = master.encode("cp1252") + b"\0"
-        sub += _sub(b"MAST", mb) + _sub(b"DATA", struct.pack("<Q", 0))
-    return b"TES4" + struct.pack("<IIIII", len(sub), flags, 0, 0, 0) + sub + recs
+    raw = bytearray(plugin_bytes([recs] if recs else [], masters))
+    struct.pack_into("<I", raw, 8, flags)
+    return bytes(raw)
 
 
 def _write_bsa_v105(path, files):
-    by_dir = collections.OrderedDict()
-    for rel, data in sorted(files.items()):
-        d, _, fn = rel.replace("/", "\\").lower().rpartition("\\")
-        by_dir.setdefault(d, []).append((fn, data))
-    fnames = b"".join(fn.encode("ascii") + b"\0" for rows in by_dir.values() for fn, _ in rows)
-    blocks = [(d.encode("ascii") + b"\0", rows) for d, rows in by_dir.items()]
-    ft_sz = 24 * len(blocks)
-    fb_sz = sum(1 + len(d_b) + 16 * len(rows) for d_b, rows in blocks)
-    cur_fb, cur_d = 36 + ft_sz, 36 + ft_sz + fb_sz + len(fnames)
-    ft, fb, db = bytearray(), bytearray(), bytearray()
-    for i, (d_b, rows) in enumerate(blocks):
-        ft += struct.pack("<QIIQ", i + 1, len(rows), 0, cur_fb + len(fnames))
-        fb += struct.pack("<B", len(d_b)) + d_b
-        for j, (_, payload) in enumerate(rows):
-            fb += struct.pack("<QII", (i + 1) * 1000 + j + 1, len(payload), cur_d)
-            db += payload
-            cur_d += len(payload)
-        cur_fb += 1 + len(d_b) + 16 * len(rows)
-    hdr = struct.pack(
-        "<4s8I",
-        b"BSA\x00",
-        105,
-        36,
-        0x3,
-        len(blocks),
-        sum(len(r) for _, r in blocks),
-        sum(len(d) for d, _ in blocks),
-        len(fnames),
-        0,
-    )
-    Path(path).write_bytes(hdr + bytes(ft) + bytes(fb) + fnames + bytes(db))
+    Path(path).write_bytes(bsa_file(files))
 
 
 def _nif_with_tex(tex_path):
@@ -166,7 +139,7 @@ class FormalInvariantProofTests(unittest.TestCase):
         dir_edges = [(i, j) for i in range(3) for j in range(3) if i != j]  # 6 possible directed edges
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            checked = 0
+            checked, file_cache = 0, {}
             # Exhaustively check all 64 directed master graphs (including cycles!) x 8 master-flag masks = 512 models
             for emask in range(1 << len(dir_edges)):
                 adj = {k: [] for k in keys}
@@ -176,9 +149,12 @@ class FormalInvariantProofTests(unittest.TestCase):
                 for fmask in range(1 << 3):
                     visible = {}
                     for i, n in enumerate(names):
-                        p = root / f"g{emask}_{fmask}_{n}"
                         is_m = bool(fmask & (1 << i))
-                        p.write_bytes(_tes4(flags=(1 if is_m else 0), masters=adj[keys[i]]))
+                        ck = (i, is_m, tuple(adj[keys[i]]))
+                        if (p := file_cache.get(ck)) is None:
+                            p = root / f"c{len(file_cache)}_{n}"
+                            p.write_bytes(_tes4(flags=(1 if is_m else 0), masters=adj[keys[i]]))
+                            file_cache[ck] = p
                         visible[keys[i]] = {"path": p}
                     # Exact reference BFS closure from master-flagged nodes
                     master_set = {keys[i] for i in range(3) if fmask & (1 << i)}
@@ -474,6 +450,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             }]
             rows, skipped, tagged = cp.leveled_rows(plan, {"plan": []}, meta, pos)
             self.assertEqual([], skipped)
+            self.assertEqual(1, tagged)
             self.assertEqual(1, len(rows))
             got = [(e[0][1], e[1], e[2]) for e in rows[0]["entries"]]
             self.assertEqual([(0x900, 1, 1), (0x902, 2, 1), (0x900, 10, 1)], got)
@@ -558,7 +535,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                                 deps[tgt["name"]].add(e["name"])
                             else:
                                 deps[e["name"]].add(tgt["name"])
-                            if field in ("requires", "patch_for") and cat_path == ROOT / "config/modlist-catalog.json":
+                            if field in ("requires", "patch_for"):
                                 self.assertGreaterEqual(
                                     e_tier,
                                     msize.tier_of(tgt, policy),
@@ -574,6 +551,278 @@ class FormalInvariantProofTests(unittest.TestCase):
                 for s in specs:
                     rs = msort.quality_vfs_rank(s["name"], s)
                     self.assertLess(rs, rb, f"{cat_path.name}: PBR rank inversion {s['name']} ({rs}) >= {b['name']} ({rb})")
+
+    def test_inv_f12_ce_live_4_6_7_8_counterexample_proofs(self):
+        """INV-F12: Formal/executable verification of CE-LIVE-4 (PostLoad SKSE), CE-LIVE-6 (_backend_status), CE-LIVE-7, CE-LIVE-8."""
+        # CE-LIVE-4: SKSE kPostLoad (type 0) & kPostPostLoad (type 1) hang attribution
+        for mtype in (0, 1, 6, 8):
+            skse_log = (
+                "SKSE64 runtime: initialize (version = 2.2.6 01070680)\n"
+                "plugin BakedGoods.dll (00000001 BakedGoods 00010009) loaded correctly (handle 25)\n"
+                "init complete\n"
+                f"dispatch message ({mtype}) to plugin listeners\n"
+                f"sending message type {mtype} to plugin 25\n"
+            )
+            stall = mstab._data_loaded_stall(skse_log)
+            self.assertIsNotNone(stall, f"missed SKSE stall for message type {mtype}")
+            self.assertEqual("BakedGoods.dll", stall.get("plugin"))
+            self.assertEqual(25, stall.get("handle"))
+
+        # CE-LIVE-6: _backend_status tolerates minimal listing rows without 'reason'
+        st, rsn = mmod._backend_status({"backends": [{"name": "agy", "status": "AVAILABLE"}]}, "agy", "gemini")
+        self.assertEqual(("AVAILABLE", ""), (st, rsn))
+
+        # CE-LIVE-8: _unused_locals catches nested-scope shadow false negative and skips comprehension target false positive
+        t_shadow = ast.parse("def outer():\n    x = 123\n    def inner(x):\n        return x\n    return inner(1)\n")
+        self.assertEqual([("outer", "x", 2)], tde._unused_locals(t_shadow))
+        t_comp = ast.parse("def comp():\n    return [1 for item in range(3)]\n")
+        self.assertEqual([], tde._unused_locals(t_comp))
+
+    def test_inv_f13_ce_live_1_2_3_5_counterexample_proofs(self):
+        """INV-F13: Executable verification of CE-LIVE-1A/1B (LOD/parity), CE-LIVE-2 (xlodgen WRLD/LAND), CE-LIVE-3 (loot_reuse), CE-LIVE-5."""
+        # CE-LIVE-1A: AfterDyn.esl mastering DynDOLOD.esp stays after DynDOLOD.esp; DynDOLOD.esm stays before Normal.esp
+        names = ["Skyrim.esm", "Normal.esp", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
+        mf = {"Skyrim.esm": True, "Normal.esp": False, "DynDOLOD.esm": True, "DynDOLOD.esp": False, "AfterDyn.esl": True}
+        ms = {
+            "Skyrim.esm": [],
+            "Normal.esp": ["Skyrim.esm"],
+            "DynDOLOD.esm": ["Skyrim.esm"],
+            "DynDOLOD.esp": ["Skyrim.esm", "DynDOLOD.esm"],
+            "AfterDyn.esl": ["Skyrim.esm", "DynDOLOD.esp"],
+        }
+        out1a = mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])
+        self.assertLess(out1a.index("DynDOLOD.esp"), out1a.index("AfterDyn.esl"), f"CE-LIVE-1A master after dependent: {out1a}")
+        self.assertLess(out1a.index("DynDOLOD.esm"), out1a.index("Normal.esp"), f"CE-LIVE-1A ESM after non-master: {out1a}")
+
+        # CE-LIVE-1B: lock_lod_order prunes orphan GhostOrphan.esp from loadorder.txt for strict parity
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td)
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n", encoding="utf-8")
+            mlod.lock_lod_order(prof, lambda n: n.endswith(".esm"), lambda p, s: Path(p).write_text(s, encoding="utf-8", newline="\n"))
+            pl = [l.lstrip("*") for l in (prof / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+            lo = [l.strip() for l in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(pl, lo, f"CE-LIVE-1B orphan leaked into loadorder.txt: {lo}")
+
+        # CE-LIVE-2: xlodgen digest is invariant to swapping REFR-only ESLs under identical WRLD 0x3C stub (0 LAND),
+        # while STILL detecting real LAND collisions on the same FormID
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            prof.mkdir(parents=True)
+            gd.mkdir(parents=True)
+            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
+
+            def _wrld_stub_plugin(cell_fid, refr_fid, land_fid=None, land_byte=b"\x01"):
+                wrld = _rec(b"WRLD", 0x0000003C, _sub(b"EDID", b"Tamriel\0"))
+                cell = _rec(b"CELL", cell_fid, _sub(b"XCLC", struct.pack("<ii", 0, 0)))
+                child = _rec(b"REFR", refr_fid, _sub(b"NAME", U32(0x10)))
+                if land_fid is not None:
+                    child += _rec(b"LAND", land_fid, _sub(b"VHGT", land_byte * 8))
+                cell_grp = _grup(cell_fid, _grup(cell_fid, child, 9), 6)
+                blk = _grup(b"\0\0\0\0", _grup(b"\0\0\0\0", cell + cell_grp, 5), 4)
+                return _tes4(flags=0x200, masters=["Skyrim.esm"], recs=_grup(b"WRLD", wrld + _grup(0x0000003C, blk, 1)))
+
+            for nm, plg, data in [
+                ("ArmorA", "ArmorA.esl", _wrld_stub_plugin(0x01000800, 0x01000801)),
+                ("ArmorB", "ArmorB.esl", _wrld_stub_plugin(0x01000810, 0x01000811)),
+                ("LandA", "LandA.esp", _wrld_stub_plugin(0x00000900, 0x01000901, land_fid=0x00000902, land_byte=b"\x01")),
+                ("LandB", "LandB.esp", _wrld_stub_plugin(0x00000900, 0x01000911, land_fid=0x00000902, land_byte=b"\x02")),
+            ]:
+                (mo2 / "mods" / nm).mkdir(parents=True)
+                (mo2 / "mods" / nm / plg).write_bytes(data)
+            (prof / "modlist.txt").write_text("+LandB\n+LandA\n+ArmorB\n+ArmorA\n", encoding="utf-8")
+            ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", catalogue=None, dry=True)
+            (prof / "plugins.txt").write_text("*ArmorA.esl\n*ArmorB.esl\n", encoding="utf-8")
+            d_ab = mrules.digest(mrules.inputs(ctx, "xlodgen"))
+            (prof / "plugins.txt").write_text("*ArmorB.esl\n*ArmorA.esl\n", encoding="utf-8")
+            d_ba = mrules.digest(mrules.inputs(ctx, "xlodgen"))
+            self.assertEqual(d_ab, d_ba, "CE-LIVE-2 false xlodgen rerun on WRLD 0x3C stub swap")
+            (prof / "plugins.txt").write_text("*LandA.esp\n*LandB.esp\n", encoding="utf-8")
+            dl_ab = mrules.digest(mrules.inputs(ctx, "xlodgen"))
+            (prof / "plugins.txt").write_text("*LandB.esp\n*LandA.esp\n", encoding="utf-8")
+            dl_ba = mrules.digest(mrules.inputs(ctx, "xlodgen"))
+            self.assertNotEqual(dl_ab, dl_ba, "CE-LIVE-2 missed real LAND collision swap")
+
+        # CE-LIVE-3: loot_reuse remains valid after post-sort ModOps - CHT Fill tail plugin is appended
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            prof.mkdir(parents=True)
+            gd.mkdir(parents=True)
+            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
+            for nm, plg in [("ModA", "ModA.esp"), ("ModOps - CHT Fill", "ModOps - CHT Fill - ModA.esp")]:
+                (mo2 / "mods" / nm).mkdir(parents=True)
+                (mo2 / "mods" / nm / plg).write_bytes(_tes4(masters=["Skyrim.esm"]))
+            (prof / "modlist.txt").write_text("+ModOps - CHT Fill\n+ModA\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*ModA.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("Skyrim.esm\nModA.esp\n", encoding="utf-8")
+            ctx = SimpleNamespace(mo2=mo2, profile="P", profile_dir=prof, game=root / "game", catalogue=None, dry=False)
+            _, st0 = mstab.loot_reuse(ctx)
+            mstab.loot_remember(ctx, st0, {"status": "PASS"})
+            # Post-sort stage appends CHT Fill tail plugin
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*ModA.esp\n*ModOps - CHT Fill - ModA.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("Skyrim.esm\nModA.esp\nModOps - CHT Fill - ModA.esp\n", encoding="utf-8")
+            reused, st1 = mstab.loot_reuse(ctx)
+            self.assertIsNotNone(reused, f"CE-LIVE-3 loot_reuse invalidated by CHT Fill tail: {st1}")
+
+        # CE-LIVE-5: translate_profile does not abort on 1st timeout when running concurrently (workers >= 2)
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "prof"
+            prof.mkdir()
+            scan = SimpleNamespace(
+                gaps=[
+                    {
+                        "text": f"Synthetic lantern {i} glows softly.",
+                        "class": "EN",
+                        "mod": "M",
+                        "surface": "plugin_text",
+                        "record": "MISC",
+                        "subrecord": "FULL",
+                        "plugin": "M.esp",
+                        "parsed": 0,
+                    }
+                    for i in range(2)
+                ],
+                parsed=[{"record": {"localized": False}}],
+                winners={},
+                harvested={},
+            )
+            lst = {
+                "backends": [{"name": "agy", "status": "AVAILABLE", "models": ["gemini-4-neon-medium"]}],
+                "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]},
+            }
+
+            def runner(_j, payload, **_kw):
+                txt = json.loads(payload)["items"][0]["text"]
+                if "lantern 0" in txt:
+                    return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}
+                return {"ok": True, "status": "OK", "answer": {txt: "合成燈籠 1 柔和發光。"}}
+
+            ctx_t = SimpleNamespace(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json")
+            with mock.patch.object(mmt, "DEFAULT_BATCH_SIZE", 1), mock.patch.object(mtr, "load_dictionary", return_value={}):
+                res = mmt.translate_profile(
+                    ctx_t,
+                    scan=scan,
+                    listing=lst,
+                    runner=runner,
+                    max_batches=4,
+                    workers=2,
+                    official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []},
+                    report=lambda *_: None,
+                )
+            self.assertNotEqual("TIMEOUT", res.get("breaker"), f"CE-LIVE-5 aborted on 1st timeout: {res}")
+            self.assertEqual(1, res.get("accepted_batches"))
+
+    def test_inv_f14_round2_counterexample_proofs(self):
+        """INV-F14: Executable verification of Round 2 counterexamples R2-CE-1A/1B, R2-CE-2A/2B, R2-CE-3A/3B, R2-CE-4, R2-CE-5A."""
+        # R2-CE-1A / 1B: modops_add.accept allow_replace gate polarity
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mo2, prof = root / "mo2", root / "mo2/profiles/P"
+            prof.mkdir(parents=True)
+            (mo2 / "mods/OldMod").mkdir(parents=True)
+            cat_path = root / "cat.json"
+            old_entry = {"name": "OldMod", "kind": "nexus", "modid": 92001, "fileid": 1, "enabled": True, "plugins": ["Old.esp"], "tier": 1000}
+            modops.write_json(cat_path, {"scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000}, "entries": [old_entry]})
+            (prof / "modlist.txt").write_text("+OldMod\n", encoding="utf-8")
+            ctx = SimpleNamespace(
+                mo2=mo2, profile_dir=prof, catalogue=cat_path, downloads=root / "dl",
+                dry=False, game=None, rules={}, size=1000, command="add", lang="zh",
+            )
+            new_e = {
+                "name": "NewMod", "kind": "nexus", "modid": 92002, "fileid": 2, "version": "2.0", "file_name": "NewMod",
+                "file_version": "2.0", "category": "9 Quests, new lands, dungeons, followers", "runtime_evidence": "verified",
+                "why": "r2", "sources": ["https://www.nexusmods.com/skyrimspecialedition/mods/92002"], "requires": [],
+                "archive": "", "cht": None, "enabled": True, "plugins": ["New.esp"], "light": False, "tier": 1000,
+            }
+            row = {"url": new_e["sources"][0], "file_id": 2, "verdict": "ACCEPT", "entry": new_e}
+            sha = madd.hash_file(cat_path)
+            for allow_plan, should_pass in ((False, False), (True, True)):
+                plan = {
+                    "decision": "REPLACE", "allow_replace": allow_plan, "replaces": ["OldMod"],
+                    "cascade_disable": [], "rows": [row], "archive": "", "lights": {},
+                }
+                card = {"kind": "replaces", "verdict": "ACCEPT", "name": "NewMod", "replaces": ["OldMod"], "clicks": 0, "new_game": False}
+                tok = madd._token(plan, card, sha)
+                card["token"] = tok
+                modops.write_json(prof / madd.STATE, {"token": tok, "catalogue_sha256": sha, "card": card, "plan": plan})
+                if should_pass:
+                    madd.accept(ctx, tok)
+                    self.assertFalse((mo2 / "mods/OldMod").is_dir())
+                else:
+                    with self.assertRaises(modops.ModopsError):
+                        madd.accept(ctx, tok)
+                    self.assertTrue((mo2 / "mods/OldMod").is_dir())
+
+        # R2-CE-2A / 2B: LOD_MASTER_HOIST detection + lock_lod_order third-party .esl/.esm orphan pruning
+        names = ["Skyrim.esm", "Normal.esp", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
+        mf = {"Skyrim.esm": True, "Normal.esp": False, "DynDOLOD.esm": True, "DynDOLOD.esp": False, "AfterDyn.esl": True}
+        ms = {
+            "Skyrim.esm": [], "Normal.esp": ["Skyrim.esm"], "DynDOLOD.esm": ["Skyrim.esm"],
+            "DynDOLOD.esp": ["Skyrim.esm", "DynDOLOD.esm"], "AfterDyn.esl": ["Skyrim.esm", "DynDOLOD.esp"],
+        }
+        placed = mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])
+        probs = mlod.placement_problems(placed, lambda n: mf[n], masters_of=lambda n: ms[n])
+        self.assertTrue(any(p.startswith("LOD_MASTER_HOIST:") for p in probs), probs)
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td)
+            vis = {n.casefold(): {"path": prof / n} for n in placed}
+            for n in placed:
+                (prof / n).write_bytes(_tes4(flags=1 if mf[n] else 0, masters=ms[n]))
+            eff = vfs.effective_load_order(placed, vis, implicit=())
+            self.assertLess(eff.index("DynDOLOD.esp"), eff.index("Normal.esp"))
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text(
+                "Skyrim.esm\nDawnguard.esm\nccBGSSSE001-Fish.esm\nGhostOrphan.esl\nGhostOrphan.esm\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n",
+                encoding="utf-8",
+            )
+            mlod.lock_lod_order(prof, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, s: Path(p).write_text(s, encoding="utf-8", newline="\n"))
+            lo = [l.strip() for l in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertNotIn("GhostOrphan.esl", lo)
+            self.assertNotIn("GhostOrphan.esm", lo)
+            self.assertIn("Dawnguard.esm", lo)
+            self.assertIn("ccBGSSSE001-Fish.esm", lo)
+
+        # R2-CE-4: _unused_locals subscript slice comprehension has zero false positives
+        t_sub = ast.parse("def f(new):\n    new[(h := next((idx for idx, l in enumerate(new) if l), 0)):h] = []\n    return new\n")
+        self.assertEqual([], tde._unused_locals(t_sub))
+
+        # R2-CE-5A: cht-fill-cache survives unrelated early plugin insert AND invalidates on code hash change
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            (mo2 / "modops").mkdir(parents=True)
+            prof.mkdir(parents=True)
+            gd.mkdir(parents=True)
+            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
+            (prof / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=\n", encoding="utf-8")
+            weap = _tes4(masters=["Skyrim.esm"], recs=_grup(b"WEAP", _rec(b"WEAP", 0x01000800, _sub(b"EDID", b"Sw\0") + _sub(b"FULL", b"Iron Blade\0"))))
+            (mo2 / "mods/LateMod").mkdir(parents=True)
+            (mo2 / "mods/LateMod/Late.esp").write_bytes(weap)
+            (prof / "modlist.txt").write_text("+LateMod\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*Late.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("Skyrim.esm\nLate.esp\n", encoding="utf-8")
+            ctx = SimpleNamespace(mo2=mo2, profile="P", profile_dir=prof, game=root / "game", catalogue=None, dry=False)
+            mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out1/ModOps - CHT Fill.esp")
+            # Insert unrelated Early.esl before Late.esp -> 0 _fill_one calls!
+            (mo2 / "mods/EarlyMod").mkdir(parents=True)
+            (mo2 / "mods/EarlyMod/Early.esl").write_bytes(_tes4(flags=0x200, masters=["Skyrim.esm"]))
+            (prof / "modlist.txt").write_text("+LateMod\n+EarlyMod\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*Skyrim.esm\n*Early.esl\n*Late.esp\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("Skyrim.esm\nEarly.esl\nLate.esp\n", encoding="utf-8")
+            with mock.patch.object(mtr, "_fill_one", side_effect=AssertionError("R2-CE-5A: early plugin insert busted cache")):
+                mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out2/ModOps - CHT Fill.esp")
+            # Altering modops_translate.py code digest MUST invalidate cache and invoke _fill_one!
+            calls, real_fill, real_hash = [], mtr._fill_one, mtr.hash_file
+            def spy_fill(plugin, *a, **kw):
+                calls.append(plugin["name"])
+                return real_fill(plugin, *a, **kw)
+            def alt_hash(p):
+                return "deadbeef" * 8 if Path(p).resolve() == Path(mtr.__file__).resolve() else real_hash(p)
+            with mock.patch.object(mtr, "_fill_one", side_effect=spy_fill), mock.patch.object(mtr, "hash_file", side_effect=alt_hash):
+                mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out3/ModOps - CHT Fill.esp")
+            self.assertEqual(["Late.esp"], calls)
 
 
 if __name__ == "__main__":

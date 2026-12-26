@@ -2006,7 +2006,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
             result["reason"] = "QA_SAVE_CLEANUP_UNCERTAIN" if unsettled else ("SAVE_REFUSED_BY_GAME" if result.get("save_refusals") else "SAVE_FILE_NOT_CREATED")
         else: cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
     return result
-_HEADING, _FRAME = re.compile(r"^\S.*:\s*$"), re.compile(r"^\s*\[\s*\d+\s*\](?:\[([PS?])\])?\s+0x[0-9A-Fa-f]+\s+(.*)$")
+_HEADING, _FRAME = re.compile(r"^\S.*:\s*$"), re.compile(r"^\s*\[\s*\d+\s*\](?:\[([PS?])\])?\s+(?:0x[0-9A-Fa-f]+\s+)?(.*)$")
 _STACK_MODULE = re.compile(r"([A-Za-z0-9_.\-]+\.(?:dll|exe))\+", re.I)
 _PLUGIN_LIGHT = re.compile(r"^\s*\[\s*FE\s*:?\s*([0-9A-Fa-f]{1,3})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
 _PLUGIN_FULL = re.compile(r"^\s*\[\s*([0-9A-Fa-f]{1,2})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
@@ -3017,7 +3017,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if pid not in current_pids: return finish("PROCESS_EXIT", crash=crash_now())
         if dialog := st.skyrim_dll_dialog():
             body = _try_or(st.skyrim_dll_dialog_text, "", Exception)
-            return finish("DLL_DIALOG", dlls=st._dialog_dlls(ctx, dialog), dialog=dialog, dialog_text=body if isinstance(body, str) else "")
+            btxt = body if isinstance(body, str) else ""
+            try: dlls = st._dialog_dlls(ctx, dialog, btxt)
+            except TypeError: dlls = st._dialog_dlls(ctx, dialog)
+            return finish("DLL_DIALOG", dlls=dlls, dialog=dialog, dialog_text=btxt)
         if crash := crash_now(): return finish("NEW_CRASH_LOG", crash=crash)
         if pid is not None:
             if message_box := message_box_menu_evidence(ctx, state["launched"]):
@@ -3165,7 +3168,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 initial_menu_frame = frame
                 menu_signal.update(status="RENDERED_MENU_EVENT_THEN_SETTLE", settle_s=MAIN_MENU_SETTLE_S, t=since())
             else: menu_signal.update(status="CAPTURE_RETRYING", last_error=frame.get("error") if isinstance(frame, dict) else "no_path", attempts=menu_signal.get("attempts", 0) + 1)
+        def _stall_check():
+            if hasattr(st, "_skse_pre_menu_stall"):
+                try: return st._skse_pre_menu_stall(ctx, state["launched"])
+                except TypeError: pass
+            log = Path(ctx.ini) / "SKSE" / "skse64.log"
+            return log.stat().st_mtime >= state["launched"] and st._data_loaded_stall(log.read_text(encoding="utf-8", errors="replace"))
         step, every, tick = (0.25, 8, 0) if visual_checks else (2.0, 1, 0)
+        menu_wait_started = last_skse_change = time.monotonic()
+        last_skse_mtime = None
         while time.monotonic() < menu_end:
             time.sleep(step)
             tick += 1
@@ -3177,7 +3188,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if st._data_loaded(ctx, state["launched"]):
                 loaded = True
                 break
-        if not loaded and (k := st._try(lambda: (log := Path(ctx.ini) / "SKSE" / "skse64.log").stat().st_mtime >= state["launched"] and st._data_loaded_stall(log.read_text(encoding="utf-8", errors="replace")), None, OSError)):
+            if (now_m := time.monotonic()) - menu_wait_started >= 60.0:
+                skse_m = st._try(lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").stat().st_mtime, None, OSError)
+                if skse_m != last_skse_mtime: last_skse_mtime, last_skse_change = skse_m, now_m
+                if now_m - last_skse_change >= 60.0 and (early_k := st._try(_stall_check, None, OSError)):
+                    return stop_run("KDATALOADED_STALL", stall=early_k, keys_sent=sender.sent, crash=crash_now())
+        if not loaded and (k := st._try(_stall_check, None, OSError)):
             return stop_run("KDATALOADED_STALL", stall=k, keys_sent=sender.sent, crash=crash_now())
         if not loaded: return stop_run("MAIN_MENU_TIMEOUT", stall=stall_evidence(ctx, st, state["pid"], state["launched"]), crash=crash_now())
         evidence["data_loaded"] = True
@@ -3670,9 +3686,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if notices: print("[world] 遊戲畫面出現錯誤訊息：" + " | ".join(notices))
         if notices and res["status"] == "PASS": finish("ERROR_NOTICE_ON_SCREEN", status="UNVERIFIED", error=" | ".join(notices))
         _apply_log_gates(ctx, res, state["launched"], finish)
-        if unified or auto_repair:
-            rep = dispatch_auto_repairs(ctx, res, tour_receipt=_tour_receipt_for_diag(ctx, tour), apply=bool(auto_repair))
-            res["diagnosis"], res["auto_repair"] = rep["diagnosis"], rep
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False, focus_only=0, new_game=None, unified=False, auto_repair=False):
     import modops, modops_audit
     try: cycles, skip_menus = diagnostic_knobs(ctx)
@@ -3700,7 +3713,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 stack.callback(close_empty_terminals, empty_terminals())
                 stack.enter_context(SessionSaves(ctx, res["evidence"]))
                 for name, settings in ini_overrides().items():
-                    if new_game and name == "SkyrimPrefs.ini": settings = {**settings, ("MAIN", "bSaveOnWait"): "1"}
+                    if new_game and name == "SkyrimPrefs.ini":
+                        settings = {**settings, **__import__("modops_newgame").ini_overrides().get("SkyrimPrefs.ini", {})}
                     stack.enter_context(ProfileIni(profile / name, settings))
                 res["evidence"]["coc_on_load"] = ensure_qa_mod(ctx)
                 for item in (ProfileFile(profile / "plugins.txt"), ConsoleHistory(Path(ctx.ini) / "SkyrimConsoleHistory.txt")): stack.enter_context(item)
@@ -3724,16 +3738,28 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 if diagnostic:
                     res["diagnostic"] = {"save_check_cycles": cycles, "skip_ui_menus": skip_menus, "original_status": res.get("status"), "original_reason": res.get("reason")}
                     if res.get("status") == "PASS": res.update(status="UNVERIFIED", reason="DIAGNOSTIC_RUN", verified=False)
-                if res.get("status") == "CRASH":
+                if res.get("status") == "CRASH" or res.get("reason") in ("KDATALOADED_STALL", "SKSE_MESSAGE_STALL", "MAIN_MENU_TIMEOUT"):
                     import modops_autodebug
                     start = res.get("evidence", {}).get("launched_at")
-                    res["triage"] = modops_autodebug.collect(ctx, dt.datetime.fromisoformat(start).timestamp() if start else launch_before_run, crash_mapping=res.get("crash"), **({"dialog_dlls": res["dlls"]} if res.get("dlls") else {}))
+                    ts = dt.datetime.fromisoformat(start).timestamp() if start else launch_before_run
+                    stall = res.get("stall")
+                    s_dll = stall.get("plugin") or stall.get("dll") if isinstance(stall, dict) else (
+                        stall if isinstance(stall, str) and stall.lower().endswith(".dll") else None)
+                    d_dlls = list(dict.fromkeys([*(res.get("dlls") or ()), *([s_dll] if s_dll else ())]))
+                    kw = {"crash_mapping": res.get("crash")}
+                    if d_dlls: kw["dialog_dlls"] = d_dlls
+                    if res.get("dialog_text"): kw["dialog_text"] = res["dialog_text"]
+                    try: res["triage"] = modops_autodebug.collect(ctx, ts, **kw)
+                    except TypeError: res["triage"] = modops_autodebug.collect(ctx, ts, **{k: v for k, v in kw.items() if k != "dialog_text"})
                     res["probable_mod"] = res.get("frozen_mod") or res["triage"]["probable_mod"]
     finally:
         res["profile_restored"] = res["profile_restored"] or _try_or(restored, False, OSError, lambda exc: res["evidence"].update(restore_verification_error=str(exc)) or False)  # proven when the game closed; later writes are the owner's
         if res["status"] == "PASS" and res["evidence"].get("session_saves", {}).get("lost"): res.update(status="UNVERIFIED", reason="OWNER_SAVE_NOT_RESTORED", verified=False)
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
         if (res.get("crash") or {}).get("log"): res["crash_diagnosis"] = __import__("modops_loggates").diagnose_crash_log(res["crash"]["log"])
+        if (unified or auto_repair) and res.get("stage") != "setup":
+            rep = dispatch_auto_repairs(ctx, res, tour_receipt=_tour_receipt_for_diag(ctx, tour), apply=bool(auto_repair))
+            res["diagnosis"], res["auto_repair"] = rep["diagnosis"], rep
     return res
 def attempt_chain(result): return ", ".join(f"{a['mode']}: {a['reason']}" for a in result.get("attempts", []))
 def crash_message(world):
@@ -3815,7 +3841,10 @@ def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s
     return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved, "took_and_back": seen} if moved else _unverified("FOCUS_NOT_MOVED", took_and_back=seen)
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""
-    reasons, stall = [str(res.get("reason")), *res.get("secondary_reasons", ())], res.get("reason") == "KDATALOADED_STALL" and res.get("keys_sent") == 0
+    s = res.get("stall")
+    det_stall = isinstance(s, dict) and (s.get("message_type") in range(0, 8) or s.get("source") == "SkyLine.log")
+    reasons = [str(res.get("reason")), *res.get("secondary_reasons", ())]
+    stall = res.get("reason") == "KDATALOADED_STALL" and res.get("keys_sent") == 0 and not det_stall
     flaky = res.get("status") == "UNVERIFIED" and all(TOOL_FLAKES.fullmatch(r) for r in reasons)
     if (tool := (stall or flaky) and not res.get("crash") and res.get("game_closed") is True) and (defects := seen_defects(res)): print("[world] 不重試：這次已經看到問題：" + "、".join(defects[:6]))
     return reasons[0] if tool and not defects else None
@@ -4005,6 +4034,15 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
 def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=None):
     import modops_autodebug, modops_c1, modops_loggates, modops_tour
     diag, actions, seen = modops_loggates.classify_live_failures(res, tour_receipt=tour_receipt), [], set()
+    e4 = (res.get("log_gates") or {}).get("e4") or {}
+    if isinstance(cs := e4.get("community_shaders"), dict) and cs.get("status") not in ("PASS", "N/A", None):
+        provs = modops_autodebug._providers(ctx)
+        by_stem = {modops_autodebug._NORM_STEM.sub("", k[:-4]): m for k, m in provs.items() if k not in modops_autodebug.SYSTEM_DLLS}
+        by_mod = {modops_autodebug._NORM_STEM.sub("", m.casefold()): m for m in provs.values()}
+        for dll in modops_autodebug._cs_incompat_dlls(ctx, 0):
+            if mod := modops_autodebug._match_provider(dll, provs, by_stem, by_mod):
+                diag["findings"].append({"failure_class": "cs_incompatible_dll", "tool": None,
+                                         "action": "skse_dll_quarantine", "culprit": mod, "reason": "CS_INCOMPATIBLE_DLL"})
     for f in diag["findings"]:
         key = (f["failure_class"], f["tool"] or "", f["action"], f["culprit"] or "")
         if key in seen: continue

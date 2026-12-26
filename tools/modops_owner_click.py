@@ -149,10 +149,17 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
     cat_doc = read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}
     cat_rows = [e for e in cat_doc.get("entries", ()) if isinstance(e, dict)]
     if cat_rows:
-        on_rows = [e for e in cat_rows if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")]
+        cur_size = getattr(ctx, "size", None)
+        if not isinstance(cur_size, int):
+            try: cur_size = __import__("modops_size").selected_size(ctx, cat_doc)
+            except Exception: cur_size = None
+        def _active_at_size(e):
+            if not e.get("enabled", True) or e.get("keep_disabled") or e.get("profile_disabled"): return False
+            return not (isinstance(cur_size, int) and isinstance(e.get("tier"), int) and e["tier"] > cur_size)
+        on_rows = [e for e in cat_rows if _active_at_size(e)]
         on_mids = {e.get("modid") for e in on_rows if _exact_id(e.get("modid"))}
         on_names = {str(e.get("name") or "").casefold() for e in on_rows}
-        off_rows = [e for e in cat_rows if e.get("enabled") is False or e.get("keep_disabled") or e.get("profile_disabled")]
+        off_rows = [e for e in cat_rows if not _active_at_size(e)]
         off_mids = {e.get("modid") for e in off_rows if _exact_id(e.get("modid"))} - on_mids
         off_pairs = {(e.get("modid"), e.get("fileid")) for e in off_rows if _exact_id(e.get("modid")) and _exact_id(e.get("fileid"))}
         off_names = {str(e.get("name") or "").casefold() for e in off_rows} - on_names

@@ -427,3 +427,51 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
         self.assertIn("tour_visual_defect", diag_direct["failure_classes"])
         self.assertEqual({"mcm_ini_drift", "tour_visual_defect"}, set(diag_norm["failure_classes"]))
 
+    def test_r2_crit01_and_crit02_single_launch_new_game_and_stall_dispatch(self):
+        import modops
+        # R2-CRIT-01: raw catalogue new_game dict gets resolved active/refs, writes modops-newgame-e3.json from new_game_e3,
+        # and subsequent go_ap_cycle returns E3 CURRENT with 0 extra launches.
+        ap_mod = self.ctx.mo2 / "mods" / "Alternate Perspective"
+        ap_mod.mkdir(parents=True)
+        (ap_mod / ng.AP_PLUGIN).write_bytes(b"TES4")
+        put(self.ctx.profile_dir / "modlist.txt", "+Alternate Perspective\n")
+        put(self.ctx.profile_dir / "plugins.txt", f"*{ng.AP_PLUGIN}\n")
+        cat_path = self.base / "catalog.json"
+        cat_path.write_text(json.dumps({"schema": "modops.modlist-catalog.v1", "entries": [], "new_game": {"enabled": True, "timeout_seconds": 60}}), encoding="utf-8")
+        self.ctx.catalogue = cat_path
+        self.ctx._go_report = {"mode": "VERIFY", "startup": {"status": "PASS"}, "ime": {}, "prune": {}}
+        self.ctx._go_launch_budget = types.SimpleNamespace(launch_attempts=1, game_pids={4242}, wer_clones=[])
+        seen_ng = {}
+        def fake_wqa(_ctx, **kw):
+            seen_ng["arg"] = kw.get("new_game")
+            return {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "profile_restored": True,
+                    "game_closed": True, "evidence": {}, "attempts": [], "new_game_e3": {"status": "PASS", "reason": "E3_OK"}}
+        args = types.SimpleNamespace(save_check=False, _smoke=False, advisor=False, no_advisor=True, launch_timeout=60)
+        with mock.patch.object(ng, "resolve_ap_refs", return_value={"menu": ["01000800"], "trigger": ["01000801"]}), \
+             mock.patch.object(modops.modops_worldqa, "world_qa", side_effect=fake_wqa), \
+             mock.patch.object(modops, "prune"):
+            rc = modops.run_one_game_stage(self.ctx, args, [])
+        self.assertEqual(0, rc)
+        self.assertEqual({"menu": ["01000800"], "trigger": ["01000801"]}, seen_ng["arg"]["refs"])
+        self.assertIn(ng.AP_PLUGIN, seen_ng["arg"]["active"])
+        rec = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", rec["status"])
+        self.assertTrue(rec.get("input_fingerprint"))
+        # Subsequent go_ap_cycle hits E3 CURRENT without calling run_ap_cycle.
+        with mock.patch.object(ng, "run_ap_cycle", side_effect=AssertionError("must be cached E3 CURRENT")):
+            ev2 = modops.go_ap_cycle(self.ctx)
+        rec2 = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+        self.assertEqual((True, "PASS"), (rec2.get("cached"), ev2.get("status")))
+        # R2-CRIT-02: deterministic pre-menu stalls excluded from relaunch_reason; KDATALOADED_STALL triggers name_crash in run_one_game_stage.
+        self.assertIsNone(wq.relaunch_reason({"status": "UNVERIFIED", "reason": "KDATALOADED_STALL", "keys_sent": 0, "game_closed": True,
+                                              "stall": {"plugin": "Hang.dll", "message_type": 0}}))
+        self.assertIsNone(wq.relaunch_reason({"status": "UNVERIFIED", "reason": "KDATALOADED_STALL", "keys_sent": 0, "game_closed": True,
+                                              "stall": {"plugin": "Hang.dll", "source": "SkyLine.log"}}))
+        named = []
+        with mock.patch.object(modops.modops_worldqa, "world_qa", return_value={"status": "UNVERIFIED", "reason": "KDATALOADED_STALL",
+                                                                                "startup": {"status": "UNVERIFIED"}, "profile_restored": True,
+                                                                                "game_closed": True, "evidence": {}, "attempts": []}), \
+             mock.patch.object(modops, "name_crash", side_effect=lambda _c, _r, w, _t: named.append((w.get("status"), w.get("reason")))):
+            rc2 = modops.run_one_game_stage(self.ctx, args, [])
+        self.assertEqual((1, [("CRASH", "KDATALOADED_STALL")]), (rc2, named))
+

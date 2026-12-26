@@ -54,10 +54,13 @@ namespace DragonBreak {
                 if (local > 0) names.Add(String.Format(L.Get("aiLocal", lang), local));
                 return names.Count == 0 ? L.Get("aiNone", lang) : L.Get("aiSome", lang) + String.Join(", ", names.ToArray());
             } catch (Exception) { return ""; } }
-        internal static Verdict Add(string root, LauncherSettings s, string what) {
+        internal static Verdict Add(string root, LauncherSettings s, string what, bool replace = false) {
             int code; string error;
             string sizeArg = s.Mods > 0 ? " --size " + s.Mods : "";
-            var psi = PythonRun.Command(root, "-u tools/modops.py add --json --profile " + PythonRun.Quote(s.Service.Profile) + " --mo2 " + PythonRun.Quote(s.Mo2Root) + sizeArg + " " + what);
+            string replaceArg = replace ? " --replace" : "";
+            string args = "-u tools/modops.py add --json --profile " + PythonRun.Quote(s.Service.Profile) + " --mo2 "
+                + PythonRun.Quote(s.Mo2Root) + sizeArg + replaceArg + " " + what;
+            var psi = PythonRun.Command(root, args);
             psi.EnvironmentVariables["MODOPS_LANG"] = s.Language;
             string output = PythonRun.Capture(psi, 600000, out code, out error);
             if (code == 3) return new Verdict { Busy = true }; // the host lock belongs to a run
