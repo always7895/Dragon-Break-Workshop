@@ -663,7 +663,6 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
-        for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items(): cs_set(sec, k, v)
         boot = cs_data.get("Disable at Boot", {})
         if not isinstance(boot, dict): raise ValueError("Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
         active_pl = active_plugins_list(ctx.profile_dir)
@@ -672,6 +671,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         has_big_worlds = cs_v2 and (len(active_pl) >= 200 or any(re.match(uw_re, p) for p in active_pl))
         boot_keys = ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ()),
                      *(("UnifiedWater",) if has_big_worlds else ()))
+        for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items():
+            if not (sec == "Disable at Boot" and k in boot_keys): cs_set(sec, k, v)
         for bk in boot_keys:  # CS default packs rely on vanilla weathers; UnifiedWater hangs >820s on Vicn mega-worlds
             cs_entries.append({"section": "Disable at Boot", "key": bk, "old": (old := boot.get(bk)), "new": True})
             if old is not True: boot[bk], cs_data["Disable at Boot"] = True, boot

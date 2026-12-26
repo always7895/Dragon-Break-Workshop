@@ -292,6 +292,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         pending.clear()
     def check_menu(name, frame=None, next_page=None):
         frame = shot(name) if frame is None else frame
+        if name == "inventory": sleep(3.0)
         extra = _try_or(lambda: shot(name + "-recheck"), None, Exception)
         row = {"name": name, "status": "UNVERIFIED", "verdict": None, "screenshot": _fpath(frame)}
         if _fpath(extra): row["extra_screenshot"] = extra["path"]
@@ -481,6 +482,14 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         for name in again: (open_crafting if name == "crafting" else direct)(name)
         if phase in ("all", "mcm"): route_mcm()
         settle_all()
+        if deferred_checks is None and any(
+            r["name"] == "inventory" and _get(r, "verdict", "parts", "screen", "answer", "choice") == "text_overlap"
+            for r in checks
+        ):
+            sleep(3.0)
+            checks[:] = [r for r in checks if r["name"] not in ("inventory", "inventory_closed")]
+            direct("inventory")
+            settle_all()
         if deferred_checks and all(r["status"] == "PASS" for r in checks if r["name"].endswith("_closed")):
             result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
         else: finalize_ui_result(result, mcm_gating=mcm_gating)

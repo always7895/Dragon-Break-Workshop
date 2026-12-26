@@ -863,6 +863,70 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Vigilant.esm\n")
         st.tune(self.ctx, hardware={"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True})
         self.assertIs(True, json.loads(cs_p.read_text(encoding="utf-8"))["Disable at Boot"]["UnifiedWater"])
+        # #168.1: second tune() must emit zero bogus True->False / False->True round-trip diffs on UnifiedWater
+        t2 = st.tune(self.ctx, hardware={"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True})
+        cs_row = next(f for f in t2["files"] if f["path"] == str(cs_p))
+        uw_rows = [e for e in cs_row["settings"] if e["section"] == "Disable at Boot" and e["key"] == "UnifiedWater"]
+        self.assertEqual([{"section": "Disable at Boot", "key": "UnifiedWater", "old": True, "new": True}], uw_rows)
+        self.assertFalse(cs_row["changed"])
+        self.assertEqual([], [c for c in t2["changes"] if c.get("key") == "UnifiedWater"])
+
+    def test_w36_9_owner_terms_unarmed_retry_and_inventory_toast_retry(self):
+        """#168.2-4: '艾德拉' accepted for Aedra/Aedric, unarmed retries once after settle, inventory waits 3s and retries text_overlap once."""
+        import modops_combat_qa as cq
+        import modops_owner_terms as ot
+        import modops_uiqa as uiqa
+        from test_t20_qa import FakeNative, FakeSender
+        from test_t8a_combat_qa import Clock, World, rows
+
+        # #168.2: '艾德拉' accepted by both aedra and aedric rules
+        rules_ot = ot.load_rules()
+        self.assertEqual([], ot.missing_forms("those who call themselves Aedra", "那群自稱艾德拉之輩", rules_ot))
+        self.assertEqual([], ot.missing_forms("Aedric artifacts", "艾德拉神器", rules_ot))
+
+        # #168.3: combat_weapon_unarmed settles + retries once when first equip does not clear right_empty
+        clock, shots = Clock(), []
+        world = World(clock)
+        real_req = world.request
+        unarmed_n = [0]
+        def flaky_req(cmd, guard=None, timeout=6.0):
+            if cmd == "combat_weapon_unarmed":
+                unarmed_n[0] += 1
+                if unarmed_n[0] == 1:
+                    world.calls.append(cmd)
+                    return dict(world.s, ok=True, command=cmd)
+            return real_req(cmd, guard=guard, timeout=timeout)
+        world.request = flaky_req
+        res_c = cq.run_combat(
+            world, world, capture=lambda l: shots.append(l) or {"path": l + ".png"},
+            health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep,
+        )
+        self.assertEqual(("PASS", 2), (rows(res_c)["unarmed"]["status"], unarmed_n[0]))
+
+        # #168.4a: deferred mode sleeps 3.0s between inventory and inventory-recheck
+        s1, n1, sleeps1, deferred1 = FakeSender(), FakeNative(), [], []
+        s1.native = n1
+        uiqa.run_ui_checks(
+            s1, n1, lambda l: {"path": f"x/{l}.png"}, judge=lambda *a, **k: {"status": "PASS", "answer": {"choice": "x", "confidence": 0.99}},
+            health_check=lambda: False, sleep=sleeps1.append, phase="menus", deferred_checks=deferred1,
+        )
+        self.assertIn(3.0, sleeps1)
+
+        # #168.4b: synchronous mode waits 3.0s and retries inventory once when text_overlap fails both initial shots
+        s2, n2, sleeps2, inv_shots = FakeSender(), FakeNative(), [], [0]
+        s2.native = n2
+        def cap2(l):
+            if l == "ui-inventory":
+                inv_shots[0] += 1
+            return {"path": f"x/{l}-{inv_shots[0]}.png"}
+        def judge2(path, prompt, choices, expected, **kw):
+            if expected == "screen_ok" and "ui-inventory" in path and path.endswith("-1.png"):
+                return {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "text_overlap", "confidence": 0.95}}
+            return {"status": "PASS", "answer": {"choice": expected, "confidence": 0.98}}
+        res_u = uiqa.run_ui_checks(s2, n2, cap2, judge=judge2, health_check=lambda: False, sleep=sleeps2.append, phase="menus")
+        self.assertEqual("PASS", res_u["status"])
+        self.assertEqual(2, inv_shots[0])
+        self.assertGreaterEqual(sleeps2.count(3.0), 2)
 
 
 if __name__ == "__main__":

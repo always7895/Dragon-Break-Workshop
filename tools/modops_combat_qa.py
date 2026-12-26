@@ -73,6 +73,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         with pause():
             ask(cmd)
             r, ok = until(pred, 4.0)
+            if not ok and cmd == "combat_weapon_unarmed":
+                settle_input()
+                sleep(1.5)
+                ask(cmd)
+                r, ok = until(pred, 4.0)
         _must_rt(ok, "WEAPON_EQUIP_UNVERIFIED")
         return r
     def swing(hold_ms=300, first_ms=120, on_tick=None):
