@@ -854,6 +854,16 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual("spells", cp.family_of("RACE", "SPLO"))
         self.assertEqual("keywords", cp.family_of("RACE", "KWDA"))
 
+        # 10. #163: CS 2.x tune() sets Disable at Boot.UnifiedWater=True on Vicn/mega-worldspace profiles while leaving vanilla untouched
+        put(self.mo2 / "mods/Eng/SKSE/Plugins/EngineFixes.toml", "[Memory]\n")
+        put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFramerateLimit=60\n")
+        cs_p = put(self.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json",
+                   json.dumps({"Version": "2-1-2-0", "Upscaling": {}, "Disable at Boot": {"UnifiedWater": False}}))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+CS\n+Eng\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Vigilant.esm\n")
+        st.tune(self.ctx, hardware={"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True})
+        self.assertIs(True, json.loads(cs_p.read_text(encoding="utf-8"))["Disable at Boot"]["UnifiedWater"])
+
 
 if __name__ == "__main__":
     unittest.main()

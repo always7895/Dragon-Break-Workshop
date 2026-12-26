@@ -666,8 +666,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items(): cs_set(sec, k, v)
         boot = cs_data.get("Disable at Boot", {})
         if not isinstance(boot, dict): raise ValueError("Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
-        has_weather = cs_v2 and any(_WEATHER_RE.search(p) for p in active_plugins_list(ctx.profile_dir))
-        for bk in ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ())):  # CS default packs rely on vanilla weathers
+        active_pl = active_plugins_list(ctx.profile_dir)
+        has_weather = cs_v2 and any(_WEATHER_RE.search(p) for p in active_pl)
+        uw_re = r"(?i)^(?:vigilant|glenmoril|unslaad|arnima|bsheartland|falskaar|wyrmstooth|midwood).*\.(?:esm|esp|esl)$"
+        has_big_worlds = cs_v2 and (len(active_pl) >= 200 or any(re.match(uw_re, p) for p in active_pl))
+        boot_keys = ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ()),
+                     *(("UnifiedWater",) if has_big_worlds else ()))
+        for bk in boot_keys:  # CS default packs rely on vanilla weathers; UnifiedWater hangs >820s on Vicn mega-worlds
             cs_entries.append({"section": "Disable at Boot", "key": bk, "old": (old := boot.get(bk)), "new": True})
             if old is not True: boot[bk], cs_data["Disable at Boot"] = True, boot
         if hdr is True:
