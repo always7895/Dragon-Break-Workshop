@@ -851,13 +851,33 @@ def add_missing_translation_keys(data, name, lower=()):
     for k, v in missing: lines.setdefault(k.casefold(), f"{k}\t{v}\r\n")
     extra = "".join(line for k, line in lines.items() if k not in have)
     return data + (("" if not text or text.endswith(("\n", "\r")) else "\r\n") + extra).encode("utf-16-le") if extra else data
+def _has_pua(text): return any(0xE000 <= ord(c) <= 0xF8FF for c in text)
+def _clean_txt_bytes(raw):
+    if not raw.startswith(b"\xff\xfe"): return False
+    try: raw[2:].decode("utf-16-le")
+    except UnicodeDecodeError: return False
+    pairs = _translation_txt_pairs(raw)
+    return bool(pairs) and not any(is_mojibake_text(v) or _has_pua(v) for _, v in pairs)
 def translation_source(sc, rel, path):
     """The winning file plus the lines only the copies below it have: a translation made for an older version must not take the words of a new option away."""
-    lower = []
-    for mod, below in reversed(sc.providers.get(rel, ())):
-        if mod != FILL_MOD and below != path:
-            with suppress(OSError, ValueError): lower += _keyed_lines(_decode_data(below.read_bytes()))
-    return add_missing_translation_keys(path.read_bytes(), path.name, lower)
+    raw, lower = path.read_bytes(), []
+    chain = [below for mod, below in reversed(sc.providers.get(rel, ())) if mod != FILL_MOD and below != path]
+    if not raw.startswith(b"\xff\xfe"):
+        picked = None
+        for below in chain:
+            with suppress(OSError, ValueError):
+                if _clean_txt_bytes(cand := below.read_bytes()):
+                    picked = cand
+                    break
+        if picked is not None:
+            with suppress(ValueError):
+                lower += [(k, v) for k, v in _keyed_lines(_decode_data(raw)) if not is_mojibake_text(v) and not _has_pua(v)]
+            raw = picked
+        else:
+            raw = b"\xff\xfe" + _decode_data(raw).encode("utf-16-le")
+    for below in chain:
+        with suppress(OSError, ValueError): lower += _keyed_lines(_decode_data(below.read_bytes()))
+    return add_missing_translation_keys(raw, path.name, lower)
 def _rewrite_translation_txt(data, fn, *, check_delims=False, with_occ=False):
     if not data.startswith(b"\xff\xfe"): raise ValueError("Interface translation must have a UTF-16LE BOM")
     parts, changed, offset, occ = [data[:2]], {}, 2, defaultdict(int)

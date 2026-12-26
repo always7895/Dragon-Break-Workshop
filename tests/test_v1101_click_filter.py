@@ -231,6 +231,61 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 with self.assertRaises(modops.ModopsError):
                     modops.go_textures(go)
 
+    def test_can_quarantine_ignores_regenerable_modops_overlays_and_fast_agy_translate(self):
+        import struct
+        import modops_autodebug as ad, modops_models as models, modops_model_translate as mt
+        def _esp(masters=()):
+            body = b"HEDR" + struct.pack("<H", 12) + struct.pack("<fII", 1.71, 0, 0x800)
+            for m in masters:
+                raw = m.encode("cp1252") + b"\0"
+                body += b"MAST" + struct.pack("<H", len(raw)) + raw + b"DATA" + struct.pack("<H", 8) + bytes(8)
+            return b"TES4" + struct.pack("<IIIII", len(body), 0, 0, 0, 0) + body
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mo2, prof, game = t / "mo2", t / "mo2" / "profiles" / "P", t / "game"
+            (game / "Data").mkdir(parents=True)
+            prof.mkdir(parents=True)
+            for mod, pl, ms in (
+                ("BrokenDll", "BrokenDll.esp", ()),
+                ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp", ("BrokenDll.esp",)),
+                ("ModOps - Face Forward", "ModOps - Face Forward.esp", ("BrokenDll.esp",)),
+                ("ModOps - CHT Fill", "ModOps - CHT Fill - brokendll.esp", ("BrokenDll.esp",)),
+                ("ModOps - CHT Lstring Repair", "BrokenCopy.esp", ("BrokenDll.esp",)),
+            ):
+                d = mo2 / "mods" / mod
+                d.mkdir(parents=True)
+                (d / pl).write_bytes(_esp(ms))
+            (prof / "modlist.txt").write_text(
+                "+ModOps - CHT Lstring Repair\n+ModOps - CHT Fill\n+ModOps - Face Forward\n+ModOps - Conflict Patch\n+BrokenDll\n",
+                encoding="utf-8",
+            )
+            (prof / "plugins.txt").write_text(
+                "*BrokenDll.esp\n*ModOps - Conflict Patch.esp\n*ModOps - Face Forward.esp\n*ModOps - CHT Fill - brokendll.esp\n*BrokenCopy.esp\n",
+                encoding="utf-8",
+            )
+            ctx = types.SimpleNamespace(mo2=mo2, profile_dir=prof, game=game, catalogue=None)
+            rows = [{"name": "BrokenDll", "plugins": ["BrokenDll.esp"], "enabled": True}]
+            self.assertEqual((True, "EVIDENCE_SINGLE_MOD"), ad.can_quarantine(ctx, "BrokenDll", rows))
+            # A real user dependent plugin must still block quarantine.
+            (mo2 / "mods" / "UserDep").mkdir(parents=True)
+            (mo2 / "mods" / "UserDep" / "UserDep.esp").write_bytes(_esp(("BrokenDll.esp",)))
+            (prof / "modlist.txt").write_text("+UserDep\n" + (prof / "modlist.txt").read_text(encoding="utf-8"), encoding="utf-8")
+            (prof / "plugins.txt").write_text((prof / "plugins.txt").read_text(encoding="utf-8") + "*UserDep.esp\n", encoding="utf-8")
+            self.assertEqual((False, "MASTER_OF_ACTIVE_PLUGIN"), ad.can_quarantine(ctx, "BrokenDll", rows))
+        # Fast agy translate order: prefers gemini-4-neon-medium when available, falls back cleanly when absent.
+        agy_order = [e["model"] for e in models.DEFAULT_ORDERS["translate"] if isinstance(e, dict) and e.get("backend") == "agy"]
+        self.assertEqual("gemini-4-neon-medium", agy_order[0])
+        listing_fast = {
+            "backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-carbon-high", "gemini-4-neon-medium"]}],
+            "jobs": models._job_order({}),
+        }
+        self.assertEqual(("agy", "gemini-4-neon-medium", None), next(mt._choices(listing_fast)))
+        listing_only_carbon = {
+            "backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-carbon-high"]}],
+            "jobs": models._job_order({}),
+        }
+        self.assertEqual(("agy", "gemini-4-carbon-high", None), next(mt._choices(listing_only_carbon)))
+
 
 if __name__ == "__main__":
     unittest.main()

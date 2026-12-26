@@ -565,6 +565,160 @@
       "subrecord": "NNAM",
       "text": "???",
       "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:0172B2",
+      "record": "TACT",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:014DED",
+      "record": "TACT",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:47AB12",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:016B2A",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:0109CC",
+      "record": "WRLD",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01556D",
+      "record": "REFR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01556F",
+      "record": "REFR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01556B",
+      "record": "REFR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01556A",
+      "record": "REFR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01556C",
+      "record": "REFR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:009B59",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:0083AC",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:02C265",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:008685",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:012962",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:014C39",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:01719C",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:00FD2C",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:1329BD",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:016B2B",
+      "record": "LCTN",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:0109CD",
+      "record": "LCTN",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "glenmoril.esm:012E8B",
+      "record": "MESG",
+      "subrecord": "FULL",
+      "text": "?????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
     }
   ]
 }

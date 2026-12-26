@@ -3150,6 +3150,54 @@
       "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
       "texture": "textures/varlaisaran/jg/jgayleidironwork04_n.dds",
       "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatefullbroken01a.nif",
+      "texture": "textures/obgate07.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatefullbroken01a.nif",
+      "texture": "textures/obgate07_n.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatestub01a.nif",
+      "texture": "textures/obgate02.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatestub01a.nif",
+      "texture": "textures/obgate02_n.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatethreeqtrs01a.nif",
+      "texture": "textures/obgate13.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgatethreeqtrs01a.nif",
+      "texture": "textures/obgate13_n.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgndcluster03a.nif",
+      "texture": "textures/obgate13.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Warden of the Coast 1.7.5",
+      "mesh": "meshes/obgndcluster03a.nif",
+      "texture": "textures/obgate13_n.dds",
+      "reason": "Upstream Warden of the Coast 1.7.5 BSA mesh references 2-digit obgate*.dds not shipped in TheBawbsWardenOfTheCoast - Textures.bsa (which ships 3-digit obgate001..010.dds); exposed when PGPatcher unpacked BSA meshes."
     }
   ]
 }

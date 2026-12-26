@@ -574,6 +574,44 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertTrue(bsa_nif.is_file())
         self.assertFalse(bad_nif.is_file())
 
+    def test_non_utf16_translation_txt_recovery_and_allowlists(self):
+        """#79: non-UTF-16-LE *_english.txt recovers clean lower UTF-16 CHT or normalizes to UTF-16 LE BOM; Warden/Glenmoril allowlists valid."""
+        # 1. Corrupted UTF-8 BOM winner over clean lower UTF-16 LE BOM CHT provider -> recovers clean UTF-16 LE BOM CHT
+        rel = "interface/translations/audio overhaul skyrim_english.txt"
+        base_p = put(self.mo2 / "mods/AOS/Interface/Translations/audio overhaul skyrim_english.txt",
+                     b"\xff\xfe" + "$AOS_Ambience\tAmbience\r\n$AOS_Magic\tMagic Sounds\r\n".encode("utf-16-le"))
+        cht_p = put(self.mo2 / "mods/FastLean/Interface/Translations/audio overhaul skyrim_english.txt",
+                    b"\xff\xfe" + "$AOS_Ambience\t環境音效\r\n$AOS_Magic\t魔法音效\r\n".encode("utf-16-le"))
+        bad_p = put(self.mo2 / "mods/BadCHT/Interface/Translations/audio overhaul skyrim_english.txt",
+                    b"\xef\xbb\xbf" + "$AOS_Ambience\t?\xe5\x95\xa3?\r\n$AOS_Magic\t\xee\x9d\x83??\r\n".encode("utf-8", "ignore"))
+        sc = SimpleNamespace(
+            parsed=[], game=None,
+            providers={rel: [("AOS", base_p), ("FastLean", cht_p), ("BadCHT", bad_p)]},
+            winners={rel: ("BadCHT", bad_p)},
+        )
+        got = tr.translation_source(sc, rel, bad_p)
+        self.assertTrue(got.startswith(b"\xff\xfe"))
+        self.assertEqual({"$aos_ambience": "環境音效", "$aos_magic": "魔法音效"}, tr._parse_translation_txt_data(got))
+        # _resource_fills emits UTF-16 LE BOM overlay even when dictionary changes nothing (raw != source.read_bytes())
+        fills = tr._resource_fills(sc, {})
+        self.assertTrue(any(r[0] == rel and r[2].startswith(b"\xff\xfe") for r in fills))
+
+        # 2. Standalone UTF-8 BOM *_english.txt (no lower UTF-16 provider) normalizes to valid UTF-16 LE BOM
+        rel2 = "interface/translations/solo_english.txt"
+        solo_p = put(self.mo2 / "mods/Solo/Interface/Translations/solo_english.txt", b"\xef\xbb\xbf$Solo_Key\tIron Sword\r\n")
+        sc2 = SimpleNamespace(parsed=[], game=None, providers={rel2: [("Solo", solo_p)]}, winners={rel2: ("Solo", solo_p)})
+        got2 = tr.translation_source(sc2, rel2, solo_p)
+        self.assertTrue(got2.startswith(b"\xff\xfe"))
+        self.assertEqual({"$solo_key": "Iron Sword"}, tr._parse_translation_txt_data(got2))
+
+        # 3. Allowlist integrity: 8 Warden of the Coast obgate entries + 22 Glenmoril placeholder entries
+        tq = json.loads((modops.ROOT / "config/texture-qa-allowlist.json").read_text(encoding="utf-8"))
+        warden = [e for e in tq["entries"] if e.get("mod") == "Warden of the Coast 1.7.5"]
+        self.assertEqual(8, len(warden))
+        fe = json.loads((modops.ROOT / "config/final-english-allowlist.json").read_text(encoding="utf-8"))
+        glen = [e for e in fe["entries"] if str(e.get("formid", "")).startswith("glenmoril.esm:")]
+        self.assertEqual(22, len(glen))
+
 
 if __name__ == "__main__":
     unittest.main()

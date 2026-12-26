@@ -257,15 +257,18 @@ def _translation_files(sc, language, vt=None):
             keys = {k for k, _ in pairs}
             runtime_keys |= keys
         except (OSError, ValueError): ok_p = False
+        op_utf16 = True
         if filled and (op := _orig_prov(sc, rel, fb)):
             with suppress(OSError, ValueError):
-                ob, plain = tr.translation_source(sc, rel, op), tr._translation_txt_pairs(op.read_bytes())
+                op_raw = op.read_bytes()
+                op_utf16 = op_raw.startswith(b"\xff\xfe")
+                ob, plain = tr.translation_source(sc, rel, op), tr._translation_txt_pairs(op_raw)
                 orig_pairs = tr._translation_txt_pairs(ob)
                 if ob.startswith(b"\xff\xfe"): orig_non = _non_pairs(ob)
         seq_bad = len(keys) != len(pairs) if orig_pairs is None else [k for k, _ in pairs] != [k for k, _ in orig_pairs]
         if filled:
             for bad_ln in (Counter(cur_non) - Counter(orig_non)).elements() if cur_non is not None and orig_non is not None else (cur_non or ()): add(f"{rel} (non-pair)", bad_ln)
-            extra_bad = bool(cur_non) if orig_pairs is None else (cur_non != orig_non or pairs == plain)
+            extra_bad = bool(cur_non) if orig_pairs is None else (cur_non != orig_non or (pairs == plain and op_utf16))
         occ = Counter()
         for i, (k, v) in enumerate(pairs):
             n, occ[k] = occ[k], occ[k] + 1

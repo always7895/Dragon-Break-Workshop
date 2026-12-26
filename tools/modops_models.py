@@ -20,8 +20,13 @@ _ENGINE_ZH, _LIVE_ENGINES = {row[1]: row[2] for row in PRESETS["local_engines"]}
 PROBE_TIMEOUT, HEALTH_TIMEOUT, urlsplit = 0.3, 1, urllib.parse.urlsplit
 DEFAULT_MODELS = {"claude-cli": "opus", "agy": "gemini-4-hydrogen-low", "systemone": SYSTEMONE_MODEL,  # opus: the newest one
     "nemotron-decision": NEMOTRON_DECISION_MODEL, "piccolo-vl": PICCOLO_VL_MODEL}
-DEFAULT_ORDERS = {"translate": ({"backend": "claude-cli", "model": "claude-opus-5-6", "thinking": "medium"},  # owner 2026-12-23; the others only without it
-    {"backend": "agy", "model": "gemini-4-carbon-high"}, {"backend": "agy", "model": "gemini-4-hydrogen-high"}),
+DEFAULT_ORDERS = {
+    "translate": (
+        {"backend": "claude-cli", "model": "claude-opus-5-6", "thinking": "medium"},  # owner 2026-12-23; the others only without it
+        {"backend": "agy", "model": "gemini-4-neon-medium"},
+        {"backend": "agy", "model": "gemini-4-hydrogen-medium"},
+        {"backend": "agy", "model": "gemini-4-carbon-high"},
+    ),
     "screen": ({"backend": "claude-cli", "model": "sonnet"}, "agy"),
     "triage": ({"backend": "claude-cli", "model": "sonnet"}, "agy"),
     "choice": ("nemotron-decision", "piccolo-vl", "systemone", {"backend": "claude-cli", "model": "sonnet"}, "agy"),
@@ -917,6 +922,8 @@ def _model_row(row, model): return next((m for m in (row or {}).get("models", ()
 def _backend_status(listing, backend, model):
     row = _row(listing, backend)
     if row is None: return "UNAVAILABLE", "UNKNOWN_BACKEND"
+    if backend == "agy" and row["status"] == "AVAILABLE" and model and row.get("models") and model not in row["models"]:
+        return "UNAVAILABLE", "MODEL_NOT_IN_CATALOG"
     if backend != "omp" or row["status"] in ("UNSAFE_TOOLS", "PAID_API_BLOCKED"): return row["status"], row["reason"]
     wanted = _model_row(row, model)
     return (wanted["status"], wanted["reason"]) if wanted else ("UNAVAILABLE", row["reason"] if not row["models"] else "MODEL_NOT_IN_CATALOG")

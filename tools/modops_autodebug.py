@@ -162,6 +162,12 @@ def protected_framework(name):
     low = name.casefold()
     return any(low.startswith(p.casefold()) for p in PROTECTED_PREFIXES) or low == "skyui" or (low.startswith("skyui ") and not low.startswith("skyui -"))
 def _active_plugin_names(ctx): return active_plugins_list(ctx.profile_dir)
+def _regenerable_overlay(plugin, item):
+    if str(plugin).casefold().startswith("modops - "): return True
+    if isinstance(item, dict):
+        if str(item.get("provider") or "").casefold().startswith("modops - "): return True
+        if (p := item.get("path")) and Path(p).parent.name.casefold().startswith("modops - "): return True
+    return False
 def _active_plugin_masters(ctx, rows):
     from modops_conflicts import read_tes4
     from modops_plugincheck import profile_winners
@@ -173,6 +179,7 @@ def _active_plugin_masters(ctx, rows):
     for plugin in active:
         if plugin.casefold() in own: continue
         item = visible.get(plugin.casefold())
+        if _regenerable_overlay(plugin, item): continue
         if item is None: return True, "DEPENDENCY_UNVERIFIED"
         try:
             with (path := Path(item["path"])).open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
