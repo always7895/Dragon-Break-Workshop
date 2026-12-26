@@ -290,10 +290,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             except Exception as exc: v = _unverified("JUDGE_" + type(exc).__name__, backend=None, model=None, screenshot=row.get("screenshot"))
             apply_ui_verdict(row, v)
         pending.clear()
-    def check_menu(name, frame=None, next_page=None):
+    def check_menu(name, frame=None, next_page=None, extra=None):
         frame = shot(name) if frame is None else frame
-        if name == "inventory": sleep(3.0)
-        extra = _try_or(lambda: shot(name + "-recheck"), None, Exception)
+        if extra is None: extra = _try_or(lambda: shot(name + "-recheck"), None, Exception)
         row = {"name": name, "status": "UNVERIFIED", "verdict": None, "screenshot": _fpath(frame)}
         if _fpath(extra): row["extra_screenshot"] = extra["path"]
         checks.append(row)
@@ -307,7 +306,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         pending.append((row, fut))
     missing = lambda name, reason: checks.append(_unverified(reason, name=name, screenshot=None))
     closed = lambda cur: cur.get("menu_blocked") is False and not any(cur.get(f) is True for f in close_flags)
-    def close_menu(name, key="Escape"):
+    def close_menu(name, key="Escape", record=True):
         for attempt in range(1, 5):
             tap(key, enforce_budget=False, wait_s=0.12)
             cur = state(timeout=CLOSE_READ_TIMEOUT_S)
@@ -316,24 +315,34 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 sleep(0.15)
                 cur = state(timeout=CLOSE_READ_TIMEOUT_S)
             if closed(cur):
-                checks.append({
-                    "name": name + "_closed", "status": "PASS", "proof": "NATIVE_MENU_CLOSED",
-                    "attempt": attempt, "native_flags": _pick(cur, *close_flags),
-                })
+                if record:
+                    checks.append({
+                        "name": name + "_closed", "status": "PASS", "proof": "NATIVE_MENU_CLOSED",
+                        "attempt": attempt, "native_flags": _pick(cur, *close_flags),
+                    })
                 return True
         checks.append(_unverified("NATIVE_MENU_CLOSE_NOT_CONFIRMED", name=name + "_closed"))
         return False
-    must_close = lambda name, key="Escape": _must(close_menu(name, key), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
+    must_close = lambda name, key="Escape", record=True: _must(close_menu(name, key, record=record), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
     check_close = lambda name, key="Escape": (check_menu(name), must_close(name, key))
     fav_tap = lambda w: (tap("Down", wait_s=w), tap("F", wait_s=w))
-    def direct(name):
+    def open_direct(name):
         state(blocked=False)
         for polls in (20, 14):
             tap(DIRECT[name])
             if poll_flag(MENU_FLAG[name], polls) or is_open(): break
         sleep(0.45 if name == "map" else 0.15)
         if name == "map": state(timeout=MAP_SHADER_TIMEOUT_S)
-        check_menu(name)
+    def direct(name):
+        open_direct(name)
+        if name == "inventory":
+            frame = shot(name)
+            must_close(name, record=False)
+            sleep(6.0)
+            open_direct(name)
+            extra = _try_or(lambda: shot(name + "-recheck"), None, Exception)
+            check_menu(name, frame=frame, extra=extra)
+        else: check_menu(name)
         if name == "magic" and is_open("magic_menu_open"): fav_tap(0.10)
         must_close(name)
         if name == "map": sleep(0.4)
@@ -486,7 +495,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             r["name"] == "inventory" and _get(r, "verdict", "parts", "screen", "answer", "choice") == "text_overlap"
             for r in checks
         ):
-            sleep(3.0)
+            sleep(6.0)
             checks[:] = [r for r in checks if r["name"] not in ("inventory", "inventory_closed")]
             direct("inventory")
             settle_all()

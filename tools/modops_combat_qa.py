@@ -51,7 +51,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             sleep(interval)
     wait_f = lambda k, t, w=True, **kw: until(flag(k, w), t, **kw)
     def settle_input():
-        r, ok = until(qa_input_ready, 5.0)
+        r, ok = until(qa_input_ready, 6.0)
+        if not ok:
+            sleep(0.5)
+            r, ok = until(qa_input_ready, 3.0)
         _must_rt(ok, "PLAYER_NOT_READY_FOR_INPUT")
         return r
     def ensure_drawn():

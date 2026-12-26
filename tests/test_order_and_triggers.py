@@ -884,35 +884,41 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual([], ot.missing_forms("those who call themselves Aedra", "那群自稱艾德拉之輩", rules_ot))
         self.assertEqual([], ot.missing_forms("Aedric artifacts", "艾德拉神器", rules_ot))
 
-        # #168.3: combat_weapon_unarmed settles + retries once when first equip does not clear right_empty
+        # #168.3 + #172.2: combat_weapon_unarmed settles + retries once, and settle_input tolerates 6.5s BFCO recovery lag
         clock, shots = Clock(), []
         world = World(clock)
         real_req = world.request
-        unarmed_n = [0]
+        unarmed_n, lag_until = [0], [None]
         def flaky_req(cmd, guard=None, timeout=6.0):
             if cmd == "combat_weapon_unarmed":
                 unarmed_n[0] += 1
                 if unarmed_n[0] == 1:
                     world.calls.append(cmd)
                     return dict(world.s, ok=True, command=cmd)
-            return real_req(cmd, guard=guard, timeout=timeout)
+            r = real_req(cmd, guard=guard, timeout=timeout)
+            if cmd == "combat_weapon_1h" and lag_until[0] is None:
+                lag_until[0] = clock.t + 6.5
+            if lag_until[0] is not None and clock.t < lag_until[0]:
+                r = dict(r, attack_state=1)
+            return r
         world.request = flaky_req
         res_c = cq.run_combat(
             world, world, capture=lambda l: shots.append(l) or {"path": l + ".png"},
             health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep,
         )
-        self.assertEqual(("PASS", 2), (rows(res_c)["unarmed"]["status"], unarmed_n[0]))
+        self.assertEqual(("PASS", "PASS", 2), (rows(res_c)["unarmed"]["status"], rows(res_c)["power_attack"]["status"], unarmed_n[0]))
 
-        # #168.4a: deferred mode sleeps 3.0s between inventory and inventory-recheck
+        # #172.1a: deferred mode closes InventoryMenu (unpausing Skyrim), sleeps 6.0s, and reopens for inventory-recheck
         s1, n1, sleeps1, deferred1 = FakeSender(), FakeNative(), [], []
         s1.native = n1
         uiqa.run_ui_checks(
             s1, n1, lambda l: {"path": f"x/{l}.png"}, judge=lambda *a, **k: {"status": "PASS", "answer": {"choice": "x", "confidence": 0.99}},
             health_check=lambda: False, sleep=sleeps1.append, phase="menus", deferred_checks=deferred1,
         )
-        self.assertIn(3.0, sleeps1)
+        self.assertIn(6.0, sleeps1)
+        self.assertGreaterEqual(s1.keys.count("I"), 2)
 
-        # #168.4b: synchronous mode waits 3.0s and retries inventory once when text_overlap fails both initial shots
+        # #172.1b: synchronous mode waits 6.0s unpaused and retries inventory once when text_overlap fails both initial shots
         s2, n2, sleeps2, inv_shots = FakeSender(), FakeNative(), [], [0]
         s2.native = n2
         def cap2(l):
@@ -926,7 +932,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         res_u = uiqa.run_ui_checks(s2, n2, cap2, judge=judge2, health_check=lambda: False, sleep=sleeps2.append, phase="menus")
         self.assertEqual("PASS", res_u["status"])
         self.assertEqual(2, inv_shots[0])
-        self.assertGreaterEqual(sleeps2.count(3.0), 2)
+        self.assertGreaterEqual(sleeps2.count(6.0), 3)
 
 
 if __name__ == "__main__":
