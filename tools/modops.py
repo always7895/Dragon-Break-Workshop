@@ -5372,7 +5372,14 @@ def grow_plan(catalogue, batch, *, ctx=None, measured=None):  # measured: the pl
     budget = None
     try:
         base_rows = existing if ctx is None or measured else read_catalogue(ctx)
-        budget = measured or (plugin_budget([dict(r, plugins=[p for p in (r.get("plugins") if isinstance(r.get("plugins"), list) else []) if isinstance(p, str) and p]) for r in base_rows + additions if isinstance(r, dict)], ctx)) if (errors) else (plugin_budget(base_rows + additions, ctx))
+        if measured: budget = measured
+        elif errors:
+            clean_rows = [
+                dict(r, plugins=[p for p in (r.get("plugins") if isinstance(r.get("plugins"), list) else []) if isinstance(p, str) and p])
+                for r in base_rows + additions if isinstance(r, dict)
+            ]
+            budget = plugin_budget(clean_rows, ctx)
+        else: budget = plugin_budget(base_rows + additions, ctx)
     except (ModopsError, OSError, ValueError, TypeError, KeyError, AttributeError):
         if not errors: raise
     if budget is not None:
@@ -5744,7 +5751,7 @@ def main(argv=None):
         ("plan", True, lambda s: (flags(s, "--sizes-json", "--apply"), s.add_argument("--tier", choices=TEXTURE_TIERS), s.add_argument("--output"))),
         ("sort", True, lambda _s: None),
         ("requirements", True, lambda s: flags(s, "--dry-run", "--full")),
-        ("add", True, lambda s: (s.add_argument("text", nargs="*"), s.add_argument("--accept"), flags(s, "--json"))),
+        ("add", True, lambda s: (s.add_argument("text", nargs="*"), s.add_argument("--accept"), flags(s, "--json", "--replace"))),
         ("restore-compact", False, lambda s: (s.add_argument("plugin"), s.add_argument("--mod", dest="provider", default=None))),
         ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute", "--prune-retired"))),
         ("optimize", False, lambda s: (flags(g := s.add_mutually_exclusive_group(), "--audit", "--apply"), g.add_argument("--restore-os", type=Path), flags(s.add_mutually_exclusive_group(), "--elevate", "--no-elevate"), flags(s, "--include-mpo", "--json", "--os-only", "--fix-autohdr"), s.add_argument("--result-file", type=Path))),

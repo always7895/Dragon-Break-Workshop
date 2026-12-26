@@ -286,6 +286,29 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         }
         self.assertEqual(("agy", "gemini-4-carbon-high", None), next(mt._choices(listing_only_carbon)))
 
+    def test_translate_throughput_and_add_replace_cli_flag(self):
+        import modops_model_translate as mt
+        self.assertGreaterEqual(mt.PARALLEL, 12)
+        self.assertEqual(mt.DEFAULT_BATCH_SIZE, 40)
+        self.assertGreaterEqual(mt.DEFAULT_BATCH_LIMIT, 1000)
+        self.assertGreaterEqual(mt.SAVE_EVERY, 5)
+        seen = {}
+        with mock.patch("modops_add.run_add", side_effect=lambda a: (seen.update(replace=a.replace, text=a.text), 0)[1]), \
+             mock.patch.object(modops, "_skip_hostlock", return_value=True):
+            rc = modops.main(["add", "--replace", "Some Quest Mod"])
+        self.assertEqual((0, True, ["Some Quest Mod"]), (rc, seen.get("replace"), seen.get("text")))
+        # grow_plan must honor measured budget when errors is empty (precedence bug fix).
+        base = {"schema": "modops.modlist-catalog.v1", "entries": [], "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000}}
+        add_doc = {"entries": [{
+            "name": "M1", "kind": "nexus", "modid": 123456, "fileid": 789, "category": "Core", "tier": 1000,
+            "version": "1.0", "file_name": "M1", "file_version": "1.0", "archive": "m1.7z",
+            "plugins": ["M1.esp"], "requires": [], "light": None, "cht": None, "runtime_evidence": "test", "why": "test",
+        }]}
+        m_bud = {"full": 1, "light": 0, "measured": 1, "assumed": 0, "unreadable": 0, "safe_esl_candidates": 0, "projected_full": 1, "projected_light": 0}
+        with mock.patch.object(modops, "plugin_budget", side_effect=AssertionError("must use measured budget")):
+            grown = modops.grow_plan(base, add_doc, measured=m_bud)[0]
+        self.assertEqual(["M1"], [e["name"] for e in grown["entries"]])
+
 
 if __name__ == "__main__":
     unittest.main()

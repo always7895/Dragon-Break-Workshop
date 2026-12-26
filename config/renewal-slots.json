@@ -100,6 +100,95 @@
     {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"},
     {"id": "upscaler-to-trp", "legacy": "^Skyrim Upscaler\\b", "successor": "^Theo'?s Render Pipeline\\b"}
   ],
+  "quest_overhaul_conflicts": [
+    {
+      "slot_id": "paarthurnax-quest", "label": "Paarthurnax questline overhaul",
+      "modids": [51711, 365, 43766], "plugins": ["PaarthurnaxQuestExpansion.esp", "The Paarthurnax Dilemma.esp"],
+      "match_words": "^(?:Paarthurnax - Quest Expansion|The Paarthurnax (?:Dilemma|Resolution))\\b"
+    },
+    {
+      "slot_id": "college-winterhold-quest", "label": "College of Winterhold quest/overhaul",
+      "modids": [66666, 1539, 17004, 20514, 44797],
+      "plugins": [
+        "College Of Winterhold - Quest Expansion.esp", "MagicalCollegeofWinterhold.esp",
+        "CWINPCOverhaul.esp", "OCW_Obscure's_CollegeofWinterhold.esp"
+      ],
+      "match_words": "^(?:College of Winterhold Quest Expansion|(?:Magical|Immersive|Obscure'?s|Ultimate) College of Winterhold|At Your Own Pace - College)\\b"
+    },
+    {
+      "slot_id": "dark-brotherhood-quest", "label": "Dark Brotherhood questline overhaul",
+      "modids": [118229, 21061, 15322, 33461, 46871],
+      "plugins": ["Destroy the Dark Brotherhood - Quest Expansion.esp", "Penitus_Oculatus.esp", "The Brotherhood of Old.esp", "SaveTheDarkBrotherhood.esp"],
+      "match_words": "^(?:Destroy The Dark Brotherhood - Quest Expansion|Penitus Oculatus|The Brotherhood of Old|Save the Dark Brotherhood)\\b"
+    },
+    {
+      "slot_id": "civil-war-overhaul", "label": "Civil War questline overhaul",
+      "modids": [11076, 37906, 49352, 79932, 17204, 101793],
+      "plugins": ["Open Civil War.esp", "CWRepairs.esp", "Civil War Overhaul.esp", "SecondGreatWar.esp"],
+      "match_words": "^(?:Open Civil War|Civil War Overhaul|Skyrim At War|The Second Great War|Serious Civil War Consequences)\\b"
+    },
+    {
+      "slot_id": "thieves-guild-quest", "label": "Thieves Guild questline overhaul",
+      "modids": [10745, 43244, 48701], "plugins": ["Thieves Guild Requirements.esp", "Destroy the Thieves Guild.esp"],
+      "match_words": "^(?:Thieves Guild For Good Guys|Destroy the Thieves Guild|Taking Care of Business|At Your Own Pace - Thieves Guild)\\b"
+    },
+    {
+      "slot_id": "companions-quest", "label": "Companions questline overhaul",
+      "modids": [169920, 41580, 13965], "plugins": ["Companions Radiant Expansion.esp", "ESFCompanions.esp"],
+      "match_words": "^(?:Companions Radiant Expansion|Enhanced Skyrim Factions - The Companions|At Your Own Pace - Companions)\\b"
+    },
+    {
+      "slot_id": "house-of-horrors-quest", "label": "House of Horrors quest overhaul",
+      "modids": [57285, 18731], "plugins": ["HouseOfHorrorsQuestExpansion.esp"],
+      "match_words": "^House of Horrors - (?:Quest Expansion|Alternative Ending)\\b"
+    },
+    {
+      "slot_id": "innocence-lost-quest", "label": "Innocence Lost quest overhaul",
+      "modids": [80974, 63844], "plugins": ["Innocence Lost - Quest Expansion.esp"],
+      "match_words": "^Innocence Lost (?:- Quest Expansion|Alternative)\\b"
+    },
+    {
+      "slot_id": "helgen-worldspace", "label": "Helgen rebuild quest overhaul",
+      "modids": [5673, 108998], "plugins": ["Helgen Reborn.esp"], "match_words": "^Helgen (?:Reborn|Restored)\\b"
+    },
+    {
+      "slot_id": "falskaar-worldspace", "label": "Falskaar worldspace campaign",
+      "modids": [2057], "plugins": ["Falskaar.esm"], "worldspaces": ["falskaar"], "match_words": "^Falskaar\\b"
+    },
+    {
+      "slot_id": "project-aho-worldspace", "label": "Project AHO campaign",
+      "modids": [15996], "plugins": ["Dwarfsphere.esp"], "worldspaces": ["dwarfsphere", "aho"], "match_words": "^Project AHO\\b"
+    },
+    {
+      "slot_id": "moon-and-star-worldspace", "label": "Moon and Star questline",
+      "modids": [4301], "plugins": ["MoonAndStar_MAS.esp"], "worldspaces": ["mas"], "match_words": "^Moon and Star\\b"
+    },
+    {
+      "slot_id": "moonpath-elsweyr-worldspace", "label": "Moonpath to Elsweyr campaign",
+      "modids": [4341], "plugins": ["moonpath.esp"], "worldspaces": ["moonpath", "elsweyr"], "match_words": "^Moonpath to Elsweyr\\b"
+    },
+    {
+      "slot_id": "beyond-reach-worldspace", "label": "Beyond Reach worldspace campaign",
+      "modids": [3008], "plugins": ["Arnima.esm"], "worldspaces": ["arnima"], "match_words": "^Beyond Reach\\b"
+    },
+    {
+      "slot_id": "wyrmstooth-worldspace", "label": "Wyrmstooth island campaign",
+      "modids": [45565], "plugins": ["Wyrmstooth.esp"], "worldspaces": ["wyrmstooth"], "match_words": "^Wyrmstooth\\b"
+    },
+    {
+      "slot_id": "forgotten-city-worldspace", "label": "The Forgotten City questline",
+      "modids": [1179], "plugins": ["ForgottenCity.esp"], "worldspaces": ["forgottencity"], "match_words": "^The Forgotten City\\b"
+    },
+    {
+      "slot_id": "vigilant-worldspace", "label": "VIGILANT Coldharbour campaign",
+      "modids": [11849], "plugins": ["Vigilant.esm"], "worldspaces": ["vigilant", "coldharbour"], "match_words": "^VIGILANT(?: SE)?\\b"
+    },
+    {
+      "slot_id": "bruma-worldspace", "label": "Bruma borderland questline",
+      "modids": [10917, 5271], "plugins": ["BSHeartland.esm", "Rigmor.esp"],
+      "worldspaces": ["bsheartland", "bruma"], "match_words": "^(?:Beyond Skyrim - Bruma|Rigmor of Bruma)\\b"
+    }
+  ],
   "slots": [
     {
       "slot_id": "animation-replacer",

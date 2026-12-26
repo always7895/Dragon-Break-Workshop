@@ -292,5 +292,197 @@ class ZeroNotFoundLookupGuards(unittest.TestCase):
         self.assertGreaterEqual(len(asked), 2)
 
 
+class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
+    URL = "https://www.nexusmods.com/skyrimspecialedition/mods/"
+    KEYS = {"kind", "verdict", "title", "zh", "replaces", "adds", "clicks", "disk_mb", "vram_mb", "new_game", "minutes", "token"}
+    NEW = 1_798_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.pages, self.files = {}, {}
+        self.enterContext(mock.patch(
+            "modops_sources._dl_index",
+            side_effect=lambda _c, want=(): {"by_id": {}, "by_mod": {}, "by_name": {}},
+        ))
+        self.enterContext(mock.patch("modops_saves.add_note", return_value=""))
+
+    def page(self, mid, name, paths, **kw):
+        row = {
+            "fileId": mid + 1000, "category": "MAIN", "name": kw.pop("file", name),
+            "version": kw.pop("file_version", "1.0"), "date": self.NEW, "sizeInBytes": 5_000_000,
+        }
+        self.pages[mid] = {
+            "name": name, "version": "1.0", "files": [row], "requirements": [],
+            "metadata_complete": True, "summary": "", "description": "",
+            "nexus_category": "Models and Textures", **kw,
+        }
+        self.files[mid + 1000] = [{"filePath": p, "fileSize": "1000000"} for p in paths]
+
+    def installed(self, name, mid, paths=(), **kw):
+        for p in paths:
+            dst = self.mo2 / "mods" / name / p
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(b"x")
+        return self.entry(name, kind="nexus", modid=mid, fileid=mid + 1000, **kw)
+
+    def check_mod(self, mid, *, replace=False, replace_targets=None, opinion=None):
+        cat = modops.load_json(self.ctx.catalogue)
+        return add.check(
+            self.ctx, cat, f"{self.URL}{mid}", replace=replace, replace_targets=replace_targets,
+            nexus=self.pages.__getitem__, contents=lambda _m, f: self.files.get(f),
+            opinion=opinion or (lambda *_: {}),
+        )
+
+    def test_reject_legacy_textures_animations_dlls_nonmods_and_orphan_patches(self):
+        stack = [
+            self.installed("Unofficial Skyrim Special Edition Patch", 266, category="1 Fixes, engine and SKSE frameworks"),
+            self.installed("Vanilla PBR AIO 1.33.1", 141990, category="3 Textures: landscape, architecture, clutter"),
+            self.installed("Tomato's Whiterun PBR", 145000, category="3 Textures: landscape, architecture, clutter"),
+            self.installed("Open Animation Replacer", 92109, category="7 Animation, combat, movement (OAR/BFCO-compatible)"),
+            self.installed("BFCO - Attack Behavior Framework", 117052, category="7 Animation, combat, movement (OAR/BFCO-compatible)"),
+            self.installed("Pandora Behaviour Engine", 133232, category="7 Animation, combat, movement (OAR/BFCO-compatible)"),
+        ]
+        self.catalog(stack)
+        cases = (
+            (9001, "Noble Skyrim Mod HD-2K", ["textures/architecture/wall.dds"], {"nexus_category": "Models and Textures"}, "SHADOWED_BY_PBR"),
+            (9002, "Whiterun 2K Retexture", ["textures/architecture/wr.dds"], {"nexus_category": "Models and Textures"}, "SHADOWED_BY_PBR"),
+            (9003, "Fores New Idles in Skyrim SE - FNIS SE", ["tools/GenerateFNIS_for_Users/fnis.exe"],
+             {"nexus_category": "Animation"}, "INCOMPATIBLE_ANIMATION"),
+            (9004, "Dynamic Animation Replacer", ["SKSE/Plugins/DynamicAnimationReplacer.dll"], {"nexus_category": "Animation"}, "INCOMPATIBLE_ANIMATION"),
+            (9005, "ADXP | MCO Elden Rim Moveset", ["meshes/actors/character/animations/mco/a.hkx"], {"nexus_category": "Animation"}, "INCOMPATIBLE_ANIMATION"),
+            (9006, "SkySA Combat Moveset", ["meshes/actors/character/animations/skysa/a.hkx"], {"nexus_category": "Combat"}, "INCOMPATIBLE_ANIMATION"),
+            (9007, "OldTool SKSE 1.6.640", ["SKSE/Plugins/OldTool.dll"],
+             {"nexus_category": "Bug Fixes", "file": "OldTool 1.6.640"}, "INCOMPATIBLE_DLL_RUNTIME"),
+            (9008, "Dragon Statue Modder's Resource", ["meshes/statue.nif"], {"nexus_category": "Modders Resources"}, "MODDERS_RESOURCE"),
+            (9009, "Windhelm Lighthouse - Consistency Patch", ["WL_Patch.esp"], {"nexus_category": "Patches"}, "ORPHAN_PATCH"),
+        )
+        for mid, nm, paths, extra, code in cases:
+            with self.subTest(name=nm, code=code):
+                self.page(mid, nm, paths, **extra)
+                card, plan = self.check_mod(mid)
+                self.assertEqual(self.KEYS, set(card))
+                self.assertEqual(("no", "REJECT", code, []), (card["kind"], plan["decision"], plan["reason_code"], plan["rows"]))
+                self.assertTrue(2 <= len(card["zh"]) <= 4 and all(add.CJK.search(s) for s in card["zh"]), card["zh"])
+                with mock.patch.object(self.ctx, "lang", "en"):
+                    en_card, en_plan = self.check_mod(mid)
+                self.assertEqual(("no", "REJECT", False), (
+                    en_card["kind"], en_plan["decision"],
+                    bool(add.CJK.search(json.dumps([en_card["verdict"], en_card["zh"]], ensure_ascii=False))),
+                ))
+
+    def test_replace_conflicting_quest_cascades_orphans_preserves_hub_and_reclaims_with_rollback(self):
+        old_q = self.installed(
+            "Destroy The Dark Brotherhood - Quest Expansion 1.03", 118229,
+            ["Destroy the Dark Brotherhood - Quest Expansion.esp", "dialogueviews/db01/a.xml"],
+            plugins=["Destroy the Dark Brotherhood - Quest Expansion.esp"],
+            category="9 Quests, new lands, dungeons, followers",
+        )
+        wired_patch = self.installed(
+            "Destroy The Dark Brotherhood QE - USSEP Patch", 151170, ["DtDB_USSEP.esp"],
+            plugins=["DtDB_USSEP.esp"], requires=["Destroy The Dark Brotherhood - Quest Expansion 1.03"],
+            patch_for=["Destroy The Dark Brotherhood - Quest Expansion 1.03"], category="Patches",
+        )
+        unwired_patch = self.installed(
+            "Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0", 151173, ["DtDB-QEArtificer Patch.esp"],
+            plugins=["DtDB-QEArtificer Patch.esp"], requires=[], patch_for=[], category="Patches",
+        )
+        hub = self.installed(
+            "Lux Orbis - Patch Hub 4.7 Orbis Patches", 56095, ["LuxOrbisHub.esp"],
+            plugins=["LuxOrbisHub.esp"],
+            requires=["Destroy The Dark Brotherhood - Quest Expansion 1.03", "Wyrmstooth 1.20.3", "Falskaar 2.2", "Lux Orbis 4.5"],
+            patch_for=["Destroy The Dark Brotherhood - Quest Expansion 1.03", "Wyrmstooth 1.20.3", "Falskaar 2.2"],
+            category="Patches",
+        )
+        ussep = self.installed("Unofficial Skyrim Special Edition Patch", 266, category="1 Fixes, engine and SKSE frameworks")
+        self.catalog([ussep, old_q, wired_patch, unwired_patch, hub])
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        ml = self.ctx.profile_dir / "modlist.txt"
+        # Put replaced mod on line 1 with UTF-8 BOM to verify BOM + LF atomic modlist handling
+        ml.write_bytes(b"\xef\xbb\xbf" + "".join(f"+{e['name']}\n" for e in (old_q, ussep, wired_patch, unwired_patch, hub)).encode("utf-8"))
+
+        self.page(
+            21061, "Penitus Oculatus", ["Penitus_Oculatus.esp", "scripts/po_quest.pex"],
+            nexus_category="Quests and Adventures",
+        )
+        card, plan = self.check_mod(21061, replace=True, opinion=lambda *_: {"better": "installed"})
+        self.assertEqual(self.KEYS, set(card))
+        self.assertEqual(("replaces", "REPLACE"), (card["kind"], plan["decision"]))
+        self.assertEqual(["Destroy The Dark Brotherhood - Quest Expansion 1.03"], card["replaces"])
+        self.assertEqual(
+            {"Destroy The Dark Brotherhood QE - USSEP Patch", "Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0"},
+            set(plan["cascade_disable"]),
+        )
+        self.assertNotIn("Lux Orbis - Patch Hub 4.7 Orbis Patches", plan["cascade_disable"])
+        new_entry = plan["rows"][0]["entry"]
+        self.assertIn("Unofficial Skyrim Special Edition Patch", new_entry.get("after", []))
+        self.assertNotIn("Destroy The Dark Brotherhood - Quest Expansion 1.03", new_entry.get("after", []))
+
+        # Write state and run accept(): snapshot, disable + supersede old & orphans, prune hub, reclaim folders
+        sha = add.hash_file(self.ctx.catalogue)
+        plan_json = json.loads(json.dumps(plan))
+        card["token"] = add._token(plan_json, card, sha)
+        modops.write_json(self.ctx.profile_dir / add.STATE, {
+            "token": card["token"], "catalogue_sha256": sha, "card": card, "plan": plan_json,
+        })
+        # Pre-seed stale snap_root collision dir to prove accept() never nests old/old
+        stale = self.ctx.profile_dir / "modops-replace-snapshots" / card["token"][:12] / old_q["name"]
+        stale.mkdir(parents=True, exist_ok=True)
+        (stale / "stale.tmp").write_bytes(b"old")
+        acc = add.accept(self.ctx, card["token"], allow_replace=True)
+        self.assertTrue(Path(acc["backup"]).is_file())
+        self.assertFalse((stale / old_q["name"]).exists())
+        self.assertEqual(["Destroy The Dark Brotherhood - Quest Expansion 1.03"], acc["replaced"])
+        self.assertEqual(2, len(acc["cascade_disabled"]))
+        self.assertEqual(3, len(acc["reclaimed"]))
+        rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
+        self.assertFalse(rows["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["enabled"])
+        self.assertEqual(["Penitus Oculatus 1.0"], rows["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["superseded_by"])
+        self.assertFalse(rows["Destroy The Dark Brotherhood QE - USSEP Patch"]["enabled"])
+        self.assertFalse(rows["Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0"]["enabled"])
+        self.assertTrue(rows["Lux Orbis - Patch Hub 4.7 Orbis Patches"]["enabled"])
+        self.assertNotIn("Destroy The Dark Brotherhood - Quest Expansion 1.03", rows["Lux Orbis - Patch Hub 4.7 Orbis Patches"]["patch_for"])
+        self.assertFalse((self.mo2 / "mods" / "Destroy The Dark Brotherhood - Quest Expansion 1.03").exists())
+        ml_raw = ml.read_bytes()
+        self.assertNotIn(b"\r\n", ml_raw)
+        self.assertIn("-Destroy The Dark Brotherhood - Quest Expansion 1.03", ml_raw.decode("utf-8"))
+
+        # Rollback on failure restores catalogue, folders, and modlist.txt cleanly
+        rolled = add.settle(self.ctx, 1, "Penitus_Oculatus.esp caused CTD")
+        self.assertEqual(1, len(rolled))
+        restored = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
+        self.assertTrue(restored["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["enabled"])
+        self.assertTrue(restored["Destroy The Dark Brotherhood QE - USSEP Patch"]["enabled"])
+        self.assertTrue((self.mo2 / "mods" / "Destroy The Dark Brotherhood - Quest Expansion 1.03").is_dir())
+        self.assertIn("+Destroy The Dark Brotherhood - Quest Expansion 1.03", ml.read_text(encoding="utf-8"))
+
+    def test_replace_via_loot_inc_and_worldspace_overlap_and_accept_clean_mod(self):
+        ussep = self.installed("Unofficial Skyrim Special Edition Patch", 266, category="1 Fixes, engine and SKSE frameworks")
+        bfco = self.installed("BFCO - Attack Behavior Framework", 117052, category="7 Animation, combat, movement (OAR/BFCO-compatible)")
+        oar = self.installed("Open Animation Replacer", 92109, category="7 Animation, combat, movement (OAR/BFCO-compatible)")
+        old_ws = self.installed(
+            "Old Custom Island Quest", 95001,
+            ["meshes/terrain/customisle/a.btr", "OldIsland.esp"],
+            plugins=["OldIsland.esp"], category="9 Quests, new lands, dungeons, followers",
+        )
+        self.catalog([ussep, bfco, oar, old_ws])
+
+        # 1. Worldspace terrain folder overlap -> REPLACE
+        self.page(95002, "New Custom Island Remake", ["meshes/terrain/customisle/a.btr", "NewIsland.esp"], nexus_category="Quests and Adventures")
+        c_ws, p_ws = self.check_mod(95002)
+        self.assertEqual(("replaces", "REPLACE", ["Old Custom Island Quest"]), (c_ws["kind"], p_ws["decision"], c_ws["replaces"]))
+
+        # 2. LOOT inc: conflict -> REPLACE
+        self.page(95003, "LOOT Conflicting Quest", ["LootConflict.esp"], nexus_category="Quests and Adventures")
+        with mock.patch.object(add, "loot_says", return_value=(["Old Custom Island Quest"], [])):
+            c_lt, p_lt = self.check_mod(95003)
+        self.assertEqual(("replaces", "REPLACE", ["Old Custom Island Quest"]), (c_lt["kind"], p_lt["decision"], c_lt["replaces"]))
+
+        # 3. Clean compatible BFCO animation + clean quest -> ACCEPT with auto-wired edges
+        self.page(95004, "BFCO Katana Moveset", ["meshes/actors/character/animations/OpenAnimationReplacer/bfco_katana/a.hkx"], nexus_category="Animation")
+        c_ok, p_ok = self.check_mod(95004)
+        self.assertEqual(("fits", "ACCEPT", []), (c_ok["kind"], p_ok["decision"], c_ok["replaces"]))
+        self.assertTrue(set(p_ok["rows"][0]["entry"].get("after", [])) & {bfco["name"], oar["name"]})
+
+
 if __name__ == "__main__":
     unittest.main()

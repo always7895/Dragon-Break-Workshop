@@ -222,8 +222,25 @@ _PATCH_TITLE = re.compile(
     r"(?i)\b(?:compatibility patch|consistency patch(?:es)?|patch compendium|patch hub|patch for|patches for|refit for|addon for|add-?on for)\b"
     r"|(?:\s+-\s+.+\b(?:patch|refit|add-?on)\b)$")
 _OLD_TEX_AIO = re.compile(
-    r"(?i)\b(?:skyrim\s*20[12][0-9x]|skyland|noble skyrim|osmodius|"
-    r"clevercharff|project clarity|vivid landscapes|tamrielic textures|septentrional landscapes)\b")
+    r"(?i)\b(?:skyrim\s*20[12][0-9x]|skyrim\s*hd(?:[\s_-]+(?:se|2k))?|skyland|noble skyrim|osmodius|"
+    r"clevercharff|project clarity|vivid landscapes|tamrielic textures|septentrional landscapes|"
+    r"mystiriousdawn|optimized\s+sse\s+textures|tamriel\s+retextured)\b")
+_OLD_ANIM_FW = re.compile(
+    r"(?i)(?:^|\b)(?:fores new idles|fnis(?:\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|"
+    r"dynamic animation replacer|attack\s*-\s*mco|adxp\s*\|\s*mco|modern combat overhaul|"
+    r"dodge\s*-\s*mco|\bdmco\b|\bskysa\b|attack behavior revamped|combat gameplay overhaul|"
+    r"for honor power attacks?|one click power attacks?|simple power attacks?)\b")
+_OLD_ANIM_MOVESET = re.compile(r"(?i)\b(?:mco|adxp|skysa|dmco|fnis\s+only|dar\s+only|not\s+compatible\s+with\s+oar)\b")
+_OLD_ANIM_PATH = re.compile(
+    r"(?i)(?:^|/)(?:tools/generatefnis_for_users/|meshes/actors/character/behaviors/fnis_|"
+    r"skse/plugins/dynamicanimationreplacer\.dll|nemesis_engine/mod/(?:mco|dmco|skysa|adxp)/)")
+_NEG_FNIS = re.compile(r"(?i)\b(?:no|without|does not require|doesn'?t require|replaces?|supersedes?)\s+(?:fnis|dar|nemesis|mco|skysa)\b")
+_BFCO_RX = re.compile(r"(?i)\bbfco\b")
+_MODERN_ANIM_RX = re.compile(r"(?i)(?:^open animation replacer\b|^bfco\b|^pandora behaviou?r)")
+_TEX_NX_CATS = frozenset(("Models and Textures", "Landscape Changes", "Environmental"))
+_WS_PATH = re.compile(r"(?i)(?:^|/)(?:(?:meshes|textures)/terrain/([^/]+)/|lodsettings/([^/.]+)\.lod$)")
+_VANILLA_WS = frozenset(("tamriel", "solstheim", "dlc2solstheimworld", "dlc01falmervalley", "dlc01soulcairn",
+                         "dlc2apocryphaworld", "sovngarde", "blackreach", "skuldafnworld"))
 _PRE17_DLL = re.compile(r"(?i)(?:\b1\.5\.\d+\b|\b1\.6\.(?:353|640|659|1130)\b|\b1\.6\.1170\s+only\b|\bpre[- ]?1\.7\b)")
 _OK17_DLL = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+|\bcommonlibsse[- ]?ng\b|\bng\b|\b1\.6\.\d+\s*(?:and|or)\s*(?:above|newer|higher))")
 _BASE_AIO_RX = re.compile(r"(?i)(?:\bsmim\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\s*-\s*landscapes\s*-\s*aio)")
@@ -288,8 +305,48 @@ def _match_patch_bases(name, existing):
         if len(base) >= 5 and base.casefold() in low_nm: out.append(en)
         elif subj and len(size.subject(base)) >= 2 and size.subject(base) <= subj: out.append(en)
     return list(dict.fromkeys(out))
-def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None):
-    """Strict anti-filler gate: rejects orphan patches, non-mod resources, 1.5/1.6-only DLLs, and PBR-shadowed packs."""
+def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
+    nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
+    summ = str(cand.get("summary") or cand.get("description") or cand.get("why") or "")
+    paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/")
+             for p in (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))]
+    both = f"{nm} {fn}"
+    if _BFCO_RX.search(both) or any(_BFCO_RX.search(p) for p in paths): return False
+    if any(_OLD_ANIM_PATH.search(p) for p in paths): return True
+    if _OLD_ANIM_FW.search(nm) and not _NEG_FNIS.search(nm): return True
+    if _OLD_ANIM_MOVESET.search(both) and not _NEG_FNIS.search(both): return True
+    modern = has_modern_anim_stack if has_modern_anim_stack is not None else any(
+        _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if isinstance(e, dict) and e.get("enabled", True))
+    if modern and re.search(r"(?i)\b(?:requires?\s+(?:fnis|dar|mco|skysa|dmco|nemesis)\b|fnis\s+only|dar\s+only|mco\s+only)", summ):
+        if not _BFCO_RX.search(summ) and not _NEG_FNIS.search(summ): return True
+    return False
+def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
+    """Detect installed quest/worldspace/overhaul mods that conflict with cand via renewal-slots.json."""
+    nm = str(cand.get("name") or "")
+    if not nm or _PATCH_TITLE.search(nm) or add.ADDON.search(nm) or add.CHINESE.search(nm): return []
+    mid = cand.get("modid")
+    plugs = {str(p).casefold() for p in (cand.get("plugins") or ())}
+    ws = {w.casefold() for p in (paths or ()) for m in [_WS_PATH.search(str(p).replace("\\", "/"))]
+          if m for w in [(m[1] or m[2] or "").casefold()] if w and w not in _VANILLA_WS}
+    hits = []
+    for slot in (cfg or _slots_cfg()).get("quest_overhaul_conflicts") or ():
+        if not isinstance(slot, dict): continue
+        sids = {x for x in slot.get("modids") or () if type(x) is int}
+        splugs = {str(p).casefold() for p in slot.get("plugins") or ()}
+        sws = {str(w).casefold() for w in slot.get("worldspaces") or ()}
+        rx = slot.get("match_words") or r"(?!)"
+        try: matched = (mid in sids) or bool(plugs & splugs) or bool(ws & sws) or bool(re.search(rx, nm, re.I))
+        except re.error: continue
+        if not matched: continue
+        for e in active:
+            en = str(e.get("name") or "")
+            if not en or en.casefold() == nm.casefold() or (type(mid) is int and e.get("modid") == mid): continue
+            if _PATCH_TITLE.search(en) or add.ADDON.search(en) or add.CHINESE.search(en) or e.get("patch_for"): continue
+            eplugs = {str(p).casefold() for p in (e.get("plugins") or ())}
+            if e.get("modid") in sids or (eplugs & splugs) or re.search(rx, en, re.I): hits.append(en)
+    return list(dict.fromkeys(hits))
+def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None, has_modern_anim_stack=None):
+    """Strict anti-filler gate: rejects orphan patches, non-mods, 1.5/1.6 DLLs, legacy animations, and PBR-shadowed packs."""
     import modops_size as size
     nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
     summ, nxcat = str(cand.get("summary") or cand.get("why") or ""), str(cand.get("nexus_category") or "")
@@ -301,12 +358,15 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
     if has_dll:
         txt = f"{nm} {fn} {cand.get('file_version') or ''} {summ}"
         if _bad_rt(txt, fn) or (_PRE17_DLL.search(txt) and not _OK17_DLL.search(txt)): return "INCOMPATIBLE_DLL_RUNTIME"
+    if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
     if _PATCH_TITLE.search(nm) and not cand.get("patch_for") and not _match_patch_bases(nm, existing): return "ORPHAN_PATCH"
     pbr_on = has_pbr_stack if has_pbr_stack is not None else any(
         _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing if isinstance(e, dict) and e.get("enabled", True))
-    if pbr_on and cat == "3 Textures: landscape, architecture, clutter" and not _PBR_RX.search(f"{nm} {fn} {summ}"):
+    is_tex = (cat == "3 Textures: landscape, architecture, clutter"
+              or (nxcat in _TEX_NX_CATS and not cat.startswith(("6 ", "7 ", "8 ", "9 ", "10 ", "11 "))))
+    if pbr_on and not _PBR_RX.search(f"{nm} {fn} {summ}"):
         if _OLD_TEX_AIO.search(nm): return "SHADOWED_BY_PBR"
-        if re.search(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048)(?![a-z0-9])", f"{nm} {fn}"):
+        if is_tex and re.search(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])", f"{nm} {fn}"):
             ns = size.subject(nm)
             if any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")
                    and (size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])))

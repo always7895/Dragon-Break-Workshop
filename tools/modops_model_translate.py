@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
 from modops_shared import hash_file, read_json_or, sha256_bytes
 SCHEMA = "modops.translate-model.v1"
-DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 400, 40, 6  # a list with 60 new mods leaves about 2,700 texts: all of them in one go
+DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 1000, 40, 16  # fast parallel batches for large modlists
+SAVE_EVERY, SAVE_SECONDS = 10, 30.0  # batch dictionary writes in live multi-worker runs; always flush on exit
 MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 110, 1800, 12000
 OFFICIAL_FILE, LEARNED_FILE = "modops-cht-official.json", "modops-translate-dictionary.json"
 STATE_FILE, REJECT_FILE = "modops-translate-state.json", "modops-translate-model-rejected.json"
@@ -833,37 +834,51 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
             return resp
         return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, time.monotonic() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
     workers, running = workers or (1 if runner else PARALLEL), {}
-    with ThreadPoolExecutor(workers) as pool:
-        while running or queue and att < limit and not breaker:
-            while queue and att < limit and not breaker and len(running) < workers:
-                if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
-                else:
-                    att, item = att + 1, queue.pop(0)
-                    running[pool.submit(ask, item[1])] = item
-            for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
-                bid, batch = running.pop(job)
-                saw, (acc, probs, used, stop) = job.result()
-                calls += used
-                if acc:
-                    m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {k: v for k, v in plan["dictionary"].items() if k not in acc})
-                    if m["problems"] or m["added"] != len(acc):
-                        probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
-                        acc = {}
+    flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, time.monotonic()
+    def _flush(force=False):
+        nonlocal dirty_dict, dirty_state, unsaved, last_save
+        if not (dirty_dict or dirty_state): return
+        if not force and unsaved < flush_every and time.monotonic() - last_save < SAVE_SECONDS: return
+        _persist_plan(plan, save_dict=dirty_dict)
+        dirty_dict = dirty_state = False
+        unsaved, last_save = 0, time.monotonic()
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            while running or queue and att < limit and not breaker:
+                while queue and att < limit and not breaker and len(running) < workers:
+                    if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
                     else:
-                        _accept(plan, acc)
-                        completed[bid] = _completion(rules_id, sorted(acc))
-                        _persist_plan(plan)
-                        ok_b += 1
-                        ok_s += len(acc)
-                keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
-                rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
-                if saw[0]:
-                    for k, rsn in failed.items():
-                        if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
-                    _persist_plan(plan, save_dict=False)
-                b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
-                breaker = breaker or ("WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None)))
-                if progress_every and ok_b and ok_b % progress_every == 0 and acc: report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+                        att, item = att + 1, queue.pop(0)
+                        running[pool.submit(ask, item[1])] = item
+                for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
+                    bid, batch = running.pop(job)
+                    saw, (acc, probs, used, stop) = job.result()
+                    calls += used
+                    if acc:
+                        m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {})
+                        if m["problems"] or m["added"] != len(acc):
+                            probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
+                            acc = {}
+                        else:
+                            _accept(plan, acc)
+                            completed[bid] = _completion(rules_id, sorted(acc))
+                            dirty_dict = dirty_state = True
+                            unsaved += 1
+                            ok_b += 1
+                            ok_s += len(acc)
+                    keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
+                    rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
+                    if saw[0]:
+                        for k, rsn in failed.items():
+                            if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
+                        dirty_state, unsaved = True, unsaved + 1
+                    _flush()
+                    b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
+                    reason = "WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None))
+                    breaker = breaker or reason
+                    if progress_every and ok_b and ok_b % progress_every == 0 and acc:
+                        report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+    finally: _flush(force=True)
     if breaker: report(f"[models-translate] STOP: {breaker}; resume next run")
     for par, (row, split) in plan["books"].items():
         if not all(parts := [learned.get(p) or plan["dictionary"].get(p) for p in split["segments"]]): continue
