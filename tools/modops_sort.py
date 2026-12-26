@@ -95,7 +95,7 @@ def topological(nodes, predecessors, rank=None):
     if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
-_MAP = re.compile(r"_(?:n|p|g|s|f|m|h|em|sk|cnr|rmaos)\.dds$")
+_MAP = re.compile(r"_(?:n|p|g|s|f|m|h|em|sk|cnr|rmaos|msn)\.dds$")
 @functools.lru_cache(4096)
 def _pbr_size(root, _mtime):
     """Median width of up to 16 colour textures under textures/pbr; None without any."""
@@ -110,12 +110,13 @@ def quality_vfs_rank(name, entry=None, root=None):
     fn = lambda pat: re.search(pat, f"{name} {(entry or {}).get('file_name') or ''}", re.I)
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in ("requires", "patch_for", "dependencies", "after", "before")): return 0
     if f(r"(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b"): return 1
-    if f(r"(?:skurkbro'?s\s+retexture\s+project|vanaheimr\s*-\s*landscapes\s*-\s*aio)\b"): return 0.95
-    if pbr or f(r"\b(?:true\s*pbr|pbr(?:ed)?)\b"):  # 0 for 8K and unknown sizes, just under 1 for tiny ones: the sharper pack wins the whole texture set
+    if f(r"(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b"): return 0.95
+    if pbr or f(_RES(r"true\s*pbr|pbr(?:ed)?")):
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
         return 0 if size is None else 0.9 * (1 - min(size, 8192) / 8192)
     if fn(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
+    if f(r"^(?:skyrim\s+202x(?!\s+downscale)|skyland\s+aio)\b"): return 3.5
     if fn(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not fn(r"\bdownscale\b"): return 3
     if fn(_RES("2k") + r"|\bhd[- ]2k\b|^skyland\b"): return 5
     return 6 if fn(_RES("1k|512|x1024") + r"|\(\s*leg[ae]cy\s*\)|\b201[67]\b|\b(?:osmodius|noble skyrim)\b") else 4
@@ -133,7 +134,11 @@ def pgpatcher_priority(names):
     names = list(names)
     pg, built = [n for n in names if n.casefold() == "pgpatcher output"], [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
     if not pg and not built: return names
-    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|cht skypatcher name preserve|cleaned vanilla masters|mcm presets|first run|face forward|conflict patch|classic mcm globals)|easynpc[ _]output|(?:dyndolod|texgen|xlodgen(?: terrain)?)[ _]output(?: - e\d+)?)\Z")
+    keep = re.compile(
+        r"(?:modops - (?:cht fill|cht lstring repair|cht skypatcher name preserve|cleaned vanilla masters"
+        r"|mcm presets|first run|face forward|conflict patch|classic mcm globals)"
+        r"|easynpc[ _]output|(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?)[ _]output(?: - .+)?)\Z"
+    )
     top = [n for n in names if keep.match(n.casefold())] if pg else []
     return top + pg + built + [n for n in names if n not in top and n not in pg and n not in built]
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)
@@ -233,7 +238,12 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
     return unsafe
 CORE_SKYUI_SWFS = frozenset(("inventorymenu.swf", "magicmenu.swf", "favoritesmenu.swf", "bartermenu.swf", "containermenu.swf", "craftingmenu.swf", "map.swf", "quest_journal.swf"))
 NORDIC_UI = "nordic ui - interface overhaul"
-_UI_PINNED = re.compile(r"^(?:modops - |easynpc(?: output|\b.*\boutput|\b.*missing asset)|(?:dyndolod|texgen|xlodgen(?: terrain)?|pgpatcher|pandora|bodyslide)[ _]output|grass cache(?:\s*\(|$|\s+\d))", re.I)
+_UI_PINNED = re.compile(
+    r"^(?:modops - |easynpc(?:[ _]output|\b.*\boutput|\b.*missing asset)"
+    r"|(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?|pgpatcher|pandora|bodyslide)[ _]output"
+    r"|grass cache(?:\s*\(|$|\s+\d))",
+    re.I,
+)
 _UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
 _UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
 _UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
@@ -409,7 +419,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 # Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
 SOURCES, EXTS = "ModOps - CHT Sources", (".esp", ".esm", ".esl")
-TRANSLATION = re.compile(r"(?i)\b(?:cht|chinese)\b|中文|漢化")
+TRANSLATION = re.compile(r"(?i)\b(?:cht|chinese|zh[-_ ]?tw)\b|taiwan.*(?:translation|overlay|localization)|中文|漢化")
 def _fields(kind, flags, body):
     """[(tag, value)] of one record; raises when the sizes do not add up, as in a navmesh that lost six bytes."""
     if flags & 0x40000: body = zlib.decompress(body[4:])
@@ -424,15 +434,21 @@ def _fields(kind, flags, body):
         pos += size
     return out
 def _records(path):
-    """(masters, the header flags that decide how it loads, {form: (type, flags, data)})"""
+    """(masters, the header flags that decide how it loads, {(form, idx): (type, flags, data, gpath)})"""
     from modops_conflicts import read_tes4
     with open(path, "rb") as f: head, data = read_tes4(f, os.path.getsize(path)), f.seek(0) or f.read()
-    pos, out = head["start"], {}
+    pos, out, ends, seen = head["start"], {}, [], collections.Counter()
     while pos < len(data):
+        while ends and pos >= ends[-1][0]: ends.pop()
         kind, size, flags, form = struct.unpack_from("<4sIII", data, pos)
-        if kind != b"GRUP": out[form] = (kind, flags, data[pos + 24:pos + 24 + size])
-        pos += 24 if kind == b"GRUP" else 24 + size
-    return [m.casefold() for m in head["masters"]], head["flags"] & 0x201, out
+        if kind == b"GRUP":
+            ends.append((pos + size, data[pos + 8:pos + 16]))
+            pos += 24
+        else:
+            out[(form, seen[form])] = (kind, flags, data[pos + 24:pos + 24 + size], tuple(g for _, g in ends))
+            seen[form] += 1
+            pos += 24 + size
+    return [m.casefold() for m in head["masters"]], head["flags"] & 0x281, out
 def _bare(vmad):  # script properties without their texts
     from modops_translate import _vmad_spans
     out, last = [], 0
@@ -443,14 +459,20 @@ def _damage(base, copy):
     (masters, flags, old), (masters2, flags2, new) = _records(base), _records(copy)
     if masters != masters2 or flags != flags2: return "it belongs to another version (masters or header differ)"
     if gone := len(old.keys() ^ new.keys()): return f"it belongs to another version ({gone} records only in one of them)"
-    for form, was in old.items():
-        if (now := new[form]) == was: continue
+    for (form, _), was in old.items():
+        if (now := new[(form, _)]) == was: continue
         text, kind = _SUBS.get(was[0], frozenset()) | {b"FULL"}, was[0].decode("latin-1")
-        try: a, b = _fields(*was), _fields(*now)
+        try: a, b = _fields(*was[:3]), _fields(*now[:3])
         except (ValueError, struct.error, zlib.error) as exc: return f"{kind} {form:08X}: {exc}"
-        if now[0] != was[0] or (now[1] & ~0x40000) != (was[1] & ~0x40000) or [t for t, _ in a] != [t for t, _ in b]: return f"{kind} {form:08X} has other fields"
+        if (
+            now[0] != was[0] or now[3] != was[3]
+            or (now[1] & ~0x40000) != (was[1] & ~0x40000)
+            or [t for t, _ in a] != [t for t, _ in b]
+        ):
+            return f"{kind} {form:08X} has other fields"
+        gmst_str = was[0] != b"GMST" or any(v[:1].lower() == b"s" for t, v in a if t == b"EDID")
         for (tag, x), (_, y) in zip(a, b):
-            if x == y or tag in text or tag == b"VMAD" and _bare(x) == _bare(y): continue
+            if x == y or (tag in text and (tag != b"DATA" or gmst_str)) or tag == b"VMAD" and _bare(x) == _bare(y): continue
             if tag == b"CTDA" and len(x) == len(y) and {i for i, (p, q) in enumerate(zip(x, y)) if p != q} <= {1, 2, 3, 10, 11}: continue  # bytes the game does not read
             return f"{kind} {form:08X}: {tag.decode('latin-1')} is no text and was changed"
     return ""
@@ -544,7 +566,7 @@ def patch_edges(mo2, names):
     tints = {n: faces(n, tint, ".dds") for n in names if not n.startswith("ModOps - ") and (root / n / tint).is_dir()}
     heads = {n: faces(n, geom, ".nif") for n in tints}
     for n, whole in ((n, t & heads[n]) for n, t in tints.items() if heads[n]):
-        for other in (o for o in tints if not heads[o] and tints[o] & whole):
+        for other in (o for o in tints if o != n and (tints[o] - heads[o]) & whole):
             if not needs.get(other, set()) & {p for p, o in owner.items() if n in o} and other not in out.get(n, ()): out.setdefault(n, []).append(other)
     return {n: sorted(v) for n, v in out.items()}
 def with_patches_above(ctx, entries):
@@ -561,8 +583,7 @@ def problems(ctx):
     return [*(f"{p.name}：{name} 的中文版蓋過原模組，但遊戲資料不同（{why}）" for p, name, why in unsafe(ctx.mo2, high, _load_order(ctx))),
             *(f"{patch} 應該蓋過 {base}" for patch, bases in patch_edges(ctx.mo2, high).items() for base in bases if place[patch] > place[base])]
 def repair_lowest_priority(names):
-    items = list(names)
-    return sorted(items, key=lambda n: (n.casefold() == REPAIR_MOD.casefold(), n == SOURCES))
+    return sorted(names, key=lambda n: (n.casefold() == SOURCES.casefold(), n.casefold() == REPAIR_MOD.casefold()))
 LABELS = read_json(Path(__file__).resolve().parents[1] / "config" / "mo2-labels.json")
 KINDS = {k: (i, k) for i, t in enumerate(LABELS["themes"]) for k in t["kinds"]}
 def theme(entry):
@@ -605,22 +626,32 @@ def _blocks(low, above, group):
         if fill([g for k, g in kept.items() if k != i]) is not None: del kept[i]
     return [(g, sorted(b, key=inside.__getitem__)) for g, b in zip(kept.values(), fill(kept.values()))]
 def group_mods(mods_dir, high_first, off, places, rules=()):
-    """[((theme, kind), [mods])] and MO2's own direction, lowest priority first: one row for each separator, a theme before its kinds.
-    Every file keeps its winner, also while a tool runs without what the toolkit generated, and every pair in `rules` its order. Mods in `off` go anywhere in their group."""
+    """[((theme, kind), [mods])] in MO2's lowest-priority-first direction: overwrite chains always win over category grouping."""
     low, on = list(reversed(high_first)), [n for n in high_first if n not in off]
-    at, top, above, rows = {n: i for i, n in enumerate(low)}, {}, {n: set() for n in low}, []
+    at, prev, above, rows = {n: i for i, n in enumerate(low)}, {}, {n: set() for n in low}, []
     with ThreadPoolExecutor(8) as pool:
         for name, keys in zip(on, pool.map(lambda n: _asset_keys(Path(mods_dir) / n), on)):
             for key in keys:
-                if (over := top.setdefault(key, name)) != name: above[name].add(over)
-                if _UI_PINNED.match(over): top[key] = name
-    used, made = set(on), len(LABELS["themes"]) - 1
-    for g in (n for n in on if places[n][0] == made and _UI_PINNED.match(n)): [above[n].add(g) for n in on if at[n] < at[g]]  # what the toolkit made stays on top
-    for bottom in (n for n in on if n == SOURCES or n.casefold() == REPAIR_MOD.casefold()):
+                if (over := prev.get(key)) is not None: above[name].add(over)
+                prev[key] = name
+    made = len(LABELS["themes"]) - 1
+    for g in (n for n in on if places[n][0] == made and _UI_PINNED.match(n)):
+        is_grass = g.casefold() == "grass cache"
+        for n in on:
+            if at[n] < at[g]: above[n].add(g)
+            elif at[g] < at[n] and (is_grass or places[n][0] == made): above[g].add(n)
+    for bottom in (n for n in on if n.casefold() in (SOURCES.casefold(), REPAIR_MOD.casefold())):
         above[bottom].update(m for m in on if at[bottom] < at[m])
+    pbr_van = re.compile(r"(?i)(?:^vanilla\s+pbr|\bvanilla\s+pbr\s+aio)\b")
     pbr_base = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
-    pbr_spec = {n for n in on if not pbr_base.search(n) and (re.search(r"(?i)\b(?:true\s*pbr|pbr(?:ed)?)\b", n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
-    for base in (n for n in on if pbr_base.search(n)): above[base].update(m for m in pbr_spec if at[base] < at[m])
+    pbr_aio = re.compile(r"(?i)(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b")
+    pbr_any = re.compile(_RES(r"true\s*pbr|pbr(?:ed)?"), re.I)
+    pbr_spec = {n for n in on if not pbr_base.search(n) and not pbr_aio.search(n) and (pbr_any.search(n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
+    aio_set = {n for n in on if pbr_aio.search(n) and not pbr_base.search(n)}
+    smim_set = {n for n in on if pbr_base.search(n) and not pbr_van.search(n)}
+    for base in (n for n in on if pbr_base.search(n)): above[base].update(m for m in pbr_spec | aio_set if at[base] < at[m])
+    for van in (n for n in on if pbr_van.search(n)): above[van].update(m for m in smim_set if at[van] < at[m])
+    for aio in aio_set: above[aio].update(m for m in pbr_spec if at[aio] < at[m])
     by_cf = {n.casefold(): n for n in on}
     for a, b in (sorted((by_cf[p[0].casefold()], by_cf[p[1].casefold()]), key=at.__getitem__) for p in rules if isinstance(p[0], str) and isinstance(p[1], str) and p[0].casefold() != p[1].casefold() and {p[0].casefold(), p[1].casefold()} <= by_cf.keys()): above[a].add(b)
     order = {n: [*LABELS["themes"][t]["kinds"]].index(k) if k else -1 for n, (t, k) in places.items()}

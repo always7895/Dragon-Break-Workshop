@@ -532,7 +532,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         else:
             try:
                 current = _items(name, [(t, p) for t, p in dsubs if t in fam["subs"]])
-                for fw in sorted(fws, key=lambda x: (x["class"] != R.FORWARD_A, positions[x["loser"]])):
+                for fw in sorted(fws, key=lambda x: (x["class"] != R.FORWARD_A, x["reason"] == "B_PURE_ADDITION", positions[x["loser"]])):
                     litems = _items(name, _decode_all(reader.record(fw["loser"], rk), owner_type, set(fam["subs"])))
                     modes = {"merge": True, "add": True, "remove": False, "change": False} if fw["reason"] == "B_PURE_ADDITION" else (_modes(name, fw["tags"]) if fw["class"] == R.FORWARD_TAGGED else {"merge": False})
                     current = merge_items(current, _items(name, _decode_all(reader.record(fw["base"], rk), owner_type, set(fam["subs"]))), litems, add=modes["add"], remove=modes["remove"], change=modes["change"], ordered=name == "packages") if modes["merge"] else litems
@@ -631,12 +631,16 @@ def leveled_rows(plans, t11, meta, positions):
                 lrec, brec = _lvl_check(_lvl_lists(cache, meta, fw)["lists"][key]), _lvl_check(_lvl_lists(cache, meta, mine[0]["base"])["lists"][key])
                 _lvl_check(wrec)
                 base_by = {e[0]: (e[1], e[2]) for e in brec["entries"]}
+                base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
+                multi = {e[0] for e in brec["entries"] if sum(1 for x in brec["entries"] if x[0] == e[0]) > 1}
                 if "Delev" in tags:
-                    kept = [e for e in row["entries"] if e[0] not in (set(base_by) - {e[0] for e in lrec["entries"]})]
+                    drop_ids = set(base_by) - {e[0] for e in lrec["entries"]}
+                    drop_lvs = {k for k in base_lv if k[0] in multi} - {(e[0], e[1]) for e in lrec["entries"]}
+                    kept = [e for e in row["entries"] if e[0] not in drop_ids and (e[0], e[1]) not in drop_lvs]
                     changed, row["entries"] = changed | (len(kept) != len(row["entries"])), kept
                 if "Relev" in tags:
-                    base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
-                    changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if e[0] not in base_by], key=lambda e: (e[0], e[1])))
+                    add_l = [e for e in lrec["entries"] if (e[0], e[1]) not in base_lv and (e[0] not in base_by or e[0] in multi)]
+                    changed |= bool(lv.add_entries(row["entries"], add_l, key=lambda e: (e[0], e[1])))
                     for e in lrec["entries"]:
                         if (e[0], e[1]) in base_lv and e[2] != base_lv[(e[0], e[1])]: row["entries"], changed = [(e if (x[0], x[1]) == (e[0], e[1]) else x) for x in row["entries"]], True
                         elif e[0] in base_by and (e[0], e[1]) not in base_lv and sum(1 for x in brec["entries"] if x[0] == e[0]) == 1: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
@@ -690,7 +694,7 @@ def build_plugin(items, order, visible, number=1):
     return tes4 + content, {"name": part_name(number), "records": records, "masters": [visible[k]["name"] for k in masters], "keys": sorted(keys), "sources": sources}
 def partition(items, order, visible):
     pos = {str(n).casefold(): i for i, n in enumerate(order)}
-    sort_key = lambda e: (pos.get((e[1]["rk"] if e[0] == "rec" else e[1]["key"])[0], 0), (e[1]["rk"] if e[0] == "rec" else e[1]["key"])[1])
+    sort_key = lambda e: (pos.get((k := (e[1]["rk"] if e[0] == "rec" else e[1]["key"]))[0], 0), k[1], e[0], e[1].get("type", ""))
     parts, current, used, dropped = [], [], set(), []
     for entry in sorted(items, key=sort_key):
         needs = _origins(*entry)
@@ -931,7 +935,16 @@ def summarize(result):
     unpatched = {"one_sided": sum("A_GROUP_NOT_WHITELISTED" in w for w in open_rows), "both_changed": sum(bool(w) and "A_GROUP_NOT_WHITELISTED" not in w for w in open_rows), "references_shown_again": result.get("shown_again", 0)}
     return {"unpatched": unpatched, "world": result.get("world"), "references_hidden_again": len(result.get("hidden", ())), "conflict_records": a["conflict_records"], "classes": a["classes"], "classes_sum": a["classes_sum"], "invariant_ok": a["invariant_ok"], "written": len(result["items"]), "written_by_type": dict(by_type), "forwarded_rows_applied": dict(by_class), "leveled": result["leveled"], "plugins": len(result["parts"]), "skipped": len(result["skipped"]), "skip_reasons": dict(reasons.most_common(40)), "errors": a["errors"][:20]}
 def rules_digest():
-    blob = json.dumps({"version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS, "facts": B.TAG_FACTS, "layout": LAYOUT, "order": ORDER, "sorted": SORTED_ARRAYS, "families": FAMILIES, "singles": SINGLE_SUBS, "one_sided": ATOMS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS, "lvl_forward_a": LVL_FORWARD_A, "vmad_fixes": load_vmad_fixes()}, sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
+    import modops_rules
+    blob = json.dumps(
+        {
+            "version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS, "facts": B.TAG_FACTS,
+            "layout": LAYOUT, "order": ORDER, "sorted": SORTED_ARRAYS, "families": FAMILIES, "singles": SINGLE_SUBS,
+            "one_sided": ATOMS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS, "lvl_forward_a": LVL_FORWARD_A,
+            "vmad_fixes": load_vmad_fixes(), "code": modops_rules.code_files(["modops_conflict_patch"]),
+        },
+        sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o),
+    )
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 def string_files(plugin_path):
     plugin, stem = Path(plugin_path), Path(plugin_path).stem.casefold() + "_"

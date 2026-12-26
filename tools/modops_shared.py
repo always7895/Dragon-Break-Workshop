@@ -1,7 +1,7 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-import ctypes, functools, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
-from concurrent.futures import ThreadPoolExecutor
+import ctypes, functools, hashlib, hmac, ipaddress, json, marshal, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
 from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,7 +30,8 @@ def inherited_temp_dir(parent, prefix):
         except FileExistsError: continue
     else: raise FileExistsError("could not allocate inherited temporary directory")
     def unlock(func, path, _exc):
-        (os.chmod(path, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC), func(path))
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
+        func(path)
     try: yield stage
     finally:
         original = sys.exc_info()[1]
@@ -39,42 +40,88 @@ def inherited_temp_dir(parent, prefix):
             message = f"could not clean inherited staging directory {stage}: {exc}"
             if original is not None and hasattr(original, "add_note"): original.add_note(message)
             print(f"[temp] warning: {message}", file=sys.stderr)
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-def sha256_json(obj) -> str:
-    return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-_HASH_MEMO: dict = {}
+def sha256_bytes(data: bytes) -> str: return hashlib.sha256(data).hexdigest()
+def sha256_json(obj) -> str: return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+_HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
+_SHARED_POOL, _IN_PMAP = ThreadPoolExecutor(12), threading.local()
+def is_link(path) -> bool: return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
+def pmap(fn, items, threshold=16):
+    items = list(items)
+    if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]
+    def _run(x):
+        _IN_PMAP.active = True
+        try: return fn(x)
+        finally: _IN_PMAP.active = False
+    futs = [_SHARED_POOL.submit(_run, x) for x in items]
+    try: return [f.result() for f in futs]
+    finally:
+        for f in futs: f.cancel()
+        _wait_futures(futs)
+def scan_tree(root, *, skip_dirs=(), recurse=True, lower=True):
+    stack = [("", str(root))]
+    while stack:
+        pfx, cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    nm = e.name.casefold() if lower else e.name
+                    if recurse and e.is_dir(follow_symlinks=False):
+                        if pfx or nm.casefold() not in skip_dirs: stack.append((f"{pfx}{nm}/", e.path))
+                    elif e.is_file(follow_symlinks=False): yield f"{pfx}{nm}", e
+        except OSError: continue
+def hash_cache(path: Path, *, save: bool = False) -> None:
+    global _HASH_DIRTY
+    try:
+        if save:
+            with _HASH_LOCK:
+                if not (_HASH_DIRTY and _HASH_MEMO): return
+                snap, _HASH_DIRTY = dict(_HASH_MEMO), False
+            atomic_replace_bytes(Path(path), marshal.dumps(snap), make_parents=True)
+        else:
+            key = os.path.abspath(path)
+            with _HASH_LOCK:
+                if key in _HASH_LOADED or not Path(path).is_file(): return
+                _HASH_LOADED.add(key)
+            if isinstance(raw := marshal.loads(Path(path).read_bytes()), dict):
+                with _HASH_LOCK: _HASH_MEMO.update(raw)
+    except (OSError, ValueError, TypeError, EOFError): pass
 def hash_file(path: Path, algorithm: str = "sha256") -> str:
+    global _HASH_DIRTY
     try: key = (os.path.abspath(path), (st := os.stat(path)).st_size, st.st_mtime_ns, st.st_ino, algorithm)
     except OSError: key = None
-    if key is not None and (hit := _HASH_MEMO.get(key)): return hit
+    if key is not None:
+        with _HASH_LOCK:
+            if (hit := _HASH_MEMO.get(key)): return hit
     h = hashlib.new(algorithm)
     with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""): h.update(chunk)
-    # racy-mtime guard: a same-size rewrite within the filesystem or subprocess settling window keeps its mtime, so only memo settled files
+    dig = h.hexdigest()
     if key is not None and time.time_ns() - key[2] > 60_000_000_000:
-        if len(_HASH_MEMO) >= 65536: _HASH_MEMO.clear()
-        _HASH_MEMO[key] = h.hexdigest()
-    return h.hexdigest()
+        with _HASH_LOCK:
+            if len(_HASH_MEMO) >= 262144: _HASH_MEMO.clear()
+            _HASH_MEMO[key], _HASH_DIRTY = dig, True
+    return dig
+def hash_files_many(paths, algorithm: str = "sha256", *, exists_only: bool = False, fn=None):
+    one = fn or ((lambda p: hash_file(p, algorithm) if Path(p).is_file() else None) if exists_only else (lambda p: hash_file(p, algorithm)))
+    return pmap(one, paths)
 def folder_digest(folder: Path, hash_suffixes=None) -> str:
     if not Path(folder).is_dir(): return sha256_bytes(b"[]")
-    rows, stack = [], [("", Path(folder))]
-    while stack:
-        rel_dir, cur = stack.pop()
-        with os.scandir(cur) as it:
-            for e in it:
-                if e.is_dir(follow_symlinks=False): stack.append((f"{rel_dir}{e.name}/", Path(e.path)))
-                elif e.is_file(follow_symlinks=False) and e.name != "meta.ini" and not e.name.startswith(".modops-"):
-                    by_content = hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes
-                    rows.append([f"{rel_dir}{e.name}", hash_file(Path(e.path)) if by_content else e.stat(follow_symlinks=False).st_size])
+    rows, to_hash = [], []
+    for rel, e in scan_tree(folder, lower=False):
+        if e.name == "meta.ini" or e.name.startswith(".modops-"): continue
+        if hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes:
+            to_hash.append((len(rows), e.path))
+            rows.append([rel, None])
+        else: rows.append([rel, e.stat(follow_symlinks=False).st_size])
+    for (idx, _), dig in zip(to_hash, hash_files_many(p for _, p in to_hash)) if to_hash else (): rows[idx][1] = dig
     rows.sort(key=lambda r: tuple(p.casefold() for p in r[0].split("/")))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path: Path, output_mod: str):
-    path = Path(path)
-    if not path.is_file(): return None
+    if not (path := Path(path)).is_file(): return None
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
-    (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig', errors='replace').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
-    return sha256_bytes(stable.encode("utf-8"))
+    wanted = output_mod.casefold()
+    lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines(keepends=True)
+    return sha256_bytes("".join(ln for ln in lines if not (ln[:1] in ("+", "-") and ln[1:].strip().casefold() == wanted)).encode("utf-8"))
 def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def _err(exc): return f"{type(exc).__name__}: {exc}"
 def read_json(path: Path, *, encoding="utf-8-sig"):
@@ -85,11 +132,10 @@ def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
 @functools.lru_cache(1)
 def owner_texts(): return read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")
 def say(part, key, *args):
-    """One sentence for the owner in the chosen language, for code that runs before there is a context."""
     settings = os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json"
     lang = os.environ.get("MODOPS_LANG") or (read_json_or(settings, {}) or {}).get("language")
     return (owner_texts()["en"] if lang == "en" else owner_texts())[part][key].format(*args)
-def _replace(temp, path):  # a virus scanner may hold either file for a moment
+def _replace(temp, path):
     for wait in (.05, .1, .2, .4, 0):
         try: return os.replace(temp, path)
         except PermissionError:
@@ -102,7 +148,10 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
         temp = Path(name)
         try:
-            with os.fdopen(fd, "wb") as handle: (handle.write(data), handle.flush(), os.fsync(handle.fileno()))
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
             (replace or _replace)(temp, path)
         except BaseException:
             temp.unlink(missing_ok=True)
@@ -110,11 +159,11 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         return
     temp = path.with_name(f"{path.name}.{os.getpid():x}-{threading.get_ident():x}-{secrets.token_hex(4)}{suffix}")
     try:
-        (temp.write_bytes(data), _replace(temp, path))
+        temp.write_bytes(data)
+        _replace(temp, path)
     finally: temp.unlink(missing_ok=True)
 def write_json(path: Path, obj, *, indent=2, sort_keys=True, durable=False) -> None:
-    text = json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
-    atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True, durable=durable)
+    atomic_replace_bytes(path, (json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n").encode("utf-8"), make_parents=True, durable=durable)
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
 def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
@@ -123,12 +172,13 @@ def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
     if timeout is not None: opts["timeout"] = timeout
     return (runner or subprocess.run)(["taskkill", "/PID", str(pid), "/T", "/F"], **opts)
 def game_launch_env(base_env=None):
-    (env := dict(os.environ if base_env is None else base_env), tokens := env.get('__COMPAT_LAYER', '').split())
-    if not any(token.casefold() == "highdpiaware" for token in tokens): tokens.append("HighDpiAware")
+    env = dict(os.environ if base_env is None else base_env)
+    tokens = env.get("__COMPAT_LAYER", "").split()
+    if not any(t.casefold() == "highdpiaware" for t in tokens): tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
 ANSI = "mbcs" if os.name == "nt" else "utf-8"
-def profile_text(path) -> str:  # MO2 writes plugins.txt in the system code page
+def profile_text(path) -> str:
     raw = Path(path).read_bytes()
     if b"\x00" in raw: raise UnicodeDecodeError("utf-8", raw, raw.index(0), raw.index(0) + 1, "null byte in profile text")
     try: return raw.decode("utf-8-sig")
@@ -136,33 +186,31 @@ def profile_text(path) -> str:  # MO2 writes plugins.txt in the system code page
         text = raw.decode(ANSI)
         if any(0x80 <= ord(ch) <= 0x9F for ch in text): raise UnicodeDecodeError(ANSI, raw, 0, min(1, len(raw)), "control byte in profile text")
         return text
-def write_profile_text(path, text: str) -> None:  # durable: a power cut must never leave a zeroed list
+def write_profile_text(path, text: str) -> None:
     try: data = text.encode(ANSI if Path(path).name.casefold() == "plugins.txt" else "utf-8")
     except UnicodeEncodeError: data = text.encode("utf-8")
     atomic_replace_bytes(path, data, make_parents=True, durable=True)
-def flush_tree(folder) -> None:  # before the rename that publishes the folder
+def flush_tree(folder) -> None:
     def flush(path):
         if not os.access(path, os.W_OK): os.chmod(path, 0o666)
         with open(path, "rb+") as handle: os.fsync(handle.fileno())
-    with ThreadPoolExecutor(16) as pool: list(pool.map(flush, (p for p in Path(folder).rglob("*") if p.is_file())))
+    pmap(flush, (e.path for _, e in scan_tree(folder, lower=False)), 1)
 def _profile_lines(profile_dir, filename: str, prefixes: tuple[str, ...]) -> list[str]:
     path = Path(profile_dir) / filename
     return [line for line in profile_text(path).splitlines() if line.startswith(prefixes)] if path.is_file() else []
-def read_modlist_lines(profile_dir) -> list[str]:
-    return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
-def enabled_mods(profile_dir) -> list[str]:
-    return [line[1:] for line in read_modlist_lines(profile_dir) if line.startswith("+")]
-def active_plugins_list(profile_dir) -> list[str]:
-    return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
+def read_modlist_lines(profile_dir) -> list[str]: return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
+def enabled_mods(profile_dir) -> list[str]: return [ln[1:] for ln in read_modlist_lines(profile_dir) if ln.startswith("+")]
+def active_plugins_list(profile_dir) -> list[str]: return [ln[1:].strip() for ln in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
     key, gone, fresh, want = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, [], {}
     for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        (path := Path(profile_dir) / fn, rows := [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone])
+        path = Path(profile_dir) / fn
+        rows = [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone]
         on, keep = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {}
         live, new = on | want.keys(), [n for k, n in want.items() if k not in on]
-        rows = [pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]
-        for i, ln in enumerate(rows): keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)  # a plugin's first row keeps its place
+        for i, ln in enumerate([pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]):
+            keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)
         write_profile_text(path, "\n".join(keep.values()) + "\n")
         if pfx: fresh = new
     return fresh
@@ -171,119 +219,136 @@ def _checked_win32(value):
     return value
 def _req(cond, msg: str) -> None:
     if not cond: raise DesktopLeaseError(msg)
+_DW, _HD, _BL, _VP, _BY, _PT = wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL, ctypes.c_void_p, ctypes.byref, ctypes.POINTER
+_PDW, _PFT = _PT(_DW), _PT(wintypes.FILETIME)
+def _dll(name): return ctypes.WinDLL(name, use_last_error=True)
 def _wapi(dll, name: str, restype, *argtypes):
-    (lib := ctypes.WinDLL(dll, use_last_error=True) if isinstance(dll, str) else dll, fn := getattr(lib, name))
+    fn = getattr(_dll(dll) if isinstance(dll, str) else dll, name)
     fn.argtypes, fn.restype = argtypes, restype
     return fn
-wapi = _wapi
-checked_win32 = _checked_win32
+wapi, checked_win32 = _wapi, _checked_win32
 def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
-    k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
-    dw, p_dw, p_ft, h_t = wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.FILETIME), wintypes.HANDLE
-    open_proc, close_h = _wapi(k, "OpenProcess", h_t, dw, wintypes.BOOL, dw), _wapi(k, "CloseHandle", wintypes.BOOL, h_t)
-    (wait_s := _wapi(k, 'WaitForSingleObject', dw, h_t, dw), get_times := _wapi(k, 'GetProcessTimes', wintypes.BOOL, h_t, p_ft, p_ft, p_ft, p_ft), pid_sid := _wapi(k, 'ProcessIdToSessionId', wintypes.BOOL, dw, p_dw), open_tok := _wapi(a, 'OpenProcessToken', wintypes.BOOL, h_t, dw, ctypes.POINTER(h_t)), get_tok := _wapi(a, 'GetTokenInformation', wintypes.BOOL, h_t, dw, ctypes.c_void_p, dw, p_dw), lookup := _wapi(a, 'LookupAccountSidW', wintypes.BOOL, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPWSTR, p_dw, wintypes.LPWSTR, p_dw, p_dw), handle := _checked_win32(open_proc(1052672, False, pid)))
+    k, a = _dll("kernel32"), _dll("advapi32")
+    open_proc, close_h = _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW), _wapi(k, "CloseHandle", _BL, _HD)
+    wait_s = _wapi(k, "WaitForSingleObject", _DW, _HD, _DW)
+    get_times = _wapi(k, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)
+    pid_sid = _wapi(k, "ProcessIdToSessionId", _BL, _DW, _PDW)
+    open_tok = _wapi(a, "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
+    get_tok = _wapi(a, "GetTokenInformation", _BL, _HD, _DW, _VP, _DW, _PDW)
+    lookup = _wapi(a, "LookupAccountSidW", _BL, wintypes.LPCWSTR, _VP, wintypes.LPWSTR, _PDW, wintypes.LPWSTR, _PDW, _PDW)
+    handle = _checked_win32(open_proc(1052672, False, pid))
     try:
-        sid, times = dw(), [wintypes.FILETIME() for _ in range(4)]
-        (_checked_win32(pid_sid(pid, ctypes.byref(sid))), _checked_win32(get_times(handle, *(ctypes.byref(t) for t in times))))
+        sid, times = _DW(), [wintypes.FILETIME() for _ in range(4)]
+        _checked_win32(pid_sid(pid, _BY(sid)))
+        _checked_win32(get_times(handle, *(_BY(t) for t in times)))
         start_ft, state = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime, wait_s(handle, 0)
         if state not in (0, 0x102): raise ctypes.WinError(ctypes.get_last_error())
-        (token := h_t(), _checked_win32(open_tok(handle, 8, ctypes.byref(token))))
+        token = _HD()
+        _checked_win32(open_tok(handle, 8, _BY(token)))
         try:
-            n, nn, dn, use = dw(), dw(), dw(), dw()
-            if get_tok(token, 1, None, 0, ctypes.byref(n)) or ctypes.get_last_error() != 122 or not n.value: raise DesktopLeaseError("Cannot size holder TokenUser")
-            (raw := ctypes.create_string_buffer(n.value), _checked_win32(get_tok(token, 1, raw, n, ctypes.byref(n))), user_sid := ctypes.cast(raw, ctypes.POINTER(ctypes.c_void_p))[0])
-            if (lookup(None, user_sid, None, ctypes.byref(nn), None, ctypes.byref(dn), ctypes.byref(use)) or ctypes.get_last_error() != 122 or not nn.value or not dn.value):
+            n, nn, dn, use = _DW(), _DW(), _DW(), _DW()
+            if get_tok(token, 1, None, 0, _BY(n)) or ctypes.get_last_error() != 122 or not n.value:
+                raise DesktopLeaseError("Cannot size holder TokenUser")
+            raw = ctypes.create_string_buffer(n.value)
+            _checked_win32(get_tok(token, 1, raw, n, _BY(n)))
+            user_sid = ctypes.cast(raw, _PT(_VP))[0]
+            if lookup(None, user_sid, None, _BY(nn), None, _BY(dn), _BY(use)) or ctypes.get_last_error() != 122 or not nn.value or not dn.value:
                 raise DesktopLeaseError("Cannot size holder account")
             name, domain = ctypes.create_unicode_buffer(nn.value), ctypes.create_unicode_buffer(dn.value)
-            _checked_win32(lookup(None, user_sid, name, ctypes.byref(nn), domain, ctypes.byref(dn), ctypes.byref(use)))
+            _checked_win32(lookup(None, user_sid, name, _BY(nn), domain, _BY(dn), _BY(use)))
             return sid.value, start_ft, f"{domain.value}\\{name.value}", state == 0x102
         finally: close_h(token)
     finally: close_h(handle)
 def _lease_listener_pid(port: int) -> int:
-    (dw := wintypes.DWORD, table := _wapi('iphlpapi', 'GetExtendedTcpTable', dw, ctypes.c_void_p, ctypes.POINTER(dw), wintypes.BOOL, wintypes.ULONG, dw, wintypes.ULONG), n := dw())
-    if table(None, ctypes.byref(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
+    table, n = _wapi("iphlpapi", "GetExtendedTcpTable", _DW, _VP, _PDW, _BL, wintypes.ULONG, _DW, wintypes.ULONG), _DW()
+    if table(None, _BY(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
     for _ in range(3):
-        (raw := ctypes.create_string_buffer(n.value), status := table(raw, ctypes.byref(n), False, socket.AF_INET, 3, 0))
-        if status == 122: continue
+        raw = ctypes.create_string_buffer(n.value)
+        if (status := table(raw, _BY(n), False, socket.AF_INET, 3, 0)) == 122: continue
         if status: raise DesktopLeaseError(f"Cannot read TCP listener table: {status}")
-        count, = struct.unpack_from("<I", raw)
         matches = [
-            pid for i in range(count)
+            pid for i in range(struct.unpack_from("<I", raw)[0])
             for _, addr, lport, _, _, pid in (struct.unpack_from("<6I", raw, 4 + 24 * i),)
             if socket.ntohs(lport & 0xffff) == port and ipaddress.IPv4Address(addr.to_bytes(4, "little")).is_loopback
         ]
-        if len(matches) != 1: raise DesktopLeaseError("Lease endpoint does not have a unique loopback listener")
+        _req(len(matches) == 1, "Lease endpoint does not have a unique loopback listener")
         return matches[0]
     raise DesktopLeaseError("TCP listener table did not stabilize")
 def _lease_challenge(state: dict) -> None:
-    (nonce := secrets.token_hex(32), encoded := json.dumps([nonce, {k: v for k, v in state.items() if k != 'key'}], sort_keys=True, separators=(',', ':')).encode('ascii'), expected := hmac.new(bytes.fromhex(state['key']), encoded, hashlib.sha256).hexdigest().encode('ascii'), deadline := time.monotonic() + _LEASE_IO_TIMEOUT)
+    nonce = secrets.token_hex(32)
+    encoded = json.dumps([nonce, {k: v for k, v in state.items() if k != "key"}], sort_keys=True, separators=(",", ":")).encode("ascii")
+    expected = hmac.new(bytes.fromhex(state["key"]), encoded, hashlib.sha256).hexdigest().encode("ascii")
+    deadline = time.monotonic() + _LEASE_IO_TIMEOUT
     with socket.create_connection(("127.0.0.1", state["port"]), timeout=_LEASE_IO_TIMEOUT) as sock:
-        (sock.sendall(nonce.encode('ascii')), reply := bytearray())
+        sock.sendall(nonce.encode("ascii"))
+        reply = bytearray()
         while len(reply) < 64:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0: raise DesktopLeaseError("Lease handshake timed out")
-            (sock.settimeout(remaining), part := sock.recv(64 - len(reply)))
-            if not part: raise DesktopLeaseError("Lease socket disconnected")
+            if (remaining := deadline - time.monotonic()) <= 0: raise DesktopLeaseError("Lease handshake timed out")
+            sock.settimeout(remaining)
+            if not (part := sock.recv(64 - len(reply))): raise DesktopLeaseError("Lease socket disconnected")
             reply.extend(part)
-    if not hmac.compare_digest(bytes(reply), expected): raise DesktopLeaseError("Invalid live lease challenge response")
+    _req(hmac.compare_digest(bytes(reply), expected), "Invalid live lease challenge response")
 def _no_reparse_file(path: Path) -> Path:
     abs_path = Path(os.path.abspath(path))
     for node in (abs_path, *abs_path.parents):
         info = node.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400: raise DesktopLeaseError(f"Reparse path rejected: {node}")
-    if not stat.S_ISREG(abs_path.lstat().st_mode): raise DesktopLeaseError(f"Expected regular file: {abs_path}")
+        _req(not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400), f"Reparse path rejected: {node}")
+    _req(stat.S_ISREG(abs_path.lstat().st_mode), f"Expected regular file: {abs_path}")
     return abs_path
 def _validate_lease_state(state: object, now: float) -> dict:
     _req(type(state) is dict and state.keys() in (_LEASE_FIELDS, _LEASE_FIELDS | {"input_desktop"}), "Malformed lease state")
-    if "input_desktop" in state: _req(type(state["input_desktop"]) is str and _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"]), "Invalid isolated desktop name")
-    _req(all(type(state[k]) is str and state[k].strip() and len(state[k]) <= 256 for k in ("run_id", "attempt_id", "user")) and state["user"].count("\\") == 1, "Malformed lease identity")
-    for field, maximum in (("pid", 0xffffffff), ("session_id", 0xffffffff), ("start_filetime", 0xffffffffffffffff), ("port", 65535)):
-        _req(type(state[field]) is int and 0 < state[field] <= maximum, f"Invalid lease {field}")
+    if "input_desktop" in state:
+        _req(type(state["input_desktop"]) is str and _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"]), "Invalid isolated desktop name")
+    _req(all(type(state[k]) is str and state[k].strip() and len(state[k]) <= 256 for k in ("run_id", "attempt_id", "user"))
+         and state["user"].count("\\") == 1, "Malformed lease identity")
+    for field, mx in (("pid", 0xffffffff), ("session_id", 0xffffffff), ("start_filetime", 0xffffffffffffffff), ("port", 65535)):
+        _req(type(state[field]) is int and 0 < state[field] <= mx, f"Invalid lease {field}")
     _req(type(state["key"]) is str and _HEX64_RE.fullmatch(state["key"]), "Malformed lease key")
     issued, expires, ttl = (state[k] for k in ("issued_at", "expires_at", "ttl_seconds"))
     _req(all(type(n) in (int, float) and math.isfinite(n) for n in (issued, expires, ttl))
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
 def _desktop_fence_path(session_id: int) -> Path:
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    get_p, close_h = _wapi(k, "GetCurrentProcess", wintypes.HANDLE), _wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
-    (open_tok := _wapi('advapi32', 'OpenProcessToken', wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)), folder_fn := _wapi('shell32', 'SHGetFolderPathW', wintypes.LONG, wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR))
-    folder, token = ctypes.create_unicode_buffer(260), wintypes.HANDLE()
-    _checked_win32(open_tok(get_p(), 0x000C, ctypes.byref(token)))
-    try:
-        if folder_fn(None, 0x001C, token, 0, folder) != 0: raise DesktopLeaseError("Cannot resolve Windows Local AppData")
+    k = _dll("kernel32")
+    get_p, close_h = _wapi(k, "GetCurrentProcess", _HD), _wapi(k, "CloseHandle", _BL, _HD)
+    open_tok = _wapi("advapi32", "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
+    folder_fn = _wapi("shell32", "SHGetFolderPathW", wintypes.LONG, wintypes.HWND, ctypes.c_int, _HD, _DW, wintypes.LPWSTR)
+    folder, token = ctypes.create_unicode_buffer(260), _HD()
+    _checked_win32(open_tok(get_p(), 0x000C, _BY(token)))
+    try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
     return Path(folder.value) / "DragonBreak" / "desktop-leases" / f".desktop-lease-session-{session_id}.json"
 def _lease_desktop_names() -> tuple[str, str, str]:
-    u, dw, h = ctypes.WinDLL("user32", use_last_error=True), wintypes.DWORD, wintypes.HANDLE
-    tid = _wapi("kernel32", "GetCurrentThreadId", dw)
-    station, t_desk = _wapi(u, "GetProcessWindowStation", h), _wapi(u, "GetThreadDesktop", h, dw)
-    open_in, close_d = _wapi(u, "OpenInputDesktop", h, dw, wintypes.BOOL, dw), _wapi(u, "CloseDesktop", wintypes.BOOL, h)
-    query = _wapi(u, "GetUserObjectInformationW", wintypes.BOOL, h, ctypes.c_int, ctypes.c_void_p, dw, ctypes.POINTER(dw))
+    u = _dll("user32")
+    tid = _wapi("kernel32", "GetCurrentThreadId", _DW)
+    station, t_desk = _wapi(u, "GetProcessWindowStation", _HD), _wapi(u, "GetThreadDesktop", _HD, _DW)
+    open_in, close_d = _wapi(u, "OpenInputDesktop", _HD, _DW, _BL, _DW), _wapi(u, "CloseDesktop", _BL, _HD)
+    query = _wapi(u, "GetUserObjectInformationW", _BL, _HD, ctypes.c_int, _VP, _DW, _PDW)
     def name(handle):
-        buf, needed = ctypes.create_unicode_buffer(128), dw()
-        _checked_win32(query(_checked_win32(handle), 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)))
+        buf, needed = ctypes.create_unicode_buffer(128), _DW()
+        _checked_win32(query(_checked_win32(handle), 2, buf, ctypes.sizeof(buf), _BY(needed)))
         return buf.value
     active = _checked_win32(open_in(0, False, 0x0001))
     try: return name(station()), name(t_desk(tid())), name(active)
     finally: _checked_win32(close_d(active))
 def _lease_session_active(session_id: int) -> bool:
-    (w := ctypes.WinDLL('wtsapi32', use_last_error=True), query := _wapi(w, 'WTSQuerySessionInformationW', wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)), free := _wapi(w, 'WTSFreeMemory', None, ctypes.c_void_p))
-    data, count = ctypes.c_void_p(), wintypes.DWORD()
-    _checked_win32(query(None, session_id, 8, ctypes.byref(data), ctypes.byref(count)))
+    w = _dll("wtsapi32")
+    query = _wapi(w, "WTSQuerySessionInformationW", _BL, _HD, _DW, ctypes.c_int, _PT(_VP), _PDW)
+    free = _wapi(w, "WTSFreeMemory", None, _VP)
+    data, count = _VP(), _DW()
+    _checked_win32(query(None, session_id, 8, _BY(data), _BY(count)))
     try:
-        if not data.value or count.value != ctypes.sizeof(ctypes.c_int): raise DesktopLeaseError("Invalid Windows session state")
-        return ctypes.cast(data, ctypes.POINTER(ctypes.c_int)).contents.value == 0
+        _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
+        return ctypes.cast(data, _PT(ctypes.c_int)).contents.value == 0
     finally: free(data)
 def require_desktop_lease(context: str = "") -> dict | None:
-    env = {key: os.environ.get(key, "").strip() for key in _LEASE_ENV_KEYS}
-    if not any(key in os.environ for key in _LEASE_ENV_KEYS): return None
+    if not any(k in os.environ for k in _LEASE_ENV_KEYS): return None
+    env = {k: os.environ.get(k, "").strip() for k in _LEASE_ENV_KEYS}
     _req(all(env.values()), f"DESKTOP_LEASE_LOST:{context}: incomplete DBW_LEASE_* environment")
     try:
         sid_raw = env["DBW_LEASE_SESSION_ID"]
         _req(sid_raw.isdigit() and int(sid_raw) > 0 and str(int(sid_raw)) == sid_raw, "Invalid DBW_LEASE_SESSION_ID")
-        sid = int(sid_raw)
-        state_path = _no_reparse_file(Path(env["DBW_LEASE_STATE_PATH"]))
+        sid, state_path = int(sid_raw), _no_reparse_file(Path(env["DBW_LEASE_STATE_PATH"]))
         state = _validate_lease_state(json.loads(state_path.read_text(encoding="utf-8")), time.time())
         _req((state["run_id"], state["attempt_id"], state["session_id"], str(state["pid"]),
               str(state["start_filetime"])) == (env["DBW_LEASE_RUN_ID"], env["DBW_LEASE_ATTEMPT_ID"],
@@ -295,16 +360,21 @@ def require_desktop_lease(context: str = "") -> dict | None:
              and hold_user.casefold() == state["user"].casefold() and hold_ft == state["start_filetime"],
              "Live receiver/holder process identity mismatch")
         fence_path = _no_reparse_file(_desktop_fence_path(recv_sid))
-        _req(Path(os.path.abspath(env["DBW_LEASE_FENCE_PATH"])) == fence_path and not state_path.samefile(fence_path), "Lease does not use the authoritative session fence")
+        _req(Path(os.path.abspath(env["DBW_LEASE_FENCE_PATH"])) == fence_path and not state_path.samefile(fence_path),
+             "Lease does not use the authoritative session fence")
         _req(read_json(fence_path, encoding="utf-8") == state, "Session fence does not match lease state")
         _req(_lease_listener_pid(state["port"]) == state["pid"], "Lease listener PID mismatch")
         _lease_challenge(state)
         _validate_lease_state(state, time.time())
         _, hold_ft2, _, hold_alive2 = _lease_process_info(state["pid"])
-        (_req(hold_alive2 and hold_ft2 == state['start_filetime'] and (_lease_listener_pid(state['port']) == state['pid']), 'Lease holder exited or disconnected during handshake'), _req(read_json(fence_path, encoding='utf-8') == state, 'Session fence changed during handshake'), expected := state.get('input_desktop'))
-        if expected is not None:
+        _req(hold_alive2 and hold_ft2 == state["start_filetime"] and _lease_listener_pid(state["port"]) == state["pid"],
+             "Lease holder exited or disconnected during handshake")
+        _req(read_json(fence_path, encoding="utf-8") == state, "Session fence changed during handshake")
+        if (expected := state.get("input_desktop")) is not None:
             station, own, active = _lease_desktop_names()
-            (_req(all((x.casefold() == y.casefold() for x, y in ((station, 'winsta0'), (own, expected), (active, expected)))), 'Isolated input desktop is no longer active'), _req(_lease_session_active(recv_sid), 'Isolated Windows session is disconnected'))
+            _req(all(x.casefold() == y.casefold() for x, y in ((station, "winsta0"), (own, expected), (active, expected))),
+                 "Isolated input desktop is no longer active")
+            _req(_lease_session_active(recv_sid), "Isolated Windows session is disconnected")
         return dict(state)
     except Exception as exc: raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
 def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
@@ -316,15 +386,16 @@ def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
     }
 def backup_directory_identity(backup: Path) -> dict:
     info = backup.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400: raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
+    if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
 def backup_completion_identity(backup: Path) -> dict:
-    (before := backup_directory_identity(backup), digest := hash_file(_no_reparse_file(backup / 'manifest.json')))
+    before, digest = backup_directory_identity(backup), hash_file(_no_reparse_file(backup / "manifest.json"))
     if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
 def pre_prune_barrier_script() -> bytes | None:
-    if not any(key in os.environ for key in _PRUNE_BARRIER_KEYS): return None
-    required, path, digest = (os.environ.get(key, "").strip() for key in _PRUNE_BARRIER_KEYS)
+    if not any(k in os.environ for k in _PRUNE_BARRIER_KEYS): return None
+    required, path, digest = (os.environ.get(k, "").strip() for k in _PRUNE_BARRIER_KEYS)
     if required != "1" or not path or not _HEX64_RE.fullmatch(digest.lower()): raise RuntimeError("Incomplete or invalid DBW_PRUNE_BARRIER_* environment")
     script = _no_reparse_file(Path(path)).read_bytes()
     if sha256_bytes(script) != digest.lower(): raise RuntimeError("Pre-prune barrier script SHA-256 mismatch")
@@ -332,7 +403,10 @@ def pre_prune_barrier_script() -> bytes | None:
 def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_archive_names, archives: bool, direct_backups: dict[str, str], victims: dict[str, list[str]]) -> dict:
     require_desktop_lease("prune_pre_barrier")
     def write_sync(p: Path, raw: bytes) -> None:
-        with p.open("xb") as out: (out.write(raw), out.flush(), os.fsync(out.fileno()))
+        with p.open("xb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
     with tempfile.TemporaryDirectory(prefix="dbw-prune-barrier-") as tmp:
         tmp_dir = Path(tmp)
         staged_script, req_path, rec_path = tmp_dir / "barrier.py", tmp_dir / "request.json", tmp_dir / "receipt.json"
@@ -354,37 +428,37 @@ def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_arch
         if proc.returncode != 0: raise RuntimeError(f"Pre-prune barrier refused (exit {proc.returncode}): {proc.stderr[-500:]}")
         if not rec_path.is_file(): raise RuntimeError("Pre-prune barrier did not write receipt.json")
         receipt = read_json(rec_path, encoding="utf-8")
-        if (not isinstance(receipt, dict) or receipt.get("status") != "PRESERVED_AND_VERIFIED" or receipt.get("request_sha256") != req_sha): raise RuntimeError("Invalid pre-prune barrier receipt")
+        if not isinstance(receipt, dict) or receipt.get("status") != "PRESERVED_AND_VERIFIED" or receipt.get("request_sha256") != req_sha:
+            raise RuntimeError("Invalid pre-prune barrier receipt")
     require_desktop_lease("prune_post_barrier")
     if direct_backup_manifests(ctx.backup) != direct_backups: raise RuntimeError("Backup roots changed during pre-prune preservation")
     return receipt
 def process_start(pid):
     if type(pid) is not int or pid < 1: return "unknown"
     if os.name == "nt":
-        k, dw, p_ft = ctypes.WinDLL("kernel32", use_last_error=True), wintypes.DWORD, ctypes.POINTER(wintypes.FILETIME)
-        handle = _wapi(k, "OpenProcess", wintypes.HANDLE, dw, wintypes.BOOL, dw)(0x1000, False, pid)
-        if not handle: return None if ctypes.get_last_error() in (87, 1168) else "unknown"
+        k = _dll("kernel32")
+        if not (handle := _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW)(0x1000, False, pid)):
+            return None if ctypes.get_last_error() in (87, 1168) else "unknown"
         try:
-            (get_t := _wapi(k, 'GetProcessTimes', wintypes.BOOL, wintypes.HANDLE, p_ft, p_ft, p_ft, p_ft), get_e := _wapi(k, 'GetExitCodeProcess', wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(dw)))
-            times, status = [wintypes.FILETIME() for _ in range(4)], dw()
-            if not get_e(handle, ctypes.byref(status)) or not get_t(handle, *(ctypes.byref(t) for t in times)): return "unknown"
+            get_t = _wapi(k, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)
+            get_e = _wapi(k, "GetExitCodeProcess", _BL, _HD, _PDW)
+            times, status = [wintypes.FILETIME() for _ in range(4)], _DW()
+            if not get_e(handle, _BY(status)) or not get_t(handle, *(_BY(t) for t in times)): return "unknown"
             return None if status.value != 259 else (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-        finally: _wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
-    try:
-        raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
-        return int(raw.rsplit(")", 1)[1].split()[19])
+        finally: _wapi(k, "CloseHandle", _BL, _HD)(handle)
+    try: return int((Path("/proc") / str(pid) / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19])
     except FileNotFoundError: return None
     except (OSError, ValueError, IndexError): return "unknown"
-def owner_record():
-    return {"pid": os.getpid(), "start": process_start(os.getpid())}
+def owner_record(): return {"pid": os.getpid(), "start": process_start(os.getpid())}
 def owner_gone(record):
     if not isinstance(record, dict): return False
-    current = process_start(record.get("pid"))
-    if current is None: return True
-    if current == "unknown" or record.get("start") in (None, "unknown"): return False
-    return current != record.get("start")
+    if (cur := process_start(record.get("pid"))) is None: return True
+    return cur != record.get("start") if cur != "unknown" and record.get("start") not in (None, "unknown") else False
 @contextmanager
 def aside_owner(target):
-    (target := Path(target), marker := target.with_name(target.name + OWNER_SUFFIX), marker.parent.mkdir(parents=True, exist_ok=True), marker.write_text(json.dumps(owner_record()), encoding='utf-8'))
+    target = Path(target)
+    marker = target.with_name(target.name + OWNER_SUFFIX)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(owner_record()), encoding="utf-8")
     try: yield marker
     finally: marker.unlink(missing_ok=True)

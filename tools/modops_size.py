@@ -597,12 +597,88 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     binding = min((k for k, v in steps.items() if v is not None), key=lambda k: steps[k])
     safe = min(top, max(base, cur + unit * steps[binding]))  # negative steps: the list is already past that ceiling
     safe = min(safe, hcap) if hcap is not None else safe
+    hrep = rd("modops-hardware-report.json")
+    hw_ceil = hardware_ceiling_check(hrep, current_mods=mods, target_mods=cur, full_plugins=full, light_plugins=light, ref_handles=refs,
+                                     full_cap=full_cap, light_cap=light_cap, ref_cap=ref_cap) if hrep else None
     return {"schema": "modops.scale-ceiling.v1", "current_tier": cur, "effective_verified_max": effective_verified_max(policy_path),
             "next_tier": cur + unit if cur < top else None, "size_max": top, "entries": b["entries"],
             "full": full, "full_cap": full_cap, "full_headroom": full_cap - full, "light": light, "light_cap": light_cap, "light_headroom": light_cap - light,
             "compactable_full_slots_freed": freed, "ref_handles": refs, "ref_handles_cap": ref_cap, "ref_handles_headroom": ref_cap - refs if refs else None,
             "refs_per_mod": round(rpm, 2) if rpm else None, "ref_handle_max_mods": ref_max,
-            "hardware_recommended_max_tier": hcap, "steps_left": steps, "binding_limit": binding, "safe_auto_max_tier": safe}
+            "hardware_recommended_max_tier": hcap, "hardware_ceiling": hw_ceil, "steps_left": steps, "binding_limit": binding, "safe_auto_max_tier": safe}
+def _taxonomy_rules(cfg=None):
+    from modops_sources import _slots_cfg
+    doc = cfg if isinstance(cfg, dict) and cfg.get("subcategory_taxonomy") else _slots_cfg()
+    return doc.get("subcategory_taxonomy") or (), doc.get("category_quotas") or {}
+def classify_subcategory(entry, cfg=None):
+    """MECE 11-category and 55-subcategory assignment for an entry."""
+    from modops_sort import entry_category
+    subs, _ = _taxonomy_rules(cfg)
+    if not subs: return None, None
+    try: raw_cat = entry_category(entry)
+    except ValueError: raw_cat = "Core"
+    text = f"{entry.get('name') or ''} {entry.get('file_name') or ''} {entry.get('why') or ''} {entry.get('summary') or ''}"
+    in_cat = [s for s in subs if s["category"] == raw_cat]
+    for s in in_cat:
+        if re.search(s["pattern"], text, re.I): return raw_cat, s["id"]
+    if in_cat: return raw_cat, in_cat[0]["id"]
+    if raw_cat in ("Patches", "Translation", "Generated"): return "1 Fixes, engine and SKSE frameworks", "1.3"
+    for s in subs:
+        if re.search(s["pattern"], text, re.I): return s["category"], s["id"]
+    return "1 Fixes, engine and SKSE frameworks", "1.1"
+def audit_taxonomy_balance(entries, cfg=None):
+    """MECE 11-category share audit and 55-subcategory coverage/gap report."""
+    subs, quotas = _taxonomy_rules(cfg)
+    on = [e for e in entries if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
+    cats = dict.fromkeys(quotas, 0)
+    sc = {s["id"]: 0 for s in subs}
+    for e in on:
+        c, sid = classify_subcategory(e, cfg)
+        if c: cats[c] = cats.get(c, 0) + 1
+        if sid: sc[sid] = sc.get(sid, 0) + 1
+    tot = len(on) or 1
+    shares = {c: round(n / tot, 4) for c, n in cats.items()}
+    over = {c: {"share": shares[c], "max_share": q["max_share"]} for c, q in quotas.items() if shares.get(c, 0) > q["max_share"]}
+    under = {c: {"share": shares.get(c, 0), "min_share": q["min_share"]} for c, q in quotas.items() if shares.get(c, 0) < q["min_share"]}
+    missing = [s["id"] for s in subs if sc.get(s["id"], 0) == 0]
+    thin = [s["id"] for s in subs if 0 < sc.get(s["id"], 0) < int(s.get("min_target", 5))]
+    return {"schema": "modops.taxonomy-balance.v1", "total": len(on), "categories": cats, "category_shares": shares,
+            "overweight_categories": over, "underweight_categories": under, "subcategories": sc,
+            "missing_subcategories": missing, "thin_subcategories": thin}
+def hardware_ceiling_check(hardware, *, current_mods=1000, target_mods=None, full_plugins=0, light_plugins=0,
+                           ref_handles=None, peak_vram_mib=None, added_vram_mib=0, full_cap=244, light_cap=3800, ref_cap=800_000):
+    """Hardware-adaptive texture tier, VRAM, plugin-slot, and RefHandle ceiling check for any PC."""
+    hw = hardware if isinstance(hardware, dict) else {}
+    gpu, disp, sysinfo = hw.get("gpu") or {}, hw.get("display") or {}, hw.get("system") or {}
+    vram_b = int(gpu.get("vram_bytes") or 0)
+    ram_b = int(sysinfo.get("ram_bytes") or 0)
+    height = int(disp.get("height") or 0)
+    vram_gib = round(vram_b / 2**30, 2) if vram_b > 0 else 0.0
+    vram_mib = vram_b // 2**20 if vram_b > 0 else 0
+    ram_gib = round(ram_b / 2**30, 1) if ram_b > 0 else 0.0
+    tex = "4K" if vram_gib >= 20.0 and (height == 0 or height >= 2160) else ("2K" if vram_gib >= 10.0 else "1K")
+    rec_max = 5000 if vram_gib >= 28.0 and (ram_gib == 0.0 or ram_gib >= 64.0) else (
+        4500 if vram_gib >= 20.0 else 4000 if vram_gib >= 16.0 else 3000 if vram_gib >= 10.0 else 2000)
+    os_res = 4096 if vram_mib >= 24576 else 1536 if vram_mib >= 8192 else 1024
+    vram_qa_cap = max(0, min(int(vram_mib * 0.86), vram_mib - os_res)) if vram_mib > 0 else 0
+    proj_vram = (int(peak_vram_mib) + int(added_vram_mib)) if peak_vram_mib is not None else None
+    blockers = []
+    if full_plugins > full_cap: blockers.append(f"FULL_SLOTS:{full_plugins}/{full_cap}")
+    if light_plugins > light_cap: blockers.append(f"LIGHT_SLOTS:{light_plugins}/{light_cap}")
+    if ref_handles is not None and ref_handles >= ref_cap: blockers.append(f"REF_HANDLES:{ref_handles}/{ref_cap}")
+    if proj_vram is not None and vram_qa_cap > 0 and proj_vram > vram_qa_cap: blockers.append(f"VRAM_CEILING:{proj_vram}/{vram_qa_cap}")
+    if target_mods is not None and vram_gib > 0 and target_mods > rec_max: blockers.append(f"HARDWARE_TIER:{target_mods}>{rec_max}")
+    head = {"full": full_cap - full_plugins, "light": light_cap - light_plugins,
+            "ref_handles": (ref_cap - ref_handles) if ref_handles is not None else None,
+            "vram_mib": (vram_qa_cap - proj_vram) if (proj_vram is not None and vram_qa_cap > 0) else None}
+    ratios = {"full": full_plugins / max(1, full_cap), "light": light_plugins / max(1, light_cap)}
+    if ref_handles is not None: ratios["ref_handles"] = ref_handles / max(1, ref_cap)
+    if proj_vram is not None and vram_qa_cap > 0: ratios["vram"] = proj_vram / vram_qa_cap
+    binding = max(ratios, key=ratios.get)
+    return {"schema": "modops.hardware-ceiling.v1", "ok": not blockers, "texture_tier": tex, "vram_gib": vram_gib,
+            "ram_gib": ram_gib, "display_height": height, "vram_qa_ceiling_mib": vram_qa_cap, "projected_vram_mib": proj_vram,
+            "recommended_max_tier": rec_max, "target_mods": target_mods or current_mods, "headroom": head,
+            "binding_limit": binding, "blockers": blockers}
 def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     from modops_vfs_engine import ordered_mods
     gates = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")

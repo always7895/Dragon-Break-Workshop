@@ -488,15 +488,31 @@ def readback(ctx, presets=None, *, hardware=None):
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": _err(exc)}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 def graphics_card(ctx): return [(read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu", {}).get(k) for k in ("vendor_id", "device_id", "vram_bytes")]
+def _display_mode(ctx):
+    disp = (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display") or {}
+    return [disp.get(k) for k in ("width", "height", "refresh_hz")]
+def _render_dll_hashes(ctx):
+    return {n: (hash_file(p) if (p := _find_config(ctx, f"SKSE/Plugins/{n}.dll")) else None) for n in ("TheosRenderPipeline", "CommunityShaders")}
 def c1_stale(ctx):
-    """Why the measured C1 winner no longer describes this render setup, or ""."""  # shortcut: a removed render DLL leaves no trace; store the DLL hashes in the receipt if that ever matters
-    path, bare = ctx.profile_dir / "modops-c1.json", lambda p: {**p, "cs": {**p.get("cs", {}), "Upscaling": {k: v for k, v in ((p.get("cs") or {}).get("Upscaling") or {}).items() if k != "frameGenerationMode"}}}
-    if not isinstance(won := ((read_json_or(path, {}) or {}).get("winner") or {}).get("preset"), dict): return ""
-    if (card := (read_json_or(path, {}) or {}).get("card")) and card != graphics_card(ctx): return "another graphics card or video memory size"
+    """Why the measured C1 winner no longer describes this render setup, or ""."""
+    path = ctx.profile_dir / "modops-c1.json"
+    bare = lambda p: {
+        **p,
+        "cs": {**p.get("cs", {}), "Upscaling": {
+            k: v for k, v in ((p.get("cs") or {}).get("Upscaling") or {}).items() if k != "frameGenerationMode"
+        }},
+    }
+    rec = read_json_or(path, {}) or {}
+    if not isinstance(won := (rec.get("winner") or {}).get("preset"), dict): return ""
+    if (card := rec.get("card")) and card != graphics_card(ctx): return "another graphics card or video memory size"
+    if (disp := rec.get("display")) and any(cur := _display_mode(ctx)) and disp != cur: return "display resolution or refresh rate changed"
     now = next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if p.get("name") == won.get("name")), None)
     if now is None or bare(now) != bare(won): return f"preset {won.get('name')} changed since the measurement"
+    if isinstance(saved_dlls := rec.get("render_dlls"), dict):
+        cur_dlls = _render_dll_hashes(ctx)
+        return next((f"{n}.dll changed since the measurement" for n in cur_dlls if saved_dlls.get(n) != cur_dlls[n]), "")
     dlls = [p for n in ("TheosRenderPipeline", "CommunityShaders") if (p := _find_config(ctx, f"SKSE/Plugins/{n}.dll"))]
-    return next((f"{p.name} was installed after the measurement" for p in dlls if max((st := p.stat()).st_mtime, st.st_ctime) > path.stat().st_mtime), "")
+    return next((f"{p.name} was installed after the measurement" for p in dlls if p.stat().st_mtime > path.stat().st_mtime), "")
 def c1_winner_preset(ctx):
     if "another graphics card" in c1_stale(ctx): return {}
     won = _try(lambda: (read_json(ctx.profile_dir / 'modops-c1.json').get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
@@ -1036,18 +1052,23 @@ def _loot_restore_real(real_file, real_before):
         atomic_replace_bytes(real_file, real_before, durable=True)
         return True
     return False
-LOOT_RECEIPT, LOOT_RECEIPT_SCHEMA, LOOT_RECEIPT_KEEP = "modops-loot-receipt.json", "modops.loot-receipt.v1", 4
+LOOT_RECEIPT, LOOT_RECEIPT_SCHEMA, LOOT_RECEIPT_KEEP = "modops-loot-receipt.json", "modops.loot-receipt.v1", 6
 def _loot_receipt_entries(ctx):
     data = read_json_or(ctx.profile_dir / LOOT_RECEIPT, encoding="utf-8")
     return data["entries"] if isinstance(data, dict) and data.get("schema") == LOOT_RECEIPT_SCHEMA and isinstance(data.get("entries"), dict) else {}
+def _loot_inputs(ctx, visible, active, names):
+    inactive = sorted([n.casefold(), hash_file(visible[n.casefold()]["path"])] for n in names if n.casefold() not in active and n.casefold() in visible)
+    return modops_rules.inputs(ctx, "loot", data=[LOOT_MASTERLIST_PIN["sha256"], LOOT_PRELUDE_PIN["sha256"], LOOT_USERLIST, LOOT_RECEIPT_SCHEMA, inactive])
 def loot_reuse(ctx):
     """Reuse the stored PASS when every LOOT input is unchanged."""
-    (_, _, implicit, names), entries = _loot_seed(ctx), _loot_receipt_entries(ctx)
-    rows_ = modops_rules.inputs(ctx, "loot", data=[LOOT_MASTERLIST_PIN["sha256"], LOOT_PRELUDE_PIN["sha256"], LOOT_USERLIST, LOOT_RECEIPT_SCHEMA])
+    (visible, active, implicit, names), entries = _loot_seed(ctx), _loot_receipt_entries(ctx)
+    rows_ = _loot_inputs(ctx, visible, active, names)
     known, last, state = modops_rules.listed(ctx, "loot"), next(reversed(entries), None), {"fingerprint": modops_rules.digest(rows_), "names": {n.casefold() for n in names}}
-    modops_rules.keep_list(ctx, "loot", known, last, rows_)
+    cands = [k for k in entries if isinstance(known.get(k), dict)]
+    ref = min(cands, key=lambda k: sum(known[k].get(x) != rows_.get(x) for x in {**known[k], **rows_})) if cands else last
+    modops_rules.keep_list(ctx, "loot", known, ref, rows_)
     if not isinstance(entry := entries.get(state["fingerprint"]), dict):
-        state["reason"] = modops_rules.why_changed(known, last, rows_)
+        state["reason"] = modops_rules.why_changed(known, ref, rows_)
         return None, state
     order = entry.get("order")
     if not isinstance(order, list) or not isinstance(entry.get("result"), dict) or len(order) != len(names) or {str(n).casefold() for n in order} != state["names"]:
@@ -1060,14 +1081,27 @@ def loot_reuse(ctx):
     _loot_write_order(ctx, plug_text, order_text)
     return {**entry["result"], "status": "PASS", "reused_receipt": state["fingerprint"]}, state
 def loot_remember(ctx, state, result):
-    """Store a verified PASS; a failed receipt write is not fatal."""
+    """Store a verified PASS under both pre-sort and post-sort fingerprints; a failed receipt write is not fatal."""
     profile = ctx.profile_dir
     with contextlib.suppress(OSError, ValueError):
         order = [n for _on, n in _loot_plugin_lines(profile / "loadorder.txt") if n.casefold() in state["names"]]
         if len(order) != len(state["names"]): return
+        rec = {
+            "order": order,
+            "plugins_sha256": hash_file(profile / "plugins.txt"),
+            "loadorder_sha256": hash_file(profile / "loadorder.txt"),
+            "result": {k: v for k, v in result.items() if k != "reused_receipt"},
+        }
         entries = _loot_receipt_entries(ctx)
-        entries.pop(state["fingerprint"], None)
-        entries[state["fingerprint"]] = {"order": order, "plugins_sha256": hash_file(profile / "plugins.txt"), "loadorder_sha256": hash_file(profile / "loadorder.txt"), "result": {k: v for k, v in result.items() if k != "reused_receipt"}}
+        fps = [state["fingerprint"]]
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            vis, act, _, nms = _loot_seed(ctx)
+            if (post_fp := modops_rules.digest(post_rows := _loot_inputs(ctx, vis, act, nms))) not in fps:
+                fps.append(post_fp)
+                modops_rules.keep_list(ctx, "loot", modops_rules.listed(ctx, "loot"), state["fingerprint"], post_rows)
+        for fp in fps:
+            entries.pop(fp, None)
+            entries[fp] = rec
         write_json(profile / LOOT_RECEIPT, {"schema": LOOT_RECEIPT_SCHEMA, "entries": dict(list(entries.items())[-LOOT_RECEIPT_KEEP:])})
 def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, clock=None):
     if exe is None:
@@ -1224,6 +1258,15 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
     fades = {k.casefold() for _, _, k in GRASS_FADE_KEYS}
     policy = {(s.casefold(), k.casefold()) for s, k, *_ in (*GRASS_POLICY_KEYS, GRASS_LOD_KEY)}
     engine = [sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(p)[0]).items() if k[0] == "grass" and k[1] not in fades or k == ("general", "ugridstoload")) for p in (ini_dir / "Skyrim.ini", ini_dir / "SkyrimCustom.ini", ctx.game / "Skyrim.ini")]
+    plugin_inis = {}
+    for _, root in _grass_roots(ctx):
+        if Path(root).is_dir():
+            for p in sorted(Path(root).iterdir()):
+                if p.is_file() and p.suffix.casefold() == ".ini": plugin_inis[p.stem.casefold()] = p
+    for pname in _plugin_list(ctx.profile_dir):
+        if (pin := plugin_inis.get(Path(pname).stem.casefold())) is not None:
+            if gv := sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(pin)[0]).items() if k[0] == "grass" and k[1] not in fades):
+                engine.append([pin.name.casefold(), gv])
     control = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
     settings = __import__("modops_ngio").settings(_grass_ini_values(_tune_text(control)[0]) if control else {}, policy)
     return (*modops_rules.decide(ctx, "grass", stored, start=start, generator=config, engine=engine, settings=settings), ini_dir)
@@ -1239,21 +1282,21 @@ def _grass_files(root):
             if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
             elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and name != ".cgid":
                 if cur != root or name in cands: raise ValueError("grass cache must have unique flat filenames")
-                cands[name] = (e.path, st.st_size, st.st_mtime_ns)
+                cands[name] = (e.path, st.st_size, st.st_mtime_ns, st.st_ino)
     store = (mo2 / "modops" / "grass-cgid-hashes.marshal") if len(root.parents) >= 3 and ((mo2 := root.parents[2]) / "ModOrganizer.exe").is_file() else None
     if store and str(store) not in _CGID_MEMO:
         _CGID_MEMO[str(store)] = True
         with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
             if store.is_file() and isinstance(raw := __import__("marshal").loads(store.read_bytes()), dict): _CGID_MEMO.update(raw)
     cutoff, cached, fresh, dirty = time.time_ns() - 60_000_000_000, {}, {}, False
-    for name, (path, sz, mt) in cands.items():
-        if mt <= cutoff and sz >= 4 and (hit := _CGID_MEMO.get((path, sz, mt))): cached[name] = {"sha256": hit, "size": sz}
-        else: fresh[name] = (path, sz, mt)
+    for name, (path, sz, mt, ino) in cands.items():
+        if mt <= cutoff and sz >= 4 and (hit := _CGID_MEMO.get((path, sz, mt, ino))): cached[name] = {"sha256": hit, "size": sz}
+        else: fresh[name] = (path, sz, mt, ino)
     def one(item):
-        nm, (p, _sz, mt) = item
+        nm, (p, _sz, mt, ino) = item
         raw = Path(p).read_bytes()
         if len(raw) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {nm}")
-        return nm, {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}, (p, len(raw), mt)
+        return nm, {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}, (p, len(raw), mt, ino)
     if len(fresh) < 256: ran = list(map(one, fresh.items()))
     else:
         from concurrent.futures import ThreadPoolExecutor
@@ -1485,10 +1528,23 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     except (OSError, ValueError) as exc: raise ValueError("FasterNGIO via MO2 left no exit receipt; " f"MO2 said: {stdout[-300:]!r}; log tail: {output[-300:]!r}") from exc
     if code: raise ValueError(f"FasterNGIO exited {code}: {output[-500:]}")
     return output
+def _grass_insert_modlist(before):
+    raw_lines = before.decode("utf-8-sig").splitlines(keepends=True)
+    kept = [l for l in raw_lines if not (l[:1] in ("+", "-") and l[1:].strip().casefold() == "grass cache")]
+    gen_rx = r"^(?:modops - |(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?|pgpatcher|easynpc|pandora|bodyslide)[ _]output)"
+    at, seen_gen = 0, False
+    for i, l in enumerate(kept):
+        s = l.strip()
+        if not s or s.startswith("#") or (l[:1] in ("+", "-") and s[1:].strip().endswith("_separator")): continue
+        if l[:1] in ("+", "-") and re.match(gen_rx, l[1:].strip(), re.I): seen_gen, at = True, i + 1
+        else: break
+    kept.insert(at if seen_gen else 0, "+Grass Cache\n")
+    return "".join(kept)
 def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
-    from modops_worldqa import restore_stale_overrides
-    try: restore_stale_overrides(ctx.profile_dir)
-    except OSError as exc: raise GrassSafetyError(f"stale override not restored: {exc}") from exc
+    if execute:
+        from modops_worldqa import restore_stale_overrides
+        try: restore_stale_overrides(ctx.profile_dir)
+        except OSError as exc: raise GrassSafetyError(f"stale override not restored: {exc}") from exc
     try:
         config = _grass_config(ctx)
         stored = next((r["input_fingerprint"] for n in reversed(ordered_mods(ctx.profile_dir)) if isinstance(r := read_json_or(ctx.mo2 / "mods" / n / ".modops-grass.json"), dict) and r.get("input_fingerprint")), None)
@@ -1539,7 +1595,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             before, config_undo = modlist.read_bytes(), None
             try:
                 _swap_dir(staged, target, previous)
-                _modops().write_text(modlist, "+Grass Cache\n" + "".join(l for l in before.decode("utf-8-sig").splitlines(keepends=True) if not (l[:1] in ("+", "-") and l[1:].strip().casefold() == "grass cache")))
+                _modops().write_text(modlist, _grass_insert_modlist(before))
                 if not consumer["enabled"]: config_undo = _grass_enable_consumer(ctx, consumer)
             except BaseException as publication_error:
                 try:

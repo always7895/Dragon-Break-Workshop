@@ -12,6 +12,18 @@ def _os_or(fn, default):
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
 def _read_json(path): return raw if isinstance(raw := read_json_or(Path(path), {}), dict) else {}
+def _topo_band(items, masters_of):
+    if masters_of is None or len(items) < 2: return items
+    by_k, out, done, visiting = {n.casefold(): n for n in items}, [], set(), set()
+    def emit(k):
+        if k in done or k in visiting or k not in by_k: return
+        visiting.add(k)
+        for m in masters_of(by_k[k]) or (): emit(str(m).casefold())
+        visiting.discard(k)
+        done.add(k)
+        out.append(by_k[k])
+    for n in items: emit(n.casefold())
+    return out
 def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     names, extra = list(names), {str(n).casefold() for n in tail}
     found = {n.casefold(): n for n in names if n.casefold() in LOD_PLUGIN_KEYS}
@@ -25,17 +37,19 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     head = [n for n in rest if n.casefold() not in in_tail and n.casefold() not in esm_deps]
     masters = [i for i, n in enumerate(head) if is_master(n)]
     at = masters[-1] + 1 if masters else 0
+    esm_list = _topo_band([n for n in rest if n.casefold() in esm_deps], masters_of)
+    tail_list = _topo_band([n for n in rest if n.casefold() in in_tail], masters_of)
     if LOD_ESM in found and masters_of is not None:
-        own_m = {str(m).casefold() for n in (found[LOD_ESM], *(x for x in rest if x.casefold() in esm_deps)) for m in masters_of(n) or ()}
+        own_m = {str(m).casefold() for n in (found[LOD_ESM], *esm_list) for m in masters_of(n) or ()}
         while grew_m := {str(m).casefold() for n in head[at:] if n.casefold() in own_m for m in masters_of(n) or ()} - own_m: own_m |= grew_m
-        hoisted = [n for n in head[at:] if n.casefold() in own_m]
+        hoisted = _topo_band([n for n in head[at:] if n.casefold() in own_m], masters_of)
         if hoisted:
             hk = {n.casefold() for n in hoisted}
             head = head[:at] + hoisted + [n for n in head[at:] if n.casefold() not in hk]
             at += len(hoisted)
-    if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *(n for n in rest if n.casefold() in esm_deps)]
-    else: head += [n for n in rest if n.casefold() in esm_deps]
-    return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + [n for n in rest if n.casefold() in in_tail]
+    if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *esm_list]
+    else: head += esm_list
+    return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + tail_list
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names = list(names)
     want, have = place_lod_plugins(names, is_master, tail, masters_of), {n.casefold(): i for i, n in enumerate(names)}

@@ -654,7 +654,9 @@ def read_plugin_text(path, *, all_groups=False):
     except _READ_ERRORS as exc: res["errors"].append(f"parse error: {type(exc).__name__}: {exc}")
     return res
 @lru_cache(maxsize=1)
-def _parser_version(): return (sys.version, *(hash_file(Path(__file__).with_name(n)) for n in ("modops_translate.py", "modops_vfs_engine.py")))
+def _parser_version():
+    mods = ("modops_translate.py", "modops_vfs_engine.py", "modops_sort.py")
+    return (sys.version, *(hash_file(Path(__file__).with_name(n)) for n in mods))
 def _parsed(mo2, name, key, build, *, keep=lambda value: True):
     """build(), kept under <MO2>/modops/cht-parse for the next run until its key (size, mtime_ns, ...) or the parser source changes."""
     if mo2 is None or not (root := Path(mo2) / "modops").is_dir(): return build()
@@ -770,10 +772,9 @@ def runtime_resources(ctx, enabled, order):
                 names.extend(n.strip() for sec in parser.sections() if sec.casefold() == "archive" for k in ("sResourceArchiveList", "sResourceArchiveList2") for n in parser.get(sec, k, fallback="").split(",") if n.strip())
             except (configparser.Error, UnicodeDecodeError) as exc: settings["ini_ignored"].append({"path": str(ini), "reason": type(exc).__name__})
         names.extend((stem + ".bsa", stem + " - textures.bsa"))
-    found, loaded, settings["loaded_archives"] = defaultdict(list), set(), []
-    for name in names:
-        if (key := name.casefold()) not in loaded and key in archives:
-            loaded.add(key)
+    found, settings["loaded_archives"] = defaultdict(list), []
+    for key in reversed(list(dict.fromkeys(reversed([n.casefold() for n in names])))):
+        if key in archives:
             owner, p = archives[key]
             settings["loaded_archives"].append({"mod": owner, "path": str(p)})
             for rel, res in _bsa_resources(p, all_pex=(owner == FILL_MOD), scripts=True).items(): found[rel].append((owner, res))
@@ -1894,14 +1895,38 @@ def _translate_parent_full(raw_rec, dictionary):
     out = src if raw_bad else rep
     rebuilt = _rebuild_body(body, frozenset((b"FULL",)), {("FULL", 0): out})
     return (_record_bytes(raw_rec[:24], rebuilt[0]), (src, out, raw_bad)) if rebuilt and rebuilt[1] == 1 else (raw_rec, None)
-_FILL_FIDS = {k.encode(): frozenset(f"{v} EFID EITM ETYP MDOB SCRI".encode().split()) for k, v in {"": "", **dict.fromkeys(("WEAP", "BOOK", "MISC", "ALCH", "INGR", "KEYM", "AMMO", "SLGM", "SCRL", "APPA"), "YNAM ZNAM"),
-    "ARMO": "YNAM ZNAM RNAM TNAM MODL", "NPC_": "INAM VTCK TPLT RNAM WNAM PKID CNAM ZNAM SPLO PNAM", "CONT": "SNAM QNAM", "DOOR": "SNAM ANAM BNAM", "INFO": "TPIC PNAM DNAM ANAM", "REFR": "NAME XOWN XEZN XLCN"}.items()}
+_FILL_FIDS = {k.encode(): frozenset(f"{v} EFID EITM ETYP MDOB SCRI".encode().split()) for k, v in {"": "",
+    **dict.fromkeys(("BOOK", "MISC", "ALCH", "INGR", "KEYM", "AMMO", "SLGM", "SCRL", "APPA"), "YNAM ZNAM"),
+    "WEAP": "YNAM ZNAM CNAM INAM WNAM SNAM XNAM NAM7 TNAM UNAM NAM9 NAM8 BAMT BIDS",
+    "ARMO": "YNAM ZNAM RNAM TNAM MODL BAMT BIDS",
+    "NPC_": "INAM VTCK TPLT RNAM WNAM PKID CNAM ZNAM SPLO PNAM DOFT SOFT FTST HCLF ATKR DPLT CRIF CSCR ECOR SPOR OCOR GWOR ANAM GNAM",
+    "CONT": "SNAM QNAM", "DOOR": "SNAM ANAM BNAM", "INFO": "TPIC PNAM DNAM ANAM", "REFR": "NAME XOWN XEZN XLCN"}.items()}
+def _layout_fid_offsets(kind, tag, p):
+    import modops_conflict_patch as cp
+    if (spec := cp.layout(kind.decode("latin-1"), tag.decode("latin-1"))) is None: return ()
+    sk = spec[0]
+    if sk == "fid": return spec[2] if spec[1] in (None, len(p)) else ()
+    if sk == "arr": return () if len(p) % spec[1] else tuple(at + o for at in range(0, len(p), spec[1]) for o in spec[2])
+    if sk == "sized": return dict(spec[1]).get(len(p), ())
+    if sk == "coed": return (0,) if len(p) == 12 else ()
+    if sk == "ctda":
+        with suppress(cp.Skip, ValueError, struct.error): return cp._ctda_offsets(p, kind.decode("latin-1"), tag.decode("latin-1"))
+    if sk == "alttex":
+        with suppress(cp.Skip, ValueError, struct.error): return cp._alttex_offsets(p, kind.decode("latin-1"), tag.decode("latin-1"))
+    return ()
 def _clamp_sub_formids(kind, tag, p, own):
     if kind in _PARENT_FORM_IDS:
         try: offs = _parent_offsets(kind, tag, p, "")
         except ValueError: offs = ()
-    else: offs = (() if len(p) % 4 else range(0, len(p), 4)) if tag == b"KWDA" else (0,) if (tag == b"CNTO" and len(p) in (8, 12)) or (len(p) == 4 and tag in _FILL_FIDS.get(kind, _FILL_FIDS[b""])) else ()
-    return bytes(own if i - 3 in offs else c for i, c in enumerate(p)) if (offs := {o for o in offs if own < p[o + 3] < 0xFE}) else p
+    else:
+        is_z = (
+            (tag == b"CNTO" and len(p) in (8, 12))
+            or (tag in (b"SNAM", b"PRKR") and kind == b"NPC_" and len(p) == 8)
+            or (tag == b"COED" and len(p) == 12)
+            or (len(p) == 4 and tag in _FILL_FIDS.get(kind, _FILL_FIDS[b""]))
+        )
+        offs = (() if len(p) % 4 else range(0, len(p), 4)) if tag == b"KWDA" else (0,) if is_z else _layout_fid_offsets(kind, tag, p)
+    return bytes(own if i - 3 in offs else c for i, c in enumerate(p)) if (offs := {o for o in offs if o + 4 <= len(p) and own < p[o + 3] < 0xFE}) else p
 def _clamp_record_formids(body, kind, own):
     """TESFile reads a master byte past the plugin itself as the plugin: pin such TES5 FormID fields to it (the fill has more masters). None: VMAD object out of range."""
     parts, hit = [], False

@@ -1620,6 +1620,1536 @@
       "mesh": "meshes/shirley/decoration/windthingy01.nif",
       "texture": "textures/stroti/resource pack ii/wood/woodpostdark01_n.dds",
       "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_curve.nif",
+      "texture": "textures/ors/lavagate.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_curve.nif",
+      "texture": "textures/ors/lavagate_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_straight.nif",
+      "texture": "textures/ors/lavagate.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_straight.nif",
+      "texture": "textures/ors/lavagate_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_stud.nif",
+      "texture": "textures/ors/lavagate.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/arnima/architecture/manny_chain_stud.nif",
+      "texture": "textures/ors/lavagate_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/castlewall01a.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/castlewall01a_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/sandstein01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/sandstein01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/tamira/stonewall11.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle/arcades01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/tamira/stonewall11_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/churchroof01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/churchroof01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/fachwerkeinfach01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/fachwerkeinfach01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/fachwerkeinfach02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/mr_siika/fachwerkeinfach02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/tamira/stonewall11.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/bshighrock/architecture/seaview/mr_siika/castle2/timberedtower01.nif",
+      "texture": "textures/bshighrock/architecture/seaview/tamira/stonewall11_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Unslaad SE",
+      "mesh": "meshes/magic/crb/kinimpacteffect.nif",
+      "texture": "textures/effects/revenant/gradients/revbloodaugur.dds",
+      "reason": "Upstream Unslaad SE 3.0.6 BSA effect mesh references revbloodaugur.dds not shipped in Unslaad.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatefullbroken01a.nif",
+      "texture": "textures/obgate07.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatefullbroken01a.nif",
+      "texture": "textures/obgate07_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatestub01a.nif",
+      "texture": "textures/obgate02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatestub01a.nif",
+      "texture": "textures/obgate02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatethreeqtrs01a.nif",
+      "texture": "textures/obgate13.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgatethreeqtrs01a.nif",
+      "texture": "textures/obgate13_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgndcluster03a.nif",
+      "texture": "textures/obgate13.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/obgndcluster03a.nif",
+      "texture": "textures/obgate13_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Balfieran Knight Set",
+      "mesh": "meshes/pulcharmsolis/bfrknight/go/daedriccuirass_0.nif",
+      "texture": "textures/pulcharmsolis/blfrknt/black.dds",
+      "reason": "Upstream Balfieran Knight Set 1.0 ground-object mesh references unused black.dds not shipped in BalfieranKnightSet - Textures.bsa."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_arch.nif",
+      "texture": "textures/varlaisaran/e-stonewall02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_arch.nif",
+      "texture": "textures/varlaisaran/e-stonewall02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_arch.nif",
+      "texture": "textures/varlaisaran/jg/jgararch02mod.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_arch.nif",
+      "texture": "textures/varlaisaran/jg/jgararch02mod_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stonewall03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridge.nif",
+      "texture": "textures/varlaisaran/e-stonewall03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stonewall03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_bridgeend.nif",
+      "texture": "textures/varlaisaran/e-stonewall03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_circlewalk.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stonewall02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/e-stonewall02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/jg/metal.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_entrance.nif",
+      "texture": "textures/varlaisaran/jg/metal_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarble05.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarble05_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_innercircle.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble01-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble01-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01graydark.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/e-stone01graydark_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/ezustvalami.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_longbridge.nif",
+      "texture": "textures/varlaisaran/ezustvalami_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble03-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-marble03-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stonewall03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/e-stonewall03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_opt_elinenstower.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/cpstoneq07basse.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/cpstoneq07basse_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgalleafarch.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgalleafarch_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarble05.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_outercircle.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarble05_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-marble03-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-marble03-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stonewall03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/e-stonewall03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringdivider.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringledge.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringledge.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringledge.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringledge.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringledge.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/cpstoneq07.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/cpstoneq07_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/e-stone02-gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/jg/jgararch02mod.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/jg/jgararch02mod_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallgated.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_ringouterwallnormal.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01graydark.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstair.nif",
+      "texture": "textures/varlaisaran/e-stone01graydark_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_spiralstairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/jg/jgalarchnew01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_stairscenter.nif",
+      "texture": "textures/varlaisaran/jg/jgalarchnew01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonenew01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidleaftrim.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidleaftrim_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarblerailing01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarblerailing01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_statuebase.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidmarblerailing01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/cpstoneq07.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/cpstoneq07_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble02-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble02-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/jgqvegyes.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_tower.nif",
+      "texture": "textures/varlaisaran/jgqvegyes_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-marble01-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-marble01-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim01_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim03_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/jgalstonetrim03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/metal.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jg/metal_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jgqvegyes.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/jgqvegyes_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abx_well.nif",
+      "texture": "textures/varlaisaran/marblenagyfeher_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble01carved-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble02fluted-w_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble03-yw.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-marble03-yw_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone01.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone01_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone01gray.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone01gray_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone02.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stone02_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stonewall03.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/e-stonewall03_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04_g.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
+    },
+    {
+      "mod": "Beyond Reach",
+      "mesh": "meshes/varlaisaran/abxcp_mainhall.nif",
+      "texture": "textures/varlaisaran/jg/jgayleidironwork04_n.dds",
+      "reason": "Upstream Beyond Reach 4.8 BSA mesh references cut/TXST-overridden texture not shipped in arnima - Textures.bsa; exposed when PGPatcher unpacked BSA meshes."
     }
   ]
 }

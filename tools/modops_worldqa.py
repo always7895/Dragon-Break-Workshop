@@ -1532,10 +1532,19 @@ def run_visits_stage(res, evidence, *, sender, capture, wait, sample, alive, cra
         else: finish(vm.failure_reason(failure), status="UNVERIFIED")
         return True
     return False
-def run_c1_stage(res, evidence, *, cfg, fg, sender, perf_request, capture, wait, sample, alive, crash_probe, budget, finish, mark, latest_crash, clock=time.monotonic):
+def run_c1_stage(res, evidence, *, cfg, fg, sender, perf_request, capture, wait, sample, alive, crash_probe,
+                 budget, finish, mark, latest_crash, clock=time.monotonic, native=None):
     import modops_c1
     mark("c1_start")
-    rows = modops_c1.run_stage(cfg["specs"], hop=lambda spec: _console_visit_hop(spec, "c1", sender, capture, sample, wait, alive, crash_probe, clock), warmup_s=cfg["warmup_s"], wait=wait, fg=fg, vista=lambda: run_vista_perf(perf_request, wait, budget, True))
+    def hop(spec):
+        if native is not None and getattr(native, "TOUR", None) and native.TOUR.fullmatch("tour " + spec["command"]):
+            def send(_b):
+                ok = native.request("tour " + spec["command"]).get("ok") is True
+                return {"status": "SENT"} if ok else {"status": "REFUSED", "reason": "NATIVE_TOUR_REFUSED"}
+            return modops_visits.run_visit(spec, send=send, sample=sample, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock, stable_s=2.0)
+        return _console_visit_hop(spec, "c1", sender, capture, sample, wait, alive, crash_probe, clock)
+    vista_fn = lambda: run_vista_perf(perf_request, wait, budget, True)
+    rows = modops_c1.run_stage(cfg["specs"], hop=hop, warmup_s=cfg["warmup_s"], wait=wait, fg=fg, vista=vista_fn)
     res["c1"] = {"fg": fg, "vistas": rows or []}
     mark("c1_end")
     return True if rows is None else finish("NEW_CRASH_LOG" if crash_probe() else "PROCESS_EXIT", crash=latest_crash()) if (crash_probe() or not alive()) else False
@@ -2911,7 +2920,7 @@ def mo2_running():
     if os.name != "nt": return False
     from modops_stability import _toolhelp_processes
     return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes(strict=True).values())
-def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, menu_only=False, focus_only=0, leave_qa=lambda: None):
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, menu_only=False, focus_only=0, leave_qa=lambda: None, new_game=None, unified=False, auto_repair=False):
     from modops import skyrim_running
     import modops_combat_qa as combat_qa
     evidence, gate_reasons = res["evidence"], []
@@ -3307,7 +3316,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         state["phase"], log_baseline = "actions", action_log_baseline(ctx)
         if baseline_errors := {k: v for k, v in log_baseline.items() if isinstance(v, dict)}: evidence["action_log_baseline_errors"] = baseline_errors
         mark("actions_start")
-        actions = {"status": "SKIPPED", "reason": "C1_MODE", "groups": []} if c1 or tour else run_action_qa(ui_sender, native, capture=ui_cap, health_check=check, process_alive=pid_alive, health_and_process=lambda: (check(current_pids=st.skyrim_pids()), _skyrim_pid_alive(state["pid"], st.skyrim_pids)), window_state=win_hung, logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline), defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
+        actions = {"status": "SKIPPED", "reason": "C1_MODE", "groups": []} if (c1 or tour) and not unified else run_action_qa(ui_sender, native, capture=ui_cap, health_check=check, process_alive=pid_alive, health_and_process=lambda: (check(current_pids=st.skyrim_pids()), _skyrim_pid_alive(state["pid"], st.skyrim_pids)), window_state=win_hung, logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline), defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
         res["actions"] = actions
         mark("actions_end")
         if actions["status"] not in ("PASS", "SKIPPED"): return fail_if_live("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
@@ -3519,7 +3528,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if c1 and res["status"] == "PASS":
             import modops_c1, modops_loggates
             state["phase"] = "c1"
-            if run_c1_stage(res, evidence, cfg=modops_c1.load_config(), fg=modops_loggates.frame_generation_enabled(ctx, state["launched"]), perf_request=perf_request, budget=budget, **stage_common()): return
+            if run_c1_stage(res, evidence, cfg=modops_c1.load_config(), fg=modops_loggates.frame_generation_enabled(ctx, state["launched"]), perf_request=perf_request, budget=budget, native=native if unified else None, **stage_common()): return
             if isinstance(res.get("c1"), dict) and not res["c1"].get("fg") and modops_loggates.frame_generation_enabled(ctx, state["launched"]): res["c1"]["fg"] = True
         if tour and res["status"] in ("PASS", "PASS_UNATTENDED"):
             state["phase"] = "tour"
@@ -3558,6 +3567,36 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         restored = do_restore()
         res["qa_player_restore"], native_restored = restored, True
         if restored["status"] != "VERIFIED": return fail_if_live("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+        if new_game and res["status"] in ("PASS", "PASS_UNATTENDED") and pid_alive():
+            state["phase"] = "main_menu_return"
+            mark("main_menu_return_start")
+            mm = res["main_menu_return"] = return_to_main_menu(
+                ui_sender, native, pid=state["pid"], process_alive=pid_alive,
+                health_check=check, capture=ui_cap)
+            mark("main_menu_return_end")
+            if mm["status"] != "PASS":
+                return fail_if_live("MAIN_MENU_RETURN_" + str(mm.get("reason") or "FAILED"), status="UNVERIFIED")
+            state["phase"] = "new_game"
+            mark("new_game_start")
+            ng_cfg = dict(new_game) if isinstance(new_game, dict) else {}
+            ng = res["new_game_e3"] = run_new_game_stage(
+                ng_cfg.get("spec") or ng_cfg, pid=state["pid"],
+                saves_dir=ng_cfg.get("saves_dir") or __import__("modops_newgame").resolve_saves_dir(ctx),
+                active=ng_cfg.get("active") or (), refs=ng_cfg.get("refs") or {},
+                sender=ng_cfg.get("sender") or ui_sender, native=native,
+                process_alive=pid_alive, health_check=check, capture=ui_cap,
+                read_skse_log=ng_cfg.get("read_skse_log") or (
+                    lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace")),
+                judge=ng_cfg.get("judge"), on_hook=ng_cfg.get("on_hook"))
+            mark("new_game_end")
+            if ng.get("status") != "PASS":
+                return fail_if_live("NEW_GAME_" + str(ng.get("reason") or ng.get("status")), status="UNVERIFIED")
+        if unified or new_game:
+            res["single_launch"] = {
+                "schema": "modops.single-launch.v1", "pid": state["pid"], "launch_count": 1,
+                "relaunches": 0, "in_process_menu_return": bool(res.get("main_menu_return")),
+                "stages": [k for k in ("actions", "combat_qa", "ui_qa", "perf", "save_check", "c1", "visits", "new_game_e3") if k in res],
+            }
         require_desktop_lease("worldqa_complete")
     except DesktopLeaseError as exc: finish("DESKTOP_LEASE_LOST", error=str(exc))
     except DRIVER_ERRORS as exc: finish("QA_DRIVER_UNVERIFIED", error=_err(exc), crash=crash_now())
@@ -3631,7 +3670,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if notices: print("[world] 遊戲畫面出現錯誤訊息：" + " | ".join(notices))
         if notices and res["status"] == "PASS": finish("ERROR_NOTICE_ON_SCREEN", status="UNVERIFIED", error=" | ".join(notices))
         _apply_log_gates(ctx, res, state["launched"], finish)
-def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False, focus_only=0):
+        if unified or auto_repair:
+            rep = dispatch_auto_repairs(ctx, res, tour_receipt=_tour_receipt_for_diag(ctx, tour), apply=bool(auto_repair))
+            res["diagnosis"], res["auto_repair"] = rep["diagnosis"], rep
+def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False, focus_only=0, new_game=None, unified=False, auto_repair=False):
     import modops, modops_audit
     try: cycles, skip_menus = diagnostic_knobs(ctx)
     except ValueError as exc: return dict(_base_result(), reason="QA_DIAGNOSTIC_SETTING_INVALID", stage="setup", error=str(exc))
@@ -3657,7 +3699,9 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
             try:
                 stack.callback(close_empty_terminals, empty_terminals())
                 stack.enter_context(SessionSaves(ctx, res["evidence"]))
-                for name, settings in ini_overrides().items(): stack.enter_context(ProfileIni(profile / name, settings))
+                for name, settings in ini_overrides().items():
+                    if new_game and name == "SkyrimPrefs.ini": settings = {**settings, ("MAIN", "bSaveOnWait"): "1"}
+                    stack.enter_context(ProfileIni(profile / name, settings))
                 res["evidence"]["coc_on_load"] = ensure_qa_mod(ctx)
                 for item in (ProfileFile(profile / "plugins.txt"), ConsoleHistory(Path(ctx.ini) / "SkyrimConsoleHistory.txt")): stack.enter_context(item)
                 stack.enter_context(QaModList(profile / "modlist.txt", [COC_MOD], disable=(LEGACY_COC_MOD,)))
@@ -3670,7 +3714,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                     res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
                     return res
                 observed_history, launch_before_run = {}, time.time()
-                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only, focus_only=focus_only)
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only, focus_only=focus_only, new_game=new_game, unified=unified, auto_repair=auto_repair)
                 if history is not None:
                     cmd = res.get("save_check_history_command") or res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try: res["evidence"]["save_history"] = _restore_qa_history(history, observed_history, game_closed=res["game_closed"], save_command=cmd, run_dir=run_dir)
@@ -3812,3 +3856,290 @@ def world_qa(ctx, **kwargs):
         except OSError:
             if not aborted: raise
     return out
+SESSION_STATES = (
+    "INIT", "BOOTING", "MAIN_MENU", "IN_WORLD", "RETURNING_TO_MENU", "NEW_GAME",
+    "RELOAD_VERIFY", "CLOSING", "DIAGNOSING", "DONE", "CRASHED", "RECOVERED", "FAILED",
+)
+_NG_KEY_MAP = {"enter": "Enter", "escape": "Escape", "space": "Space", "up": "Up", "down": "Down",
+    "left": "Left", "right": "Right", "tab": "Tab", "grave": "Grave"}
+_TRANSITION_MENUS = frozenset(("Loading Menu", "Fader Menu", "RaceSex Menu", "Journal Menu", "MessageBoxMenu", "Console"))
+class _NewGameSenderAdapter:
+    def __init__(self, sender): self._s, self.closes = sender, getattr(sender, "closes", lambda: 0)
+    def send(self, pid, key):
+        return self._s.send(pid, key) if callable(getattr(self._s, "send", None)) else self._s.key(_NG_KEY_MAP.get(key.lower(), key.upper()))
+def _tour_receipt_for_diag(ctx, tour):
+    if not isinstance(tour, dict): return None
+    if isinstance(tour.get("stops"), dict): return tour
+    import modops_tour as mt
+    raw_set = tour.get("settings")
+    return {"stops": tour["rows"] if isinstance(tour.get("rows"), dict) else {},
+        "settings": mt.settings(ctx, raw_set) if isinstance(raw_set, dict) else (raw_set if isinstance(raw_set, list) else []),
+        "endurance": mt.endurance(tour["laps"]) if len(tour.get("laps") or ()) > 1 else (tour.get("endurance") or {})}
+def _is_main_menu_state(reply, frame=None):
+    if isinstance(reply, dict):
+        menus = set(reply.get("open_menus") or ())
+        if reply.get("main_menu_open") is True or "Main Menu" in menus: return True
+        if reply.get("ready") is True or (menus & _TRANSITION_MENUS): return False
+    return frame is not None and menu_stall_visual_proof(frame)["state"] == "MAIN_MENU"
+def return_to_main_menu(sender, native, *, pid, process_alive, health_check, capture=None,
+                        sleep=time.sleep, clock=time.monotonic, timeout_s=30.0):
+    started, steps, method = clock(), [], "none"
+    out = lambda s, r, m=None, **kw: {"status": s, "reason": r, "method": m or method, "pid": pid,
+        "relaunched": False, "elapsed_s": round(max(0.0, clock() - started), 2), "steps": steps, **kw}
+    if not process_alive(): return out("FAIL", "PROCESS_NOT_ALIVE")
+    if health_check(): return out("FAIL", "HEALTH_CHECK_FAILED")
+    req = lambda c, t=2.0: _try_or(lambda: native.request(c, timeout=t), None, (NativeQAError, OSError, ValueError)) if native else None
+    def probe():
+        rep = req("state")
+        frm = _try_or(lambda: capture("main-menu-return"), None, Exception) if capture and not (isinstance(rep, dict) and rep.get("main_menu_open")) else None
+        return rep, frm
+    rep, frm = probe()
+    if _is_main_menu_state(rep, frm): return out("PASS", "ALREADY_AT_MAIN_MENU", "already")
+    if native is not None:
+        req("menus_close")
+        steps.append("menus_close")
+        if getattr(native, "started", False) and isinstance(rep, dict) and rep.get("restored") is False:
+            _try_or(lambda: native.restore(alive=process_alive), None, Exception)
+            steps.append("native_restore")
+    try:
+        if native is not None and "main_menu" in getattr(native, "COMMANDS", ()):
+            method, ans = "native_main_menu", native.request("main_menu", timeout=3.0)
+            steps.append("native:main_menu")
+            if ans.get("ok") is not True: return out("UNVERIFIED", "NATIVE_MAIN_MENU_REFUSED")
+        else:
+            method = "journal_quit_to_main_menu"
+            def tap(k, w):
+                if callable(getattr(sender, "guard", None)): sender.guard()
+                sender.key(k) if callable(getattr(sender, "key", None)) else sender.send(pid, k.lower())
+                steps.append("key:" + k)
+                if w: sleep(w)
+            tap("Escape", 0.6)
+            jst = req("state") or {}
+            if native and jst.get("journal_menu_open") is not True and "Journal Menu" not in (jst.get("open_menus") or ()):
+                if getattr(native, "TOUR", None) and native.TOUR.fullmatch("tour menu Journal Menu"):
+                    req("tour menu Journal Menu")
+                    steps.append("tour:Journal Menu")
+                    sleep(0.6)
+            for k, w in (("Up", 0.3), ("Enter", 0.4), ("Enter", 0.4), ("Enter", 0.5)): tap(k, w)
+    except (ForegroundLost, NativeQAError, OSError, ValueError) as exc:
+        return out("UNVERIFIED", "MENU_RETURN_INPUT_ERROR", error=_err(exc))
+    deadline = clock() + max(0.5, float(timeout_s))
+    while True:
+        if not process_alive(): return out("FAIL", "PROCESS_EXITED_DURING_MENU_RETURN")
+        if health_check(): return out("FAIL", "HEALTH_FAILED_DURING_MENU_RETURN")
+        if _is_main_menu_state(*probe()): return out("PASS", "MAIN_MENU_REACHED")
+        if clock() >= deadline: return out("UNVERIFIED", "MAIN_MENU_RETURN_TIMEOUT")
+        sleep(min(0.25, max(0.0, deadline - clock())))
+def _await_event_or_sleep(seconds, pred, *, sleep, clock, step=0.5):
+    dl = clock() + max(0.0, float(seconds))
+    while clock() < dl:
+        if pred(): return True
+        sleep(min(step, max(0.0, dl - clock())))
+    return bool(pred())
+def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=None,
+                       process_alive=lambda: True, health_check=lambda: False, read_skse_log=lambda: "",
+                       capture=None, judge=None, return_to_menu=None, sleep=time.sleep,
+                       now=time.monotonic, slot=None, on_hook=None):
+    import modops_newgame as ng
+    spec, slot = spec if isinstance(spec, dict) else {}, slot or ng.SAVE_SLOT
+    markers, exact = tuple(spec.get("start_location_markers") or ng.START_MARKERS), tuple((refs or {}).get("start_cells") or ())
+    saves, budget, ng_sender = Path(saves_dir), int(spec.get("timeout_seconds", 900)), _NewGameSenderAdapter(sender)
+    menu_fn = return_to_menu or (lambda: return_to_main_menu(
+        sender, native, pid=pid, process_alive=process_alive, health_check=health_check, capture=capture, sleep=sleep, clock=now))
+    ev = {"status": "UNVERIFIED", "single_launch": True, "pid": pid, "relaunches": 0, "steps": [], "main_menu_transitions": []}
+    ng._unlink_save_pair(saves, slot)
+    before = ng.snapshot_saves(saves)
+    def alive_ok():
+        _must(process_alive(), "PROCESS_EXITED_IN_NEW_GAME", RuntimeError)
+        _must(not health_check(), "HEALTH_FAILED_IN_NEW_GAME", RuntimeError)
+    def nstate():
+        alive_ok()
+        return _try_or(lambda: native.request("state", timeout=1.5), {}, (NativeQAError, OSError, ValueError)) if native else {}
+    race_open = lambda: (r := nstate()) and ("RaceSex Menu" in (r.get("open_menus") or ()) or r.get("race_menu_open") is True)
+    world_ok = lambda: (r := nstate()) and r.get("ready") is True and r.get("menu_blocked") is False
+    try:
+        alive_ok()
+        if callable(on_hook): on_hook("main_menu", pid)
+        for step in ng.resolve_steps({"steps": spec.get("steps") or ng.MENU_STEPS}, saves_dir=saves):
+            alive_ok()
+            if "wait" in step and float(step["wait"]) >= 20.0 and native is not None:
+                _await_event_or_sleep(float(step["wait"]), race_open, sleep=sleep, clock=now)
+            else: ng._exec_steps([step], ng_sender, pid, sleep, on_hook=on_hook)
+        _await_event_or_sleep(float(spec.get("ap_start_wait", 30)), world_ok, sleep=sleep, clock=now)
+        ng.drive_ap(ng_sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
+        ev["steps"].append("ap_driven")
+        first = ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
+            sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
+        ev["landing"], ev["cosave"] = first, ng.cosave_status(saves, slot)
+        if first["status"] != "PASS" or ev["cosave"]["status"] != "PASS":
+            ev.update(status="FAIL" if "FAIL" in (first["status"], ev["cosave"]["status"]) else "UNVERIFIED",
+                reason=first.get("reason") if first["status"] != "PASS" else ev["cosave"].get("reason"))
+        else:
+            stamp, mm = (saves / (slot + ".ess")).stat().st_mtime_ns, menu_fn()
+            ev["main_menu_transitions"].append(mm)
+            if mm.get("status") != "PASS":
+                ev.update(status="FAIL" if mm.get("status") == "FAIL" else "UNVERIFIED",
+                    reason="RELOAD_MENU_RETURN_" + str(mm.get("reason") or "FAILED"))
+            else:
+                alive_ok()
+                if callable(on_hook): on_hook("reload_menu", pid)
+                ng.console_load(ng_sender, pid, slot, sleep=sleep)
+                _await_event_or_sleep(float(spec.get("load_wait", 45)), world_ok, sleep=sleep, clock=now)
+                if callable(on_hook): on_hook("after_load", pid)
+                second = ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
+                    sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
+                ev.update(reload=second, reload_cosave=ng.cosave_status(saves, slot),
+                    autosave=ng.prove_autosave(ng_sender, pid, saves, sleep=sleep, slot=slot),
+                    cosave_log=ng.cosave_log_gate(read_skse_log()))
+                ev["steps"].append("in_process_reload_verified")
+                sts = (second["status"], ev["reload_cosave"]["status"], ev["autosave"]["status"], ev["cosave_log"]["status"])
+                ev["status"] = "FAIL" if "FAIL" in sts else ("UNVERIFIED" if "UNVERIFIED" in sts else "PASS")
+                ev["reason"] = "NEW_GAME_SINGLE_LAUNCH_PASS" if ev["status"] == "PASS" else "NEW_GAME_RELOAD_" + ev["status"]
+    except Exception as exc: ev.update(status="FAIL", reason="NEW_GAME_STAGE_ERROR", error=_err(exc))
+    after = ng.snapshot_saves(saves)
+    untouched, created = ng.owner_saves_untouched(before, after, slot), ng.new_cycle_saves(before, after, slot)
+    ev.update(owner_saves_untouched=untouched, cycle_saves=created)
+    for name in (*created, slot + ".ess"): ng._unlink_save_pair(saves, name.rsplit(".", 1)[0])
+    if not untouched: ev.update(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if ev["status"] == "PASS" else {}))
+    return ev
+def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=None):
+    import modops_autodebug, modops_c1, modops_loggates, modops_tour
+    diag, actions, seen = modops_loggates.classify_live_failures(res, tour_receipt=tour_receipt), [], set()
+    for f in diag["findings"]:
+        key = (f["failure_class"], f["tool"] or "", f["action"], f["culprit"] or "")
+        if key in seen: continue
+        seen.add(key)
+        row = {**f, "executed": False, "outcome": "PLANNED"}
+        if apply:
+            act, tool, culp = f["action"], f["tool"], f["culprit"]
+            if act in ("crash_quarantine", "skse_dll_quarantine") and culp:
+                q = _try_or(lambda c=culp: modops_autodebug.quarantine(ctx, c, modops_autodebug.catalogue_for_quarantine(ctx)),
+                    {"status": "ERROR"}, Exception, lambda exc: {"status": "ERROR", "error": _err(exc)})
+                row.update(executed=q.get("status") == "QUARANTINED", outcome=q.get("status") or "ERROR", detail=q)
+            elif tool:
+                ok = _try_or(lambda t=tool: modops_tour.stale(ctx, t), False, Exception)
+                row.update(executed=bool(ok), outcome="STALE_MARKED" if ok else "QUEUED")
+            elif act == "c1_demote" and callable(c1_apply):
+                fb = _try_or(lambda: modops_c1.demote(ctx.profile_dir, res, c1_apply), None, Exception)
+                row.update(executed=bool(fb), outcome="DEMOTED" if fb else "QUEUED", detail=fb)
+            else: row["outcome"] = "QUEUED"
+        actions.append(row)
+    ap = sum(a["executed"] for a in actions)
+    rf = sum(a["outcome"] in ("REFUSED", "ERROR") for a in actions)
+    return {"schema": "modops.auto-repair.v1",
+        "status": "CLEAN" if not actions else ("PLANNED" if not apply else ("REPAIRED" if ap and not rf else "PARTIAL")),
+        "diagnosis": diag, "actions": actions, "applied_count": ap, "refused_count": rf,
+        "queued_count": sum(a["outcome"] in ("QUEUED", "PLANNED") for a in actions)}
+class SingleLaunchSession:
+    def __init__(self, *, clock=time.monotonic):
+        self.clock, self.started, self.state, self.pid, self.launch_count = clock, clock(), "INIT", None, 0
+        self.observed_pids, self.transitions, self.stages, self.crash_events, self.fallback_used = [], [], {}, [], False
+    def transition(self, to_state, detail=""):
+        _must(to_state in SESSION_STATES, "invalid session state: " + str(to_state), ValueError)
+        self.transitions.append({"from": self.state, "to": to_state, "t": round(max(0.0, self.clock() - self.started), 3), "detail": detail})
+        self.state = to_state
+    def record_launch(self, pid):
+        self.launch_count, self.pid = self.launch_count + 1, pid
+        if pid not in self.observed_pids: self.observed_pids.append(pid)
+    def assert_same_pid(self, pid): _must(self.pid is not None and pid == self.pid, f"PID changed from {self.pid} to {pid} without fallback", RuntimeError)
+    def summary(self):
+        return {"schema": "modops.single-launch.v1", "state": self.state, "pid": self.pid, "launch_count": self.launch_count,
+            "relaunches": max(0, self.launch_count - 1), "observed_pids": list(self.observed_pids), "fallback_used": self.fallback_used,
+            "single_launch_verified": self.launch_count == 1 and len(self.observed_pids) == 1,
+            "stages": dict(self.stages), "transitions": list(self.transitions), "crash_events": list(self.crash_events)}
+def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_stage=None, new_game_stage=None,
+                           return_to_menu=None, close=None, diagnose=None, repair=None,
+                           order="world_first", allow_fallback_relaunch=False, clock=time.monotonic):
+    _must(order in ("world_first", "new_game_first"), "order must be world_first or new_game_first", ValueError)
+    sess, wplan = SingleLaunchSession(clock=clock), [(n, fn) for n, fn in (("world", world_stage), ("c1", c1_stage), ("tour", tour_stage)) if fn]
+    groups = [("in_world", wplan), ("new_game", [("new_game", new_game_stage)])]
+    groups = [(g, it) for g, it in (groups if order == "world_first" else reversed(groups)) if any(fn for _, fn in it)]
+    pid, agg, crashed = None, {"status": "PASS", "reason": "UNIFIED_QA_PASS"}, False
+    crash_why = ("PROCESS_EXITED_DURING_MENU_RETURN", "PROCESS_EXIT", "NEW_CRASH_LOG")
+    is_crash = lambda r: isinstance(r, dict) and (r.get("status") == "CRASH" or r.get("reason") in crash_why)
+    def do_boot(tag="initial"):
+        nonlocal pid
+        sess.transition("BOOTING", tag)
+        b = boot()
+        p = b.get("pid") if isinstance(b, dict) else b
+        if not p or (isinstance(b, dict) and b.get("status") not in (None, "PASS")):
+            sess.stages["boot"] = b if isinstance(b, dict) else {"status": "FAIL", "reason": "BOOT_FAILED"}
+            sess.transition("FAILED", "boot_failed")
+            return None
+        sess.record_launch(p)
+        pid, sess.stages["boot"] = p, (b if isinstance(b, dict) else {"status": "PASS", "pid": p})
+        sess.transition("MAIN_MENU", f"pid={p}")
+        return p
+    def run_group(gname, items, need_menu):
+        nonlocal crashed
+        if need_menu:
+            sess.transition("RETURNING_TO_MENU", gname)
+            mm = return_to_menu(pid) if return_to_menu else {"status": "FAIL", "reason": "NO_MENU_RETURN_HANDLER"}
+            sess.stages["menu_return_" + gname] = mm
+            if mm.get("status") != "PASS":
+                if is_crash(mm):
+                    crashed = True
+                    sess.crash_events.append({"stage": "menu_return_" + gname, "result": mm})
+                    sess.transition("CRASHED", str(mm.get("reason")))
+                else:
+                    agg.update(status="UNVERIFIED", reason="MENU_RETURN_" + str(mm.get("reason") or "FAILED"))
+                    sess.transition("FAILED", str(mm.get("reason")))
+                return False
+            sess.assert_same_pid(mm.get("pid", pid))
+            sess.transition("MAIN_MENU", "in_process_return")
+        sess.transition("IN_WORLD" if gname == "in_world" else "NEW_GAME", gname)
+        for name, fn in items:
+            try: row = fn(pid)
+            except Exception as exc: row = {"status": "CRASH", "reason": type(exc).__name__, "error": _err(exc)}
+            sess.stages[name] = row
+            if isinstance(row, dict) and row.get("pid") is not None: sess.assert_same_pid(row["pid"])
+            if is_crash(row):
+                crashed = True
+                sess.crash_events.append({"stage": name, "result": row})
+                sess.transition("CRASHED", str(row.get("reason")))
+                return False
+            if isinstance(row, dict) and row.get("status") not in (None, "PASS", "SKIPPED") and agg["status"] == "PASS":
+                agg.update(status=row.get("status") or "UNVERIFIED", reason=f"{name.upper()}_{row.get('reason') or 'FAILED'}")
+        return True
+    try:
+        if do_boot() is None: agg.update(status="FAIL", reason="BOOT_FAILED")
+        else:
+            idx = 0
+            while idx < len(groups):
+                gname, items = groups[idx]
+                if run_group(gname, items, idx > 0 and sess.state != "MAIN_MENU"):
+                    idx += 1
+                    continue
+                if crashed and allow_fallback_relaunch and sess.launch_count < 2:
+                    ev_c = sess.crash_events[-1] if sess.crash_events else {}
+                    stg, why_c = str(ev_c.get("stage") or gname), str((ev_c.get("result") or {}).get("reason") or "CRASH")
+                    menu_c = stg.startswith("menu_return_")
+                    if not menu_c: agg.update(status="CRASH", reason=f"{stg.upper()}_{why_c}")
+                    elif agg["status"] == "PASS": agg.update(status="UNVERIFIED", reason="FALLBACK_RECOVERED")
+                    if (nxt := idx if menu_c else idx + 1) < len(groups):
+                        if close: _try_or(lambda: close(pid), None, Exception)
+                        sess.fallback_used, crashed = True, False
+                        sess.transition("RECOVERED", "fallback_after_" + gname)
+                        if do_boot("crash_fallback") is None:
+                            agg.update(status="CRASH", reason="FALLBACK_BOOT_FAILED")
+                            break
+                        idx = nxt
+                        continue
+                if crashed: agg.update(status="CRASH", reason=str((sess.crash_events[-1]["result"] or {}).get("reason") or "CRASH"))
+                break
+    finally:
+        if pid is not None and close is not None:
+            sess.transition("CLOSING", f"pid={pid}")
+            sess.stages["close"] = _try_or(lambda: close(pid), {"status": "ERROR"}, Exception, lambda exc: {"status": "ERROR", "error": _err(exc)})
+        sess.transition("DIAGNOSING", "post_session")
+        merged = {**agg, "stages": sess.stages, "single_launch": sess.summary()}
+        for k in ("log_gates", "crash", "crash_diagnosis", "triage", "dlls", "probable_mod",
+                  "blocking_defects", "screenshots", "ui_qa", "combat_vision", "perf", "focus_qa"):
+            for st_r in sess.stages.values():
+                if isinstance(st_r, dict) and k in st_r and k not in merged: merged[k] = st_r[k]
+        trec = _tour_receipt_for_diag(ctx, sess.stages.get("tour"))
+        if diagnose: merged["diagnosis"] = diagnose(merged)
+        merged["auto_repair"] = repair(ctx, merged, trec) if repair else dispatch_auto_repairs(ctx, merged, tour_receipt=trec, apply=False)
+        merged.setdefault("diagnosis", merged["auto_repair"]["diagnosis"])
+        sess.transition("CRASHED" if (crashed or agg["status"] == "CRASH") else ("FAILED" if agg["status"] == "FAIL" else "DONE"), agg["reason"])
+    return {**merged, "single_launch": sess.summary()}

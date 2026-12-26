@@ -158,11 +158,15 @@ def _written_pairs(text: bytes):
     try: parser = _ini_parser(text)
     except configparser.Error as exc: raise MCMPresetError(f"unreadable MCM settings file: {exc}") from exc
     return {s: dict(parser.items(s, raw=True)) for s in parser.sections()}
+def _ci_pairs(d):
+    return {s.casefold(): {k.casefold(): v for k, v in ks.items()} for s, ks in (d or {}).items() if isinstance(ks, dict)}
 def _merge_owner_edits(applied, current, before):
-    before, now, pairs, baseline, kept = before if isinstance(before, dict) else None, _written_pairs(current) if current is not None else {}, [], {}, []
+    now_ci, bef_ci = _ci_pairs(_written_pairs(current) if current is not None else {}), _ci_pairs(before) if isinstance(before, dict) else None
+    pairs, baseline, kept = [], {}, []
     for sec, key, val in applied:
-        seen, was = now.get(sec, {}).get(key), None if before is None else before.get(sec, {}).get(key)
-        if use_seen := was is not None and seen is not None and seen != was: kept.append(f"{sec}.{key}")
+        sc, kc = sec.casefold(), key.casefold()
+        seen, was = now_ci.get(sc, {}).get(kc), None if bef_ci is None else bef_ci.get(sc, {}).get(kc)
+        if use_seen := was is not None and seen is not None and not _same_value(was, seen): kept.append(f"{sec}.{key}")
         pairs.append((sec, key, seen if use_seen else val))
         baseline.setdefault(sec, {})[key] = was if use_seen else val
     return pairs, baseline, kept
@@ -237,19 +241,20 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
                     record(pid, rel, entry, applied, written, overwrite_adoption=entry["overwrite_adoption"])
                     print(f"[mcm] adopted overwrite {entry['provider_path']} into {MOD_NAME}")
             continue
-        target = folder / rel
+        target, expected = folder / rel, applied
         current, prior = target.read_bytes() if target.is_file() else None, _prior(previous, pid)
         if current is not None and prior.get("preset_sha256") == entry["preset_sha256"]:
             if (existing_values := _try(lambda: _written_pairs(current), None, MCMPresetError)) is not None and any(k not in existing_values.get(s, {}) for s, k, _ in applied):
                 merged, baseline, kept = _merge_owner_edits(applied, current, prior.get("written"))
                 pairs, _, extras = _adopt_pairs(merged, existing_values, {})
-                entry["owner_kept"], entry["file"], writes[rel] = list(dict.fromkeys(kept + extras)), wrote, _ini_text(pairs)
+                entry["owner_kept"], entry["file"], writes[rel], expected = list(dict.fromkeys(kept + extras)), wrote, _ini_text(pairs), merged
             else: entry["file"], baseline = "kept", prior.get("written")
         else:
             pairs, baseline, entry["owner_kept"] = _merge_owner_edits(applied, current, prior.get("written"))
+            expected = pairs
             if current == (data := _ini_text(pairs)): entry["file"] = "unchanged"
             else: entry["file"], writes[rel] = wrote, data
-        record(pid, rel, entry, applied, baseline)
+        record(pid, rel, entry, expected, baseline)
     stale = report["removed"] = [r for r in (previous.get("files") if isinstance(previous.get("files"), list) else []) if isinstance(r, str) and r.startswith("MCM/Settings/") and r not in report["files"] and (folder / r).is_file()]
     receipt_bytes = _json_bytes({"schema": SCHEMA, "mod": MOD_NAME, "presets": receipt_presets, "files": sorted(report["files"])}, sort_keys=True)
     if (receipt_path.read_bytes() if receipt_path.is_file() else None) != receipt_bytes: report["receipt"] = wrote
@@ -265,8 +270,9 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             if provider is None or provider.casefold() != mine: entry["outcome"], entry["reason"] = "FAILED", f"effective {rel} provider is {provider or 'missing'}, not {MOD_NAME}"
             else:
                 try:
-                    actual = _written_pairs(effective_path.read_bytes())
-                    diffs = [f"{s}.{k}: expected {v!r}, got {got!r}" for s, k, v in expected_pairs[pid] if (got := actual.get(s, {}).get(k)) != v]
+                    idx = _ci_pairs(_written_pairs(effective_path.read_bytes()))
+                    diffs = [f"{s}.{k}: expected {v!r}, got {got!r}" for s, k, v in expected_pairs[pid]
+                             if (got := idx.get(s.casefold(), {}).get(k.casefold())) is None or not _same_value(v, got)]
                 except (OSError, MCMPresetError) as exc: diffs = [f"effective file unreadable: {exc}"]
                 if diffs: entry["outcome"], entry["reason"] = "FAILED", "; ".join(diffs) + (f"; value may have been changed in game in {effective_path}; remove the edited preset line to re-apply it" if entry.get("file") == "kept" else "")
                 else: entry["effective_verified"] = True
@@ -333,7 +339,7 @@ def verify_applied(ctx, presets=None):
         except (OSError, MCMPresetError) as exc:
             differ(f": {path} unreadable: {exc}")
             continue
-        index = {s.casefold(): {k.casefold(): v for k, v in keys.items()} for s, keys in actual.items()}
+        index = _ci_pairs(actual)
         for s, k, v in applied:
             if (seen := index.get(s.casefold(), {}).get(k.casefold())) is None: differ(f" {s}.{k}: missing key in {provider} {path}")
             elif not _same_value(v, seen): differ(f" {s}.{k}: expected {v!r}, got {seen!r} in {provider} {path}")

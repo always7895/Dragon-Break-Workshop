@@ -537,6 +537,34 @@
       "subrecord": "FULL",
       "text": "???",
       "reason": "The author's own name of a place the player is not meant to know; it holds no words."
+    },
+    {
+      "formid": "arnima.esm:04D2FB",
+      "record": "NPC_",
+      "subrecord": "FULL",
+      "text": "????????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "unslaad.esm:093257",
+      "record": "DOOR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "unslaad.esm:1FE368",
+      "record": "DOOR",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "unslaad.esm:376B99",
+      "record": "QUST",
+      "subrecord": "NNAM",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
     }
   ]
 }

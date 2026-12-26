@@ -84,16 +84,30 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
     if (w := _attr(sc, "winners").get(rel.casefold())) is not None: return w[1].read_bytes()
     if (hit := _loose(sc, rel)) is not None: return hit.read_bytes()
     ctx, cache = sc.ctx, ({} if cache is None else cache)
-    data_dir = ctx.game / "Data" if include_game_bsa and getattr(ctx, "game", None) else None
-    for folder in [ctx.mo2 / "mods" / m for m in reversed(sc.enabled)] + ([data_dir] if data_dir else []):
-        for bsa in [folder / "Skyrim - Interface.bsa"] if folder == data_dir else (sorted(folder.glob("*.bsa")) if folder.is_dir() else ()):
-            if not bsa.is_file(): continue
-            if (inv := cache.get(bsa)) is None:
-                try: inv = cache[bsa] = {r["name"].casefold(): r for r in tr._archives.bsa_inventory(bsa)}
-                except _READ_ERRORS: inv = cache[bsa] = {}
-            if (ent := inv.get(rel.casefold())) is not None:
-                size, flags = ent["length"], ent["flags"]
-                with bsa.open("rb") as h: return tr._archives._member(h, ent["offset"], size & 0x3fffffff, bsa.stat().st_size, bool(flags & 4) ^ bool(size & 0x40000000), bsa=True, embedded=bool(flags & 0x100), version=ent["version"])
+    loaded = _attr(sc, "runtime").get("loaded_archives")
+    if loaded:
+        bsas = [Path(a["path"]) for a in reversed(loaded) if isinstance(a, dict) and a.get("path") and (include_game_bsa or a.get("mod") != tr.GAME_LABEL)]
+    else:
+        data_dir = ctx.game / "Data" if include_game_bsa and getattr(ctx, "game", None) else None
+        seen, bsas = set(), []
+        for folder in [ctx.mo2 / "mods" / m for m in reversed(sc.enabled)] + ([data_dir] if data_dir else []):
+            for bsa in [folder / "Skyrim - Interface.bsa"] if folder == data_dir else (sorted(folder.glob("*.bsa")) if folder.is_dir() else ()):
+                if bsa.is_file() and (bk := bsa.name.casefold()) not in seen:
+                    seen.add(bk)
+                    bsas.append(bsa)
+    for bsa in bsas:
+        if not bsa.is_file(): continue
+        if (inv := cache.get(bsa)) is None:
+            try: inv = cache[bsa] = {r["name"].casefold(): r for r in tr._archives.bsa_inventory(bsa)}
+            except _READ_ERRORS: inv = cache[bsa] = {}
+        if (ent := inv.get(rel.casefold())) is not None:
+            size, flags = ent["length"], ent["flags"]
+            comp = bool(flags & 4) ^ bool(size & 0x40000000)
+            with bsa.open("rb") as h:
+                return tr._archives._member(
+                    h, ent["offset"], size & 0x3fffffff, bsa.stat().st_size,
+                    comp, bsa=True, embedded=bool(flags & 0x100), version=ent["version"],
+                )
     return None
 def extract_profile_font_glyphs(sc):
     if getattr(sc, "ctx", None) is None: return None

@@ -22,8 +22,8 @@ SKIPPED_RE = re.compile(r"^(?:OK|FAILED)\b[^\n]*\bskipped=(\d+)", re.M)
 DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 120 * 1024
 SHARD_SIZE = 8
-SHARD_MAX_CHUNKS = 8
-BATCH_GROUPS = 20
+SHARD_MAX_CHUNKS = 5
+BATCH_GROUPS = 32
 SERIAL_MODULES = frozenset()
 UNSHARDABLE_MODULES = frozenset((
     "test_smoke_models", "test_p8_v1_vision_route", "test_smoke_xedit_go",
@@ -162,7 +162,8 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
             (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
     if not shardable:
         return [[module_name]]
-    shard_lim = max(2, (len(shardable) + SHARD_MAX_CHUNKS - 1) // SHARD_MAX_CHUNKS) if module_name in SHARD_HEAVY else SHARD_SIZE
+    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 5000))
+    shard_lim = max(2, (len(shardable) + chunks - 1) // chunks) if module_name in SHARD_HEAVY else SHARD_SIZE
     if len(shardable) <= shard_lim:
         return [[module_name]]
     targets = [shardable[i:i + shard_lim] for i in range(0, len(shardable), shard_lim)]
@@ -207,11 +208,13 @@ def changed_modules(tests_dir: Path, base: str = "HEAD"):
         srcs = {**{p.stem: (p, True) for p in (root / "tools").glob("*.py")}, **{p.stem: (p, False) for p in tests_dir.glob("*.py")}}
         deps = {name: _local_refs(p, set(srcs), top) for name, (p, top) in srcs.items()}
         dirty = {Path(f).stem for f in files if f.endswith(".py")}
-        for cfg in (Path(f).name for f in files if f.endswith(".json")):
-            users = {name for name, (p, _) in srcs.items() if cfg in p.read_text(encoding="utf-8-sig")}
-            if not users:
-                return None, f"config/{cfg} has no direct reader: full suite"
-            dirty |= users
+        if cfgs := [Path(f).name for f in files if f.endswith(".json")]:
+            texts = {name: p.read_text(encoding="utf-8-sig") for name, (p, _) in srcs.items()}
+            for cfg in cfgs:
+                users = {name for name, txt in texts.items() if cfg in txt}
+                if not users:
+                    return None, f"config/{cfg} has no direct reader: full suite"
+                dirty |= users
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError, SyntaxError) as exc:
         return None, f"impact scan against {base} failed ({type(exc).__name__}): full suite"
     while grown := {name for name, d in deps.items() if name not in dirty and d & dirty}:
@@ -258,6 +261,22 @@ def _run_target(args):
         shutil.rmtree(sub, ignore_errors=True)
 
 
+def _prewarm_bytecode(tests_dir: Path, workers: int, pycache_dir: str, env: dict[str, str]):
+    stamp = Path(pycache_dir) / ".stamp"
+    st = [(p.stat().st_mtime_ns, p.stat().st_size) for r in (tests_dir.parent / "tools", tests_dir) for p in r.glob("*.py")]
+    want = f"{sys.version_info[:3]}:{len(st)}:{max((m for m, _ in st), default=0)}:{sum(s for _, s in st)}"
+    if stamp.is_file() and stamp.read_text(encoding="utf-8", errors="ignore") == want:
+        return subprocess.CompletedProcess([], 0, "", "")
+    res = subprocess.run([sys.executable, "-m", "compileall", "-q", "-j", str(workers), str(tests_dir.parent / "tools"), str(tests_dir)],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", check=False)
+    if res.returncode == 0:
+        try:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(want, encoding="utf-8")
+        except OSError: pass
+    return res
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run tests/test_*.py in parallel.")
     default_workers = min(16, os.cpu_count() or 8)
@@ -292,24 +311,13 @@ def main(argv=None):
     t0 = time.monotonic()
     results = []
     wait_w = min(4, max(1, ns.workers // 2)) if ns.workers > 1 else 0  # --workers 1 stays one lane
-    pool = ThreadPoolExecutor(max_workers=max(1, min(ns.workers, (os.cpu_count() or ns.workers) - wait_w)) if wait_w else 1)  # CPU lanes plus the wait lane never exceed the CPU count
+    pool_w = max(1, min(ns.workers, (os.cpu_count() or ns.workers) - wait_w)) if wait_w else 1
+    pool = ThreadPoolExecutor(max_workers=pool_w)  # CPU lanes plus the wait lane never exceed the CPU count
     wait_pool = ThreadPoolExecutor(max_workers=wait_w) if wait_w else pool
     try:
-        tasks = []
-        batchable = []
+        tasks, batchable = [], []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]
-        # -j bounded by --workers: compileall's own process pool never outgrows the run
-        prewarm = pool.submit(
-            subprocess.run,
-            [sys.executable, "-m", "compileall", "-q", "-j", str(ns.workers), str(tests_dir.parent / "tools"), str(tests_dir)],
-            env=prewarm_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        prewarm = pool.submit(_prewarm_bytecode, tests_dir, ns.workers, pycache_dir, prewarm_env)
         for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
             cost = BATCH_WEIGHT_OVERRIDES.get(mod, max(250, (tests_dir / f"{mod}.py").stat().st_size // 12))
             if len(shards) == 1 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND:
@@ -317,10 +325,8 @@ def main(argv=None):
                 continue
             for idx, targets in enumerate(shards):
                 label = f"{mod}#{idx}" if len(shards) > 1 else mod
-                # True LPT scheduling: order every task by estimated duration descending (no tier inversion).
                 est = (cost // len(shards) + 600) if len(shards) > 1 else cost
-                weight = (60_000_000 + est) if mod in WAIT_BOUND else est
-                tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout, pycache_dir)))
+                tasks.append((est, mod in WAIT_BOUND, (str(tests_dir), label, targets, run_temp, ns.timeout, pycache_dir)))
         warm = prewarm.result()
         found = pool.submit(_discovered, tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
         if warm.returncode:
@@ -333,12 +339,18 @@ def main(argv=None):
                 b[1].append(mod)
             for idx, (b_wt, mods_grp) in enumerate(buckets):
                 if mods_grp:
-                    tasks.append((b_wt + 600, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
-        tasks.sort(key=lambda item: (-item[0], item[1][1]))
+                    tasks.append((b_wt + 600, False, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
+        tasks.sort(key=lambda item: (not item[1], -item[0], item[2][1]))
         for mod in modules:
             if mod in SERIAL_MODULES:
                 results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout, pycache_dir)))
-        futs = [(wait_pool if task[1].split("#")[0] in WAIT_BOUND else pool).submit(_run_target, task) for _, task in tasks]
+        # Wait-bound modules always go to wait_pool first; remaining LPT tasks balance across both pools so wait_pool never idles.
+        futs, p_load, w_load = [], 0.0, 0.0
+        for est, is_wait, task in tasks:
+            use_wait = bool(wait_w) and (is_wait or w_load < p_load)
+            if use_wait: w_load += est / wait_w
+            else: p_load += est / pool_w
+            futs.append((wait_pool if use_wait else pool).submit(_run_target, task))
         for fut in as_completed(futs):
             results.append(fut.result())
         found = found.result()

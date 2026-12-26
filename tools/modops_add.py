@@ -17,7 +17,12 @@ GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/
 CONTENT_EXTENSIONS = (".esp", ".esm", ".esl", ".dll", ".bsa")
 CONTENT_NAMES = ("ModuleConfig.xml", "moduleconfig.xml", "MODULECONFIG.XML")
 BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
-ENTRY_FIELDS = frozenset(("name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light", "category", "requires", "patch_for", "cht", "runtime_evidence", "why", "sources", "archive", "tier", "repo", "tag", "sha256", "url", "size_bytes", "exclude_files", "runtime_incompatible_dlls", "new_game"))
+ENTRY_FIELDS = frozenset((
+    "name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light",
+    "category", "requires", "patch_for", "after", "overwrites", "cht", "runtime_evidence", "why",
+    "sources", "archive", "tier", "repo", "tag", "sha256", "url", "size_bytes", "exclude_files",
+    "runtime_incompatible_dlls", "new_game",
+))
 def _error(message): return __import__("modops").ModopsError(message)
 def _unsupported(reason): return {"verdict": "UNSUPPORTED_SOURCE", "reason": reason}
 def _table(rules, key, empty): return rules.get(key, empty) if isinstance(rules, dict) else empty
@@ -205,7 +210,9 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         idx = (info.get("contents_by_file") or {}).get(chosen["fileId"], info.get("contents"))
         if idx is None and nexus is nexus_metadata: idx = nexus_file_contents(modid, chosen["fileId"])
         manifest = manifest_paths(idx)
-        result.update(manifest=manifest, entry={**_row_from_source(parsed, info, chosen, manifest), "tier": target_size})
+        entry = {**_row_from_source(parsed, info, chosen, manifest), "tier": target_size}
+        __import__("modops_sources").auto_wire_edges(entry, entries, paths=idx, manifest=manifest, wire_requires=False)
+        result.update(manifest=manifest, entry=entry)
         if chosen.get("light_flag") is True: result["entry"]["light"] = True
         if not info.get("metadata_complete", False): _reason(result, "mod name, author or metadata not fully verified", "REVIEW")
         if info.get("requirements_unverified"): _reason(result, "requirements metadata unavailable; cannot prove masters", "REVIEW")
@@ -273,7 +280,9 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         result["files"] = [{"name": f.get("name"), "digest": f.get("digest")} for f in files]
         if len(files) != 1: return _reason(result, "GitHub release needs one unambiguous archive", "NEEDS_CHOICE")
         chosen, manifest = files[0], manifest_paths(info.get("contents"))
-        result.update(manifest=manifest, entry={**_row_from_source(parsed, info, chosen, manifest), "tier": target_size})
+        entry = {**_row_from_source(parsed, info, chosen, manifest), "tier": target_size}
+        __import__("modops_sources").auto_wire_edges(entry, entries, paths=info.get("contents"), manifest=manifest, wire_requires=False)
+        result.update(manifest=manifest, entry=entry)
         if not result["entry"].get("sha256"): _reason(result, "publisher SHA256 missing; cannot be added until the release publishes a SHA256", "REVIEW")
         if not manifest["known"]: _reason(result, "archive contents unverified", "REVIEW")
         if manifest["dlls"]: _check_dll_runtime(result, " ".join(str(chosen.get(k) or "") for k in ("name", "version")) + " " + str(info.get("version") or ""), is_github=True)

@@ -314,7 +314,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
 def merge_e4(gates, e4):
     gates["e4"] = e4
-    failed = [n for n, r in sorted(e4.items()) if r.get("status") == "FAIL"]
+    failed = [n for n, r in sorted(e4.items()) if r.get("status") == "FAIL" or (n == "trp" and r.get("status") == "UNVERIFIED" and r.get("blocking"))]
     gates["e4_unverified"] = [n for n, r in sorted(e4.items()) if r.get("status") == "UNVERIFIED"]
     if failed:
         blockers = gates.setdefault("blockers", [])
@@ -449,3 +449,127 @@ def _ess_header(path):
     ws = lambda: h.take(h.number("<H")).decode("utf-8", "replace")
     version, number, player, level, location = h.number("<I"), h.number("<I"), ws(), h.number("<I"), ws()
     return {"header_size": hsz, "version": version, "save_number": number, "player": player, "level": level, "location": location}
+_HINT_ROUTES = {
+    "SHADER_UPSCALER": ("render_display_config", None, "display_tune"),
+    "ANIMATION_BEHAVIOR": ("animation_spell_papyrus", "pandora", "tool_rebuild"),
+    "SPELL_MAGIC_EFFECT": ("animation_spell_papyrus", "conflict_patch", "tool_rebuild"),
+    "PAPYRUS_VM_SCRIPT": ("animation_spell_papyrus", "conflict_patch", "papyrus_script_triage"),
+    "MESH_NIF": ("texture_pbr_error", "pgpatcher", "texture_qa"),
+    "TEXTURE_DDS": ("texture_pbr_error", "pgpatcher", "texture_qa"),
+    "NAVMESH_PATHING": ("tour_visual_defect", "conflict_patch", "tool_rebuild"),
+}
+_TOUR_DEFECT_CLASS = {
+    "missing_or_purple": ("texture_pbr_error", "pgpatcher", "texture_qa"),
+    "missing_file": ("texture_pbr_error", "pgpatcher", "texture_qa"),
+    "english_text": ("cht_glyph_leak", "cht_fill", "cht_fill"),
+    "wrong_animation": ("animation_spell_papyrus", "pandora", "tool_rebuild"),
+    "side_saddle": ("animation_spell_papyrus", "pandora", "tool_rebuild"),
+    "ground_hole": ("tour_visual_defect", "conflict_patch", "tool_rebuild"),
+    "floating_or_buried": ("tour_visual_defect", "conflict_patch", "tool_rebuild"),
+    "bad_light": ("tour_visual_defect", "conflict_patch", "tool_rebuild"),
+    "lod_seam": ("tour_visual_defect", "dyndolod", "tool_rebuild"),
+    "clipping": ("tour_visual_defect", "bodyslide", "tool_rebuild"),
+    "black_face": ("tour_visual_defect", "face_forward", "tool_rebuild"),
+    "ui_overlap": ("mcm_ini_drift", None, "hud_layout"),
+    "error_notice": ("tour_visual_defect", None, "notice_triage"),
+    "slow": ("render_display_config", None, "c1_demote"),
+    "crash": ("crash_attribution", None, "crash_quarantine"),
+}
+_DEFECT_ROUTES = {
+    "RENDER_ARTIFACT": ("texture_pbr_error", "pgpatcher", "texture_qa"),
+    "ENGLISH_LEAK": ("cht_glyph_leak", "cht_fill", "cht_fill"),
+    "TOFU_GLYPH": ("cht_glyph_leak", None, "fonts"),
+    "HUD_OVERLAP": ("mcm_ini_drift", None, "hud_layout"),
+    "NOTIFICATION_SPAM": ("mcm_ini_drift", None, "mod_settings"),
+    "CHARACTER_NECK_SEAM_OR_GREY_FACE": ("tour_visual_defect", "face_forward", "tool_rebuild"),
+    "HAIR_FLOATING_EXPLODED": ("tour_visual_defect", "face_forward", "tool_rebuild"),
+}
+_PBR_RX = re.compile(r"(?i)\b(?:pbr|parallax|complex\s*material|true\s*pbr|purple|missing\s*texture)\b")
+def classify_live_failures(res, *, tour_receipt=None):
+    res = res if isinstance(res, dict) else {}
+    gates = res.get("log_gates") or {}
+    e4, tour, findings, seen = gates.get("e4") or {}, tour_receipt or {}, [], set()
+    def add(fc, sev, why, culprit=None, tool=None, act="inspect", ev=()):
+        k = (fc, str(why), culprit or "", tool or "", act)
+        if k not in seen:
+            seen.add(k)
+            findings.append({"failure_class": fc, "severity": sev, "reason": str(why), "culprit": culprit,
+                "tool": tool, "action": act, "evidence": [str(x)[:240] for x in list(ev)[:8]]})
+    if dlls := list(res.get("dlls") or ()):
+        add("skse_dll_failure", "blocking", "DLL_DIALOG", res.get("probable_mod"), None, "skse_dll_quarantine", dlls)
+    for k, dft in (("skse_cosave", "SKSE_PLUGIN_REJECTED"), ("engine_fixes_preload", "D3DX9_PRELOAD_FAILED")):
+        if (g := e4.get(k) or {}).get("status") == "FAIL":
+            add("skse_dll_failure", "blocking", g.get("reason") or dft, act="skse_scan", ev=g.get("evidence") or ())
+    if (g := e4.get("skse_inactive") or {}).get("status") == "REPORTED":
+        add("skse_dll_failure", "warning", "SKSE_PLUGIN_INACTIVE", act="skse_scan", ev=[r.get("line") for r in (g.get("inactive") or ())[:4]])
+    if rej := ((res.get("evidence") or {}).get("coc_on_load") or {}).get("rejected_lines") or ():
+        add("skse_dll_failure", "blocking", "COC_PLUGIN_REJECTED", act="skse_scan", ev=rej)
+    cmap, dx = (res.get("crash") or {}).get("mapping") or {}, res.get("crash_diagnosis") or {}
+    culp = next((m for m in (res.get("frozen_mod"), cmap.get("probable_mod"),
+        (res.get("triage") or {}).get("probable_mod"), res.get("probable_mod")) if m and m != "unknown"), None)
+    if res.get("status") == "CRASH" or dx.get("status") == "DIAGNOSED":
+        add("crash_attribution", "blocking", res.get("reason") or dx.get("exception") or "CRASH", culp, None,
+            "crash_quarantine" if culp else "crash_triage", [x for x in (cmap.get("via"), dx.get("module"), *(dx.get("top_frames") or ())[:3]) if x])
+        for h in dx.get("hints") or ():
+            if r := _HINT_ROUTES.get(h.get("code")): add(r[0], "warning", "CRASH_HINT_" + h["code"], culp, r[1], r[2], [h.get("hint") or ""])
+    for d in res.get("blocking_defects") or ():
+        if r := _DEFECT_ROUTES.get(d.get("code")): add(r[0], "blocking", d["code"], None, r[1], r[2], d.get("captures") or ())
+    shots = res.get("screenshots") or ()
+    if purp := [s.get("label") or s.get("path") for s in shots if ((s.get("image") or {}).get("purple_share") or 0) > 0.01]:
+        add("texture_pbr_error", "blocking", "PURPLE_TEXTURE_SHARE", None, "pgpatcher", "texture_qa", purp)
+    cs = e4.get("community_shaders") or {}
+    if cs.get("status") == "FAIL":
+        ev = cs.get("evidence") or ()
+        add("render_display_config", "blocking", cs.get("reason") or "CS_INIT_OR_COMPILE_ERROR", act="display_tune", ev=ev)
+        if any(_PBR_RX.search(str(ln)) for ln in ev): add("texture_pbr_error", "blocking", "PBR_SHADER_ERROR", None, "pgpatcher", "texture_qa", ev)
+    if (cht := e4.get("cs_cht") or {}).get("status") in ("FAIL", "UNVERIFIED") and cht.get("reason") not in ("CS_EN_MODE", "CS_CHT_LOG_MISSING"):
+        ev = cht.get("evidence") or ()
+        add("cht_glyph_leak", "blocking" if cht["status"] == "FAIL" else "warning", cht.get("reason") or "CS_CHT_ERROR",
+            None, "cht_fill", "fonts" if "atlas" in str(ev) else "cht_fill", ev)
+    for chk in (res.get("ui_qa") or {}).get("checks") or ():
+        if chk.get("status") != "FAIL": continue
+        nm = str(chk.get("name") or "")
+        if chk.get("reason") == "LANGUAGE_FAIL" or ((chk.get("verdict") or {}).get("parts") or {}).get("language", {}).get("status") == "FAIL":
+            add("cht_glyph_leak", "blocking", f"UI_CHT_{nm.upper()}", None, "cht_fill", "cht_fill", [chk.get("screenshot") or nm])
+        if nm.startswith("mcm"): add("mcm_ini_drift", "blocking", f"MCM_CHECK_{nm.upper()}", act="mcm_ini_sync", ev=[chk.get("reason") or nm])
+    for row in (ts if isinstance(ts := tour.get("settings"), (list, tuple)) else ()):
+        if isinstance(row, (list, tuple)) and len(row) >= 3 and row[1] not in (None, row[2]):
+            add("mcm_ini_drift", "warning", f"INI_DRIFT_{row[0]}", act="mcm_ini_sync", ev=[f"{row[0]}: want={row[1]} got={row[2]}"])
+    for k in ("oar", "bdi", "pandora"):
+        if (g := gates.get(k) or {}).get("status") in ("FAIL", "UNVERIFIED") and g.get("blocking"):
+            add("animation_spell_papyrus", "blocking", g.get("reason") or k.upper(), None, "pandora", "tool_rebuild",
+                g.get("error_lines") or g.get("blocking_lines") or g.get("regressions") or ())
+    if (g := gates.get("tdm") or {}).get("status") == "REPORTED":
+        add("animation_spell_papyrus", "warning", "TDM_API_ERRORS", None, "pandora", "tool_rebuild", g.get("api_errors") or ())
+    if (pap := e4.get("papyrus") or {}).get("status") == "FAIL":
+        add("animation_spell_papyrus", "blocking", pap.get("reason") or "PAPYRUS_STACK_DUMP",
+            None, "conflict_patch", "papyrus_script_triage", pap.get("evidence") or ())
+    if ub := pap.get("unbound_scripts") or ():
+        add("animation_spell_papyrus", "warning", "PAPYRUS_UNBOUND_SCRIPTS", None, "conflict_patch", "papyrus_script_triage", ub)
+    if dead := (gates.get("rule_triage") or {}).get("dead_inis") or ():
+        add("animation_spell_papyrus", "warning", "DEAD_SPID_RULE_INI", act="spid_rule_hide", ev=dead)
+    for k, v in (res.get("combat_vision") or {}).items():
+        if k.startswith("tpose-") and isinstance(v, dict) and v.get("status") == "FAIL":
+            add("animation_spell_papyrus", "blocking", f"COMBAT_{k.upper()}", None, "pandora", "tool_rebuild", [v.get("reason") or k])
+    if (trp := e4.get("trp") or {}).get("status") in ("FAIL", "UNVERIFIED") and trp.get("blocking"):
+        add("render_display_config", "blocking", trp.get("reason") or "TRP_ERROR", act="trp_reconfigure", ev=trp.get("evidence") or ())
+    perf = res.get("perf") or {}
+    if perf.get("status") == "FAIL" or str(res.get("reason") or "").startswith(("PERF_P1_LOW_FPS_BELOW", "PERF_MEDIAN_FPS_BELOW")):
+        add("render_display_config", "blocking", perf.get("reason") or res.get("reason") or "PERF_FLOOR_FAIL",
+            act="c1_demote", ev=[str(perf.get("frame_time") or "")])
+    if (fq := res.get("focus_qa") or {}).get("status") == "FAIL":
+        add("render_display_config", "blocking", fq.get("reason") or "FOCUS_LOSS_FREEZES_THE_GAME", act="display_tune", ev=[fq.get("error") or ""])
+    if vfw := sorted({w for s in shots for w in (((s.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ())}):
+        add("render_display_config", "warning", "VISUAL_FIDELITY_DRIFT", act="display_tune", ev=vfw)
+    smap = s if isinstance(s := tour.get("stops"), dict) else (r if isinstance(r := tour.get("rows"), dict) else {})
+    for sid, row in smap.items():
+        if not isinstance(row, dict) or row.get("status") not in ("DEFECT", "REPAIRING", "CRASH"): continue
+        for df in row.get("defects") or ():
+            fc, tn, act = _TOUR_DEFECT_CLASS.get(df, ("tour_visual_defect", None, "inspect"))
+            mods = (row.get("mods") or {}).get(df) or ()
+            sev = "blocking" if row["status"] in ("DEFECT", "CRASH") else "warning"
+            add(fc, sev, f"TOUR_{df.upper()}", mods[0] if mods else None, tn, act, [f"{sid}: {df}"])
+    if (end := tour.get("endurance") or {}).get("status") == "FAIL":
+        add("tour_visual_defect", "blocking", "TOUR_ENDURANCE_FAIL", act="endurance_triage", ev=end.get("bad") or ())
+    return {"schema": "modops.live-diagnosis.v1", "status": "DEFECTS_FOUND" if findings else "CLEAN",
+        "failure_classes": sorted({f["failure_class"] for f in findings}), "findings": findings}
