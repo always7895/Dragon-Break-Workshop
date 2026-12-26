@@ -1,4 +1,5 @@
 """LOD output status and the post-LOD gates (F5)."""
+import contextlib, re
 from pathlib import Path
 from modops_shared import active_plugins_list, read_json_or
 from modops_tool_engine import PLUGIN_SUFFIXES
@@ -6,12 +7,57 @@ LOD_ESM, LOD_ESP, OCCLUSION = "dyndolod.esm", "dyndolod.esp", "occlusion.esp"
 LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
 LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward", "modops - classic mcm globals")
 GATES_FILE, GATES_SCHEMA = "modops-lod-gates.json", "modops.lod-gates.v1"
+_UNDERSIDE_TEX_RE = re.compile(rb"(?i)textures[\\/]terrain[\\/][^\x00\r\n]{1,180}\.32\.-?\d+\.-?\d+\.dds")
 def _os_or(fn, default):
     try: return fn()
     except OSError: return default
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
 def _read_json(path): return raw if isinstance(raw := read_json_or(Path(path), {}), dict) else {}
+def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run=False):
+    """Remove optional DynDOLOD *_underside.nif shadow caps whose referenced LOD32 terrain .dds is absent from VFS."""
+    root = Path(output_dir)
+    if not (terrain := root / "meshes" / "terrain").is_dir(): return []
+    nifs = [p for p in sorted(terrain.rglob("*")) if p.is_file() and p.name.casefold().endswith("_underside.nif")]
+    if not nifs: return []
+    roots = [root, *(Path(r) for r in extra_roots)]
+    if ctx is not None and getattr(ctx, "mo2", None):
+        mods_dir = Path(ctx.mo2) / "mods"
+        prof = getattr(ctx, "profile_dir", None)
+        if prof and (ml := Path(prof) / "modlist.txt").is_file():
+            for ln in ml.read_text(encoding="utf-8-sig").splitlines():
+                if ln.startswith("+") and ln[1:].strip(): roots.append(mods_dir / ln[1:].strip())
+        elif mods_dir.is_dir():
+            roots.extend(d for d in mods_dir.iterdir() if d.is_dir() and not d.name.casefold().endswith("_separator"))
+        if mods_dir.is_dir():
+            roots.extend(d for d in mods_dir.iterdir() if d.is_dir() and "xlodgen" in d.name.casefold() and "output" in d.name.casefold())
+        if (ov := Path(ctx.mo2) / "overwrite").is_dir(): roots.append(ov)
+        if (game := getattr(ctx, "game", None)) and (gd := Path(game) / "Data").is_dir(): roots.append(gd)
+    have_dds, bsa_list = set(), []
+    for r in dict.fromkeys(roots):
+        if not r.is_dir(): continue
+        if (td := r / "textures" / "terrain").is_dir():
+            for d in td.rglob("*.dds"):
+                if d.is_file(): have_dds.add(d.relative_to(r).as_posix().casefold())
+        bsa_list.extend(b for b in r.glob("*.bsa") if b.is_file())
+    bsa_loaded = False
+    def _exists(rel_cf):
+        nonlocal bsa_loaded
+        if rel_cf in have_dds: return True
+        if not bsa_loaded and bsa_list:
+            bsa_loaded = True
+            from modops_vfs_engine import bsa_paths
+            for b in bsa_list:
+                have_dds.update(f for f in bsa_paths(b) if f.startswith("textures/terrain/") and f.endswith(".dds"))
+        return rel_cf in have_dds
+    pruned = []
+    for nif in nifs:
+        with contextlib.suppress(OSError):
+            refs = {m.group(0).decode("ascii", "ignore").replace("\\", "/").casefold() for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}
+            if refs and any(not _exists(ref) for ref in refs):
+                if not dry_run: nif.unlink()
+                pruned.append(nif.relative_to(root).as_posix())
+    return pruned
 def _topo_band(items, masters_of):
     if masters_of is None or len(items) < 2: return items
     by_k, out, done, visiting = {n.casefold(): n for n in items}, [], set(), set()

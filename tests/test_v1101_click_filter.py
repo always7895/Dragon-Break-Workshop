@@ -205,6 +205,32 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             self.assertEqual(plan["url_only"], [])
             self.assertNotIn("還找不到確定的檔案", oc.render_owner_download_html(plan))
 
+    def test_go_textures_defers_stale_dyndolod_and_pgpatcher_purples(self):
+        import modops_textures as tex
+        rep = {
+            "status": "COMPLETE",
+            "rows": [
+                {"severity": "PURPLE", "mod": "PGPatcher Output"},
+                {"severity": "PURPLE", "mod": "DynDOLOD Output - E115"},
+                {"severity": "PURPLE", "mod": "DynDOLOD Output - E115"},
+            ],
+        }
+        gate = tex.purple_gate(rep)
+        self.assertEqual((gate["status"], gate["purple_outside_allowlist"], gate["pgpatcher_purple"], gate["dyndolod_purple"]), ("FAIL", 3, 1, 2))
+        go = types.SimpleNamespace(ctx=types.SimpleNamespace(), entries=[{"name": "PGPatcher Output", "enabled": True}], touched=[], retexture=False)
+        full_rep = {**rep, "purple_gate": "FAIL", "purple_outside_allowlist": 3, "purple_pgpatcher": 1, "purple_dyndolod": 2}
+        with mock.patch.object(modops, "go_deleted_records_gate"), \
+             mock.patch.object(modops, "run_texture_qa", return_value=full_rep), \
+             mock.patch.object(modops, "repair_textures", return_value=[]), \
+             mock.patch.object(modops, "_auto_quarantine_purple", side_effect=lambda _c, _e, r, _t: r), \
+             mock.patch.object(modops, "find_pgpatcher", return_value=Path("PGPatcher.exe")):
+            modops.go_textures(go)
+            self.assertTrue(go.retexture)
+            mixed = {**full_rep, "purple_outside_allowlist": 4}
+            with mock.patch.object(modops, "run_texture_qa", return_value=mixed):
+                with self.assertRaises(modops.ModopsError):
+                    modops.go_textures(go)
+
 
 if __name__ == "__main__":
     unittest.main()

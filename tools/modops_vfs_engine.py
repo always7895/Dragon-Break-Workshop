@@ -2600,9 +2600,17 @@ def dr_summary(report):
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
     rows = report.get("rows") if isinstance(report, dict) else None
-    if not isinstance(rows, list) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows): return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "mods": {}}
+    bad_row = isinstance(rows, list) and any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows)
+    if not isinstance(rows, list) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or bad_row:
+        return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "dyndolod_purple": None, "mods": {}}
     mods = dict(sorted(Counter(str(r.get("mod", "")) for r in rows if isinstance(r, dict) and r.get("severity") == "PURPLE").items()))
-    return {"status": "FAIL" if (total := sum(mods.values())) else "PASS", "purple_outside_allowlist": total, "pgpatcher_purple": sum(n for m, n in mods.items() if "pgpatcher" in m.casefold()), "mods": mods}
+    pg = sum(n for m, n in mods.items() if "pgpatcher" in m.casefold())
+    dyn = sum(n for m, n in mods.items() if "dyndolod output" in m.casefold())
+    total = sum(mods.values())
+    return {
+        "status": "FAIL" if total else "PASS", "purple_outside_allowlist": total,
+        "pgpatcher_purple": pg, "dyndolod_purple": dyn, "mods": mods,
+    }
 def gate_line(gate):
     if gate["status"] == "UNVERIFIED": return "[textures] GATE purple outside allowlist UNVERIFIED (scan incomplete)"
     if gate["status"] == "PASS": return "[textures] GATE purple outside allowlist 0 PASS"

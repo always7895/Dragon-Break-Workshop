@@ -235,12 +235,20 @@ def keep_file_times(new, old):
             if path.is_file() and (was := Path(old) / path.relative_to(new)).is_file() and filecmp.cmp(path, was, shallow=False): os.utime(path, ns=((st := was.stat()).st_atime_ns, st.st_mtime_ns))
 def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, schema: str, fingerprint: str, extra=None, receipt_name=".modops-autogen.json"):
     if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
-    files, target = _tree_hashes(produced), ctx.mo2 / "mods" / mod_name
+    target = ctx.mo2 / "mods" / mod_name
     if target.is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
     snap, stage = snapshot(ctx, mods=[mod_name]), target.with_name(target.name + ".modops-new")
+    is_dyndolod = schema == "modops.lod-auto.v1" and ((extra or {}).get("tool") == "dyndolod" or mod_name.casefold().startswith("dyndolod output"))
     with aside_owner(target):
         try:
-            (shutil.rmtree(stage, ignore_errors=True), shutil.copytree(produced, stage), keep_file_times(stage, target), write_json(stage / receipt_name, {"schema": schema, "input_fingerprint": fingerprint, "files": files, **(extra or {})}, indent=1))
+            shutil.rmtree(stage, ignore_errors=True)
+            shutil.copytree(produced, stage)
+            if is_dyndolod:
+                if pruned := __import__("modops_lod").prune_orphan_underside_nifs(stage, ctx):
+                    print(f"[lod] pruned {len(pruned)} orphan underside NIF(s) without LOD32 terrain: {', '.join(pruned[:4])}")
+            files = _tree_hashes(stage)
+            keep_file_times(stage, target)
+            write_json(stage / receipt_name, {"schema": schema, "input_fingerprint": fingerprint, "files": files, **(extra or {})}, indent=1)
             if target.exists():
                 (shutil.rmtree(old := target.with_name(target.name + ".modops-old"), ignore_errors=True), os.replace(target, old))
                 try: os.replace(stage, target)
@@ -267,6 +275,10 @@ def tile_colours(files, texconv, *, size=16, runner=run_hidden):
             planes = [raw[c::4] for c in range(3)]
             out.append((tuple(sum(p) / len(p) for p in planes), max(max(p) - min(p) for p in planes)))
     return out
+_CORE_TERRAIN_PFX = ("dlc", "sovngarde", "blackreach", "skuldafn", "apocrypha", "whiterun", "windhelm", "solitude", "riften", "markarth")
+def _is_core_terrain_world(world: str):
+    w = world.casefold()
+    return w == "tamriel" or w.startswith(_CORE_TERRAIN_PFX)
 def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     """{worldspace: diffuse tiles}; refuses terrain LOD that misses a file kind on any LOD level, or has black, purple or mostly one-colour tiles."""
     base, tiles, have = Path(out), {}, set()
@@ -276,7 +288,9 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
         if kind == ".dds": tiles.setdefault(m[1].casefold(), []).append(path)
     if gaps := [f"{w} LOD{n} {k}" for w in worlds for n in (4, 8, 16, 32) for k in (".btr", ".dds", "_n.dds") if (w.casefold(), n, k) not in have]: raise AutogenError(f"TERRAIN_INCOMPLETE: {len(gaps)} missing, first: {gaps[0]}")
     colours = tile_colours(files := [p for rows in tiles.values() for p in rows], texconv, runner=runner)
-    if bad := [p.name for p, ((r, g, b), _) in zip(files, colours) if max(r, g, b) < 3 or min(r, b) > 128 and g < 64]: raise AutogenError(f"TERRAIN_BAD_COLOUR: {len(bad)} black or purple tiles, first: {bad[0]}")
+    bad = [p.name for p, ((r, g, b), _) in zip(files, colours)
+           if (min(r, b) > 128 and g < 64) or (max(r, g, b) < 3 and _is_core_terrain_world(p.parent.name))]
+    if bad: raise AutogenError(f"TERRAIN_BAD_COLOUR: {len(bad)} black or purple tiles, first: {bad[0]}")
     lively = {w: sum(spread > 2 for (_, spread), p in zip(colours, files) if p.parent.name.casefold() == w) for w in tiles}  # sea floor and unused land have one colour: 42 % of a good Tamriel, 94 % of a good Solstheim
     dull = [w for w, n in lively.items() if len(tiles[w]) >= 400 and n * 50 < len(tiles[w])] or [*lively] * all(n * 3 < len(tiles[w]) for w, n in lively.items())
     if dull: raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + ", ".join(f"{w} {lively[w]} of {len(tiles[w])} with detail" for w in dull))

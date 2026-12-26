@@ -538,6 +538,42 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertLess(active.index("DynDOLOD.esp"), active.index("ModOps - CHT Fill - 018Auri.esp"))
         self.assertLess(active.index("ModOps - CHT Fill - 018Auri.esp"), active.index("ModOps - Face Forward.esp"))
 
+    def test_terrain_dark_custom_realm_and_orphan_underside_nif_pruning(self):
+        """#71: dark custom realms allow pitch-black void tiles (still refuse purple); orphan *_underside.nif caps without LOD32 are pruned."""
+        import modops_gui_run as gr
+        def _run_terrain(world, tile_rgb):
+            with tempfile.TemporaryDirectory() as tmp:
+                for lvl in (4, 8, 16, 32):
+                    put(Path(tmp) / f"textures/terrain/{world}/{world}.{lvl}.0.0.dds", b"d")
+                    put(Path(tmp) / f"textures/terrain/{world}/{world}.{lvl}.0.0_n.dds", b"n")
+                    put(Path(tmp) / f"meshes/terrain/{world}/{world}.{lvl}.0.0.btr", b"b")
+                colours = lambda files, _tc, **_: [(tile_rgb, 40) for _ in files]
+                with mock.patch.object(gr, "tile_colours", colours):
+                    return gr.check_terrain(tmp, [world], "t")
+        # Custom dark quest realm (e.g. GLENMORIL zrevnamirarealm): black void passes, purple still raises!
+        self.assertEqual({"zrevnamirarealm": 4}, _run_terrain("zrevnamirarealm", (0, 0, 0)))
+        with self.assertRaisesRegex(gr.AutogenError, "TERRAIN_BAD_COLOUR"):
+            _run_terrain("zrevnamirarealm", (250, 0, 250))
+        # Core vanilla worldspaces still refuse both pitch-black and purple!
+        with self.assertRaisesRegex(gr.AutogenError, "TERRAIN_BAD_COLOUR"):
+            _run_terrain("Tamriel", (0, 0, 0))
+        with self.assertRaisesRegex(gr.AutogenError, "TERRAIN_BAD_COLOUR"):
+            _run_terrain("DLC2SolstheimWorld", (0, 0, 0))
+
+        # prune_orphan_underside_nifs removes underside caps missing LOD32 .dds while keeping ones backed by loose files or BSA
+        out_dir = self.mo2 / "mods/DynDOLOD Output - E115"
+        ok_nif = put(out_dir / "meshes/terrain/tamriel/tamriel_underside.nif", b"NIF\x00Textures\\Terrain\\Tamriel\\Tamriel.32.0.0.dds\x00")
+        bsa_nif = put(out_dir / "meshes/terrain/bsaworld/bsaworld_underside.nif", b"NIF\x00Textures\\Terrain\\BsaWorld\\BsaWorld.32.0.0.dds\x00")
+        bad_nif = put(out_dir / "meshes/terrain/zghfelixrealm/zghfelixrealm_underside.nif",
+                      b"NIF\x00Textures\\Terrain\\zGHFelixRealm\\zGHFelixRealm.32.-3.-3.dds\x00")
+        put(self.mo2 / "mods/xLODGen Terrain Output - E113/textures/terrain/tamriel/tamriel.32.0.0.dds", b"dds")
+        put(self.ctx.game / "Data/BsaWorld.bsa", bsa_file({"textures/terrain/bsaworld/bsaworld.32.0.0.dds": b"dds"}))
+        pruned = lod.prune_orphan_underside_nifs(out_dir, self.ctx)
+        self.assertEqual(["meshes/terrain/zghfelixrealm/zghfelixrealm_underside.nif"], pruned)
+        self.assertTrue(ok_nif.is_file())
+        self.assertTrue(bsa_nif.is_file())
+        self.assertFalse(bad_nif.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

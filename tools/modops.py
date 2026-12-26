@@ -3936,7 +3936,10 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
     try:
         from modops_textures import gate_line, purple_gate, summary as textures_summary, texture_qa
         gate = purple_gate((rep := texture_qa(ctx, entries, changed_mods=changed_mods, cache_path=None if _dry(ctx) else ctx.profile_dir / "modops-textures-cache.json")))
-        rep.update(purple_gate=gate["status"], purple_outside_allowlist=gate["purple_outside_allowlist"], purple_pgpatcher=gate["pgpatcher_purple"])
+        rep.update(
+            purple_gate=gate["status"], purple_outside_allowlist=gate["purple_outside_allowlist"],
+            purple_pgpatcher=gate["pgpatcher_purple"], purple_dyndolod=gate.get("dyndolod_purple"),
+        )
         write_json(ctx.profile_dir / "modops-textures.json", rep)
         print(textures_summary(rep))
         print(gate_line(gate))
@@ -3969,11 +3972,11 @@ def repair_textures(ctx, rep):
     return sorted(made)
 def _auto_quarantine_purple(ctx, entries, tex_rep, touched):
     if _dry(ctx) or tex_rep.get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg): return tex_rep
-    if not (culprits := sorted({m for r in tex_rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE" and (m := str(r.get("mod") or "")) and not m.startswith("PGPatcher")})): return tex_rep  # PGPatcher's old output is made again in this run
+    if not (culprits := sorted({m for r in tex_rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE" and (m := str(r.get("mod") or "")) and not m.startswith(("PGPatcher", "DynDOLOD"))})): return tex_rep  # PGPatcher/DynDOLOD output is made again in this run
     import modops_autodebug
     core, rows = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in load_json(ctx.catalogue).get("stability_baseline", [])}, {str(e.get("name", "")).casefold(): e for e in entries if isinstance(e, dict)}
     needed = {str(t).casefold() for e in rows.values() if e.get("enabled", True) for k in ("requires", "patch_for") for t in (e.get(k) or ())}
-    if any((low := m.casefold()) in core or low in needed or rows.get(low, {}).get("kind") in ("generated", "translation") or m.startswith(("ModOps - ", "EasyNPC", "PGPatcher", "BodySlide", "Pandora")) or not (_mod(ctx, m)).is_dir() or (_mod(ctx, m, ".modops-autogen.json")).is_file() or not modops_autodebug.can_quarantine(ctx, m, entries)[0] for m in culprits): return tex_rep
+    if any((low := m.casefold()) in core or low in needed or rows.get(low, {}).get("kind") in ("generated", "translation") or m.startswith(("ModOps - ", "EasyNPC", "PGPatcher", "BodySlide", "Pandora", "DynDOLOD")) or not (_mod(ctx, m)).is_dir() or (_mod(ctx, m, ".modops-autogen.json")).is_file() or not modops_autodebug.can_quarantine(ctx, m, entries)[0] for m in culprits): return tex_rep
     vars(ctx).setdefault("_go_disable", set()).update(culprits)
     digests = {m: autogen.quarantine_digest(_mod(ctx, m)) for m in culprits}
     q_path = ctx.profile_dir / "modops-quarantine.json"
@@ -4539,7 +4542,13 @@ def go_textures(go):
     rep = run_texture_qa(ctx, go.entries, changed_mods=go.touched)
     if rep.get("purple_gate") == "FAIL" and (made := repair_textures(ctx, rep)): rep = run_texture_qa(ctx, go.entries, changed_mods=[*go.touched, *made])
     rep = _auto_quarantine_purple(ctx, go.entries, rep, go.touched)
-    own = bool(pg := rep.get("purple_pgpatcher")) and rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in go.entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None
+    pg = int(rep.get("purple_pgpatcher") or 0)
+    dyn = int(rep.get("purple_dyndolod") or 0) or sum(
+        1 for r in rep.get("rows") or ()
+        if isinstance(r, dict) and r.get("severity") == "PURPLE" and "dyndolod output" in str(r.get("mod") or "").casefold()
+    )
+    pg_ok = not pg or (any("pgpatcher output" in e["name"].casefold() for e in go.entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None)
+    own = bool(pg + dyn) and rep.get("purple_outside_allowlist") == pg + dyn and pg_ok
     _req(rep.get("purple_gate") != "FAIL" or own, f"purple texture gate FAIL ({rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
     go.retexture = rep.get("status") != "COMPLETE" or rep.get("purple_gate") != "PASS"  # a partial or failed first pass is always redone
 def go_generate(go):
@@ -4627,7 +4636,10 @@ def go_gates(go):
     if go.lod: go_lod_gate(ctx, cap)
     ctx._go_report["static_checks"] = __import__("modops_audit").static_findings(ctx)
     for line in ctx._go_report["static_checks"]: print("[static] " + line)
-    if go.retexture: run_texture_qa(ctx, entries, changed_mods=[*(e["name"] for e in entries if e.get("kind") == "generated"), "ModOps - Conflict Patch", "ModOps - CHT Fill"])
+    if go.retexture:
+        lod_mods = [m for m in (autogen.lod_chain_state(ctx).get("present") or ()) if isinstance(m, str)] if getattr(ctx, "mo2", None) else []
+        changed = [*(e["name"] for e in entries if e.get("kind") == "generated"), *lod_mods, "ModOps - Conflict Patch", "ModOps - CHT Fill"]
+        run_texture_qa(ctx, entries, changed_mods=changed)
 def go_lod_gate(ctx, cap):
     is_master, tail, masters_of = _lod_order_inputs(ctx)
     is_light, where = _esl_lookup(ctx)
