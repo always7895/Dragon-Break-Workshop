@@ -137,7 +137,7 @@ def _letterbox_widget_clip(frame):
                 if d >= 18: pos_n += 1
                 elif d <= -18: neg_n += 1
             if max(pos_n, neg_n) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
-        if len(edges) >= 2: return True
+        if len(edges) >= 3: return True
     return False
 def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, report_only=()):
     if not (path := _fpath(frame)): return _unverified("UI_SCREENSHOT_MISSING", backend=None, model=None, screenshot=None)
@@ -220,7 +220,8 @@ def _recheck_verdict(frame, extra, evaluate, *, time_left=None, deadline_reason=
     else: first = evaluate(frame)
     if not extra_path or (distinct_extra and extra_path == first_shot): return first
     fading = _get(first, "parts", "screen", "answer", "choice") == "text_overlap"
-    low = fading or (first.get("status") == "UNVERIFIED" and first.get("reason") in UNSURE) or first.get("reason") == "MAP_VIEWPORT_BLANK_OR_HAZE"
+    low = (fading or (first.get("status") == "UNVERIFIED" and first.get("reason") in UNSURE)
+           or first.get("reason") in ("MAP_VIEWPORT_BLANK_OR_HAZE", "WIDGET_CLIPPED_BY_LETTERBOX"))
     if not (low or is_marginal(first)): return first
     if expired(): return dict(first, recheck_skipped=deadline_reason)
     second = evaluate(extra)

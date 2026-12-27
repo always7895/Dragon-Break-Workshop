@@ -972,17 +972,26 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertTrue(any("TrueHUD.ini" in w for w in audit["hud_coord_warnings"]), audit["hud_coord_warnings"])
         self.assertFalse(any("DialogueMoreNPCInfo.ini" in w for w in audit["hud_coord_warnings"]))
 
-        # 2. Deterministic letterbox-clip pixel gate catches clipped portrait box & passes clean layout
+        # 2. Deterministic letterbox-clip pixel gate catches clipped multi-column UI card & ignores 2 background 3D posts
         clipped = write_png(
             self.base / "dlg-clipped.png", 320, 200,
-            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else ((180, 180, 180) if (20 <= y < 75 and 200 <= x <= 300) else (45, 50, 45)),
+            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else (
+                (190, 190, 190) if (20 <= y < 75 and (200 <= x <= 235 or 245 <= x <= 300)) else (45, 50, 45)
+            ),
+        )
+        two_posts = write_png(
+            self.base / "dlg-posts.png", 320, 200,
+            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else ((120, 110, 100) if (130 <= y < 180 and 150 <= x <= 210) else (45, 50, 45)),
         )
         clean = write_png(
             self.base / "dlg-clean.png", 320, 200,
-            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else ((180, 180, 180) if (35 <= y < 90 and 200 <= x <= 300) else (45, 50, 45)),
+            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else (
+                (190, 190, 190) if (35 <= y < 90 and (200 <= x <= 235 or 245 <= x <= 300)) else (45, 50, 45)
+            ),
         )
         v_clip = uiqa.ui_verdict({"path": str(clipped)}, "dialogue", judge=lambda *a, **k: {"status": "PASS"})
         self.assertEqual(("FAIL", "WIDGET_CLIPPED_BY_LETTERBOX"), (v_clip["status"], v_clip["reason"]))
+        self.assertFalse(uiqa._letterbox_widget_clip({"path": str(two_posts)}))
         self.assertFalse(uiqa._letterbox_widget_clip({"path": str(clean)}))
 
         # 3. Deterministic interior shadow-crush gate catches crushed black dungeon & passes lit interior
