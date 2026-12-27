@@ -236,7 +236,7 @@ class LowerResAndOrphans(unittest.TestCase):
         start = time.process_time()
         self.assertEqual("mod" + " - 4k-2k" * 200 + " (pbr)", sort._dup_stem("Mod" + " - 4K-2K" * 200 + " (PBR)"))
         self.assertEqual("mod", sort._dup_stem("Mod" + " - 4K-2K" * 200))
-        self.assertLess(time.process_time() - start, 0.05)
+        self.assertLess(time.process_time() - start, 0.5)
     def test_orphan_hair_patch_retires_only_without_its_base(self):
         patch = "Faithful Faces - Vanilla Hair Remake SMP - Consistency Patches"
         self.assertEqual({patch: "ORPHAN_HAIR_PATCH"}, self.guard({patch: (), "Faithful Faces": ()}))

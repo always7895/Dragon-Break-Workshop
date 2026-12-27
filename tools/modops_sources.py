@@ -89,12 +89,14 @@ class NexusGithubAdapter:
         return self.identify(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}") if mid is not None and not requirement.get("externalRequirement") else None
 RENEWAL_SLOTS_FILE, TIER_1_CALL_CAP = COMMUNITY_SOURCES.with_name("renewal-slots.json"), 60
 def _bad_rt(txt, name=None): return bool(add.BAD_RUNTIME.search(txt) and not add.OK_RUNTIME.search(txt if name is None else name))
-_BUILD = re.compile(r"(?<![\d.])1\.(5\.(?:[3-9]\d|\d{3})|6\.\d{3,4}|7\.\d{2,3})(?!\d)(\s*\+)?")
+_BUILD = re.compile(r"(?<![\d.])1\.(5\.(?:39|53|62|73|80|97)|6\.\d{3,4}|7\.\d{2,3})(?!\d)(\s*\+)?")
 def wrong_build(f):
     """True when the file's name or description says it is made for another game build (1.5.97, 1.6.x, GOG, VR) or an older framework."""
-    name, text = f"{f.get('name')} {f.get('version')}", re.sub(r"<[^>]*>|\[/?\w[^\]]*\]", " ", f"{f.get('name')} {f.get('description') or ''}")
-    if _bad_rt(name, str(f.get("name") or "")): return True
-    builds, onward = _BUILD.findall(text), re.search(r"(?i)\d\W*(?:and|or) (?:above|higher|newer|later|up)\b|>=", text)
+    name = f"{f.get('name')} {f.get('version')}"
+    text = re.sub(r"<[^>]*>|\[/?\w[^\]]*\]", " ", f"{f.get('name')} {f.get('description') or ''}")
+    if _bad_rt(name, str(f.get("name") or "")) or _bad_rt(text): return True
+    builds = _BUILD.findall(text)
+    onward = re.search(r"(?i)(?:1\.(?:5|6|7)\.\d+\W*(?:and|or) (?:above|higher|newer|later|up)\b|>=\s*1\.(?:5|6|7)\.\d+)", text)
     if any(b.startswith("7.") for b, _ in builds) or onward or any(plus for _, plus in builds): return False
     return bool(builds or re.search(r"(?i)\d\W*(?:and|or) (?:below|lower|older|earlier)\b", text))
 def _nx_files(mid, fid=None): return f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files" + (f"&file_id={fid}" if fid else "")
@@ -108,9 +110,14 @@ def _idents(e):  # version-free keys: name with and without its acronym, repo sl
     m = re.fullmatch(r"([A-Z]{2,6}) - (.+)|(.+?) \(([A-Z]{2,6})\)", nm)  # FSMP - Faster HDT-SMP
     if m and re.match(".*".join(m[1] or m[4]), m[2] or m[3], re.I): out.append(m[2] or m[3])
     return {k for v in out if (k := _nk(v))}
-_NON_MOD = re.compile(  # MO2 plugins, build tooling and unrelated apps ship no Skyrim data
+_NON_MOD = re.compile(  # MO2 plugins, standalone tools, AI trainers and modder resources ship no Skyrim mod
     r"(?i)openshield|wireclaw|(?<![a-z0-9])(?:mo2|mod ?organizer(?: ?2)?)[ _-]?(?:plugin|extension|dependency)"
-    r"|modorganizer-|cmake|hlslkit|\bworkflows\b|(?:skse|plugin)[ _-]template")
+    r"|modorganizer-|cmake|hlslkit|\bworkflows\b|(?:skse|plugin)[ _-]template"
+    r"|\bxva(?:trainer|synth)\b|\bvoice ?(?:trainer|synth)\b|\bmodder'?s? ?resource\b"
+    r"|\b(?:outfit ?studio|xlodgen|sseedit|wrye ?bash|nifskope|creation ?kit|cathedral ?assets ?optimizer"
+    r"|vramr|pgpatcher|parallaxgen|easynpc|synthesis|zedit|mator ?smash|bethini|champollion|caprica|pynifly|hkxcmd)\b")
+_SKSE_DLL = re.compile(r"(?i)(?:^|/)skse/plugins/[^/]+\.dll$")
+_PBR_RX = re.compile(r"(?i)(?<!non[ -])(?<!not )(?<!no )(?<![a-z0-9])(?:true\s*pbr|pbr(?:ed)?|complex materials?)(?![a-z0-9])")
 _TOOL_LANGS = {"Python", "Go", "Shell", "PowerShell", "C#", "Java", "CMake"}
 _NO = r"(?i)(?<!non[ -])(?<!not )(?<!no )(?<![a-z0-9])"
 _LIGHT = re.compile(_NO + r"(?:esp-?fe|esl(?:[ -]?(?:flag(?:ged)?|i?fied))?)(?![a-z0-9])")
@@ -125,7 +132,7 @@ def _safe_name(raw, mid, seen):
     plain = lambda s: re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
     mid, n = plain(mid), 1
     clean = out = plain(raw or "")[:155].strip(" .") or f"Nexus {mid}"
-    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", clean, re.I): clean = out = f"{clean} {mid}"
+    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", clean, re.I): clean = out = f"Mod {clean} {mid}"
     while out.casefold() in seen: out, n = f"{clean[:140].strip(' .')} ({mid}{f'-{n}' if n > 1 else ''})", n + 1
     seen.add(out.casefold())
     return out
@@ -153,20 +160,20 @@ def _dl_index(ctx, want=()):
                 idx["by_mod"].setdefault(mid, p)
                 if fid > 0: idx["by_id"].setdefault((mid, fid), p)
     return idx
-def _published(nodes):
-    return [n for n in nodes if isinstance(n, dict) and n.get("adultContent") is not True
+def _published(nodes, *, allow_adult=False):
+    return [n for n in nodes if isinstance(n, dict) and (allow_adult or n.get("adultContent") is not True)
             and str(n.get("status", "published")).casefold() == "published" and not add.foreign_page(n)]
-def _mods_frag(category, term=None, count=40, offset=0):
-    flt = ['gameId: [{ value: "1704", op: EQUALS }]', 'adultContent: [{ value: false, op: EQUALS }]'] + (
+def _mods_frag(category, term=None, count=40, offset=0, *, include_adult=False):
+    flt = ['gameId: [{ value: "1704", op: EQUALS }]'] + ([] if include_adult else ['adultContent: [{ value: false, op: EQUALS }]']) + (
         [f'categoryName: [{{ value: {json.dumps(category)}, op: EQUALS }}]'] if category else []) + ([f'name: [{{ value: {json.dumps(term)}, op: WILDCARD }}]'] if term else [])
     return ("mods(filter: { " + ", ".join(flt) + f" }}, count: {int(count)}"
          + (f", offset: {int(offset)}" if offset and int(offset) > 0 else "") + ", sort: [{ endorsements: { direction: DESC } }]) "
          + "{ nodes { modId name version updatedAt endorsements downloads status adultContent modCategory { name } summary tags { name } } }")
-def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, cap=TIER_1_CALL_CAP, offset=0, raw=False):
+def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, cap=TIER_1_CALL_CAP, offset=0, raw=False, include_adult=False):
     if calls is not None and calls[0] >= cap: return []
     if calls is not None: calls[0] += 1
-    nodes = ((query_fn("query { " + _mods_frag(category, term, count, offset) + " }", {}) or {}).get("mods") or {}).get("nodes") or []
-    return (lambda ns: ns if raw else _published(ns))(nodes if isinstance(nodes, list) else [])
+    nodes = ((query_fn("query { " + _mods_frag(category, term, count, offset, include_adult=include_adult) + " }", {}) or {}).get("mods") or {}).get("nodes") or []
+    return (lambda ns: ns if raw else _published(ns, allow_adult=include_adult))(nodes if isinstance(nodes, list) else [])
 def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None, step=35):
     """One call per key through single, else `step` aliased GraphQL fragments per call, up to the call cap."""
     out, step = (sink if sink is not None else {}), 1 if single is not None else step
@@ -199,6 +206,7 @@ def _tex_key(f, tier):
             -2 if tier == "4K" and hit("8k", nv) else
             -4 if tier == "4K" and hit("1k|x1024|512|performance|lite|reduced|low[ _-]?res|mid[ _-]?quality|downscale|fps[ _-]?boost") and not hit("4k|cubemaps?") else
             3 if tier == "4K" and hit("4k") and not hit("1k|2k") else
+            2 if tier == "4K" and hit("4k") else
             3 if tier == "2K" and hit("2k") and not hit("1k|4k") else
             3 if tier == "1K" and hit("1k|performance|lite") and not hit("2k") else
             1 if hit("2k") else 0))
@@ -207,19 +215,228 @@ def _tex_key(f, tier):
 _LOW_4K = re.compile(r"(?i)(?<![a-z0-9])(?:with[-_ ]low[-_ ]res|low[-_ ]res[-_ ]textures?|mid[-_ ]quality[-_ ]pack|fps[-_ ]?boost|x1024|512)(?![a-z0-9])")
 _ADDON_MAIN = re.compile(  # supplements lose to the base main file
     r"(?i)\b(?:update|hotfix|fix(?:es)?|patch(?:es)?|add-?on|part\s*(?:[2-9]|\d{2,}|ii+|two|three|four)|after\s+main|meshes?\s+only|resources?|optional)\b")
-def _pick_main(files, texture_tier=None):
+_FILLER_RX = re.compile(
+    r"(?i)\b(?:cheat room|god mode|pose pack|screenshot studio|t-?pose|"
+    r"racemenu preset|bodyslide preset|cbbe preset|character preset|savegame|joke mod|meme mod)\b")
+_PATCH_TITLE = re.compile(
+    r"(?i)\b(?:compatibility patch|consistency patch(?:es)?|patch compendium|patch hub|patch for|patches for|refit for|addon for|add-?on for)\b"
+    r"|(?:\s+-\s+.+\b(?:patch|refit|add-?on)\b)$")
+_OLD_TEX_AIO = re.compile(
+    r"(?i)\b(?:skyrim\s*20[12][0-9x]|skyrim\s*hd(?:[\s_-]+(?:se|2k))?|skyland|noble skyrim|osmodius|"
+    r"clevercharff|project clarity|vivid landscapes|tamrielic textures|septentrional landscapes|"
+    r"mystiriousdawn|optimized\s+sse\s+textures|tamriel\s+retextured)\b")
+_OLD_ANIM_FW = re.compile(
+    r"(?i)(?:^|\b)(?:fores new idles|fnis(?:\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|"
+    r"dynamic animation replacer|attack\s*-\s*mco|adxp\s*\|\s*mco|modern combat overhaul|"
+    r"dodge\s*-\s*mco|\bdmco\b|\bskysa\b|attack behavior revamped|combat gameplay overhaul|"
+    r"for honor power attacks?|one click power attacks?|simple power attacks?)\b")
+_OLD_ANIM_MOVESET = re.compile(r"(?i)\b(?:mco|adxp|skysa|dmco|fnis\s+only|dar\s+only|not\s+compatible\s+with\s+oar)\b")
+_OLD_ANIM_PATH = re.compile(
+    r"(?i)(?:^|/)(?:tools/generatefnis_for_users/|meshes/actors/character/behaviors/fnis_|"
+    r"skse/plugins/dynamicanimationreplacer\.dll|nemesis_engine/mod/(?:mco|dmco|skysa|adxp)/)")
+_NEG_FNIS = re.compile(r"(?i)\b(?:no|without|does not require|doesn'?t require|replaces?|supersedes?)\s+(?:fnis|dar|nemesis|mco|skysa)\b")
+_BFCO_RX = re.compile(r"(?i)\bbfco\b")
+_MODERN_ANIM_RX = re.compile(r"(?i)(?:^open animation replacer\b|^bfco\b|^pandora behaviou?r)")
+_TEX_NX_CATS = frozenset(("Models and Textures", "Landscape Changes", "Environmental"))
+_WS_PATH = re.compile(r"(?i)(?:^|/)(?:(?:meshes|textures)/terrain/([^/]+)/|lodsettings/([^/.]+)\.lod$)")
+_VANILLA_WS = frozenset(("tamriel", "solstheim", "dlc2solstheimworld", "dlc01falmervalley", "dlc01soulcairn",
+                         "dlc2apocryphaworld", "sovngarde", "blackreach", "skuldafnworld"))
+_PRE17_DLL = re.compile(r"(?i)(?:\b1\.5\.\d+\b|\b1\.6\.(?:353|640|659|1130)\b|\b1\.6\.1170\s+only\b|\bpre[- ]?1\.7\b)")
+_OK17_DLL = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+|\bcommonlibsse[- ]?ng\b|\bng\b|\b1\.6\.\d+\s*(?:and|or)\s*(?:above|newer|higher))")
+_BASE_AIO_RX = re.compile(r"(?i)(?:\bsmim\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\s*-\s*landscapes\s*-\s*aio)")
+_FW_RULES = (
+    (r"(?i)\boar\b|open animation replacer|openanimationreplacer/", r"^open animation replacer\b"),
+    (r"(?i)\bbfco\b", r"^bfco\b"),
+    (r"(?i)\bspid\b|_distr\.ini", r"spell perk item distributor|\bspid\b"),
+    (r"(?i)\bkid\b|keyword item distributor|_kid\.ini", r"keyword item distributor|\bkid\b"),
+    (r"(?i)\bbos\b|base object swapper|_swap\.ini", r"base object swapper|\bbos\b"),
+    (r"(?i)\bskypatcher\b|skypatcher/", r"^skypatcher\b"),
+    (r"(?i)model swapper|_ms\.json", r"^model swapper\b"),
+    (r"(?i)light placer|cs light|lightplacer/", r"^light placer\b"),
+    (r"(?i)mcm/config/|\bmcm helper\b", r"^mcm helper\b"),
+    (r"(?i)sound record distributor|_srd\b", r"sound record distributor"),
+    (r"(?i)\badamant\b", r"^adamant\b"),
+    (r"(?i)\bmysticism\b", r"^mysticism\b"),
+    (r"(?i)\bapothecary\b", r"^apothecary\b"),
+    (r"(?i)\bstarfrost\b", r"^starfrost\b"),
+)
+_CAT_ANCHORS = {
+    "1 Fixes, engine and SKSE frameworks": (r"^unofficial skyrim special edition patch\b", r"^address library\b", r"^sse engine fixes\b"),
+    "2 UI, HUD, QoL": (r"^nordic ui\b", r"^skyui\b"),
+    "3 Textures: landscape, architecture, clutter": (r"^vanilla pbr aio\b", r"\bsmim\b|static mesh improvement"),
+    "4 Lighting, weather, water, sky": (r"^community shaders\b", r"^lux\b", r"^azurite weathers\b"),
+    "5 Flora, trees, grass": (r"^nature of the wild lands\b", r"^freak'?s floral fields\b", r"^happy little trees\b"),
+    "6 NPC and creature appearance, AI, behaviour": (r"^ai overhaul\b", r"^cbbe 3ba\b", r"^xp32\b"),
+    "7 Animation, combat, movement (OAR/BFCO-compatible)": (r"^open animation replacer\b", r"^bfco\b", r"^precision\b"),
+    "8 Gameplay: perks, magic, economy, survival, alchemy, smithing": (r"^adamant\b", r"^mysticism\b", r"^unofficial skyrim special edition patch\b"),
+    "9 Quests, new lands, dungeons, followers": (r"^unofficial skyrim special edition patch\b",),
+    "10 Audio, music, immersion": (r"^audio overhaul for skyrim\b", r"sound record distributor"),
+    "11 Armour, weapons, items (distributed by SPID/KID)": (r"spell perk item distributor|\bspid\b", r"^unofficial skyrim special edition patch\b"),
+}
+def _pick_main(files, texture_tier=None, mod_name=""):
     """The main file; a texture_tier (1K/2K/4K) prefers the hardware's variant, then ESL or pluginless builds."""
     norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if isinstance(f, dict) and not _STALE.search(str(f.get("name") or ""))]
     is_main = lambda f: str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN
-    if any(is_main(f) and not add.foreign(f.get("name")) for f in norm): norm = [f for f in norm if not add.foreign(f.get("name"))]  # a foreign file only when the page has no other
+    if any(is_main(f) and not add.foreign(f.get("name")) for f in norm): norm = [f for f in norm if not add.foreign(f.get("name"))]
     mains = [f for f in norm if is_main(f) and type(f.get("fileId")) is int and f["fileId"] > 0]
+    if not mains:
+        active = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add._ACTIVE_CATS
+                  and type(f.get("fileId")) is int and f["fileId"] > 0 and not wrong_build(f) and not _NON_MOD.search(str(f.get("name") or ""))]
+        if len(active) == 1: return active[0]
     ok = [f for f in mains if not wrong_build(f)]
     if ok: norm = [f for f in norm if f not in mains or f in ok]
-    prim = lambda f: not _ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")
+    strip = lambda s: re.sub(re.escape(mod_name), " ", s, flags=re.I) if mod_name else s
+    prim = lambda f: not _ADDON_MAIN.search(strip(f"{f.get('name') or ''} {f.get('version') or ''}"))
     if texture_tier in TEX_TIERS and ok and len({_tex_key(f, texture_tier) for f in ok}) > 1:
-        return max(ok, key=lambda f: (*_tex_key(f, texture_tier), prim(f), f["fileId"]))
+        return max(ok, key=lambda f: (prim(f), *_tex_key(f, texture_tier), f["fileId"]))
+    prim_ok = [f for f in ok if prim(f)]
+    if prim_ok and len(prim_ok) < len(ok): norm = [f for f in norm if f not in ok or f in prim_ok]
     if (ch := add.choose_file(norm)[0]): return ch
     return max(ok or mains, key=lambda f: (prim(f), f["fileId"]), default=None)
+def _match_patch_bases(name, existing):
+    import modops_size as size
+    low_nm, subj = str(name or "").casefold(), size.subject(name)
+    out = []
+    for e in existing:
+        if not isinstance(e, dict) or not e.get("enabled", True) or e.get("profile_disabled"): continue
+        en = str(e.get("name") or "")
+        if not en or en.casefold() == low_nm or _PATCH_TITLE.search(en): continue
+        base = _VER.sub("", en).strip()
+        if len(base) >= 5 and base.casefold() in low_nm: out.append(en)
+        elif subj and len(size.subject(base)) >= 2 and size.subject(base) <= subj: out.append(en)
+    return list(dict.fromkeys(out))
+def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
+    nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
+    summ = str(cand.get("summary") or cand.get("description") or cand.get("why") or "")
+    paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/")
+             for p in (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))]
+    both = f"{nm} {fn}"
+    if _BFCO_RX.search(both) or any(_BFCO_RX.search(p) for p in paths): return False
+    if any(_OLD_ANIM_PATH.search(p) for p in paths): return True
+    if _OLD_ANIM_FW.search(nm) and not _NEG_FNIS.search(nm): return True
+    if _OLD_ANIM_MOVESET.search(both) and not _NEG_FNIS.search(both): return True
+    modern = has_modern_anim_stack if has_modern_anim_stack is not None else any(
+        _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if isinstance(e, dict) and e.get("enabled", True))
+    if modern and re.search(r"(?i)\b(?:requires?\s+(?:fnis|dar|mco|skysa|dmco|nemesis)\b|fnis\s+only|dar\s+only|mco\s+only)", summ):
+        if not _BFCO_RX.search(summ) and not _NEG_FNIS.search(summ): return True
+    return False
+def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
+    """Detect installed quest/worldspace/overhaul mods that conflict with cand via renewal-slots.json."""
+    nm = str(cand.get("name") or "")
+    if not nm or _PATCH_TITLE.search(nm) or add.ADDON.search(nm) or add.CHINESE.search(nm): return []
+    mid = cand.get("modid")
+    plugs = {str(p).casefold() for p in (cand.get("plugins") or ())}
+    ws = {w.casefold() for p in (paths or ()) for m in [_WS_PATH.search(str(p).replace("\\", "/"))]
+          if m for w in [(m[1] or m[2] or "").casefold()] if w and w not in _VANILLA_WS}
+    hits = []
+    for slot in (cfg or _slots_cfg()).get("quest_overhaul_conflicts") or ():
+        if not isinstance(slot, dict): continue
+        sids = {x for x in slot.get("modids") or () if type(x) is int}
+        splugs = {str(p).casefold() for p in slot.get("plugins") or ()}
+        sws = {str(w).casefold() for w in slot.get("worldspaces") or ()}
+        rx = slot.get("match_words") or r"(?!)"
+        try: matched = (mid in sids) or bool(plugs & splugs) or bool(ws & sws) or bool(re.search(rx, nm, re.I))
+        except re.error: continue
+        if not matched: continue
+        for e in active:
+            en = str(e.get("name") or "")
+            if not en or en.casefold() == nm.casefold() or (type(mid) is int and e.get("modid") == mid): continue
+            if _PATCH_TITLE.search(en) or add.ADDON.search(en) or add.CHINESE.search(en) or e.get("patch_for"): continue
+            eplugs = {str(p).casefold() for p in (e.get("plugins") or ())}
+            if e.get("modid") in sids or (eplugs & splugs) or re.search(rx, en, re.I): hits.append(en)
+    return list(dict.fromkeys(hits))
+def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None, has_modern_anim_stack=None):
+    """Strict anti-filler gate: rejects orphan patches, non-mods, 1.5/1.6 DLLs, legacy animations, and PBR-shadowed packs."""
+    import modops_size as size
+    nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
+    summ, nxcat = str(cand.get("summary") or cand.get("why") or ""), str(cand.get("nexus_category") or "")
+    cat = str(cand.get("category") or "")
+    if nxcat == "Modders Resources" or re.search(r"(?i)\bmodder'?s? resources?\b", nm): return "MODDERS_RESOURCE"
+    if _NON_MOD.search(nm) or (fn and _NON_MOD.search(fn)): return "NON_MOD"
+    if _FILLER_RX.search(nm): return "FILLER_NOISE"
+    has_dll = bool(cand.get("dlls")) or any(_SKSE_DLL.search(str(p)) for p in (cand.get("dll_paths") or ()))
+    if has_dll:
+        txt = f"{nm} {fn} {cand.get('file_version') or ''} {summ}"
+        if _bad_rt(txt, fn) or (_PRE17_DLL.search(txt) and not _OK17_DLL.search(txt)): return "INCOMPATIBLE_DLL_RUNTIME"
+    if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
+    if _PATCH_TITLE.search(nm) and not cand.get("patch_for") and not _match_patch_bases(nm, existing): return "ORPHAN_PATCH"
+    pbr_on = has_pbr_stack if has_pbr_stack is not None else any(
+        _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing if isinstance(e, dict) and e.get("enabled", True))
+    is_tex = (cat == "3 Textures: landscape, architecture, clutter"
+              or (nxcat in _TEX_NX_CATS and not cat.startswith(("6 ", "7 ", "8 ", "9 ", "10 ", "11 "))))
+    if pbr_on and not _PBR_RX.search(f"{nm} {fn} {summ}"):
+        if _OLD_TEX_AIO.search(nm): return "SHADOWED_BY_PBR"
+        if is_tex and re.search(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])", f"{nm} {fn}"):
+            ns = size.subject(nm)
+            if any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")
+                   and (size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])))
+                   for e in existing if isinstance(e, dict) and e.get("enabled", True)):
+                return "SHADOWED_BY_PBR"
+    return None
+def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, cfg=None):
+    """High-signal curation priority: boosts 1.7.104, True PBR/4K, ESL/SPID/OAR/BFCO, and thin/missing subcategories."""
+    import modops_size as size
+    nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
+    txt = f"{nm} {fn} {cand.get('summary') or cand.get('why') or ''}"
+    pts = 0.0
+    if _PBR_RX.search(txt): pts += 35.0
+    if texture_tier == "4K" and re.search(r"(?i)(?<![a-z0-9])4k(?![a-z0-9])", txt): pts += 20.0
+    elif texture_tier == "2K" and re.search(r"(?i)(?<![a-z0-9])2k(?![a-z0-9])", txt): pts += 15.0
+    if _OK17_DLL.search(txt): pts += 15.0
+    if re.search(r"(?i)\b(?:spid|kid|bos|skypatcher|oar|bfco|light placer|model swapper)\b", txt): pts += 15.0
+    plugs = cand.get("plugins") or ()
+    pts += 15.0 if not plugs or _is_light(cand) else -25.0 * len(plugs)
+    bal = balance or size.audit_taxonomy_balance(existing, cfg)
+    cat, sid = size.classify_subcategory(cand, cfg)
+    if sid in bal.get("missing_subcategories", ()): pts += 40.0
+    elif sid in bal.get("thin_subcategories", ()): pts += 25.0
+    if cat in bal.get("underweight_categories", {}): pts += 15.0
+    if cat in bal.get("overweight_categories", {}): pts -= 40.0
+    return pts
+def auto_wire_edges(entry, existing, *, paths=None, manifest=None, wire_requires=True):
+    """Auto-wire tier-safe, cycle-free requires/patch_for/after/overwrites edges so curated entries never land edgeless."""
+    nm = str(entry.get("name") or "")
+    etier = entry.get("tier") or 1000
+    avail = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
+             and e.get("name") and e["name"].casefold() != nm.casefold() and (e.get("tier") or 1000) <= etier]
+    if not avail: return entry
+    add_uniq = lambda dst, vals: dst.extend(v for v in vals if v and v.casefold() not in {x.casefold() for x in dst})
+    req, pfor = list(entry.get("requires") or ()), list(entry.get("patch_for") or ())
+    after, over = list(entry.get("after") or ()), list(entry.get("overwrites") or ())
+    txt = f"{nm} {entry.get('file_name') or ''} {entry.get('why') or ''}"
+    pstr = " ".join(str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (paths or ()))
+    both = f"{txt} {pstr}"
+    _is_sub = lambda n: bool(_PATCH_TITLE.search(n) or add.ADDON.search(n) or re.search(r"(?i)\b(?:for npcs|plugin|settings|config|fix)\b", n))
+    def anchor(rx):
+        hits = [e["name"] for e in avail if re.search(rx, e["name"], re.I)]
+        return min(hits, key=lambda n: (_is_sub(n), len(n), n.casefold()), default=None)
+    if _PATCH_TITLE.search(nm) or add.ADDON.search(nm):
+        if bases := _match_patch_bases(nm, avail):
+            add_uniq(pfor, bases)
+            add_uniq(after, bases)
+            if wire_requires: add_uniq(req, bases)
+    for trig_rx, anc_rx in _FW_RULES:
+        if re.search(trig_rx, both) and (a := anchor(anc_rx)) and a.casefold() != nm.casefold():
+            add_uniq(after, [a])
+            if wire_requires: add_uniq(req, [a])
+    if manifest and any(_SKSE_DLL.search(str(d)) for d in manifest.get("dlls") or ()):
+        if a := anchor(r"^address library\b"):
+            add_uniq(after, [a])
+            if wire_requires: add_uniq(req, [a])
+    if not _BASE_AIO_RX.search(nm) and (entry.get("category") == "3 Textures: landscape, architecture, clutter" or _PBR_RX.search(txt)):
+        aios = [e["name"] for e in avail if _BASE_AIO_RX.search(e["name"]) and not _is_sub(e["name"])]
+        add_uniq(after, aios)
+        add_uniq(over, aios)
+    if not (req or pfor or after or over):
+        for anc_rx in (*_CAT_ANCHORS.get(entry.get("category"), ()), r"^unofficial skyrim special edition patch\b"):
+            if a := anchor(anc_rx):
+                add_uniq(after, [a])
+                break
+    entry["requires"] = req
+    if pfor: entry["patch_for"] = pfor
+    if after: entry["after"] = after
+    if over: entry["overwrites"] = over
+    return entry
 def _hw_recs(ctx):
     try: rec = read_json(Path(ctx.profile_dir) / "modops-hardware-report.json").get("recommendations")
     except (OSError, ValueError, TypeError, AttributeError): return {}
@@ -430,14 +647,20 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         for r in pool.values():
             for k in ("fileid", "file_name", "file_version", "has_contents", "plugins", "dlls", "rejected_reason", "contents_unavailable_fid", "contents_unavailable_at"): r.pop(k, None)
         cache["texture_tier"] = texture_tier
+    bal = size.audit_taxonomy_balance(existing, cfg)
+    has_pbr = any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing if e.get("enabled", True))
+    cat3 = "3 Textures: landscape, architecture, clutter"
+    cat3_cap = float(((cfg.get("category_quotas") or {}).get(cat3) or {}).get("max_share", 0.22))
     def eligible(mid, r):
         name = r["name"]
         txt, spaced = f"{name} {r['summary']}", f"{_spaced(name)} {r['summary']}"
         if mid in used_ids or r.get("rejected_reason") or blocked({"modid": mid, "name": name}) or _bad_rt(txt): return False
         if _STALE.search(name) or _NON_MOD.search(name) or not taken.isdisjoint(_idents({"name": name})): return False
+        if screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr): return False
         if any(p.search(t) for p in excl_pats for t in {txt, spaced}): return False
         return not add._exclusive(catalogue, rules, mid, name=name, category=r["nexus_category"])[1]
     dl_idx = _dl_index(ctx)  # on-disk archives need no click
+    qscore = lambda r: score_candidate_quality(r, existing, texture_tier=texture_tier, balance=bal, cfg=cfg) / 200.0
     ranked = lambda: sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
                             key=lambda m: (m not in mir_ids and m not in dl_idx["by_mod"], pool[str(m)]["rank"], m))
     def _ready_count():
@@ -473,6 +696,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 if calls[0] > made and not raw: cache["exhausted"].append(key)
                 elif calls[0] > made: cache["offsets"][key] = off + n  # the next run pages on
                 for i, nd in enumerate(_published(raw)):
+                    if (nd.get("modCategory") or {}).get("name") == "Modders Resources": continue
                     if type(mid := nd.get("modId")) is int and mid > 0 and str(mid) not in pool:
                         pool[str(mid)] = {"name": str(nd.get("name") or ""), "summary": str(nd.get("summary") or ""), "version": nd.get("version"),
                             "category": row["category"], "nexus_category": row.get("nexus_category") or row.get("term"), "rank": (off + i + 0.5) / quota}
@@ -485,9 +709,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             try: _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap, sink=fm)
             except modops.ModopsError as exc: rate_limited = _rate_limited(exc)
             for m in (m for m in f_need if m in fm):
-                cn = str((ch := _pick_main(fm[m], texture_tier) or {}).get("name") or "")
-                if not ch or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
-                    pool[str(m)].update(fileid=None, rejected_reason="LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE")
+                cn = str((ch := _pick_main(fm[m], texture_tier, pool[str(m)]["name"]) or {}).get("name") or "")
+                if not ch or _NON_MOD.search(cn) or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
+                    pool[str(m)].update(fileid=None, rejected_reason="NON_MOD" if ch and _NON_MOD.search(cn) else ("LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE"))
                 else: pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"), size_bytes=ch.get("sizeInBytes"))
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
         if not rate_limited:
@@ -502,8 +726,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                     r.update(rejected_reason="CONTENTS_UNAVAILABLE", contents_unavailable_fid=fid, contents_unavailable_at=int(time.time()))
                     continue
                 man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
-                r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))
-                if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]): r["rejected_reason"] = "BAD_RUNTIME"
+                skse_dlls = [d for d in man["dlls"] if _SKSE_DLL.search(d)]
+                r.update(has_contents=True, plugins=man["plugins"], dlls=bool(skse_dlls))
+                if (qbad := screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr)): r["rejected_reason"] = qbad
                 elif not (man["plugins"] or r["dlls"] or fid in useful):
                     r["rejected_reason"] = "ADDS_NOTHING"
     except modops.ModopsError as exc:
@@ -511,13 +736,21 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
     finally:
         if cache_file: write_json(cache_file, cache)
-    batch_entries, click_rows, mir_auto = list(g_entries), [], 0
+    batch_entries, click_rows, mir_auto = [auto_wire_edges(e, existing) for e in g_entries], [], 0
     non_esl_used, light_used = g_used  # global-first plugins already spent part of both budgets
+    cat3_on = bal["categories"].get(cat3, 0) + sum(1 for e in batch_entries if e.get("category") == cat3)
+    tot_on = bal["total"] + len(batch_entries)
+    has_other_cats = any(pool[str(m)]["category"] != cat3 and not pool[str(m)].get("rejected_reason") and pool[str(m)].get("has_contents") for m in picked)
+    picked.sort(key=lambda m: (m not in mir_ids and m not in dl_idx["by_mod"], pool[str(m)]["rank"] - qscore(pool[str(m)]), m))
     for mid in picked:
         if len(batch_entries) >= target_count: break
         if (r := pool[str(mid)]).get("rejected_reason") or not r.get("has_contents"): continue
+        if r["category"] == cat3 and has_other_cats and tot_on >= 20 and (cat3_on + 1) / (tot_on + 1) > cat3_cap: continue
         fid, plugs = r["fileid"], [p for p in r["plugins"] if p.casefold() not in used_plugs]
         if len(plugs) != len(r["plugins"]): continue
+        if add.exclusive_conflicts(getattr(ctx, "rules", None), [*existing, *batch_entries, {"name": r["name"], "modid": mid}]):
+            r["rejected_reason"] = "EXCLUSIVE_CONFLICT"
+            continue
         new = {"new": f"{r['name']}: {r['summary']}"[:400]}
         near = [e["name"] for e in existing if e.get("enabled", True) and e.get("category") == r["category"] and size.same_subject(e["name"], r["name"], r["summary"])]
         if r["summary"] and _says("fits_list", new) == "no" or any(_says("same_function", {**new, "installed": n}) == "yes" for n in near[:3]):
@@ -540,6 +773,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             "archive": cached.name if cached else "", "runtime_evidence": "Tier-1 GraphQL v2 metadata curated",
             "why": r["summary"][:300] or f"tier-{target_tier} curation ({r['nexus_category']})", "sources": [url],
         }
+        auto_wire_edges(entry, existing + batch_entries)
         if not _pin_ok(pref := r.get("preferred_source")):  # only verified pins are cached
             r.pop("preferred_source", None)
             if _pin_ok(pref := resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)): r["preferred_source"] = pref
@@ -548,6 +782,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             entry.update(kind=pref["kind"], preferred_source=PREFERRED, auto_download=True, version=pref["tag"],
                          **_src(pref, "platform"))
         batch_entries.append(entry)
+        tot_on += 1
+        if r["category"] == cat3: cat3_on += 1
         by_cat[r["nexus_category"]] = by_cat.get(r["nexus_category"], 0) + 1
         if not cached and entry["kind"] == "nexus":
             click_rows.append({"modid": mid, "fileid": fid, "name": name, "category": r["nexus_category"],
@@ -557,6 +793,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         try: grown, grow_ok = modops.grow_plan(catalogue, {"entries": batch_entries}, ctx=ctx)[0], True
         except modops.ModopsError as exc: grow_err = str(exc)
     te = size.tier_expansion_readiness(grown or {**catalogue, "entries": list(existing) + batch_entries}, target_tier, ctx=ctx)
+    final_bal = size.audit_taxonomy_balance((grown or {}).get("entries") or (list(existing) + batch_entries), cfg)
     batch_doc = {
         "schema": "modops.tier-batch.v1", "target_tier": target_tier, "count": len(batch_entries),
         "api_calls": calls[0], "effective_max_calls": cap,
@@ -565,7 +802,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         "source_breakdown": {"global_auto_direct": len(g_entries), "nexus_mirror_auto_direct": mir_auto, "nexus_fallback_click": len(click_rows)},
         "by_category": by_cat, "grow_ok": grow_ok, "grow_error": grow_err, "rate_limited": rate_limited,
         "more_categories": bool(discover and any(key_of(r) not in cache["exhausted"] for r in cfg.get("tier_expansion_categories", ()))),
-        "readiness": te, "entries": batch_entries,
+        "taxonomy_balance": final_bal, "readiness": te, "entries": batch_entries,
     }
     if out_file: atomic_replace_bytes(out_file, (json.dumps(batch_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), make_parents=True)
     if cache_file: write_json(cache_file, cache)
@@ -655,7 +892,7 @@ def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, p
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)
     dll = bool(e.get("dlls") or e.get("dll"))
     rts = list(e.get("supported_runtimes") or e.get("runtimes") or (["1.7.104"] if dll else []))
-    extras = {k: e[k] for k in ("modid", "fileid", "repo", "tag", "archive", "sha256", "url", "category", "preferred_source", "catalogue_name", "size_bytes")
+    extras = {k: e[k] for k in ("modid", "fileid", "file_name", "file_date_epoch", "repo", "tag", "archive", "sha256", "url", "category", "preferred_source", "catalogue_name", "size_bytes")
               if e.get(k) is not None}
     if isinstance(e.get("md5"), str) and e["md5"]: extras["md5"] = e["md5"]
     if e.get("folder") and e.get("name") and e["folder"] != e["name"]: extras["catalogue_name"] = e["name"]
@@ -805,7 +1042,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     files = lambda mids, lim: _batch_mod_files(mids, query_fn=qfn, files_fn=files_fn, calls=calls, cap=lim)
     def resolve(mids, lim):
         picks = {m: ch for m, f in files(mids, lim).items() if (ch := _pick_main(f, tex))}
-        return picks, _batch_mod_contents([(m, ch["fileId"]) for m, ch in picks.items()], query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
+        return picks, _batch_mod_contents([(m, ch["fileId"]) for m, ch in picks.items()], query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap, sample=25)
     if discover:  # resolve successors' fileid and plugins for the download index
         mids = sorted({m for sl in live for kc in sl["known_candidates"] if not match(kc) and type(m := kc.get("modid")) is int and m > 0})
         picks, cm = resolve(mids, cap)
@@ -850,7 +1087,12 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 grp = [e for e in rows if (e.get("name") or cur["name"]) != cur["name"]
                        and not e.get("superseded_by") and not _STALE.search(str(e["name"])) and (e.get("modid") in mids or str(e["name"]).casefold() in mnames)]
                 ups = {}  # one candidate per higher-tier peer
+                cur_lbl_eg = f"{cur.get('name') or ''} {cur.get('file_name') or ''}"
+                cur_pbr_eg = bool(_PBR_RX.search(cur_lbl_eg))
                 for e in (e for e in grp if qt(e) > qt(cur)):
+                    cand_lbl_eg = f"{e.get('name') or ''} {e.get('file_name') or ''}"
+                    if cur_pbr_eg and not _PBR_RX.search(cand_lbl_eg): continue
+                    if not size.res_fits(tex, cur_lbl_eg, cand_lbl_eg): continue
                     eid = f"cat-{e.get('modid') or _norm_title(e['name']).replace(' ', '-')}"
                     if eid != cid: ups.setdefault(eid, _cand_from_entry(e, eid, quality_tier=qt(e), pin_verified=is_pinned(e)))
                 own = _cand_from_entry(cur, cid, quality_tier=qt(cur), pin_verified=True)
@@ -887,7 +1129,8 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             for nd in nodes:
                 mid, txt = nd.get("modId"), (nm := str(nd.get("name") or "")) + f" {nd.get('summary') or ''}"
                 if (type(mid) is int and mid > 0 and mid not in seen_mids and not match(kc := {"modid": mid, "name": nm}) and not blocked(kc)
-                        and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(nm)
+                        and (nd.get("modCategory") or {}).get("name") != "Modders Resources"
+                        and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(nm) and not _NON_MOD.search(nm)
                         and (cur is None or size.same_subject(cur["name"], nm, nd.get("summary")))):
                     found.append((sid, nd, txt))
         try: picks, cmap = ({}, {}) if stop else resolve([*dict.fromkeys(nd["modId"] for _, nd, _ in found)], (calls[0] + cap + 1) // 2)
@@ -897,7 +1140,12 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
         for sid, nd, txt in found:
             cs = slots[sid]["candidates"]
             if not (ch := picks.get(mid := nd["modId"])) or any(c["id"] == f"nx-{mid}" for c in cs + peers.get(sid, [])): continue
-            man, known = add.manifest_paths(cmap.get(fid := ch["fileId"])), cmap.get(fid) is not None
+            raw_paths = cmap.get(fid := ch["fileId"])
+            man, known = add.manifest_paths(raw_paths), raw_paths is not None
+            norm_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/").casefold() for p in (raw_paths or ())]
+            has_data = bool(man["plugins"] or any(_SKSE_DLL.search(p) for p in man["dlls"]) or any(add.DATA_PATH.search(p) or p.endswith(".bsa") for p in norm_paths) or not norm_paths)
+            has_exe = any(p.endswith(".exe") for p in norm_paths)
+            if _NON_MOD.search(str(ch.get("name") or "")) or (known and (has_exe and not has_data or not has_data)): continue
             plugs = man["plugins"]
             esl = known and all(p.casefold().endswith(".esl") for p in plugs)
             qt = _peer_tier(nd.get("endorsements"), txt, pol, fps, tex, nd) + (sid in aged)
@@ -909,8 +1157,20 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 "id": f"nx-{mid}", "name": peer_name, "modid": mid, "fileid": fid, "version": ch.get("version"), "size_bytes": ch.get("sizeInBytes"), "category": slots[sid]["category"], "quality_tier": qt,
                 "cht_coverage": 0.0, "esl": esl, "supersedes": [], "known_defects": 0, "full_slots": 0 if esl else len(plugs), "plugins": plugs, "dll": bool(man["dlls"]),
                 "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"), "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
-            if (sid in aged and known and not man["dlls"] and qt - cs[0]["quality_tier"] > 2
-                    and size.res_fits(tex, cs[0]["name"], f"{nd.get('name') or ''} {ch.get('name') or ''}")
+            cur_ts, cand_ts = int(cs[0].get("file_date_epoch") or 0), int(ch.get("date") or 0)
+            up_yr = int(u) if (u := str(nd.get("updatedAt") or "")[:4]).isdigit() else 0
+            cur_yr = time.gmtime(cur_ts).tm_year if cur_ts > 0 else 0
+            older_id_gap = 180 * 86400 if mid < int(cs[0].get("modid") or 0) else 0
+            newer_ok = not (cur_ts > 0 and cand_ts > 0 and cand_ts <= cur_ts + older_id_gap) and not (cur_yr > 0 and up_yr > 0 and up_yr < cur_yr)
+            if cur_ts > 0 and cand_ts <= 0 and up_yr <= cur_yr and mid < int(cs[0].get("modid") or 0): newer_ok = False
+            cur_lbl = f"{cs[0]['name']} {cs[0].get('file_name') or ''}"
+            cand_lbl = f"{nd.get('name') or ''} {ch.get('name') or ''}"
+            cur_pbr = bool(_PBR_RX.search(cur_lbl)) or bool(mo2 and any((mo2 / "mods" / cs[0]["name"] / sub).is_dir() for sub in ("textures/pbr", "PBRNifPatcher", "PBRTextureSets")))
+            pbr_ok = not (cur_pbr and not _PBR_RX.search(cand_lbl))
+            cur_4k = bool(re.search(r"(?i)(?<!\d)(?:4k|8k|4096|8192)(?![a-z0-9])", cur_lbl))
+            cand_res = bool(re.search(r"(?i)(?<!\d)(?:4k|8k|4096|8192)(?![a-z0-9])", cand_lbl))
+            res_ok = size.res_fits(tex, cur_lbl, cand_lbl) and not (tex == "4K" and cur_4k and not cand_res)
+            if (sid in aged and known and not man["dlls"] and newer_ok and pbr_ok and res_ok and qt - cs[0]["quality_tier"] > 2
                     and size.same_subject(cs[0]["name"], nd.get("name"), nd.get("summary"))
                     and _says("same_function", {"new": txt[:400], "installed": cs[0]["name"]}) == "yes"):
                 cs.append(peers[sid][-1])  # hysteresis: 2+ tiers up

@@ -8,8 +8,9 @@ from types import SimpleNamespace
 import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
 from modops_shared import hash_file, read_json_or, sha256_bytes
 SCHEMA = "modops.translate-model.v1"
-DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 400, 40, 6  # a list with 60 new mods leaves about 2,700 texts: all of them in one go
-MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 110, 1800, 12000
+DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 1000, 40, 10  # fast parallel batches without agy CPU thrash
+SAVE_EVERY, SAVE_SECONDS = 10, 30.0  # batch dictionary writes in live multi-worker runs; always flush on exit
+MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 180, 1800, 12000
 OFFICIAL_FILE, LEARNED_FILE = "modops-cht-official.json", "modops-translate-dictionary.json"
 STATE_FILE, REJECT_FILE = "modops-translate-state.json", "modops-translate-model-rejected.json"
 CANDIDATE_FILE, QUEUE_SCHEMA = "modops-cht-glossary-candidates.json", "modops.translate-queue.v1"
@@ -45,7 +46,7 @@ def _save(path, value):
 def _digest(value): return sha256_bytes(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 def _rules_digest(official, entries, hand, overrides, taiwan, s2t):
     unify = tr.hash_file(tr.TAIWAN_UNIFY_PATH) if tr.TAIWAN_UNIFY_PATH.is_file() else None
-    return _digest({"official_sources": official.get("sources", []), "official": _digest(entries), "hand": _digest(hand),
+    return _digest({"validator": "v3", "official_sources": official.get("sources", []), "official": _digest(entries), "hand": _digest(hand),
                     "overrides": _digest(overrides), "owner_terms": owner_terms.digest(), "taiwan": _digest(taiwan), "taiwan_unify": unify, "s2t": _digest(s2t)})
 def _is_validation_rejection(reason): return isinstance(reason, str) and any(reason.startswith(p) for p in _VALIDATION_REASONS)
 def _corpus_lowercase_words(official, rules_id):
@@ -171,6 +172,26 @@ def _is_ui_item(item, surface=None):
     where = item.get("where", "") if isinstance(item, dict) else ""
     return (isinstance(item, dict) and item.get("surface") in tr._UI_SURFACES) or where.startswith(("txt.value ", "json.display text ", "skse.value ", "tween.value ")) or ".VMAD " in where
 def _vmad_unified(text): return tr.taiwan_unify(text, surface="vmad", include_owner=False)
+_NUM_WORDS = {
+    "once": "1", "twice": "2", "thrice": "3", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "twenty": "20", "hundred": "100",
+}
+_SHADER_TERMS = frozenset(("diffuse", "specular", "normal", "albedo", "roughness", "coverage"))
+_SHADER_MODS = re.compile(r"shader|pbr|texture|light|lodgen|dyndolod|pgpatcher|enb", re.I)
+_PROSE_SPLIT_PREFIXES = ("BOOK.", "QUST.", "INFO.", "MESG.", "DESC.", "txt.", "json.")
+_LEET_DIGIT = re.compile(r"[A-Za-z]+([24])[A-Za-z]+")
+def _num_words_cover(en, translated):
+    implied = {d for w, d in _NUM_WORDS.items() if re.search(rf"\b{w}\b", en, re.I)}
+    leet = set(_LEET_DIGIT.findall(en))
+    zh_d = {str(idx) for c in translated.replace("兩", "二") if (idx := tr._ZH_DIGITS.find(c)) >= 0}
+    src_c = Counter(re.findall(r"[0-9]+(?:\.[0-9]+)?", en))
+    out_c = Counter(re.findall(r"[0-9]+(?:\.[0-9]+)?", translated))
+    extra, missing = out_c - src_c, src_c - out_c
+    if not (extra or missing): return False
+    return set(extra) <= implied and set(missing) <= (leet | zh_d)
+def _non_num_prot(text):
+    toks, fmts, nl = tr.protected_tokens(text)
+    return [t for t in toks if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", t)], fmts, nl
 def _has_mainland(text, taiwan):
     checked = tr.strip_unify_protected(text)
     return any(p and p in checked for p in taiwan)
@@ -185,7 +206,10 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lower
     if exp_ex is not None and not any(bad and bad in chk_exact for bad in taiwan) and translated != exp_ex: return "authoritative official/hand term differs"
     chk = tr.strip_unify_protected(translated)
     if (phrase := next((p for p in taiwan if p in chk), None)) is not None: return "mainland vocabulary: " + phrase
-    if basic := tr.batch_problems(en, translated, english_words=lowercase_words): return basic
+    if basic := tr.batch_problems(en, translated, english_words=lowercase_words):
+        if not (basic == "tags, placeholders, numbers or line breaks differ" and _num_words_cover(en, translated)
+                and _non_num_prot(en) == _non_num_prot(translated)):
+            return basic
     if sorted(_EXTRA_CODES.findall(en)) != sorted(_EXTRA_CODES.findall(translated)): return "escaped format controls differ"
     if sorted(_OPAQUE_IDS.findall(en)) != sorted(_OPAQUE_IDS.findall(translated)): return "plugin name, FormID or EditorID changed"
     surfs = ("vmad",) if ui_only else ("plugin", "vmad")
@@ -202,13 +226,18 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lower
     if baseline != en and ok_bases and not any(b in translated for b in ok_bases): return "s2twp baseline differs"
     if any(ch in tr.SIMPLIFIED_ONLY for ch in translated): return "simplified-only character remains"
     if not (translated == en and tr.keep_source_text(en)):
+        is_shader_mod = bool(_SHADER_MODS.search(str(item.get("mod") or "")))
         for t_en, t_zh in item.get("terms", ()):
+            if not ui_only and not is_shader_mod and t_en.casefold() in _SHADER_TERMS: continue
             if _active_term(en, t_en, t_zh, lowercase_words, ambiguous_keys, taiwan):
                 accepted = (_vmad_unified(t_zh),) if ui_only else (t_zh,) if surface == "plugin" else (t_zh, _vmad_unified(t_zh))
                 if not any(v in translated for v in accepted): return _GLOSSARY_PREFIX + t_en
     where = item.get("where", "")
     if (".FULL " in where or ".ITXT " in where) and len(translated) > max(96, len(en) * 2): return "short player-visible label too long"
-    return None if exp_ex == translated else tr.suspect_pair(en, translated)
+    if exp_ex == translated: return None
+    prob = tr.suspect_pair(en, translated)
+    if prob == "translation has other numbers than the source" and _num_words_cover(en, translated): return None
+    return prob
 def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(), ambiguous_keys=(), taiwan=()):
     items = []
     for row in batch:
@@ -242,6 +271,11 @@ def _book_import_atoms_match(source, translated):
     if any(avail[t] != n for t, n in needed.items()): return False
     return all(not (tok[1:-1].casefold() == "pagebreak" or _BOOK_BRACKET_CONTROL.match(tok[1:-1]) is not None or (not _BOOK_EDITORIAL_BRACKET.search(tok[1:-1]) and not any(tr._is_cjk(c) for c in tok[1:-1])))
                or n == needed.get(tok, 0) for tok, n in avail.items())
+def _book_live_atoms_match(source, translated):
+    orig, out = _BOOK_ATOMIC.findall(source), _BOOK_ATOMIC.findall(translated)
+    if sorted(x for x in orig if not x.startswith("[")) != sorted(x for x in out if not x.startswith("[")): return False
+    is_ctrl = lambda t: t[1:-1].casefold() == "pagebreak" or _BOOK_BRACKET_CONTROL.match(t[1:-1]) is not None
+    return Counter(x for x in orig if x.startswith("[") and is_ctrl(x)) == Counter(x for x in out if x.startswith("[") and is_ctrl(x))
 def _book_source_hash(source): return sha256_bytes(source.encode("utf-8"))
 def _verified_long_book_sources(scan):
     contexts = defaultdict(set)
@@ -260,7 +294,7 @@ def _book_answer_check(item, translated, plan, *, exact=None):
 def _learned_answer_is_stale(source, translated, terms, *, book_sources, taiwan, ambiguous, lowercase_words, ambiguous_keys):
     item, plan = {"en": source, "terms": terms}, {"taiwan": taiwan, "s2t": ambiguous, "lowercase_words": lowercase_words, "ambiguous_keys": ambiguous_keys}
     if source not in book_sources: return bool(check_answer(item, translated, **_check_options(plan)))
-    return bool(_book_answer_check(item, translated, plan)[0]) or not _book_import_atoms_match(source, translated)
+    return bool(_book_answer_check(item, translated, plan)[0]) or not _book_live_atoms_match(source, translated)
 def _book_segment_key(source, index, count): return f"modops.book.{_book_source_hash(source)}.{index:04d}.{count:04d}"
 def _book_split_piece(piece, limit):
     while len(piece) > limit:
@@ -300,9 +334,10 @@ def _join_long_book(split, translations):
     parts = split["segments"]
     if len(translations) != len(parts) or any(type(p) is not str or not p for p in translations): raise ValueError("incomplete book answers")
     return split["prefix"] + "".join(t + (split["joiners"][i] if i < len(parts) - 1 else "") for i, t in enumerate(translations)) + split["suffix"]
-def _iter_book_splits(rows):
+def _iter_book_splits(rows, *, live=False):
+    prefixes = _PROSE_SPLIT_PREFIXES if live else ("BOOK.",)
     for row in rows:
-        if len(parent := row["en"]) > MAX_SOURCE_CHARS and str(row.get("where", "")).startswith("BOOK."):
+        if len(parent := row["en"]) > MAX_SOURCE_CHARS and str(row.get("where", "")).startswith(prefixes):
             try: yield row, parent, _split_long_book(parent), _book_source_hash(parent)
             except ValueError: continue
 def _book_segment_batches(rows, *, index=None):
@@ -413,11 +448,15 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing, pro
                 if not last and rsn != "TIMEOUT" and (limited or res.get("status") in fb_st): break  # next backend
                 return failed
             if not isinstance((ans := res.get("answer")), dict) or any(not (isinstance(k, str) and isinstance(v, str)) for k, v in ans.items()): return fail("INVALID_JSON_OBJECT")
-            ans = {k: _HALF_WIDTH.sub(lambda m: m[0].translate(_FULL_WIDTH), v) for k, v in ans.items()}
+            ans = {k: _HALF_WIDTH.sub(lambda m: m[0].translate(_FULL_WIDTH), v).replace("替換", "取代") for k, v in ans.items()}
             unexpected, asked, pending = ans.keys() - {r["en"] for r in pending}, pending, []
             for r in asked:
                 k = r["en"]
-                if rsn := "MISSING_ANSWER" if k not in ans else check_answer(r, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints) or (not again and _second_look(k, ans[k], r.get("where", ""), r.get("terms", ()))):
+                rsn = "MISSING_ANSWER" if k not in ans else check_answer(r, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints)
+                if (isinstance(rsn, str) and rsn.startswith(_GLOSSARY_PREFIX) and str(r.get("where") or "").startswith("BOOK.")
+                        and (len(k) >= 120 or "\n" in k or r.get("book_prose"))):
+                    rsn = check_answer({**r, "terms": []}, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints)
+                if rsn := rsn or (not again and _second_look(k, ans[k], r.get("where", ""), r.get("terms", ()))):
                     failures[k] = rsn
                     pending.append(r)
                 else:
@@ -472,8 +511,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     deferred = [r for r in todo if rej_runs.get(_digest(r["en"]), {}).get("runs", 0) >= 2]
     def_keys = {r["en"] for r in deferred}
     act_todo = [r for r in todo if r["en"] not in def_keys]
-    books = {par: (row, split) for row, par, split, _ in _iter_book_splits(act_todo)} if live else {}  # a long book goes out in paragraphs, as texts of their own, and is put together when all are back
-    pieces = {p: {**row, "en": p, "terms": tr.glossary_hits(p, fresh_idx)} for row, split in books.values() for p in split["segments"] if p not in fresh and rej_runs.get(_digest(p), {}).get("runs", 0) < 2}
+    books = {par: (row, split) for row, par, split, _ in _iter_book_splits(act_todo, live=True)} if live else {}  # long prose splits cleanly into paragraphs
+    pieces = {p: {**row, "en": p, "book_prose": True, "terms": tr.glossary_hits(p, fresh_idx)} for row, split in books.values() for p in split["segments"] if p not in fresh and rej_runs.get(_digest(p), {}).get("runs", 0) < 2}
     batches = _bounded_batches([*act_todo, *pieces.values()])
     included, book_parents = {r["en"] for b in batches for r in b}, set()
     if not live:
@@ -820,7 +859,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     plan = _queue_plan(ctx, profile, scan=scan, official_loader=official_loader, live=True)
     learned, stale, completed, rules_id = plan["learned"], plan["stale"], plan["completed"], plan["rules_id"]
     rej = [{"en": r["en"], "reason": "SKIPPED_TWO_REJECTED_RUNS", "rejected_runs": 2} for r in plan["deferred"]] + [{"en": en, "reason": "OVERSIZED_MODEL_INPUT"} for en in plan["skipped_large"]]
-    calls = ok_b = resumed = att = ok_s = b_fails = 0
+    calls = ok_b = resumed = att = ok_s = b_fails = to_fails = 0
     inv, queue, breaker, end_at = runner or models.run, [], None, time.monotonic() + max(0.0, float(wall_budget))
     for batch in plan["batches"]:
         bid = _digest([rules_id, keys := [r["en"] for r in batch]])
@@ -833,43 +872,67 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
             return resp
         return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, time.monotonic() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
     workers, running = workers or (1 if runner else PARALLEL), {}
-    with ThreadPoolExecutor(workers) as pool:
-        while running or queue and att < limit and not breaker:
-            while queue and att < limit and not breaker and len(running) < workers:
-                if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
-                else:
-                    att, item = att + 1, queue.pop(0)
-                    running[pool.submit(ask, item[1])] = item
-            for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
-                bid, batch = running.pop(job)
-                saw, (acc, probs, used, stop) = job.result()
-                calls += used
-                if acc:
-                    m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {k: v for k, v in plan["dictionary"].items() if k not in acc})
-                    if m["problems"] or m["added"] != len(acc):
-                        probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
-                        acc = {}
+    flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, time.monotonic()
+    def _flush(force=False):
+        nonlocal dirty_dict, dirty_state, unsaved, last_save
+        if not (dirty_dict or dirty_state): return
+        if not force and unsaved < flush_every and time.monotonic() - last_save < SAVE_SECONDS: return
+        _persist_plan(plan, save_dict=dirty_dict)
+        dirty_dict = dirty_state = False
+        unsaved, last_save = 0, time.monotonic()
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            while running or queue and att < limit and not breaker:
+                while queue and att < limit and not breaker and len(running) < workers:
+                    if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
                     else:
-                        _accept(plan, acc)
-                        completed[bid] = _completion(rules_id, sorted(acc))
-                        _persist_plan(plan)
-                        ok_b += 1
-                        ok_s += len(acc)
-                keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
-                rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
-                if saw[0]:
-                    for k, rsn in failed.items():
-                        if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
-                    _persist_plan(plan, save_dict=False)
-                b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
-                breaker = breaker or ("WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None)))
-                if progress_every and ok_b and ok_b % progress_every == 0 and acc: report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+                        att, item = att + 1, queue.pop(0)
+                        running[pool.submit(ask, item[1])] = item
+                for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
+                    bid, batch = running.pop(job)
+                    saw, (acc, probs, used, stop) = job.result()
+                    calls += used
+                    if acc:
+                        m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {})
+                        if m["problems"] or m["added"] != len(acc):
+                            probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
+                            acc = {}
+                        else:
+                            _accept(plan, acc)
+                            completed[bid] = _completion(rules_id, sorted(acc))
+                            dirty_dict = dirty_state = True
+                            unsaved += 1
+                            ok_b += 1
+                            ok_s += len(acc)
+                    keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
+                    rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
+                    if saw[0]:
+                        for k, rsn in failed.items():
+                            if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
+                        dirty_state, unsaved = True, unsaved + 1
+                    _flush()
+                    b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
+                    if stop == "TIMEOUT":
+                        to_fails += 1
+                        reason = "WALL_BUDGET" if end_at - time.monotonic() < 1 else ("TIMEOUT" if to_fails >= max(3, workers) else None)
+                    else:
+                        if acc or saw[0]:
+                            to_fails = 0
+                            if breaker == "TIMEOUT" and end_at - time.monotonic() >= 1: breaker = None
+                        reason = stop or ("BACKEND_FAILING" if b_fails >= 2 else None)
+                    breaker = breaker or reason
+                    if progress_every and ok_b and ok_b % progress_every == 0 and acc:
+                        report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+    finally: _flush(force=True)
     if breaker: report(f"[models-translate] STOP: {breaker}; resume next run")
     for par, (row, split) in plan["books"].items():
         if not all(parts := [learned.get(p) or plan["dictionary"].get(p) for p in split["segments"]]): continue
-        why = _book_answer_check(row, whole := _join_long_book(split, parts), plan, exact=plan["fixed"].get(par))[0] or ("" if _book_import_atoms_match(par, whole) else "BOOK_TAGS_CHANGED")
+        why = _book_answer_check(row, whole := _join_long_book(split, parts), plan, exact=plan["fixed"].get(par))[0] or ("" if _book_live_atoms_match(par, whole) else "BOOK_TAGS_CHANGED")
         rej = [r for r in rej if r["en"] != par] + [{"en": par, "reason": why}] * bool(why)
-        if why: continue
+        if why:
+            for seg in split["segments"]:
+                if seg not in plan["hand"] and seg not in plan["official_entries"] and seg not in plan["overrides"]: learned.pop(seg, None)
+            continue
         _accept(plan, {par: whole})
         completed[_digest([rules_id, [par]])] = _completion(rules_id, [par])
         plan["skipped_large"].remove(par)
@@ -898,7 +961,8 @@ def go_model_translation(ctx, *, state_dir=None, refill=None, report=print, **li
         result = translate_profile(ctx, state_dir=state_dir, scan=scan, report=report, **limits)
         if result.get("attempted_batches") == 0 and not result.get("breaker"):
             _save(profile / STATE_FILE, {**_dict(_json(profile / STATE_FILE, {})), "nothing_new": key})  # two rejected answers each: wait for new texts or rules
-        return {**result, "refill": refill()} if result.get("accepted_strings") else result
+        need_refill = result.get("accepted_strings") and (not result.get("breaker") or result.get("remaining_strings") == 0)
+        return {**result, "refill": refill()} if need_refill else result
     except Exception as exc:
         report(f"[models-translate] OFF: {type(exc).__name__} (existing CHT fill continues)")
         return {"status": "OFF", "reason": type(exc).__name__, "calls": 0}

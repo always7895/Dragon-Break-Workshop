@@ -40,7 +40,7 @@ class Install:
     def __init__(self, ctx):
         self.files, self.plugins, self.archives, self.index, self.packed, self.sums = {}, {}, [], {}, None, {}
         for owner, rows in rules.scan(ctx):
-            for name, path, size, mtime in rows:
+            for name, path, size, mtime, *_ in rows:
                 if name.startswith(("meshes/", "textures/")): self.files[name] = owner, f"{owner}|{size}:{mtime}", path, None
                 elif "/" not in name and name.endswith(v.PLUGIN_EXTS): self.plugins[name] = owner, path
                 elif "/" not in name and name.endswith(".bsa"): self.archives.append((owner, path, size, mtime))
@@ -198,7 +198,7 @@ def endurance(laps):
     return {**out, **(_unverified("TOUR_FACTS_MISSING") if None in out.values() and not bad else {"status": "FAIL" if bad else "PASS", "bad": bad})}
 def judge(row, stop, look, lang="zh"):
     """The verdict of one stop. A class counts when two frames show it, or one frame and a fact; anything less is a doubt."""
-    choices = {"clean": "No clear defect", **{k: d["see"] for k, d in DEFECTS.items() if "see" in d and d.get("of") in (None, stop["kind"], stop.get("id")) and not (k == "english_text" and lang == "en")}}
+    choices = {"clean": "No clear defect", **{k: (d.get(f"see_{lang}") or d["see"]) for k, d in DEFECTS.items() if "see" in d and d.get("of") in (None, stop["kind"], stop.get("id"))}}
     tpl = stop.get("ask") or CFG["questions"].get(f"{stop['kind']}_{lang}") or CFG["questions"][stop["kind"]]
     question = tpl.format(stop.get(lang) or stop["zh"], sex="woman" if row["facts"].get("female") else "man") + CFG["questions"]["words"]
     asked = [look(p, question, choices, "clean") for p in row["frames"]]
@@ -228,7 +228,7 @@ def _homes(ctx, tool):
     at = rules.RULES[tool]["receipt"]
     if "mod" not in at and at["file"] == rules.MARKS:
         p = Path(ctx.profile_dir) / at["file"]
-        return [(p, read_json_or(p, {}) or {}, at["field"])] if p.is_file() else []
+        return [(p, read_json_or(p, {}) or {}, at["field"])] if p.is_file() or Path(ctx.profile_dir).is_dir() else []
     roots = [Path(ctx.mo2) / "mods" / m for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [Path(ctx.profile_dir)]
     return [(r / at["file"], data, at["field"]) for r in roots if (data := read_json_or(r / at["file"], {}))]
 def stale(ctx, tool):

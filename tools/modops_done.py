@@ -12,13 +12,13 @@ FINALSCAN, FINALSCAN_SCHEMA = "modops-finalscan.json", "modops.finalscan.v1"
 CONFLICT_PATCH_DIR, CONFLICT_RECEIPT = "ModOps - Conflict Patch", ".modops-generate.json"
 PGPATCHER_RECEIPT = Path("PGPatcher Output") / ".modops-generate.json"
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ALLOWLIST_FILES = ("config/log-gate-allowlists.json", "config/texture-qa-allowlist.json")
-OPTIONAL_ALLOWLIST_FILES = ("config/final-english-allowlist.json", "config/quick-auto-clean.json")
-BODY_STATUSES, OWNERSHIP_REPORT, AUTOGEN_REPORT = ("CURRENT", "GENERATED"), "modops-generator-ownership.json", "modops-autogen.json"
-EASYNPC_OK, SKSE_OK = ("CURRENT", "DISABLED"), ("LOADED", "HEADER_OK")
-EASYNPC_WARN = {"REJECTED": "這組外掛之前產生失敗；外掛組合改變或上述原因排除後會自動重試", "TOOL_MISSING": "輸出維持停用；安裝 EasyNPC 後會自動產生"}
-CRITICAL_ROWS, STALE, SLACK = ("generators", "loot", "skse_dlls", "refcount", "masters", "purple"), "舊報告", 2.0
-WORDS_ZH, LOG_ZH, SCAN_ZH = (read_json(REPO_ROOT / "config" / "ready-messages.json")[k] for k in ("words", "logs", "scan"))
+OWNERSHIP_REPORT, AUTOGEN_REPORT, STALE, SLACK = "modops-generator-ownership.json", "modops-autogen.json", "舊報告", 2.0
+_MSG = read_json(REPO_ROOT / "config" / "ready-messages.json")
+WORDS_ZH, LOG_ZH, SCAN_ZH, _DONE_CFG = (_MSG[k] for k in ("words", "logs", "scan", "done"))
+ALLOWLIST_FILES, OPTIONAL_ALLOWLIST_FILES = tuple(_DONE_CFG["allowlists"]), tuple(_DONE_CFG["optional_allowlists"])
+BODY_STATUSES, EASYNPC_OK, SKSE_OK = tuple(_DONE_CFG["body_statuses"]), tuple(_DONE_CFG["easynpc_ok"]), tuple(_DONE_CFG["skse_ok"])
+EASYNPC_WARN, CRITICAL_ROWS = _DONE_CFG["easynpc_warn"], tuple(_DONE_CFG["critical_rows"])
+LABEL_ZH, STATE_ZH = _DONE_CFG["label_zh"], _DONE_CFG["state_zh"]
 def _zh(status, why=""):
     """A status or reason id in Chinese; the id stays in brackets."""
     text = "".join("：" + zh for end, zh in LOG_ZH.items() if str(why).endswith(end))
@@ -332,8 +332,6 @@ def _shown(ctx, go_report):
     menus = _object(_profile(ctx) / "modops-settings-audit.json").get("undecided_menus") or ()
     counts = _try_call(lambda: (sum(not n.casefold().endswith("_separator") for n in enabled_mods(_profile(ctx))), len(active_plugins_list(_profile(ctx)))), (None, None))
     return {"mods_enabled": counts[0], "plugins_enabled": counts[1], "undecided_menus": list(menus), "world_conflicts": _try_call(lambda: _world_conflicts(ctx), ""), "size": _object(_profile(ctx) / "modops-size.json").get("size"), "terrain_lod": _try_call(lambda: _rules("terrain_lod_stale", ctx)), "pagefile": pf, "tier_status": {"1500": "VERIFIED" if isinstance(tiers, dict) and tiers.get("1500") == "VERIFIED" else "UNVERIFIED", "gate": "REPORT_ONLY"}, "stopped_at": (go_report or {}).get("stopped_at"), "crash_relaunches": (go_report or {}).get("crash_relaunches"), "static_checks": (go_report or {}).get("static_checks"), "owner_off": [e["name"] for e in _catalogue(ctx).get("entries", ()) if e.get("owner_off")], "tool_decisions": (go_report.get("tools") if isinstance(go_report, dict) else None) or {}}
-LABEL_ZH = {"verify": "遊戲測試通過", "lod": "遠景 LOD 是最新的，重建後的檢查通過", "grass": "草地快取為最新", "loot": "LOOT 排序通過", "world": "世界檢查通過", "combat": "戰鬥檢查通過", "performance": "效能檢查通過", "visits": "白漫城與地城造訪無當機紀錄", "log_papyrus": "Papyrus 日誌閘門通過", "log_d3dx9_preload": "d3dx9_42 預載閘門通過", "log_community_shaders": "Community Shaders 日誌閘門通過", "log_skse_cosave": "SKSE 存檔附屬檔日誌閘門通過", "log_trp": "Theo's Render Pipeline 日誌閘門通過", "purple": "紫色貼圖閘門通過", "english_scan": "遊戲內文字沒有殘留英文或 $ 鍵", "conflict_patch": "模組之間的衝突都已分析", "bodyslide": "BodySlide 最新且 PGPatcher 輸入相符", "xpmsse": "XPMSSE 骨架勝出", "mcm": "MCM 比對相符", "cs": "Community Shaders 設定比對相符", "newgame_e3": "新遊戲、存檔、讀檔與附屬檔閘門通過", "second_go": "再執行一次不會重做任何工具", "skse_inactive": "每個 SKSE 模組都真的在運作", "freshness": "已知本次 go 的開始時間", "allowlists": "所有例外都在附理由的白名單中", "deleted_records": "沒有模組刪掉導航網格", "generators": "工具產生的檔案都在生效，EasyNPC 沒有失敗", "skse_dlls": "啟用的 SKSE 外掛都相容 1.7.104", "refcount": "放置參照數低於 800000", "masters": "沒有外掛因缺少主檔而停用",}
-STATE_ZH = {DONE: "完成", NOT_DONE: "未完成", MISSING: "缺報告"}
 def _summary_zh(rows, overall, shown):
     pf, done = shown["pagefile"] or {}, sum(1 for r in rows if r["status"] == DONE)
     lines = [f"Dragon Break 完成報告：{'全部完成' if overall == DONE else '尚未完成'}（{done}/{len(rows)} 項完成）"]
@@ -360,7 +358,14 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
     run = _Run(ctx, go_report if go_report is not None else getattr(ctx, "_go_report", None), go_started, pipeline_started, from_go)
     import contextlib, modops_rules
     with getattr(modops_rules, "shared_scan", contextlib.nullcontext)(ctx):
-        rows = [_check_verify(run), _check_lod(run), _check_grass(run), _check_status_field(run, "loot", "LOOT PASS (FALLBACK is NOT_DONE)", "modops-loot.json"), _check_generators(run), _check_skse_dlls(run), _check_refcount(run), _check_masters(run), *(_check_world_block(run, rid, crit, key) for rid, crit, key in (("world", "world PASS", None), ("combat", "combat PASS", "combat_qa"), ("performance", "performance PASS", "perf"))), _check_visits(run), _check_skse_inactive(run), *(_check_log_gate(run, rid, crit, gate, extra) for rid, crit, gate, extra in (("log_papyrus", "Papyrus: PASS, no script error the last accepted run did not have", "papyrus", _papyrus_extra), ("log_d3dx9_preload", "d3dx9_42 preload PASS (UNVERIFIED is NOT_DONE)", "engine_fixes_preload", None), ("log_community_shaders", "CommunityShaders.log gate PASS (UNVERIFIED is NOT_DONE)", "community_shaders", None), ("log_skse_cosave", "SKSE co-save log gate PASS", "skse_cosave", None))), _check_trp_gate(run), _check_status_field(run, "purple", "purple gate PASS", "modops-textures.json", field="purple_gate"), _check_english(run), _check_conflict(run), _check_bodyslide(run), _check_xpmsse(run), _check_status_field(run, "mcm", "MCM comparison equal (E6a)", "modops-mcm-verify.json"), _check_deleted_records(run), _check_cs(run), _check_newgame(run), _check_second_go(run), _check_allowlists(run),]
+        rows = [_check_verify(run), _check_lod(run), _check_grass(run), _check_status_field(run, "loot", "LOOT PASS (FALLBACK is NOT_DONE)", "modops-loot.json"),
+                _check_generators(run), _check_skse_dlls(run), _check_refcount(run), _check_masters(run),
+                *(_check_world_block(run, *wb) for wb in _DONE_CFG["world_blocks"]), _check_visits(run), _check_skse_inactive(run),
+                *(_check_log_gate(run, rid, crit, gate, _papyrus_extra if ex else None) for rid, crit, gate, ex in _DONE_CFG["log_gates"]),
+                _check_trp_gate(run), _check_status_field(run, "purple", "purple gate PASS", "modops-textures.json", field="purple_gate"),
+                _check_english(run), _check_conflict(run), _check_bodyslide(run), _check_xpmsse(run),
+                _check_status_field(run, "mcm", "MCM comparison equal (E6a)", "modops-mcm-verify.json"),
+                _check_deleted_records(run), _check_cs(run), _check_newgame(run), _check_second_go(run), _check_allowlists(run)]
         if run.from_go: rows.append(_row("freshness", "go start time known (freshness of per-run reports)", NOT_DONE if run.started is None else DONE, "ctx._go_started", "不知道這次執行的開始時間" if run.started is None else "已知這次執行的開始時間"))
         overall, shown = DONE if all(r["status"] == DONE for r in rows) else NOT_DONE, _shown(ctx, run.go_report)
     report = {"schema": SCHEMA, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "status": overall, "rows": rows, "shown": shown, "summary_zh": (_summary_en if getattr(ctx, "lang", "zh") == "en" else _summary_zh)(rows, overall, shown)}

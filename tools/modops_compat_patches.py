@@ -3,12 +3,51 @@ import os, re, struct, time, zlib
 from pathlib import Path
 import modops_bashtags as B
 from modops_bashtags import UNKNOWN
-from modops_conflicts import is_master_plugin, read_tes4
-from modops_shared import _unverified, active_plugins_list, read_json_or, sha256_bytes, write_json
+from modops_conflicts import is_master_plugin
+from modops_vfs_engine import _tes4, ordered_mods
+from modops_shared import _unverified, active_plugins_list, pmap, read_json_or, scan_tree, sha256_bytes, write_json
 SCHEMA, REPORT_NAME, NEXUS_MOD_URL = 1, "modops-compat-patches.json", "https://www.nexusmods.com/skyrimspecialedition/mods/{}"
-_OBSOLETE = re.compile(r"^\s*(obsolete|delete\b|remove\b)|no longer (needed|required|necessary)|already included|is (now )?obsolete|can (now )?be (deleted|removed)|not (needed|required) (any ?more|with)", re.I)
-_INCOMPATIBLE, _PATCHISH, _SKIP_TEXT, _EXE_SUFFIX = re.compile(r"incompatib", re.I), re.compile(r"patch|compatib", re.I), ("It is recommended that you read",), (".exe", ".dll")
-_ACTIVE, _OVERLAY, _MAIN_HINT = re.compile(r'(not\s+)?active\("([^"]+)"\)', re.I), re.compile(r"\bCHT\b|Traditional Chinese|^zz\b|^ModOps - ", re.I), re.compile(r"update|anniversary|edition|overhaul|remastered", re.I)
+_OBSOLETE = re.compile(r"^\s*(obsolete|delete\b|remove\b)|no longer (needed|required|necessary)|already included|is (now )?obsolete|can (now )?be (deleted|removed)|not (needed|required) (any ?more|with)|this patch is outdated", re.I)
+_INCOMPATIBLE, _PATCHISH, _SKIP_TEXT, _EXE_SUFFIX = re.compile(r"incompatib|has compatibility issues with", re.I), re.compile(r"patch|compatib", re.I), ("It is recommended that you read", "A Bashed Patch tweak", "Use only one "), (".exe", ".dll")
+_ACTIVE = re.compile(r'\b(not)\b|\b(?:and|or)\b|\(|\)|active\("([^"]+)"\)|file\("([^"]+)"\)', re.I)
+_OVERLAY, _MAIN_HINT = re.compile(r"\bCHT\b|Traditional Chinese|^zz\b|^ModOps - ", re.I), re.compile(r"update|anniversary|edition|overhaul|remastered", re.I)
+_PATCHER_ADVISORY = re.compile(
+    r"\b(?:patcher\s+script|patch\s+generator|(?:sseedit|xedit|tes5edit|zedit|synthesis|skyproc)(?:\]\([^)]*\))?\s+(?:patcher|generator))\b"
+    r"|none is currently available for download", re.I,
+)
+_RUNTIME_PATCHER = re.compile(r"\b(?:skypatcher|spid|kid|bos)\b", re.I)
+_SCRIPT_HINT = re.compile(r"\b(?:script|patcher|generator|xedit|sseedit|tes5edit|zedit|synthesis)\b", re.I)
+def _is_patcher_advisory(row, owner_name=""):
+    text, urls = str(row.get("text") or ""), row.get("urls") or ()
+    if _PATCHER_ADVISORY.search(text): return True
+    if any(u.get("nexus_mod_id") == 164 for u in urls) and _SCRIPT_HINT.search(text): return True
+    return bool(_RUNTIME_PATCHER.search(str(owner_name or "")) and _SCRIPT_HINT.search(text))
+def _cond_clauses(condition):
+    """Return (pos_plugins, neg_plugins, neg_files) honoring parenthesized `not (...)` groups."""
+    pos, neg, nfiles, stack, flip = [], [], [], [], False
+    for m in _ACTIVE.finditer(condition or ""):
+        tok = m.group(0).lower()
+        if m.group(1):
+            flip = not flip
+        elif tok in ("and", "or"):
+            flip = False
+        elif tok == "(":
+            stack.append(flip)
+            flip = False
+        elif tok == ")":
+            flip = False
+            if stack: stack.pop()
+        elif (pl := m.group(2)):
+            (neg if (sum(stack) + flip) % 2 else pos).append(pl)
+            flip = False
+        elif (fp := m.group(3)):
+            negated = bool((sum(stack) + flip) % 2)
+            if "/" not in fp and re.search(r"\\?\.es[pml]$", fp, re.I) and (B.is_regex_name(fp) or "\\" not in fp):
+                (neg if negated else pos).append(fp)
+            elif negated:
+                nfiles.append(fp if B.is_regex_name(fp) else fp.replace("\\", "/").casefold())
+            flip = False
+    return pos, neg, nfiles
 _TOKEN, _NOISE, _OLD = re.compile(r"[a-z0-9]+"), {"esp", "esm", "esl", "patch", "patches", "compatibility", "compat", "for", "the", "and", "a"}, {"ARCHIVED", "OLD_VERSION", "DELETED", "REMOVED"}
 _HUB_CATEGORIES, _EDITIONS = {"MAIN", "OPTIONAL", "MISCELLANEOUS", "UPDATE"}, {"final", "updated"}
 def pe_version(path):
@@ -65,8 +104,7 @@ def _tally(rows, field):
     for row in rows: out[row[field]] = out.get(row[field], 0) + 1
     return dict(sorted(out.items()))
 def _masters(path):
-    try:
-        with open(path, "rb") as s: return list(read_tes4(s, Path(path).stat().st_size)["masters"])
+    try: return list(_tes4(path)["masters"])
     except (OSError, ValueError, struct.error): return []
 def _shares_stem(name, trigger):
     if _MAIN_HINT.search(name): return False
@@ -74,12 +112,16 @@ def _shares_stem(name, trigger):
     n = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     return n >= 8 and (n >= len(a) or n == len(b) or not a[n - 1].isalnum() or not a[n].isalnum())
 def _patch_names(condition, text, urls, by_plugin, by_name, trigger=""):
-    link_ids, negated = {u["nexus_mod_id"] for u in urls if u.get("nexus_mod_id")}, [m.group(2) for m in _ACTIVE.finditer(condition or "") if m.group(1)]
-    return list(dict.fromkeys(n for n in negated if (owner := by_plugin.get(n.casefold())) is not None or True if (
-        len({x.casefold() for x in negated}) == 1 or _looks_like_patch(n, owner) or n.casefold() in text.casefold()
-        or _shares_stem(n, trigger) or (owner and link_ids and owner.get("modid") in link_ids))))
-def _looks_like_patch(name, owner): return bool(re.search(r"patch|compat", name, re.I) or (owner and (owner.get("patch_for") or owner.get("category") == "patch")))
-def _dedupe(rows): return list({(r["plugin"].casefold(), r["reason"]): r for r in reversed(rows)}.values())[::-1]
+    link_ids, (pos, negated, _) = {u["nexus_mod_id"] for u in urls if u.get("nexus_mod_id")}, _cond_clauses(condition)
+    t_init = "".join(w[0] for w in _TOKEN.findall(re.sub(r"\.es[pml]$", "", str(trigger).casefold())))
+    pos_toks = {t for p in pos for t in _tokens(p)} | {t for b in re.findall(r"\*\*([^*]+)\*\*", text) for t in _tokens(b)}
+    def _matches(n, owner):
+        stem = re.sub(r"\.es[pml]$", "", n.casefold())
+        return (len({x.casefold() for x in negated}) == 1 or _looks_like_patch(n, owner) or stem in text.casefold()
+                or _shares_stem(n, trigger) or (len(t_init) >= 2 and re.match(rf"{re.escape(t_init)}[-_ ]", stem))
+                or bool(pos_toks and (_tokens(stem) & pos_toks)) or (owner and link_ids and owner.get("modid") in link_ids))
+    return list(dict.fromkeys(n for n in negated if _matches(n, by_plugin.get(n.casefold()))))
+def _looks_like_patch(name, owner): return bool(re.search(r"patch|compat|integration|merged?|synergy|\bfix(?:es)?\b", name, re.I) or (owner and (owner.get("patch_for") or owner.get("category") == "patch")))
 def _target_gone(catalogue, enabled_mods):
     if enabled_mods is None: return []
     enabled, out = {str(m).casefold() for m in enabled_mods}, []
@@ -89,29 +131,32 @@ def _target_gone(catalogue, enabled_mods):
         if targets and str(entry.get("name", "")).casefold() in enabled and not any(str(t).casefold() in enabled for t in targets):
             out.append({"plugin": entry.get("name", ""), "mod": entry.get("name"), "reason": "TARGET_NOT_ENABLED", "text": "patch_for " + ", ".join(map(str, targets)), "action": "REMOVE_REVIEW"})
     return out
-def _patch_for(row, by_plugin):
-    for group in (row["target_plugins"], [row["plugin"]]):
-        if (names := list(dict.fromkeys(owner["name"] for p in group if (owner := by_plugin.get(p.casefold())) and owner.get("name")))): return names
-    return []
-def _master_owners(row, by_plugin):
-    out = {}
-    for p in [row["plugin"], *row["target_plugins"]]: out.setdefault(p, (by_plugin.get(p.casefold()) or {}).get("name"))
-    return out
 def _candidates(rows, by_plugin, by_modid, active_keys, cover=None):
-    out, seen, (cov_plugin, cov_modid) = [], set(), cover or (by_plugin, by_modid)  # cover: enabled catalogue rows only; one still waiting for its download keeps covering
+    out, seen, (cov_plugin, cov_modid) = [], set(), cover or (by_plugin, by_modid)
     for row in rows:
         if row["class"] != "PATCH_AVAILABLE": continue
         patch_names = [p for p in row["patch_plugins"] if p.casefold() not in active_keys]
         if row["patch_plugins"] and not patch_names: continue
-        nexus, modid, source = [u for u in row["urls"] if u["nexus_mod_id"] and u["nexus_game"] == "skyrimspecialedition"], None, None
-        if nexus: modid, source = nexus[0]["nexus_mod_id"], "masterlist"
+        nexus = [u for u in row["urls"] if u["nexus_mod_id"] and u["nexus_game"] == "skyrimspecialedition" and u["nexus_mod_id"] != 164]
+        modid, source = None, None
+        if nexus:
+            ae = [u for u in nexus if re.search(r"(?i)\b(?:ae|1\.6|1\.7)\b", row["text"][max(0, (idx := row["text"].find(u["url"])) - 40):idx + len(u["url"]) + 20])]
+            modid, source = (ae[0] if ae else nexus[0])["nexus_mod_id"], "masterlist"
         elif (owner := by_plugin.get(row["plugin"].casefold())) and isinstance(owner.get("modid"), int) and owner["modid"] > 0 and re.search(r"mod page|page of|on the .* page", row["text"], re.I):
             modid, source = owner["modid"], "catalogue:" + str(owner.get("name"))
         in_cat = sorted({cov_plugin[p.casefold()].get("name") for p in patch_names if p.casefold() in cov_plugin} | ({cov_modid[modid]} if modid and source == "masterlist" and not patch_names and cov_modid.get(modid) else set()))
         key = (tuple(p.casefold() for p in patch_names), modid, row["plugin"].casefold(), row["text"])
         if key in seen: continue
         seen.add(key)
-        out.append({"id": sha256_bytes(repr(key).encode("utf-8"))[:12], "trigger_plugin": row["plugin"], "target_plugins": row["target_plugins"], "patch_plugins": patch_names, "state": row["state"], "nexus_modid": modid, "modid_source": source, "nexus_url": NEXUS_MOD_URL.format(modid) if modid else None, "file_hint": patch_names[0] if patch_names else None, "file_id": None, "file_name": None, "file_check": None, "url_text": [u["url"] for u in row["urls"]], "catalogue_entries": in_cat, "status": "COVERED_BY_CATALOGUE" if in_cat else ("NEEDS_FILE" if modid and patch_names else "MASTERLIST_URL_ONLY" if modid else "MASTERLIST_TEXT_ONLY"), "patch_for": _patch_for(row, by_plugin), "master_owners": _master_owners(row, by_plugin), "masterlist_text": row["text"]})
+        pf = next((names for g in (row["target_plugins"], [row["plugin"]]) if (names := list(dict.fromkeys(o["name"] for p in g if (o := by_plugin.get(p.casefold())) and o.get("name"))))), [])
+        mo = {}
+        for p in (row["plugin"], *row["target_plugins"]): mo.setdefault(p, (by_plugin.get(p.casefold()) or {}).get("name"))
+        trig_owner = (by_plugin.get(row["plugin"].casefold()) or {}).get("name") or row.get("mod") or ""
+        if in_cat: status = "COVERED_BY_CATALOGUE"
+        elif _is_patcher_advisory(row, trig_owner): status = "PATCHER_ADVISORY"
+        elif modid and (patch_names or row.get("patch_files")): status = "NEEDS_FILE"
+        else: status = "MASTERLIST_URL_ONLY" if modid else "MASTERLIST_TEXT_ONLY"
+        out.append({"id": sha256_bytes(repr(key).encode("utf-8"))[:12], "trigger_plugin": row["plugin"], "target_plugins": row["target_plugins"], "patch_plugins": patch_names, "patch_files": row.get("patch_files") or [], "state": row["state"], "nexus_modid": modid, "modid_source": source, "nexus_url": NEXUS_MOD_URL.format(modid) if modid else None, "file_hint": patch_names[0] if patch_names else None, "file_id": None, "file_name": None, "file_check": None, "url_text": [u["url"] for u in row["urls"]], "catalogue_entries": in_cat, "status": status, "patch_for": pf, "master_owners": mo, "masterlist_text": row["text"]})
     return out
 def build_report(masterlist, order, visible, ctx, catalogue=None, enabled_mods=None):
     by_plugin, by_modid = catalogue_index(catalogue)
@@ -135,7 +180,8 @@ def build_report(masterlist, order, visible, ctx, catalogue=None, enabled_mods=N
                 if (cls := _classify(text)) is None or (k := (name.casefold(), cls, text, msg.condition or "")) in seen_pairs: continue
                 seen_pairs.add(k)
                 cond, urls = msg.condition or "", B.message_urls(msg.text)
-                rows.append({"plugin": name, "mod": shown, "class": cls, "state": _state_name(st), "kind": msg.kind, "text": text, "condition": cond, "target_plugins": [m.group(2) for m in _ACTIVE.finditer(cond) if not m.group(1)], "patch_plugins": _patch_names(cond, text, urls, by_plugin, by_name, name), "urls": urls})
+                pos_pl, _, neg_files = _cond_clauses(cond)
+                rows.append({"plugin": name, "mod": shown, "class": cls, "state": _state_name(st), "kind": msg.kind, "text": text, "condition": cond, "target_plugins": pos_pl, "patch_plugins": _patch_names(cond, text, urls, by_plugin, by_name, name), "patch_files": neg_files, "urls": urls})
                 if cls == "OBSOLETE" and st is True: removals.append({"plugin": name, "mod": shown, "reason": "MASTERLIST_OBSOLETE", "text": text, "action": "REMOVE_REVIEW"})
             for kind, items in (("inc", entry.inc), ("req", entry.req)):
                 for item in items:
@@ -151,60 +197,113 @@ def build_report(masterlist, order, visible, ctx, catalogue=None, enabled_mods=N
         if item is not None and (name.casefold() in patch_set or _looks_like_patch(name, owner)):
             for master in _masters(item["path"]):
                 if master.casefold() not in active_keys: removals.append({"plugin": name, "mod": provider(name) or (owner or {}).get("name"), "reason": "MASTER_INACTIVE", "master": master, "text": f"master {master} is not active", "action": "REMOVE_REVIEW"})
-    removals, candidates = _dedupe(removals + _target_gone(catalogue, enabled_mods)), _candidates(rows, by_plugin, by_modid, active_keys, None if enabled_mods is None else catalogue_index({"entries": [e for e in (catalogue or {}).get("entries", []) if isinstance(e, dict) and e.get("enabled") is not False and e.get("profile_disabled") is not True]}))
+    removals = list({(r["plugin"].casefold(), r["reason"]): r for r in reversed(removals + _target_gone(catalogue, enabled_mods))}.values())[::-1]
+    candidates = _candidates(rows, by_plugin, by_modid, active_keys, None if enabled_mods is None else catalogue_index({"entries": [e for e in (catalogue or {}).get("entries", []) if isinstance(e, dict) and e.get("enabled") is not False and e.get("profile_disabled") is not True]}))
     return {"schema": SCHEMA, "masterlist_sha256": getattr(masterlist, "sha256", None), "active_plugins": len(order), "counts": {"by_class": _tally(rows, "class"), "by_state": _tally(rows, "state"), "removals": len(removals), "candidates": len(candidates), "unknown": unknown_total}, "rows": rows, "candidates": candidates, "removals": removals, "unknown": unknown_rows}
 def _tokens(text): return {t for t in _TOKEN.findall(str(text).casefold()) if t not in _NOISE}
 def _name_score(name, hints):
     compact = "".join(re.sub(r"[^a-z0-9]", "", h.casefold()) for h in hints)
     return sum(len(w) for w in _tokens(name) if len(w) >= 3 and w in compact)
-def choose_patch_file(modid, hints, files, contents, *, limit=10, local=()):  # local: this page's files already on disk, tried first
+def _plugin_hit(have, hints):
+    for h in hints:
+        if B.is_regex_name(h):
+            try:
+                if any(re.fullmatch(h, p, re.I) for p in have): return True
+            except re.error: continue
+        elif h.casefold() in have: return True
+    return False
+def choose_patch_file(modid, hints, files, contents, *, limit=20, local=(), file_hints=(), extra_hints=(), drop_tokens=()):  # local: this page's files already on disk
     import modops_add
-    wanted = {h.casefold() for h in hints}
-    rows = sorted((f for f in files or [] if isinstance(f, dict) and type(f.get("fileId")) is int and str(f.get("category", "")).upper() not in _OLD), key=lambda f: (f["fileId"] not in local, -_name_score(f.get("name", ""), hints), -int(f.get("date") or 0)))
+    f_wanted = [h if B.is_regex_name(h) else h.replace("\\", "/").casefold().strip("/") for h in file_hints if h]
+    drop = {t.casefold() for t in drop_tokens}
+    score_hints = [w for s in [*hints, *(Path(h).name for h in f_wanted if not B.is_regex_name(h)), *extra_hints] for w in _tokens(s) if w not in drop] or list(hints)
+    rows = sorted((f for f in files or [] if isinstance(f, dict) and type(f.get("fileId")) is int and str(f.get("category", "")).upper() not in _OLD), key=lambda f: (f["fileId"] not in local, -_name_score(f.get("name", ""), score_hints), -int(f.get("date") or 0)))
     known_any, tried = False, rows[:limit]
     for row in tried:
         if (idx := contents(modid, row["fileId"])) is None: continue
         known_any = True
-        if {p.casefold() for p in modops_add.manifest_paths(idx)["plugins"]} & wanted: return row, "MATCH"
-    return (tried[0], "NAME_ONLY") if (not known_any and tried and _name_score(tried[0].get("name", ""), hints)) else (None, "NO_MATCH")
-def _file_rows(modid): return __import__("modops_sources")._batch_mod_files([modid], query_fn=__import__("modops").nexus_query, files_fn=None, calls=[0], cap=1).get(modid) or []
+        if hints and _plugin_hit({p.casefold() for p in modops_add.manifest_paths(idx)["plugins"]}, hints): return row, "MATCH"
+        if f_wanted:
+            paths = [str(x.get("filePath") or x.get("fileName") or x.get("path") if isinstance(x, dict) else x).replace("\\", "/") for x in idx]
+            for w in f_wanted:
+                if B.is_regex_name(w):
+                    try:
+                        if any(re.search(w, p, re.I) for p in paths): return row, "MATCH"
+                    except re.error: continue
+                elif any(w in p.casefold() for p in paths): return row, "MATCH"
+    return (tried[0], "NAME_ONLY") if (not known_any and tried and _name_score(tried[0].get("name", ""), score_hints)) else (None, "NO_MATCH")
+def _fetch_contents(fn, modid, fileid):
+    try: return fn(modid, fileid, raise_on_api_error=True)
+    except TypeError: return fn(modid, fileid)
+def _file_rows(modid):
+    import modops, modops_sources
+    try: return modops_sources._batch_mod_files([modid], query_fn=modops.nexus_query, files_fn=None, calls=[0], cap=1).get(modid) or []
+    except modops.ModopsError as exc:
+        if "rate limited" not in str(exc).casefold(): raise
+        import modops_nexus_api as nx
+        if (sec := nx.read_credential()) is None: raise
+        try:
+            with sec: data = nx._get(f"games/{nx.GAME}/mods/{modid}/files.json", sec, breaker=nx.Breaker(cap=5))
+        except nx.NexusApiError as nerr: raise modops.ModopsError(str(nerr)) from nerr
+        return [
+            {
+                "fileId": f["file_id"], "name": f.get("name") or f.get("file_name") or "",
+                "version": str(f.get("version") or ""), "category": str(f.get("category_name") or "").upper(),
+                "date": int(f.get("uploaded_timestamp") or 0), "sizeInBytes": int(f.get("size_in_bytes") or 0) or None,
+            }
+            for f in (data or {}).get("files") or () if isinstance(f, dict) and isinstance(f.get("file_id"), int)
+        ]
 def _file_fields(modid, row, check): return {"file_id": row["fileId"], "file_name": str(row.get("name") or ""), "file_check": check, "status": "PENDING_OWNER_CLICK", "size_bytes": row.get("sizeInBytes"), "file_version": row.get("version"), "file_category": row.get("category"), "nexus_url": NEXUS_MOD_URL.format(modid) + "?tab=files&file_id=" + str(row["fileId"])}
 def _local(report, modid): return {f for m, f in report.get("on_disk", ()) if m == modid}
 def resolve_files(report, *, files=None, contents=None):
     import modops, modops_add
+    default_contents = contents is None
     files, contents, cache = files or _file_rows, contents or modops_add.nexus_file_contents, {}
     for item in report["candidates"]:
         if item["status"] != "NEEDS_FILE": continue
         modid = item["nexus_modid"]
         try:
             if modid not in cache: cache[modid] = files(modid)
-            row, check = choose_patch_file(modid, item["patch_plugins"], cache[modid], contents, local=_local(report, modid))
+            bold = re.findall(r"\*\*([^*]+)\*\*", str(item.get("masterlist_text") or ""))
+            drop = _tokens(item.get("trigger_plugin") or "") if str(item.get("modid_source") or "").startswith("catalogue:") else ()
+            pfiles = item.get("patch_files") or ()
+            need_full = default_contents and any(not str(p).lower().endswith(modops_add.CONTENT_EXTENSIONS) for p in pfiles)
+            raw_fn = modops_add.file_rows if need_full else contents
+            c_fn = (lambda m, f, _fn=raw_fn: _fetch_contents(_fn, m, f)) if default_contents else raw_fn
+            row, check = choose_patch_file(modid, item["patch_plugins"], cache[modid], c_fn, local=_local(report, modid), file_hints=pfiles, extra_hints=bold, drop_tokens=drop)
         except (modops.ModopsError, OSError, ValueError): row, check = None, "API_UNAVAILABLE"
         item["file_check"] = check
         if row is not None: item.update(_file_fields(modid, row, check))
+        elif check == "NO_MATCH": item["status"] = "CHECKED_NO_MATCH"
     report["counts"]["candidates_by_status"] = _tally(report["candidates"], "status")
     return report
 def _hub_key(text): return frozenset(_tokens(str(text).replace("'", "")) - _EDITIONS)
-def _hub_targets(order, by_plugin):  # {tokens: {owner: plugin}}: exact plugin tokens, or initials the catalogue name itself spells out (RDO)
+def _hub_targets(order, by_plugin):  # {tokens: {owner: plugin}}: exact plugin tokens, camelCase split, clean mod name, or initials (RDO)
+    from modops_sources import _VER, _spaced
     out = {}
     for plugin, name in ((p, str(o["name"])) for p in order if (o := by_plugin.get(p.casefold())) and o.get("name")):
-        initials = {"".join(w[0] for w in _TOKEN.findall(re.sub(r"\.es[pml]$", "", plugin.casefold())))} & {w for w in _TOKEN.findall(name.casefold()) if len(w) > 2}
-        for key in {_hub_key(plugin), frozenset(initials)} - {frozenset()}: out.setdefault(key, {}).setdefault(name, plugin)
+        stem = re.sub(r"\.es[pml]$", "", plugin)
+        initials = {"".join(w[0] for w in _TOKEN.findall(stem.casefold()))} & {w for w in _TOKEN.findall(name.casefold()) if len(w) > 2}
+        for key in {_hub_key(plugin), _hub_key(_spaced(stem)), _hub_key(_VER.sub("", name)), frozenset(initials)} - {frozenset()}:
+            out.setdefault(key, {}).setdefault(name, plugin)
     return out
 def _hub_owners(text, targets):  # every "A + B" segment needs one enabled owner, else None
     if "+" not in text and (hit := targets.get(_hub_key(text))): return hit if len(hit) == 1 else None
-    found = [_hub_owners(p, targets) for p in parts] if len(parts := re.split(r"\+" if "+" in text else r"\s-\s|&", text)) > 1 else []
+    found = [_hub_owners(p, targets) for p in parts] if len(parts := re.split(r"\+" if "+" in text else r"\s-\s|&|_", text)) > 1 else []
     return {k: v for f in found for k, v in f.items()} if found and all(found) else None
 def _hub_match(plugin, names, targets):  # names: how this hub spells its own mod (the trigger, else the common prefix)
-    parts = re.split(r"\s+-\s+", re.sub(r"\.es[pml]$", "", plugin, flags=re.I))
+    parts = re.split(r"\s+-\s+|_", re.sub(r"\.es[pml]$", "", plugin, flags=re.I))
     cut = next(((i, j) for key in filter(None, map(_hub_key, names)) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1) if _hub_key(" ".join(parts[i:j])) == key), None)
     return _hub_owners(" - ".join(parts[:cut[0]] + parts[cut[1]:]), targets) if cut else None
-def _hub_plugins(paths): return {"plugins": man["plugins"] if man["known"] else None, "fomod": man["fomod"]} if (man := __import__("modops_add").manifest_paths(paths)) else {}
-def _hub_rows(hub, files, contents, cache, now):  # raw file index per hub, so later runs re-match a new load order without the API
+def _hub_rows(hub, files, contents, cache, now, *, default_contents=False):  # raw file index per hub, so later runs re-match a new load order without the API
     old, modid = row if isinstance((row := cache.get(_cache_key(hub))), dict) and isinstance(row.get("files"), list) else {}, hub["nexus_modid"]
     known = {r["fileId"]: r for r in old.get("files", ()) if r["plugins"] is not None}
     if old and now - float(old.get("at") or 0) < (MATCH_SECONDS if len(known) == len(old["files"]) else FILE_CACHE_MISS_SECONDS): return old
-    try: rows = [{**(known.get(f["fileId"]) or _hub_plugins(contents(modid, f["fileId"]))), **{k: f.get(k) for k in ("fileId", "name", "version", "category", "sizeInBytes")}} for f in [f for f in files(modid) or () if isinstance(f, dict) and _exact(f.get("fileId")) and str(f.get("category", "")).upper() in _HUB_CATEGORIES][:60]]  # shortcut: first 60 files, raise when a hub lists more
+    fetch = (lambda m, f: _fetch_contents(contents, m, f)) if default_contents else contents
+    try:
+        raw = [f for f in files(modid) or () if isinstance(f, dict) and _exact(f.get("fileId")) and str(f.get("category", "")).upper() in _HUB_CATEGORIES]
+        raw.sort(key=lambda f: (str(f.get("category", "")).upper() != "MAIN", -int(f["fileId"])))
+        rows = [{**(known.get(f["fileId"]) or ({"plugins": man["plugins"] if man["known"] else None, "fomod": man["fomod"]} if (man := __import__("modops_add").manifest_paths(fetch(modid, f["fileId"]))) else {})), **{k: f.get(k) for k in ("fileId", "name", "version", "category", "sizeInBytes")}} for f in raw[:60]]
     except (__import__("modops").ModopsError, OSError, ValueError): return hub.update(file_check="API_UNAVAILABLE") or old
     return cache.update({_cache_key(hub): (new := {"check": "HUB", "files": rows, "at": now})}) or new
 def _hub_pick(group, by_plugin, local=()):  # several editions of one patch: the downloaded one, else the catalogue's own edition; anything else stays URL-only
@@ -215,15 +314,27 @@ def _hub_pick(group, by_plugin, local=()):  # several editions of one patch: the
     return [(*pick[0], own)] if len(pick) == 1 else []
 def resolve_hub_files(report, order, by_plugin, files=None, contents=None, *, cache=None, now=0, rules=None, rejected=()):  # rejected: pages the catalogue already refused
     out, pins, targets, have = [], report.setdefault("needs_fomod_pin", []), _hub_targets(order, by_plugin), {p.casefold() for p in order} | set(by_plugin)
+    default_contents = contents is None
     for hub in report["candidates"]:
-        groups, modid = {}, hub["nexus_modid"]
-        found = _hub_rows(hub, files or _file_rows, contents or __import__("modops_add").nexus_file_contents, {} if cache is None else cache, now) if hub["status"] == "MASTERLIST_URL_ONLY" and _exact(modid) else {}
-        names = hub["trigger_plugin"], os.path.commonprefix(list(stems)).rpartition(" - ")[0] if len(stems := {p.casefold() for r in found.get("files", ()) for p in r["plugins"] or ()}) > 1 else ""
-        for row in found.get("files", ()):
+        groups, modid, any_hits = {}, hub["nexus_modid"], False
+        found = _hub_rows(hub, files or _file_rows, contents or __import__("modops_add").nexus_file_contents, {} if cache is None else cache, now, default_contents=default_contents) if hub["status"] == "MASTERLIST_URL_ONLY" and _exact(modid) else {}
+        found_files = found.get("files") or ()
+        names = hub["trigger_plugin"], os.path.commonprefix(list(stems)).rpartition(" - ")[0] if len(stems := {p.casefold() for r in found_files for p in r["plugins"] or ()}) > 1 else ""
+        for row in found_files:
             if not (hits := {p: m for p in row["plugins"] or () if p.casefold() not in have and (m := _hub_match(p, names, targets))}): continue
+            any_hits = True
             if needs_pin({"manifest": row, "entry": {"modid": modid, "fileid": row["fileId"]}}, rules): pins.append({"modid": modid, "fileid": row["fileId"], "name": str(row["name"] or ""), "patches": sorted(hits)})
             elif row["fomod"] or len(hits) == len(row["plugins"]): groups.setdefault(frozenset(o for m in hits.values() for o in m), []).append((row, hits))  # a loose archive installs every plugin, so each one needs its masters
-        out += [{**hub, **_file_fields(modid, row, "MATCH"), "id": sha256_bytes(f"{hub['id']}|{row['fileId']}".encode())[:12], "checked_at": found["at"], "patch_plugins": sorted(hits), "file_hint": min(hits), "target_plugins": sorted(own.values()), "patch_for": sorted(own), "master_owners": {**hub["master_owners"], **{p: o for o, p in own.items()}}} for g in groups.values() for row, hits, own in _hub_pick(g, by_plugin, _local(report, modid))] or ([] if modid in rejected and hub["status"] == "MASTERLIST_URL_ONLY" else [hub])
+        picked = [{**hub, **_file_fields(modid, row, "MATCH"), "id": sha256_bytes(f"{hub['id']}|{row['fileId']}".encode())[:12], "checked_at": found["at"], "patch_plugins": sorted(hits), "file_hint": min(hits), "target_plugins": sorted(own.values()), "patch_for": sorted(own), "master_owners": {**hub["master_owners"], **{p: o for o, p in own.items()}}} for g in groups.values() for row, hits, own in _hub_pick(g, by_plugin, _local(report, modid))]
+        if picked: out += picked
+        elif modid in rejected and hub["status"] in ("MASTERLIST_URL_ONLY", "NEEDS_FILE"): continue
+        elif (
+            hub["status"] == "MASTERLIST_URL_ONLY" and not hub.get("patch_plugins") and not hub.get("patch_files")
+            and found_files and hub.get("file_check") != "API_UNAVAILABLE" and not any_hits
+            and any(r.get("plugins") is not None for r in found_files)
+        ):
+            out.append({**hub, "status": "HUB_CHECKED_NONE_NEEDED", "file_check": "HUB_NONE_NEEDED", "checked_at": found.get("at")})
+        else: out.append(hub)
     report["candidates"] = out
     if isinstance(report.get("counts"), dict): report["counts"].update(candidates=len(out), candidates_by_status=_tally(out, "status"))
     return report
@@ -238,12 +349,14 @@ def patch_check(items, row):
     manifest = row.get("manifest") or {}
     if manifest.get("known"):
         have = {str(p).casefold() for p in manifest.get("plugins", [])}
-        return "MATCH" if any(h.casefold() in have for h in hints) else "MISMATCH"
+        return "MATCH" if _plugin_hit(have, hints) else "MISMATCH"
     return "UNVERIFIED"
 def needs_pin(row, rules=None):
     entry = row.get("entry") or {}
     if not (row.get("manifest") or {}).get("fomod"): return False
-    return not ((rules or {}).get("fomod_choices", {}) if isinstance(rules, dict) else {}).get(f"{entry.get('modid')}:{entry.get('fileid')}")
+    r, key = rules if isinstance(rules, dict) else {}, f"{entry.get('modid')}:{entry.get('fileid')}"
+    locks = r.get("fomod_locks", {}) if isinstance(r.get("fomod_locks"), dict) else {}
+    return not ((r.get("fomod_choices") or {}).get(key) or locks.get(key) or locks.get(entry.get("name")))
 def prepare_rows(report, results, rules=None):
     out = []
     for row in results or []:
@@ -252,6 +365,7 @@ def prepare_rows(report, results, rules=None):
             continue
         related, entry = _items_for(report, entry["modid"], entry.get("fileid")), dict(entry)
         if (pf := sorted({t for i in related for t in i["patch_for"]})): entry["patch_for"] = pf
+        if not entry.get("plugins") and (pp := sorted({p for i in related for p in i.get("patch_plugins") or ()})): entry["plugins"] = pp
         if (needs := [o for o in sorted({o for i in related for o in (i.get("master_owners") or {}).values() if o}) if o != entry.get("name")]):
             entry["requires"] = list(dict.fromkeys([*entry.get("requires", ()), *needs]))
         out.append({**row, "entry": entry, "patch_check": patch_check(related, row), "needs_pin": needs_pin(row, rules)})
@@ -293,20 +407,22 @@ def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, per_ro
             applied = {"applied": done}
     return {"selected": keys, "applied": applied, "mismatches": mismatches(report, results), "needs_fomod_pin": pins, "refused": refused}
 FILE_CACHE, FILE_CACHE_MISS_SECONDS, MATCH_SECONDS, _TRANSIENT = "modops-compat-file-cache.json", 24 * 3600, 7 * 24 * 3600, ("API_UNAVAILABLE", "NAME_ONLY")
-def _cache_key(item): return f"{item['nexus_modid']}|{str(item['trigger_plugin']).casefold()}|" + "|".join(sorted(p.casefold() for p in item["patch_plugins"]))
-def _cache_load(path): return d if isinstance((d := read_json_or(Path(path), {}, encoding="utf-8")), dict) else {}
+def _cache_key(item):
+    parts = [*sorted(p.casefold() for p in item["patch_plugins"]), *sorted(f"f:{p}" for p in item.get("patch_files") or ())]
+    return f"{item['nexus_modid']}|{str(item['trigger_plugin']).casefold()}|" + "|".join(parts)
 def _exact(value): return type(value) is int and value > 0
 def _cache_match(row): return row.get("check") == "MATCH" and _exact(row.get("file_id"))
 def _cache_apply(report, cache, now, *, stale=False):  # stale: offline or rate limited, the last confirmed file and its time stand
     for item in report["candidates"]:
         if not (item["status"] == "NEEDS_FILE" or stale and item["file_check"] in _TRANSIENT) or not isinstance((row := cache.get(_cache_key(item))), dict): continue
+        if row.get("check") in ("HUB", *_TRANSIENT): continue
         if _cache_match(row) and (stale or now - float(row.get("at", 0) or 0) < MATCH_SECONDS):
             item.update(_file_fields(item["nexus_modid"], {"fileId": row["file_id"], "name": row.get("file_name"), "sizeInBytes": row.get("size_bytes"), "version": row.get("file_version"), "category": row.get("file_category")}, "MATCH"), checked_at=row.get("at"))
         elif not stale and not _cache_match(row) and now - float(row.get("at", 0) or 0) < FILE_CACHE_MISS_SECONDS: item["file_check"], item["cached_miss"] = row.get("check"), True
     return report
 def _cache_store(report, cache, now, tried):
     for item in report["candidates"]:
-        if item["id"] not in tried or item.get("cached_miss") or item["file_check"] in _TRANSIENT and _cache_match(cache.get(_cache_key(item)) or {}): continue
+        if item["id"] not in tried or item.get("cached_miss") or item.get("file_check") in _TRANSIENT or not item.get("file_check"): continue
         item["checked_at"], cache[_cache_key(item)] = now, {"check": item["file_check"], "at": now, **{k: item.get(k) for k in ("file_id", "file_name", "size_bytes", "file_version", "file_category")}}
     return cache
 def _tier_text(catalogue, name):
@@ -358,48 +474,68 @@ def adopt_repicks(ctx, cat):
         done.append(r["name"])
     if done: modops._backup_write_catalogue(Path(ctx.catalogue), cat)
     return done
-def _payload(root):  # the game files of one mod folder
-    from modops import DOC_SUFFIXES
-    for d, _, names in os.walk(root):
-        for f in names:
-            if f != "meta.ini" and not f.startswith(".modops") and Path(f).suffix.casefold() not in DOC_SUFFIXES: yield Path(d, f).relative_to(root).as_posix().casefold()
 def adds_files(ctx, contents):
-    """The file ids of {fileid: paths} that bring a file no enabled mod has; one that only repeats them is padding (a better one is a renewal)."""
     from modops_add import DATA_PATH, overlaps
-    from modops_vfs_engine import ordered_mods
     names = {fid: [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/").casefold() for p in paths] for fid, paths in contents.items() if paths is not None}
     files = {fid: {m[1] if (m := DATA_PATH.search(n)) else n for n in ns if DATA_PATH.search(n) or n.endswith(".bsa")} for fid, ns in names.items()}
     mods = ordered_mods(ctx.profile_dir) if (Path(ctx.profile_dir) / "modlist.txt").is_file() else ()
     seen, useful = set().union(*overlaps(Path(ctx.mo2) / "mods", mods, set().union(*files.values())).values()), set()
     for fid, own in files.items():
         if own - seen or not names[fid]: useful.add(fid)
-        seen |= own  # the next candidate must add something else
+        seen |= own
     return useful
+_CONFLICTS_MEMO = {}
+def _conflicts_overrides(path):
+    try: key = (os.path.abspath(path), (st := path.stat()).st_size, st.st_mtime_ns)
+    except OSError: return ()
+    if (hit := _CONFLICTS_MEMO.get(key)) is not None: return hit
+    rows = [(r["file"].casefold(), r["winner"], tuple(r["losers"])) for r in (read_json_or(path) or {}).get("file_overrides") or ()]
+    if len(_CONFLICTS_MEMO) >= 4: _CONFLICTS_MEMO.clear()
+    return _CONFLICTS_MEMO.setdefault(key, rows)
+def _scan_mod_unused(root, mod, want_payload, doc_sfxs):
+    folder, dlls, bsas, payload = root / mod, [], [], []
+    if not folder.is_dir(): return mod, dlls, bsas, payload
+    if not want_payload: return mod, [r for r, _ in scan_tree(folder / "SKSE" / "Plugins", recurse=False) if r.endswith(".dll")], bsas, payload
+    for rel, e in scan_tree(folder):
+        lo = e.name.casefold()
+        if "/" not in rel and lo.endswith(".bsa"): bsas.append(e.name)
+        if rel.startswith("skse/plugins/") and rel.count("/") == 2 and lo.endswith(".dll"): dlls.append(lo)
+        if lo != "meta.ini" and not lo.startswith(".modops") and os.path.splitext(lo)[1] not in doc_sfxs: payload.append(rel)
+    return mod, dlls, bsas, payload
 def unused_mods(ctx, cat):
-    """Enabled mods that do nothing: every file beaten, an archive nothing loads, or only files keyed to an absent plugin or DLL."""
     import modops, modops_add
     from collections import Counter
-    from modops_vfs_engine import ordered_mods
     root, order = Path(ctx.mo2) / "mods", {m: i for i, m in enumerate(ordered_mods(ctx.profile_dir))}
-    ours = {n for e in cat["entries"] if e.get("kind") in ("nexus", "github", "direct") and (n := e.get("name")) in order and not modops_add.CHINESE.search(n)}  # generated output and translations repeat their sources
+    ours = {n for e in cat["entries"] if e.get("kind") in ("nexus", "github", "direct") and (n := e.get("name")) in order and not modops_add.CHINESE.search(n)}
     data = Path(ctx.game) / "Data" if getattr(ctx, "game", None) else root
     active = {p.casefold() for p in (*active_plugins_list(ctx.profile_dir), *(q.name for q in data.glob("*.es[mpl]")))}
-    dlls = {q.name.casefold() for m in order for q in (root / m / "SKSE" / "Plugins").glob("*.dll")}
     inis = "\n".join(p.read_text(encoding="utf-8-sig", errors="replace").casefold() for p in Path(ctx.profile_dir).glob("*.ini"))
     keyed = re.compile(r"(?:sound/voice|(?:meshes|textures)/actors/character/facegendata/face(?:geom|tint))/([^/]+\.es[mpl])/|skse/plugins/([^/]+)\.(?:ini|toml)$")
-    lost, by, out = {}, {}, {"no_winning_file": [], "few_winning_textures": [], "archive_without_loader": [], "addon_without_base": []}
-    for r in (read_json_or(Path(ctx.profile_dir) / "modops-conflicts.json") or {}).get("file_overrides") or ():
-        *losers, top = sorted({r["winner"], *r["losers"]} & ours, key=order.get) or [None]
-        for m in losers: lost.setdefault(m, set()).add(r["file"].casefold()), by.setdefault(m, Counter()).update([top])
+    lost, by, out, doc_sfxs = {}, {}, {"no_winning_file": [], "few_winning_textures": [], "archive_without_loader": [], "addon_without_base": []}, modops.DOC_SUFFIXES
+    for rel, winner, losers_all in _conflicts_overrides(Path(ctx.profile_dir) / "modops-conflicts.json"):
+        if not (group := ({winner, *losers_all} & ours)): continue
+        *losers, top = sorted(group, key=order.get)
+        for m in losers:
+            lost.setdefault(m, set()).add(rel)
+            by.setdefault(m, Counter()).update([top])
+    dlls, per_mod = set(), {}
+    for mod, mdlls, mbsas, mpay in pmap(lambda m: _scan_mod_unused(root, m, m in ours, doc_sfxs), order):
+        dlls.update(mdlls)
+        if mod in ours: per_mod[mod] = (mbsas, mpay)
+    known = active | dlls
     for m in sorted(ours):
-        mine = set(_payload(root / m)) if m in lost else {""}
-        images = {f for f in mine if f.endswith(".dds")}
-        if (idle := not mine - lost.get(m, mine) and m in lost) or images and 5 * len(images - lost[m]) < len(images): out["no_winning_file" if idle else "few_winning_textures"].append({"mod": m, "beaten_by": [n for n, _ in by[m].most_common(3)]})
-        for b in (root / m).glob("*.bsa"):
-            if not {re.sub(r" - textures$", "", b.stem.casefold()) + x for x in (".esp", ".esm", ".esl")} & active and b.name.casefold() not in inis: out["archive_without_loader"].append({"mod": m, "archive": b.name})
+        mbsas, mpay = per_mod.get(m, ((), ()))
+        if m in lost:
+            mine = set(mpay)
+            imgs = {f for f in mine if f.endswith(".dds")}
+            if (idle := not mine - lost[m]) or imgs and 5 * len(imgs - lost[m]) < len(imgs):
+                out["no_winning_file" if idle else "few_winning_textures"].append({"mod": m, "beaten_by": [n for n, _ in by[m].most_common(3)]})
+        for bn in mbsas:
+            if not {re.sub(r" - textures$", "", os.path.splitext(bn)[0].casefold()) + x for x in (".esp", ".esm", ".esl")} & active and bn.casefold() not in inis:
+                out["archive_without_loader"].append({"mod": m, "archive": bn})
         keys = set()
-        for f in _payload(root / m):
-            if not (k := keyed.match(f)) or (key := k[1] or k[2] + ".dll") in active | dlls: break
+        for f in mpay:
+            if not (k := keyed.match(f)) or (key := k[1] or k[2] + ".dll") in known: break
             keys.add(key)
         else:
             if keys: out["addon_without_base"].append({"mod": m, "missing": sorted(keys)})
@@ -426,12 +562,13 @@ def plan_review(ctx, entries):  # use better files that arrived, look for more, 
     sizes = doc.get("sizes", {}) | {f"{m}:{f['fileId']}": f["sizeInBytes"] for m, fs in got.items() for f in fs if f.get("sizeInBytes")}
     picks = [p for p in size.repick(rows, dict(got), contents, src._resolve_texture_tier(ctx) or "2K") if p["code"] != "LOWRES" or p["name"] not in idle]  # a texture nobody would see is no gain
     current, fresh = {(e["modid"], e["fileid"]) for e in rows}, {(p["modid"], p["old_fileid"]) for p in picks}
-    kept = lambda r: (key := (r["modid"], r["old_fileid"])) in current - fresh and any(f["fileId"] == r["fileid"] and f.get("category") == "MAIN" for f in got.get(r["modid"], [{"fileId": r["fileid"], "category": "MAIN"}]))
+    kept = lambda r: (r["modid"], r["old_fileid"]) in current - fresh and any(f["fileId"] == r["fileid"] and f.get("category") == "MAIN" for f in got.get(r["modid"], [{"fileId": r["fileid"], "category": "MAIN"}]))
     oc.save_optional(ctx.downloads, "repicks", [r for r in oc.load_state(ctx.downloads).get("repicks") or () if kept(r)] + picks)  # a card stays until its row or its file changes
     write_json(path, {**doc, "schema": "modops.renewal-scan-state.v1", "files": (seen := {k: v for k, v in seen.items() if int(k) in ids} | {str(m): now for m in got}), "sizes": {k: v for k, v in sizes.items() if tuple(map(int, k.split(":"))) in current}})
     try:
         if stop: raise modops.ModopsError(stop[0])
         spec = src.discover_renewal_spec(ctx, discover=True, write=True)
+        ctx._plan_review_renewal_spec = ("active_save", spec)
         out.update(renewals=len(spec["owner_click_needed"]), ready=sorted(s for s, r in spec["plan"].items() if r["decision"] == "UPGRADE_REPLACE"), progress=spec["progress"])
         print(f"[renew] checked {spec['progress']['checked']} of {spec['progress']['old']} old files; {len(out['ready'])} replacement(s) ready for update --renew, {out['renewals']} on the download page")
     except modops.ModopsError as exc: print(f"[plan] Nexus lookup stopped: {exc}; the next plan goes on from here")
@@ -447,18 +584,16 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     report = (report_fn or compat_patch_report)(ctx)
     if report.get("status") == "NO_MASTERLIST" or "candidates" not in report: return _unverified("pinned masterlist not available")
     import modops_sources as sources
-    try: plan_review(ctx, entries)
-    except (modops.ModopsError, OSError, ValueError, KeyError, TypeError) as exc: print(f"[plan] review of better files unavailable: {type(exc).__name__}: {exc}")
-    catalogue = modops.load_json(ctx.catalogue) if catalogue else catalogue  # a downloaded better file may have changed it
     selected, reasons = {str(e.get("name", "")).casefold() for e in entries or ()}, []
     size = _size_of(ctx, catalogue) if catalogue else None
     for item in report["candidates"]:
-        if (why := not_selected_reason(item, selected, catalogue, size)) and item["status"] not in ("COVERED_BY_CATALOGUE",):
+        if (why := not_selected_reason(item, selected, catalogue, size)) and item["status"] not in ("COVERED_BY_CATALOGUE", "PATCHER_ADVISORY"):
             item["status"], item["not_selected_reason"] = "TARGET_NOT_SELECTED", why
             reasons.append(why)
     report["on_disk"] = sorted(sources._dl_index(ctx, [c["nexus_modid"] for c in report["candidates"] if c["status"] in ("NEEDS_FILE", "MASTERLIST_URL_ONLY")])["by_id"])
     rows = [e for e in (catalogue or {}).get("entries", ()) if isinstance(e, dict)]
-    now, before = clock(), dict(cache := _cache_load(cache_path := Path(ctx.profile_dir) / FILE_CACHE))
+    now, before = clock(), dict(cache := d if isinstance((d := read_json_or(cache_path := Path(ctx.profile_dir) / FILE_CACHE, {}, encoding="utf-8")), dict) else {})
+    for k in [k for k, v in cache.items() if isinstance(v, dict) and v.get("check") in _TRANSIENT]: cache.pop(k, None)
     resolve_hub_files(report, active_plugins_list(ctx.profile_dir), {p: e for p, e in catalogue_index(catalogue)[0].items() if str(e.get("name", "")).casefold() in selected}, files, contents, cache=cache, now=now, rules=getattr(ctx, "rules", None), rejected={e.get("modid") for e in rows if e.get("exclude_reason")} - {e.get("modid") for e in rows if e.get("enabled", True)})
     if isinstance(report.get("counts"), dict): report["counts"]["candidates"] = len(report["candidates"])
     summary = {"status": "OK", "candidates": len(report["candidates"]), "target_not_selected": len(reasons), "target_not_selected_reasons": reasons}
@@ -485,14 +620,17 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
         summary["status"], summary["refused"] = "UNVERIFIED", published["refused"]
         summary["reason"] = f"{len(published['refused'])} row(s) refused by the add gate: " + "; ".join(r["reason"] for r in published["refused"][:2])
         for refusal in published["refused"]:
-            try: fileid = int(str(refusal["key"]).rsplit("#", 1)[1])
-            except (IndexError, ValueError): continue
+            m = re.search(r"/mods/(\d+).*#(\d+)$", str(refusal.get("key") or ""))
+            if not m: continue
+            rmid, fileid = int(m[1]), int(m[2])
             for item in report["candidates"]:
-                if item["file_id"] == fileid: item["status"], item["refused_reason"] = "REFUSED_BY_GATE", refusal["reason"]
+                if item["nexus_modid"] == rmid and item["file_id"] == fileid: item["status"], item["refused_reason"] = "REFUSED_BY_GATE", refusal["reason"]
         owner_click.save_state(ctx.downloads, compat_candidates=report["candidates"])
     summary.update(applied=list((published.get("applied") or {}).get("applied") or []), selected=len(published["selected"]), mismatches=len(published["mismatches"]), needs_fomod_pin=len(published["needs_fomod_pin"]), by_status=_tally(report["candidates"], "status"))
     if isinstance(report.get("counts"), dict): report["counts"].update(candidates=len(report["candidates"]), candidates_by_status=summary["by_status"])
     write_report(ctx.profile_dir, report)
+    try: plan_review(ctx, entries)  # runs after compat resolution so optional sweeps never starve patch lookups of API quota
+    except (modops.ModopsError, OSError, ValueError, KeyError, TypeError) as exc: print(f"[plan] review of better files unavailable: {type(exc).__name__}: {exc}")
     page_path = Path(ctx.downloads) / owner_click.OWNER_CLICK_PAGE  # always rewritten: with nothing pending no later step would clear an old card
     if page_path.is_file() or (state := owner_click.load_state(ctx.downloads)).get("compat_candidates") or state.get("needs_fomod_pin"):
         owner_click.write_page_with_state(ctx, modops_add.pending_nexus_click_entries(page_path) if page_path.is_file() else [])
@@ -502,11 +640,33 @@ def summary_line(summary):
     text = summary["status"] + (f" ({summary['reason']})" if summary.get("reason") else "")
     return text + (f"; candidates {summary['candidates']}, " + ", ".join(f"{k} {v}" for k, v in summary["by_status"].items()) + f"; added to the catalogue {len(summary['applied'])}" if "by_status" in summary else "")
 def write_report(profile_dir, report): return (path := Path(profile_dir) / REPORT_NAME) if (write_json(Path(profile_dir) / REPORT_NAME, report, indent=1) or True) else path
+_ORIG_LOAD_ML = B.load_masterlist
+def _load_masterlist(path, expected_sha256, cache_path=None):
+    if B.load_masterlist is not _ORIG_LOAD_ML: return B.load_masterlist(path, expected_sha256)
+    import marshal, sys
+    raw = Path(path).read_bytes()
+    digest = sha256_bytes(raw)
+    if expected_sha256 and digest.casefold() != str(expected_sha256).casefold():
+        raise B.MasterlistError(f"masterlist sha256 {digest} does not match the pin {expected_sha256}")
+    key = f"{digest}:{sys.version_info[0]}.{sys.version_info[1]}"
+    if cache_path and cache_path.is_file():
+        try:
+            cached = marshal.loads(cache_path.read_bytes())
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key: return B.Masterlist(cached[1], digest)
+        except Exception: pass
+    parsed = B.parse_yaml(raw.decode("utf-8-sig"))
+    if cache_path:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_bytes(marshal.dumps((key, parsed), 4))
+        except OSError: pass
+    return B.Masterlist(parsed, digest)
 def compat_patch_report(ctx, entries=None, *, masterlist_path=None):
     import modops, modops_conflict_patch as cp, modops_conflicts as conflicts, modops_translate as tr
     from modops_stability import LOOT_MASTERLIST_PIN
     path = Path(masterlist_path) if masterlist_path else (ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml")
-    try: masterlist = B.load_masterlist(path, LOOT_MASTERLIST_PIN["sha256"])
+    cpath = (Path(ctx.mo2) / "modops" / "tool-inputs" / "masterlist-parsed.marshal") if getattr(ctx, "mo2", None) else None
+    try: masterlist = _load_masterlist(path, LOOT_MASTERLIST_PIN["sha256"], cpath)
     except (B.MasterlistError, OSError, ValueError, KeyError): return {"status": "NO_MASTERLIST"}
     enabled = list(conflicts.ordered_mods(ctx.profile_dir))
     visible = conflicts.plugin_paths(ctx.mo2, ctx.game, enabled)

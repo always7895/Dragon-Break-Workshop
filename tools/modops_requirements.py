@@ -12,7 +12,8 @@ DEFAULT_CALL_BUDGET, DEFAULT_TIME_BUDGET = 400, 600
 _NEXUS_ALIASES = {266: ("Unofficial Skyrim Special Edition Patch - USSEP",), 120946: ("PGPatcher 2.4.0",), 43158: ("Lux",), 56095: ("Lux Orbis 4.5",), 37085: ("Embers XD",)}
 _SUPERSEDES = registry_supersedes(_TOOLS := load_tool_registry())
 _KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": _SUPERSEDES.pop("pandora", []), "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]}, *({"modids": [m for m in (_TOOLS[t]["source"].get("modid"), *old) if m]} for t, old in _SUPERSEDES.items()))
-_GEN_PREFIXES = ("pgpatcher output", "dyndolod output", "easynpc output", "bodyslide output", "nemesis output", "pandora output")
+_GEN_PREFIXES = ("pgpatcher output", "dyndolod output", "texgen output", "xlodgen terrain output",
+                 "easynpc output", "bodyslide output", "nemesis output", "pandora output")
 _VR_LE_RE = re.compile(r"\b(?:sksevr|skyrim\s+vr|vr[- ]only|vr\s+edition|legendary\s+edition|skyrim\s+le|oldrim|le[- ]only|vr)\b", re.I)
 INSTALLED_REGISTRY, REGISTRY_SCHEMA, _OVERLAYS = "modops-installed-registry.json", "modops.installed-registry.v1", ("Translation", "Generated")
 def _is_real_dir(p): return p.is_dir() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
@@ -191,7 +192,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         except (TypeError, KeyError, ValueError): return data, False
     def prefetch():
         nonlocal fetched, cache_hits, failed_calls, next_cursor
-        waiting = []
+        priority, refresh = [], []
+        mods_root = Path(ctx.mo2) / "mods"
         for e in working["entries"]:
             if not isinstance(e, dict) or e.get("kind") != "nexus" or type(e.get("modid")) is not int or not e.get("enabled", True) or not selected_entry(e, working, chosen): continue
             data, fresh = cached_value(e)
@@ -199,11 +201,16 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 if data is not None:
                     parent_requirements[entry_key(e)] = data
                     cache_hits += 1
-            else: waiting.append(e)
+            elif data is None and not _is_real_dir(mods_root / str(e.get("name") or "")): priority.append(e)
+            else: refresh.append(e)
         width = w if type(w := getattr(adapter, "requirements_batch_size", 1)) is int and 1 <= w <= 12 else 1
-        if waiting:
-            rot = cache_cursor % len(waiting)
-            next_cursor, waiting = cache_cursor + width, waiting[rot:] + waiting[:rot]
+        if priority:
+            rot = cache_cursor % len(priority)
+            next_cursor, priority = cache_cursor + width, priority[rot:] + priority[:rot]
+        elif refresh:
+            rot = cache_cursor % len(refresh)
+            next_cursor, refresh = cache_cursor + width, refresh[rot:] + refresh[:rot]
+        waiting = priority + refresh
         stopped = False
         def save(e, val):
             val, k = val if isinstance(val, dict) else {"requirements_unverified": True, "requirements": []}, entry_key(e)
@@ -515,7 +522,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     return curated_only(ctx, [r for r in selected if r["name"].casefold() not in blocked_names | deferred_names]), output
 def audit_installed_masters(ctx, entries, report):
     chosen, qm = selected_size(ctx, copy.deepcopy(modops.load_json(ctx.catalogue))), {}
-    rows, disabled, master_groups, installed, by_owner = {r["name"].casefold(): r for r in report["parents"]}, set(), {}, _installed_master_index(ctx, entries, chosen, _memo=qm), {}
+    rows, disabled, master_groups, gen_masters = {r["name"].casefold(): r for r in report["parents"]}, set(), {}, {}
+    installed, by_owner = _installed_master_index(ctx, entries, chosen, _memo=qm), {}
     for providers in installed.values():
         for owner, f in providers: by_owner.setdefault(owner["name"].casefold(), []).append(f)
     for entry in entries:
@@ -547,7 +555,8 @@ def audit_installed_masters(ctx, entries, report):
                             verified.add(prov["name"].casefold())
                         except (OSError, ValueError): pass
                 if verified:
-                    master_groups.setdefault(name.casefold(), []).append(verified)
+                    if _generated_output(entry): gen_masters.setdefault(name.casefold(), []).append((master, verified))
+                    else: master_groups.setdefault(name.casefold(), []).append(verified)
                     _reason(item["requirements"], "SATISFIED", evidence="INSTALLED_TES4", action="ENABLED_MOD", name=master)
                     report["summary"]["satisfied"] += 1
                 elif _generated_output(entry): _set_review(item, master, f"regenerate: missing generated-output master {master}")
@@ -560,6 +569,11 @@ def audit_installed_masters(ctx, entries, report):
         if not cascade: break
         for nm in cascade: _reason(rows[nm]["requirements"], "UNRESOLVABLE", evidence="CATALOGUE", action="BLOCK", name=rows[nm]["name"], reason="dependency was blocked after archive inspection")
         disabled.update(cascade)
+    final_active = {e["name"].casefold() for e in entries} - disabled
+    for nm, pairs in gen_masters.items():
+        if nm in disabled: continue
+        for master, provs in pairs:
+            if not (provs & final_active): _set_review(rows[nm], master, f"regenerate: generated-output master blocked ({master})")
     for nm in disabled: rows[nm]["state"], rows[nm]["action"] = "BLOCKED", "SKIP_THIS_RUN"
     report["summary"]["blocked"] = sum(r["state"] == "BLOCKED" for r in rows.values())
     report["summary"]["warned"] = sum(r["state"] == "REVIEW" for r in rows.values())

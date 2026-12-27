@@ -3,7 +3,9 @@ import contextlib, datetime as dt, functools, json, os, re, shutil, struct, sys,
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import active_plugins_list, hash_file, read_json, read_json_or, sha256_bytes
+from modops_shared import (
+    active_plugins_list, atomic_replace_bytes, hash_file, profile_text, read_json, read_json_or, sha256_bytes, write_profile_text,
+)
 MAIN = {"MAIN", "MAIN FILE", "MAIN FILES", "1"}
 OK_RUNTIME = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+?\b|\bNG\b|\bAE\b|anniversary edition)")
 BAD_RUNTIME = re.compile(r"(?im)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|\bSE\s+only\b|^(?!.*\b(?:steam|also|not|no|without|except)\b)(?!.*\b(?:SE|AE|NG|1\.6\.1170|1\.7\.104)\b\s*(?:[,/&+]|\band\b|\bor\b).*\bGOG\b).*\bGOG\b(?!.{0,25}\b(?:SE|AE|steam)\b))")  # a GOG-only build line
@@ -15,9 +17,17 @@ def foreign_page(info, *texts):  # Nexus tags a translation page "Translation"; 
 NEXUS_PATH = re.compile(r"/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?", re.I)
 GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?")
 CONTENT_EXTENSIONS = (".esp", ".esm", ".esl", ".dll", ".bsa")
+_CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
+_ACTIVE_CATS = frozenset(("OPTIONAL", "MISCELLANEOUS", "UPDATE", "2", "3", "4"))
+_SEARCH_NOISE = re.compile(r"(?i)\([^)]*\)|\[[^\]]*\]|\b(?:sse|se|ae|ng|esl|espfe|fomod|pbr|[1248]k)\b")
 CONTENT_NAMES = ("ModuleConfig.xml", "moduleconfig.xml", "MODULECONFIG.XML")
 BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
-ENTRY_FIELDS = frozenset(("name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light", "category", "requires", "patch_for", "cht", "runtime_evidence", "why", "sources", "archive", "tier", "repo", "tag", "sha256", "url", "size_bytes", "exclude_files", "runtime_incompatible_dlls", "new_game"))
+ENTRY_FIELDS = frozenset((
+    "name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light",
+    "category", "requires", "patch_for", "after", "overwrites", "cht", "runtime_evidence", "why",
+    "sources", "archive", "tier", "repo", "tag", "sha256", "url", "size_bytes", "exclude_files",
+    "runtime_incompatible_dlls", "new_game",
+))
 def _error(message): return __import__("modops").ModopsError(message)
 def _unsupported(reason): return {"verdict": "UNSUPPORTED_SOURCE", "reason": reason}
 def _table(rules, key, empty): return rules.get(key, empty) if isinstance(rules, dict) else empty
@@ -56,12 +66,25 @@ def choose_file(files, selected=None):
         return found, [] if found else [f"file ID {selected} is not available"]
     main = [f for f in files if str(f.get("category", f.get("categoryId", ""))).upper() in MAIN]
     if len(main) == 1: return main[0], []
-    if not main: return None, ["no unique MAIN file; choose --file-id"]
+    if not main:
+        import modops_sources as src
+        active = [f for f in files if str(f.get("category", f.get("categoryId", ""))).upper() in _ACTIVE_CATS
+                  and not foreign(f.get("name")) and not src.wrong_build(f)]
+        if len(active) == 1: return active[0], []
+        non_upd = [f for f in active if str(f.get("category", f.get("categoryId", ""))).upper() not in ("UPDATE", "4")]
+        if len(non_upd) == 1: return non_upd[0], []
+        prim_act = [f for f in (non_upd or active) if not src._ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")]
+        if len(prim_act) == 1: return prim_act[0], []
+        return None, ["no unique MAIN file; choose --file-id"]
     def score(item):
         lbl = " ".join(str(item.get(k) or "") for k in ("name", "description", "version"))
         return (3 if OK_RUNTIME.search(lbl) else 0) - (5 if BAD_RUNTIME.search(lbl) else 0)
     ranks = sorted(main, key=score, reverse=True)
     if score(ranks[0]) > 0 and score(ranks[0]) > score(ranks[1]): return ranks[0], []
+    import modops_sources as src
+    prim = [f for f in main if not foreign(f.get("name")) and not src.wrong_build(f)
+            and not src._ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")]
+    if len(prim) == 1: return prim[0], []
     return None, ["ambiguous MAIN files: " + ", ".join(f"{f['fileId']} ({f.get('name', '')})" for f in main[:12])]
 def manifest_paths(paths):
     if not paths: return {"known": False, "plugins": [], "dlls": [], "bsa": [], "scripts": [], "fomod": False}
@@ -76,10 +99,14 @@ def nexus_metadata(modid):
     if data.get("name"): info.update(name=data["name"], author=data.get("author") or "", version=data.get("version") or "", updated=data.get("updatedAt"), adult=data.get("adultContent"), description=data.get("description") or "", summary=data.get("summary") or "", tags=data.get("tags") or [], nexus_category=(data.get("modCategory") or {}).get("name") or "", metadata_complete=True)
     if not isinstance(item := data.get("modRequirements"), dict): return {**info, "requirements_unverified": True}
     return {**info, "requirements": ((item.get("nexusRequirements") or {}).get("nodes") or []) + dlc_rows(item.get("dlcRequirements"))}
-def nexus_file_contents(modid, fileid, *, page=80, max_pages=25):
+def nexus_file_contents(modid, fileid, *, page=80, max_pages=25, raise_on_api_error=False):
     import modops
-    base, wanted = "fileId:[{value:$file}],gameId:[{value:1704}]", "filter:[{op:OR,fileExtensionExact:[" + ",".join(f'{{value:"{e}"}}' for e in CONTENT_EXTENSIONS) + "],fileNameWildcard:[" + ",".join(f'{{value:"{n}"}}' for n in CONTENT_NAMES) + "]}]"
-    query = f"query($file:Int!,$offset:Int!){{all:modFileContents(filter:{{{base}}},count:1){{totalCount nodes{{modId filePath}}}} sel:modFileContents(filter:{{op:AND,{base},{wanted}}},count:{int(page)},offset:$offset){{totalCount nodes{{modId filePath}}}}}}"
+    base = "fileId:[{value:$file}],gameId:[{value:1704}]"
+    exts = ",".join(f'{{value:"{e}"}}' for e in _CONTENT_EXTS_ALL)
+    names = ",".join(f'{{value:"{n}"}}' for n in CONTENT_NAMES)
+    wanted = f"filter:[{{op:OR,fileExtensionExact:[{exts}],fileNameWildcard:[{names}]}}]"
+    query = (f"query($file:Int!,$offset:Int!){{all:modFileContents(filter:{{{base}}},count:25){{totalCount nodes{{modId filePath}}}} "
+             f"sel:modFileContents(filter:{{op:AND,{base},{wanted}}},count:{int(page)},offset:$offset){{totalCount nodes{{modId filePath}}}}}}")
     try:
         found, sample, offset = [], [], 0
         for _ in range(max_pages):
@@ -93,8 +120,10 @@ def nexus_file_contents(modid, fileid, *, page=80, max_pages=25):
             if any(not isinstance(n, dict) or str(n.get("modId")) != str(modid) for n in nodes + sample[:1]): return None
             found.extend(nodes)
             offset += len(nodes)
-            if offset >= total or not nodes: return (found or sample[:1]) if offset >= total else None
-    except (modops.ModopsError, KeyError, TypeError, ValueError): pass
+            if offset >= total or not nodes: return (found or sample) if offset >= total else None
+    except modops.ModopsError:
+        if raise_on_api_error: raise
+    except (KeyError, TypeError, ValueError): pass
     return None
 def github_metadata(repo, tag):
     import modops
@@ -129,8 +158,14 @@ def _provided_offsite(rules, dependency):
 def selection_key(row):
     fid = row.get("file_id")
     return f"{row.get('url') or ''}#{fid if type(fid) is int else 0}"
+def _all_exclusive_groups(rules):
+    base = [g for g in _table(rules, "exclusive_groups", []) if isinstance(g, dict)]
+    seen = {g.get("group") for g in base if g.get("group")}
+    try: extra = __import__("modops_sources")._slots_cfg().get("exclusive_groups") or ()
+    except (OSError, ValueError): extra = ()
+    return base + [g for g in extra if isinstance(g, dict) and g.get("group") not in seen]
 def _exclusive(catalogue, rules, modid, *, name="", category=""):
-    groups, (entries, _), excluded = _table(rules, "exclusive_groups", []), _existing(catalogue), re.compile(r"\b(?:patch|refit|addon|skin|integration|compat)\b", re.I)
+    groups, (entries, _), excluded = _all_exclusive_groups(rules), _existing(catalogue), re.compile(r"\b(?:patch|refit|addon|skin|integration|compat)\b", re.I)
     for item in groups:
         if not isinstance(item, dict): continue
         members, inst_names = {x for x in item.get("modids", ()) if type(x) is int}, {str(x).casefold() for x in item.get("mod_names", ())}
@@ -142,10 +177,12 @@ def _exclusive(catalogue, rules, modid, *, name="", category=""):
         present = [r.get("name") for r in entries if r.get("enabled", True) and (r.get("modid") in members or str(r.get("name", "")).casefold() in inst_names) and r.get("modid") != modid]
         if present: return item.get("group", "exclusive"), present[:5]
     return None, []
-def _exclusive_hard(rules, group, modid): return any(isinstance(i, dict) and i.get("group") == group and i.get("hard") is True and type(modid) is int and modid in i.get("modids", ()) for i in _table(rules, "exclusive_groups", []))
+def _exclusive_hard(rules, group, modid):
+    return any(isinstance(i, dict) and i.get("group") == group and i.get("hard") is True
+               and type(modid) is int and modid in i.get("modids", ()) for i in _all_exclusive_groups(rules))
 def exclusive_conflicts(rules, rows):
     found = []
-    for item in _table(rules, "exclusive_groups", []):
+    for item in _all_exclusive_groups(rules):
         sides = item.get("hard_sides") if isinstance(item, dict) and item.get("hard") is True else None
         if not isinstance(sides, list): continue
         hit = [names for side in sides for ids in [{x for x in side if type(x) is int} if isinstance(side, list) else set()] for names in [[r.get("name") for r in rows if isinstance(r, dict) and r.get("enabled", True) and r.get("modid") in ids]] if names]
@@ -205,14 +242,19 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         idx = (info.get("contents_by_file") or {}).get(chosen["fileId"], info.get("contents"))
         if idx is None and nexus is nexus_metadata: idx = nexus_file_contents(modid, chosen["fileId"])
         manifest = manifest_paths(idx)
-        result.update(manifest=manifest, entry={**_row_from_source(parsed, info, chosen, manifest), "tier": target_size})
+        entry = {**_row_from_source(parsed, info, chosen, manifest), "tier": target_size}
+        __import__("modops_sources").auto_wire_edges(entry, entries, paths=idx, manifest=manifest, wire_requires=False)
+        result.update(manifest=manifest, entry=entry)
         if chosen.get("light_flag") is True: result["entry"]["light"] = True
         if not info.get("metadata_complete", False): _reason(result, "mod name, author or metadata not fully verified", "REVIEW")
         if info.get("requirements_unverified"): _reason(result, "requirements metadata unavailable; cannot prove masters", "REVIEW")
         if not manifest["known"]: _reason(result, "archive contents unverified; inspect after owner download", "REVIEW")
         if foreign_page(info, chosen.get("name")): _reason(result, "translation page in another language", "REJECT")
         if info.get("adult") is True: _reason(result, "adult content requires review", "REVIEW")
-        if manifest["fomod"] and not _table(rules, "fomod_choices", {}).get(f"{modid}:{chosen['fileId']}"): _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
+        fkey = f"{modid}:{chosen['fileId']}"
+        locks = _table(rules, "fomod_locks", {})
+        if manifest["fomod"] and not (_table(rules, "fomod_choices", {}).get(fkey) or locks.get(fkey) or locks.get(result["entry"].get("name"))):
+            _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
         if manifest["dlls"]: _check_dll_runtime(result, " ".join(str(chosen.get(k) or "") for k in ("name", "description", "version")))
         already = ids.get(modid)
         if additional_file and already is not None:
@@ -270,7 +312,9 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         result["files"] = [{"name": f.get("name"), "digest": f.get("digest")} for f in files]
         if len(files) != 1: return _reason(result, "GitHub release needs one unambiguous archive", "NEEDS_CHOICE")
         chosen, manifest = files[0], manifest_paths(info.get("contents"))
-        result.update(manifest=manifest, entry={**_row_from_source(parsed, info, chosen, manifest), "tier": target_size})
+        entry = {**_row_from_source(parsed, info, chosen, manifest), "tier": target_size}
+        __import__("modops_sources").auto_wire_edges(entry, entries, paths=info.get("contents"), manifest=manifest, wire_requires=False)
+        result.update(manifest=manifest, entry=entry)
         if not result["entry"].get("sha256"): _reason(result, "publisher SHA256 missing; cannot be added until the release publishes a SHA256", "REVIEW")
         if not manifest["known"]: _reason(result, "archive contents unverified", "REVIEW")
         if manifest["dlls"]: _check_dll_runtime(result, " ".join(str(chosen.get(k) or "") for k in ("name", "version")) + " " + str(info.get("version") or ""), is_github=True)
@@ -372,7 +416,7 @@ def speak(ctx): return SAY.update(JUDGE["en" if getattr(ctx, "lang", "zh") == "e
 def reason(start): return next(r[1 + SAY["en"]] for r in JUDGE["refuse"] if r[0] == start)
 def listed(names): return SAY["between"].join(names)
 class Verdict(Exception): """(kind, name or reason, sentence): nothing later can change it."""
-def file_rows(modid, fileid):
+def file_rows(modid, fileid, *, raise_on_api_error=False):
     """Every file of a Nexus archive with its unpacked size; the API gives 80 a page. None: not indexed."""
     import modops
     part = lambda k: f"p{k}:modFileContents(filter:{{fileId:[{{value:{int(fileid)}}}],gameId:[{{value:1704}}]}},count:80,offset:{80 * k}){{totalCount nodes{{modId filePath fileSize}}}}"
@@ -380,8 +424,11 @@ def file_rows(modid, fileid):
         first = modops.nexus_query("query{" + part(0) + "}", {})["p0"]
         rows, pages = list(first["nodes"]), -(-first["totalCount"] // 80)
         for i in range(1, min(pages, 41), 10): rows += [n for p in modops.nexus_query("query{" + " ".join(map(part, range(i, min(i + 10, pages)))) + "}", {}).values() for n in p["nodes"]]
-        if pages > 41: rows += nexus_file_contents(modid, fileid) or []  # shortcut: sizes of the first 3,280 files, all plugins and DLLs
-    except (modops.ModopsError, KeyError, TypeError, ValueError): return None
+        if pages > 41: rows += nexus_file_contents(modid, fileid, raise_on_api_error=raise_on_api_error) or []
+    except modops.ModopsError:
+        if raise_on_api_error: raise
+        return None
+    except (KeyError, TypeError, ValueError): return None
     return rows if rows and all(str(r.get("modId")) == str(modid) for r in rows) else None
 def archive_rows(ctx, path): return _listing(ctx, path, path.stat().st_mtime_ns)
 @functools.lru_cache(256)
@@ -443,7 +490,7 @@ def find_source(ctx, text, search):
     if m := re.search(r"(?i)nexusmods\.com/(?:games/)?([a-z0-9]+)/(mods|collections)/(\w+)|nxm://([a-z0-9]+)/(mods)/(\d+)", text):
         game, kind, mid = (m[i] or m[i + 3] for i in (1, 2, 3))
         if kind.lower() == "collections": raise Verdict("no", SAY["collection"])
-        if game.lower() != "skyrimspecialedition": raise Verdict("no", SAY["oldrim" if game.lower() == "skyrim" else "other_game"])
+        if game.lower() not in ("skyrimspecialedition", "skyrimse"): raise Verdict("no", SAY["oldrim" if game.lower() == "skyrim" else "other_game"])
         fid = re.search(r"(?:file_id=|/files/)([1-9]\d*)", text)
         return parse_url(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}" + (f"?file_id={fid[1]}" if fid else "")), None
     if m := re.search(r"(?i)github\.com/([\w.-]+)/([\w.-]+)(?:/releases/(?:tag|download)/([^/?#\s]+)(?:/([^/?#\s]+))?)?", text):
@@ -451,10 +498,26 @@ def find_source(ctx, text, search):
         if "verdict" not in parsed: return {**parsed, "asset": urllib.parse.unquote(m[4] or "")}, None
     if "://" in text or re.match(r"(?i)www\.", text): raise Verdict("no", SAY["site"], SAY["site_hint"])
     from modops_size import subject
-    from modops_sources import _norm_title
-    try: found = search(re.sub(r'[*?"\\]', " ", text)) if len(text) > 2 else []
+    from modops_sources import _VER, _norm_title
+    from modops_sort import _ADDON
+    clean = re.sub(r'[*?"\\]', " ", text).strip()
+    normed = re.sub(r"\s+", " ", re.sub(r"[:\u2019'`_-]+", " ", _SEARCH_NOISE.sub(" ", _VER.sub("", clean)))).strip()
+    words = [w for w in normed.split() if len(w) >= 3]
+    queries = list(dict.fromkeys(q for q in (clean, _VER.sub("", clean).strip(), normed, " ".join(words[:2]) if len(words) >= 3 else "") if len(q) > 2))
+    found = []
+    try:
+        for q in queries:
+            if found := search(q): break
     except modops.ModopsError: raise Verdict("busy", reason("Nexus metadata")) from None
-    best = max(found, key=lambda n: (_norm_title(n["name"]) == _norm_title(text), -len(subject(n["name"]) - subject(text)), n.get("endorsements") or 0), default=None)
+    qtoks = set(re.findall(r"[a-z0-9]{2,}", clean.casefold()))
+    if qtoks: found = [n for n in found if qtoks & set(re.findall(r"[a-z0-9]{2,}", str(n.get("name") or "").casefold()))] or found
+    def _rank(n):
+        nm = str(n.get("name") or "")
+        ntoks = set(re.findall(r"[a-z0-9]{2,}", nm.casefold()))
+        exact = _norm_title(nm) == _norm_title(clean) or (len(qtoks) == 1 and qtoks <= ntoks and not _ADDON.search(nm))
+        recall = len(qtoks & ntoks) / max(1, len(qtoks))
+        return (exact, recall >= 1.0, not _ADDON.search(nm), n.get("endorsements") or 0, -len(subject(nm) - subject(clean)))
+    best = max(found, key=_rank, default=None)
     if best is None: raise Verdict("no", SAY["not_found"], SAY["not_found_hint"])
     return parse_url(f"https://www.nexusmods.com/skyrimspecialedition/mods/{best['modId']}"), None
 def overlaps(root, mods, paths):
@@ -536,22 +599,91 @@ def second_opinion(name, info, near, settled=False, profile_dir=None):
     same = next((n for n, c in said.items() if c == "yes"), None) or (got.get("same") if got.get("same") in near and said.get(got["same"]) != "no" else None)
     return {"warn": SAY["doubt"] if doubt else "", **got, "same": same, "forbids": forbids}
 CJK = re.compile(r"[\u4e00-\u9fff]")
-def check(ctx, catalogue, text, **sources):
+_ADD_MSG = {
+    "pbr_legacy": ("清單已啟用 True PBR 材質，此舊版或低解析度非 PBR 貼圖包會被覆蓋，已拒絕加入",
+                   "True PBR textures are active; this legacy or low-res non-PBR texture pack is shadowed and rejected"),
+    "old_anim": ("此為舊版或不相容動作模組（FNIS/DAR/MCO/SkySA 等），與清單的 OAR+BFCO+Pandora 動作架構衝突，已拒絕加入",
+                 "outdated or incompatible animation mod (FNIS/DAR/MCO/SkySA) clashes with the OAR+BFCO+Pandora stack and is rejected"),
+    "modders_res": ("這是模組製作資源，不是玩家可直接使用的模組，已拒絕加入",
+                    "this is a modder resource, not a playable mod, and is rejected"),
+    "filler": ("這是作弊、擺拍或預設檔等非正式內容，不符合清單品質標準，已拒絕加入",
+               "this is cheat, pose, or preset filler noise that does not meet list quality standards and is rejected"),
+    "orphan_patch": ("它是缺少主模組的孤兒補丁附加檔，清單中沒有對應的基底模組，已拒絕加入",
+                     "this is an orphan patch add-on whose base mod is not in your list and is rejected"),
+    "old_dll_rt": ("它的 SKSE 程式檔僅支援舊版 1.5/1.6 執行檔，無法在 1.7.104 執行，已拒絕加入",
+                   "its SKSE DLL supports only legacy 1.5/1.6 runtimes and cannot run on 1.7.104"),
+    "replace_cascade": ("同時會停用並清理 {} 個僅依賴它的孤兒補丁／翻譯：「{}」。",
+                        "Also disabling and reclaiming {} orphaned patch(es)/translation(s): \"{}\"."),
+}
+_PATCH_HUB_RX = re.compile(r"(?i)\b(?:patch\s*hub|patch\s*compendium|patches\s+all[- ]in[- ]one)\b")
+_QUEST_OVERLAP_CATS = frozenset(("Quests and Adventures", "Dungeons", "Locations - New", "Locations - Vanilla", "Overhauls",
+                                 "Cities, Towns, Villages, and Hamlets"))
+def _amsg(key): return _ADD_MSG[key][SAY["en"]]
+def _is_patch_hub(entry):
+    return len(entry.get("patch_for") or ()) > 2 or bool(_PATCH_HUB_RX.search(str(entry.get("name") or "")))
+def _replace_cascade(active, roots):
+    """Compute orphaned patches, fixes, translations and sole-dependent addons for replaced mod(s)."""
+    import modops_sources as src
+    root_cf = {str(n).casefold() for n in roots if n}
+    if not root_cf: return []
+    dead_cf, changed = set(root_cf), True
+    while changed:
+        changed = False
+        dead_mids = {e["modid"] for e in active if e["name"].casefold() in dead_cf and type(e.get("modid")) is int and e["modid"] > 0}
+        dead_bases = []
+        for e in active:
+            if e["name"].casefold() not in dead_cf: continue
+            base = src._VER.sub("", e["name"]).strip()
+            for cand in (base, base.split(" - ")[0].strip(), re.sub(r"(?i)\s*-?\s*quest expansion\b", " qe", base)):
+                if len(cand) >= 10: dead_bases.append(cand.casefold())
+        dead_stems = {Path(p).stem.casefold() for e in active if e["name"].casefold() in dead_cf
+                      for p in (e.get("plugins") or ()) if len(Path(p).stem) >= 7}
+        for e in active:
+            nm, nm_cf = e["name"], e["name"].casefold()
+            if nm_cf in dead_cf or _is_patch_hub(e): continue
+            req_cf = {str(x).casefold() for x in (e.get("requires") or ()) if x}
+            pf_cf = {str(x).casefold() for x in (e.get("patch_for") or ()) if x}
+            is_addon = bool(ADDON.search(nm) or CHINESE.search(nm) or e.get("kind") == "translation" or pf_cf)
+            hit = ((req_cf and req_cf <= dead_cf) or (pf_cf and pf_cf <= dead_cf) or (is_addon and bool((req_cf | pf_cf) & dead_cf)))
+            if not hit and not req_cf and not pf_cf and is_addon:
+                hit = (type(e.get("modid")) is int and e["modid"] in dead_mids) or any(b in nm_cf for b in dead_bases) or any(s in nm_cf for s in dead_stems)
+            if hit:
+                dead_cf.add(nm_cf)
+                changed = True
+    return [e["name"] for e in active if e["name"].casefold() in dead_cf - root_cf]
+def _worldspace_conflicts(active, files, hits, nx_cat, entry_cat):
+    """Detect quest/worldspace/cell asset overlap (terrain/LOD/dialogueviews/seq/scripts) against active quest/overhaul mods."""
+    import modops_sources as src
+    is_quest = str(entry_cat).startswith("9 ") or str(nx_cat) in _QUEST_OVERLAP_CATS
+    by_name, found = {e["name"]: e for e in active}, []
+    for mod, shared in hits.items():
+        if mod not in by_name or _is_patch_hub(by_name[mod]) or ADDON.search(mod) or CHINESE.search(mod): continue
+        ws_hit = any((m := src._WS_PATH.search(p)) and (m[1] or m[2] or "").casefold() not in src._VANILLA_WS for p in shared)
+        dlg_hit = any(p.startswith(("dialogueviews/", "seq/")) for p in shared)
+        pex_hit = is_quest and str(by_name[mod].get("category") or "").startswith("9 ") and sum(p.endswith(".pex") for p in shared) >= 3
+        if ws_hit or dlg_hit or pex_hit: found.append(mod)
+    return list(dict.fromkeys(found))
+def check(ctx, catalogue, text, *, replace=False, replace_targets=None, **sources):
     """(card for the window, what accepting it would do)."""
     card = {"kind": "no", "verdict": "", "title": re.sub(r"(?i)^[a-z]:.*[\\/]", "", str(text).strip().strip('"'))[:120], "zh": [], "replaces": [], "adds": [], "clicks": 0, "disk_mb": None, "vram_mb": None, "new_game": False, "minutes": None, "token": None}
     speak(ctx)
-    plan = {"rows": [], "drop": [], "archive": None}
-    try: card["kind"], name = _judge(ctx, catalogue, text, card, plan, **sources), ""
+    plan = {
+        "rows": [], "drop": [], "archive": None, "decision": "REJECT",
+        "reason_code": None, "replaces": [], "cascade_disable": [], "allow_replace": bool(replace),
+    }
+    try: card["kind"], name = _judge(ctx, catalogue, text, card, plan, replace=replace, replace_targets=replace_targets, **sources), ""
     except Verdict as end: card["kind"], name = end.args[0], (card["zh"].extend(end.args[2:]) or end.args[1])
     if card["kind"] in ("busy", "no", "better", "have"): card.update(replaces=[], adds=[], clicks=0, disk_mb=None, vram_mb=None)
+    plan["decision"] = "REPLACE" if card["kind"] == "replaces" else "ACCEPT" if card["kind"] in ("fits", "patched") else "REJECT"
     name = ", ".join(card["replaces"]) if card["kind"] == "replaces" else plan.get("patches", "") if card["kind"] == "patched" else name
     card["verdict"] = SAY[card["kind"]].format(name)
     if card["kind"] == "busy": card["kind"] = "no"
     if len(card["zh"]) < 2: card["zh"] = [*(card["zh"] or [SAY["no_what"].format(card["title"])]), SAY["kept"]]
     return card, plan
-def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=github_metadata, contents=file_rows, search=None, opinion=second_opinion):
+def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=github_metadata, contents=file_rows,
+           search=None, opinion=second_opinion, replace=False, replace_targets=None):
     import modops, modops_requirements as reqs, modops_size as size, modops_sources as src
-    parsed, path = find_source(ctx, text, search or (lambda t: src._gql_category_mods(modops.nexus_query, None, term=t, count=20)))
+    parsed, path = find_source(ctx, text, search or (lambda t: src._gql_category_mods(modops.nexus_query, None, term=t, count=20, include_adult=True)))
     if "verdict" in parsed: raise Verdict("no", SAY["site"], SAY["site_hint"])
     if parsed["kind"] == "github":
         try: found = dict(github(parsed["repo"], parsed.get("tag")))
@@ -633,8 +765,24 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         if why and (kind in ("no", "base") or same_file): raise Verdict("no", why.split("：")[0].split("。")[0] if CJK.search(why) and not SAY["en"] else said[SAY["en"]])
     for start, *_ in JUDGE["refuse"]:
         if any(r.startswith(start) for r in reasons): raise Verdict("busy" if "metadata" in start else "no", reason(start), *([SAY["site_hint"]] if "SHA256" in start else ()))
-    if opp := next((r for r in reasons if r.startswith("exclusive") and "incompatible with" in r), None): raise Verdict("better", opp.partition("incompatible with ")[2])
-    files = data_paths(row_files(info, row))
+    if opp := next((r for r in reasons if r.startswith("exclusive") and "incompatible with" in r), None):
+        opp_names = [n.strip() for n in opp.partition("incompatible with ")[2].split(",") if n.strip()]
+        if not replace: raise Verdict("better", opp.partition("incompatible with ")[2])
+        replace_targets = [*(replace_targets or ()), *opp_names]
+    raw_rows = row_files(info, row)
+    files = data_paths(raw_rows)
+    cand_q = {
+        **(entry or {}), "name": row["name"], "summary": info.get("summary") or "", "description": info.get("description") or "",
+        "nexus_category": info.get("nexus_category") or "",
+        "file_paths": [str(r.get("filePath") or "") for r in raw_rows if isinstance(r, dict)] + list(files),
+        "dll_paths": [p for p in files if p.endswith(".dll")], "dlls": bool((row.get("manifest") or {}).get("dlls")),
+    }
+    qcode = src.screen_candidate_quality(cand_q, active, texture_tier=tier)
+    if qcode and qcode != "ORPHAN_PATCH":
+        plan["reason_code"] = qcode
+        qmap = {"MODDERS_RESOURCE": "modders_res", "FILLER_NOISE": "filler", "INCOMPATIBLE_DLL_RUNTIME": "old_dll_rt",
+                "INCOMPATIBLE_ANIMATION": "old_anim", "SHADOWED_BY_PBR": "pbr_legacy"}
+        raise Verdict("no", SAY["tool"] if qcode == "NON_MOD" else _amsg(qmap[qcode]))
     if files and not any("/" in f or f.endswith(CONTENT_EXTENSIONS) for f in files): raise Verdict("no", next(r[2 + SAY["en"]] for r in JUDGE["excluded"] if r[0] == "ENB_ONLY") if re.search(r"(?i)\benb\b|reshade", name) else SAY["tool"])
     added = [d for d in screened_rows([row]) if d.get("entry") and d is not row]
     for r in (row, *added):
@@ -642,25 +790,44 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         if twin and r is row and not entry["plugins"]: raise Verdict("have", "", SAY["same_dll"].format(twin))
         if old: raise Verdict("no", SAY["bad_dll" if arcs else "old_dll"] if r is row else SAY["needs"].format(r["name"]))
     _needs(row, added, [e for e in entries if e not in again], size, zh, {m for m, _ in here}, {str(src.requirement_modid(r)): r.get("modName") for i in infos.values() for r in i.get("requirements") or ()})
+    if qcode == "ORPHAN_PATCH":
+        pool = [*active, *(d["entry"] for d in added if d.get("entry"))]
+        if src.screen_candidate_quality(cand_q, pool, texture_tier=tier) == "ORPHAN_PATCH":
+            plan["reason_code"] = "ORPHAN_PATCH"
+            raise Verdict("no", _amsg("orphan_patch"))
     plugins = entry["plugins"]
     bad, patches = loot_says(ctx, view, plugins) if plugins else ([], [])
     patch_rows = [] if extra or not nx else _page_patches(ctx, view, info, parsed, row, contents)
     patches = list(dict.fromkeys([*(r["entry"]["name"] for r in patch_rows), *(Path(p).stem for p in patches)]))
     hits = share([f for f in files if "/" in f])
     info["mentioned"], no = mentions(info.get("description"), active, parsed.get("modid"))
-    same, more = ([], []) if extra or ADDON.search(name) else _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, inside)
+    same, more = (([], []) if extra or ADDON.search(name) else _rivals(
+        ctx, view, active, row, info, files, hits, bad, opinion, zh, share, inside, replace=replace, replace_targets=replace_targets))
     no = [n for n in dict.fromkeys([*no, *more]) if n not in entry["requires"]]
-    swap = _yielding(active, list(dict.fromkeys([*no, *same])))
-    card["replaces"] = [e["name"] for e in active if e["name"] in swap]
+    swap = _yielding(active, list(dict.fromkeys([*no, *same])), allow_replace=replace)
+    cascade = _replace_cascade(active, swap) if swap else []
+    all_off_cf = {n.casefold() for n in (*swap, *cascade)}
+    if all_off_cf:
+        for k in ("requires", "patch_for", "after", "overwrites"):
+            if entry.get(k): entry[k] = [x for x in entry[k] if str(x).casefold() not in all_off_cf]
+        rem = [e for e in active if e["name"].casefold() not in all_off_cf]
+        src.auto_wire_edges(entry, rem, paths=row_files(info, row), manifest=row.get("manifest"), wire_requires=False)
+    swap_cf = {n.casefold() for n in swap}
+    card["replaces"] = [e["name"] for e in active if e["name"].casefold() in swap_cf]
+    plan["replaces"], plan["cascade_disable"] = list(card["replaces"]), list(cascade)
     shared = sorted(hits, key=lambda m: -len(hits[m]))
-    if swap: change = (SAY["forbids"].format(listed(no)) if no else "") + (SAY["swap"].format(listed(others)) if (others := [n for n in swap if n not in no]) else "") + (SAY["swap_more"].format(n) if (n := len(_dependents(active, swap))) else "")
+    if swap:
+        dep_n = len(_dependents(active, swap))
+        casc_txt = _amsg("replace_cascade").format(len(cascade), listed(cascade[:3])) if cascade else (SAY["swap_more"].format(dep_n) if dep_n else "")
+        others = [n for n in swap if n not in no]
+        change = (SAY["forbids"].format(listed(no)) if no else "") + (SAY["swap"].format(listed(others)) if others else "") + casc_txt
     elif patches: change = SAY["patch"].format(listed(patches[:3]))
     else: change = SAY["overlap"].format(listed(shared[:2]), len(set().union(*hits.values()))) if shared else SAY["side"]
     zh.insert(1, change)
     if questions: zh.insert(2, SAY["open"].format(listed(dict.fromkeys(questions))))
     plan.update(rows=[row, *added, *patch_rows], lights=lights, drop=list(dict.fromkeys(e["name"] for e in (*held, *twins, *(a for a in again if a["modid"] in {d["entry"].get("modid") for d in added})) if not running(e))), patches=", ".join(patches[:3]))
     lights.update({r["entry"]["name"]: False for r in plan["rows"] if not (r.get("manifest") or {}).get("known")})  # an archive nobody has seen counts as one full plugin
-    if table := _budget(ctx, {**view, "entries": [{**e, "enabled": False} if e["name"] in swap else e for e in view["entries"]]}, lights):
+    if table := _budget(ctx, {**view, "entries": [{**e, "enabled": False} if e["name"].casefold() in all_off_cf else e for e in view["entries"]]}, lights):
         plan["plugins"] = {k: v for k, v in table([r["entry"] for r in plan["rows"]])[0].items() if k in ("full", "light", "full_limit", "light_limit")}
         if plan["plugins"]["full"] > plan["plugins"]["full_limit"] or plan["plugins"]["light"] > plan["plugins"]["light_limit"]: raise Verdict("no", SAY["limit"].format(**plan["plugins"]))
     _cost(ctx, catalogue, card, plan, files, infos, info, here)
@@ -678,7 +845,11 @@ def _dlls(ctx, share, row, info, archive, zh):
     zh.append(SAY["dll_later"])
     return int(chosen.get("date") or since) < since and not re.search(r"1\.7\.(?:99|1\d\d)", text), None
 def row_files(info, row): return (info.get("contents_by_file") or {}).get(row["file_id"]) or info.get("contents") or ()
-def _dependents(active, names): return [e["name"] for e in active if set(names) & set(e.get("requires") or ()) and e["name"] not in names and not set(names) & set(e.get("patch_for") or ())]
+def _dependents(active, names):
+    ncf = {str(n).casefold() for n in names}
+    return [e["name"] for e in active if e["name"].casefold() not in ncf
+            and (ncf & {str(x).casefold() for x in (e.get("requires") or ())})
+            and not (ncf & {str(x).casefold() for x in (e.get("patch_for") or ())})]
 def _needs(row, added, entries, size, zh, here, titles):
     """Refuse a mod whose base or requirement is missing for good."""
     base = [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and d["entry"].get("modid") not in here]
@@ -701,14 +872,20 @@ def _page_patches(ctx, view, info, parsed, row, contents):
                 more["entry"].update(patch_for=sorted(owners), requires=[row["entry"]["name"]])
                 out.append(more)
     return out
-def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, inside):
+def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, inside, *, replace=False, replace_targets=None):
     """Installed mods that do the same job and give way; raises when the installed one is the better choice."""
-    import modops_size as size
+    import modops_size as size, modops_sources as src
     name, by_name, root = row["name"], {e["name"]: e for e in active}, Path(ctx.mo2) / "mods"
     assets, plain = [f for f in files if f.startswith(("meshes/", "textures/"))], [f for f in files if re.fullmatch(r"textures/(?!pbr/).*(?<!_[nmsgpe])(?<!_sk)(?<!_msn)\.dds", f)]
     group, there = _exclusive(view, getattr(ctx, "rules", None), row["entry"].get("modid"), name=name, category=info.get("nexus_category") or "")
     there, sure = [n for n in there if n in by_name], re.search(JUDGE["group_category"].get(group, ""), str(info.get("nexus_category")))  # an armour for CBBE is no body
-    same = [n for n in [*(there if sure else ()), *bad] if n in by_name]
+    qconf = src.quest_overhaul_conflicts({**row["entry"], "name": name}, active, paths=files)
+    wconf = _worldspace_conflicts(active, files, hits, info.get("nexus_category"), row["entry"].get("category"))
+    explicit = []
+    for t in (replace_targets or ()):
+        if isinstance(t, int): explicit += [e["name"] for e in active if e.get("modid") == t]
+        elif isinstance(t, str) and t.strip(): explicit += [e["name"] for e in active if e["name"].casefold() == t.strip().casefold()]
+    same = [n for n in [*(there if sure else ()), *bad, *qconf, *wconf, *explicit] if n in by_name]
     job = next((rx for rx in (f"(?i)(?:{r}){JUDGE['title_end']}" for r in JUDGE["jobs"].values()) if re.match(rx, name)), "(?!)")
     same += [n for n in by_name if re.match(job, n) and not CHINESE.search(n)]
     for mod, shared in sorted(hits.items(), key=lambda kv: -len(kv[1]))[:3]:  # both have mostly the same files
@@ -722,13 +899,14 @@ def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, 
     if said.get("warn"): zh.append(said["warn"])
     if pbr and len(set().union(*pbr.values())) >= .6 * len(plain): raise Verdict("better", top := max(pbr, key=lambda m: len(pbr[m])), SAY["pbr"].format(top))
     if not same and said.get("same"): same = [said["same"]]
-    for old in (same := list(dict.fromkeys(same))[:3]):
-        if said.get("better") == "installed": raise Verdict("better", old, SAY["chosen"].format(old))
+    for old in (same := list(dict.fromkeys(same))[:5]):
+        if said.get("better") == "installed" and not (replace or old in explicit): raise Verdict("better", old, SAY["chosen"].format(old))
     return same, said.get("forbids") or []
-def _yielding(active, names):  # raises when the list cannot do without one of them
+def _yielding(active, names, *, allow_replace=False):  # raises when the list cannot do without one of them
     if kept := next((n for rx in JUDGE["keep"] for n in names if re.match(rx, n)), None): raise Verdict("better", kept, SAY["foundation"].format(kept))
-    for old in names:
-        if (n := len(_dependents(active, [old]))) > 4: raise Verdict("better", old, SAY["needed"].format(n, old))
+    if not allow_replace:
+        for old in names:
+            if (n := len(_dependents(active, [old]))) > 4: raise Verdict("better", old, SAY["needed"].format(n, old))
     return names
 def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     import modops_saves, modops_sources as src
@@ -746,14 +924,15 @@ def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     tools |= {"dyndolod"} if "texgen" in tools else set()  # it reads TexGen's output
     base = sum(v for v in (read_json_or(Path(ctx.profile_dir) / "modops-timings.json") or {}).values() if isinstance(v, (int, float))) / 60 or JUDGE["run_minutes"]
     card["minutes"] = round(max(base, JUDGE["run_minutes"] / 2) + sum(JUDGE["minutes"][k] for k in tools))
-    card["new_game"] = any(active[n].get("plugins") for n in card["replaces"]) or bool(re.search(JUDGE["new_game"], str(info.get("description") or "")))
+    off_mods = (*card["replaces"], *(plan.get("cascade_disable") or ()))
+    card["new_game"] = any(active[n].get("plugins") for n in off_mods if n in active) or bool(re.search(JUDGE["new_game"], str(info.get("description") or "")))
     if card["new_game"]: rows[0]["entry"]["new_game"] = True
     note = f"{note}{SAY['stop']}" if (note := modops_saves.add_note(ctx, card["new_game"])) else SAY["new_game" if card["new_game"] else "save"]
     size = lambda n: f"{n:,} MB" if n else SAY["size"]
     more = SAY["with"].format(listed(a["name"] for a in card["adds"][1:5])) if len(rows) > 1 else ""
     card["zh"] = [*card["zh"][:3 - bool(more)], *filter(None, [more]), SAY["cost"].format(size(mb(sum(fetch))), size(card["disk_mb"]), SAY["click"].format(card["clicks"]) if card["clicks"] else "", card["minutes"]) + note]
-def accept(ctx, token):
-    """Put exactly the judged mods into the catalogue; replaced ones go off, a refused older row of the same mod goes out."""
+def accept(ctx, token, *, allow_replace=None):
+    """Put judged mods into catalogue; snapshot & disable replaced mods + orphan patches, reclaim replaced folders."""
     import modops
     speak(ctx)
     state, path = read_json_or(at := Path(ctx.profile_dir) / STATE) or {}, Path(ctx.catalogue)
@@ -761,12 +940,68 @@ def accept(ctx, token):
     plan, card, before = state["plan"], state["card"], modops.load_json(path)
     rows, new = plan["rows"], plan["rows"][0]["entry"]["name"]
     if token != _token(plan, card, state["catalogue_sha256"]): raise _error("the check was changed; check this mod again")
-    cat = {**before, "entries": [{**e, "enabled": False, "superseded_by": [new]} if e.get("name") in card["replaces"] else e for e in before["entries"] if e.get("name") not in plan["drop"]]}
+    replaces, cascade = list(card.get("replaces") or ()), list(plan.get("cascade_disable") or ())
+    if (replaces or plan.get("decision") == "REPLACE") and (allow_replace is False or (allow_replace is None and not plan.get("allow_replace"))):
+        raise _error("replacement requires explicit --replace / allow_replace=True confirmation")
+    rep_cf, casc_cf = {str(n).casefold() for n in replaces}, {str(n).casefold() for n in cascade}
+    drop_cf = {str(n).casefold() for n in (plan.get("drop") or ())}
+    all_off_cf = rep_cf | casc_cf
+    next_entries, touched = [], []
+    for e in before["entries"]:
+        en_cf = str(e.get("name") or "").casefold()
+        if en_cf in drop_cf:
+            touched.append(e)
+            continue
+        if en_cf in all_off_cf:
+            touched.append(e)
+            why_off = f"REPLACED_BY:{new}" if en_cf in rep_cf else f"ORPHAN_AFTER_REPLACE:{new}"
+            next_entries.append({**e, "enabled": False, "superseded_by": [new], "disabled_reason": why_off})
+        elif all_off_cf and (({str(x).casefold() for x in (e.get("requires") or ())} & all_off_cf)
+                             or ({str(x).casefold() for x in (e.get("patch_for") or ())} & all_off_cf)):
+            touched.append(e)
+            upd = dict(e)
+            if upd.get("requires"): upd["requires"] = [x for x in upd["requires"] if str(x).casefold() not in all_off_cf]
+            if upd.get("patch_for"): upd["patch_for"] = [x for x in upd["patch_for"] if str(x).casefold() not in all_off_cf]
+            next_entries.append(upd)
+        else:
+            next_entries.append(e)
+    cat = {**before, "entries": next_entries}
     if plan["archive"] and (src := Path(plan["archive"])).parent.resolve() != Path(ctx.downloads).resolve() and not (dest := Path(ctx.downloads) / src.name).exists(): shutil.copy2(src, dest)
-    done = apply_selected(ctx, cat, rows, include_review=True, selected_keys=[selection_key(r) for r in rows], budget=_budget(ctx, cat, plan["lights"]))["applied"]
-    touched = [e for e in before["entries"] if e.get("name") in (*card["replaces"], *plan["drop"])]
-    modops.write_json(at, {"pending": [*(state.get("pending") or ()), {"names": done, "before": touched, "lights": plan["lights"]}], "removed": state.get("removed") or []})
-    return {"accepted": done, "clicks": card["clicks"], "zh": [SAY["accepted"].format(listed(done)), *([SAY["accepted_click"].format(card["clicks"])] if card["clicks"] else [])]}
+    applied = apply_selected(ctx, cat, rows, include_review=True, selected_keys=[selection_key(r) for r in rows], budget=_budget(ctx, cat, plan["lights"]))
+    done = applied["applied"]
+    snap_dir, reclaimed, ml_flipped = None, [], []
+    save_protected = bool(all_off_cf and card.get("new_game") and not getattr(ctx, "allow_save_loss", False) and __import__("modops_saves").playthrough(ctx))
+    if all_off_cf and not save_protected:
+        mods_root, ml_path = Path(ctx.mo2) / "mods", Path(ctx.profile_dir) / "modlist.txt"
+        snap_root = Path(ctx.profile_dir) / "modops-replace-snapshots" / token[:12]
+        for old in [*replaces, *cascade]:
+            src_dir = mods_root / old
+            if src_dir.is_dir():
+                snap_root.mkdir(parents=True, exist_ok=True)
+                dst_dir = snap_root / old
+                if dst_dir.exists(): shutil.rmtree(dst_dir, ignore_errors=True)
+                shutil.move(str(src_dir), str(dst_dir))
+                reclaimed.append(old)
+        if ml_path.is_file():
+            snap_root.mkdir(parents=True, exist_ok=True)
+            atomic_replace_bytes(snap_root / "modlist.txt.bak", ml_path.read_bytes(), durable=True)
+            lines, out_ml = profile_text(ml_path).splitlines(), []
+            for ln in lines:
+                if ln.startswith("+") and ln[1:].strip().casefold() in all_off_cf:
+                    ml_flipped.append(ln[1:].strip())
+                    out_ml.append("-" + ln[1:])
+                else:
+                    out_ml.append(ln)
+            write_profile_text(ml_path, "\n".join(out_ml) + ("\n" if out_ml else ""))
+        if snap_root.is_dir(): snap_dir = str(snap_root)
+    job = {"names": done, "before": touched, "lights": plan["lights"], "snapshot_dir": snap_dir,
+           "reclaimed": reclaimed, "modlist_flipped": ml_flipped}
+    modops.write_json(at, {"pending": [*(state.get("pending") or ()), job], "removed": state.get("removed") or []})
+    return {
+        "accepted": done, "replaced": replaces, "cascade_disabled": cascade, "reclaimed": reclaimed,
+        "deferred_for_save": save_protected, "backup": applied["backup"], "clicks": card["clicks"],
+        "zh": [SAY["accepted"].format(listed(done)), *([SAY["accepted_click"].format(card["clicks"])] if card["clicks"] else [])],
+    }
 def settle(ctx, code, why=""):
     """After a run: a new mod that was installed and passed stays; one the run put in quarantine or names as the cause goes out again."""
     import modops
@@ -780,9 +1015,23 @@ def settle(ctx, code, why=""):
         blamed = [n for e in mine for n in (e["name"], *(e.get("plugins") or ())) if n in held or hit_why(n)]
         if not blamed:
             if code or not all((Path(ctx.mo2) / "mods" / n).is_dir() for n in job["names"]): left.append(job)
+            elif (sd := job.get("snapshot_dir")) and Path(sd).is_dir(): shutil.rmtree(sd, ignore_errors=True)
             continue
-        old = {e["name"]: e for e in job["before"]}
-        cat["entries"] = [old.pop(e["name"], e) for e in cat["entries"] if e not in mine] + list(old.values())
+        old_cf = {str(e.get("name") or "").casefold(): e for e in job["before"]}
+        cat["entries"] = [old_cf.pop(str(e.get("name") or "").casefold(), e) for e in cat["entries"] if e not in mine] + list(old_cf.values())
+        if (sd := job.get("snapshot_dir")) and Path(sd).is_dir():
+            snap_root, mods_root, ml_path = Path(sd), Path(ctx.mo2) / "mods", Path(ctx.profile_dir) / "modlist.txt"
+            for rname in job.get("reclaimed") or ():
+                if (snap_root / rname).is_dir() and not (mods_root / rname).exists():
+                    shutil.move(str(snap_root / rname), str(mods_root / rname))
+            flipped_cf = {str(x).casefold() for x in (job.get("modlist_flipped") or ())}
+            if flipped_cf and ml_path.is_file():
+                lines = profile_text(ml_path).splitlines()
+                restored_ml = ["+" + ln[1:] if ln.startswith("-") and ln[1:].strip().casefold() in flipped_cf else ln for ln in lines]
+                write_profile_text(ml_path, "\n".join(restored_ml) + ("\n" if restored_ml else ""))
+            elif (snap_root / "modlist.txt.bak").is_file():
+                atomic_replace_bytes(ml_path, (snap_root / "modlist.txt.bak").read_bytes(), durable=True)
+            shutil.rmtree(snap_root, ignore_errors=True)
         why_k = "removed_test" if blamed[0] in held else "removed_run"
         out.append({"name": job["names"][0], "zh": SAY["removed"].format(job["names"][0], SAY[why_k]), "en": JUDGE["en"]["removed"].format(job["names"][0], JUDGE["en"][why_k])})
     if out: modops.write_catalogue(Path(ctx.catalogue), cat)
@@ -792,17 +1041,18 @@ def _token(plan, card, sha): return sha256_bytes(json.dumps([plan, {**card, "tok
 def run_add(args):
     import modops
     from modops_size import SMOKE, selected_size
+    allow_replace = bool(getattr(args, "replace", False))
     with contextlib.redirect_stdout(sys.stderr):
         ctx = modops.Context(args)
         if args.accept:
-            try: card = accept(ctx, args.accept)
+            try: card = accept(ctx, args.accept, allow_replace=True if allow_replace else None)
             except modops.ModopsError as exc:
                 print(f"ERROR: {exc}")
                 return 2
         else:
             catalogue, at = modops.load_json(ctx.catalogue), Path(ctx.profile_dir) / STATE
             if selected_size(ctx, catalogue) == SMOKE: raise _error("the smoke tier is fixed; select a normal size before adding mods")
-            card, plan = check(ctx, catalogue, " ".join(args.text))
+            card, plan = check(ctx, catalogue, " ".join(args.text), replace=allow_replace)
             if plan["rows"] and card["kind"] in ("fits", "replaces", "patched"):
                 sha = hash_file(ctx.catalogue)
                 card["token"] = _token(plan := json.loads(json.dumps(plan)), card, sha)

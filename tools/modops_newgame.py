@@ -14,12 +14,15 @@ for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C
 AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "1", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
 MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "p"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"hook": "after_chargen"}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
-_sha = sha256_bytes
 class NewGameError(RuntimeError): pass
 def _must_ng(ok, msg):
     if not ok: raise NewGameError(msg)
+def _hook(fn, tag, pid):
+    if callable(fn): fn(tag, pid)
 def _safe_relative(value):
-    (path := (PurePosixPath(str(value).replace("\\", "/"))), _must_ng(bool(str(value)) and not path.is_absolute() and ".." not in path.parts and ":" not in str(value) and not any(p in ("", ".") for p in path.parts), "unsafe relative path: " + str(value)))
+    s = str(value)
+    path = PurePosixPath(s.replace("\\", "/"))
+    _must_ng(bool(s) and not path.is_absolute() and ".." not in path.parts and ":" not in s and not any(p in ("", ".") for p in path.parts), "unsafe relative path: " + s)
     return path
 def render_file(spec):
     if "json" in spec: return (json.dumps(spec["json"], indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
@@ -29,28 +32,34 @@ def render_file(spec):
     if "text" in spec: return str(spec["text"]).encode("utf-8")
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
-    (files), (classic, has_recorder) = ({_safe_relative(rel).as_posix(): render_file(content) for rel, content in (spec.get("files") or {}).items()}), ([], any(str(n).casefold().startswith("mcm recorder") for n in mods_installed))
+    files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (spec.get("files") or {}).items()}
+    classic, has_recorder = [], any(str(n).casefold().startswith("mcm recorder") for n in mods_installed)
     for item in spec.get("classic_mcm") or []:
-        (mode := (item.get("mode", "defaults")), row := ({"name": item.get("name", ""), "mod": item.get("mod", ""), "mode": mode}))
-        if mode == "recording" and has_recorder:
-            ((lambda __modops_v_38: (files).__setitem__(_safe_relative(item.get("target", "McmRecorder/" + row["name"] + ".json")).as_posix(), __modops_v_38))(render_file(item)), (lambda __modops_v_39: (row).__setitem__("status", __modops_v_39))("WRITTEN"))
+        mode = item.get("mode", "defaults")
+        row = {"name": item.get("name", ""), "mod": item.get("mod", ""), "mode": mode}
+        if (mode == "recording" and has_recorder) or mode == "file":
+            rel = item.get("target", "McmRecorder/" + row["name"] + ".json") if mode == "recording" else item["target"]
+            files[_safe_relative(rel).as_posix()] = render_file(item)
+            row["status"] = "WRITTEN"
         elif mode == "recording": row.update(mode="defaults", status="DEFAULTS_INTENDED", reason="MCM Recorder not installed")
-        elif mode == "file":
-            ((lambda __modops_v_42: (files).__setitem__(_safe_relative(item["target"]).as_posix(), __modops_v_42))(render_file(item)), (lambda __modops_v_43: (row).__setitem__("status", __modops_v_43))("WRITTEN"))
         elif mode == "defaults": row["status"] = "DEFAULTS_INTENDED"
         else: raise NewGameError("unknown classic MCM mode: " + str(mode))
         classic.append(row)
     return {"files": files, "classic": classic, "notes": []}
 def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
-    (resolved := (plan(spec, set(installed_names))), target := (ctx.mo2 / "mods" / spec.get("defaults_mod", DEFAULTS_MOD)), result := ({"status": "CURRENT", "files": len(resolved["files"]), "classic": resolved["classic"]}))
+    resolved = plan(spec, set(installed_names))
+    target = ctx.mo2 / "mods" / spec.get("defaults_mod", DEFAULTS_MOD)
+    result = {"status": "CURRENT", "files": len(resolved["files"]), "classic": resolved["classic"]}
     if not resolved["files"]: return result
-    digest, receipt_path = {rel: _sha(data) for rel, data in sorted(resolved["files"].items())}, target / RECEIPT
+    digest, receipt_path = {rel: sha256_bytes(data) for rel, data in sorted(resolved["files"].items())}, target / RECEIPT
     previous = read_json_or(receipt_path, {}, encoding="utf-8")
     if isinstance(previous, dict) and previous.get("files") == digest and all((target / rel).is_file() for rel in digest): return result
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in resolved["files"].items():
-            (path := (target.joinpath(*rel.split("/"))), path.parent.mkdir(parents=True, exist_ok=True), path.write_bytes(data))
+            path = target.joinpath(*rel.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
         receipt_path.write_text(json.dumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     except BaseException:
         restore(snap)
@@ -71,18 +80,26 @@ class KeySender:
     def send(self, pid, key):
         import ctypes
         from modops_worldqa import _input_types
-        (code, extended), (hwnd, user32) = (SCANCODES[key]), (self.hwnd_for_pid(pid), ctypes.WinDLL("user32", use_last_error=True))
-        if hwnd and user32.IsIconic(hwnd): (user32.ShowWindow(hwnd, 9), time.sleep(0.2))
+        code, extended = SCANCODES[key]
+        hwnd, user32 = self.hwnd_for_pid(pid), ctypes.WinDLL("user32", use_last_error=True)
+        if hwnd and user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
+            time.sleep(0.2)
         if hwnd: user32.SetForegroundWindow(hwnd)
         INPUT, KEYBDINPUT, _ = _input_types()
         for up in (False, True):
-            (event := (INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0), 0, 0))), _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key), time.sleep(0.06 if up else 0.08))
+            flags = 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0)
+            event = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, flags, 0, 0))
+            _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
+            time.sleep(0.06 if up else 0.08)
 def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, sent=None, on_hook=None):
     for step in steps:
         if "wait" in step: sleep(float(step["wait"]))
-        if "hook" in step and callable(on_hook): on_hook(step["hook"], pid)
+        if "hook" in step: _hook(on_hook, step["hook"], pid)
         if "key" in step:
-            (key := (step["key"]), _must_ng(not check_key or key in SCANCODES, "unknown key: " + str(key)), repeats := (int(step.get("repeat", 1))))
+            key = step["key"]
+            _must_ng(not check_key or key in SCANCODES, "unknown key: " + str(key))
+            repeats = int(step.get("repeat", 1))
             for idx in range(repeats):
                 if before_key: before_key()
                 sender.send(pid, key)
@@ -92,17 +109,26 @@ def ini_overrides(): return {"SkyrimPrefs.ini": dict(AP_AUTOSAVE_OFF)}
 def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
     if type(sender) is KeySender and getattr(sender.send, "__func__", None) is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep, lease=False)  # CapsLock shifts digits too
     for char in text.lower():
-        (key := ("space" if char == " " else "period" if char == "." else char), _must_ng((len(key) == 1 or key in ("space", "period")) and key in SCANCODES, "cannot type: " + repr(char)), sender.send(pid, key), sleep(0.05))
-def console_command(sender, pid, text, *, sleep=time.sleep):
-    (type_text(sender, pid, text, sleep=sleep), sender.send(pid, "enter"), sleep(1.0))
+        key = "space" if char == " " else "period" if char == "." else char
+        _must_ng((len(key) == 1 or key in ("space", "period")) and key in SCANCODES, "cannot type: " + repr(char))
+        sender.send(pid, key)
+        sleep(0.05)
 def _in_console(sender, pid, sleep, *cmds, hold_s=0.0):
-    (closes := (getattr(sender, "closes", lambda: 0)()), sender.send(pid, "grave"), sleep(1.0))
-    if getattr(sender, "closes", lambda: 0)() > closes: (sender.send(pid, "grave"), sleep(1.0))  # a loading screen reopened the console, so that grave closed it
-    for cmd in cmds: console_command(sender, pid, cmd, sleep=sleep)
+    closes = getattr(sender, "closes", lambda: 0)()
+    sender.send(pid, "grave")
+    sleep(1.0)
+    if getattr(sender, "closes", lambda: 0)() > closes:  # a loading screen reopened the console, so that grave closed it
+        sender.send(pid, "grave")
+        sleep(1.0)
+    for cmd in cmds:
+        type_text(sender, pid, cmd, sleep=sleep)
+        sender.send(pid, "enter")
+        sleep(1.0)
     if hold_s: sleep(hold_s)
     sender.send(pid, "grave")
 def _console_slot(sender, pid, verb, slot, sleep, post_s=0.0):
-    (_must_ng(bool(re.fullmatch(r"[a-z0-9]+", slot)), "unsafe save slot: " + slot), _in_console(sender, pid, sleep, f"{verb} {slot}", hold_s=post_s))
+    _must_ng(bool(re.fullmatch(r"[a-z0-9]+", slot)), "unsafe save slot: " + slot)
+    _in_console(sender, pid, sleep, f"{verb} {slot}", hold_s=post_s)
 def console_save(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "save", slot, sleep, 2.0)
 def console_load(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "load", slot, sleep)
 def snapshot_saves(saves_dir):
@@ -134,7 +160,8 @@ def runtime_formid(load_order, plugin, local, is_light=False):
     light = is_light if callable(is_light) else (lambda _name: bool(is_light))
     prefix = names[:folded.index(plugin.casefold())]
     if light(plugin): return "FE%03X%03X" % (sum(1 for n in prefix if light(n)), local & 0xFFF)
-    (slot := (sum(1 for n in prefix if not light(n))), _must_ng(slot <= 0xFD, "plugin index out of range"))
+    slot = sum(1 for n in prefix if not light(n))
+    _must_ng(slot <= 0xFD, "plugin index out of range")
     return "%02X%06X" % (slot, local & 0xFFFFFF)
 def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN):
     from modops_conflicts import COMPRESSED, PluginError, iter_records, iter_subrecords, read_tes4
@@ -161,7 +188,9 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                         if vmad and len(needle).to_bytes(2, "little") + needle.lower() in folded:
                             (direct if kind == b"REFR" else bases)[label].add(formid)
                             if kind == b"REFR": cells[formid] = cell_name
-                    if kind == b"REFR" and base is not None: (refrs.append((formid, base)), cells.setdefault(formid, cell_name))
+                    if kind == b"REFR" and base is not None:
+                        refrs.append((formid, base))
+                        cells.setdefault(formid, cell_name)
     except (OSError, ValueError, PluginError) as exc: raise NewGameError("cannot read the AP plugin: " + type(exc).__name__) from exc
     result, names = {}, set()
     for label in wanted:
@@ -176,7 +205,8 @@ def save_header(path):
     with Path(path).open("rb") as handle:
         if handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC: raise SaveFormatError("invalid TESV_SAVEGAME magic")
         cursor = Cursor(handle.read(struct.unpack("<I", handle.read(4))[0]))
-    (cursor.number("<I"), cursor.number("<I"))
+    cursor.number("<I")
+    cursor.number("<I")
     return {"player": cursor.wstring(header=True), "level": cursor.number("<I"), "location": cursor.wstring(header=True), "date": cursor.wstring(header=True)}
 def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, exact=()):
     from modops_saverefs import save_details
@@ -185,54 +215,71 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     detail = save_details(path)
     if not detail.get("verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
     table, active_folded = detail["full"] + detail["light"], {str(n).casefold() for n in active}
-    (missing := ([p for p in table if p.casefold() not in active_folded]), result := ({**header, "plugins": len(table), "missing_masters": missing}))
+    missing = [p for p in table if p.casefold() not in active_folded]
+    result = {**header, "plugins": len(table), "missing_masters": missing}
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
     if plugin.casefold() not in {p.casefold() for p in table}: return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
-    (location := (header["location"].strip()), folded := (location.casefold()))
-    if not location or set(location) <= {"?"} or folded in {str(m).casefold() for m in exact} or any(m in folded for m in markers): return {**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}
+    location = header["location"].strip()
+    folded = location.casefold()
+    if not location or set(location) <= {"?"} or folded in {str(m).casefold() for m in exact} or any(m in folded for m in markers):
+        return {**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}
     return {**result, "status": "PASS", "reason": "LANDED"}
-def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
+def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
+                  slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
     ess, result = Path(saves_dir) / (slot + ".ess"), _unverified("NO_SAVE_BEFORE_DEADLINE")
     while True:
-        (console_save(sender, pid, slot, sleep=sleep), sleep(2.0))
+        console_save(sender, pid, slot, sleep=sleep)
+        sleep(2.0)
         if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
             result = landing_from_ess(ess, active, markers=markers, exact=exact)
             if result["status"] in ("PASS", "FAIL"): return result
         if now() >= deadline: return result
         sleep(interval)
 def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
-    if callable(on_hook): on_hook("before_ap_menu", pid)
-    (_in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player"), sleep(3.5))
-    if callable(on_hook): on_hook("ap_menu", pid)
+    _hook(on_hook, "before_ap_menu", pid)
+    _in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player")
+    sleep(3.5)
+    _hook(on_hook, "ap_menu", pid)
     _must_ng(judge is None or judge("menu") is not False, "AP menu was not shown")
-    for key in choice_keys: (sender.send(pid, key), sleep(1.0))
-    (sleep(2.5), _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0]))
-    if callable(on_hook): on_hook("after_moveto", pid)
+    for key in choice_keys:
+        sender.send(pid, key)
+        sleep(1.0)
+    sleep(2.5)
+    _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0])
+    _hook(on_hook, "after_moveto", pid)
     sleep(5.0)
 def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, polls=20):
     start = previous = snapshot_saves(saves_dir)
-    for key in ("t", "enter"): (sender.send(pid, key), sleep(2.0))  # wait menu, wait one hour
+    for key in ("t", "enter"):  # wait menu, wait one hour
+        sender.send(pid, key)
+        sleep(2.0)
     for _ in range(polls):
         sleep(1.5)
         now = snapshot_saves(saves_dir)
-        if (made := [n[:-4] for n in new_cycle_saves(start, now, slot) if n.lower().endswith(".ess")]) and now == previous: return {**cosave_status(saves_dir, made[0]), "save": made[0]}
+        if (made := [n[:-4] for n in new_cycle_saves(start, now, slot) if n.lower().endswith(".ess")]) and now == previous:
+            return {**cosave_status(saves_dir, made[0]), "save": made[0]}
         previous = now
     return _unverified("NO_AUTOSAVE_WRITTEN")
 def _unlink_save_pair(saves: Path, stem: str):
     for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
-def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log, judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
+def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
+                 judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple(spec.get("start_location_markers") or START_MARKERS)
     exact, saves, budget = tuple(refs.get("start_cells") or ()), Path(saves_dir), int(spec.get("timeout_seconds", 900))
     evidence, open_pids = {"status": "UNVERIFIED", "steps": []}, []
-    (_unlink_save_pair(saves, slot), before := (snapshot_saves(saves)))
+    _unlink_save_pair(saves, slot)
+    before = snapshot_saves(saves)
     def start():
-        (pid := (launch()), open_pids.append(pid))
+        pid = launch()
+        open_pids.append(pid)
         return pid
     def shut(pid):
-        if pid in open_pids: (open_pids.remove(pid), close(pid))
+        if pid in open_pids:
+            open_pids.remove(pid)
+            close(pid)
     try:
         pid = start()
-        if callable(on_hook): on_hook("main_menu", pid)
+        _hook(on_hook, "main_menu", pid)
         _exec_steps(resolve_steps({"steps": MENU_STEPS}, saves_dir=saves), sender, pid, sleep, on_hook=on_hook)
         sleep(float(spec.get("ap_start_wait", 30)))
         drive_ap(sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
@@ -240,14 +287,24 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         first = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
         evidence["landing"], evidence["cosave"] = first, cosave_status(saves, slot)
         shut(pid)
-        if first["status"] != "PASS" or evidence["cosave"]["status"] != "PASS": evidence["status"] = "FAIL" if "FAIL" in (first["status"], evidence["cosave"]["status"]) else "UNVERIFIED"
+        if first["status"] != "PASS" or evidence["cosave"]["status"] != "PASS":
+            evidence["status"] = "FAIL" if "FAIL" in (first["status"], evidence["cosave"]["status"]) else "UNVERIFIED"
         else:
-            (stamp := ((saves / (slot + ".ess")).stat().st_mtime_ns), pid := (start()), sleep(6.0))
-            if callable(on_hook): on_hook("reload_menu", pid)
-            (console_load(sender, pid, slot, sleep=sleep), sleep(float(spec.get("load_wait", 45))))
-            if callable(on_hook): on_hook("after_load", pid)
-            second = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
-            evidence.update(reload=second, reload_cosave=cosave_status(saves, slot), autosave=prove_autosave(sender, pid, saves, sleep=sleep, slot=slot), cosave_log=cosave_log_gate(read_skse_log()))
+            stamp = (saves / (slot + ".ess")).stat().st_mtime_ns
+            pid = start()
+            sleep(6.0)
+            _hook(on_hook, "reload_menu", pid)
+            console_load(sender, pid, slot, sleep=sleep)
+            sleep(float(spec.get("load_wait", 45)))
+            _hook(on_hook, "after_load", pid)
+            second = prove_landing(
+                sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
+                sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact,
+            )
+            evidence.update(
+                reload=second, reload_cosave=cosave_status(saves, slot),
+                autosave=prove_autosave(sender, pid, saves, sleep=sleep, slot=slot), cosave_log=cosave_log_gate(read_skse_log()),
+            )
             shut(pid)
             statuses = (second["status"], evidence["reload_cosave"]["status"], evidence["autosave"]["status"], evidence["cosave_log"]["status"])
             evidence["status"] = "FAIL" if "FAIL" in statuses else ("UNVERIFIED" if "UNVERIFIED" in statuses else "PASS")

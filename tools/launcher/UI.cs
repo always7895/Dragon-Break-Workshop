@@ -25,7 +25,7 @@ namespace DragonBreak {
             {"aiNone",new[]{"","AI: none found (optional)"}}, {"aiSome",new[]{"","AI automatic: "}}, {"aiLocal",new[]{"","{0} local"}},
             {"kPick",new[]{"選擇","Select"}}, {"kDo",new[]{"確定","Confirm"}}, {"kTurn",new[]{"更改","Change"}}, {"kBack",new[]{"返回","Back"}}, {"kAdd",new[]{"加入","Add"}}, {"kJudge",new[]{"判斷","Check"}},
             {"addAsk",new[]{"貼上連結、檔案或名稱","Paste a link, a file or a name"}}, {"addWho",new[]{"適不適合，由工坊判斷","The workshop decides if it fits"}},
-            {"addWait",new[]{"正在判斷","Checking"}}, {"addWaitSmall",new[]{"比對你的模組清單，請稍等","Comparing it with your list"}}, {"addNow",new[]{"加入","Add"}},
+            {"addWait",new[]{"正在判斷","Checking"}}, {"addWaitSmall",new[]{"比對你的模組清單，請稍等","Comparing it with your list"}}, {"addNow",new[]{"加入","Add"}}, {"addReplace",new[]{"取代並加入","Replace and add"}},
             {"addFoot",new[]{"加入後會自動安裝並測試；有問題會自己移除","It is installed and tested by itself, and removed if it causes trouble"}},
             {"addBusy",new[]{"現在無法判斷","Cannot check now"}}, {"addBusyText",new[]{"另一個安裝或測試還在執行，結束後再試一次。","Another install or test is running. Try again when it ends."}},
             {"addFail",new[]{"這次沒有判斷出來","No answer this time"}}, {"addFailText",new[]{"請確認連結或檔案正確，稍後再按一次 Enter。","Check the link or file, then press Enter again."}},
@@ -84,7 +84,7 @@ namespace DragonBreak {
         private readonly List<Word> words = new List<Word>();
         private LauncherSettings settings; private SizeInventory sizes; private ToolRun wasRun; private bool wasRunning;
         private Word centre, first, foot, lang; private TextBox field; private string page = "main", asking = "", trouble = ""; private DateTime askedAt; internal Func<DateTime> Clock = () => DateTime.UtcNow; internal Action Changed;
-        private Verdict verdict; private bool judging; private int asked; // asked: only the newest answer counts
+        private Verdict verdict; private bool judging, replaceMode; private int asked; // asked: only the newest answer counts
         internal Scene Scene; internal Facts Facts = new Facts(); internal Ring Ring = new Ring(); internal string Ai = "";
         internal LauncherForm(string repository, Runner owner, bool asService, LauncherSettings shown) {
             root = repository; runner = owner; service = asService; preview = shown != null;
@@ -122,7 +122,7 @@ namespace DragonBreak {
 
         // Pages
         internal void Show(string name) {
-            SuspendLayout(); page = name; asking = trouble = ""; field = null; first = null; asked++; judging = false; verdict = null;
+            SuspendLayout(); page = name; asking = trouble = ""; field = null; first = null; asked++; judging = false; replaceMode = false; verdict = null;
             if (Scene != null) Scene.Light(-1);
             foreach (Control c in new System.Collections.ArrayList(Controls)) c.Dispose();
             words.Clear(); Ring = Now();
@@ -261,7 +261,7 @@ namespace DragonBreak {
         private void AddPage() {
             Title("add");
             field = new TextBox { BorderStyle = BorderStyle.None, ForeColor = Ink.Bright, BackColor = Ink.Night, MaxLength = 2000, AccessibleName = T("addField"), TabIndex = 0 };
-            Controls.Add(field); field.TextChanged += (s, e) => { if (verdict != null || judging) { verdict = null; judging = false; asked++; Verdicts(); } };
+            Controls.Add(field); field.TextChanged += (s, e) => { if (verdict != null || judging || replaceMode) { verdict = null; judging = false; replaceMode = false; asked++; Verdicts(); } };
             Add(new Word("", new RectangleF(672, 209, 430, 3), (g, on) => { using (var brush = new SolidBrush(Ink.Line)) { Rectangle r = Scene.Box(672, 210, 430, 1); r.Height = Math.Max(1, r.Height); g.FillRectangle(brush, r); } })).AccessibleRole = AccessibleRole.Separator;
             Verdicts(); }
         private void Verdicts() {
@@ -274,20 +274,21 @@ namespace DragonBreak {
                     Gem(g, 679, y, 8, v.Kind == "no" || v.Kind == "have" || v.Kind.Length == 0 ? Ink.Dim : Ink.Ember);
                     foreach (string s in heads) { Draw(g, s, Face.SerifStrong, 24, Ink.Bright, 696, y, English ? .5f : 1.5f, 0); y += 34; }
                     y = below + 14.6f; foreach (string s in lines) { Draw(g, s, Face.Sans, 15, Ink.Body, 672, y, 0, 0); y += 29.25f; } }));
-                if (v.Token != null) Item(T("addNow"), Math.Min(end + 26, 616), 672, 430, Accept); }
+                if (v.Token != null) Item(T(replaceMode ? "addReplace" : "addNow"), Math.Min(end + 26, 616), 672, 430, Accept);
+                else if (v.Kind == "better") Item(T("addReplace"), Math.Min(end + 26, 616), 672, 430, () => Judge(true)); }
             Hints(verdict == null || verdict.Token == null ? new[] { "Enter", "kJudge", "Esc", "kBack" } : new[] { "Enter", "kAdd", "Esc", "kBack" });
             Arrange(); Sync(true); if (verdict != null && verdict.Token != null) foreach (Word w in words) if (w.TabStop) ActiveControl = w; }
-        private void Judge() {
+        private void Judge(bool replace = false) {
             string text = field.Text.Trim(); if (text.Length == 0 || judging) return;
             if (runner.Running) { verdict = Verdict.Problem(T("addBusy"), T("addBusyText")); Verdicts(); return; }
-            verdict = null; judging = true; int mine = ++asked; Verdicts();
-            Later(() => Python.Add(root, settings, "-- " + PythonRun.Quote(text)), found => { if (mine != asked) return; judging = false;
+            verdict = null; judging = true; replaceMode = replace; int mine = ++asked; Verdicts();
+            Later(() => Python.Add(root, settings, "-- " + PythonRun.Quote(text), replace), found => { if (mine != asked) return; judging = false;
                 verdict = found.Busy ? Verdict.Problem(T("addBusy"), T("addBusyText")) : found.Failed ? Verdict.Problem(T("addFail"), T("addFailText")) : found; Verdicts(); }); }
         // The list may have changed since the check (Token refused): the same text is checked again.
         private void Accept() {
-            string token = verdict.Token; judging = true; int mine = ++asked; Sync(true);
-            Later(() => Python.Add(root, settings, "--accept " + PythonRun.Quote(token)), found => { if (mine != asked) return; judging = false;
-                if (found.Busy) { verdict = Verdict.Problem(T("addBusy"), T("addBusyText")); Verdicts(); } else if (found.Failed) Judge(); else { StartGo(""); Show("main"); } }); }
+            string token = verdict.Token; bool rep = replaceMode; judging = true; int mine = ++asked; Sync(true);
+            Later(() => Python.Add(root, settings, "--accept " + PythonRun.Quote(token), rep), found => { if (mine != asked) return; judging = false;
+                if (found.Busy) { verdict = Verdict.Problem(T("addBusy"), T("addBusyText")); Verdicts(); } else if (found.Failed) Judge(rep); else { StartGo(""); Show("main"); } }); }
         private static string Dropped(IDataObject data) {
             var files = data.GetData(DataFormats.FileDrop) as string[]; if (files != null && files.Length > 0) return files[0];
             string text = data.GetData(DataFormats.UnicodeText) as string ?? ""; text = text.Trim(); int end = text.IndexOfAny(new[] { '\r', '\n' }); return end < 0 ? text : text.Substring(0, end); }

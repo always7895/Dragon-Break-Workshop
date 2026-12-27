@@ -226,9 +226,43 @@ class NativeOps:
             except OSError: pass
         elif browser: print(f"WARNING: configured browser is not an existing absolute .exe path: {browser}; using the default browser")
         webbrowser.open(uri)
-def _regular(path):
-    for part in (path, *path.parents): _need(not (part.is_symlink() or (part.exists() and getattr(part.lstat(), "st_file_attributes", 0) & 0x400)), f"Link/reparse point refused: {part}")
+def _reparse_tag(path):
+    if os.name != "nt": return 0
+    k32 = ctypes.windll.kernel32
+    find, close = k32.FindFirstFileW, k32.FindClose
+    find.argtypes, find.restype = [ctypes.c_wchar_p, ctypes.c_void_p], ctypes.c_void_p
+    close.argtypes, close.restype = [ctypes.c_void_p], ctypes.c_int
+    class _FindDataW(ctypes.Structure):
+        _fields_ = [("dw", ctypes.c_uint32 * 11), ("name", ctypes.c_wchar * 274)]
+    data = _FindDataW()
+    h = find(str(path).rstrip("\\/"), ctypes.byref(data))
+    if h in (None, ctypes.c_void_p(-1).value): return 0
+    try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0
+    finally: close(h)
+def _is_cloud_reparse(part, st):
+    if part.is_symlink(): return False
+    tag = _reparse_tag(part) or getattr(st, "st_reparse_tag", 0)
+    return (tag & 0xFFFF0000) == 0x90000000
+def _regular(path, *, allow_cloud_leaf=False):
+    for part in (path, *path.parents):
+        if part == Path(part.anchor): continue
+        if part.is_symlink(): _need(False, f"Link/reparse point refused: {part}")
+        if part.exists() and (getattr(st := part.lstat(), "st_file_attributes", 0) & 0x400):
+            if not ((part != path or allow_cloud_leaf) and _is_cloud_reparse(part, st)):
+                _need(False, f"Link/reparse point refused: {part}")
     return path.is_file()
+def _steam_has_login(steam_dir):
+    users = kv_get(_vdf(Path(steam_dir) / "config" / "loginusers.vdf"), "users")
+    return isinstance(users, dict) and any(isinstance(v, dict) and v for v in users.values())
+def _ini_general(text):
+    sec, out = None, {}
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith("[") and s.endswith("]"): sec = s[1:-1].strip().casefold()
+        elif sec == "general" and "=" in s and not s.startswith((";", "#")):
+            k, _, v = s.partition("=")
+            out[k.strip().casefold()] = re.split(r"\s*[;#]", v, maxsplit=1)[0].strip().casefold()
+    return out
 def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and exports it to the tools this process starts; never needs UAC
     root, pin = Path(ctx.mo2) / "tools" / "dotnet", pin or read_json(PIN_FILE)["artifacts"]["dotnet"]
     if (found := __import__("modops_elevate").dotnet10_root(root, Path(__file__).with_name("dotnet"))) is None:
@@ -265,15 +299,22 @@ class Bootstrap:
         parsed = urllib.parse.urlparse(pin["url"])
         _need(parsed.scheme == "https" and not parsed.username and not parsed.password and re.fullmatch(r"[0-9a-f]{64}", pin.get("sha256", "")) and re.fullmatch(r"[A-Za-z0-9_.-]+", pin.get("filename", "")), f"Invalid bootstrap pin: {name}")
         return pin
-    def _verified(self, path, pin): return _regular(path) and hash_file(path) == pin["sha256"]
+    def _verified(self, path, pin): return _regular(path, allow_cloud_leaf=True) and hash_file(path) == pin["sha256"]
     def find_archive(self, name):
-        pin = self._pin(name)
-        for folder in dict.fromkeys((self.cache, Path(self.settings["downloads_dir"]), Path(self.ops.downloads()))):
-            if self._verified(cand := folder / pin["filename"], pin): return cand
+        pin, seen = self._pin(name), set()
+        def _ok(cand, skip):
+            try: return self._verified(cand, pin)
+            except BootstrapError:
+                if not skip: raise
+                return False
+        for folder, skip_link in ((self.cache, False), (Path(self.settings["downloads_dir"]), False), (Path(self.ops.downloads()), True)):
+            if folder in seen: continue
+            seen.add(folder)
+            if _ok(cand := folder / pin["filename"], skip_link): return cand
             if not folder.is_dir(): continue
             prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [Path(pin["filename"]).stem]))
             for cand in folder.iterdir():
-                if cand.name.casefold().startswith(prefixes) and self._verified(cand, pin): return cand
+                if cand.name.casefold().startswith(prefixes) and _ok(cand, skip_link): return cand
         return None
     def download(self, url, target, sha256=None):
         """Waits for the network, the clock or the virus scanner and then goes on by itself."""
@@ -409,7 +450,11 @@ class Bootstrap:
         steam, drive = self.steam(), self.best["drive"] if self.best else self.project.drive
         _need(not self.best or self.best["free_gib"] >= GAME_GIB, self.best and say("pc", "disk_short", f"{self.best['free_gib']:.0f}", GAME_GIB))
         there = [p for p in steam_libraries([steam]) if under_any(p, [drive + "\\"])] if steam else [Path(drive + "\\Steam")]
-        library = there[0] if there else Path(drive + "\\SteamLibrary")
+        writable_there = [p for p in there if self.ops.writable(p / "steamapps" / "common")]
+        fallback = Path(drive + "\\SteamLibrary")
+        if writable_there: library = writable_there[0]
+        elif steam and self.ops.writable(fallback / "steamapps" / "common"): library = fallback
+        else: library = there[0] if there else fallback
         self.discover(planned=library / GAME_DIR)
         self.receipt["host"] = self.ops.provision_host(self)
         self.ask_clicks(self.clicks())  # the owner is here now: all clicks first, the long download afterwards
@@ -423,14 +468,24 @@ class Bootstrap:
                 return say("steps", "steam")
             idle, user = idle + 1, self.ops.steam_user()
             if user is None:  # closed: Steam resumes a download that its manifest calls unfinished, without asking
-                if steam: self.add_library(exe, library)
-                if not (acf := _manifest(library)).exists(): atomic_replace_bytes(acf, f'"AppState"\n{{\n\t"appid"\t\t"{STEAM_APP_ID}"\n\t"Universe"\t\t"1"\n\t"StateFlags"\t\t"1026"\n\t"installdir"\t\t"{GAME_DIR.name}"\n\t"AutoUpdateBehavior"\t\t"1"\n\t"UserConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n}}\n'.encode(), make_parents=True)
+                if steam:
+                    try: self.add_library(exe, library)
+                    except PermissionError: pass
+                try: (library / "steamapps").mkdir(parents=True, exist_ok=True)
+                except PermissionError: pass
+                if _steam_has_login(exe) and not (acf := _manifest(library)).exists():
+                    acf_body = (
+                        f'"AppState"\n{{\n\t"appid"\t\t"{STEAM_APP_ID}"\n\t"Universe"\t\t"1"\n\t"StateFlags"\t\t"1026"\n'
+                        f'\t"installdir"\t\t"{GAME_DIR.name}"\n\t"AutoUpdateBehavior"\t\t"1"\n'
+                        f'\t"UserConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n}}\n'
+                    )
+                    atomic_replace_bytes(acf, acf_body.encode(), make_parents=True)
                 if idle % 24 == 1: self.ops.start(exe / "steam.exe")
                 return say("first_run", "steam_opens")
             if not user: return say("first_run", "steam_login")
             done, total = next(((int(kv_get(s, "BytesDownloaded") or 0), t) for s in map(app_state, steam_libraries([exe])) if (t := int(kv_get(s, "BytesToDownload") or 0))), (0, 0))
             if total: return say("first_run", "steam_loads", done * 100 // total)
-            if idle > 12: once(f"steam://install/{STEAM_APP_ID}")  # Steam was already open, or ignored the manifest
+            if idle > 12 or not _manifest(library).exists(): once(f"steam://install/{STEAM_APP_ID}")
             return say("first_run", "steam_waits", drive)
         self.wait(status)
         _need(self.discover(), say("steps", "steam"))
@@ -530,18 +585,34 @@ class Bootstrap:
         _need(bool(snap := self.ops.snapshot(self.context, list(files))), "Bootstrap snapshot was not confirmed")
         self.receipt["snapshots"].append(str(snap))
         return Path(snap)
+    def _ensure_profile_settings(self):
+        if not self.context.mo2.is_dir(): return
+        path = self.context.profile_dir / "settings.ini"
+        if path.exists(): _need(_regular(path), "Unsafe profile settings.ini")
+        orig = _read_text(path) or ""
+        gen = _ini_general(orig)
+        missing = [k for k in ("LocalSettings", "LocalSaves") if gen.get(k.casefold()) != "true"]
+        if not missing: return
+        text = orig
+        for key in missing: text = set_ini(text, "General", key, "true")
+        if path.exists(): self._snapshot()
+        atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True, durable=True)
     def ensure_inis(self):
-        if not (missing := [n for n in GAME_INIS if not _regular(self.context.ini / n)]): return
-        texts = {"Skyrim.ini": _read_text(self.game / "Skyrim_Default.ini"), "SkyrimPrefs.ini": next((t for t in (_read_text(self.game / s) for s in PREFS_SOURCES) if t), None)}
-        for name in missing: _need(texts[name], f"Game-supplied source for {name} is missing")
-        self._snapshot()
-        screen = self.ops.pc()["display"]
-        size = [("Display", k, str(screen[v])) for k, v in (("iSize W", "width"), ("iSize H", "height")) if screen.get(v)]
-        for name in missing:
-            text = texts[name]
-            for section, key, value in SKYRIM_KEYS if name == "Skyrim.ini" else (*PREFS_KEYS, *size): text = set_ini(text, section, key, value)
-            atomic_replace_bytes(self.context.ini / name, text.encode("utf-8"), make_parents=True, durable=True)
-            self.receipt.setdefault("inis", []).append(str(self.context.ini / name))
+        missing = [n for n in GAME_INIS if not _regular(self.context.ini / n, allow_cloud_leaf=True)]
+        if missing:
+            prefs = next((t for t in (_read_text(self.game / s) for s in PREFS_SOURCES) if t), None)
+            texts = {"Skyrim.ini": _read_text(self.game / "Skyrim_Default.ini"), "SkyrimPrefs.ini": prefs}
+            for name in missing: _need(texts[name], f"Game-supplied source for {name} is missing")
+            self._snapshot()
+            screen = self.ops.pc()["display"]
+            size = [("Display", k, str(screen[v])) for k, v in (("iSize W", "width"), ("iSize H", "height")) if screen.get(v)]
+            for name in missing:
+                text = texts[name]
+                for section, key, value in SKYRIM_KEYS if name == "Skyrim.ini" else (*PREFS_KEYS, *size):
+                    text = set_ini(text, section, key, value)
+                atomic_replace_bytes(self.context.ini / name, text.encode("utf-8"), make_parents=True, durable=True)
+                self.receipt.setdefault("inis", []).append(str(self.context.ini / name))
+        self._ensure_profile_settings()
     def ensure_mo2(self):
         if _regular(self.context.mo2 / "ModOrganizer.exe"): return
         portable = self.context.mo2 / "portable.txt"
@@ -593,6 +664,7 @@ class Bootstrap:
         # MO2 spawn.cpp confirmStartSteam: "steamQuery/<program>", 16384 = QMessageBox::Yes. With Steam closed it starts Steam instead of asking.
         steam_answered = (steam := "steamQuery\\" + SKSE_FILES[0]) in config["DialogChoices"]
         config["DialogChoices"].setdefault(steam, "16384")
+        self._ensure_profile_settings()
         if registered and already_bound and not setup and steam_answered: return
         snap = self._snapshot()
         if ini.exists(): atomic_replace_bytes(snap / "bootstrap-ModOrganizer.ini", ini.read_bytes())

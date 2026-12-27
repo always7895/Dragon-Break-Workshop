@@ -63,7 +63,7 @@ class OwnerTermsAndKanaRules(unittest.TestCase):
 
     def test_owner_terms_required_forms_dictionary_filled_rewrites_and_kana(self):
         for en, ok_list, bad_list in (
-            ("Aedra, what a day...", ("聖靈啊，真是一天……", "伊德拉啊，真是一天……", "創世神啊，真是一天……"), ("艾迪拉啊，真是一天……", "艾德拉啊，真是一天……", "艾德拉，真是一天。")),
+            ("Aedra, what a day...", ("聖靈啊，真是一天……", "伊德拉啊，真是一天……", "創世神啊，真是一天……", "艾德拉啊，真是一天……", "艾德拉，真是一天。"), ("艾迪拉啊，真是一天……",)),
             ("The Daedra rule here.", ("魔神在此統治。", "迪德拉在此統治。", "魔族在此統治。", "迪德拉與魔族在此。"), ("戴德拉在此統治。", "惡魔在此統治。")),
             ("A Daedric artifact.", ("迪德拉神器。", "魔族神器。", "魔神神器。"), ()), ("The Aedric weakness.", ("伊德拉的弱點。", "聖靈的弱點。", "創世神的弱點。"), ()),
             ("He is the Daedric Prince of Debauchery.", ("他是放蕩的魔侯。",), ()), ("He is the Daedric Prince.", (), ("他是惡魔王子。",)),

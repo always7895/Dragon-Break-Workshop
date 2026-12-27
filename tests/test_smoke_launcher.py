@@ -8,23 +8,58 @@ LAUNCHER = REPO / "tools" / "launcher"
 BUILD = LAUNCHER / "build.ps1"
 
 class LauncherSmoke(unittest.TestCase):
+    _temp = None
+    _app = None
+    _built = None
+    _bin_before = False
+    _exe_before = False
+
+    @classmethod
+    def setUpClass(cls):
+        cls._bin_before, cls._exe_before = (LAUNCHER / "bin").exists(), (REPO / "DragonBreak.exe").exists()
+        if not CSC.is_file():
+            return
+        cls._temp = tempfile.TemporaryDirectory(prefix="dbw-launcher-")
+        cls._app = pathlib.Path(cls._temp.name) / "DragonBreak.exe"
+        cmd = [
+            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(BUILD), "-OutputFile", str(cls._app), "-NoManifest",
+        ]
+        cls._built = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=CHILD_LIMIT)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._temp is not None:
+            cls._temp.cleanup()
+            cls._temp = None
+
     @unittest.skipUnless(CSC.is_file(), "Framework64 C# 5 compiler unavailable")
     def test_build_self_test_and_pictures(self):
-        bin_before, exe_before = (LAUNCHER / "bin").exists(), (REPO / "DragonBreak.exe").exists()
-        with tempfile.TemporaryDirectory(prefix="dbw-launcher-") as temp:
-            app, out = pathlib.Path(temp) / "DragonBreak.exe", pathlib.Path(temp) / "pictures"
-            built = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(app), "-NoManifest"],
-                                   cwd=REPO, capture_output=True, text=True, timeout=CHILD_LIMIT)
-            self.assertEqual(0, built.returncode, built.stdout + built.stderr)
-            for args in (["--self-test"], ["--render", str(out), "96"]):
-                res = subprocess.run([str(app), *args], cwd=temp, env=dict(os.environ, DRAGONBREAK_SELFTEST="1"), capture_output=True, text=True, timeout=CHILD_LIMIT)
-                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
-            shots = {p.name: p.read_bytes() for p in out.glob("*.png")}
-            for name in ("ready", "run", "click", "fresh", "failed", "add-fits", "set"):
-                for lang in ("zh", "en"):
-                    self.assertEqual((1180, 720), struct.unpack(">II", shots[f"{name}-{lang}-96.png"][16:24]))
-            self.assertEqual(len(shots), len(set(shots.values())), "two states look the same")
-        self.assertEqual((bin_before, exe_before), ((LAUNCHER / "bin").exists(), (REPO / "DragonBreak.exe").exists()))
+        self.assertEqual(0, self._built.returncode, self._built.stdout + self._built.stderr)
+        out = pathlib.Path(self._temp.name) / "pictures"
+        env = dict(os.environ, DRAGONBREAK_SELFTEST="1")
+        procs = [
+            subprocess.Popen(
+                [str(self._app), *args], cwd=self._temp.name, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for args in (["--self-test"], ["--render", str(out), "96"])
+        ]
+        try:
+            for proc in procs:
+                stdout, stderr = proc.communicate(timeout=CHILD_LIMIT)
+                self.assertEqual(0, proc.returncode, stdout + stderr)
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        shots = {p.name: p.read_bytes() for p in out.glob("*.png")}
+        for name in ("ready", "run", "click", "fresh", "failed", "add-fits", "set"):
+            for lang in ("zh", "en"):
+                self.assertEqual((1180, 720), struct.unpack(">II", shots[f"{name}-{lang}-96.png"][16:24]))
+        self.assertEqual(len(shots), len(set(shots.values())), "two states look the same")
+        self.assertEqual((self._bin_before, self._exe_before), ((LAUNCHER / "bin").exists(), (REPO / "DragonBreak.exe").exists()))
 
     def test_pictures_are_small_and_the_icon_has_every_size(self):
         files = [LAUNCHER / n for n in ("emblem.png", "background.jpg", "dragonbreak.ico")]

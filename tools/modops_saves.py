@@ -134,6 +134,7 @@ def _as_installed(ctx, name, row):
     """The catalogue row of a mod that stays as it is: the file it came from, nothing to download."""
     meta, old = _receipt(ctx, name), {k: v for k, v in row.items() if k not in ("profile_disabled", "evicted", "md5", *RECEIPT_KEYS)}
     kept = {k: meta[k] for k in RECEIPT_KEYS if meta.get(k) is not None}
+    if "modid" not in kept and row.get("modid") is not None: kept["modid"] = row["modid"]
     return {"priority": 0, **old, **kept, "name": name, "enabled": True, "save_held": True, "requires": [], "patch_for": []}
 def _installed(ctx): return [n for n in enabled_mods(ctx.profile_dir) if (Path(ctx.mo2) / "mods" / n / ".modops-install.json").is_file()]
 def hold(ctx, rows, entries):
@@ -170,8 +171,14 @@ def hold(ctx, rows, entries):
     for row in [r for r in by.values() if r["name"] in undone and undone[r["name"]] == modops._row_version(r)]:
         if by.pop(row["name"].casefold()) and row["name"] in used: by[row["name"].casefold()] = _as_installed(ctx, row["name"], row)
     for key in [k for k, row in by.items() if save and row.get("new_game") and absent(row)]: leave_out(key, ["new_game"])
-    for _, _, names in exclusive_conflicts(getattr(ctx, "rules", {}), list(by.values())) if waiting else ():
-        for key in {n.casefold() for n in names}: key in by and absent(by[key]) and leave_out(key, ["exclusive"])
+    rules = getattr(ctx, "rules", None)
+    if rules and (waiting or any(r.get("save_held") for r in by.values())):
+        for _, _, names in exclusive_conflicts(rules, list(by.values())):
+            keys = [n.casefold() for n in names if n.casefold() in by]
+            has_held = any(by[k].get("save_held") for k in keys)
+            for key in keys:
+                if has_held and not by[key].get("save_held") or (waiting and absent(by[key])):
+                    leave_out(key, ["exclusive"])
     if save: state["playing"] = save["key"]
     if getattr(ctx, "command", "go") in ("go", "update") and (state or waiting): _store(ctx, {**state, "waiting": waiting})
     return list(by.values())
@@ -258,13 +265,21 @@ def backup(ctx):
     keep, new = {*both[:KEEP_LAST], *days.values()}, 0
     for name in sorted(keep & wanted.keys() - index.keys()):
         root.mkdir(parents=True, exist_ok=True)
-        index[name] = {}
-        for source in filter(Path.is_file, (wanted[name], wanted[name].with_suffix(".skse"))):
-            shutil.copy2(source, part := root / (name + source.suffix + ".part"))
-            if hash_file(part) != hash_file(source): raise OSError(f"save copy differs: {source.name}")
-            os.replace(part, root / (name + source.suffix))
-            index[name][source.suffix] = hash_file(source)
-        new += 1
+        sources = [p for p in (wanted[name], wanted[name].with_suffix(".skse")) if p.is_file()]
+        staged, hashes = [], {}
+        try:
+            for source in sources:
+                part = root / (name + source.suffix + ".part")
+                shutil.copy2(source, part)
+                digest = hash_file(source)
+                if hash_file(part) != digest: raise OSError(f"save copy differs: {source.name}")
+                staged.append((part, root / (name + source.suffix)))
+                hashes[source.suffix] = digest
+            for part, dest in staged: os.replace(part, dest)
+        except BaseException:
+            for source in sources: (root / (name + source.suffix + ".part")).unlink(missing_ok=True)
+            raise
+        index[name], new = hashes, new + 1
         write_json(root / "index.json", index, durable=True)
     for name in index.keys() - keep:
         for suffix in index[name]: (root / (name + suffix)).unlink(missing_ok=True)

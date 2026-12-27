@@ -1201,7 +1201,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         orig1, inv1, c1 = "The azure lantern lights the synthetic harbor.", "The cobalt compass displays software settings.", []
         o1 = self.run_job(fixture_scan(orig1, inv1), lambda j, p, **k: c1.append([i["text"] for i in json.loads(p)["items"]])
                           or ({"ok": True, "answer": {orig1: "蔚藍燈籠照亮合成港口。", inv1: "軟件設置"}} if len(c1) == 1 else {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}))
-        self.assertEqual((("PAUSED", "TIMEOUT", 1, 2, [inv1]), False, "蔚藍燈籠照亮合成港口。"), ((o1["status"], o1["breaker"], o1["accepted_strings"], o1["calls"], c1[1]),
+        self.assertEqual((("PARTIAL", None, 1, 2, [inv1]), False, "蔚藍燈籠照亮合成港口。"), ((o1["status"], o1["breaker"], o1["accepted_strings"], o1["calls"], c1[1]),
                           trans._digest(inv1) in self.state().get("rejected_runs", {}), self.learned()[orig1]))
         self._fresh("lr_2")
         self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
@@ -1288,7 +1288,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         sc10, c10 = fixture_scan(*[{"text": f"Synthetic beacon {i} glows near the pier."} for i in range(12)]), []
         with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
             o10a = self.run_job(sc10, lambda *a, **k: c10.append("timeout") or {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}, max_batches=20)
-        self.assertEqual(("PAUSED", "TIMEOUT", 1, 1, 1), (o10a["status"], o10a["breaker"], o10a["attempted_batches"], o10a["calls"], len(c10)))
+        self.assertEqual(("PAUSED", "TIMEOUT", 3, 3, 3), (o10a["status"], o10a["breaker"], o10a["attempted_batches"], o10a["calls"], len(c10)))
         c10.clear()
         with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
             o10b = self.run_job(sc10, lambda *a, **k: c10.append(k["model"]) or {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}, max_batches=20)
