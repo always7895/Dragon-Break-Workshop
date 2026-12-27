@@ -267,7 +267,7 @@ namespace DragonBreak {
         internal Func<double> IdleSeconds = delegate {
             var last = new uint[] { 8, 0 }; return GetLastInputInfo(last) ? unchecked((uint)Environment.TickCount - last[1]) / 1000.0 : 0; };
         [DllImport("user32.dll")] private static extern bool GetLastInputInfo([In, Out] uint[] info);
-        internal int DueSeconds = 300, SettleSeconds = 30, TourCooldownSeconds = 600, TourIdleSeconds = 600;
+        internal int DueSeconds = 300, SettleSeconds = 30, TourCooldownSeconds = 600, TourIdleSeconds = 600, LeanHours = 24;
         private readonly string root;
         private readonly object sync = new object();
         private ServiceOptions options = new ServiceOptions(); private LauncherSettings settings = new LauncherSettings();
@@ -275,7 +275,7 @@ namespace DragonBreak {
         private DateTime nextDue = DateTime.MinValue, nextTour = DateTime.MinValue;
         private int busy, runs;
         private bool gameSeen;
-        private DateTime nextRenewal = DateTime.MinValue; private volatile bool renewing; // the program's own update, once a day
+        private DateTime nextRenewal = DateTime.MinValue, nextLean = DateTime.MinValue; private volatile bool renewing; // own update and periodic lean, once a day
         internal bool Asked { get { return asked && !paused; } }
         private volatile bool asked, updated; // one check although automatic runs are off; start what an update left to do
         private volatile ToolRun current;
@@ -425,6 +425,7 @@ namespace DragonBreak {
             }
             if (!answer.Run && enabled && !resume && DateTime.UtcNow >= nextRenewal && IdleSeconds() >= 600) {
                 nextRenewal = DateTime.UtcNow.AddHours(24); renewing = true; Background("tools/modops_selfupdate.py", delegate { renewing = false; }); } // TrayApp.NewBuild restarts
+            if (!answer.Run && enabled && !resume && DateTime.UtcNow >= nextLean && IdleSeconds() >= 600) RunLean();
             if (!answer.Run || Running || paused) return;
             if (owner) Start(null, "tools/modops_bootstrap.py " + Go(settings), true);
             else if (enabled) File.WriteAllText(request, answer.Reason + "\n", Encoding.ASCII);
@@ -444,6 +445,10 @@ namespace DragonBreak {
                 var data = new JavaScriptSerializer().DeserializeObject(lines[lines.Length - 1]) as Dictionary<string, object>;
                 return data != null && data.ContainsKey("action") && data.ContainsKey("reason") && data.ContainsKey("zh") ? data : null;
             } catch (ArgumentException) { return null; } catch (InvalidOperationException) { return null; }
+        }
+        private void RunLean() {
+            nextLean = DateTime.UtcNow.AddHours(LeanHours);
+            Background("tools/modops.py lean --profile " + PythonRun.Quote(options.Profile), null);
         }
         // While the owner plays from MO2, `play` frees the GPU as QA does before a launch. No time limit and no job: an update outlives this program.
         private void Background(string script, Action done) {
@@ -468,6 +473,7 @@ namespace DragonBreak {
             Action<int> ended = delegate(int code) {
                 if (tool == "restore" && code != 0) paused = false;
                 if (tool == null && !run.Stopped) nextTour = DateTime.UtcNow.AddSeconds(TourCooldownSeconds);
+                if (tool == null && code == 0 && !run.Stopped) RunLean();
                 nextDue = DateTime.UtcNow.AddSeconds(SettleSeconds); asked = true; updated = tool == "update" && code == 0 && !run.Stopped;
                 if (exit == null || WindowsEnding) return;
                 try {
@@ -617,6 +623,7 @@ namespace DragonBreak {
             if (line.Contains(" due ")) { Console.WriteLine("noise\n" + File.ReadAllText("due.json")); return 0; }
             if (line.Contains(" after-play ")) { Console.WriteLine("{\"action\":\"WAIT\",\"reason\":\"PLAYED\",\"zh\":\"\u5df2\u5099\u4efd\"}"); return 0; }
             if (line.Contains("modops_selfupdate.py")) { File.AppendAllText("renew.txt", "x"); return 0; }
+            if (line.Contains(" lean ")) { File.AppendAllText("lean.txt", "x"); return 0; }
             if (line.Contains("modops_hostlock.py play")) { File.AppendAllText("play.txt", "x"); return 0; }
             Console.WriteLine("[fake-go] " + line); Console.Error.WriteLine("ERROR: MO2_ALREADY_RUNNING");
             Thread.Sleep(line.Contains("Slow") ? 20000 : 300);
@@ -694,7 +701,7 @@ namespace DragonBreak {
             string queue = settings.Service.Queue, request = Path.Combine(queue, "request"), ledger = Path.Combine(queue, "runner.log"),
                    due = Path.Combine(temp, "due.json");
             Func<int> logs = () => Directory.GetFiles(queue, "run-*.log").Length;
-            bool playing = false; double away = 0; string renewed = Path.Combine(temp, "renew.txt");
+            bool playing = false; double away = 0; string renewed = Path.Combine(temp, "renew.txt"), leaned = Path.Combine(temp, "lean.txt");
             Func<Runner> create = () => new Runner(temp) { SettleSeconds = 0, GameRunning = () => playing, IdleSeconds = () => away,
                 Installed = () => true, Command = (folder, arguments) => PythonRun.Prepare(new ProcessStartInfo(Application.ExecutablePath, "--service-fake-child " + arguments) { WorkingDirectory = folder }) };
             Runner first = create(); settings.ServiceAutostart = false; first.Configure(settings, false);
@@ -732,9 +739,9 @@ namespace DragonBreak {
             Until(() => { try { return File.ReadAllText(Path.Combine(temp, "play.txt")) == "x"; } catch (IOException) { return false; } }, "play guard"); // the child may still be writing it
             Check(!File.Exists(request) && !first.Running, "a game outside go frees the GPU once and starts nothing");
             playing = false; first.Poll(); Check(first.Said.Reason == "PLAYED" && first.Notice == "已備份" && !first.Running, "after playing: saves are backed up and it is said");
-            File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Check(!File.Exists(renewed), "no own update while someone uses the PC");
-            away = 900; next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => File.Exists(renewed), "own update"); for (int i = 0; i < 3; i++) { Thread.Sleep(300); next.SetValue(first, DateTime.MinValue); first.Poll(); }
-            Check(File.ReadAllText(renewed) == "x" && first.Said.Reason == "READY" && !first.Running, "the program renews itself once a day"); away = 0;
+            File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Check(!File.Exists(renewed) && !File.Exists(leaned), "no own update or lean while someone uses the PC");
+            away = 900; next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => File.Exists(renewed) && File.Exists(leaned), "own update and periodic lean"); for (int i = 0; i < 3; i++) { Thread.Sleep(300); next.SetValue(first, DateTime.MinValue); first.Poll(); }
+            Check(File.ReadAllText(renewed) == "x" && File.ReadAllText(leaned) == "x" && first.Said.Reason == "READY" && !first.Running, "the program renews and leans itself once a day"); away = 0;
             Action<string> say = zh => { File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"" + zh + "\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); };
             say("可以玩。磁碟快滿。"); Check(first.Said.Note == "磁碟快滿。", "a warning stays with READY"); say("可以玩。請開新遊戲。磁碟快滿。"); Check(first.Said.Note == "請開新遊戲。", "the newest one shows"); say("Ready. Drive C: is full. Please make room."); Check(first.Said.Note == "Drive C: is full. Please make room.", "in English too");
             typeof(Runner).GetField("unsaved", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(first, "備份失敗。"); say("可以玩。磁碟快滿。"); Check(first.Said.Note == "備份失敗。", "a failed backup stands before all"); say("可以玩。");

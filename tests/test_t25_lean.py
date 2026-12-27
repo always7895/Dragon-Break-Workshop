@@ -63,7 +63,8 @@ class BackupTests(LeanBase, unittest.TestCase):
         self.lean()
         left = self.names(self.ctx.backup)
         weeks = {(datetime.date.today() - datetime.timedelta(n)).isocalendar()[:2]: n for n in range(30, -1, -1)}
-        self.assertEqual(sorted([f"saves-{day(n)}T000000Z-aaaaaa" for n in weeks.values()] + ["snapshot-20261102T000000Z-aaaaaa"]), left)  # the newest with a profile; the last save of each week
+        keep_days = sorted(weeks.values())[:modops_lean.KEEP_SAVE_BACKUPS]
+        self.assertEqual(sorted([f"saves-{day(n)}T000000Z-aaaaaa" for n in keep_days] + ["snapshot-20261102T000000Z-aaaaaa"]), left)  # newest profile + up to 5 weekly saves
         self.setUp()
         saves = self.make("saves", 8)
         self.ctx._go_launch_budget = mock.Mock(backup=saves[0])

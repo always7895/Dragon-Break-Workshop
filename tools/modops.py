@@ -5864,6 +5864,7 @@ def main(argv=None):
         ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute", "--prune-retired"))),
         ("optimize", False, lambda s: (flags(g := s.add_mutually_exclusive_group(), "--audit", "--apply"), g.add_argument("--restore-os", type=Path), flags(s.add_mutually_exclusive_group(), "--elevate", "--no-elevate"), flags(s, "--include-mpo", "--json", "--os-only", "--fix-autohdr"), s.add_argument("--result-file", type=Path))),
         ("doctor", False, lambda s: flags(s, "--json")), ("due", True, lambda _s: None), ("after-play", False, lambda _s: None), ("tour", False, lambda _s: None),
+        ("lean", False, lambda s: flags(s, "--dry-run")),
         ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute", "--no-global", "--plan-ceiling", "--json"), opts(s, "--evidence", "--click-output", "--output", "--cache", "--global-sources"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50), flags(s, "--include-4k", "--no-discover", "--include-tier-upgrades", "--zero-full-slots"), s.add_argument("--curate-to", type=int), s.add_argument("--texture-tier", choices=TEXTURE_TIERS), s.add_argument("--max-calls-per-wave", type=int, default=120))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
@@ -5884,6 +5885,7 @@ def main(argv=None):
         dispatch = {"models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command, "optimize": run_health_command, "doctor": run_health_command}
         if cmd in dispatch: return dispatch[cmd](args)
         if cmd == "after-play": return _log_ret(json.dumps(__import__("modops_saves").after_play(Context(args)), ensure_ascii=False), 0)
+        if cmd == "lean": return _log_ret(json.dumps(modops_lean.run(Context(args), dry=args.dry_run), ensure_ascii=False, default=str), 0)
         if cmd == "tour": return _log_ret(json.dumps(__import__("modops_tour").run(Context(args)), ensure_ascii=False, default=str), 0)
         if cmd == "due": return __import__("modops_ready").run_due(lambda: Context(args))
         if cmd == "sort":
@@ -5913,7 +5915,7 @@ def _skip_hostlock(argv):  # read-only calls never wait
           or (cmd == "plan" and "--sizes-json" in flags) or (cmd == "plugin-light" and "--write" not in flags)
           or (cmd in ("capacity", "skse-scan") and "--fix" not in flags)
           or (cmd == "translate" and "--export-queue" in flags) or (cmd == "tune" and "--dry-run" in flags and not (flags & {"--c1", "--readback"}))
-          or (cmd in ("go", "grow", "requirements") and "--dry-run" in flags) or (cmd == "optimize" and ({"--os-only", "--no-elevate", "--result-file"} <= flags or "--audit" in flags)))
+          or (cmd in ("go", "grow", "requirements", "lean") and "--dry-run" in flags) or (cmd == "optimize" and ({"--os-only", "--no-elevate", "--result-file"} <= flags or "--audit" in flags)))
     return bool(flags & {"-h", "--help"} or ro)
 if __name__ == "__main__":
     try:

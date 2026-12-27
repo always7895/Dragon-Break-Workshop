@@ -522,5 +522,136 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             self.assertTrue(any(a["culprit"] == "Dynamic Terrain Deformation skse" and a["action"] == "skse_dll_quarantine" for a in rep_cs["actions"]))
 
 
+class PeriodicUltraLeanTests(unittest.TestCase):
+    def _mk_ctx(self, td):
+        t = Path(td)
+        mo2, prof, bak, dl, cache, tools_d = t / "mo2", t / "mo2/profiles/P", t / "bak", t / "mo2/downloads", t / "dlcache", t / "tools"
+        for d in (prof, bak, dl, cache, tools_d, mo2 / "mods", mo2 / "modops", t / "ini/Saves", t / "game/Data"):
+            d.mkdir(parents=True, exist_ok=True)
+        cat = t / "cat.json"
+        cat.write_text(json.dumps({"entries": []}), encoding="utf-8")
+        return types.SimpleNamespace(
+            mo2=mo2, profile_dir=prof, profile="P", backup=bak, downloads=dl, download_cache=cache,
+            tools=tools_d, ini=t / "ini", game=t / "game", catalogue=cat, dry=False, local_settings={}, rules={},
+        )
+
+    def test_snapshot_cap_active_recovery_save_cap_qa_replace_tmp_and_cli(self):
+        import datetime as dt, os, time
+        import modops_lean as lean
+        self.assertEqual((3, 5, 3), (lean.KEEP_SNAPSHOTS, lean.KEEP_SAVE_BACKUPS, lean.KEEP_QA_RUNS))
+        with tempfile.TemporaryDirectory() as td:
+            ctx = self._mk_ctx(td)
+            now = time.time()
+            # 1) 10 whole snapshots since last-good + 1 older snapshot referenced by active recovery journal.
+            (ctx.mo2 / "modops" / lean.LAST_GOOD).write_text(json.dumps({"at": now - 5000}), encoding="utf-8")
+            snaps = []
+            for i in range(10):
+                s = ctx.backup / f"snapshot-2026120{i // 2}T0000{i:02d}Z-aaaa{i:02d}"
+                s.mkdir(parents=True)
+                mf = s / "manifest.json"
+                mf.write_text(json.dumps({"records": [{"root": "profile"}]}), encoding="utf-8")
+                ts = now - 4000 + i * 100
+                os.utime(s, (ts, ts))
+                os.utime(mf, (ts, ts))
+                snaps.append(s)
+            # Protect snaps[2] via an active recovery journal; non-active retention stays capped at KEEP_SNAPSHOTS (3).
+            (ctx.mo2 / "modops" / "modops-restore-journal.json").write_text(json.dumps({"snapshot": str(snaps[2])}), encoding="utf-8")
+            # 2) Save-backup retention <= KEEP_SAVE_BACKUPS (5) across 10 weekly/recent saves.
+            saves = []
+            for i in range(10):
+                dstr = (dt.date.today() - dt.timedelta(days=i * 3)).strftime("%Y%m%d")
+                sv = ctx.backup / f"saves-{dstr}T0000{i:02d}Z-bbbb{i:02d}"
+                sv.mkdir(parents=True)
+                (sv / "manifest.json").write_text(json.dumps({"files": ["Save1.ess"]}), encoding="utf-8")
+                saves.append(sv)
+            # 3) QA-run retention <= KEEP_QA_RUNS (3) across modops-worldqa, modops-qa, and backup/qa-runs.
+            qa_roots = [ctx.profile_dir / "modops-worldqa", ctx.profile_dir / "modops-qa", ctx.backup / "qa-runs"]
+            for qr in qa_roots:
+                for i in range(6):
+                    rd = qr / f"20261201-0000{i:02d}"
+                    rd.mkdir(parents=True)
+                    (rd / "modops-world.json").write_text(json.dumps({"status": "FAIL"}), encoding="utf-8")
+            # 4) modops-replace-snapshots: active unsettled kept (even >24h), settled pruned, orphaned >24h pruned.
+            rep_root = ctx.profile_dir / "modops-replace-snapshots"
+            active_rep, settled_rep = rep_root / "active111111", rep_root / "settled22222"
+            for d in (active_rep, settled_rep):
+                d.mkdir(parents=True)
+                (d / "modlist.txt.bak").write_text("+A\n", encoding="utf-8")
+                os.utime(d, (now - 3 * 86400, now - 3 * 86400))
+            (ctx.profile_dir / "modops-add.json").write_text(json.dumps({"pending": [{"names": ["X"], "snapshot_dir": str(active_rep)}]}), encoding="utf-8")
+            # 5) Stale .tmp / .part (>24h) + __pycache__ pruned; fresh (<24h) kept.
+            stale_files = [ctx.profile_dir / "old.tmp", ctx.mo2 / "modops" / "old.dbw-tmp", ctx.backup / "old.part",
+                           ctx.downloads / "old.part", ctx.download_cache / "old.tmp"]
+            fresh_tmp = ctx.profile_dir / "fresh.tmp"
+            for f in stale_files:
+                f.write_bytes(b"stale")
+                os.utime(f, (now - 2 * 86400, now - 2 * 86400))
+            fresh_tmp.write_bytes(b"fresh")
+            pycs = [ctx.mo2 / "modops" / "__pycache__", ctx.tools / "helper" / "__pycache__"]
+            for pyc in pycs:
+                pyc.mkdir(parents=True)
+                (pyc / "x.pyc").write_bytes(b"pyc")
+            rep = lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
+            kept_snaps = sorted(p.name for p in ctx.backup.glob("snapshot-*"))
+            self.assertEqual(sorted([snaps[0].name, snaps[2].name, snaps[8].name, snaps[9].name]), kept_snaps)
+            # Removing the active recovery journal shrinks remaining snapshots strictly to <= KEEP_SNAPSHOTS (3).
+            (ctx.mo2 / "modops" / "modops-restore-journal.json").unlink()
+            lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
+            self.assertLessEqual(len(list(ctx.backup.glob("snapshot-*"))), lean.KEEP_SNAPSHOTS)
+            self.assertLessEqual(len(list(ctx.backup.glob("saves-*"))), lean.KEEP_SAVE_BACKUPS)
+            for qr in qa_roots:
+                self.assertEqual(lean.KEEP_QA_RUNS, len(list(qr.iterdir())))
+            self.assertTrue(active_rep.is_dir())
+            self.assertFalse(settled_rep.exists())
+            self.assertTrue(all(not f.exists() for f in stale_files))
+            self.assertTrue(fresh_tmp.is_file())
+            self.assertTrue(all(not p.exists() for p in pycs))
+            self.assertGreater(rep["removed_files"], 0)
+            # 6) Orphaned >24h replace-snapshot without modops-add.json is pruned; fresh (<24h) unstated is kept.
+            (ctx.profile_dir / "modops-add.json").unlink()
+            old_orph, fresh_orph = rep_root / "oldorph33333", rep_root / "neworph44444"
+            for d in (old_orph, fresh_orph):
+                d.mkdir(parents=True)
+                (d / "x.txt").write_text("x", encoding="utf-8")
+            os.utime(old_orph, (now - 2 * 86400, now - 2 * 86400))
+            lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
+            self.assertFalse(old_orph.exists())
+            self.assertTrue(fresh_orph.is_dir())
+            # 7) Spent archive in download_cache is pruned while an uninstalled enabled mod's archive is preserved.
+            spent_arc, need_arc = ctx.download_cache / "SpentMod-1.0.7z", ctx.download_cache / "NeedMod-1.0.7z"
+            for arc, raw in ((spent_arc, b"spent-archive-bytes"), (need_arc, b"needed-archive-bytes")):
+                arc.write_bytes(raw)
+                os.utime(arc, (now - 120, now - 120))
+            s_sha, n_sha = modops.sha256(spent_arc), modops.sha256(need_arc)
+            (ctx.mo2 / "mods" / "SpentMod").mkdir(parents=True)
+            (ctx.mo2 / "mods" / "SpentMod" / "SpentMod.esp").write_bytes(b"TES4")
+            (ctx.mo2 / "mods" / "SpentMod" / ".modops-install.json").write_text(
+                json.dumps({"name": "SpentMod", "sha256": s_sha, "fileid": 1001, "archive": spent_arc.name,
+                            "rule_inputs": modops.install_rule_inputs({}, {"name": "SpentMod", "kind": "nexus"})}),
+                encoding="utf-8",
+            )
+            prows = [
+                {"name": "SpentMod", "kind": "nexus", "modid": 101, "fileid": 1001, "sha256": s_sha,
+                 "size_bytes": spent_arc.stat().st_size, "archive": spent_arc.name},
+                {"name": "NeedMod", "kind": "nexus", "modid": 102, "fileid": 1002, "sha256": n_sha,
+                 "size_bytes": need_arc.stat().st_size, "archive": need_arc.name},
+            ]
+            modops.record_provenance(modops.prov_path(ctx), "installed", *prows)
+            arc_entries = [
+                {"name": "SpentMod", "kind": "nexus", "modid": 101, "fileid": 1001, "sha256": s_sha, "enabled": True},
+                {"name": "NeedMod", "kind": "nexus", "modid": 102, "fileid": 1002, "sha256": n_sha, "enabled": True},
+            ]
+            ctx.catalogue.write_text(json.dumps({"entries": arc_entries}), encoding="utf-8")
+            lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=arc_entries)
+            self.assertFalse(spent_arc.exists())
+            self.assertTrue(need_arc.is_file())
+            # 8) CLI modops.py lean --dry-run and _skip_hostlock contract.
+            self.assertTrue(modops._skip_hostlock(["modops.py", "lean", "--dry-run"]))
+            self.assertFalse(modops._skip_hostlock(["modops.py", "lean", "--profile", "P"]))
+            with mock.patch.object(lean, "run", return_value={"schema": lean.SCHEMA, "dry_run": True, "removed_files": 0}) as m_run:
+                rc = modops.main(["lean", "--dry-run", "--profile", "P", "--mo2", str(ctx.mo2), "--game-root", str(ctx.game)])
+            self.assertEqual((0, True), (rc, m_run.call_args.kwargs["dry"]))
+
+
 if __name__ == "__main__":
     unittest.main()

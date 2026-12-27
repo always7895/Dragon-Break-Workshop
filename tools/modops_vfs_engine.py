@@ -1698,7 +1698,7 @@ def load_order(ctx):
     where, implicit = _index_locations(Path(ctx.mo2), profile, (game / "Data") if (game := Path(ctx.game) if getattr(ctx, "game", None) else None) else None), _implicit(ctx)
     order = effective_load_order(list(dict.fromkeys([*implicit, *names])), {k: {"path": p, "provider": v} for k, (p, v) in where.items()}, implicit=implicit)
     return [(path.name, path, provider) for path, provider in (where[n.casefold()] for n in order if n.casefold() in where)], [n for n in names if n.casefold() not in where]
-KEEP_QA_RUNS, KEEP_RUNNER, TEMP_MAX_AGE = 3, 20, 86400
+KEEP_SNAPSHOTS, KEEP_SAVE_BACKUPS, KEEP_QA_RUNS, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 3, 20, 86400
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 TEMP_PREFIXES = ("fresh-bootstrap-", "modops-", "agy-canary-", "dbw-", "minimal-smoke-", "par-suite-")
 def _measure(path):
@@ -1748,17 +1748,60 @@ LAST_GOOD = "last-good.json"
 def snapshots_since_good(ctx):
     at, made = (read_json_or(Path(ctx.mo2) / "modops" / LAST_GOOD) or {}).get("at") or math.inf, lambda p: _mtime(p / "manifest.json")
     return sorted((p for p in ctx.backup.glob("snapshot-*") if made(p) >= at and _whole_snapshot(p)), key=made)
+def _active_recovery_snapshots(ctx):
+    names, roots = set(), [Path(p) for p in (getattr(ctx, "profile_dir", None), getattr(ctx, "mo2", None) and Path(ctx.mo2) / "modops") if p]
+    if getattr(ctx, "mo2", None):
+        roots += [Path(ctx.mo2) / "modops" / "renewal", *_attempt(lambda: list(_real_dirs(Path(ctx.mo2) / "profiles")), [])]
+    keys = ("snapshot", "snapshot_dir", "backup", "backup_dir", "restore_from", "recovery_snapshot")
+    def collect(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in keys and isinstance(v, str) and v.strip(): names.add(Path(v).name.casefold())
+                elif isinstance(v, (dict, list)): collect(v)
+        elif isinstance(node, list):
+            for item in node: collect(item)
+    for root in dict.fromkeys(r for r in roots if r.is_dir()):
+        for pat in ("renewal-*.journal.json", "*recovery*.json", "*restore-journal*.json", "modops-add.json"):
+            for fp in _attempt(lambda r=root, pt=pat: list(r.glob(pt)), []):
+                if isinstance(doc := read_json_or(fp), dict): collect(doc.get("pending") or () if fp.name == "modops-add.json" else doc)
+    return names
+def replace_snapshot_victims(ctx, now=None):
+    stamp, out = time.time() if now is None else now, []
+    profiles = _attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), []) if getattr(ctx, "mo2", None) else []
+    if getattr(ctx, "profile_dir", None) and Path(ctx.profile_dir).is_dir() and Path(ctx.profile_dir) not in profiles: profiles.append(Path(ctx.profile_dir))
+    for profile in profiles:
+        root = profile / "modops-replace-snapshots"
+        if not root.is_dir() or is_link(root): continue
+        state_file, active = profile / "modops-add.json", set()
+        if isinstance(doc := read_json_or(state_file), dict):
+            for job in doc.get("pending") or ():
+                if isinstance(job, dict) and (sd := job.get("snapshot_dir")):
+                    active.add(Path(sd).name.casefold())
+                    with suppress(OSError): active.add(_real(Path(sd)))
+        settled = state_file.is_file()
+        for d in _real_dirs(root):
+            if _low(d) in active or _attempt(lambda p=d: _real(p) in active, True): continue
+            if settled or stamp - _mtime(d) > TEMP_MAX_AGE: out.append((d, root))
+    return out
 def backup_victims(ctx):
     victims, kept = [], {}
     if not ctx.backup.is_dir(): return victims, kept
+    protected = _run_backup_names(ctx) | _active_recovery_snapshots(ctx)
+    go_started = getattr(ctx, "_go_started", math.inf)
     for kind in ("snapshot", "saves"):
         folders = sorted((p for p in _real_dirs(ctx.backup) if p.name.startswith(kind + "-")), key=_backup_key, reverse=True)
-        hold = {f for f in folders if _low(f) in _run_backup_names(ctx) or _mtime(f) >= getattr(ctx, "_go_started", math.inf)}
-        whole = (lambda p: any(str(f).casefold().endswith(".ess") for f in m.get("files") or ()) if isinstance(m := read_json_or(p / "manifest.json"), dict) else False) if kind == "saves" else _whole_snapshot
-        hold |= set(next(([f] for f in folders if whole(f)), folders[:1]))
-        if kind == "snapshot" and getattr(ctx, "mo2", None): hold |= set(snapshots_since_good(ctx))
-        weeks = {d.isocalendar()[:2]: f for f in reversed(folders) if kind == "saves" and (d := _attempt(lambda p=f: dt.datetime.strptime(p.name.split("-")[1][:8], "%Y%m%d").date(), None, (ValueError, IndexError))) and (dt.date.today() - d).days < 31 and whole(f)}
-        hold |= set(weeks.values())
+        pinned = {f for f in folders if _low(f) in protected or _mtime(f) >= go_started}
+        is_ess = lambda p: any(str(f).casefold().endswith(".ess") for f in m.get("files") or ()) if isinstance(m := read_json_or(p / "manifest.json"), dict) else False
+        whole = is_ess if kind == "saves" else _whole_snapshot
+        base = set(next(([f] for f in folders if whole(f)), folders[:1]))
+        if kind == "snapshot":
+            since = snapshots_since_good(ctx) if getattr(ctx, "mo2", None) else []
+            keep_n = set([since[0]] + sorted((set(since[1:]) | base) - {since[0]}, key=_backup_key, reverse=True)[: max(0, KEEP_SNAPSHOTS - 1)]) if since else base
+        else:
+            parse_d = lambda p: _attempt(lambda: dt.datetime.strptime(p.name.split("-")[1][:8], "%Y%m%d").date(), None, (ValueError, IndexError))
+            weeks = {d.isocalendar()[:2]: f for f in reversed(folders) if (d := parse_d(f)) and (dt.date.today() - d).days < 31 and whole(f)}
+            keep_n = set(sorted(base | set(weeks.values()), key=_backup_key, reverse=True)[:KEEP_SAVE_BACKUPS])
+        hold = pinned | keep_n
         kept[kind] = len(hold)
         victims += [f for f in folders if f not in hold]
     return victims, kept
@@ -2465,8 +2508,14 @@ def work_victims(ctx, now):
     if unpacked := _attempt(lambda: list(cache.glob("*.decomp")), []):
         archives = {p.name.casefold() for root in (*_mod(ctx).glob("*"), *([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else [])) if root.is_dir() for p in root.glob("*.bsa")}
         rows += [(p, cache) for p in unpacked if archives and p.name.casefold().removesuffix(".decomp") not in archives]
-    for folder in (ctx.profile_dir, ctx.mo2 / "modops"):
-        if folder.is_dir(): rows += [(p, folder) for p in folder.iterdir() if p.is_file() and not is_link(p) and p.name.casefold().endswith((".tmp", ".dbw-tmp")) and now - _mtime(p) > 86400]
+    tmp_roots = (ctx.profile_dir, ctx.mo2 / "modops", ctx.backup, getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None))
+    for folder in dict.fromkeys(Path(f) for f in tmp_roots if f):
+        if folder.is_dir() and not is_link(folder):
+            rows += [(p, folder) for p in _attempt(lambda d=folder: list(d.iterdir()), [])
+                     if p.is_file() and not is_link(p) and p.name.casefold().endswith((".tmp", ".dbw-tmp", ".part")) and now - _mtime(p) > TEMP_MAX_AGE]
+    for root in dict.fromkeys(Path(r) for r in (ctx.mo2 / "modops", getattr(ctx, "tools", None)) if r):
+        if root.is_dir() and not is_link(root):
+            rows += [(p, root) for p in _attempt(lambda r=root: list(r.rglob("__pycache__")), []) if p.is_dir() and not is_link(p)]
     return rows
 def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, protect=(), entries=None):
     dry = bool(ctx.dry) if dry is None else dry
@@ -2477,8 +2526,11 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
             else: state.remove(p, root, rule)
     kept_qa = 0
     profile_dirs = _attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), [])
-    for profile in profile_dirs:
-        victims, kept = qa_run_victims(root := profile / "modops-worldqa")
+    qa_roots = [profile / sub for profile in profile_dirs for sub in ("modops-worldqa", "modops-qa")]
+    if getattr(ctx, "backup", None): qa_roots.append(Path(ctx.backup) / "qa-runs")
+    for root in qa_roots:
+        if not root.is_dir(): continue
+        victims, kept = qa_run_victims(root, KEEP_QA_RUNS)
         kept_qa += len(kept)
         drop(victims, root, "qa_evidence")
     state.kept["qa_runs"] = kept_qa
@@ -2495,6 +2547,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
             try: os.listdir(stale)
             except OSError as exc: state.failed.append({"path": str(stale), "rule": "models_temp", "error": type(exc).__name__})
             else: drop(temp_victims(stale, stamp), stale, "models_temp")
+    for path, root in replace_snapshot_victims(ctx, stamp): drop([path], root, "replace_snapshot")
     for path, root in (*work_victims(ctx, stamp), *os_backup_victims(ctx)): drop([path], root, "os_backup" if path.name.startswith("os-optimize-backup-") else "work_copy")
     try:
         import modops_overwrite
@@ -2529,11 +2582,13 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
                             row.pop("tier", None)
                     _modops().write_catalogue(ctx.catalogue, raw)
     unknown = []
-    if entries is not None and ctx.downloads.is_dir():
-        m = _modops()
+    if entries is not None and any(f and Path(f).is_dir() for f in (ctx.downloads, getattr(ctx, "download_cache", None))):
+        m, seen_rm = _modops(), {r["path"] for r in state.removed}
         with suppress(OSError, ValueError, KeyError, TypeError):
             spent, unknown = m.archive_victims(ctx, entries)
-            for p in [q for arc in ([a for a, _ in spent] if dry else m.record_spent(ctx, spent)) for q in (arc, arc.with_name(arc.name + ".meta")) if q.is_file()] + m.stale_partials(ctx): drop([p], p.parent, "archive")
+            arcs = [q for arc in ([a for a, _ in spent] if dry else m.record_spent(ctx, spent)) for q in (arc, arc.with_name(arc.name + ".meta")) if q.is_file()]
+            for p in [*arcs, *m.stale_partials(ctx)]:
+                if str(p) not in seen_rm: drop([p], p.parent, "archive")
         for root in filter(None, (ctx.downloads, getattr(ctx, "download_cache", None))): drop([p for p in (root / m.QUARANTINE_DIR).glob("*") if p.is_file() and p.name != "quarantine.json" and stamp - _mtime(p) > 7 * 86400], root / m.QUARANTINE_DIR, "quarantine")
         drop(sorted(ctx.catalogue.parent.glob(ctx.catalogue.name + ".backup-2*"), key=lambda p: p.name, reverse=True)[3:], ctx.catalogue.parent, "catalogue_backup")
     orphans = _attempt(lambda: {"mods": [p.name for p in _modops()._prune_plan(ctx, entries, False)[1]["mods"]], "archives": [{"name": p.name, "bytes": p.stat().st_size} for p in unknown]} if entries is not None else {"mods": [], "archives": []}, {"mods": [], "archives": []}, Exception)
