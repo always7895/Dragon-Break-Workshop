@@ -576,7 +576,7 @@ def patch_edges(mo2, names):
     tints = {n: faces(n, tint, ".dds") for n in names if not n.startswith("ModOps - ") and (root / n / tint).is_dir()}
     heads = {n: faces(n, geom, ".nif") for n in tints}
     for n, whole in ((n, t & heads[n]) for n, t in tints.items() if heads[n]):
-        for other in (o for o in tints if o != n and (tints[o] - heads[o]) & whole):
+        for other in (o for o in tints if o != n and not heads[o] and tints[o] & whole):
             if not needs.get(other, set()) & {p for p, o in owner.items() if n in o} and other not in out.get(n, ()): out.setdefault(n, []).append(other)
     return {n: sorted(v) for n, v in out.items()}
 def with_patches_above(ctx, entries):

@@ -119,7 +119,7 @@ _QII, _4SIII = struct.Struct("<QII").unpack_from, struct.Struct("<4sIII").unpack
 def _memo(cache, path, compute, cap=8192):
     try:
         st = os.stat(path)
-        ck = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ino) if time.time_ns() - st.st_mtime_ns > 60_000_000_000 else None
+        ck = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ino) if time.time_ns() - st.st_mtime_ns > 2_000_000_000 else None
     except OSError: ck = None
     if ck is not None and (hit := cache.get(ck)) is not None: return hit
     res = compute()
@@ -2467,9 +2467,7 @@ def retired_owned_mod_victims(ctx, entries):
     raw = read_json_or(ctx.catalogue, {})
     if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list): return []
     active_cat = {e["name"].casefold() for e in (entries or ()) if isinstance(e, dict) and e.get("name")}
-    active_prof = set()
-    for p in _attempt(lambda: list((ctx.mo2 / "profiles").glob("*/modlist.txt")), []):
-        with suppress(OSError): active_prof.update(ln[1:].strip().casefold() for ln in read_modlist_lines(p.parent) if ln.startswith("+"))
+    active_prof = _profile_modlists(ctx, exclude=ctx.profile_dir)
     switched = _attempt(lambda: __import__("modops_saves").switched_off(ctx), set())
     disabled = {e["name"].casefold() for e in raw["entries"] if isinstance(e, dict) and isinstance(e.get("name"), str) and e.get("enabled", True) is False and e.get("keep_installed") is not True}
     mods = _mod(ctx)

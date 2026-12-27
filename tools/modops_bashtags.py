@@ -364,18 +364,22 @@ _VERSION = re.compile(r"\bversion\b[^0-9A-Za-z]{0,3}v?(\d+(?:\.\d+)*[A-Za-z]?)",
 def description_version(path): return m.group(1) if (m := _VERSION.search(read_description(path))) else None
 def read_description_tags(path): return parse_bash_tags(read_description(path))
 class DataFileResolver:
-    def __init__(self, data_roots, game_root=None): self.data_roots, self.game_root, self._index, self._crc = [Path(r) for r in data_roots], (Path(game_root) if game_root else None), None, {}
+    def __init__(self, data_roots, game_root=None): self.data_roots, self.game_root, self._index, self._dirs, self._crc = [Path(r) for r in data_roots], (Path(game_root) if game_root else None), None, None, {}
     def _build(self):
-        self._index, stack = {}, []
+        self._index, self._dirs, stack = {}, {}, []
         for root in self.data_roots:
             if root.is_dir(): stack.append((root, ""))
             while stack:
                 folder, prefix = stack.pop()
+                dkey = prefix[:-1]
                 with contextlib.suppress(PermissionError), os.scandir(folder) as it:
                     for entry in it:
-                        rel = prefix + entry.name.casefold()
+                        low = entry.name.casefold()
+                        rel = prefix + low
                         if entry.is_dir(follow_symlinks=False): stack.append((entry.path, rel + "/"))
-                        elif entry.is_file(): self._index[rel] = Path(entry.path)
+                        elif entry.is_file():
+                            self._index[rel] = Path(entry.path)
+                            self._dirs.setdefault(dkey, {})[low] = entry.name
     def _resolve(self, path):
         norm = str(path).replace("\\", "/").strip("/")
         if norm.startswith("../"): return None if self.game_root is None else (t if (t := self.game_root / norm[3:]).is_file() else False)
@@ -388,8 +392,7 @@ class DataFileResolver:
             try: return [p.name for p in (self.game_root / d[3:].strip("/")).iterdir() if p.is_file()]
             except OSError: return []
         if self._index is None: self._build()
-        prefix = d.casefold() + "/" if d else ""
-        return [it.name for rel, it in self._index.items() if rel.startswith(prefix) and "/" not in rel[len(prefix):]]
+        return list(self._dirs.get(d.casefold(), {}).values())
     def checksums(self, path):
         if not (found := self._resolve(path)): return None
         return self._crc.setdefault(str(found), file_crc32(found))
@@ -399,8 +402,8 @@ _TAG_DATA = read_json(Path(__file__).resolve().parents[1] / "config" / "bash-tag
 TAG_COVERAGE = {tag: [(set(types.split()), set(subs.split())) for types, subs in rows] for tag, rows in _TAG_DATA["coverage"].items()}
 TAG_FACTS = {r[0]: _f(*r[1:]) for r in _TAG_DATA["facts"]}
 FORMID_LAYOUT = {(t, s): {k: tuple(v) if k.endswith("fids") else v for k, v in row.items()} for t, s, row in _TAG_DATA["formid_layout"]}
-PHASE1_TAGS = {**{k: (k,) for k in ("Keywords", "C.ImageSpace", "C.Acoustic", "C.Encounter", "C.Location", "C.Music", "C.LockList", "C.Regions", "C.Water", "C.Climate", "C.Light", "Invent.Add", "Invent.Remove", "Actors.Spells", "Actors.AIPackages", "Relev", "Delev", "ObjectBounds")}, "Factions": ("Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"), "Outfits": ("Outfits.Add", "Outfits.Remove")}
-TAG_ALIASES = {"Actors.Factions": ["Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"], "Actors.Perks.Add": ["NPC.Perks.Add"], "Actors.Perks.Change": ["NPC.Perks.Change"], "Actors.Perks.Remove": ["NPC.Perks.Remove"], "Body-Size-F": ["R.Body-Size-F"], "Body-Size-M": ["R.Body-Size-M"], "C.GridFlags": ["C.ForceHideLand"], "Derel": ["Relations.Remove"], "Factions": ["Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"], "Invent": ["Invent.Add", "Invent.Remove"], "InventOnly": ["Invent.Add", "Invent.Remove"], "R.Relations": ["R.Relations.Add", "R.Relations.Change", "R.Relations.Remove"], "Relations": ["Relations.Add", "Relations.Change"], "Voice-F": ["R.Voice-F"], "Voice-M": ["R.Voice-M"]}
+PHASE1_TAGS = {k: tuple(v) for k, v in _TAG_DATA["phase1_tags"].items()}
+TAG_ALIASES = _TAG_DATA["tag_aliases"]
 def tags_covering(record_type, subrecord, tag_names):
     rt, sub = (record_type.decode() if isinstance(record_type, bytes) else str(record_type)), (subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord))
     return [name for name in (t for n in tag_names for t in TAG_ALIASES.get(n, [n])) if any((ts is None or rt in ts) and (ss is None or sub in ss) for ts, ss in TAG_COVERAGE.get(name, ()))]

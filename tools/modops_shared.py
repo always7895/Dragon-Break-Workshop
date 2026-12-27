@@ -85,22 +85,33 @@ def hash_cache(path: Path, *, save: bool = False) -> None:
             if isinstance(raw := marshal.loads(Path(path).read_bytes()), dict):
                 with _HASH_LOCK: _HASH_MEMO.update(raw)
     except (OSError, ValueError, TypeError, EOFError): pass
-def hash_file(path: Path, algorithm: str = "sha256") -> str:
+def _hash_algs(path: Path, algs: tuple[str, ...]) -> tuple[str, ...]:
     global _HASH_DIRTY
-    try: key = (os.path.abspath(path), (st := os.stat(path)).st_size, st.st_mtime_ns, st.st_ino, algorithm)
-    except OSError: key = None
-    if key is not None:
+    try:
+        st = os.stat(path)
+        base = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ino)
+        settled = time.time_ns() - st.st_mtime_ns > 2_000_000_000
+    except OSError: base, settled = None, False
+    keys = tuple((*base, a) for a in algs) if base is not None else ()
+    if keys:
         with _HASH_LOCK:
-            if (hit := _HASH_MEMO.get(key)): return hit
-    h = hashlib.new(algorithm)
+            if all((hits := tuple(_HASH_MEMO.get(k) for k in keys))): return hits
+    hs = tuple(hashlib.new(a) for a in algs)
     with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""): h.update(chunk)
-    dig = h.hexdigest()
-    if key is not None and time.time_ns() - key[2] > 60_000_000_000:
-        with _HASH_LOCK:
-            if len(_HASH_MEMO) >= 262144: _HASH_MEMO.clear()
-            _HASH_MEMO[key], _HASH_DIRTY = dig, True
-    return dig
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            for h in hs: h.update(chunk)
+    digs = tuple(h.hexdigest() for h in hs)
+    if settled:
+        try: st2 = os.stat(path)
+        except OSError: st2 = None
+        if st2 is not None and (st2.st_size, st2.st_mtime_ns, st2.st_ino) == base[1:]:
+            with _HASH_LOCK:
+                if len(_HASH_MEMO) >= 262144: _HASH_MEMO.clear()
+                for k, d in zip(keys, digs): _HASH_MEMO[k] = d
+                _HASH_DIRTY = True
+    return digs
+def hash_file(path: Path, algorithm: str = "sha256") -> str: return _hash_algs(path, (algorithm,))[0]
+def md5_and_sha256(path: Path) -> tuple[str, str]: return _hash_algs(path, ("md5", "sha256"))
 def hash_files_many(paths, algorithm: str = "sha256", *, exists_only: bool = False, fn=None):
     one = fn or ((lambda p: hash_file(p, algorithm) if Path(p).is_file() else None) if exists_only else (lambda p: hash_file(p, algorithm)))
     return pmap(one, paths)

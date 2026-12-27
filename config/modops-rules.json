@@ -3360,6 +3360,81 @@
           "Vanilla Sheath"
         ]
       }
+    },
+    "134405:780410": {
+      "/Please select a language.": {
+        "candidates_sha256": "aa0bff46f116de15992009d986441cfcec36e3b248a9b07a04d558a5525992a9",
+        "choice": [
+          "English"
+        ]
+      }
+    },
+    "126846:541533": {
+      "Combat Framework/Which combat framework are you using?": {
+        "candidates_sha256": "096ba8fea5c930269482739819f068934fd4d6050b89fcba9ce5a33e40dc654d",
+        "choice": [
+          "BFCO"
+        ]
+      },
+      "Select NPC/Which NPCs do you want to apply changes to": {
+        "candidates_sha256": "4055521a283c4950bb142a8ae3bec8e0daefd5cfe53bd2213991308ae97f2847",
+        "choice": [
+          "Serana",
+          "Valerica"
+        ]
+      }
+    },
+    "140780:829196": {
+      "Footprints/Footprints main": {
+        "candidates_sha256": "c6c95d7982d4487551a312b76537304e821b7ec726aba46eac6d613e309c1d8f",
+        "choice": [
+          "Support for Footprints"
+        ]
+      }
+    },
+    "84371:362057": {
+      "Options/Lighting Template": {
+        "candidates_sha256": "99fbb2ebcbc6e3327ce3097e188be15149069f391405493a5afee80a16f0b227",
+        "choice": [
+          "Brighter Version"
+        ]
+      }
+    },
+    "103669:826835": {
+      "Landscape/Choose a tree": {
+        "candidates_sha256": "6e84731d84e7dd6a063f3224fd8c91929ecc710088cad49345151e0e6205e15d",
+        "choice": [
+          "red (default)"
+        ]
+      }
+    },
+    "169472:732085": {
+      "Installation/Vanilla": {
+        "candidates_sha256": "bd67df37181523b50a5cd2200f8fea9cb00fbd4ee39a66cc1cad8b79000f3681",
+        "choice": [
+          "Blood Potion",
+          "Elytra",
+          "Falmer Eye",
+          "Falmer Pullchain",
+          "Gemstones",
+          "Ground Cover",
+          "Ore Veins",
+          "Shellbug",
+          "Skull-keys",
+          "Taproot",
+          "Volendrung",
+          "Wisp Wrappings",
+          "Daedric Reliquary",
+          "Fungal Pods",
+          "Oil Lamp️ Trap"
+        ]
+      },
+      "Installation/Mods": {
+        "candidates_sha256": "837da1c68b39ec60c7e8903daaab34d8633e8f44b4779984bbe500b80857572c",
+        "choice": [
+          "Clockwork"
+        ]
+      }
     }
   }
 }

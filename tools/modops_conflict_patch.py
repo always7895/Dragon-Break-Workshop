@@ -151,11 +151,31 @@ def scan_plugin(path, own):
 def _vfs_roots(tagger):
     facts = getattr(getattr(tagger, "__self__", tagger), "facts", None)
     return list(reversed(getattr(facts, "data_roots", None) or getattr(facts, "roots", None) or ()))
+def _build_str_idx(folders):
+    by_dir, bsas = {}, {}
+    for folder in folders:
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    low = e.name.casefold()
+                    if low == "strings" and e.is_dir(follow_symlinks=False):
+                        rows = []
+                        with os.scandir(e.path) as sit:
+                            for sf in sit:
+                                ext = os.path.splitext(sf.name)[1].casefold()
+                                if ext in (".strings", ".dlstrings", ".ilstrings") and sf.is_file(follow_symlinks=False):
+                                    rows.append((os.path.splitext(sf.name)[0].casefold(), ext, Path(sf.path)))
+                        if rows: by_dir[folder] = sorted(rows, key=lambda r: r[2])
+                    elif low.endswith(".bsa") and e.is_file(follow_symlinks=False):
+                        bsas.setdefault(low, []).append(Path(e.path))
+        except OSError: continue
+    return by_dir, bsas
 class Reader:
-    def __init__(self, meta, cap=48, roots=()):
-        self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
+    def __init__(self, meta, cap=48, roots=(), tables=None):
+        self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), (dict(tables) if tables else {})
         self.roots = list(dict.fromkeys(Path(r) for r in roots))
         self.fallback = list(dict.fromkeys(Path(m["path"]).parent for m in meta.values()))
+        self._str_idx = None
     def __enter__(self): return self
     def __exit__(self, *exc): self.close()
     def close(self):
@@ -173,20 +193,38 @@ class Reader:
         return {"type": rk[2], "flags": flags, "header": hdr, "subs": list(iter_subrecords(body)), "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
     def strings(self, pk):
         if not self.meta[pk].get("flags", 0) & 0x80: return None
-        return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"], self.roots, self.fallback)).resolve
+        if pk not in self.tables:
+            if self._str_idx is None: self._str_idx = _build_str_idx(list(dict.fromkeys([*self.roots, *self.fallback])))
+            self.tables[pk] = StringTables(self.meta[pk]["path"], self.roots, self.fallback, index=self._str_idx)
+        return self.tables[pk].resolve
 class StringTables:
-    def __init__(self, plugin_path, roots=(), fallback=()): self.plugin, self.roots, self.fallback, self.tables = Path(plugin_path), [Path(r) for r in roots], [Path(r) for r in fallback], {}
+    def __init__(self, plugin_path, roots=(), fallback=(), *, index=None):
+        self.plugin, self.roots, self.fallback, self.tables, self._idx = Path(plugin_path), [Path(r) for r in roots], [Path(r) for r in fallback], {}, index
     def _folders(self): return list(dict.fromkeys([*self.roots, self.plugin.parent])) if self.roots else list(dict.fromkeys([self.plugin.parent, *self.fallback]))
     def _find(self, kind):
+        stem_u, eng, dot_k = self.plugin.stem.casefold() + "_", self.plugin.stem.casefold() + "_english", "." + kind
+        if self._idx is not None:
+            by_dir = self._idx[0]
+            for folder in self._folders():
+                if not (rows := by_dir.get(folder)): continue
+                if ours := [p for st, ex, p in rows if ex == dot_k and st.startswith(stem_u)]:
+                    return next((p for p in ours if p.stem.casefold() == eng), ours[0])
+            return None
         for folder in self._folders():
-            ours = [f for f in string_files(folder / self.plugin.name) if f.suffix.casefold() == "." + kind]
-            if ours: return next((f for f in ours if f.stem.casefold() == self.plugin.stem.casefold() + "_english"), ours[0])
+            ours = [f for f in string_files(folder / self.plugin.name) if f.suffix.casefold() == dot_k]
+            if ours: return next((f for f in ours if f.stem.casefold() == eng), ours[0])
         return None
     def _from_bsa(self, kind):
         from modops_vfs_engine import bsa_inventory, bsa_member_data
         stem = self.plugin.stem.casefold()
         want_eng, want_any = f"strings/{stem}_english.{kind}", f"strings/{stem}_"
-        bsas = [p for folder in self._folders() for p in (folder / f"{self.plugin.stem}.bsa", folder / f"{self.plugin.stem} - Interface.bsa", folder / "Skyrim - Interface.bsa") if p.is_file()]
+        if self._idx is not None:
+            bmap, order = self._idx[1], {f: i for i, f in enumerate(self._folders())}
+            names = (f"{stem}.bsa", f"{stem} - interface.bsa", "skyrim - interface.bsa")
+            hits = [(order[p.parent], ni, p) for ni, nm in enumerate(names) for p in bmap.get(nm, ()) if p.parent in order]
+            bsas = [p for _, _, p in sorted(hits)]
+        else:
+            bsas = [p for folder in self._folders() for p in (folder / f"{self.plugin.stem}.bsa", folder / f"{self.plugin.stem} - Interface.bsa", folder / "Skyrim - Interface.bsa") if p.is_file()]
         for bsa in bsas:
             try:
                 rows = bsa_inventory(bsa)
@@ -254,6 +292,46 @@ def groups_of(rec):
 def same(a, b): return (a is b) if (a is None or b is None) else (len(a) == len(b) and all(x[1] == y[1] for x, y in zip(a, b)))
 class FileFacts(B.DataFileResolver):
     index = property(lambda self: self._index)
+class RecordingFacts(FileFacts):
+    def __init__(self, data_roots, game_root=None):
+        super().__init__(data_roots, game_root)
+        self.probes = {}
+    def files(self, path):
+        res = super().files(path)
+        self.probes[f"f:{str(path).replace(chr(92), '/').strip('/').casefold()}"] = res
+        return res
+    def list_dir(self, directory):
+        res = super().list_dir(directory)
+        self.probes[f"d:{str(directory).replace(chr(92), '/').strip('/').casefold()}"] = sorted(res) if isinstance(res, list) else res
+        return res
+    def checksums(self, path):
+        res = super().checksums(path)
+        self.probes[f"c:{str(path).replace(chr(92), '/').strip('/').casefold()}"] = res
+        return res
+def probes_match(probes, data_roots, game_root=None):
+    if not isinstance(probes, dict): return False
+    if not probes: return True
+    roots = [Path(r) for r in reversed(data_roots)]
+    groot, facts = (Path(game_root) if game_root else None), None
+    def _one_file(rel):
+        if rel.startswith("../"): return None if groot is None else (t if (t := groot / rel[3:]).is_file() else False)
+        return next((p for r in roots if (p := r / rel).is_file()), False)
+    for k, want in probes.items():
+        kind, _, arg = k.partition(":")
+        if kind == "d":
+            if facts is None: facts = FileFacts(data_roots, game_root)
+            got = facts.list_dir(arg)
+            if (sorted(got) if isinstance(got, list) else got) != want: return False
+        elif kind == "f":
+            found = _one_file(arg)
+            if (None if found is None else bool(found)) != want: return False
+        elif kind == "c":
+            found = _one_file(arg)
+            try: got = B.file_crc32(found) if found else None
+            except OSError: return False
+            if got != want: return False
+        else: return False
+    return True
 class Tagger:
     def __init__(self, order, visible, masterlist=None, facts=None): self.order, self.visible, self.masterlist, self.facts, self.cache, self.ctx = order, visible, masterlist, facts, {}, None
     def _context(self):
@@ -737,14 +815,14 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
     elif kind == b"LAND":
         if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or chain[4][1] != chain[5][1]: raise ValueError(f"conflict patch: LAND {form_id:08X} is not below its cell")
     elif chain != [(0, kind)]: raise ValueError(f"conflict patch: {kind.decode()} record in the wrong group")
-def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=()):
+def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=(), tables=None):
     tes4, present = lv.validate_light_header(path := Path(path), expected["records"], order, "conflict patch")
     if [m.casefold() for m in tes4["masters"]] != [m.casefold() for m in expected["masters"]]: raise ValueError("conflict patch masters differ from the plan")
     with path.open("rb") as f: records = _walk_plugin(f, tes4["start"], path.stat().st_size, tes4["masters"], path.name, owner_type)
     index_of = {m.casefold(): i for i, m in enumerate(tes4["masters"])}
     fid = lambda k: (index_of[k[0]] << 24) | k[1]
     keys, world_ids, sources = [], [], (expected.get("sources") if meta is not None else None)
-    reader = Reader(meta, roots=roots) if sources else None
+    reader = Reader(meta, roots=roots, tables=tables) if sources else None
     try:
         for kind, form_id, raw, chain in records:
             if struct.unpack_from("<I", raw, 8)[0] & COMPRESSED: raise ValueError("conflict patch record is compressed")
@@ -774,10 +852,16 @@ def _own_records(path):
         for pos, kind, flags, fid, end, _d in iter_records(f, size, tes4["start"]):
             if fid and (fid >> 24) == cnt: yield f, pos, kind, flags, fid & 0xffffff, end
 def type_lookup(meta):
-    cache = {}
+    cache, full = {}, set()
     def owner_type(key):
-        if (origin := key[0]) not in cache: cache[origin] = {obj: kind.decode() for _f, _p, kind, _fl, obj, _e in _own_records(item["path"])} if (item := meta.get(origin)) is not None else {}
-        return cache[origin].get(key[1])
+        if (origin := key[0]) not in cache:
+            item = meta.get(origin)
+            cache[origin] = {obj: kind.decode() for orig, obj, kind in (item.get("recs") or ()) if orig == origin} if item is not None else {}
+        if (hit := cache[origin].get(key[1])) is None and origin not in full and (item := meta.get(origin)) is not None:
+            full.add(origin)
+            for _f, _p, kind, _fl, obj, _e in _own_records(item["path"]): cache[origin].setdefault(obj, kind.decode())
+            hit = cache[origin].get(key[1])
+        return hit
     return owner_type
 VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / "config" / "vmad-fixes.json"
 VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
@@ -920,6 +1004,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
         add_landscape(taken, items, reader, meta, owner_type, positions, generated, worlds, skipped)
         applied_rows[R.FORWARD_A] += len(taken)
         fix_rows, fix_skipped = apply_vmad_fixes(load_vmad_fixes() if vmad_fixes is None else vmad_fixes, items, reader, meta, positions, generated, owner_type)
+        str_tables = dict(reader.tables)
     skipped.extend(fix_skipped)
     for row in fix_rows:
         if row["status"] == FIX_APPLIED and row["record"] in no_change: reasons["NO_CHANGE"] -= 1
@@ -931,7 +1016,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
     parts, dropped = partition(items, order, visible)
     skipped.extend(dropped)
     hidden, shown = shown_again(meta, positions, analysis["masters"], generated)
-    return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped, "skip_reasons": dict(reasons), "no_change": [r for r in no_change if not any(x["status"] == FIX_APPLIED and x["record"] == r for x in fix_rows)], "group_notes": notes, "world": world, "hidden": hidden + hide, "shown_again": shown, "applied_rows": dict(applied_rows), "vmad_fixes": fix_rows, "leveled": {"t11_records": len(t11["plan"]), "t11_entries": sum(r["added"] for r in t11["plan"]), "records": len(lvl), "tag_driven_records": lvl_tagged, "entries": sum(len(r["entries"]) for r in lvl)}, "t11": t11}
+    return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped, "skip_reasons": dict(reasons), "no_change": [r for r in no_change if not any(x["status"] == FIX_APPLIED and x["record"] == r for x in fix_rows)], "group_notes": notes, "world": world, "hidden": hidden + hide, "shown_again": shown, "applied_rows": dict(applied_rows), "vmad_fixes": fix_rows, "owner_type": owner_type, "string_tables": str_tables, "leveled": {"t11_records": len(t11["plan"]), "t11_entries": sum(r["added"] for r in t11["plan"]), "records": len(lvl), "tag_driven_records": lvl_tagged, "entries": sum(len(r["entries"]) for r in lvl)}, "t11": t11}
 def summarize(result):
     a = result["analysis"]
     by_type, by_class = collections.Counter(i["type"] for _k, i in result["items"]), collections.Counter(r["class"] for k, i in result["items"] if k == "rec" for r in i["applied"])
@@ -944,6 +1029,7 @@ def rules_digest():
     blob = json.dumps(
         {
             "version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS, "facts": B.TAG_FACTS,
+            "tag_data": B._TAG_DATA,
             "layout": LAYOUT, "order": ORDER, "sorted": SORTED_ARRAYS, "families": FAMILIES, "singles": SINGLE_SUBS,
             "one_sided": ATOMS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS, "lvl_forward_a": LVL_FORWARD_A,
             "vmad_fixes": load_vmad_fixes(), "code": modops_rules.code_files(["modops_conflict_patch"]),
@@ -961,16 +1047,40 @@ def masterlist_pin_info(pin, today=None):
     try: info["age_days"], info["stale"] = (days := ((today or datetime.date.today()) - datetime.date.fromisoformat(str(pin.get("pinned")))).days), days > MASTERLIST_STALE_DAYS
     except ValueError: pass
     return info
-def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, exclusions=None, tags=None):
+def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, exclusions=None, tags=None, roots=()):
     rows, used, tag_rows = [], set(), []
+    vfs_roots = list(dict.fromkeys(Path(r) for r in roots))
+    all_dirs = list(dict.fromkeys([*vfs_roots, *(Path(it["path"]).parent for it in visible.values())])) if vfs_roots else []
+    str_idx = _build_str_idx(all_dirs) if vfs_roots else None
     for name in order:
         if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - "): continue
-        used.add(str(item["path"]))
-        rows.append([name, stat_sha256(item["path"], cache)])
+        p = Path(item["path"])
+        used.add(str(p))
+        rows.append([name, stat_sha256(p, cache)])
         if tags is not None: tag_rows.append([key, sorted(tags(key))])
-        for table in string_files(item["path"]):
-            used.add(str(table))
-            rows.append([f"{name}/{table.name}", stat_sha256(table, cache)])
+        if str_idx is not None:
+            st = StringTables(p, vfs_roots, index=str_idx)
+            found_loose = False
+            for kind in ("strings", "dlstrings", "ilstrings"):
+                if (tf := st._find(kind)) is not None:
+                    found_loose = True
+                    used.add(str(tf))
+                    rows.append([f"{name}/{kind}/{tf.name}", stat_sha256(tf, cache)])
+            if not found_loose:
+                bmap, ord_map = str_idx[1], {f: i for i, f in enumerate(st._folders())}
+                stem = p.stem.casefold()
+                bnames = (f"{stem}.bsa", f"{stem} - interface.bsa", "skyrim - interface.bsa")
+                hits = [(ord_map[bp.parent], ni, bp) for ni, nm in enumerate(bnames)
+                        for bp in bmap.get(nm, ()) if bp.parent in ord_map]
+                for _, _, bp in sorted(hits)[:1]:
+                    used.add(str(bp))
+                    rows.append([f"{name}/bsa/{bp.name}", stat_sha256(bp, cache)])
+        else:
+            for table in string_files(p):
+                used.add(str(table))
+                rows.append([f"{name}/{table.name}", stat_sha256(table, cache)])
     if cache is not None:
         for stale in [k for k in cache if k not in used]: del cache[stale]
-    return hashlib.sha256(json.dumps({"rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch), "plugins": rows, "exclusions": sorted(str(x).casefold() for x in exclusions or ()), "tags": tag_rows}, ensure_ascii=False).encode("utf-8")).hexdigest()
+    blob = {"rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch),
+            "plugins": rows, "exclusions": sorted(str(x).casefold() for x in exclusions or ()), "tags": tag_rows}
+    return hashlib.sha256(json.dumps(blob, ensure_ascii=False).encode("utf-8")).hexdigest()

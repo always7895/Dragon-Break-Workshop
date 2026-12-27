@@ -51852,7 +51852,10 @@
    "purpose_zh": "PPCGT 犯罪後不傳送功能的 RE 設定檔",
    "why": "RE config file for PPCGT No Crime Teleport",
    "priority": 3895,
-   "tier": 2000
+   "tier": 2000,
+   "fileid": 341129,
+   "file_name": "PPCGT - No Crime Teleport RE Config",
+   "file_version": "1.0.8"
   },
   {
    "kind": "nexus",

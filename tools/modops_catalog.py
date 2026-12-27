@@ -5,7 +5,12 @@ from pathlib import Path
 import modops
 from modops_shared import hash_file, profile_text, read_json, read_json_or, read_modlist_lines, write_json
 from modops_size import size_policy, smoke_names
-REPO, SYNC, CHANGES = modops.ROOT / "config" / "modlist-catalog.json", modops.ROOT / "config" / "catalog-sync.json", "modlist-changes.json"
+REPO, SYNC, CHANGES, BASE = (
+    modops.ROOT / "config" / "modlist-catalog.json",
+    modops.ROOT / "config" / "catalog-sync.json",
+    "modlist-changes.json",
+    ".modops-shipped-base.json",
+)
 OURS = ("schema", "profile", "scale", "stability_baseline", "qa_tools", "grass_generator", "lod_generation", "easynpc_generation")  # pinned with the code
 FILE = """kind modid fileid repo tag url archive archive_size_bytes sha256 md5 version file_name file_version file_category file_date_epoch platform
 preferred_source auto_download""".split()
@@ -89,7 +94,25 @@ def merged(shipped, changes):
     return {**shipped, **changes["top"], "entries": [{**e, "priority": i} for i, e in enumerate(out)]}
 def remember(path, catalogue, changes=None):
     """After a write: the changes file follows, where this PC has one."""
-    if (at := path.with_name(CHANGES)).is_file() or changes: write_json(at, {"shipped": hash_file(REPO), "list": hash_file(path), "changes": changes or changes_of(catalogue, read_json(REPO))})
+    if (at := path.with_name(CHANGES)).is_file() or changes:
+        write_json(at, {"shipped": hash_file(REPO), "list": hash_file(path),
+                        "changes": changes or changes_of(catalogue, read_json(REPO))})
+        modops.atomic_replace_bytes(path.with_name(BASE), REPO.read_bytes(), make_parents=True)
+def _rebase_local(shipped, local, base_ch, old_shipped=None):
+    if isinstance(old_shipped, dict) and isinstance(old_shipped.get("entries"), list): return changes_of(local, old_shipped)
+    base_rows, ship_by = (base_ch.get("rows") or {}), {e["name"]: e for e in shipped["entries"]}
+    diff = changes_of(local, shipped)
+    rows = {k: None for k, v in diff["rows"].items() if v is None}
+    for name, row in diff["rows"].items():
+        if row is None: continue
+        if name in ship_by:
+            prev = base_rows.get(name) if isinstance(base_rows.get(name), dict) else {}
+            row = {k: v for k, v in row.items() if v is not None or prev.get(k) is None and k in prev}
+            if ("fileid" in row and prev.get("was", row.get("fileid")) != ship_by[name].get("fileid")
+                    and (row["fileid"] or 0) < (ship_by[name].get("fileid") or 0) and not row.get("pinned")):
+                row = {k: v for k, v in row.items() if k not in FILE and k != "was"}
+        if row: rows[name] = row
+    return {"rows": rows, "top": {**(base_ch.get("top") or {}), **diff["top"]}}
 def own_list(path, mo2, s):
     """The list this PC plays: made beside its MO2 on the first run, renewed when the program ships another list."""
     if path.resolve() == REPO and s.get("mo2_root") and mo2.resolve() == Path(s["mo2_root"]).resolve() and (mo2 / "ModOrganizer.exe").is_file():
@@ -97,8 +120,14 @@ def own_list(path, mo2, s):
         doc = read_json_or(path.with_name(CHANGES)) or {"shipped": None, "changes": {"rows": {}, "top": {}}}
     elif not (doc := read_json_or(path.with_name(CHANGES)) if path.resolve() != REPO else None): return path
     fresh, same = doc["shipped"] != hash_file(REPO) or not path.is_file(), path.is_file() and doc.get("list") == hash_file(path)
-    if fresh: modops.atomic_replace_bytes(path, modops.catalogue_bytes(merged(read_json(REPO), doc["changes"])), make_parents=True, durable=True)
-    if fresh or not same: remember(path, read_json(path), doc["changes"] if fresh else None)  # not same: a rollback put an older list back
+    if fresh:
+        shipped = read_json(REPO)
+        ch = (_rebase_local(shipped, read_json(path), doc["changes"], read_json_or(path.with_name(BASE)))
+              if path.is_file() and not same else doc["changes"])
+        out = merged(shipped, ch)
+        modops.atomic_replace_bytes(path, modops.catalogue_bytes(out), make_parents=True, durable=True)
+        remember(path, out, changes_of(out, shipped))
+    elif not same: remember(path, read_json(path))  # not same: a rollback put an older list back
     return path
 def _last(ctx): return Path(ctx.profile_dir) / ".modops-last-modlist.json"  # what the last run left in MO2: rows, and which of them are not ours
 def _listed(ctx): return (read_json_or(at) if (at := getattr(ctx, "catalogue", None)) else None) or {}

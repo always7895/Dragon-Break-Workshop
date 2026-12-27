@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from modops_shared import (_err, _unverified, active_plugins_list, aside_owner, atomic_replace_bytes,
     backup_completion_identity, backup_directory_identity, checked_win32, DesktopLeaseError, direct_backup_manifests,
     enabled_mods, flush_tree, folder_digest, game_launch_env, hash_cache, hash_file, hash_files_many,
-    inherited_temp_dir, is_link as _is_link, owner_gone, owner_record, OWNER_SUFFIX, pmap, pre_prune_barrier_script,
+    inherited_temp_dir, is_link as _is_link, md5_and_sha256, owner_gone, owner_record, OWNER_SUFFIX, pmap, pre_prune_barrier_script,
     process_start, profile_text, read_json, read_json_or, read_modlist_lines, require_desktop_lease,
     run_pre_prune_barrier, scan_tree, sha256_bytes, sha256_json, terminate_tree, wapi, write_json,
     write_profile_text as write_text)
@@ -1056,9 +1056,13 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
     _req(archive.is_file(), f"archive missing: {archive}")
     if entry.get("kind") == "nexus":
         _req((expected_md5 := getattr(ctx, "verified_nexus_md5", {}).get(name)), f"{name}: Nexus archive not independently identified through public MD5 metadata")
-        check_hash(archive, expected_md5, algorithm="md5")
-    digest = sha256(archive)
-    if expected_sha256: check_hash(archive, expected_sha256)
+        _req(isinstance(expected_md5, str) and re.fullmatch(r"[0-9a-f]{32}", expected_md5.lower()), f"missing/invalid expected MD5 for {archive.name}")
+        got_md5, digest = md5_and_sha256(archive)
+        _req(got_md5.lower() == expected_md5.lower(), f"{archive.name}: MD5 mismatch")
+    else: digest = sha256(archive)
+    if expected_sha256:
+        _req(isinstance(expected_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", expected_sha256.lower()), f"missing/invalid expected SHA256 for {archive.name}")
+        _req(digest.lower() == expected_sha256.lower(), f"{archive.name}: SHA256 mismatch")
     with staging_dir(_mod(ctx), ".modops-stage-", owner=True) as temp:
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
@@ -3211,42 +3215,71 @@ def generate_conflict_patch(ctx, entries=None):
         seen.add(plugin.casefold())
         names.append(plugin)
     order, masterlist, masterlist_sha = [p for p in conflicts.effective_load_order(names, visible, implicit=tr._implicit_plugins(ctx)) if p.casefold() in visible and p.casefold() not in ours], None, None
-    pin_info = {}
-    pin = modops_stability.LOOT_MASTERLIST_PIN
-    try:
-        if (mpath := ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml").is_file():
-            masterlist_sha = (masterlist := bt.load_masterlist(mpath, pin["sha256"])).sha256
-    except (bt.MasterlistError, OSError, ValueError, KeyError) as exc: print(f"[conflict-patch] masterlist not used: {type(exc).__name__}: {exc}")
+    pin_info, pin = {}, modops_stability.LOOT_MASTERLIST_PIN
+    mpath = ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml"
+    import modops_compat_patches as _cmp
+    ml_real = bt.load_masterlist is _cmp._ORIG_LOAD_ML
+    cpath = (ctx.mo2 / "modops" / "tool-inputs" / "masterlist-parsed.marshal") if getattr(ctx, "mo2", None) else None
+    if mpath.is_file():
+        if ml_real:
+            if (d := hash_file(mpath)).casefold() == str(pin["sha256"]).casefold(): masterlist_sha = d
+            else: print(f"[conflict-patch] masterlist not used: MasterlistError: masterlist sha256 {d} does not match the pin {pin['sha256']}")
+        else:
+            try: masterlist_sha = (masterlist := bt.load_masterlist(mpath, pin["sha256"])).sha256
+            except (bt.MasterlistError, OSError, ValueError, KeyError) as exc: print(f"[conflict-patch] masterlist not used: {type(exc).__name__}: {exc}")
     if masterlist_sha and (pin_info := cp.masterlist_pin_info(pin)).get("stale"):
         print(f"[conflict-patch] warning: masterlist pin is {pin_info['age_days']} day(s) old")
     hashes = _json_dict((cache_file := ctx.profile_dir / "modops-conflict-patch-hashes.json"))
     before, generated = dict(hashes), set(conflicts.generator_owners(_mod(ctx), mods=enabled)) | set(conflicts.GENERATOR_PLUGIN_NAMES) | {p.casefold() for p in order if p.casefold().startswith("modops - ")}
-    tagger, excluded = cp.Tagger(order, visible, masterlist, cp.FileFacts((([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else []) + [_mod(ctx, m) for m in enabled]), getattr(ctx, "game", None))), {g for g in generated if not g.startswith("modops - ")}
-    fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes, exclusions=excluded, tags=tagger.tags)
-    if moved := sorted(Path(k).name for k in {**before, **hashes} if before.get(k) != hashes.get(k)): write_json(cache_file, hashes)
-    listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
-    marks_cp = _json_dict(ctx.profile_dir / "modops-tool-marks.json")
+    data_roots = ([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else []) + [_mod(ctx, m) for m in enabled]
+    vfs_roots = list(reversed(data_roots))
+    excluded = {g for g in generated if not g.startswith("modops - ")}
+    listed, marks_cp = [p for p in receipt.get("plugins", []) if isinstance(p, str)], _json_dict(ctx.profile_dir / "modops-tool-marks.json")
     stale_mark = (ctx.profile_dir / "modops-tool-marks.json").is_file() and not marks_cp.get("conflict_patch")
-    if not stale_mark and receipt.get("fingerprint") == fingerprint:
-        if receipt.get("masterlist") != pin_info and output.is_dir():
-            receipt.update(masterlist=pin_info)
-            write_json(output / cp.RECEIPT_NAME, receipt)
-        stray, files = [p.name for p in output.iterdir() if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS and p.name not in listed], receipt.get("files", {})
+    fast_fp = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes, exclusions=excluded, roots=vfs_roots)
+    def _current_if_intact(probes=None):
+        if not output.is_dir(): return None
+        stray = [p.name for p in output.iterdir() if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS and p.name not in listed]
+        files = receipt.get("files", {})
         intact = not stray and files.keys() >= {*listed} and all((output / p).is_file() and sha256(output / p) == h for p, h in files.items())
-        if intact and listed:
+        if not (intact and (listed or receipt.get("plugins") == [])): return None
+        upd = {}
+        if receipt.get("masterlist") != pin_info: upd["masterlist"] = pin_info
+        if ml_real and receipt.get("fast_fp") != fast_fp: upd["fast_fp"] = fast_fp
+        if ml_real and probes is not None and receipt.get("tag_probes") != probes: upd["tag_probes"] = probes
+        if upd:
+            receipt.update(upd)
+            write_json(output / cp.RECEIPT_NAME, receipt)
+        if listed:
             _conflict_patch_rows(ctx, listed)
             print(f"[conflict-patch] current: {receipt.get('records', 0)} record(s) in {len(listed)} plugin(s)")
-            return record_tool(ctx, "conflict-patch", "CURRENT", "inputs and plugin hashes unchanged", ret={"status": "CURRENT", "records": receipt.get("records", 0), "masterlist": pin_info})
-        if intact and receipt.get("plugins") == []:
-            _conflict_patch_rows(ctx, [])
-            print("[conflict-patch] current: nothing to patch")
-            return record_tool(ctx, "conflict-patch", "CURRENT", "inputs unchanged; nothing to patch", ret={"status": "CURRENT", "records": 0, "masterlist": pin_info})
+            return record_tool(ctx, "conflict-patch", "CURRENT", "inputs and plugin hashes unchanged",
+                               ret={"status": "CURRENT", "records": receipt.get("records", 0), "masterlist": pin_info})
+        _conflict_patch_rows(ctx, [])
+        print("[conflict-patch] current: nothing to patch")
+        return record_tool(ctx, "conflict-patch", "CURRENT", "inputs unchanged; nothing to patch",
+                           ret={"status": "CURRENT", "records": 0, "masterlist": pin_info})
+    if (ml_real and not stale_mark and receipt.get("fast_fp") == fast_fp
+            and cp.probes_match(receipt.get("tag_probes"), data_roots, getattr(ctx, "game", None))):
+        if sorted(Path(k).name for k in {**before, **hashes} if before.get(k) != hashes.get(k)): write_json(cache_file, hashes)
+        if (cur := _current_if_intact()) is not None: return cur
+    if masterlist is None and masterlist_sha and mpath.is_file():
+        try: masterlist = _cmp._load_masterlist(mpath, pin["sha256"], cpath)
+        except (bt.MasterlistError, OSError, ValueError, KeyError) as exc: print(f"[conflict-patch] masterlist not used: {type(exc).__name__}: {exc}")
+    facts = cp.RecordingFacts(data_roots, getattr(ctx, "game", None))
+    tagger = cp.Tagger(order, visible, masterlist, facts)
+    fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False,
+                                 cache=hashes, exclusions=excluded, tags=tagger.tags, roots=vfs_roots)
+    if moved := sorted(Path(k).name for k in {**before, **hashes} if before.get(k) != hashes.get(k)): write_json(cache_file, hashes)
+    if not stale_mark and receipt.get("fingerprint") == fingerprint:
+        if (cur := _current_if_intact(facts.probes)) is not None: return cur
     record_tool(ctx, "conflict-patch", "RAN", "no receipt" if not receipt else (f"{len(moved)} input(s) changed, first: {moved[0]}" if moved else "load order, rules or Bash Tags changed") if receipt.get("fingerprint") != fingerprint else "output missing or changed")
     summary = cp.summarize((result := cp.run(order, visible, generated, tagger.tags)))
     fix_rows = result.get("vmad_fixes", [])
     fix_skipped = [r for r in fix_rows if r.get("status") == cp.FIX_SKIPPED]
     summary.update(vmad_fix={"configured": len(fix_rows), "skipped": len(fix_skipped), "invariant": not fix_skipped}, masterlist=pin_info)
-    owner_type, data_parts = cp.type_lookup(result["analysis"]["meta"]), [(info["name"], data, info) for num, items in enumerate(result["parts"], 1) for data, info in (cp.build_plugin(items, order, visible, num),)]
+    owner_type = result.get("owner_type") or cp.type_lookup(result["analysis"]["meta"])
+    data_parts = [(info["name"], data, info) for num, items in enumerate(result["parts"], 1) for data, info in (cp.build_plugin(items, order, visible, num),)]
     summary["masters"] = {n: len(info["masters"]) for n, _d, info in data_parts}
     def hide():
         if text := cp.hidden_ini(result.get("hidden")): write_text(output / "BaseObjectSwapper" / "ModOps - Conflict Patch_SWAP.ini", text)
@@ -3255,20 +3288,22 @@ def generate_conflict_patch(ctx, entries=None):
         if output.is_dir(): _rmtree(output)
         output.mkdir(parents=True)
         files = hide()
-        write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME, "fingerprint": fingerprint, "masterlist": pin_info, "plugins": [], "files": files, "records": 0, "summary": summary})
+        write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME, "fingerprint": fingerprint,
+                   "fast_fp": fast_fp, "tag_probes": facts.probes, "masterlist": pin_info, "plugins": [], "files": files, "records": 0, "summary": summary})
         write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
         _conflict_patch_rows(ctx, [])
         return _log_ret("[conflict-patch] nothing to patch; no plugin", {"status": "EMPTY", "records": 0, "masterlist": pin_info})
     with inherited_temp_dir(ctx.mo2, ".modops-cpatch-") as temp:
         for name, data, info in data_parts:
             (staged := Path(temp) / name).write_bytes(data)
-            cp.validate_plugin(staged, info, order, visible, owner_type, meta=result["analysis"]["meta"], roots=cp._vfs_roots(tagger))
+            cp.validate_plugin(staged, info, order, visible, owner_type, meta=result["analysis"]["meta"], roots=cp._vfs_roots(tagger), tables=result.get("string_tables"))
         if output.is_dir(): _rmtree(output)
         output.mkdir(parents=True)
         for name, _d, _i in data_parts: shutil.copy2(Path(temp) / name, output / name)
         files = hide()
     names_out, records = [n for n, _d, _i in data_parts], sum(info["records"] for _n, _d, info in data_parts)
-    write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME, "fingerprint": fingerprint, "masterlist": pin_info, "plugins": names_out, "files": files, "records": records, "summary": summary})
+    write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME, "fingerprint": fingerprint,
+               "fast_fp": fast_fp, "tag_probes": facts.probes, "masterlist": pin_info, "plugins": names_out, "files": files, "records": records, "summary": summary})
     _conflict_patch_rows(ctx, names_out)
     write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
     age_note = f"; masterlist pin {pin_info['age_days']} day(s) old" if pin_info.get("age_days") is not None else ""
@@ -4598,10 +4633,43 @@ def go_install(go):
         except Exception as exc:
             print("[requirements] audit unavailable: " + type(exc).__name__)
             entries = curated_only(ctx, entries)
+    entries = retire_superseded(ctx, entries)
     _require_smoke_plan(ctx, entries)
     go.entries, go.payload = entries, payload_report(ctx, entries, [e["name"] for e in entries if e["name"] in incoming or e["name"] in installed])
     print_incomplete_payload([row for row in go.payload if row.get("reason")])
     repair_mod_acls(ctx)
+def retire_superseded(ctx, entries):
+    import modops_saves as _saves
+    save = None if getattr(ctx, "allow_save_loss", False) else _saves.playthrough(ctx)
+    active = _saves._active(ctx) if save else None
+    live = {e["name"].casefold() for e in entries
+            if (_mod(ctx, e["name"])).is_dir() and not _no_game_payload(_mod(ctx, e["name"]), e)}
+    cands = [e for e in entries if not e.get("save_held")
+             and isinstance(sb := e.get("superseded_by"), list) and sb
+             and all(str(s).casefold() in live for s in sb)]
+    drop = {e["name"].casefold() for e in cands}
+    if save and drop:
+        while True:
+            kept = {e["name"].casefold() for e in cands if e["name"].casefold() in drop
+                    and (_mod(ctx, e["name"])).is_dir()
+                    and _saves.unsafe(save, [_mod(ctx, e["name"])],
+                                      [_mod(ctx, str(s)) for s in e["superseded_by"]], active, drop)}
+            if not kept: break
+            drop -= kept
+    if not drop: return entries
+    repo_cat = (ROOT / "config" / "modlist-catalog.json").resolve()
+    if (not _dry(ctx) and getattr(ctx, "catalogue", None)
+            and (cp_cat := Path(ctx.catalogue)).is_file() and cp_cat.resolve() != repo_cat):
+        raw = load_json(cp_cat)
+        rows = [{**r, "enabled": False} if isinstance(r, dict)
+                and str(r.get("name", "")).casefold() in drop else r for r in raw.get("entries", ())]
+        write_catalogue(cp_cat, {**raw, "entries": rows})
+        ctx._selected_catalogue_hash = hash_file(cp_cat)
+    gone = set(drop)
+    while more := {e["name"].casefold() for e in entries if e["name"].casefold() not in gone
+                   and any(str(n).casefold() in gone for k in ("requires", "patch_for") for n in (e.get(k) or ()))}:
+        gone |= more
+    return [e for e in entries if e["name"].casefold() not in gone]
 def deferrable_install_error(exc):
     if isinstance(exc, RuntimeError) and not isinstance(exc, NotImplementedError) and not (type(exc) is RuntimeError and re.search(r"(?i)encrypted|password", str(exc))): return False
     return not re.search(r"(?i)\bMD5\b|SHA256 mismatch|not enough space|no space left|access is denied", str(exc))
@@ -5026,9 +5094,18 @@ def retire_stale_owned_mods(ctx, victims):
 def _kept_disabled_entries(ctx):
     catalog = read_json_or(ctx.catalogue, {}) if ctx.catalogue.is_file() else {}
     return [e for e in (catalog.get("entries", []) if isinstance(catalog, dict) else []) if isinstance(e, dict) and isinstance(e.get("name"), str) and (e.get("keep_installed") is True if e.get("enabled", True) is False else _en(ctx) and entry_category(e) == "Translation")]  # en: switched off, never deleted
+_ARC_TS_RE = re.compile(
+    r"(?i)^.+? ([1-9]\d{0,6}) (?:v?\d+(?:[._-]\w+)+|v?[0-9]{1,3}[a-z]?|(?:alpha|beta|rc)\b\S*)"
+    r"(?: (?:(?:alpha|beta|rc)(?: [1-9]\d?)?\b\S*|(?:hotfix|fix|patch|se|ae)\S*|v?\d+(?:[._-]\w+)+|[1-9]\d?[a-z]?)){0,2}"
+    r" 20\d\d-\d\d-\d\dT\d\d-\d\dZ [^\s.]+\.(?:7z|zip|rar)$"
+)
 def _arc_modid(arc):
-    meta = arc.with_name(arc.name + ".meta")
-    return next((m[1] for m in (re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M), re.search(r" ([1-9]\d{1,6}) \S+ 20\d\d-\d\d-\d\dT", arc.name), re.match(r".+?-([1-9]\d{1,6})-v?\d", arc.name)) if m), None)
+    meta, nm = arc.with_name(arc.name + ".meta"), arc.name
+    if m := re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M): return m[1]
+    if arc.suffix.lower() not in DOWNLOAD_SUFFIXES: return None
+    if m := _ARC_TS_RE.match(nm): return m[1]
+    if re.search(r"20\d\d-\d\d-\d\dT", nm): return None
+    return m[1] if (m := re.match(r".+?-([1-9]\d{1,6})-v?\d", nm)) else None
 def _prune_plan(ctx, entries, archives):
     keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), modops_sort.SOURCES.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), modops_newgame.DEFAULTS_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
     all_cat = [*entries, *(future_size_entries(ctx, load_json(ctx.catalogue)) if ctx.catalogue.is_file() else ()), *_kept_disabled_entries(ctx)]

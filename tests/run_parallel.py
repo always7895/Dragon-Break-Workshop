@@ -23,7 +23,7 @@ SKIPPED_RE = re.compile(r"^(?:OK|FAILED)\b[^\n]*\bskipped=(\d+)", re.M)
 DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 120 * 1024
 SHARD_SIZE = 8
-SHARD_MAX_CHUNKS = 5
+SHARD_MAX_CHUNKS = 12
 BATCH_GROUPS = 48
 SERIAL_MODULES = frozenset()
 UNSHARDABLE_MODULES = frozenset((
@@ -39,6 +39,8 @@ SHARD_HEAVY = frozenset((
     "test_w20_tour", "test_f6_kill_resume", "test_t21_qa",
     "test_smoke_compat", "test_w20_release", "test_a19_crash_points",
     "test_v190_minimal_oauth_agent", "test_v1101_click_filter",
+    "test_e9_done_report", "test_w21_pairs_flow", "test_action_qa",
+    "test_smoke_models_zero_dependency", "test_smoke_launcher", "test_f2_critical_gates",
 ))
 CRITICAL_MODULES = frozenset((
     "test_smoke_service", "test_smoke_models_zero_dependency", "test_smoke_models",
@@ -133,12 +135,25 @@ def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str) -> dict[str, s
     # Workers and their children read the prewarmed bytecode; only the prewarm writes it.
     return dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path, PYTHONPYCACHEPREFIX=pycache_dir, PYTHONDONTWRITEBYTECODE="1")
 
+_AST_CACHE: dict = {}
+_AST_LOCK = threading.Lock()
 def _module_index(tests_dir: Path, module_name: str, cache: dict):
     """(class defs, import aliases, tree) of one tests/ module, parsed once; None when absent or unreadable."""
     if module_name not in cache:
         cache[module_name] = None
+        path = tests_dir / f"{module_name}.py"
         try:
-            tree = ast.parse((tests_dir / f"{module_name}.py").read_text(encoding="utf-8-sig"))
+            st = path.stat()
+            ck = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+        with _AST_LOCK:
+            hit = _AST_CACHE.get(ck)
+        if hit is not None:
+            cache[module_name] = hit
+            return hit
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
         except (OSError, SyntaxError, ValueError):
             return None
         aliases = {}
@@ -147,7 +162,11 @@ def _module_index(tests_dir: Path, module_name: str, cache: dict):
                 aliases.update({a.asname or a.name: (a.name, None) for a in node.names})
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 aliases.update({a.asname or a.name: (node.module, a.name) for a in node.names})
-        cache[module_name] = ({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}, aliases, tree)
+        res = ({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}, aliases, tree)
+        with _AST_LOCK:
+            if len(_AST_CACHE) > 2048: _AST_CACHE.clear()
+            _AST_CACHE[ck] = res
+        cache[module_name] = res
     return cache[module_name]
 
 def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
@@ -194,7 +213,8 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
     if module_name in UNSHARDABLE_MODULES:
         return [[module_name]]
     try:
-        if module_name not in SHARD_HEAVY and path.stat().st_size < SHARD_FILE_BYTES:
+        is_heavy = module_name in SHARD_HEAVY or BATCH_WEIGHT_OVERRIDES.get(module_name, 0) >= 4500
+        if not is_heavy and path.stat().st_size < SHARD_FILE_BYTES:
             return [[module_name]]
     except OSError:
         return [[module_name]]
@@ -224,8 +244,8 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
             (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
     if not shardable:
         return [[module_name]]
-    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 4500))
-    shard_lim = max(2, (len(shardable) + chunks - 1) // chunks) if module_name in SHARD_HEAVY else SHARD_SIZE
+    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 2000))
+    shard_lim = 1 if module_name == "test_counterexamples_invariants" else (max(2, (len(shardable) + chunks - 1) // chunks) if is_heavy else SHARD_SIZE)
     if len(shardable) <= shard_lim:
         return [[module_name]]
     targets = [shardable[i:i + shard_lim] for i in range(0, len(shardable), shard_lim)]
@@ -552,15 +572,16 @@ def main(argv=None):
     try:
         tasks, batchable = [], []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]
-        warm_box = [None]
-        prewarm_thread = threading.Thread(
-            target=lambda: warm_box.__setitem__(0, _prewarm_bytecode(tests_dir, ns.workers, pycache_dir, prewarm_env)),
+        warm = _prewarm_bytecode(tests_dir, ns.workers, pycache_dir, prewarm_env)
+        count_box = [None]
+        count_thread = threading.Thread(
+            target=lambda: count_box.__setitem__(0, _expected_count(tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))),
             daemon=True,
         )
-        prewarm_thread.start()
+        count_thread.start()
         for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
             cost = BATCH_WEIGHT_OVERRIDES.get(mod, max(250, (tests_dir / f"{mod}.py").stat().st_size // 12))
-            if (len(shards) == 1 and cost < 4000 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY
+            if (len(shards) == 1 and cost < 2500 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY
                     and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND):
                 batchable.append((cost, mod))
                 continue
@@ -599,11 +620,10 @@ def main(argv=None):
             futs.extend(wait_pool.submit(_drain, wait_q, work_q) for _ in range(wait_w))
         for fut in as_completed(futs):
             results.extend(fut.result())
-        prewarm_thread.join()
-        warm = warm_box[0]
         if warm is not None and warm.returncode:
             results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))
-        found = _expected_count(tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
+        count_thread.join()
+        found = count_box[0]
     finally:
         _WARM_TESTS_DIR = ""
         _close_warm_workers()

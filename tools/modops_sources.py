@@ -1,6 +1,7 @@
 """Mod sources: community policy, mirrors, tier curation and renewal discovery."""
 import json, os, re, time
 from collections import Counter
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -13,11 +14,6 @@ def _typed(path, kind):
     if (data := read_json(path)).get("schema") != f"modops.{kind}.v1": raise ValueError(f"{kind}.json: wrong schema")
     return data
 def community_policy(path=COMMUNITY_SOURCES): return _typed(path, "community-sources")
-PLATFORM_KEYS = (("nexus", "nexus"), ("github", "github"), ("gitlab", "gitlab"), ("codeberg", "codeberg"), ("sourceforge", "sourceforge"), ("moddb", "moddb"), ("huggingface", "huggingface"), ("hf.co", "huggingface"),
-    ("forgecdn", "curseforge"), ("patreon", "patreon"), ("discord", "discord"), ("google", "google_drive"), ("afkmods", "afkmods"), ("loverslab", "loverslab"), ("reddit", "reddit"), ("9damao", "9dm"), ("9dmods", "9dm"),
-    ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"),
-    ("confrerie-des-traducteurs.fr", "confrerie"), ("elderscrollsportal.de", "elderscrollsportal"), ("scharesoft.de", "scharesoft"), ("tesall.", "tesall"),
-    ("gamer-mods.ru", "gamermods"), ("2game.info", "skyrim2game"), ("3dmgame.com", "3dm"))
 _NSFW_PATH = re.compile(r"/(?:18\+|nsfw|adult|ljubov_18|sexlab|ostim)(?:/|$)", re.I)
 def classify_community_url(url, closure=None, *, policy=None):
     """(auto_direct | nexus_api_or_click | community_click_card | refused, host, platform) per network-closure.json and allow_nsfw."""
@@ -113,7 +109,7 @@ def _idents(e):  # version-free keys: name with and without its acronym, repo sl
 _NON_MOD = re.compile(  # MO2 plugins, standalone tools, AI trainers and modder resources ship no Skyrim mod
     r"(?i)openshield|wireclaw|(?<![a-z0-9])(?:mo2|mod ?organizer(?: ?2)?)[ _-]?(?:plugin|extension|dependency)"
     r"|modorganizer-|cmake|hlslkit|\bworkflows\b|(?:skse|plugin)[ _-]template"
-    r"|\bxva(?:trainer|synth)\b|\bvoice ?(?:trainer|synth)\b|\bmodder'?s? ?resource\b"
+    r"|\bxvatrainer\b|\bxvasynth\b(?!\s+(?:voiced|cleanup|voice|pack|patch|lines?)\b)|\bvoice ?(?:trainer|synth)\b|\bmodder'?s? ?resource\b"
     r"|\b(?:outfit ?studio|xlodgen|sseedit|wrye ?bash|nifskope|creation ?kit|cathedral ?assets ?optimizer"
     r"|vramr|pgpatcher|parallaxgen|easynpc|synthesis|zedit|mator ?smash|bethini|champollion|caprica|pynifly|hkxcmd)\b")
 _SKSE_DLL = re.compile(r"(?i)(?:^|/)skse/plugins/[^/]+\.dll$")
@@ -257,31 +253,29 @@ _ED_TAIL = re.compile(
 _OPT_DEP_CLAUSE = re.compile(
     r"(?i)\((?:compatible\s+with|with\s+[^)]*\bsupport|plus\s+[^)]*\bpatch|for\s+vanilla\s+and\b)[^)]*\)"
     r"|\b(?:vanilla\s+and\s+|compatible\s+with\s+).*$")
-_OVERHAUL_DEPS = (
-    (re.compile(r"(?i)\b(?:legacy\s+of\s+the\s+dragonborn|lotd)\b"), re.compile(r"(?i)legacy\s+of\s+the\s+dragonborn")),
-    (re.compile(r"(?i)\bskytest\b"), re.compile(r"(?i)(?:edmond'?s\s+)?skytest(?:\s*[-:]?\s*realistic\s+animals(?:\s+and\s+predators)?)?")),
-    (re.compile(r"(?i)\bmen\s+of\s+winter\b"), re.compile(r"(?i)(?:the\s+)?men\s+of\s+winter")),
-    (re.compile(r"(?i)\bproject\s+ja-?kha'?jay\b"), re.compile(r"(?i)project\s+ja-?kha'?jay(?:\s*[-:]\s*khajiit\s+npc\s+diversity\s+overhaul)?")),
-    (re.compile(r"(?i)\b(?:beyond\s+skyrim\s*[-:]?\s*bruma|(?<!rigmor of )bruma)\b"), re.compile(r"(?i)beyond\s+skyrim\s*[-:]?\s*bruma")),
-    (re.compile(r"(?i)\bbijin\b(?!\s+skin\b)"), re.compile(r"(?i)bijin\s+(?:warmaidens|wives|npcs|all\s+in\s+one|aio)(?:\s+20\d\d)?")),
-    (re.compile(r"(?i)\brs\s+children\b"), re.compile(r"(?i)(?:realistic\s+)?rs\s+children(?:\s+overhaul)?")),
-    (re.compile(r"(?i)\b(?:relationship\s+dialogue\s+overhaul|(?<!remove default outfit - )rdo)\b"),
-     re.compile(r"(?i)relationship\s+dialogue\s+overhaul(?:\s*[-:]?\s*rdo)?")),
-    (re.compile(r"(?i)\bwyrmstooth\b"), re.compile(r"(?i)wyrmstooth")),
-    (re.compile(r"(?i)\bunslaad\b"), re.compile(r"(?i)unslaad")),
-    (re.compile(r"(?i)\bfalskaar\b"), re.compile(r"(?i)falskaar")),
-    (re.compile(r"(?i)\bbeyond\s+reach\b"), re.compile(r"(?i)beyond\s+reach")),
-    (re.compile(r"(?i)\bhelgen\s+reborn\b"), re.compile(r"(?i)helgen\s+reborn")),
-    (re.compile(r"(?i)\b(?:interesting\s+npcs|3dnpc)\b"), re.compile(r"(?i)interesting\s+npcs(?:\s+(?:se|sse|ae))?(?:\s*(?:\(?3dnpc\)?|[-:]\s*3dnpc))?")),
-    (re.compile(r"(?i)\b(?:complete\s+alchemy\s+and\s+cooking\s+overhaul|caco)\b"),
-     re.compile(r"(?i)complete\s+alchemy\s+and\s+cooking\s+overhaul(?:\s*\(?caco\)?)?")),
-    (re.compile(r"(?i)\bordinator\b"), re.compile(r"(?i)ordinator(?:\s*[-:]?\s*perks\s+of\s+skyrim)?")),
-    (re.compile(r"(?i)\brequiem\b"), re.compile(r"(?i)requiem(?:\s*[-:]?\s*the\s+roleplaying\s+overhaul)?")),
-    (re.compile(r"(?i)\bwico\b"), re.compile(r"(?i)wico(?:\s*[-:]?\s*windsong\s+immersive\s+(?:character|skyrim)\s+overhaul)?")),
-    (re.compile(r"(?i)\bjk'?s\s+skyrim\b"), re.compile(r"(?i)jk'?s\s+skyrim(?:\s*[-:]?\s*all\s+in\s+one)?")),
-    (re.compile(r"(?i)\b(?:enhanced\s+lights\s+and\s+fx|elfx)\b"), re.compile(r"(?i)(?:enhanced\s+lights\s+and\s+fx|elfx)")),
-    (re.compile(r"(?i)\b(?:realistic\s+water\s+two|rw2)\b"), re.compile(r"(?i)realistic\s+water\s+two(?:\s*\(?rw2\)?)?")),
-)
+def _union_rx(pats):
+    parts = [f"(?i:{p[4:]})" if p.startswith("(?i)") else f"(?:{p})" for p in pats]
+    return re.compile("|".join(parts)) if parts else None
+_BASE_SLOTS = _typed(RENEWAL_SLOTS_FILE, "renewal-slots")
+PLATFORM_KEYS = tuple(tuple(p) for p in _BASE_SLOTS.get("platform_keys", ()))
+_OVERHAUL_DEPS = tuple((re.compile(m), re.compile(b)) for m, b in _BASE_SLOTS.get("overhaul_deps", ()))
+_OVERHAUL_ANY = _union_rx([m for m, _ in _BASE_SLOTS.get("overhaul_deps", ())])
+_FREE_CC = frozenset(p.casefold() for p in _BASE_SLOTS.get("free_cc", ()))
+_PAID_CC_PACKS = tuple((re.compile(p), tuple(c.casefold() for c in cs)) for p, cs in _BASE_SLOTS.get("paid_cc_packs", ()))
+_PAID_CC_ANY = _union_rx([p for p, _ in _BASE_SLOTS.get("paid_cc_packs", ())])
+_CC_VANILLA_MULTI = re.compile(r"(?i)\b(?:blackreach|oblivion\s+gates?|there\s+is\s+no\s+umbra)\b")
+_CC_EXPLICIT_TAG = re.compile(r"(?i)\(\s*cc\s*\)")
+_CC_FREE_WORDS = re.compile(r"(?i)\b(?:fishing|saints|seducers|rare\s+curios|survival)\b")
+_CC_MENU_RM = re.compile(r"(?i)\b(?:no\s+(?:more\s+)?creation\s+club|(?:remove|hide|disable)\s+[^\n]{0,30}\bcreation\s+club)\b")
+_TRAPS = _BASE_SLOTS.get("curation_traps") or {}
+_BAD_DLL_IDS = frozenset(_TRAPS.get("bad_dll_modids", ()))
+_BAD_DLL_NAMES = frozenset(n.casefold() for n in _TRAPS.get("bad_dll_names", ()))
+_STACK_CONFLICTS = tuple((r["reason"], re.compile(r["cand"]), re.compile(r["active"])) for r in _TRAPS.get("stack_conflicts", ()))
+_STACK_ANY = _union_rx([r["cand"] for r in _TRAPS.get("stack_conflicts", ())])
+_MTD_ACT = re.compile(_TRAPS["music_non_mtd_active"]) if _TRAPS.get("music_non_mtd_active") else None
+_MTD_CAND = re.compile(_TRAPS["music_non_mtd_cand"]) if _TRAPS.get("music_non_mtd_cand") else None
+_CC_PLG_RX = re.compile(r"(?i)\bcc[a-z]{6}\d{3}-[a-z0-9_-]+\.es[ml]\b")
+_CC_DIR_RX = re.compile(r"(?i)(?:^|/)creationclub/([a-z]{6}\d{3})/")
 _OLD_ANIM_FW = re.compile(
     r"(?i)(?:^|\b)(?:fores new idles|fnis(?:\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|"
     r"dynamic animation replacer|attack\s*-\s*mco|adxp\s*\|\s*mco|modern combat overhaul|"
@@ -298,8 +292,20 @@ _TEX_NX_CATS = frozenset(("Models and Textures", "Landscape Changes", "Environme
 _WS_PATH = re.compile(r"(?i)(?:^|/)(?:(?:meshes|textures)/terrain/([^/]+)/|lodsettings/([^/.]+)\.lod$)")
 _VANILLA_WS = frozenset(("tamriel", "solstheim", "dlc2solstheimworld", "dlc01falmervalley", "dlc01soulcairn",
                          "dlc2apocryphaworld", "sovngarde", "blackreach", "skuldafnworld"))
-_PRE17_DLL = re.compile(r"(?i)(?:\b1\.5\.\d+\b|\b1\.6\.(?:353|640|659|1130)\b|\b1\.6\.1170\s+only\b|\bpre[- ]?1\.7\b)")
-_OK17_DLL = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+|\bcommonlibsse[- ]?ng\b|\bng\b|\b1\.6\.\d+\s*(?:and|or)\s*(?:above|newer|higher))")
+_PRE17_DLL = re.compile(
+    r"(?i)(?:(?<![\d.v])1\.5\.(?:39|53|62|73|80|97)(?!\d)|(?<![\d.v])1\.6\.(?:353|640|659|1130)(?!\d)"
+    r"|\b(?:for\s+(?:skyrim\s+)?)?1\.6\.1170(?:\s+only)?\b(?!\+)|\b1170\b(?!\+)|\bpre[- ]?1\.7\b)")
+_OK17_DLL = re.compile(
+    r"(?i)(?:(?<![\d.])1\.7\.(?:99|1\d\d)\+?|\b1\.6\.\d+\+|\bcommonlibsse[- ]?ng\b|\bng\b"
+    r"|\b1\.6\.\d+\s*(?:onward|(?:and|or)\s+(?:above|newer|higher|later|up)))")
+_REQ_RX = re.compile(r"(?i)\brequires?\s+([^.;!\n]{3,80})")
+_LEGACY_SUMM_RX = re.compile(r"(?i)\b(?:requires?\s+(?:fnis|dar|mco|skysa|dmco|nemesis)\b|fnis\s+only|dar\s+only|mco\s+only)")
+_DASH_SPLIT = re.compile(r"\s*-\s+")
+_COMPAT_RX = re.compile(r"(?i)\bcompat(?:ibility)?\b")
+_VR_TOK = re.compile(r"(?i)\bvr\b")
+_SE_AE_TOK = re.compile(r"(?i)\b(?:se|sse|ae|ng|1\.6|1\.7)\b")
+_MODDER_RES_RX = re.compile(r"(?i)\bmodder'?s? resources?\b")
+_VIS_DOWN_ANY = _union_rx([_VISUAL_DOWNGRADE.pattern, *([_TRAPS["visual_downgrade_extra"]] if _TRAPS.get("visual_downgrade_extra") else ())])
 _BASE_AIO_RX = re.compile(r"(?i)(?:\bsmim\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\s*-\s*landscapes\s*-\s*aio)")
 _FW_RULES = (
     (r"(?i)\boar\b|open animation replacer|openanimationreplacer/", r"^open animation replacer\b"),
@@ -350,68 +356,107 @@ def _pick_main(files, texture_tier=None, mod_name=""):
     if prim_ok and len(prim_ok) < len(ok): norm = [f for f in norm if f not in ok or f in prim_ok]
     if (ch := add.choose_file(norm)[0]): return ch
     return max(ok or mains, key=lambda f: (prim(f), f["fileId"]), default=None)
-def _match_patch_bases(name, existing):
+@lru_cache(maxsize=4096)
+def _patch_base_info(en):
+    import modops_size as size
+    if not en or _PATCH_TITLE.search(en): return None
+    base = _VER.sub("", en).strip()
+    head = _DASH_SPLIT.split(base, maxsplit=1)[0].strip() if "-" in base else ""
+    if not (" " in head and len(head) >= 8 and len(size._stems(head) - size._GENERIC) >= 1): head = ""
+    sb = size.subject(base)
+    return base.casefold() if len(base) >= 5 else "", head.casefold(), sb if len(sb) >= 2 else None
+def _active_tuple(existing):
+    return tuple(str(e.get("name") or "") for e in existing
+                 if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+@lru_cache(maxsize=32)
+def _patch_base_rows(names):
+    rows = []
+    for en in names:
+        if en and (info := _patch_base_info(en)) is not None:
+            rows.append((en, en.casefold(), *info))
+    return tuple(rows)
+@lru_cache(maxsize=256)
+def _overhaul_present(names, idx):
+    brx = _OVERHAUL_DEPS[idx][1]
+    return any(brx.fullmatch(_clean_base(n)) for n in names)
+@lru_cache(maxsize=32)
+def _has_nordic_ui(names): return any(_NORDIC_UI_BASE.search(n) for n in names)
+def _match_patch_bases(name, existing, *, first_only=False):
     import modops_size as size
     low_nm, subj = str(name or "").casefold(), size.subject(name)
     out = []
-    for e in existing:
-        if not isinstance(e, dict) or not e.get("enabled", True) or e.get("profile_disabled"): continue
-        en = str(e.get("name") or "")
-        if not en or en.casefold() == low_nm or _PATCH_TITLE.search(en): continue
-        base = _VER.sub("", en).strip()
-        if len(base) >= 5 and base.casefold() in low_nm:
+    for en, en_cf, base_cf, head_cf, sb in _patch_base_rows(_active_tuple(existing)):
+        if en_cf == low_nm: continue
+        if (base_cf and base_cf in low_nm) or (head_cf and head_cf in low_nm
+                and re.search(rf"(?i)(?<![a-z0-9]){re.escape(head_cf)}(?![a-z0-9])", low_nm)) or (subj and sb and sb <= subj):
             out.append(en)
-            continue
-        if "-" in base:
-            head = re.split(r"\s*-\s+", base, maxsplit=1)[0].strip()
-            if (" " in head and len(head) >= 8 and head.casefold() in low_nm
-                    and len(size._stems(head) - size._GENERIC) >= 1
-                    and re.search(rf"(?i)(?<![a-z0-9]){re.escape(head)}(?![a-z0-9])", low_nm)):
-                out.append(en)
-                continue
-        if subj and len(size.subject(base)) >= 2 and size.subject(base) <= subj: out.append(en)
+            if first_only: return out
     return list(dict.fromkeys(out))
+@lru_cache(maxsize=4096)
 def _clean_base(name): return _ED_TAIL.sub("", _VER.sub("", str(name or "")).strip()).strip(" -_:")
-def _overhaul_dep_state(nm, existing, fn=""):
-    if not any(mrx.search(nm) for mrx, _ in _OVERHAUL_DEPS): return None
-    stripped = re.sub(r"\s+", " ", _OPT_DEP_CLAUSE.sub(" ", nm)).strip()
-    hits, cn = [], None
-    for mrx, brx in _OVERHAUL_DEPS:
-        m = mrx.search(stripped)
-        if not m or re.match(r"(?i)\s+friendly\b", stripped[m.end():]): continue
+def _overhaul_dep_state(nm, existing, fn="", summ=""):
+    nm_low = nm.casefold()
+    stripped = " ".join(_OPT_DEP_CLAUSE.sub(" ", nm).split()) if ("(" in nm or "compatible" in nm_low or "vanilla" in nm_low) else nm
+    req_s = " ".join(_REQ_RX.findall(summ)) if summ and "requir" in summ.casefold() else ""
+    probe = f"{stripped} {fn} {req_s}".strip() if (fn or req_s) else stripped
+    if not _OVERHAUL_ANY or not _OVERHAUL_ANY.search(probe): return None
+    hits, cn, act = [], None, None
+    for idx, (mrx, brx) in enumerate(_OVERHAUL_DEPS):
+        m = mrx.search(probe)
+        if not m or re.match(r"(?i)\s+friendly\b", probe[m.end():]): continue
         if fn and re.search(r"(?i)\bvanilla\b", fn) and not mrx.search(fn): continue
         if cn is None: cn = _clean_base(nm)
         if brx.fullmatch(cn): continue
-        ok = any(brx.fullmatch(_clean_base(e.get("name"))) for e in existing
-                 if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
-        hits.append((mrx, ok))
+        if act is None: act = _active_tuple(existing)
+        hits.append((mrx, _overhaul_present(act, idx)))
     if not hits: return None
     if fn and any(ok and mrx.search(fn) for mrx, ok in hits):
         hits = [(mrx, ok) for mrx, ok in hits if ok or mrx.search(fn)]
     return "MISSING" if any(not ok for _, ok in hits) else "PRESENT"
+def _cc_orphan(cand, nm, fn, file_paths, have_cc):
+    for gf in cand.get("game_files") or ():
+        if (g := str(gf).casefold()).startswith("cc") and g not in have_cc: return True
+    if file_paths:
+        joined = " ".join(file_paths)
+        for code in _CC_DIR_RX.findall(joined):
+            if not any(p.startswith(f"cc{code.casefold()}-") for p in have_cc): return True
+        for m in _CC_PLG_RX.findall(f"{nm} {fn} {joined}"):
+            if m.casefold() not in have_cc: return True
+    elif "cc" in f"{nm} {fn}".casefold():
+        for m in _CC_PLG_RX.findall(f"{nm} {fn}"):
+            if m.casefold() not in have_cc: return True
+    fn_cc = (" - ".join(s for s in _DASH_SPLIT.split(fn) if not _COMPAT_RX.search(s))
+             if fn and "compat" in fn.casefold() else fn)
+    hay = f"{nm} {fn_cc}".strip() if fn_cc else nm
+    if _PAID_CC_ANY and _PAID_CC_ANY.search(hay):
+        if not (_CC_VANILLA_MULTI.search(nm) and not _CC_EXPLICIT_TAG.search(nm)):
+            if any(prx.search(hay) and not any(c in have_cc for c in req_ccs) for prx, req_ccs in _PAID_CC_PACKS):
+                return True
+    if have_cc <= _FREE_CC and "creation club" in hay.casefold() and not _CC_FREE_WORDS.search(hay) and not _CC_MENU_RM.search(hay):
+        if not (_CC_VANILLA_MULTI.search(nm) and not _CC_EXPLICIT_TAG.search(nm)):
+            return True
+    return False
 def _ui_conflicts_nordic(nm, fn, existing, cat="", nxcat=""):
     if cat.startswith("10 ") or nxcat == "Audio": return False
     if not _UI_CONFLICT_RX.search(nm) or re.search(r"(?i)\bnordic[\s-]*ui\b", f"{nm} {fn}"): return False
-    return any(_NORDIC_UI_BASE.search(str(e.get("name") or "")) for e in existing
-               if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+    return _has_nordic_ui(_active_tuple(existing))
 def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
     nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
     summ = str(cand.get("summary") or cand.get("description") or cand.get("why") or "")
-    paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/")
-             for p in (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))]
-    both = f"{nm} {fn}"
+    raw_p = (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))
+    paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in raw_p] if raw_p else ()
+    both = f"{nm} {fn}" if fn else nm
     if fn and _MCO_TOK.search(fn) and not (_BFCO_RX.search(fn) or _OAR_TOK.search(fn) or _NEG_FNIS.search(fn)):
-        if any(_BFCO_RX.search(str(e.get("name") or "")) for e in existing
-               if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")):
-            return True
-    if _BFCO_RX.search(both) or any(_BFCO_RX.search(p) for p in paths): return False
-    if any(_OLD_ANIM_PATH.search(p) for p in paths): return True
+        if any(_BFCO_RX.search(n) for n in _active_tuple(existing)): return True
+    if _BFCO_RX.search(both) or (paths and any(_BFCO_RX.search(p) for p in paths)): return False
+    if paths and any(_OLD_ANIM_PATH.search(p) for p in paths): return True
     if _OLD_ANIM_FW.search(nm) and not _NEG_FNIS.search(nm): return True
     if _OLD_ANIM_MOVESET.search(both) and not _NEG_FNIS.search(both): return True
-    modern = has_modern_anim_stack if has_modern_anim_stack is not None else any(
-        _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if isinstance(e, dict) and e.get("enabled", True))
-    if modern and re.search(r"(?i)\b(?:requires?\s+(?:fnis|dar|mco|skysa|dmco|nemesis)\b|fnis\s+only|dar\s+only|mco\s+only)", summ):
-        if not _BFCO_RX.search(summ) and not _NEG_FNIS.search(summ): return True
+    if summ and ("requir" in (sl := summ.casefold()) or "only" in sl):
+        if _LEGACY_SUMM_RX.search(summ) and not _BFCO_RX.search(summ) and not _NEG_FNIS.search(summ):
+            modern = has_modern_anim_stack if has_modern_anim_stack is not None else any(
+                _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if isinstance(e, dict) and e.get("enabled", True))
+            if modern: return True
     return False
 def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
     """Detect installed quest/worldspace/overhaul mods that conflict with cand via renewal-slots.json."""
@@ -438,45 +483,84 @@ def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
             eplugs = {str(p).casefold() for p in (e.get("plugins") or ())}
             if e.get("modid") in sids or (eplugs & splugs) or re.search(rx, en, re.I): hits.append(en)
     return list(dict.fromkeys(hits))
-def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None, has_modern_anim_stack=None):
-    """Strict anti-filler gate: rejects orphan patches, non-mods, 1.5/1.6 DLLs, legacy animations, and PBR-shadowed packs."""
+def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None, has_modern_anim_stack=None,
+                             game_data_plugins=None, installed_cc=None):
+    """Strict anti-filler gate: rejects orphan patches, CC orphans, non-mods, 1.5/1.6 DLLs, legacy animations, and PBR-shadowed packs."""
     import modops_size as size
     nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
     summ, nxcat = str(cand.get("summary") or cand.get("why") or ""), str(cand.get("nexus_category") or "")
     cat = str(cand.get("category") or "")
-    if nxcat == "Modders Resources" or re.search(r"(?i)\bmodder'?s? resources?\b", nm): return "MODDERS_RESOURCE"
-    if _NON_MOD.search(nm) or (fn and _NON_MOD.search(fn)): return "NON_MOD"
+    if nxcat == "Modders Resources" or ("modder" in nm.casefold() and _MODDER_RES_RX.search(nm)): return "MODDERS_RESOURCE"
+    if _NON_MOD.search(f"{nm}\n{fn}" if fn and fn != nm else nm): return "NON_MOD"
     if _FILLER_RX.search(nm): return "FILLER_NOISE"
-    has_dll = bool(cand.get("dlls")) or any(_SKSE_DLL.search(str(p)) for p in (cand.get("dll_paths") or ()))
+    dll_paths = [str(p) for p in (cand.get("dll_paths") or ())]
+    has_dll = bool(cand.get("dlls")) or any(_SKSE_DLL.search(p) or p.lower().endswith(".dll") for p in dll_paths)
     if has_dll:
-        txt = f"{nm} {fn} {cand.get('file_version') or ''} {summ}"
-        if _bad_rt(txt, fn) or (_PRE17_DLL.search(txt) and not _OK17_DLL.search(txt)): return "INCOMPATIBLE_DLL_RUNTIME"
+        fv = str(cand.get("file_version") or "")
+        txt = f"{nm} {fn} {summ} {' '.join(dll_paths)}"
+        vr_only = bool(fn and _VR_TOK.search(fn) and not _SE_AE_TOK.search(fn))
+        bad_dll = (cand.get("modid") in _BAD_DLL_IDS or any(Path(p).name.casefold() in _BAD_DLL_NAMES for p in dll_paths)
+                   or bool(re.search(r"(?i)\bsevr\b", f"{txt} {fv}")) or vr_only)
+        if _bad_rt(f"{txt} {fv}", fn) or vr_only or ((_PRE17_DLL.search(txt) or bad_dll) and not _OK17_DLL.search(f"{txt} {fv}")):
+            return "INCOMPATIBLE_DLL_RUNTIME"
     if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
-    if _overhaul_dep_state(nm, existing, fn) == "MISSING": return "ORPHAN_PATCH"
-    if _PATCH_TITLE.search(nm) and not cand.get("patch_for") and not _match_patch_bases(nm, existing): return "ORPHAN_PATCH"
-    pbr_on = has_pbr_stack if has_pbr_stack is not None else any(
-        _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing
-        if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
-    if (texture_tier == "4K" or pbr_on) and _VISUAL_DOWNGRADE.search(f"{nm} {fn}") and not _VIS_UPGRADE_CTX.search(nm):
+    file_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (cand.get("file_paths") or ())]
+    cc_src = game_data_plugins if game_data_plugins is not None else installed_cc
+    have_cc = {str(p).casefold() for p in cc_src} if cc_src is not None else _FREE_CC
+    if _cc_orphan(cand, nm, fn, file_paths, have_cc): return "ORPHAN_CC_CONTENT"
+    if _overhaul_dep_state(nm, existing, fn, summ) == "MISSING": return "ORPHAN_PATCH"
+    _act, _pbr = None, has_pbr_stack
+    def _active_names():
+        nonlocal _act
+        if _act is None:
+            _act = [str(e.get("name") or "") for e in existing
+                    if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
+        return _act
+    def _pbr_on():
+        nonlocal _pbr
+        if _pbr is None:
+            _pbr = any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing
+                       if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+        return _pbr
+    if _PATCH_TITLE.search(nm) and not cand.get("patch_for"):
+        reqs = [str(r).casefold() for r in (cand.get("requires") or ()) if str(r).strip()]
+        if not (reqs and all(r in {n.casefold() for n in _active_names()} for r in reqs)) and not _match_patch_bases(nm, existing, first_only=True):
+            return "ORPHAN_PATCH"
+    if (_VIS_DOWN_ANY and _VIS_DOWN_ANY.search(f"{nm} {fn}" if fn else nm)
+            and not _VIS_UPGRADE_CTX.search(nm) and (texture_tier == "4K" or _pbr_on())):
         return "VISUAL_DOWNGRADE"
     if _ui_conflicts_nordic(nm, fn, existing, cat, nxcat): return "UI_CONFLICT"
+    if _STACK_ANY and _STACK_ANY.search(nm) and not _PATCH_TITLE.search(nm):
+        an = _active_names()
+        for rsn, crx, arx in _STACK_CONFLICTS:
+            if crx.search(nm) and not arx.search(nm) and any(arx.search(en) for en in an):
+                return rsn
+    if _MTD_ACT and _MTD_CAND and _MTD_CAND.search(nm) and not _PATCH_TITLE.search(nm) and any(_MTD_ACT.search(en) for en in _active_names()):
+        if not re.search(r"(?i)(?:music\s*type\s*distributor|\bmtd\b)", f"{nm} {fn} {summ} {' '.join(file_paths)}"):
+            cand_plgs = {Path(str(p)).name.casefold() for p in (*(cand.get("plugins") or ()), *file_paths)
+                         if str(p).casefold().endswith((".esp", ".esl"))}
+            mtd_plgs = {str(p).casefold() for e in existing if isinstance(e, dict) and e.get("enabled", True)
+                        and not e.get("profile_disabled") and _MTD_ACT.search(str(e.get("name") or ""))
+                        for p in (e.get("plugins") or ())}
+            if cand_plgs and not (cand_plgs <= mtd_plgs):
+                return "STACK_CONFLICT"
     is_tex = (cat == "3 Textures: landscape, architecture, clutter"
               or (nxcat in _TEX_NX_CATS and not cat.startswith(("6 ", "7 ", "8 ", "9 ", "10 ", "11 "))))
-    if pbr_on and not _PBR_RX.search(f"{nm} {fn} {nxcat} {summ}"):
-        if _OLD_TEX_AIO.search(nm): return "SHADOWED_BY_PBR"
-        if is_tex:
-            low_hit = bool(_LOW_RES_TEX_RX.search(f"{nm} {fn}"))
-            arch_hit = bool(_ARCH_TEX_RX.search(nm) and _TEX_OVERHAUL_RX.search(f"{nm} {fn}") and not _ARCH_PROP_EXCL.search(nm))
-            if arch_hit and has_pbr_stack is True: return "SHADOWED_BY_PBR"
-            if low_hit or arch_hit:
-                ns = size.subject(nm)
-                pbr_rows = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
-                            and _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")]
-                if low_hit and any(size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
-                    return "SHADOWED_BY_PBR"
-                if arch_hit and any(_BASE_AIO_RX.search(str(e.get("name") or "")) or size.same_subject(e["name"], nm, summ)
-                                    or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
-                    return "SHADOWED_BY_PBR"
+    old_aio = bool(_OLD_TEX_AIO.search(nm))
+    if old_aio or is_tex:
+        nm_fn = f"{nm} {fn}" if fn else nm
+        low_hit = is_tex and bool(_LOW_RES_TEX_RX.search(nm_fn))
+        arch_hit = is_tex and bool(_ARCH_TEX_RX.search(nm) and _TEX_OVERHAUL_RX.search(nm_fn) and not _ARCH_PROP_EXCL.search(nm))
+        if (old_aio or low_hit or arch_hit) and not _PBR_RX.search(f"{nm_fn} {nxcat} {summ}") and _pbr_on():
+            if old_aio or (arch_hit and has_pbr_stack is True): return "SHADOWED_BY_PBR"
+            ns = size.subject(nm)
+            pbr_rows = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
+                        and _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")]
+            if low_hit and any(size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
+                return "SHADOWED_BY_PBR"
+            if arch_hit and any(_BASE_AIO_RX.search(str(e.get("name") or "")) or size.same_subject(e["name"], nm, summ)
+                                or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
+                return "SHADOWED_BY_PBR"
     return None
 def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, cfg=None):
     """High-signal curation priority: boosts 1.7.104, True PBR/4K, ESL/SPID/OAR/BFCO, and thin/missing subcategories."""
@@ -754,6 +838,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         cache["texture_tier"] = texture_tier
     bal = size.audit_taxonomy_balance(existing, cfg)
     has_pbr = any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing if e.get("enabled", True))
+    gplugs = modops.implicit_game_plugins(ctx) if getattr(ctx, "game", None) and (Path(ctx.game) / "Skyrim.ccc").is_file() else None
     cat3 = "3 Textures: landscape, architecture, clutter"
     cat3_cap = float(((cfg.get("category_quotas") or {}).get(cat3) or {}).get("max_share", 0.22))
     def eligible(mid, r):
@@ -761,7 +846,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         txt, spaced = f"{name} {r['summary']}", f"{_spaced(name)} {r['summary']}"
         if mid in used_ids or r.get("rejected_reason") or blocked({"modid": mid, "name": name}) or _bad_rt(txt): return False
         if _STALE.search(name) or _NON_MOD.search(name) or not taken.isdisjoint(_idents({"name": name})): return False
-        if screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr): return False
+        if screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs): return False
         if any(p.search(t) for p in excl_pats for t in {txt, spaced}): return False
         return not add._exclusive(catalogue, rules, mid, name=name, category=r["nexus_category"])[1]
     dl_idx = _dl_index(ctx)  # on-disk archives need no click
@@ -833,7 +918,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
                 skse_dlls = [d for d in man["dlls"] if _SKSE_DLL.search(d)]
                 r.update(has_contents=True, plugins=man["plugins"], dlls=bool(skse_dlls))
-                if (qbad := screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr)): r["rejected_reason"] = qbad
+                if (qbad := screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs)):
+                    r["rejected_reason"] = qbad
                 elif not (man["plugins"] or r["dlls"] or fid in useful):
                     r["rejected_reason"] = "ADDS_NOTHING"
     except modops.ModopsError as exc:

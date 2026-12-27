@@ -19,7 +19,7 @@ def _repo_digest(path): return modops.sha256(path)
 def repo_digest(path): return (_repo_digest if modops.ROOT in Path(path).parents else modops.sha256)(Path(path))  # the toolkit does not change while a test runs
 _code_files = functools.cache(rules.code_files)
 def plugin(kind, text, masters=()): return plugin_bytes([group(kind, record(kind, 0x800, [sub("EDID", z(text))]))], masters=list(masters))
-class GoFlow(FakeMO2, unittest.TestCase):
+class _GoFlowMix(FakeMO2):
     def setUp(self):
         super().setUp()
         self.args.no_world_qa = False
@@ -82,6 +82,16 @@ class GoFlow(FakeMO2, unittest.TestCase):
         return code, self.events, out.getvalue()
     ran = lambda self, events: {e for e in events if e in TOOLS}
     def seal(self): return json.loads((self.ctx.profile_dir / fastpath.RECEIPT).read_text(encoding="utf-8"))
+    @contextlib.contextmanager
+    def spied(self, calls):
+        """Notes the first call of every step in WIRED; enters after the stubs of go(), so it wraps those too."""
+        with contextlib.ExitStack() as s:
+            for name in WIRED:
+                owner, _, attr = name.rpartition(".")
+                fn = getattr(owner := __import__(owner) if owner else modops, attr)
+                s.enter_context(mock.patch.object(owner, attr, lambda *a, _fn=fn, _name=name, **k: (_name in calls or calls.append(_name), _fn(*a, **k))[1]))
+            yield
+class GoFlow(_GoFlowMix, unittest.TestCase):
     def test_first_install_runs_every_step_once_in_order_then_an_unchanged_one_starts_nothing(self):
         code, events, out = self.go()
         self.assertEqual((0, list(ORDER)), (code, [e for e in events if e in ORDER]), out[-3000:])
@@ -99,15 +109,6 @@ class GoFlow(FakeMO2, unittest.TestCase):
         self.assertEqual((0, []), self.go()[:2])
         self.gate_ready = False  # say a test save is left: the go repairs it with a run
         self.assertIn("GAME", self.go()[1])
-    @contextlib.contextmanager
-    def spied(self, calls):
-        """Notes the first call of every step in WIRED; enters after the stubs of go(), so it wraps those too."""
-        with contextlib.ExitStack() as s:
-            for name in WIRED:
-                owner, _, attr = name.rpartition(".")
-                fn = getattr(owner := __import__(owner) if owner else modops, attr)
-                s.enter_context(mock.patch.object(owner, attr, lambda *a, _fn=fn, _name=name, **k: (_name in calls or calls.append(_name), _fn(*a, **k))[1]))
-            yield
     def test_no_step_of_a_first_go_can_be_switched_off(self):
         calls, lod = [], self.tool("dyndolod", lambda ran: {"status": "CURRENT"})
         def fresh(ctx, *a, **k):  # new LOD: the patch follows it once more

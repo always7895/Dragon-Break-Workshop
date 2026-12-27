@@ -263,14 +263,16 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         for lbl in ("Mod zh-TW", "Mod Taiwan Localization", "Mod - CHT"):
             self.assertIsNotNone(ms.TRANSLATION.search(lbl), lbl)
 
-        # Partial FaceGen pack (has head for NPC A, but tint-only for NPC B) stays below whole-face pack for NPC B
+        # Pure tint-only FaceGen pack stays below whole-face pack; whole-head pack is not inverted
         put(self.mo2 / "mods/WholeB/meshes/actors/character/facegendata/facegeom/skyrim.esm/00000002.nif", b"meshB")
         put(self.mo2 / "mods/WholeB/textures/actors/character/facegendata/facetint/skyrim.esm/00000002.dds", b"tintB")
         put(self.mo2 / "mods/PartialPack/meshes/actors/character/facegendata/facegeom/skyrim.esm/00000001.nif", b"meshA")
         put(self.mo2 / "mods/PartialPack/textures/actors/character/facegendata/facetint/skyrim.esm/00000001.dds", b"tintA")
         put(self.mo2 / "mods/PartialPack/textures/actors/character/facegendata/facetint/skyrim.esm/00000002.dds", b"oldTintB")
-        edges = ms.patch_edges(self.mo2, ["WholeB", "PartialPack"])
-        self.assertIn("PartialPack", edges.get("WholeB", ()))
+        put(self.mo2 / "mods/TintOnlyB/textures/actors/character/facegendata/facetint/skyrim.esm/00000002.dds", b"oldTintB")
+        edges = ms.patch_edges(self.mo2, ["WholeB", "PartialPack", "TintOnlyB"])
+        self.assertIn("TintOnlyB", edges.get("WholeB", ()))
+        self.assertNotIn("PartialPack", edges.get("WholeB", ()))
 
         # repair_lowest_priority puts SOURCES strictly below REPAIR_MOD (case-insensitive)
         out = ms.repair_lowest_priority([ms.SOURCES.lower(), ms.REPAIR_MOD.lower(), "Alpha", "Beta"])

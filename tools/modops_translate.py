@@ -1619,9 +1619,20 @@ def load_dictionary(path):
     if not path.is_file(): return {}
     stamp = (str(path.resolve()), (st := path.stat()).st_mtime_ns, st.st_size)
     if (cached := _DICTIONARY_CACHE.get(stamp[0])) is None or cached[0] != stamp:
-        data = read_json(path)
-        entries = data.get("entries") if isinstance(data, dict) else None
-        if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in entries.items()): raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
+        mkey = (1, sys.version_info[:2], *stamp[1:])
+        entries, mp = None, (path.with_suffix(".marshal") if st.st_size >= 1 << 20 and path.name == "modops-translate-dictionary.json" else None)
+        if mp is not None and mp.is_file():
+            with suppress(OSError, ValueError, TypeError, EOFError):
+                if (isinstance(raw := marshal.loads(mp.read_bytes()), tuple) and len(raw) == 2 and raw[0] == mkey
+                        and isinstance(raw[1], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in raw[1].items())):
+                    entries = raw[1]
+        if entries is None:
+            data = read_json(path)
+            entries = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in entries.items()):
+                raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
+            if mp is not None:
+                with suppress(OSError, ValueError, TypeError): atomic_replace_bytes(mp, marshal.dumps((mkey, entries), 4), make_parents=True)
         cached = _DICTIONARY_CACHE[stamp[0]] = (stamp, entries)
     return _CachedDict(cached[1], stamp)
 _USABLE_FILL_CACHE: dict[tuple, tuple[dict[str, str], list[dict[str, str]]]] = {}
@@ -3034,7 +3045,7 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
     supplies = lambda m: m in owners or any(any((root / m).glob(g)) for g in ("*.bsa", "Interface/fontconfig*.txt", "SKSE/Plugins/SkyPatcher"))
     return {"language": "english", "enabled_low_first": [m for m in sc.enabled if supplies(m)], "active_plugins": sorted(set(active_plugins(ctx.profile_dir))), "load_order": list(getattr(sc, "load_order", ())), "runtime": sc.runtime,
             "files": {str(p): (hash_file(p) if p.is_file() else None) for p in sorted(paths)},
-            "resources": {rel: [{"mod": m, "source": str(s), "sha256": sha256_bytes(s.read_bytes())} for m, s in ch] for rel, ch in sorted(sc.providers.items())},
+            "resources": {rel: [{"mod": m, "source": str(s), "sha256": hash_file(s) if isinstance(s, Path) else sha256_bytes(s.read_bytes())} for m, s in ch] for rel, ch in sorted(sc.providers.items())},
             "excluded_texts": sorted(set(excluded_texts))}
 @owner_terms.one_stat_per_run()
 def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):

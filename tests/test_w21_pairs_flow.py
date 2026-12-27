@@ -9,12 +9,11 @@ import modops_autodebug as autodebug, modops_fastpath as fastpath, modops_hostlo
 import test_smoke_tune as smoke, test_w20_go as w20
 FOREIGN = ("Größe".encode("cp1252") + b" ", "設定".encode("cp950"), b"\x81\xff")
 mixed = lambda rng, s: "".join(rng.choice((c.upper(), c.lower())) for c in s)
-harness = lambda cls: type(cls.__name__ + "Harness", (cls,), {n: None for n in dir(cls) if n.startswith("test_")})  # its tools without its tests
 def spelled(rng, path):
     """The same file with other capitals in its name."""
     path.rename(tmp := path.with_name("tmp.x")), tmp.rename(new := path.with_name(mixed(rng, path.name)))
     return new
-class Flow(harness(w20.GoFlow)):
+class Flow(w20._GoFlowMix, unittest.TestCase):
     def fresh(self):
         self.receipts.clear()
         for n in (fastpath.RECEIPT, modops.FIRST_START): (self.ctx.profile_dir / n).unlink(missing_ok=True)
@@ -148,7 +147,7 @@ class Inputs(FakeMO2, unittest.TestCase):
             log = lambda line: end.join(("Started", line, "Done", ""))  # noqa: B023
             self.assertIsNone(re.search(rule(tool), log(note), re.M), tool)
             for fault in faults: self.assertRegex(log(fault), re.compile(rule(tool), re.M), tool)
-class Settings(harness(smoke.TuneSmoke)):
+class Settings(smoke._TuneSmokeMix, unittest.TestCase):
     TRP, NET = ("framegeneration", "vsync"), ("bethesda.net", "benableplatform")
     def values(self, path): return stability._tune_values(stability._tune_text(path)[0])
     def tune(self, hardware, **kw): return stability.tune(self.ctx, hardware=hardware, snapshot_fn=lambda changed: self.base / "snap", **kw)

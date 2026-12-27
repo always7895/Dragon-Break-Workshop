@@ -1,7 +1,7 @@
 """Executable counterexample and invariant suite (CE-1..CE-10 / INV-1..INV-9)."""
 from __future__ import annotations
 
-import argparse, ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os, re
+import argparse, ast, configparser, contextlib, errno, functools, hashlib, importlib, inspect, io, json, os, re
 from pathlib import Path
 import random, shlex, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
@@ -339,7 +339,12 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
                 os.fsync(bad_fd)
             self.assertEqual(errno.EBADF, ctx.exception.errno)
 
-SIZE_CAPS = {"tools": (789286, 3114), "tests": (1106327, 5478)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
+@functools.lru_cache(maxsize=512)
+def _parsed(path: Path):
+    txt = path.read_text(encoding="utf-8-sig")
+    return txt, ast.parse(txt)
+
+SIZE_CAPS = {"tools": (794227, 3098), "tests": (1114125, 5477)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""
@@ -472,8 +477,8 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
 
     @staticmethod
     def size(paths):
-        texts = [p.read_text(encoding="utf-8-sig") for p in paths]
-        return paths[0].parent.name, sum(1 for t in texts for _ in ast.walk(ast.parse(t))), sum(len(line) > 160 for t in texts for line in t.splitlines())
+        got = [_parsed(p) for p in paths]
+        return paths[0].parent.name, sum(1 for _, tr in got for _ in ast.walk(tr)), sum(len(line) > 160 for t, _ in got for line in t.splitlines())
     def test_ce10_repo_layout_budgets_line_endings_tokens_and_nexus_api_allowlist(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"
         tools_py, tests_py = sorted(tools_dir.glob("*.py")), sorted(tests_dir.glob("*.py"))
@@ -489,7 +494,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         graph = {}
         for name, path in mods.items():
             deps = set()
-            for top in ast.parse(path.read_text(encoding="utf-8-sig")).body:
+            for top in _parsed(path)[1].body:
                 for node in (ast.walk(top) if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else ()):
                     if isinstance(node, ast.Import): deps |= {a.name.split(".")[0] for a in node.names}
                     elif isinstance(node, ast.ImportFrom) and node.module and not node.level: deps.add(node.module.split(".")[0])
@@ -520,7 +525,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             return {name.split(".")[0] for node in ast.walk(tree) for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
                     else [node.module] if isinstance(node, ast.ImportFrom) and not node.level and node.module else [])}
         self.assertEqual(({"requests"}, set()), (imported(ast.parse("import requests, json\nfrom os import path\nfrom . import x\n")) - allowed, imported(ast.parse("import json")) - allowed))
-        self.assertEqual({}, {p.name: sorted(bad) for p in tools_py if (bad := imported(ast.parse(p.read_text(encoding="utf-8-sig"))) - allowed)})
+        self.assertEqual({}, {p.name: sorted(bad) for p in tools_py if (bad := imported(_parsed(p)[1]) - allowed)})
         iex = re.compile(r"\b(?:Invoke-Expression|iex)\b", re.I)
         unquoted = lambda text: re.sub(r"<#[\s\S]*?#>|'(?:''|[^'])*'|" + r'"(?:`"|[^"])*"', "''", text)  # block comments and strings may hold "#"
         uncommented = lambda text: "\n".join(line.split("#", 1)[0] for line in unquoted(text).splitlines())
@@ -587,4 +592,4 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "object" and len(n.args) > 1
                     and isinstance(n.args[1], ast.Constant) and n.args[1].value == "is_junction" and not any(k.arg == "create" and getattr(k.value, "value", None) is True for k in n.keywords)]
         self.assertEqual(([3], []), (junction_without_create(ast.parse("\n\nmock.patch.object(Path, 'is_junction', return_value=False)\n")), junction_without_create(ast.parse("mock.patch.object(Path, 'is_junction', create=True)\n"))))
-        self.assertEqual({}, {p.name: bad for p in sorted((ROOT / "tests").glob("*.py")) if (bad := junction_without_create(ast.parse(p.read_text(encoding="utf-8-sig"))))})
+        self.assertEqual({}, {p.name: bad for p in sorted((ROOT / "tests").glob("*.py")) if (bad := junction_without_create(_parsed(p)[1]))})

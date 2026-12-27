@@ -1,200 +1,887 @@
 {
   "schema": "modops.renewal-slots.v1",
-  "policy": {"quality_first": true, "min_fps_floor": 30, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
-    "staleness_months": 18, "hardware_ceiling_maximize": true, "auto_replace_stale_same_category": true},
+  "policy": {
+    "quality_first": true,
+    "min_fps_floor": 30,
+    "prefer_resolution_order": [
+      "8K",
+      "4K",
+      "PBR",
+      "2K",
+      "1K"
+    ],
+    "require_runtime_compat": "1.7.104",
+    "staleness_months": 18,
+    "hardware_ceiling_maximize": true,
+    "auto_replace_stale_same_category": true
+  },
   "category_quotas": {
-    "1 Fixes, engine and SKSE frameworks": {"min_share": 0.10, "max_share": 0.20, "target_share": 0.14},
-    "2 UI, HUD, QoL": {"min_share": 0.05, "max_share": 0.11, "target_share": 0.07},
-    "3 Textures: landscape, architecture, clutter": {"min_share": 0.12, "max_share": 0.22, "target_share": 0.20},
-    "4 Lighting, weather, water, sky": {"min_share": 0.04, "max_share": 0.09, "target_share": 0.055},
-    "5 Flora, trees, grass": {"min_share": 0.035, "max_share": 0.08, "target_share": 0.045},
-    "6 NPC and creature appearance, AI, behaviour": {"min_share": 0.07, "max_share": 0.14, "target_share": 0.09},
-    "7 Animation, combat, movement (OAR/BFCO-compatible)": {"min_share": 0.09, "max_share": 0.16, "target_share": 0.115},
-    "8 Gameplay: perks, magic, economy, survival, alchemy, smithing": {"min_share": 0.08, "max_share": 0.15, "target_share": 0.11},
-    "9 Quests, new lands, dungeons, followers": {"min_share": 0.06, "max_share": 0.14, "target_share": 0.085},
-    "10 Audio, music, immersion": {"min_share": 0.045, "max_share": 0.10, "target_share": 0.06},
-    "11 Armour, weapons, items (distributed by SPID/KID)": {"min_share": 0.055, "max_share": 0.12, "target_share": 0.075}
+    "1 Fixes, engine and SKSE frameworks": {
+      "min_share": 0.1,
+      "max_share": 0.2,
+      "target_share": 0.14
+    },
+    "2 UI, HUD, QoL": {
+      "min_share": 0.05,
+      "max_share": 0.11,
+      "target_share": 0.07
+    },
+    "3 Textures: landscape, architecture, clutter": {
+      "min_share": 0.12,
+      "max_share": 0.22,
+      "target_share": 0.2
+    },
+    "4 Lighting, weather, water, sky": {
+      "min_share": 0.04,
+      "max_share": 0.09,
+      "target_share": 0.055
+    },
+    "5 Flora, trees, grass": {
+      "min_share": 0.035,
+      "max_share": 0.08,
+      "target_share": 0.045
+    },
+    "6 NPC and creature appearance, AI, behaviour": {
+      "min_share": 0.07,
+      "max_share": 0.14,
+      "target_share": 0.09
+    },
+    "7 Animation, combat, movement (OAR/BFCO-compatible)": {
+      "min_share": 0.09,
+      "max_share": 0.16,
+      "target_share": 0.115
+    },
+    "8 Gameplay: perks, magic, economy, survival, alchemy, smithing": {
+      "min_share": 0.08,
+      "max_share": 0.15,
+      "target_share": 0.11
+    },
+    "9 Quests, new lands, dungeons, followers": {
+      "min_share": 0.06,
+      "max_share": 0.14,
+      "target_share": 0.085
+    },
+    "10 Audio, music, immersion": {
+      "min_share": 0.045,
+      "max_share": 0.1,
+      "target_share": 0.06
+    },
+    "11 Armour, weapons, items (distributed by SPID/KID)": {
+      "min_share": 0.055,
+      "max_share": 0.12,
+      "target_share": 0.075
+    }
   },
   "subcategory_taxonomy": [
-    {"id": "1.1", "category": "1 Fixes, engine and SKSE frameworks", "name": "Engine, Crash & Script Fixes", "pattern": "\\b(?:engine fixes|bug fixes|scrambled|crash|fix(?:es)?|ussep|usmp|uosc|uscccp|latency|disk cache|loadaccel|faster)\\b", "min_target": 20},
-    {"id": "1.2", "category": "1 Fixes, engine and SKSE frameworks", "name": "SKSE Libraries & Distributors", "pattern": "\\b(?:address library|skypatcher|jcontainers|mcm helper|light placer|spid|kid|bos|base object swapper|model swapper|mergemapper|fuz ro|papyrus|powerof3|po3|oif|luma)\\b", "min_target": 15},
-    {"id": "1.3", "category": "1 Fixes, engine and SKSE frameworks", "name": "Patch Hubs, CHT & Generated", "pattern": "\\b(?:patch hub|cht|translation|generated|output|conflict patch|face forward|overlay)\\b", "min_target": 10},
-    {"id": "2.1", "category": "2 UI, HUD, QoL", "name": "Core Menus, Inventory & MCM QoL", "pattern": "\\b(?:skyui|quickloot|nordic ui|mcm|inventory|bestiary|btps|third person selection|i4|ocf|icon|wait menu|favorites|tween|cursor|font|which key)\\b", "min_target": 15},
-    {"id": "2.2", "category": "2 UI, HUD, QoL", "name": "HUD, Widgets, Wheels & Minimap", "pattern": "\\b(?:truehud|hud|widget|wheeler|minimap|compass|oxygen|reticle|matter of time|bar|meter)\\b", "min_target": 10},
-    {"id": "2.3", "category": "2 UI, HUD, QoL", "name": "World Maps, Markers & Journal", "pattern": "\\b(?:world map|fwmf|map marker|atlas|journal|local map|paper map)\\b", "min_target": 8},
-    {"id": "2.4", "category": "2 UI, HUD, QoL", "name": "Camera, Controls & Photo Mode", "pattern": "\\b(?:directional movement|smoothcam|camera|photo mode|kontrol|hotkey|gamepad|aiming)\\b", "min_target": 8},
-    {"id": "3.1", "category": "3 Textures: landscape, architecture, clutter", "name": "Base Mesh, SMIM & True PBR Foundations", "pattern": "\\b(?:smim|vanilla pbr|high poly project|pgpatcher|parallaxgen|base mesh|aio.*pbr)\\b", "min_target": 6},
-    {"id": "3.2", "category": "3 Textures: landscape, architecture, clutter", "name": "Landscape, Terrain, Snow & Roads", "pattern": "\\b(?:landscape|terrain|snow|road|mountain|rock|cave|ice|glacier|coast|ground|dirt|mud)\\b", "min_target": 15},
-    {"id": "3.3", "category": "3 Textures: landscape, architecture, clutter", "name": "Cities, Farmhouses, Forts & Ruins", "pattern": "\\b(?:whiterun|solitude|riften|windhelm|markarth|farmhouse|fort|ruin|nordic|dwemer|castle|volkihar|sovngarde|apocrypha|cairn|arch|statue|bridge|temple|wall|door|fyx)\\b", "min_target": 25},
-    {"id": "3.4", "category": "3 Textures: landscape, architecture, clutter", "name": "Furniture, Clutter, Food & Props", "pattern": "\\b(?:clutter|furniture|table|chair|bench|barrel|crate|pot|bowl|food|potion|book|rug|banner|sign|candle|lantern|coin|chest|sack|halffaces|hfs|elsopa|js |rally)\\b", "min_target": 30},
-    {"id": "3.5", "category": "3 Textures: landscape, architecture, clutter", "name": "LOD Models, Billboards & Outputs", "pattern": "\\b(?:dyndolod|texgen|xlodgen|lod|billboard|occlusion|erm)\\b", "min_target": 6},
-    {"id": "4.1", "category": "4 Lighting, weather, water, sky", "name": "Shaders, Upscaling & HDR", "pattern": "\\b(?:community shaders|theo.?s render|sky sync|hdr|cubemap|shader|dlss|upscal|post.?process)\\b", "min_target": 5},
-    {"id": "4.2", "category": "4 Lighting, weather, water, sky", "name": "Lighting, Light Placer & Fire", "pattern": "\\b(?:lux|cs light|light placer|embers|fire|flame|torch|candle|lantern|brazier|particle|window|hearth)\\b", "min_target": 12},
-    {"id": "4.3", "category": "4 Lighting, weather, water, sky", "name": "Weather, Fog, Clouds & Rain", "pattern": "\\b(?:weather|azurite|fog|cloud|rain|storm|wind|rainbow|r\\.a\\.s\\.s|wetness|splash)\\b", "min_target": 10},
-    {"id": "4.4", "category": "4 Lighting, weather, water, sky", "name": "Water, Sky, Stars & Spell VFX", "pattern": "\\b(?:water|sea|waterfall|sky|moon|star|galaxy|aurora|sun|frost|vfx|spark|smoke|steam|magic.*fx|fec)\\b", "min_target": 15},
-    {"id": "5.1", "category": "5 Flora, trees, grass", "name": "Trees, Forests & 3D Tree LODs", "pattern": "\\b(?:tree|forest|wild lands|notwl|ulvenwald|bark|pine|maple|juniper|willow|birch|aspen|blubbo)\\b", "min_target": 10},
-    {"id": "5.2", "category": "5 Flora, trees, grass", "name": "Grass Overhauls & Grass Cache", "pattern": "\\b(?:grass|floral fields|ngio|veydosebrom|folkvangr|verdant)\\b", "min_target": 6},
-    {"id": "5.3", "category": "5 Flora, trees, grass", "name": "Wild Flora, Flowers, Fungi & Crops", "pattern": "\\b(?:flora|plant|flower|mushroom|fungi|fern|shrub|ivy|moss|crop|wheat|cabbage|nirnroot|deathbell|lavender|thicket|clover)\\b", "min_target": 15},
-    {"id": "5.4", "category": "5 Flora, trees, grass", "name": "Seasons & Biome Integration", "pattern": "\\b(?:season|seasonal|unfrozen|autumn|winter|spring|biome)\\b", "min_target": 5},
-    {"id": "6.1", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Bodies, Skeletons, Skin & Physics", "pattern": "\\b(?:cbbe|3ba|himbo|hdt|fsmp|smp|xpmsse|xp32|skeleton|bodyslide|racemenu|cbpc|skin|bnp|body)\\b", "min_target": 10},
-    {"id": "6.2", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Faces, Hair, Eyes & Expressions", "pattern": "\\b(?:hair|eye|beard|brow|face|facial|lip|expression|smile|teeth|mouth|warpaint|scar)\\b", "min_target": 10},
-    {"id": "6.3", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Adult NPC Visual Overhauls", "pattern": "\\b(?:easynpc|modpocalypse|faithful faces|children of the|npc overhaul|nithi|pandorable|kalilies|bijin|resplendent|overhaul.*npc)\\b", "min_target": 15},
-    {"id": "6.4", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Child NPC Visuals & Adoption", "pattern": "\\b(?:rs children|simple children|child(?:ren)?|kid|kids|adoption|hearthfire multiple)\\b", "min_target": 5},
-    {"id": "6.5", "category": "6 NPC and creature appearance, AI, behaviour", "name": "NPC Routine AI & Social Dialogue", "pattern": "\\b(?:ai overhaul|more to say|lines expansion|guard dialogue|rdo|sleeping|chatty|echoes of oblivion|stallholder|npc.*ai|reaction)\\b", "min_target": 12},
-    {"id": "6.6", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Land Creatures, Wildlife & Monsters", "pattern": "\\b(?:mihail|4thunknown|creature|monster|animal|fluffworks|skytest|wolf|bear|troll|draugr|spider|giant|mammoth|sabre|deer|fox|bird|butterfly|grahl|ghoul|goblin|golem)\\b", "min_target": 20},
-    {"id": "6.7", "category": "6 NPC and creature appearance, AI, behaviour", "name": "Underwater, Marine & Aquatic Wildlife", "pattern": "\\b(?:underwater|depths of skyrim|sea of spirits|fish|salmon|slaughterfish|horker|mudcrab|whale|shark|marine|aquatic|kelp|coral)\\b", "min_target": 8},
-    {"id": "7.1", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "name": "Core Combat, Stamina, Poise & Gore", "pattern": "\\b(?:precision|poise|dodge|dismember|sanguine|decapitat|impact|unblockable|blade and blunt|valhalla|parry|block|stamina|gore|combat overhaul)\\b", "min_target": 12},
-    {"id": "7.2", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "name": "Behavior Engines, Movesets & SCAR", "pattern": "\\b(?:pandora|open animation replacer|\\boar\\b|bfco|scar|moveset|payload|amr|animation motion|for honor|elden|katana|scythe|twinblade|rapier|quarterstaff)\\b", "min_target": 20},
-    {"id": "7.3", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "name": "1st-Person, Locomotion & Idles", "pattern": "\\b(?:sigma|jellyfish|cfpao|first person|parkour|clamber|underdog|sprint|locomotion|vanargand|leviathan|goetia|idle|swim|jump|walk|run|sneak.*anim)\\b", "min_target": 20},
-    {"id": "7.4", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "name": "Creature, Dragon & Mounted Combat", "pattern": "\\b(?:mounted|horse|riding|saddle|creature anim|dragon.*anim|werewolf.*anim|vampire.*anim|gargoyle|sabre cat.*anim)\\b", "min_target": 10},
-    {"id": "8.1", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Perks, Skills & Leveling", "pattern": "\\b(?:adamant|hand to hand|perk|skill|uncapper|experience|leveling|fury)\\b", "min_target": 6},
-    {"id": "8.2", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Magic, Spells & Distribution", "pattern": "\\b(?:mysticism|triumvirate|spell|magic|darenii|kittytail|necrom|natura|abyss|arcane|desecration|stellaris|vulcano|arclight|bloodmoon|inquisition|lunaris|tacticast|conjuration)\\b", "min_target": 15},
-    {"id": "8.3", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Spellcrafting, Scrolls & Staves", "pattern": "\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire)\\b", "min_target": 5},
-    {"id": "8.4", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Alchemy, Potions & Poisons", "pattern": "\\b(?:apothecary|alchemy|potion|poison|ingredient|tolerance|herbal)\\b", "min_target": 6},
-    {"id": "8.5", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Enchanting & Soul Gems", "pattern": "\\b(?:thaumaturgy|enchant|soul gem|disenchant)\\b", "min_target": 5},
-    {"id": "8.6", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Smithing, Tempering & Durability", "pattern": "\\b(?:smithing|temper|durability|honed metal|forge|smelt|mining|craft|degrad|repair)\\b", "min_target": 6},
-    {"id": "8.7", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Economy, Trade, Currency & Loot", "pattern": "\\b(?:trade|barter|c\\.o\\.i\\.n|economy|vendor|gold|merchant|loot|container|treasure|economy)\\b", "min_target": 8},
-    {"id": "8.8", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Survival, Camping, Cooking & Travel", "pattern": "\\b(?:starfrost|gourmet|journeyman|candlehearth|campsite|campfire|survival|hunting|fishing|cooking|wash|bath|sleep|bed|carriage|travel)\\b", "min_target": 10},
-    {"id": "8.9", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Stealth, Lockpicking & Thievery", "pattern": "\\b(?:stealth|sneak|lockpick|security overhaul|thieves guild|pickpocket|crime.*stealth|barbarian.*lock)\\b", "min_target": 8},
-    {"id": "8.10", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Crime, Bounty, Prison & Reputation", "pattern": "\\b(?:crime|bounty|prison|jail|reputation|shadow of skyrim|nemesis|justice|guard.*bounty|narc)\\b", "min_target": 6},
-    {"id": "8.11", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Standing Stones, Races, Religion & Shouts", "pattern": "\\b(?:mundus|aetherius|pilgrim|stormcrown|scion|manbeast|standing stone|religion|shrine|shout|vampire|werewolf|dragon aspect)\\b", "min_target": 8},
-    {"id": "8.12", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "name": "Encounter Zones, Bosses & Dragon Combat AI", "pattern": "\\b(?:arena|obis|dragon war|dragons use thu|boss|potema|world eater|tsundal|lawbringer|encounter zone|enemy|eeos|bandit|forsworn|restless dead|madmen|convenient horses)\\b", "min_target": 12},
-    {"id": "9.1", "category": "9 Quests, new lands, dungeons, followers", "name": "Major Quest Campaigns & New Lands", "pattern": "\\b(?:vigilant|unslaad|glenmoril|dac0da|beyond reach|bruma|wyrmstooth|sirenroot|forgotten city|project aho|falskaar|moonpath|warden of the coast|saints and seducers|new land|quest)\\b", "min_target": 15},
-    {"id": "9.2", "category": "9 Quests, new lands, dungeons, followers", "name": "Vanilla Quest Expansions & Encounters", "pattern": "\\b(?:quest expansion|jayserpa|missives|notice board|sidequest|extended encounters|headhunter|nimwraith|soul cairn|radiant|ebqo|change in management)\\b", "min_target": 15},
-    {"id": "9.3", "category": "9 Quests, new lands, dungeons, followers", "name": "Dungeons, Cities & Location Overhauls", "pattern": "\\b(?:dungeon|easierrider|hammet|environs|jk.?s |cotn|cities of the north|spaghetti|unmarked locations|town|village|settlement|fort takeover)\\b", "min_target": 15},
-    {"id": "9.4", "category": "9 Quests, new lands, dungeons, followers", "name": "Player Homes & Hearthfire Homesteads", "pattern": "\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|jaxonz|positioner|bookshel|home is your home|lakeview|heljarchen|windstad)\\b", "min_target": 8},
-    {"id": "9.5", "category": "9 Quests, new lands, dungeons, followers", "name": "Custom Followers, Frameworks & Banter", "pattern": "\\b(?:follower|companion|inigo|lucien|auri|xelzaz|remiel|redcap|kaidan|3dnpc|interesting npcs|hoth|teldryn|taliesin|serana|nebarra|banter|val serano|gore|fight with me)\\b", "min_target": 15},
-    {"id": "10.1", "category": "10 Audio, music, immersion", "name": "Core Soundscape, Acoustics & SFX", "pattern": "\\b(?:audio overhaul|immersive sounds|regional sounds|reverb|acoustic|sound record|srd|airgetlam|clofas|satafinix|sfx|sound|footstep|impact.*sound|parry.*sfx|castigate|dwemer imperium)\\b", "min_target": 15},
-    {"id": "10.2", "category": "10 Audio, music, immersion", "name": "Music & Dynamic Music Frameworks", "pattern": "\\b(?:music|soundtrack|chapter ii|soule|northerner diaries|playlist|ost)\\b", "min_target": 8},
-    {"id": "10.3", "category": "10 Audio, music, immersion", "name": "Voices, Revoices & Player Voice (DBVO)", "pattern": "\\b(?:voice|dbvo|revoiced|talkative|enigma|dialogue|xvasynth|splice|geralt|triss|audio util)\\b", "min_target": 12},
-    {"id": "10.4", "category": "10 Audio, music, immersion", "name": "Bard Songs & Playable Instruments", "pattern": "\\b(?:bard|got talent|lute|flute|drum|instrument|tavern song|minstrel)\\b", "min_target": 6},
-    {"id": "11.1", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "name": "Armours, Faction Outfits & Cloaks", "pattern": "\\b(?:armou?r|sentinel|legion|pulcharmsolis|cloak|outfit|cloth|robe|cuirass|plate|helmet|boot|gauntlet|reforged|faction)\\b", "min_target": 20},
-    {"id": "11.2", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "name": "Weapons, Shields, Bows & Artifacts", "pattern": "\\b(?:weapon|sword|axe|mace|bow|quiver|shield|dagger|spear|artificer|artefakes|artifact|dawnbreaker|katana|staff|greatsword|leanwolf|unique)\\b", "min_target": 15},
-    {"id": "11.3", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "name": "Jewelry, Backpacks, Displays & SPID/KID", "pattern": "\\b(?:jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied|spid|kid|spelltome|wearable|appropriate outfits)\\b", "min_target": 15}
+    {
+      "id": "1.1",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "name": "Engine, Crash & Script Fixes",
+      "pattern": "\\b(?:engine fixes|bug fixes|scrambled|crash|fix(?:es)?|ussep|usmp|uosc|uscccp|latency|disk cache|loadaccel|faster)\\b",
+      "min_target": 20
+    },
+    {
+      "id": "1.2",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "name": "SKSE Libraries & Distributors",
+      "pattern": "\\b(?:address library|skypatcher|jcontainers|mcm helper|light placer|spid|kid|bos|base object swapper|model swapper|mergemapper|fuz ro|papyrus|powerof3|po3|oif|luma)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "1.3",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "name": "Patch Hubs, CHT & Generated",
+      "pattern": "\\b(?:patch hub|cht|translation|generated|output|conflict patch|face forward|overlay)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "2.1",
+      "category": "2 UI, HUD, QoL",
+      "name": "Core Menus, Inventory & MCM QoL",
+      "pattern": "\\b(?:skyui|quickloot|nordic ui|mcm|inventory|bestiary|btps|third person selection|i4|ocf|icon|wait menu|favorites|tween|cursor|font|which key)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "2.2",
+      "category": "2 UI, HUD, QoL",
+      "name": "HUD, Widgets, Wheels & Minimap",
+      "pattern": "\\b(?:truehud|hud|widget|wheeler|minimap|compass|oxygen|reticle|matter of time|bar|meter)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "2.3",
+      "category": "2 UI, HUD, QoL",
+      "name": "World Maps, Markers & Journal",
+      "pattern": "\\b(?:world map|fwmf|map marker|atlas|journal|local map|paper map)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "2.4",
+      "category": "2 UI, HUD, QoL",
+      "name": "Camera, Controls & Photo Mode",
+      "pattern": "\\b(?:directional movement|smoothcam|camera|photo mode|kontrol|hotkey|gamepad|aiming)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "3.1",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "name": "Base Mesh, SMIM & True PBR Foundations",
+      "pattern": "\\b(?:smim|vanilla pbr|high poly project|pgpatcher|parallaxgen|base mesh|aio.*pbr)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "3.2",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "name": "Landscape, Terrain, Snow & Roads",
+      "pattern": "\\b(?:landscape|terrain|snow|road|mountain|rock|cave|ice|glacier|coast|ground|dirt|mud)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "3.3",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "name": "Cities, Farmhouses, Forts & Ruins",
+      "pattern": "\\b(?:whiterun|solitude|riften|windhelm|markarth|farmhouse|fort|ruin|nordic|dwemer|castle|volkihar|sovngarde|apocrypha|cairn|arch|statue|bridge|temple|wall|door|fyx)\\b",
+      "min_target": 25
+    },
+    {
+      "id": "3.4",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "name": "Furniture, Clutter, Food & Props",
+      "pattern": "\\b(?:clutter|furniture|table|chair|bench|barrel|crate|pot|bowl|food|potion|book|rug|banner|sign|candle|lantern|coin|chest|sack|halffaces|hfs|elsopa|js |rally)\\b",
+      "min_target": 30
+    },
+    {
+      "id": "3.5",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "name": "LOD Models, Billboards & Outputs",
+      "pattern": "\\b(?:dyndolod|texgen|xlodgen|lod|billboard|occlusion|erm)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "4.1",
+      "category": "4 Lighting, weather, water, sky",
+      "name": "Shaders, Upscaling & HDR",
+      "pattern": "\\b(?:community shaders|theo.?s render|sky sync|hdr|cubemap|shader|dlss|upscal|post.?process)\\b",
+      "min_target": 5
+    },
+    {
+      "id": "4.2",
+      "category": "4 Lighting, weather, water, sky",
+      "name": "Lighting, Light Placer & Fire",
+      "pattern": "\\b(?:lux|cs light|light placer|embers|fire|flame|torch|candle|lantern|brazier|particle|window|hearth)\\b",
+      "min_target": 12
+    },
+    {
+      "id": "4.3",
+      "category": "4 Lighting, weather, water, sky",
+      "name": "Weather, Fog, Clouds & Rain",
+      "pattern": "\\b(?:weather|azurite|fog|cloud|rain|storm|wind|rainbow|r\\.a\\.s\\.s|wetness|splash)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "4.4",
+      "category": "4 Lighting, weather, water, sky",
+      "name": "Water, Sky, Stars & Spell VFX",
+      "pattern": "\\b(?:water|sea|waterfall|sky|moon|star|galaxy|aurora|sun|frost|vfx|spark|smoke|steam|magic.*fx|fec)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "5.1",
+      "category": "5 Flora, trees, grass",
+      "name": "Trees, Forests & 3D Tree LODs",
+      "pattern": "\\b(?:tree|forest|wild lands|notwl|ulvenwald|bark|pine|maple|juniper|willow|birch|aspen|blubbo)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "5.2",
+      "category": "5 Flora, trees, grass",
+      "name": "Grass Overhauls & Grass Cache",
+      "pattern": "\\b(?:grass|floral fields|ngio|veydosebrom|folkvangr|verdant)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "5.3",
+      "category": "5 Flora, trees, grass",
+      "name": "Wild Flora, Flowers, Fungi & Crops",
+      "pattern": "\\b(?:flora|plant|flower|mushroom|fungi|fern|shrub|ivy|moss|crop|wheat|cabbage|nirnroot|deathbell|lavender|thicket|clover)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "5.4",
+      "category": "5 Flora, trees, grass",
+      "name": "Seasons & Biome Integration",
+      "pattern": "\\b(?:season|seasonal|unfrozen|autumn|winter|spring|biome)\\b",
+      "min_target": 5
+    },
+    {
+      "id": "6.1",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Bodies, Skeletons, Skin & Physics",
+      "pattern": "\\b(?:cbbe|3ba|himbo|hdt|fsmp|smp|xpmsse|xp32|skeleton|bodyslide|racemenu|cbpc|skin|bnp|body)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "6.2",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Faces, Hair, Eyes & Expressions",
+      "pattern": "\\b(?:hair|eye|beard|brow|face|facial|lip|expression|smile|teeth|mouth|warpaint|scar)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "6.3",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Adult NPC Visual Overhauls",
+      "pattern": "\\b(?:easynpc|modpocalypse|faithful faces|children of the|npc overhaul|nithi|pandorable|kalilies|bijin|resplendent|overhaul.*npc)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "6.4",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Child NPC Visuals & Adoption",
+      "pattern": "\\b(?:rs children|simple children|child(?:ren)?|kid|kids|adoption|hearthfire multiple)\\b",
+      "min_target": 5
+    },
+    {
+      "id": "6.5",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "NPC Routine AI & Social Dialogue",
+      "pattern": "\\b(?:ai overhaul|more to say|lines expansion|guard dialogue|rdo|sleeping|chatty|echoes of oblivion|stallholder|npc.*ai|reaction)\\b",
+      "min_target": 12
+    },
+    {
+      "id": "6.6",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Land Creatures, Wildlife & Monsters",
+      "pattern": "\\b(?:mihail|4thunknown|creature|monster|animal|fluffworks|skytest|wolf|bear|troll|draugr|spider|giant|mammoth|sabre|deer|fox|bird|butterfly|grahl|ghoul|goblin|golem)\\b",
+      "min_target": 20
+    },
+    {
+      "id": "6.7",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "name": "Underwater, Marine & Aquatic Wildlife",
+      "pattern": "\\b(?:underwater|depths of skyrim|sea of spirits|fish|salmon|slaughterfish|horker|mudcrab|whale|shark|marine|aquatic|kelp|coral)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "7.1",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "name": "Core Combat, Stamina, Poise & Gore",
+      "pattern": "\\b(?:precision|poise|dodge|dismember|sanguine|decapitat|impact|unblockable|blade and blunt|valhalla|parry|block|stamina|gore|combat overhaul)\\b",
+      "min_target": 12
+    },
+    {
+      "id": "7.2",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "name": "Behavior Engines, Movesets & SCAR",
+      "pattern": "\\b(?:pandora|open animation replacer|\\boar\\b|bfco|scar|moveset|payload|amr|animation motion|for honor|elden|katana|scythe|twinblade|rapier|quarterstaff)\\b",
+      "min_target": 20
+    },
+    {
+      "id": "7.3",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "name": "1st-Person, Locomotion & Idles",
+      "pattern": "\\b(?:sigma|jellyfish|cfpao|first person|parkour|clamber|underdog|sprint|locomotion|vanargand|leviathan|goetia|idle|swim|jump|walk|run|sneak.*anim)\\b",
+      "min_target": 20
+    },
+    {
+      "id": "7.4",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "name": "Creature, Dragon & Mounted Combat",
+      "pattern": "\\b(?:mounted|horse|riding|saddle|creature anim|dragon.*anim|werewolf.*anim|vampire.*anim|gargoyle|sabre cat.*anim)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "8.1",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Perks, Skills & Leveling",
+      "pattern": "\\b(?:adamant|hand to hand|perk|skill|uncapper|experience|leveling|fury)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "8.2",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Magic, Spells & Distribution",
+      "pattern": "\\b(?:mysticism|triumvirate|spell|magic|darenii|kittytail|necrom|natura|abyss|arcane|desecration|stellaris|vulcano|arclight|bloodmoon|inquisition|lunaris|tacticast|conjuration)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "8.3",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Spellcrafting, Scrolls & Staves",
+      "pattern": "\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire)\\b",
+      "min_target": 5
+    },
+    {
+      "id": "8.4",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Alchemy, Potions & Poisons",
+      "pattern": "\\b(?:apothecary|alchemy|potion|poison|ingredient|tolerance|herbal)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "8.5",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Enchanting & Soul Gems",
+      "pattern": "\\b(?:thaumaturgy|enchant|soul gem|disenchant)\\b",
+      "min_target": 5
+    },
+    {
+      "id": "8.6",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Smithing, Tempering & Durability",
+      "pattern": "\\b(?:smithing|temper|durability|honed metal|forge|smelt|mining|craft|degrad|repair)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "8.7",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Economy, Trade, Currency & Loot",
+      "pattern": "\\b(?:trade|barter|c\\.o\\.i\\.n|economy|vendor|gold|merchant|loot|container|treasure|economy)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "8.8",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Survival, Camping, Cooking & Travel",
+      "pattern": "\\b(?:starfrost|gourmet|journeyman|candlehearth|campsite|campfire|survival|hunting|fishing|cooking|wash|bath|sleep|bed|carriage|travel)\\b",
+      "min_target": 10
+    },
+    {
+      "id": "8.9",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Stealth, Lockpicking & Thievery",
+      "pattern": "\\b(?:stealth|sneak|lockpick|security overhaul|thieves guild|pickpocket|crime.*stealth|barbarian.*lock)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "8.10",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Crime, Bounty, Prison & Reputation",
+      "pattern": "\\b(?:crime|bounty|prison|jail|reputation|shadow of skyrim|nemesis|justice|guard.*bounty|narc)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "8.11",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Standing Stones, Races, Religion & Shouts",
+      "pattern": "\\b(?:mundus|aetherius|pilgrim|stormcrown|scion|manbeast|standing stone|religion|shrine|shout|vampire|werewolf|dragon aspect)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "8.12",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "name": "Encounter Zones, Bosses & Dragon Combat AI",
+      "pattern": "\\b(?:arena|obis|dragon war|dragons use thu|boss|potema|world eater|tsundal|lawbringer|encounter zone|enemy|eeos|bandit|forsworn|restless dead|madmen|convenient horses)\\b",
+      "min_target": 12
+    },
+    {
+      "id": "9.1",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "name": "Major Quest Campaigns & New Lands",
+      "pattern": "\\b(?:vigilant|unslaad|glenmoril|dac0da|beyond reach|bruma|wyrmstooth|sirenroot|forgotten city|project aho|falskaar|moonpath|warden of the coast|saints and seducers|new land|quest)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "9.2",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "name": "Vanilla Quest Expansions & Encounters",
+      "pattern": "\\b(?:quest expansion|jayserpa|missives|notice board|sidequest|extended encounters|headhunter|nimwraith|soul cairn|radiant|ebqo|change in management)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "9.3",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "name": "Dungeons, Cities & Location Overhauls",
+      "pattern": "\\b(?:dungeon|easierrider|hammet|environs|jk.?s |cotn|cities of the north|spaghetti|unmarked locations|town|village|settlement|fort takeover)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "9.4",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "name": "Player Homes & Hearthfire Homesteads",
+      "pattern": "\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|jaxonz|positioner|bookshel|home is your home|lakeview|heljarchen|windstad)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "9.5",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "name": "Custom Followers, Frameworks & Banter",
+      "pattern": "\\b(?:follower|companion|inigo|lucien|auri|xelzaz|remiel|redcap|kaidan|3dnpc|interesting npcs|hoth|teldryn|taliesin|serana|nebarra|banter|val serano|gore|fight with me)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "10.1",
+      "category": "10 Audio, music, immersion",
+      "name": "Core Soundscape, Acoustics & SFX",
+      "pattern": "\\b(?:audio overhaul|immersive sounds|regional sounds|reverb|acoustic|sound record|srd|airgetlam|clofas|satafinix|sfx|sound|footstep|impact.*sound|parry.*sfx|castigate|dwemer imperium)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "10.2",
+      "category": "10 Audio, music, immersion",
+      "name": "Music & Dynamic Music Frameworks",
+      "pattern": "\\b(?:music|soundtrack|chapter ii|soule|northerner diaries|playlist|ost)\\b",
+      "min_target": 8
+    },
+    {
+      "id": "10.3",
+      "category": "10 Audio, music, immersion",
+      "name": "Voices, Revoices & Player Voice (DBVO)",
+      "pattern": "\\b(?:voice|dbvo|revoiced|talkative|enigma|dialogue|xvasynth|splice|geralt|triss|audio util)\\b",
+      "min_target": 12
+    },
+    {
+      "id": "10.4",
+      "category": "10 Audio, music, immersion",
+      "name": "Bard Songs & Playable Instruments",
+      "pattern": "\\b(?:bard|got talent|lute|flute|drum|instrument|tavern song|minstrel)\\b",
+      "min_target": 6
+    },
+    {
+      "id": "11.1",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "name": "Armours, Faction Outfits & Cloaks",
+      "pattern": "\\b(?:armou?r|sentinel|legion|pulcharmsolis|cloak|outfit|cloth|robe|cuirass|plate|helmet|boot|gauntlet|reforged|faction)\\b",
+      "min_target": 20
+    },
+    {
+      "id": "11.2",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "name": "Weapons, Shields, Bows & Artifacts",
+      "pattern": "\\b(?:weapon|sword|axe|mace|bow|quiver|shield|dagger|spear|artificer|artefakes|artifact|dawnbreaker|katana|staff|greatsword|leanwolf|unique)\\b",
+      "min_target": 15
+    },
+    {
+      "id": "11.3",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "name": "Jewelry, Backpacks, Displays & SPID/KID",
+      "pattern": "\\b(?:jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied|spid|kid|spelltome|wearable|appropriate outfits)\\b",
+      "min_target": 15
+    }
   ],
   "upgrade_chains": [
-    {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "^Open Animation Replacer\\b"},
-    {"id": "fnis-nemesis-to-pandora", "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b", "successor": "^Pandora Behaviou?r Engine\\b"},
-    {"id": "mco-skysa-to-bfco", "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b", "successor": "^BFCO\\b"},
-    {"id": "power-attack-to-bfco", "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b", "successor": "^BFCO\\b"},
-    {"id": "enb-evlas-to-community-shaders", "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b", "successor": "^Community Shaders\\b"},
-    {"id": "controlmap-to-kontrol", "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)", "successor": "^Kontrol\\b"},
-    {"id": "legacy-textures-to-pbr-parallax", "legacy": "^(?:Skyrim HD(?: SE| - 2K Textures)?|Skyrim 201[789]|Skyrim 2020|CleverCharff'?s AIO|Real Mountains|HORNCANDLES|HD Baskets Textures|HD Reworked Baskets|Frankly HD Markarth|Fine Face Textures for Men|Botox for MEN|Project SNNR|LushAMP|Iconic'?s Real Hay|Skyrim 202X Downscale|Tamriel Retextured|MystiriousDawn's HD Skyrim Overhaul|Optimized SSE Textures|Septentrional Landscapes|Tamrielic Textures)\\b", "successor": "\\b(?:Complex Parallax|Complex Material|PBR)\\b"},
-    {"id": "legacy-face-skin-to-high-poly", "legacy": "^(?:EBD SSE|EveryBody'?s Different)\\b", "successor": "\\b(?:High[- ]Poly Head|EasyNPC)\\b"},
-    {"id": "legacy-lighting-to-lux", "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b", "successor": "^Lux\\b(?!\\s*(?:[-—]\\s*)?(?:Via|Orbis|Patch)\\b)"},
-    {"id": "nsf-to-crash-logger", "legacy": "^\\.NET Script Framework\\b", "successor": "^Crash Logger\\b"},
-    {"id": "hdt-smp-to-fsmp", "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)", "successor": "^(?:FSMP|Faster HDT-SMP)\\b"},
-    {"id": "bees-ssefixes-to-engine-fixes", "legacy": "^(?:SSE Fixes|DLL Plugin Loader|Backported Extended ESL Support)\\b", "successor": "^SSE Engine Fixes\\b"},
-    {"id": "sfo-to-modern-trees", "legacy": "^Skyrim Flora Overhaul\\b", "successor": "^(?:Happy Little Trees|Nature of the Wild Lands|Ulvenwald|Traverse the Ulvenwald)\\b"},
-    {"id": "immersive-citizens-to-ai-overhaul", "legacy": "^Immersive Citizens - AI Overhaul\\b", "successor": "^AI Overhaul\\b"},
-    {"id": "legacy-needs-to-modern-survival", "legacy": "^(?:iNeed - Food,? Water and Sleep|Frostfall - Hypothermia)\\b", "successor": "^(?:Starfrost|SunHelm)\\b"},
-    {"id": "aft-ufo-eff-to-nff", "legacy": "^(?:Amazing Follower Tweaks|Ultimate Follower Overhaul|Extensible Follower Framework)\\b", "successor": "^Nether'?s Follower Framework\\b"},
-    {"id": "open-cities-to-sr-exterior", "legacy": "^Open Cities Skyrim\\b", "successor": "^SR Exterior Cities\\b"},
-    {"id": "legacy-sos-split-to-audio-overhaul", "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b", "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"},
-    {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"},
-    {"id": "backshields-to-ied", "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b", "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"},
-    {"id": "male-skin-zzjay-to-bnp", "legacy": "^Males Of Skyrim by zzjay\\b", "successor": "^BnP Male Skin\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
-    {"id": "unp-vanilla-to-cbbe-3ba", "legacy": "^Vanilla Body with UNP Textures\\b", "successor": "^(?:CBBE 3BA|BnP Female Skin)\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
-    {"id": "vanilla-hair-efm-fix-to-vhr", "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)", "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"},
-    {"id": "helmet-toggle-smp-cfg-to-fsmp", "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b", "successor": "^Faster HDT-SMP\\b"},
-    {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"},
-    {"id": "upscaler-to-trp", "legacy": "^Skyrim Upscaler\\b", "successor": "^Theo'?s Render Pipeline\\b"},
-    {"id": "lingering-subtitle-to-baked-goods", "legacy": "^Lingering Subtitles?(?:\\s*-\\s*Engine)?\\s*Fix\\b", "successor": "^Baked Goods\\b"}
+    {
+      "id": "dar-to-oar",
+      "legacy": "^Dynamic Animation Replacer\\b",
+      "successor": "^Open Animation Replacer\\b"
+    },
+    {
+      "id": "fnis-nemesis-to-pandora",
+      "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b",
+      "successor": "^Pandora Behaviou?r Engine\\b"
+    },
+    {
+      "id": "mco-skysa-to-bfco",
+      "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b",
+      "successor": "^BFCO\\b"
+    },
+    {
+      "id": "power-attack-to-bfco",
+      "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b",
+      "successor": "^BFCO\\b"
+    },
+    {
+      "id": "enb-evlas-to-community-shaders",
+      "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b",
+      "successor": "^Community Shaders\\b"
+    },
+    {
+      "id": "controlmap-to-kontrol",
+      "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)",
+      "successor": "^Kontrol\\b"
+    },
+    {
+      "id": "legacy-textures-to-pbr-parallax",
+      "legacy": "^(?:Skyrim HD(?: SE| - 2K Textures)?|Skyrim 201[789]|Skyrim 2020|CleverCharff'?s AIO|Real Mountains|HORNCANDLES|HD Baskets Textures|HD Reworked Baskets|Frankly HD Markarth|Fine Face Textures for Men|Botox for MEN|Project SNNR|LushAMP|Iconic'?s Real Hay|Skyrim 202X Downscale|Tamriel Retextured|MystiriousDawn's HD Skyrim Overhaul|Optimized SSE Textures|Septentrional Landscapes|Tamrielic Textures)\\b",
+      "successor": "\\b(?:Complex Parallax|Complex Material|PBR)\\b"
+    },
+    {
+      "id": "legacy-face-skin-to-high-poly",
+      "legacy": "^(?:EBD SSE|EveryBody'?s Different)\\b",
+      "successor": "\\b(?:High[- ]Poly Head|EasyNPC)\\b"
+    },
+    {
+      "id": "legacy-lighting-to-lux",
+      "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b",
+      "successor": "^Lux\\b(?!\\s*(?:[-—]\\s*)?(?:Via|Orbis|Patch)\\b)"
+    },
+    {
+      "id": "nsf-to-crash-logger",
+      "legacy": "^\\.NET Script Framework\\b",
+      "successor": "^Crash Logger\\b"
+    },
+    {
+      "id": "hdt-smp-to-fsmp",
+      "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)",
+      "successor": "^(?:FSMP|Faster HDT-SMP)\\b"
+    },
+    {
+      "id": "bees-ssefixes-to-engine-fixes",
+      "legacy": "^(?:SSE Fixes|DLL Plugin Loader|Backported Extended ESL Support)\\b",
+      "successor": "^SSE Engine Fixes\\b"
+    },
+    {
+      "id": "sfo-to-modern-trees",
+      "legacy": "^Skyrim Flora Overhaul\\b",
+      "successor": "^(?:Happy Little Trees|Nature of the Wild Lands|Ulvenwald|Traverse the Ulvenwald)\\b"
+    },
+    {
+      "id": "immersive-citizens-to-ai-overhaul",
+      "legacy": "^Immersive Citizens - AI Overhaul\\b",
+      "successor": "^AI Overhaul\\b"
+    },
+    {
+      "id": "legacy-needs-to-modern-survival",
+      "legacy": "^(?:iNeed - Food,? Water and Sleep|Frostfall - Hypothermia)\\b",
+      "successor": "^(?:Starfrost|SunHelm)\\b"
+    },
+    {
+      "id": "aft-ufo-eff-to-nff",
+      "legacy": "^(?:Amazing Follower Tweaks|Ultimate Follower Overhaul|Extensible Follower Framework)\\b",
+      "successor": "^Nether'?s Follower Framework\\b"
+    },
+    {
+      "id": "open-cities-to-sr-exterior",
+      "legacy": "^Open Cities Skyrim\\b",
+      "successor": "^SR Exterior Cities\\b"
+    },
+    {
+      "id": "legacy-sos-split-to-audio-overhaul",
+      "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b",
+      "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"
+    },
+    {
+      "id": "alla-to-skypatcher",
+      "legacy": "^Automated Leveled List Addition\\b",
+      "successor": "^SkyPatcher\\b(?!\\s*[-—])"
+    },
+    {
+      "id": "backshields-to-ied",
+      "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b",
+      "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"
+    },
+    {
+      "id": "male-skin-zzjay-to-bnp",
+      "legacy": "^Males Of Skyrim by zzjay\\b",
+      "successor": "^BnP Male Skin\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"
+    },
+    {
+      "id": "unp-vanilla-to-cbbe-3ba",
+      "legacy": "^Vanilla Body with UNP Textures\\b",
+      "successor": "^(?:CBBE 3BA|BnP Female Skin)\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"
+    },
+    {
+      "id": "vanilla-hair-efm-fix-to-vhr",
+      "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)",
+      "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"
+    },
+    {
+      "id": "helmet-toggle-smp-cfg-to-fsmp",
+      "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b",
+      "successor": "^Faster HDT-SMP\\b"
+    },
+    {
+      "id": "skip-opening-to-ap",
+      "legacy": "^Skip The Opening Video\\b",
+      "successor": "^Alternate Perspective\\b(?!\\s*[-—])"
+    },
+    {
+      "id": "upscaler-to-trp",
+      "legacy": "^Skyrim Upscaler\\b",
+      "successor": "^Theo'?s Render Pipeline\\b"
+    },
+    {
+      "id": "lingering-subtitle-to-baked-goods",
+      "legacy": "^Lingering Subtitles?(?:\\s*-\\s*Engine)?\\s*Fix\\b",
+      "successor": "^Baked Goods\\b"
+    }
   ],
   "exclusive_groups": [
     {
-      "group": "baked-goods-absorbed", "hard": true, "hard_sides": [[197744], [195784, 172844]],
-      "modids": [197744, 195784, 172844],
+      "group": "baked-goods-absorbed",
+      "hard": true,
+      "hard_sides": [
+        [
+          197744
+        ],
+        [
+          195784,
+          172844
+        ]
+      ],
+      "modids": [
+        197744,
+        195784,
+        172844
+      ],
       "reason": "Baked Goods bundles LingeringSubtitleEngineFix.dll and conflicts with standalone Lingering Subtitle fixes"
     }
   ],
   "quest_overhaul_conflicts": [
     {
-      "slot_id": "paarthurnax-quest", "label": "Paarthurnax questline overhaul",
-      "modids": [51711, 365, 43766], "plugins": ["PaarthurnaxQuestExpansion.esp", "The Paarthurnax Dilemma.esp"],
+      "slot_id": "paarthurnax-quest",
+      "label": "Paarthurnax questline overhaul",
+      "modids": [
+        51711,
+        365,
+        43766
+      ],
+      "plugins": [
+        "PaarthurnaxQuestExpansion.esp",
+        "The Paarthurnax Dilemma.esp"
+      ],
       "match_words": "^(?:Paarthurnax - Quest Expansion|The Paarthurnax (?:Dilemma|Resolution))\\b"
     },
     {
-      "slot_id": "college-winterhold-quest", "label": "College of Winterhold quest/overhaul",
-      "modids": [66666, 1539, 17004, 20514, 44797],
+      "slot_id": "college-winterhold-quest",
+      "label": "College of Winterhold quest/overhaul",
+      "modids": [
+        66666,
+        1539,
+        17004,
+        20514,
+        44797
+      ],
       "plugins": [
-        "College Of Winterhold - Quest Expansion.esp", "MagicalCollegeofWinterhold.esp",
-        "CWINPCOverhaul.esp", "OCW_Obscure's_CollegeofWinterhold.esp"
+        "College Of Winterhold - Quest Expansion.esp",
+        "MagicalCollegeofWinterhold.esp",
+        "CWINPCOverhaul.esp",
+        "OCW_Obscure's_CollegeofWinterhold.esp"
       ],
       "match_words": "^(?:College of Winterhold Quest Expansion|(?:Magical|Immersive|Obscure'?s|Ultimate) College of Winterhold|At Your Own Pace - College)\\b"
     },
     {
-      "slot_id": "dark-brotherhood-quest", "label": "Dark Brotherhood questline overhaul",
-      "modids": [118229, 21061, 15322, 33461, 46871],
-      "plugins": ["Destroy the Dark Brotherhood - Quest Expansion.esp", "Penitus_Oculatus.esp", "The Brotherhood of Old.esp", "SaveTheDarkBrotherhood.esp"],
+      "slot_id": "dark-brotherhood-quest",
+      "label": "Dark Brotherhood questline overhaul",
+      "modids": [
+        118229,
+        21061,
+        15322,
+        33461,
+        46871
+      ],
+      "plugins": [
+        "Destroy the Dark Brotherhood - Quest Expansion.esp",
+        "Penitus_Oculatus.esp",
+        "The Brotherhood of Old.esp",
+        "SaveTheDarkBrotherhood.esp"
+      ],
       "match_words": "^(?:Destroy The Dark Brotherhood - Quest Expansion|Penitus Oculatus|The Brotherhood of Old|Save the Dark Brotherhood)\\b"
     },
     {
-      "slot_id": "civil-war-overhaul", "label": "Civil War questline overhaul",
-      "modids": [11076, 37906, 49352, 79932, 17204, 101793],
-      "plugins": ["Open Civil War.esp", "CWRepairs.esp", "Civil War Overhaul.esp", "SecondGreatWar.esp"],
+      "slot_id": "civil-war-overhaul",
+      "label": "Civil War questline overhaul",
+      "modids": [
+        11076,
+        37906,
+        49352,
+        79932,
+        17204,
+        101793
+      ],
+      "plugins": [
+        "Open Civil War.esp",
+        "CWRepairs.esp",
+        "Civil War Overhaul.esp",
+        "SecondGreatWar.esp"
+      ],
       "match_words": "^(?:Open Civil War|Civil War Overhaul|Skyrim At War|The Second Great War|Serious Civil War Consequences)\\b"
     },
     {
-      "slot_id": "thieves-guild-quest", "label": "Thieves Guild questline overhaul",
-      "modids": [10745, 43244, 48701], "plugins": ["Thieves Guild Requirements.esp", "Destroy the Thieves Guild.esp"],
+      "slot_id": "thieves-guild-quest",
+      "label": "Thieves Guild questline overhaul",
+      "modids": [
+        10745,
+        43244,
+        48701
+      ],
+      "plugins": [
+        "Thieves Guild Requirements.esp",
+        "Destroy the Thieves Guild.esp"
+      ],
       "match_words": "^(?:Thieves Guild For Good Guys|Destroy the Thieves Guild|Taking Care of Business|At Your Own Pace - Thieves Guild)\\b"
     },
     {
-      "slot_id": "companions-quest", "label": "Companions questline overhaul",
-      "modids": [169920, 41580, 13965], "plugins": ["Companions Radiant Expansion.esp", "ESFCompanions.esp"],
+      "slot_id": "companions-quest",
+      "label": "Companions questline overhaul",
+      "modids": [
+        169920,
+        41580,
+        13965
+      ],
+      "plugins": [
+        "Companions Radiant Expansion.esp",
+        "ESFCompanions.esp"
+      ],
       "match_words": "^(?:Companions Radiant Expansion|Enhanced Skyrim Factions - The Companions|At Your Own Pace - Companions)\\b"
     },
     {
-      "slot_id": "house-of-horrors-quest", "label": "House of Horrors quest overhaul",
-      "modids": [57285, 18731], "plugins": ["HouseOfHorrorsQuestExpansion.esp"],
+      "slot_id": "house-of-horrors-quest",
+      "label": "House of Horrors quest overhaul",
+      "modids": [
+        57285,
+        18731
+      ],
+      "plugins": [
+        "HouseOfHorrorsQuestExpansion.esp"
+      ],
       "match_words": "^House of Horrors - (?:Quest Expansion|Alternative Ending)\\b"
     },
     {
-      "slot_id": "innocence-lost-quest", "label": "Innocence Lost quest overhaul",
-      "modids": [80974, 63844], "plugins": ["Innocence Lost - Quest Expansion.esp"],
+      "slot_id": "innocence-lost-quest",
+      "label": "Innocence Lost quest overhaul",
+      "modids": [
+        80974,
+        63844
+      ],
+      "plugins": [
+        "Innocence Lost - Quest Expansion.esp"
+      ],
       "match_words": "^Innocence Lost (?:- Quest Expansion|Alternative)\\b"
     },
     {
-      "slot_id": "helgen-worldspace", "label": "Helgen rebuild quest overhaul",
-      "modids": [5673, 108998], "plugins": ["Helgen Reborn.esp"], "match_words": "^Helgen (?:Reborn|Restored)\\b"
+      "slot_id": "helgen-worldspace",
+      "label": "Helgen rebuild quest overhaul",
+      "modids": [
+        5673,
+        108998
+      ],
+      "plugins": [
+        "Helgen Reborn.esp"
+      ],
+      "match_words": "^Helgen (?:Reborn|Restored)\\b"
     },
     {
-      "slot_id": "falskaar-worldspace", "label": "Falskaar worldspace campaign",
-      "modids": [2057], "plugins": ["Falskaar.esm"], "worldspaces": ["falskaar"], "match_words": "^Falskaar\\b"
+      "slot_id": "falskaar-worldspace",
+      "label": "Falskaar worldspace campaign",
+      "modids": [
+        2057
+      ],
+      "plugins": [
+        "Falskaar.esm"
+      ],
+      "worldspaces": [
+        "falskaar"
+      ],
+      "match_words": "^Falskaar\\b"
     },
     {
-      "slot_id": "project-aho-worldspace", "label": "Project AHO campaign",
-      "modids": [15996], "plugins": ["Dwarfsphere.esp"], "worldspaces": ["dwarfsphere", "aho"], "match_words": "^Project AHO\\b"
+      "slot_id": "project-aho-worldspace",
+      "label": "Project AHO campaign",
+      "modids": [
+        15996
+      ],
+      "plugins": [
+        "Dwarfsphere.esp"
+      ],
+      "worldspaces": [
+        "dwarfsphere",
+        "aho"
+      ],
+      "match_words": "^Project AHO\\b"
     },
     {
-      "slot_id": "moon-and-star-worldspace", "label": "Moon and Star questline",
-      "modids": [4301], "plugins": ["MoonAndStar_MAS.esp"], "worldspaces": ["mas"], "match_words": "^Moon and Star\\b"
+      "slot_id": "moon-and-star-worldspace",
+      "label": "Moon and Star questline",
+      "modids": [
+        4301
+      ],
+      "plugins": [
+        "MoonAndStar_MAS.esp"
+      ],
+      "worldspaces": [
+        "mas"
+      ],
+      "match_words": "^Moon and Star\\b"
     },
     {
-      "slot_id": "moonpath-elsweyr-worldspace", "label": "Moonpath to Elsweyr campaign",
-      "modids": [4341], "plugins": ["moonpath.esp"], "worldspaces": ["moonpath", "elsweyr"], "match_words": "^Moonpath to Elsweyr\\b"
+      "slot_id": "moonpath-elsweyr-worldspace",
+      "label": "Moonpath to Elsweyr campaign",
+      "modids": [
+        4341
+      ],
+      "plugins": [
+        "moonpath.esp"
+      ],
+      "worldspaces": [
+        "moonpath",
+        "elsweyr"
+      ],
+      "match_words": "^Moonpath to Elsweyr\\b"
     },
     {
-      "slot_id": "beyond-reach-worldspace", "label": "Beyond Reach worldspace campaign",
-      "modids": [3008], "plugins": ["Arnima.esm"], "worldspaces": ["arnima"], "match_words": "^Beyond Reach\\b"
+      "slot_id": "beyond-reach-worldspace",
+      "label": "Beyond Reach worldspace campaign",
+      "modids": [
+        3008
+      ],
+      "plugins": [
+        "Arnima.esm"
+      ],
+      "worldspaces": [
+        "arnima"
+      ],
+      "match_words": "^Beyond Reach\\b"
     },
     {
-      "slot_id": "wyrmstooth-worldspace", "label": "Wyrmstooth island campaign",
-      "modids": [45565], "plugins": ["Wyrmstooth.esp"], "worldspaces": ["wyrmstooth"], "match_words": "^Wyrmstooth\\b"
+      "slot_id": "wyrmstooth-worldspace",
+      "label": "Wyrmstooth island campaign",
+      "modids": [
+        45565
+      ],
+      "plugins": [
+        "Wyrmstooth.esp"
+      ],
+      "worldspaces": [
+        "wyrmstooth"
+      ],
+      "match_words": "^Wyrmstooth\\b"
     },
     {
-      "slot_id": "forgotten-city-worldspace", "label": "The Forgotten City questline",
-      "modids": [1179], "plugins": ["ForgottenCity.esp"], "worldspaces": ["forgottencity"], "match_words": "^The Forgotten City\\b"
+      "slot_id": "forgotten-city-worldspace",
+      "label": "The Forgotten City questline",
+      "modids": [
+        1179
+      ],
+      "plugins": [
+        "ForgottenCity.esp"
+      ],
+      "worldspaces": [
+        "forgottencity"
+      ],
+      "match_words": "^The Forgotten City\\b"
     },
     {
-      "slot_id": "vigilant-worldspace", "label": "VIGILANT Coldharbour campaign",
-      "modids": [11849], "plugins": ["Vigilant.esm"], "worldspaces": ["vigilant", "coldharbour"], "match_words": "^VIGILANT(?: SE)?\\b"
+      "slot_id": "vigilant-worldspace",
+      "label": "VIGILANT Coldharbour campaign",
+      "modids": [
+        11849
+      ],
+      "plugins": [
+        "Vigilant.esm"
+      ],
+      "worldspaces": [
+        "vigilant",
+        "coldharbour"
+      ],
+      "match_words": "^VIGILANT(?: SE)?\\b"
     },
     {
-      "slot_id": "bruma-worldspace", "label": "Bruma borderland questline",
-      "modids": [10917, 5271], "plugins": ["BSHeartland.esm", "Rigmor.esp"],
-      "worldspaces": ["bsheartland", "bruma"], "match_words": "^(?:Beyond Skyrim - Bruma|Rigmor of Bruma)\\b"
+      "slot_id": "bruma-worldspace",
+      "label": "Bruma borderland questline",
+      "modids": [
+        10917,
+        5271
+      ],
+      "plugins": [
+        "BSHeartland.esm",
+        "Rigmor.esp"
+      ],
+      "worldspaces": [
+        "bsheartland",
+        "bruma"
+      ],
+      "match_words": "^(?:Beyond Skyrim - Bruma|Rigmor of Bruma)\\b"
     }
   ],
   "slots": [
@@ -202,364 +889,1104 @@
       "slot_id": "animation-replacer",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Animation",
-      "search_terms": ["Open Animation Replacer"],
+      "search_terms": [
+        "Open Animation Replacer"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "dar-33746", "modid": 33746, "name": "Dynamic Animation Replacer", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
-        {"id": "oar-92109", "modid": 92109, "name": "Open Animation Replacer", "quality_tier": 3, "supersedes": ["dar-33746"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "dar-33746",
+          "modid": 33746,
+          "name": "Dynamic Animation Replacer",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.640"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "oar-92109",
+          "modid": 92109,
+          "name": "Open Animation Replacer",
+          "quality_tier": 3,
+          "supersedes": [
+            "dar-33746"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "behavior-engine",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Utilities",
-      "search_terms": ["Pandora Behaviour Engine"],
+      "search_terms": [
+        "Pandora Behaviour Engine"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "fnis-3038", "modid": 3038, "name": "Fores New Idles in Skyrim SE - FNIS SE", "quality_tier": 0, "dll": false, "plugins": ["FNIS.esp"], "save_safe": false},
-        {"id": "nemesis-60033", "modid": 60033, "name": "Nemesis Unlimited Behavior Engine", "quality_tier": 1, "supersedes": ["fnis-3038"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true},
-        {"id": "pandora", "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus", "name": "Pandora Behaviour Engine", "quality_tier": 3, "supersedes": ["fnis-3038", "nemesis-60033"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true}
+        {
+          "id": "fnis-3038",
+          "modid": 3038,
+          "name": "Fores New Idles in Skyrim SE - FNIS SE",
+          "quality_tier": 0,
+          "dll": false,
+          "plugins": [
+            "FNIS.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "nemesis-60033",
+          "modid": 60033,
+          "name": "Nemesis Unlimited Behavior Engine",
+          "quality_tier": 1,
+          "supersedes": [
+            "fnis-3038"
+          ],
+          "dll": false,
+          "plugins": [
+            "FNIS.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "pandora",
+          "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus",
+          "name": "Pandora Behaviour Engine",
+          "quality_tier": 3,
+          "supersedes": [
+            "fnis-3038",
+            "nemesis-60033"
+          ],
+          "dll": false,
+          "plugins": [
+            "FNIS.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "crash-logger",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Bug Fixes",
-      "search_terms": ["Crash Logger SSE"],
+      "search_terms": [
+        "Crash Logger SSE"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "nsf-21294", "modid": 21294, "name": ".NET Script Framework", "quality_tier": 0, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
-        {"id": "crashlogger-59596", "modid": 59596, "name": "Crash Logger", "quality_tier": 1, "supersedes": ["nsf-21294"], "dll": true, "runtimes": ["1.6.353"], "save_safe": true},
-        {"id": "crashlogger-59818", "modid": 59818, "name": "Crash Logger SSE AE VR - PDB support", "quality_tier": 3, "supersedes": ["nsf-21294", "crashlogger-59596"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "nsf-21294",
+          "modid": 21294,
+          "name": ".NET Script Framework",
+          "quality_tier": 0,
+          "dll": true,
+          "runtimes": [
+            "1.5.97"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "crashlogger-59596",
+          "modid": 59596,
+          "name": "Crash Logger",
+          "quality_tier": 1,
+          "supersedes": [
+            "nsf-21294"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.353"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "crashlogger-59818",
+          "modid": 59818,
+          "name": "Crash Logger SSE AE VR - PDB support",
+          "quality_tier": 3,
+          "supersedes": [
+            "nsf-21294",
+            "crashlogger-59596"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "cloth-physics",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Bug Fixes",
-      "search_terms": ["Faster HDT-SMP"],
+      "search_terms": [
+        "Faster HDT-SMP"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "hdtsmp-30872", "modid": 30872, "name": "HDT-SMP (Skinned Mesh Physics)", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
-        {"id": "fsmp-57339", "modid": 57339, "name": "Faster HDT-SMP", "repo": "alandtse/hdtSMP64", "quality_tier": 3, "supersedes": ["hdtsmp-30872"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "hdtsmp-30872",
+          "modid": 30872,
+          "name": "HDT-SMP (Skinned Mesh Physics)",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "fsmp-57339",
+          "modid": 57339,
+          "name": "Faster HDT-SMP",
+          "repo": "alandtse/hdtSMP64",
+          "quality_tier": 3,
+          "supersedes": [
+            "hdtsmp-30872"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "shader-framework",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Visuals and Graphics",
-      "search_terms": ["Community Shaders"],
+      "search_terms": [
+        "Community Shaders"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "cs-86492", "modid": 86492, "name": "Community Shaders", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "save_safe": true}
+        {
+          "id": "cs-86492",
+          "modid": 86492,
+          "name": "Community Shaders",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "esl": true,
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "skeleton-rig",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Animation",
-      "search_terms": ["XP32 Maximum Skeleton"],
+      "search_terms": [
+        "XP32 Maximum Skeleton"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "xpmsse-1988", "modid": 1988, "name": "XP32 Maximum Skeleton Special Extended - XPMSSE", "quality_tier": 3, "plugins": ["XPMSE.esp"], "save_safe": true}
+        {
+          "id": "xpmsse-1988",
+          "modid": 1988,
+          "name": "XP32 Maximum Skeleton Special Extended - XPMSSE",
+          "quality_tier": 3,
+          "plugins": [
+            "XPMSE.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "ui-base",
       "category": "2 UI, HUD, QoL",
       "nexus_category": "User Interface",
-      "search_terms": ["SkyUI"],
+      "search_terms": [
+        "SkyUI"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "skyui-12604", "modid": 12604, "name": "SkyUI", "quality_tier": 3, "plugins": ["SkyUI_SE.esp"], "save_safe": false}
+        {
+          "id": "skyui-12604",
+          "modid": 12604,
+          "name": "SkyUI",
+          "quality_tier": 3,
+          "plugins": [
+            "SkyUI_SE.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "lod-engine",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Utilities",
-      "search_terms": ["DynDOLOD"],
+      "search_terms": [
+        "DynDOLOD"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "dyndolod-68518", "modid": 68518, "name": "DynDOLOD 3", "quality_tier": 3, "save_safe": false}
+        {
+          "id": "dyndolod-68518",
+          "modid": 68518,
+          "name": "DynDOLOD 3",
+          "quality_tier": 3,
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "grass-cache-framework",
       "category": "5 Flora, trees, grass",
       "nexus_category": "Bug Fixes",
-      "search_terms": ["No Grass In Objects"],
+      "search_terms": [
+        "No Grass In Objects"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "ngio-42161", "modid": 42161, "name": "No Grass In Objects NG", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "ngio-42161",
+          "modid": 42161,
+          "name": "No Grass In Objects NG",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "movement-overhaul",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Gameplay",
-      "search_terms": ["True Directional Movement"],
+      "search_terms": [
+        "True Directional Movement"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "tdm-51614", "modid": 51614, "name": "True Directional Movement", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueDirectionalMovement.esp"], "save_safe": true}
+        {
+          "id": "tdm-51614",
+          "modid": 51614,
+          "name": "True Directional Movement",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "esl": true,
+          "plugins": [
+            "TrueDirectionalMovement.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "combat-hitboxes",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Combat",
-      "search_terms": ["Precision"],
+      "search_terms": [
+        "Precision"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "precision-72347", "modid": 72347, "name": "Precision", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["Precision.esp"], "save_safe": true}
+        {
+          "id": "precision-72347",
+          "modid": 72347,
+          "name": "Precision",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "esl": true,
+          "plugins": [
+            "Precision.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "loot-menu",
       "category": "2 UI, HUD, QoL",
       "nexus_category": "User Interface",
-      "search_terms": ["QuickLoot"],
+      "search_terms": [
+        "QuickLoot"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "quickloot-re-21085", "modid": 21085, "name": "Quick Loot RE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
-        {"id": "quickloot-ee-69980", "modid": 69980, "name": "QuickLoot EE", "quality_tier": 2, "supersedes": ["quickloot-re-21085"], "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
-        {"id": "quickloot-ie-120075", "modid": 120075, "name": "QuickLoot IE - A QuickLoot EE Fork", "quality_tier": 3, "supersedes": ["quickloot-re-21085", "quickloot-ee-69980"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "plugins": ["QuickLootIE.esp"], "save_safe": true}
+        {
+          "id": "quickloot-re-21085",
+          "modid": 21085,
+          "name": "Quick Loot RE",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "quickloot-ee-69980",
+          "modid": 69980,
+          "name": "QuickLoot EE",
+          "quality_tier": 2,
+          "supersedes": [
+            "quickloot-re-21085"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.640"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "quickloot-ie-120075",
+          "modid": 120075,
+          "name": "QuickLoot IE - A QuickLoot EE Fork",
+          "quality_tier": 3,
+          "supersedes": [
+            "quickloot-re-21085",
+            "quickloot-ee-69980"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "plugins": [
+            "QuickLootIE.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "console-util",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
-      "search_terms": ["ConsoleUtilSSE"],
+      "search_terms": [
+        "ConsoleUtilSSE"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "consoleutil-24858", "modid": 24858, "name": "ConsoleUtilSSE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.353"], "save_safe": true},
-        {"id": "consoleutil-ng-76649", "modid": 76649, "name": "ConsoleUtilSSE NG", "quality_tier": 3, "supersedes": ["consoleutil-24858"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "consoleutil-24858",
+          "modid": 24858,
+          "name": "ConsoleUtilSSE",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.353"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "consoleutil-ng-76649",
+          "modid": 76649,
+          "name": "ConsoleUtilSSE NG",
+          "quality_tier": 3,
+          "supersedes": [
+            "consoleutil-24858"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "engine-fixes",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Bug Fixes",
-      "search_terms": ["SSE Engine Fixes"],
+      "search_terms": [
+        "SSE Engine Fixes"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "enginefixes-17230", "modid": 17230, "name": "SSE Engine Fixes (skse64 plugin)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "enginefixes-17230",
+          "modid": 17230,
+          "name": "SSE Engine Fixes (skse64 plugin)",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "display-tweaks",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
-      "search_terms": ["SSE Display Tweaks"],
+      "search_terms": [
+        "SSE Display Tweaks"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "displaytweaks-34705", "modid": 34705, "name": "SSE Display Tweaks", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "displaytweaks-34705",
+          "modid": 34705,
+          "name": "SSE Display Tweaks",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "papyrus-tweaks",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
-      "search_terms": ["Papyrus Tweaks NG"],
+      "search_terms": [
+        "Papyrus Tweaks NG"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "papyrustweaks-77779", "modid": 77779, "name": "Papyrus Tweaks NG", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "papyrustweaks-77779",
+          "modid": 77779,
+          "name": "Papyrus Tweaks NG",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "description-framework",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
-      "search_terms": ["Description Framework"],
+      "search_terms": [
+        "Description Framework"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "descframework-105799", "modid": 105799, "name": "Description Framework", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "descframework-105799",
+          "modid": 105799,
+          "name": "Description Framework",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "hud-framework",
       "category": "2 UI, HUD, QoL",
       "nexus_category": "User Interface",
-      "search_terms": ["TrueHUD"],
+      "search_terms": [
+        "TrueHUD"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "truehud-62775", "modid": 62775, "name": "TrueHUD - HUD Additions", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueHUD.esl"], "save_safe": true}
+        {
+          "id": "truehud-62775",
+          "modid": 62775,
+          "name": "TrueHUD - HUD Additions",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "esl": true,
+          "plugins": [
+            "TrueHUD.esl"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "compass",
       "category": "2 UI, HUD, QoL",
       "nexus_category": "User Interface",
-      "search_terms": ["Compass Navigation Overhaul"],
+      "search_terms": [
+        "Compass Navigation Overhaul"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "cno-74484", "modid": 74484, "name": "Compass Navigation Overhaul", "quality_tier": 2, "dll": true, "runtimes": ["1.5.97", "1.6.1170"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true},
-        {"id": "cno-ae-191684", "modid": 191684, "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0", "quality_tier": 3, "dll": true, "runtimes": ["1.7.104"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true}
+        {
+          "id": "cno-74484",
+          "modid": 74484,
+          "name": "Compass Navigation Overhaul",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170"
+          ],
+          "plugins": [
+            "CompassNavigationOverhaul.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "cno-ae-191684",
+          "modid": 191684,
+          "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.7.104"
+          ],
+          "plugins": [
+            "CompassNavigationOverhaul.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "attack-framework",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Combat",
-      "search_terms": ["BFCO"],
+      "search_terms": [
+        "BFCO"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "bfco-117052", "modid": 117052, "name": "BFCO - Attack Behavior Framework (SSE AE VR)", "quality_tier": 3, "plugins": ["SCSI-ACTbfco-Main.esp"], "save_safe": true}
+        {
+          "id": "bfco-117052",
+          "modid": 117052,
+          "name": "BFCO - Attack Behavior Framework (SSE AE VR)",
+          "quality_tier": 3,
+          "plugins": [
+            "SCSI-ACTbfco-Main.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "dodge-framework",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Combat",
-      "search_terms": ["TK Dodge RE"],
+      "search_terms": [
+        "TK Dodge RE"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "tkdodge-56956", "modid": 56956, "name": "TK Dodge RE - Script Free", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "tkdodge-56956",
+          "modid": 56956,
+          "name": "TK Dodge RE - Script Free",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "spell-perk-distributor",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "nexus_category": "Utilities",
-      "search_terms": ["Spell Perk Item Distributor"],
+      "search_terms": [
+        "Spell Perk Item Distributor"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "spid-36869", "modid": 36869, "name": "Spell Perk Item Distributor (SPID)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "spid-36869",
+          "modid": 36869,
+          "name": "Spell Perk Item Distributor (SPID)",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "keyword-distributor",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "nexus_category": "Utilities",
-      "search_terms": ["Keyword Item Distributor"],
+      "search_terms": [
+        "Keyword Item Distributor"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "kid-55728", "modid": 55728, "name": "Keyword Item Distributor", "repo": "powerof3/Keyword-Item-Distributor", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "kid-55728",
+          "modid": 55728,
+          "name": "Keyword Item Distributor",
+          "repo": "powerof3/Keyword-Item-Distributor",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "base-object-swapper",
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
-      "search_terms": ["Base Object Swapper"],
+      "search_terms": [
+        "Base Object Swapper"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "bos-60805", "modid": 60805, "name": "Base Object Swapper", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "bos-60805",
+          "modid": 60805,
+          "name": "Base Object Swapper",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "core-address-library",
       "category": "Core",
       "nexus_category": "Modders Resources",
-      "search_terms": ["Address Library for SKSE Plugins"],
+      "search_terms": [
+        "Address Library for SKSE Plugins"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "bees-106441", "modid": 106441, "name": "Backported Extended ESL Support", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
-        {"id": "addrlib-32444", "modid": 32444, "name": "Address Library for SKSE Plugins", "quality_tier": 3, "supersedes": ["bees-106441"], "save_safe": true}
+        {
+          "id": "bees-106441",
+          "modid": 106441,
+          "name": "Backported Extended ESL Support",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.640"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "addrlib-32444",
+          "modid": 32444,
+          "name": "Address Library for SKSE Plugins",
+          "quality_tier": 3,
+          "supersedes": [
+            "bees-106441"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "core-architecture-textures",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Models and Textures",
-      "search_terms": ["Skyrim 202X"],
+      "search_terms": [
+        "Skyrim 202X"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "skyrim-hd-29885", "modid": 29885, "name": "Skyrim HD SE", "quality_tier": 1, "save_safe": true},
-        {"id": "skyrim-202x-2347", "modid": 2347, "name": "Skyrim 202X by Pfuscher", "quality_tier": 3, "supersedes": ["skyrim-hd-29885"], "save_safe": true},
-        {"id": "vanilla-pbr-aio-141990", "modid": 141990, "name": "Vanilla PBR AIO", "quality_tier": 4, "supersedes": ["skyrim-hd-29885", "skyrim-202x-2347"], "save_safe": true}
+        {
+          "id": "skyrim-hd-29885",
+          "modid": 29885,
+          "name": "Skyrim HD SE",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "skyrim-202x-2347",
+          "modid": 2347,
+          "name": "Skyrim 202X by Pfuscher",
+          "quality_tier": 3,
+          "supersedes": [
+            "skyrim-hd-29885"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "vanilla-pbr-aio-141990",
+          "modid": 141990,
+          "name": "Vanilla PBR AIO",
+          "quality_tier": 4,
+          "supersedes": [
+            "skyrim-hd-29885",
+            "skyrim-202x-2347"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "interior-lighting",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Visuals and Graphics",
-      "search_terms": ["Lux"],
+      "search_terms": [
+        "Lux"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "elfx-2424", "modid": 2424, "name": "Enhanced Lights and FX", "quality_tier": 1, "plugins": ["EnhancedLightsandFX.esp"], "save_safe": false},
-        {"id": "lux-43158", "modid": 43158, "name": "Lux", "quality_tier": 3, "supersedes": ["elfx-2424"], "plugins": ["Lux.esp"], "save_safe": false}
+        {
+          "id": "elfx-2424",
+          "modid": 2424,
+          "name": "Enhanced Lights and FX",
+          "quality_tier": 1,
+          "plugins": [
+            "EnhancedLightsandFX.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "lux-43158",
+          "modid": 43158,
+          "name": "Lux",
+          "quality_tier": 3,
+          "supersedes": [
+            "elfx-2424"
+          ],
+          "plugins": [
+            "Lux.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "neural-upscaler",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Utilities",
-      "search_terms": ["Theo's Render Pipeline"],
+      "search_terms": [
+        "Theo's Render Pipeline"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "upscaler-80343", "modid": 80343, "name": "Skyrim Upscaler - DLSS FSR2 XeSS", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
-        {"id": "trp-192113", "modid": 192113, "name": "Theo's Render Pipeline", "quality_tier": 3, "supersedes": ["upscaler-80343"], "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "upscaler-80343",
+          "modid": 80343,
+          "name": "Skyrim Upscaler - DLSS FSR2 XeSS",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.640"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "trp-192113",
+          "modid": 192113,
+          "name": "Theo's Render Pipeline",
+          "quality_tier": 3,
+          "supersedes": [
+            "upscaler-80343"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "tree-flora-overhaul",
       "category": "5 Flora, trees, grass",
       "nexus_category": "Environmental",
-      "search_terms": ["Happy Little Trees"],
+      "search_terms": [
+        "Happy Little Trees"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
-        {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
-        {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true},
-        {"id": "notwl-63604", "modid": 63604, "name": "Nature of the Wild Lands", "quality_tier": 4, "supersedes": ["sfo-2154", "hlt-50961"], "plugins": ["Nature of the Wild Lands.esp"], "save_safe": false}
+        {
+          "id": "sfo-2154",
+          "modid": 2154,
+          "name": "Skyrim Flora Overhaul SE",
+          "quality_tier": 1,
+          "plugins": [
+            "Skyrim Flora Overhaul.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "hlt-50961",
+          "modid": 50961,
+          "name": "Happy Little Trees",
+          "quality_tier": 3,
+          "supersedes": [
+            "sfo-2154"
+          ],
+          "plugins": [
+            "HappyLittleTrees.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "tomato-pbr-trees",
+          "name": "Tomato's PBR Vanilla Trees",
+          "quality_tier": 3,
+          "save_safe": true
+        },
+        {
+          "id": "notwl-63604",
+          "modid": 63604,
+          "name": "Nature of the Wild Lands",
+          "quality_tier": 4,
+          "supersedes": [
+            "sfo-2154",
+            "hlt-50961"
+          ],
+          "plugins": [
+            "Nature of the Wild Lands.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "npc-ai-overhaul",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "NPC",
-      "search_terms": ["AI Overhaul SSE"],
+      "search_terms": [
+        "AI Overhaul SSE"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "ic-173", "modid": 173, "name": "Immersive Citizens - AI Overhaul SE", "quality_tier": 1, "plugins": ["Immersive Citizens - AI Overhaul.esp"], "save_safe": false},
-        {"id": "aio-21654", "modid": 21654, "name": "AI Overhaul SSE", "quality_tier": 3, "supersedes": ["ic-173"], "plugins": ["AI Overhaul.esp"], "save_safe": false}
+        {
+          "id": "ic-173",
+          "modid": 173,
+          "name": "Immersive Citizens - AI Overhaul SE",
+          "quality_tier": 1,
+          "plugins": [
+            "Immersive Citizens - AI Overhaul.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "aio-21654",
+          "modid": 21654,
+          "name": "AI Overhaul SSE",
+          "quality_tier": 3,
+          "supersedes": [
+            "ic-173"
+          ],
+          "plugins": [
+            "AI Overhaul.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "survival-needs",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Gameplay",
-      "search_terms": ["Starfrost"],
+      "search_terms": [
+        "Starfrost"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "ineed-645", "modid": 645, "name": "iNeed - Food, Water and Sleep", "quality_tier": 1, "plugins": ["iNeed.esp"], "save_safe": false},
-        {"id": "starfrost-97536", "modid": 97536, "name": "Starfrost - A Survival Overhaul", "quality_tier": 3, "supersedes": ["ineed-645"], "esl": true, "plugins": ["Starfrost.esp"], "save_safe": false}
+        {
+          "id": "ineed-645",
+          "modid": 645,
+          "name": "iNeed - Food, Water and Sleep",
+          "quality_tier": 1,
+          "plugins": [
+            "iNeed.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "starfrost-97536",
+          "modid": 97536,
+          "name": "Starfrost - A Survival Overhaul",
+          "quality_tier": 3,
+          "supersedes": [
+            "ineed-645"
+          ],
+          "esl": true,
+          "plugins": [
+            "Starfrost.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "auri-follower-integrated",
       "category": "9 Quests, new lands, dungeons, followers",
       "nexus_category": "Followers & Companions",
-      "search_terms": ["Song of the Green Auri"],
+      "search_terms": [
+        "Song of the Green Auri"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "auri-dismount-57976", "modid": 57976, "name": "Auri - Dismount AI fix", "quality_tier": 1, "plugins": ["Auri - Dismount AI fix.esp"], "save_safe": true},
-        {"id": "auri-11278", "modid": 11278, "name": "Song of the Green (Auri Follower)", "quality_tier": 3, "supersedes": ["auri-dismount-57976"], "plugins": ["018Auri.esp"], "save_safe": false}
+        {
+          "id": "auri-dismount-57976",
+          "modid": 57976,
+          "name": "Auri - Dismount AI fix",
+          "quality_tier": 1,
+          "plugins": [
+            "Auri - Dismount AI fix.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "auri-11278",
+          "modid": 11278,
+          "name": "Song of the Green (Auri Follower)",
+          "quality_tier": 3,
+          "supersedes": [
+            "auri-dismount-57976"
+          ],
+          "plugins": [
+            "018Auri.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "audio-reverb-overhaul",
       "category": "10 Audio, music, immersion",
       "nexus_category": "Audio",
-      "search_terms": ["Acoustic Space Improvement Fixes"],
+      "search_terms": [
+        "Acoustic Space Improvement Fixes"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "rao-701", "modid": 701, "name": "Reverb and Ambiance Overhaul", "quality_tier": 1, "plugins": ["Reverb and Ambiance Overhaul - Skyrim.esp"], "save_safe": false},
-        {"id": "asif-78992", "modid": 78992, "name": "Acoustic Space Improvement Fixes", "quality_tier": 2, "supersedes": ["rao-701"], "esl": true, "plugins": ["AcousticTemplateFixes.esp"], "save_safe": true},
-        {"id": "rise-installed", "name": "Reverb Interior Sounds Expansion (SRD - Rain Thunder Ambience - Fixes)", "quality_tier": 3, "supersedes": ["rao-701"], "plugins": ["Reverb Interior Sounds Expansion.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Rain.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Thunder.esp"], "save_safe": false}
+        {
+          "id": "rao-701",
+          "modid": 701,
+          "name": "Reverb and Ambiance Overhaul",
+          "quality_tier": 1,
+          "plugins": [
+            "Reverb and Ambiance Overhaul - Skyrim.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "asif-78992",
+          "modid": 78992,
+          "name": "Acoustic Space Improvement Fixes",
+          "quality_tier": 2,
+          "supersedes": [
+            "rao-701"
+          ],
+          "esl": true,
+          "plugins": [
+            "AcousticTemplateFixes.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "rise-installed",
+          "name": "Reverb Interior Sounds Expansion (SRD - Rain Thunder Ambience - Fixes)",
+          "quality_tier": 3,
+          "supersedes": [
+            "rao-701"
+          ],
+          "plugins": [
+            "Reverb Interior Sounds Expansion.esp",
+            "Reverb Interior Sounds Expansion_VolumeSlider_Rain.esp",
+            "Reverb Interior Sounds Expansion_VolumeSlider_Thunder.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "leveled-list-distributor",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "nexus_category": "Utilities",
-      "search_terms": ["SkyPatcher"],
+      "search_terms": [
+        "SkyPatcher"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "alla-25395", "modid": 25395, "name": "Automated Leveled List Addition", "quality_tier": 1, "save_safe": true},
-        {"id": "skypatcher-106659", "modid": 106659, "name": "SkyPatcher", "quality_tier": 3, "supersedes": ["alla-25395"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {
+          "id": "alla-25395",
+          "modid": 25395,
+          "name": "Automated Leveled List Addition",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "skypatcher-106659",
+          "modid": 106659,
+          "name": "SkyPatcher",
+          "quality_tier": 3,
+          "supersedes": [
+            "alla-25395"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
@@ -567,246 +1994,833 @@
       "complementary": true,
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Hair and Face",
-      "search_terms": ["Vanilla hair remake"],
+      "search_terms": [
+        "Vanilla hair remake"
+      ],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "salt-wind-45147", "modid": 45147, "name": "Vanilla hair - Salt and Wind", "quality_tier": 1, "save_safe": true},
-        {"id": "vhr-smp-63979", "modid": 63979, "name": "Vanilla hair remake", "quality_tier": 3, "supersedes": ["salt-wind-45147"], "esl": true, "plugins": ["Vanilla hair remake SMP.esp"], "save_safe": true}
+        {
+          "id": "salt-wind-45147",
+          "modid": 45147,
+          "name": "Vanilla hair - Salt and Wind",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "vhr-smp-63979",
+          "modid": 63979,
+          "name": "Vanilla hair remake",
+          "quality_tier": 3,
+          "supersedes": [
+            "salt-wind-45147"
+          ],
+          "esl": true,
+          "plugins": [
+            "Vanilla hair remake SMP.esp"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "weather-overhaul",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Environmental",
-      "search_terms": ["Weathers"],
+      "search_terms": [
+        "Weathers"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "obsidian-weathers", "name": "Obsidian Weathers and Seasons", "quality_tier": 1, "plugins": ["Obsidian Weathers.esp"], "save_safe": false},
-        {"id": "cathedral-weathers", "name": "Cathedral Weathers and Seasons", "quality_tier": 2, "supersedes": ["obsidian-weathers"], "plugins": ["Cathedral Weathers.esp"], "save_safe": false},
-        {"id": "azurite-weathers-3", "name": "Azurite Weathers III", "quality_tier": 3, "supersedes": ["obsidian-weathers", "cathedral-weathers"], "plugins": ["Azurite Weathers III.esp"], "save_safe": false}
+        {
+          "id": "obsidian-weathers",
+          "name": "Obsidian Weathers and Seasons",
+          "quality_tier": 1,
+          "plugins": [
+            "Obsidian Weathers.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "cathedral-weathers",
+          "name": "Cathedral Weathers and Seasons",
+          "quality_tier": 2,
+          "supersedes": [
+            "obsidian-weathers"
+          ],
+          "plugins": [
+            "Cathedral Weathers.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "azurite-weathers-3",
+          "name": "Azurite Weathers III",
+          "quality_tier": 3,
+          "supersedes": [
+            "obsidian-weathers",
+            "cathedral-weathers"
+          ],
+          "plugins": [
+            "Azurite Weathers III.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "water-overhaul",
       "category": "4 Lighting, weather, water, sky",
       "nexus_category": "Visuals and Graphics",
-      "search_terms": ["Water"],
+      "search_terms": [
+        "Water"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "realistic-water-two", "name": "Realistic Water Two SE (RWT)", "quality_tier": 1, "plugins": ["RealisticWaterTwo - Resources.esm"], "save_safe": false},
-        {"id": "water-for-enb", "name": "Water for ENB", "quality_tier": 2, "supersedes": ["realistic-water-two"], "plugins": ["Water for ENB.esm"], "save_safe": false},
-        {"id": "simplicity-of-sea", "name": "Simplicity of Sea", "quality_tier": 3, "supersedes": ["realistic-water-two", "water-for-enb"], "plugins": ["water mod.esp"], "save_safe": false}
+        {
+          "id": "realistic-water-two",
+          "name": "Realistic Water Two SE (RWT)",
+          "quality_tier": 1,
+          "plugins": [
+            "RealisticWaterTwo - Resources.esm"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "water-for-enb",
+          "name": "Water for ENB",
+          "quality_tier": 2,
+          "supersedes": [
+            "realistic-water-two"
+          ],
+          "plugins": [
+            "Water for ENB.esm"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "simplicity-of-sea",
+          "name": "Simplicity of Sea",
+          "quality_tier": 3,
+          "supersedes": [
+            "realistic-water-two",
+            "water-for-enb"
+          ],
+          "plugins": [
+            "water mod.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "mountain-textures",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Models and Textures",
-      "search_terms": ["Mountains"],
+      "search_terms": [
+        "Mountains"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "authentic-mountains", "name": "Authentic Mountains and Rocks", "quality_tier": 1, "save_safe": true},
-        {"id": "majestic-mountains", "name": "Majestic Mountains", "quality_tier": 2, "supersedes": ["authentic-mountains"], "plugins": ["MajesticMountains.esp"], "save_safe": false},
-        {"id": "enhanced-rocks-mountains", "name": "Enhanced Rocks and Mountains - Complex Material and PBR", "quality_tier": 3, "supersedes": ["authentic-mountains", "majestic-mountains"], "save_safe": true}
+        {
+          "id": "authentic-mountains",
+          "name": "Authentic Mountains and Rocks",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "majestic-mountains",
+          "name": "Majestic Mountains",
+          "quality_tier": 2,
+          "supersedes": [
+            "authentic-mountains"
+          ],
+          "plugins": [
+            "MajesticMountains.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "enhanced-rocks-mountains",
+          "name": "Enhanced Rocks and Mountains - Complex Material and PBR",
+          "quality_tier": 3,
+          "supersedes": [
+            "authentic-mountains",
+            "majestic-mountains"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "landscape-textures",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Models and Textures",
-      "search_terms": ["Landscapes"],
+      "search_terms": [
+        "Landscapes"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "septentrional-landscapes", "name": "Septentrional Landscapes SE - 2K 4K 8K", "quality_tier": 1, "save_safe": true},
-        {"id": "cathedral-landscapes", "name": "Cathedral Landscapes", "quality_tier": 2, "supersedes": ["septentrional-landscapes"], "plugins": ["Cathedral Landscapes.esp"], "save_safe": false},
-        {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false},
-        {"id": "vanaheimr-landscapes-pbr-145439", "modid": 145439, "name": "Vanaheimr Landscapes - PBR", "quality_tier": 4, "supersedes": ["septentrional-landscapes", "cathedral-landscapes", "sloppy-landscapes-pbr"], "save_safe": true}
+        {
+          "id": "septentrional-landscapes",
+          "name": "Septentrional Landscapes SE - 2K 4K 8K",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "cathedral-landscapes",
+          "name": "Cathedral Landscapes",
+          "quality_tier": 2,
+          "supersedes": [
+            "septentrional-landscapes"
+          ],
+          "plugins": [
+            "Cathedral Landscapes.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "sloppy-landscapes-pbr",
+          "name": "Sloppy Vanilla Landscapes - Parallax and PBR",
+          "quality_tier": 3,
+          "supersedes": [
+            "septentrional-landscapes",
+            "cathedral-landscapes"
+          ],
+          "plugins": [
+            "Icfur Exist PBR landscapes.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "vanaheimr-landscapes-pbr-145439",
+          "modid": 145439,
+          "name": "Vanaheimr Landscapes - PBR",
+          "quality_tier": 4,
+          "supersedes": [
+            "septentrional-landscapes",
+            "cathedral-landscapes",
+            "sloppy-landscapes-pbr"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "snow-shader",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Environmental",
-      "search_terms": ["Snow"],
+      "search_terms": [
+        "Snow"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "better-dynamic-snow", "name": "Better Dynamic Snow SE", "quality_tier": 3, "plugins": ["Better Dynamic Snow SE.esp"], "save_safe": false},
-        {"id": "simplicity-of-snow", "name": "Simplicity of Snow", "quality_tier": 2, "plugins": ["Simplicity of Snow.esp"], "save_safe": false}
+        {
+          "id": "better-dynamic-snow",
+          "name": "Better Dynamic Snow SE",
+          "quality_tier": 3,
+          "plugins": [
+            "Better Dynamic Snow SE.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "simplicity-of-snow",
+          "name": "Simplicity of Snow",
+          "quality_tier": 2,
+          "plugins": [
+            "Simplicity of Snow.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "grass-overhaul",
       "category": "5 Flora, trees, grass",
       "nexus_category": "Environmental",
-      "search_terms": ["Grass"],
+      "search_terms": [
+        "Grass"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "verdant-grass", "name": "Verdant - A Skyrim Grass Plugin", "quality_tier": 1, "plugins": ["Verdant - A Skyrim Grass Plugin SSE Version.esp"], "save_safe": false},
-        {"id": "folkvangr-grass", "name": "Folkvangr - Grass and Landscape Overhaul", "quality_tier": 2, "supersedes": ["verdant-grass"], "plugins": ["Folkvangr - Grass and Landscape Overhaul.esp"], "save_safe": false},
-        {"id": "veydosebrom-grass", "name": "Veydosebrom Regions - A Skyrim Grass Overhaul - ENB Complex Grass", "quality_tier": 3, "supersedes": ["verdant-grass", "folkvangr-grass"], "plugins": ["Veydosebrom Regions.esp"], "save_safe": false}
+        {
+          "id": "verdant-grass",
+          "name": "Verdant - A Skyrim Grass Plugin",
+          "quality_tier": 1,
+          "plugins": [
+            "Verdant - A Skyrim Grass Plugin SSE Version.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "folkvangr-grass",
+          "name": "Folkvangr - Grass and Landscape Overhaul",
+          "quality_tier": 2,
+          "supersedes": [
+            "verdant-grass"
+          ],
+          "plugins": [
+            "Folkvangr - Grass and Landscape Overhaul.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "veydosebrom-grass",
+          "name": "Veydosebrom Regions - A Skyrim Grass Overhaul - ENB Complex Grass",
+          "quality_tier": 3,
+          "supersedes": [
+            "verdant-grass",
+            "folkvangr-grass"
+          ],
+          "plugins": [
+            "Veydosebrom Regions.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "female-skin",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Body, Face, and Hair",
-      "search_terms": ["Skin"],
+      "search_terms": [
+        "Skin"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "fried-female-skin", "name": "Fried's Female Skin Textures - 4k Female Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
-        {"id": "bnp-female-skin", "name": "BnP Female Skin 4K CBBE", "quality_tier": 3, "supersedes": ["fried-female-skin"], "plugins": ["BnP - Skinfix.esp"], "save_safe": false}
+        {
+          "id": "fried-female-skin",
+          "name": "Fried's Female Skin Textures - 4k Female Skin Textures and Complexions",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "bnp-female-skin",
+          "name": "BnP Female Skin 4K CBBE",
+          "quality_tier": 3,
+          "supersedes": [
+            "fried-female-skin"
+          ],
+          "plugins": [
+            "BnP - Skinfix.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "male-skin",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Body, Face, and Hair",
-      "search_terms": ["Male Skin"],
+      "search_terms": [
+        "Male Skin"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "fried-male-skin", "name": "Fried's Male Skin Textures - 4k Male Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
-        {"id": "bnp-male-skin", "name": "BnP Male Skin 4K", "quality_tier": 3, "supersedes": ["fried-male-skin"], "save_safe": true}
+        {
+          "id": "fried-male-skin",
+          "name": "Fried's Male Skin Textures - 4k Male Skin Textures and Complexions",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "bnp-male-skin",
+          "name": "BnP Male Skin 4K",
+          "quality_tier": 3,
+          "supersedes": [
+            "fried-male-skin"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "perk-overhaul",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Overhauls",
-      "search_terms": ["Perk"],
+      "search_terms": [
+        "Perk"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "ordinator", "name": "Ordinator - Perks of Skyrim", "quality_tier": 2, "plugins": ["Ordinator - Perks of Skyrim.esp"], "save_safe": false},
-        {"id": "vokrii", "name": "Vokrii - Minimalistic Perks of Skyrim", "quality_tier": 2, "plugins": ["Vokrii - Minimalistic Perks of Skyrim.esp"], "save_safe": false},
-        {"id": "adamant", "name": "Adamant", "quality_tier": 3, "plugins": ["Adamant.esp"], "save_safe": false}
+        {
+          "id": "ordinator",
+          "name": "Ordinator - Perks of Skyrim",
+          "quality_tier": 2,
+          "plugins": [
+            "Ordinator - Perks of Skyrim.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "vokrii",
+          "name": "Vokrii - Minimalistic Perks of Skyrim",
+          "quality_tier": 2,
+          "plugins": [
+            "Vokrii - Minimalistic Perks of Skyrim.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "adamant",
+          "name": "Adamant",
+          "quality_tier": 3,
+          "plugins": [
+            "Adamant.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "magic-overhaul",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Magic - Spells & Enchantments",
-      "search_terms": ["Magic Overhaul"],
+      "search_terms": [
+        "Magic Overhaul"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "odin", "name": "Odin - Skyrim Magic Overhaul", "quality_tier": 2, "plugins": ["Odin - Skyrim Magic Overhaul.esp"], "save_safe": false},
-        {"id": "mysticism", "name": "Mysticism", "quality_tier": 3, "plugins": ["MysticismMagic.esp"], "save_safe": false}
+        {
+          "id": "odin",
+          "name": "Odin - Skyrim Magic Overhaul",
+          "quality_tier": 2,
+          "plugins": [
+            "Odin - Skyrim Magic Overhaul.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "mysticism",
+          "name": "Mysticism",
+          "quality_tier": 3,
+          "plugins": [
+            "MysticismMagic.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "combat-ai",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "nexus_category": "Combat",
-      "search_terms": ["Enemies"],
+      "search_terms": [
+        "Enemies"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "smart-npc-potions", "name": "Smart NPC Potions - Enemies Use Potions and Poisons", "quality_tier": 3, "plugins": ["Smart_NPC_Potions.esp"], "save_safe": false}
+        {
+          "id": "smart-npc-potions",
+          "name": "Smart NPC Potions - Enemies Use Potions and Poisons",
+          "quality_tier": 3,
+          "plugins": [
+            "Smart_NPC_Potions.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "creature-bears",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Models and Textures",
-      "search_terms": ["Bears"],
+      "search_terms": [
+        "Bears"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "better-bears", "name": "Better Bears", "quality_tier": 1, "save_safe": true},
-        {"id": "hd-reworked-bears", "name": "HD Reworked Bears 4K", "quality_tier": 2, "supersedes": ["better-bears"], "save_safe": true},
-        {"id": "bears-of-the-north", "name": "Bears of the North", "quality_tier": 3, "supersedes": ["better-bears", "hd-reworked-bears"], "plugins": ["Bears of the North.esp"], "save_safe": false}
+        {
+          "id": "better-bears",
+          "name": "Better Bears",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "hd-reworked-bears",
+          "name": "HD Reworked Bears 4K",
+          "quality_tier": 2,
+          "supersedes": [
+            "better-bears"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "bears-of-the-north",
+          "name": "Bears of the North",
+          "quality_tier": 3,
+          "supersedes": [
+            "better-bears",
+            "hd-reworked-bears"
+          ],
+          "plugins": [
+            "Bears of the North.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "creature-wolves",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Creatures and Mounts",
-      "search_terms": ["Wolves"],
+      "search_terms": [
+        "Wolves"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "better-skyrim-wolves", "name": "Better Skyrim Wolves", "quality_tier": 1, "save_safe": true},
-        {"id": "simply-better-wolves", "name": "Simply Better Wolves", "quality_tier": 3, "supersedes": ["better-skyrim-wolves"], "save_safe": true}
+        {
+          "id": "better-skyrim-wolves",
+          "name": "Better Skyrim Wolves",
+          "quality_tier": 1,
+          "save_safe": true
+        },
+        {
+          "id": "simply-better-wolves",
+          "name": "Simply Better Wolves",
+          "quality_tier": 3,
+          "supersedes": [
+            "better-skyrim-wolves"
+          ],
+          "save_safe": true
+        }
       ]
     },
     {
       "slot_id": "city-overhaul",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Cities, Towns, Villages, and Hamlets",
-      "search_terms": ["Cities"],
+      "search_terms": [
+        "Cities"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "dawn-of-skyrim", "name": "Dawn of Skyrim (Director's Cut) SE", "quality_tier": 1, "plugins": ["Dawn of Skyrim.esp"], "save_safe": false},
-        {"id": "jks-skyrim", "name": "JK's Skyrim", "quality_tier": 2, "supersedes": ["dawn-of-skyrim"], "plugins": ["JKs Skyrim.esp"], "save_safe": false},
-        {"id": "spaghetti-cities", "name": "Spaghetti's Cities - AIO", "quality_tier": 3, "supersedes": ["dawn-of-skyrim"], "plugins": ["Spaghetti's Cities - AIO.esp"], "save_safe": false}
+        {
+          "id": "dawn-of-skyrim",
+          "name": "Dawn of Skyrim (Director's Cut) SE",
+          "quality_tier": 1,
+          "plugins": [
+            "Dawn of Skyrim.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "jks-skyrim",
+          "name": "JK's Skyrim",
+          "quality_tier": 2,
+          "supersedes": [
+            "dawn-of-skyrim"
+          ],
+          "plugins": [
+            "JKs Skyrim.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "spaghetti-cities",
+          "name": "Spaghetti's Cities - AIO",
+          "quality_tier": 3,
+          "supersedes": [
+            "dawn-of-skyrim"
+          ],
+          "plugins": [
+            "Spaghetti's Cities - AIO.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "town-overhaul",
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Cities, Towns, Villages, and Hamlets",
-      "search_terms": ["Towns"],
+      "search_terms": [
+        "Towns"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "great-cities", "name": "The Great Cities - Minor Cities and Towns SSE Edition", "quality_tier": 2, "plugins": ["The Great Cities - Minor Cities and Towns.esp"], "save_safe": false},
-        {"id": "spaghetti-towns", "name": "Spaghetti's Towns - AIO", "quality_tier": 3, "plugins": ["Spaghetti's Towns - AIO.esp"], "save_safe": false}
+        {
+          "id": "great-cities",
+          "name": "The Great Cities - Minor Cities and Towns SSE Edition",
+          "quality_tier": 2,
+          "plugins": [
+            "The Great Cities - Minor Cities and Towns.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "spaghetti-towns",
+          "name": "Spaghetti's Towns - AIO",
+          "quality_tier": 3,
+          "plugins": [
+            "Spaghetti's Towns - AIO.esp"
+          ],
+          "save_safe": false
+        }
       ]
     },
     {
       "slot_id": "music-soundtrack",
       "category": "10 Audio, music, immersion",
       "nexus_category": "Audio",
-      "search_terms": ["Music"],
+      "search_terms": [
+        "Music"
+      ],
       "save_safe_default": false,
       "known_candidates": [
-        {"id": "chapter-ii-music", "name": "Chapter II - Jeremy Soule Inspired Music v4 ESL", "quality_tier": 3, "plugins": ["Chapter II - Soundtrack mod by Dreyma Music.esp"], "save_safe": false}
+        {
+          "id": "chapter-ii-music",
+          "name": "Chapter II - Jeremy Soule Inspired Music v4 ESL",
+          "quality_tier": 3,
+          "plugins": [
+            "Chapter II - Soundtrack mod by Dreyma Music.esp"
+          ],
+          "save_safe": false
+        }
       ]
     }
   ],
   "tier_expansion_categories": [
-    {"nexus_category": "Creatures and Mounts", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 25},
-    {"nexus_category": "Buildings", "category": "3 Textures: landscape, architecture, clutter", "quota": 15},
-    {"nexus_category": "Items and Objects - World", "category": "3 Textures: landscape, architecture, clutter", "quota": 15},
-    {"nexus_category": "Weapons and Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 20},
-    {"term": "SPID", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 20},
-    {"term": "Keyword Item Distributor", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
-    {"term": "Base Object Swapper", "category": "3 Textures: landscape, architecture, clutter", "quota": 10},
-    {"term": "Open Animation Replacer", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 20},
-    {"term": "BFCO", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 15},
-    {"nexus_category": "Bug Fixes", "category": "1 Fixes, engine and SKSE frameworks", "quota": 50},
-    {"nexus_category": "Utilities", "category": "1 Fixes, engine and SKSE frameworks", "quota": 25},
-    {"nexus_category": "User Interface", "category": "2 UI, HUD, QoL", "quota": 40},
-    {"nexus_category": "Models and Textures", "category": "3 Textures: landscape, architecture, clutter", "quota": 45},
-    {"nexus_category": "Visuals and Graphics", "category": "4 Lighting, weather, water, sky", "quota": 30},
-    {"nexus_category": "Environmental", "category": "5 Flora, trees, grass", "quota": 35},
-    {"nexus_category": "NPC", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 35},
-    {"nexus_category": "Animation", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 40},
-    {"nexus_category": "Combat", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 25},
-    {"nexus_category": "Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 40},
-    {"nexus_category": "Magic - Spells & Enchantments", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 25},
-    {"nexus_category": "Cities, Towns, Villages, and Hamlets", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
-    {"nexus_category": "Audio", "category": "10 Audio, music, immersion", "quota": 30},
-    {"nexus_category": "Immersion", "category": "10 Audio, music, immersion", "quota": 30},
-    {"nexus_category": "Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 20},
-    {"nexus_category": "Weapons", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 20},
-    {"nexus_category": "Quests and Adventures", "category": "9 Quests, new lands, dungeons, followers", "quota": 40},
-    {"nexus_category": "Dungeons", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
-    {"nexus_category": "Followers & Companions", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
-    {"nexus_category": "Locations - New", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
-    {"nexus_category": "Locations - Enhanced", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
-    {"nexus_category": "Player Homes", "category": "9 Quests, new lands, dungeons, followers", "quota": 15},
-    {"nexus_category": "Hair and Face", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 20},
-    {"nexus_category": "Clothing and Accessories", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 20},
-    {"nexus_category": "Items and Objects - Player", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
-    {"nexus_category": "Magic - Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
-    {"nexus_category": "Crafting", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
-    {"nexus_category": "Books and Scrolls", "category": "10 Audio, music, immersion", "quota": 15},
-    {"term": "SkyPatcher", "category": "1 Fixes, engine and SKSE frameworks", "quota": 15},
-    {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15},
-    {"term": "Children", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 10},
-    {"term": "Bard", "category": "10 Audio, music, immersion", "quota": 10},
-    {"term": "Dragon", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 12},
-    {"term": "Spellcraft", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 8},
-    {"term": "Mounted", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 10},
-    {"term": "Seasonal", "category": "5 Flora, trees, grass", "quota": 10},
-    {"term": "Hearthfire", "category": "9 Quests, new lands, dungeons, followers", "quota": 10},
-    {"term": "Reputation", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 8},
-    {"term": "Underwater", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 8}
+    {
+      "nexus_category": "Creatures and Mounts",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Buildings",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "quota": 15
+    },
+    {
+      "nexus_category": "Items and Objects - World",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "quota": 15
+    },
+    {
+      "nexus_category": "Weapons and Armour",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 20
+    },
+    {
+      "term": "SPID",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 20
+    },
+    {
+      "term": "Keyword Item Distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 15
+    },
+    {
+      "term": "Base Object Swapper",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "quota": 10
+    },
+    {
+      "term": "Open Animation Replacer",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "quota": 20
+    },
+    {
+      "term": "BFCO",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "quota": 15
+    },
+    {
+      "nexus_category": "Bug Fixes",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "quota": 50
+    },
+    {
+      "nexus_category": "Utilities",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "quota": 25
+    },
+    {
+      "nexus_category": "User Interface",
+      "category": "2 UI, HUD, QoL",
+      "quota": 40
+    },
+    {
+      "nexus_category": "Models and Textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "quota": 45
+    },
+    {
+      "nexus_category": "Visuals and Graphics",
+      "category": "4 Lighting, weather, water, sky",
+      "quota": 30
+    },
+    {
+      "nexus_category": "Environmental",
+      "category": "5 Flora, trees, grass",
+      "quota": 35
+    },
+    {
+      "nexus_category": "NPC",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "quota": 35
+    },
+    {
+      "nexus_category": "Animation",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "quota": 40
+    },
+    {
+      "nexus_category": "Combat",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Gameplay",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 40
+    },
+    {
+      "nexus_category": "Magic - Spells & Enchantments",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Cities, Towns, Villages, and Hamlets",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Audio",
+      "category": "10 Audio, music, immersion",
+      "quota": 30
+    },
+    {
+      "nexus_category": "Immersion",
+      "category": "10 Audio, music, immersion",
+      "quota": 30
+    },
+    {
+      "nexus_category": "Armour",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Weapons",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Quests and Adventures",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 40
+    },
+    {
+      "nexus_category": "Dungeons",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Followers & Companions",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Locations - New",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 25
+    },
+    {
+      "nexus_category": "Locations - Enhanced",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Player Homes",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 15
+    },
+    {
+      "nexus_category": "Hair and Face",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Clothing and Accessories",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Items and Objects - Player",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "quota": 15
+    },
+    {
+      "nexus_category": "Magic - Gameplay",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Crafting",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 20
+    },
+    {
+      "nexus_category": "Books and Scrolls",
+      "category": "10 Audio, music, immersion",
+      "quota": 15
+    },
+    {
+      "term": "SkyPatcher",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "quota": 15
+    },
+    {
+      "term": "PBR",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "quota": 15
+    },
+    {
+      "term": "Children",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "quota": 10
+    },
+    {
+      "term": "Bard",
+      "category": "10 Audio, music, immersion",
+      "quota": 10
+    },
+    {
+      "term": "Dragon",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 12
+    },
+    {
+      "term": "Spellcraft",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 8
+    },
+    {
+      "term": "Mounted",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "quota": 10
+    },
+    {
+      "term": "Seasonal",
+      "category": "5 Flora, trees, grass",
+      "quota": 10
+    },
+    {
+      "term": "Hearthfire",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "quota": 10
+    },
+    {
+      "term": "Reputation",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "quota": 8
+    },
+    {
+      "term": "Underwater",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "quota": 8
+    }
   ],
   "blocked_modids": {
     "1970": "C18 VANILLA_SWF_REGRESSION: 2016 pre-SkyUI QD Inventory SSE overwrites 18 SkyUI/Nordic UI menus with vanilla SWFs",
@@ -933,7 +2947,15 @@
     "160357": "ORPHAN_HPH_MESH: LDD - MEEP for HPH installs High Poly Head offset eye and mouth NIFs without High Poly Head base mesh",
     "70691": "ORPHAN_HPH_MORPH: Waifu Expression Redux (With High Poly Head Support) installs 354KB HPH FemaleHead.tri onto 83KB non-HPH FemaleHead.nif",
     "82271": "SUPERSEDED_HAIR_FIX: Vanilla Hairs Fixes (EFM Compatibility) is superseded by Vanilla hair remake 1.0.3 which bundles EFM morphs",
-    "133392": "FSMP_CONFIG_CLOBBER: Helmet Toggle 2 - SMP Hair Fix ships an unpinned configs.json with windStrength=2.0 that blows 0.01-mass Vanilla hair remake SMP horizontally"
+    "133392": "FSMP_CONFIG_CLOBBER: Helmet Toggle 2 - SMP Hair Fix ships an unpinned configs.json with windStrength=2.0 that blows 0.01-mass Vanilla hair remake SMP horizontally",
+    "51310": "INCOMPATIBLE_DLL_17104: DragonWar.dll fails 1.7.104 SKSE runtime header",
+    "157287": "INCOMPATIBLE_DLL_17104: EM03SpellCrafting.dll uses pre-1.7 CommonLibSSE-NG header",
+    "667": "INCOMPATIBLE_DLL_17104: Campfire 1.12.1SEVR bundles legacy StorageUtil.dll",
+    "42854": "INCOMPATIBLE_DLL_17104: loki_WadeInWater.dll targets 1.5.97/pre-1.7",
+    "72653": "INCOMPATIBLE_DLL_17104: loki_POISE.dll targets pre-1.7 runtime",
+    "67556": "INCOMPATIBLE_DLL_17104: legacy pre-1.7 SKSE DLL",
+    "69980": "INCOMPATIBLE_DLL_17104: QuickLoot EE pre-1.7 DLL superseded by QuickLoot IE",
+    "97253": "INCOMPATIBLE_DLL_17104: legacy pre-1.7 SKSE DLL"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
@@ -943,8 +2965,7 @@
     "Scarred Steel": "Run 14 startup modal MessageBox",
     "Blackshield-Company/scarred-steel": "Run 14 startup modal MessageBox",
     "Steel Oath": "Run 14 startup modal MessageBox",
-    "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox"
-,
+    "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox",
     "Scrolling Speed 2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
     "CageTV/Scrolling_Speed_2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
     "Whereabouts NPC Tracker": "Run 23 confirmed CTD on 1.7.104: v2.2.0 Whereabouts.dll+00DE9A0 EXCEPTION_ACCESS_VIOLATION in the SKSE kNewGame callback",
@@ -985,5 +3006,498 @@
     "^Remove (?:Landscape Vertex Color|Clouds|Dust Fog Smoke|Useless Plants|Small Rocks|Underwater Grass|Blurry Snowflakes|All Ugly Dead Shrubs)\\b",
     "^(?:Skyrim Performance - More FPS|Interior Floating Fog Remover|Ugly Wind-and-Snow Effect Remover|Pebbles and Underwater Grass Remover|Faster HDT-SMP - Ultra Performance Config|Skyrim is Luminous|DALC Fix KreatE|Interior DALC Fix)\\b",
     "\\b(?:cheat room|god mode ring|pose pack|screenshot studio)\\b"
-  ]
+  ],
+  "platform_keys": [
+    [
+      "nexus",
+      "nexus"
+    ],
+    [
+      "github",
+      "github"
+    ],
+    [
+      "gitlab",
+      "gitlab"
+    ],
+    [
+      "codeberg",
+      "codeberg"
+    ],
+    [
+      "sourceforge",
+      "sourceforge"
+    ],
+    [
+      "moddb",
+      "moddb"
+    ],
+    [
+      "huggingface",
+      "huggingface"
+    ],
+    [
+      "hf.co",
+      "huggingface"
+    ],
+    [
+      "forgecdn",
+      "curseforge"
+    ],
+    [
+      "patreon",
+      "patreon"
+    ],
+    [
+      "discord",
+      "discord"
+    ],
+    [
+      "google",
+      "google_drive"
+    ],
+    [
+      "afkmods",
+      "afkmods"
+    ],
+    [
+      "loverslab",
+      "loverslab"
+    ],
+    [
+      "reddit",
+      "reddit"
+    ],
+    [
+      "9damao",
+      "9dm"
+    ],
+    [
+      "9dmods",
+      "9dm"
+    ],
+    [
+      "bilibili",
+      "bilibili"
+    ],
+    [
+      "gamer.com.tw",
+      "bahamut"
+    ],
+    [
+      "arca.live",
+      "arca"
+    ],
+    [
+      "mega.nz",
+      "mega"
+    ],
+    [
+      "mediafire",
+      "mediafire"
+    ],
+    [
+      "confrerie-des-traducteurs.fr",
+      "confrerie"
+    ],
+    [
+      "elderscrollsportal.de",
+      "elderscrollsportal"
+    ],
+    [
+      "scharesoft.de",
+      "scharesoft"
+    ],
+    [
+      "tesall.",
+      "tesall"
+    ],
+    [
+      "gamer-mods.ru",
+      "gamermods"
+    ],
+    [
+      "2game.info",
+      "skyrim2game"
+    ],
+    [
+      "3dmgame.com",
+      "3dm"
+    ]
+  ],
+  "overhaul_deps": [
+    [
+      "(?i)\\b(?:legacy\\s+of\\s+the\\s+dragonborn|lotd)\\b",
+      "(?i)legacy\\s+of\\s+the\\s+dragonborn"
+    ],
+    [
+      "(?i)\\bskytest\\b",
+      "(?i)(?:edmond\\'?s\\s+)?skytest(?:\\s*[-:]?\\s*realistic\\s+animals(?:\\s+and\\s+predators)?)?"
+    ],
+    [
+      "(?i)\\bmen\\s+of\\s+winter\\b",
+      "(?i)(?:the\\s+)?men\\s+of\\s+winter"
+    ],
+    [
+      "(?i)\\bproject\\s+ja-?kha\\'?jay\\b",
+      "(?i)project\\s+ja-?kha\\'?jay(?:\\s*[-:]\\s*khajiit\\s+npc\\s+diversity\\s+overhaul)?"
+    ],
+    [
+      "(?i)\\b(?:beyond\\s+skyrim\\s*[-:]?\\s*bruma|(?<!rigmor of )bruma)\\b",
+      "(?i)beyond\\s+skyrim\\s*[-:]?\\s*bruma"
+    ],
+    [
+      "(?i)\\bbijin\\b(?!\\s+skin\\b)",
+      "(?i)bijin\\s+(?:warmaidens|wives|npcs|all\\s+in\\s+one|aio)(?:\\s+20\\d\\d)?"
+    ],
+    [
+      "(?i)\\brs\\s+children\\b",
+      "(?i)(?:realistic\\s+)?rs\\s+children(?:\\s+overhaul)?"
+    ],
+    [
+      "(?i)\\b(?:relationship\\s+dialogue\\s+overhaul|(?<!remove default outfit - )rdo)\\b",
+      "(?i)relationship\\s+dialogue\\s+overhaul(?:\\s*[-:]?\\s*rdo)?"
+    ],
+    [
+      "(?i)\\bwyrmstooth\\b",
+      "(?i)wyrmstooth"
+    ],
+    [
+      "(?i)\\bunslaad\\b",
+      "(?i)unslaad"
+    ],
+    [
+      "(?i)\\bfalskaar\\b",
+      "(?i)falskaar"
+    ],
+    [
+      "(?i)\\bbeyond\\s+reach\\b",
+      "(?i)beyond\\s+reach"
+    ],
+    [
+      "(?i)\\bhelgen\\s+reborn\\b",
+      "(?i)helgen\\s+reborn"
+    ],
+    [
+      "(?i)\\b(?:interesting\\s+npcs|3dnpc)\\b",
+      "(?i)interesting\\s+npcs(?:\\s+(?:se|sse|ae))?(?:\\s*(?:\\(?3dnpc\\)?|[-:]\\s*3dnpc))?"
+    ],
+    [
+      "(?i)\\b(?:complete\\s+alchemy\\s+and\\s+cooking\\s+overhaul|caco)\\b",
+      "(?i)complete\\s+alchemy\\s+and\\s+cooking\\s+overhaul(?:\\s*\\(?caco\\)?)?"
+    ],
+    [
+      "(?i)\\bordinator\\b",
+      "(?i)ordinator(?:\\s*[-:]?\\s*perks\\s+of\\s+skyrim)?"
+    ],
+    [
+      "(?i)\\brequiem\\b",
+      "(?i)requiem(?:\\s*[-:]?\\s*the\\s+roleplaying\\s+overhaul)?"
+    ],
+    [
+      "(?i)\\bwico\\b",
+      "(?i)wico(?:\\s*[-:]?\\s*windsong\\s+immersive\\s+(?:character|skyrim)\\s+overhaul)?"
+    ],
+    [
+      "(?i)\\bjk\\'?s\\s+skyrim\\b",
+      "(?i)jk\\'?s\\s+skyrim(?:\\s*[-:]?\\s*all\\s+in\\s+one)?"
+    ],
+    [
+      "(?i)\\b(?:enhanced\\s+lights\\s+and\\s+fx|elfx)\\b",
+      "(?i)(?:enhanced\\s+lights\\s+and\\s+fx|elfx)"
+    ],
+    [
+      "(?i)\\b(?:realistic\\s+water\\s+two|rw2)\\b",
+      "(?i)realistic\\s+water\\s+two(?:\\s*\\(?rw2\\)?)?"
+    ],
+    [
+      "(?i)\\bcoldsun\\'?s?\\b",
+      "(?i)coldsun\\'?s?\\s+visions(?:\\s*[-:]\\s*asset\\s+pack)?"
+    ],
+    [
+      "(?i)\\bfuzzbeed\\'?s?\\s+resource(?:\\s+(?:repository|addon|pack))?\\b",
+      "(?i)fuzzbeed\\'?s?\\s+resource\\s+repository"
+    ],
+    [
+      "(?i)(?:\\bfor\\s+campfire\\b|\\bcampfire\\s+(?:addon|add-?on|patch|complex\\s+material|pbr|retexture|unleashed)\\b|^campfire\\s*(?:-\\s*(?!bos)|addon|add-?on|patch|complex\\s+material|pbr|retexture|unleashed|animations|backpacks?|collectable|dynamic|fixation)\\b)",
+      "(?i)campfire(?:\\s*[-:]\\s*complete\\s+camping\\s+system)?"
+    ],
+    [
+      "(?i)(?:^undeath\\b|\\bundeath\\s+(?:remastered|classical\\s+lichdom|conjuration|patch|addon|fix|guest|xpmsse)\\b|\\bfor\\s+undeath\\b)",
+      "(?i)undeath(?:\\s+(?:remastered|se|sse))?"
+    ],
+    [
+      "(?i)\\bhappy\\s+(?:little|pbr)\\s+trees\\b",
+      "(?i)happy\\s+little\\s+trees"
+    ],
+    [
+      "(?i)\\binferno\\b(?:\\s+and\\s+\\w+|\\s+(?:edition|patch|addon|retexture|pbr|fire\\s+effects))|\\binferno\\s*[-:]\\s*fire\\s+effects",
+      "(?i)inferno(?:\\s*[-:]\\s*fire\\s+effects\\s+redux)?"
+    ],
+    [
+      "(?i)(?:\\bcharmers\\s+of\\s+the\\s+reach\\b|\\bcotr\\b)",
+      "(?i)(?:charmers\\s+of\\s+the\\s+reach(?:\\s*\\(cotr\\))?|cotr)"
+    ],
+    [
+      "(?i)\\bmoonlight\\s+tales\\b",
+      "(?i)moonlight\\s+tales(?:\\s+(?:special\\s+edition|essentials|mini))?"
+    ],
+    [
+      "(?i)\\b(?:keep\\s+it\\s+clean|bathing\\s+in\\s+skyrim|dirt\\s+and\\s+blood)\\b",
+      "(?i)(?:keep\\s+it\\s+clean(?:\\s*[-:]\\s*a\\s+bathing\\s+mod)?|bathing\\s+in\\s+skyrim|dirt\\s+and\\s+blood)"
+    ]
+  ],
+  "free_cc": [
+    "ccbgssse001-fish.esm",
+    "ccbgssse025-advdsgs.esm",
+    "ccbgssse037-curios.esl",
+    "ccqdrsse001-survivalmode.esl"
+  ],
+  "paid_cc_packs": [
+    [
+      "(?i)\\balternative\\s+armors\\b",
+      [
+        "ccbgssse050-ba_daedric.esl",
+        "ccbgssse051-ba_daedricmail.esl",
+        "ccbgssse052-ba_iron.esl",
+        "ccbgssse053-ba_leather.esl",
+        "ccbgssse054-ba_orcish.esl",
+        "ccbgssse055-ba_orcishscaled.esl",
+        "ccbgssse056-ba_silver.esl",
+        "ccbgssse057-ba_stalhrim.esl",
+        "ccbgssse058-ba_steel.esl",
+        "ccbgssse059-ba_dragonplate.esl",
+        "ccbgssse060-ba_dragonscale.esl",
+        "ccbgssse061-ba_dwarvenmail.esl",
+        "ccbgssse062-ba_dwarvenplate.esl",
+        "ccbgssse063-ba_ebony.esl",
+        "ccbgssse064-ba_elven.esl"
+      ]
+    ],
+    [
+      "(?i)\\bvigil(?:ant)?\\s+enforcer\\b",
+      [
+        "ccmtysse002-ve.esl"
+      ]
+    ],
+    [
+      "(?i)\\bcivil\\s+war\\s+champions\\b",
+      [
+        "ccffbsse001-imperialdragon.esl"
+      ]
+    ],
+    [
+      "(?i)(?:\\bcc\\s+horse\\s+armor\\b|\\bhorse\\s+armor\\s+(?:pbr|cm|complex|retexture|reforged)\\b)",
+      [
+        "ccbgssse011-hrsarmrelvn.esl",
+        "ccbgssse012-hrsarmrstl.esl"
+      ]
+    ],
+    [
+      "(?i)\\bghosts\\s+of\\s+the\\s+tribunal\\b",
+      [
+        "ccasvsse001-almsivi.esm"
+      ]
+    ],
+    [
+      "(?i)\\bchrysamere\\b",
+      [
+        "ccbgssse007-chrysamere.esl"
+      ]
+    ],
+    [
+      "(?i)(?:\\bumbra\\s*[-:]\\s*(?:pbr|cm|complex|retexture|reforged)\\b|\\bcc\\'?s?\\s+umbra\\b|\\(\\s*cc\\s*\\)\\s*umbra\\b|\\bcreation\\s+club\\b.*\\bumbra\\b)",
+      [
+        "ccbgssse016-umbra.esm"
+      ]
+    ],
+    [
+      "(?i)\\bdivine\\s+crusader\\b",
+      [
+        "ccmtysse001-knightsofthenine.esl"
+      ]
+    ],
+    [
+      "(?i)\\bnordic\\s+jewelry\\b",
+      [
+        "ccedhsse001-norjewel.esl"
+      ]
+    ],
+    [
+      "(?i)(?:\\blord\\'?s\\s+mail\\b[^\\n]{0,40}\\b(?:cc|creation\\s+club|pbr|cm|complex\\s+material|retexture|reforged|patch|fix(?:es)?|tweaks?|voiced\\s+narrative|overhaul|redux)\\b|\\b(?:cc|creation\\s+club)\\b[^\\n]{0,40}\\blord\\'?s\\s+mail\\b)",
+      [
+        "ccbgssse021-lordsmail.esl"
+      ]
+    ],
+    [
+      "(?i)\\bsunder\\s+(?:and|&)\\s+wraithguard\\b",
+      [
+        "ccbgssse008-wraithguard.esl"
+      ]
+    ],
+    [
+      "(?i)\\bspell\\s+knight\\b",
+      [
+        "ccedhsse002-splkntset.esl"
+      ]
+    ],
+    [
+      "(?i)\\bthe\\s+cause\\b(?!.*see\\s+through\\s+portals)",
+      [
+        "ccbgssse067-daedinv.esm"
+      ]
+    ],
+    [
+      "(?i)\\bforgotten\\s+seasons\\b",
+      [
+        "cctwbsse001-puzzledungeon.esm"
+      ]
+    ],
+    [
+      "(?i)\\b(?:goldenhills\\s+plantation|cc\\s+farming)\\b",
+      [
+        "ccvsvsse004-beafarmer.esl"
+      ]
+    ],
+    [
+      "(?i)\\b(?:adventurer\\'?s\\s+backpacks?|creation\\s+club\\s+backpacks?|cc\\s+backpacks?)\\b",
+      [
+        "ccfsvsse001-backpacks.esl"
+      ]
+    ],
+    [
+      "(?i)\\bfearsome\\s+fists\\b",
+      [
+        "cccbhsse001-gaunt.esl"
+      ]
+    ],
+    [
+      "(?i)\\bthe\\s+gray\\s+cowl\\s+returns\\b",
+      [
+        "ccbgssse020-graycowl.esl"
+      ]
+    ],
+    [
+      "(?i)\\bnix-?hound\\b",
+      [
+        "ccbgssse035-petnhound.esl"
+      ]
+    ],
+    [
+      "(?i)\\b(?:expanded\\s+crossbow|elite\\s+crossbows?)\\b",
+      [
+        "ccffbsse002-crossbowpack.esl",
+        "ccbgssse043-crosselv.esl"
+      ]
+    ],
+    [
+      "(?i)\\bcc\\s+bone\\s+colossus\\b",
+      [
+        "ccvsvsse003-necroarts.esl"
+      ]
+    ],
+    [
+      "(?i)\\bshadowfoot\\s+sanctum\\b",
+      [
+        "cceejsse003-hollow.esl"
+      ]
+    ],
+    [
+      "(?i)\\bpets\\s+of\\s+skyrim\\b",
+      [
+        "ccvsvsse002-pets.esl"
+      ]
+    ],
+    [
+      "(?i)\\b(?:bloodchill\\s+manor|myrwatch|hendraheim|tundra\\s+homestead|gallows\\s+hall|nchuanthumz|dead\\s+man\\'?s\\s+dread)\\b",
+      [
+        "cceejsse001-hstead.esm",
+        "cceejsse002-tower.esl",
+        "cceejsse004-hall.esl",
+        "cceejsse005-cave.esm",
+        "cceejsse005-dungeon.esm",
+        "ccrmssse001-necrohouse.esl",
+        "ccafdsse001-dwesanctuary.esm",
+        "ccbgssse031-advcyrus.esm"
+      ]
+    ],
+    [
+      "(?i)(?:\\b(?:arcane\\s+archer|bittercup|staff\\s+of\\s+sheogorath)\\b[^\\n]{0,40}\\b(?:cc|creation\\s+club|pbr|cm|complex\\s+material|retexture|reforged|patch|fix(?:es)?|tweaks?|voiced\\s+narrative)\\b|\\b(?:cc|creation\\s+club)\\b[^\\n]{0,40}\\b(?:arcane\\s+archer|bittercup|staff\\s+of\\s+sheogorath)\\b)",
+      [
+        "ccbgssse002-exoticarrows.esl",
+        "cckrtsse001_altar.esl",
+        "ccbgssse019-staffofsheogorath.esl"
+      ]
+    ],
+    [
+      "(?i)\\b(?:arms\\s+of\\s+chaos|arcane\\s+accessories|necromantic\\s+grimoire|plague\\s+of\\s+the\\s+dead|bow\\s+of\\s+shadows|dawnfang|goldbrand|ruin\\'?s\\s+edge|shadowrend|staff\\s+of\\s+hasedoki|stendarr\\'?s\\s+hammer|redguard\\s+elite)\\b",
+      [
+        "ccpewsse002-armsofchaos.esl",
+        "ccbgssse014-spellpack01.esl",
+        "ccvsvsse003-necroarts.esl",
+        "ccbgssse003-zombies.esl",
+        "ccbgssse038-bowofshadows.esl",
+        "ccbgssse013-dawnfang.esl",
+        "ccbgssse005-goldbrand.esl",
+        "ccbgssse004-ruinsedge.esl",
+        "ccbgssse018-shadowrend.esl",
+        "ccbgssse045-hasedoki.esl",
+        "ccbgssse006-stendarshammer.esl",
+        "ccedhsse003-redguard.esl"
+      ]
+    ]
+  ],
+  "curation_traps": {
+    "visual_downgrade_extra": "(?i)\\b(?:no\\s+more\\s+radial\\s+blur|remove\\s+radial\\s+blur|moar\\s+fps|paramount\\s*-\\s*fps\\s+galore|remove\\s+underwater\\s+grass|(?:underwater|city)\\s+grass\\s+remover|remove\\s+dust\\s+fog\\s+smoke|street\\s+cleaning\\s*-\\s*city\\s+fps|city\\s+fps\\s+helper)\\b",
+    "bad_dll_modids": [
+      51310,
+      157287,
+      667,
+      42854,
+      72653,
+      67556,
+      69980,
+      97253
+    ],
+    "bad_dll_names": [
+      "dragonwar.dll",
+      "em03spellcrafting.dll",
+      "loki_wadeinwater.dll",
+      "loki_poise.dll"
+    ],
+    "stack_conflicts": [
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?:seasonal\\s+landscapes|cathedral\\s+landscapes|northern\\s+grass|origins\\s+of\\s+forest|folkvangr|veydosebrom|verdant|qw\\'?s\\s+grass\\s+patch)\\b",
+        "active": "(?i)\\bfreak\\'?s\\s+floral\\s+fields\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?:skyrim\\s+3d\\s+trees|simply\\s+bigger\\s+trees|happy\\s+little\\s+trees|traverse\\s+the\\s+ulvenwald)\\b",
+        "active": "(?i)\\bnature\\s+of\\s+the\\s+wild\\s+lands\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^become\\s+a\\s+bard\\b",
+        "active": "(?i)\\bskyrim\\'?s\\s+got\\s+talent\\b"
+      },
+      {
+        "reason": "UI_CONFLICT",
+        "cand": "(?i)(?:\\bimmersive\\s+hud\\b|\\bihud\\b|\\bless\\s+intrusive\\s+hud\\b|\\bb\\.o\\.o\\.b\\.i\\.e\\.s\\b)",
+        "active": "(?i)(?:\\bnordic\\s+ui\\b|\\btruehud\\b)"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)(?:(?<!no\\s)\\blanterns\\s+of\\s+skyrim\\b|\\btamriel\\s+master\\s+lights\\b)",
+        "active": "(?i)\\blux\\s+(?:via|orbis)\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?:relighting\\s+skyrim|luminosity\\s+lighting\\s+overhaul)\\b",
+        "active": "(?i)^lux\\b"
+      }
+    ],
+    "music_non_mtd_active": "(?i)\\bmusic\\s+type\\s+distributor\\b",
+    "music_non_mtd_cand": "(?i)\\b(?:immersive\\s+music|symphonic\\s+soundtrack|yggdrasil\\s+music|chapter\\s+ii\\b.*\\bmusic\\b|personalized\\s+music|fantasy\\s+soundtrack\\s+project|nyghtfall|music\\s+(?:overhaul|replacer|soundtrack))\\b"
+  }
 }

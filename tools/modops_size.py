@@ -438,7 +438,9 @@ def score(cand, current_id=None):
             + W_DEFECT * int(cand.get("known_defects", 0)) + W_SLOT * int(cand.get("full_slots", 0)))
 def rank(cand, current_id=None): return score(cand, current_id), max(3, int(cand.get("quality_tier") or 0))  # tiers above the score cap break ties
 _GENERIC = frozenset("""the and for with from all one new old better best improved enhanced realistic immersive authentic redone remake reworked remastered simple simply high quality ultra texture retexture mesh model replacer overhaul complex material parallax pbr enb community shader skyrim special edition vanilla mod pack update performance""".split())
-def _stems(text): return {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", str(text or "").casefold())}
+@lru_cache(maxsize=4096)
+def _stems(text): return frozenset(w.rstrip("s") for w in re.findall(r"[a-z]{3,}", str(text or "").casefold()))
+@lru_cache(maxsize=4096)
 def subject(name): return (toks := _stems(name)) - _GENERIC or toks - {"old", "new"}  # an all-generic name keeps its own words
 _CLASS = re.compile(r"\b(?:(?:fe)?males?|(?:wo)?m[ae]n|child(?:ren)?|el(?:f|ves|ven)|altmer|bosmer|dunmer|orcs?|orsimer|khajiit|argonians?|vampires?|nords?|bretons?|redguards?|imperials?|cbbe|3bb?a|3bbb|bhunp|u?unp|ube|himbo|sos|sam|tng)\b", re.I)
 def content_class(name): return {w.casefold().rstrip("s") for w in _CLASS.findall(str(name or ""))}  # sex, race and body
@@ -968,10 +970,14 @@ def _nested_reparse(root):
                 if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400: return True
                 if e.is_dir(follow_symlinks=False): stack.append(e.path)
     return False
-def _meta_archive(d):  # MO2 meta.ini installationFile basename; Qt quotes values holding spaces or commas
-    if not (q := d / "meta.ini").is_file() or _reparse(q): return ""
-    m = re.search(r"^installationFile=(.+)$", q.read_text(encoding="utf-8-sig", errors="replace"), re.M)
-    return Path(m.group(1).strip().strip('"').replace("\\", "/")).name if m else ""
+def _meta_archive(d):  # MO2 meta.ini installationFile or .modops-install.json archive basename
+    if (q := d / "meta.ini").is_file() and not _reparse(q):
+        if m := re.search(r"^installationFile=(.+)$", q.read_text(encoding="utf-8-sig", errors="replace"), re.M):
+            if nm := Path(m.group(1).strip().strip('"').replace("\\", "/")).name: return nm
+    if (j := d / ".modops-install.json").is_file() and not _reparse(j):
+        if isinstance(doc := read_json_or(j, {}), dict) and isinstance(arc := doc.get("archive"), str) and arc:
+            return Path(arc.replace("\\", "/")).name
+    return ""
 def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} without a Skyrim SE mod id
     if not (q := d / "meta.ini").is_file() or _reparse(q): return {}
     found = re.findall(r'(?im)^(?:1\\)?(gamename|modid|fileid|version)[ \t]*=[ \t]*"?([^"\r\n]*)', q.read_text(encoding="utf-8-sig", errors="replace"))

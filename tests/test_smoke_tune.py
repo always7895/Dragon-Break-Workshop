@@ -4,7 +4,7 @@ from unittest import mock
 from fixture import FakeMO2, modops
 import modops_stability
 from modops_stability import tune
-class TuneSmoke(FakeMO2, unittest.TestCase):
+class _TuneSmokeMix(FakeMO2):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir()
@@ -35,6 +35,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         return base
     def add_ngio(self):
         return self.add_mod("NGIO", {"NGIO-NG.dll": b"fixture NGIO"}) / "GrassControl.ini"
+class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
     def test_c1_fg_off_winner_caps_vrr_at_refresh_minus_5_with_nvidia_reflex(self):
         up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
         off = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 0}}})  # C1 rolled FG back
