@@ -539,9 +539,10 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                 for fs, fk in hg["forbidden_skyrim_ini_keys"]: pairs.pop((fs, fk), None)
         ini_audit["files"][fn] = {"path": str(target), "status": plan_ini(target, tuned, pairs), "keys": {f"{s}.{k}": v for (s, k), v in pairs.items()}}
     plugin_inis = _plugin_inis(prof, tops, overlay_root, sky_raw)
-    for p in overlay_root.glob("*.ini"):
-        if _cf(p.name) not in ("meta.ini", *_folded(plugin_inis)): note(f"{p}: stale copy of a plugin INI", p, None)
     ini_overlays = {rel: {s: dict(kvs) for s, kvs in secs.items()} for rel, secs in cfg.get("ini_overlays", {}).items()}
+    root_overlays = {rel for rel in ini_overlays if "/" not in rel and "\\" not in rel and any(_cf(h[0]) != mine for h in found(rel))}
+    for p in overlay_root.glob("*.ini"):
+        if _cf(p.name) not in ("meta.ini", *_folded(plugin_inis), *_folded(root_overlays)): note(f"{p}: stale copy of a plugin INI", p, None)
     acc_bar_1080 = 0
     if acc_hits := found("SKSE/Plugins/AlternateConversationCamera.ini"):
         acc_vals = _ini_vals(acc_hits[0][1])

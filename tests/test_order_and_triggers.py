@@ -1037,6 +1037,22 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertNotEqual(in1_loot, rules.inputs(self.ctx, "loot"))
         self.assertNotEqual(in1_fp, fp.install_digests(self.ctx))
 
+        # 6. W36.24: Convenient Reading.ini root overlay lifts fBookDistance 87 -> 110.0000, preserves siblings, and cleans up when absent
+        put(self.mo2 / "mods/ConvRead/Convenient Reading.ini",
+            "[Interface]\nfBookDistance=87.0000\nfNoteDistance=77.0000\n[ConvenientReading]\nbHideBookBG=true\n")
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n+ConvRead\n")
+        mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
+        cr_out = self.mo2 / "mods/ModOps - MCM Presets/Convenient Reading.ini"
+        self.assertTrue(cr_out.is_file())
+        cr_txt = cr_out.read_text(encoding="utf-8").replace(" ", "")
+        self.assertIn("fBookDistance=110.0000", cr_txt)
+        self.assertIn("fNoteDistance=77.0000", cr_txt)
+        self.assertIn("bHideBookBG=true", cr_txt)
+        self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"])
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n")
+        mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
+        self.assertFalse(cr_out.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

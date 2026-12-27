@@ -107,7 +107,8 @@
     "SKSE/Plugins/ExtendedHotkeySystem.ini": {"WHITELIST": {"sWhitelist": ["2,3,4,5,6,7,8,9,10,11", "2,3,4,5,6,7,8,9,10,11,59,60,61,62"]}},
     "SKSE/Plugins/SwiftPotionNG.ini": {"Health System": {"H_Hotkey": ["71", "82"]}, "Stamina System": {"S_Hotkey": ["74", "78"]}},
     "SKSE/Plugins/loki_NFAC.ini": {"SETTINGS": {"key": ["199", "210"]}},
-    "SKSE/Plugins/DialogueMoreNPCInfo.ini": {"General": {"iToggleButton": ["38", "34"]}, "Mods": {"bHandToHand": {"when": "HandtoHand.esp", "value": ["true", "false"]}}}
+    "SKSE/Plugins/DialogueMoreNPCInfo.ini": {"General": {"iToggleButton": ["38", "34"]}, "Mods": {"bHandToHand": {"when": "HandtoHand.esp", "value": ["true", "false"]}}},
+    "Convenient Reading.ini": {"Interface": {"fBookDistance": ["110.0000", "87.0000"]}}
   },
   "classic_papyrus_mcms": [
     {"mod": "Simple Fishing Overhaul - Animations and Improved Quest Dialogue 1.2", "plugin": "Simple Fishing Overhaul.esp", "script": "SFO_MCM.pex", "decision": "bait needed, camera mode 0 and the recommended rod height are right"},
