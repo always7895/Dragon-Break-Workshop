@@ -557,7 +557,7 @@ class PropertyRegressionTests(unittest.TestCase):
             {"exclude_files": ["textures\\a.dds"]},
             {"exclude_files": ["../escape.dds"]},
             {"exclude_files": ["meshes/a.nif", "MESHES/A.NIF"]},
-            {"exclude_files": ["Foo.esp"]},
+            {"exclude_files": ["Foo.esp"], "plugins": ["Foo.esp"]},
             {"exclude_files": ["Foo.bsa"]},
             {"exclude_files": ["scripts/foo.pex"]},
             {"exclude_files": ["skse/plugins/bad.dll"]},
@@ -567,10 +567,10 @@ class PropertyRegressionTests(unittest.TestCase):
             with self.assertRaises(modops.ModopsError, msg=f"accepted bad exclusion: {entry}"):
                 modops.normalized_exclusions(entry)
         good = {
-            "exclude_files": ["meshes/bad.nif", "skse/plugins/old1597.dll"],
+            "exclude_files": ["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"],
             "runtime_incompatible_dlls": ["skse/plugins/old1597.dll"],
         }
-        self.assertEqual(["meshes/bad.nif", "skse/plugins/old1597.dll"], modops.normalized_exclusions(good))
+        self.assertEqual(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(good))
 
     def test_w20_w19_fomod_assembly_priority_dtd_and_lock_stale_guards(self):
         """W19/W20/W26: assemble_fomod enforces priority order, rejects DTD, and detects stale fomod_locks."""

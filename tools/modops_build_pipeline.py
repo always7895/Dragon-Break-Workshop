@@ -2,8 +2,8 @@
 from modops_stability import _swap_dir, _try
 import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
-from modops_shared import _err, active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, read_json_or, sha256_json as _digest
-from modops_size import _bare, _cf, _esl_header, _linked
+from modops_shared import active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, qa_table, read_json_or, sha256_json as _digest
+from modops_size import _bare, _cf, _linked
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
@@ -284,15 +284,9 @@ def e5_report(ctx, body, *, himbo=None, merge_status=None, skeleton_allowed=SKEL
     coverage, winners = sliderset_coverage(ctx, body, himbo=himbo), loose_winner_check(ctx.mo2, ordered_mods(ctx.profile_dir), skeleton_allowed=skeleton_allowed)
     return {"schema": "modops.e5-build-winners.v1", "coverage": coverage, "winners": winners, "merge_status": merge_status, "status": e5_verdict(coverage, winners, merge_status)}
 # Order of the go stages; what each tool reads is in config/tool-rules.json.
-TAGS = ("plugin", "world_exterior", "npc_visual", "behavior_graph", "oar_dar_anim", "bodyslide", "parallax_pbr", "texture_dds", "lod_asset", "skse_dll",
-        "config_surface", "strings_cht", "classic_mcm", "unknown_binary")
-STAGES = {  # stage -> (upstream stages, impact tags); in topological order
-    "loot": ((), ("plugin",)), "conflict_patch": (("loot",), ("plugin",)), "compat_patch": (("loot",), ("plugin", "oar_dar_anim")),
-    "easynpc": ((), ("npc_visual",)), "bodyslide": ((), ("bodyslide",)), "pandora": ((), ("behavior_graph",)), "pgpatcher": ((), ("parallax_pbr",)),
-    "grass_cache": ((), ("world_exterior",)), "texgen": ((), ("world_exterior", "lod_asset")), "dyndolod": (("texgen", "grass_cache"), ("world_exterior", "lod_asset")),
-    "cht_translate": (("conflict_patch",), ("plugin", "strings_cht")), "classic_mcm": (("loot",), ("plugin", "classic_mcm")),
-    "texture_qa": (("easynpc", "bodyslide", "pgpatcher"), ("texture_dds", "parallax_pbr")), "bsa_pack": (("texture_qa", "dyndolod", "pandora"), ("texture_dds", "lod_asset", "oar_dar_anim")),
-    "shader_prewarm": (("bsa_pack",), ("parallax_pbr", "skse_dll", "config_surface")), "skse_audit": ((), ("skse_dll", "config_surface"))}
+_BS = qa_table("build_stages")
+TAGS = tuple(_BS["tags"])
+STAGES = {k: (tuple(v[0]), tuple(v[1])) for k, v in _BS["stages"].items()}
 ARCHIVE_EXTS, PLUGIN_EXTS = (".bsa",), (".esp", ".esm", ".esl")
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
 def topo_order(stages=None):

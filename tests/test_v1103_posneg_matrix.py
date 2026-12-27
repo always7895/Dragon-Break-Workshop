@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from _helpers import plugin_bytes
-from fixture import FakeMO2, ROOT, modops, put
+from fixture import FakeMO2, ROOT, modops, put, write_png as _write_png
 from fixture_ess import make_sse_save
 import modops_add as add
 import modops_bashtags as bt
@@ -30,19 +30,6 @@ from test_smoke_compat import OLD_RUNTIME, RUNTIME, pe_dll
 
 FREE_CC = ("ccBGSSSE001-Fish.esm", "ccBGSSSE025-AdvDSGS.esm", "ccBGSSSE037-Curios.esl", "ccQDRSSE001-SurvivalMode.esl")
 CAT3 = "3 Textures: landscape, architecture, clutter"
-
-
-def _write_png(path: Path, w: int, h: int, rgb_fn) -> Path:
-    chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    rows = bytearray()
-    for y in range(h):
-        rows.append(0)
-        for x in range(w):
-            rows.extend(rgb_fn(x, y))
-    raw = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
-    path.write_bytes(raw)
-    return path
 
 
 class Category1ScreeningMatrix(unittest.TestCase):
@@ -768,76 +755,49 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
             f'303 llama-server.exe -m nemotron-decision.gguf -ngl=0 --port 9931\n'
             f'404 "{fake_llama}" -m nemotron-decision-bf16.gguf -ngl 99 --port 8081\n'
         )
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
-             mock.patch.object(hl.os, "name", "nt"), \
-             mock.patch.object(hl, "_tasklist_csv", return_value=listing), \
-             mock.patch.object(hl, "run_hidden", return_value=mock.Mock(stdout=cim_out)), \
-             mock.patch.object(hl, "terminate_tree") as term, \
-             mock.patch.object(hl, "query_dxgi_vram_usage", return_value=(512 << 20, 32768 << 20)):
-            stopped = hl.stop_llm_servers()
-            marker = json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
-        # PID 303 (-ngl=0) spared; PID 404 (nemotron WITH -ngl 99 GPU!) killed alongside 101 & 202
-        self.assertEqual([101, 202, 404], stopped)
-        self.assertEqual([101, 202, 404], [c.args[0] for c in term.call_args_list])
-        ports = {(e["id"], e.get("port")) for e in marker["engines"]}
-        self.assertEqual({("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}, ports)
-        # Negative security: batch/shell injection, .bat, UNC, arbitrary exe all rejected
-        for bad_cmd, stem in (
-            ("cmd.exe /c basalt.exe", "cmd"),
-            ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
-            ("llama-server.exe --port 8080 > out.txt", "llama-server"),
-            ("llama-server.exe --port %PORT%", "llama-server"),
-            ("vllm.bat --port 8000", "vllm"),
-            ("llama-server.exe --type=renderer --port 8080", "llama-server"),
-        ):
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.object(hl.os, "name", "nt"), \
+             mock.patch.multiple(hl, _tasklist_csv=lambda: listing, run_hidden=lambda *a, **k: mock.Mock(stdout=cim_out),
+                                 query_dxgi_vram_usage=lambda: (512 << 20, 32768 << 20)), \
+             mock.patch.object(hl, "terminate_tree") as term:
+            stopped, marker = hl.stop_llm_servers(), json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
+        self.assertEqual(([101, 202, 404], [101, 202, 404], {("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}),
+                         (stopped, [c.args[0] for c in term.call_args_list], {(e["id"], e.get("port")) for e in marker["engines"]}))
+        for bad_cmd, stem in (("cmd.exe /c basalt.exe", "cmd"), ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
+                              ("llama-server.exe --port 8080 > out.txt", "llama-server"), ("llama-server.exe --port %PORT%", "llama-server"),
+                              ("vllm.bat --port 8000", "vllm"), ("llama-server.exe --type=renderer --port 8080", "llama-server")):
             self.assertIsNone(hl._parse_safe_cmdline(bad_cmd, stem), bad_cmd)
         fake_py = put(self.base / "bin" / "python.exe", b"MZ")
         with mock.patch.object(hl, "skyrim_live", return_value=False):
-            for bad_eng in (
-                {"id": "python", "kind": "cmdline", "argv": [str(fake_py), "-c", "pass"]},
-                {"id": "llama-server", "kind": "cmdline", "argv": [r"\\attacker\share\llama-server.exe"]},
-                {"id": "llama-server", "kind": "cmdline", "argv": [str(fake_llama), "&", "calc.exe"]},
-            ):
+            for bad_eng in ({"id": "python", "kind": "cmdline", "argv": [str(fake_py), "-c", "pass"]},
+                            {"id": "llama-server", "kind": "cmdline", "argv": [r"\\attacker\share\llama-server.exe"]},
+                            {"id": "llama-server", "kind": "cmdline", "argv": [str(fake_llama), "&", "calc.exe"]}):
                 self.assertEqual("UNSAFE_ENGINE_EXE", hl._resume_cmdline_engine(bad_eng)["reason"], bad_eng)
-        # guard_game_launch records YIELD_TO_GAME telemetry
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
-             mock.patch.object(hl, "stop_llm_servers", return_value=[101, 202, 404]), \
-             mock.patch.object(hl, "launch_floor", return_value=(16 << 30, 12000)), \
-             mock.patch.object(hl, "free_ram_bytes", return_value=64 << 30), \
-             mock.patch.object(hl, "free_vram_mib", return_value=30000):
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.multiple(
+                hl, stop_llm_servers=lambda: [101, 202, 404], launch_floor=lambda: (16 << 30, 12000),
+                free_ram_bytes=lambda: 64 << 30, free_vram_mib=lambda: 30000):
             hl.guard_game_launch()
-        # Negative: resume refused while Skyrim is live
         with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.object(hl, "skyrim_live", return_value=True):
             self.assertEqual("RESUME_GATED", hl.resume_llm_servers(env={})["reason"])
-        # Positive: after Skyrim closes, resumes basalt + both llama-servers (HTTP 200 ready) and logs telemetry
         spawned, open_ports = [], set()
         def fake_spawn(argv):
             spawned.append(argv)
             if (p := hl._extract_port(argv)): open_ports.add(p)
             return mock.Mock(pid=9999)
         with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
-             mock.patch.object(hl, "skyrim_live", return_value=False), \
-             mock.patch.object(hl, "_tasklist_csv", return_value=""), \
+             mock.patch.multiple(hl, skyrim_live=lambda: False, _tasklist_csv=lambda: ""), \
              mock.patch.object(mm, "ensure_executor_server", return_value={"ok": True, "id": "basalt", "started": True}) as ens, \
-             mock.patch.object(mm, "_spawn_detached", side_effect=fake_spawn), \
-             mock.patch.object(mm, "_port_open", side_effect=lambda p: p in open_ports), \
-             mock.patch.object(mm, "probe_local_models", return_value=["m1"]), \
+             mock.patch.multiple(mm, _spawn_detached=fake_spawn, _port_open=lambda p: p in open_ports, probe_local_models=lambda *a, **k: ["m1"]), \
              mock.patch.object(hl.time, "sleep"):
-            res = hl.resume_llm_servers(env={}, timeout=10)
-            marker_gone = not hl.basalt_resume_path().exists()
+            res, marker_gone = hl.resume_llm_servers(env={}, timeout=10), not hl.basalt_resume_path().exists()
             events = json.loads(hl.vram_handoff_log_path().read_text(encoding="utf-8"))["events"]
-        self.assertTrue(res["ok"])
         ens.assert_called_once()
-        self.assertEqual(2, len(spawned))
-        self.assertTrue(marker_gone)
-        self.assertEqual(["YIELD_TO_GAME", "RESUME_AFTER_GAME"], [e["event"] for e in events])
-        self.assertEqual(30000 - 512, events[0]["reclaimed_vram_mib"])
+        self.assertEqual((True, 2, True, ["YIELD_TO_GAME", "RESUME_AFTER_GAME"], 30000 - 512),
+                         (res["ok"], len(spawned), marker_gone, [e["event"] for e in events], events[0]["reclaimed_vram_mib"]))
 
     def test_pn4b_pi_offline_all_jobs_vision_mode_text_and_warmup(self):
         import modops_models as mm, modops_vision as mv
         home = self.base / "pihome"
-        agent = home / ".pi" / "agent"
-        put(agent / "models.json", json.dumps({"providers": {"local-basalt": {
+        put(home / ".pi/agent/models.json", json.dumps({"providers": {"local-basalt": {
             "baseUrl": "http://127.0.0.1:8001/v1", "api": "openai-completions", "apiKey": "!steal",
             "models": [
                 {"id": "text-only-70b", "input": ["text"], "reasoning": True},
@@ -847,63 +807,40 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
             ],
         }}}))
         with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
-            provs = mm._pi_providers()
-            m1 = provs["local-basalt"]["models"][1]
-            self.assertEqual({"supportsReasoningEffort": True, "thinkingFormat": "openai"}, m1["compat"])
-            self.assertEqual({"low": "low", "off": None}, m1["thinkingLevelMap"])
-            # _job_order()["vision"] picks image-capable model, skipping text-only-70b
+            m1 = mm._pi_providers()["local-basalt"]["models"][1]
             pi_row = {"name": "pi", "status": "AVAILABLE", "billing": "local", "supports_vision": True,
                       "models": ["local-basalt/text-only-70b", "local-basalt/mistral-5-nano-uncensored"]}
             vis_entries = mm._job_order({}, [pi_row])["vision"]
             pi_vis = next(x for x in vis_entries if x["backend"] == "pi")
-            self.assertEqual("local-basalt/mistral-5-nano-uncensored", pi_vis["model"])
-            self.assertLess([x["backend"] for x in vis_entries].index("pi"), [x["backend"] for x in vis_entries].index("none"))
-        # pi vision switches --mode json -> --mode text, parses plain JSON, rejects error envelopes
-        png = put(self.base / "shot.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 200)
-        pi_exe = str(put(self.base / "pi.exe", b"MZ"))
-        seen_args = []
-        def fake_proc(args, **kw):
-            seen_args.append(list(args))
-            return {"status": "OK", "stdout": b'{"choice":"ok","confidence":0.97,"reason":"clear"}', "stderr": b""}
-        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}), \
-             mock.patch.object(mm, "skyrim_live", return_value=False), \
-             mock.patch.object(mm, "_resolve_cli_executable", return_value=pi_exe), \
-             mock.patch.object(mm, "_process", side_effect=fake_proc):
-            vr = mv._llm_result("pi", "local-basalt/mistral-5-nano-uncensored", png.read_bytes(), "image/png", "Q",
-                                timeout=30, harness_config=mm._PI_HARNESS)
-        self.assertTrue(vr["ok"])
-        self.assertEqual("ok", vr["answer"]["choice"])
-        self.assertEqual("text", seen_args[0][seen_args[0].index("--mode") + 1])
-        # Negative: protocol error envelope raises ValueError instead of silent ok=True
-        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}), \
-             mock.patch.object(mm, "skyrim_live", return_value=False), \
-             mock.patch.object(mm, "_resolve_cli_executable", return_value=pi_exe), \
-             mock.patch.object(mm, "_process", return_value={"status": "OK", "stdout": b'{"type":"error","message":"limit"}', "stderr": b""}):
-            with self.assertRaises(ValueError):
-                mv._llm_result("pi", "local-basalt/mistral-5-nano-uncensored", png.read_bytes(), "image/png", "Q",
-                               timeout=30, harness_config=mm._PI_HARNESS)
-        # ensure_executor_server(warmup=True): uses live served model ID, verifies choices, gates on skyrim_live
+        self.assertEqual(({"supportsReasoningEffort": True, "thinkingFormat": "openai"}, {"low": "low", "off": None},
+                          "local-basalt/mistral-5-nano-uncensored", True), (
+            m1["compat"], m1["thinkingLevelMap"], pi_vis["model"],
+            [x["backend"] for x in vis_entries].index("pi") < [x["backend"] for x in vis_entries].index("none")))
+        png, pi_exe, seen_args = put(self.base / "shot.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 200), str(put(self.base / "pi.exe", b"MZ")), []
+        run_pi = lambda: mv._llm_result(
+            "pi", "local-basalt/mistral-5-nano-uncensored", png.read_bytes(), "image/png", "Q", timeout=30, harness_config=mm._PI_HARNESS)
+        pi_env = {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}
+        ok_p = lambda args, **kw: seen_args.append(list(args)) or {
+            "status": "OK", "stdout": b'{"choice":"ok","confidence":0.97,"reason":"clear"}', "stderr": b""}
+        with mock.patch.dict(os.environ, pi_env), mock.patch.multiple(
+                mm, skyrim_live=lambda: False, _resolve_cli_executable=lambda *a, **k: pi_exe, _process=ok_p):
+            vr = run_pi()
+        self.assertEqual((True, "ok", "text"), (vr["ok"], vr["answer"]["choice"], seen_args[0][seen_args[0].index("--mode") + 1]))
+        with mock.patch.dict(os.environ, pi_env), mock.patch.multiple(
+                mm, skyrim_live=lambda: False, _resolve_cli_executable=lambda *a, **k: pi_exe,
+                _process=lambda *a, **k: {"status": "OK", "stdout": b'{"type":"error","message":"limit"}', "stderr": b""}), self.assertRaises(ValueError):
+            run_pi()
         posts = []
+        ens_kw = dict(env={}, port_probe=lambda _p: True, http_get=lambda _u: {"data": [{"id": "served-model-v2"}]}, warmup=True, timeout=10)
         with mock.patch.object(mm, "skyrim_live", return_value=False):
             r = mm.ensure_executor_server(
-                "basalt", env={}, port_probe=lambda p: True,
-                http_get=lambda u: {"data": [{"id": "served-model-v2"}]},
-                http_post=lambda u, payload=None, timeout=5: posts.append((u, payload)) or {"choices": [{"text": "ok"}]},
-                warmup=True, timeout=10,
-            )
-            r_err = mm.ensure_executor_server(
-                "basalt", env={}, port_probe=lambda p: True,
-                http_get=lambda u: {"data": [{"id": "served-model-v2"}]},
-                http_post=lambda u, payload=None, timeout=5: {"error": "loading"},
-                warmup=True, timeout=10,
-            )
-        self.assertEqual(
-            (True, True, "served-model-v2", 1, None),
-            (r["ok"], r.get("warmed"), posts[0][1]["model"], posts[0][1]["max_tokens"], r_err.get("warmed")),
-        )
+                "basalt", http_post=lambda u, payload=None, timeout=5: posts.append((u, payload)) or {"choices": [{"text": "ok"}]}, **ens_kw)
+            r_err = mm.ensure_executor_server("basalt", http_post=lambda u, payload=None, timeout=5: {"error": "loading"}, **ens_kw)
         with mock.patch.object(mm, "skyrim_live", return_value=True):
-            r_live = mm.ensure_executor_server("basalt", env={}, launcher_roots=[self.base], port_probe=lambda p: False, timeout=0)
-        self.assertIn(r_live["reason"], ("LAUNCHER_NOT_FOUND", "GPU_RESERVED_SKYRIM_LIVE"))
+            r_live = mm.ensure_executor_server("basalt", env={}, launcher_roots=[self.base], port_probe=lambda _p: False, timeout=0)
+        self.assertEqual((True, True, "served-model-v2", 1, None, True), (
+            r["ok"], r.get("warmed"), posts[0][1]["model"], posts[0][1]["max_tokens"], r_err.get("warmed"),
+            r_live["reason"] in ("LAUNCHER_NOT_FOUND", "GPU_RESERVED_SKYRIM_LIVE")))
 
     def test_pn5a_universal_future_engines_and_dynamic_launchers(self):
         import modops_models as mm
@@ -954,39 +891,240 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
         # stop_decision_server respects ownership when force=False, verifies process & exit when force=True
         netstat_out = "  TCP    [::1]:9936    [::]:0    LISTENING    8844\n"
         with mock.patch.object(s1, "run_hidden", side_effect=[mock.Mock(stdout=netstat_out), mock.Mock(stdout="")]), \
-             mock.patch.object(s1, "_is_s1_pid", return_value=True), \
-             mock.patch.object(s1, "terminate_tree", side_effect=stopped.append):
-            no_force = s1.stop_decision_server("customguard-cpu", force=False, launcher_roots=[ldir])
-            forced = s1.stop_decision_server("customguard-cpu", force=True, launcher_roots=[ldir])
+             mock.patch.multiple(s1, _is_s1_pid=lambda _p: True, terminate_tree=stopped.append):
+            no_force, forced = (s1.stop_decision_server("customguard-cpu", force=f, launcher_roots=[ldir]) for f in (False, True))
         self.assertEqual(("NOT_OWNED", True, 8844, [8844]), (no_force["reason"], forced["stopped"], forced["pid"], stopped))
-        # Negative: unexpected non-SystemOne process holding the port is refused instead of killed
         with mock.patch.object(s1, "run_hidden", return_value=mock.Mock(stdout=netstat_out)), \
-             mock.patch.object(s1, "_is_s1_pid", return_value=False), \
-             mock.patch.object(s1, "terminate_tree") as no_kill:
+             mock.patch.multiple(s1, _is_s1_pid=lambda _p: False), mock.patch.object(s1, "terminate_tree") as no_kill:
             refused = s1.stop_decision_server("customguard-cpu", force=True, launcher_roots=[ldir])
         self.assertEqual("UNEXPECTED_PROCESS", refused["reason"])
         no_kill.assert_not_called()
-        # Negative: dynamic launcher cannot shadow built-in IDs, ignore comments (# Revision / # Runs alongside SystemOne)
         put(ldir / "Start-Basalt_.ps1", "param([int]$Port = 8099)\n")
         put(ldir / "Start-GpuRunner.ps1", "# Revision 2\n# Runs alongside SystemOne\nparam([int]$Port = 8011)\n")
         dyn = {x["id"]: x for x in mm.discover_launchers(roots=[ldir])}
-        self.assertNotIn("basalt", dyn)
-        self.assertEqual(("executor", False, False), (dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]))
-        self.assertFalse(mm._model_has_vision("gemma-3-1b-it"))
-        self.assertTrue(mm._model_has_vision("Llama 4 Scout"))
-        # Multi-node fallback in _votes: if primary nemotron-decision is down, live extra System One node still answers
-        def fake_decide(state, questions, *, prefer=None, **_):
-            if prefer == "nemotron-decision": return {"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}}
+        self.assertEqual((False, ("executor", False, False), False, True), (
+            "basalt" in dyn, (dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]),
+            mm._model_has_vision("gemma-3-1b-it"), mm._model_has_vision("Llama 4 Scout")))
+        def fake_decide(_s, _q, *, prefer=None, **_):
             if prefer == "systemone:9936":
                 return {"ok": True, "model": "custom-guard-4b", "answers": {"q": {"choice": "yes", "probabilities": {"yes": 0.94, "no": 0.06}}}}
             return {"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}}
         with mock.patch.dict(os.environ, {"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:9936", "MODOPS_NO_MODEL_CONFIG": "0"}), \
-             mock.patch.object(mm, "discover_launchers", return_value=[]), \
-             mock.patch.object(mm, "_port_open", side_effect=lambda p: p == 9936), \
-             mock.patch.object(s1, "_OFF", set()), \
-             mock.patch.object(s1, "decide", side_effect=fake_decide):
+             mock.patch.multiple(mm, discover_launchers=lambda **_: [], _port_open=lambda p, **_: p == 9936), \
+             mock.patch.multiple(s1, _OFF=set(), decide=fake_decide):
             votes = s1._votes({"x": 1}, {"type": "choice", "criteria": {"yes": "Y", "no": "N"}}, None, ("nemotron-decision", "piccolo-vl"))
         self.assertEqual({"custom-guard-4b": ["yes", 0.94]}, votes)
+
+
+class Category6V1106Invariants(FakeMO2, unittest.TestCase):
+    """v1106: Renewal 100x, Non-PBR rank, double conflict-patch, capacity/CGID/LOD speedups, P-V1106-2/3/6."""
+
+    def test_pn6a_renewal_100x_offline_fallback_veto_quality_and_17104_dll(self):
+        old_ts, new_ts = 1_300_000_000, 4_000_000_000
+        self.ctx.profile_dir.mkdir(exist_ok=True)
+        slots_f = put(self.base / "slots.json", json.dumps({**src._slots_cfg(), "slots": []}))
+        ents = [self.entry(n, kind="nexus", modid=m, fileid=f, category=c, file_date_epoch=t, priority=i) for i, (n, m, f, c, t) in enumerate((
+            ("QuickLoot EE", 69980, 10, "2 UI, HUD, QoL", old_ts), ("Old Rug", 9101, 20, CAT3, old_ts),
+            ("Nordic UI", 49881, 30, "2 UI, HUD, QoL", new_ts), ("Vanilla PBR AIO", 120000, 40, CAT3, new_ts)), 1)]
+        self.catalog(ents)
+        for rel, b in (("Old Rug/textures/clutter/rug01.dds", b"o"), ("QuickLoot EE/SKSE/Plugins/QuickLootEE.dll", b"MZ")): put(self.mo2 / "mods" / rel, b)
+        put(self.ctx.profile_dir / "modlist.txt", "".join(f"+{e['name']}\n" for e in ents))
+        mk = lambda m, n, s: {"modId": m, "name": n, "endorsements": 90000, "updatedAt": "2099-01-01", "summary": s}
+        nb = {
+            "quickloot": [mk(*r) for r in ((120075, "QuickLoot IE", "1.7.104 NG"), (99101, "QuickLoot Old 1.5.97", "1.5.97 only"),
+                          (99102, "Dear Diary UI Overhaul", "UI"), (99103, "QuickLoot Bare NG", "CommonLibSSE-NG 1.6.1170+"),
+                          (99104, "QuickLoot Negated", "Not yet compatible with 1.7.104"))],
+            "rug": [mk(*r) for r in ((9201, "Better Rug 4K PBR", "PBR rug"), (9202, "Umbra - PBR", "rug CC"), (9203, "Potato Textures Rug", "fps"))],
+        }
+        mf = lambda fid, n, v="1.0", d="": [{"fileId": fid, "name": n, "version": v, "description": d, "category": "MAIN", "date": new_ts}]
+        fb = {m: mf(*r) for m, r in ((120075, (1200750, "QuickLoot IE 1.7.104", "3.0")), (99101, (991010, "QL 1.5.97")),
+              (99102, (991020, "Dear Diary")), (99103, (991030, "QL NG", "1.7.104")), (99104, (991040, "QL Neg", "1.0", "Broken on 1.7.104")),
+              (9201, (92010, "Better Rug 4K PBR", "2.0")), (9202, (92020, "Umbra PBR")), (9203, (92030, "Potato Rug")))}
+        cb = {1200750: ["SKSE/Plugins/QuickLootIE.dll"], 991010: ["SKSE/Plugins/QOld.dll"], 991020: ["interface/x.swf"],
+              991030: ["SKSE/Plugins/QNg.dll"], 991040: ["SKSE/Plugins/QNeg.dll"],
+              **dict.fromkeys((92010, 92020, 92030), ["textures/clutter/rug01.dds"])}
+        qfn = lambda q, _v=None: {a: {"nodes": nb["quickloot"] if "quickloot" in b.casefold() else nb["rug"] if "rug" in b.casefold() else []}
+                                  for a, b in __import__("re").findall(r"(s\d+):(mods\(.*?\}\s*\})", q)}
+        run = lambda cfn=None, sp=slots_f: src.discover_renewal_spec(
+            self.ctx, discover=True, save_mode="clean_save", slots_path=sp, query_fn=qfn,
+            files_fn=lambda m: fb.get(m, []), contents_fn=cfn or (lambda _m, f: cb.get(f, [])), github_fn=lambda _r: {})
+        with mock.patch.object(src, "_says", return_value=None):
+            off, no_ov = run(), run(lambda _m, f: ["textures/other/unique.dds"] if f == 92010 else cb.get(f, []))
+        op, op_p = off["plan"], off["peers"]
+        with mock.patch.object(src, "_says", return_value="no"): vp = run()["plan"]
+        import modops_size as msz
+        for i in range(4): put(self.mo2 / f"mods/CityBig/textures/architecture/whiterun/w{i}.dds", b"x")
+        named_f = put(self.base / "named.json", json.dumps({**src._slots_cfg(), "slots": [
+            {"slot_id": "arch-rug", "category": CAT3, "nexus_category": "Models and Textures", "search_terms": ["rug"],
+             "known_candidates": [{"id": "old-rug", "modid": 9101, "quality_tier": 1}]}]}))
+        with mock.patch.object(src, "_says", return_value="yes"): n_id = run(sp=named_f)["plan"]["arch-rug"]["id"]
+        self.assertEqual(("BLOCKED_UNVERIFIED_SOURCE", "nx-120075", "nx-9201", ["nx-9201"], ["nx-120075"], "KEEP_CURRENT",
+                          "BLOCKED_UNVERIFIED_SOURCE", "KEEP_CURRENT", ["textures/interface/a.dds"] * 2, False, "nx-9201"), (
+            op["stale-69980"]["decision"], op["stale-69980"]["id"], op["stale-9101"]["id"],
+            [p["id"] for p in op_p.get("stale-9101", ())], [p["id"] for p in op_p.get("stale-69980", ())],
+            no_ov["plan"]["stale-9101"]["decision"], vp["stale-69980"]["decision"], vp["stale-9101"]["decision"],
+            [src._norm_asset(p) for p in ("textures/interface/a.dds", "Data/textures/interface/a.dds")],
+            any(src._det_replacement_ok(n, "CityBig 4K", "whiterun", [p], {}, self.mo2, (), msz) for n, p in (
+                ("CityBig", "textures/architecture/whiterun/other.dds"), ("../CityBig", "textures/architecture/whiterun/w0.dds"))), n_id))
+
+    def test_pn6b_non_pbr_ordering_and_conflict_patch_exclusions(self):
+        import modops_sort as ms
+        pbr_r, mods = ms.quality_vfs_rank("Whiterun 4K PBR"), self.mo2 / "mods"
+        for neg in ("Whiterun - Non-PBR 4K", "Landscape No PBR", "Clutter Without PBR", "Props Not PBR", "Rocks No-PBR",
+                    "Non-True-PBR Whiterun", "Skyland (PBR-Free)", "Vanilla PBR AIO (PBR-Free)", "Vanaheimr Landscapes AIO - Non-PBR"):
+            self.assertTrue(ms.quality_vfs_rank(neg) >= 3 and ms.quality_vfs_rank(neg) > pbr_r, neg)
+        for n in ("Base", "Vanilla PBR AIO", "Whiterun - Non-PBR", "TruePBR Whiterun"): (mods / n).mkdir(parents=True)
+        for r, b in (("Base/textures/base.dds", b"0"), ("Vanilla PBR AIO/textures/base.dds", b"1")): put(mods / r, b)
+        places = {"Base": (0, ""), "Whiterun - Non-PBR": (0, ""), "Vanilla PBR AIO": (1, ""), "TruePBR Whiterun": (0, "")}
+        flat = [m for _, r in ms.group_mods(mods, ["TruePBR Whiterun", "Whiterun - Non-PBR", "Vanilla PBR AIO", "Base"], set(), places) for m in r]
+        mk_p = lambda m, n, ml=("Skyrim.esm",): put(mods / f"{m}/{n}", plugin_bytes([], masters=list(ml)))
+        p_a, p_d, p_b, p_c = mk_p("A", "A.esp"), mk_p("LOD", "DynDOLOD.esm"), mk_p("B", "B.esp"), mk_p("C", "C.esp", ("Skyrim.esm", "DynDOLOD.esm"))
+        fp = lambda o, v: cp.fingerprint(o, v, exclusions={"dyndolod.esm", "dyndolod.esp", "occlusion.esp"})
+        v1 = {"a.esp": {"path": p_a}}
+        v2, v3 = {**v1, "dyndolod.esm": {"path": p_d}}, {**v1, "b.esp": {"path": p_b}}
+        fp_d1 = fp(["A.esp", "DynDOLOD.esm"], v2)
+        p_d.write_bytes(plugin_bytes([], masters=["Skyrim.esm", "Update.esm"]))
+        vc = {**v2, "c.esp": {"path": p_c}}
+        fp_m1 = fp(["DynDOLOD.esm", "C.esp"], vc)
+        p_d.write_bytes(plugin_bytes([], masters=["Skyrim.esm", "Update.esm", "Dawnguard.esm"]))
+        self.assertTrue(flat.index("Whiterun - Non-PBR") < flat.index("Vanilla PBR AIO") < flat.index("TruePBR Whiterun")
+                        and fp_d1 == fp(["A.esp", "DynDOLOD.esm"], v2) and fp(["A.esp"], v1) not in (fp_d1, fp(["A.esp", "B.esp"], v3))
+                        and fp_m1 != fp(["DynDOLOD.esm", "C.esp"], vc))
+
+    def test_pn6c_capacity_header_first_cgid_prune_and_install_output_o1(self):
+        import modops_autogen as ag, modops_gui_run as gr, modops_stability as st
+        prof, mods = self.ctx.profile_dir, self.mo2 / "mods"
+        prof.mkdir(exist_ok=True)
+        for rel, b in (("LightM/Light.esp", plugin_bytes([], masters=["Skyrim.esm"], flags=0x200)),
+                       ("FullM/Full.esp", plugin_bytes([], masters=["Skyrim.esm"])), ("BadM/Corrupt.esp", b"TINY")): put(mods / rel, b)
+        put(prof / "modlist.txt", "+LightM\n+FullM\n+BadM\n")
+        put(prof / "plugins.txt", "*Light.esp\n*Corrupt.esp\n*Full.esp\n")
+        scanned, real_scan = [], st.scan_formids
+        with mock.patch.object(st, "scan_formids", side_effect=lambda p: (scanned.append(Path(p).name), real_scan(p))[1]): cap = st.capacity(self.ctx)
+        put(self.mo2 / "ModOrganizer.exe", b"MZ")
+        gdir, old_t = mods / "Grass Cache/Grass", time.time() - 3600
+        os.utime(put(gdir / "tamrielx0y0.cgid", b"\x01\x02\x03\x04live"), (old_t, old_t))
+        store, ts_ns = self.mo2 / "modops/grass-cgid-hashes.marshal", int(old_t * 1e9)
+        s1, s2 = (str(gdir / "deleted.cgid"), 8, ts_ns, 1), (str(self.base / "gone/x.cgid"), 8, ts_ns, 2)
+        put(store, marshal.dumps({s1: "aa" * 32, s2: "bb" * 32}))
+        with mock.patch.dict(st._CGID_MEMO, {}, clear=True): got, saved = st._grass_files(gdir), marshal.loads(store.read_bytes())
+        snap = lambda *_a, **_k: self.base / "snap"
+        inst = lambda d, fp, r=lambda _s: None: gr.install_output(self.ctx, snap, r, d, "DynOut", schema="s", fingerprint=fp, move=True)
+        def mkp(n, b, t=None):
+            p = put((d := self.base / n) / "meshes/a.nif", b)
+            if t: os.utime(p, (t, t))
+            return d
+        prod1 = mkp("p1", b"same-bytes", 1_700_000_000)
+        inst(prod1, "f1")
+        tgt_f = mods / "DynOut/meshes/a.nif"
+        with mock.patch.object(gr.filecmp, "cmp", side_effect=AssertionError("unexpected byte cmp")): inst(mkp("p2", b"same-bytes"), "f2")
+        mt1 = int(tgt_f.stat().st_mtime)
+        os.utime(put(tgt_f, b"DIFF-bytes"), (1_750_000_000, 1_750_000_000))
+        inst(mkp("p3", b"same-bytes", 1_760_000_000), "f3")
+        mt2, prod4, prod5, rest, r_seen = int(tgt_f.stat().st_mtime), mkp("p4", b"pre"), mkp("p5", b"post"), [], []
+        def fail_old(fn, exc):
+            def wrap(*a, **k):
+                if any(str(x).endswith(".modops-old") for x in a[:2]): raise exc
+                return fn(*a, **k)
+            return wrap
+        with mock.patch.object(gr.os, "replace", side_effect=fail_old(gr.os.replace, PermissionError("locked"))), self.assertRaises(PermissionError):
+            inst(prod4, "f4", rest.append)
+        with mock.patch.object(gr.shutil, "rmtree", side_effect=fail_old(gr.shutil.rmtree, RuntimeError("post"))), self.assertRaises(RuntimeError):
+            inst(prod5, "f5", lambda _s: r_seen.append((prod5 / "meshes/a.nif").is_file()))
+        rec_j = json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "fp", "files": {}})
+        for r, b in (("DynDOLOD Output/DynDOLOD.esm", plugin_bytes([])), *((f"{m}/.modops-autogen.json", rec_j) for m in (
+                "TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output"))): put(mods / r, b)
+        for r, b in (("modlist.txt", "+TexGen Output\n+xLODGen Terrain Output\n+DynDOLOD Output\n"), ("plugins.txt", ""),
+                     ("modops-lod-auto.json", json.dumps({"status": "CURRENT", "input_fingerprint": "old"}))): put(prof / r, b)
+        with mock.patch.multiple(ag, find_tool=lambda *_a, **_k: self.base / "t.exe", ensure_xlodgen=lambda _c: self.base / "x.exe",
+                                 stage_standalone_tool=lambda _c, p: p, _tool_due=lambda *_a, **_k: ("own", ""),
+                                 write_grass_options=lambda *_a: None, lod_chain_state=lambda *_a: {"complete": True, "missing": [], "present": []}), \
+             mock.patch.object(ag.toolpins, "require", side_effect=lambda _k, p, **_: p):
+            ag.autogen_lod(self.ctx, {"automation": {"enabled": True}}, ag.Hooks(launch=lambda *_a: None, uia=object()), snapshot=snap, restore=lambda _s: None)
+        self.assertEqual((["Full.esp"], {"full": 1, "light": 1}, ["Corrupt.esp"], True, False, False, 1, True, [], 1_700_000_000, 1_760_000_000,
+                          True, False, 1, [True], False, True), (
+            scanned, cap["counts"], [x["plugin"] for x in cap["issues"]], "tamrielx0y0.cgid" in got, s1 in saved, s2 in saved, len(saved),
+            prod1.is_dir(), list(prod1.iterdir()), mt1, mt2, (prod4 / "meshes/a.nif").is_file(), (prod4 / ".modops-autogen.json").exists(),
+            len(rest), r_seen, (prod5 / ".modops-autogen.json").exists(), "DynDOLOD Output" in [r["mod"] for r in getattr(self.ctx, "_autogen_fresh", ())]))
+
+    def test_pn6d_zero_payload_and_optional_plugin_exclusions(self):
+        import modops_shared as sh, modops_sort as ms
+        prof, mods, arc = self.ctx.profile_dir, self.mo2 / "mods", self.base / "doconly.zip"
+        prof.mkdir(exist_ok=True)
+        with zipfile.ZipFile(arc, "w") as z: z.writestr("readme.txt", "docs only")
+        with self.assertRaisesRegex(modops.ModopsError, "NO_GAME_PAYLOAD"):
+            modops.install_one(self.ctx, self.entry("EmptyPlug", kind="direct", fileid=7, archive=arc.name, plugins=["EmptyPlug.esp"]), arc)
+        for nm, rel in (("EmptyPlug", "readme.txt"), ("TexPlug", "textures/a.dds")):
+            put(mods / nm / rel, b"x")
+            put(mods / nm / ".modops-install.json", json.dumps({"fileid": 7, "plugins": []}))
+        rep = {r["name"]: r["status"] for r in modops.payload_report(self.ctx, [
+            self.entry(n, fileid=7, plugins=[f"{n}.esp"]) for n in ("EmptyPlug", "TexPlug")])}
+        ent = self.entry("OptMod", kind="nexus", plugins=["Main.esp"], exclude_files=["Optional.esp", "Shared.esp", "optional/Nested.esp"])
+        self.assertEqual(({"EmptyPlug": "INCOMPLETE", "TexPlug": "COMPLETE"}, ["Optional.esp", "Shared.esp", "optional/Nested.esp"]),
+                         (rep, modops.normalized_exclusions(ent)))
+        for bad_ex in (["Main.esp"], ["Base.esm"], ["Light.esl"]):
+            with self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES"): modops.normalized_exclusions({**ent, "exclude_files": bad_ex})
+        for rel, b in (("OptMod/Main.esp", b"m"), ("OptMod/Optional.esp", b"o"), ("OptMod/Shared.esp", b"s"), ("OptMod/optional/Nested.esp", b"n"),
+                       ("OptMod/.modops-install.json", json.dumps({"excluded": [], "plugins": ["Main.esp", "Optional.esp", "Shared.esp"]})),
+                       ("ModB/Shared.esp", b"b")): put(mods / rel, b)
+        put(prof / "modlist.txt", "+OptMod\n+ModB\n")
+        (prof / "plugins.txt").write_bytes(b"*Main.esp\n*Optional.esp\n*Shared.esp\n*Nested.esp\n*Caf\xe9.esp\n")
+        put(prof / "loadorder.txt", "Main.esp\nOptional.esp\nShared.esp\nNested.esp\n")
+        modops.adjust_installed(self.ctx, [ent])
+        raw_p = (prof / "plugins.txt").read_bytes()
+        for rel, b in (("MasterMod/Req.esp", plugin_bytes([])), ("MasterMod/.modops-install.json", json.dumps({"excluded": [], "plugins": ["Req.esp"]})),
+                       ("DepMod/Dep.esp", plugin_bytes([], masters=["Req.esp"]))): put(mods / rel, b)
+        put(prof / "modlist.txt", "+MasterMod\n+DepMod\n")
+        with self.assertRaisesRegex(modops.ModopsError, "EXCLUDE_MASTER_REFERENCED"):
+            modops.adjust_installed(self.ctx, [self.entry("MasterMod", kind="nexus", plugins=[], exclude_files=["Req.esp"])])
+        for bf, bb in ((0x40000, b"\x01\x02"), (0x40000, b"\x05\0\0\0" + __import__("zlib").compress(b"ab")),
+                       (0, b"XXXX\x04\0\x01\0"), (0, b"XXXX\x04\0\x04\0\0\0")):
+            with self.assertRaises(ValueError): ms._fields(b"WEAP", bf, bb, skip_xxxx=True)
+        sh.qa_table("core")["download_hosts"].append("mutated.invalid")
+        self.assertTrue((mods / "OptMod/Optional.esp.mohidden").is_file() and (mods / "OptMod/optional/Nested.esp.mohidden").is_file()
+                        and (mods / "MasterMod/Req.esp").is_file() and b"Optional.esp" not in raw_p
+                        and all(x in raw_p for x in (b"*Shared.esp", b"*Nested.esp", b"*Caf\xe9.esp"))
+                        and "mutated.invalid" not in sh.qa_table("core")["download_hosts"])
+
+    def test_pn6e_v1105_systemone_and_models_edge_cases(self):
+        import modops_models as mm, modops_systemone as s1, run_parallel as rp
+        fake_nodes = [("remote-s1", "http://10.0.0.5:9931", "m", False), ("nemotron-decision", mm.NEMOTRON_DECISION_URL, "m", False)]
+        with mock.patch.object(s1, "_all_s1_nodes", return_value=fake_nodes):
+            all_res, one_res, stop_r = s1.stop_decision_servers("all"), s1.stop_decision_server("remote-s1"), s1.stop_decision_servers("remote-s1")
+        ldir, started, q_ab = self.base / "s1col", [], {"type": "choice", "criteria": {"a": "A", "b": "B"}}
+        for fn, p in (("Start-Collide-CPU.ps1", 9931), ("Start-Clean-CPU.ps1", 9937)): put(ldir / fn, f"param([int]$Port = {p})\n")
+        st_res = s1.start_decision_servers("all", env={}, launcher_roots=[ldir], port_probe=lambda p: str(p) in started,
+                                           http_get=lambda _u: {"status": "ready"}, starter=lambda argv, _t: started.append(argv[-1]))
+        with mock.patch.object(mm, "_port_open", return_value=False) as po:
+            open_r = (s1._open_url("http://127.0.0.1"), s1._open_url("http://"))
+            po.assert_called_once_with(80)
+        calls, ext = [], [("p1", "http://127.0.0.1:9941/", "", None), *((f"p{i}", f"http://127.0.0.1:{9940 + i}", "", True) for i in (2, 3, 4))]
+        f_dec = lambda *_a, **k: calls.append(k["prefer"]) or (
+            {"ok": True, "model": "m4", "answers": {"q": {"choice": "a", "probabilities": {"a": 0.9, "b": 0.1}}}}
+            if k["prefer"] == "p4" else {"ok": False, "answers": {}})
+        with mock.patch.multiple(s1, _all_s1_nodes=lambda *a: ext, _OFF=set(), _open_url=lambda _u: True, decide=f_dec), \
+             mock.patch.object(mm, "_http_json", return_value={"status": "ok", "model": "C:\\vlad\\qwen3-4b.gguf"}):
+            votes = s1._votes({}, q_ab, self.base / "x.png", ("p1", "p2", "p3", "p4"))
+        g_llama = lambda u: {"status": "ok"} if u.endswith("/health") else {"data": [{"id": "C:\\vlad\\gemma-3-4b.gguf"}]}
+        ensured, dyn_n = [], [*[(i, u, m, i != "nemotron-decision") for i, u, m in mm._s1_nodes()], ("text-dyn", "http://127.0.0.1:9938", "m", False)]
+        with mock.patch.multiple(s1, _all_s1_nodes=lambda *a: dyn_n, discover_systemone_nodes=lambda **k: [],
+                                 ensure_decision_server=lambda t, **_: ensured.append(t) or {"ok": False, "reason": "DOWN"}), \
+             mock.patch.object(mm, "_probe_ports", return_value={9932: False, 30003: False}):
+            s1.decide({}, {"q": q_ab}, media=["img.png"], prefer="text-dyn")
+        self.assertEqual((True, False, "NOT_LOCAL", False, "NOT_LOCAL", True, ["9937"], [443, 80, None, None, None], (False, False),
+                          ["p2", "p3", "p4"], {"m4": ["a", 0.9]}, [False, False, False, True], True, [False, False, False], ["piccolo-vl"]), (
+            all_res["ok"] and any(r["id"] == "remote-s1" and r.get("skipped") and r["reason"] == "NOT_LOCAL" for r in all_res["servers"]),
+            one_res["ok"], one_res["reason"], stop_r["ok"], stop_r["servers"][0]["reason"], st_res["ok"], started,
+            [mm._port(u) for u in ("https://example.invalid/api", "http://127.0.0.1", "http://127.0.0.1:0", "http://", "http://127.0.0.1:abc")],
+            open_r, calls, votes, [mm._model_has_vision(m) for m in ("Gemma 3 1B", "gemma_3_1b", "gemma3:1b", "Gemma 3 4B")],
+            s1._probe_vision("http://127.0.0.1:9955/", http_get=g_llama),
+            [rp._is_stdlib_non_unittest(e, {a: (a, None)}) for e, a in (
+                ("doctest.DocTestCase", "doctest"), ("test.support.B", "test"), ("importlib.import_module('x').B", "importlib"))], ensured))
+        import modops_translate as tr
+        u, _ = tr._usable_fill_dictionary(object(), {"Iron Sword": "鐵劍"})
+        r0 = (u._cache_token is not None, tr._ci_lookup("IRON SWORD", u), tr._ci_lookup("No Match Here", u))
+        u["Silver Bow"] = "銀弓"
+        self.assertEqual((r0, u._cache_token, tr._ci_lookup("SILVER BOW", u)), ((True, "鐵劍", None), None, "銀弓"))
 
 
 if __name__ == "__main__":

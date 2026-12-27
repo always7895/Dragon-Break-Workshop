@@ -2,8 +2,11 @@
 import contextlib, fnmatch, io, json, marshal, os, re, struct, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import _err, atomic_replace_bytes, active_plugins_list, hash_file, read_json, read_json_or, sha256_bytes, sha256_json, write_json
-from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, bsa_inventory, ordered_mods, read_tes4
+from modops_shared import (
+    _err, atomic_replace_bytes, active_plugins_list, hash_file, read_json,
+    read_json_dict, read_json_or, sha256_bytes, sha256_json, write_json,
+)
+from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, PluginError, bsa_inventory, iter_subrecords, ordered_mods, read_tes4
 ROOT, SCHEMA, HASH_MAX, MARKS = Path(__file__).resolve().parents[1], "modops.tool-inputs.v2", 1 << 20, "modops-tool-marks.json"
 TABLE = read_json(ROOT / "config" / "tool-rules.json")
 RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in ("never", "runtime", "blames_inputs"))
@@ -75,23 +78,10 @@ _TYPES = {t for rule in RULES.values() for t in rule.get("types", ())}
 def _wrld_sig(body, flags):
     """Digest of a WRLD record body excluding MHDT/OFST max-height caches, so identical ITM WRLD containers match."""
     import zlib
-    if flags & 0x40000:
-        if len(body) < 4: return sha256_bytes(body)
-        try: body = zlib.decompress(body[4:])
-        except zlib.error: return sha256_bytes(body)
-    parts, pos, end, big = [], 0, len(body), None
-    while pos + 6 <= end:
-        sub, slen = struct.unpack_from("<4sH", body, pos)
-        pos += 6
-        if sub == b"XXXX" and slen == 4 and pos + 4 <= end:
-            big = struct.unpack_from("<I", body, pos)[0]
-            pos += 4
-            continue
-        if big is not None: slen, big = big, None
-        val = body[pos:pos + slen]
-        pos += slen
-        if sub not in (b"MHDT", b"OFST"): parts.append(sub + struct.pack("<I", len(val)) + val)
-    return sha256_bytes(b"".join(parts))
+    try:
+        if flags & 0x40000: body = zlib.decompress(body[4:])
+        return sha256_bytes(b"".join(sub + struct.pack("<I", len(val)) + bytes(val) for sub, val in iter_subrecords(body) if sub not in (b"MHDT", b"OFST")))
+    except (zlib.error, PluginError, struct.error, ValueError): return sha256_bytes(body)
 def _overrides(data, pos, end, names, *, want_land=False):
     """(overrides, land_overrides, wrld_sigs): records of other plugins this group changes, plus LAND inside GRUP type 6."""
     found, land, wrld_sigs, own = set(), set(), {}, len(names) - 1
@@ -128,7 +118,7 @@ def _groups(path):
     except (ValueError, struct.error): return [sha256_bytes(data)], None, {}, {}
 def _sums(ctx, files, trees):
     """Content hashes in the order of `files`: same bytes = same input. Kept on disk by path, size, time and inode."""
-    if (store := Path(ctx.mo2) / "modops" / "tool-inputs" / "content.json") not in _SUMS: _SUMS[store] = k if isinstance(k := read_json_or(store, {}), dict) else {}
+    if (store := Path(ctx.mo2) / "modops" / "tool-inputs" / "content.json") not in _SUMS: _SUMS[store] = read_json_dict(store)
     known, old = _SUMS[store], time.time_ns() - 60_000_000_000  # a younger file may change again in the same clock tick
     fresh = [f for f in files if (known.get(f[0]) or [])[:3] != [f[1], f[2], f[3]]]
     sums = dict(zip([f[0] for f in fresh], _POOL.map(lambda f: hash_file(f[0]), fresh)))

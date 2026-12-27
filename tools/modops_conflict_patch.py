@@ -7,7 +7,7 @@ import modops_leveled as lv, modops_worldfit as worldfit
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import read_json, write_json
+from modops_shared import qa_table, read_json, try_or, write_json
 MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
 RECEIPT_NAME = ".modops-generate.json"
@@ -447,19 +447,10 @@ def shown_again(meta, positions, masters, generated):
 def hidden_ini(rows):
     """Base Object Swapper text (Data/BaseObjectSwapper/*_SWAP.ini) that starts these references disabled, or ""."""
     return "[Properties]\n" + "".join("0x{1}~{0}|flags(0x800)\n".format(*r["reference"].rsplit(":", 1)) for r in rows) if rows else ""
-FAMILIES = {
-    "keywords": {"primary": "KWDA", "subs": ("KSIZ", "KWDA"), "bit": 12},
-    "inventory": {"primary": "CNTO", "subs": ("COCT", "CNTO", "COED"), "bit": 8},
-    "spells": {"primary": "SPLO", "subs": ("SPCT", "SPLO"), "bit": 3},
-    "factions": {"primary": "SNAM", "subs": ("SNAM",), "bit": 2},
-    "packages": {"primary": "PKID", "subs": ("PKID",), "bit": 5},
-    "outfit": {"primary": "INAM", "subs": ("INAM",), "bit": None},
-    "regions": {"primary": "XCLR", "subs": ("XCLR",), "bit": None},
-    "formlist": {"primary": "LNAM", "subs": ("LNAM",), "bit": None},
-}
-SINGLE_SUBS = frozenset({"XCIM", "XCAS", "XEZN", "XLCN", "XCMO", "XILL", "XCCM", "LTMP", "XCLL", "OBND"})
-DERIVED_SUBS = frozenset({"KSIZ", "COCT", "COED", "SPCT", "LLCT"})
-_MODE_TAGS = {"keywords": ("Keywords", "Keywords", None), "inventory": ("Invent.Add", "Invent.Remove", None), "spells": ("Actors.Spells", "Actors.Spells", None), "packages": ("Actors.AIPackages", "Actors.AIPackages", None), "factions": ("Actors.Factions.Add", "Actors.Factions.Remove", "Actors.Factions.Change"), "outfit": ("Outfits.Add", "Outfits.Remove", None)}
+_CF = qa_table("conflict_families")
+FAMILIES = {k: {**v, "subs": tuple(v["subs"])} for k, v in _CF["families"].items()}
+SINGLE_SUBS, DERIVED_SUBS = frozenset(_CF["single_subs"]), frozenset(_CF["derived_subs"])
+_MODE_TAGS = {k: tuple(v) for k, v in _CF["mode_tags"].items()}
 def family_of(rtype, sub):
     for name, fam in FAMILIES.items():
         if (fam["primary"] == sub and not (name == "outfit" and rtype != "OTFT")
@@ -1049,14 +1040,23 @@ def masterlist_pin_info(pin, today=None):
     return info
 def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, exclusions=None, tags=None, roots=()):
     rows, used, tag_rows = [], set(), []
+    excl = {str(x).casefold() for x in exclusions or ()}
+    excluded_active = [key for name in order if (key := str(name).casefold()) in excl and key in visible]
+    excl_set, ref_excl = set(excluded_active), set()
     vfs_roots = list(dict.fromkeys(Path(r) for r in roots))
     all_dirs = list(dict.fromkeys([*vfs_roots, *(Path(it["path"]).parent for it in visible.values())])) if vfs_roots else []
     str_idx = _build_str_idx(all_dirs) if vfs_roots else None
     for name in order:
-        if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - "): continue
+        if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - ") or key in excl: continue
         p = Path(item["path"])
         used.add(str(p))
         rows.append([name, stat_sha256(p, cache)])
+        if excl_set:
+            try:
+                with p.open("rb") as f:
+                    for m in read_tes4(f, p.stat().st_size)["masters"]:
+                        if (mk := m.casefold()) in excl_set: ref_excl.add(mk)
+            except (OSError, ValueError, struct.error): pass
         if tags is not None: tag_rows.append([key, sorted(tags(key))])
         if str_idx is not None:
             st = StringTables(p, vfs_roots, index=str_idx)
@@ -1079,8 +1079,11 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
             for table in string_files(p):
                 used.add(str(table))
                 rows.append([f"{name}/{table.name}", stat_sha256(table, cache)])
+    excl_stats = [[k, st_m.st_size, st_m.st_mtime_ns] if (st_m := try_or(lambda p=visible[k]["path"]: Path(p).stat(), None, OSError)) else [k, None, None]
+                  for k in excluded_active if k in ref_excl]
     if cache is not None:
         for stale in [k for k in cache if k not in used]: del cache[stale]
     blob = {"rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch),
-            "plugins": rows, "exclusions": sorted(str(x).casefold() for x in exclusions or ()), "tags": tag_rows}
+            "plugins": rows, "exclusions": sorted(excl), "excluded_active": excluded_active,
+            "excluded_masters": excl_stats, "tags": tag_rows}
     return hashlib.sha256(json.dumps(blob, ensure_ascii=False).encode("utf-8")).hexdigest()

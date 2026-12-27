@@ -3,23 +3,15 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 import modops_owner_terms as owner_terms, modops_translate as tr
+from modops_shared import qa_table
+_CL = qa_table("closure")
 _BRACKET = re.compile(r"\[[^\]\r\n]*\]")
-MAINLAND_EXTRA = (
-    "插件", "信息", "質量", "默認", "激活", "用戶", "登錄", "網絡", "鼠標", "屏幕", "文件夾", "服務器", "硬盤", "打印", "軟件", "硬件", "視頻", "音頻", "調試")
-_INTERJECTIONS = frozenset(("hello", "greetings", "welcome", "well", "yes", "no", "please", "thanks", "sorry", "listen", "look", "come", "go", "stop", "wait", "help"))
-_WORDS = re.compile(r"[A-Za-z](?:[A-Za-z']*[A-Za-z])?")
-_EDGE = re.compile(r"\A(\s*).*?(\s*)\Z", re.S)
-_TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
-_CJK = re.compile("[一-鿿]")
-LABEL_FIELDS = ("FULL", "ITXT")
-VERB_STARTS = frozenset((
-    "Explore Retrieve Return Talk Find Speak Defeat Kill Collect Deliver Bring Visit "
-    "Go Enter Travel Meet Ask Read Obtain Complete Investigate Escort Clear Destroy Steal Learn Take Use Open Get Search Follow Report Protect Rescue Help Check Fight Join Seek Convince Persuade Examine Discover Reach Stop Choose Wait Start Give Cast Accept Activate Pick Optional").split())
-_AEDRA, _DAEDRA = ("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), ("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉")
-ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",),
-    "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"),
-    "Aedra": _AEDRA, "Aedric": _AEDRA, "Daedra": _DAEDRA, "Daedric": _DAEDRA,
-    "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
+MAINLAND_EXTRA, _INTERJECTIONS = tuple(_CL["mainland_extra"]), frozenset(_CL["interjections"])
+_WORDS, _EDGE = re.compile(r"[A-Za-z](?:[A-Za-z']*[A-Za-z])?"), re.compile(r"\A(\s*).*?(\s*)\Z", re.S)
+_TABLE_ROW, _CJK = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$"), re.compile("[一-鿿]")
+LABEL_FIELDS, VERB_STARTS = ("FULL", "ITXT"), frozenset(_CL["verb_starts"].split())
+_AEDRA, _DAEDRA = tuple(_CL["aedra"]), tuple(_CL["daedra"])
+ALT_FORMS = {k: (_AEDRA if v == "__AEDRA__" else _DAEDRA if v == "__DAEDRA__" else tuple(v)) for k, v in _CL["alt_forms"].items()}
 _QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
 def glossary_table_terms(path):
     terms = {}

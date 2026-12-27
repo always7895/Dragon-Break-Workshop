@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import modops_conflict_patch as cp, modops_easynpc_check as chk
 from modops_decision_engine import compact_masters, read_record
-from modops_shared import read_json_or, sha256_bytes, write_json
+from modops_shared import qa_table, read_json_or, sha256_bytes, write_json
 from modops_vfs_engine import (
     GAME_FACEGEN_DIRS, _origin, _pk, _plugin, _ranks, _tes4,
     iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord as _sub, read_tes4,
@@ -13,12 +13,12 @@ MOD, PLUGIN, SCHEMA, RECEIPT, STATE = (
     "ModOps - Face Forward", "ModOps - Face Forward.esp",
     "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json",
 )
+_FF = qa_table("faceforward")
 FACE_TAGS, HEAD_GROUP = frozenset(chk.FACE_SUBS), (b"PNAM", b"HCLF")
-SKIN_GROUP = (b"FTST", b"QNAM", b"NAM9", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"TIND")
-SKIN_ANCHORS = frozenset((b"ZNAM", b"GNAM", b"NAM5", b"NAM6", b"NAM7", b"NAM8", b"CSDT", b"CSCR", b"DOFT", b"SOFT", b"DPLT", b"CRIF"))
-# NPC_ subrecords the conflict patch does not lay out: size (None = any) and FormID offsets.
-EXTRA_LAYOUT = {"ATKD": (44, (8, 28)), "ATKE": (None, ()), "CSDT": (4, ()), "CSDI": (4, (0,)), "CSDC": (1, ())}
-_DEST_TAGS = frozenset(("DEST", "DSTD", "DMDL", "DMDT", "DMDS", "DSTF"))
+SKIN_GROUP = tuple(k.encode() for k in _FF["skin_group"])
+SKIN_ANCHORS = frozenset(k.encode() for k in _FF["skin_anchors"])
+EXTRA_LAYOUT = {k: (v[0], tuple(v[1])) for k, v in _FF["extra_layout"].items()}
+_DEST_TAGS = frozenset(_FF["dest_tags"])
 _fmt = lambda k: f"{k[0]}:{k[1]}"
 def _localized(path): return bool(_tes4(path)["flags"] & 0x80)
 def _raw_npcs(path, keys):

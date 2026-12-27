@@ -3,7 +3,7 @@ from __future__ import annotations
 import atexit, contextlib, functools, json, os, re, subprocess, threading, time
 from pathlib import Path
 import modops_models as mm
-from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, write_json
+from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, try_or, write_json
 DECISIONS, IDLE_S, CACHE_ROWS = mm.ROOT / "config" / "decisions.json", 600, 5000
 _START_FAILED, _OFF, _TIMERS, _SPENT, _LOCK = set(), set(), {}, [0.0], threading.RLock()
 _listing = functools.lru_cache(1)(lambda: mm.detect())  # one look at the harnesses per run
@@ -35,31 +35,58 @@ def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
     nodes, seen_ids, seen_ep = [], set(), set()
     for nid, url, mid, vis in raw:
         sp = mm.urlsplit(url)
-        ep = ((sp.hostname or "127.0.0.1").casefold(), sp.port)
+        ep = ((sp.hostname or "127.0.0.1").casefold(), mm._port(url))
         if nid in seen_ids or (ep[1] and ep in seen_ep and nid not in ("nemotron-decision", "piccolo-vl", "systemone")): continue
         nodes.append((nid, url, mid, vis))
         seen_ids.add(nid)
         if ep[1]: seen_ep.add(ep)
     return nodes
+def _is_local(url: str) -> bool: return try_or(lambda: bool(mm.local_url(url)), False, (ValueError, OSError))
+def _model_is_vision(model_id: str) -> bool:
+    leaf = Path(str(model_id or "").strip().replace("\\", "/")).name
+    return bool(leaf and mm._VISION_MODEL_RX.search(leaf) and not mm._TEXT_ONLY_MODEL_RX.search(leaf))
+def _vision_from_health(base: str, h, get) -> bool:
+    if not isinstance(h, dict): return False
+    if h.get("ocr") or h.get("vision"): return True
+    if h.get("vision") is False: return False
+    if h.get("model"): return _model_is_vision(h["model"])
+    if h.get("status") not in ("ok", "ready"): return False
+    mres = try_or(lambda: get(base + "/v1/models"), {}, Exception)
+    rows = (mres.get("data") or mres.get("models") or ()) if isinstance(mres, dict) else ()
+    return any(_model_is_vision((r.get("id") or r.get("model") or r.get("name")) if isinstance(r, dict) else r) for r in rows)
+def _probe_vision(url: str, *, http_get=None, cache=None) -> bool:
+    base = url.rstrip("/")
+    if cache is not None and base in cache: return cache[base]
+    get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
+    vis = _vision_from_health(base, try_or(lambda: get(base + "/health"), {}, Exception), get)
+    if cache is not None: cache[base] = vis
+    return vis
 def _open_url(url: str) -> bool:
-    sp = mm.urlsplit(url)
-    return mm._port_open(sp.port) if sp.hostname in (None, "127.0.0.1") else mm._port_open(sp.port, host=sp.hostname)
+    sp, port = mm.urlsplit(url), mm._port(url)
+    if not sp.hostname or port is None: return False
+    return mm._port_open(port) if sp.hostname == "127.0.0.1" else mm._port_open(port, host=sp.hostname)
 def _votes(state, question, image, order):
     nodes = _all_s1_nodes()
     by_id = {n[0]: n for n in nodes}
     extra = [n[0] for n in nodes if n[0] not in order and (not image or n[3] is not False)]
-    full_order, votes, dead_failures = [*order, *extra], {}, 0
+    full_order, votes, dead_failures, vis_cache, tried_primary = [*order, *extra], {}, 0, {}, False
     for idx, name in enumerate(full_order):  # primary may auto-start; extra nodes join only if already listening
-        if name in _OFF or name not in by_id: continue
+        if name not in by_id: continue
         _, url, _, vis = by_id[name]
         if image and vis is False: continue
-        if idx > 0 and not _open_url(url): continue
+        if name in _OFF:
+            tried_primary = True
+            continue
+        if tried_primary and not _open_url(url): continue
+        if image and vis is None:
+            if not _open_url(url) or not _probe_vision(url, cache=vis_cache): continue
+        tried_primary = True
         res = decide(state, {"q": question}, media=[str(image)] if image else None, prefer=name, only=True)
         if not res["ok"]:
             _OFF.add(name)  # down, starting or overloaded: do not wait for it again in this run
             dead_failures += 1
-            more_up = any(_open_url(by_id[k][1]) for k in full_order[idx + 1:] if k in by_id and k not in _OFF)
-            if dead_failures >= 1 and not more_up: break
+            more_up = any(_open_url(by_id[k][1]) for k in full_order[idx + 1:] if k in by_id and k not in _OFF and (not image or by_id[k][3] is not False))
+            if not more_up and dead_failures >= 1: break
             continue
         got = res["answers"]["q"]
         votes[res["model"]] = [got["choice"], max(got["probabilities"].values())]
@@ -139,9 +166,10 @@ def stop_decision_server(target, *, force=False, settings=None, env=None, launch
     return {"ok": True, "id": target, "stopped": True, "pid": pid}
 def start_decision_servers(target="all", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
     """Start one named System One assistant or every discovered local CPU System One launcher."""
+    known = {nid for nid, u, _, _ in _all_s1_nodes(settings, env, launcher_roots) if _is_local(u)}
     want = [target] if target != "all" else [
         x["id"] for x in mm.discover_launchers(env=env, roots=launcher_roots)
-        if x.get("role") in ("decision", "vision_decision") and "script" in x
+        if x.get("role") in ("decision", "vision_decision") and "script" in x and x.get("id") in known
     ]
     if not want: return {"ok": False, "reason": "LAUNCHER_NOT_FOUND", "servers": []}
     results = [
@@ -151,9 +179,13 @@ def start_decision_servers(target="all", *, settings=None, env=None, launcher_ro
     ]
     return {"ok": all(r.get("ok") for r in results), "servers": results}
 def stop_decision_servers(target="all", *, force=False, settings=None, env=None, launcher_roots=None):
-    """Stop one named System One assistant or all known/discovered System One servers."""
-    ids = [target] if target != "all" else [n[0] for n in _all_s1_nodes(settings, env, launcher_roots)]
-    results = [stop_decision_server(tid, force=force, settings=settings, env=env, launcher_roots=launcher_roots) for tid in ids]
+    """Stop one named System One assistant or all known/discovered local System One servers."""
+    kw = dict(force=force, settings=settings, env=env, launcher_roots=launcher_roots)
+    nodes = _all_s1_nodes(settings, env, launcher_roots)
+    picked = nodes if target == "all" else [n for n in nodes if n[0] == target]
+    skip = lambda nid: {"ok": target == "all", "id": nid, "stopped": False, "reason": "NOT_LOCAL", **({"skipped": True} if target == "all" else {})}
+    results = ([stop_decision_server(target, **kw)] if target != "all" and not picked
+               else [skip(nid) if not _is_local(url) else stop_decision_server(nid, **kw) for nid, url, _, _ in picked])
     return {"ok": all(r.get("ok") for r in results), "servers": results}
 def _keep(target, started=False):  # an idle server gives its memory back
     with _LOCK:
@@ -194,15 +226,15 @@ def ensure_decision_server(target="nemotron-decision", *, settings=None, env=Non
     return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
 def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None, launcher_roots=None):
     nodes, get, out = _all_s1_nodes(settings, env, launcher_roots), http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT)), []
-    up = mm._probe_ports([mm._port(u) for _, u, _, _ in nodes], port_probe or mm._port_open)
+    probed = None if port_probe is None else mm._probe_ports([mm._port(u) for _, u, _, _ in nodes], port_probe)
+    up = {u: (_open_url(u) if probed is None else probed[mm._port(u)]) for _, u, _, _ in nodes}
     for i, u, m, hinted_vis in nodes:
-        h = {}
-        if up[p := mm._port(u)]:
-            with contextlib.suppress(Exception): h = get(u + "/health")
+        base, p, ok = u.rstrip("/"), mm._port(u), up[u]
+        h = try_or(lambda b=base: get(b + "/health"), {}, Exception) if ok else {}
         h = h if isinstance(h, dict) else {}
         cpu = h.get("device", "cpu") == "cpu"
-        vis = bool(hinted_vis) or bool(h.get("ocr") or h.get("vision") or "vl" in str(h.get("model", "")).casefold())
-        out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": up[p],
+        vis = bool(hinted_vis) or (hinted_vis is not False and _vision_from_health(base, h, get))
+        out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": ok,
             "ocr": bool(h.get("ocr")), "ready": h.get("status") in ("ok", "ready") and cpu})
     return out
 def _fuse(a, b):  # mean of two nodes' choice probabilities
@@ -227,7 +259,7 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
         nodes = [n for n in nodes if n[0] == prefer or not only]
         nodes.sort(key=lambda n: n[0] != prefer)
         up = mm._probe_ports([mm._port(u) for _, u, _ in nodes], port_probe or (mm._port_open if http_post is mm._http_json else lambda p: True))
-        dyn_prefer = prefer if prefer and any(n[0] == prefer for n in all_n[3:]) else None
+        dyn_prefer = prefer if prefer and any(n[0] == prefer and (not media or n[3] is not False) for n in all_n[3:]) else None
         live, start = [n for n in nodes if up[mm._port(n[1])]], (dyn_prefer or ("piccolo-vl" if media or prefer == "piccolo-vl" else "nemotron-decision"))
         if auto_start and http_post is mm._http_json and start not in (ids := [n[0] for n in live]) and (not ids or ids[0] != prefer and start not in _START_FAILED):
             ens_kw = dict(settings=settings, env=env, launcher_roots=launcher_roots, port_probe=port_probe, http_get=http_get, starter=starter)

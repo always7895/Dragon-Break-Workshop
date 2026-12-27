@@ -1,12 +1,9 @@
 """VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check."""
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import _unverified, read_json, read_json_or
+from modops_shared import _unverified, load_consts, read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
-_CT = read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")["combat_qa"]
-globals().update(_CT["consts"])
-globals().update({k: tuple(v) for k, v in _CT["tuples"].items()})
-globals().update({k: frozenset(v) for k, v in _CT["frozensets"].items()})
+_CT = load_consts(globals(), "combat_qa")
 globals().update({"_" + k.upper(): tuple(v) if isinstance(v, list) else v for k, v in _CT["meta"].items()})
 POSES = {k: (q, {**TPOSE_CHOICES, **ec}) for k, (q, ec) in _CT["poses"].items()}
 _NEED_DUMMY = frozenset(("light_attack", "power_attack", "tdm_lock_on", "shout_cast", "two_handed", "unarmed", "kill"))

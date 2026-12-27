@@ -594,6 +594,78 @@
       "id": "lingering-subtitle-to-baked-goods",
       "legacy": "^Lingering Subtitles?(?:\\s*-\\s*Engine)?\\s*Fix\\b",
       "successor": "^Baked Goods\\b"
+    },
+    {
+      "id": "legacy-quickloot-to-quickloot-ie",
+      "legacy": "^Quick ?Loot (?:RE|EE)\\b",
+      "successor": "^QuickLoot IE\\b",
+      "reason": "QuickLoot IE supersedes QuickLoot RE/EE on 1.7.104"
+    },
+    {
+      "id": "legacy-ultimate-dodge-to-tk-dodge-re",
+      "legacy": "^The Ultimate Dodge Mod\\b",
+      "successor": "^TK Dodge RE\\b",
+      "reason": "TK Dodge RE is the modern script-free SKSE dodge"
+    },
+    {
+      "id": "legacy-dual-sheath-to-ied",
+      "legacy": "^(?:Dual Sheath Redux|All Geared Up Derivative|AllGUD)\\b",
+      "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Patch|Config))",
+      "reason": "IED supersedes AllGUD and Dual Sheath Redux with zero patcher"
+    },
+    {
+      "id": "legacy-enb-complex-grass-to-cs",
+      "legacy": "^ENB Complex Grass\\b",
+      "successor": "^Community Shaders\\b",
+      "reason": "Community Shaders Grass Lighting/Collision supersedes ENB Complex Grass"
+    },
+    {
+      "id": "legacy-lockon-to-tdm",
+      "legacy": "^(?:Simple Lock-On|Lock-On - Reticle)\\b",
+      "successor": "^True Directional Movement\\b",
+      "reason": "True Directional Movement includes modern target lock-on"
+    },
+    {
+      "id": "legacy-hud-bars-to-truehud",
+      "legacy": "^(?:Floating Healthbars|Less Intrusive HUD II)\\b",
+      "successor": "^TrueHUD\\b",
+      "reason": "TrueHUD supersedes legacy HUD bar overlays"
+    },
+    {
+      "id": "legacy-consoleutil-to-ng",
+      "legacy": "^ConsoleUtilSSE\\b(?!.*\\bNG\\b)",
+      "successor": "^ConsoleUtilSSE NG\\b",
+      "reason": "ConsoleUtilSSE NG supports 1.6.1170+ and 1.7.104"
+    },
+    {
+      "id": "legacy-parallax-patcher-to-pgpatcher",
+      "legacy": "^(?:Parallax Mesh Patcher|Auto Parallax)\\b",
+      "successor": "^(?:PGPatcher|ParallaxGen)\\b",
+      "reason": "PGPatcher/ParallaxGen supersedes legacy parallax mesh patchers"
+    },
+    {
+      "id": "legacy-dark-face-spell-to-fdf",
+      "legacy": "^Dark Face Fix Spell\\b",
+      "successor": "^Face Discoloration Fix\\b",
+      "reason": "Face Discoloration Fix fixes dark faces permanently via SKSE"
+    },
+    {
+      "id": "legacy-water-old-to-modern",
+      "legacy": "^(?:Pure Waters|W\\.A\\.T\\.E\\.R\\.|WATER - Water And Terrain Enhancement Redux)\\b",
+      "successor": "^(?:Water for ENB|Realistic Water Two)\\b",
+      "reason": "Modern water overhauls supersede Pure Waters and W.A.T.E.R."
+    },
+    {
+      "id": "legacy-ui-menu-to-nordic",
+      "legacy": "^(?:EZ2C Dialogue Menu|SkyUI Away)\\b",
+      "successor": "^(?:NORDIC UI|SkyUI)\\b",
+      "reason": "Modern SkyUI and NORDIC UI supersede legacy menu tweaks"
+    },
+    {
+      "id": "legacy-dyndolod2-to-3",
+      "legacy": "^DynDOLOD (?:Resources|Standalone) 2\\.",
+      "successor": "^DynDOLOD (?:Resources|Standalone) 3\\b",
+      "reason": "DynDOLOD 3 supersedes DynDOLOD 2"
     }
   ],
   "exclusive_groups": [

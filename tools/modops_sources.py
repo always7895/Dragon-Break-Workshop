@@ -6,7 +6,8 @@ from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 import modops_add as add
-from modops_shared import read_json, read_json_or, write_json
+from modops_shared import load_consts, qa_table, read_json, read_json_or, try_or, write_json
+load_consts(globals(), "sources_rx")
 COMMUNITY_SOURCES = Path(__file__).resolve().parents[1] / "config" / "community-sources.json"
 class SourceRefused(RuntimeError): code = property(lambda self: self.args[0])
 def _oc(): return __import__("modops_owner_click")
@@ -14,7 +15,6 @@ def _typed(path, kind):
     if (data := read_json(path)).get("schema") != f"modops.{kind}.v1": raise ValueError(f"{kind}.json: wrong schema")
     return data
 def community_policy(path=COMMUNITY_SOURCES): return _typed(path, "community-sources")
-_NSFW_PATH = re.compile(r"/(?:18\+|nsfw|adult|ljubov_18|sexlab|ostim)(?:/|$)", re.I)
 def classify_community_url(url, closure=None, *, policy=None):
     """(auto_direct | nexus_api_or_click | community_click_card | refused, host, platform) per network-closure.json and allow_nsfw."""
     import modops_net
@@ -27,7 +27,6 @@ def classify_community_url(url, closure=None, *, policy=None):
     plat = next((p for k, p in PLATFORM_KEYS if k in host), "other")
     return ("nexus_api_or_click" if plat == "nexus" else "auto_direct" if host in {h.casefold() for h in c["hosts"]} else "community_click_card"), host, plat
 def _auto(url): return classify_community_url(url)[0] == "auto_direct"
-_SHA = re.compile(r"[0-9a-f]{64}")
 class RequirementsSchemaError(RuntimeError): """GraphQL schema/validation failure: halt the whole batch, never cache."""
 def requirement_modid(requirement):
     if not isinstance(requirement, dict): return None
@@ -84,8 +83,13 @@ class NexusGithubAdapter:
         mid = requirement_modid(requirement)
         return self.identify(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}") if mid is not None and not requirement.get("externalRequirement") else None
 RENEWAL_SLOTS_FILE, TIER_1_CALL_CAP = COMMUNITY_SOURCES.with_name("renewal-slots.json"), 60
+def _has_ok17_dll(txt):
+    s = str(txt or "")
+    return any(not _NEG_17_DLL.search(s[max(0, m.start() - 50):m.start()])
+               and not _POST_NEG_17_DLL.search(s[m.end():m.end() + 40]) for m in _OK17_DLL.finditer(s))
+def _hard_bad_dll(modid, dll_paths, text):
+    return modid in _BAD_DLL_IDS or any(Path(p).name.casefold() in _BAD_DLL_NAMES for p in dll_paths) or bool(re.search(r"(?i)\bsevr\b", text))
 def _bad_rt(txt, name=None): return bool(add.BAD_RUNTIME.search(txt) and not add.OK_RUNTIME.search(txt if name is None else name))
-_BUILD = re.compile(r"(?<![\d.])1\.(5\.(?:39|53|62|73|80|97)|6\.\d{3,4}|7\.\d{2,3})(?!\d)(\s*\+)?")
 def wrong_build(f):
     """True when the file's name or description says it is made for another game build (1.5.97, 1.6.x, GOG, VR) or an older framework."""
     name = f"{f.get('name')} {f.get('version')}"
@@ -99,31 +103,16 @@ def _nx_files(mid, fid=None): return f"https://www.nexusmods.com/skyrimspecialed
 def _norm_title(val): return re.sub(r"[^a-z0-9]+", " ", str(val or "").casefold()).strip()
 _nk = lambda v: _norm_title(v).replace(" ", "")
 _spaced = lambda v: re.sub(r"(?<=[a-z])(?=[A-Z])|[_.-]+", " ", v)  # OneClickPowerAttack -> One Click Power Attack
-_VER = re.compile(r"(?i)(?:[\s._-]+v?\d+\.[\w.+-]*)+$|\.FOMOD\b.*$|\.(?:7z|zip|rar)$")
 def _idents(e):  # version-free keys: name with and without its acronym, repo slug, release archive
     nm, repo = _VER.sub("", str(e.get("name") or "")), str(e.get("repo") or "")
     out = [nm, repo.split("/")[-1], _VER.sub("", str(e.get("archive") or "")) if repo else ""]
     m = re.fullmatch(r"([A-Z]{2,6}) - (.+)|(.+?) \(([A-Z]{2,6})\)", nm)  # FSMP - Faster HDT-SMP
     if m and re.match(".*".join(m[1] or m[4]), m[2] or m[3], re.I): out.append(m[2] or m[3])
     return {k for v in out if (k := _nk(v))}
-_NON_MOD = re.compile(  # MO2 plugins, standalone tools, AI trainers and modder resources ship no Skyrim mod
-    r"(?i)openshield|wireclaw|(?<![a-z0-9])(?:mo2|mod ?organizer(?: ?2)?)[ _-]?(?:plugin|extension|dependency)"
-    r"|modorganizer-|cmake|hlslkit|\bworkflows\b|(?:skse|plugin)[ _-]template"
-    r"|\bxvatrainer\b|\bxvasynth\b(?!\s+(?:voiced|cleanup|voice|pack|patch|lines?)\b)|\bvoice ?(?:trainer|synth)\b|\bmodder'?s? ?resource\b"
-    r"|\b(?:outfit ?studio|xlodgen|sseedit|wrye ?bash|nifskope|creation ?kit|cathedral ?assets ?optimizer"
-    r"|vramr|pgpatcher|parallaxgen|easynpc|synthesis|zedit|mator ?smash|bethini|champollion|caprica|pynifly|hkxcmd)\b")
-_SKSE_DLL = re.compile(r"(?i)(?:^|/)skse/plugins/[^/]+\.dll$")
-_PBR_RX = re.compile(r"(?i)(?<!non[ -])(?<!not )(?<!no )(?<![a-z0-9])(?:true\s*pbr|pbr(?:ed)?|complex materials?)(?![a-z0-9])")
-_TOOL_LANGS = {"Python", "Go", "Shell", "PowerShell", "C#", "Java", "CMake"}
-_NO = r"(?i)(?<!non[ -])(?<!not )(?<!no )(?<![a-z0-9])"
-_LIGHT = re.compile(_NO + r"(?:esp-?fe|esl(?:[ -]?(?:flag(?:ged)?|i?fied))?)(?![a-z0-9])")
-_LIGHT_SUM = re.compile(  # a plain statement, not "an ESL version is available"
-    _NO + r"(?:esp-?fe|esl[ -]?(?:flagged|i?fied)|(?:flagged|marked) (?:as )?(?:an )?esl)\b(?! +(?:version|option|patch))")
 def _is_light(r):  # an unmarked .esp stays Full; install measures the real header
     pl, txt = r.get("plugins") or (), f"{r.get('name')} {r.get('summary')}"
     return (all(p.casefold().endswith(".esl") for p in pl) or True in (r.get("esl"), r.get("light"))
             or bool(_LIGHT.search(r.get("file_name") or "") or len(pl) == 1 and _LIGHT_SUM.search(txt)))
-_STALE = re.compile(r"\(\s*super[sc]eded\s*\)|\b(?:obsolete|deprecated)\b", re.I)
 def _safe_name(raw, mid, seen):
     plain = lambda s: re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
     mid, n = plain(mid), 1
@@ -190,7 +179,6 @@ def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap, sink=None, 
     frag = lambda j, p: f'a{j}:modFileContents(filter:{{fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}]}},count:{sample or 1}){{totalCount nodes{{filePath}}}} c{j}:modFileContents(filter:{{op:AND,fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}],filter:{_ORS}}},count:60){{nodes{{modId filePath}}}}'
     return _batched(pairs, contents_fn and (lambda p: contents_fn(*p)), frag, lambda res, j: ((res.get(f"c{j}") or {}).get("nodes") or []) + (a.get("nodes") or [])[:sample] if (a := res.get(f"a{j}") or {}).get("totalCount") else None,
                     key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap, sink=sink, step=20)
-TEX_TIERS = ("1K", "2K", "4K")
 def _tex_key(f, tier):
     nm = str(f.get("name") or "").casefold()
     nv = f"{nm} {f.get('version') or ''}".casefold()
@@ -208,51 +196,6 @@ def _tex_key(f, tier):
             1 if hit("2k") else 0))
     p = (2 if hit("no[ _-]?esps?|pluginless", nv) else 0) + (1 if hit("esl|espfe", nv) else 0)
     return t, p
-_LOW_4K = re.compile(r"(?i)(?<![a-z0-9])(?:with[-_ ]low[-_ ]res|low[-_ ]res[-_ ]textures?|mid[-_ ]quality[-_ ]pack|fps[-_ ]?boost|x1024|512)(?![a-z0-9])")
-_ADDON_MAIN = re.compile(  # supplements lose to the base main file
-    r"(?i)\b(?:update|hotfix|fix(?:es)?|patch(?:es)?|add-?on|part\s*(?:[2-9]|\d{2,}|ii+|two|three|four)|after\s+main|meshes?\s+only|resources?|optional)\b")
-_FILLER_RX = re.compile(
-    r"(?i)\b(?:cheat room|god mode|pose pack|screenshot studio|t-?pose|"
-    r"racemenu preset|bodyslide preset|cbbe preset|character preset|savegame|joke mod|meme mod)\b")
-_PATCH_TITLE = re.compile(
-    r"(?i)\b(?:compatibility patch|consistency patch(?:es)?|patch compendium|patch hub|patch for|patches for|refit for|addon for|add-?on for)\b"
-    r"|(?:\s+-\s+.+\b(?:patch|refit|add-?on)\b)$")
-_OLD_TEX_AIO = re.compile(
-    r"(?i)\b(?:skyrim\s*20[12][0-9x]|skyrim\s*hd(?:[\s_-]+(?:se|2k))?|skyland|noble skyrim|osmodius|"
-    r"clevercharff|project clarity|vivid landscapes|tamrielic textures|septentrional landscapes|"
-    r"mystiriousdawn|optimized\s+sse\s+textures|tamriel\s+retextured|pfuscher'?s?\s+mods|"
-    r"riton(?:'?s)?\s+(?:solitude|whiterun|windhelm|riften|markarth|farmhouse|fort|aio|skyrim|architecture|retexture|imperial|nordic|all)|"
-    r"ancient\s+af|stony\s+af|tomato'?s|illustrious\s+whiterun|atlantean\s+landscape|cathedral\s+landscapes|"
-    r"majestic\s+(?:landscapes|mountains)|mrf'?s\s+(?:solitude|riften|markarth|whiterun|windhelm|castle|white))\b")
-_ARCH_TEX_RX = re.compile(
-    r"(?i)\b(?:landscapes?|architecture|whiterun|solitude|windhelm|riften|markarth|"
-    r"farmhouses?|nordic\s+ruins|dwemer\s+ruins|imperial\s+forts?|high\s+hrothgar|"
-    r"castle\s+volkihar|sovngarde|mountains?(?!\s+flowers?\b)|roads?(?!\s+signs?\b)|caves?|mines?|wood)\b")
-_ARCH_PROP_EXCL = re.compile(
-    r"(?i)\b(?:doors?|gates?|bench(?:es)?|braziers?|bridges?|leaves|flowers?|flora|plants?|shrubs?|grass|bookstores?|snazzy)\b")
-_TEX_OVERHAUL_RX = re.compile(
-    r"(?i)(?<![a-z0-9])(?:aio|overhaul|retexture|remake|remastered|512|1k|2k|4k|8k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])")
-_LOW_RES_TEX_RX = re.compile(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])")
-_VISUAL_DOWNGRADE = re.compile(
-    r"(?i)\b(?:the\s+fps\s+mod|fps\s+boost(?:er)?|insignificant\s+object\s+remover|"
-    r"shadow\s+remover|remove\s+(?:all\s+)?shadows?|(?<!cast\s)no\s+shadows?|"
-    r"no\s+grass(?!\s+in\s+objects\b)|potato\s+(?:mode|textures?|skyrim|graphics)|"
-    r"ultra[- ]?performance|(?:performance|lite|low[- ]?res)\s+downscal\w*|"
-    r"texture\s+downscal\w*|downscaled?\s+textures?)\b")
-_VIS_UPGRADE_CTX = re.compile(r"(?i)\b(?:footprints|wearable\s+lanterns?|inverse\s+square\s+lighting)\b")
-_NORDIC_UI_BASE = re.compile(
-    r"(?i)^nordic\s+ui\b(?!.*\b(?:patch|preset|bar|widget|markers?|quickloot|console|wait\s+menu|keyword|tutorial|active\s+effects)\b)")
-_UI_CONFLICT_RX = re.compile(
-    r"(?i)(?:\bdear\s+diary\b(?!.*\bkeywords?\b)|\b(?:untarnished|edge)\s+ui\b|"
-    r"\b(?:main\s+)?menu\s+replacers?\b|(?<![a-z0-9-])(?:skyui|ui)\s+(?:theme|skin|reskin|replacer|overhaul)\b|\binterface\s+overhaul\b)")
-_MCO_TOK = re.compile(r"(?i)(?<![a-z0-9])(?:mco|adxp|skysa|dmco)(?![a-z0-9])")
-_OAR_TOK = re.compile(r"(?i)(?<![a-z0-9])oar(?![a-z0-9])")
-_ED_TAIL = re.compile(
-    r"(?i)(?:[\s._-]+(?:sse|se|ae|le|final|lite|special edition|anniversary edition|official)"
-    r"|\s*\((?:rwt|rw2|rdo|lotd|caco|3dnpc|sse|se|ae)\))+$")
-_OPT_DEP_CLAUSE = re.compile(
-    r"(?i)\((?:compatible\s+with|with\s+[^)]*\bsupport|plus\s+[^)]*\bpatch|for\s+vanilla\s+and\b)[^)]*\)"
-    r"|\b(?:vanilla\s+and\s+|compatible\s+with\s+).*$")
 def _union_rx(pats):
     parts = [f"(?i:{p[4:]})" if p.startswith("(?i)") else f"(?:{p})" for p in pats]
     return re.compile("|".join(parts)) if parts else None
@@ -263,10 +206,6 @@ _OVERHAUL_ANY = _union_rx([m for m, _ in _BASE_SLOTS.get("overhaul_deps", ())])
 _FREE_CC = frozenset(p.casefold() for p in _BASE_SLOTS.get("free_cc", ()))
 _PAID_CC_PACKS = tuple((re.compile(p), tuple(c.casefold() for c in cs)) for p, cs in _BASE_SLOTS.get("paid_cc_packs", ()))
 _PAID_CC_ANY = _union_rx([p for p, _ in _BASE_SLOTS.get("paid_cc_packs", ())])
-_CC_VANILLA_MULTI = re.compile(r"(?i)\b(?:blackreach|oblivion\s+gates?|there\s+is\s+no\s+umbra)\b")
-_CC_EXPLICIT_TAG = re.compile(r"(?i)\(\s*cc\s*\)")
-_CC_FREE_WORDS = re.compile(r"(?i)\b(?:fishing|saints|seducers|rare\s+curios|survival)\b")
-_CC_MENU_RM = re.compile(r"(?i)\b(?:no\s+(?:more\s+)?creation\s+club|(?:remove|hide|disable)\s+[^\n]{0,30}\bcreation\s+club)\b")
 _TRAPS = _BASE_SLOTS.get("curation_traps") or {}
 _BAD_DLL_IDS = frozenset(_TRAPS.get("bad_dll_modids", ()))
 _BAD_DLL_NAMES = frozenset(n.casefold() for n in _TRAPS.get("bad_dll_names", ()))
@@ -274,68 +213,10 @@ _STACK_CONFLICTS = tuple((r["reason"], re.compile(r["cand"]), re.compile(r["acti
 _STACK_ANY = _union_rx([r["cand"] for r in _TRAPS.get("stack_conflicts", ())])
 _MTD_ACT = re.compile(_TRAPS["music_non_mtd_active"]) if _TRAPS.get("music_non_mtd_active") else None
 _MTD_CAND = re.compile(_TRAPS["music_non_mtd_cand"]) if _TRAPS.get("music_non_mtd_cand") else None
-_CC_PLG_RX = re.compile(r"(?i)\bcc[a-z]{6}\d{3}-[a-z0-9_-]+\.es[ml]\b")
-_CC_DIR_RX = re.compile(r"(?i)(?:^|/)creationclub/([a-z]{6}\d{3})/")
-_OLD_ANIM_FW = re.compile(
-    r"(?i)(?:^|\b)(?:fores new idles|fnis(?:\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|"
-    r"dynamic animation replacer|attack\s*-\s*mco|adxp\s*\|\s*mco|modern combat overhaul|"
-    r"dodge\s*-\s*mco|\bdmco\b|\bskysa\b|attack behavior revamped|combat gameplay overhaul|"
-    r"for honor power attacks?|one click power attacks?|simple power attacks?)\b")
-_OLD_ANIM_MOVESET = re.compile(r"(?i)\b(?:mco|adxp|skysa|dmco|fnis\s+only|dar\s+only|not\s+compatible\s+with\s+oar)\b")
-_OLD_ANIM_PATH = re.compile(
-    r"(?i)(?:^|/)(?:tools/generatefnis_for_users/|meshes/actors/character/behaviors/fnis_|"
-    r"skse/plugins/dynamicanimationreplacer\.dll|nemesis_engine/mod/(?:mco|dmco|skysa|adxp)/)")
-_NEG_FNIS = re.compile(r"(?i)\b(?:no|without|does not require|doesn'?t require|replaces?|supersedes?)\s+(?:fnis|dar|nemesis|mco|skysa)\b")
-_BFCO_RX = re.compile(r"(?i)\bbfco\b")
-_MODERN_ANIM_RX = re.compile(r"(?i)(?:^open animation replacer\b|^bfco\b|^pandora behaviou?r)")
-_TEX_NX_CATS = frozenset(("Models and Textures", "Landscape Changes", "Environmental"))
-_WS_PATH = re.compile(r"(?i)(?:^|/)(?:(?:meshes|textures)/terrain/([^/]+)/|lodsettings/([^/.]+)\.lod$)")
-_VANILLA_WS = frozenset(("tamriel", "solstheim", "dlc2solstheimworld", "dlc01falmervalley", "dlc01soulcairn",
-                         "dlc2apocryphaworld", "sovngarde", "blackreach", "skuldafnworld"))
-_PRE17_DLL = re.compile(
-    r"(?i)(?:(?<![\d.v])1\.5\.(?:39|53|62|73|80|97)(?!\d)|(?<![\d.v])1\.6\.(?:353|640|659|1130)(?!\d)"
-    r"|\b(?:for\s+(?:skyrim\s+)?)?1\.6\.1170(?:\s+only)?\b(?!\+)|\b1170\b(?!\+)|\bpre[- ]?1\.7\b)")
-_OK17_DLL = re.compile(
-    r"(?i)(?:(?<![\d.])1\.7\.(?:99|1\d\d)\+?|\b1\.6\.\d+\+|\bcommonlibsse[- ]?ng\b|\bng\b"
-    r"|\b1\.6\.\d+\s*(?:onward|(?:and|or)\s+(?:above|newer|higher|later|up)))")
-_REQ_RX = re.compile(r"(?i)\brequires?\s+([^.;!\n]{3,80})")
-_LEGACY_SUMM_RX = re.compile(r"(?i)\b(?:requires?\s+(?:fnis|dar|mco|skysa|dmco|nemesis)\b|fnis\s+only|dar\s+only|mco\s+only)")
-_DASH_SPLIT = re.compile(r"\s*-\s+")
-_COMPAT_RX = re.compile(r"(?i)\bcompat(?:ibility)?\b")
-_VR_TOK = re.compile(r"(?i)\bvr\b")
-_SE_AE_TOK = re.compile(r"(?i)\b(?:se|sse|ae|ng|1\.6|1\.7)\b")
-_MODDER_RES_RX = re.compile(r"(?i)\bmodder'?s? resources?\b")
 _VIS_DOWN_ANY = _union_rx([_VISUAL_DOWNGRADE.pattern, *([_TRAPS["visual_downgrade_extra"]] if _TRAPS.get("visual_downgrade_extra") else ())])
-_BASE_AIO_RX = re.compile(r"(?i)(?:\bsmim\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\s*-\s*landscapes\s*-\s*aio)")
-_FW_RULES = (
-    (r"(?i)\boar\b|open animation replacer|openanimationreplacer/", r"^open animation replacer\b"),
-    (r"(?i)\bbfco\b", r"^bfco\b"),
-    (r"(?i)\bspid\b|_distr\.ini", r"spell perk item distributor|\bspid\b"),
-    (r"(?i)\bkid\b|keyword item distributor|_kid\.ini", r"keyword item distributor|\bkid\b"),
-    (r"(?i)\bbos\b|base object swapper|_swap\.ini", r"base object swapper|\bbos\b"),
-    (r"(?i)\bskypatcher\b|skypatcher/", r"^skypatcher\b"),
-    (r"(?i)model swapper|_ms\.json", r"^model swapper\b"),
-    (r"(?i)light placer|cs light|lightplacer/", r"^light placer\b"),
-    (r"(?i)mcm/config/|\bmcm helper\b", r"^mcm helper\b"),
-    (r"(?i)sound record distributor|_srd\b", r"sound record distributor"),
-    (r"(?i)\badamant\b", r"^adamant\b"),
-    (r"(?i)\bmysticism\b", r"^mysticism\b"),
-    (r"(?i)\bapothecary\b", r"^apothecary\b"),
-    (r"(?i)\bstarfrost\b", r"^starfrost\b"),
-)
-_CAT_ANCHORS = {
-    "1 Fixes, engine and SKSE frameworks": (r"^unofficial skyrim special edition patch\b", r"^address library\b", r"^sse engine fixes\b"),
-    "2 UI, HUD, QoL": (r"^nordic ui\b", r"^skyui\b"),
-    "3 Textures: landscape, architecture, clutter": (r"^vanilla pbr aio\b", r"\bsmim\b|static mesh improvement"),
-    "4 Lighting, weather, water, sky": (r"^community shaders\b", r"^lux\b", r"^azurite weathers\b"),
-    "5 Flora, trees, grass": (r"^nature of the wild lands\b", r"^freak'?s floral fields\b", r"^happy little trees\b"),
-    "6 NPC and creature appearance, AI, behaviour": (r"^ai overhaul\b", r"^cbbe 3ba\b", r"^xp32\b"),
-    "7 Animation, combat, movement (OAR/BFCO-compatible)": (r"^open animation replacer\b", r"^bfco\b", r"^precision\b"),
-    "8 Gameplay: perks, magic, economy, survival, alchemy, smithing": (r"^adamant\b", r"^mysticism\b", r"^unofficial skyrim special edition patch\b"),
-    "9 Quests, new lands, dungeons, followers": (r"^unofficial skyrim special edition patch\b",),
-    "10 Audio, music, immersion": (r"^audio overhaul for skyrim\b", r"sound record distributor"),
-    "11 Armour, weapons, items (distributed by SPID/KID)": (r"spell perk item distributor|\bspid\b", r"^unofficial skyrim special edition patch\b"),
-}
+_SRC_T = qa_table("sources")
+_FW_RULES = tuple(tuple(r) for r in _SRC_T["fw_rules"])
+_CAT_ANCHORS = {k: tuple(v) for k, v in _SRC_T["cat_anchors"].items()}
 def _pick_main(files, texture_tier=None, mod_name=""):
     """The main file; a texture_tier (1K/2K/4K) prefers the hardware's variant, then ESL or pluginless builds."""
     norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if isinstance(f, dict) and not _STALE.search(str(f.get("name") or ""))]
@@ -496,12 +377,11 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
     dll_paths = [str(p) for p in (cand.get("dll_paths") or ())]
     has_dll = bool(cand.get("dlls")) or any(_SKSE_DLL.search(p) or p.lower().endswith(".dll") for p in dll_paths)
     if has_dll:
-        fv = str(cand.get("file_version") or "")
-        txt = f"{nm} {fn} {summ} {' '.join(dll_paths)}"
+        fv, fd = str(cand.get("file_version") or ""), str(cand.get("file_description") or "")
+        txt = f"{nm} {fn} {summ} {fd} {' '.join(dll_paths)}"
         vr_only = bool(fn and _VR_TOK.search(fn) and not _SE_AE_TOK.search(fn))
-        bad_dll = (cand.get("modid") in _BAD_DLL_IDS or any(Path(p).name.casefold() in _BAD_DLL_NAMES for p in dll_paths)
-                   or bool(re.search(r"(?i)\bsevr\b", f"{txt} {fv}")) or vr_only)
-        if _bad_rt(f"{txt} {fv}", fn) or vr_only or ((_PRE17_DLL.search(txt) or bad_dll) and not _OK17_DLL.search(f"{txt} {fv}")):
+        if (_hard_bad_dll(cand.get("modid"), dll_paths, f"{txt} {fv}") or _bad_rt(f"{txt} {fv}", fn)
+                or vr_only or (_PRE17_DLL.search(txt) and not _has_ok17_dll(txt))):
             return "INCOMPATIBLE_DLL_RUNTIME"
     if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
     file_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (cand.get("file_paths") or ())]
@@ -571,7 +451,7 @@ def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, 
     if _PBR_RX.search(txt): pts += 35.0
     if texture_tier == "4K" and re.search(r"(?i)(?<![a-z0-9])4k(?![a-z0-9])", txt): pts += 20.0
     elif texture_tier == "2K" and re.search(r"(?i)(?<![a-z0-9])2k(?![a-z0-9])", txt): pts += 15.0
-    if _OK17_DLL.search(txt): pts += 15.0
+    if _has_ok17_dll(txt): pts += 15.0
     if re.search(r"(?i)\b(?:spid|kid|bos|skypatcher|oar|bfco|light placer|model swapper)\b", txt): pts += 15.0
     plugs = cand.get("plugins") or ()
     pts += 15.0 if not plugs or _is_light(cand) else -25.0 * len(plugs)
@@ -1198,6 +1078,54 @@ def _arbitrate_renewal_ties(clean_slots, *, soft_refs=None):  # shortcut: +0.05 
         if not (ch := _says("renewal_tie", {"slot": str(sid), "current": str((cur or {}).get("name", ""))}, choices=crit)): continue
         new = {**sl, "candidates": [{**c, "cht_coverage": min(1.0, float(c.get("cht_coverage", 0.0)) + 0.05)} if c["id"] == ch else c for c in sl["candidates"]]}
         if size.plan_slot_renewals({sid: new}, soft_refs=soft_refs)[sid]["id"] == ch: clean_slots[sid] = new
+def _chain_match(cur_name, cand_name, chains):
+    cn, nn = str(cur_name or ""), str(cand_name or "")
+    return any(re.search(c["legacy"], cn, re.I) and re.search(c["successor"], nn, re.I) for c in chains)
+def _norm_asset(path):
+    s = str(path).replace("\\", "/").casefold().lstrip("/")
+    if s.startswith(_ASSET_PREFIXES): return s
+    hits = [i + 1 for pfx in _ASSET_PREFIXES if (i := s.find("/" + pfx)) >= 0]
+    return s[min(hits):] if hits else ""
+def _safe_mod_dir(mo2, name, folder=None):
+    if not mo2 or (mods_root := try_or(lambda: (Path(mo2) / "mods").resolve(), None, OSError)) is None: return None
+    seen = set()
+    for is_f, raw in ((True, folder), (False, name)):
+        if not isinstance(raw, str) or not raw: continue
+        raw_ok = ".." not in raw and "/" not in raw and "\\" not in raw and ":" not in raw and raw != "." and not Path(raw).is_absolute()
+        if is_f and not raw_ok: continue
+        clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", raw).strip(" .")
+        for c in (raw if raw_ok else "", clean, re.sub(r"\s+", " ", clean)):
+            if not c or c in (".", "..") or ".." in Path(c).parts or c in seen: continue
+            seen.add(c)
+            cand = try_or(lambda r=c: (mods_root / r).resolve(), None, OSError)
+            if cand is not None and cand.parent == mods_root and cand.is_relative_to(mods_root) and cand.is_dir(): return cand
+    return None
+def _scan_inst_mod(safe_dir: Path, cache=None):
+    key = str(safe_dir)
+    if cache is not None and key in cache: return cache[key]
+    inst_files = [p.relative_to(safe_dir).as_posix().casefold() for p in safe_dir.rglob("*") if p.is_file()]
+    res = (
+        {Path(r).stem for r in inst_files if "/" not in r and r.endswith((".esp", ".esm", ".esl"))},
+        {Path(r).stem for r in inst_files if r.startswith("skse/plugins/") and r.endswith(".dll")},
+        {r for r in inst_files if r.startswith(_ASSET_PREFIXES)},
+        any("/" not in r and r.endswith((".bsa", ".ba2")) for r in inst_files),
+    )
+    if cache is not None: cache[key] = res
+    return res
+def _det_replacement_ok(cur_name, cand_name, cand_summary, norm_paths, man, mo2, chains, size_mod, *, folder=None, cache=None):
+    if _chain_match(cur_name, cand_name, chains): return True
+    if not (mo2 and cur_name and size_mod.same_subject(cur_name, cand_name, cand_summary)): return False
+    if not (safe_dir := _safe_mod_dir(mo2, cur_name, folder)): return False
+    inst_plgs, inst_dlls, inst_assets, inst_bsa = _scan_inst_mod(safe_dir, cache)
+    if not (inst_plgs or inst_dlls or inst_assets or inst_bsa): return False
+    cand_plgs = {Path(str(p)).stem.casefold() for p in man.get("plugins") or ()}
+    cand_dlls = {Path(str(p)).stem.casefold() for p in man.get("dlls") or ()}
+    if (inst_plgs and not (inst_plgs <= cand_plgs)) or (inst_dlls and not (inst_dlls <= cand_dlls)): return False
+    cand_assets = {a for p in norm_paths if (a := _norm_asset(p))}
+    cand_bsa = any(p.endswith((".bsa", ".ba2")) for p in norm_paths)
+    if (inst_assets or inst_bsa) and not (cand_assets or cand_bsa): return False
+    if inst_plgs or inst_dlls: return True
+    return bool(inst_assets) and len(inst_assets & cand_assets) >= max(1, (len(inst_assets) + 1) // 2)
 def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots_path=None,
                           max_calls=40, click_output=None, query_fn=None, files_fn=None,
                           contents_fn=None, github_fn=None, write=False):
@@ -1297,9 +1225,11 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             try:
                 if (ec := entry_category(e)) in cat_to_nx: stale.append((int(e.get("file_date_epoch") or 0), e, ec))
             except ValueError: continue
-        pol = cfg.get("policy") or {}
+        pol, chains = cfg.get("policy") or {}, cfg.get("upgrade_chains") or ()
         months = pol.get("staleness_months", 18) if pol.get("auto_replace_stale_same_category") else None
-        old = lambda e, u=1: months and is_stale_mod(e, months=months, mo2=mo2, undated=u)
+        chain_leg = lambda e: not e.get("core") and any(re.search(c["legacy"], str(e.get("name") or ""), re.I) for c in chains)
+        plain_old = lambda e, u=1: months and is_stale_mod(e, months=months, mo2=mo2, undated=u)
+        old = lambda e, u=1: plain_old(e, u) or bool(months and chain_leg(e))
         rr = size.stale_round(stale, old, mo2 and mo2 / "modops" / "renewal-scan-state.json")
         olds, seen_ids, stop, hits, picks, cmap = {str(e["modid"]) for _, e, _ in stale if old(e)}, (read_json_or(mo2 / "modops" / "renewal-scan-state.json") or {}).get("checked", {}) if mo2 else {}, None, {}, {}, {}
         try: dates = files([e["modid"] for ts, e, _ in rr if not ts and old(e)], cap // 4)
@@ -1308,8 +1238,18 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             e.update({"file_date_epoch": f.get("date") for f in dates.get(e["modid"], ()) if f.get("fileId", f.get("file_id")) == e.get("fileid")})
             cid, term = f"inst-{e['modid']}", max(size.subject(e["name"]), key=lambda w: (len(w), w), default="")
             slots[f"stale-{e['modid']}"] = mk_slot(cid, cat_to_nx[ec], [term], ec, [_cand_from_entry(e, cid, quality_tier=1, pin_verified=True)])
-        aged = {f"stale-{e['modid']}" for _, e, _ in rr if old(e, 0)}
-        excl_pats, found, fps, blocked = _excl(cfg, existing), [], _c1_fps(ctx), blocked_fn(cfg)
+        cur_rows = [*((f"stale-{e['modid']}", e) for _, e, _ in rr),
+                    *((sid, {**c, "folder": c["name"]}) for sid, sl in slots.items() if not sid.startswith("stale-")
+                      and (c := next((x for x in sl["candidates"] if x["id"] == sl["current"]), None)))]
+        plain_aged, aged = {s for s, e in cur_rows if plain_old(e, 0)}, {s for s, e in cur_rows if old(e, 0)}
+        cur_folders = {s: e.get("folder") for s, e in cur_rows}
+        excl_pats, found, fps, blocked, inst_cache = _excl(cfg, existing), [], _c1_fps(ctx), blocked_fn(cfg), {}
+        def _gd_scan(gd):
+            if not gd.is_dir(): return None
+            return tuple(p.name for p in gd.iterdir() if try_or(p.is_file, False, OSError)
+                         and ((nl := p.name.casefold()) in _OFFICIAL_GD or (nl.startswith("cc") and nl.endswith((".esm", ".esl")))))
+        gd = Path(ctx.game) / "Data" if getattr(ctx, "game", None) else None
+        game_data_plugins = try_or(lambda: _gd_scan(gd), None, OSError) if gd else None
         asks = [(sid, sl.get("nexus_category"), (sl.get("search_terms") or (None,))[0]) for sid, sl in sorted(slots.items(), key=lambda kv: (kv[0] not in aged, kv[0].startswith("stale-")))]
         try: stop or _batched([a for a in asks if a[1] or a[2]], None, lambda j, a: f"s{j}:" + _mods_frag(a[1], a[2], 8), lambda res, j: _published((res.get(f"s{j}") or {}).get("nodes") or ()),
                                    key=lambda a: a[0], query_fn=qfn, calls=calls, cap=cap - cap // 2, sink=hits)  # half is for contents
@@ -1322,7 +1262,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 if (type(mid) is int and mid > 0 and mid not in seen_mids and not match(kc := {"modid": mid, "name": nm}) and not blocked(kc)
                         and (nd.get("modCategory") or {}).get("name") != "Modders Resources"
                         and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(nm) and not _NON_MOD.search(nm)
-                        and (cur is None or size.same_subject(cur["name"], nm, nd.get("summary")))):
+                        and (cur is None or _chain_match(cur["name"], nm, chains) or size.same_subject(cur["name"], nm, nd.get("summary")))):
                     found.append((sid, nd, txt))
         try: picks, cmap = ({}, {}) if stop else resolve([*dict.fromkeys(nd["modId"] for _, nd, _ in found)], (calls[0] + cap + 1) // 2)
         except modops.ModopsError as exc: stop = _rate_limited(exc)
@@ -1337,34 +1277,54 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             has_data = bool(man["plugins"] or any(_SKSE_DLL.search(p) for p in man["dlls"]) or any(add.DATA_PATH.search(p) or p.endswith(".bsa") for p in norm_paths) or not norm_paths)
             has_exe = any(p.endswith(".exe") for p in norm_paths)
             if _NON_MOD.search(str(ch.get("name") or "")) or (known and (has_exe and not has_data or not has_data)): continue
+            nm, fn, fd = str(nd.get("name") or ""), str(ch.get("name") or ""), str(ch.get("description") or "")
+            ch_txt = f"{fn} {fd}"
+            cand_q = {"name": nm, "modid": mid, "file_name": fn,
+                      "file_version": str(ch.get("version") or ""), "file_description": fd,
+                      "summary": str(nd.get("summary") or ""),
+                      "nexus_category": str((nd.get("modCategory") or {}).get("name") or ""), "category": slots[sid]["category"],
+                      "file_paths": raw_paths or (), "dll_paths": man["dlls"], "dlls": bool(man["dlls"]), "plugins": man["plugins"]}
+            q_rej = screen_candidate_quality(cand_q, existing, texture_tier=tex, game_data_plugins=game_data_plugins)
+            if (q_rej == "INCOMPATIBLE_DLL_RUNTIME" and not sid.startswith("stale-") and not wrong_build(ch)
+                    and not _hard_bad_dll(mid, man["dlls"], f"{txt} {ch_txt}") and _has_ok17_dll(ch_txt)):
+                q_rej = None
+            if q_rej: continue
+            dll_ok = (not man["dlls"]) or (not wrong_build(ch) and _has_ok17_dll(f"{txt} {ch_txt}"))
+            if man["dlls"] and not dll_ok: continue
             plugs = man["plugins"]
             esl = known and all(p.casefold().endswith(".esl") for p in plugs)
             qt = _peer_tier(nd.get("endorsements"), txt, pol, fps, tex, nd) + (sid in aged)
-            peer_name = _safe_name(nd.get("name") or f"nx-{mid}", mid, set())  # it becomes the mod folder
+            peer_name = _safe_name(nm or f"nx-{mid}", mid, set())  # it becomes the mod folder
             pin = is_pinned({"id": f"nx-{mid}", "modid": mid, "fileid": fid, "name": peer_name, "archive": ch.get("name")})
             pref = resolve_preferred_source({"kind": "nexus", "modid": mid, "fileid": fid}, mirrors=mirrors, github_fn=github_fn) if _mirror_for({"modid": mid}, mirrors) else {}
             auto = _src(pref) | {"preferred_source": PREFERRED} if _pin_ok(pref) else {}
-            peers.setdefault(sid, []).append({  # advisory: same-category peers prove no supersession
+            peer = {  # advisory: same-category peers prove no supersession
                 "id": f"nx-{mid}", "name": peer_name, "modid": mid, "fileid": fid, "version": ch.get("version"), "size_bytes": ch.get("sizeInBytes"), "category": slots[sid]["category"], "quality_tier": qt,
                 "cht_coverage": 0.0, "esl": esl, "supersedes": [], "known_defects": 0, "full_slots": 0 if esl else len(plugs), "plugins": plugs, "dll": bool(man["dlls"]),
-                "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"), "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
-            cur_ts, cand_ts = int(cs[0].get("file_date_epoch") or 0), int(ch.get("date") or 0)
+                "runtimes": ["1.7.104"] if man["dlls"] else [],
+                "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"),
+                "pin_verified": pin or bool(auto), "archive": fn, "url": _nx_files(mid, fid), **auto}
+            peers.setdefault(sid, []).append(peer)
+            if sid not in aged or not cs: continue
+            cur_c = next((c for c in cs if c["id"] == slots[sid]["current"]), cs[0])
+            cn, cur_ts, cand_ts = cur_c["name"], int(cur_c.get("file_date_epoch") or 0), int(ch.get("date") or 0)
             up_yr = int(u) if (u := str(nd.get("updatedAt") or "")[:4]).isdigit() else 0
             cur_yr = time.gmtime(cur_ts).tm_year if cur_ts > 0 else 0
-            older_id_gap = 180 * 86400 if mid < int(cs[0].get("modid") or 0) else 0
+            older_id_gap = 180 * 86400 if mid < int(cur_c.get("modid") or 0) else 0
             newer_ok = not (cur_ts > 0 and cand_ts > 0 and cand_ts <= cur_ts + older_id_gap) and not (cur_yr > 0 and up_yr > 0 and up_yr < cur_yr)
-            if cur_ts > 0 and cand_ts <= 0 and up_yr <= cur_yr and mid < int(cs[0].get("modid") or 0): newer_ok = False
-            cur_lbl = f"{cs[0]['name']} {cs[0].get('file_name') or ''}"
-            cand_lbl = f"{nd.get('name') or ''} {ch.get('name') or ''}"
-            cur_pbr = bool(_PBR_RX.search(cur_lbl)) or bool(mo2 and any((mo2 / "mods" / cs[0]["name"] / sub).is_dir() for sub in ("textures/pbr", "PBRNifPatcher", "PBRTextureSets")))
+            if cur_ts > 0 and cand_ts <= 0 and up_yr <= cur_yr and mid < int(cur_c.get("modid") or 0): newer_ok = False
+            cur_lbl, cand_lbl, cur_fld = f"{cn} {cur_c.get('file_name') or ''}", f"{nm} {fn}", cur_folders.get(sid)
+            cur_dir = _safe_mod_dir(mo2, cn, cur_fld)
+            cur_pbr = bool(_PBR_RX.search(cur_lbl)) or bool(
+                cur_dir and any((cur_dir / sub).is_dir() for sub in ("textures/pbr", "PBRNifPatcher", "PBRTextureSets")))
             pbr_ok = not (cur_pbr and not _PBR_RX.search(cand_lbl))
-            cur_4k = bool(re.search(r"(?i)(?<!\d)(?:4k|8k|4096|8192)(?![a-z0-9])", cur_lbl))
-            cand_res = bool(re.search(r"(?i)(?<!\d)(?:4k|8k|4096|8192)(?![a-z0-9])", cand_lbl))
-            res_ok = size.res_fits(tex, cur_lbl, cand_lbl) and not (tex == "4K" and cur_4k and not cand_res)
-            if (sid in aged and known and not man["dlls"] and newer_ok and pbr_ok and res_ok and qt - cs[0]["quality_tier"] > 2
-                    and size.same_subject(cs[0]["name"], nd.get("name"), nd.get("summary"))
-                    and _says("same_function", {"new": txt[:400], "installed": cs[0]["name"]}) == "yes"):
-                cs.append(peers[sid][-1])  # hysteresis: 2+ tiers up
+            res_ok = size.res_fits(tex, cur_lbl, cand_lbl) and not (tex == "4K" and _HI_RES_RX.search(cur_lbl) and not _HI_RES_RX.search(cand_lbl))
+            chain_hit = _chain_match(cn, nm, chains)
+            subj_ok = chain_hit if sid not in plain_aged else (chain_hit or size.same_subject(cn, nm, nd.get("summary")))
+            if known and dll_ok and newer_ok and pbr_ok and res_ok and qt - cur_c["quality_tier"] > 2 and subj_ok:
+                if chain_hit or (verdict := _says("same_function", {"new": txt[:400], "installed": cn})) == "yes" or (
+                        verdict is None and _det_replacement_ok(cn, nm, nd.get("summary"), norm_paths, man, mo2, chains, size, folder=cur_fld, cache=inst_cache)):
+                    cs.append(peer)  # hysteresis: 2+ tiers up
         try: stop or size.pin_nexus_md5(slots, cached, query_fn=qfn, calls=calls, cap=cap)
         except modops.ModopsError as exc: stop = progress["stopped"] = _rate_limited(exc)
     has_prof = mo2 and prof and Path(prof).is_dir()

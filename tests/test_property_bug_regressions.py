@@ -676,10 +676,7 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
 
 NIF = lambda *tex: b"BSShaderTextureSet\0" + b"".join(len(t).to_bytes(4, "little") + t.encode() for t in tex)
 LANG, STEPS = "Please select a language.", (("日本語", "English"), ("Default", "No Low beams"))
-def put(p, data=b"x"):
-    Path(p).parent.mkdir(parents=True, exist_ok=True)
-    Path(p).write_bytes(data.encode() if isinstance(data, str) else data)
-    return Path(p)
+from fixture import put
 def fomod_tree(d):  # every step: name "" and one group LANG, as in 109619:467705
     root = Path(d) / "x"
     for o in (o for opts in STEPS for o in opts): put(root / o / f"{o}.txt", o)
@@ -1752,7 +1749,7 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
                 name, mod, kind = f"P{n}{r.choice(('.esp', '.esm', '.esl'))}", r.random() < 0.6, r.choice(("ok", "odd", "bad"))
                 data = b"JUNK" * 9 if kind == "bad" else plugin_bytes([record("NPC_", 0x05000800 if kind == "odd" else 0x800, [])])  # odd: no master 5, as a full scan of Skyrim.esm met
                 put((self.mo2 / "mods/M" if mod else self.game / "Data") / name, data), names.append(name)
-                if (cand := mod and name.endswith(".esp")): want.add(name)
+                if (cand := mod and name.endswith(".esp")) and kind != "bad": want.add(name)
                 if kind == "bad": issues.add(name)
                 elif kind == "odd" and cand: odd.add(name)
             self.profile_files(modlist="+M\n", plugins="".join(f"*{n}\n" for n in names))

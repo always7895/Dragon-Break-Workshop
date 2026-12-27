@@ -53,7 +53,7 @@ python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-folder"
 
 `go --dry-run` prints the plan only. Verified runs end with `VERIFY_PASS`. `restore` restores profile/INI/mod/game files from `<backup_dir>/snapshot-*/`; pre-launch saves in `<backup_dir>/saves-*/` are untouched.
 
-`DragonBreak.exe --install-service` registers/starts the service (skips when `service_autostart` is `false`). `DragonBreak.exe --service` runs manually, reading `request` in `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`), writing `run-<stamp>.log`, `run-<stamp>.exit`, and `runner.log`, and stopping on `stop`. All keys: `config/local-settings.example.json`.
+`DragonBreak.exe --install-service` registers/starts the background service (skips when `service_autostart` is `false`); `DragonBreak.exe --service` runs it manually. All keys: `config/local-settings.example.json`.
 
 常用指令：`go --dry-run` 預覽計畫；`restore` 還原快照（不動每次啟動前另備份的 `saves-*`）；完整設定見 `config/local-settings.example.json`。
 
@@ -81,8 +81,6 @@ Edit in MCM or INI/TOML (see `config/hotkey-defaults-v2.json`；可於 MCM 或�
 | Toggle Compass Hotkey | K | 37 |
 | Wheeler: ammo wheel | B | 48 |
 | Dialogue More NPC Info, in dialogue | L | 38 |
-
-Unchanged defaults: Swift Potion magicka (Numpad .), TDM lock-on (middle mouse), Compare Equipment (V), JunkIt (M, N, B), Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace).
 
 ## Limits / 限制
 

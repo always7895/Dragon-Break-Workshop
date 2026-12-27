@@ -215,8 +215,7 @@ class DocEnforcementTests(unittest.TestCase):
         pol = json.loads(_read("config/tier-expansion.json"))
         self.assertIn(f"{max(pol['verified_tiers']):,}", doc)
         self.assertIn(str(pol["max_tier_step"]), doc)
-        for t in (2000, 2500, 3000, 3500, 4000):
-            self.assertIn(t, pol["staged_targets"])
+        for t in pol["staged_targets"]:
             self.assertIn(str(t), doc)
         for rel in ("README.md", "docs/SCALE-4000-GUIDE.md", "docs/MODELS.md", "AGENTS.md"):
             for m in re.finditer(r"tier-expand[^\n`]*--promote[^\n`]*", _read(rel)):
@@ -234,6 +233,10 @@ class DocEnforcementTests(unittest.TestCase):
             self.assertIn(tok, svc)
         self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, ex_doc["service"])
         self.assertTrue('Profile = "ModOps-Main"' in svc and "WaitSeconds = 900" in svc)
+        self.assertTrue("DueSeconds = 300" in svc and "five minutes" in readme and "5 分鐘" in readme)
+        su = _read("tools/modops_selfupdate.py")
+        self.assertTrue("def defender_hit(" in su and "Windows Defender" in readme)
+        self.assertTrue("def starts(" in su and "def undo(" in su and "trial-launch" in readme)
         self.assertIn("ModOps-Backups", notes["backup_dir"])
         self.assertIn("ModOps-Tools", notes["tools_dir"])
         self.assertIn("downloads", notes["downloads_dir"])
@@ -263,7 +266,9 @@ class DocEnforcementTests(unittest.TestCase):
                 self.assertTrue(resolved.is_file() and resolved.stat().st_size > 0, f"{rel} -> {tgt}")
 
     def test_ci_workflow_steps_agent_budget_and_ast_unused_locals(self):
+        agents = _read("AGENTS.md")
         self.assertLessEqual((ROOT / "AGENTS.md").stat().st_size, AGENTS_BUDGET_BYTES)
+        self.assertIn("hash-verified", agents)
         for forbidden in (".pi", "GEMINI.md", "SKILL.md", "RULES.md"):
             self.assertFalse((ROOT / forbidden).exists(), forbidden)
         ci = _read(".github/workflows/ci.yml")

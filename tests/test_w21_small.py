@@ -2,14 +2,11 @@
 import struct, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import fixture  # noqa: F401  a quiet PC
+from fixture import put  # noqa: E402
 import modops_loggates as lg, modops_ngio as ngio
 
 WARN = "WARN : FNIS Parser > Scan FNIS Animations > SkyParkour in defaultmale > FAILED"
 FIRST = "WARN : FNIS Parser > ProcessFNISAnimationsCreature > _1stperson/SkyParkour in firstperson > FAILED"
-def put(path, data=b""):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data.encode() if isinstance(data, str) else data)
 def plugin(*ids):
     rec = lambda kind, body, fid=0: kind + struct.pack("<IIIII", len(body), 0, fid, 0, 44) + body
     body = b"".join(rec(b"SPEL", b"", i) for i in ids)

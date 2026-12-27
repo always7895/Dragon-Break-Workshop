@@ -2,9 +2,6 @@
 from __future__ import annotations
 def _k32(): return ctypes.WinDLL("kernel32", use_last_error=True)
 def _u32(): return ctypes.WinDLL("user32", use_last_error=True)
-def _try(fn, default=None, exc=Exception, *, on_err=None):
-    try: return fn()
-    except exc as err: return on_err(err) if on_err else default
 def _ps_json(cmd, *, runner=None, timeout=12):
     r = _try(lambda: (runner or subprocess.run)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=timeout, check=False, creationflags=NO_WINDOW), None, (OSError, ValueError, subprocess.SubprocessError))
     return _try(lambda: json.loads(r.stdout), None, ValueError) if r and r.returncode == 0 and (r.stdout or "").strip() else None
@@ -27,8 +24,8 @@ from collections import defaultdict
 from ctypes import wintypes as W
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
-from modops_shared import (_err, active_plugins_list, atomic_replace_bytes, DesktopLeaseError, game_launch_env,
-    hash_file, inherited_temp_dir, read_json, read_json_or, require_desktop_lease, run_hidden,
+from modops_shared import (_err, active_plugins_list, atomic_replace_bytes, DesktopLeaseError, try_or as _try,
+    hash_file, inherited_temp_dir, qa_table, read_json, read_json_or, require_desktop_lease, run_hidden,
     terminate_tree, wapi, write_json)
 import modops_rules, modops_toolpins as toolpins, modops_hardware as _hw
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
@@ -228,17 +225,22 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         if not (item := visible.get(name.casefold())):
             problems.append({"plugin": name, "reason": "ACTIVE_PLUGIN_MISSING"})
             continue
-        cand = item["path"].suffix.lower() == ".esp" and bool(item["provider"])
+        p = item["path"]
+        cand = p.suffix.lower() == ".esp" and bool(item["provider"])
         try:
-            info = _try(lambda p=item["path"]: scan_formids(p), exc=ValueError, on_err=lambda e, n=name: notes.append({"plugin": n, "reason": "FORMID_SCAN_FAILED", "detail": str(e)}) and None) if cand else None
-            if info is None:
-                with item["path"].open("rb") as f: header = read_tes4(f, item["path"].stat().st_size)
-                info = {"flags": header["flags"], "masters": header["masters"], "new_records": 0, "new_ids": [], "all_records": 0, "unscannable": cand}
-        except (OSError, ValueError) as exc:
+            with p.open("rb") as f: header = read_tes4(f, p.stat().st_size)
+            hdr_light = p.suffix.lower() == ".esl" or bool(header["flags"] & LIGHT_FLAG)
+            on_scan_err = lambda e, n=name: notes.append({"plugin": n, "reason": "FORMID_SCAN_FAILED", "detail": str(e)}) and None
+            scanned = _try(lambda p=p: scan_formids(p), exc=(ValueError, struct.error), on_err=on_scan_err) if cand and not hdr_light else None
+            info = ({**scanned, "scanned": True} if scanned is not None else
+                    {"flags": header["flags"], "masters": header["masters"], "new_records": 0,
+                     "new_ids": [], "all_records": 0, "unscannable": cand and not hdr_light, "scanned": False})
+        except (OSError, ValueError, struct.error) as exc:
             problems.append({"plugin": name, "reason": "HEADER_INVALID", "detail": str(exc)})
             continue
         for master in info["masters"]: dependencies[master.casefold()].add(name)
-        details[name] = {"name": name, "path": item["path"], "provider": item["provider"], "light": item["path"].suffix.lower() == ".esl" or bool(info["flags"] & LIGHT_FLAG), "info": info}
+        is_light = p.suffix.lower() == ".esl" or bool(info["flags"] & LIGHT_FLAG)
+        details[name] = {"name": name, "path": p, "provider": item["provider"], "light": is_light, "info": info}
     dep_failed = bool(_try(lambda: [dependencies[p].update(d) for p, d in all_dependents(ctx, _modops().load_json(ctx.catalogue).get("entries", []) if ctx.catalogue.is_file() else []).items()] and False, True, (CompactSkip, OSError, ValueError)))
     totals = {"full": sum(not d["light"] for d in details.values()), "light": sum(d["light"] for d in details.values())}
     cands, generated = [], {}
@@ -579,46 +581,39 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if refresh and fps is not None:
         frame_limit = min(int(fps), frame_limit if fg else refresh)
         if int(fps) > frame_limit: notes.append(f"requested {fps} fps is above the {refresh} Hz display{' with frame generation' if fg else ''}; capped at {frame_limit}")
-    render = {("Main", "LogLevel"): "message", **_kv("Render", Fullscreen="false", Borderless="true", BorderlessUpscale="false", EnableVSync="true", VSyncPresentInterval="1", EnableTearing="false", SwapEffect="flip_discard", SwapBufferCount="3", MaxFrameLatency="1", FramerateLimitMode="0", UIFramerateLimitMain="60", LoadingScreenFramerateLimit="60"), **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, **_kv("HAVOK", Enabled="true", DynamicMaxTimeScaling="true", MinimumFramerate="40", PhysicsDamagePatch="true", PerformanceMode="false")}
+    _TT = qa_table("tune")
+    _flat = lambda d: {(s, k): v for s, m in d.items() for k, v in m.items()}
+    render, engine_values = _flat(_TT["render"]), _flat(_TT["engine"])
     if frame_limit: render[("Render", "FramerateLimit")] = str(frame_limit)
     if refresh: render[("Render", "MaximumRefreshRate")] = render[("HAVOK", "MaximumFramerate")] = str(refresh)
     if frame_limit: render[("HAVOK", "MinimumFramerate")] = str(min(40, frame_limit))
     width, height = hardware.get("width"), hardware.get("height")
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
-    engine_values = {**_kv("Patches", bFormCaching="true", bTreeLodReferenceCaching="true", bINISettingCollection="true", bMaxStdIO="true", iMaxStdIO="8192", iSaveGameMaxSize="128", bRegularQuicksaves="true"), ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
-    ini_set = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
-        "Skyrim.ini": {**_kv("General", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Decals", "uMaxSkinDecalPerActor"): "100",
-        **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0"),
-        **_kv("Bethesda.net", bEnablePlatform="0")},  # no online news over the main menu: they come in English
-        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
-        bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "bFXAAEnabled"): "0",
-        **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),
-        **_kv("LOD", fLODFadeOutMultObjects="15", fLODFadeOutMultItems="10", fLODFadeOutMultActors="10")}}
+    ini_set = {fn: _flat(secs) for fn, secs in _TT["ini_set"].items()}
     if width and height: ini_set["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]: ini_set["Skyrim.ini"].update(_kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"])))
     for fn, secs in (preset.get("ini") or {}).items(): ini_set.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items() if cs_v2 or not preset.get("fallback") or k in (cs_data.get(s) or {})}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
-    for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
-                             *(("MCM-Unlocked.dll", "MCM-Unlocked.ini", "Language", k, v) for k, v in
-                               (read_json_or(_modops().ROOT / "config" / "cht-skse-ui.json", {}).get("mcm_unlocked_en" if getattr(ctx, "lang", "zh") == "en" else "mcm_unlocked") or {}).items())):  # sLanguage=ENGLISH reads *_English
+    mcm_lang = read_json_or(_modops().ROOT / "config" / "cht-skse-ui.json", {}).get("mcm_unlocked_en" if getattr(ctx, "lang", "zh") == "en" else "mcm_unlocked") or {}
+    for dll, rel, sec, k, v in (*_TT["skse_inis"], *(("MCM-Unlocked.dll", "MCM-Unlocked.ini", "Language", k, v) for k, v in mcm_lang.items())):
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
             t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite/SKSE/Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
     # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
     inis, qm = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else (), preset_cs.get(("Upscaling", "qualityMode"), 0)
     has_cs = bool(cs or _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"))
-    trp_up = {"UpscaleType": "3"} if (has_cs or qm == 0) else {"UpscaleType": "0", "QualityLevel": {1: "2", 2: "1", 3: "0", 4: "3"}.get(qm, "2")}  # CS owns render-scale upscaling when active; TRP stays native DLAA pass + FG/Reflex/NR
-    trp_opt = {("Performance", "EnableGPUTimings"): "false", ("SourceDLSSG", "NRBeforeUpscaling"): "true", ("SourceDLSSG", "NRModelRate"): "0", ("SourceDLSSG", "UIRecomposition"): "true", ("Performance", "DirectDLSSOutput"): "true", ("Performance", "DirectRCASOutput"): "true", **({("Settings", "QualityLevel"): "2"} if has_cs or qm == 0 else {})}
+    trp_up = {"UpscaleType": "3"} if (has_cs or qm == 0) else {"UpscaleType": "0", "QualityLevel": {1: "2", 2: "1", 3: "0", 4: "3"}.get(qm, "2")}
+    trp_opt = {(s, k): v for s, k, v in _TT["trp_opt"]} | ({("Settings", "QualityLevel"): "2"} if has_cs or qm == 0 else {})
+    trp_base = {(s, k): v for s, k, v in _TT["trp_base"]}
     for t in filter(None, inis):
         trp_vals = _tune_values(_tune_text(t)[0])
         seed_trp = not trp_vals
-        updates[t].update({("FrameGeneration", "Enabled"): str(bool(fg)).lower(), ("FrameGeneration", "Provider"): "0", ("FrameGeneration", "VSync"): "1", ("SourceDLSSG", "ReflexMode"): "2",
-            **{("Settings", k): v for k, v in trp_up.items()}, ("Settings", "Sharpening"): "false", ("Settings", "Sharpness"): "0.0",
-            ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
+        updates[t].update({("FrameGeneration", "Enabled"): str(bool(fg)).lower(), **trp_base,
+            **{("Settings", k): v for k, v in trp_up.items()},
             **{k: v for k, v in trp_opt.items() if seed_trp or (k[0].casefold(), k[1].casefold()) in trp_vals},
-            ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
+            ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})
     existing_engine = _tune_values(_tune_text(engine)[0])
     updates[engine].update({k: v for k, v in engine_values.items() if tuple(map(str.casefold, k)) in existing_engine})
     custom_values = _tune_values(_tune_text(custom)[0]) if custom else {}
@@ -655,11 +650,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         cs_entries.append({"section": sec, "key": k, "old": old, "new": new})
         if old != new or type(old) is not type(new): block[k] = new
     if cs and (upscale is not None if cs_v2 else upscale) and refresh:
-        desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
+        desired = {**_TT["cs_upscale_base"],
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), rfx := nvidia and not trp),
                    **({"reflexUseMarkersToOptimize": rfx} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),
-                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2, **({"upscaleMethod": 2} if upscale.get("upscaleMethod") == 3 else {})} if cs_v2 else {}),  # CS 2.0.6: 0 None, 1 TAA, 2 FSR, 3 DLSS
-                   **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg and not trp)}  # fg folds in the preset; off below 200 Hz
+                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2, **({"upscaleMethod": 2} if upscale.get("upscaleMethod") == 3 else {})} if cs_v2 else {}),
+                   **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg and not trp)}
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
@@ -672,18 +667,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                      *(("UnifiedWater",) if has_big_worlds else ()))
         cs_overrides = {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}
         if cs_v2 and vram_b and _hw.vram_gib(vram_b) >= 24 and preset.get("name") in ("ultra", "reference"):
-            cs_overrides.update({
-                ("Light Limit Fix", "EnableLocalShadows"): True, ("Light Limit Fix", "LocalShadowResolution"): 2048,
-                ("Light Limit Fix", "LocalShadowSlots"): 32, ("Screen Space Shadows", "SampleCount"): 4,
-                ("Screen Space GI", "NumSlices"): 8, ("Screen Space GI", "NumSteps"): 10, ("Screen Space GI", "ResolutionMode"): 0,
-                ("Subsurface Scattering", "BurleySamples"): 24, ("Volumetric Lighting", "ExteriorQuality"): 2,
-                ("Volumetric Lighting", "InteriorQuality"): 2, ("Dynamic Cubemaps", "EnabledCreator"): 1, ("Dynamic Cubemaps", "EnabledSSR"): 1,
-            })
-        if has_lux:  # Lux + PostProcessing off crushes dark interiors: enable interior IBL, richer SSGI bounce, +25% ambient lift
-            cs_overrides.update({
-                ("Image Based Lighting", "DisableInInteriors"): 0, ("Screen Space GI", "GIStrength"): 1.35,
-                ("Screen Space GI", "GIRadius"): 384.0, ("Screen Space GI", "AOPower"): 0.85, ("Linear Lighting", "ambientMult"): 1.25,
-            })
+            cs_overrides.update({(s, k): v for s, k, v in _TT["cs_ultra_24g"]})
+        if has_lux: cs_overrides.update({(s, k): v for s, k, v in _TT["cs_lux"]})
         for (sec, k), v in cs_overrides.items():
             if not (sec == "Disable at Boot" and k in boot_keys): cs_set(sec, k, v)
         boot = cs_data.get("Disable at Boot", {})
@@ -1304,6 +1289,7 @@ _CGID_MEMO = {}
 def _grass_files(root):
     cands, todo = {}, [root := Path(root)]
     if not root.is_dir(): return {}
+    _np = lambda s: os.path.normcase(os.path.normpath(s))
     for cur in todo:
         with os.scandir(cur) as it: entries = sorted(it, key=lambda x: x.name)
         for e in entries:
@@ -1312,12 +1298,16 @@ def _grass_files(root):
             if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
             elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and name != ".cgid":
                 if cur != root or name in cands: raise ValueError("grass cache must have unique flat filenames")
-                cands[name] = (e.path, st.st_size, st.st_mtime_ns, st.st_ino)
+                cands[name] = (_np(e.path), st.st_size, st.st_mtime_ns, st.st_ino)
     store = (mo2 / "modops" / "grass-cgid-hashes.marshal") if len(root.parents) >= 3 and ((mo2 := root.parents[2]) / "ModOrganizer.exe").is_file() else None
-    if store and str(store) not in _CGID_MEMO:
-        _CGID_MEMO[str(store)] = True
+    store_key = _np(str(store)) if store else None
+    if store and store_key not in _CGID_MEMO:
+        _CGID_MEMO[store_key] = True
         with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
-            if store.is_file() and isinstance(raw := __import__("marshal").loads(store.read_bytes()), dict): _CGID_MEMO.update(raw)
+            if store.is_file() and isinstance(raw := __import__("marshal").loads(store.read_bytes()), dict):
+                for rk, rv in raw.items():
+                    if isinstance(rk, tuple) and rk and isinstance(rk[0], str):
+                        _CGID_MEMO[(_np(rk[0]), *rk[1:])] = rv
     cutoff, cached, fresh, dirty = time.time_ns() - 60_000_000_000, {}, {}, False
     for name, (path, sz, mt, ino) in cands.items():
         if mt <= cutoff and sz >= 4 and (hit := _CGID_MEMO.get((path, sz, mt, ino))): cached[name] = {"sha256": hit, "size": sz}
@@ -1336,6 +1326,23 @@ def _grass_files(root):
         cached[nm] = val
         if key[2] <= cutoff:
             _CGID_MEMO[key] = val["sha256"]
+            dirty = True
+    pfx, live, dir_ok = _np(str(root)).rstrip(os.sep) + os.sep, set(cands.values()), {}
+    root_drv = os.path.splitdrive(pfx)[0]
+    for k in [k for k in _CGID_MEMO if isinstance(k, tuple)]:
+        if not (k and isinstance(k[0], str)):
+            del _CGID_MEMO[k]
+            dirty = True
+        elif (kp := _np(k[0])).startswith(pfx):
+            if (nk := (kp, *k[1:])) not in live:
+                del _CGID_MEMO[k]
+                dirty = True
+            elif k != nk:
+                _CGID_MEMO.setdefault(nk, _CGID_MEMO.pop(k))
+                dirty = True
+        elif os.path.splitdrive(d := os.path.dirname(kp))[0] == root_drv and not (
+                dir_ok[d] if d in dir_ok else dir_ok.setdefault(d, os.path.isdir(d))):
+            del _CGID_MEMO[k]
             dirty = True
     if dirty and store:
         with contextlib.suppress(OSError, ValueError): atomic_replace_bytes(store, __import__("marshal").dumps({k: v for k, v in _CGID_MEMO.items() if isinstance(k, tuple)}), make_parents=True)

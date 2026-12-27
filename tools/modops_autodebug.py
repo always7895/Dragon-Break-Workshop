@@ -2,7 +2,8 @@
 from contextlib import suppress
 import bisect, collections, datetime as dt, json, mmap, os, re, struct, subprocess
 from pathlib import Path
-from modops_shared import _err, active_plugins_list, read_json_or, write_json
+from modops_shared import load_consts, _err, active_plugins_list, read_json_or, write_json
+load_consts(globals(), "autodebug_rx")
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
@@ -123,12 +124,6 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
                 elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
                 else: return names
     return names
-_NORM_STEM = re.compile(r"[^a-z0-9]+")
-_ABSORBED_DLL = re.compile(r"([A-Za-z0-9_.-]+\.dll)\s+is\s+already\s+part\s+of", re.I)
-_SKYLINE_BUSY = re.compile(r"main thread busy in:\s*([^\s,;]+\.dll)", re.I)
-_CS_INCOMPAT = re.compile(r"Incompatible DLL\s+(?:[^\r\n/\\]*[/\\])*([A-Za-z0-9_.-]+\.dll)\s+detected", re.I)
-_CL_STACK_HEAD = re.compile(r"^[A-Z ]*CALL STACK\b.*:\s*$", re.I)
-_CL_PROB_FRAME = re.compile(r"^\s*\[\s*\d+\s*\]\[P\]\s+(?:0x[0-9A-Fa-f]+\s+)?([A-Za-z0-9_.-]+\.dll)\+", re.I)
 def _cs_incompat_dlls(ctx, since):
     if not getattr(ctx, "ini", None): return []
     path = Path(ctx.ini) / "SKSE" / "CommunityShaders.log"
@@ -317,7 +312,6 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(Path(ctx.mo2) / "mods" / e["name"]) for e in extra}))
     print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
     return culprit
-SECTION_RE, REGISTER_LABEL = re.compile(r"^([A-Z][A-Z ]+):\s*$"), re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")
 def section_header(line):
     """CrashLogger section name at column 0, or None; register labels such as RAX: never open a section."""
     return m.group(1) if (m := SECTION_RE.match(line)) and not REGISTER_LABEL.fullmatch(m.group(1)) else None

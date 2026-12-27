@@ -5,7 +5,7 @@ from itertools import groupby
 from pathlib import Path
 import modops_stability as _stab
 from modops_shared import (
-    atomic_replace_bytes, enabled_mods as _shared_enabled_mods, is_link as _is_link,
+    as_dict as _dict, atomic_replace_bytes, enabled_mods as _shared_enabled_mods, is_link as _is_link,
     read_json, read_json_or, sha256_bytes as _sha256, write_json,
 )
 from modops_stability import _section_values, _try, _tune_text, _tune_values
@@ -28,7 +28,6 @@ def _no_links(nodes, fmt):
 def _cf(s): return s.casefold()
 def _eq(a, b): return a.casefold() == b.casefold()
 def _rel(pid): return f"MCM/Settings/{pid}.ini"
-def _dict(v): return v if isinstance(v, dict) else {}
 def _find(root: Path, parts):
     node = root
     for part in parts:

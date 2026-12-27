@@ -179,10 +179,17 @@ def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
     target = (mod, name) if not attr and name else (mod, attr) if attr and "." not in attr and name is None else (None, None)
     return target if target[0] and _module_index(tests_dir, target[0], cache) else None
 
-def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
-    """(test names, class hook, reaches TestCase, opaque) along a base-class chain, following bases into other tests/ modules.
+def _is_stdlib_non_unittest(expr: str, aliases: dict) -> bool:
+    parts = expr.split(".")
+    if not all(p.isidentifier() for p in parts):
+        return False
+    for i in range(len(parts), 0, -1):
+        if (hit := aliases.get(".".join(parts[:i]))) is not None:
+            root = hit[0].split(".")[0]
+            return root in sys.stdlib_module_names and root not in {"unittest", "doctest", "test"}
+    return False
 
-    A base outside tests/ other than unittest's TestCase or a builtin class, a cycle or a test bound by assignment is opaque: its tests are unknown here."""
+def _chain_inner(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
     target = _resolve_base(tests_dir, module_name, expr, cache)
     node = cache[target[0]][0].get(target[1]) if target and target not in seen else None
     if node is None:
@@ -193,8 +200,12 @@ def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: froz
             or (aliases.get(head) == ("unittest", None) and attr == "TestCase")
         )  # "from ext import TestCase" may carry tests
         builtin = target is None and not attr and head not in aliases and isinstance(getattr(builtins, head, None), type)
-        return {}, False, std, not (std or builtin)
-    tests, hook, is_tc, opaque = {}, False, False, False  # tests: an ordered set, own methods first
+        if std or builtin:
+            return {}, False, std, False, False
+        if _is_stdlib_non_unittest(expr, aliases):
+            return {}, False, False, False, True
+        return {}, False, False, True, False
+    tests, hook, is_tc, opaque, stdlib_op = {}, False, False, False, False
     for m in node.body:
         bound = isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
         names = [m.name] if bound else [t.id for t in (getattr(m, "targets", None) or [getattr(m, "target", None)]) if isinstance(t, ast.Name)]
@@ -202,9 +213,17 @@ def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: froz
         opaque |= not bound and any(n.startswith("test") for n in names)
         hook |= any(n in ("setUpClass", "tearDownClass") for n in names)
     for base in node.bases:
-        b_tests, b_hook, b_tc, b_opaque = _chain(tests_dir, target[0], ast.unparse(base), cache, seen | {target})
-        tests, hook, is_tc, opaque = tests | b_tests, hook or b_hook, is_tc or b_tc, opaque or b_opaque
-    return tests, hook, is_tc, opaque
+        bt, bh, btc, bop, bso = _chain_inner(tests_dir, target[0], ast.unparse(base), cache, seen | {target})
+        tests, hook, is_tc, opaque, stdlib_op = tests | bt, hook or bh, is_tc or btc, opaque or bop, stdlib_op or bso
+    return tests, hook, is_tc, opaque, stdlib_op
+
+def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
+    """(test names, class hook, reaches TestCase, opaque) along a base-class chain, following bases into other tests/ modules.
+
+    A base outside tests/ other than unittest's TestCase or a builtin class, a cycle or a test bound by assignment is opaque: its tests are unknown here.
+    Non-TestCase stdlib helper subclasses (e.g. BaseHTTPRequestHandler) stay non-opaque so heavy HTTP mock suites still shard cleanly."""
+    tests, hook, is_tc, opaque, stdlib_op = _chain_inner(tests_dir, module_name, expr, cache, seen)
+    return tests, hook, is_tc, (opaque or (is_tc and stdlib_op))
 
 
 def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str = "") -> list[list[str]]:

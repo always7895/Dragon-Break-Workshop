@@ -4,7 +4,7 @@ from modops_stability import _try
 import math, os, re
 from datetime import datetime, timezone
 from pathlib import Path
-from modops_shared import _err, _unverified, active_plugins_list, enabled_mods, read_json, write_json
+from modops_shared import _err, _unverified, active_plugins_list, as_dict, enabled_mods, file_mtime as _mtime, read_json, write_json
 SCHEMA, DONE, NOT_DONE, MISSING = "modops.done.v1", "DONE", "NOT_DONE", "MISSING"
 OUT_NAME, PAPYRUS_ACCEPTED = "modops-done.json", "modops-papyrus-accepted.json"
 PAPYRUS_LOOP, PAPYRUS_NEW = 300, 10  # four live runs: 20 kinds each, none of them new, the loudest 73 times in 10 minutes
@@ -29,15 +29,13 @@ def _read(path: Path):
     if not path.is_file(): return None
     try: return read_json(path)
     except (OSError, ValueError) as exc: return _Unreadable(_err(exc))
-def _object(path): return d if isinstance(d := _read(path), dict) else {}
+def _object(path): return as_dict(_read(path))
 def _row(rid, criterion, status, evidence, reason=""): return {"id": rid, "criterion": criterion, "status": status, "evidence": evidence, "reason": reason}
 def _gate(rid, crit, ev, checks, ok_reason):
     for cond, st, msg in checks:
         if cond: return _row(rid, crit, st, ev, msg)
     return _row(rid, crit, DONE, ev, ok_reason)
 def _profile(ctx) -> Path: return Path(ctx.profile_dir)
-def _mtime(path: Path):
-    return _try(lambda: os.path.getmtime(path), None, OSError)
 def _epoch(value):
     if value is None or isinstance(value, bool): return None
     if isinstance(value, (int, float)): return float(value) if math.isfinite(value) else None
@@ -71,7 +69,7 @@ def _grass_cache_status(ctx): return _try_call(lambda: __import__("modops_stabil
 def _cs_dry_run(ctx):
     try: return __import__("modops_stability").tune(ctx, dry_run=True)
     except Exception as exc: return _err(exc)
-def _catalogue(ctx): return d if isinstance(d := _try_call(lambda: (m := __import__("modops")).load_json(ctx.catalogue)), dict) else {}
+def _catalogue(ctx): return as_dict(_try_call(lambda: (m := __import__("modops")).load_json(ctx.catalogue)))
 VERIFY_CRIT = "verify PASS on the finished install"
 def _check_verify(run: _Run):
     ctx, ev = run.ctx, "go report (in memory) or modops-verify.json"
@@ -286,7 +284,7 @@ def _check_deleted_records(run: _Run):
     data, bad = _fresh_read(run, "deleted_records", crit, ev, anchor="pipeline")
     if bad: return bad
     if (status := data.get("status")) is None: return _row("deleted_records", crit, MISSING, ev, "沒有檢查結果")
-    nav = data.get("navmesh") if isinstance(data.get("navmesh"), dict) else {}
+    nav = as_dict(data.get("navmesh"))
     shown = f"被刪除的導航網格 {len(nav.get('winning_deleted') or [])}（官方檔案 {len(nav.get('official_winning_deleted') or [])}），被刪除的物件 {(data.get('udr') or {}).get('winning')}"
     return _row("deleted_records", crit, DONE if status in ("PASS", "WARN") else NOT_DONE, ev, shown)
 def _check_cs(run: _Run):

@@ -171,11 +171,12 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "write_json", side_effect=OSError("profile is read only")): self.assertEqual("ERROR", modops.run_texture_qa(self.ctx, [base])["status"])
         self.setUp()
         entry = self.entry("Assets", kind="direct", plugins=["Main.esp"], required_files=["meshes/mandatory.nif"])
-        for forbidden in ("main.ESP", "meshes/mandatory.nif", "archive.bsa", "container.BA2", "Data/Engine.dll", "scripts/foo.pex", "anything.esm", "extra.esl"):
+        for forbidden in ("main.ESP", "meshes/mandatory.nif", "archive.bsa", "container.BA2",
+                          "Data/Engine.dll", "scripts/foo.pex", "anything.esm", "extra.esl"):
             with self.subTest(path=forbidden):
                 entry["exclude_files"] = [forbidden]
                 with self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES"): modops.normalized_exclusions(entry)
-        entry["exclude_files"] = ["meshes/optional.nif"]
+        entry["exclude_files"] = ["meshes/optional.nif", "optional.esp"]
         self.assertEqual(entry["exclude_files"], modops.normalized_exclusions(entry))
         with mock.patch.object(Path, "rglob", side_effect=AssertionError("unexpected scan")): self.assertEqual([], modops._remove_excluded_files(self.base, {"exclude_files": []}))
         arch = self.base / "assets.zip"

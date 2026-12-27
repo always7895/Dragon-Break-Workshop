@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, functools, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
-from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, write_json
+from modops_shared import as_dict, qa_table, read_json, read_json_dict, read_json_or, run_hidden, sha256_bytes, terminate_tree, write_json
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
@@ -111,7 +111,7 @@ def _state(change=None):
     if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1": return {}
     with _STATE_LOCK:
         path = _safe_prompt_root(context_disabled=True).parent / "modops-models-state.json"
-        data = d if isinstance(d := read_json_or(path), dict) else {}
+        data = read_json_dict(path)
         if change:
             change(data)
             write_json(path, data)
@@ -287,7 +287,7 @@ def _verify_omp_route(stdout, selector, approved_provider, ext=False):
     expected_model, observed, missing = selector.partition("/")[2], 0, False
     for event in _omp_events(stdout):
         etype = str(event.get("type") or "").casefold()
-        msg = event.get("message") if isinstance(event.get("message"), dict) else {}
+        msg = as_dict(event.get("message"))
         frags = f if isinstance(f := msg.get("content"), list) else ()
         kinds = [etype, *(str(p.get("type", "")).casefold() for p in frags if isinstance(p, dict))]
         if not ext and any(k.startswith("tool") or "tool_" in k or "function_call" in k for k in kinds): raise ModelGuardError("UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")
@@ -424,7 +424,7 @@ def _agy_denial_proof(raw):
     for item in stream_events:
         if item.get("event") == "step_update" and isinstance(su := item.get("step_update"), dict) and su.get("step_type") == "tool":
             tname, state = str(su.get("tool_name") or ""), str(su.get("state") or "").upper()
-            err = (su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}).get("error")
+            err = as_dict(su.get("tool_info")).get("error")
             msg = str(err.get("message") if isinstance(err, dict) else "").casefold()
             tlow = tname.casefold()
             if state == "DONE" and (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")): return False, "UNSAFE_TOOL_EXECUTED"
@@ -629,12 +629,18 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
 def _port_open(port, timeout=PROBE_TIMEOUT, host="127.0.0.1"):
     try:
         with socket.create_connection((host, int(port)), timeout=timeout): return True
-    except (OSError, ValueError): return False
+    except (OSError, ValueError, TypeError): return False
 def _unit(v): return type(v) in (int, float) and 0 <= v <= 1
 def _probe_ports(ports, probe):
     with concurrent.futures.ThreadPoolExecutor(len(ports) or 1) as pool:
         return dict(zip(ports, pool.map(lambda p: bool(probe(p)), ports)))
-def _port(url): return urlsplit(url).port
+def _port(url):
+    sp = urlsplit(url)
+    if not sp.hostname: return None
+    try: p = sp.port
+    except ValueError: return None
+    if p is not None: return p if p > 0 else None
+    return 443 if sp.scheme == "https" else 80 if sp.scheme == "http" else None
 def _nemotron_port(): return _port(NEMOTRON_DECISION_URL)
 def _s1_nodes(): return [("nemotron-decision", NEMOTRON_DECISION_URL, NEMOTRON_DECISION_MODEL), ("piccolo-vl", PICCOLO_VL_URL, PICCOLO_VL_MODEL), ("systemone", SYSTEMONE_URL, SYSTEMONE_MODEL)]
 def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.systemone_urls: loopback
@@ -645,7 +651,7 @@ def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.
 def _settings(path=None):
     data = read_json_or(path or LOCAL_SETTINGS)
     block = data.get("models") if isinstance(data, dict) else None
-    return block if isinstance(block, dict) else {}
+    return as_dict(block)
 def _catalog_models(path="omp", *, deadline=12, ext=False):
     if not _find(path): return []
     try:
@@ -690,13 +696,7 @@ def _gpu_guard(config, *keys):  # repeated right before each launch or POST: a l
     keys += _PI_NAMES if set(keys) & set(_PI_NAMES) else ()
     if not any(_gpu_safe(k, config) for k in keys) and skyrim_live(): raise ModelGuardError("UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED")
 def _is_pi(*names): return any(not isinstance(n, tuple) and Path(n).stem.casefold() == "pi" for n in names)
-_PI_COMPAT_KEYS = frozenset({
-    "supportsStore", "supportsDeveloperRole", "supportsReasoningEffort", "supportsUsageInStreaming",
-    "supportsFinishReason", "maxTokensField", "requiresToolResultName", "requiresAssistantAfterToolResult",
-    "requiresNonNullAssistantContent", "requiresThinkingAsText", "requiresReasoningContentOnAssistantMessages",
-    "thinkingFormat", "supportsStrictMode", "supportsOpenAIGrammarTools", "supportsMidConvoSystemMessages",
-    "sendSessionAffinityHeaders", "sessionAffinityFormat", "promptCacheKeyMode", "supportsLongCacheRetention",
-})
+_PI_COMPAT_KEYS = frozenset(qa_table("models")["pi_compat_keys"])
 def _pi_clean_model(pid, m):
     if not _SAFE_SELECTOR.fullmatch(f"{pid}/{m['id']}"): return None
     row = {"id": str(m["id"]), "name": str(m.get("name") or m["id"]), "reasoning": m.get("reasoning") is True,
@@ -714,7 +714,7 @@ _VISION_MODEL_RX = re.compile(
     r"mistral[\s-]*5|deepseek[\s-]*v4|gemma[\s-]*3n|gemma[\s-]*[34]|"
     r"llama[\s-]*4|qwen2vl|glm-4v|moondream|multimodal)(?:\b|[\s\-_.:])"
 )
-_TEXT_ONLY_MODEL_RX = re.compile(r"(?i)\bgemma-3-1b\b")
+_TEXT_ONLY_MODEL_RX = re.compile(r"(?i)(?<![a-z0-9])gemma[\s_-]*3[\s_:-]*1b(?![a-z0-9])")
 _PORT_PARAM_RX = re.compile(r"(?i)(?:\[(?:int|uint16)\]\s*)?\$Port\s*=\s*(\d{4,5})\b")
 _MODEL_ID_RX = re.compile(r"(?i)^\s*#\s*Model\s+ID\s*:\s*([A-Za-z0-9._:/+-]+)", re.M)
 _ROLE_HDR_RX = re.compile(r"(?i)^\s*#\s*Role\s*:\s*(decision|vision_decision|executor)\b", re.M)
@@ -901,7 +901,7 @@ def go_status_line(profile_dir=None, *, port_probe=None):
     except Exception as exc: return status_line({"backends": [], "error": type(exc).__name__})
 def _job_order(config, rows=()):
     """{job: [{backend, model}]}: subscriptions, local models through a harness, plain local HTTP, paid models. models.jobs in the settings replaces a list, models.first moves one name up."""
-    own, more = config.get("jobs") if isinstance(config.get("jobs"), dict) else {}, []
+    own, more = as_dict(config.get("jobs")), []
     billing = {r["name"]: r.get("billing") for r in rows}
     for r in rows:
         if r["status"] != "AVAILABLE" or r["name"] in ("claude-cli", "agy") or r["name"] in DEFAULT_MODELS or r["name"].startswith("systemone:"): continue

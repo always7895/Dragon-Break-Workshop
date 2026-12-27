@@ -2,15 +2,16 @@
 import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
-ELEVATED_CHECKS = ("steam", "vcredist", "directx", "media_pack", "defender_exclusions", "pagefile", "long_paths", "wer", "bethesda_registry")
+from modops_shared import as_dict, qa_table
+_EL = qa_table("elevate")
+ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
 ALLOWED_ACTIONS, INSTALLERS = frozenset(ELEVATED_CHECKS), ("steam", "vcredist", "directx")
-DIRECTX_FILES = ("X3DAudio1_7.dll", "XINPUT1_3.dll", "XAudio2_7.dll")  # SkyrimSE.exe loads them; Steam installs them only on a start from Steam
-STATES = ("COMPLIANT", "MISSING", "NOT_APPLICABLE", "SETTLED", "UNVERIFIED")
+DIRECTX_FILES, STATES = tuple(_EL["directx_files"]), tuple(_EL["states"])
 TASK_SCHEMA, RESULT_SCHEMA, ROLLBACK_SCHEMA, RECEIPT_SCHEMA = (f"dragonbreak.elevation-{n}.v1" for n in ("task", "result", "rollback", "receipt"))
 PAGEFILE_MIN_MB, FLOOR_MB, DISK_RESERVE_MB, MAX_ROOTS, WAIT_S, RESULT_CAP, EXIT_TIMEOUT = 20480, 49152, 16384, 3, 1800, 65536, 1460
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PS1 = Path(__file__).with_name("bootstrap-elevated.ps1")
-EXIT_STATUS = {0: "PROVISIONED", 10: "REBOOT_REQUIRED", 22: "DECLINED", EXIT_TIMEOUT: "FAILED_TIMEOUT", 25: "FAILED_SCRIPT_HASH", 26: "STAGE_COLLISION_REFUSED", 27: "STAGE_ACL_REFUSED"}
+EXIT_STATUS = {int(k): v for k, v in _EL["exit_status"].items()}
 VC_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
 BETHESDA_KEY = r"SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"
 PS_FLAGS = "-NoProfile -NoLogo -NonInteractive -ExecutionPolicy Bypass"
@@ -156,10 +157,10 @@ def exclusion_state(lines, roots, last_receipt):
     if not head.startswith("MODE="): return "UNVERIFIED"
     if head != "MODE=Normal|True": return "NOT_APPLICABLE"
     if not any(l.startswith("N/A") for l in rest): return _ok(all(any(_under(r, e) for e in rest) for r in roots))
-    prev_roots = (last := last_receipt if isinstance(last_receipt, dict) else {}).get("exclusion_roots")
+    prev_roots = (last := as_dict(last_receipt)).get("exclusion_roots")
     same = isinstance(prev_roots, list) and all(isinstance(x, str) for x in prev_roots) and sorted(map(_fold, roots)) == sorted(map(_fold, prev_roots))
-    acts = last.get("actions") if isinstance(last.get("actions"), dict) else {}
-    def_step = acts.get("defender_exclusions") if isinstance(acts.get("defender_exclusions"), dict) else {}
+    acts = as_dict(last.get("actions"))
+    def_step = as_dict(acts.get("defender_exclusions"))
     step = same and def_step.get("status")
     return "SETTLED" if step == "BLOCKED_BY_POLICY" else _ok(step in ("APPLIED", "ALREADY_COMPLIANT"))
 def probe(bootstrap, host=None):
@@ -275,7 +276,7 @@ def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
         if "exclusion_roots" not in out and valid_prev: out["exclusion_roots"] = list(prev_roots)
         out_roots = out.get("exclusion_roots")
         valid_out = isinstance(out_roots, list) and bool(out_roots) and all(isinstance(x, str) for x in out_roots)
-        cur_acts = out.get("actions") if isinstance(out.get("actions"), dict) else {}
+        cur_acts = as_dict(out.get("actions"))
         if (isinstance(prev_def, dict) and prev_def.get("status") in ("APPLIED", "ALREADY_COMPLIANT", "BLOCKED_BY_POLICY") and "defender_exclusions" not in cur_acts
                 and valid_prev and valid_out and sorted(map(_fold, out_roots)) == sorted(map(_fold, prev_roots))):
             out["actions"] = {**cur_acts, "defender_exclusions": dict(prev_def)}

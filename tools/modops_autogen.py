@@ -5,7 +5,10 @@ from datetime import datetime
 from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, check_terrain, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
-from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json, read_json_or, run_hidden, write_json, write_profile_text
+from modops_shared import (
+    _err, _unverified, active_plugins_list, atomic_replace_bytes, hash_file, read_json,
+    read_json_or, run_hidden, write_json, write_profile_text,
+)
 import modops_hardware, modops_rules, modops_toolpins as toolpins
 from modops_stability import prepare_xedit, set_grass_lod_mode, write_ini_values
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
@@ -452,7 +455,12 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
             if key in skipped:
                 results[key], mod_name = skipped[key], skipped[key]["mod"]
                 if _enable_lod_mod(ctx.profile_dir, mod_name) and "reused" in skipped[key]: results[key]["was_disabled"] = True
-                if "reused" in skipped[key]: register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
+                if "reused" in skipped[key]:
+                    act = {p.casefold() for p in active_plugins_list(ctx.profile_dir)}
+                    prev_ok = (state.get("status") == "CURRENT" and state.get("input_fingerprint") == fingerprint
+                               and str(((state.get("tools") or {}).get(key) or {}).get("mod") or "").casefold() == str(mod_name or "").casefold())
+                    if results[key].get("was_disabled") or not prev_ok or any(p.name.casefold() not in act for p in _plugins(mods / mod_name)):
+                        register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
                 continue
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
             if tool.get("native_output_dir"): shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
@@ -484,7 +492,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
                     ev, results[key] = None, keep_terrain(f"xLODGen 沒有完成（{exc}）", None if str(exc).startswith(("GPU_BUSY", "NO_LAUNCHER", "UI_")) else own)
             if ev is None: continue
             ev["hidden_outputs"] = tool["hidden_outputs"]
-            inst = install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]), schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset, "tool_inputs": own})
+            inst = install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]), schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset, "tool_inputs": own}, move=True)
             _enable_lod_mod(ctx.profile_dir, inst["mod"])
             if key == "xlodgen": _drop_plugins(ctx, {inst["mod"].casefold() + ".esp"})  # an older output loaded its archives with this plugin
             installed_snaps.append((inst["mod"], inst.get("snapshot")))
@@ -636,7 +644,7 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
             assessment["malformed_sources"] = {k: [list(v) for v in rows] for k, rows in malformed_sources(mods, assessment.get("failed_plugins", [])).items()}
             write_state(work / "assessment.json", assessment)
             raise AutogenError("OUTPUT_INCOMPLETE: easynpc: " + "; ".join(assessment["problems"]))
-        inst = install_output(ctx, snapshot, restore, produced, output_mod, schema="modops.easynpc-auto.v1", fingerprint=fingerprint, extra={"assessment": assessment})
+        inst = install_output(ctx, snapshot, restore, produced, output_mod, schema="modops.easynpc-auto.v1", fingerprint=fingerprint, extra={"assessment": assessment}, move=True)
         unquarantine_outputs(ctx, [output_mod])
         register_fresh_output(ctx, output_mod, "easynpc", state_path, fingerprint)
         if staged and mods.is_dir() and staged_src.parent.resolve() == mods.resolve():

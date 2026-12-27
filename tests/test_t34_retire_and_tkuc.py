@@ -7,13 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from fixture import FakeMO2  # noqa: E402
+from fixture import FakeMO2, put  # noqa: E402
 import modops  # noqa: E402
 import modops_pandora as pandora  # noqa: E402
-
-def put(path, data=b"x"):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
 
 class RetireStaleOwned(FakeMO2, unittest.TestCase):
     def setUp(self):

@@ -1,12 +1,11 @@
 """C1 quality ladder: presets (Community Shaders + INI keys) tried highest first, each on a fresh launch."""
 import math
 from pathlib import Path
-from modops_shared import _unverified, read_json, read_json_or, write_json
+from modops_shared import _unverified, qa_table, read_json, read_json_or, write_json
 SCHEMA = "modops.c1.v1"
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "c1-presets.json"
 def _vista(key, editor_id, form_id, world_id, world): return {"key": key, "command": "coc " + editor_id.lower(), "editor_id": editor_id, "form_id": form_id, "kind": "exterior", "exact": True, "worldspace_form_id": world_id, "worldspace_editor_id": world}
-VISTAS = {row["key"]: row for row in (_vista("whiterun", "WhiterunOrigin", 0x0001A27F, 0x0001A26F, "WhiterunWorld"), _vista("riften", "RiftenOrigin", 0x00042247, 0x00016BB4, "RiftenWorld"),
-    _vista("windhelm", "WindhelmOrigin", 0x0003837E, 0x0001691D, "WindhelmWorld"), _vista("markarth", "MarkarthOrigin", 0x00020EE7, 0x00016D71, "MarkarthWorld"))}
+VISTAS = {r[0]: _vista(*r) for r in qa_table("c1_vistas")}
 COMMANDS = tuple(row["command"] for row in VISTAS.values())
 def load_config(path=CONFIG):
     cfg = read_json(Path(path), encoding="utf-8")

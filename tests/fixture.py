@@ -1,6 +1,6 @@
 """Synthetic TEMP-only MO2 test context. Never uses the owner's installation."""
 from pathlib import Path
-import argparse, compileall, contextlib, ctypes, shutil, winreg
+import argparse, compileall, contextlib, ctypes, shutil, struct, winreg, zlib
 import json, re, threading
 import os
 import sys
@@ -113,9 +113,19 @@ def trust_synthetic_tools(test):
 
 def put(path, data=b"x", newline=None):
     """Write bytes or UTF-8 text to path, creating its folders; return the path."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data, encoding="utf-8", newline=newline)
     return path
+
+def write_png(path, w, h, rgb_fn):
+    chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)
+        for x in range(w): rows.extend(rgb_fn(x, y))
+    raw = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+    return put(path, raw)
 
 def click_page(rows, output, optional=()):
     import modops_owner_click

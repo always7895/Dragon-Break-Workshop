@@ -1,19 +1,16 @@
 """LOD output status and the post-LOD gates (F5)."""
 import contextlib, re
 from pathlib import Path
-from modops_shared import active_plugins_list, read_json_or
+from modops_shared import active_plugins_list, read_json_dict as _read_json, try_or
 from modops_tool_engine import PLUGIN_SUFFIXES
 LOD_ESM, LOD_ESP, OCCLUSION = "dyndolod.esm", "dyndolod.esp", "occlusion.esp"
 LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
 LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward", "modops - classic mcm globals")
 GATES_FILE, GATES_SCHEMA = "modops-lod-gates.json", "modops.lod-gates.v1"
 _UNDERSIDE_TEX_RE = re.compile(rb"(?i)textures[\\/]terrain[\\/][^\x00\r\n]{1,180}\.32\.-?\d+\.-?\d+\.dds")
-def _os_or(fn, default):
-    try: return fn()
-    except OSError: return default
+def _os_or(fn, default): return try_or(fn, default, OSError)
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
-def _read_json(path): return raw if isinstance(raw := read_json_or(Path(path), {}), dict) else {}
 def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run=False):
     """Remove optional DynDOLOD *_underside.nif shadow caps whose referenced LOD32 terrain .dds is absent from VFS."""
     root = Path(output_dir)

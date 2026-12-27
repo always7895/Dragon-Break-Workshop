@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, modops, put
 import modops_first_run as first_run
 CATALOGUE, RULES = ROOT / "config" / "modlist-catalog.json", ROOT / "config" / "modops-rules.json"
 PATCH = "Environs - Hroggar's House - Patch Collection 2.0.6"
@@ -23,9 +23,6 @@ ARCHIVE_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
 <typeDescriptor><type name="Optional"/></typeDescriptor></plugin></plugins></group>
 </optionalFileGroups></installStep></installSteps></config>
 """
-def put(path, data=b"x"):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
 class FirstRunSteadyState(FakeMO2, unittest.TestCase):
     def test_prune_keeps_first_run_and_removes_leftover(self):
         self.ctx.profile_dir.mkdir(parents=True)

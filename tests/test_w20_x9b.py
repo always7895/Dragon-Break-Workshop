@@ -1,13 +1,10 @@
 """W20 X9b: every enabled menu has a settings decision, no key is used twice, managed INI copies, seeds and the C1 ladder."""
 import contextlib, io, json, unittest
 from unittest import mock
-from fixture import FakeMO2, ROOT
+from fixture import FakeMO2, ROOT, put
 import modops_mcm as mcm, modops_stability as st
 
 def cfg(name): return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
-def put(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text if isinstance(text, bytes) else text.encode())
 
 class DataTests(unittest.TestCase):
     def test_no_gameplay_key_is_used_twice_and_the_registry_matches_the_presets(self):

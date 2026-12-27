@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from fixture import FakeMO2, modops, put
+from fixture import FakeMO2, modops, put, write_png
 from _helpers import bsa_file, group, plugin_bytes, record, strings_file, sub
 import modops_conflict_patch as cp
 import modops_finalscan as fs
@@ -938,25 +938,8 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
 
     def test_w36_21_dialogue_letterbox_clip_hud_repair_and_rtx5090_lux_lighting(self):
         """#215+#218: DialogueMoreNPCInfo letterbox auto-repair, pixel clip/crush gates, and flagship RTX 5090 + Lux CS tuning."""
-        import struct
-        import zlib
         import modops_mcm as mcm
         import modops_uiqa as uiqa
-
-        def write_png(path, w, h, rgb_fn):
-            def chunk(tag, data):
-                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-            rows = bytearray()
-            for y in range(h):
-                rows.append(0)
-                for x in range(w):
-                    rows.extend(rgb_fn(x, y))
-            raw = (b"\x89PNG\r\n\x1a\n"
-                   + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-                   + chunk(b"IDAT", zlib.compress(bytes(rows)))
-                   + chunk(b"IEND", b""))
-            path.write_bytes(raw)
-            return path
 
         # 1. Static HUD/letterbox auto-repair: AlternateConversationCamera bLetterBox=1 + HandtoHand.esp -> iPosY=430, bHandToHand=true
         put(self.mo2 / "mods/ACC/SKSE/Plugins/AlternateConversationCamera.ini", "[Settings]\nbLetterBox=1\nuLetterBoxThickness=175\n")

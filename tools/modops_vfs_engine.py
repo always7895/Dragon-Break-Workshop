@@ -5,8 +5,9 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from modops_shared import (_err, atomic_replace_bytes, hash_file, inherited_temp_dir, is_link, pmap,
-    profile_text, read_json, read_json_or, read_modlist_lines, scan_tree, sha256_bytes, sha256_json, write_json)
+from modops_shared import (load_consts, _err, atomic_replace_bytes, hash_file, inherited_temp_dir, is_link, pmap,
+    profile_text, qa_table, read_json, read_json_or, read_modlist_lines, scan_tree, sha256_bytes, sha256_json, write_json)
+load_consts(globals(), "vfs_rx")
 def _shim(name): return __import__(name)  # Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
 def long_path(path):
     s = os.path.abspath(path)
@@ -262,7 +263,6 @@ def _recursive_ini_saves(root):
     return sorted(files), unknown
 MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")
 BASE_PLUGINS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
-GENERATOR_PLUGIN_NAMES = frozenset(("npc appearances merged.esp", "pgpatcher.esp", "pg_1.esp", "dyndolod.esp", "dyndolod.esm", "occlusion.esp", "modops - leveled list merge.esp", "modops - face forward.esp", "modops - conflict patch.esp", *(f"modops - conflict patch {n}.esp" for n in range(2, 33))))
 GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
 class PluginError(ValueError): pass
 def profile_mods(profile): return [(s[1:].strip(), s[0] == "+") for s in read_modlist_lines(profile) if s[1:].strip()]
@@ -480,9 +480,9 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
     spec_rows = sorted((r for r in rows if r["count"]), key=lambda r: (-r["count"], r["plugin"].casefold()))
     return {"status": verdict(spec), "spec_count": spec, "spec_threshold": FAIL_THRESHOLD, "total": total, "plugins": len(rows), "top": spec_rows[:TOP_N], "missing": missing, "unreadable": unreadable, "source": SOURCE, "label": "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record in all active plugins (context only). Neither is the runtime handle count.", "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
 LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")
-_COMMON, _ONLY = ("FULL", "DESC"), {"REFR": ("FULL",), "GMST": (), "BPTD": ("BPTN",)}
-_EXTRA = {"NPC_": ("SHRT",), "BOOK": ("CNAM",), "QUST": ("NNAM", "CNAM"), "INFO": ("NAM1", "RNAM"), "MESG": ("ITXT",), "MGEF": ("DNAM",), "ACTI": ("RNAM",), "FLOR": ("RNAM",), "WOOP": ("TNAM",), "NOTE": ("TNAM",), "REGN": ("RDMP",), "PERK": ("EPF2",), "FACT": ("MNAM", "FNAM"), "LSCR": (), "RACE": (), "LCTN": (), "DIAL": ()}
-_NO_COMMON = frozenset(("TES4", "GRUP", "REFR", "ACHR", "NAVM", "LAND", "PGRE", "PHZD", "PARW", "PBAR", "PBEA", "PCON", "PFLA", "PMIS", "NAVI", "DLBR", "DLVW", "LAYR"))
+_VT = qa_table("vfs_tables")
+_COMMON, _ONLY = ("FULL", "DESC"), {k: tuple(v) for k, v in _VT["only"].items()}
+_EXTRA, _NO_COMMON = {k: tuple(v) for k, v in _VT["extra"].items()}, frozenset(_VT["no_common"])
 class Unrepairable(Exception): pass
 def lstring_subrecords(rtype): return frozenset(_ONLY[rtype]) if rtype in _ONLY else frozenset() if rtype in _NO_COMMON else frozenset(_COMMON + _EXTRA.get(rtype, ()))
 def table_kind(rtype, sub): return "dlstrings" if (sub == "DESC" and rtype != "LSCR") or (sub == "CNAM" and rtype in ("BOOK", "QUST")) else "ilstrings" if rtype == "INFO" and sub == "NAM1" else "strings"
@@ -608,11 +608,9 @@ def verify_plugin(data, tables=None, tolerated=frozenset()):
     if scan["localized"] and scan["inline"]: problems.append(f"{len(scan['inline'])} inline lstring(s) remain in a localized plugin")
     if tables is not None and scan["localized"]: problems += [f"unresolved {kind} ID {sid}" for kind, sid in sorted(unresolved_ids(data, tables) - set(tolerated))][:1]
     return problems
-ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
-FACEGEOM_RE = re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
-FACETINT_RE = re.compile(r"^textures/actors/character/facegendata/facetint/([^/]+)/([0-9a-f]{8})\.dds$")
+ESP_NAME = "NPC Appearances Merged.esp"
 FACE_SUBS = (b"PNAM", b"FTST", b"NAM9", b"QNAM", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"HCLF", b"TIND")
-FORMID_FACE_SUBS, HEAD_FIELDS = frozenset((b"PNAM", b"FTST", b"HCLF")), frozenset(("PNAM", "RNAM"))
+FORMID_FACE_SUBS = frozenset((b"PNAM", b"FTST", b"HCLF"))
 GAME_FACEGEN_DIRS = (("geom", "meshes/actors/character/facegendata/facegeom", ".nif"), ("tint", "textures/actors/character/facegendata/facetint", ".dds"))
 BASE_GAME_PLUGINS = tuple(n.casefold() for n in BASE_PLUGINS)
 def read_plugin(path):
@@ -1410,7 +1408,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     result["elapsed_seconds"] = round(now() - start_time, 3)
     return result
 FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
-LAYOUTS = {b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"}, b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"}, b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"}, b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"}, b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"}}
+LAYOUTS = {k.encode(): {sk.encode(): sv for sk, sv in v.items()} for k, v in _VT["layouts"].items()}
 class CompactSkip(ValueError):
     def __init__(self, reason, detail=""):
         self.reason, self.detail = reason, detail
@@ -1699,7 +1697,6 @@ def load_order(ctx):
     order = effective_load_order(list(dict.fromkeys([*implicit, *names])), {k: {"path": p, "provider": v} for k, (p, v) in where.items()}, implicit=implicit)
     return [(path.name, path, provider) for path, provider in (where[n.casefold()] for n in order if n.casefold() in where)], [n for n in names if n.casefold() not in where]
 KEEP_SNAPSHOTS, KEEP_SAVE_BACKUPS, KEEP_QA_RUNS, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 3, 20, 86400
-RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 TEMP_PREFIXES = ("fresh-bootstrap-", "modops-", "agy-canary-", "dbw-", "minimal-smoke-", "par-suite-")
 def _measure(path):
     try:
@@ -1814,7 +1811,6 @@ def runner_victims(runner, keep=KEEP_RUNNER):
     ordered = sorted(groups, key=lambda s: (max(_mtime(p) for p in groups[s]), s), reverse=True)
     return [p for s in ordered[keep:] for p in groups[s]], min(len(ordered), keep)
 def temp_victims(temp, now, max_age=TEMP_MAX_AGE): return _attempt(lambda: [p for p in temp.iterdir() if p.name.startswith(TEMP_PREFIXES) and p.is_dir() and not is_link(p) and now - _mtime(p) > max_age], [])
-SP_FULLNAME = re.compile(r":?fullName\s*=\s*~([^~]*)~", re.I)
 def sp_english(name): return name.isascii() and any(c.isalpha() for c in name)
 def _mod_roots(mods_dir, enabled_mods, overwrite_dir=None):
     return [Path(mods_dir) / m for m in enabled_mods] + ([Path(overwrite_dir)] if overwrite_dir and Path(overwrite_dir).is_dir() else [])
@@ -1841,7 +1837,7 @@ def _mcmu_overwrite_off(text):  # CSimpleIniA GetBoolValue("General", "bOverwrit
         if s[0] == "[" and "]" in s: sec = s[1:s.index("]")].strip().casefold()
         elif "=" in s and sec == "general" and (kv := s.split("=", 1))[0].strip().casefold() == "boverwriteinvalidscripts": val = kv[1].strip()
     return bool(val) and val[0] in "0fFnN"
-CE_INTRO, CE_ROOTS = re.compile(r"(?i)(?:msg)?(?:intro|welcome)(?:msg|message)?"), ("oninit", "onplayerloadgame", "onupdate", "onupdategametime")
+CE_ROOTS = ("oninit", "onplayerloadgame", "onupdate", "onupdategametime")
 def _ce_scan_root(root):
     if not root.is_dir(): return (), (), (), (), (), ()
     top_pl, skse_f, prisma_f, ctrl_f, pex_f, oar_f = [], [], [], [], [], []
@@ -2146,7 +2142,6 @@ def pex_string_table(data):
     if pos > len(data): raise ValueError("truncated .pex string table")
     return start, strings, pos
 def pex_strings(data): return [s.decode("cp1252", "replace") for s in pex_string_table(data)[1]]
-_SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
 def _files(root: Path): return {} if not root.is_dir() else {r: Path(e.path) for r, e in scan_tree(root) if not _SKIP.search(e.name)}
 def _profile_lines(profile_dir, name): return _attempt(lambda: profile_text(Path(profile_dir) / name), "").splitlines() if profile_dir is not None else []
 def _ini_archives(profile_dir):
@@ -2219,7 +2214,6 @@ def scan_plugins(mo2, game, profile, enabled_mods):
         issues.extend({"plugin": name, "issue": iss, "master": m} for m in rec["masters"] if (iss := "MISSING_MASTER" if (mk := m.casefold()) not in visible else "DISABLED_MASTER" if mk not in order else "MASTER_ORDER" if order[mk] >= order[key] else None))
         for r in rec["records"]: owners[r].append(name)
     return {"issues": issues, "record_conflicts": [{"origin": o, "formid": f"{oid:06X}", "winner": ps[-1], "losers": ps[:-1]} for (o, oid), ps in sorted(owners.items()) if len(ps) >= 2 and (ps.sort(key=lambda x: order.get(x.casefold(), -1)) or True)], "record_counts": counts}
-_ASSET_DIRS = frozenset(("meshes", "textures", "scripts", "interface", "sound", "music", "skse", "seq", "strings"))  # never hold a plugin
 def _walk_plugins(root):  # rglob("*") costs one stat per asset; only plugin names and folders are looked at here
     stack = [root]
     while stack:

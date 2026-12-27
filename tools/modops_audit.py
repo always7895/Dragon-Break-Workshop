@@ -4,8 +4,8 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 import modops, modops_vfs_engine as v
-from modops_shared import _err, enabled_mods, read_json, read_json_or as _read_json, sha256_bytes
-_A = read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")["audit"]
+from modops_shared import _err, enabled_mods, qa_table, read_json, read_json_or as _read_json, sha256_bytes
+_A = qa_table("audit")
 CLOSURE_SCHEMA, GATEWAY = _A["closure_schema"], _A["gateway"]
 NET_CALLS, OPEN = set(_A["net_calls"]), set(_A["open_statuses"])
 NET_MODULES, CLEAN_RESULTS, HOLISTIC_BLOCKERS = tuple(_A["net_modules"]), tuple(_A["clean_results"]), tuple(_A["holistic_blockers"])

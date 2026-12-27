@@ -4,33 +4,15 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import (
-    active_plugins_list, atomic_replace_bytes, hash_file, profile_text, read_json, read_json_or, sha256_bytes, write_profile_text,
+    active_plugins_list, atomic_replace_bytes, hash_file, load_consts, profile_text, qa_table, read_json, read_json_or, sha256_bytes, write_profile_text,
 )
-MAIN = {"MAIN", "MAIN FILE", "MAIN FILES", "1"}
-OK_RUNTIME = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+?\b|\bNG\b|\bAE\b|anniversary edition)")
-BAD_RUNTIME = re.compile(r"(?im)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|\bSE\s+only\b|^(?!.*\b(?:steam|also|not|no|without|except)\b)(?!.*\b(?:SE|AE|NG|1\.6\.1170|1\.7\.104)\b\s*(?:[,/&+]|\band\b|\bor\b).*\bGOG\b).*\bGOG\b(?!.{0,25}\b(?:SE|AE|steam)\b))")  # a GOG-only build line
-CHINESE = re.compile(r"(?i)(?:traditional chinese|chinese traditional|\bzh[-_]tw\b|\bCHT\b|繁體|繁中)")
-FOREIGN = re.compile(r"(?i)\b(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|japanese|korean|czech|turkish|RU|RUS)\b|[а-яё]{3}")
+load_consts(globals(), "add_rx")
+_CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
 def foreign(name, english=re.compile(r"(?i)\benglish\b|\bEN\b")): return bool(FOREIGN.search(str(name or "")) and not english.search(str(name)) and not CHINESE.search(str(name)))
-_EN_TR = re.compile(r"(?i)(?:\benglish\s+translation\b|\btranslated\s+(?:to|into)\s+english\b|\(\s*english\s*\)|-\s*english\b)")
 def foreign_page(info, *texts):  # Nexus tags a translation page "Translation"; Traditional Chinese and English translations pass
     if not any((t.get("name") if isinstance(t, dict) else t) == "Translation" for t in info.get("tags") or ()): return False
     txt = " ".join(map(str, (info.get("name"), info.get("summary"), *texts)))
     return not (CHINESE.search(txt) or (not FOREIGN.search(str(info.get("name") or "")) and _EN_TR.search(txt)))
-NEXUS_PATH = re.compile(r"/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?", re.I)
-GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?")
-CONTENT_EXTENSIONS = (".esp", ".esm", ".esl", ".dll", ".bsa")
-_CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
-_ACTIVE_CATS = frozenset(("OPTIONAL", "MISCELLANEOUS", "UPDATE", "2", "3", "4"))
-_SEARCH_NOISE = re.compile(r"(?i)\([^)]*\)|\[[^\]]*\]|\b(?:sse|se|ae|ng|esl|espfe|fomod|pbr|[1248]k)\b")
-CONTENT_NAMES = ("ModuleConfig.xml", "moduleconfig.xml", "MODULECONFIG.XML")
-BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
-ENTRY_FIELDS = frozenset((
-    "name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light",
-    "category", "requires", "patch_for", "after", "overwrites", "cht", "runtime_evidence", "why",
-    "sources", "archive", "tier", "repo", "tag", "sha256", "url", "size_bytes", "exclude_files",
-    "runtime_incompatible_dlls", "new_game",
-))
 def _error(message): return __import__("modops").ModopsError(message)
 def _unsupported(reason): return {"verdict": "UNSUPPORTED_SOURCE", "reason": reason}
 def _table(rules, key, empty): return rules.get(key, empty) if isinstance(rules, dict) else empty
@@ -601,30 +583,9 @@ def second_opinion(name, info, near, settled=False, profile_dir=None):
     got = {k: v for k, v in got.items() if k not in ("what", "warn") or bool(CJK.search(v)) != bool(SAY["en"]) and v and not (settled and k == "warn")}
     same = next((n for n, c in said.items() if c == "yes"), None) or (got.get("same") if got.get("same") in near and said.get(got["same"]) != "no" else None)
     return {"warn": SAY["doubt"] if doubt else "", **got, "same": same, "forbids": forbids}
-CJK = re.compile(r"[\u4e00-\u9fff]")
-_ADD_MSG = {
-    "pbr_legacy": ("清單已啟用 True PBR 材質，此舊版或低解析度非 PBR 貼圖包會被覆蓋，已拒絕加入",
-                   "True PBR textures are active; this legacy or low-res non-PBR texture pack is shadowed and rejected"),
-    "old_anim": ("此為舊版或不相容動作模組（FNIS/DAR/MCO/SkySA 等），與清單的 OAR+BFCO+Pandora 動作架構衝突，已拒絕加入",
-                 "outdated or incompatible animation mod (FNIS/DAR/MCO/SkySA) clashes with the OAR+BFCO+Pandora stack and is rejected"),
-    "modders_res": ("這是模組製作資源，不是玩家可直接使用的模組，已拒絕加入",
-                    "this is a modder resource, not a playable mod, and is rejected"),
-    "filler": ("這是作弊、擺拍或預設檔等非正式內容，不符合清單品質標準，已拒絕加入",
-               "this is cheat, pose, or preset filler noise that does not meet list quality standards and is rejected"),
-    "orphan_patch": ("它是缺少主模組的孤兒補丁附加檔，清單中沒有對應的基底模組，已拒絕加入",
-                     "this is an orphan patch add-on whose base mod is not in your list and is rejected"),
-    "old_dll_rt": ("它的 SKSE 程式檔僅支援舊版 1.5/1.6 執行檔，無法在 1.7.104 執行，已拒絕加入",
-                   "its SKSE DLL supports only legacy 1.5/1.6 runtimes and cannot run on 1.7.104"),
-    "visual_downgrade": ("這是低畫質／FPS 降質模組，與清單的 4K／True PBR 畫質標準衝突，已拒絕加入",
-                         "this potato/FPS visual downgrade conflicts with the 4K/True PBR visual tier and is rejected"),
-    "ui_conflict": ("此介面主題／選單替換模組與清單啟用的 Nordic UI 衝突，已拒絕加入",
-                    "this UI/menu replacer conflicts with active Nordic UI and is rejected"),
-    "replace_cascade": ("同時會停用並清理 {} 個僅依賴它的孤兒補丁／翻譯：「{}」。",
-                        "Also disabling and reclaiming {} orphaned patch(es)/translation(s): \"{}\"."),
-}
-_PATCH_HUB_RX = re.compile(r"(?i)\b(?:patch\s*hub|patch\s*compendium|patches\s+all[- ]in[- ]one)\b")
-_QUEST_OVERLAP_CATS = frozenset(("Quests and Adventures", "Dungeons", "Locations - New", "Locations - Vanilla", "Overhauls",
-                                 "Cities, Towns, Villages, and Hamlets"))
+_AM = qa_table("add_msg")
+_ADD_MSG = {k: tuple(v) for k, v in _AM["messages"].items()}
+_QUEST_OVERLAP_CATS = frozenset(_AM["quest_overlap_cats"])
 def _amsg(key): return _ADD_MSG[key][SAY["en"]]
 def _is_patch_hub(entry):
     return len(entry.get("patch_for") or ()) > 2 or bool(_PATCH_HUB_RX.search(str(entry.get("name") or "")))

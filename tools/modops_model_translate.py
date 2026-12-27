@@ -6,34 +6,15 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from types import SimpleNamespace
 import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
-from modops_shared import hash_file, read_json_or, sha256_bytes
-SCHEMA = "modops.translate-model.v1"
-DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 1000, 40, 10  # fast parallel batches without agy CPU thrash
-SAVE_EVERY, SAVE_SECONDS = 10, 30.0  # batch dictionary writes in live multi-worker runs; always flush on exit
-MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 180, 1800, 12000
-OFFICIAL_FILE, LEARNED_FILE = "modops-cht-official.json", "modops-translate-dictionary.json"
-STATE_FILE, REJECT_FILE = "modops-translate-state.json", "modops-translate-model-rejected.json"
-CANDIDATE_FILE, QUEUE_SCHEMA = "modops-cht-glossary-candidates.json", "modops.translate-queue.v1"
-MAX_QUEUE_FILE, MAX_MANIFEST_FILE = 4 * 1024 * 1024, 8 * 1024 * 1024
-ROOT, _EXTRA_CODES = Path(__file__).resolve().parents[1], re.compile(r"\\[nrt]|\\x[0-9a-fA-F]{2}|\^[0-9a-fA-F]{6}")
-_OPAQUE_IDS = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.+-]+\.(?:esp|esm|esl)|0x[0-9a-f]{8}|[a-f0-9]{8}|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)(?![A-Za-z0-9_])")
-_GLOSSARY_PREFIX = "glossary term not preserved: "
-_VALIDATION_REASONS = ("nonempty string translation required", "authoritative official/hand term differs", "kana (Japanese) text is not Chinese",
-    "mojibake or corrupted characters", "value is not Traditional Chinese", "value contains kana", "value contains mojibake or corrupted characters",
-    "tags, placeholders, numbers or line breaks differ", "escaped format controls differ", "plugin name, FormID or EditorID changed", "mainland vocabulary:",
-    "ambiguous Simplified conversion differs:", "s2twp one-to-many differs:", "s2twp baseline differs", "simplified-only character remains", "glossary term not preserved:", "short player-visible label too long", "translation length", "translation has other numbers", "menu word forced")
-_OFFICIAL_CORPUS_CACHE, _BOOK_BREAK = {}, re.compile(r"\[pagebreak\]|\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*")
-_BOOK_ATOMIC = re.compile(r"<[^>]*>|\[[^\]\r\n]*\]|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
-_HALF_WIDTH = re.compile(r"(?<=[\u4e00-\u9fff])[,?!;]|[,?!;](?=[\u4e00-\u9fff])")
+from modops_shared import as_dict as _dict, hash_file, is_link as _is_link, load_consts, qa_table, read_json_or as _json, sha256_bytes
+load_consts(globals(), "model_translate_rx")
+ROOT, _OFFICIAL_CORPUS_CACHE = Path(__file__).resolve().parents[1], {}
+_VALIDATION_REASONS = tuple(qa_table("model_translate")["validation_reasons"])
 _FULL_WIDTH = str.maketrans(",?!;", "\uff0c\uff1f\uff01\uff1b")
-_BOOK_EDITORIAL_BRACKET, _BOOK_BRACKET_CONTROL = re.compile(r"""\s|['"“”‘’「」『』]"""), re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-def _json(path, default=None): return read_json_or(path, default)
-def _is_link(path): return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 def _safe_output(path):
     path = Path(path)
     if _is_link(path) or (path.exists() and not path.is_file()): raise ValueError("profile translation output is not an owned regular file")
     return path
-def _dict(value): return value if isinstance(value, dict) else {}
 def _replace_file(path, suffix, write):
     temp = _safe_output((target := _safe_output(path)).with_name(target.name + suffix))
     try:
@@ -473,7 +454,7 @@ def _record_strike(rejection_runs, key, reason, rules_id, index):
     rejection_runs[dg] = strike
 def _load_rule_inputs(ctx, profile, official_loader=None, live=False):
     official = (official_loader or official_glossary)(ctx.game, profile)
-    off_ent, amb = official.get("entries", {}) if isinstance(official, dict) else None, official.get("ambiguous", {}) if isinstance(official, dict) else {}
+    off_ent, amb = official.get("entries", {}) if isinstance(official, dict) else None, _dict(official).get("ambiguous", {})
     if not isinstance(off_ent, dict) or not isinstance(amb, dict): raise ValueError("official glossary malformed" + ("; no model translation applied" if live else ""))
     hand, overrides, taiwan, s2t = tr.load_dictionary(ROOT / "config/cht-dictionary.json"), _overrides(), _taiwan_terms(), _ambiguous_examples()
     return official, off_ent, amb, hand, overrides, taiwan, s2t, _rules_digest(official, off_ent, hand, overrides, taiwan, s2t)
@@ -501,9 +482,9 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     fresh_idx = tr.glossary_filter_supported(tr.glossary_index(fresh, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan), supported, sup_ev["enforced_values"])
     enf_terms, enf_forms = frozenset(en.casefold() for en, _ in fresh_idx.values()), fresh_idx.forms
     todo, state_path = _mod_todo(sc, known=fresh, index=fresh_idx, english_words=lw), Path(profile) / STATE_FILE
-    prev = prev if isinstance(prev := _json(state_path, {}), dict) else {}
-    completed = {k: v for k, v in (prev["completed"] if isinstance(prev.get("completed"), dict) else {}).items() if isinstance(k, str) and isinstance(v, dict) and v.get("source_sha256") == rules_id}
-    rej_runs = {k: v for k, v in (prev["rejected_runs"] if isinstance(prev.get("rejected_runs"), dict) else {}).items() if isinstance(k, str)
+    prev = _dict(_json(state_path, {}))
+    completed = {k: v for k, v in _dict(prev.get("completed")).items() if isinstance(k, str) and isinstance(v, dict) and v.get("source_sha256") == rules_id}
+    rej_runs = {k: v for k, v in _dict(prev.get("rejected_runs")).items() if isinstance(k, str)
                 and isinstance(v, dict) and v.get("source_sha256") == rules_id and type(v.get("runs")) is int and 1 <= v["runs"] <= 2 and not _obsolete_glossary_rejection(v.get("reason"), enf_terms)}
     for r in todo:
         if (fail := rej_runs.get(dg := _digest(r["en"]))) and _obsolete_quality_rejection(fail.get("reason"), enf_terms, source=r["en"], surface_forms=enf_forms, current_index=fresh_idx, recorded_value=fail.get("enforced_value")): rej_runs.pop(dg, None)
@@ -570,7 +551,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     for d in (root, in_dir, out_dir): d.mkdir(parents=True, exist_ok=True)
     created = sum(1 for fn, rp in prompts.items() if not (in_dir / fn).exists() and ((in_dir / fn).write_bytes(rp) or True))
     if not mpath.is_file() or _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) != manifest: _save(mpath, manifest)
-    exports = dict(plan["state"]["exported_queues"]) if isinstance(plan["state"].get("exported_queues"), dict) else {}
+    exports = dict(_dict(plan["state"].get("exported_queues")))
     exports[_queue_key(root)] = {"schema": QUEUE_SCHEMA, "rules_id": plan["rules_id"], "profile": manifest["profile"], "files": {r["file"]: {k: r[k] for k in ("prompt_sha256", "batch_id", "mod", "count", "kind") if k in r} for r in entries}}
     plan["state"]["exported_queues"] = exports
     _save(plan["state_path"], plan["state"])

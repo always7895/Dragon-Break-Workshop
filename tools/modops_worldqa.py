@@ -4,51 +4,21 @@ import base64, contextlib, copy, ctypes, datetime as dt, json, math, os, re, shu
 from ctypes import wintypes
 from pathlib import Path
 import modops_visits
-from modops_shared import (_err, _unverified, atomic_replace_bytes, checked_win32, DesktopLeaseError, game_launch_env, hash_file, read_json, read_json_or, require_desktop_lease,
-    run_hidden, wapi, write_json)
+from modops_shared import (
+    _err, _unverified, as_dict, atomic_replace_bytes, checked_win32, DesktopLeaseError,
+    game_launch_env, hash_file, load_consts, read_json, read_json_or, require_desktop_lease,
+    run_hidden, try_or, wapi, write_json)
 from modops_size import SMOKE
-SCENARIO_CELL, WORLD_SIGNAL_CALIBRATED = "riverwood", False
-WORLD_TIMEOUT, MENU_STALL_SAMPLE_EVERY, MENU_COC_RESEND_AT, WORLD_SETTLE = 300, 30, 120, 4
-WALK_SECONDS, IDLE_SECONDS, CHECK_EVERY, SAMPLE_EVERY, DUMP_WAIT, HOLD_SLICE_MS = 5, 5, 3, 15, 20, 100
-NATIVE_REQUEST_TIMEOUT_S, AUTOSAVE_TIMER_WARN_S, PERF_EXTENSION_MAX_S = 6.0, 540, 40
-NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
-ATTACK_LATCH_S, ATTACK_EVENT_QUIET_MS = 2.5, 800
-NATIVE_CONTROLS_WAIT_S, NATIVE_READY_WAIT_S, ACTION_QA_BUDGET_S = 20.0, 5.0, 300.0
-CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks", "power_attack", "block", "flames")
-CAMERA_RECHECK_GROUPS, CAMERA_ONLY_REASONS = CAMERA_JUDGED_GROUPS, ("QA_SPOT_UNVERIFIED", "QA_SPOT_REFUSED", "CAMERA_FRAME_UNVERIFIED")
-QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 1.5707964}
-QA_SPOT_XY_TOLERANCE, QA_SPOT_Z_TOLERANCE, QA_SPOT_YAW_TOLERANCE = 150.0, 200.0, 0.35
-THIRD_PERSON_ZOOM_DETENTS, CAMERA_FRAME_ZOOM_MIN, CAMERA_ZOOM_SETTLE_EPS = 12, 0.95, 0.02
-CAMERA_FRAME_PITCH_MIN, CAMERA_FRAME_PITCH_MAX = -0.10, 0.35
-SPRINT_OBSERVE_S, SPRINT_RETAP_S, SPRINT_MAX_RETAPS = 9.5, 1.5, 3
-CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG", "GAME_CRASH_WER_CLONE"}
-SAVE_CHECK_CYCLES_MAX, FREEZING, THAWING = 32, b"VM is freezing...", b"VM is thawing..."
+_WQ = load_consts(globals(), "worldqa")
+AUTOSAVE_OFF = {(s, k): v for s, k, v in _WQ["autosave_off"]}
+FREEZING, THAWING = b"VM is freezing...", b"VM is thawing..."
 DRIVER_ERRORS = (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired)
-BACKUP_SUFFIX, ABSENT_SUFFIX = ".modops-worldqa", ".modops-worldqa-absent"
-PROFILE_INIS, PROFILE_LISTS = ("Skyrim.ini", "SkyrimPrefs.ini"), ("modlist.txt", "plugins.txt")
-QA_MOD_PREFIX, COC_TOOL = "ModOps QA - ", "modops_qa_coc"
-COC_MOD, COC_DLL, COC_LOG = QA_MOD_PREFIX + "ModOpsQACoc", "SKSE/Plugins/ModOpsQACoc.dll", "ModOpsQACoc.log"
-MAIN_MENU_SETTLE_S, MAIN_MENU_SIGNAL_WAIT_S = 1.0, 20.0
-PERF_RESUME_SETTLE_S = 0.4  # drains DWM frames before the walk sample
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE, QA_COC_BUILT_DLL = QA_COC_ROOT / "ModOpsQACoc.cpp", QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
-LEGACY_COC_MOD, LEGACY_COC_DLL, LEGACY_COC_INI = QA_MOD_PREFIX + "COC On Load", "SKSE/Plugins/CocOnLoad.dll", "SKSE/Plugins/CocOnLoad.ini"
-QA_COC_UPSTREAM_COMMIT, QA_COC_COMMONLIB_COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49", "786b514953853a9a75bd8fe990d1e6b977d7809d"
 _COC_REJECTED = re.compile(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|must be recompiled|no version data|not a valid plugin|crashed during")
-AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C, "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13, "I": 0x17, "V": 0x2F, "CapsLock": 0x3A, "E": 0x12, "D": 0x20, "A": 0x1E, "M": 0x32, "P": 0x19,
-        "Q": 0x10, "H": 0x23, "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C, "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8, "Down": 0xD0, "Left": 0xCB, "Right": 0xCD, "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "X": 0x2D,
-        "Y": 0x15, "Period": 0x34, "1": 0x02, "2": 0x03, "3": 0x04, "4": 0x05, "5": 0x06, "6": 0x07, "7": 0x08, "8": 0x09, "9": 0x0A, "0": 0x0B}
-QA_SAVE_NAME = "modopsqasavecheck"
-SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT, SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 90.0, 180.0, 2.0, 8.0
-VISION_MAX_W, VISION_MAX_B = 1280, 2_500_000  # Chinese HUD text is unreadable below 1280x720
-SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
-CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
-CONSOLE_REQUIRED_WALK_CHECKS, _INPUT_TYPES = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk"), None
+_INPUT_TYPES = None
 def _fnum(v): return type(v) is int or (type(v) is float and math.isfinite(v))
-def _try_or(fn, default=None, exc=(OSError, ValueError), on_err=None):
-    try: return fn()
-    except exc as err: return on_err(err) if on_err else default
+def _try_or(fn, default=None, exc=(OSError, ValueError), on_err=None): return try_or(fn, default, exc, on_err=on_err)
 def _must(ok, err, cls=None, status=None):
     if not ok: raise (cls(err) if cls else (ActionQAError(err, status) if status else ActionQAError(err)))
 def _pearson(xs, ys):
@@ -77,7 +47,7 @@ def run_save_check_cycles(one_check, cycles, *, clock=time.monotonic):
     return outcome, records
 def diagnostic_knobs(ctx):
     raw = getattr(ctx, "local_settings", None)
-    settings = raw if isinstance(raw, dict) else {}
+    settings = as_dict(raw)
     cycles, skip = settings.get("save_check_cycles", 1), settings.get("skip_ui_menus", False)
     _must(type(cycles) is int and 1 <= cycles <= SAVE_CHECK_CYCLES_MAX, f"local-settings save_check_cycles must be an integer 1..{SAVE_CHECK_CYCLES_MAX}", ValueError)
     _must(type(skip) is bool, "local-settings skip_ui_menus must be boolean (true or false)", ValueError)
@@ -532,9 +502,9 @@ _QA_MODAL_ANCHOR = base64.b64decode(
     "CQcEAwIDAwMEBwYEBAMEBAUFBgYEAwQEHgYFAwECAgMFCAo8Ojk6BAQEBQUEBAQFBgUGBAICBAMDBgRENGcDAwMDBAQEAwQGKk9PTk5OTk5OTk5OT05OT05OTk9OTk8qBgUEAztBBD5CLgQFBIEGQkJ4gQUEAwYGBoIEYgIDwEJCgHqBVL2BBQSB/wpDGgYFBAUEAwICAgICAgQEAwIEBAMCAgQGBAQFAgPAgQK5wEJ4gUQj/4IDBAMDBQYFBAQGAQExAQEBAgIDBAQEFwUEBAMCAwQDBAQFAgIBAQECAgICAgMEBAQEBAQDBAYEBAQEAwICAgICAgICAgICAgIDAgIDAwUEAwQGAgICAgICAgICAgICAgICAgICAwQEBAMCAgICAgECAgICAgICAgIDAwICAwQDAgMEISk3OzIiHiI5PCgYLT86MBsfIz89IBgaAAAAAAAAAAAAAAAAAAAAAAAAAhIHAQMGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM")
 _QA_SAVE_REFUSAL_ANCHOR = base64.b64decode("PG2Wqq+xsLCtqqinopyWkpScoKChoaCfnpydnJydm5iXmIR8c2xcODFeiJDC2MKgq7qgubG0jIWWk52go6KgoJ2eoKChn5yam5aSjHRQJCAuSLCWmlLIiYWBMo+4cDhyoHuMnqKioqCeoKKjpJ2VnJmVl3RGHRkZLzys1Jahc6ublIysZHJoWqB9iJugoqKgoKOjpKKUjJiOhmw6HRgUEj02ZHeToIGgr6WkpKSjnJmSlJaZnqOjoaKkoqKbiISKdFQuGxgXFBNBPml5mKZ8mrKqp6ampqSinJaVlpyjpaSop6OhkH50Zj4lGhYWFxQR")
 def save_refusal_proof(frame):
-    frame = frame if isinstance(frame, dict) else {}
-    image = frame.get("image") if isinstance(frame.get("image"), dict) else {}
-    regions = image.get("qa_menu_regions") if isinstance(image.get("qa_menu_regions"), dict) else {}
+    frame = as_dict(frame)
+    image = as_dict(frame.get("image"))
+    regions = as_dict(image.get("qa_menu_regions"))
     nums = lambda vals, n: isinstance(vals, list) and len(vals) == n and all(_fnum(v) and 0 <= v <= 255 for v in vals)
     available = (nums(regions.get("modal"), 384) and nums(regions.get("notification"), 240) and all(_fnum(regions.get(k)) for k in ("modal_dark_fraction", "modal_light_fraction", "modal_contrast")))
     if not available: regions = {}
@@ -858,8 +828,6 @@ def _adjust_camera_pitch(target_pitch, read_state, move_mouse, *, tolerance=0.13
         if abs(target_pitch - new_p) >= abs(err): pixels = max(2, pixels // 2)
         current = updated
     raise err_cls(bad_reset)
-_ACTION_SAMPLE_FIELDS = ("request_id", "sprinting", "running", "sprint_scan", "moving_forward", "walking", "sneaking", "swimming", "sitting", "staggered", "control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "stamina_current", "stamina_max", "first_person", "third_person", "weapon_drawn", "ready_weapon_input_enabled", "camera", "airborne", "position")
-_ACTION_NULL_FIELDS = ("sprinting", "airborne", "position", "running", "sprint_scan", "first_person", "third_person", "camera")
 def run_action_qa(sender, native, *, capture, health_check, process_alive, window_state, logs, clock=None, sleep=None, health_and_process=None, defer_equipment_restore=False, place_spot=False, pin_camera=False):
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     calm_seen, attack_seen, stale, spot_out, started = [], [None, None], [False], [False], clock()
@@ -2458,19 +2426,15 @@ def grid_shape_correlation(first, second):
     r = _pearson(*_paired_grids(first, second))
     _must(r is not None, "uniform grid cannot prove shape change", ValueError)
     return round(max(-1.0, min(1.0, r)), 6)
-WORLD_MIN_LUMA, WORLD_MIN_SPREAD = 15.0, 12.0
-WORLD_BLACK_FLOOR_LUMA, WORLD_BLACK_FLOOR_SPREAD, CONSOLE_FALLBACK_MIN_LUMA = 3.0, 3.0, 8.0
-WORLD_MIN_GRID_CHANGE, WORLD_MIN_RELATIVE_GRID_CHANGE, WORLD_MAX_WALK_SHAPE_CORR = 12.0, 0.40, 0.6
-WORLD_MIN_IDLE_FRAME_CHANGE, WORLD_MIN_IDLE_CPU_PER_WALL = 0.0, 0.5
 def evaluate_world_calibration(world, *, archival_replay=False):
     ev = world.get("evidence") or {}
     timeline, activity, coc = ev.get("timeline") or [], ev.get("papyrus_activity") or {}, ev.get("coc_on_load") or {}
     checks = {}
     check = lambda name, good, actual, req: checks.__setitem__(name, {"passed": bool(good), "actual": actual, "required": req})
     num = lambda val: float(val) if type(val) in (int, float) and val == val else None
-    moment = lambda name: entries[0] if len(entries := [num(e.get("t")) for e in timeline if isinstance(e, dict) and e.get("event") == name]) == 1 else None
+    moment = lambda name: es[0] if len(es := [num(e.get("t")) for e in timeline if isinstance(e, dict) and e.get("event") == name]) == 1 else None
     launched = _try_or(lambda: dt.datetime.fromisoformat(ev["launched_at"]).timestamp(), None, (KeyError, TypeError, ValueError, OverflowError))
-    data_t, signal_t, start_t, end_t = moment("data_loaded"), moment("world_signal"), moment("walk_start"), moment("walk_end")
+    data_t, signal_t, start_t, end_t = map(moment, ("data_loaded", "world_signal", "walk_start", "walk_end"))
     idle_t0, idle_t, command = moment("idle_start") if moment("idle_start") is not None else end_t, moment("idle_end"), num(coc.get("command_at"))
     if command is None:
         for line in reversed(coc.get("log_tail") or []):
@@ -2479,53 +2443,79 @@ def evaluate_world_calibration(world, *, archival_replay=False):
                 break
     from_activity, resend = num(activity.get("coc_at")), ev.get("coc_resend") or {}
     manual, manual_t, settled_t = resend.get("result") or {}, num(resend.get("t")), moment("menu_settled")
-    auth_resend = (manual.get("status") == "SENT" and manual.get("command") == "coc riverwood" and manual.get("keys") == len("coc riverwood") + 2 and resend.get("reason") == "STILL_AT_MENU after 120 s" and manual_t is not None and settled_t is not None
-        and manual_t - settled_t >= MENU_COC_RESEND_AT - CHECK_EVERY and any(isinstance(r, dict) and r.get("screen_state") == "MAIN_MENU" and (r.get("window") or {}).get("window_found") is True
-                and (r.get("window") or {}).get("hung") is False and num(r.get("t")) is not None and abs(num(r["t"]) - manual_t) <= 4 for r in (ev.get("menu_stall_samples") or [])))
+    auth_resend = (manual.get("status") == "SENT" and manual.get("command") == "coc riverwood"
+        and manual.get("keys") == len("coc riverwood") + 2 and resend.get("reason") == "STILL_AT_MENU after 120 s"
+        and manual_t is not None and settled_t is not None and manual_t - settled_t >= MENU_COC_RESEND_AT - CHECK_EVERY
+        and any(isinstance(r, dict) and r.get("screen_state") == "MAIN_MENU" and (r.get("window") or {}).get("window_found") is True
+                and (r.get("window") or {}).get("hung") is False and (rt := num(r.get("t"))) is not None and abs(rt - manual_t) <= 4
+                for r in (ev.get("menu_stall_samples") or [])))
     man_cmd = num(resend.get("command_at")) if auth_resend else None
     source = "foreground_guarded_console" if man_cmd is not None else COC_LOG
     if man_cmd is not None: command = man_cmd
     source_time_ok = from_activity is not None and (source == "foreground_guarded_console" or (command is not None and abs(command - from_activity) <= 1.5))
-    fresh = (ev.get("data_loaded") is True and coc.get("loaded") is True and launched is not None and command is not None and source_time_ok and launched <= command and signal_t is not None and 0 <= command - launched <= signal_t + 1.5)
-    check("coc_current_launch", fresh, {"command_epoch": command, "activity_epoch": from_activity, "launch_epoch": launched, "command_source": source, "resend_authenticated": auth_resend}, "fresh CocOnLoad.log command agrees with Papyrus coc_at; on guarded resend the timestamp is the Enter press, and a >=25-line Papyrus burst after the press with a >=20s follow-up is required below")
+    fresh = (ev.get("data_loaded") is True and coc.get("loaded") is True and launched is not None and command is not None
+        and source_time_ok and launched <= command and signal_t is not None and 0 <= command - launched <= signal_t + 1.5)
+    check("coc_current_launch", fresh,
+          {"command_epoch": command, "activity_epoch": from_activity, "launch_epoch": launched, "command_source": source, "resend_authenticated": auth_resend},
+          "fresh CocOnLoad.log command agrees with Papyrus coc_at; guarded resend requires >=25-line Papyrus burst and >=20s follow-up")
     resend_sent, idle_log = manual.get("status") == "SENT", resend.get("coc_log_at_idle_end") or {}
     rows, idle_at = idle_log.get("commands"), (launched + idle_t if launched is not None and idle_t is not None else None)
     late_line = unparseable = None
-    if isinstance(rows, list):
-        for r in rows:
-            at, ln = (num(r.get("at")), r.get("line")) if isinstance(r, dict) else (None, None)
-            if at is None or not isinstance(ln, str):
-                unparseable = ln if isinstance(ln, str) else repr(r)
-                break
-            if man_cmd is not None and idle_at is not None and man_cmd + 1.5 < at <= idle_at:
-                late_line = ln
-                break
+    for r in (rows if isinstance(rows, list) else ()):
+        at, ln = (num(r.get("at")), r.get("line")) if isinstance(r, dict) else (None, None)
+        if at is None or not isinstance(ln, str):
+            unparseable = ln if isinstance(ln, str) else repr(r)
+            break
+        if man_cmd is not None and idle_at is not None and man_cmd + 1.5 < at <= idle_at:
+            late_line = ln
+            break
     if resend_sent:
-        check("no_second_coc", idle_log.get("checked") is True and isinstance(rows, list) and man_cmd is not None and idle_at is not None and late_line is None and unparseable is None, {"idle_log_checked": idle_log.get("checked") is True, "late_command_line": late_line, "unparseable_command_line": unparseable, "command_epoch": man_cmd, "idle_epoch": idle_at}, "after SENT resend, an idle_end CocOnLoad.log re-read must show no second coc riverwood command stamped > press+1.5s and <= idle_end")
-    check("coc_after_data_loaded", fresh and data_t is not None and command >= launched + data_t - 1.5, {"command_t": None if launched is None or command is None else round(command - launched, 2), "data_loaded_t": data_t}, "command at or after this launch's data_loaded (-1.5s timestamp precision)")
+        check("no_second_coc",
+              idle_log.get("checked") is True and isinstance(rows, list) and man_cmd is not None and idle_at is not None and late_line is None and unparseable is None,
+              {"idle_log_checked": idle_log.get("checked") is True, "late_command_line": late_line,
+               "unparseable_command_line": unparseable, "command_epoch": man_cmd, "idle_epoch": idle_at},
+              "after SENT resend, idle_end CocOnLoad.log shows no second coc riverwood command")
+    check("coc_after_data_loaded", fresh and data_t is not None and command >= launched + data_t - 1.5,
+          {"command_t": None if launched is None or command is None else round(command - launched, 2), "data_loaded_t": data_t},
+          "command at or after this launch's data_loaded (-1.5s timestamp precision)")
     chronology = all(t is not None for t in (data_t, signal_t, start_t, end_t, idle_t)) and 0 <= data_t < signal_t < start_t < end_t <= idle_t0 < idle_t
-    check("timeline_order", chronology, {"data_loaded": data_t, "world_signal": signal_t, "walk_start": start_t, "walk_end": end_t, "idle_end": idle_t}, "data_loaded < signal < walk_start < walk_end < idle_end")
+    check("timeline_order", chronology,
+          {"data_loaded": data_t, "world_signal": signal_t, "walk_start": start_t, "walk_end": end_t, "idle_end": idle_t},
+          "data_loaded < signal < walk_start < walk_end < idle_end")
     burst_at, followup, lines, pid = num(activity.get("burst_at")), num(activity.get("followup_at")), activity.get("burst_lines"), (world.get("startup") or {}).get("pid")
     same_second = source == COC_LOG and burst_at == command and qa_native_world_observed(activity.get("native_state"), pid)
     followup_source, native_started, prof_size = activity.get("followup_source", "papyrus"), num(activity.get("native_followup_started_at")), ev.get("profile_size")
-    smoke_native_ok = (followup_source == "native_state" and type(prof_size) is int and prof_size == SMOKE and source == COC_LOG and not resend_sent and burst_at is not None and command is not None and burst_at >= command and _single_executed_coc(activity.get("native_coc_commands_at_idle")) == command and followup is not None and native_started is not None and native_started - burst_at >= 20 and 0 <= followup - native_started <= 3 and qa_native_world_observed(activity.get("native_followup_state"), pid))
+    smoke_native_ok = (followup_source == "native_state" and type(prof_size) is int and prof_size == SMOKE and source == COC_LOG
+        and not resend_sent and burst_at is not None and command is not None and burst_at >= command
+        and _single_executed_coc(activity.get("native_coc_commands_at_idle")) == command and followup is not None
+        and native_started is not None and native_started - burst_at >= 20 and 0 <= followup - native_started <= 3
+        and qa_native_world_observed(activity.get("native_followup_state"), pid))
     native_followup_ok = (followup_source == "papyrus" and {"native_followup_state", "native_followup_started_at", "native_coc_commands_at_idle"}.isdisjoint(activity)) or smoke_native_ok
-    papyrus_ok = (activity.get("signal") == "papyrus_activity" and fresh and native_followup_ok and type(lines) is int and lines >= 25 and burst_at is not None and followup is not None and (burst_at > command or same_second or smoke_native_ok) and followup - burst_at >= 20 and launched is not None and signal_t is not None and followup <= launched + signal_t + 1.5)
-    check("papyrus_burst_followup", papyrus_ok, {"burst_lines": lines, "burst_at": burst_at, "followup_at": followup, "same_second_native_observation": same_second, "followup_source": followup_source, "delay_s": None if burst_at is None or followup is None else round(followup - burst_at, 2)}, ">=25 lines after COC, or within its second with native in-world proof; a script line or guarded smoke native-world observation >=20s later by world_signal")
+    papyrus_ok = (activity.get("signal") == "papyrus_activity" and fresh and native_followup_ok and type(lines) is int and lines >= 25
+        and burst_at is not None and followup is not None and (burst_at > command or same_second or smoke_native_ok)
+        and followup - burst_at >= 20 and launched is not None and signal_t is not None and followup <= launched + signal_t + 1.5)
+    check("papyrus_burst_followup", papyrus_ok,
+          {"burst_lines": lines, "burst_at": burst_at, "followup_at": followup, "same_second_native_observation": same_second,
+           "followup_source": followup_source, "delay_s": None if burst_at is None or followup is None else round(followup - burst_at, 2)},
+          ">=25 lines after COC with >=20s follow-up by world_signal")
     walk = world.get("walk") or {}
-    check("walk_completed", walk.get("status") == "DONE" and walk.get("refused") is False and type(walk.get("actions")) is int and walk["actions"] > 0 and start_t is not None and end_t is not None and end_t - start_t >= 5, {"status": walk.get("status"), "refused": walk.get("refused"), "actions": walk.get("actions")}, "DONE, refused=false, actions>0, duration>=5s")
+    check("walk_completed", walk.get("status") == "DONE" and walk.get("refused") is False and type(walk.get("actions")) is int
+          and walk["actions"] > 0 and start_t is not None and end_t is not None and end_t - start_t >= 5,
+          {k: walk.get(k) for k in ("status", "refused", "actions")}, "DONE, refused=false, actions>0, duration>=5s")
     events = sorted((t, e["skyrim"]) for e in (ev.get("foreground") or []) if isinstance(e, dict) and type(e.get("skyrim")) is bool and (t := num(e.get("t"))) is not None)
-    before, lost = ([val for t, val in events if start_t is not None and t <= start_t]), ([t for t, val in events if start_t is not None and end_t is not None and start_t <= t <= end_t and val is False])
+    before = [val for t, val in events if start_t is not None and t <= start_t]
+    lost = [t for t, val in events if start_t is not None and end_t is not None and start_t <= t <= end_t and val is False]
     pauses, raw_pauses = [], walk.get("interruptions")
     pauses_ok = raw_pauses is None or (isinstance(raw_pauses, list) and len(raw_pauses) <= WALK_MAX_INTERRUPTIONS)
-    for r in raw_pauses if isinstance(raw_pauses, list) else []:
+    for r in raw_pauses if isinstance(raw_pauses, list) else ():
         lt, bt = (num(r.get("lost_t")), num(r.get("back_t"))) if isinstance(r, dict) else (None, None)
         if lt is None or bt is None or bt < lt or bt - lt > WALK_FOREGROUND_RETURN_S + 2.0 or r.get("action") not in ("recaptured", "natural"): pauses_ok = False
         else: pauses.append((lt, bt))
     unexcused, final_on = [t for t in lost if not any(a - 1.5 <= t <= b + 1.5 for a, b in pauses)], [val for t, val in events if end_t is not None and t <= end_t]
     check("foreground_entire_walk", bool(before) and before[-1] is True and not unexcused and pauses_ok and (not lost or (final_on and final_on[-1] is True)) and chronology,
-          {"at_start": before[-1] if before else None, "lost_t": lost, "excused_pauses": [[a, b] for a, b in pauses], "unexcused_lost_t": unexcused, "pauses_valid": pauses_ok},
-          f"Skyrim foreground at walk_start; every false transition through walk_end lies in a recorded pause of <= {WALK_FOREGROUND_RETURN_S:g}s that ended with Skyrim in front (at most {WALK_MAX_INTERRUPTIONS})")
+          {"at_start": before[-1] if before else None, "lost_t": lost, "excused_pauses": [[a, b] for a, b in pauses],
+           "unexcused_lost_t": unexcused, "pauses_valid": pauses_ok},
+          f"Skyrim foreground at walk_start; pauses <= {WALK_FOREGROUND_RETURN_S:g}s (max {WALK_MAX_INTERRUPTIONS})")
     images = {r.get("label"): r.get("image") for r in (world.get("screenshots") or []) if isinstance(r, dict) and "path" in r and isinstance(r.get("image"), dict)}
     def visible(label):
         fr = images.get(label) or {}
@@ -2535,31 +2525,49 @@ def evaluate_world_calibration(world, *, archival_replay=False):
         ok = mean is not None and spread is not None and min_m <= mean <= 255 and min_s <= spread <= 128 and gv
         check(label.replace("-", "_") + "_visible", ok, {"mean_luma": mean, "spread_luma": spread, "grid_valid": gv}, f"mean>={min_m} and spread>={min_s} (0-255)")
         return ok
-    arrival_ok, after_ok, final_ok = visible("arrival"), visible("after-walk"), visible("final")
-    change, corr = (_try_or(lambda: (grid_luminance_difference(images["arrival"], images["after-walk"]), grid_shape_correlation(images["arrival"], images["after-walk"])), (None, None), (TypeError, ValueError)) if arrival_ok and after_ok else (None, None))
-    mean_luma = rel_delta = None
+    arrival_ok, after_ok, final_ok = map(visible, ("arrival", "after-walk", "final"))
+    change, corr = (_try_or(lambda: (grid_luminance_difference(images["arrival"], images["after-walk"]), grid_shape_correlation(images["arrival"], images["after-walk"])),
+                            (None, None), (TypeError, ValueError)) if arrival_ok and after_ok else (None, None))
+    mean_luma = (num(images["arrival"]["mean_luma"]) + num(images["after-walk"]["mean_luma"])) / 2 if change is not None and arrival_ok and after_ok else None
+    rel_delta = change / max(mean_luma, 1.0) if mean_luma is not None else None
     shape_ok, abs_ok = corr is not None and corr <= WORLD_MAX_WALK_SHAPE_CORR, change is not None and change >= WORLD_MIN_GRID_CHANGE
-    if change is not None and arrival_ok and after_ok:
-        mean_luma = (num(images["arrival"]["mean_luma"]) + num(images["after-walk"]["mean_luma"])) / 2
-        rel_delta = change / max(mean_luma, 1.0)
     rel_ok = rel_delta is not None and rel_delta >= WORLD_MIN_RELATIVE_GRID_CHANGE and arrival_ok and after_ok and shape_ok
-    check("walk_grid_changed", abs_ok or rel_ok, {"mean_absolute_grid_delta": change, "relative_delta": None if rel_delta is None else round(rel_delta, 4), "mean_luma": None if mean_luma is None else round(mean_luma, 3), "rule": "absolute" if abs_ok else ("relative" if rel_ok else None)}, f"absolute 16x9 grid delta>={WORLD_MIN_GRID_CHANGE}, or visible arrival and after-walk with relative delta>={WORLD_MIN_RELATIVE_GRID_CHANGE} and shape correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
+    check("walk_grid_changed", abs_ok or rel_ok,
+          {"mean_absolute_grid_delta": change, "relative_delta": None if rel_delta is None else round(rel_delta, 4),
+           "mean_luma": None if mean_luma is None else round(mean_luma, 3), "rule": "absolute" if abs_ok else ("relative" if rel_ok else None)},
+          f"grid delta>={WORLD_MIN_GRID_CHANGE} or rel delta>={WORLD_MIN_RELATIVE_GRID_CHANGE} and corr<={WORLD_MAX_WALK_SHAPE_CORR}")
     check("walk_shape_changed", shape_ok, {"normalized_grid_correlation": corr}, f"normalized 16x9 grid correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
     idle_change = _try_or(lambda: grid_luminance_difference(images["after-walk"], images["final"]), None, (TypeError, ValueError)) if after_ok and final_ok else None
-    check("idle_frame_changed", idle_change is not None and idle_change > WORLD_MIN_IDLE_FRAME_CHANGE, {"mean_absolute_grid_delta": idle_change, "after_walk": {k: images["after-walk"].get(k) for k in ("mean_luma", "spread_luma")} if after_ok else None, "final": {k: images["final"].get(k) for k in ("mean_luma", "spread_luma")} if final_ok else None}, "final frame grid must differ from after-walk (>0 raw delta)")
-    idles = sorted((t, c) for s in ((ev.get("calibration") or {}).get("samples") or []) if isinstance(s, dict) and (t := num(s.get("t"))) is not None and (c := num(s.get("cpu_s"))) is not None and idle_t0 is not None and idle_t is not None and idle_t0 <= t <= idle_t + 1.5)
+    check("idle_frame_changed", idle_change is not None and idle_change > WORLD_MIN_IDLE_FRAME_CHANGE,
+          {"mean_absolute_grid_delta": idle_change,
+           "after_walk": {k: images["after-walk"].get(k) for k in ("mean_luma", "spread_luma")} if after_ok else None,
+           "final": {k: images["final"].get(k) for k in ("mean_luma", "spread_luma")} if final_ok else None},
+          "final frame grid must differ from after-walk (>0 raw delta)")
+    cal = ev.get("calibration") or {}
+    idles = sorted((t, c) for s in (cal.get("samples") or []) if isinstance(s, dict) and (t := num(s.get("t"))) is not None
+                   and (c := num(s.get("cpu_s"))) is not None and idle_t0 is not None and idle_t is not None and idle_t0 <= t <= idle_t + 1.5)
     idle_wall = round(idle_t - idle_t0, 3) if idle_t is not None and idle_t0 is not None and idle_t > idle_t0 else None
     cpu_delta = round(idles[-1][1] - idles[0][1], 3) if len(idles) >= 2 else None
     cpu_rate = round(cpu_delta / idle_wall, 4) if cpu_delta is not None and idle_wall else None
-    bounded = (len(idles) >= 2 and idle_wall is not None and idles[0][0] - idle_t0 <= min(20, idle_wall) and abs(idles[-1][0] - idle_t) <= 3 and all(b[0] > a[0] and b[1] >= a[1] for a, b in zip(idles, idles[1:])))
-    check("idle_cpu_advanced", bounded and cpu_rate is not None and cpu_rate >= WORLD_MIN_IDLE_CPU_PER_WALL, {"cpu_delta_s": cpu_delta, "wall_s": idle_wall, "cpu_per_wall_s": cpu_rate, "first_sample_t": idles[0][0] if idles else None, "last_sample_t": idles[-1][0] if idles else None, "samples": len(idles)}, f">={WORLD_MIN_IDLE_CPU_PER_WALL} core seconds per wall second across idle, first sample <=20s after idle_start (legacy walk_end), last <=3s from idle_end")
-    win = (ev.get("calibration") or {}).get("window") or {}
+    bounded = (len(idles) >= 2 and idle_wall is not None and idles[0][0] - idle_t0 <= min(20, idle_wall)
+               and abs(idles[-1][0] - idle_t) <= 3 and all(b[0] > a[0] and b[1] >= a[1] for a, b in zip(idles, idles[1:])))
+    check("idle_cpu_advanced", bounded and cpu_rate is not None and cpu_rate >= WORLD_MIN_IDLE_CPU_PER_WALL,
+          {"cpu_delta_s": cpu_delta, "wall_s": idle_wall, "cpu_per_wall_s": cpu_rate,
+           "first_sample_t": idles[0][0] if idles else None, "last_sample_t": idles[-1][0] if idles else None, "samples": len(idles)},
+          f">={WORLD_MIN_IDLE_CPU_PER_WALL} core s/wall s across idle")
+    win = cal.get("window") or {}
     measured, hist_missing = win.get("source") == "IsHungAppWindow" and win.get("window_found") is True and win.get("hung") is False, archival_replay and not win
-    check("idle_window_responsive", measured or hist_missing, {"hung": win.get("hung"), "window_found": win.get("window_found"), "source": win.get("source"), "historical_replay_exception": hist_missing}, "owned Skyrim window IsHungAppWindow=false at idle_end; explicit archived-run replay exception only")
-    check("process_alive_at_idle_end", world.get("process_alive") is True and idle_t is not None, {"process_alive": world.get("process_alive"), "idle_end": idle_t}, "same launched process alive at idle_end")
-    no_crash = world.get("crashed") is False and not world.get("crash") and not world.get("dialog") and not world.get("dlls")
-    check("no_new_crash_or_dialog", no_crash, {"crashed": world.get("crashed"), "crash": bool(world.get("crash")), "dialog": bool(world.get("dialog")), "dlls": bool(world.get("dlls"))}, "no new crash log and no DLL dialog")
-    return {"status": "PASS", "reason": "WORLD_PASS", "checks": checks} if not (failed := [name for name, item in checks.items() if not item["passed"]]) else {"status": "PASS_UNATTENDED" if all(n in ("walk_completed", "foreground_entire_walk") for n in failed) else "UNVERIFIED", "reason": "WORLD_CHECK_" + failed[0].upper(), "checks": checks}
+    check("idle_window_responsive", measured or hist_missing,
+          {**{k: win.get(k) for k in ("hung", "window_found", "source")}, "historical_replay_exception": hist_missing},
+          "owned Skyrim window IsHungAppWindow=false at idle_end")
+    check("process_alive_at_idle_end", world.get("process_alive") is True and idle_t is not None,
+          {"process_alive": world.get("process_alive"), "idle_end": idle_t}, "same launched process alive at idle_end")
+    no_crash = world.get("crashed") is False and not any(world.get(k) for k in ("crash", "dialog", "dlls"))
+    check("no_new_crash_or_dialog", no_crash,
+          {"crashed": world.get("crashed"), **{k: bool(world.get(k)) for k in ("crash", "dialog", "dlls")}}, "no new crash log and no DLL dialog")
+    if not (failed := [name for name, item in checks.items() if not item["passed"]]): return {"status": "PASS", "reason": "WORLD_PASS", "checks": checks}
+    return {"status": "PASS_UNATTENDED" if all(n in ("walk_completed", "foreground_entire_walk") for n in failed) else "UNVERIFIED",
+            "reason": "WORLD_CHECK_" + failed[0].upper(), "checks": checks}
 def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None, advisor_path=None):
     if os.name != "nt": return {"error": "screenshot requires Windows"}
     box, lock, abandoned = {}, threading.Lock(), []
@@ -2790,7 +2798,7 @@ def advisor_line(world):
 def _stability():
     import modops_stability
     return modops_stability
-WALK_PLAN = [("forward", lambda s: s.key("W", 2500), 2.5), ("turn-right", lambda s: s.mouse(400, 0), 0.1), ("forward-short", lambda s: s.key("W", 1500), 1.5), ("turn-left", lambda s: s.mouse(-250, 0), 0.1), ("forward", lambda s: s.key("W", 2000), 2.0), ("turn-right-wide", lambda s: s.mouse(900, 0), 0.1)]
+WALK_PLAN = [(n, (lambda s, m=m, a=a: getattr(s, m)(*a)), c) for n, m, a, c in _WQ["walk_plan"]]
 WALK_FOREGROUND_RETURN_S, WALK_MAX_INTERRUPTIONS = 10.0, 3
 def _await_foreground(sender, check, limit_s, poll_s=0.25, *, recovery=None, stamp=None, owner_input_at_loss=False):
     if recovery is not None:
@@ -3407,7 +3415,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 if "vision_jobs_submitted" in evidence: return
                 vision_jobs["menu"] = submit(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only)
                 for item in menu_vision_queue: submit_menu(*item)
-                combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
+                combat_res = as_dict(res.get("combat_qa"))
                 combat_jobs.update({"tpose-" + lbl: submit(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir, lbl) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_end - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_jobs.update({"face-" + i["subject"]: submit(judge_face_frames, i.get("paths") or i["path"], bg_judge, ctx.profile_dir) for i in (combat_res.get("faces") or [])})
@@ -3598,7 +3606,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 return fail_if_live("MAIN_MENU_RETURN_" + str(mm.get("reason") or "FAILED"), status="UNVERIFIED")
             state["phase"] = "new_game"
             mark("new_game_start")
-            ng_cfg = dict(new_game) if isinstance(new_game, dict) else {}
+            ng_cfg = dict(as_dict(new_game))
             ng = res["new_game_e3"] = run_new_game_stage(
                 ng_cfg.get("spec") or ng_cfg, pid=state["pid"],
                 saves_dir=ng_cfg.get("saves_dir") or __import__("modops_newgame").resolve_saves_dir(ctx),
@@ -3924,7 +3932,7 @@ def _tour_receipt_for_diag(ctx, tour):
     if isinstance(tour.get("stops"), dict): return tour
     import modops_tour as mt
     raw_set = tour.get("settings")
-    return {"stops": tour["rows"] if isinstance(tour.get("rows"), dict) else {},
+    return {"stops": as_dict(tour.get("rows")),
         "settings": mt.settings(ctx, raw_set) if isinstance(raw_set, dict) else (raw_set if isinstance(raw_set, list) else []),
         "endurance": mt.endurance(tour["laps"]) if len(tour.get("laps") or ()) > 1 else (tour.get("endurance") or {})}
 def _is_main_menu_state(reply, frame=None, *, menu_opened=False):
@@ -4001,7 +4009,7 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
                        capture=None, judge=None, return_to_menu=None, sleep=time.sleep,
                        now=time.monotonic, slot=None, on_hook=None):
     import modops_newgame as ng
-    spec, slot = spec if isinstance(spec, dict) else {}, slot or ng.SAVE_SLOT
+    spec, slot = as_dict(spec), slot or ng.SAVE_SLOT
     markers, exact = tuple(spec.get("start_location_markers") or ng.START_MARKERS), tuple((refs or {}).get("start_cells") or ())
     saves, budget, ng_sender = Path(saves_dir), int(spec.get("timeout_seconds", 900)), _NewGameSenderAdapter(sender)
     menu_fn = return_to_menu or (lambda: return_to_main_menu(
@@ -4126,12 +4134,18 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                            return_to_menu=None, close=None, diagnose=None, repair=None,
                            order="world_first", allow_fallback_relaunch=False, clock=time.monotonic):
     _must(order in ("world_first", "new_game_first"), "order must be world_first or new_game_first", ValueError)
-    sess, wplan = SingleLaunchSession(clock=clock), [(n, fn) for n, fn in (("world", world_stage), ("c1", c1_stage), ("tour", tour_stage)) if fn]
-    groups = [("in_world", wplan), ("new_game", [("new_game", new_game_stage)])]
-    groups = [(g, it) for g, it in (groups if order == "world_first" else reversed(groups)) if any(fn for _, fn in it)]
+    sess = SingleLaunchSession(clock=clock)
+    wplan = [(n, fn) for n, fn in (("world", world_stage), ("c1", c1_stage), ("tour", tour_stage)) if fn]
+    raw_g = [("in_world", wplan), ("new_game", [("new_game", new_game_stage)])]
+    groups = [(g, it) for g, it in (raw_g if order == "world_first" else reversed(raw_g)) if any(fn for _, fn in it)]
     pid, agg, crashed = None, {"status": "PASS", "reason": "UNIFIED_QA_PASS"}, False
     crash_why = ("PROCESS_EXITED_DURING_MENU_RETURN", "PROCESS_EXIT", "NEW_CRASH_LOG")
     is_crash = lambda r: isinstance(r, dict) and (r.get("status") == "CRASH" or r.get("reason") in crash_why)
+    def note_crash(stg, res):
+        nonlocal crashed
+        crashed = True
+        sess.crash_events.append({"stage": stg, "result": res})
+        sess.transition("CRASHED", str(res.get("reason")))
     def do_boot(tag="initial"):
         nonlocal pid
         sess.transition("BOOTING", tag)
@@ -4146,16 +4160,12 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
         sess.transition("MAIN_MENU", f"pid={p}")
         return p
     def run_group(gname, items, need_menu):
-        nonlocal crashed
         if need_menu:
             sess.transition("RETURNING_TO_MENU", gname)
             mm = return_to_menu(pid) if return_to_menu else {"status": "FAIL", "reason": "NO_MENU_RETURN_HANDLER"}
             sess.stages["menu_return_" + gname] = mm
             if mm.get("status") != "PASS":
-                if is_crash(mm):
-                    crashed = True
-                    sess.crash_events.append({"stage": "menu_return_" + gname, "result": mm})
-                    sess.transition("CRASHED", str(mm.get("reason")))
+                if is_crash(mm): note_crash("menu_return_" + gname, mm)
                 else:
                     agg.update(status="UNVERIFIED", reason="MENU_RETURN_" + str(mm.get("reason") or "FAILED"))
                     sess.transition("FAILED", str(mm.get("reason")))
@@ -4169,9 +4179,7 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
             sess.stages[name] = row
             if isinstance(row, dict) and row.get("pid") is not None: sess.assert_same_pid(row["pid"])
             if is_crash(row):
-                crashed = True
-                sess.crash_events.append({"stage": name, "result": row})
-                sess.transition("CRASHED", str(row.get("reason")))
+                note_crash(name, row)
                 return False
             if isinstance(row, dict) and row.get("status") not in (None, "PASS", "SKIPPED") and agg["status"] == "PASS":
                 agg.update(status=row.get("status") or "UNVERIFIED", reason=f"{name.upper()}_{row.get('reason') or 'FAILED'}")

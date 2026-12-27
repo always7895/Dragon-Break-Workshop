@@ -3,7 +3,7 @@ import contextlib, ctypes, json, os, re, shutil, time
 from pathlib import Path
 import modops_hostlock as lock
 from modops_hostlock import MIN_FREE
-from modops_shared import active_plugins_list, enabled_mods, hash_file, process_start, profile_text, read_json, read_json_or, sha256_json, write_json
+from modops_shared import enabled_mods, file_mtime, hash_file, process_start, profile_text, read_json, read_json_dict as _dict, sha256_json, write_json
 ROOT = Path(__file__).resolve().parents[1]
 TEXT, MAX_TRIES, WEEK_S, FILES = read_json(ROOT / "config" / "ready-messages.json"), 2, 604800, ("toolkit", "catalogue")
 DAY_S, DAY_RUNS, TRY_FOR_S, PAUSE_S = 86400, 8, 12 * 3600, 3600
@@ -11,10 +11,9 @@ PASSING = re.compile(r"(?i)URLError|HTTPError|Connection\w*Error|RemoteDisconnec
 def words(ctx): return TEXT["en"] if getattr(ctx, "lang", "zh") == "en" else TEXT
 def _sep(ctx, semi=False): return ("; " if semi else ", ") if words(ctx) is not TEXT else ("；" if semi else "、")
 def _say(ctx, key, *args): return words(ctx)["details"][key].format(*args)
-def _dict(path): return d if isinstance(d := read_json_or(Path(path), {}), dict) else {}
 def _at(ctx, name): return Path(ctx.profile_dir) / name
 def _receipt(ctx, name): return _dict(_at(ctx, name))
-def _mtime(path): return p.stat().st_mtime if (p := Path(path)).is_file() else 0.0
+def _mtime(path): return file_mtime(path) or 0.0
 def state_hash(ctx): return __import__("modops_audit").receipt_state_hash(Path(ctx.profile_dir).parents[1], Path(ctx.profile_dir).name)
 def inputs(ctx):
     files = [*(ROOT / "tools").glob("*.py"), *(p for p in (ROOT / "config").rglob("*.json") if not p.name.startswith("local-settings") and p != Path(ctx.catalogue))]

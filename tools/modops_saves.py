@@ -4,11 +4,11 @@ from functools import cached_property, lru_cache
 from pathlib import Path
 import modops_vfs_engine as vfs
 from modops_ready import words
-from modops_shared import active_plugins_list, atomic_replace_bytes, enabled_mods, hash_file, read_json_or, write_json
+from modops_shared import active_plugins_list, atomic_replace_bytes, enabled_mods, file_mtime, hash_file, read_json_dict, read_json_or, write_json
 STATE, KEEP_LAST, KEEP_DAYS = "modops-saves.json", 20, 31
 RECEIPT_KEYS = ("kind", "modid", "fileid", "version", "archive", "sha256", "reinstall")
-def _mtime(path): return p.stat().st_mtime if (p := Path(path)).is_file() else 0.0
-def _doc(ctx, name): return d if isinstance(d := read_json_or(Path(ctx.profile_dir) / name, {}), dict) else {}
+def _mtime(path): return file_mtime(path) or 0.0
+def _doc(ctx, name): return read_json_dict(Path(ctx.profile_dir) / name)
 def _say(ctx, key, *args): return words(ctx)["saves"][key].format(*args)
 def load(ctx): return _doc(ctx, STATE)
 def _store(ctx, state):

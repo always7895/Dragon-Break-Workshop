@@ -1,6 +1,7 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-import ctypes, functools, hashlib, hmac, ipaddress, json, marshal, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import copy, ctypes, functools, hashlib, hmac, ipaddress, json, marshal, math, os, re
+import secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
 from ctypes import wintypes
 from contextlib import contextmanager
@@ -140,6 +141,24 @@ def read_json(path: Path, *, encoding="utf-8-sig"):
 def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
+def as_dict(val) -> dict: return val if isinstance(val, dict) else {}
+def read_json_dict(path: Path, *, encoding="utf-8-sig") -> dict: return as_dict(read_json_or(Path(path), {}, encoding=encoding))
+def try_or(fn, default=None, exc=Exception, *, on_err=None):
+    try: return fn()
+    except exc as err: return on_err(err) if on_err is not None else default
+def file_mtime(path):
+    try: return Path(path).stat().st_mtime
+    except OSError: return None
+@functools.lru_cache(1)
+def _qa_tables(): return read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")
+def qa_table(section): return copy.deepcopy(_qa_tables()[section])
+def load_consts(ns, section):
+    t = qa_table(section)
+    ns.update(t.get("consts") or ())
+    for k, fn in (("tuples", tuple), ("frozensets", frozenset), ("sets", set)): ns.update({n: fn(v) for n, v in (t.get(k) or {}).items()})
+    ns.update({n: re.compile(v) for n, v in (t.get("rx") or {}).items()})
+    ns.update({n: re.compile(v.encode("latin-1")) for n, v in (t.get("brx") or {}).items()})
+    return t
 @functools.lru_cache(1)
 def owner_texts(): return read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")
 def say(part, key, *args):

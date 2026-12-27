@@ -2,17 +2,16 @@
 from __future__ import annotations
 import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
-from modops_shared import _err, _unverified, read_json_or, sha256_bytes
+from modops_shared import _err, _unverified, qa_table, read_json_or, sha256_bytes
+_NG = qa_table("newgame")
 DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
 SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = "modopsng", "AlternatePerspective.esp", "APOpenStartMenu", "APEnterGameTrigger"
-START_MARKERS = ("alternate perspective", "ap start", "apstart", "start cell")
-SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, False), "up": (0x48, True), "down": (0x50, True), "left": (0x4B, True), "right": (0x4D, True), "y": (0x15, False),
-             "n": (0x31, False), "e": (0x12, False), "tab": (0x0F, False), "grave": (0x29, False), "period": (0x34, False)}
+START_MARKERS = tuple(_NG["start_markers"])
+SCANCODES = {k: tuple(v) for k, v in _NG["scancodes"].items()}
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
-# waiting stays on: prove_autosave needs one real autosave at a known moment
-AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "1", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "p"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"hook": "after_chargen"}]
+AP_AUTOSAVE_OFF = {(s, k): v for s, k, v in _NG["ap_autosave_off"]}  # waiting stays on: prove_autosave needs one real autosave
+MENU_STEPS = _NG["menu_steps"]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 class NewGameError(RuntimeError): pass
 def _must_ng(ok, msg):

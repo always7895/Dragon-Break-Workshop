@@ -2,17 +2,13 @@
 import concurrent.futures, struct, time, zlib
 from pathlib import Path
 import modops_vision
-from modops_shared import _unverified, read_json, read_json_or, sha256_bytes
+from modops_shared import _unverified, as_dict as _dict, load_consts, read_json, read_json_or, sha256_bytes
 from modops_worldqa import _must, _try_or
 _CFG = Path(__file__).resolve().parents[1] / "config"
-_PROMPTS, _QT = read_json(_CFG / "uiqa-prompts.json"), read_json(_CFG / "qa-tables.json")["uiqa"]
-globals().update(_QT["consts"])
-globals().update({k: set(v) for k, v in _QT["sets"].items()})
-globals().update({k: tuple(v) for k, v in _QT["tuples"].items()})
+_PROMPTS, _QT = read_json(_CFG / "uiqa-prompts.json"), load_consts(globals(), "uiqa")
 globals().update({"_" + k.upper(): v for k, v in _QT["prompts"].items()})
 globals().update({k: _PROMPTS[k] for k in _PROMPT_KEYS})
 CAMERA_PARTS, CAMERA_PRESENCE_PARTS = (tuple(map(tuple, _PROMPTS[k])) for k in ("CAMERA_PARTS", "CAMERA_PRESENCE_PARTS"))
-def _dict(v): return v if isinstance(v, dict) else {}
 def _get(d, *ks):
     for k in ks: d = d.get(k) if isinstance(d, dict) else None
     return d

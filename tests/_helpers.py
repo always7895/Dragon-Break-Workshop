@@ -15,9 +15,9 @@ def group(label, content, group_type=0):
     label = label if isinstance(label, bytes) else label.encode()
     return b"GRUP" + U32(24 + len(content)) + label + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + content
 
-def plugin_bytes(groups, masters=(), localized=False):
+def plugin_bytes(groups, masters=(), localized=False, flags=0):
     hdr = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub("MAST", m.encode() + b"\0") + sub("DATA", b"\0" * 8) for m in masters)
-    return b"TES4" + struct.pack("<IIIIHH", len(hdr), 0x80 if localized else 0, 0, 0, 44, 0) + hdr + b"".join(groups)
+    return b"TES4" + struct.pack("<IIIIHH", len(hdr), (0x80 if localized else 0) | flags, 0, 0, 44, 0) + hdr + b"".join(groups)
 
 def strings_file(entries, kind="strings"):
     directory, data = b"", b""

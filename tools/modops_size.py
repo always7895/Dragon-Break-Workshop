@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, enable_plugin_lines, hash_file, read_json, read_json_or, write_json
+from modops_shared import as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, read_json, read_json_dict, read_json_or, write_json
 SMOKE = 0
 VERIFIED_MAX, SIZE_MAX = 1500, 5000
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
@@ -37,7 +37,7 @@ def _error(message):
     from modops import ModopsError
     raise ModopsError(message)
 def size_policy(catalogue):
-    scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
+    scale = as_dict(catalogue).get("scale", {})
     if not isinstance(scale, dict): _error("catalogue scale must be an object")
     policy = {k: scale.get(k, d) for k, d in (("size_unit", 500), ("size_base", 1000), ("size_max", SIZE_MAX), ("size", 1000))}
     for f, v in policy.items():
@@ -113,8 +113,8 @@ def sizes_json(catalogue, override=None):
     status = {"status": st} if (st := tier_status(catalogue)) else {}
     return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"], "tiers": tiers, "verified_max": effective_verified_max(), "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"], **status}
 def tier_status(catalogue):
-    scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
-    raw = scale.get("tier_status", {}) if isinstance(scale, dict) else {}
+    scale = as_dict(catalogue).get("scale", {})
+    raw = as_dict(scale).get("tier_status", {})
     if not isinstance(raw, dict): _error("scale.tier_status must be an object")
     policy, res = size_policy(catalogue), {}
     for key, val in raw.items():
@@ -394,7 +394,7 @@ def _ge(r, **floor): return all(_num(r.get(k)) and r[k] >= v for k, v in floor.i
 def _world_ok(r): return _eq(r, schema="modops.worldqa.v5", status="PASS", crashed=False) and _eq(r.get("save_check") or {}, status="PASS")
 def _c1_ok(r):  # a C1 FG rollback passes on its FG-off winner
     fg_ok = r.get("fg_ab") is None or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25)
-    vistas = r["vistas"] if isinstance(r.get("vistas"), dict) else {}
+    vistas = as_dict(r.get("vistas"))
     return _eq(r, schema="modops.c1.v1") and fg_ok and all(_ge(vistas.get(v) or {}, median_fps=30.0, p1_low_fps=30.0) for v in ("whiterun", "riften", "windhelm"))
 def _cap_ok(r, rd):
     prov = r["provisional"] if "provisional" in r else len(r["budget_measurement"]["provisional_plugins"])
@@ -417,7 +417,7 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
 def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, catalogue_sha256):
     failed = [] if type(target_tier) is int and type(verified_max) is int and target_tier > verified_max and (target_tier - verified_max) % TIER_STEP == 0 else ["TIER_STEP"]  # receipts at size == target_tier: one cycle at the real size promotes directly
     failed += [] if isinstance(catalogue_sha256, str) and _HEX64.fullmatch(catalogue_sha256) else ["CATALOGUE_SHA256"]
-    def rd(name): return x if isinstance(x := read_json_or(Path(profile_dir) / name), dict) else {}
+    def rd(name): return read_json_dict(Path(profile_dir) / name)
     for pid, name, ok in RECEIPT_GATES:
         r = read_json_or(Path(profile_dir) / name)
         try: good = (isinstance(r, dict) and (r["size"] if "size" in r else rd("modops-size.json").get("size")) == target_tier
@@ -565,7 +565,7 @@ def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
             plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
 def _tier_policy(policy_path=None):
-    return d if isinstance(d := read_json_or(Path(policy_path or TIER_EXPANSION_FILE)), dict) else {}
+    return read_json_dict(Path(policy_path or TIER_EXPANSION_FILE))
 def effective_verified_max(policy_path=None):
     vt = _tier_policy(policy_path).get("verified_tiers")
     return max((v for v in (vt if isinstance(vt, list) else ()) if type(v) is int), default=VERIFIED_MAX)
@@ -650,7 +650,7 @@ def audit_taxonomy_balance(entries, cfg=None):
 def hardware_ceiling_check(hardware, *, current_mods=1000, target_mods=None, full_plugins=0, light_plugins=0,
                            ref_handles=None, peak_vram_mib=None, added_vram_mib=0, full_cap=244, light_cap=3800, ref_cap=800_000):
     """Hardware-adaptive texture tier, VRAM, plugin-slot, and RefHandle ceiling check for any PC."""
-    hw = hardware if isinstance(hardware, dict) else {}
+    hw = as_dict(hardware)
     gpu, disp, sysinfo = hw.get("gpu") or {}, hw.get("display") or {}, hw.get("system") or {}
     vram_b = int(gpu.get("vram_bytes") or 0)
     ram_b = int(sysinfo.get("ram_bytes") or 0)
@@ -948,7 +948,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             (sdir / f".catalog-{uid}.json").unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             return True
-        stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8, "rollback": rb_fn, **(stage_hooks if isinstance(stage_hooks, dict) else {})}
+        stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8, "rollback": rb_fn, **as_dict(stage_hooks)}
         def _snap():
             _journal(meta_file, {"staged_dirs": [], "cat_backup": None})
             return snapshot_profile(prof, mo2 / "overwrite", snaps, f"{uid}-{int(time.time())}-{time.perf_counter_ns() % 10**9:09d}")

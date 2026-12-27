@@ -5,18 +5,8 @@ import modops_bashtags as B
 from modops_bashtags import UNKNOWN
 from modops_conflicts import is_master_plugin
 from modops_vfs_engine import _tes4, ordered_mods
-from modops_shared import _unverified, active_plugins_list, pmap, read_json_or, scan_tree, sha256_bytes, write_json
-SCHEMA, REPORT_NAME, NEXUS_MOD_URL = 1, "modops-compat-patches.json", "https://www.nexusmods.com/skyrimspecialedition/mods/{}"
-_OBSOLETE = re.compile(r"^\s*(obsolete|delete\b|remove\b)|no longer (needed|required|necessary)|already included|is (now )?obsolete|can (now )?be (deleted|removed)|not (needed|required) (any ?more|with)|this patch is outdated", re.I)
-_INCOMPATIBLE, _PATCHISH, _SKIP_TEXT, _EXE_SUFFIX = re.compile(r"incompatib|has compatibility issues with", re.I), re.compile(r"patch|compatib", re.I), ("It is recommended that you read", "A Bashed Patch tweak", "Use only one "), (".exe", ".dll")
-_ACTIVE = re.compile(r'\b(not)\b|\b(?:and|or)\b|\(|\)|active\("([^"]+)"\)|file\("([^"]+)"\)', re.I)
-_OVERLAY, _MAIN_HINT = re.compile(r"\bCHT\b|Traditional Chinese|^zz\b|^ModOps - ", re.I), re.compile(r"update|anniversary|edition|overhaul|remastered", re.I)
-_PATCHER_ADVISORY = re.compile(
-    r"\b(?:patcher\s+script|patch\s+generator|(?:sseedit|xedit|tes5edit|zedit|synthesis|skyproc)(?:\]\([^)]*\))?\s+(?:patcher|generator))\b"
-    r"|none is currently available for download", re.I,
-)
-_RUNTIME_PATCHER = re.compile(r"\b(?:skypatcher|spid|kid|bos)\b", re.I)
-_SCRIPT_HINT = re.compile(r"\b(?:script|patcher|generator|xedit|sseedit|tes5edit|zedit|synthesis)\b", re.I)
+from modops_shared import _unverified, active_plugins_list, as_dict, load_consts, pmap, read_json_dict, read_json_or, scan_tree, sha256_bytes, write_json
+load_consts(globals(), "compat_patches_rx")
 def _is_patcher_advisory(row, owner_name=""):
     text, urls = str(row.get("text") or ""), row.get("urls") or ()
     if _PATCHER_ADVISORY.search(text): return True
@@ -354,8 +344,8 @@ def patch_check(items, row):
 def needs_pin(row, rules=None):
     entry = row.get("entry") or {}
     if not (row.get("manifest") or {}).get("fomod"): return False
-    r, key = rules if isinstance(rules, dict) else {}, f"{entry.get('modid')}:{entry.get('fileid')}"
-    locks = r.get("fomod_locks", {}) if isinstance(r.get("fomod_locks"), dict) else {}
+    r, key = as_dict(rules), f"{entry.get('modid')}:{entry.get('fileid')}"
+    locks = as_dict(r.get("fomod_locks", {}))
     return not ((r.get("fomod_choices") or {}).get(key) or locks.get(key) or locks.get(entry.get("name")))
 def prepare_rows(report, results, rules=None):
     out = []
@@ -580,7 +570,7 @@ def plan_review(ctx, entries):  # use better files that arrived, look for more, 
 def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_fn=None, clock=None, files=None, contents=None):
     import modops, modops_add, modops_owner_click as owner_click
     clock, catalogue = clock or time.time, (modops.load_json(ctx.catalogue) if getattr(ctx, "catalogue", None) else {})
-    if isinstance(scale := catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}, dict) and scale.get("compat_patches") is False: return {"status": "DISABLED"}
+    if as_dict(as_dict(catalogue).get("scale", {})).get("compat_patches") is False: return {"status": "DISABLED"}
     report = (report_fn or compat_patch_report)(ctx)
     if report.get("status") == "NO_MASTERLIST" or "candidates" not in report: return _unverified("pinned masterlist not available")
     import modops_sources as sources
@@ -592,7 +582,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
             reasons.append(why)
     report["on_disk"] = sorted(sources._dl_index(ctx, [c["nexus_modid"] for c in report["candidates"] if c["status"] in ("NEEDS_FILE", "MASTERLIST_URL_ONLY")])["by_id"])
     rows = [e for e in (catalogue or {}).get("entries", ()) if isinstance(e, dict)]
-    now, before = clock(), dict(cache := d if isinstance((d := read_json_or(cache_path := Path(ctx.profile_dir) / FILE_CACHE, {}, encoding="utf-8")), dict) else {})
+    now, before = clock(), dict(cache := read_json_dict(cache_path := Path(ctx.profile_dir) / FILE_CACHE, encoding="utf-8"))
     for k in [k for k, v in cache.items() if isinstance(v, dict) and v.get("check") in _TRANSIENT]: cache.pop(k, None)
     resolve_hub_files(report, active_plugins_list(ctx.profile_dir), {p: e for p, e in catalogue_index(catalogue)[0].items() if str(e.get("name", "")).casefold() in selected}, files, contents, cache=cache, now=now, rules=getattr(ctx, "rules", None), rejected={e.get("modid") for e in rows if e.get("exclude_reason")} - {e.get("modid") for e in rows if e.get("enabled", True)})
     if isinstance(report.get("counts"), dict): report["counts"]["candidates"] = len(report["candidates"])

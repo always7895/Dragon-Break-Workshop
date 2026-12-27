@@ -2,9 +2,12 @@
 from __future__ import annotations
 from modops_stability import _process_image_path, _try, _windows_process_api, mo2_dialog_guard
 from modops_tool_engine import manifest
-import contextlib, ctypes, filecmp, json, os, re, shutil, subprocess, tempfile, time
+import contextlib, ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
 from pathlib import Path
-from modops_shared import aside_owner, hash_file, read_json_or, require_desktop_lease, run_hidden, sha256_json, terminate_tree, wapi, write_json
+from modops_shared import (
+    as_dict, aside_owner, hash_files_many, read_json_dict,
+    require_desktop_lease, run_hidden, sha256_json, terminate_tree, wapi, write_json,
+)
 class AutogenError(RuntimeError): ui_tree = None
 COMFY_QUEUE_URL, DIALOG_POLL_SECONDS = "http://127.0.0.1:8188/queue", 15
 def sha256_text(value): return sha256_json(value)
@@ -250,44 +253,84 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             _wait_process_exit(proc, exit_wait)
         evidence["seconds"] = round(hooks.now() - started, 1)
         _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
-def _tree_hashes(root: Path): return {p.relative_to(root).as_posix(): hash_file(p) for p in sorted(root.rglob("*")) if p.is_file()}
-def keep_file_times(new, old):
+def _tree_hashes(root: Path):
+    paths = [p for p in sorted(root.rglob("*")) if p.is_file()]
+    return dict(zip((p.relative_to(root).as_posix() for p in paths), hash_files_many(paths)))
+def _plain_dir_same_dev(src: Path, dst_parent: Path) -> bool:
+    def _chk():
+        st = os.lstat(src)
+        return (not src.is_symlink() and stat.S_ISDIR(st.st_mode)
+                and not (getattr(st, "st_file_attributes", 0) & 0x400) and st.st_dev == os.stat(dst_parent).st_dev)
+    return _try(_chk, False, OSError)
+def _retry_replace(src: Path, dst: Path) -> bool:
+    for wait in (0.05, 0.1, 0.2, 0.4, 0):
+        try: return os.replace(src, dst) is None
+        except OSError:
+            if wait: time.sleep(wait)
+    return False
+def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=None):
     """A regenerated file with the old bytes keeps its old time: tools and texture caches that read it stay current."""
+    nh, oh, os_map = new_hashes or {}, old_hashes or {}, old_stats or {}
     for path in Path(new).rglob("*"):
         with contextlib.suppress(OSError):
-            if path.is_file() and (was := Path(old) / path.relative_to(new)).is_file() and filecmp.cmp(path, was, shallow=False): os.utime(path, ns=((st := was.stat()).st_atime_ns, st.st_mtime_ns))
-def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, schema: str, fingerprint: str, extra=None, receipt_name=".modops-autogen.json"):
+            if not (path.is_file() and (was := Path(old) / (rel := path.relative_to(new).as_posix())).is_file()): continue
+            wst, rst = was.stat(), os_map.get(rel)
+            trusted = rel in oh and rel in nh and isinstance(rst, (list, tuple)) and list(rst) == [wst.st_size, wst.st_mtime_ns]
+            same = (oh[rel] == nh[rel] and wst.st_size == path.stat().st_size) if trusted else filecmp.cmp(path, was, shallow=False)
+            if same: os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
+def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, schema: str, fingerprint: str,
+                   extra=None, receipt_name=".modops-autogen.json", move=False):
     if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
     target = ctx.mo2 / "mods" / mod_name
     if target.is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
-    snap, stage = snapshot(ctx, mods=[mod_name]), target.with_name(target.name + ".modops-new")
+    snap, stage, moved, swapped = snapshot(ctx, mods=[mod_name]), target.with_name(target.name + ".modops-new"), False, False
     is_dyndolod = schema == "modops.lod-auto.v1" and ((extra or {}).get("tool") == "dyndolod" or mod_name.casefold().startswith("dyndolod output"))
     with aside_owner(target):
         try:
             shutil.rmtree(stage, ignore_errors=True)
-            shutil.copytree(produced, stage)
+            if move and _plain_dir_same_dev(produced, stage.parent):
+                with contextlib.suppress(OSError):
+                    os.replace(produced, stage)
+                    moved = True
+            if not moved: shutil.copytree(produced, stage)
             if is_dyndolod:
                 if pruned := __import__("modops_lod").prune_orphan_underside_nifs(stage, ctx):
                     print(f"[lod] pruned {len(pruned)} orphan underside NIF(s) without LOD32 terrain: {', '.join(pruned[:4])}")
             files = _tree_hashes(stage)
-            keep_file_times(stage, target)
-            write_json(stage / receipt_name, {"schema": schema, "input_fingerprint": fingerprint, "files": files, **(extra or {})}, indent=1)
+            old_rec = read_json_dict(target / receipt_name) if target.is_dir() else {}
+            keep_file_times(stage, target, new_hashes=files, old_hashes=as_dict(old_rec.get("files")), old_stats=as_dict(old_rec.get("file_stat")))
+            file_stat = {rel: [(st := (stage / rel).stat()).st_size, st.st_mtime_ns] for rel in files if (stage / rel).is_file()}
+            rec = {"schema": schema, "input_fingerprint": fingerprint, "files": files, "file_stat": file_stat, **(extra or {})}
+            write_json(stage / receipt_name, rec, indent=1)
             if target.exists():
                 old = target.with_name(target.name + ".modops-old")
                 shutil.rmtree(old, ignore_errors=True)
                 os.replace(target, old)
-                try: os.replace(stage, target)
+                try:
+                    os.replace(stage, target)
+                    swapped = True
                 except OSError:
                     os.replace(old, target)
                     raise
                 shutil.rmtree(old, ignore_errors=True)
-            else: os.replace(stage, target)
+            else:
+                os.replace(stage, target)
+                swapped = True
         except BaseException:
-            shutil.rmtree(stage, ignore_errors=True)
+            keep_stage = False
+            if moved and not swapped and stage.exists() and not produced.exists():
+                with contextlib.suppress(OSError): (stage / receipt_name).unlink(missing_ok=True)
+                keep_stage = not _retry_replace(stage, produced)
+            elif moved and swapped and target.exists() and not produced.exists():
+                if _retry_replace(target, produced):
+                    with contextlib.suppress(OSError): (produced / receipt_name).unlink(missing_ok=True)
+            if not keep_stage: shutil.rmtree(stage, ignore_errors=True)
             restore(snap)
             raise
+        if moved:
+            with contextlib.suppress(OSError): produced.mkdir(parents=True, exist_ok=True)
     return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
-def read_state(path: Path): return v if isinstance(v := read_json_or(path, {}, encoding="utf-8"), dict) else {}
+def read_state(path: Path): return read_json_dict(path, encoding="utf-8")
 def write_state(path: Path, value): write_json(path, value, indent=1)
 def tile_colours(files, texconv, *, size=16, runner=run_hidden):
     """[(mean RGB, widest channel spread)] of DDS files in any format; xLODGen's own Texconv decodes and shrinks them."""

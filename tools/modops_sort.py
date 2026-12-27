@@ -1,44 +1,81 @@
 """Deterministic topological MO2 load ordering."""
-import collections, functools, heapq, itertools, json, os, re, shutil, struct, time, zlib
+import collections, functools, heapq, io, json, os, re, shutil, struct, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import read_json, read_json_or, write_json
+from modops_shared import read_json, read_json_or, try_or, write_json
 _PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
-def _promotion_shape(path):
+def _fields(kind, flags, body, *, skip_xxxx=False):
+    """[(tag, value)] of one record; raises when the sizes do not add up, as in a navmesh that lost six bytes."""
+    lbl = kind.decode("latin-1")
+    if flags & 0x40000:
+        if len(body) < 4: raise ValueError(f"{lbl} compressed record is truncated")
+        exp = struct.unpack_from("<I", body, 0)[0]
+        try: body = zlib.decompress(body[4:])
+        except zlib.error as exc: raise ValueError(f"{lbl} compressed record failed to decompress") from exc
+        if len(body) != exp: raise ValueError(f"{lbl} compressed record size mismatch")
+    pos, big, out = 0, None, []
+    while pos < len(body):
+        if pos + 6 > len(body): raise ValueError(f"{lbl} subrecord header is truncated")
+        tag, size = struct.unpack_from("<4sH", body, pos)
+        pos += 6
+        if big is not None:
+            if tag == b"XXXX": raise ValueError(f"{lbl} consecutive XXXX subrecords")
+            size, big = big, None
+        if tag == b"XXXX":
+            if size != 4 or pos + 4 > len(body): raise ValueError(f"{lbl} XXXX subrecord is broken")
+            big = struct.unpack_from("<I", body, pos)[0]
+            if skip_xxxx:
+                pos += 4
+                continue
+        if pos + size > len(body) or sum(c < 32 for c in tag) > 1: raise ValueError(f"{lbl} record is broken")
+        out.append((tag, body[pos:pos + size]))
+        pos += size
+    if big is not None: raise ValueError(f"{lbl} dangling XXXX subrecord")
+    return out
+def _walk_plugin(path, *, shape=False):
+    from modops_conflicts import read_tes4
     p = Path(path)
     st = p.stat()
-    if (key := (str(p), st.st_mtime_ns, st.st_size)) in _SHAPE_CACHE: return _SHAPE_CACHE[key]
-    from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, read_tes4
-    from modops_translate import _open_plugin
-    def walk(mm, size):
-        header = read_tes4(mm, size)
-        masters = tuple(n.casefold() for n in header["masters"])
-        if len(set(masters)) != len(masters): raise ValueError("duplicate masters")
-        result, records, pos, ends = [("TES4", bytes(mm[:header["start"]]))], {r[0]: r for r in iter_records(mm, size, header["start"])}, header["start"], []
-        def drain():
-            while ends and pos == ends[-1]:
-                ends.pop()
-                result.append(("END",))
-        while pos < size:
-            drain()
-            if mm[pos:pos + 4] == b"GRUP":
-                ends.append(pos + struct.unpack_from("<I", mm, pos + 4)[0])
-                result.append(("GRUP", bytes(mm[pos + 8:pos + 24])))
-                pos += 24
-                continue
-            if pos not in records: raise ValueError("record walk did not cover file")
-            _, kind, flags, form_id, end, _ = records[pos]
-            if form_id and form_id >> 24 > len(masters): raise ValueError("unresolved record master index")
-            result.append(("record", kind, flags & ~COMPRESSED, form_id, bytes(mm[pos + 16:pos + 24]), tuple(iter_subrecords(decompress_record(bytes(mm[pos + 24:end])) if flags & COMPRESSED else bytes(mm[pos + 24:end])))))
+    key = (os.path.normcase(os.path.normpath(os.path.abspath(p))), st.st_mtime_ns, st.st_size)
+    if shape and key in _SHAPE_CACHE: return _SHAPE_CACHE[key]
+    data = p.read_bytes()
+    head = read_tes4(io.BytesIO(data), size := len(data))
+    masters = tuple(m.casefold() for m in head["masters"])
+    if shape and len(set(masters)) != len(masters): raise ValueError("duplicate masters")
+    pos, ends, out, seen = head["start"], [], ([("TES4", data[:head["start"]])] if shape else {}), collections.Counter()
+    while pos < size:
+        while ends and (pos == ends[-1][0] if shape else pos >= ends[-1][0]):
+            ends.pop()
+            if shape: out.append(("END",))
+        if pos + 24 > size: raise ValueError("truncated header")
+        kind, rsz, flg, form = struct.unpack_from("<4sIII", data, pos)
+        if kind == b"GRUP":
+            if rsz < 24 or pos + rsz > size or (shape and ends and pos + rsz > ends[-1][0]): raise ValueError("bad GRUP size")
+            ends.append((pos + rsz, data[pos + 8:pos + 16]))
+            if shape: out.append(("GRUP", data[pos + 8:pos + 24]))
+            pos += 24
+        else:
+            if (end := pos + 24 + rsz) > size or (shape and ends and end > ends[-1][0]): raise ValueError("truncated record")
+            if shape and form and form >> 24 > len(masters): raise ValueError("unresolved record master index")
+            body = data[pos + 24:end]
+            if shape: out.append(("record", kind, flg & ~0x40000, form, data[pos + 16:pos + 24], tuple(_fields(kind, flg, body, skip_xxxx=True))))
+            else:
+                out[(form, seen[form])] = (kind, flg, body, tuple(g for _, g in ends))
+                seen[form] += 1
             pos = end
-        drain()
-        if ends: raise ValueError("unclosed group")
-        return masters, header["flags"], result
-    shape = _open_plugin(p, walk)
-    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:
+    if not shape: return list(masters), head["flags"] & 0x281, out
+    while ends and pos == ends[-1][0]:
+        ends.pop()
+        out.append(("END",))
+    if ends: raise ValueError("unclosed group")
+    res = (masters, head["flags"], out)
+    if (time.time_ns() - st.st_mtime_ns > 2_000_000_000 and size == st.st_size
+            and (st2 := try_or(p.stat, None, OSError)) is not None and (st2.st_mtime_ns, st2.st_size) == (st.st_mtime_ns, st.st_size)):
         if len(_SHAPE_CACHE) >= 2048: _SHAPE_CACHE.clear()
-        _SHAPE_CACHE[key] = shape
-    return shape
+        _SHAPE_CACHE[key] = res
+    return res
+def _promotion_shape(path): return _walk_plugin(path, shape=True)
+def _records(path): return _walk_plugin(path)
 def _promotion_proof(base, translation):
     from modops_translate import RECORD_SUBRECORDS
     unambiguous = frozenset(("FULL", "DESC", "SHRT", "ITXT"))
@@ -95,6 +132,13 @@ def topological(nodes, predecessors, rank=None):
     if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
+_NEG_PBR = re.compile(r"(?i)(?<![a-z0-9])(?:(?:non|no|not|without)[\s_-]+(?:true[\s_-]*)?pbr(?:-?ed)?|(?:true[\s_-]*)?pbr(?:-?ed)?[\s_-]+free)(?![a-z0-9])")
+_PBR_ANY = re.compile(_RES(r"true[\s_-]*pbr|pbr(?:-?ed)?"), re.I)
+_PBR_VAN = re.compile(r"(?i)(?:^vanilla\s+pbr|\bvanilla\s+pbr\s+aio)\b")
+_PBR_BASE = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
+_PBR_AIO = re.compile(r"(?i)(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b")
+def _pbr_kind(name, rx): return not _NEG_PBR.search(s := str(name or "")) and bool(rx.search(s))
+def _has_pbr_name(name): return _pbr_kind(name, _PBR_ANY)
 _MAP = re.compile(r"_(?:n|p|g|s|f|m|h|em|sk|cnr|rmaos|msn)\.dds$")
 @functools.lru_cache(4096)
 def _pbr_size(root, _mtime):
@@ -109,9 +153,9 @@ def quality_vfs_rank(name, entry=None, root=None):
     f = lambda pat: re.search(pat, str(name), re.I)
     fn = lambda pat: re.search(pat, f"{name} {(entry or {}).get('file_name') or ''}", re.I)
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in ("requires", "patch_for", "dependencies", "after", "before")): return 0
-    if f(r"(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b"): return 1
-    if f(r"(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b"): return 0.95
-    if pbr or f(_RES(r"true\s*pbr|pbr(?:ed)?")):
+    if _pbr_kind(name, _PBR_BASE): return 1
+    if _pbr_kind(name, _PBR_AIO): return 0.95
+    if pbr or _has_pbr_name(name):
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
         if size is not None: return 0.9 * (1 - min(size, 8192) / 8192)
@@ -426,35 +470,6 @@ REPAIR_MOD = "EasyNPC Missing Asset Repair"
 # Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
 SOURCES, EXTS = "ModOps - CHT Sources", (".esp", ".esm", ".esl")
 TRANSLATION = re.compile(r"(?i)\b(?:cht|chinese|zh[-_ ]?tw)\b|taiwan.*(?:translation|overlay|localization)|中文|漢化")
-def _fields(kind, flags, body):
-    """[(tag, value)] of one record; raises when the sizes do not add up, as in a navmesh that lost six bytes."""
-    if flags & 0x40000: body = zlib.decompress(body[4:])
-    pos, big, out = 0, None, []
-    while pos < len(body):
-        tag, size = struct.unpack_from("<4sH", body, pos)
-        pos += 6
-        if big is not None: size, big = big, None
-        if tag == b"XXXX": big = struct.unpack_from("<I", body, pos)[0]
-        if pos + size > len(body) or sum(c < 32 for c in tag) > 1: raise ValueError(f"{kind.decode('latin-1')} record is broken")
-        out.append((tag, body[pos:pos + size]))
-        pos += size
-    return out
-def _records(path):
-    """(masters, the header flags that decide how it loads, {(form, idx): (type, flags, data, gpath)})"""
-    from modops_conflicts import read_tes4
-    with open(path, "rb") as f: head, data = read_tes4(f, os.path.getsize(path)), f.seek(0) or f.read()
-    pos, out, ends, seen = head["start"], {}, [], collections.Counter()
-    while pos < len(data):
-        while ends and pos >= ends[-1][0]: ends.pop()
-        kind, size, flags, form = struct.unpack_from("<4sIII", data, pos)
-        if kind == b"GRUP":
-            ends.append((pos + size, data[pos + 8:pos + 16]))
-            pos += 24
-        else:
-            out[(form, seen[form])] = (kind, flags, data[pos + 24:pos + 24 + size], tuple(g for _, g in ends))
-            seen[form] += 1
-            pos += 24 + size
-    return [m.casefold() for m in head["masters"]], head["flags"] & 0x281, out
 def _bare(vmad):  # script properties without their texts
     from modops_translate import _vmad_spans
     out, last = [], 0
@@ -652,15 +667,11 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
             elif at[g] < at[n] and (is_grass or places[n][0] == made): above[g].add(n)
     for bottom in (n for n in on if n.casefold() in (SOURCES.casefold(), REPAIR_MOD.casefold())):
         above[bottom].update(m for m in on if at[bottom] < at[m])
-    pbr_van = re.compile(r"(?i)(?:^vanilla\s+pbr|\bvanilla\s+pbr\s+aio)\b")
-    pbr_base = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
-    pbr_aio = re.compile(r"(?i)(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b")
-    pbr_any = re.compile(_RES(r"true\s*pbr|pbr(?:ed)?"), re.I)
-    pbr_spec = {n for n in on if not pbr_base.search(n) and not pbr_aio.search(n) and (pbr_any.search(n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
-    aio_set = {n for n in on if pbr_aio.search(n) and not pbr_base.search(n)}
-    smim_set = {n for n in on if pbr_base.search(n) and not pbr_van.search(n)}
-    for base in (n for n in on if pbr_base.search(n)): above[base].update(m for m in pbr_spec | aio_set if at[base] < at[m])
-    for van in (n for n in on if pbr_van.search(n)): above[van].update(m for m in smim_set if at[van] < at[m])
+    pbr_spec = {n for n in on if not _pbr_kind(n, _PBR_BASE) and not _pbr_kind(n, _PBR_AIO) and (_has_pbr_name(n) or (Path(mods_dir) / n / "PBRNifPatcher").is_dir())}
+    aio_set = {n for n in on if _pbr_kind(n, _PBR_AIO) and not _pbr_kind(n, _PBR_BASE)}
+    smim_set = {n for n in on if _pbr_kind(n, _PBR_BASE) and not _pbr_kind(n, _PBR_VAN)}
+    for base in (n for n in on if _pbr_kind(n, _PBR_BASE)): above[base].update(m for m in pbr_spec | aio_set if at[base] < at[m])
+    for van in (n for n in on if _pbr_kind(n, _PBR_VAN)): above[van].update(m for m in smim_set if at[van] < at[m])
     for aio in aio_set: above[aio].update(m for m in pbr_spec if at[aio] < at[m])
     by_cf = {n.casefold(): n for n in on}
     for a, b in (sorted((by_cf[p[0].casefold()], by_cf[p[1].casefold()]), key=at.__getitem__) for p in rules if isinstance(p[0], str) and isinstance(p[1], str) and p[0].casefold() != p[1].casefold() and {p[0].casefold(), p[1].casefold()} <= by_cf.keys()): above[a].add(b)
