@@ -3962,7 +3962,7 @@ def return_to_main_menu(sender, native, *, pid, process_alive, health_check, cap
                     steps.append("tour:Journal Menu")
                     sleep(0.6)
             for _ in range(10): tap("Down", 0.08)
-            for k, w in (("Enter", 0.4), ("Enter", 0.5)): tap(k, w)
+            for k, w in (("Enter", 0.6), ("Down", 0.2), ("Up", 0.2), ("Enter", 0.7)): tap(k, w)
             if capture: _try_or(lambda: capture("main-menu-confirm"), None, Exception)
             for k, w in (("Left", 0.25), ("Enter", 0.6)): tap(k, w)
     except (ForegroundLost, NativeQAError, OSError, ValueError) as exc:

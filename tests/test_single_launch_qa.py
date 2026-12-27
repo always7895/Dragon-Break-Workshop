@@ -74,8 +74,7 @@ class MainMenuReturnTests(unittest.TestCase):
             health_check=lambda: False, sleep=clk.sleep, clock=clk.now, timeout_s=5.0)
         self.assertEqual(("PASS", "MAIN_MENU_REACHED", "journal_quit_to_main_menu", 4242, False),
             (res["status"], res["reason"], res["method"], res["pid"], res["relaunched"]))
-        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Enter", "Left", "Enter"], snd.keys)
-        self.assertNotIn("Down", snd.keys[snd.keys.index("Enter"):])
+        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Down", "Up", "Enter", "Left", "Enter"], snd.keys)
         self.assertEqual(1, nat.restored_calls)
         self.assertIn("menus_close", nat.requests)
 
