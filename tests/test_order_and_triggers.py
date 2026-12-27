@@ -1053,6 +1053,105 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         self.assertFalse(cr_out.is_file())
 
+    def test_v1102_screen_candidate_quality_hardening_traps_and_positives(self):
+        """v1102: screen_candidate_quality blocks 5 live 4000->5000 dry-run trap classes while preserving legitimate positives."""
+        import modops_sources as src
+        cat3 = "3 Textures: landscape, architecture, clutter"
+        existing = [
+            {"name": "Vanilla PBR AIO 1.33.1", "enabled": True, "category": cat3},
+            {"name": "Tomato's Whiterun PBR", "enabled": True, "category": cat3},
+            {"name": "NORDIC UI - Interface Overhaul", "enabled": True, "category": "2 UI, HUD, QoL"},
+            {"name": "BFCO - Attack Behavior Framework 3.100.11", "enabled": True, "category": "7 Animation, combat, movement (OAR/BFCO-compatible)"},
+            {"name": "Open Animation Replacer", "enabled": True, "category": "7 Animation, combat, movement (OAR/BFCO-compatible)"},
+            {"name": "Wyrmstooth 1.20.3", "enabled": True, "category": "9 Quests, new lands, dungeons, followers"},
+            {"name": "Unslaad SE", "enabled": True, "category": "9 Quests, new lands, dungeons, followers"},
+            {"name": "Project ja-Kha'jay- Khajiit NPC Diversity Overhaul 4.08.1", "enabled": True, "category": "6 NPC and creature appearance, AI, behaviour"},
+        ]
+        # 1. Visual downgrade traps blocked on 4K or PBR stack, allowed on 1K without PBR
+        for nm in ("The FPS Mod", "Insignificant Object Remover", "Shadow Remover", "No Grass", "Skyrim Ultra Performance Downscale"):
+            with self.subTest(trap="VISUAL_DOWNGRADE", name=nm):
+                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, existing, texture_tier="4K"))
+                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, [], texture_tier="4K", has_pbr_stack=False))
+                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, [], texture_tier="2K", has_pbr_stack=True))
+                self.assertIsNone(src.screen_candidate_quality({"name": nm}, [], texture_tier="1K", has_pbr_stack=False))
+        # NGIO and CPU priority optimizer are NOT visual downgrades
+        for ok_nm in ("No Grass In Objects NG 2.0.3", "Skyrim Priority SE AE - CPU Performance FPS Optimizer", "Vampires Cast No Shadow"):
+            self.assertIsNone(src.screen_candidate_quality({"name": ok_nm}, existing, texture_tier="4K"), ok_nm)
+
+        # 2. Uninstalled major-overhaul retextures/addons omitting "patch" -> ORPHAN_PATCH
+        for nm in (
+            "Legacy of the Dragonborn Cleaned Textures",
+            "LOTD PBR Odds and Ends",
+            "SkyTEST - Better sheep",
+            "The Men of Winter - Salt and Wind",
+            "Project ja-Kha'jay - RDO Addon",
+            "Beyond Skyrim - Bruma Cleaned Textures",
+            "Beyond Skyrim - Bruma PBR",
+            "Bijin Family - Salt and Wind Textures SE",
+            "RS Children - Salt and Wind",
+        ):
+            with self.subTest(trap="ORPHAN_PATCH", name=nm):
+                self.assertEqual("ORPHAN_PATCH", src.screen_candidate_quality({"name": nm}, existing, texture_tier="4K"))
+        # Positive: addons/retextures for INSTALLED overhauls (Wyrmstooth, Unslaad) and Project ja-Kha'jay + RDO when both installed pass
+        for ok_nm in ("Wyrmstooth - PBR", "Unslaad - NPC Overhaul"):
+            self.assertIsNone(src.screen_candidate_quality({"name": ok_nm}, existing, texture_tier="4K"), ok_nm)
+        with_rdo = [*existing, {"name": "Relationship Dialogue Overhaul - RDO SE Final", "enabled": True}]
+        self.assertIsNone(src.screen_candidate_quality({"name": "Project ja-Kha'jay - RDO Addon"}, with_rdo, texture_tier="4K"))
+
+        # 3. Non-PBR landscape/city/architecture overhauls when PBR stack is active -> SHADOWED_BY_PBR
+        for nm in ("Pfuscher's mods - AIO", "Riton Solitude", "Ancient AF Windhelm", "Tomato's Wood 4k", "Custom Solitude Architecture Overhaul 4K"):
+            with self.subTest(trap="SHADOWED_BY_PBR", name=nm):
+                self.assertEqual("SHADOWED_BY_PBR", src.screen_candidate_quality({"name": nm, "category": cat3}, existing, texture_tier="4K"))
+        # Positive: real 4K PBR mods pass
+        for ok_nm in ("Riton's PBR fort dawnguard", "Ancient AF Windhelm Complex Material and PBR", "Tomato's Solitude Remastered - PBR-CPM 4K"):
+            self.assertIsNone(src.screen_candidate_quality({"name": ok_nm, "category": cat3}, existing, texture_tier="4K"), ok_nm)
+
+        # 4. UI/menu replacers conflicting with active Nordic UI -> UI_CONFLICT
+        for nm in ("Dark's Menu Replacers", "Dear Diary", "Dear Diary Dark Mode", "Untarnished UI"):
+            with self.subTest(trap="UI_CONFLICT", name=nm):
+                self.assertEqual("UI_CONFLICT", src.screen_candidate_quality({"name": nm, "category": "2 UI, HUD, QoL"}, existing, texture_tier="4K"))
+                self.assertIsNone(src.screen_candidate_quality({"name": nm, "category": "2 UI, HUD, QoL"}, [], texture_tier="4K"))
+        # Positive: Nordic UI patches and Dear Diary Keywords pass
+        for ok_nm in ("Dear Diary - Nordic UI Patch", "Custom Skills Menu NORDIC UI Patch", "SkyUI Weapons Pack SE_Dear Diary Keywords"):
+            self.assertIsNone(src.screen_candidate_quality({"name": ok_nm, "category": "2 UI, HUD, QoL"}, existing, texture_tier="4K"), ok_nm)
+
+        # 5. MCO/ADXP/SkySA/DMCO-only picked file_name when BFCO is active -> INCOMPATIBLE_ANIMATION
+        for cand in (
+            {"name": "Elden Sword Definitive (MCO | BFCO)", "file_name": "Elden Sword Definitive (MCO - SCAR)"},
+            {"name": "MCO | BFCO ER LightGreatswords Complete", "file_name": "MCO LightGreatswords Complete"},
+            {"name": "Nioh Spear (MCO | BFCO)", "file_name": "ADXP Nioh Spear"},
+            {"name": "For Honor Sword (MCO | BFCO)", "file_name": "For Honor (SkySA)"},
+        ):
+            with self.subTest(trap="INCOMPATIBLE_ANIMATION", file_name=cand["file_name"]):
+                self.assertEqual("INCOMPATIBLE_ANIMATION", src.screen_candidate_quality(cand, existing, texture_tier="4K"))
+        # Positive: real BFCO / OAR picked files pass
+        for cand in (
+            {"name": "Elden Sword Definitive (MCO | BFCO)", "file_name": "Elden Sword Definitive - BFCO Version"},
+            {"name": "BFCO - elden rim moveset collection", "file_name": "BFCO elden rim (MCO Annotations)"},
+            {"name": "Katana Moveset (MCO | BFCO)", "file_name": "Katana Moveset OAR MCO"},
+            {"name": "Elden Sword Definitive (MCO | BFCO)", "file_name": ""},
+        ):
+            self.assertIsNone(src.screen_candidate_quality(cand, existing, texture_tier="4K"), cand)
+
+        # 6. Adversarial counterexamples: single-word head wildcards, standalone mods, flora/props, Audio Music-UI, Footprints No Grass
+        ex_wild = [*existing, {"name": "Skyrim - A Mountainous Experience", "enabled": True}]
+        self.assertEqual("ORPHAN_PATCH", src.screen_candidate_quality({"name": "Botox of Skyrim - Patch Hub - NPC Overhaul"}, ex_wild, texture_tier="4K"))
+        for ok_cand in (
+            {"name": "Rigmor of Bruma"},
+            {"name": "Remove Default Outfit - RDO"},
+            {"name": "Realistic Water Two SE (RWT)"},
+            {"name": "Edmond's SkyTEST - Realistic Animals and Predators - Lite"},
+            {"name": "Better Wine Labels - Vanilla and Legacy of the Dragonborn", "file_name": "Vanilla Version"},
+            {"name": "Wiseman303's Flora Fixes for Bruma and Wyrmstooth SE", "file_name": "Wiseman303's Flora Fixes for Wyrmstooth"},
+            {"name": "EEKs Mountain Flowers SSE", "category": cat3},
+            {"name": "My Road Signs are Beautiful", "category": cat3},
+            {"name": "Glorious Solitude Door Replacer SE", "category": cat3},
+            {"name": "Tomato's Whiterun", "nexus_category": "PBR", "category": cat3},
+            {"name": "Phoenix Legacy - Epic Music-UI Overhaul -", "category": "10 Audio, music, immersion", "nexus_category": "Audio"},
+            {"name": "Footprints - The Soul Cairn", "file_name": "Footprints - The Soul Cairn - No Grass"},
+        ):
+            self.assertIsNone(src.screen_candidate_quality(ok_cand, ex_wild, texture_tier="4K"), ok_cand)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,7 +224,64 @@ _PATCH_TITLE = re.compile(
 _OLD_TEX_AIO = re.compile(
     r"(?i)\b(?:skyrim\s*20[12][0-9x]|skyrim\s*hd(?:[\s_-]+(?:se|2k))?|skyland|noble skyrim|osmodius|"
     r"clevercharff|project clarity|vivid landscapes|tamrielic textures|septentrional landscapes|"
-    r"mystiriousdawn|optimized\s+sse\s+textures|tamriel\s+retextured)\b")
+    r"mystiriousdawn|optimized\s+sse\s+textures|tamriel\s+retextured|pfuscher'?s?\s+mods|"
+    r"riton(?:'?s)?\s+(?:solitude|whiterun|windhelm|riften|markarth|farmhouse|fort|aio|skyrim|architecture|retexture|imperial|nordic|all)|"
+    r"ancient\s+af|stony\s+af|tomato'?s|illustrious\s+whiterun|atlantean\s+landscape|cathedral\s+landscapes|"
+    r"majestic\s+(?:landscapes|mountains)|mrf'?s\s+(?:solitude|riften|markarth|whiterun|windhelm|castle|white))\b")
+_ARCH_TEX_RX = re.compile(
+    r"(?i)\b(?:landscapes?|architecture|whiterun|solitude|windhelm|riften|markarth|"
+    r"farmhouses?|nordic\s+ruins|dwemer\s+ruins|imperial\s+forts?|high\s+hrothgar|"
+    r"castle\s+volkihar|sovngarde|mountains?(?!\s+flowers?\b)|roads?(?!\s+signs?\b)|caves?|mines?|wood)\b")
+_ARCH_PROP_EXCL = re.compile(
+    r"(?i)\b(?:doors?|gates?|bench(?:es)?|braziers?|bridges?|leaves|flowers?|flora|plants?|shrubs?|grass|bookstores?|snazzy)\b")
+_TEX_OVERHAUL_RX = re.compile(
+    r"(?i)(?<![a-z0-9])(?:aio|overhaul|retexture|remake|remastered|512|1k|2k|4k|8k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])")
+_LOW_RES_TEX_RX = re.compile(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])")
+_VISUAL_DOWNGRADE = re.compile(
+    r"(?i)\b(?:the\s+fps\s+mod|fps\s+boost(?:er)?|insignificant\s+object\s+remover|"
+    r"shadow\s+remover|remove\s+(?:all\s+)?shadows?|(?<!cast\s)no\s+shadows?|"
+    r"no\s+grass(?!\s+in\s+objects\b)|potato\s+(?:mode|textures?|skyrim|graphics)|"
+    r"ultra[- ]?performance|(?:performance|lite|low[- ]?res)\s+downscal\w*|"
+    r"texture\s+downscal\w*|downscaled?\s+textures?)\b")
+_VIS_UPGRADE_CTX = re.compile(r"(?i)\b(?:footprints|wearable\s+lanterns?|inverse\s+square\s+lighting)\b")
+_NORDIC_UI_BASE = re.compile(
+    r"(?i)^nordic\s+ui\b(?!.*\b(?:patch|preset|bar|widget|markers?|quickloot|console|wait\s+menu|keyword|tutorial|active\s+effects)\b)")
+_UI_CONFLICT_RX = re.compile(
+    r"(?i)(?:\bdear\s+diary\b(?!.*\bkeywords?\b)|\b(?:untarnished|edge)\s+ui\b|"
+    r"\b(?:main\s+)?menu\s+replacers?\b|(?<![a-z0-9-])(?:skyui|ui)\s+(?:theme|skin|reskin|replacer|overhaul)\b|\binterface\s+overhaul\b)")
+_MCO_TOK = re.compile(r"(?i)(?<![a-z0-9])(?:mco|adxp|skysa|dmco)(?![a-z0-9])")
+_OAR_TOK = re.compile(r"(?i)(?<![a-z0-9])oar(?![a-z0-9])")
+_ED_TAIL = re.compile(
+    r"(?i)(?:[\s._-]+(?:sse|se|ae|le|final|lite|special edition|anniversary edition|official)"
+    r"|\s*\((?:rwt|rw2|rdo|lotd|caco|3dnpc|sse|se|ae)\))+$")
+_OPT_DEP_CLAUSE = re.compile(
+    r"(?i)\((?:compatible\s+with|with\s+[^)]*\bsupport|plus\s+[^)]*\bpatch|for\s+vanilla\s+and\b)[^)]*\)"
+    r"|\b(?:vanilla\s+and\s+|compatible\s+with\s+).*$")
+_OVERHAUL_DEPS = (
+    (re.compile(r"(?i)\b(?:legacy\s+of\s+the\s+dragonborn|lotd)\b"), re.compile(r"(?i)legacy\s+of\s+the\s+dragonborn")),
+    (re.compile(r"(?i)\bskytest\b"), re.compile(r"(?i)(?:edmond'?s\s+)?skytest(?:\s*[-:]?\s*realistic\s+animals(?:\s+and\s+predators)?)?")),
+    (re.compile(r"(?i)\bmen\s+of\s+winter\b"), re.compile(r"(?i)(?:the\s+)?men\s+of\s+winter")),
+    (re.compile(r"(?i)\bproject\s+ja-?kha'?jay\b"), re.compile(r"(?i)project\s+ja-?kha'?jay(?:\s*[-:]\s*khajiit\s+npc\s+diversity\s+overhaul)?")),
+    (re.compile(r"(?i)\b(?:beyond\s+skyrim\s*[-:]?\s*bruma|(?<!rigmor of )bruma)\b"), re.compile(r"(?i)beyond\s+skyrim\s*[-:]?\s*bruma")),
+    (re.compile(r"(?i)\bbijin\b(?!\s+skin\b)"), re.compile(r"(?i)bijin\s+(?:warmaidens|wives|npcs|all\s+in\s+one|aio)(?:\s+20\d\d)?")),
+    (re.compile(r"(?i)\brs\s+children\b"), re.compile(r"(?i)(?:realistic\s+)?rs\s+children(?:\s+overhaul)?")),
+    (re.compile(r"(?i)\b(?:relationship\s+dialogue\s+overhaul|(?<!remove default outfit - )rdo)\b"),
+     re.compile(r"(?i)relationship\s+dialogue\s+overhaul(?:\s*[-:]?\s*rdo)?")),
+    (re.compile(r"(?i)\bwyrmstooth\b"), re.compile(r"(?i)wyrmstooth")),
+    (re.compile(r"(?i)\bunslaad\b"), re.compile(r"(?i)unslaad")),
+    (re.compile(r"(?i)\bfalskaar\b"), re.compile(r"(?i)falskaar")),
+    (re.compile(r"(?i)\bbeyond\s+reach\b"), re.compile(r"(?i)beyond\s+reach")),
+    (re.compile(r"(?i)\bhelgen\s+reborn\b"), re.compile(r"(?i)helgen\s+reborn")),
+    (re.compile(r"(?i)\b(?:interesting\s+npcs|3dnpc)\b"), re.compile(r"(?i)interesting\s+npcs(?:\s+(?:se|sse|ae))?(?:\s*(?:\(?3dnpc\)?|[-:]\s*3dnpc))?")),
+    (re.compile(r"(?i)\b(?:complete\s+alchemy\s+and\s+cooking\s+overhaul|caco)\b"),
+     re.compile(r"(?i)complete\s+alchemy\s+and\s+cooking\s+overhaul(?:\s*\(?caco\)?)?")),
+    (re.compile(r"(?i)\bordinator\b"), re.compile(r"(?i)ordinator(?:\s*[-:]?\s*perks\s+of\s+skyrim)?")),
+    (re.compile(r"(?i)\brequiem\b"), re.compile(r"(?i)requiem(?:\s*[-:]?\s*the\s+roleplaying\s+overhaul)?")),
+    (re.compile(r"(?i)\bwico\b"), re.compile(r"(?i)wico(?:\s*[-:]?\s*windsong\s+immersive\s+(?:character|skyrim)\s+overhaul)?")),
+    (re.compile(r"(?i)\bjk'?s\s+skyrim\b"), re.compile(r"(?i)jk'?s\s+skyrim(?:\s*[-:]?\s*all\s+in\s+one)?")),
+    (re.compile(r"(?i)\b(?:enhanced\s+lights\s+and\s+fx|elfx)\b"), re.compile(r"(?i)(?:enhanced\s+lights\s+and\s+fx|elfx)")),
+    (re.compile(r"(?i)\b(?:realistic\s+water\s+two|rw2)\b"), re.compile(r"(?i)realistic\s+water\s+two(?:\s*\(?rw2\)?)?")),
+)
 _OLD_ANIM_FW = re.compile(
     r"(?i)(?:^|\b)(?:fores new idles|fnis(?:\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|"
     r"dynamic animation replacer|attack\s*-\s*mco|adxp\s*\|\s*mco|modern combat overhaul|"
@@ -302,15 +359,51 @@ def _match_patch_bases(name, existing):
         en = str(e.get("name") or "")
         if not en or en.casefold() == low_nm or _PATCH_TITLE.search(en): continue
         base = _VER.sub("", en).strip()
-        if len(base) >= 5 and base.casefold() in low_nm: out.append(en)
-        elif subj and len(size.subject(base)) >= 2 and size.subject(base) <= subj: out.append(en)
+        if len(base) >= 5 and base.casefold() in low_nm:
+            out.append(en)
+            continue
+        if "-" in base:
+            head = re.split(r"\s*-\s+", base, maxsplit=1)[0].strip()
+            if (" " in head and len(head) >= 8 and head.casefold() in low_nm
+                    and len(size._stems(head) - size._GENERIC) >= 1
+                    and re.search(rf"(?i)(?<![a-z0-9]){re.escape(head)}(?![a-z0-9])", low_nm)):
+                out.append(en)
+                continue
+        if subj and len(size.subject(base)) >= 2 and size.subject(base) <= subj: out.append(en)
     return list(dict.fromkeys(out))
+def _clean_base(name): return _ED_TAIL.sub("", _VER.sub("", str(name or "")).strip()).strip(" -_:")
+def _overhaul_dep_state(nm, existing, fn=""):
+    if not any(mrx.search(nm) for mrx, _ in _OVERHAUL_DEPS): return None
+    stripped = re.sub(r"\s+", " ", _OPT_DEP_CLAUSE.sub(" ", nm)).strip()
+    hits, cn = [], None
+    for mrx, brx in _OVERHAUL_DEPS:
+        m = mrx.search(stripped)
+        if not m or re.match(r"(?i)\s+friendly\b", stripped[m.end():]): continue
+        if fn and re.search(r"(?i)\bvanilla\b", fn) and not mrx.search(fn): continue
+        if cn is None: cn = _clean_base(nm)
+        if brx.fullmatch(cn): continue
+        ok = any(brx.fullmatch(_clean_base(e.get("name"))) for e in existing
+                 if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+        hits.append((mrx, ok))
+    if not hits: return None
+    if fn and any(ok and mrx.search(fn) for mrx, ok in hits):
+        hits = [(mrx, ok) for mrx, ok in hits if ok or mrx.search(fn)]
+    return "MISSING" if any(not ok for _, ok in hits) else "PRESENT"
+def _ui_conflicts_nordic(nm, fn, existing, cat="", nxcat=""):
+    if cat.startswith("10 ") or nxcat == "Audio": return False
+    if not _UI_CONFLICT_RX.search(nm) or re.search(r"(?i)\bnordic[\s-]*ui\b", f"{nm} {fn}"): return False
+    return any(_NORDIC_UI_BASE.search(str(e.get("name") or "")) for e in existing
+               if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
 def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
     nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
     summ = str(cand.get("summary") or cand.get("description") or cand.get("why") or "")
     paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/")
              for p in (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))]
     both = f"{nm} {fn}"
+    if fn and _MCO_TOK.search(fn) and not (_BFCO_RX.search(fn) or _OAR_TOK.search(fn) or _NEG_FNIS.search(fn)):
+        if any(_BFCO_RX.search(str(e.get("name") or "")) for e in existing
+               if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")):
+            return True
     if _BFCO_RX.search(both) or any(_BFCO_RX.search(p) for p in paths): return False
     if any(_OLD_ANIM_PATH.search(p) for p in paths): return True
     if _OLD_ANIM_FW.search(nm) and not _NEG_FNIS.search(nm): return True
@@ -359,19 +452,31 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
         txt = f"{nm} {fn} {cand.get('file_version') or ''} {summ}"
         if _bad_rt(txt, fn) or (_PRE17_DLL.search(txt) and not _OK17_DLL.search(txt)): return "INCOMPATIBLE_DLL_RUNTIME"
     if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
+    if _overhaul_dep_state(nm, existing, fn) == "MISSING": return "ORPHAN_PATCH"
     if _PATCH_TITLE.search(nm) and not cand.get("patch_for") and not _match_patch_bases(nm, existing): return "ORPHAN_PATCH"
     pbr_on = has_pbr_stack if has_pbr_stack is not None else any(
-        _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing if isinstance(e, dict) and e.get("enabled", True))
+        _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing
+        if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+    if (texture_tier == "4K" or pbr_on) and _VISUAL_DOWNGRADE.search(f"{nm} {fn}") and not _VIS_UPGRADE_CTX.search(nm):
+        return "VISUAL_DOWNGRADE"
+    if _ui_conflicts_nordic(nm, fn, existing, cat, nxcat): return "UI_CONFLICT"
     is_tex = (cat == "3 Textures: landscape, architecture, clutter"
               or (nxcat in _TEX_NX_CATS and not cat.startswith(("6 ", "7 ", "8 ", "9 ", "10 ", "11 "))))
-    if pbr_on and not _PBR_RX.search(f"{nm} {fn} {summ}"):
+    if pbr_on and not _PBR_RX.search(f"{nm} {fn} {nxcat} {summ}"):
         if _OLD_TEX_AIO.search(nm): return "SHADOWED_BY_PBR"
-        if is_tex and re.search(r"(?i)(?<![a-z0-9])(?:512|1k|2k|1024|2048|low[-_ ]?res|downscale)(?![a-z0-9])", f"{nm} {fn}"):
-            ns = size.subject(nm)
-            if any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")
-                   and (size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])))
-                   for e in existing if isinstance(e, dict) and e.get("enabled", True)):
-                return "SHADOWED_BY_PBR"
+        if is_tex:
+            low_hit = bool(_LOW_RES_TEX_RX.search(f"{nm} {fn}"))
+            arch_hit = bool(_ARCH_TEX_RX.search(nm) and _TEX_OVERHAUL_RX.search(f"{nm} {fn}") and not _ARCH_PROP_EXCL.search(nm))
+            if arch_hit and has_pbr_stack is True: return "SHADOWED_BY_PBR"
+            if low_hit or arch_hit:
+                ns = size.subject(nm)
+                pbr_rows = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
+                            and _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")]
+                if low_hit and any(size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
+                    return "SHADOWED_BY_PBR"
+                if arch_hit and any(_BASE_AIO_RX.search(str(e.get("name") or "")) or size.same_subject(e["name"], nm, summ)
+                                    or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
+                    return "SHADOWED_BY_PBR"
     return None
 def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, cfg=None):
     """High-signal curation priority: boosts 1.7.104, True PBR/4K, ESL/SPID/OAR/BFCO, and thin/missing subcategories."""

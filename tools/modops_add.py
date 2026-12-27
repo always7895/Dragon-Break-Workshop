@@ -612,6 +612,10 @@ _ADD_MSG = {
                      "this is an orphan patch add-on whose base mod is not in your list and is rejected"),
     "old_dll_rt": ("它的 SKSE 程式檔僅支援舊版 1.5/1.6 執行檔，無法在 1.7.104 執行，已拒絕加入",
                    "its SKSE DLL supports only legacy 1.5/1.6 runtimes and cannot run on 1.7.104"),
+    "visual_downgrade": ("這是低畫質／FPS 降質模組，與清單的 4K／True PBR 畫質標準衝突，已拒絕加入",
+                         "this potato/FPS visual downgrade conflicts with the 4K/True PBR visual tier and is rejected"),
+    "ui_conflict": ("此介面主題／選單替換模組與清單啟用的 Nordic UI 衝突，已拒絕加入",
+                    "this UI/menu replacer conflicts with active Nordic UI and is rejected"),
     "replace_cascade": ("同時會停用並清理 {} 個僅依賴它的孤兒補丁／翻譯：「{}」。",
                         "Also disabling and reclaiming {} orphaned patch(es)/translation(s): \"{}\"."),
 }
@@ -781,7 +785,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     if qcode and qcode != "ORPHAN_PATCH":
         plan["reason_code"] = qcode
         qmap = {"MODDERS_RESOURCE": "modders_res", "FILLER_NOISE": "filler", "INCOMPATIBLE_DLL_RUNTIME": "old_dll_rt",
-                "INCOMPATIBLE_ANIMATION": "old_anim", "SHADOWED_BY_PBR": "pbr_legacy"}
+                "INCOMPATIBLE_ANIMATION": "old_anim", "SHADOWED_BY_PBR": "pbr_legacy",
+                "VISUAL_DOWNGRADE": "visual_downgrade", "UI_CONFLICT": "ui_conflict"}
         raise Verdict("no", SAY["tool"] if qcode == "NON_MOD" else _amsg(qmap[qcode]))
     if files and not any("/" in f or f.endswith(CONTENT_EXTENSIONS) for f in files): raise Verdict("no", next(r[2 + SAY["en"]] for r in JUDGE["excluded"] if r[0] == "ENB_ONLY") if re.search(r"(?i)\benb\b|reshade", name) else SAY["tool"])
     added = [d for d in screened_rows([row]) if d.get("entry") and d is not row]
