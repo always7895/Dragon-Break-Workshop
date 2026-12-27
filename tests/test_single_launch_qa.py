@@ -66,7 +66,7 @@ class MainMenuReturnTests(unittest.TestCase):
         nat = FakeNative([
             {"ok": True, "ready": True, "restored": False, "open_menus": [], "cell_form_id": 0x1A27F},
             {"ok": True, "ready": True, "journal_menu_open": True, "open_menus": ["Journal Menu"]},
-            {"ok": True, "ready": True, "open_menus": []},
+            {"ok": True, "ready": True, "open_menus": ["Journal Menu", "MessageBoxMenu"]},
             {"ok": False, "ready": False, "main_menu_open": True, "open_menus": ["Main Menu"], "cell_form_id": 0},
         ])
         snd = FakeSender()
@@ -74,7 +74,7 @@ class MainMenuReturnTests(unittest.TestCase):
             health_check=lambda: False, sleep=clk.sleep, clock=clk.now, timeout_s=5.0)
         self.assertEqual(("PASS", "MAIN_MENU_REACHED", "journal_quit_to_main_menu", 4242, False),
             (res["status"], res["reason"], res["method"], res["pid"], res["relaunched"]))
-        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Enter", "Enter"], snd.keys)
+        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Enter", "Left", "Enter"], snd.keys)
         self.assertNotIn("Down", snd.keys[snd.keys.index("Enter"):])
         self.assertEqual(1, nat.restored_calls)
         self.assertIn("menus_close", nat.requests)
