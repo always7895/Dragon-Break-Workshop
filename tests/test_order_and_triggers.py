@@ -1023,6 +1023,20 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         cs_row = next(f for f in t2["files"] if f["path"] == str(cs_p))
         self.assertFalse(cs_row["changed"])
 
+        # 5. W36.23: PreSSEDisplayTweaks.dll's +3-byte UTF-8 BOM rewrite must not bust rules.inputs() or fastpath.install_digests(),
+        # while a real INI value edit must still invalidate both.
+        import modops_fastpath as fp
+        sdt = put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks.ini", b"[Render]\nFramerateLimit=235\n")
+        sdt_c = put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks_Custom.ini", b"[HAVOK]\nEnabled=true\n")
+        in1_loot, in1_fp = rules.inputs(self.ctx, "loot"), fp.install_digests(self.ctx)
+        sdt.write_bytes(b"\xef\xbb\xbf[Render]\nFramerateLimit=235\n")
+        sdt_c.write_bytes(b"\xef\xbb\xbf[HAVOK]\nEnabled=true\n")
+        self.assertEqual(in1_loot, rules.inputs(self.ctx, "loot"))
+        self.assertEqual(in1_fp, fp.install_digests(self.ctx))
+        sdt.write_bytes(b"\xef\xbb\xbf[Render]\nFramerateLimit=120\n")
+        self.assertNotEqual(in1_loot, rules.inputs(self.ctx, "loot"))
+        self.assertNotEqual(in1_fp, fp.install_digests(self.ctx))
+
 
 if __name__ == "__main__":
     unittest.main()

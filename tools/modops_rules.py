@@ -241,6 +241,8 @@ def inputs(ctx, tool, trees=None, **facts):
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
         for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
             rows[name] = sha256_bytes(b"\n".join(l for l in Path(found[name][0]).read_bytes().splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
+        for name in (n for n in read if n in ("skse/plugins/ssedisplaytweaks.ini", "skse/plugins/ssedisplaytweaks_custom.ini")):
+            rows[name] = sha256_bytes(Path(found[name][0]).read_bytes().removeprefix(b"\xef\xbb\xbf"))
     for key, folder in (("root", getattr(ctx, "game", None)), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := rule.get(key)): continue
         for p in [*(sorted(folder.iterdir()) if (folder := Path(folder)).is_dir() else ()), *[Path(ctx.mo2) / "ModOrganizer.ini"] * (key == "profile")]:
