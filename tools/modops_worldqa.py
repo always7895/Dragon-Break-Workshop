@@ -3961,7 +3961,10 @@ def return_to_main_menu(sender, native, *, pid, process_alive, health_check, cap
                     req("tour menu Journal Menu")
                     steps.append("tour:Journal Menu")
                     sleep(0.6)
-            for k, w in (("Up", 0.3), ("Enter", 0.4), ("Enter", 0.4), ("Enter", 0.5)): tap(k, w)
+            for _ in range(10): tap("Down", 0.08)
+            for k, w in (("Enter", 0.5), ("Enter", 0.5), ("Enter", 0.6)): tap(k, w)
+            if native and "MessageBoxMenu" in ((req("state") or {}).get("open_menus") or ()):
+                for k, w in (("Left", 0.2), ("Enter", 0.5)): tap(k, w)
     except (ForegroundLost, NativeQAError, OSError, ValueError) as exc:
         return out("UNVERIFIED", "MENU_RETURN_INPUT_ERROR", error=_err(exc))
     deadline = clock() + max(0.5, float(timeout_s))

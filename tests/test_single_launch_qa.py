@@ -61,7 +61,7 @@ class MainMenuReturnTests(unittest.TestCase):
         self.assertEqual(("PASS", "ALREADY_AT_MAIN_MENU", "already", 4242, False),
             (res["status"], res["reason"], res["method"], res["pid"], res["relaunched"]))
 
-    def test_journal_quit_to_main_menu_in_process_never_presses_down(self):
+    def test_journal_quit_to_main_menu_in_process_clamps_to_quit_and_never_downs_after_enter(self):
         clk = FakeClock()
         nat = FakeNative([
             {"ok": True, "ready": True, "restored": False, "open_menus": [], "cell_form_id": 0x1A27F},
@@ -74,8 +74,8 @@ class MainMenuReturnTests(unittest.TestCase):
             health_check=lambda: False, sleep=clk.sleep, clock=clk.now, timeout_s=5.0)
         self.assertEqual(("PASS", "MAIN_MENU_REACHED", "journal_quit_to_main_menu", 4242, False),
             (res["status"], res["reason"], res["method"], res["pid"], res["relaunched"]))
-        self.assertEqual(["Escape", "Up", "Enter", "Enter", "Enter"], snd.keys)
-        self.assertNotIn("Down", snd.keys)
+        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Enter", "Enter"], snd.keys)
+        self.assertNotIn("Down", snd.keys[snd.keys.index("Enter"):])
         self.assertEqual(1, nat.restored_calls)
         self.assertIn("menus_close", nat.requests)
 
