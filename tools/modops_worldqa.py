@@ -4002,6 +4002,7 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
     ev = {"status": "UNVERIFIED", "single_launch": True, "pid": pid, "relaunches": 0, "steps": [], "main_menu_transitions": []}
     ng._unlink_save_pair(saves, slot)
     before = ng.snapshot_saves(saves)
+    auto_bak = {n: ((saves / n).read_bytes(), (saves / n).stat()) for n in before if n.lower().startswith("autosave")}
     def alive_ok():
         _must(process_alive(), "PROCESS_EXITED_IN_NEW_GAME", RuntimeError)
         _must(not health_check(), "HEALTH_FAILED_IN_NEW_GAME", RuntimeError)
@@ -4050,9 +4051,14 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
                 ev["reason"] = "NEW_GAME_SINGLE_LAUNCH_PASS" if ev["status"] == "PASS" else "NEW_GAME_RELOAD_" + ev["status"]
     except Exception as exc: ev.update(status="FAIL", reason="NEW_GAME_STAGE_ERROR", error=_err(exc))
     after = ng.snapshot_saves(saves)
-    untouched, created = ng.owner_saves_untouched(before, after, slot), ng.new_cycle_saves(before, after, slot)
-    ev.update(owner_saves_untouched=untouched, cycle_saves=created)
+    created = ng.new_cycle_saves(before, after, slot)
     for name in (*created, slot + ".ess"): ng._unlink_save_pair(saves, name.rsplit(".", 1)[0])
+    for n, (blob, st) in auto_bak.items():
+        if not (p := saves / n).is_file() or (p.stat().st_size, p.stat().st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+            p.write_bytes(blob)
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    untouched = ng.owner_saves_untouched(before, ng.snapshot_saves(saves), slot)
+    ev.update(owner_saves_untouched=untouched, cycle_saves=created)
     if not untouched: ev.update(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if ev["status"] == "PASS" else {}))
     return ev
 def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=None):

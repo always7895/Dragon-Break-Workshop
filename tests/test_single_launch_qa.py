@@ -151,7 +151,11 @@ class NewGameInProcessStageTests(unittest.TestCase):
                 self._mk_save(Path(saves_dir), slot)
                 return {"status": "PASS", "reason": "LANDED", "location": "Riverwood"}
 
+            old_auto = saves / "Autosave2_old.ess"
+            old_auto.write_bytes(b"TESV_OLD_AUTO")
+
             def fake_auto(_s, _pid, saves_dir, **_kw):
+                old_auto.unlink(missing_ok=True)
                 self._mk_save(Path(saves_dir), "Autosave1_0001")
                 return {"status": "PASS", "reason": "COSAVE_OK", "save": "Autosave1_0001"}
 
@@ -168,7 +172,7 @@ class NewGameInProcessStageTests(unittest.TestCase):
             self.assertEqual(2, land_n[0])
             # Event-driven polling avoided 65s + 30s + 45s = 140s of blind sleeps
             self.assertLess(sum(clk.slept), 25.0)
-            self.assertTrue(owner.is_file())
+            self.assertTrue(owner.is_file() and old_auto.is_file() and old_auto.read_bytes() == b"TESV_OLD_AUTO")
             self.assertFalse((saves / (ng.SAVE_SLOT + ".ess")).exists())
 
     def test_new_game_stage_fails_closed_when_reload_menu_return_fails(self):
