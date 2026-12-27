@@ -690,6 +690,25 @@ def _gpu_guard(config, *keys):  # repeated right before each launch or POST: a l
     keys += _PI_NAMES if set(keys) & set(_PI_NAMES) else ()
     if not any(_gpu_safe(k, config) for k in keys) and skyrim_live(): raise ModelGuardError("UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED")
 def _is_pi(*names): return any(not isinstance(n, tuple) and Path(n).stem.casefold() == "pi" for n in names)
+_PI_COMPAT_KEYS = frozenset({
+    "supportsStore", "supportsDeveloperRole", "supportsReasoningEffort", "supportsUsageInStreaming",
+    "supportsFinishReason", "maxTokensField", "requiresToolResultName", "requiresAssistantAfterToolResult",
+    "requiresNonNullAssistantContent", "requiresThinkingAsText", "requiresReasoningContentOnAssistantMessages",
+    "thinkingFormat", "supportsStrictMode", "supportsOpenAIGrammarTools", "supportsMidConvoSystemMessages",
+    "sendSessionAffinityHeaders", "sessionAffinityFormat", "promptCacheKeyMode", "supportsLongCacheRetention",
+})
+def _pi_clean_model(pid, m):
+    if not _SAFE_SELECTOR.fullmatch(f"{pid}/{m['id']}"): return None
+    row = {"id": str(m["id"]), "name": str(m.get("name") or m["id"]), "reasoning": m.get("reasoning") is True,
+           "input": ["text", "image"][:1 + ("image" in m.get("input", ()))],
+           **{k: m[k] for k in ("contextWindow", "maxTokens") if type(m.get(k)) is int}}
+    if isinstance(c := m.get("compat"), dict):
+        safe_c = {k: v for k, v in c.items() if k in _PI_COMPAT_KEYS and (type(v) is bool or (isinstance(v, str) and _SAFE_SELECTOR.fullmatch(v)))}
+        if safe_c: row["compat"] = safe_c
+    if isinstance(tmap := m.get("thinkingLevelMap"), dict):
+        safe_t = {k: v for k, v in tmap.items() if k in REASONING and (v is None or (isinstance(v, str) and _SAFE_SELECTOR.fullmatch(v)))}
+        if safe_t: row["thinkingLevelMap"] = safe_t
+    return row
 def _pi_providers():
     """Loopback providers of pi's models.json, whitelisted fields only: no key, header or !command survives."""
     path, out, provs = Path.home() / ".pi/agent/models.json", {}, {}
@@ -697,10 +716,7 @@ def _pi_providers():
         if path.stat().st_size <= 65536 and _no_link_chain(path): provs = dict(read_json(path)["providers"])
     for pid, p in provs.items():
         with contextlib.suppress(Exception):  # a malformed or remote provider drops only itself
-            rows = [{"id": str(m["id"]), "name": str(m.get("name") or m["id"]), "reasoning": m.get("reasoning") is True,
-                "input": ["text", "image"][:1 + ("image" in m.get("input", ()))],
-                **{k: m[k] for k in ("contextWindow", "maxTokens") if type(m.get(k)) is int}}
-                for m in p["models"] if _SAFE_SELECTOR.fullmatch(f"{pid}/{m['id']}")]
+            rows = [r for m in p["models"] if (r := _pi_clean_model(pid, m))]
             if rows and p["api"] == "openai-completions":
                 out[pid] = {"baseUrl": local_url(p["baseUrl"]), "api": p["api"], "apiKey": "local", "models": rows}
     return out
@@ -782,7 +798,13 @@ def _harness_row(name, config, *, raw, local_ids, ask, light, profile_dir, up):
         if any(m["status"] == "AVAILABLE" for m in row["models"]): return row
         return off("UNAVAILABLE", "INSTALLED_NOT_PROBED" if light else "NO_MODELS_IN_ISOLATED_PROFILE" if not row["models"] else "NO_SAFE_ISOLATED_MODELS" if _omp_has_oauth_login() else "ISOLATED_NO_AUTH")
     if spec.get("local"):
-        if name == "pi": local_ids = [f"{p}/{m['id']}" for p, v in _pi_providers().items() if light or up(_port(v["baseUrl"])) for m in v["models"]] + local_ids
+        if name == "pi":
+            provs, live_by_port = _pi_providers(), {_port(u): set(ms) for u, ms in _LIVE_ENGINES.values() if ms}
+            pi_ids = [f"{p}/{m['id']}" for p, v in provs.items() if light or up(_port(v["baseUrl"])) for m in v["models"]]
+            if not light and live_by_port:
+                served = [i for i in pi_ids if i.partition("/")[2] in live_by_port.get(_port(provs.get(i.partition("/")[0], {}).get("baseUrl", "")), ())]
+                pi_ids = served + [i for i in pi_ids if i not in served]
+            local_ids = pi_ids + local_ids
         try:
             if local_ids: _gpu_guard(config, row["name"], local_ids[0])
             row["models"], why = local_ids, "LOCAL_PORT_CLOSED"
@@ -869,10 +891,19 @@ def _job_order(config, rows=()):
             by = {b: [m["id"] for m in r["models"] if m["status"] == "AVAILABLE" and m["billing"] == b] for b in _RANK}
             more += [(_RANK[b], {"backend": r["name"], "model": ids[0] if b == "local" else _best(ids)}) for b, ids in by.items() if ids]
         else: more.append((_RANK[r["billing"]], {"backend": r["name"], **({"model": r["models"][0]} if r["models"] else {})}))
-    out = {}
+    out, vis_more, by_name = {}, [], {r.get("name"): r for r in rows}
+    pi_img = set(_pi_models("image")) if any(n in by_name for n in _PI_NAMES) else set()
+    for rank, item in more:
+        r = by_name.get(item["backend"]) or {}
+        if not r.get("supports_vision"): continue
+        if item["backend"] in _PI_NAMES:
+            img_m = next((m for m in r.get("models", ()) if isinstance(m, str) and m in pi_img), None)
+            if not img_m: continue
+            vis_more.append((rank, {**item, "model": img_m}))
+        else: vis_more.append((rank, item))
     for job in MODEL_JOBS:
         if isinstance(own.get(job), list): rows_ = [(0, i) for i in own[job]]
-        else: rows_ = [(_RANK["paid"] if billing.get(i if isinstance(i, str) else i["backend"]) == "paid" else 0, i) for i in DEFAULT_ORDERS[job]] + (more if job != "vision" else [])
+        else: rows_ = [(_RANK["paid"] if billing.get(i if isinstance(i, str) else i["backend"]) == "paid" else 0, i) for i in DEFAULT_ORDERS[job]] + (vis_more if job == "vision" else more)
         order = [{"backend": i} if isinstance(i, str) else {k: i[k] for k in ("backend", "model", "thinking") if k in i} for _, i in sorted(rows_, key=lambda x: x[0]) if isinstance(i, str) or isinstance(i, dict) and isinstance(i.get("backend"), str)]
         out[job] = sorted(order, key=lambda i: (i["backend"] == "none", i["backend"] != config.get("first")))
     return out
@@ -963,6 +994,11 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                     subs = {"{prompt_file}": str(ppath), "{model}": model or "", "{id}": mid, "{root}": base.removesuffix("/v1"), "{folder}": workdir, "{providers}": json.dumps(made), "{prompt}": ptext}
                     fill = lambda text: re.sub(r"\{(?:prompt_file|model|id|root|folder|providers|prompt)\}", lambda m: subs[m[0]], text)
                     args, env = [fill(a) for a in (raw if model else _drop_empty_model(raw))], {k: fill(v) for k, v in (spec.get("env") or {}).items()} or None
+                    if target == "harness:pi" and thinking:
+                        if thinking not in REASONING: raise ValueError("unsupported Pi thinking level")
+                        drop = {i + k for i, a in enumerate(args) if a == "--thinking" for k in (0, 1)}
+                        args = [a for i, a in enumerate(args) if i not in drop and not a.startswith("--thinking=")]
+                        args[1:1] = ["--thinking", thinking]
                     input_text, timeout = (ptext if spec.get("stdin") == "prompt" else ""), min(timeout, float(spec.get("timeout", timeout)))
                 elif target == "agy":
                     args = ["agy", "--output-format", "json", "--settings", _AGY_READONLY_SETTINGS, "--sandbox", "--disable-slash-commands", "--print-timeout", f"{int(timeout)}s"] + (["--model", model] if model else []) + ["--print=" + ptext]
@@ -1063,21 +1099,33 @@ def _launch_argv(target, port, env, roots):
     if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1": return {"ok": False, "reason": "AUTO_START_DISABLED"}
     script = next((x["script"] for x in discover_launchers(env=env, roots=roots) if x["id"] == target and "script" in x), None)
     return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"} if script is None else ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
-def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, port_probe=None, http_get=None, spawner=None, timeout=45.0, sleep=time.sleep):
+def _spawn_detached(argv):
+    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    for f in (flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags):  # outlive the parent's job; a job may forbid it
+        with contextlib.suppress(OSError): return subprocess.Popen(argv, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=f)
+    return None
+def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, port_probe=None, http_get=None, spawner=None, timeout=45.0, sleep=time.sleep, warmup=False, http_post=None):
     if (spec := next((x for x in _LAUNCHERS.values() if x["id"] == target and x.get("role") == "executor"), None)) is None: return {"ok": False, "reason": "UNKNOWN_EXECUTOR"}
     def ready(started):
         up = (port_probe or _port_open)(spec["port"]) and probe_local_models(spec["url"], spec["protocol"], http_get=http_get)
-        return {"ok": True, "id": target, "url": spec["url"], "model": spec["model"], "started": started} if up else None
-    if (r := ready(False)): return r
-    if isinstance(argv := _launch_argv(target, spec["port"], env, launcher_roots), dict): return argv
-    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    def spawn(a):
-        for f in (flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags):  # outlive the parent's job; a job may forbid it
-            with contextlib.suppress(OSError): return subprocess.Popen(a, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=f)
-    with contextlib.suppress(Exception): (spawner or spawn)(argv)
+        if not up: return None
+        return {"ok": True, "id": target, "url": spec["url"], "model": spec["model"], "started": started}, up
+    def finish(pair, deadline):
+        res, served = pair
+        if warmup and res and spec.get("protocol") == "openai" and not skyrim_live():
+            left, mid = max(5.0, deadline - time.monotonic()), (served[0] if isinstance(served, list) and served else spec["model"])
+            payload = {"model": mid, "stream": False, "max_tokens": 1, "messages": [{"role": "user", "content": "ok"}]}
+            with contextlib.suppress(Exception):
+                resp = (http_post or _http_json)(spec["url"] + "/chat/completions", payload=payload, timeout=left)
+                if isinstance(resp, dict) and "error" not in resp and "choices" in resp: res["warmed"] = True
+        return res
     deadline = time.monotonic() + float(timeout)
+    if (r := ready(False)): return finish(r, deadline)
+    if isinstance(argv := _launch_argv(target, spec["port"], env, launcher_roots), dict): return argv
+    if not spec.get("cpu_only") and skyrim_live(): return {"ok": False, "reason": "GPU_RESERVED_SKYRIM_LIVE"}
+    with contextlib.suppress(Exception): (spawner or _spawn_detached)(argv)
     while not (r := ready(True)) and time.monotonic() < deadline: sleep(0.5)
-    return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
+    return finish(r, deadline) if r else {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
 def _entry_list(block, key, id_key):
     raw = block.get(key)
     if isinstance(raw, dict): return [{id_key: k, **v} for k, v in raw.items() if isinstance(v, dict)]

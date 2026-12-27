@@ -102,9 +102,14 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             stdin = prompt if harness_config.get("stdin") == "prompt" else ""
         else: return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
         if not executable: return {"ok": False, "status": "UNAVAILABLE", "error": "NO_DIRECT_SAFE_EXECUTABLE"}
-        args = models._open_args(args, config)
+        args, pi_text_mode = models._open_args(args, config), False
         if backend == "pi" or (backend.startswith("harness:") and models._is_pi(exe_name, executable)):
             if model_name not in models._pi_models("image"): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
+            for i in range(len(args)):  # --mode json echoes base64 images on stdout and trips MAX_OUTPUT
+                if args[i] == "--mode" and i + 1 < len(args) and args[i + 1] == "json":
+                    args[i + 1], pi_text_mode = "text", True
+                elif args[i] == "--mode=json":
+                    args[i], pi_text_mode = "--mode=text", True
             args.append("@" + str(copied))
             models._pi_isolate(args, directory, config, backend, model_name)
         args[0:1] = list(executable) if isinstance(executable, tuple) else [executable]
@@ -132,6 +137,13 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             except ValueError:
                 doc = json.loads(result["stdout"].decode("utf-8-sig", errors="strict"))
                 return {"ok": True, "answer": _extract_json((doc.get("response") or doc.get("result") or "") if isinstance(doc, dict) else "")}
+        if pi_text_mode:
+            raw_s = result["stdout"].decode("utf-8-sig", errors="strict").strip()
+            if '"type"' in raw_s and '"message"' in raw_s:
+                return {"ok": True, "answer": models._parse_answer(result["stdout"], backend, mode="pi-json")}
+            ans = models._lenient_json(raw_s)
+            if not isinstance(ans, dict) or ans.get("type") == "error": raise ValueError("pi vision text error")
+            return {"ok": True, "answer": ans}
         return {"ok": True, "answer": models._parse_answer(result["stdout"], backend, mode="pi-json" if (harness_config or {}).get("output") == "pi-json" else "json")}
 _REAL_LLM_RESULT = _llm_result
 def _extract_json(text):

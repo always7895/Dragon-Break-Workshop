@@ -746,5 +746,165 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
         self.assertNotIn("FullNPCOverhaul", edges.get("BaseQuest", ()))
 
 
+class V1104VramAndLocalAiMatrix(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(prefix="dbw-v1104-")
+        self.addCleanup(td.cleanup)
+        self.base = Path(td.name)
+
+    def test_pn4a_cross_engine_dynamic_vram_handoff_and_telemetry(self):
+        import modops_hostlock as hl, modops_models as mm
+        lock = self.base / "hl" / "host.lock"
+        fake_llama = put(self.base / "bin" / "llama-server.exe", b"MZ")
+        listing = (
+            '"basalt.exe","101","Console","1","10 K"\n'
+            '"llama-server.exe","202","Console","1","10 K"\n'
+            '"llama-server.exe","303","Console","1","10 K"\n'
+            '"llama-server.exe","404","Console","1","10 K"\n'
+        )
+        cim_out = (
+            f'101 D:\\LLM\\basalt.exe serve --port 8001\n'
+            f'202 "{fake_llama}" --model="D:\\My Models\\m.gguf" -ngl 99 --port=8080\n'
+            f'303 llama-server.exe -m nemotron-decision.gguf -ngl=0 --port 9931\n'
+            f'404 "{fake_llama}" -m nemotron-decision-bf16.gguf -ngl 99 --port 8081\n'
+        )
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
+             mock.patch.object(hl.os, "name", "nt"), \
+             mock.patch.object(hl, "_tasklist_csv", return_value=listing), \
+             mock.patch.object(hl, "run_hidden", return_value=mock.Mock(stdout=cim_out)), \
+             mock.patch.object(hl, "terminate_tree") as term, \
+             mock.patch.object(hl, "query_dxgi_vram_usage", return_value=(512 << 20, 32768 << 20)):
+            stopped = hl.stop_llm_servers()
+            marker = json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
+        # PID 303 (-ngl=0) spared; PID 404 (nemotron WITH -ngl 99 GPU!) killed alongside 101 & 202
+        self.assertEqual([101, 202, 404], stopped)
+        self.assertEqual([101, 202, 404], [c.args[0] for c in term.call_args_list])
+        ports = {(e["id"], e.get("port")) for e in marker["engines"]}
+        self.assertEqual({("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}, ports)
+        # Negative security: batch/shell injection, .bat, UNC, arbitrary exe all rejected
+        for bad_cmd, stem in (
+            ("cmd.exe /c basalt.exe", "cmd"),
+            ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
+            ("llama-server.exe --port 8080 > out.txt", "llama-server"),
+            ("llama-server.exe --port %PORT%", "llama-server"),
+            ("vllm.bat --port 8000", "vllm"),
+            ("llama-server.exe --type=renderer --port 8080", "llama-server"),
+        ):
+            self.assertIsNone(hl._parse_safe_cmdline(bad_cmd, stem), bad_cmd)
+        fake_py = put(self.base / "bin" / "python.exe", b"MZ")
+        with mock.patch.object(hl, "skyrim_live", return_value=False):
+            for bad_eng in (
+                {"id": "python", "kind": "cmdline", "argv": [str(fake_py), "-c", "pass"]},
+                {"id": "llama-server", "kind": "cmdline", "argv": [r"\\attacker\share\llama-server.exe"]},
+                {"id": "llama-server", "kind": "cmdline", "argv": [str(fake_llama), "&", "calc.exe"]},
+            ):
+                self.assertEqual("UNSAFE_ENGINE_EXE", hl._resume_cmdline_engine(bad_eng)["reason"], bad_eng)
+        # guard_game_launch records YIELD_TO_GAME telemetry
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
+             mock.patch.object(hl, "stop_llm_servers", return_value=[101, 202, 404]), \
+             mock.patch.object(hl, "launch_floor", return_value=(16 << 30, 12000)), \
+             mock.patch.object(hl, "free_ram_bytes", return_value=64 << 30), \
+             mock.patch.object(hl, "free_vram_mib", return_value=30000):
+            hl.guard_game_launch()
+        # Negative: resume refused while Skyrim is live
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.object(hl, "skyrim_live", return_value=True):
+            self.assertEqual("RESUME_GATED", hl.resume_llm_servers(env={})["reason"])
+        # Positive: after Skyrim closes, resumes basalt + both llama-servers (HTTP 200 ready) and logs telemetry
+        spawned, open_ports = [], set()
+        def fake_spawn(argv):
+            spawned.append(argv)
+            if (p := hl._extract_port(argv)): open_ports.add(p)
+            return mock.Mock(pid=9999)
+        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), \
+             mock.patch.object(hl, "skyrim_live", return_value=False), \
+             mock.patch.object(hl, "_tasklist_csv", return_value=""), \
+             mock.patch.object(mm, "ensure_executor_server", return_value={"ok": True, "id": "basalt", "started": True}) as ens, \
+             mock.patch.object(mm, "_spawn_detached", side_effect=fake_spawn), \
+             mock.patch.object(mm, "_port_open", side_effect=lambda p: p in open_ports), \
+             mock.patch.object(mm, "probe_local_models", return_value=["m1"]), \
+             mock.patch.object(hl.time, "sleep"):
+            res = hl.resume_llm_servers(env={}, timeout=10)
+            marker_gone = not hl.basalt_resume_path().exists()
+            events = json.loads(hl.vram_handoff_log_path().read_text(encoding="utf-8"))["events"]
+        self.assertTrue(res["ok"])
+        ens.assert_called_once()
+        self.assertEqual(2, len(spawned))
+        self.assertTrue(marker_gone)
+        self.assertEqual(["YIELD_TO_GAME", "RESUME_AFTER_GAME"], [e["event"] for e in events])
+        self.assertEqual(30000 - 512, events[0]["reclaimed_vram_mib"])
+
+    def test_pn4b_pi_offline_all_jobs_vision_mode_text_and_warmup(self):
+        import modops_models as mm, modops_vision as mv
+        home = self.base / "pihome"
+        agent = home / ".pi" / "agent"
+        put(agent / "models.json", json.dumps({"providers": {"local-basalt": {
+            "baseUrl": "http://127.0.0.1:8001/v1", "api": "openai-completions", "apiKey": "!steal",
+            "models": [
+                {"id": "text-only-70b", "input": ["text"], "reasoning": True},
+                {"id": "mistral-5-nano-uncensored", "input": ["text", "image"], "reasoning": True,
+                 "compat": {"supportsReasoningEffort": True, "thinkingFormat": "openai", "evil": "!cmd"},
+                 "thinkingLevelMap": {"low": "low", "off": None, "bad": "!x"}},
+            ],
+        }}}))
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
+            provs = mm._pi_providers()
+            m1 = provs["local-basalt"]["models"][1]
+            self.assertEqual({"supportsReasoningEffort": True, "thinkingFormat": "openai"}, m1["compat"])
+            self.assertEqual({"low": "low", "off": None}, m1["thinkingLevelMap"])
+            # _job_order()["vision"] picks image-capable model, skipping text-only-70b
+            pi_row = {"name": "pi", "status": "AVAILABLE", "billing": "local", "supports_vision": True,
+                      "models": ["local-basalt/text-only-70b", "local-basalt/mistral-5-nano-uncensored"]}
+            vis_entries = mm._job_order({}, [pi_row])["vision"]
+            pi_vis = next(x for x in vis_entries if x["backend"] == "pi")
+            self.assertEqual("local-basalt/mistral-5-nano-uncensored", pi_vis["model"])
+            self.assertLess([x["backend"] for x in vis_entries].index("pi"), [x["backend"] for x in vis_entries].index("none"))
+        # pi vision switches --mode json -> --mode text, parses plain JSON, rejects error envelopes
+        png = put(self.base / "shot.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 200)
+        pi_exe = str(put(self.base / "pi.exe", b"MZ"))
+        seen_args = []
+        def fake_proc(args, **kw):
+            seen_args.append(list(args))
+            return {"status": "OK", "stdout": b'{"choice":"ok","confidence":0.97,"reason":"clear"}', "stderr": b""}
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}), \
+             mock.patch.object(mm, "skyrim_live", return_value=False), \
+             mock.patch.object(mm, "_resolve_cli_executable", return_value=pi_exe), \
+             mock.patch.object(mm, "_process", side_effect=fake_proc):
+            vr = mv._llm_result("pi", "local-basalt/mistral-5-nano-uncensored", png.read_bytes(), "image/png", "Q",
+                                timeout=30, harness_config=mm._PI_HARNESS)
+        self.assertTrue(vr["ok"])
+        self.assertEqual("ok", vr["answer"]["choice"])
+        self.assertEqual("text", seen_args[0][seen_args[0].index("--mode") + 1])
+        # Negative: protocol error envelope raises ValueError instead of silent ok=True
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}), \
+             mock.patch.object(mm, "skyrim_live", return_value=False), \
+             mock.patch.object(mm, "_resolve_cli_executable", return_value=pi_exe), \
+             mock.patch.object(mm, "_process", return_value={"status": "OK", "stdout": b'{"type":"error","message":"limit"}', "stderr": b""}):
+            with self.assertRaises(ValueError):
+                mv._llm_result("pi", "local-basalt/mistral-5-nano-uncensored", png.read_bytes(), "image/png", "Q",
+                               timeout=30, harness_config=mm._PI_HARNESS)
+        # ensure_executor_server(warmup=True): uses live served model ID, verifies choices, gates on skyrim_live
+        posts = []
+        with mock.patch.object(mm, "skyrim_live", return_value=False):
+            r = mm.ensure_executor_server(
+                "basalt", env={}, port_probe=lambda p: True,
+                http_get=lambda u: {"data": [{"id": "served-model-v2"}]},
+                http_post=lambda u, payload=None, timeout=5: posts.append((u, payload)) or {"choices": [{"text": "ok"}]},
+                warmup=True, timeout=10,
+            )
+            r_err = mm.ensure_executor_server(
+                "basalt", env={}, port_probe=lambda p: True,
+                http_get=lambda u: {"data": [{"id": "served-model-v2"}]},
+                http_post=lambda u, payload=None, timeout=5: {"error": "loading"},
+                warmup=True, timeout=10,
+            )
+        self.assertEqual(
+            (True, True, "served-model-v2", 1, None),
+            (r["ok"], r.get("warmed"), posts[0][1]["model"], posts[0][1]["max_tokens"], r_err.get("warmed")),
+        )
+        with mock.patch.object(mm, "skyrim_live", return_value=True):
+            r_live = mm.ensure_executor_server("basalt", env={}, launcher_roots=[self.base], port_probe=lambda p: False, timeout=0)
+        self.assertIn(r_live["reason"], ("LAUNCHER_NOT_FOUND", "GPU_RESERVED_SKYRIM_LIVE"))
+
+
 if __name__ == "__main__":
     unittest.main()

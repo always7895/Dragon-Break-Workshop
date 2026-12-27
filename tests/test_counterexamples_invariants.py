@@ -344,7 +344,7 @@ def _parsed(path: Path):
     txt = path.read_text(encoding="utf-8-sig")
     return txt, ast.parse(txt)
 
-SIZE_CAPS = {"tools": (794227, 3098), "tests": (1114125, 5477)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
+SIZE_CAPS = {"tools": (798128, 3098), "tests": (1115849, 5477)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""

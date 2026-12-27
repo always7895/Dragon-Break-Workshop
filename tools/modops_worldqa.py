@@ -3668,6 +3668,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 if res["status"] != "CRASH": finish("QA_NATIVE_CLEANUP_UNVERIFIED", status="UNVERIFIED")
         finally:  # the game is closed: judging the last screenshots costs no idle game time
             leave_qa()  # judging takes minutes, and the owner may open MO2 meanwhile
+            def _resume_vram():
+                import modops_hostlock as _hl
+                if not _hl._under_test() and _hl.basalt_resume_path().is_file() and not _hl.skyrim_live():
+                    return _hl.resume_llm_servers(timeout=45)
+                return None
+            if (vram_res := _try_or(_resume_vram, None, Exception, lambda exc: {"ok": False, "reason": _err(exc)})) is not None:
+                evidence["vram_handoff_resume"] = vram_res
             _try_or(settle_vision, None, Exception, lambda exc: evidence.update(vision_settle_error=_err(exc)))
             if gated: visual_gate()
             if advisor is not None:
