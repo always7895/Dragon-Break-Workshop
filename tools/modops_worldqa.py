@@ -3964,7 +3964,7 @@ def return_to_main_menu(sender, native, *, pid, process_alive, health_check, cap
             for _ in range(10): tap("Down", 0.08)
             for k, w in (("Enter", 0.6), ("Down", 0.2), ("Up", 0.2), ("Enter", 0.7)): tap(k, w)
             if capture: _try_or(lambda: capture("main-menu-confirm"), None, Exception)
-            for k, w in (("Left", 0.25), ("Enter", 0.6)): tap(k, w)
+            tap("Enter", 0.6)
     except (ForegroundLost, NativeQAError, OSError, ValueError) as exc:
         return out("UNVERIFIED", "MENU_RETURN_INPUT_ERROR", error=_err(exc))
     deadline = clock() + max(0.5, float(timeout_s))
