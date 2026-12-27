@@ -19,14 +19,48 @@ def _memo(key, make):  # the same question about the same content is asked once,
             rows = [*(read_json_or(path, {}) or {}).items(), (key, value)][-CACHE_ROWS:]
             with contextlib.suppress(OSError): write_json(path, dict(rows), sort_keys=False)  # oldest first
         return value
+_S1_EXE_RX = re.compile(r"(?i)(?:nemotron|piccolo|systemone|decider)")
+_S1_CMD_RX = re.compile(r"(?i)(?:nemotron|piccolo|systemone|decider|lemondecider|(?:-ngl|--n-gpu-layers)(?:\s+|=)0\b)")
+_REAL_RUN_HIDDEN = run_hidden
+def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
+    raw = [
+        *((i, u, m, i in ("piccolo-vl", "systemone")) for i, u, m in mm._s1_nodes()),
+        *((i, u, m, None) for i, u, m in mm._systemone_extra(settings, env)),
+    ]
+    e = os.environ if env is None else env
+    if launcher_roots is not None or e.get("MODOPS_NO_MODEL_CONFIG") != "1":
+        for x in mm.discover_launchers(env=env, roots=launcher_roots):
+            if x.get("role") in ("decision", "vision_decision"):
+                raw.append((x["id"], x["url"], x.get("model", ""), x.get("role") == "vision_decision" or bool(x.get("supports_vision"))))
+    nodes, seen_ids, seen_ep = [], set(), set()
+    for nid, url, mid, vis in raw:
+        sp = mm.urlsplit(url)
+        ep = ((sp.hostname or "127.0.0.1").casefold(), sp.port)
+        if nid in seen_ids or (ep[1] and ep in seen_ep and nid not in ("nemotron-decision", "piccolo-vl", "systemone")): continue
+        nodes.append((nid, url, mid, vis))
+        seen_ids.add(nid)
+        if ep[1]: seen_ep.add(ep)
+    return nodes
+def _open_url(url: str) -> bool:
+    sp = mm.urlsplit(url)
+    return mm._port_open(sp.port) if sp.hostname in (None, "127.0.0.1") else mm._port_open(sp.port, host=sp.hostname)
 def _votes(state, question, image, order):
-    votes, ports = {}, {n: mm._port(u) for n, u, _ in mm._s1_nodes()}
-    for name in order:  # the first one was measured alone; the second only joins when it is up, and never speaks alone
-        if name in _OFF or name != order[0] and not mm._port_open(ports[name]): break
+    nodes = _all_s1_nodes()
+    by_id = {n[0]: n for n in nodes}
+    extra = [n[0] for n in nodes if n[0] not in order and (not image or n[3] is not False)]
+    full_order, votes, dead_failures = [*order, *extra], {}, 0
+    for idx, name in enumerate(full_order):  # primary may auto-start; extra nodes join only if already listening
+        if name in _OFF or name not in by_id: continue
+        _, url, _, vis = by_id[name]
+        if image and vis is False: continue
+        if idx > 0 and not _open_url(url): continue
         res = decide(state, {"q": question}, media=[str(image)] if image else None, prefer=name, only=True)
         if not res["ok"]:
             _OFF.add(name)  # down, starting or overloaded: do not wait for it again in this run
-            break
+            dead_failures += 1
+            more_up = any(_open_url(by_id[k][1]) for k in full_order[idx + 1:] if k in by_id and k not in _OFF)
+            if dead_failures >= 1 and not more_up: break
+            continue
         got = res["answers"]["q"]
         votes[res["model"]] = [got["choice"], max(got["probabilities"].values())]
     return votes
@@ -59,11 +93,68 @@ def ask(topic, state, *, image=None, choices=None, question=None):
         if not got or got[1] < row["threshold"]: return None
         out = {"choice": got[0], "confidence": got[1], "agree": len(said) == 1, "by": got[2]}
     return {**out, "choice": names.get(out["choice"], out["choice"])}
+def _port_pid(port: int) -> int | None:
+    listing = run_hidden(["netstat", "-ano"]).stdout or ""
+    m = re.search(rf"(?m)^\s*TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):{int(port)}\s+\S+\s+LISTENING\s+(\d+)\b", listing)
+    pid = int(m[1]) if m else None
+    return pid if pid and pid > 4 else None
+def _is_s1_pid(pid: int) -> bool:
+    if os.name != "nt": return True
+    try:
+        from modops_stability import _toolhelp_processes
+        info = _toolhelp_processes().get(pid)
+        if not info: return False  # fail closed on missing/unreadable PID
+        exe = info[1]
+        if _S1_EXE_RX.search(exe): return True
+        if exe.casefold() in ("python.exe", "pythonw.exe", "llama-server.exe", "uvicorn.exe"):
+            import modops_hostlock as hl
+            cmd = hl._llm_cmdlines([pid]).get(pid, "")
+            return bool(_S1_CMD_RX.search(cmd) and not hl.GPU_LAYERS.search(cmd))
+        return False
+    except Exception:
+        return False
 def _stop(target):  # only servers this process started
     if _TIMERS.pop(target, None) is None: return
-    port = mm._port(next(u for i, u, _ in mm._s1_nodes() if i == target))
-    listing = run_hidden(["netstat", "-ano", "-p", "TCP"]).stdout or ""
-    if m := re.search(rf"127\.0\.0\.1:{port}\s+\S+\s+LISTENING\s+(\d+)", listing): terminate_tree(int(m[1]))
+    url = next((u for i, u, _, _ in _all_s1_nodes() if i == target), "")
+    try:
+        if url: mm.local_url(url)
+    except (ValueError, OSError): return
+    if url and (pid := _port_pid(mm._port(url))) and (run_hidden is not _REAL_RUN_HIDDEN or _is_s1_pid(pid)): terminate_tree(pid)
+def stop_decision_server(target, *, force=False, settings=None, env=None, launcher_roots=None):
+    """Stop one System One CPU assistant (owned timer, or verified loopback runtime when force=True)."""
+    with _LOCK:
+        timer = _TIMERS.pop(target, None)
+        if timer is not None: timer.cancel()
+    url = next((u for i, u, _, _ in _all_s1_nodes(settings, env, launcher_roots) if i == target), "")
+    if not url: return {"ok": False, "id": target, "reason": "UNKNOWN_SYSTEMONE"}
+    try: mm.local_url(url)
+    except (ValueError, OSError): return {"ok": False, "id": target, "reason": "NOT_LOCAL"}
+    if not force and timer is None: return {"ok": True, "id": target, "stopped": False, "reason": "NOT_OWNED"}
+    port = mm._port(url)
+    pid = _port_pid(port)
+    if pid is None: return {"ok": True, "id": target, "stopped": False, "reason": "NOT_RUNNING"}
+    if timer is None and not _is_s1_pid(pid): return {"ok": False, "id": target, "stopped": False, "pid": pid, "reason": "UNEXPECTED_PROCESS"}
+    terminate_tree(pid)
+    if _port_pid(port) == pid: return {"ok": False, "id": target, "stopped": False, "pid": pid, "reason": "STOP_FAILED"}
+    return {"ok": True, "id": target, "stopped": True, "pid": pid}
+def start_decision_servers(target="all", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
+    """Start one named System One assistant or every discovered local CPU System One launcher."""
+    want = [target] if target != "all" else [
+        x["id"] for x in mm.discover_launchers(env=env, roots=launcher_roots)
+        if x.get("role") in ("decision", "vision_decision") and "script" in x
+    ]
+    if not want: return {"ok": False, "reason": "LAUNCHER_NOT_FOUND", "servers": []}
+    results = [
+        {"id": tid, **ensure_decision_server(tid, settings=settings, env=env, launcher_roots=launcher_roots,
+                                             port_probe=port_probe, http_get=http_get, starter=starter, timeout=timeout)}
+        for tid in want
+    ]
+    return {"ok": all(r.get("ok") for r in results), "servers": results}
+def stop_decision_servers(target="all", *, force=False, settings=None, env=None, launcher_roots=None):
+    """Stop one named System One assistant or all known/discovered System One servers."""
+    ids = [target] if target != "all" else [n[0] for n in _all_s1_nodes(settings, env, launcher_roots)]
+    results = [stop_decision_server(tid, force=force, settings=settings, env=env, launcher_roots=launcher_roots) for tid in ids]
+    return {"ok": all(r.get("ok") for r in results), "servers": results}
 def _keep(target, started=False):  # an idle server gives its memory back
     with _LOCK:
         if not started and target not in _TIMERS: return
@@ -80,30 +171,37 @@ def _valid_answer(q, a, strict=True):
     pr, keys = a.get("probabilities"), set(q.get("criteria") or ())
     if q["type"] == "noul": return mm._unit(a.get("noul"))
     return q["type"] == "choice" and a.get("choice") in keys and isinstance(pr, dict) and set(pr) == keys and all(map(mm._unit, pr.values())) and abs(sum(pr.values()) - 1) <= 0.01 and (not strict or mm._unit(a.get("confidence")))
-def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
-    _, url, mid = next((n for n in mm._s1_nodes() if n[0] == target), (0, "", ""))
+def ensure_decision_server(target="nemotron-decision", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
+    _, url, mid, _ = next((n for n in _all_s1_nodes(settings, env, launcher_roots) if n[0] == target), (0, "", "", False))
+    if not url: return {"ok": False, "reason": "UNKNOWN_SYSTEMONE"}
     def up(started):
         try:
             get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
             ok = (port_probe or mm._port_open)(mm._port(url)) and isinstance(h := get(url + "/health"), dict) and h.get("status") in ("ok", "ready")
         except Exception: ok = False
         return {"ok": True, "url": url, "model": mid, "started": started} if ok else None
-    if (r := up(False)): return r
+    if (r := up(False)):
+        _OFF.discard(target)
+        _START_FAILED.discard(target)
+        return r
     if isinstance(argv := mm._launch_argv(target, mm._port(url), env, launcher_roots), dict): return argv
     try: (starter or _start)(argv, timeout)
     except Exception: pass  # the launcher waits for /health itself
-    if (r := up(True)) and starter is None: _keep(target, True)
+    if (r := up(True)):
+        _OFF.discard(target)
+        _START_FAILED.discard(target)
+        if starter is None: _keep(target, True)
     return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
-def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None):
-    nodes, get, out = mm._s1_nodes() + mm._systemone_extra(settings, env), http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT)), []
-    up = mm._probe_ports([mm._port(u) for _, u, _ in nodes], port_probe or mm._port_open)
-    for i, u, m in nodes:
+def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None, launcher_roots=None):
+    nodes, get, out = _all_s1_nodes(settings, env, launcher_roots), http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT)), []
+    up = mm._probe_ports([mm._port(u) for _, u, _, _ in nodes], port_probe or mm._port_open)
+    for i, u, m, hinted_vis in nodes:
         h = {}
         if up[p := mm._port(u)]:
             with contextlib.suppress(Exception): h = get(u + "/health")
         h = h if isinstance(h, dict) else {}
         cpu = h.get("device", "cpu") == "cpu"
-        vis = i in ("piccolo-vl", "systemone") or bool(h.get("ocr") or h.get("vision") or "vl" in str(h.get("model", "")).casefold())
+        vis = bool(hinted_vis) or bool(h.get("ocr") or h.get("vision") or "vl" in str(h.get("model", "")).casefold())
         out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": up[p],
             "ocr": bool(h.get("ocr")), "ready": h.get("status") in ("ok", "ready") and cpu})
     return out
@@ -118,15 +216,31 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
         media = [str(m) for m in media or ()]
         eff_to = (75.0 if media else 15.0) if timeout is None else timeout
         st = {str(k)[:40]: v if v is None or type(v) in (bool, int, float) else mm.scrub_text(v)[:400] for k, v in (state.items() if isinstance(state, dict) else ())}
-        nodes = [n for n in mm._s1_nodes() if not media or n[0] != "nemotron-decision"] + ([(n["id"], n["base_url"], n["model"]) for n in discover_systemone_nodes(settings=settings, env=env, port_probe=port_probe, http_get=http_get)[3:] if n["ready"] and (n["supports_vision"] or not media)] if mm._systemone_extra(settings, env) else [])
+        all_n = _all_s1_nodes(settings, env, launcher_roots)
+        disc_kw = dict(settings=settings, env=env, port_probe=port_probe, http_get=http_get, launcher_roots=launcher_roots)
+        extra_nodes = (
+            [(n["id"], n["base_url"], n["model"]) for n in discover_systemone_nodes(**disc_kw)[3:]
+             if n["ready"] and (n["supports_vision"] or not media)]
+            if len(all_n) > 3 else []
+        )
+        nodes = [n for n in mm._s1_nodes() if not media or n[0] != "nemotron-decision"] + extra_nodes
         nodes = [n for n in nodes if n[0] == prefer or not only]
         nodes.sort(key=lambda n: n[0] != prefer)
         up = mm._probe_ports([mm._port(u) for _, u, _ in nodes], port_probe or (mm._port_open if http_post is mm._http_json else lambda p: True))
-        live, start = [n for n in nodes if up[mm._port(n[1])]], "piccolo-vl" if media or prefer == "piccolo-vl" else "nemotron-decision"
+        dyn_prefer = prefer if prefer and any(n[0] == prefer for n in all_n[3:]) else None
+        live, start = [n for n in nodes if up[mm._port(n[1])]], (dyn_prefer or ("piccolo-vl" if media or prefer == "piccolo-vl" else "nemotron-decision"))
         if auto_start and http_post is mm._http_json and start not in (ids := [n[0] for n in live]) and (not ids or ids[0] != prefer and start not in _START_FAILED):
-            srv = ensure_decision_server(start, env=env, launcher_roots=launcher_roots, port_probe=port_probe, http_get=http_get, starter=starter)
+            ens_kw = dict(settings=settings, env=env, launcher_roots=launcher_roots, port_probe=port_probe, http_get=http_get, starter=starter)
+            srv = ensure_decision_server(start, **ens_kw)
+            if not srv["ok"] and srv.get("reason") == "LAUNCHER_NOT_FOUND" and not live and not prefer:
+                for nid, _, _, vis in all_n[3:]:
+                    if nid not in _START_FAILED and (not media or vis is not False):
+                        srv = ensure_decision_server(nid, **ens_kw)
+                        if srv["ok"]:
+                            start = nid
+                            break
             if not (srv["ok"] or live): return fail(srv["reason"])
-            if srv["ok"]: live = [n for n in nodes if n[0] == start or n in live]
+            if srv["ok"]: live = [n for n in nodes if n[0] == start or n in live] or [(start, srv["url"], srv["model"])]
             elif srv["reason"] == "NOT_HEALTHY_AFTER_START": _START_FAILED.add(start)  # a broken launcher waits only once
         def one(node):
             s, lim = dict(st), 1600 if node[0] == "nemotron-decision" else 16000

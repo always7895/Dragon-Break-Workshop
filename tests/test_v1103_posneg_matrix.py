@@ -905,6 +905,89 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
             r_live = mm.ensure_executor_server("basalt", env={}, launcher_roots=[self.base], port_probe=lambda p: False, timeout=0)
         self.assertIn(r_live["reason"], ("LAUNCHER_NOT_FOUND", "GPU_RESERVED_SKYRIM_LIVE"))
 
+    def test_pn5a_universal_future_engines_and_dynamic_launchers(self):
+        import modops_models as mm
+        # Dynamic Start-*.ps1 discovery for future engines (vLLM / DeepSeek / custom CPU System One)
+        ldir = self.base / "launchers"
+        put(ldir / "Start-Qwen3-VL-vLLM.ps1", "param([int]$Port = 8010)\n# Model ID: qwen3-vl-32b\n")
+        put(ldir / "Start-ExtraDecider-CPU.ps1", "param([int]$Port = 9935)\n# Model ID: decider-v4\n")
+        put(ldir / "Start-NoPort.ps1", "Write-Host 'ignore me'\n")
+        found = {x["id"]: x for x in mm.discover_launchers(roots=[ldir])}
+        self.assertEqual({"qwen3-vl-vllm", "extradecider-cpu"}, set(found))
+        self.assertEqual(("executor", 8010, True, False), (found["qwen3-vl-vllm"]["role"], found["qwen3-vl-vllm"]["port"],
+                         found["qwen3-vl-vllm"]["supports_vision"], found["qwen3-vl-vllm"]["cpu_only"]))
+        self.assertEqual(("decision", 9935, True), (found["extradecider-cpu"]["role"], found["extradecider-cpu"]["port"],
+                         found["extradecider-cpu"]["cpu_only"]))
+        # ensure_executor_server works on dynamically discovered future engines
+        r = mm.ensure_executor_server(
+            "qwen3-vl-vllm", env={}, launcher_roots=[ldir],
+            port_probe=lambda p: p == 8010, http_get=lambda u: {"data": [{"id": "qwen3-vl-32b"}]},
+        )
+        self.assertEqual((True, "qwen3-vl-vllm", "qwen3-vl-32b"), (r["ok"], r["id"], r["model"]))
+        # Auto-detected local engine serving a vision model (e.g. Ollama qwen3-vl) joins jobs["vision"]
+        with mock.patch.object(mm, "skyrim_live", return_value=False), \
+             mock.patch.object(mm, "_find", return_value=None), \
+             mock.patch.object(mm, "_resolve_cli_executable", return_value=None), \
+             mock.patch.object(mm, "probe_local_models", return_value=["qwen3-vl-8b"]):
+            det = mm.detect(settings=self.base / "none.json", model_catalog=[], port_probe=lambda p: p == 11434)
+        oll = next(b for b in det["backends"] if b["name"] == "provider:ollama")
+        self.assertTrue(oll["supports_vision"])
+        vis_b = [x["backend"] for x in det["jobs"]["vision"]]
+        self.assertIn("provider:ollama", vis_b)
+        self.assertLess(vis_b.index("provider:ollama"), vis_b.index("none"))
+
+    def test_pn5b_multi_systemone_start_vote_fallback_and_stop(self):
+        import modops_models as mm, modops_systemone as s1
+        ldir = self.base / "s1launch"
+        put(ldir / "Start-Nemotron-Decision-CPU.ps1", "param([int]$Port = 9931)\n")
+        put(ldir / "Start-CustomGuard-CPU.ps1", "param([int]$Port = 9936)\n# Model ID: custom-guard-4b\n")
+        started, stopped = [], []
+        # start_decision_servers starts ALL discovered System One CPU launchers (built-in + future custom)
+        res = s1.start_decision_servers(
+            "all", env={}, launcher_roots=[ldir],
+            port_probe=lambda p: str(p) in started,
+            http_get=lambda u: {"status": "ready"},
+            starter=lambda argv, to: started.append(argv[-1]),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual({"9931", "9936"}, set(started))
+        # stop_decision_server respects ownership when force=False, verifies process & exit when force=True
+        netstat_out = "  TCP    [::1]:9936    [::]:0    LISTENING    8844\n"
+        with mock.patch.object(s1, "run_hidden", side_effect=[mock.Mock(stdout=netstat_out), mock.Mock(stdout="")]), \
+             mock.patch.object(s1, "_is_s1_pid", return_value=True), \
+             mock.patch.object(s1, "terminate_tree", side_effect=stopped.append):
+            no_force = s1.stop_decision_server("customguard-cpu", force=False, launcher_roots=[ldir])
+            forced = s1.stop_decision_server("customguard-cpu", force=True, launcher_roots=[ldir])
+        self.assertEqual(("NOT_OWNED", True, 8844, [8844]), (no_force["reason"], forced["stopped"], forced["pid"], stopped))
+        # Negative: unexpected non-SystemOne process holding the port is refused instead of killed
+        with mock.patch.object(s1, "run_hidden", return_value=mock.Mock(stdout=netstat_out)), \
+             mock.patch.object(s1, "_is_s1_pid", return_value=False), \
+             mock.patch.object(s1, "terminate_tree") as no_kill:
+            refused = s1.stop_decision_server("customguard-cpu", force=True, launcher_roots=[ldir])
+        self.assertEqual("UNEXPECTED_PROCESS", refused["reason"])
+        no_kill.assert_not_called()
+        # Negative: dynamic launcher cannot shadow built-in IDs, ignore comments (# Revision / # Runs alongside SystemOne)
+        put(ldir / "Start-Basalt_.ps1", "param([int]$Port = 8099)\n")
+        put(ldir / "Start-GpuRunner.ps1", "# Revision 2\n# Runs alongside SystemOne\nparam([int]$Port = 8011)\n")
+        dyn = {x["id"]: x for x in mm.discover_launchers(roots=[ldir])}
+        self.assertNotIn("basalt", dyn)
+        self.assertEqual(("executor", False, False), (dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]))
+        self.assertFalse(mm._model_has_vision("gemma-3-1b-it"))
+        self.assertTrue(mm._model_has_vision("Llama 4 Scout"))
+        # Multi-node fallback in _votes: if primary nemotron-decision is down, live extra System One node still answers
+        def fake_decide(state, questions, *, prefer=None, **_):
+            if prefer == "nemotron-decision": return {"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}}
+            if prefer == "systemone:9936":
+                return {"ok": True, "model": "custom-guard-4b", "answers": {"q": {"choice": "yes", "probabilities": {"yes": 0.94, "no": 0.06}}}}
+            return {"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}}
+        with mock.patch.dict(os.environ, {"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:9936", "MODOPS_NO_MODEL_CONFIG": "0"}), \
+             mock.patch.object(mm, "discover_launchers", return_value=[]), \
+             mock.patch.object(mm, "_port_open", side_effect=lambda p: p == 9936), \
+             mock.patch.object(s1, "_OFF", set()), \
+             mock.patch.object(s1, "decide", side_effect=fake_decide):
+            votes = s1._votes({"x": 1}, {"type": "choice", "criteria": {"yes": "Y", "no": "N"}}, None, ("nemotron-decision", "piccolo-vl"))
+        self.assertEqual({"custom-guard-4b": ["yes", 0.94]}, votes)
+
 
 if __name__ == "__main__":
     unittest.main()

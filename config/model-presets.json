@@ -45,7 +45,7 @@
     [8095, "abyss", "Abyss", "openai", "/v1"],
     [4000, "litellm", "LiteLLM", "openai", "/v1"]
   ],
-  "engine_processes": {"Inference.Service.Agent.exe": "foundry-local", "LemonadeServer.exe": "lemonade", "koboldcpp.exe": "koboldcpp", "llama-server.exe": "llamacpp", "LM Studio.exe": "lm-studio"},
+  "engine_processes": {"Inference.Service.Agent.exe": "foundry-local", "LemonadeServer.exe": "lemonade", "koboldcpp.exe": "koboldcpp", "llama-server.exe": "llamacpp", "LM Studio.exe": "lm-studio", "basalt.exe": "basalt", "abyss.exe": "abyss", "ollama.exe": "ollama", "delta-inference.exe": "delta-inference", "vllm.exe": "vllm", "sglang.exe": "sglang"},
   "paid_calls_per_day": 20,
   "problems": {
     "SIGNED_OUT": ["{zh} 尚未登入", "開啟 {zh} 登入一次，再按「重新偵測」。"],

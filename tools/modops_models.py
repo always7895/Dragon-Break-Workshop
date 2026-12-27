@@ -1,6 +1,6 @@
 """Finds the AI on this PC and asks it through its own harness, read-only and without tools."""
 from __future__ import annotations
-import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, functools, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, tempfile, threading, time, urllib.parse
+import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, functools, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
 from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, write_json
@@ -709,6 +709,23 @@ def _pi_clean_model(pid, m):
         safe_t = {k: v for k, v in tmap.items() if k in REASONING and (v is None or (isinstance(v, str) and _SAFE_SELECTOR.fullmatch(v)))}
         if safe_t: row["thinkingLevelMap"] = safe_t
     return row
+_VISION_MODEL_RX = re.compile(
+    r"(?i)(?:^|[\s\-_/:])(vl|vlm|vision|llava|pixtral|internvl|minicpm-v|"
+    r"mistral[\s-]*5|deepseek[\s-]*v4|gemma[\s-]*3n|gemma[\s-]*[34]|"
+    r"llama[\s-]*4|qwen2vl|glm-4v|moondream|multimodal)(?:\b|[\s\-_.:])"
+)
+_TEXT_ONLY_MODEL_RX = re.compile(r"(?i)\bgemma-3-1b\b")
+_PORT_PARAM_RX = re.compile(r"(?i)(?:\[(?:int|uint16)\]\s*)?\$Port\s*=\s*(\d{4,5})\b")
+_MODEL_ID_RX = re.compile(r"(?i)^\s*#\s*Model\s+ID\s*:\s*([A-Za-z0-9._:/+-]+)", re.M)
+_ROLE_HDR_RX = re.compile(r"(?i)^\s*#\s*Role\s*:\s*(decision|vision_decision|executor)\b", re.M)
+_VIS_HDR_RX = re.compile(r"(?i)^\s*#\s*Vision\s*:\s*(true|false)\b", re.M)
+_BUILTIN_LAUNCHER_IDS = frozenset(x["id"] for x in _LAUNCHERS.values())
+_BUILTIN_LAUNCHER_NAMES = frozenset(n.casefold() for n in _LAUNCHERS)
+def _model_has_vision(mid, kind=""):
+    text = str(mid or "")
+    if not text: return any(x.get("id") == kind and x.get("supports_vision") for x in _LAUNCHERS.values())
+    if _TEXT_ONLY_MODEL_RX.search(text): return False
+    return bool(_VISION_MODEL_RX.search(text))
 def _pi_providers():
     """Loopback providers of pi's models.json, whitelisted fields only: no key, header or !command survives."""
     path, out, provs = Path.home() / ".pi/agent/models.json", {}, {}
@@ -830,7 +847,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     for port, (kind, proto, url) in engines.items():
         if not probed[port] or kind in taken or url in urls: continue
         found = _local_order(probe_local_models(url, proto)) if ask else []
-        if found or not ask: items.append({"id": kind, "protocol": proto, "base_url": url, "models": found})
+        vis = any(_model_has_vision(m, kind) for m in found) if found else _model_has_vision("", kind)
+        if found or not ask: items.append({"id": kind, "protocol": proto, "base_url": url, "models": found, "supports_vision": vis})
         taken.add(kind)
     providers = _provider_entries({**config, "providers": items})
     url = lambda r: urlsplit(r["provider_config"]["base_url"])
@@ -898,6 +916,11 @@ def _job_order(config, rows=()):
         if not r.get("supports_vision"): continue
         if item["backend"] in _PI_NAMES:
             img_m = next((m for m in r.get("models", ()) if isinstance(m, str) and m in pi_img), None)
+            if not img_m: continue
+            vis_more.append((rank, {**item, "model": img_m}))
+        elif item["backend"].startswith("provider:") and r.get("models"):
+            kind = item["backend"][9:]
+            img_m = next((m for m in r["models"] if isinstance(m, str) and _model_has_vision(m, kind)), None)
             if not img_m: continue
             vis_more.append((rank, {**item, "model": img_m}))
         else: vis_more.append((rank, item))
@@ -1083,14 +1106,46 @@ def _no_link_chain(path, stop=None):
             if cur.is_symlink() or getattr(os.lstat(cur), "st_file_attributes", 0) & 0x400: return False
         if (lim is not None and cur == lim) or cur.parent == cur: return True
         cur = cur.parent
+def _parse_dynamic_launcher(path: Path):
+    if not path.name.startswith("Start-") or path.suffix.casefold() != ".ps1" or path.name.casefold() in _BUILTIN_LAUNCHER_NAMES: return None
+    if not _no_link_chain(path): return None
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode): return None
+        with path.open("rb") as h: head = h.read(4096).decode("utf-8-sig", errors="replace")
+    except OSError: return None
+    code = "\n".join(ln for ln in head.splitlines() if not ln.lstrip().startswith("#"))
+    if not (pm := _PORT_PARAM_RX.search(code)) or not 1024 <= (port := int(pm.group(1))) <= 65535: return None
+    slug = re.sub(r"[^a-z0-9]+", "-", path.stem.removeprefix("Start-").casefold()).strip("-")
+    if not slug or slug in _BUILTIN_LAUNCHER_IDS: return None
+    role_m, vis_m = _ROLE_HDR_RX.search(head), _VIS_HDR_RX.search(head)
+    cpu = (role_m.group(1).casefold() in ("decision", "vision_decision")) if role_m else slug.endswith("-cpu")
+    vis_slug = bool(re.search(r"(?i)(?:^|-)(?:vl|vlm|vision|ocr|mistral-?5|deepseek-?v4)(?:$|-)", slug))
+    role = role_m.group(1).casefold() if role_m else (("vision_decision" if vis_slug else "decision") if cpu else "executor")
+    vis = True if role == "vision_decision" else ((vis_m.group(1).casefold() == "true") if vis_m else vis_slug)
+    proto = "systemone" if cpu else "openai"
+    url = f"http://127.0.0.1:{port}" + ("" if proto == "systemone" else "/v1")
+    mid = (mm_ := _MODEL_ID_RX.search(head)) and _SAFE_SELECTOR.fullmatch(mm_.group(1)) and mm_.group(1) or slug
+    return {"id": slug, "role": role, "model": mid, "url": url, "port": port, "protocol": proto, "cpu_only": cpu,
+            "supports_vision": vis, "script": str(path)}
 def discover_launchers(*, env=None, roots=None):
-    extra = [Path(x.strip()) for x in str((os.environ if env is None else env).get("MODOPS_LLM_LAUNCHERS") or "").split(os.pathsep) if x.strip()]
-    dirs = [Path(r) for r in roots] if roots is not None else extra + [Path(f"{d}:/LLM/Launchers") for d in "DCE"]
-    found = {}
+    e = os.environ if env is None else env
+    extra = [Path(x.strip()) for x in str(e.get("MODOPS_LLM_LAUNCHERS") or "").split(os.pathsep) if x.strip()]
+    host_dirs = [] if roots is not None else [Path(f"{d}:/LLM/Launchers") for d in "DCE"]
+    dirs = [Path(r) for r in roots] if roots is not None else extra + host_dirs
+    found, seen_ports = {}, set()
     for d in dict.fromkeys(dirs):
         for name, spec in _LAUNCHERS.items():
             with contextlib.suppress(OSError):  # locked BitLocker, denied or offline drives
-                if spec["id"] not in found and (f := d / name).is_file() and _no_link_chain(f): found[spec["id"]] = {**spec, "script": str(f)}
+                if spec["id"] not in found and (f := d / name).is_file() and _no_link_chain(f):
+                    found[spec["id"]] = {**spec, "script": str(f)}
+                    seen_ports.add(spec["port"])
+        skip_dyn = d in host_dirs and ("unittest" in sys.modules or e.get("MODOPS_NO_HOST_LAUNCHERS") == "1")
+        if not skip_dyn:
+            with contextlib.suppress(OSError):
+                for f in sorted(d.glob("Start-*.ps1")):
+                    if (dyn := _parse_dynamic_launcher(f)) and dyn["id"] not in found and dyn["port"] not in seen_ports:
+                        found[dyn["id"]] = dyn
+                        seen_ports.add(dyn["port"])
     for d in dict.fromkeys(dirs if roots is None else ()):  # bare Piccolo: listed, never auto-started
         with contextlib.suppress(OSError):
             if "piccolo-vl" not in found and (spec := _LAUNCHERS.get("Start-Piccolo-4B-VL-CPU.ps1")) and (f := d.parent / "Engines/piccolo_vl/piccolo_vl_server.py").is_file() and _no_link_chain(f): found["piccolo-vl"] = {**spec, "server": str(f)}
@@ -1098,14 +1153,18 @@ def discover_launchers(*, env=None, roots=None):
 def _launch_argv(target, port, env, roots):
     if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1": return {"ok": False, "reason": "AUTO_START_DISABLED"}
     script = next((x["script"] for x in discover_launchers(env=env, roots=roots) if x["id"] == target and "script" in x), None)
-    return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"} if script is None else ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
+    if script is None or not _no_link_chain(Path(script)): return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"}
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
 def _spawn_detached(argv):
     nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     for f in (flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags):  # outlive the parent's job; a job may forbid it
         with contextlib.suppress(OSError): return subprocess.Popen(argv, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=f)
     return None
 def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, port_probe=None, http_get=None, spawner=None, timeout=45.0, sleep=time.sleep, warmup=False, http_post=None):
-    if (spec := next((x for x in _LAUNCHERS.values() if x["id"] == target and x.get("role") == "executor"), None)) is None: return {"ok": False, "reason": "UNKNOWN_EXECUTOR"}
+    spec = next((x for x in _LAUNCHERS.values() if x["id"] == target and x.get("role") == "executor"), None)
+    if spec is None:
+        spec = next((x for x in discover_launchers(env=env, roots=launcher_roots) if x["id"] == target and x.get("role") == "executor"), None)
+    if spec is None: return {"ok": False, "reason": "UNKNOWN_EXECUTOR"}
     def ready(started):
         up = (port_probe or _port_open)(spec["port"]) and probe_local_models(spec["url"], spec["protocol"], http_get=http_get)
         if not up: return None
@@ -1173,9 +1232,21 @@ def command(argv):
     p = argparse.ArgumentParser(prog="modops.py models", description="Show the AIs of this PC. They are found and used without any setting.")
     for flag, text in (("--json", "for the window"), ("--test", "forget what is remembered and ask every free AI one tiny question"), ("--diagnose", "everything that was found, for support")): p.add_argument(flag, action="store_true", help=text)
     p.add_argument("--use-backend", metavar="NAME", help="prefer one AI; auto forgets it")
+    s1_grp = p.add_mutually_exclusive_group()
+    s1_grp.add_argument("--start-systemone", nargs="?", const="all", metavar="ID", help="start one or all System One CPU assistants")
+    s1_grp.add_argument("--stop-systemone", nargs="?", const="all", metavar="ID", help="stop one or all System One CPU assistants")
     p.add_argument("--config", type=Path)
     args = p.parse_args(argv)
     try:
+        if args.start_systemone or args.stop_systemone:
+            import modops_systemone as s1
+            res = (
+                s1.start_decision_servers(args.start_systemone, settings=args.config)
+                if args.start_systemone
+                else s1.stop_decision_servers(args.stop_systemone, force=True, settings=args.config)
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
         if args.use_backend: set_first(args.config, args.use_backend)
         out = detect(settings=args.config) if args.diagnose else overview(args.config, test=args.test)
     except (OSError, ValueError, ModelGuardError) as exc:
