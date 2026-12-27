@@ -886,7 +886,7 @@ class AblationFailureModeRegressions(unittest.TestCase):
         self.assertEqual(lux, rq.curated_only(SimpleNamespace(lang="zh"), lux))
         self.assertEqual([lux[0]], rq.curated_only(SimpleNamespace(lang="zh"), [lux[0], {"name": "Orphan", "requires": "Missing"}]))
         with mock.patch.object(Path, "is_file", return_value=True), mock.patch.object(Path, "is_symlink", side_effect=PermissionError("locked")):
-            self.assertEqual([], models.discover_launchers(roots=[Path("X:/locked")]))
+            self.assertEqual([], models.discover_launchers(roots=[Path(tempfile.gettempdir()) / "locked"]))
 
     def test_resolve_nexus_rate_limit_failover_cache_keep_and_personal_archive_skip(self):
         tmp = Path(tempfile.mkdtemp())
