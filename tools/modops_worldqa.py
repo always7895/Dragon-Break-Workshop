@@ -3587,9 +3587,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if new_game and res["status"] in ("PASS", "PASS_UNATTENDED") and pid_alive():
             state["phase"] = "main_menu_return"
             mark("main_menu_return_start")
-            mm = res["main_menu_return"] = return_to_main_menu(
+            menu_sig = lambda: sum("event=QA_MENU_OPEN_EVENT" in ln for ln in _coc_log_lines(ctx, since))
+            menu_ret = lambda: return_to_main_menu(
                 ui_sender, native, pid=state["pid"], process_alive=pid_alive,
-                health_check=check, capture=ui_cap)
+                health_check=check, capture=ui_cap, menu_signal=menu_sig)
+            mm = res["main_menu_return"] = menu_ret()
             mark("main_menu_return_end")
             if mm["status"] != "PASS":
                 return fail_if_live("MAIN_MENU_RETURN_" + str(mm.get("reason") or "FAILED"), status="UNVERIFIED")
@@ -3601,7 +3603,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 saves_dir=ng_cfg.get("saves_dir") or __import__("modops_newgame").resolve_saves_dir(ctx),
                 active=ng_cfg.get("active") or (), refs=ng_cfg.get("refs") or {},
                 sender=ng_cfg.get("sender") or ui_sender, native=native,
-                process_alive=pid_alive, health_check=check, capture=ui_cap,
+                process_alive=pid_alive, health_check=check, capture=ui_cap, return_to_menu=menu_ret,
                 read_skse_log=ng_cfg.get("read_skse_log") or (
                     lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace")),
                 judge=ng_cfg.get("judge"), on_hook=ng_cfg.get("on_hook"))
@@ -3916,14 +3918,15 @@ def _tour_receipt_for_diag(ctx, tour):
     return {"stops": tour["rows"] if isinstance(tour.get("rows"), dict) else {},
         "settings": mt.settings(ctx, raw_set) if isinstance(raw_set, dict) else (raw_set if isinstance(raw_set, list) else []),
         "endurance": mt.endurance(tour["laps"]) if len(tour.get("laps") or ()) > 1 else (tour.get("endurance") or {})}
-def _is_main_menu_state(reply, frame=None):
+def _is_main_menu_state(reply, frame=None, *, menu_opened=False):
     if isinstance(reply, dict):
         menus = set(reply.get("open_menus") or ())
         if reply.get("main_menu_open") is True or "Main Menu" in menus: return True
         if reply.get("ready") is True or (menus & _TRANSITION_MENUS): return False
+        if menu_opened and reply.get("ready") is False and not reply.get("cell_form_id") and not reply.get("journal_menu_open"): return True
     return frame is not None and menu_stall_visual_proof(frame)["state"] == "MAIN_MENU"
 def return_to_main_menu(sender, native, *, pid, process_alive, health_check, capture=None,
-                        sleep=time.sleep, clock=time.monotonic, timeout_s=30.0):
+                        sleep=time.sleep, clock=time.monotonic, timeout_s=30.0, menu_signal=None):
     started, steps, method = clock(), [], "none"
     out = lambda s, r, m=None, **kw: {"status": s, "reason": r, "method": m or method, "pid": pid,
         "relaunched": False, "elapsed_s": round(max(0.0, clock() - started), 2), "steps": steps, **kw}
@@ -3942,6 +3945,7 @@ def return_to_main_menu(sender, native, *, pid, process_alive, health_check, cap
         if getattr(native, "started", False) and isinstance(rep, dict) and rep.get("restored") is False:
             _try_or(lambda: native.restore(alive=process_alive), None, Exception)
             steps.append("native_restore")
+    ev0 = menu_signal() if callable(menu_signal) else None
     try:
         if native is not None and "main_menu" in getattr(native, "COMMANDS", ()):
             method, ans = "native_main_menu", native.request("main_menu", timeout=3.0)
@@ -3971,7 +3975,10 @@ def return_to_main_menu(sender, native, *, pid, process_alive, health_check, cap
     while True:
         if not process_alive(): return out("FAIL", "PROCESS_EXITED_DURING_MENU_RETURN")
         if health_check(): return out("FAIL", "HEALTH_FAILED_DURING_MENU_RETURN")
-        if _is_main_menu_state(*probe()): return out("PASS", "MAIN_MENU_REACHED")
+        opened = bool(ev0 is not None and menu_signal() > ev0)
+        if _is_main_menu_state(*probe(), menu_opened=opened):
+            if opened: sleep(1.5)
+            return out("PASS", "MAIN_MENU_REACHED")
         if clock() >= deadline: return out("UNVERIFIED", "MAIN_MENU_RETURN_TIMEOUT")
         sleep(min(0.25, max(0.0, deadline - clock())))
 def _await_event_or_sleep(seconds, pred, *, sleep, clock, step=0.5):

@@ -117,6 +117,8 @@ class MainMenuReturnTests(unittest.TestCase):
         vis = {"path": "mm.png", "image": {"mean_luma": 60.0, "spread_luma": 20.0, **wq._MENU_STALL_BG}}
         self.assertTrue(wq._is_main_menu_state({"ok": False, "ready": False, "open_menus": []}, frame=vis))
         self.assertFalse(wq._is_main_menu_state({"ok": False, "ready": False, "open_menus": ["Loading Menu"]}, frame=vis))
+        self.assertTrue(wq._is_main_menu_state({"ok": True, "ready": False, "cell_form_id": 0, "open_menus": []}, menu_opened=True))
+        self.assertFalse(wq._is_main_menu_state({"ok": True, "ready": True, "cell_form_id": 0, "open_menus": []}, menu_opened=True))
 
 
 class NewGameInProcessStageTests(unittest.TestCase):
