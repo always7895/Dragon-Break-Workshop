@@ -934,6 +934,86 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual(2, inv_shots[0])
         self.assertGreaterEqual(sleeps2.count(6.0), 3)
 
+    def test_w36_21_dialogue_letterbox_clip_hud_repair_and_rtx5090_lux_lighting(self):
+        """#215+#218: DialogueMoreNPCInfo letterbox auto-repair, pixel clip/crush gates, and flagship RTX 5090 + Lux CS tuning."""
+        import struct
+        import zlib
+        import modops_mcm as mcm
+        import modops_uiqa as uiqa
+
+        def write_png(path, w, h, rgb_fn):
+            def chunk(tag, data):
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+            rows = bytearray()
+            for y in range(h):
+                rows.append(0)
+                for x in range(w):
+                    rows.extend(rgb_fn(x, y))
+            raw = (b"\x89PNG\r\n\x1a\n"
+                   + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                   + chunk(b"IDAT", zlib.compress(bytes(rows)))
+                   + chunk(b"IEND", b""))
+            path.write_bytes(raw)
+            return path
+
+        # 1. Static HUD/letterbox auto-repair: AlternateConversationCamera bLetterBox=1 + HandtoHand.esp -> iPosY=430, bHandToHand=true
+        put(self.mo2 / "mods/ACC/SKSE/Plugins/AlternateConversationCamera.ini", "[Settings]\nbLetterBox=1\nuLetterBoxThickness=175\n")
+        put(self.mo2 / "mods/DMNI/SKSE/Plugins/DialogueMoreNPCInfo.ini",
+            "[General]\niToggleButton = 34\n[Window]\niPosX = 405\niPosY = 320\niScaleX = 100\niScaleY = 100\n[Mods]\nbHandToHand = false\n")
+        put(self.mo2 / "mods/H2H/HandtoHand.esp", plugin_bytes([], masters=["Skyrim.esm"]))
+        put(self.mo2 / "mods/BadHUD/MCM/Settings/TrueHUD.ini", "[PlayerWidget]\nfPlayerWidgetX = 1.5\n")
+        (self.mo2 / "mods/ModOps - MCM Presets").mkdir(parents=True, exist_ok=True)
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n+ACC\n+DMNI\n+H2H\n+BadHUD\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*HandtoHand.esp\n")
+        audit = mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
+        dmni_out = (self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini").read_text(encoding="utf-8")
+        self.assertIn("iPosY=430", dmni_out.replace(" ", ""))
+        self.assertIn("bHandToHand=true", dmni_out.replace(" ", ""))
+        self.assertTrue(any("TrueHUD.ini" in w for w in audit["hud_coord_warnings"]), audit["hud_coord_warnings"])
+        self.assertFalse(any("DialogueMoreNPCInfo.ini" in w for w in audit["hud_coord_warnings"]))
+
+        # 2. Deterministic letterbox-clip pixel gate catches clipped portrait box & passes clean layout
+        clipped = write_png(
+            self.base / "dlg-clipped.png", 320, 200,
+            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else ((180, 180, 180) if (20 <= y < 75 and 200 <= x <= 300) else (45, 50, 45)),
+        )
+        clean = write_png(
+            self.base / "dlg-clean.png", 320, 200,
+            lambda x, y: (0, 0, 0) if (y < 20 or y >= 180) else ((180, 180, 180) if (35 <= y < 90 and 200 <= x <= 300) else (45, 50, 45)),
+        )
+        v_clip = uiqa.ui_verdict({"path": str(clipped)}, "dialogue", judge=lambda *a, **k: {"status": "PASS"})
+        self.assertEqual(("FAIL", "WIDGET_CLIPPED_BY_LETTERBOX"), (v_clip["status"], v_clip["reason"]))
+        self.assertFalse(uiqa._letterbox_widget_clip({"path": str(clean)}))
+
+        # 3. Deterministic interior shadow-crush gate catches crushed black dungeon & passes lit interior
+        dark_int = write_png(self.base / "int-dark.png", 320, 200, lambda x, y: (4, 4, 4))
+        lit_int = write_png(self.base / "int-lit.png", 320, 200, lambda x, y: (70, 65, 60))
+        mh_dark = uiqa.mod_health_verdict({"path": str(dark_int)}, context="dungeon", judge=lambda *a, **k: {"status": "PASS"})
+        self.assertEqual(("FAIL", "INTERIOR_TOO_DARK"), (mh_dark["status"], mh_dark["reason"]))
+        self.assertIsNone(uiqa.interior_shadow_crush({"path": str(lit_int)}))
+
+        # 4. RTX 5090 (32 GB VRAM) + CS 2.x + Lux.esp gets flagship ceiling + interior anti-crush lighting with 0 re-tune diff
+        put(self.mo2 / "mods/Eng/SKSE/Plugins/EngineFixes.toml", "[Memory]\n")
+        put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFramerateLimit=60\n")
+        cs_p = put(self.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json",
+                   json.dumps({"Version": "2-1-2-0", "Upscaling": {}, "Disable at Boot": {}}))
+        put(self.mo2 / "mods/Lux/Lux.esp", plugin_bytes([], masters=["Skyrim.esm"]))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+CS\n+Eng\n+Lux\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Lux.esp\n")
+        hw5090 = {"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True}
+        put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps({"gpu": {"vram_bytes": 32 << 30}}))
+        st.tune(self.ctx, hardware=hw5090)
+        cs_d = json.loads(cs_p.read_text(encoding="utf-8"))
+        self.assertIs(True, cs_d["Light Limit Fix"]["EnableLocalShadows"])
+        self.assertEqual(4, cs_d["Screen Space Shadows"]["SampleCount"])
+        self.assertEqual((8, 10, 0), (cs_d["Screen Space GI"]["NumSlices"], cs_d["Screen Space GI"]["NumSteps"], cs_d["Screen Space GI"]["ResolutionMode"]))
+        self.assertEqual(0, cs_d["Image Based Lighting"]["DisableInInteriors"])
+        self.assertEqual(1.35, cs_d["Screen Space GI"]["GIStrength"])
+        self.assertEqual(1.25, cs_d["Linear Lighting"]["ambientMult"])
+        t2 = st.tune(self.ctx, hardware=hw5090)
+        cs_row = next(f for f in t2["files"] if f["path"] == str(cs_p))
+        self.assertFalse(cs_row["changed"])
+
 
 if __name__ == "__main__":
     unittest.main()

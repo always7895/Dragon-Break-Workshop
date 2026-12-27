@@ -438,6 +438,34 @@ def key_problems(ctx):
              for n in set(found.values()) if n < 256}
     return ([f"{s} = {n}: not in the key registry" for s, n in sorted(found.items()) if n < 256 and s not in known]
             + [f"key {n} is shared by {', '.join(u)}" for n, u in sorted(users.items()) if len(u) > 1])
+def _hud_coord_warnings(found, acc_bar_1080):
+    warns = []
+    if dmni := found("SKSE/Plugins/DialogueMoreNPCInfo.ini"):
+        vals = _ini_vals(dmni[0][1])
+        py = _try(lambda: float(vals.get(("window", "iposy"), [""])[-1]), None, ValueError)
+        if acc_bar_1080 > 0 and py is not None and py < 320 + acc_bar_1080:
+            warns.append(f"DialogueMoreNPCInfo.ini [Window] iPosY={py:g} clips letterbox (< {320 + acc_bar_1080})")
+        for sk in ("iscalex", "iscaley"):
+            sv = _try(lambda k=sk: float(vals.get(("window", k), ["100"])[-1]), None, ValueError)
+            if sv is not None and not (20.0 <= sv <= 200.0):
+                warns.append(f"DialogueMoreNPCInfo.ini [Window] {sk}={sv:g} out of [20, 200]")
+    if th := found("MCM/Settings/TrueHUD.ini"):
+        for (sec, k), v in _ini_vals(th[0][1]).items():
+            if sec == "playerwidget" and re.fullmatch(r"fplayerwidget.*(?:x|y)", k):
+                fv = _try(lambda x=v[-1]: float(x), None, ValueError)
+                if fv is not None and not (0.0 <= fv <= 1.0):
+                    warns.append(f"TrueHUD.ini [PlayerWidget] {k}={fv:g} out of [0, 1]")
+    for rel in ("SKSE/Plugins/STB_Widgets.ini", "SKSE/Plugins/STB_ActiveEffects.ini"):
+        if hits := found(rel):
+            for (sec, k), v in _ini_vals(hits[0][1]).items():
+                if sec != "main": continue
+                fv = _try(lambda x=v[-1]: float(x), None, ValueError)
+                if fv is None: continue
+                if "scale" in k and not (0.0 < fv <= 200.0):
+                    warns.append(f"{Path(rel).name} [Main] {k}={fv:g} out of (0, 200]")
+                elif re.search(r"widget[xy]$", k) and not (-1000.0 <= fv <= 3840.0):
+                    warns.append(f"{Path(rel).name} [Main] {k}={fv:g} out of [-1000, 3840]")
+    return warns
 _UNSET = object()
 def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     cfg, mo2, prof, mine = read_json(RUNTIME_PRESETS_FILE), Path(ctx.mo2), Path(ctx.profile_dir), _cf(MOD_NAME)
@@ -513,7 +541,17 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     plugin_inis = _plugin_inis(prof, tops, overlay_root, sky_raw)
     for p in overlay_root.glob("*.ini"):
         if _cf(p.name) not in ("meta.ini", *_folded(plugin_inis)): note(f"{p}: stale copy of a plugin INI", p, None)
-    for rel, secs in {**cfg.get("ini_overlays", {}), **plugin_inis}.items():
+    ini_overlays = {rel: {s: dict(kvs) for s, kvs in secs.items()} for rel, secs in cfg.get("ini_overlays", {}).items()}
+    acc_bar_1080 = 0
+    if acc_hits := found("SKSE/Plugins/AlternateConversationCamera.ini"):
+        acc_vals = _ini_vals(acc_hits[0][1])
+        if acc_vals.get(("settings", "bletterbox"), ["0"])[-1].strip().lower() in ("1", "true"):
+            thick = _try(lambda: int(float(acc_vals.get(("settings", "uletterboxthickness"), ["175"])[-1])), 175, ValueError)
+            acc_bar_1080 = (max(0, thick) * 54 + 99) // 100
+            if acc_bar_1080 > 0:
+                want_y = str(320 + acc_bar_1080 + 15)
+                ini_overlays.setdefault("SKSE/Plugins/DialogueMoreNPCInfo.ini", {}).setdefault("Window", {})["iPosY"] = [want_y, "320"]
+    for rel, secs in {**ini_overlays, **plugin_inis}.items():
         if not (hits := [h for h in found(rel) if _cf(h[0]) != mine]): continue
         (owner, src), over = hits[0], hits[0][0] == "overwrite"
         path = src if over else overlay_root / rel
@@ -602,11 +640,15 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
               for r in cfg["tier_a_skse_configs"] for hits in (found(r["path"]),)]
     ow_mcm = _find(mo2 / "overwrite", ("MCM", "Settings"))
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and _cf(p.suffix) == ".ini") if ow_mcm and ow_mcm.is_dir() else []
+    hud_warns = _hud_coord_warnings(found, acc_bar_1080)
+    if acc_bar_1080 > 0 and overlay_root / "SKSE/Plugins/DialogueMoreNPCInfo.ini" in writes:
+        hud_warns = [w for w in hud_warns if not w.startswith("DialogueMoreNPCInfo.ini [Window] iPosY=")]
+    warnings.extend(hud_warns)
     audit = {
         "schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit,
         "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "fsmp": fs_audit,
         "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"])}, "tier_a_skse_configs": tier_a,
-        "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked,
+        "overwrite_mcm_shadows": ow_shadows, "hud_coord_warnings": hud_warns, "warnings": warnings, "blocked": blocked,
     }
     return audit, writes, diffs
 def undecided_menus(ctx, presets=None):

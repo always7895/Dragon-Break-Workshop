@@ -1,5 +1,5 @@
 """Skyrim VERIFY UI/camera proof with no screenshots promoted without model judgment."""
-import concurrent.futures, time
+import concurrent.futures, struct, time, zlib
 from pathlib import Path
 import modops_vision
 from modops_shared import _unverified, read_json, read_json_or, sha256_bytes
@@ -77,14 +77,100 @@ def _map_viewport_blank(frame):
     if (grid := _grid(frame)) is None or not all(map(_is_num, grid)): return False
     adj_h = [abs(grid[r * 16 + c] - grid[r * 16 + c + 1]) for r in range(1, 7) for c in range(1, 14)]
     return sum(adj_h) / len(adj_h) < 4.5 and max(adj_h) < 15.0
+def _decode_png_luma(path):
+    try: raw = Path(path).read_bytes()
+    except OSError: return 0, 0, []
+    if raw[:8] != b"\x89PNG\r\n\x1a\n": return 0, 0, []
+    pos, w, h, bit, ctype, idat = 8, 0, 0, 8, 2, bytearray()
+    while pos + 12 <= len(raw):
+        ln = struct.unpack(">I", raw[pos:pos + 4])[0]
+        tp, dt = raw[pos + 4:pos + 8], raw[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if tp == b"IHDR" and len(dt) >= 10: w, h, bit, ctype = struct.unpack(">IIBB", dt[:10])
+        elif tp == b"IDAT": idat.extend(dt)
+    if bit != 8 or ctype not in (2, 6) or w < 320 or h < 200: return 0, 0, []
+    bpp = 3 if ctype == 2 else 4
+    try: dec = zlib.decompress(bytes(idat))
+    except zlib.error: return 0, 0, []
+    stride = 1 + w * bpp
+    if len(dec) < h * stride: return 0, 0, []
+    rows, prev = [], bytearray(w * bpp)
+    for y in range(h):
+        ft, cur = dec[y * stride], bytearray(dec[y * stride + 1:(y + 1) * stride])
+        if ft == 1:
+            for i in range(bpp, len(cur)): cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif ft == 2:
+            for i in range(len(cur)): cur[i] = (cur[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(len(cur)): cur[i] = (cur[i] + (((cur[i - bpp] if i >= bpp else 0) + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(len(cur)):
+                a, b, c = (cur[i - bpp] if i >= bpp else 0), prev[i], (prev[i - bpp] if i >= bpp else 0)
+                p0 = a + b - c
+                pa, pb, pc = abs(p0 - a), abs(p0 - b), abs(p0 - c)
+                cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 0xFF
+        prev = cur
+        rows.append([(cur[i] * 77 + cur[i + 1] * 150 + cur[i + 2] * 29) >> 8 for i in range(0, len(cur), bpp)])
+    return w, h, rows
+def _letterbox_widget_clip(frame):
+    if not (path := _fpath(frame)): return False
+    w, h, rows = _decode_png_luma(path)
+    if not rows: return False
+    top = 0
+    for y in range(h // 4):
+        if sum(rows[y]) / w < 2.0: top = y + 1
+        else: break
+    bot = 0
+    for y in range(h - 1, h - h // 4 - 1, -1):
+        if sum(rows[y]) / w < 2.0: bot = h - y
+        else: break
+    if top < max(16, h // 30) or bot < max(16, h // 30) or abs(top - bot) > max(6, h // 90): return False
+    span = min(45, h - top - bot - 1)
+    if span < 30: return False
+    need = int(span * 0.85)
+    for y0 in (top + 1, h - bot - span):
+        edges = []
+        for x in range(4, w - 4):
+            pos_n = neg_n = 0
+            for y in range(y0, y0 + span):
+                d = rows[y][x] - rows[y][x - 1]
+                if d >= 18: pos_n += 1
+                elif d <= -18: neg_n += 1
+            if max(pos_n, neg_n) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
+        if len(edges) >= 2: return True
+    return False
 def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, report_only=()):
     if not (path := _fpath(frame)): return _unverified("UI_SCREENSHOT_MISSING", backend=None, model=None, screenshot=None)
     if kind == "map" and _map_viewport_blank(frame):
         return {"status": "FAIL", "reason": "MAP_VIEWPORT_BLANK_OR_HAZE", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
+    if kind == "dialogue" and _letterbox_widget_clip(frame):
+        return {"status": "FAIL", "reason": "WIDGET_CLIPPED_BY_LETTERBOX", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
+def interior_shadow_crush(frame):
+    """Detect crushed near-black interior/dungeon frames from viewport luma percentiles."""
+    if not (path := _fpath(frame)): return None
+    w, h, rows = _decode_png_luma(path)
+    if not rows: return None
+    flat = sorted(rows[y][x] for y in range(h // 10, h - h // 10, 2) for x in range(0, w, 2))
+    if not flat: return None
+    n = len(flat)
+    p50, p75 = flat[n // 2], flat[(n * 3) // 4]
+    crushed = round(sum(1 for v in flat if v < 16) * 100.0 / n, 1)
+    if p50 < 20 and p75 < 42 and crushed >= 45.0:
+        return {
+            "status": "FAIL", "reason": "INTERIOR_TOO_DARK", "backend": "pixel-grid", "model": None,
+            "p50": p50, "p75": p75, "crushed_pct": crushed, "screenshot": str(path),
+            "diagnosis": {
+                "culprits": ["Lux / Community Shaders interior ambient"],
+                "fix": "Enable IBL in interiors and lift SSGI GIStrength / Linear Lighting ambientMult",
+            },
+        }
+    return None
 def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge, profile_dir=None):
     """Report-only mod-health judgement of one screenshot."""
     if not (path := _fpath(frame)): return _unverified("MOD_HEALTH_SCREENSHOT_MISSING", context=context)
+    if any(t in str(context).lower() for t in ("dungeon", "interior")) and (crush := interior_shadow_crush(frame)):
+        return dict(crush, context=context, choice="interior_too_dark")
     ask = (question_parts("play")[1][1:] if context == "play_text"
            else (_MOD_HEALTH_PROMPT.format(ctx=context.replace("_", " "), notice=_PROMPTS["NOTICE_NOTE"]), MOD_HEALTH_CHOICES, "mod_healthy"))
     if not isinstance(v := judge(path, *ask, profile_dir=profile_dir), dict): return _unverified("VISION_INVALID_RESULT", context=context)

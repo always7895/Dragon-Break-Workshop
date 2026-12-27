@@ -2437,7 +2437,12 @@ def go_c1(ctx):
     probe_fg = modops_stability._try(lambda: modops_stability.tune(ctx, dry_run=True, preset=modops_c1._with_fg(cfg["presets"][0], 1)), {})
     fg_cap = bool(probe_fg.get("frame_generation")) and not probe_fg.get("trp")  # TRP owns DLSS-G; pre-present C1 FPS cannot prove TRP swapchain gain
     idle = lambda: modops_stability._try(lambda: modops_stability.await_helpers_exit(("SkyrimSE.exe",), timeout_s=120.0), None, ValueError)  # noqa: E731 (still alive: the launch reports SKYRIM_ALREADY_RUNNING)
-    report = modops_c1.run_ladder(cfg, run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", {**data, "card": modops_stability.graphics_card(ctx)}), readback=lambda: go_readback(ctx), idle=idle, fg_capable=fg_cap)
+    save_c1 = lambda data: write_json(ctx.profile_dir / "modops-c1.json", {
+        **data, "card": modops_stability.graphics_card(ctx), "render_dlls": modops_stability._render_dll_hashes(ctx),
+    })
+    run_c1 = lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True)
+    report = modops_c1.run_ladder(cfg, run=run_c1, apply=lambda preset: _tune_with_runtime(ctx, preset=preset),
+                                  save=save_c1, readback=lambda: go_readback(ctx), idle=idle, fg_capable=fg_cap)
     return _log_ret(f"[c1] {report['status']} ({report['reason']}): winner {(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}", report)
 def write_state_receipt(ctx, name, report):  # MO2 rewrites unchanged lists: doctor compares this hash before it calls a receipt stale
     import modops_audit
@@ -4200,6 +4205,34 @@ def _prepare_in_session_new_game(ctx, spec):
         try_or(lambda: (shot_dir.mkdir(parents=True, exist_ok=True), modops_worldqa.capture_window(
             pid, shot_dir / f"e3-{tag}.png", timeout=3, max_width=modops_worldqa.VISION_MAX_W, max_bytes=modops_worldqa.VISION_MAX_B)), None, Exception)
     return {"spec": spec, "active": active, "refs": refs, "saves_dir": modops_newgame.resolve_saves_dir(ctx), "on_hook": _e3_hook}
+def _record_in_session_c1(ctx, world):
+    if world.get("status") != "PASS" or not isinstance(c1_data := world.get("c1"), dict) or not c1_data.get("vistas"): return None
+    import modops_c1
+    cfg = modops_c1.load_config()
+    if (gated := modops_c1.gate(c1_data))[0] != "PASS": return None
+    probe_fg = modops_stability._try(lambda: modops_stability.tune(ctx, dry_run=True, preset=modops_c1._with_fg(cfg["presets"][0], 1)), {})
+    fg_cap = bool(probe_fg.get("frame_generation")) and not probe_fg.get("trp")
+    fg_on = bool(c1_data.get("fg"))
+    if fg_cap and not fg_on: return None  # non-TRP FG-capable GPU still needs FG-on A/B comparison
+    preset = modops_stability.c1_winner_preset(ctx) or modops_stability._hw_preset(ctx)
+    if not isinstance(preset, dict) or not preset.get("name"): return None
+    winner, rb = modops_c1._with_fg(preset, int(fg_on)), go_readback(ctx)
+    rb_status, fg_rollback = (rb or {}).get("status", "UNVERIFIED"), not fg_on
+    rep_status = "PASS" if rb_status == "PASS" else ("FAIL" if rb_status == "FAIL" else "UNVERIFIED")
+    rep_reason = ("C1_PASS_FG_OFF" if fg_rollback else "C1_PASS") if rep_status == "PASS" else ("READBACK_" + rb_status)
+    trial = {"name": winner["name"], "variant": "fg-on" if fg_on else "fg-off", "status": "PASS",
+             "reason": gated[1], "fg": fg_on, "vistas": c1_data["vistas"]}
+    report = {
+        "schema": modops_c1.SCHEMA, "status": rep_status, "reason": rep_reason, "presets": [trial],
+        "winner": {"name": winner["name"], "preset": winner}, "fg_ab": None, "readback": rb,
+        "fg_rollback": fg_rollback, "selected_fg": fg_on,
+        "vistas": {r["key"]: r.get("frame_time") or {} for r in c1_data["vistas"]},
+        "card": modops_stability.graphics_card(ctx), "render_dlls": modops_stability._render_dll_hashes(ctx),
+        "in_session": True,
+    }
+    write_json(ctx.profile_dir / "modops-c1.json", report)
+    ctx._go_report["quality_ladder"] = rep_status
+    return _log_ret(f"[c1] {rep_status} ({rep_reason}): winner {winner['name']}, in-session single-launch", report)
 def run_one_game_stage(ctx, args, entries):
     report, budget = ctx._go_report, ctx._go_launch_budget
     if report["mode"] == "BOOT_ONLY":
@@ -4217,16 +4250,19 @@ def run_one_game_stage(ctx, args, entries):
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
     launch_ts = time.time()
     check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))
+    pdir = getattr(ctx, "profile_dir", None)
     ng_spec = (load_json(ctx.catalogue).get("new_game") if getattr(ctx, "catalogue", None) and ctx.catalogue.is_file() else None)
+    ng_old = _json_dict(pdir / "modops-newgame-e3.json") if pdir else {}
+    ng_forced = "forced" if getattr(ctx, "force_e3", False) or os.environ.get("MODOPS_FORCE_E3") == "1" else ""
     ng_due = (isinstance(ng_spec, dict) and ng_spec.get("enabled") and ng_spec.get("ap_cycle", True) is not False
-              and bool(modops_rules.decide(ctx, "new_game", _json_dict(ctx.profile_dir / "modops-newgame-e3.json").get("input_fingerprint")
-                                           if _json_dict(ctx.profile_dir / "modops-newgame-e3.json").get("status") == "PASS" else None)[1]))
-    ng_cfg = _prepare_in_session_new_game(ctx, ng_spec) if ng_due else None
+              and bool(modops_rules.decide(ctx, "new_game", ng_old.get("input_fingerprint") if ng_old.get("status") == "PASS" else None, ng_forced)[1]))
+    ng_cfg, c1_due = (_prepare_in_session_new_game(ctx, ng_spec) if ng_due else None), (bool(_c1_due(ctx)) if pdir else False)
     try:
         world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=True, unified=True,
-                                        auto_repair=True, new_game=ng_cfg)
+                                        auto_repair=True, new_game=ng_cfg, **({"c1": True} if c1_due else {}))
     except TypeError:
         world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=True)
+    if c1_due: _record_in_session_c1(ctx, world)
     if isinstance(wng := world.get("new_game_e3") or world.get("new_game"), dict) and wng.get("status") == "PASS":
         fp_ng = modops_rules.decide(ctx, "new_game", None)[0]
         write_json(ctx.profile_dir / "modops-newgame-e3.json", {**wng, **({"input_fingerprint": fp_ng} if fp_ng else {})})
@@ -4820,7 +4856,13 @@ def go_quality(go):
     with beside_the_test(ctx):
         try: ctx._go_report["quality_ladder"] = go_c1(ctx).get("status")
         except (ModopsError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc: print(f"[c1] 畫質測試沒有完成（{_err(exc)}），沿用目前的設定")
-def go_new_game(go): return e3_last_step(go.ctx, 0) or None
+def go_new_game(go):
+    if (go.ctx._go_report or {}).get("new_game_e3") == "PASS":
+        if pdir := getattr(go.ctx, "profile_dir", None):
+            if isinstance(old := _json_dict(ep := pdir / "modops-newgame-e3.json"), dict) and old.get("status") == "PASS":
+                if fp := modops_rules.decide(go.ctx, "new_game", None)[0]: write_json(ep, {**old, "input_fingerprint": fp})
+        return None
+    return e3_last_step(go.ctx, 0) or None
 GO_PLAN = (("preconditions", go_preconditions), ("recover", go_recover), ("plan", go_plan), ("decide", go_decide))
 GO_INSTALL = (("snapshot", go_snapshot), ("install", go_install))
 GO_BUILD = (("profile", go_profile), ("settings", go_settings), ("sort", go_sort), ("texture_qa", go_textures),

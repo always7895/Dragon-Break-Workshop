@@ -667,9 +667,24 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         has_weather = cs_v2 and any(_WEATHER_RE.search(p) for p in active_pl)
         uw_re = r"(?i)^(?:vigilant|glenmoril|unslaad|arnima|bsheartland|falskaar|wyrmstooth|midwood).*\.(?:esm|esp|esl)$"
         has_big_worlds = cs_v2 and (len(active_pl) >= 200 or any(re.match(uw_re, p) for p in active_pl))
+        has_lux = cs_v2 and any(re.match(r"(?i)^lux\.esp$", p) for p in active_pl)
         boot_keys = ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ()),
                      *(("UnifiedWater",) if has_big_worlds else ()))
-        for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items():
+        cs_overrides = {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}
+        if cs_v2 and vram_b and _hw.vram_gib(vram_b) >= 24 and preset.get("name") in ("ultra", "reference"):
+            cs_overrides.update({
+                ("Light Limit Fix", "EnableLocalShadows"): True, ("Light Limit Fix", "LocalShadowResolution"): 2048,
+                ("Light Limit Fix", "LocalShadowSlots"): 32, ("Screen Space Shadows", "SampleCount"): 4,
+                ("Screen Space GI", "NumSlices"): 8, ("Screen Space GI", "NumSteps"): 10, ("Screen Space GI", "ResolutionMode"): 0,
+                ("Subsurface Scattering", "BurleySamples"): 24, ("Volumetric Lighting", "ExteriorQuality"): 2,
+                ("Volumetric Lighting", "InteriorQuality"): 2, ("Dynamic Cubemaps", "EnabledCreator"): 1, ("Dynamic Cubemaps", "EnabledSSR"): 1,
+            })
+        if has_lux:  # Lux + PostProcessing off crushes dark interiors: enable interior IBL, richer SSGI bounce, +25% ambient lift
+            cs_overrides.update({
+                ("Image Based Lighting", "DisableInInteriors"): 0, ("Screen Space GI", "GIStrength"): 1.35,
+                ("Screen Space GI", "GIRadius"): 384.0, ("Screen Space GI", "AOPower"): 0.85, ("Linear Lighting", "ambientMult"): 1.25,
+            })
+        for (sec, k), v in cs_overrides.items():
             if not (sec == "Disable at Boot" and k in boot_keys): cs_set(sec, k, v)
         boot = cs_data.get("Disable at Boot", {})
         if not isinstance(boot, dict): raise ValueError("Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")

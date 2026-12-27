@@ -47,7 +47,7 @@
   "unknown_spam": "Repeated 不明, $UNKNOWN or Unknown placeholder rows",
   "english_or_rawkey": "English text or raw $KEY/<Alias> tokens where Chinese is expected",
   "tofu_glyph": "Tofu boxes or missing CJK glyph squares in text (ignore compass ? icons for undiscovered map markers)",
-  "ui_overlap_or_broken": "Overlapping, offset, clipped or broken HUD, loot or compare widgets",
+  "ui_overlap_or_broken": "Overlapping, offset, clipped, edge-cropped, letterbox-cut or broken HUD, portrait, dialogue info, loot or compare widgets",
   "visual_artifact": "Purple/missing textures, dark faces, debug overlays or shader corruption",
   "error_notification": "A notice says that a file, configuration or plugin is missing or failed to load"
  },
@@ -135,8 +135,8 @@
    "present"
   ]
  ],
- "OVERLAP_CHOICE": "The right screen, but a line of text is drawn across another text, an icon row or a panel, so that they are hard to read",
- "OVERLAP_NOTE": "If it is the right screen, then look at the layout: does a line of text (also a quest or status notification) lie across another text, an icon row or a panel? Then choose text_overlap, even when everything else is right. If only some letters vanish in a bright background, choose faded_text. Text that is small, dimmed, far away or cut off at the end of a scrolling list is neither.",
+ "OVERLAP_CHOICE": "The right screen, but text overlaps another text/icon/panel OR a HUD widget, portrait or panel is clipped/cut off by a screen edge or black letterbox bar",
+ "OVERLAP_NOTE": "If it is the right screen, check layout and borders: does text (including a quest or status notification) lie across another text, icon row or panel, OR is any HUD widget, NPC portrait or info panel clipped/cut off by a screen edge or black cinematic letterbox bar? If yes, choose text_overlap, even when everything else is right. If only some letters vanish in a bright background, choose faded_text. Text that is small, dimmed, far away or cut off at the end of a scrolling list is neither.",
  "FADED_CHOICE": "The right screen without such an overlap, but some letters vanish in a bright background",
  "NO_OPTIONS_CHOICE": "One mod's page is open (its name is the title or stands highlighted on the left), but it shows only a picture, a text or an empty panel and no option rows",
  "NOTICE_NOTE": "If a notice on screen says that a file, a configuration or a plugin is missing or failed to load (any language, for example 找不到設定檔), choose error_notification even when all else is fine, and ALSO add the key english_text to your JSON: a list with the exact words of the notice."

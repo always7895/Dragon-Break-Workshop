@@ -652,6 +652,66 @@ class PeriodicUltraLeanTests(unittest.TestCase):
                 rc = modops.main(["lean", "--dry-run", "--profile", "P", "--mo2", str(ctx.mo2), "--game-root", str(ctx.game)])
             self.assertEqual((0, True), (rc, m_run.call_args.kwargs["dry"]))
 
+    def test_single_launch_folds_stale_c1_and_forced_new_game(self):
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            ctx = self._mk_ctx(td)
+            ctx.catalogue.write_text(json.dumps({
+                "entries": [], "new_game": {"enabled": True, "ap_cycle": True},
+            }), encoding="utf-8")
+            (ctx.profile_dir / "modops-c1.json").write_text(json.dumps({
+                "schema": "modops.c1.v1", "status": "UNVERIFIED", "reason": "C1_STALE: CommunityShaders.dll changed",
+                "winner": {"name": "ultra", "preset": {"name": "ultra", "cs": {"Upscaling": {"frameGenerationMode": 0}}}},
+            }), encoding="utf-8")
+            (ctx.profile_dir / "modops-newgame-e3.json").write_text(json.dumps({
+                "status": "PASS", "input_fingerprint": "same-fp",
+            }), encoding="utf-8")
+            budget = types.SimpleNamespace(launch_attempts=1, game_pids={4242}, wer_clones=[])
+            ctx._go_launch_budget = budget
+            ctx._go_report = {"mode": "VERIFY", "startup": {"status": "PASS"}, "ime": {}, "prune": {}}
+            seen_kwargs = []
+            vistas = [{"key": k, "status": "PASS", "frame_time": {"median_fps": 95.0, "p1_low_fps": 72.0}}
+                      for k in ("whiterun", "riften", "windhelm")]
+            def fake_world_qa(_c, **kw):
+                seen_kwargs.append(kw)
+                return {
+                    "status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "ime": {"status": "IME_CLOSED"},
+                    "profile_restored": True, "game_closed": True, "aborted": False, "evidence": {"data_loaded": True},
+                    "c1": {"fg": False, "vistas": vistas},
+                    "new_game_e3": {"status": "PASS", "reason": "NEW_GAME_SINGLE_LAUNCH_PASS", "single_launch": True, "pid": 4242, "relaunches": 0},
+                }
+            go = types.SimpleNamespace(
+                ctx=ctx, args=types.SimpleNamespace(save_check=False, _smoke=False, launch_timeout=180),
+                entries=[], relaunches=0, rebuild=False,
+            )
+            with mock.patch.dict(os.environ, {"MODOPS_FORCE_E3": "1"}), \
+                 mock.patch.object(modops.modops_rules, "decide", return_value=("new-fp", "forced")), \
+                 mock.patch.object(modops, "_prepare_in_session_new_game", return_value={"spec": {"enabled": True}}) as m_prep, \
+                 mock.patch.object(modops.modops_worldqa, "advisor_wanted", return_value=False), \
+                 mock.patch.object(modops.modops_worldqa, "world_qa", side_effect=fake_world_qa), \
+                 mock.patch.object(modops.modops_stability, "tune", return_value={"frame_generation": True, "trp": True}), \
+                 mock.patch.object(modops.modops_stability, "graphics_card", return_value="RTX 5090"), \
+                 mock.patch.object(modops.modops_stability, "_render_dll_hashes", return_value={"CommunityShaders": "h1", "TheosRenderPipeline": "h2"}), \
+                 mock.patch.object(modops, "go_readback", return_value={"status": "PASS", "differences": []}), \
+                 mock.patch.object(modops, "note_first_start"), \
+                 mock.patch.object(modops, "prune"), \
+                 mock.patch.object(modops, "check_cht_fill_receipt"), \
+                 mock.patch.object(modops.autogen, "clear_pending_lod"), \
+                 mock.patch.object(modops, "go_c1", side_effect=AssertionError("must not launch standalone go_c1")), \
+                 mock.patch.object(modops, "go_ap_cycle", side_effect=AssertionError("must not launch standalone go_ap_cycle")):
+                self.assertIsNone(modops.go_game(go))
+                self.assertIsNone(modops.go_quality(go))
+                self.assertIsNone(modops.go_new_game(go))
+            self.assertEqual(1, len(seen_kwargs))
+            self.assertTrue(seen_kwargs[0].get("unified") and seen_kwargs[0].get("c1") and seen_kwargs[0].get("new_game"))
+            self.assertEqual(1, m_prep.call_count)
+            saved_c1 = json.loads((ctx.profile_dir / "modops-c1.json").read_text(encoding="utf-8"))
+            self.assertEqual(("PASS", "C1_PASS_FG_OFF", True, {"CommunityShaders": "h1", "TheosRenderPipeline": "h2"}),
+                             (saved_c1["status"], saved_c1["reason"], saved_c1["in_session"], saved_c1["render_dlls"]))
+            self.assertEqual("", modops._c1_due(ctx))
+            saved_ng = json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+            self.assertEqual(("PASS", "new-fp"), (saved_ng["status"], saved_ng["input_fingerprint"]))
+
 
 if __name__ == "__main__":
     unittest.main()
