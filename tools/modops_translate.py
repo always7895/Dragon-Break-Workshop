@@ -177,7 +177,9 @@ def _verified_target_pair(source, target, dictionary, *, japanese=False, surface
     if not (isinstance(source, str) and source != target and _clean_cht(target)): return False
     if japanese: return dictionary.get(source) == target
     if surface == "skse_ui" and _skse_ui()["values"].get(source) == target: return True
-    if (surface in ("mcm_config", "skse_ui") or (surface == "plugin_text" and _CAMEL_NAME.fullmatch(source))) and classify_source(source) == "ID" and source in dictionary: return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
+    if ((surface in ("mcm_config", "skse_ui") or (surface in ("plugin_text", "vmad") and _CAMEL_NAME.fullmatch(source)))
+            and classify_source(source) == "ID" and source in dictionary):
+        return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
     src_eff = rep if (rep := repair_mojibake_text(source)) != source and not is_mojibake_text(rep) else source
     if classify_source(src_eff) == "CHT" and not has_kana(src_eff) and not is_mojibake_text(src_eff) and surface is not None: return taiwan_unify(src_eff, surface=surface) == target
     if classify_source(src_eff) not in ("EN", "CHS") and not _is_accented_latin(src_eff): return False

@@ -3587,7 +3587,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if new_game and res["status"] in ("PASS", "PASS_UNATTENDED") and pid_alive():
             state["phase"] = "main_menu_return"
             mark("main_menu_return_start")
-            menu_sig = lambda: sum("event=QA_MENU_OPEN_EVENT" in ln for ln in _coc_log_lines(ctx, since))
+            menu_sig = lambda: sum("event=QA_MENU_OPEN_EVENT" in ln for ln in _coc_log_lines(ctx, state["launched"]))
             menu_ret = lambda: return_to_main_menu(
                 ui_sender, native, pid=state["pid"], process_alive=pid_alive,
                 health_check=check, capture=ui_cap, menu_signal=menu_sig)
@@ -3761,7 +3761,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
         if (res.get("crash") or {}).get("log"): res["crash_diagnosis"] = __import__("modops_loggates").diagnose_crash_log(res["crash"]["log"])
         if (unified or auto_repair) and res.get("stage") != "setup":
-            rep = dispatch_auto_repairs(ctx, res, tour_receipt=_tour_receipt_for_diag(ctx, tour), apply=bool(auto_repair))
+            do_apply = bool(auto_repair) and res.get("status") not in ("PASS", "PASS_UNATTENDED")
+            rep = dispatch_auto_repairs(ctx, res, tour_receipt=_tour_receipt_for_diag(ctx, tour), apply=do_apply)
             res["diagnosis"], res["auto_repair"] = rep["diagnosis"], rep
     return res
 def attempt_chain(result): return ", ".join(f"{a['mode']}: {a['reason']}" for a in result.get("attempts", []))
