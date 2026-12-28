@@ -323,7 +323,7 @@ def _raw_untrusted(raw, txt=None):
 def _raw_q_only(raw, txt):
     b = _cstr(raw)
     return ("??" in txt and not is_mojibake_text(txt) and not _is_truncated_utf8(b) and not _is_ambig_accent_only(b) and not _is_1c_b5_gbk_ambig(b, txt) and not _cyr_untrusted(b, txt) and ((classify_source(txt) in ("CHT", "CHS") and (_is_known_cp950(b) or _is_trusted_gbk(b, txt))) or (_is_prose_raw(b) and not _ambig_cp950(b))))
-def _unusable_raw(raw, txt, dictionary): return _raw_untrusted(raw, txt) and not (_raw_q_only(raw, txt) and txt in (dictionary or {}))
+def _unusable_raw(raw, txt, dictionary): return _raw_untrusted(raw, txt) and not ((_raw_q_only(raw, txt) or (classify_source(txt) == "EN" and not _ambig_cp950(raw))) and txt in (dictionary or {}))
 def _pair_ok(source, target, dictionary, surface=None): return _verified_target_pair(source, target, dictionary or {}, surface=surface) or _verified_owner_pair(source, target, dictionary or {}, surface=surface)
 def _big5_l1(c): return len(b := c.encode("cp950")) == 2 and (0xA4 <= b[0] <= 0xC5 or (b[0] == 0xC6 and b[1] <= 0x7E))
 def _gbk_l1(c): return len(b := c.encode("gbk")) == 2 and 0xB0 <= b[0] <= 0xD7 and 0xA1 <= b[1] <= 0xFE
@@ -2497,7 +2497,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
         if "unified" in gap or (gap.get("corrupted_source") and not (gap.get("raw_corrupt") and not gap.get("raw_ambig") and "??" not in gap["text"] and not is_mojibake_text(gap["text"]) and gap.get("class") in ("EN", "CHS", "JA"))):
             rep, clean = repair_mojibake_text(gap["text"]), gap.get("clean")
             rep_ok = not is_mojibake_text(rep)
-            cht = (gap.get("unified") or ((usable.get(gap["text"]) if gap.get("class") == "EN" else None) if gap.get("raw_ambig") else usable.get(gap["text"]) or (usable.get(rep) if rep_ok else None))
+            cht = (gap.get("unified") or ((gap.get("class") == "EN" and usable.get(gap["text"]) or None) if gap.get("raw_ambig") else usable.get(gap["text"]) or (usable.get(rep) if rep_ok else None))
                    or (rep if rep_ok and gap.get("raw_corrupt") and "??" not in rep and not gap.get("raw_ambig") else None)
                    or (clean and (taiwan_unify(_s2twp_output(clean[1]) if clean[0] == "CHS" else clean[1]) if clean[0] in ("CHT", "CHS") else usable.get(clean[1])))
                    or (rep if rep_ok and rep != gap["text"] and not gap.get("raw_ambig") and not (gap.get("raw_corrupt") and "??" in rep) else None) or (clean[1] if clean else None))

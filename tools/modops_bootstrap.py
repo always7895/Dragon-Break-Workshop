@@ -2,28 +2,14 @@
 import configparser, ctypes, datetime, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import _err, atomic_replace_bytes, hash_file, process_start, read_json, read_json_or, owner_texts, say, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, load_consts, process_start, read_json, read_json_or, owner_texts, say, write_json
 from modops_tool_engine import need
-SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
+_BS = load_consts(globals(), "bootstrap")
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
-WINDOWS_MAX_PATH, DEEPEST_INSTALLED_MOD_PATH, DEEPEST_MOD_RELATIVE_PATH = 260, 194, 159
 INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
-DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com", "builds.dotnet.microsoft.com", "download.microsoft.com", "cdn.akamai.steamstatic.com")
-REQUIRED_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
-VOICES = "Skyrim - Voices_en0.bsa"  # Chinese has no voices of its own; the text of every language is in Skyrim - Interface.bsa whatever Steam is set to
-TEXTS, KEPT_GAME = "Skyrim - Interface.bsa", ("SkyrimSE.exe", "steam_api64.dll", "bink2w64.dll")  # what a game update replaces besides Data
-SKSE_FILES, GAME_INIS = ("skse64_loader.exe", "skse64_1_7_104.dll"), ("Skyrim.ini", "SkyrimPrefs.ini")
-OWNER_WAIT_SECONDS, STATE_SCHEMA = 24 * 3600, "dragonbreak.bootstrap-state.v1"
-# Where a person gets what our installer could not put in, for example because another virus scanner replaced Defender.
-INSTALL_PAGES = {"vcredist": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist", "directx": "https://www.microsoft.com/download/details.aspx?id=35", "media_pack": "ms-settings:optionalfeatures"}
-STEAM_PAGE, GAME_DIR = "https://store.steampowered.com/about/", Path("steamapps", "common", "Skyrim Special Edition")
-GAME_GIB, FULLY_INSTALLED, PLAIN_PATH = 20, 4, 34  # the game with its download; StateFlags bit; longest project folder that still holds MO2
-SCAN_SKIP = frozenset(("windows", "windows.old", "programdata", "system volume information", "recovery", "appdata", "node_modules", "steamapps", "mods"))
-KEPT_SETTINGS = ("backup_dir", "tools_dir", "downloads_dir", "download_cache_dir", "catalog")  # what an installation needs besides its own folder
-# What the first start through Steam would have written. CHT comes from translated plugin strings: modops_translate refuses sLanguage != ENGLISH.
-SKYRIM_KEYS = (("General", "sLanguage", "ENGLISH"),)
-PREFS_KEYS = (("Interface", "bDialogueSubtitles", "1"), ("Interface", "bGeneralSubtitles", "1"), ("Display", "bFull Screen", "0"), ("Display", "bBorderless", "1"))
-PREFS_SOURCES = ("SkyrimPrefs.ini", "Skyrim/SkyrimPrefs.ini", "Medium.ini", "Skyrim/Medium.ini")
+OWNER_WAIT_SECONDS, GAME_DIR = 24 * 3600, Path("steamapps", "common", "Skyrim Special Edition")
+SKYRIM_KEYS = tuple(tuple(r) for r in _BS["skyrim_keys"])
+PREFS_KEYS = tuple(tuple(r) for r in _BS["prefs_keys"])
 class BootstrapError(RuntimeError): pass
 def _need(cond, msg): need(cond, msg, BootstrapError)
 def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")

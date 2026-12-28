@@ -153,14 +153,7 @@ def _is_ui_item(item, surface=None):
     where = item.get("where", "") if isinstance(item, dict) else ""
     return (isinstance(item, dict) and item.get("surface") in tr._UI_SURFACES) or where.startswith(("txt.value ", "json.display text ", "skse.value ", "tween.value ")) or ".VMAD " in where
 def _vmad_unified(text): return tr.taiwan_unify(text, surface="vmad", include_owner=False)
-_NUM_WORDS = {
-    "once": "1", "twice": "2", "thrice": "3", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
-    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "twenty": "20", "hundred": "100",
-}
-_SHADER_TERMS = frozenset(("diffuse", "specular", "normal", "albedo", "roughness", "coverage"))
-_SHADER_MODS = re.compile(r"shader|pbr|texture|light|lodgen|dyndolod|pgpatcher|enb", re.I)
-_PROSE_SPLIT_PREFIXES = ("BOOK.", "QUST.", "INFO.", "MESG.", "DESC.", "txt.", "json.")
-_LEET_DIGIT = re.compile(r"[A-Za-z]+([24])[A-Za-z]+")
+_NUM_WORDS = qa_table("model_translate")["num_words"]
 def _num_words_cover(en, translated):
     implied = {d for w, d in _NUM_WORDS.items() if re.search(rf"\b{w}\b", en, re.I)}
     leet = set(_LEET_DIGIT.findall(en))

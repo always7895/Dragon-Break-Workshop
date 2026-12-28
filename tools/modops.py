@@ -2786,6 +2786,7 @@ def generate(ctx: Context, entries):
                 try:
                     with lod_outputs_disabled(ctx): run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher", done_file=output / "PGPatcher.esp")
                     _req((output / "PGPatcher.esp").is_file(), "PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
+                    if pruned := _prune_pgpatcher_purple(ctx, output, entries): print(f"[generate] pruned {pruned} PGPatcher Output mesh(es) with missing diffuse textures")
                     if pg_cfg and pg_cfg.is_file() and (post_hash := sha256(pg_cfg)) != settings_hash:
                         settings_hash = post_hash
                         pg_inputs, _ = modops_rules.decide(ctx, "pgpatcher", None, "", start="", **{**pg_payload, "settings_sha256": settings_hash})
@@ -2804,6 +2805,23 @@ def generate(ctx: Context, entries):
     advise_owner_run(ctx, entries)
     if touched: write_profile(ctx, entries, keep_plugin_order=True)
     return bool(touched or early)
+def _prune_pgpatcher_purple(ctx, output, entries):
+    if _dry(ctx) or not (output / "meshes").is_dir(): return 0
+    mt, vfs = __import__("modops_textures"), __import__("modops_vfs_engine")
+    rep = mt.texture_qa(ctx, entries, changed_mods=(output.name,))
+    if mt.purple_gate(rep)["status"] != "FAIL": return 0
+    pg_esps = [p for p in output.glob("*") if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS]
+    esp_refs = vfs.named_models(pg_esps) if pg_esps else set()
+    if esp_refs is None: return 0
+    root, tags, cands = output.resolve(), {output.name.casefold(), output.resolve().name.casefold()}, []
+    for row in rep.get("rows") or ():
+        if isinstance(row, dict) and row.get("severity") == "PURPLE" and str(row.get("mod", "")).casefold() in tags and (rel := str(row.get("mesh", ""))) and not Path(rel).is_absolute():
+            raw_p = output / rel
+            if not raw_p.is_symlink() and (tgt := raw_p.resolve()) != root and tgt.is_relative_to(root) and tgt.suffix.casefold() == ".nif" and tgt.is_file() and vfs._model_key(rel) not in esp_refs:
+                cands.append(tgt)
+    if len(cands) > 100: return 0
+    for tgt in cands: tgt.unlink()
+    return len(cands)
 def localize(ctx: Context, entries):
     if _en(ctx): return _log_ret("[localize] en: CHT overlays and fonts skipped", None)
     try:

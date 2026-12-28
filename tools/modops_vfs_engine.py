@@ -1083,8 +1083,8 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
     return result
 MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300
 TEXTURE_CACHE_COMPACT_THRESHOLD = 2000
-SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}, "2026-11-25-texture-triage"
-DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow"), FACEGEOM_RE
+SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = _VT["severity_order"], "2026-11-25-texture-triage"
+DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = tuple(_VT["degraded_suffixes"]), FACEGEOM_RE
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 def _allowed_texture_references():
     data = read_json(CONFIG_DIR / "texture-qa-allowlist.json")
@@ -1180,7 +1180,7 @@ def _unreachable(mesh, enabled_plugins):
     if (m := re.search(r"(?:^|/)creationclub/([^/]+)/", rel)):
         if not any(p.casefold().startswith(m.group(1) if m.group(1).startswith("cc") else "cc" + m.group(1)) for p in enabled_plugins): return "CREATION_CLUB_NOT_ACTIVE"
     return None
-NO_MODELS, _DOT_NIF = frozenset((b"CELL", b"WRLD", b"DIAL", b"QUST", b"NPC_", b"NAVI", b"PACK", b"SCEN", b"SPEL", b"PERK", b"FLST", b"KYWD", b"GLOB")), re.compile(rb"(?i)\.nif")
+NO_MODELS, _DOT_NIF = frozenset(k.encode() for k in _VT["no_models"]), re.compile(rb"(?i)\.nif")
 def _model_key(name): return re.sub(r"_[01]\.nif$", ".nif", re.sub(r"[\\/]+", "/", name).lower().split("meshes/", 1)[-1].lstrip("/"))  # both weights of a body part count as one
 def named_models(plugins, configs=()):
     found, grass, sown = set(), [], set()
@@ -1407,7 +1407,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     else: result["cache_status"] = "READ_ONLY"
     result["elapsed_seconds"] = round(now() - start_time, 3)
     return result
-FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
+FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset(_VT["forms_in_group_label"]), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
 LAYOUTS = {k.encode(): {sk.encode(): sv for sk, sv in v.items()} for k, v in _VT["layouts"].items()}
 class CompactSkip(ValueError):
     def __init__(self, reason, detail=""):
@@ -2048,7 +2048,7 @@ def ensure_fonts(ctx, snapshot, write_json):
         pkg.rename(output)
     print("[localize] installed official Traditional Chinese Scaleform fonts")
     return True
-MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}
+MEDIA = set(_VT["media"])
 MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
 _ZERO_CHUNK = bytes(STREAM_CHUNK)
 def build_reference_index(ctx, candidates, *, progress_every=5000):
@@ -2441,8 +2441,8 @@ def collect_save_plugins(ctx, *, all_profiles=False):
         with suppress(OSError): write_json(cache_path, {"schema": SAVE_CACHE_SCHEMA, "entries": latest}, indent=2, sort_keys=False)
     return plugins, unknown, reports
 LEAN_SCHEMA = "modops.lean.v1"
-_META_FILES = {"meta.ini", "readme.txt", "readme.md", "changelog.txt", "license.txt"}
-_UNSAFE_SHADOW_EXT = (".esp", ".esm", ".esl", ".bsa", ".ba2", ".dll", ".exe", ".ini", ".toml", ".json", ".cfg", ".yaml", ".yml", ".hkx", ".pex", ".psc")
+_META_FILES = set(_VT["meta_files"])
+_UNSAFE_SHADOW_EXT = tuple(_VT["unsafe_shadow_ext"])
 def os_backup_victims(ctx):
     out = []
     for folder in (*_attempt(lambda: list(_real_dirs(ctx.mo2 / "profiles")), []), ctx.backup):

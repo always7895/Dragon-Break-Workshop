@@ -1880,7 +1880,101 @@
         "LTMP": "P",
         "XCLR": "A"
       }
-    }
+    },
+    "degraded_suffixes": [
+      "_n",
+      "_msn",
+      "_e",
+      "_em",
+      "_m",
+      "_p",
+      "_g",
+      "_s",
+      "_b",
+      "_sk",
+      "_h",
+      "_r",
+      "_parallax",
+      "_env",
+      "_spec",
+      "_glow"
+    ],
+    "media": [
+      ".esp",
+      ".esm",
+      ".esl",
+      ".dds",
+      ".nif",
+      ".tri",
+      ".wav",
+      ".xwm",
+      ".fuz",
+      ".lip",
+      ".bik",
+      ".hkx",
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".bmp",
+      ".mp3",
+      ".ogg",
+      ".mp4"
+    ],
+    "unsafe_shadow_ext": [
+      ".esp",
+      ".esm",
+      ".esl",
+      ".bsa",
+      ".ba2",
+      ".dll",
+      ".exe",
+      ".ini",
+      ".toml",
+      ".json",
+      ".cfg",
+      ".yaml",
+      ".yml",
+      ".hkx",
+      ".pex",
+      ".psc"
+    ],
+    "severity_order": {
+      "PURPLE": 0,
+      "DEGRADED": 1,
+      "UNREACHABLE": 2,
+      "UNVERIFIED": 3,
+      "ALLOWED": 4
+    },
+    "no_models": [
+      "CELL",
+      "WRLD",
+      "DIAL",
+      "QUST",
+      "NPC_",
+      "NAVI",
+      "PACK",
+      "SCEN",
+      "SPEL",
+      "PERK",
+      "FLST",
+      "KYWD",
+      "GLOB"
+    ],
+    "forms_in_group_label": [
+      1,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "meta_files": [
+      "meta.ini",
+      "readme.txt",
+      "readme.md",
+      "changelog.txt",
+      "license.txt"
+    ]
   },
   "core": {
     "remote_kinds": [
@@ -2423,7 +2517,24 @@
       "translation length",
       "translation has other numbers",
       "menu word forced"
-    ]
+    ],
+    "num_words": {
+      "once": "1",
+      "twice": "2",
+      "thrice": "3",
+      "one": "1",
+      "two": "2",
+      "three": "3",
+      "four": "4",
+      "five": "5",
+      "six": "6",
+      "seven": "7",
+      "eight": "8",
+      "nine": "9",
+      "ten": "10",
+      "twenty": "20",
+      "hundred": "100"
+    }
   },
   "c1_vistas": [
     [
@@ -3043,7 +3154,9 @@
       "_BOOK_ATOMIC": "<[^>]*>|\\[[^\\]\\r\\n]*\\]|%[-+#0-9.]*[a-zA-Z%]|\\$[A-Za-z_][A-Za-z0-9_]*|\\{[0-9]+\\}",
       "_HALF_WIDTH": "(?<=[\\u4e00-\\u9fff])[,?!;]|[,?!;](?=[\\u4e00-\\u9fff])",
       "_BOOK_EDITORIAL_BRACKET": "\\s|['\"“”‘’「」『』]",
-      "_BOOK_BRACKET_CONTROL": "^[A-Za-z_][A-Za-z0-9_]*="
+      "_BOOK_BRACKET_CONTROL": "^[A-Za-z_][A-Za-z0-9_]*=",
+      "_SHADER_MODS": "(?i)shader|pbr|texture|light|lodgen|dyndolod|pgpatcher|enb",
+      "_LEET_DIGIT": "[A-Za-z]+([24])[A-Za-z]+"
     },
     "consts": {
       "SCHEMA": "modops.translate-model.v1",
@@ -3065,6 +3178,27 @@
       "MAX_QUEUE_FILE": 4194304,
       "MAX_MANIFEST_FILE": 8388608,
       "_GLOSSARY_PREFIX": "glossary term not preserved: "
+    },
+    "frozensets": {
+      "_SHADER_TERMS": [
+        "diffuse",
+        "specular",
+        "normal",
+        "albedo",
+        "roughness",
+        "coverage"
+      ]
+    },
+    "tuples": {
+      "_PROSE_SPLIT_PREFIXES": [
+        "BOOK.",
+        "QUST.",
+        "INFO.",
+        "MESG.",
+        "DESC.",
+        "txt.",
+        "json."
+      ]
     }
   },
   "compat_patches_rx": {
@@ -3299,5 +3433,264 @@
         "winlogon.exe"
       ]
     }
+  },
+  "hardware": {
+    "consts": {
+      "HARDWARE_SCHEMA": "modops.hardware-report.v2",
+      "SOFTWARE_VENDOR": 5140,
+      "FLAG3_SOFTWARE": 2,
+      "HDR10_COLOR_SPACE": 12,
+      "HIGH_PERFORMANCE": 2,
+      "FG_MIN_HZ": 200,
+      "LOW_VRAM_GIB": 8,
+      "INTEL_FG_MIN_GIB": 6,
+      "RTX_MIN_DEVICE": 7680,
+      "ADA_MIN_DEVICE": 9856,
+      "TIER_CAPS": {
+        "RAM_16GIB_OR_LESS": 2000,
+        "HDD_STORAGE": 2500,
+        "VRAM_BELOW_8GIB": 2000,
+        "VRAM_BELOW_6GIB": 1000
+      },
+      "MIN_WINDOWS_BUILD": 17763,
+      "ERROR_INSUFFICIENT_BUFFER": 122,
+      "CCD_ATTEMPTS": 4,
+      "AUTOHDR_KEY": "Software\\Microsoft\\DirectX\\UserGpuPreferences",
+      "AUTOHDR_GLOBAL": "DirectXUserGlobalSettings",
+      "IID_FACTORY6": "{c1b6694f-ff09-44a9-b03c-77900a0a1d17}",
+      "IID_ADAPTER4": "{3c8d99d1-4fbf-4181-a82c-af66bf7bd24e}",
+      "IID_OUTPUT6": "{068346e8-aaec-4b84-add7-137f513f77a1}",
+      "IID_DXGI_DEVICE": "{54ec77fa-1377-44e6-8c32-88fd5f44c84c}",
+      "ULTIMATE_PLAN": "e9a42b02-d5df-448d-aa00-03f14749eb61",
+      "HIGH_PLAN": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+      "MODOPS_ULTIMATE": "e9a42b02-d5df-448d-aa00-0d0bd0b0e1a5",
+      "MPO_OFF": 5,
+      "AUDIO_MAX_HZ": 48000,
+      "SHADER_CACHE_GIB": 10,
+      "_GUID": "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
+      "MMDEV": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render",
+      "PKEY_FORMAT": "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0",
+      "PKEY_NAME": "{a45c254e-df1c-4efd-8020-67d146a850e0},2",
+      "NV_QUERY": [
+        "nvidia-smi",
+        "--query-gpu=name,driver_version,pstate,power.limit,memory.total,memory.used",
+        "--format=csv,noheader,nounits"
+      ]
+    },
+    "rx": {
+      "FG_GPU_RE": "(?i)\\bRTX [4-9]0[5-9]0D?\\b|\\b(?:Ada|Blackwell|Arc)\\b|\\bRadeon(?:\\(TM\\))? (?:RX [6-9]\\d{3}|PRO)\\b",
+      "_DENIED": "(?i)access is denied|error 5\\b|elevat|administrator|拒絕存取|系統管理員"
+    },
+    "vendors": {
+      "4318": "nvidia",
+      "4098": "amd",
+      "32902": "intel"
+    },
+    "upscale": {
+      "nvidia": [
+        3,
+        "dlss_g"
+      ],
+      "amd": [
+        2,
+        "fsr_fg"
+      ],
+      "intel": [
+        2,
+        "fsr_fg"
+      ],
+      "generic": [
+        0,
+        "none"
+      ]
+    },
+    "size_ladder": [
+      [
+        1500,
+        32,
+        10,
+        220
+      ],
+      [
+        1000,
+        16,
+        6,
+        150
+      ],
+      [
+        0,
+        8,
+        0,
+        45
+      ]
+    ],
+    "aspects": [
+      [
+        3.0,
+        "32:9",
+        105.0,
+        95.0,
+        0.25
+      ],
+      [
+        2.05,
+        "21:9",
+        95.0,
+        90.0,
+        0.125
+      ],
+      [
+        1.68,
+        "16:9",
+        null,
+        null,
+        0.0
+      ],
+      [
+        1.55,
+        "16:10",
+        null,
+        null,
+        0.0
+      ]
+    ],
+    "os_registry": {
+      "hags": [
+        "HKLM",
+        "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "HwSchMode",
+        2
+      ],
+      "game_mode": [
+        "HKCU",
+        "Software\\Microsoft\\GameBar",
+        "AutoGameModeEnabled",
+        1
+      ],
+      "game_dvr": [
+        "HKCU",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+        "AppCaptureEnabled",
+        0
+      ],
+      "mpo": [
+        "HKLM",
+        "SOFTWARE\\Microsoft\\Windows\\Dwm",
+        "OverlayTestMode",
+        null
+      ]
+    }
+  },
+  "bootstrap": {
+    "consts": {
+      "STEAM_APP_ID": "489830",
+      "WINDOWS_MAX_PATH": 260,
+      "DEEPEST_INSTALLED_MOD_PATH": 194,
+      "DEEPEST_MOD_RELATIVE_PATH": 159,
+      "VOICES": "Skyrim - Voices_en0.bsa",
+      "TEXTS": "Skyrim - Interface.bsa",
+      "STATE_SCHEMA": "dragonbreak.bootstrap-state.v1",
+      "INSTALL_PAGES": {
+        "vcredist": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
+        "directx": "https://www.microsoft.com/download/details.aspx?id=35",
+        "media_pack": "ms-settings:optionalfeatures"
+      },
+      "STEAM_PAGE": "https://store.steampowered.com/about/",
+      "GAME_GIB": 20,
+      "FULLY_INSTALLED": 4,
+      "PLAIN_PATH": 34
+    },
+    "tuples": {
+      "SUPPORTED_RUNTIME": [
+        1,
+        7,
+        104
+      ],
+      "DOWNLOAD_HOSTS": [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "www.python.org",
+        "download.visualstudio.microsoft.com",
+        "builds.dotnet.microsoft.com",
+        "download.microsoft.com",
+        "cdn.akamai.steamstatic.com"
+      ],
+      "REQUIRED_MASTERS": [
+        "Skyrim.esm",
+        "Update.esm",
+        "Dawnguard.esm",
+        "HearthFires.esm",
+        "Dragonborn.esm"
+      ],
+      "KEPT_GAME": [
+        "SkyrimSE.exe",
+        "steam_api64.dll",
+        "bink2w64.dll"
+      ],
+      "SKSE_FILES": [
+        "skse64_loader.exe",
+        "skse64_1_7_104.dll"
+      ],
+      "GAME_INIS": [
+        "Skyrim.ini",
+        "SkyrimPrefs.ini"
+      ],
+      "KEPT_SETTINGS": [
+        "backup_dir",
+        "tools_dir",
+        "downloads_dir",
+        "download_cache_dir",
+        "catalog"
+      ],
+      "PREFS_SOURCES": [
+        "SkyrimPrefs.ini",
+        "Skyrim/SkyrimPrefs.ini",
+        "Medium.ini",
+        "Skyrim/Medium.ini"
+      ]
+    },
+    "frozensets": {
+      "SCAN_SKIP": [
+        "windows",
+        "windows.old",
+        "programdata",
+        "system volume information",
+        "recovery",
+        "appdata",
+        "node_modules",
+        "steamapps",
+        "mods"
+      ]
+    },
+    "skyrim_keys": [
+      [
+        "General",
+        "sLanguage",
+        "ENGLISH"
+      ]
+    ],
+    "prefs_keys": [
+      [
+        "Interface",
+        "bDialogueSubtitles",
+        "1"
+      ],
+      [
+        "Interface",
+        "bGeneralSubtitles",
+        "1"
+      ],
+      [
+        "Display",
+        "bFull Screen",
+        "0"
+      ],
+      [
+        "Display",
+        "bBorderless",
+        "1"
+      ]
+    ]
   }
 }

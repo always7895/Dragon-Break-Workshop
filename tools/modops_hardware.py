@@ -4,19 +4,14 @@ from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import read_json, read_json_or, run_hidden, say, write_json
-HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
-# DXGI_ADAPTER_FLAG3_SOFTWARE is 0x2 (0x4 is ACG_COMPATIBLE and is set on real GPUs).
-SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
-VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
-UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (2, "fsr_fg"), "generic": (0, "none")}  # CS 2.0.6: 2 FSR, 3 DLSS, no XeSS
-FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 200, 8, 6, 0x1E00
+from modops_shared import load_consts, read_json, read_json_or, run_hidden, say, write_json
+GIB = 2**30
+_HW = load_consts(globals(), "hardware")
+VENDORS = {int(k): v for k, v in _HW["vendors"].items()}
+UPSCALE = {k: tuple(v) for k, v in _HW["upscale"].items()}
 TUNE_FG_MIN_HZ = FG_MIN_HZ  # one FG threshold: the upscaler plan and modops_stability.tune() agree
 # VRR frame cap: FG caps output frames at half refresh with headroom; FG off keeps 3 fps under refresh (5 at 200 Hz and up).
 def vrr_frame_cap(refresh, fg): return max(1, refresh // 2 - 3 if fg else refresh - (5 if refresh >= 200 else 3))
-# DLSS Frame Generation needs Ada (AD10x from 0x2680) or Blackwell; Turing/Ampere RTX use FSR FG instead.
-ADA_MIN_DEVICE = 0x2680
-FG_GPU_RE = re.compile(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell|Arc)\b|\bRadeon(?:\(TM\))? (?:RX [6-9]\d{3}|PRO)\b", re.I)
 def cpu_isa():
     """Highest supported x86 SIMD level for physics DLL selection (Faster HDT-SMP): avx512, avx2, avx, or none."""
     try:
@@ -32,19 +27,8 @@ NON_RT_RANGES = ((0x1F80, 0x1FFF), (0x2180, 0x21FF))
 D3D12_RAYTRACING_TIER_1_0 = 10
 # Ultrawide 4K textures: 3440x1440 (4,953,600 px) and up, with the VRAM a 4K set needs.
 UW_4K_PIXELS, UW_4K_VRAM_GIB = 4_950_000, 20
-# (reason, cap): lowest applicable cap wins; each sits below the size tier that needs the missing resource.
-TIER_CAPS = {"RAM_16GIB_OR_LESS": 2000, "HDD_STORAGE": 2500, "VRAM_BELOW_8GIB": 2000, "VRAM_BELOW_6GIB": 1000}
-# What a PC gets: the first size whose RAM, graphics memory and free disk (GiB, installed) all fit; 0 is the small base list.
-SIZE_LADDER = ((1500, 32, 10, 220), (1000, 16, 6, 150), (0, 8, 0, 45))  # shortcut: ends at the largest live-verified size; add a row when a larger one passes
-MIN_WINDOWS_BUILD = 17763  # Windows 10 1809: Qt 6 in MO2 needs it
-ERROR_INSUFFICIENT_BUFFER, CCD_ATTEMPTS = 122, 4
-AUTOHDR_KEY, AUTOHDR_GLOBAL = r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings"
-# (min ratio, aspect, fov_world, fov_1st, safe_zone_x); None keeps the game default FOV.
-ASPECTS = ((3.00, "32:9", 105.0, 95.0, 0.25), (2.05, "21:9", 95.0, 90.0, 0.125), (1.68, "16:9", None, None, 0.0), (1.55, "16:10", None, None, 0.0))
-IID_FACTORY6 = "{c1b6694f-ff09-44a9-b03c-77900a0a1d17}"
-IID_ADAPTER4 = "{3c8d99d1-4fbf-4181-a82c-af66bf7bd24e}"
-IID_OUTPUT6 = "{068346e8-aaec-4b84-add7-137f513f77a1}"
-IID_DXGI_DEVICE = "{54ec77fa-1377-44e6-8c32-88fd5f44c84c}"
+SIZE_LADDER = tuple(tuple(r) for r in _HW["size_ladder"])
+ASPECTS = tuple(tuple(r) for r in _HW["aspects"])
 class HardwareError(RuntimeError): pass
 class GUID(ctypes.Structure): _fields_ = [("b", ctypes.c_ubyte * 16)]
 class LUID(ctypes.Structure): _fields_ = [("low", w.DWORD), ("high", w.LONG)]
@@ -378,20 +362,8 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     report["driver"] = {"version": gpu["driver_version"], "url": pages.get(gpu["vendor"]), **driver_age(gpu["driver_version"])}
     if write: write_json(Path(ctx.profile_dir) / "modops-hardware-report.json", report)  # atomic, makes the profile dir
     return report
-# Out-of-game optimizer: read-only audit, snapshot-first apply, restore from that snapshot.
-ULTIMATE_PLAN, HIGH_PLAN = "e9a42b02-d5df-448d-aa00-03f14749eb61", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
-MODOPS_ULTIMATE = "e9a42b02-d5df-448d-aa00-0d0bd0b0e1a5"  # fixed: idempotent apply/restore
-OS_REGISTRY = {  # name: (hive, key, value, recommended; None keeps the default)
-    "hags": ("HKLM", r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2),
-    "game_mode": ("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
-    "game_dvr": ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
-    "mpo": ("HKLM", r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", None)}
+OS_REGISTRY = {k: tuple(v) for k, v in _HW["os_registry"].items()}
 OS_REG_WRITABLE = frozenset(OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo"))
-MPO_OFF, AUDIO_MAX_HZ, SHADER_CACHE_GIB = 5, 48000, 10
-_GUID, _DENIED = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.compile(r"(?i)access is denied|error 5\b|elevat|administrator|拒絕存取|系統管理員")
-MMDEV = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
-PKEY_FORMAT, PKEY_NAME = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0", "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
-NV_QUERY = ["nvidia-smi", "--query-gpu=name,driver_version,pstate,power.limit,memory.total,memory.used", "--format=csv,noheader,nounits"]
 def _run(cmd): return run_hidden(cmd, timeout=60, text=False)
 def _hive(name):
     import winreg
