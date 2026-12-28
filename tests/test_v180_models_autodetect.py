@@ -341,7 +341,3 @@ class SecurityRegressionTests(unittest.TestCase):
             shared = cdir / "curate-auto-shared.cache.json"
             self.assertTrue(shared.is_file())
             self.assertIn("5001", json.loads(shared.read_text(encoding="utf-8"))["mods"])
-
-
-if __name__ == "__main__":
-    unittest.main()

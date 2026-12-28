@@ -1,6 +1,5 @@
-import struct, sys, tempfile, unittest
+import struct, tempfile, unittest
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_autogen as ag
 def tes4(flags): return b"TES4" + struct.pack("<II", 0, flags) + b"\0" * 12
@@ -19,4 +18,3 @@ class Run29lTests(unittest.TestCase):
             self.assertIn("slot 0x2 = 'c.esp'", ag.name_unresolved_formid(ctx, msg.replace("001", "002")))  # Skyrim.ccc cc.esl is implicit slot 0
             self.assertEqual("plain", ag.name_unresolved_formid(ctx, "plain"))
             self.assertEqual(msg.replace("001", "7FF"), ag.name_unresolved_formid(ctx, msg.replace("001", "7FF")))
-if __name__ == "__main__": unittest.main()

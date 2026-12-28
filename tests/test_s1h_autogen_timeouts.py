@@ -2,12 +2,9 @@
 import hashlib
 import json
 import subprocess
-import sys
-from pathlib import Path
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeClock, FakeEasyNpc, FakeMO2, FakeProc, make_hooks, put  # noqa: E402
 import modops  # noqa: E402
 import modops_autogen as ag  # noqa: E402

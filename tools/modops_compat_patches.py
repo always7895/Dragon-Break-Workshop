@@ -38,8 +38,6 @@ def _cond_clauses(condition):
                 nfiles.append(fp if B.is_regex_name(fp) else fp.replace("\\", "/").casefold())
             flip = False
     return pos, neg, nfiles
-_TOKEN, _NOISE, _OLD = re.compile(r"[a-z0-9]+"), {"esp", "esm", "esl", "patch", "patches", "compatibility", "compat", "for", "the", "and", "a"}, {"ARCHIVED", "OLD_VERSION", "DELETED", "REMOVED"}
-_HUB_CATEGORIES, _EDITIONS = {"MAIN", "OPTIONAL", "MISCELLANEOUS", "UPDATE"}, {"final", "updated"}
 def pe_version(path):
     from modops_compat import dll_file_version
     try: return dll_file_version(Path(path)) or None

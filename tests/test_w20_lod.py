@@ -1,8 +1,7 @@
 """W20 LOD: real xLODGen terrain LOD: its options file, its window, its result and when it runs again."""
-import contextlib, ctypes, json, re, sys, tempfile, unittest
+import contextlib, ctypes, json, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeClock, FakeLod, FakeProc, make_hooks, modops, put  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_toolpins as pins  # noqa: E402
 from modops_tool_engine import load_tool_registry, manifest  # noqa: E402

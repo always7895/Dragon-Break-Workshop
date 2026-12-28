@@ -1,5 +1,4 @@
 """M2a Pillar 1 VFS engine: Skyrim SE binary readers, two-tier VFS winners, shim cores."""
-from __future__ import annotations
 import concurrent.futures, configparser, datetime as dt, hashlib, io, json, marshal, math, mmap, os, re, shutil, stat, struct, tempfile, time, zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager, suppress
@@ -115,7 +114,6 @@ def bsa_member_data(file, entry, total): return _member(file, entry["offset"], (
 def _bsa_name(raw):
     try: return raw.decode("utf-8")
     except UnicodeDecodeError: return _attempt(lambda: raw.decode("cp1252"), raw.decode("latin-1"), UnicodeDecodeError)
-_BSA_MEMO, _TES4_MEMO, _COUNT_MEMO, _REC_MEMO, _MODAL_MEMO = {}, {}, {}, {}, {}
 _QII, _4SIII = struct.Struct("<QII").unpack_from, struct.Struct("<4sIII").unpack_from
 def _memo(cache, path, compute, cap=8192):
     try:
@@ -261,9 +259,6 @@ def _recursive_ini_saves(root):
                 dirs.remove(name)
         files.extend(Path(cur) / n for n in filenames if n.casefold().endswith(".ess"))
     return sorted(files), unknown
-MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")
-BASE_PLUGINS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
-GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
 class PluginError(ValueError): pass
 def profile_mods(profile): return [(s[1:].strip(), s[0] == "+") for s in read_modlist_lines(profile) if s[1:].strip()]
 def ordered_mods(profile): return [n for n, on in reversed(profile_mods(profile)) if on]
@@ -443,8 +438,6 @@ def is_foreign_generator_output(plugin, mod, owners):
     key = str(plugin).casefold()
     return False if ((key not in _shim("modops_conflicts").GENERATOR_PLUGIN_NAMES and key not in owners) or mod is None) else str(mod).casefold() not in {m.casefold() for m in owners.get(key, {})}
 COUNTED_TYPES = frozenset({b"REFR", b"ACHR", b"PGRE", b"PMIS", b"PHZD", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA"})
-FAIL_THRESHOLD, TOP_N, ESL_FLAG, PERSISTENT_FLAG = 800_000, 20, 0x200, 0x400
-SOURCE = {"verified": False, "repository": "TES5Edit/TES5Edit", "commit": None, "file": None, "lines": None, "note": "Count Loaded Refs.pas is absent at the pinned commit 081cd8672bd366306eaafbbc8771f3a72c6cea7a; no counting rule was verified."}
 def verdict(total): return "FAIL" if total >= FAIL_THRESHOLD else "REPORT"
 def active_plugins(profile_dir): return read_plugin_list(p, active_only=True) if (p := profile_dir / "plugins.txt").is_file() else None
 def _index_locations(mo2, profile_dir, game_data):
@@ -479,7 +472,6 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
         rows.append({"plugin": path.name, "provider": provider, "count": contrib, "total": sum(everything.values()), "temporary": sum(temporary.values()), "by_type": temporary, "esm": esm, "esl": bool(flags & ESL_FLAG)})
     spec_rows = sorted((r for r in rows if r["count"]), key=lambda r: (-r["count"], r["plugin"].casefold()))
     return {"status": verdict(spec), "spec_count": spec, "spec_threshold": FAIL_THRESHOLD, "total": total, "plugins": len(rows), "top": spec_rows[:TOP_N], "missing": missing, "unreadable": unreadable, "source": SOURCE, "label": "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record in all active plugins (context only). Neither is the runtime handle count.", "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
-LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")
 _VT = qa_table("vfs_tables")
 _COMMON, _ONLY = ("FULL", "DESC"), {k: tuple(v) for k, v in _VT["only"].items()}
 _EXTRA, _NO_COMMON = {k: tuple(v) for k, v in _VT["extra"].items()}, frozenset(_VT["no_common"])
@@ -1633,7 +1625,6 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     save()
     return report
-DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v2"
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
 WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
 OFFICIAL_CLEAN_MASTERS, QAC_ALLOWLIST = BASE_PLUGINS[1:], CONFIG_DIR / "quick-auto-clean.json"
@@ -1696,8 +1687,6 @@ def load_order(ctx):
     where, implicit = _index_locations(Path(ctx.mo2), profile, (game / "Data") if (game := Path(ctx.game) if getattr(ctx, "game", None) else None) else None), _implicit(ctx)
     order = effective_load_order(list(dict.fromkeys([*implicit, *names])), {k: {"path": p, "provider": v} for k, (p, v) in where.items()}, implicit=implicit)
     return [(path.name, path, provider) for path, provider in (where[n.casefold()] for n in order if n.casefold() in where)], [n for n in names if n.casefold() not in where]
-KEEP_SNAPSHOTS, KEEP_SAVE_BACKUPS, KEEP_QA_RUNS, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 3, 20, 86400
-TEMP_PREFIXES = ("fresh-bootstrap-", "modops-", "agy-canary-", "dbw-", "minimal-smoke-", "par-suite-")
 def _measure(path):
     try:
         if path.is_file() or is_link(path): return 1, path.lstat().st_size
@@ -1837,7 +1826,6 @@ def _mcmu_overwrite_off(text):  # CSimpleIniA GetBoolValue("General", "bOverwrit
         if s[0] == "[" and "]" in s: sec = s[1:s.index("]")].strip().casefold()
         elif "=" in s and sec == "general" and (kv := s.split("=", 1))[0].strip().casefold() == "boverwriteinvalidscripts": val = kv[1].strip()
     return bool(val) and val[0] in "0fFnN"
-CE_ROOTS = ("oninit", "onplayerloadgame", "onupdate", "onupdategametime")
 def _ce_scan_root(root):
     if not root.is_dir(): return (), (), (), (), (), ()
     top_pl, skse_f, prisma_f, ctrl_f, pex_f, oar_f = [], [], [], [], [], []
@@ -1942,8 +1930,6 @@ def default_runner(ctx):
     if (configured := os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")): return Path(configured) if str(configured).casefold() not in ("off", "none") else None
     if isinstance(queue := (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None, str) and queue.strip(): return Path(queue)
     return (Path(local) / "DragonBreak" / "runner" if (local := os.environ.get("LOCALAPPDATA")) else None) if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(_modops().default_mo2_root())) else None
-OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30
-OW_USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 def _stale_menu_setting(ctx, path):
     import modops_mcm as mcm
     presets, enabled, mods, menu = mcm._load_presets(None), mcm.enabled_mods(Path(ctx.profile_dir)), _mod(ctx), path.stem.casefold()
@@ -2009,8 +1995,6 @@ def cleanup(ctx, *, dry_run=False, now=None, retention_days=OW_RETENTION_DAYS):
             shutil.rmtree(folder)
             out["mod_removed"] = True
     return out
-FONT_MOD, FONT_RECEIPT, FONT_SCHEMA = "ModOps - CHT Fonts", ".modops-cht-fonts.json", "modops.cht-fonts.v1"  # Fresh Scaleform CHT fonts from the owner's official Interface BSA only.
-_WANTED = {"interface/fontconfig_cn.txt": "Interface/fontconfig.txt", "interface/fonts_cn.swf": "Interface/fonts_cn.swf"}
 def owned_fonts(folder):
     try:
         if not folder.is_dir() or is_link(folder): return False
@@ -2142,7 +2126,7 @@ def pex_string_table(data):
     if pos > len(data): raise ValueError("truncated .pex string table")
     return start, strings, pos
 def pex_strings(data): return [s.decode("cp1252", "replace") for s in pex_string_table(data)[1]]
-def _files(root: Path): return {} if not root.is_dir() else {r: Path(e.path) for r, e in scan_tree(root) if not _SKIP.search(e.name)}
+def _files(root): return {} if not root.is_dir() else {r: Path(e.path) for r, e in scan_tree(root) if not _SKIP.search(e.name)}
 def _profile_lines(profile_dir, name): return _attempt(lambda: profile_text(Path(profile_dir) / name), "").splitlines() if profile_dir is not None else []
 def _ini_archives(profile_dir):
     names = set()
@@ -2155,7 +2139,7 @@ def fingerprint(found):
     digest = hashlib.sha256()
     for key in sorted(found): digest.update(json.dumps([key, found[key][0]]).encode("utf-8") + b"\n")
     return digest.hexdigest()
-def _same(a: Path, b: Path): return _attempt(lambda: b is not None and a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b), False)
+def _same(a, b): return _attempt(lambda: b is not None and a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b), False)
 def plugin_records(path):
     path = Path(path)
     def _parse():
@@ -2300,8 +2284,6 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
         atomic_replace_bytes(cache_path, (json.dumps(cache, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"), make_parents=True)
         write_json(report_path, report, indent=2, sort_keys=False)
     return report
-OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini", "modops-loot.json", "modops-capacity.json", "modops-baseline.json", "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json", "modops-lod-auto.json", "modops-lod-gates.json", "modops-grass-auto.json")
-CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json", "cht-dictionary.json", "mcm-presets.json", "local-settings.json", "cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json", "cht-taiwan-terms.json", "cht-s2t-ambiguous.json")
 def watched(ctx, entries):
     config, states, mod_dir = (root := Path(__file__).resolve().parents[1]) / "config", ctx.mo2 / "modops" / "states", _mod(ctx)
     names = set(CONFIG_FILES) | ({p.name for p in config.glob("*.json")} if config.is_dir() else set())
@@ -2381,7 +2363,6 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
     if receipt is not None: _write_receipt(receipt_path, receipt)
     _prune_empty_dirs(overwrite)
     return result
-REPAIR_MOD, REPAIR_RECEIPT, REPAIR_SCHEMA = "EasyNPC Missing Asset Repair", ".modops-repair.json", "modops.repair-receipt.v1"
 def prune(mo2, enabled_lowest_first, *, dry=False, profile_dir=None):
     repair = mo2 / "mods" / REPAIR_MOD
     if not repair.is_dir() or repair.is_symlink(): return {"status": "ABSENT"}

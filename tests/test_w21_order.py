@@ -69,4 +69,3 @@ class Order(FakeMO2, unittest.TestCase):
         self.assertEqual(["Zeta Faces 應該蓋過 Clean Tints"], so.problems(self.ctx))
         put(self.ctx.profile_dir / "modlist.txt", b"+Zeta Tints\n+Zeta Faces\n+Clean Tints\n")
         self.assertEqual([], so.problems(self.ctx))
-if __name__ == "__main__": unittest.main()

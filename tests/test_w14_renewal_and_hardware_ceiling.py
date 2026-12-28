@@ -1,10 +1,9 @@
 """W14: safe same-category renewal, hardware-ceiling textures and the same-count update --renew flow."""
 from pathlib import Path
 from unittest import mock
-import contextlib, hashlib, io, json, re, sys, unittest, zipfile
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contextlib, hashlib, io, json, re, unittest, zipfile
 from fixture import FakeMO2, ROOT, github_release, modops, put, searches
-import modops_audit as audit, modops_size as size, modops_sort as sort, modops_sources as src
+import modops_size as size, modops_sort as sort, modops_sources as src
 REAL, OLD, NEW, TEX = ROOT / "config/renewal-slots.json", 1_300_000_000, 4_000_000_000, sort.CATEGORIES[3]
 NEW_SLOTS = set("""weather-overhaul water-overhaul mountain-textures landscape-textures snow-shader grass-overhaul female-skin male-skin perk-overhaul magic-overhaul combat-ai creature-bears creature-wolves city-overhaul town-overhaul music-soundtrack""".split())
 class Renewal(FakeMO2, unittest.TestCase):

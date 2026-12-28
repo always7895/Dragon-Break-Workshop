@@ -6,27 +6,22 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import re
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, FakeRenewal, ROOT, modops, put
 from _helpers import group, plugin_bytes
 
 import modops_sources as src
-import modops_size as size
 import run_parallel
 import test_v141_m4_gaps as m4
 
 SHA = "ab" * 32
 REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": "sha256:" + SHA.upper(),
        "browser_download_url": "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.4.0/po3_SPID-7.4.0.7z"}]}
-
 
 class DirectMirrors(unittest.TestCase):
     def test_config_schema_slugs_hosts_and_catalogue_coverage(self):
@@ -86,7 +81,6 @@ class DirectMirrors(unittest.TestCase):
         rx = [{"name": "SPID", "modid": 36869, "kind": "github", "repo": "powerof3/Spell-Perk-Item-Distributor", "asset_regex": r"po3_SPID-[\d.]+\.7z"}]
         self.assertEqual("po3_SPID-7.4.0.7z", go(asset, {**asset, "name": "po3_SPID-DevSDK-7.4.0.7z"}, mirrors=rx)["archive"])  # asset_regex skips the SDK
 
-
 class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
     def _apply(self, release, nexus="7.3.4", old=None, change=None):
         old = old or self.entry("Spell Perk Item Distributor 7.3.3", kind="nexus", modid=36869, fileid=4, version="7.3.3", archive="old.7z")
@@ -135,7 +129,6 @@ class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
             sent, saved2, _ = self._apply({}, old=saved, change=ch)
         self.assertEqual(("v7.5.0", "po3_SPID-7.5.0.7z", new_url, new_sha), (saved2["tag"], saved2["archive"], saved2["url"], saved2["sha256"]))
         self.assertEqual(new_sha, sent["sha256"])
-
 
 class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -199,7 +192,6 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
             modops.write_json(ev, {"status": "FAIL", "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
 
-
 @unittest.skipUnless(shutil.which("git"), "git not on PATH")
 class ChangedSelection(unittest.TestCase):
     def setUp(self):
@@ -248,7 +240,6 @@ class ChangedSelection(unittest.TestCase):
             self.git("reset", "-q", "--hard")
             self.git("clean", "-qfd")
 
-
 class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
     def test_r8_removes_read_only_work_files(self):
         locked = []
@@ -281,7 +272,3 @@ class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
         rep = self.renew(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"]))  # declared in another case
         self.assertIn("RENEWAL_PLUGIN_MISSING: ['fnis.ESP']", rep["results"][0]["reason"])
         self.assertIn("*fnis.ESP", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back
-
-
-if __name__ == "__main__":
-    unittest.main()

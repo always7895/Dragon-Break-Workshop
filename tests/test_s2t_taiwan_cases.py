@@ -1,9 +1,7 @@
 """Audit S2T conversion and Taiwan validation through temporary MO2 fixtures only."""
-import json, struct, sys, unittest
+import json, struct, unittest
 from pathlib import Path
-REPO = Path(__file__).resolve().parents[1]
-for p in (REPO / "tools", REPO / "tests"):
-    if str(p) not in sys.path: sys.path.insert(0, str(p))
+from fixture import ROOT as REPO
 from fixture import FakeMO2  # noqa: E402
 import modops_model_translate as model_translate, modops_s2twp as s2twp, modops_translate as translate  # noqa: E402
 

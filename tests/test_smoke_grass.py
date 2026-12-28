@@ -1,4 +1,4 @@
-import concurrent.futures, contextlib, hashlib, io, os, shlex, subprocess, sys, tempfile, threading, time, unittest, zipfile
+import concurrent.futures, contextlib, hashlib, os, shlex, subprocess, sys, tempfile, threading, time, unittest
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
@@ -371,4 +371,3 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
             with stability.mo2_dialog_guard(Proc.__new__(Proc), interval=0.001):
                 self.assertTrue(hit.wait(5))
                 self.assertLessEqual({77, 88}, set(swept))
-if __name__ == '__main__': unittest.main()

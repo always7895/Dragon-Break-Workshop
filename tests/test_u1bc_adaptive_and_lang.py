@@ -1,10 +1,10 @@
 """U1b/U1c: any-hardware tune, renewal hygiene, owner-click mirrors and the zh/en game-language switch."""
-import contextlib, io, json, os, time, unittest
+import contextlib, io, json, os, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops
-import modops_audit, modops_done as done, modops_hardware as hw, modops_loggates as lg, modops_mcm as mcm, modops_owner_click as owner
+import modops_done as done, modops_hardware as hw, modops_loggates as lg, modops_mcm as mcm, modops_owner_click as owner
 import modops_requirements as req, modops_sources as src, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import test_e4_log_gates as _e4, test_m2_bootstrap_hw as _m2, test_m5b_optimize_and_doctor as _m5b
 import test_u1_master_pipeline_gates as _u1
@@ -16,15 +16,12 @@ H = {  # (adapter, display, RAM GiB): H1..H4 of the U1b hardware matrix
     "rx7800xt_16g": (_m2.adapter(0x1002, 0x747E, 16, "AMD Radeon RX 7800 XT"), {"width": 2560, "height": 1440, "refresh_hz": 165}, 32),
     "rtx5090_32g": (_m2.adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090"), {"width": 3840, "height": 2160, "refresh_hz": 240}, 64)}
 
-
 def _w(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
 
-
 def _quiet(fn, *a, **kw):
     with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
-
 
 class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
     def setUp(self):
@@ -109,7 +106,6 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertEqual(hw.HIGH_PLAN, fake.active)
 
-
 class RenewalHygieneTests(FakeMO2, unittest.TestCase):  # D6..D9, U1c 1.2
     def test_r1_legacy_receipt_with_matching_fomod_is_current(self):
         pins = {"fomod_choices": ["Main/COIN - Requiem", "Patches/None"]}
@@ -144,8 +140,6 @@ class RenewalHygieneTests(FakeMO2, unittest.TestCase):  # D6..D9, U1c 1.2
         bad = self.entry("Odd", kind="nexus", modid=11, fileid=5, version="1.0")
         _quiet(modops.detect_updates, self.ctx, [bad], nexus_lookup=lambda _m: [{"fileId": 5, "version": "1.0", "category": "MAIN", "date": "2020-01-01"}], github_lookup=lambda _r: "0")
         self.assertNotIn("file_date_epoch", bad)  # a non-epoch date never breaks the update check
-
-
 
 class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
     def catalogue(self):
@@ -256,7 +250,3 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         src_text = Path(__import__("modops_worldqa").__file__).read_text(encoding="utf-8")
         self.assertIn('smoke_menu_report_only = ("language",) if smoke or getattr(ctx, "lang", "zh") == "en" else ()', src_text)
         self.assertIn('"language_gating": not smoke_menu_report_only', src_text)
-
-
-if __name__ == "__main__":
-    unittest.main()

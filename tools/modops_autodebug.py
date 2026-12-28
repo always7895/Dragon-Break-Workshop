@@ -162,10 +162,15 @@ def _skyline_busy_dll(ctx, since):
             hits = _SKYLINE_BUSY.findall(path.read_text(encoding="utf-8", errors="replace"))
             if hits: return hits[-1].casefold()
     return None
+def _provider_index(ctx):
+    provs = _providers(ctx)
+    return provs, {_NORM_STEM.sub("", k[:-4]): m for k, m in provs.items() if k not in SYSTEM_DLLS}, {_NORM_STEM.sub("", m.casefold()): m for m in provs.values()}
+def match_dll_mods(ctx, tokens):
+    if not (toks := tuple(tokens)): return []
+    provs, by_stem, by_mod = _provider_index(ctx)
+    return [m for t in toks if (m := _match_provider(t, provs, by_stem, by_mod))]
 def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), dialog_text=""):
-    reasons, providers = [], _providers(ctx)
-    by_stem = {_NORM_STEM.sub("", k[:-4]): m for k, m in providers.items() if k not in SYSTEM_DLLS}
-    by_mod = {_NORM_STEM.sub("", m.casefold()): m for m in providers.values()}
+    reasons, (providers, by_stem, by_mod) = [], _provider_index(ctx)
     triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
     if fault in providers and fault not in SYSTEM_DLLS: reasons.append(("SKSE_DLL_FAULT", providers[fault]))

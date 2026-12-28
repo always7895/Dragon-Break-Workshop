@@ -5,7 +5,7 @@ import modops
 from modops_shared import inherited_temp_dir
 from modops_tool_engine import manifest
 PIN = manifest("xedit_check")["release"]
-def ensure_xedit(ctx) -> Path:
+def ensure_xedit(ctx):
     tools = Path(ctx.tools).resolve()
     exe = modops.safe_target(tools, PIN["path"])
     if not exe.resolve().is_relative_to(tools): raise modops.ModopsError("xEdit installation escapes tools directory")

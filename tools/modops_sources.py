@@ -521,7 +521,6 @@ def _c1_fps(ctx):  # worst-vista median fps of the C1 winner
              for v in p.get("vistas", ()) if (m := (v.get("frame_time") or {}).get("median_fps")) is not None]
     except (OSError, ValueError, TypeError, KeyError, AttributeError): return None
     return min(f) if f and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in f) else None
-QF_RX = re.compile(r"(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|parallax)|parallax|community shaders|202[5-9])(?![a-z0-9])", re.I)
 def _qf_bump(txt, pol, fps=None, tex=None):
     """+1 for textures the hardware can show, -1 for hi-res below min_fps_floor or on a 1K host."""
     if not pol.get("quality_first"): return 0
@@ -542,7 +541,6 @@ def _excl(cfg, existing):
     names = "\n".join(n for e in existing if e.get("enabled", True) and not (_ADDON.search(n := str(e.get("name", ""))) or _UI_CHT.search(n)))
     return [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())] + [
         re.compile(c["legacy"], re.I) for c in cfg.get("upgrade_chains", ()) if re.search(c["successor"], names, re.I | re.M)]
-CURATE_CALL_MAX, CURATE_CACHE = 600, "modops.curation-cache.v2"
 def _cache_row_ok(r):  # a resumed row needs every field, typed
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     return (isinstance(r, dict) and num(r.get("rank"))
@@ -981,8 +979,6 @@ def _gh_latest(repo):
     try: return modops.request_json(f"{modops.GITHUB_API}/repos/{repo}/releases/latest")
     except modops.ModopsError as exc: return {"message": "Not Found"} if getattr(exc.__cause__, "code", None) == 404 else {}
 DIRECT_MIRRORS, PREFERRED = COMMUNITY_SOURCES.with_name("direct-mirrors.json"), "non_nexus_preferred"
-_FORGES = {"gitlab": "gitlab.com", "codeberg": "codeberg.org"}
-_GH_HOSTS = ("github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com")
 def _forge_ok(kind, url):
     return kind not in _FORGES or classify_community_url(url)[:2] == ("auto_direct", _FORGES[kind])
 def _safe_arc(a): return bool(a) and Path(a).name == a and a not in (".", "..") and not any(c in a for c in "\\:")
@@ -1100,7 +1096,7 @@ def _safe_mod_dir(mo2, name, folder=None):
             cand = try_or(lambda r=c: (mods_root / r).resolve(), None, OSError)
             if cand is not None and cand.parent == mods_root and cand.is_relative_to(mods_root) and cand.is_dir(): return cand
     return None
-def _scan_inst_mod(safe_dir: Path, cache=None):
+def _scan_inst_mod(safe_dir, cache=None):
     key = str(safe_dir)
     if cache is not None and key in cache: return cache[key]
     inst_files = [p.relative_to(safe_dir).as_posix().casefold() for p in safe_dir.rglob("*") if p.is_file()]

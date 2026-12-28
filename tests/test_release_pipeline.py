@@ -1,8 +1,7 @@
 """Offline contract checks for tagged, source-allowlisted Dragon Break releases."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap, unittest, zipfile
 from concurrent.futures import ThreadPoolExecutor
-from fixture import CHILD_LIMIT
-REPO = pathlib.Path(__file__).resolve().parents[1]
+from fixture import CHILD_LIMIT, ROOT as REPO
 RELEASE, CI = REPO / ".github" / "workflows" / "release.yml", REPO / ".github" / "workflows" / "ci.yml"
 BUILD, PROGRAM = REPO / "tools" / "launcher" / "build.ps1", REPO / "tools" / "launcher" / "Program.cs"
 class ReleasePipelineContract(unittest.TestCase):

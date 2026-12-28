@@ -7,6 +7,8 @@ import modops_contracts_leaf as cc
 from modops_size import load_order_master_digest
 import modops_translate as tr
 from modops_shared import _err, read_json
+from modops_shared import load_consts
+load_consts(globals(), "finalscan_c")
 SCHEMA = "modops.finalscan.v1"
 LEAK_CODES = (("korean_left", "KOREAN_LEFT"), ("japanese_left", "KANA_LEFT"), ("simplified_left", "SIMPLIFIED_LEFT"))
 def script_leak_gate(counts):
@@ -74,7 +76,6 @@ def _cached_ttf(p):
         if (g := _TTF_CACHE.get(key)) is None: g = _TTF_CACHE[key] = _ttf_glyphs(p.read_bytes())
         return g
     except (OSError, KeyError, struct.error, IndexError): return None
-_FONTLIB = re.compile(r'^\s*fontlib\s+"([^"]+)"', re.M | re.I)
 def _loose(sc, rel):
     ctx, hit = sc.ctx, None
     for folder in ([ctx.game / "Data"] if getattr(ctx, "game", None) else []) + [ctx.mo2 / "mods" / m for m in sc.enabled] + [ctx.mo2 / "overwrite"]:
@@ -148,9 +149,6 @@ def extract_profile_font_glyphs(sc):
     sets["cs_en"], sets["cs"] = cs_en, cs_en | cs_cjk
     return {**sets, "all": set().union(*sets.values()), "declared": declared}
 ALLOWLIST = Path(__file__).resolve().parents[1] / "config" / "final-english-allowlist.json"
-_FILE = re.compile(r"^interface/(?:translations/)?([^/]+)_(english|traditional_chinese|chinese)\.txt$")
-_KEY = re.compile(r"^\$([A-Za-z_](?:[\x20-\x7a\x7c\x7e]|\{(?:\$[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?\})*)$")
-_MATCH_FIELDS = ("surface", "mod", "plugin", "formid", "record", "subrecord", "text")
 def load_allowlist(path=None):
     if not (path := Path(path) if path else ALLOWLIST).is_file(): return [], []
     try: data = read_json(path)
@@ -276,7 +274,6 @@ def _translation_files(sc, language, vt=None):
             add(f"{rel} {k}", v, k, drift=filled and _od(s, v), unv=filled and _unv_pair(vt, "translation_txt", (rel, k, n), s, v))
         if filled and (not ok_p or seq_bad or extra_bad or (orig_pairs is None and not keys)): add(f"{rel} ({src_mod})")
     return rows, problems, runtime_keys, values
-_VMAD_RUN = re.compile(r"[^\x00-\x1f\x7f\ufffd]{2,}|[^\x00-\x7f\ufffd]")
 def _vmad_leaks(vp, src_vp=None):
     import modops_vfs_engine as vfs
     vstrs = []

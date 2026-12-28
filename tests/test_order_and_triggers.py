@@ -1,10 +1,9 @@
 """100x Airtight Mod/ESP Ordering and Exact Zero-Redundancy Tool-Triggering tests."""
-import hashlib, json, os, random, struct, sys, tempfile, unittest
+import json, os, random, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fixture import FakeMO2, modops, put, write_png
 from _helpers import bsa_file, group, plugin_bytes, record, strings_file, sub
 import modops_conflict_patch as cp
@@ -15,17 +14,14 @@ import modops_sort as ms
 import modops_stability as st
 import modops_translate as tr
 
-
 def _mk_dds(w, h):
     buf = bytearray(20)
     buf[:4] = b"DDS "
     struct.pack_into("<2I", buf, 12, h, w)
     return bytes(buf)
 
-
 def _edid(name):
     return sub("EDID", name.encode("latin-1") + b"\x00")
-
 
 class RandomizedWithinCategoryOrderTests(unittest.TestCase):
     """Owner Rule #1: overwrite/load-order correctness always beats intra-category order."""
@@ -178,7 +174,6 @@ class RandomizedWithinCategoryOrderTests(unittest.TestCase):
                 for reg in non_gen:
                     self.assertGreater(gpos[reg], gpos[ms.REPAIR_MOD], (trial, reg))
 
-
 class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
     def test_place_lod_plugins_transitive_masters_and_parity(self):
         is_m = lambda n: n.lower().endswith((".esm", ".esl"))
@@ -277,7 +272,6 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         # repair_lowest_priority puts SOURCES strictly below REPAIR_MOD (case-insensitive)
         out = ms.repair_lowest_priority([ms.SOURCES.lower(), ms.REPAIR_MOD.lower(), "Alpha", "Beta"])
         self.assertEqual(["Alpha", "Beta", ms.REPAIR_MOD.lower(), ms.SOURCES.lower()], out)
-
 
 class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
     def test_conflict_patch_ce14_ce16_partition_and_code_digest(self):
@@ -1136,7 +1130,3 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             {"name": "Footprints - The Soul Cairn", "file_name": "Footprints - The Soul Cairn - No Grass"},
         ):
             self.assertIsNone(src.screen_candidate_quality(ok_cand, ex_wild, texture_tier="4K"), ok_cand)
-
-
-if __name__ == "__main__":
-    unittest.main()

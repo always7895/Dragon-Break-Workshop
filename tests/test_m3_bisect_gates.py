@@ -1,16 +1,13 @@
 """M3 crash-log sections, FG evaluator, FOMOD solver, CHT codec leaf and gates."""
-import ast, contextlib, hashlib, io, re, sys, tempfile, unittest
+import ast, contextlib, hashlib, io, re, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_autodebug as cb, modops_c1 as c1
 import modops_contracts_leaf as contracts, modops_decision_engine as pr, modops_finalscan as fs
 import modops_loggates as lg, modops_size as size, modops_translate as tr
 from test_smoke_install import fake_pe_skse_dll
-TOOLS = ROOT / "tools"
 
 class L3AndFgTests(unittest.TestCase):
     def test_fg_ratio_with_interop_credit(self):

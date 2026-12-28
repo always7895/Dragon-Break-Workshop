@@ -1,9 +1,7 @@
 """T32: Completionist and other player-visible Papyrus notification literals are localised."""
-import json, struct, sys, unittest
-from pathlib import Path
+import json, struct, unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr
 

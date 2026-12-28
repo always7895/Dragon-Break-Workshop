@@ -722,6 +722,85 @@
         "8": 9,
         "9": 10,
         "0": 11
+      },
+      "ADVISOR_MAX_CALLS": 40,
+      "ADVISOR_EVERY": 15,
+      "ADVISOR_JOIN": 10,
+      "ADVISOR_ACT_P": 0.8,
+      "ADVISOR_MAX_ACTIONS": 3,
+      "ADVISOR_ACT_MAX_AGE": 10,
+      "ADVISOR_MAX_WIDTH": 448,
+      "ADVISOR_MAX_BYTES": 16777216,
+      "ADVISOR_FLAG_P": 0.6,
+      "ADVISOR_TIMEOUT_S": 115.0,
+      "ENTER_ACTION": "press_enter_to_dismiss_message",
+      "CHARACTER_QUESTIONS": {
+        "neck_seam_or_grey_face": {
+          "type": "noul",
+          "instructions": "Does a character show a sharp grey or dark discolored head or neck seam mismatched against the body skin?"
+        },
+        "floating_or_exploded_hair": {
+          "type": "noul",
+          "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"
+        }
+      },
+      "CHARACTER_FLAGS": {
+        "neck_seam_or_grey_face": "CHARACTER_NECK_SEAM_OR_GREY_FACE",
+        "floating_or_exploded_hair": "HAIR_FLOATING_EXPLODED"
+      },
+      "CHARACTER_FLAG_P": 0.65,
+      "HEALTH_DEFECTS": {
+        "visual_artifact": "RENDER_ARTIFACT",
+        "english_or_rawkey": "ENGLISH_LEAK",
+        "ui_overlap_or_broken": "HUD_OVERLAP",
+        "tofu_glyph": "TOFU_GLYPH",
+        "unknown_spam": "NOTIFICATION_SPAM"
+      },
+      "DEFECT_REPAIR": {
+        "CHARACTER_NECK_SEAM_OR_GREY_FACE": "faceforward",
+        "HAIR_FLOATING_EXPLODED": "faceforward",
+        "RENDER_ARTIFACT": "texture_qa",
+        "ENGLISH_LEAK": "cht",
+        "HUD_OVERLAP": "hud_layout",
+        "TOFU_GLYPH": "fonts",
+        "NOTIFICATION_SPAM": "mod_settings"
+      },
+      "HEALTH_PAIRS": {
+        "after-walk": "final",
+        "action-activate": "action-activate-2",
+        "visit-dungeon": "visit-dungeon-2"
+      },
+      "NATIVE_SESSION_S": 900.0,
+      "NATIVE_STATE_WAIT_S": 12.0,
+      "NATIVE_RESERVE_S": 20.0,
+      "NATIVE_MCM_MIN_S": 60.0,
+      "CAPTURE_TIMEOUT_S": 4.0,
+      "ARRIVAL_CAPTURE_TIMEOUT_S": 10,
+      "FOCUS_RETURN_S": 8.0,
+      "SAME_SCENE_GAP_S": 1.5,
+      "CONSOLE_OPEN_S": 0.6,
+      "CONSOLE_PAUSE_S": 1.5,
+      "CONSOLE_ENTER_S": 1.0,
+      "CONSOLE_CLOSE_S": 0.6,
+      "CONSOLE_KEY_GAP_S": 0.04,
+      "LOAD_POLL_OVERSHOOT_S": 5.0,
+      "NATIVE_SESSION_BUDGET": "NATIVE_SESSION_BUDGET",
+      "DWM_THROTTLE_HZ": 45.0,
+      "DWM_AWAKE_HZ": 60.0,
+      "DWM_WAKE_MAX_S": 30.0,
+      "WALK_FOREGROUND_RETURN_S": 10.0,
+      "WALK_MAX_INTERRUPTIONS": 3,
+      "_NG_KEY_MAP": {
+        "enter": "Enter",
+        "escape": "Escape",
+        "space": "Space",
+        "up": "Up",
+        "down": "Down",
+        "left": "Left",
+        "right": "Right",
+        "tab": "Tab",
+        "grave": "Grave",
+        "period": "Period"
       }
     },
     "tuples": {
@@ -801,6 +880,43 @@
         "first_person",
         "third_person",
         "camera"
+      ],
+      "ADVISOR_ENTER_STAGES": [
+        "world_settle",
+        "walk",
+        "idle"
+      ],
+      "ADVISOR_FLAG_SCREENS": [
+        "message_box",
+        "black_or_frozen",
+        "other_window"
+      ],
+      "ADVISOR_IN_WORLD": [
+        "world_signal",
+        "walk_start",
+        "walk_end",
+        "idle_end"
+      ],
+      "MENUS_LATER_STEPS": [
+        "menu_close",
+        "equipment_restore",
+        "walk_perf",
+        "idle"
+      ],
+      "SESSION_STATES": [
+        "INIT",
+        "BOOTING",
+        "MAIN_MENU",
+        "IN_WORLD",
+        "RETURNING_TO_MENU",
+        "NEW_GAME",
+        "RELOAD_VERIFY",
+        "CLOSING",
+        "DIAGNOSING",
+        "DONE",
+        "CRASHED",
+        "RECOVERED",
+        "FAILED"
       ]
     },
     "sets": {
@@ -809,6 +925,66 @@
         "NEW_CRASH_LOG",
         "DLL_DIALOG",
         "GAME_CRASH_WER_CLONE"
+      ],
+      "_NATIVE_COMMANDS": [
+        "activate",
+        "book",
+        "bow",
+        "camera_first",
+        "camera_frame",
+        "camera_los",
+        "camera_third",
+        "camera_unframe",
+        "combat_dodge",
+        "combat_engage",
+        "combat_heal",
+        "combat_horse",
+        "combat_hp1",
+        "combat_killmove_prep",
+        "combat_killmove_restore",
+        "combat_mount",
+        "combat_quiet",
+        "combat_remove",
+        "combat_spawn",
+        "combat_weapon_1h",
+        "combat_weapon_2h",
+        "combat_weapon_unarmed",
+        "craft",
+        "draw",
+        "equip",
+        "equipment_restore",
+        "face_alvor",
+        "face_dummy",
+        "face_end",
+        "face_khajiit",
+        "face_sigrid",
+        "flames",
+        "healing",
+        "l3_fly_off",
+        "l3_fly_on",
+        "menus_close",
+        "open_book",
+        "perf_reset",
+        "perf_sample",
+        "perf_start",
+        "perf_stop",
+        "prepare",
+        "restore",
+        "shout",
+        "spot",
+        "state",
+        "survey",
+        "talk",
+        "vista_lock",
+        "vista_night",
+        "vista_release",
+        "yaw_step"
+      ],
+      "_TABLES": [
+        "MODULES",
+        "PLUGINS",
+        "SKSE PLUGINS",
+        "SYSTEM SPECS"
       ]
     },
     "autosave_off": [
@@ -2768,7 +2944,8 @@
       "_VR_TOK": "(?i)(?<![a-z0-9])vr(?![a-z0-9])",
       "_SE_AE_TOK": "(?i)(?<![a-z0-9])(?:se|sse|ae|ng|1\\.6|1\\.7)(?![a-z0-9])",
       "_MODDER_RES_RX": "(?i)\\bmodder'?s? resources?\\b",
-      "_BASE_AIO_RX": "(?i)(?:\\bsmim\\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\\s*-\\s*landscapes\\s*-\\s*aio)"
+      "_BASE_AIO_RX": "(?i)(?:\\bsmim\\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\\s*-\\s*landscapes\\s*-\\s*aio)",
+      "QF_RX": "(?i)(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|parallax)|parallax|community shaders|202[5-9])(?![a-z0-9])"
     },
     "frozensets": {
       "_OFFICIAL_GD": [
@@ -2821,7 +2998,21 @@
         "1K",
         "2K",
         "4K"
+      ],
+      "_GH_HOSTS": [
+        "github.com",
+        "codeload.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com"
       ]
+    },
+    "consts": {
+      "CURATE_CALL_MAX": 600,
+      "CURATE_CACHE": "modops.curation-cache.v2",
+      "_FORGES": {
+        "gitlab": "gitlab.com",
+        "codeberg": "codeberg.org"
+      }
     }
   },
   "loggates_rx": {
@@ -2880,7 +3071,16 @@
       ]
     },
     "consts": {
-      "PAPYRUS_STAMP": "%m/%d/%Y - %I:%M:%S%p"
+      "PAPYRUS_STAMP": "%m/%d/%Y - %I:%M:%S%p",
+      "E4X_LOGS": {
+        "kid": "po3_KeywordItemDistributor.log",
+        "spid": "po3_SpellPerkItemDistributor.log",
+        "bos": "po3_BaseObjectSwapper.log",
+        "srd": "SoundRecordDistributor.log",
+        "skypatcher": "SkyPatcher.log",
+        "oar": "OpenAnimationReplacer.log",
+        "payload": "PayloadInterpreter.log"
+      }
     },
     "frozensets": {
       "CORE_HOOK_DLLS": [
@@ -2899,6 +3099,23 @@
         "skse64_loader.exe",
         "skyrimse.exe",
         "usvfs_x64.dll"
+      ]
+    },
+    "sets": {
+      "_BASE_ESMS": [
+        "dawnguard.esm",
+        "dragonborn.esm",
+        "hearthfires.esm",
+        "skyrim.esm",
+        "update.esm"
+      ],
+      "_CRASH_SKIP": [
+        "GAME STATE",
+        "MODULES",
+        "PLUGINS",
+        "PROCESS INFO",
+        "SKSE PLUGINS",
+        "SYSTEM SPECS"
       ]
     }
   },
@@ -3126,6 +3343,10 @@
         "DIV",
         "LIV",
         "MIX"
+      ],
+      "_SOURCE_SIMPLIFIED_HINTS": [
+        "万",
+        "筑"
       ]
     },
     "tuples": {
@@ -3136,6 +3357,20 @@
         "OTHER",
         "ID",
         "JA"
+      ],
+      "_RESOURCE_SURFACES": [
+        "translation_txt",
+        "localized_strings",
+        "mcm_config",
+        "skse_ui",
+        "tween_json",
+        "pex_notifications"
+      ],
+      "_UNSOUND": [
+        "localized",
+        "dups",
+        "bad_groups",
+        "errors"
       ]
     },
     "consts": {
@@ -3143,7 +3378,18 @@
       "GAME_LABEL": "(game Data)",
       "SCHEMA": "modops.translate.v1",
       "JA_PLUGIN_MIN_KANA": 5,
-      "JA_PLUGIN_SHARE": 0.2
+      "JA_PLUGIN_SHARE": 0.2,
+      "CE_TRANSLATION_INI": "SKSE/Plugins/CompareEquipmentNG_translation.ini",
+      "MCM_UNLOCKED_JSON": "SKSE/Plugins/MCM-Unlocked_UserData.json",
+      "_CHT_SKSE_FONT": "NotoSansJP-Medium.ttf",
+      "_CHT_FULL_CJK_FONT": "JunkItOverlay-CJK.ttf",
+      "_CS_EN": "skse/plugins/communityshaders/translations/en.json",
+      "_CS_ZHTW": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "_SMF_FONT_INI": "SKSE/Plugins/SKSEMenuFramework.ini",
+      "_VBT_INI": "SKSE/Plugins/VariousBookTags_UserConfig.ini",
+      "_DRP_INI": "SKSE/Plugins/DynamicRegionPopup.ini",
+      "SOURCE_RECEIPT_NAME": "cht-fill-source-receipt.json",
+      "SOURCE_RECEIPT_SCHEMA": "modops.cht-fill-source-receipt.v1"
     }
   },
   "model_translate_rx": {
@@ -3211,7 +3457,8 @@
       "_MAIN_HINT": "(?i)update|anniversary|edition|overhaul|remastered",
       "_PATCHER_ADVISORY": "(?i)\\b(?:patcher\\s+script|patch\\s+generator|(?:sseedit|xedit|tes5edit|zedit|synthesis|skyproc)(?:\\]\\([^)]*\\))?\\s+(?:patcher|generator))\\b|none is currently available for download",
       "_RUNTIME_PATCHER": "(?i)\\b(?:skypatcher|spid|kid|bos)\\b",
-      "_SCRIPT_HINT": "(?i)\\b(?:script|patcher|generator|xedit|sseedit|tes5edit|zedit|synthesis)\\b"
+      "_SCRIPT_HINT": "(?i)\\b(?:script|patcher|generator|xedit|sseedit|tes5edit|zedit|synthesis)\\b",
+      "_TOKEN": "[a-z0-9]+"
     },
     "tuples": {
       "_SKIP_TEXT": [
@@ -3228,6 +3475,37 @@
       "SCHEMA": 1,
       "REPORT_NAME": "modops-compat-patches.json",
       "NEXUS_MOD_URL": "https://www.nexusmods.com/skyrimspecialedition/mods/{}"
+    },
+    "sets": {
+      "_NOISE": [
+        "a",
+        "and",
+        "compat",
+        "compatibility",
+        "esl",
+        "esm",
+        "esp",
+        "for",
+        "patch",
+        "patches",
+        "the"
+      ],
+      "_OLD": [
+        "ARCHIVED",
+        "DELETED",
+        "OLD_VERSION",
+        "REMOVED"
+      ],
+      "_HUB_CATEGORIES": [
+        "MAIN",
+        "MISCELLANEOUS",
+        "OPTIONAL",
+        "UPDATE"
+      ],
+      "_EDITIONS": [
+        "final",
+        "updated"
+      ]
     }
   },
   "autodebug_rx": {
@@ -3311,6 +3589,128 @@
         "strings",
         "textures"
       ]
+    },
+    "consts": {
+      "_BSA_MEMO": {},
+      "_TES4_MEMO": {},
+      "_COUNT_MEMO": {},
+      "_REC_MEMO": {},
+      "_MODAL_MEMO": {},
+      "MAX_GROUP_DEPTH": 64,
+      "COMPRESSED": 262144,
+      "ESM_FLAG": 1,
+      "FAIL_THRESHOLD": 800000,
+      "TOP_N": 20,
+      "ESL_FLAG": 512,
+      "PERSISTENT_FLAG": 1024,
+      "SOURCE": {
+        "verified": false,
+        "repository": "TES5Edit/TES5Edit",
+        "commit": null,
+        "file": null,
+        "lines": null,
+        "note": "Count Loaded Refs.pas is absent at the pinned commit 081cd8672bd366306eaafbbc8771f3a72c6cea7a; no counting rule was verified."
+      },
+      "LOCALIZED_FLAG": 128,
+      "DR_SCHEMA": "modops.deleted-records.v1",
+      "DR_REPORT": "modops-deleted-records.json",
+      "DR_CACHE": "modops-deleted-records-cache.json",
+      "DR_CACHE_SCHEMA": "modops.deleted-records-cache.v2",
+      "KEEP_SNAPSHOTS": 3,
+      "KEEP_SAVE_BACKUPS": 5,
+      "KEEP_QA_RUNS": 3,
+      "KEEP_RUNNER": 20,
+      "TEMP_MAX_AGE": 86400,
+      "OW_QUARANTINE_MOD": "ModOps - Stale Overwrite (Disabled)",
+      "OW_RECEIPT": ".modops-overwrite-quarantine.json",
+      "OW_SCHEMA": "modops.overwrite-quarantine.v1",
+      "OW_RETENTION_DAYS": 30,
+      "FONT_MOD": "ModOps - CHT Fonts",
+      "FONT_RECEIPT": ".modops-cht-fonts.json",
+      "FONT_SCHEMA": "modops.cht-fonts.v1",
+      "_WANTED": {
+        "interface/fontconfig_cn.txt": "Interface/fontconfig.txt",
+        "interface/fonts_cn.swf": "Interface/fonts_cn.swf"
+      },
+      "REPAIR_MOD": "EasyNPC Missing Asset Repair",
+      "REPAIR_RECEIPT": ".modops-repair.json",
+      "REPAIR_SCHEMA": "modops.repair-receipt.v1"
+    },
+    "tuples": {
+      "MASTER_SUFFIXES": [
+        ".esm",
+        ".esl"
+      ],
+      "PLUGIN_EXTS": [
+        ".esp",
+        ".esm",
+        ".esl"
+      ],
+      "BASE_PLUGINS": [
+        "Skyrim.esm",
+        "Update.esm",
+        "Dawnguard.esm",
+        "HearthFires.esm",
+        "Dragonborn.esm"
+      ],
+      "GENERATOR_RECEIPTS": [
+        ".modops-autogen.json",
+        ".modops-generate.json"
+      ],
+      "KINDS": [
+        "strings",
+        "dlstrings",
+        "ilstrings"
+      ],
+      "TEMP_PREFIXES": [
+        "fresh-bootstrap-",
+        "modops-",
+        "agy-canary-",
+        "dbw-",
+        "minimal-smoke-",
+        "par-suite-"
+      ],
+      "CE_ROOTS": [
+        "oninit",
+        "onplayerloadgame",
+        "onupdate",
+        "onupdategametime"
+      ],
+      "OW_USER_CONFIG_EXT": [
+        ".ini",
+        ".json",
+        ".toml",
+        ".cfg",
+        ".yaml",
+        ".yml"
+      ],
+      "OUTPUT_FILES": [
+        "modlist.txt",
+        "plugins.txt",
+        "Skyrim.ini",
+        "SkyrimPrefs.ini",
+        "modops-loot.json",
+        "modops-capacity.json",
+        "modops-baseline.json",
+        "modops-compat.json",
+        "modops-skse-scan.json",
+        "modops-cht-priority.json",
+        "modops-lod-auto.json",
+        "modops-lod-gates.json",
+        "modops-grass-auto.json"
+      ],
+      "CONFIG_FILES": [
+        "modlist-catalog.json",
+        "modops-rules.json",
+        "cht-dictionary.json",
+        "mcm-presets.json",
+        "local-settings.json",
+        "cht-owner-terms.json",
+        "cht-japanese-source.json",
+        "cht-glossary-overrides.json",
+        "cht-taiwan-terms.json",
+        "cht-s2t-ambiguous.json"
+      ]
     }
   },
   "sort_rx": {
@@ -3377,6 +3777,36 @@
         "sseedit64.exe",
         "sseeditquickautoclean.exe"
       ]
+    },
+    "tuples": {
+      "CATEGORIES": [
+        "Core",
+        "1 Fixes, engine and SKSE frameworks",
+        "2 UI, HUD, QoL",
+        "3 Textures: landscape, architecture, clutter",
+        "4 Lighting, weather, water, sky",
+        "5 Flora, trees, grass",
+        "6 NPC and creature appearance, AI, behaviour",
+        "7 Animation, combat, movement (OAR/BFCO-compatible)",
+        "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+        "9 Quests, new lands, dungeons, followers",
+        "10 Audio, music, immersion",
+        "11 Armour, weapons, items (distributed by SPID/KID)",
+        "Translation",
+        "Generated",
+        "Patches"
+      ],
+      "EXTS": [
+        ".esp",
+        ".esm",
+        ".esl"
+      ]
+    },
+    "consts": {
+      "_DUPES": {
+        "animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"
+      },
+      "SOURCES": "ModOps - CHT Sources"
     }
   },
   "models_rx": {
@@ -3393,6 +3823,22 @@
       "_MODEL_ID_RX": "(?m)(?i)^\\s*#\\s*Model\\s+ID\\s*:\\s*([A-Za-z0-9._:/+-]+)",
       "_ROLE_HDR_RX": "(?m)(?i)^\\s*#\\s*Role\\s*:\\s*(decision|vision_decision|executor)\\b",
       "_VIS_HDR_RX": "(?m)(?i)^\\s*#\\s*Vision\\s*:\\s*(true|false)\\b"
+    },
+    "consts": {
+      "SYSTEMONE_URL": "http://127.0.0.1:30003",
+      "SYSTEMONE_MODEL": "LemonDecider-v3",
+      "NEMOTRON_DECISION_URL": "http://127.0.0.1:9931",
+      "NEMOTRON_DECISION_MODEL": "nemotron-3.5-decision",
+      "PICCOLO_VL_URL": "http://127.0.0.1:9932",
+      "PICCOLO_VL_MODEL": "piccolo-4b-vl",
+      "PROBE_TIMEOUT": 0.3,
+      "HEALTH_TIMEOUT": 1,
+      "MAX_PROMPT": 20000,
+      "MAX_OUTPUT": 2097152,
+      "MAX_TIMEOUT": 180,
+      "_OMP_PROFILE": "modops",
+      "_OMP_LOGIN_HINT": "omp --profile=modops login openai-codex",
+      "AGY_CANARY_SCHEMA": "modops.agy-isolation.v1"
     }
   },
   "stability_rx": {
@@ -3431,6 +3877,59 @@
         "taskmgr.exe",
         "textinputhost.exe",
         "winlogon.exe"
+      ]
+    },
+    "consts": {
+      "FULL_LIMIT": 254,
+      "LIGHT_LIMIT": 4096,
+      "LIGHT_FLAG": 512,
+      "LOOT_TIMEOUT_SECONDS": 1800,
+      "LOOT_POLL_SECONDS": 2,
+      "LOOT_CANCEL_TEXT": "auto-sort has been cancelled",
+      "LOOT_INSTALL_CHECK": "Checking that the current install is valid",
+      "LOOT_STALL_POLLS": 12,
+      "PROXY_ALLOWLIST": {},
+      "LOOT_RECEIPT": "modops-loot-receipt.json",
+      "LOOT_RECEIPT_SCHEMA": "modops.loot-receipt.v1",
+      "LOOT_RECEIPT_KEEP": 6,
+      "_GRASS_FAST_MIN": 1024,
+      "_GRASS_STAMP": "grass-verified.json",
+      "MENU_TIMEOUT": 900,
+      "MENU_SETTLE": 3,
+      "ES_CONTINUOUS": 2147483648,
+      "ES_SYSTEM_REQUIRED": 1,
+      "ES_DISPLAY_REQUIRED": 2
+    },
+    "tuples": {
+      "RUNTIME": [
+        1,
+        7,
+        104,
+        0
+      ],
+      "LOOT_SORT_COMPLETE_MARKERS": [
+        "Sorting operation complete."
+      ],
+      "PLUGIN_LIGHT_RULE_FIELDS": [
+        "clear_esl_flags",
+        "variant_subdir",
+        "fomod_choices",
+        "fomod_preferences"
+      ],
+      "_CS_PACKS": [
+        "Default Physical Sky",
+        "Default Post Processing"
+      ],
+      "_SKSE_RESET": [
+        "init complete",
+        "hooked dinput",
+        "Reading translations from "
+      ],
+      "C1_GUARD_PROCESSES": [
+        "skyrimse.exe",
+        "modorganizer.exe",
+        "usvfs_proxy_x64.exe",
+        "usvfs_proxy_x86.exe"
       ]
     }
   },
@@ -3475,11 +3974,15 @@
         "nvidia-smi",
         "--query-gpu=name,driver_version,pstate,power.limit,memory.total,memory.used",
         "--format=csv,noheader,nounits"
-      ]
+      ],
+      "UW_4K_PIXELS": 4950000,
+      "UW_4K_VRAM_GIB": 20
     },
     "rx": {
       "FG_GPU_RE": "(?i)\\bRTX [4-9]0[5-9]0D?\\b|\\b(?:Ada|Blackwell|Arc)\\b|\\bRadeon(?:\\(TM\\))? (?:RX [6-9]\\d{3}|PRO)\\b",
-      "_DENIED": "(?i)access is denied|error 5\\b|elevat|administrator|拒絕存取|系統管理員"
+      "_DENIED": "(?i)access is denied|error 5\\b|elevat|administrator|拒絕存取|系統管理員",
+      "_AUTOHDR_TOKEN_RE": "(?i)(?:^|;)\\s*AutoHDREnable=(\\d+)\\s*(?=;|\\Z)",
+      "_AUTOHDR_EXE_RE": "(?i)^[A-Za-z]:\\\\(?:[^<>:\\\"/\\\\|?*\\x00-\\x1f]+\\\\)*skyrimse\\.exe\\Z"
     },
     "vendors": {
       "4318": "nvidia",
@@ -3598,7 +4101,13 @@
       "STEAM_PAGE": "https://store.steampowered.com/about/",
       "GAME_GIB": 20,
       "FULLY_INSTALLED": 4,
-      "PLAIN_PATH": 34
+      "PLAIN_PATH": 34,
+      "_ESCAPES": {
+        "n": "\n",
+        "t": "\t",
+        "\\": "\\",
+        "\"": "\""
+      }
     },
     "tuples": {
       "SUPPORTED_RUNTIME": [
@@ -3691,6 +4200,1405 @@
         "bBorderless",
         "1"
       ]
+    ],
+    "rx": {
+      "_TOKEN": "(?s)\\s+|//[^\\n]*|([{}])|\"((?:\\\\.|[^\"\\\\])*)\"|\\[\\$[^\\s{}\"]*|([^\\s{}\"]+)"
+    }
+  },
+  "cli": {
+    "ctx_opts": [
+      "--mo2",
+      "--game-root",
+      "--ini-dir",
+      "--downloads",
+      "--download-cache",
+      "--backup-dir",
+      "--tools-dir"
+    ],
+    "commands": [
+      {
+        "name": "models",
+        "add_help": false
+      },
+      {
+        "name": "translate",
+        "ctx": "opt",
+        "mutex": [
+          {
+            "required": true,
+            "flags": [
+              "--model-run"
+            ],
+            "args": [
+              [
+                "--export-queue",
+                {
+                  "type": "path",
+                  "metavar": "DIR"
+                }
+              ],
+              [
+                "--import-answers",
+                {
+                  "type": "path",
+                  "metavar": "DIR"
+                }
+              ]
+            ]
+          }
+        ],
+        "args": [
+          [
+            "--minutes",
+            {
+              "type": "int",
+              "default": 60
+            }
+          ]
+        ],
+        "flags": [
+          "--no-refill"
+        ]
+      },
+      {
+        "name": "plugin-light",
+        "ctx": "opt",
+        "flags": [
+          "--write"
+        ]
+      },
+      {
+        "name": "go",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ],
+          [
+            "--compact-plugin",
+            {
+              "action": "append",
+              "default": []
+            }
+          ],
+          [
+            "--launch-timeout",
+            {
+              "type": "int",
+              "default": 180
+            }
+          ]
+        ],
+        "flags": [
+          "--compact",
+          "--dry-run",
+          "--acquire-only",
+          "--allow-save-loss",
+          "--no-world-qa",
+          "--retest",
+          "--world-review",
+          "--no-world-review"
+        ],
+        "mutex": [
+          {
+            "flags": [
+              "--save-check",
+              "--no-save-check"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "update",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--apply",
+          "--mirrors-only",
+          "--include-tools",
+          "--renew",
+          "--expand"
+        ]
+      },
+      {
+        "name": "conflicts",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--fix"
+        ]
+      },
+      {
+        "name": "lod",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "baseline",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "capacity",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ],
+          [
+            "--compact-plugin",
+            {
+              "action": "append",
+              "default": []
+            }
+          ]
+        ],
+        "flags": [
+          "--compact",
+          "--fix"
+        ]
+      },
+      {
+        "name": "compat",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--fix"
+        ]
+      },
+      {
+        "name": "grass",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--execute"
+        ]
+      },
+      {
+        "name": "loot",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--no-provision"
+        ]
+      },
+      {
+        "name": "preflight",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "skse-scan",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ]
+        ],
+        "flags": [
+          "--fix"
+        ]
+      },
+      {
+        "name": "tune",
+        "size": true,
+        "ctx": "req",
+        "args": [
+          [
+            "--wait-seconds",
+            {
+              "type": "int",
+              "default": null
+            }
+          ],
+          [
+            "--fps",
+            {
+              "type": "fps",
+              "default": null
+            }
+          ],
+          [
+            "--vrr",
+            {
+              "choices": [
+                "on",
+                "off",
+                "unknown",
+                "auto"
+              ]
+            }
+          ]
+        ],
+        "flags": [
+          "--dry-run",
+          "--c1",
+          "--readback"
+        ]
+      },
+      {
+        "name": "grow",
+        "size": true,
+        "ctx": "opt",
+        "args": [
+          [
+            "--add",
+            {
+              "required": true
+            }
+          ]
+        ],
+        "flags": [
+          "--dry-run"
+        ]
+      },
+      {
+        "name": "plan",
+        "size": true,
+        "ctx": "opt",
+        "flags": [
+          "--sizes-json",
+          "--apply"
+        ],
+        "args": [
+          [
+            "--tier",
+            {
+              "choices": "tiers"
+            }
+          ]
+        ],
+        "opts": [
+          "--output"
+        ]
+      },
+      {
+        "name": "sort",
+        "size": true,
+        "ctx": "opt"
+      },
+      {
+        "name": "requirements",
+        "size": true,
+        "ctx": "opt",
+        "flags": [
+          "--dry-run",
+          "--full"
+        ]
+      },
+      {
+        "name": "add",
+        "size": true,
+        "ctx": "opt",
+        "args": [
+          [
+            "text",
+            {
+              "nargs": "*"
+            }
+          ]
+        ],
+        "opts": [
+          "--accept"
+        ],
+        "flags": [
+          "--json",
+          "--replace"
+        ]
+      },
+      {
+        "name": "restore-compact",
+        "ctx": "opt",
+        "opts": [
+          "plugin"
+        ],
+        "args": [
+          [
+            "--mod",
+            {
+              "dest": "provider",
+              "default": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "renew",
+        "size": true,
+        "ctx": "opt",
+        "opts": [
+          "--spec",
+          "--slots",
+          "--click-output",
+          "--output"
+        ],
+        "args": [
+          [
+            "--save-mode",
+            {
+              "choices": [
+                "active_save",
+                "clean_save",
+                "new_game"
+              ],
+              "default": "active_save"
+            }
+          ],
+          [
+            "--max-calls",
+            {
+              "type": "int",
+              "default": 40
+            }
+          ]
+        ],
+        "flags": [
+          "--discover",
+          "--execute",
+          "--prune-retired"
+        ]
+      },
+      {
+        "name": "optimize",
+        "ctx": "opt",
+        "mutex": [
+          {
+            "flags": [
+              "--audit",
+              "--apply"
+            ],
+            "args": [
+              [
+                "--restore-os",
+                {
+                  "type": "path"
+                }
+              ]
+            ]
+          },
+          {
+            "flags": [
+              "--elevate",
+              "--no-elevate"
+            ]
+          }
+        ],
+        "flags": [
+          "--include-mpo",
+          "--json",
+          "--os-only",
+          "--fix-autohdr"
+        ],
+        "args": [
+          [
+            "--result-file",
+            {
+              "type": "path"
+            }
+          ]
+        ]
+      },
+      {
+        "name": "doctor",
+        "ctx": "opt",
+        "flags": [
+          "--json"
+        ]
+      },
+      {
+        "name": "due",
+        "size": true,
+        "ctx": "opt"
+      },
+      {
+        "name": "after-play",
+        "ctx": "opt"
+      },
+      {
+        "name": "tour",
+        "ctx": "opt"
+      },
+      {
+        "name": "lean",
+        "ctx": "opt",
+        "flags": [
+          "--dry-run"
+        ]
+      },
+      {
+        "name": "tier-expand",
+        "size": true,
+        "ctx": "opt",
+        "flags": [
+          "--curate",
+          "--apply",
+          "--promote",
+          "--execute",
+          "--no-global",
+          "--plan-ceiling",
+          "--json",
+          "--include-4k",
+          "--no-discover",
+          "--include-tier-upgrades",
+          "--zero-full-slots"
+        ],
+        "opts": [
+          "--evidence",
+          "--click-output",
+          "--output",
+          "--cache",
+          "--global-sources"
+        ],
+        "args": [
+          [
+            "--target-count",
+            {
+              "type": "int",
+              "default": 500
+            }
+          ],
+          [
+            "--max-calls",
+            {
+              "type": "int",
+              "default": 50
+            }
+          ],
+          [
+            "--curate-to",
+            {
+              "type": "int"
+            }
+          ],
+          [
+            "--texture-tier",
+            {
+              "choices": "tiers"
+            }
+          ],
+          [
+            "--max-calls-per-wave",
+            {
+              "type": "int",
+              "default": 120
+            }
+          ]
+        ]
+      },
+      {
+        "name": "restore",
+        "args": [
+          [
+            "--snapshot",
+            {
+              "required": true,
+              "type": "path"
+            }
+          ]
+        ]
+      }
+    ],
+    "stability": [
+      "baseline",
+      "capacity",
+      "compat",
+      "grass",
+      "loot",
+      "preflight",
+      "skse-scan",
+      "tune"
     ]
+  },
+  "modops_c": {
+    "sets": {
+      "DOWNLOAD_SUFFIXES": [
+        ".7z",
+        ".rar",
+        ".zip"
+      ]
+    },
+    "frozensets": {
+      "CACHE_DISABLED": [
+        "0",
+        "disabled",
+        "false",
+        "none",
+        "off"
+      ]
+    },
+    "tuples": {
+      "GAME_VERSION": [
+        1,
+        7,
+        104,
+        0
+      ],
+      "SKSE_VERSION": [
+        2,
+        3,
+        1
+      ],
+      "_PLUGIN_EXTS": [
+        ".esp",
+        ".esm",
+        ".esl"
+      ],
+      "LOD_FAILED_STATUSES": [
+        "FAILED",
+        "REJECTED",
+        "PARTIAL_DISABLED"
+      ],
+      "_PATCH_TAIL_PREFIXES": [
+        "modops - cht fill",
+        "modops - face forward"
+      ],
+      "CHT_FILL_REPORTS": [
+        "cht-fit.json",
+        "cht-dictionary-harvested.json",
+        "cht-fill-summary.json",
+        "cht-todo.json"
+      ],
+      "FINALSCAN_ZERO": [
+        "english_left",
+        "japanese_left",
+        "raw_keys",
+        "translation_file_problems",
+        "mojibake_left",
+        "taiwan_unify_left",
+        "missing_glyphs",
+        "desc_ini_english_left"
+      ],
+      "FINALSCAN_EN_ZERO": [
+        "raw_keys",
+        "translation_file_problems",
+        "mojibake_left"
+      ],
+      "TEXTURE_TIERS": [
+        "1K",
+        "2K",
+        "4K"
+      ]
+    },
+    "rx": {
+      "_XML_DECL": "(?i)^\\s*<\\?xml[^>]*?\\?>",
+      "_XML_DECL_ENC": "(?i)\\s+encoding\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')",
+      "_CALENDAR": "\\D*(199\\d|20\\d\\d)(?:([-._])|(?=\\d{4}(?!\\d)))(0?[1-9]|1[0-2])(?(2)\\2)(0?[1-9]|[12]\\d|3[01])(?!\\d)",
+      "LOD_OUTPUT": "(?i)(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output|modops - (conflict patch|classic mcm globals|cht fill|face forward))",
+      "_ARC_TS_RE": "(?i)(?i)^.+? ([1-9]\\d{0,6}) (?:v?\\d+(?:[._-]\\w+)+|v?[0-9]{1,3}[a-z]?|(?:alpha|beta|rc)\\b\\S*)(?: (?:(?:alpha|beta|rc)(?: [1-9]\\d?)?\\b\\S*|(?:hotfix|fix|patch|se|ae)\\S*|v?\\d+(?:[._-]\\w+)+|[1-9]\\d?[a-z]?)){0,2} 20\\d\\d-\\d\\d-\\d\\dT\\d\\d-\\d\\dZ [^\\s.]+\\.(?:7z|zip|rar)$"
+    },
+    "consts": {
+      "_FOMOD_RANK": {
+        "Required": 0,
+        "Recommended": 1,
+        "Optional": 2,
+        "CouldBeUsable": 3
+      },
+      "EVIDENCE_ASIDE": "modops-world-aside.bin",
+      "FIRST_START": "modops-first-start.json",
+      "GO_WAIT": 3,
+      "CRASH_RELAUNCHES": 5,
+      "LONE_FOLDERS": {
+        "actors": "meshes/actors",
+        "character": "meshes/actors/character"
+      }
+    }
+  },
+  "audio_c": {
+    "tuples": {
+      "AUDIO_STATES": [
+        "PASS",
+        "WARN_VIRTUAL_OR_RDP",
+        "FAIL_UNSAFE_SAMPLE_RATE",
+        "FAIL_NO_RENDER_ENDPOINT"
+      ],
+      "VIRTUAL": [
+        "remote audio",
+        "cable",
+        "virtual",
+        "vb-audio",
+        "voicemeeter",
+        "steam streaming"
+      ]
+    },
+    "consts": {
+      "CODES": {
+        "FAIL_UNSAFE_SAMPLE_RATE": "AUDIO_SAMPLE_RATE_ABOVE_48KHZ",
+        "FAIL_NO_RENDER_ENDPOINT": "AUDIO_NO_RENDER_ENDPOINT"
+      },
+      "S_OK": 0,
+      "S_FALSE": 1,
+      "RPC_E_CHANGED_MODE": 2147549446,
+      "CLSCTX_ALL": 23,
+      "VT_LPWSTR": 31,
+      "E_NOTFOUND": 2147943568,
+      "AUDCLNT_E_DEVICE_INVALIDATED": 2290679812
+    }
+  },
+  "autogen_c": {
+    "tuples": {
+      "REJECTED_STATES": [
+        "ROLLED_BACK",
+        "REJECTED"
+      ],
+      "LOD_TOOL_ORDER": [
+        "texgen",
+        "xlodgen",
+        "dyndolod"
+      ],
+      "LOD_SWITCHES": [
+        "-sse",
+        "-auto(?:load|exit)",
+        "-[omdtOMDT]:[^\\\"]+\\\\",
+        "-[pP]:[^\\\"]+\\.txt"
+      ],
+      "_KEEP_STAGED": [
+        ".ini"
+      ],
+      "LOD_OUTPUT_PLUGIN_NAMES": [
+        "dyndolod.esp",
+        "dyndolod.esm",
+        "occlusion.esp"
+      ],
+      "GRASS_READY": [
+        "PASS",
+        "ALREADY_DONE",
+        "PREGENERATED",
+        "CACHE_CLAIMED",
+        "VERIFIED"
+      ],
+      "_NETWORK_SYS": [
+        "netio.sys",
+        "tcpip.sys",
+        "fwpkclnt.sys",
+        "ndis.sys"
+      ]
+    },
+    "consts": {
+      "CRLF": "\r\n",
+      "DYNDOLOD_STANDALONE_MODID": 68518,
+      "DYNDOLOD_RESOURCES_MODID": 52897,
+      "DEFAULT_WORLDSPACES": [
+        "Tamriel",
+        "DLC2SolstheimWorld",
+        "DLC01SoulCairn",
+        "DLC2ApocryphaWorld",
+        "DLC01FalmerValley"
+      ],
+      "DYNDOLOD_PLUGINS_DONE": "(?m)^.*DynDOLOD plugins generated successfully.*$",
+      "NATIVE_OUTPUT_DIRS": {
+        "texgen": "TexGen_Output",
+        "dyndolod": "DynDOLOD_Output"
+      },
+      "STAGED_TOOL_DIR": "dyndolod-standalone",
+      "PENDING_LOD_FILE": "modops-autogen-fresh.json",
+      "MODULE_SELECTION": {
+        "op": "click",
+        "id": "btnOK",
+        "name": "OK",
+        "window": "Module Selection",
+        "optional": true,
+        "timeout": 300,
+        "unless": "(TexGen|DynDOLOD) (Options|Wizard|Advanced)"
+      }
+    },
+    "rx": {
+      "OUTPUT_RE": "(?i)(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)"
+    }
+  },
+  "bashtags_c": {
+    "sets": {
+      "REGEX_CHARS": [
+        "*",
+        ":",
+        "?",
+        "\\",
+        "|"
+      ]
+    },
+    "rx": {
+      "_LINK": "\\[([^\\]]*)\\]\\((https?://[^)\\s]+)\\)",
+      "_URL": "https?://[^\\s)\\]>'\\\"]+",
+      "NEXUS_MOD": "(?i)https?://(?:www\\.)?nexusmods\\.com/(?P<game>[a-z0-9]+)/mods/(?P<id>\\d+)",
+      "_TOKEN": "\\s*(?:(?P<str>\"(?:[^\"\\\\]|\\\\.)*\")|(?P<op>==|!=|<=|>=|<|>)|(?P<lp>\\()|(?P<rp>\\))|(?P<comma>,)|(?P<num>0[xX][0-9A-Fa-f]+)|(?P<word>[A-Za-z_0-9]+))",
+      "_BASH": "(?i)\\{\\{\\s*BASH\\s*:([^}]*)\\}\\}",
+      "_VERSION": "(?i)\\bversion\\b[^0-9A-Za-z]{0,3}v?(\\d+(?:\\.\\d+)*[A-Za-z]?)"
+    }
+  },
+  "build_pipeline_c": {
+    "consts": {
+      "BODY_RECEIPT": ".modops-bodyslide.json",
+      "BODY_LOG": ".modops-bodyslide.log",
+      "BODY_ADDITIONS": ".modops-bodyslide-additions.json"
+    },
+    "tuples": {
+      "SKELETON_FILES": [
+        "meshes/actors/character/character assets/skeleton.nif",
+        "meshes/actors/character/character assets/skeletonbeast.nif",
+        "meshes/actors/character/character assets female/skeleton_female.nif",
+        "meshes/actors/character/character assets female/skeletonbeast_female.nif",
+        "meshes/actors/character/_1stperson/skeleton.nif"
+      ],
+      "MERGE_UNVERIFIED": [
+        "FAILED",
+        "UNVERIFIED",
+        "UNOWNED_OR_TAMPERED_OUTPUT"
+      ],
+      "ARCHIVE_EXTS": [
+        ".bsa"
+      ],
+      "PLUGIN_EXTS": [
+        ".esp",
+        ".esm",
+        ".esl"
+      ]
+    }
+  },
+  "catalog_c": {
+    "tuples": {
+      "OURS": [
+        "schema",
+        "profile",
+        "scale",
+        "stability_baseline",
+        "qa_tools",
+        "grass_generator",
+        "lod_generation",
+        "easynpc_generation"
+      ]
+    },
+    "consts": {
+      "FILE": [
+        "kind",
+        "modid",
+        "fileid",
+        "repo",
+        "tag",
+        "url",
+        "archive",
+        "archive_size_bytes",
+        "sha256",
+        "md5",
+        "version",
+        "file_name",
+        "file_version",
+        "file_category",
+        "file_date_epoch",
+        "platform",
+        "preferred_source",
+        "auto_download"
+      ],
+      "OFF": [
+        "name",
+        "enabled",
+        "kind",
+        "modid",
+        "fileid",
+        "repo",
+        "keep_installed",
+        "superseded_by",
+        "exclude_reason"
+      ]
+    },
+    "rx": {
+      "PRIVATE": "(?i)(?i)\\bowner|\\btier-\\d+ |global-first|\\b[a-z]:[\\\\/]",
+      "TICKET": "^(?:[CTW]\\d+\\b[^:]{0,40}|T3_CLASSIFY|STRICT_17104_VET): "
+    }
+  },
+  "closure_c": {
+    "rx": {
+      "_BRACKET": "\\[[^\\]\\r\\n]*\\]",
+      "_WORDS": "[A-Za-z](?:[A-Za-z']*[A-Za-z])?",
+      "_EDGE": "(?s)\\A(\\s*).*?(\\s*)\\Z",
+      "_TABLE_ROW": "^\\|\\s*([^|]+?)\\s*\\|\\s*([^|]+?)\\s*\\|\\s*$",
+      "_CJK": "[一-鿿]",
+      "_QUOTED": "[（(「『\\\"“][^）)」』\\\"”]*[）)」』\\\"”]"
+    }
+  },
+  "conflict_patch_c": {
+    "consts": {
+      "OUTPUT_NAME": "ModOps - Conflict Patch.esp",
+      "RECEIPT_SCHEMA": "modops.conflict-patch-receipt.v1",
+      "VERSION": 7,
+      "MAX_MASTERS": 253,
+      "DELETED": 32,
+      "DISABLED": 2048,
+      "FIX_APPLIED": "APPLIED",
+      "FIX_PRESENT": "ALREADY_PRESENT",
+      "FIX_INACTIVE": "INACTIVE",
+      "FIX_SKIPPED": "SKIPPED"
+    },
+    "frozensets": {
+      "VATS_FORMID_PARAMS": [
+        0,
+        1,
+        10,
+        2,
+        3,
+        9
+      ],
+      "FIX_REFUSED_TYPES": [
+        "INFO",
+        "PACK",
+        "PERK",
+        "SCEN",
+        "TERM"
+      ]
+    }
+  },
+  "conflict_rules_c": {
+    "consts": {
+      "NEEDS_PATCH": "NEEDS_PATCH",
+      "FORWARD_TAGGED": "FORWARD_TAGGED",
+      "FORWARD_A": "FORWARD_A",
+      "KEPT": "KEPT",
+      "RESOLVED": "RESOLVED",
+      "VMAD_FIX": "VMAD_FIX"
+    },
+    "frozensets": {
+      "SET_SUBRECORDS": [
+        "CNTO",
+        "COED",
+        "KWDA",
+        "LVLO",
+        "PKID",
+        "PRKR",
+        "PRKZ",
+        "SNAM",
+        "SPLO",
+        "XCLR"
+      ],
+      "NAMES_TEXT": [
+        "DESC",
+        "EDID",
+        "FULL"
+      ],
+      "SCRIPTS": [
+        "VMAD"
+      ]
+    }
+  },
+  "done_c": {
+    "consts": {
+      "SCHEMA": "modops.done.v1",
+      "DONE": "DONE",
+      "NOT_DONE": "NOT_DONE",
+      "MISSING": "MISSING",
+      "OUT_NAME": "modops-done.json",
+      "PAPYRUS_ACCEPTED": "modops-papyrus-accepted.json",
+      "PAPYRUS_LOOP": 300,
+      "PAPYRUS_NEW": 10,
+      "FINALSCAN": "modops-finalscan.json",
+      "FINALSCAN_SCHEMA": "modops.finalscan.v1",
+      "CONFLICT_PATCH_DIR": "ModOps - Conflict Patch",
+      "CONFLICT_RECEIPT": ".modops-generate.json",
+      "OWNERSHIP_REPORT": "modops-generator-ownership.json",
+      "AUTOGEN_REPORT": "modops-autogen.json",
+      "STALE": "舊報告",
+      "SLACK": 2.0
+    }
+  },
+  "elevate_c": {
+    "consts": {
+      "PAGEFILE_MIN_MB": 20480,
+      "FLOOR_MB": 49152,
+      "DISK_RESERVE_MB": 16384,
+      "MAX_ROOTS": 3,
+      "WAIT_S": 1800,
+      "RESULT_CAP": 65536,
+      "EXIT_TIMEOUT": 1460,
+      "WER_KEY": "SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting",
+      "DUMPS": "\\LocalDumps\\SkyrimSE.exe",
+      "_OS_OPT_SCHEMAS": {
+        "apply": "modops.os-optimize-apply.v1",
+        "restore": "modops.os-optimize-restore.v1",
+        "audit": "modops.os-optimize.v1"
+      }
+    },
+    "rx": {
+      "SAFE_RE": "^[A-Za-z]:\\\\[^*?%\"<>|\\r\\n]*$",
+      "STEAM_GAME_RE": "(?i)\\\\steamapps\\\\common\\\\[^\\\\]+$"
+    }
+  },
+  "fastpath_c": {
+    "consts": {
+      "SCHEMA": "modops.go-fastpath.v4",
+      "RECEIPT": "modops-go-fastpath.json",
+      "DELETED_RECORDS_REPORT": "modops-deleted-records.json"
+    },
+    "tuples": {
+      "CONFIG_GLOBS": [
+        "tools/*.json",
+        "settings-surface/*.json"
+      ],
+      "OFFLINE_ROWS": [
+        "lod",
+        "grass",
+        "conflict_patch",
+        "second_go"
+      ]
+    },
+    "rx": {
+      "QA_FILE": "tools/modops_(worldqa\\w*|combat_qa|uiqa|actions_extra|visits|vision|newgame|refocus|ime|saverefs|loggates)\\.py|qa_coc/.*|config/(uiqa-prompts|log-gate-allowlists)\\.json",
+      "LISTS": "~?profile/(modlist|plugins|loadorder|lockedorder|archives|modops-[^/]*)\\.txt"
+    }
+  },
+  "finalscan_c": {
+    "rx": {
+      "_FONTLIB": "(?im)^\\s*fontlib\\s+\"([^\"]+)\"",
+      "_FILE": "^interface/(?:translations/)?([^/]+)_(english|traditional_chinese|chinese)\\.txt$",
+      "_KEY": "^\\$([A-Za-z_](?:[\\x20-\\x7a\\x7c\\x7e]|\\{(?:\\$[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?\\})*)$",
+      "_VMAD_RUN": "[^\\x00-\\x1f\\x7f\\ufffd]{2,}|[^\\x00-\\x7f\\ufffd]"
+    },
+    "tuples": {
+      "_MATCH_FIELDS": [
+        "surface",
+        "mod",
+        "plugin",
+        "formid",
+        "record",
+        "subrecord",
+        "text"
+      ]
+    }
+  },
+  "gui_run_c": {
+    "consts": {
+      "COMFY_QUEUE_URL": "http://127.0.0.1:8188/queue",
+      "DIALOG_POLL_SECONDS": 15
+    },
+    "rx": {
+      "_UNSAFE_BUTTON": "(?i)(?i)zip|check log|restart|ignore|cancel|close"
+    },
+    "tuples": {
+      "_CORE_TERRAIN_PFX": [
+        "dlc",
+        "sovngarde",
+        "blackreach",
+        "skuldafn",
+        "apocrypha",
+        "whiterun",
+        "windhelm",
+        "solitude",
+        "riften",
+        "markarth"
+      ]
+    }
+  },
+  "hostlock_c": {
+    "consts": {
+      "TOKEN_ENV": "DBW_HOST_LOCK_TOKEN",
+      "LOCK_ENV": "MODOPS_HOST_LOCK",
+      "MUTEX_ACCESS": 1048577,
+      "MUTEX_SDDL": "D:P(A;;0x100001;;;SY)(A;;0x100001;;;BA)(A;;0x100001;;;NS)(A;;0x100001;;;IU)",
+      "HANDOFF_TIMEOUT_S": 6.0,
+      "HANDOFF_POLL_S": 0.25
+    },
+    "frozensets": {
+      "LLM_NAMES": [
+        "abyss",
+        "basalt",
+        "delta-inference",
+        "koboldcpp",
+        "lemonadeserver",
+        "llama-server",
+        "lm studio",
+        "sglang",
+        "vllm"
+      ],
+      "_SHELL_STEMS": [
+        "bash",
+        "cmd",
+        "cscript",
+        "mshta",
+        "powershell",
+        "pwsh",
+        "sh",
+        "wscript"
+      ],
+      "_BAD_CMD_CH": [
+        "\n",
+        "\r",
+        "%",
+        "&",
+        ";",
+        "<",
+        ">",
+        "^",
+        "`",
+        "|"
+      ],
+      "_TERMINAL_RESUME": [
+        "ENGINE_EXE_NOT_FOUND",
+        "LAUNCHER_NOT_FOUND",
+        "STUDIO_UNCONFIGURED",
+        "UNKNOWN_ENGINE_KIND",
+        "UNSAFE_ENGINE_EXE"
+      ]
+    },
+    "rx": {
+      "GPU_LAYERS": "(?i)(?i)(?:^|\\s)(?:-ngl|--n-gpu-layers)(?:\\s+|=)(?!0\\b)\\d+\\b",
+      "CPU_LLM": "(?i)(?i)(?:(?:^|\\s)(?:-ngl|--n-gpu-layers)(?:\\s+|=)0\\b|nemotron-decision|piccolo_vl_server)"
+    }
+  },
+  "leveled_c": {
+    "consts": {
+      "MOD_NAME": "ModOps - Leveled List Merge",
+      "OUTPUT_NAME": "ModOps - Leveled List Merge.esp",
+      "RECEIPT_NAME": ".modops-generate.json",
+      "RECEIPT_SCHEMA": "modops.leveled-merge-receipt.v1",
+      "VERSION": 3,
+      "MAX_ENTRIES": 255,
+      "DELETED": 32
+    }
+  },
+  "lod_c": {
+    "consts": {
+      "LOD_ESM": "dyndolod.esm",
+      "LOD_ESP": "dyndolod.esp",
+      "OCCLUSION": "occlusion.esp",
+      "GATES_FILE": "modops-lod-gates.json",
+      "GATES_SCHEMA": "modops.lod-gates.v1"
+    },
+    "tuples": {
+      "LOD_TAIL_PREFIXES": [
+        "modops - conflict patch",
+        "modops - cht fill",
+        "modops - face forward",
+        "modops - classic mcm globals"
+      ]
+    },
+    "brx": {
+      "_UNDERSIDE_TEX_RE": "(?i)(?i)textures[\\\\/]terrain[\\\\/][^\\x00\\r\\n]{1,180}\\.32\\.-?\\d+\\.-?\\d+\\.dds"
+    },
+    "frozensets": {
+      "_IMPLICIT_MASTERS": [
+        "dawnguard.esm",
+        "dragonborn.esm",
+        "hearthfires.esm",
+        "skyrim.esm",
+        "update.esm"
+      ]
+    }
+  },
+  "lstring_c": {
+    "consts": {
+      "RECEIPT_NAME": ".modops-lstring-repair.json",
+      "SCHEMA": "modops.lstring-repair-receipt.v1"
+    },
+    "frozensets": {
+      "UNSAFE_ALIAS_CTDA": [
+        286,
+        287,
+        289,
+        568
+      ],
+      "ACTOR_GUARD_FUNCS": [
+        353,
+        69,
+        72
+      ]
+    }
+  },
+  "net_c": {
+    "rx": {
+      "HEX64": "[0-9a-f]{64}",
+      "HEX32": "[0-9a-f]{32}"
+    },
+    "tuples": {
+      "LOOPBACK": [
+        "127.0.0.1",
+        "::1"
+      ]
+    },
+    "frozensets": {
+      "AUTH_HEADERS": [
+        "apikey",
+        "authorization",
+        "cookie",
+        "proxy-authorization"
+      ]
+    }
+  },
+  "nexus_api_c": {
+    "consts": {
+      "API_HOST": "api.nexusmods.com",
+      "GAME": "skyrimspecialedition",
+      "TARGET": "ModOrganizer2_APIKEY",
+      "APP_VERSION": "1.10.0",
+      "_RES_NORM": {
+        "512": "1k",
+        "1024": "1k",
+        "2048": "2k",
+        "4096": "4k",
+        "8192": "8k"
+      }
+    },
+    "rx": {
+      "_RES_TIER": "(?i)(?i)(?<![a-z0-9])(16k|[1248]k|512|1024|2048|4096|8192)(?![a-z0-9])",
+      "_ARC_TAIL": "(?i)(?i)(?:-\\d{3,}(?:-[\\da-z.]+)*)?\\.(?:zip|7z|rar)$",
+      "_RUNTIME_VER": "\\b1\\.(?:5\\.97|6\\.\\d{3,4}|7\\.\\d{2,3})\\b"
+    }
+  },
+  "requirements_c": {
+    "consts": {
+      "SCHEMA": "modops.requirements.v1",
+      "CACHE_SCHEMA": "modops.requirements-cache.v2",
+      "DEFAULT_CALL_BUDGET": 400,
+      "DEFAULT_TIME_BUDGET": 600,
+      "INSTALLED_REGISTRY": "modops-installed-registry.json",
+      "REGISTRY_SCHEMA": "modops.installed-registry.v1"
+    },
+    "rx": {
+      "_VR_LE_RE": "(?i)\\b(?:sksevr|skyrim\\s+vr|vr[- ]only|vr\\s+edition|legendary\\s+edition|skyrim\\s+le|oldrim|le[- ]only|vr)\\b"
+    },
+    "tuples": {
+      "_OVERLAYS": [
+        "Translation",
+        "Generated"
+      ]
+    }
+  },
+  "size_c": {
+    "consts": {
+      "VERIFIED_MAX": 1500,
+      "SIZE_MAX": 5000,
+      "RENEWAL_SCHEMA": "modops.renewal-unit.v1",
+      "JOURNAL_SCHEMA": "modops.renewal-journal.v1",
+      "QUARANTINE_SCHEMA": "modops.renewal-quarantine.v1",
+      "QUARANTINE_FILE": "modops-renewal-quarantine.json",
+      "RUNTIME": "1.7.104",
+      "W_QUALITY": 20,
+      "W_CHT": 20,
+      "W_ESL": 10,
+      "W_SUPERSEDE": 25,
+      "W_DEFECT": -15,
+      "W_SLOT": -3
+    },
+    "tuples": {
+      "TIER_STATES": [
+        "VERIFIED",
+        "UNVERIFIED"
+      ],
+      "UNIT_KEYS": [
+        "schema",
+        "unit_id",
+        "tier",
+        "wave_index",
+        "replaces_mods",
+        "adds_entries",
+        "save_safe",
+        "rollback_snapshot_required"
+      ],
+      "SNAPSHOT_FILES": [
+        "modlist.txt",
+        "plugins.txt",
+        "loadorder.txt"
+      ],
+      "SAVE_MODES": [
+        "active_save",
+        "clean_save",
+        "new_game"
+      ],
+      "PRE_WAVE_INVALIDATE": [
+        "pandora_output",
+        "oar_cache",
+        "community_shaders_cache"
+      ]
+    },
+    "rx": {
+      "_UNIT_ID": "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}",
+      "_HEX64": "[0-9a-f]{64}",
+      "_CLASS": "(?i)\\b(?:(?:fe)?males?|(?:wo)?m[ae]n|child(?:ren)?|el(?:f|ves|ven)|altmer|bosmer|dunmer|orcs?|orsimer|khajiit|argonians?|vampires?|nords?|bretons?|redguards?|imperials?|cbbe|3bb?a|3bbb|bhunp|u?unp|ube|himbo|sos|sam|tng)\\b",
+      "_RES": "(?i)(?i)(?<!\\d)(?:(16|[1248])k(?:(?-i:(?![a-z]))|(?=tex|parallax|pbr))|(?<!\\d\\.)(1024|2048|4096|8192|16384)(?!\\d))"
+    },
+    "brx": {
+      "PLUGIN_NAME": "(?i)[\\w .'()+&!-]{1,120}\\.es[mpl]\\b"
+    },
+    "frozensets": {
+      "_GENERIC": [
+        "all",
+        "and",
+        "authentic",
+        "best",
+        "better",
+        "community",
+        "complex",
+        "edition",
+        "enb",
+        "enhanced",
+        "for",
+        "from",
+        "high",
+        "immersive",
+        "improved",
+        "material",
+        "mesh",
+        "mod",
+        "model",
+        "new",
+        "old",
+        "one",
+        "overhaul",
+        "pack",
+        "parallax",
+        "pbr",
+        "performance",
+        "quality",
+        "realistic",
+        "redone",
+        "remake",
+        "remastered",
+        "replacer",
+        "retexture",
+        "reworked",
+        "shader",
+        "simple",
+        "simply",
+        "skyrim",
+        "special",
+        "texture",
+        "the",
+        "ultra",
+        "update",
+        "vanilla",
+        "with"
+      ],
+      "_EDITION": [
+        "above",
+        "and",
+        "below",
+        "en",
+        "english",
+        "gog",
+        "higher",
+        "lower",
+        "newer",
+        "older",
+        "or",
+        "steam",
+        "version",
+        "versions"
+      ]
+    }
+  },
+  "systemone_c": {
+    "rx": {
+      "_S1_EXE_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider)",
+      "_S1_CMD_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider|lemondecider|(?:-ngl|--n-gpu-layers)(?:\\s+|=)0\\b)",
+      "MARKED": "(?i)(?i)⭐|★|\\bdefault\\b|\\brecommended\\b",
+      "NOTHING": "(?i)(?i)\\s*(none|no|nothing|without|not installed)\\b"
+    }
+  },
+  "vision_c": {
+    "consts": {
+      "THRESHOLD": 0.8,
+      "MAX_IMAGE": 3000000,
+      "MAX_REASON": 180,
+      "MAX_ENGLISH_TEXT": 30,
+      "MAX_ENGLISH_LEN": 120,
+      "MODEL_TIMEOUT": 35.0,
+      "VERDICT_BUDGET": 50.0,
+      "MIN_ATTEMPT_S": 3.0,
+      "LATER_RESERVE_S": 10.0
+    }
+  },
+  "visits_c": {
+    "consts": {
+      "ARRIVAL_TIMEOUT_S": 90.0,
+      "STABLE_S": 5.0,
+      "POLL_S": 1.0,
+      "MAX_BAD_SAMPLES": 2,
+      "BUDGET_REASON": "NATIVE_SESSION_BUDGET",
+      "WHITERUN_WORLDSPACE_ID": 107119,
+      "PITCH_BLACK_LUMA": 3.0,
+      "OVEREXPOSED_LUMA": 235.0
+    }
   }
 }

@@ -1,8 +1,7 @@
 """T8a: combat group, face close-ups, perf gate and Face Discoloration Fix check, all with a faked native reply."""
-import ast, contextlib, inspect, json, sys, tempfile, textwrap, unittest
+import ast, contextlib, inspect, json, tempfile, textwrap, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT
 import modops, modops_combat_qa as cq, modops_stability as st, modops_worldqa as wq
 

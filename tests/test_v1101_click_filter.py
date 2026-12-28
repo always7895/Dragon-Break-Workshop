@@ -1,14 +1,11 @@
-import json, random, sys, tempfile, types, unittest
+import json, random, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_add as add, modops_compat_patches as cpp, modops_nexus_api as nx, modops_owner_click as oc
 
-
 def _e(name, modid, **kw):
     return {"name": name, "kind": "nexus", "modid": modid, "fileid": modid * 10, "archive": name + ".7z", **kw}
-
 
 class ClickFilterTests(unittest.TestCase):
     def test_disabled_entries_never_reach_page(self):
@@ -51,7 +48,6 @@ class ClickFilterTests(unittest.TestCase):
             self.assertEqual([c["nexus_modid"] for c in oc.load_state(tmp)["compat_candidates"]], [800])
             oc.save_state(tmp, optional_4k=[])  # a later save without compat keeps the filtered list
             self.assertEqual([c["nexus_modid"] for c in oc.load_state(tmp)["compat_candidates"]], [800])
-
 
 class ZeroNotFoundCompatTests(unittest.TestCase):
     def _cand(self, modid, plugin, trigger="Trig.esp", **kw):
@@ -521,7 +517,6 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             rep_cs = wq.dispatch_auto_repairs(ctx_cs, cs_res, apply=False)
             self.assertTrue(any(a["culprit"] == "Dynamic Terrain Deformation skse" and a["action"] == "skse_dll_quarantine" for a in rep_cs["actions"]))
 
-
 class PeriodicUltraLeanTests(unittest.TestCase):
     def _mk_ctx(self, td):
         t = Path(td)
@@ -711,7 +706,3 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             self.assertEqual("", modops._c1_due(ctx))
             saved_ng = json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
             self.assertEqual(("PASS", "new-fp"), (saved_ng["status"], saved_ng["input_fingerprint"]))
-
-
-if __name__ == "__main__":
-    unittest.main()

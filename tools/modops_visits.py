@@ -1,10 +1,9 @@
 """In-world visits for the done report: Whiterun (exterior) and Bleak Falls Barrow (dungeon interior)."""
 import datetime as _dt
-ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 5.0, 1.0, 2
-BUDGET_REASON, WHITERUN_WORLDSPACE_ID = "NATIVE_SESSION_BUDGET", 0x0001A26F
+from modops_shared import load_consts
+load_consts(globals(), "visits_c")
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
     {"key": "dungeon", "command": "coc bleakfallsbarrow01", "editor_id": "BleakFallsBarrow01", "form_id": 0x000371DE, "kind": "interior"},)
-PITCH_BLACK_LUMA, OVEREXPOSED_LUMA = 3.0, 235.0
 VISIT_COMMANDS = tuple(spec["command"] for spec in VISITS)
 def _hex_id(value):
     try:

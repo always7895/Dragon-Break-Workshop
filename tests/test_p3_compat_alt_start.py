@@ -1,9 +1,8 @@
 """P3 T12c compatibility patches, additional-file click pages and alternate-start exclusive group."""
-import json, struct, sys, tempfile, unittest
+import json, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture, modops, modops_add as add, modops_bashtags as bt
 import modops_compat_patches as cpp, modops_requirements as requirements, modops_translate as tr
 import test_smoke_compat as _smoke

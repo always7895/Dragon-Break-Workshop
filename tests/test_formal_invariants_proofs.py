@@ -6,8 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import CHILD_LIMIT, ROOT, FakeClock, FakeMO2, FakeRenewal, modops, put, zip_file
+from fixture import CHILD_LIMIT, ROOT, FakeClock, FakeMO2, FakeRenewal, modops, put, zip_file, TOOLS
 import modops_audit as audit, modops_autodebug as ad, modops_bashtags as bt, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import modops_build_pipeline as bp, modops_conflict_patch as cp, modops_faceforward as ff, modops_requirements as rq, modops_sources as src, modops_tool_engine as te
@@ -16,7 +15,6 @@ import test_m5b_optimize_and_doctor as _os, test_p3_conflict_patch as cpt, test_
 from test_smoke_autodebug import minidump
 from _helpers import group, plugin_bytes, record, sub, z
 
-TOOLS = ROOT / "tools"
 SEED = _p.SEED
 @functools.lru_cache(maxsize=None)
 def tree(name): return ast.parse((TOOLS / name).read_text(encoding="utf-8"))
@@ -26,7 +24,6 @@ def func(name, fn): return next(n for n in ast.walk(tree(name)) if isinstance(n,
 def call_nodes(node): return [(getattr(c.func, "id", getattr(c.func, "attr", None)), c) for c in ast.walk(node) if isinstance(c, ast.Call)]
 def calls(node, *names): return [c for name, c in call_nodes(node) if name in names]
 def first_line(node, *names): return min((c.lineno for c in calls(node, *names)), default=None)
-
 
 class INV1SaveBackupBeforeLaunch(unittest.TestCase):
     """Every `moshortcut://:SKSE` launch is preceded by a save backup on all paths that reach it."""
@@ -56,7 +53,6 @@ class INV1SaveBackupBeforeLaunch(unittest.TestCase):
             (Path(d) / "manifest.json").write_text("{}", encoding="utf-8")
             self.assertEqual(Path(d), modops.game_save_backup(ctx))
 
-
 class INV2AtomicGameRoot(unittest.TestCase):
     def test_root_copies_are_durable_and_atomic(self):
         root_copy = func("modops.py", "_root_copy")
@@ -71,7 +67,6 @@ class INV2AtomicGameRoot(unittest.TestCase):
             dst.write_bytes(b"MZ")  # truncated by a killed copy
             with mock.patch.object(modops.shutil, "copy2", side_effect=AssertionError("non-atomic copy")): modops._root_copy(src, dst)
             self.assertEqual(src.read_bytes(), dst.read_bytes())
-
 
 class INV3HashBeforeInstall(unittest.TestCase):
     def test_renew_install_refuses_every_archive_without_a_matching_pin(self):
@@ -92,13 +87,11 @@ class INV3HashBeforeInstall(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "UNVERIFIED_ARCHIVE_REFUSED", size._unpack_candidate, cand, dest, SimpleNamespace())
                         self.assertFalse(dest.exists())
 
-
 class INV4NoAutomatedNexusDownload(unittest.TestCase):
     def test_no_tool_downloads_from_the_nexus_website(self):
         texts = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "tools").glob("*.py")}
         self.assertEqual(["modops_nexus_api.py"], [n for n, s in texts.items() if "download_link" in s])  # the official API, Premium accounts only (test_w20_cat)
         self.assertEqual([], [n for n, s in texts.items() if "Core/Libs/Common/" in s])  # never the website's own download calls
-
 
 class INV5CapacityOrderIdempotency(unittest.TestCase):
     def test_limits_and_esl_hedr_ranges(self):
@@ -141,7 +134,6 @@ class INV5CapacityOrderIdempotency(unittest.TestCase):
                 self.assertTrue(all(out.index("DynDOLOD.esm") < out.index(n) for n in needs))
                 self.assertEqual(out, lod.place_lod_plugins(out, is_master, masters_of=masters_of))
 
-
 # INV6 (playable is never claimed without evidence): test_w20_x7.GateTests, over every subset of the checks
 
 class INV8HostLock(unittest.TestCase):
@@ -180,7 +172,6 @@ class INV8HostLock(unittest.TestCase):
         own = next(n for n in ast.walk(held) if isinstance(n, ast.If) and any(ast.unparse(c.func) == "path.unlink" for c in calls(n, "unlink")))
         self.assertIn("== token", ast.unparse(own.test))  # the live lock is deleted only by its own holder
 
-
 _REGEX_KEY = r"(?i)(pattern|patterns|regex|_re|allowlist|legacy|successor|_words|trigger|log_errors)$"
 _CHILD = r'''
 import json, re, sys, time
@@ -206,7 +197,6 @@ for r in rx:
 print(json.dumps({"regexes": len(rx), "worst_s": worst}))
 '''
 
-
 class INV9ConfigRegexLinear(unittest.TestCase):
     def test_every_config_regex_is_fast_on_adversarial_5000_char_inputs(self):
         out = subprocess.run([sys.executable, "-I", "-c", _CHILD, str(ROOT / "config"), _REGEX_KEY], capture_output=True, text=True, timeout=CHILD_LIMIT)
@@ -214,7 +204,6 @@ class INV9ConfigRegexLinear(unittest.TestCase):
         res = json.loads(out.stdout)
         self.assertGreaterEqual(res["regexes"], 100)
         self.assertLess(res["worst_s"], 0.25, res)
-
 
 class INV10ChtZeroLeak(unittest.TestCase):
     def test_gate_rejects_kana_hangul_reordered_specifiers_dropped_pagebreaks_and_big5_mojibake(self):
@@ -224,7 +213,6 @@ class INV10ChtZeroLeak(unittest.TestCase):
             with self.subTest(en=en, zh=zh): self.assertIsNotNone(tr.batch_problems(en, zh))
         for en, zh in (("Iron Sword", "鐵劍"), ("%d of %s", "%d 的 %s"), ("Page one[pagebreak]Page two", "第一頁[pagebreak]第二頁")):
             with self.subTest(en=en, zh=zh): self.assertIsNone(tr.batch_problems(en, zh))
-
 
 class Inv11SafeInstalledArchivePruning(FakeMO2, unittest.TestCase):
     """INV11: an archive goes only when the ledger knows its bytes and no enabled mod still waits for it; every doubt keeps it."""
@@ -245,7 +233,6 @@ class Inv11SafeInstalledArchivePruning(FakeMO2, unittest.TestCase):
 def _vmad_obj(fid):  # VMAD v5, one script with one object property (u16, alias, FormID)
     w = lambda s: struct.pack("<H", len(s)) + s
     return struct.pack("<hhH", 5, 2, 1) + w(b"S") + b"\0" + struct.pack("<H", 1) + w(b"Obj") + b"\x01\x01" + struct.pack("<HhI", 0, -1, fid)
-
 
 class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
     FIDS = {b"CONT": (b"CNTO", b"SNAM", b"QNAM", b"SCRI"), b"SPEL": (b"EFID", b"ETYP", b"MDOB"), b"ARMO": (b"EITM", b"ETYP", b"YNAM", b"ZNAM", b"RNAM"), b"NPC_": (b"RNAM", b"PKID", b"SCRI", b"INAM")}
@@ -292,7 +279,6 @@ class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
                 if raw is data: self.assertEqual((True, []), (fin["ok"], fin["gate_problems"]))
                 else: self.assertTrue(not fin["ok"] and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), fin["gate_problems"])
 
-
 class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
     DAR = "DynamicAnimationReplacer/_CustomConditions/"
     LEAK = {"YY Anim Replacer - Princess Horse Riding": {"horse/mt_ride.hkx": ""}, "Pretty Combat Animations": {"1hm_attack.hkx": ""}, "Pretty Jump Animations": {"jump/jumpstart.hkx": ""},
@@ -326,7 +312,6 @@ class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
                 with self.subTest(seed=SEED, i=i, state=state):
                     self.assertEqual((want, avail, []), (off, order, moves))
                     self.assertEqual((order, {}, []), again)
-
 
 class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
     @staticmethod
@@ -367,7 +352,6 @@ class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
                 with self.subTest(seed=SEED, i=i): self.assertEqual(((len(hdr), flags), (len(hdr), flags)), (st._read_header(p), st._read_header(p)))
             self.assertTrue(st._HEADER_CACHE)  # the cache was warm throughout
 
-
 class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
     def test_texture_qa_owners_equal_the_active_vfs_projection_for_all_27_states(self):
         mods = ("Alpha", "Beta", "Gamma")
@@ -385,7 +369,6 @@ class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
                     self.assertEqual(set(active), {r["mod"] for r in rep["rows"]})
                     self.assertEqual(active[:1], [r["mod"] for r in rep["rows"] if r["mesh"] == "meshes/shared.nif"])
 
-
 class INV16StepIndexedFomodLockBijection(unittest.TestCase):
     def test_four_lock_pairs_map_one_to_one_and_receipts_match_only_their_own_multiset(self):
         pairs, got = list(itertools.product(("日本語", "English"), ("Default", "No Low beams"))), {}
@@ -397,7 +380,6 @@ class INV16StepIndexedFomodLockBijection(unittest.TestCase):
             with self.subTest(want=want, seen=seen): self.assertIs(want == seen, modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": got[seen]}, exp))
         exp = modops.install_rule_inputs({"fomod_locks": {"1:2": _p.fomod_locks(("English", "Default"))}}, {"name": "Lang", "modid": 1, "fileid": 2})
         self.assertFalse(modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": [f"{_p.LANG} / Default", f"{_p.LANG} / English"]}, exp))
-
 
 class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
     OUTCOMES = {"valid_high_conf": ("c0", 0.9), "valid_low_conf": ("c0", 0.6), "none_choice": (None, 0.99), "out_of_domain_choice": ("Evil.esp", 0.99), "exception": None,
@@ -413,7 +395,6 @@ class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
             with self.subTest(det=det, outcome=outcome):
                 if len(names) < 2: self.assertEqual(names[0] if names else "unknown", got)
                 else: self.assertTrue(got in {*names, "unknown"} and (got != "unknown") == (outcome == "valid_high_conf"))
-
 
 class INV21VisualFidelityAndQualityRankBounds(unittest.TestCase):
     def test_visual_metrics_bounds_for_every_synthetic_frame(self):
@@ -1182,6 +1163,3 @@ class INV66SnapshotRoundTripIsByteExact(_ProfileSnapshot):
         put(snap / "plugins.txt", b"tampered")  # counterexample: other bytes are refused
         self.assertRaisesRegex(RuntimeError, "SNAPSHOT_CORRUPT", self.restore, snap)
         self.assertEqual(old, self.state())
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,14 +1,12 @@
 """V171: universal hardware texture tiers, all-genre sources, zero-Full-slot scaling, interactive click page. Offline."""
 import json
 import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeCuration, ROOT, github_release, put, tier_batch
 
 import modops
@@ -21,12 +19,10 @@ NEW = {"BluishCat/free-menu-cursor": [], "ApocryphaRealm/DynamicSimpleKnockSyste
        "Blackshield-Company/the-ledger-of-ash": ["LedgerOfAsh.esp"], "Blackshield-Company/the-turncoat-contract": ["TurncoatContract.esp"],
        "Blackshield-Company/roadwarden": ["Roadwarden.esp"], "Blackshield-Company/contract-hunter": ["ContractHunter.esp"]}
 
-
 def expand_args(**over):
     return SimpleNamespace(**{**dict.fromkeys(("size", "curate_to", "click_output", "cache", "global_sources", "output", "evidence", "texture_tier")),
                               **dict.fromkeys(("plan_ceiling", "curate", "promote", "execute", "apply", "include_4k", "no_discover", "no_global", "json",
                                                "include_tier_upgrades", "zero_full_slots"), False), "max_calls_per_wave": 120, **over})
-
 
 class Config(unittest.TestCase):
     def test_global_sources_add_14_and_drop_2(self):
@@ -57,7 +53,6 @@ class Config(unittest.TestCase):
         blocked = src.blocked_fn()  # Run 29f: Scrolling Speed 2026 hijacks the zoom wheel and prints English HUD text
         self.assertEqual((True, True, True, False, False), (blocked({"name": "Scrolling Speed 2026"}), blocked({"repo": "CageTV/Scrolling_Speed_2026"}), hit("Scrolling Speed 2026"), blocked({"name": "SmoothCam"}), blocked({"name": "True Directional Movement"})))
 
-
 class PickMain(unittest.TestCase):
     TEX = [{"fileId": 1, "name": "Tex 1K Performance", "category": "MAIN"}, {"fileId": 2, "name": "Tex 2K", "category": "MAIN"},
            {"fileId": 3, "name": "Tex 4K PBR", "category": "MAIN"}, {"fileId": 9, "name": "Tex 8K VR only", "category": "MAIN"}]
@@ -85,7 +80,6 @@ class PickMain(unittest.TestCase):
             rep.write_text(bad, encoding="utf-8")
             self.assertIsNone(src._resolve_texture_tier(ctx), bad)
         self.assertIsNone(src._resolve_texture_tier(SimpleNamespace()))
-
 
 class Curation(FakeCuration, unittest.TestCase):
     PAGE, SOURCES = 60, [{"name": "FullOne", "plugins": ["FullOne.esp"]}, {"name": "LightOne", "plugins": ["LightOne.esp"], "esl": True, "plugins_verified": True}]
@@ -227,7 +221,3 @@ class Curation(FakeCuration, unittest.TestCase):
             modops.run_tier_expand_command(base)
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
             modops.run_tier_expand_command(SimpleNamespace(**{**vars(base), "plan_ceiling": False, "curate_to": 2500, "include_4k": True, "texture_tier": "1K"}))
-
-
-if __name__ == "__main__":
-    unittest.main()

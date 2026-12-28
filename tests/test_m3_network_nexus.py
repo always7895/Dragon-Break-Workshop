@@ -1,9 +1,8 @@
 import ast, base64, contextlib, ctypes, datetime, hashlib, http.server, io, json, os, pickle, random
-import socket, sys, tempfile, threading, traceback, unittest, urllib.error, urllib.parse, urllib.request
-from pathlib import Path; from types import SimpleNamespace
+import socket, tempfile, threading, traceback, unittest, urllib.error, urllib.parse, urllib.request
+from pathlib import Path; from types import SimpleNamespace; from unittest import mock
 CDN_SUFFIXES = (".nexus-cdn.com",)
-from unittest import mock; ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_audit as nc, modops_elevate as el, modops_fastpath
 import modops_hostlock as hl, modops_models as models, modops_net as net

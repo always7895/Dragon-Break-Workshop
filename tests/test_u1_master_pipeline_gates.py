@@ -1,5 +1,5 @@
 """Wave U1 (master audit 2026-12-14): positive and counterexample tests for GAP-1..GAP-12."""
-import inspect, json, os, struct, unittest
+import inspect, json, struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -434,4 +434,3 @@ class DoneVisitsTextTests(unittest.TestCase):  # GAP-14
     def test_visits_missing_text_names_its_writer(self):
         import modops_done
         self.assertNotIn("not written by any module", inspect.getsource(modops_done))
-if __name__ == "__main__": unittest.main()

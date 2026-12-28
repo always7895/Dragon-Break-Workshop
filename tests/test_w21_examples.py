@@ -1,12 +1,10 @@
 """W21: the mistakes of 2026-12-23 and 24 as pairs (the right case passes, the wrong one is caught) and what must hold whatever the hidden variables are:
 letter case, order of the input, line ends, file times, compressed records, a second run."""
-import contextlib, io, itertools, json, os, random, struct, unittest, zlib
-from pathlib import Path
+import contextlib, io, itertools, json, random, struct, unittest, zlib
 from types import SimpleNamespace
-from unittest import mock
 from _helpers import U32, group, plugin_bytes, record, sub, z
 from fixture import FakeMO2, modops, put
-import modops_finalscan as fs, modops_rules as rules, modops_sort as true, modops_translate as tr
+import modops_rules as rules, modops_sort as true, modops_translate as tr
 SEEDS = range(24)
 quiet = lambda: contextlib.redirect_stdout(io.StringIO())
 mixed = lambda rng, s: "".join(rng.choice((c.upper(), c.lower())) for c in s)
@@ -133,4 +131,3 @@ class Reruns(FakeMO2, unittest.TestCase):
         for mods, plugins in ((("Real",), ("Real",)), (("Real", "Other"), ("Real",)), (("Other", "Real"), ("Other", "Real"))):
             self.profile_files(modlist="".join(f"+{n}\n" for n in mods), plugins="".join(f"*{n}.esp\n" for n in plugins))
             self.assertNotEqual(key, modops.list_key(self.ctx), (mods, plugins))
-if __name__ == "__main__": unittest.main()

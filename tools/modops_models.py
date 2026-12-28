@@ -1,5 +1,4 @@
 """Finds the AI on this PC and asks it through its own harness, read-only and without tools."""
-from __future__ import annotations
 import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, functools, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
@@ -8,28 +7,12 @@ load_consts(globals(), "models_rx")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
-SYSTEMONE_URL, SYSTEMONE_MODEL = "http://127.0.0.1:30003", "LemonDecider-v3"
-NEMOTRON_DECISION_URL, NEMOTRON_DECISION_MODEL = "http://127.0.0.1:9931", "nemotron-3.5-decision"
-PICCOLO_VL_URL, PICCOLO_VL_MODEL = "http://127.0.0.1:9932", "piccolo-4b-vl"
 PRESETS = read_json(ROOT / "config" / "model-presets.json")
-HARNESSES, _LAUNCHERS, _C = PRESETS["harnesses"], PRESETS["launchers"], PRESETS["constants"]
-MODEL_JOBS, REASONING, _BUILT_IN = tuple(_C["jobs"]), tuple(_C["reasoning"]), tuple(_C["built_in"])
+HARNESSES, _LAUNCHERS, _C = PRESETS["harnesses"], PRESETS["launchers"], load_consts(globals(), PRESETS["constants"])
 LOCAL_ENGINES = tuple((port, kind, proto, f"http://127.0.0.1:{port}{path}") for port, kind, _, proto, path in PRESETS["local_engines"])
-_ENGINE_ZH, _LIVE_ENGINES = {row[1]: row[2] for row in PRESETS["local_engines"]}, {}
-PROBE_TIMEOUT, HEALTH_TIMEOUT, urlsplit = 0.3, 1, urllib.parse.urlsplit
-DEFAULT_MODELS, DEFAULT_ORDERS = dict(_C["default_models"]), {k: tuple(v) for k, v in _C["default_orders"].items()}
-_RANK, MAX_PROMPT, MAX_OUTPUT, MAX_TIMEOUT = _C["rank"], 20000, 2 << 20, 180
-DANGEROUS_FLAGS, SHELLS, LOOPBACK = tuple(_C["dangerous_flags"]), set(_C["shells"]), set(_C["loopback"])
-_ENV_ALLOWED, _HARNESS_ENV = frozenset(_C["env_allowed"].split()), frozenset(k for h in HARNESSES.values() for k in h.get("env", ()))
-_CONTEXT_FILES, _OMP_PROFILE, _OMP_LOGIN_HINT = tuple(_C["context_files"]), "modops", "omp --profile=modops login openai-codex"
-_LOCAL_YAML_KEYS, _NO_TOOLS_FLAGS, _OMP_ROLES = frozenset(_C["local_yaml_keys"].split()), frozenset(_C["no_tools_flags"]), tuple(_C["omp_roles"].split())
-_SYSTEM_PROMPT, AGY_CANARY_SCHEMA, _AGY_PASS = _C["system_prompt"], "modops.agy-isolation.v1", dict(_C["agy_pass"])
-_AGY_READONLY_SETTINGS = json.dumps(_C["agy_readonly"], separators=(",", ":"))
-_AGY_MUTATING_TOOLS, _NOT_PROBED = frozenset(_C["agy_mutating_tools"].split()), tuple(_C["not_probed"])
-_SIGNED_OUT_TOKENS, _QUOTA_TOKENS, _RATE_TOKENS = tuple(_C["signed_out_tokens"]), tuple(_C["quota_tokens"]), tuple(_C["rate_tokens"])
-_EXT_OFF, _CLAUDE_LOCK = frozenset(_C["ext_off"].split()), tuple(_C["claude_lock"])
-_CODEX_LOCK = (*_C["codex_lock_base"], *(a for f in _C["codex_disable"].split() for a in ("--disable", f)))
-_CLI_FOLDERS, _PI_OPEN = _C["cli_folders"].split(), _C["pi_open"].split()
+_ENGINE_ZH, _LIVE_ENGINES, urlsplit = {row[1]: row[2] for row in PRESETS["local_engines"]}, {}, urllib.parse.urlsplit
+DEFAULT_ORDERS = {k: tuple(v) for k, v in _C["default_orders"].items()}
+_HARNESS_ENV = frozenset(k for h in HARNESSES.values() for k in h.get("env", ()))
 def _ext(config): return config.get("allow_harness_extensions") is True  # owner opt-in
 def _open_args(args, config): return [a for a in args if a not in _EXT_OFF] if _ext(config) else args
 def _claude_lock(config): return () if _ext(config) else _CLAUDE_LOCK
@@ -1093,7 +1076,7 @@ def _no_link_chain(path, stop=None):
             if cur.is_symlink() or getattr(os.lstat(cur), "st_file_attributes", 0) & 0x400: return False
         if (lim is not None and cur == lim) or cur.parent == cur: return True
         cur = cur.parent
-def _parse_dynamic_launcher(path: Path):
+def _parse_dynamic_launcher(path):
     if not path.name.startswith("Start-") or path.suffix.casefold() != ".ps1" or path.name.casefold() in _BUILTIN_LAUNCHER_NAMES: return None
     if not _no_link_chain(path): return None
     try:

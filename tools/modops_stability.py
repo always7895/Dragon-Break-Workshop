@@ -1,5 +1,4 @@
 """Scale and stability checks (stdlib only)."""
-from __future__ import annotations
 def _k32(): return ctypes.WinDLL("kernel32", use_last_error=True)
 def _u32(): return ctypes.WinDLL("user32", use_last_error=True)
 def _ps_json(cmd, *, runner=None, timeout=12):
@@ -33,14 +32,11 @@ from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_m
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, manifest, modops as _modops, require_idle, rows
 _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in ("skse_plugin_ini", "skyrim_ini", "community_shaders_c1"))
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
-FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
 LOOT_USERLIST = json.dumps({"plugins": [{"name": "Thaumaturgy.esp", "after": ["Adamant.esp"]}]})  # JSON is YAML; the masterlist has no rule for them
-LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", ("Sorting operation complete.",)
-LOOT_INSTALL_CHECK, LOOT_STALL_POLLS = "Checking that the current install is valid", 12  # ~22s of an unchanged log; sorting 4000 plugins buffers spdlog
 _plugin_list = active_plugins_list
 _HEADER_CACHE = {}
-def _read_header(path: Path):  # keyed by path, mtime_ns, size; files under 2 s old are not cached
+def _read_header(path):  # keyed by path, mtime_ns, size; files under 2 s old are not cached
     if (hit := _HEADER_CACHE.get(key := (str(path), (st := path.stat()).st_mtime_ns, st.st_size))) is not None: return hit
     with path.open("rb") as f: header = read_tes4(f, st.st_size)
     hit = header["start"] - 24, header["flags"]
@@ -48,7 +44,7 @@ def _read_header(path: Path):  # keyed by path, mtime_ns, size; files under 2 s 
         if len(_HEADER_CACHE) >= 8192: _HEADER_CACHE.clear()
         _HEADER_CACHE[key] = hit
     return hit
-def scan_formids(path: Path):
+def scan_formids(path):
     size, formids, total_records = (path := Path(path)).stat().st_size, [], 0
     with path.open("rb") as f:
         header = read_tes4(f, size)
@@ -60,14 +56,13 @@ def scan_formids(path: Path):
             total_records += 1
             if index == len(masters): formids.append(formid & 0x00ffffff)
     return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records, "hedr_version": header["version"]}
-def eligibility(info: dict):
+def eligibility(info):
     flags = info.get("flags", 0)
     if flags & 1: return False, "ESM_MASTER"
     if flags & LIGHT_FLAG: return False, "ALREADY_LIGHT"
     if info["new_records"] >= 4096: return False, "TOO_MANY_NEW_RECORDS"
     low = 0 if (info.get("hedr_version") or 0) >= 1.705 else 0x800  # HEDR < 1.71 allows only 0x800-0xFFF, as modops_audit.ESL_LIMITS
     return (False, 'NEW_FORMID_OUT_OF_RANGE') if any((not low <= fid <= 4095 for fid in info['new_ids'])) else (True, 'ELIGIBLE')
-PLUGIN_LIGHT_RULE_FIELDS = ("clear_esl_flags", "variant_subdir", "fomod_choices", "fomod_preferences")
 def plugin_owner_id(entry):
     """Bind a catalogue entry to its exact archive."""
     modid, fileid = entry.get("modid"), entry.get("fileid")
@@ -96,7 +91,7 @@ def load_plugin_light_table(path=None):
     for name in rows:
         if _plugin_light_name(name): occ[name.casefold()] += 1
     return {name.casefold(): {"name": name, "light": v["light"], "owners": list(v["owners"]), "rules": v["rules"]} for name, v in rows.items() if (_plugin_light_name(name) and occ[name.casefold()] == 1 and isinstance(v, dict) and type(v.get("light")) is bool and isinstance(v.get("owners"), list) and all(isinstance(o, str) for o in v["owners"]) and isinstance(v.get("rules"), str))}
-def _mod_plugin_files(folder: Path):
+def _mod_plugin_files(folder):
     if not folder.is_dir(): return None
     with os.scandir(folder) as it:
         return {e.name.casefold(): Path(e.path) for e in it if e.name.casefold().endswith(tuple(PLUGIN_LIGHT_SUFFIXES)) and e.is_file()}
@@ -307,7 +302,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     result["remaining_full"] = sorted([{"plugin": n, "new_records": d["info"].get("new_records", 0)} for n, d in details.items() if not d["light"] and n not in result["flagged"] and n not in comp_set], key=lambda r: (-r["new_records"], r["plugin"].casefold()))
     result["over_capacity"] = result["counts"]["full"] > FULL_LIMIT or result["counts"]["light"] > LIGHT_LIMIT
     return result
-def _installed_version(folder: Path):
+def _installed_version(folder):
     meta = folder / ".modops-install.json"
     if meta.is_file():
         data = read_json_or(meta, encoding="utf-8")
@@ -444,7 +439,6 @@ def planning_hardware(ctx):
             if isinstance(value, int) and value > 0: facts["vram_bytes"] = value
     return facts
 CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in _CS_C1["feature_settings"]}, tuple(_CS_C1["proxy_dll_names"])
-PROXY_ALLOWLIST, _CS_PACKS = {}, ("Default Physical Sky", "Default Post Processing")
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
     allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
     enabled = [name for name, on in profile_mods(ctx.profile_dir) if on]
@@ -807,7 +801,7 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
         if exports_rva <= export_rva < exports_rva + exports_size: raise ValueError(f"forwarded {name.decode('ascii')} export")
         return data, tr(export_rva)
     raise ValueError(f"{name.decode('ascii')} export absent")
-def parse_skse_version(path: Path, runtime=RUNTIME):
+def parse_skse_version(path, runtime=RUNTIME):
     """Read official PluginVersionData without executing the plugin."""
     path = Path(path)
     info = {"name": path.stem, "plugin_version": None, "runtime_versions": [], "address_library_independent": False, "signature_independent": False, "exact_runtime_match": False, "skse_required": None, "compatible": None, "status": "UNKNOWN", "source": str(path)}
@@ -1059,7 +1053,6 @@ def _loot_restore_real(real_file, real_before):
         atomic_replace_bytes(real_file, real_before, durable=True)
         return True
     return False
-LOOT_RECEIPT, LOOT_RECEIPT_SCHEMA, LOOT_RECEIPT_KEEP = "modops-loot-receipt.json", "modops.loot-receipt.v1", 6
 def _loot_receipt_entries(ctx):
     data = read_json_or(ctx.profile_dir / LOOT_RECEIPT, encoding="utf-8")
     return data["entries"] if isinstance(data, dict) and data.get("schema") == LOOT_RECEIPT_SCHEMA and isinstance(data.get("entries"), dict) else {}
@@ -1574,7 +1567,6 @@ def _grass_insert_modlist(before):
         else: break
     kept.insert(at if seen_gen else 0, "+Grass Cache\n")
     return "".join(kept)
-_GRASS_FAST_MIN, _GRASS_STAMP = 1024, "grass-verified.json"
 def _grass_stamp_path(ctx): return ctx.mo2 / "modops" / _GRASS_STAMP
 def _grass_dir_entry_count(grass_dir):
     count = 0
@@ -1699,13 +1691,14 @@ def crash_suspects(text):
             if (p := plugin.strip()) not in result["plugins"]: result["plugins"].append(p)
     result["first_module"] = next(iter(result["modules"]), None)
     return result
+def _crash_roots(ctx):
+    return ([Path(os.environ["MODOPS_CRASH_DIR"])] if os.environ.get("MODOPS_CRASH_DIR") else []) + [ctx.ini / "SKSE", ctx.mo2 / "overwrite" / "SKSE"]
 def latest_crash(ctx, *, after=None):
-    roots = ([Path(os.environ["MODOPS_CRASH_DIR"])] if os.environ.get("MODOPS_CRASH_DIR") else []) + [ctx.ini / "SKSE", ctx.mo2 / "overwrite" / "SKSE"]
-    paths = [p for root in roots if root.is_dir() for p in root.glob("crash-*.log") if p.is_file() and (after is None or p.stat().st_mtime >= after)]
+    paths = [p for root in _crash_roots(ctx) if root.is_dir() for p in root.glob("crash-*.log") if p.is_file() and (after is None or p.stat().st_mtime >= after)]
     if not paths: return None
     newest = max(paths, key=lambda p: p.stat().st_mtime)
     return {"log": str(newest), "mtime": newest.stat().st_mtime, "suspects": crash_suspects(newest.read_text(encoding="utf-8", errors="replace"))}
-def _enabled_mod_names(profile: Path):
+def _enabled_mod_names(profile):
     return ordered_mods(profile)
 def _set_mods(ctx, enabled):
     keep = {name.casefold() for name in enabled}
@@ -1821,7 +1814,6 @@ def _dialog_dlls(ctx, title, body=""):
         if want and (hits := [d for d in dict.fromkeys(loaded) if re.sub(r"[^a-z0-9]+", "", Path(d).stem.casefold()) == want]):
             return hits
     return [title]
-MENU_TIMEOUT, MENU_SETTLE = 900, 3
 def _process_cpu_seconds(pid):
     if os.name != "nt": return None
     try:
@@ -1895,7 +1887,6 @@ def _last_input_tick():
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     return int(info.dwTime) if u.GetLastInputInfo(ctypes.byref(info)) else None
 def _tick_ms(): return int(wapi(_k32(), "GetTickCount", ctypes.c_uint32)()) if os.name == "nt" else None
-ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
 @contextlib.contextmanager
 def display_awake(*, kernel32=None):
     if os.name != "nt" and kernel32 is None:
@@ -2054,7 +2045,6 @@ def _recent_skse_logs(skse_dir, since):
             result.append({"name": path.name, "last_write": dt.datetime.fromtimestamp(mtime, dt.timezone.utc).isoformat(), "size": size, "last_line": last[:200]})
         return result
     except OSError: return []
-_SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
 def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton, factored slots
     lines = text.splitlines()
     if "init complete" in lines: lines = lines[lines.index("init complete") + 1:]  # kDataLoaded never runs inside SKSE64_Initialize
@@ -2300,7 +2290,6 @@ class SkyrimOwnershipError(RuntimeError): """A new game process could not be att
 def _quarantine(ctx, mods):
     import modops_autogen
     modops_autogen.quarantine_outputs(ctx, mods)
-C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe")
 def running_process_names():
     """Image names of every running process (Toolhelp32 snapshot)."""
     return [exe for _, exe in _toolhelp_processes(strict=True).values()]

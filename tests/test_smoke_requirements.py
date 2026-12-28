@@ -6,7 +6,6 @@ from fixture import FakeMO2, click_page, modops
 import modops_requirements as requirements
 from modops_sources import NexusGithubAdapter
 import modops_stability as stability
-import modops_worldqa
 class RequirementsSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()

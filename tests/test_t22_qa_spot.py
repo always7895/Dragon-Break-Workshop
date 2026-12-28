@@ -1,9 +1,7 @@
 """T22: fixed QA spot, combat quiet before the save, DynDOLOD notification."""
-import hashlib, json, struct, sys, unittest
-from pathlib import Path
+import hashlib, json, struct, unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT  # noqa: E402
 import modops_translate as tr, modops_worldqa as wq, test_action_qa as aq  # noqa: E402
 

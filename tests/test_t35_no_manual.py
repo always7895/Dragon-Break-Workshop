@@ -1,9 +1,8 @@
 """T35: unattended LOD, EasyNPC, HIMBO, grass, new game, classic MCM and patch-hub rules."""
-import json, subprocess, sys, tempfile, unittest
+import json, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, click_page, easynpc_launch, fake_xedit, make_hooks, put  # noqa: E402
 import modops, modops_autogen as ag, modops_build_pipeline as bp, modops_gui_run as gr, modops_newgame as ng, modops_size, modops_uia as uia  # noqa: E402
 

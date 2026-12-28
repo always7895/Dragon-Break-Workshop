@@ -5,14 +5,9 @@ import modops_rules
 from modops_shared import (active_plugins_list, atomic_replace_bytes, enabled_mods, hash_cache, hash_file,
     hash_files_many, is_link, read_json_or, scan_tree, sha256_bytes)
 from modops_vfs_engine import watched
-SCHEMA, RECEIPT, DELETED_RECORDS_REPORT = "modops.go-fastpath.v4", "modops-go-fastpath.json", "modops-deleted-records.json"
-CONFIG_GLOBS = ("tools/*.json", "settings-surface/*.json")
+from modops_shared import load_consts
+load_consts(globals(), "fastpath_c")
 # a change here makes the game QA due again, never an install step
-QA_FILE = re.compile(
-    r"tools/modops_(worldqa\w*|combat_qa|uiqa|actions_extra|visits|vision|newgame|refocus|ime|saverefs|loggates)\.py"
-    r"|qa_coc/.*|config/(uiqa-prompts|log-gate-allowlists)\.json")
-LISTS = re.compile(r"~?profile/(modlist|plugins|loadorder|lockedorder|archives|modops-[^/]*)\.txt")  # reports/lists: meaning counts, not bytes
-OFFLINE_ROWS = ("lod", "grass", "conflict_patch", "second_go")
 def digest(path): return hash_file(path)
 def _safe_file(path, dirs=None):
     if not (p := Path(path)).is_file() or p.is_symlink(): return False

@@ -1,4 +1,4 @@
-import argparse, base64, contextlib, copy, datetime as dt, hashlib, json, os, struct, subprocess, tempfile, threading, time, types, unittest, zipfile, zlib
+import argparse, base64, contextlib, copy, datetime as dt, hashlib, json, os, struct, subprocess, tempfile, threading, time, types, unittest, zlib
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops, put

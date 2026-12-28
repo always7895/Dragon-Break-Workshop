@@ -1,7 +1,6 @@
 """Small gaps of wave 21: each rule with a right and a wrong example. Offline; temp files only."""
 import struct, sys, tempfile, unittest
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fixture import put  # noqa: E402
 import modops_loggates as lg, modops_ngio as ngio
 
@@ -261,5 +260,3 @@ class Small(unittest.TestCase):
             places = {"Tomato's PBR Forts and Dungeons": (9, ""), "Static Mesh Improvement Mod - SMIM PBR 2.1": (3, ""), "Vanilla PBR AIO 1.33.1": (3, "")}
             grouped = [m for _, ms_ in ms.group_mods(ctx.mo2 / "mods", hi, set(), places) for m in ms_]
             self.assertLess(grouped.index("Vanilla PBR AIO 1.33.1"), grouped.index("Tomato's PBR Forts and Dungeons"))
-
-if __name__ == "__main__": unittest.main()

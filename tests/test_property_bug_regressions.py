@@ -8,7 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import CHILD_LIMIT, ROOT, FakeBodySlide, FakeEasyNpc, FakeMO2, modops
 from _helpers import bsa_file, group, plugin_bytes, record, sub
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_systemone as systemone, modops_nexus_api as nx
@@ -21,7 +20,6 @@ import modops_requirements as rq, test_s1h_idempotence as _idem
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
 def word(r, n=6, alpha=string.ascii_letters + string.digits): return "".join(r.choice(alpha) for _ in range(r.randint(1, n)))
-
 
 class C01SkseLogKeyword(unittest.TestCase):
     KEYS, REJECT = ("Disabled", "Incompatible", "FailedToLoad", "CouldNotLoad", "CrashedDuringLoad"), (
@@ -46,7 +44,6 @@ class C01SkseLogKeyword(unittest.TestCase):
                 with self.subTest(seed=SEED, i=i):
                     self.assertEqual(rows, [e["status"] for e in vfs._read_log(ctx, (1, 7, 104, 0), [])["events"]])
 
-
 class C02PandoraActiveMods(unittest.TestCase):
     def test_merge_is_casefold_total_and_priority_safe(self):
         r = rng("C02")
@@ -69,7 +66,6 @@ class C02PandoraActiveMods(unittest.TestCase):
         self.assertIn("- ENGINE_CODES", Path(pd.__file__).read_text(encoding="utf-8"))  # engine codes are never switched off
         self.assertEqual(1, next(r for r in pd.merge_active_mods([{"code": "a", "priority": True}], ["b"]) if r["code"] == "b")["priority"])  # bool is no priority
 
-
 class C03PandoraAllowlist(unittest.TestCase):
     def test_allowlist_anchors_and_error_fatal_always_block(self):
         allow = json.loads((ROOT / "config" / "log-gate-allowlists.json").read_text(encoding="utf-8"))
@@ -86,7 +82,6 @@ class C03PandoraAllowlist(unittest.TestCase):
                 a, b = lg.gate_pandora("\n".join(lines), allow), lg.gate_pandora("\n".join(shuffled + lines[:1]), allow)
                 self.assertEqual((bad, bad), (a["blocking"], b["blocking"]))
 
-
 class C04ResultFileToctou(unittest.TestCase):
     def test_any_reparse_point_on_the_chain_is_refused(self):
         r = rng("C04")
@@ -100,7 +95,6 @@ class C04ResultFileToctou(unittest.TestCase):
                 with self.subTest(seed=SEED, i=i):
                     self.assertEqual(not bad, el.verify_safe_result_path(res, host))
 
-
 class C05UncBeforeResolve(unittest.TestCase):
     def test_every_unc_spelling_is_refused_without_resolve(self):
         r = rng("C05")
@@ -109,7 +103,6 @@ class C05UncBeforeResolve(unittest.TestCase):
                 lead = "".join(r.choice("\\/") for _ in range(2))
                 val = lead + word(r) + r.choice("\\/") + word(r) + "".join(r.choice("\\/") + word(r) for _ in range(r.randint(0, 3)))
                 with self.subTest(seed=SEED, i=i, val=val), self.assertRaisesRegex(el.ElevationError, "UNSAFE_PATH"): el._clean(val)
-
 
 class C11OwnerClickFilter(unittest.TestCase):
     def test_none_non_dict_and_disabled_rows_never_crash_or_leak(self):
@@ -122,7 +115,6 @@ class C11OwnerClickFilter(unittest.TestCase):
                 out = json.dumps(oc.owner_click_plan(required=rows, optional_4k=rows, compat_candidates=rows), default=str)
                 self.assertNotIn("LEAK-", out)
 
-
 class C12CorruptLocalSettings(unittest.TestCase):
     def test_any_corrupt_settings_file_is_a_modops_error(self):
         r, doc = rng("C12"), json.dumps({"mo2": "C:/MO2", "profile": "P", "downloads_dir": "C:/dl"})
@@ -134,7 +126,6 @@ class C12CorruptLocalSettings(unittest.TestCase):
                 path.write_bytes(data)
                 with self.subTest(seed=SEED, i=i, data=data), mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}):
                     with self.assertRaises(modops.ModopsError): modops.Context(SimpleNamespace())
-
 
 class C13JsonStdoutPurity(unittest.TestCase):
     def test_json_stdout_parses_whatever_callees_print(self):
@@ -150,10 +141,8 @@ class C13JsonStdoutPurity(unittest.TestCase):
                 modops.run_health_command(SimpleNamespace(json=True, command="doctor"))
             with self.subTest(seed=SEED, i=i): self.assertEqual(res, json.loads(out.getvalue()))
 
-
 CFG = src._slots_cfg()
 EXCL = [re.compile(p, re.I) for p in CFG["exclude_patterns"]] + [re.compile(c["legacy"], re.I) for c in CFG["upgrade_chains"]]
-
 
 class C14C15RenewalPatterns(unittest.TestCase):
     def test_exclude_patterns_stay_linear_on_random_adversarial_text(self):
@@ -172,7 +161,6 @@ class C14C15RenewalPatterns(unittest.TestCase):
             title = f"{word(r, 8, string.ascii_letters)} {r.choice(('SE', 'AE', 'SE-AE', 'SSE'))} {r.choice(('', 'and VR', '- compatible with MCO', 'Patch'))}".strip()
             with self.subTest(seed=SEED, i=i, title=title): self.assertFalse(hit(title))
 
-
 class C18ReservedDeviceNames(unittest.TestCase):
     def test_every_reserved_spelling_is_refused_and_near_misses_pass(self):
         r = rng("C18")
@@ -185,7 +173,6 @@ class C18ReservedDeviceNames(unittest.TestCase):
                 self.assertRaises(modops.ModopsError, modops.archive_member, "Data/" + name)
             near = stem + r.choice(("X", "0", "10", "_")) + r.choice(("", ".7z"))
             with self.subTest(seed=SEED, i=i, near=near): self.assertEqual(near, modops.simple_name(near))
-
 
 class C22IniRoundTrip(unittest.TestCase):
     def test_section_values_round_trip_is_idempotent_and_keeps_newlines(self):
@@ -210,7 +197,6 @@ class C22IniRoundTrip(unittest.TestCase):
                 if "\r\n" in text: self.assertNotRegex(out, r"(?<!\r)\n")
         self.assertIn("int(want) <= 65534", Path(st.__file__).with_name("modops_mcm.py").read_text(encoding="utf-8"))
 
-
 class C24FullSlotsAndMd5(unittest.TestCase):
     def test_full_slots_follow_plugins_and_md5_passes_through(self):
         r = rng("C24")
@@ -222,7 +208,6 @@ class C24FullSlotsAndMd5(unittest.TestCase):
                 self.assertEqual(0 if c["esl"] else len(plugs), c["full_slots"])
                 self.assertGreaterEqual(more["full_slots"], c["full_slots"] if not e["light"] else 0)
                 self.assertEqual(e["md5"] if isinstance(e["md5"], str) and e["md5"] else None, c.get("md5"))
-
 
 class C26ClickPageEscaping(unittest.TestCase):
     def test_every_href_is_https_and_every_text_is_escaped(self):
@@ -238,7 +223,6 @@ class C26ClickPageEscaping(unittest.TestCase):
                     self.assertTrue(all(h.startswith("https://") for h in re.findall(r'href="([^"]*)"', page)))
                     self.assertNotIn("<b data-x", page)
                     self.assertEqual(html.escape(evil[0], quote=True), oc._esc(evil[0]))
-
 
 class C33AtomicTmpCleanup(unittest.TestCase):
     def test_failed_replace_keeps_target_and_leaves_no_temp(self):
@@ -257,7 +241,6 @@ class C33AtomicTmpCleanup(unittest.TestCase):
                 self.assertEqual(old, target.read_bytes())
                 self.assertEqual(["t.bin"], [p.name for p in Path(d).iterdir()])
 
-
 class C35ModalMessageBox(unittest.TestCase):
     def test_visible_modal_dialog_is_never_activated(self):
         r = rng("C35")
@@ -270,7 +253,6 @@ class C35ModalMessageBox(unittest.TestCase):
             with self.subTest(seed=SEED, i=i):
                 self.assertFalse(rf.make_refocus(4242, stab, events=events, sleep=lambda s: None)())
                 self.assertEqual("unsafe_foreground", events[-1]["reason"])
-
 
 class C39CommunityShadersFg(unittest.TestCase):
     def test_fg_off_never_blocks_and_real_errors_always_do(self):
@@ -286,7 +268,6 @@ class C39CommunityShadersFg(unittest.TestCase):
             with self.subTest(seed=SEED, i=i):
                 res = lg.gate_community_shaders("\n".join(rows) + "\n", expect_fg=expect)
                 self.assertEqual("FAIL" if err else ("PASS" if fg or not expect else "UNVERIFIED"), res["status"])
-
 
 class PostloadConsoleRetry(unittest.TestCase):
     def test_transient_menu_blocked_retries_and_persistent_block_fails_closed(self):
@@ -308,7 +289,6 @@ class PostloadConsoleRetry(unittest.TestCase):
             self.assertEqual((True, "CLOSED_VERIFIED", 2, 2), (proof["closed"], proof["reason"], lease.call_count, guard.call_count))
             proof = wq._postload_console_proof({}, pid, lambda: dict(good, menu_blocked=True), guard, lambda s: None)
             self.assertEqual((False, "POSTLOAD_NATIVE_STATE_UNVERIFIED"), (proof["closed"], proof["reason"]))
-
 
 class T15QualityFirst(unittest.TestCase):
     def test_higher_resolution_never_ranks_lower_above_the_fps_floor(self):
@@ -332,18 +312,15 @@ class T15QualityFirst(unittest.TestCase):
                 self.assertLessEqual(base, pats)
                 if all(s["enabled"] is False for s in on): self.assertEqual(base, pats)
 
-
 def put_mods(root, mods):
     for mod, files in mods.items():
         for rel, text in files.items():
             (p := Path(root, mod, rel)).parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
 
-
 OAR = "meshes/actors/character/animations/OpenAnimationReplacer/Mal/"
 SP = "SKSE/Plugins/SkyPatcher/weapon/w.ini"
 DLL = lambda *names: {f"SKSE/Plugins/{n}": "" for n in names}
-
 
 class CeLiveRunCounterexamples(unittest.TestCase):
     """CE-L1..CE-L7: every live-run failure class is caught statically, and the real fix clears it (lowest priority first)."""
@@ -374,7 +351,6 @@ class CeLiveRunCounterexamples(unittest.TestCase):
                 ids = lambda enabled: [r["id"] for r in vfs.audit_live_counterexamples(d, enabled)]
                 self.assertIn(ce, ids(bad))
                 self.assertEqual(ids(good), [])
-
 
 class StaleModAndSkyPatcherCht(unittest.TestCase):
     def test_is_stale_mod_counts_months_and_never_ages_out_dll_frameworks(self):
@@ -417,7 +393,6 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
             key = lambda owned: modops._cht_stale_key(ctx, ["A"], set(), [], owned)
             self.assertEqual(key((True, "Fill", False, None)), key((True, "Fill", False, None)))
             self.assertNotEqual(key((True, "Fill", False, None)), key((False, "Fill", False, None)))
-
 
 class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
     KINDS = ("baseline", "generated", "has_dependent", "has_add_on", "safe_addon", "safe_addon", "modops", "missing")
@@ -466,7 +441,6 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
                     if counts := not stale and not sysdll and mods[m][0] in ("safe_addon", "has_add_on"): strikes[m] = strikes.get(m, 0) + 1
                     with self.subTest(seed=SEED, i=i, j=j, kind=mods[m][0]): self.assertEqual(m if counts and strikes[m] >= 2 else None, got)
 
-
 class C41DisplayStandbyWakeAndC1RelaunchPolarity(unittest.TestCase):
     def test_wake_sends_one_input_only_below_throttle_and_never_raises(self):
         r = rng("C41w")
@@ -493,7 +467,6 @@ class C41DisplayStandbyWakeAndC1RelaunchPolarity(unittest.TestCase):
             with self.subTest(seed=SEED, i=i, first=first, idle=idle_v):
                 self.assertEqual((len(runs), len(idles), got["reason"]), (2 - retry, 1 + busy, (second if retry else first)["reason"] or "C1_NOT_RUN"))
 
-
 class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
     REL = "skse/plugins/swiftpotionng_translation.json"
     def test_swiftpotion_json_registered_and_placeholders_survive(self):
@@ -517,7 +490,6 @@ class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
         ranked = next(n for n in ast.walk(ast.parse(inspect.getsource(src.curate_tier_batch))) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ranked")
         key = next(k.value for k in ranked.value.body.keywords if k.arg == "key")  # sort key leads with "not a direct mirror": mirrors first
         self.assertEqual("(m not in mir_ids and m not in dl_idx['by_mod'], pool[str(m)]['rank'], m)", ast.unparse(key.body))
-
 
 class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
     """正反例: perf spike exemption vs C1 demote, TRP DLSS 5 tune, owner click page, archive magic bytes, VFS tool/downscale guard."""
@@ -673,7 +645,6 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         self.assertEqual({}, guard(legacy))
         self.assertEqual(dict.fromkeys(legacy, "OBSOLETE_DOWNSCALE_PACK"), guard({**legacy, "Tomato's Complex Parallax Material Landscapes AIO": tex}))
 
-
 NIF = lambda *tex: b"BSShaderTextureSet\0" + b"".join(len(t).to_bytes(4, "little") + t.encode() for t in tex)
 LANG, STEPS = "Please select a language.", (("日本語", "English"), ("Default", "No Low beams"))
 from fixture import put
@@ -696,7 +667,6 @@ def culprit_world(r, n):  # n crash candidates through an SKSE fault plus DLL di
     names = sorted({f"Mod{word(r, 5)}" for _ in range(n)})
     tri = {"faulting_module": "d0.dll+0x1" if names else ""}
     return names, {f"d{i}.dll": m for i, m in enumerate(names)}, tri, [f"d{i}.dll" for i in range(1, len(names))]
-
 
 class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
     def test_prop_texture_qa_disabled_modlist_exclusion_and_purple_quarantine(self):
@@ -878,7 +848,6 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                 win = how == "ok" and conf >= 0.75 and len(names) > 1
                 with self.subTest(seed=SEED, i=i): self.assertEqual((names[k] if win else "unknown", win), (got, "decision_arbitrated" in tri))
 
-
 class AblationFailureModeRegressions(unittest.TestCase):
     def test_scalar_requires_and_locked_launcher_root(self):
         import modops_requirements as rq
@@ -991,7 +960,6 @@ class AblationFailureModeRegressions(unittest.TestCase):
             ng.type_text(inst, 1, "prid 8b466438", sleep=lambda s: None, _ks=ng.KeySender.send)
             ng.type_text(SimpleNamespace(send=lambda pid, key: sent.append(key)), 1, "prid 8b466438", sleep=lambda s: None)
             self.assertEqual((1, 26, 27), (clr.call_count, len(sent), len(order)))
-
 
 class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
     UNSAFE, GUARDS = (286, 287, 289, 568), (353, 69, 72)
@@ -1142,7 +1110,6 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         gate = inspect.getsource(modops.name_crash)
         self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=since)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
 
-
 class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
     def qa(self, ctx):
         with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}): return audit.holistic_qa(ctx)["dimensions"]
@@ -1239,7 +1206,6 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
         big = wq.visual_fidelity_metrics(3840, 2160, bytes(3840 * 2160 * 3))
         self.assertEqual((1.0, 0.0), (big["black_crush_fraction"], big["sky_clip_fraction"]))
 
-
 class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
     @staticmethod
     def cand(i, **kw): return {"id": i, "name": i.upper(), "quality_tier": 2, "cht_coverage": 0.0, "esl": True, "supersedes": [], "known_defects": 0, "full_slots": 0,
@@ -1319,7 +1285,6 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
                 with self.subTest(plug=plug):
                     put(prof / "plugins.txt", f"*Skyrim.esm\n*{plug}\n")
                     self.assertEqual(hit, "CS_PHYSICAL_SKY_WEATHER_CONFLICT" in self.holistic(d)["graphics"]["missing"])
-
 
 V141_CODES = ("SKIN_HEAD_BODY_MISMATCH", "ORPHAN_HPH_ASSET", "PLAYER_NPC_OVERRIDE", "FSMP_WIND_EXPLOSION", "RFR_LEGACY_BOS_TARGET")
 def v141_stack(d, skin=(), tri=None, nif=None, hph_esm=False, npc=None, hair=False, smp_dll=False, wind=None, bos=False, rfr=None, worldqa=None, files=()):
@@ -1433,7 +1398,6 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
                 self.assertEqual((want, signal != "menu_settled"), (ev["summary"].get("warnings"), neck in client.asked[0]))
                 self.assertNotIn("label", ev["calls"][0])  # old-schema answers in world parse cleanly
 
-
 class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
     def test_hnam_extra_parts_expand_transitively_cycle_safe_and_follow_the_winning_override(self):
         r = rng("hnam")
@@ -1460,7 +1424,6 @@ class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
             self.assertFalse(models.ensure_executor_server("basalt", port_probe=lambda p: False, timeout=0.01, sleep=lambda s: None)["ok"])
         self.assertEqual(1, len(seen))  # DETACHED_PROCESS ignores CREATE_NO_WINDOW on Win32
         self.assertEqual((0, False), (seen[0][0].wait(timeout=5), seen[0][1] & 0x08000008 == 0x08000008))
-
 
 class SheatheDrawReissueRaceTests(unittest.TestCase):
     def test_sheathe_first_person_waits_past_native_draw_reissue_window(self):
@@ -1491,7 +1454,6 @@ class SheatheDrawReissueRaceTests(unittest.TestCase):
         sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
         self.assertGreaterEqual(seen[0].draw_gap, 0.59)
         self.assertEqual(("PASS", "PASS", "sheathed", 1), (res["status"], sfp["status"], sfp.get("weapon_state_at_start"), sum(1 for i in sfp["input"] if i.get("key") == "R")))
-
 
 class W15VersionAndUpdateHonesty(FakeMO2, unittest.TestCase):
     def test_version_newer_known_pairs(self):
@@ -1840,5 +1802,3 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
             with mock.patch.object(vfs.os, "replace", killed), contextlib.suppress(KeyboardInterrupt): _sc.compact.restore_compacted(t.path)
             with self.subTest(seed=SEED, i=i, kill_at=kill_at):
                 self.assertEqual(([".json", ".orig"][:kill_at], original, "COMPACTED", "RESTORED", original), (moved, t.path.read_bytes(), t._run_one()["status"], _sc.compact.restore_compacted(t.path)["status"], t.path.read_bytes()))
-if __name__ == "__main__":
-    unittest.main()

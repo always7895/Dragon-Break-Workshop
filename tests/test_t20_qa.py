@@ -1,7 +1,6 @@
 import hashlib, json, re, struct, subprocess, sys, tempfile, threading, time, unittest
-from pathlib import Path; from types import SimpleNamespace
-from unittest import mock; ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from pathlib import Path; from types import SimpleNamespace; from unittest import mock
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_actions_extra as extra, modops_fastpath as fp, modops_models as models, modops_systemone as systemone
 import modops_refocus as refocus_mod, modops_stability as st, modops_translate as tr, modops_uiqa as ui

@@ -4,12 +4,11 @@ import zipfile
 from pathlib import Path
 
 import fixture  # noqa: F401
-from fixture import FakeMO2
+from fixture import FakeMO2, ROOT
 import modops
 import modops_translate as tr
 import test_smoke_translate as _smoke
 
-ROOT = Path(__file__).resolve().parent.parent
 JA_PLUGIN = "Ships.esl"
 SHIP, GUARD, BOX, KEEP = "ソリチュードの長船", "ウィンドヘルム衛兵", "宝箱", "長船"
 

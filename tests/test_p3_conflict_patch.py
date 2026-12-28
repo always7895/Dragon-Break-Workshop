@@ -1,8 +1,7 @@
-import collections, datetime, hashlib, json, os, struct, sys, tempfile, unittest, zlib
+import collections, datetime, hashlib, json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
+from fixture import ROOT
 import fixture, modops, modops_bashtags as bt, modops_conflict_patch as cp
 import modops_conflict_rules as R, modops_conflicts as conflicts, modops_faceforward as ff
 import modops_leveled as lv, modops_translate as tr

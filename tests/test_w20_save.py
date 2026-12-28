@@ -1,9 +1,8 @@
 """W20 SAVE: no update breaks the save being played, no safe one waits, and what happens after a session or a failed update."""
-import contextlib, io, json, os, random, struct, sys, tempfile, time, unittest
+import contextlib, io, json, os, random, struct, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_audit, modops_autodebug, modops_ready as ready, modops_saves as saves, modops_worldqa
 from _helpers import bsa_file, group, plugin_bytes, record
@@ -262,4 +261,3 @@ class Due(World):
         self.assertTrue(saves.fall_back(ctx))
         for play, want in ((None, "new_game"), ({"x": 1}, "active_save")):
             with mock.patch.object(saves, "playthrough", return_value=play): self.assertEqual(want, saves.mode(ctx))
-if __name__ == "__main__": unittest.main()

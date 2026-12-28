@@ -1,7 +1,6 @@
 """M4: renewal quarantine and best-in-slot scoring (modops_size), impact graph (modops_build_pipeline)."""
 import json, os, shutil, struct, tempfile, unittest, zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 import fixture  # noqa: F401
 import modops, modops_build_pipeline as bp, modops_size as R
@@ -333,6 +332,3 @@ class PromotionReceiptTests(Temp):
                   "modops-verify.json": dict(receipts()["modops-verify.json"], schema="modops.verify.v2"),
                   "modops-readback.json": {"status": "PASS", "unexpected_overwrite": []}, "modops-world.json": WORLD}
         self.assertEqual([], self.failed(lambda d: d.update({**legacy, "modops-refcount.json": None, "modops-deleted-records.json": None})))
-
-
-if __name__ == "__main__": unittest.main()

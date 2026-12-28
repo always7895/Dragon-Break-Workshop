@@ -2,8 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-import json, os, re, sys, tempfile, time, unittest
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import json, os, re, tempfile, time, unittest
 from fixture import FakeMO2, ROOT
 import modops_sort as sort
 import modops_sources as src
@@ -353,4 +352,3 @@ class KnownCtdDll(unittest.TestCase):
         self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and only(e)])
         rows = src.load_global_sources()["curated_entries"]  # its own curated row may stay: blocked_fn skips it
         self.assertEqual([], [r["name"] for r in rows if only(r) and r.get("repo") != "Soulslyly/Whereabouts"])
-if __name__ == "__main__": unittest.main()

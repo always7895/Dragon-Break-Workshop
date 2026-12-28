@@ -1,9 +1,6 @@
 """W16: active downloads, update version/date guards, Nexus cooldown, CLI refusals, Basalt resume and PEX font markup."""
-import argparse, contextlib, io, json, os, sys, time, unittest, urllib.error
-from pathlib import Path
-from types import SimpleNamespace
+import contextlib, io, json, os, sys, time, unittest, urllib.error
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, modops, put
 import modops_hostlock as hl, modops_models as models, modops_nexus_api as nx, modops_stability as st, modops_translate as tr
 import test_t32_pex_notifications as _pex

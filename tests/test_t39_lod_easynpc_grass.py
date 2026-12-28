@@ -1,12 +1,11 @@
 """T39: QA grass off, staged DynDOLOD/TexGen, persisted UI tree, tree-wide UIA, EasyNPC cause."""
-import json, struct, sys, tempfile, unittest, zlib
+import json, struct, tempfile, unittest, zlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops_autogen as ag, modops_easynpc_check as chk, modops_gui_run as gr, modops_worldqa as wq, test_t35_no_manual as _t35  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
 CHT_NAME = "寒霜\0".encode("utf-8")
 _sub = lambda tag, payload: tag + struct.pack("<H", len(payload)) + payload
 

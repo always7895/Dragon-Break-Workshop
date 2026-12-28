@@ -1,6 +1,5 @@
 """W20 W4-CAT: one mod list for every PC, this PC's changes beside it, and Nexus Premium downloads. Offline, all replies are fakes."""
 import contextlib, copy, hashlib, io, json, random, struct, unittest, urllib.error
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops

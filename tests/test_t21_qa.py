@@ -1,11 +1,10 @@
 """T21 offline QA: healing proof, combat recovery, CHT fill swap, refocus, console windows, vision split and native timeouts."""
-import ast, ctypes, hashlib, inspect, json, os, pathlib, re, struct, subprocess, sys, tempfile, unittest
+import ast, ctypes, hashlib, inspect, json, os, pathlib, re, struct, subprocess, tempfile, unittest
 from ctypes import wintypes
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
+from fixture import ROOT
 HERE = ROOT / "tests"
-sys.path.insert(0, str(ROOT / "tools"))
 import fixture
 import modops, modops_actions_extra as extra, modops_ime as ime, modops_models as models
 import modops_refocus as refocus_mod, modops_shared as shared, modops_stability as stability

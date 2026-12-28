@@ -1,10 +1,9 @@
 """F14: A2r3 tier-1500 VERIFY ended QA_PLAYER_RESTORE_UNVERIFIED (run 20261127-033305)."""
-import concurrent.futures, os, sys, tempfile, threading, time, unittest
+import concurrent.futures, os, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_loggates as gates, modops_uiqa as uiqa, modops_worldqa as wq
 import test_t20_qa as _flow

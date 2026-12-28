@@ -1,9 +1,8 @@
 """F13: the fastpath seal is written only after every gate and the final VERIFY passed."""
-import json, sys, tempfile, time, unittest
+import json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_done, modops_fastpath as fp
 DONE_OK = {"status": "DONE", "rows": [{"id": "generators", "status": "DONE"}, {"id": "refcount", "status": "DONE"}, {"id": "lod", "status": "DONE"}]}

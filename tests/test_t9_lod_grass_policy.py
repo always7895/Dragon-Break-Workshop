@@ -1,14 +1,7 @@
 """P3-T9: the TexGen exit prompt and the grass consumption policy."""
-import json, sys, tempfile, types, unittest
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unittest
 from fixture import FakeMO2, modops  # noqa: E402
-import modops_uiqa  # noqa: E402
 import modops_stability as stability  # noqa: E402
-
-
-
-
 
 class GrassPolicy(FakeMO2, unittest.TestCase):
     def setUp(self):

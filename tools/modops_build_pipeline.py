@@ -4,7 +4,8 @@ import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.El
 from pathlib import Path
 from modops_shared import active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, qa_table, read_json_or, sha256_json as _digest
 from modops_size import _bare, _cf, _linked
-BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
+from modops_shared import load_consts
+load_consts(globals(), "build_pipeline_c")
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
 def _plain(path): return (p := Path(path)).is_file() and not _linked(p)
@@ -232,11 +233,6 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
 def _body_failure_path(ctx): return ctx.mo2 / "modops" / "bodyslide-merge-failed.json"
 def _clear_body_failure_evidence(ctx): _try(lambda: _body_failure_path(ctx).unlink(missing_ok=True), None, OSError)
 def _write_body_failure_evidence(ctx, config, reason, detail): _try(lambda: _modops().write_json(_body_failure_path(ctx), {"status": "FAILED", "reason": reason, "detail": detail, "output_mod": config.get("output_mod"), "preset": config.get("preset"), "timeout_seconds": config.get("timeout_seconds", 1800)}), None, OSError)
-SKELETON_FILES = ("meshes/actors/character/character assets/skeleton.nif",
-    "meshes/actors/character/character assets/skeletonbeast.nif",
-    "meshes/actors/character/character assets female/skeleton_female.nif",
-    "meshes/actors/character/character assets female/skeletonbeast_female.nif",
-    "meshes/actors/character/_1stperson/skeleton.nif")
 SKELETON_REQUIRED, SKELETON_ALLOWED, BEHAVIOUR_OWNER, BEHAVIOUR_MASTER = (SKELETON_FILES[0], SKELETON_FILES[2]), ("XP32 Maximum Skeleton Special Extended - XPMSSE",), "Pandora Output", "0_master.hkx"
 def _is_behaviour(relative): return (low := relative.casefold()).startswith("meshes/actors/") and ((low.endswith(".hkx") and "/behaviors/" in low) or low.endswith("/" + BEHAVIOUR_MASTER))
 def loose_winner_check(mo2, ordered, *, skeleton_allowed=SKELETON_ALLOWED, behaviour_owner=BEHAVIOUR_OWNER):
@@ -277,7 +273,6 @@ def sliderset_coverage(ctx, body, *, himbo=None):
     return {"enabled_with_sets": rows, "uncovered": uncovered, "uncovered_rows": bodyslide_uncovered_rows(ctx.mo2, uncovered),
         "missing_groups": missing_groups, "configured_not_enabled": not_enabled, "errors": errors, "himbo_status": himbo_status,
         "status": "PASS" if not (uncovered or missing_groups or errors or not_enabled) else "UNVERIFIED"}
-MERGE_UNVERIFIED = ("FAILED", "UNVERIFIED", "UNOWNED_OR_TAMPERED_OUTPUT")
 def e5_verdict(coverage, winners, merge_status=None): return "FAIL" if winners["status"] == "FAIL" else ("UNVERIFIED" if coverage["status"] != "PASS" or merge_status in MERGE_UNVERIFIED else "PASS")
 def e5_report(ctx, body, *, himbo=None, merge_status=None, skeleton_allowed=SKELETON_ALLOWED):
     from modops_conflicts import ordered_mods
@@ -287,7 +282,6 @@ def e5_report(ctx, body, *, himbo=None, merge_status=None, skeleton_allowed=SKEL
 _BS = qa_table("build_stages")
 TAGS = tuple(_BS["tags"])
 STAGES = {k: (tuple(v[0]), tuple(v[1])) for k, v in _BS["stages"].items()}
-ARCHIVE_EXTS, PLUGIN_EXTS = (".bsa",), (".esp", ".esm", ".esl")
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
 def topo_order(stages=None):
     stages = STAGES if stages is None else stages

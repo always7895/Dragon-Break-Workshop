@@ -2,11 +2,8 @@
 import hashlib
 import json
 import re
-import sys
 import unittest
-from pathlib import Path
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops
 ROWS = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]

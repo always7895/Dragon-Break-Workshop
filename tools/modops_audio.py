@@ -1,12 +1,9 @@
 """WASAPI default render endpoint classifier (W-M2-4 WN-13). Read-only."""
 import ctypes, uuid
 from ctypes import wintypes as w
-AUDIO_STATES = ("PASS", "WARN_VIRTUAL_OR_RDP", "FAIL_UNSAFE_SAMPLE_RATE", "FAIL_NO_RENDER_ENDPOINT")
-CODES = {"FAIL_UNSAFE_SAMPLE_RATE": "AUDIO_SAMPLE_RATE_ABOVE_48KHZ", "FAIL_NO_RENDER_ENDPOINT": "AUDIO_NO_RENDER_ENDPOINT"}
-VIRTUAL = ("remote audio", "cable", "virtual", "vb-audio", "voicemeeter", "steam streaming")
-S_OK, S_FALSE, RPC_E_CHANGED_MODE, CLSCTX_ALL, VT_LPWSTR = 0, 1, 0x80010106, 23, 31
+from modops_shared import load_consts
+load_consts(globals(), "audio_c")
 # Headless boxes have no default endpoint; a sleeping or unplugged HDMI sink invalidates the one it had.
-E_NOTFOUND, AUDCLNT_E_DEVICE_INVALIDATED = 0x80070490, 0x88890004
 ENDPOINT_ERRORS = {E_NOTFOUND: "NO_DEFAULT_ENDPOINT", AUDCLNT_E_DEVICE_INVALIDATED: "ENDPOINT_INVALIDATED"}
 GUIDS = [uuid.UUID(s).bytes_le for s in ("bcde0395-e52f-467c-8e3d-c4579291692e", "a95664d2-9614-4f35-a746-de8db63617e6", "1cb9ad4c-dbfa-4c32-b178-c2f568a703b2")]
 PKEY_FRIENDLY_NAME = uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le + (14).to_bytes(4, "little")

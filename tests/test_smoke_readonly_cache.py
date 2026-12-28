@@ -3,7 +3,7 @@ import contextlib, os, shutil, unittest, zipfile
 from unittest import mock
 from xml.etree import ElementTree as ET
 from fixture import FakeMO2, modops
-import modops_requirements, modops_stability, modops_worldqa
+import modops_requirements, modops_stability
 
 class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
     def cache(self):

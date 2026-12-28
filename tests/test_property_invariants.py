@@ -1,9 +1,8 @@
 from __future__ import annotations
-import json, math, os, random, struct, sys, tempfile, time, unittest
+import json, os, random, struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT, modops
 import modops_bashtags as bt
 import modops_bootstrap as boot
@@ -21,7 +20,7 @@ import modops_stability as st
 import modops_translate as tr
 import modops_uiqa as uiqa
 import modops_worldqa as wq
-from _helpers import group, plugin_bytes, sub, z
+from _helpers import group, plugin_bytes, z
 U32 = lambda v: struct.pack("<I", v)
 raw_rec = lambda kind, fid, body, flags=0: kind + struct.pack("<IIIIHH", len(body), flags, fid, 0, 44, 0) + body
 class PropertyInvariantsTest(FakeMO2, unittest.TestCase):

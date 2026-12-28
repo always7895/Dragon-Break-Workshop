@@ -3,10 +3,9 @@ import contextlib, hashlib, io, json, os, subprocess, sys, tempfile, unittest, z
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
-import modops, modops_gui_run, modops_shared, modops_translate as tr
+import modops, modops_shared, modops_translate as tr
 from fixture import CHILD_LIMIT, FakeMO2
 CHILD = (Path(__file__).parent / "fixtures" / "kill_resume_child.py").read_text(encoding="utf-8")
 def quiet(fn, *a, **kw):

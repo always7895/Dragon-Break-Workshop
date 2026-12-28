@@ -322,13 +322,10 @@ TOP_N_FRAMES = 5
 def _base(module): return ntpath.basename(str(module or "")).lower()
 def _top_frames(frames): return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
 CRASH_HINTS = tuple(map(tuple, read_json(ALLOWLIST_FILE.with_name("crash-hints.json"))))
-_BASE_ESMS = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
 def _uniq(items, limit): return list(dict.fromkeys(items))[:limit]
 def _mtime(p):
     try: return p.stat().st_mtime
     except OSError: return -1
-_CRASH_SKIP = {"MODULES", "SKSE PLUGINS", "PLUGINS", "SYSTEM SPECS",
-    "PROCESS INFO", "GAME STATE"}
 def _crash_focus(text):
     keep, cur = [], "HEAD"
     for line in text.splitlines():
@@ -353,9 +350,6 @@ def diagnose_crash_log(path_or_dir, *, since=None):
             "stale": since is not None and mtime < since, "exception": parsed["exception"], "module": parsed["module"],
             "rva": f"{parsed['rva']:X}" if parsed["rva"] is not None else None, "faulting": where, "top_frames": [f"{m}+{r:X}" for m, r in _top_frames(parsed["frames"])],
             "plugins": plugins, "assets": assets, "formids": _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), "hints": hints}
-E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemDistributor.log",
-    "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
-            "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadInterpreter.log"}
 def _rule_bucket(line, active):
     names = {m.strip().lstrip("+-").casefold() for m in _RULE_PLUGIN.findall(line)} - _BASE_ESMS  # a base master beside a failed editor id is not the culprit
     if not names or not active: return "unattributed"

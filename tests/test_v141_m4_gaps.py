@@ -5,19 +5,14 @@ import hashlib
 import json
 import os
 import shutil
-import sys
-import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, FakeRenewal, ROOT, put, searches, zip_file
-from _helpers import bsa_file, group, plugin_bytes, record, sub
+from _helpers import group, plugin_bytes, record, sub
 
 import modops
-import modops_build_pipeline as bp
 import modops_size as size
 import modops_sources as sources
-import modops_toolpins as toolpins
 
 LIVE_BSARCH = Path(os.environ.get("MODOPS_LIVE_BSARCH", "__none__"))
 BSARCH_SHA256 = "5a8f1fd36adb183fcf3eec04e092f61f2afa5e9a869ab181f81bd65a55e5b267"
@@ -29,8 +24,6 @@ def _write_archive(path, files): return modops.sha256(zip_file(path, files))
 def _write_clean_receipts(prof_dir, tier_size, ref_handles=100000):
     files = { "modops-size.json": {"schema": "modops.size.v1", "size": tier_size}, "modops-refcount.json": {"spec_count": ref_handles, "status": "PASS"}, "modops-plugincheck.json": { "schema": "modops.plugincheck.v1", "status": "PASS", "active": 5, "malformed": [], "blocked": [], "disabled": [], "disabled_plugins": [], }, "modops-deleted-records.json": { "schema": "modops.deleted-records.v1", "status": "PASS", "missing": [], "unreadable": [], "unresolved_form_ids": {}, "navmesh": {"winning_deleted": []}, }, "modops-skse-scan.json": { "schema": "modops.skse-scan.v1", "incompatible": [], "unreadable": [], "unreadable_count": 0, "counts": {"UNVERIFIED_UNREADABLE": 0}, }, "modops-world.json": { "schema": "modops.worldqa.v5", "status": "PASS", "crashed": False, "save_check": {"status": "PASS"}, "visits": {"whiterun": {"status": "PASS"}, "dungeon": {"status": "PASS"}}, "log_gates": {"status": "PASS", "e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, "perf": {"status": "PASS", "vram": {"delta_mib": 4096}, "frame_time": {"p1_low_fps": 72.0}}, "ui_qa": {"status": "PASS"}, }, "modops-capacity.json": { "schema": "modops.capacity.v1", "over_capacity": False, "provisional": 0, "counts": {"full": 5, "light": 0}, }, "modops-verify.json": { "schema": "modops.verify.v2", "result": "VERIFY_PASS", "launch_attempts": 1, "game_closed": True, "profile_restored": True, "crash": None, "final_english": "PASS", "log_gates": {"e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, }, "modops-c1.json": { "schema": "modops.c1.v1", "status": "PASS", "fg_rollback": True, "selected_fg": False, "vistas": { "whiterun": {"median_fps": 95.0, "p1_low_fps": 72.0}, "riften": {"median_fps": 96.0, "p1_low_fps": 65.0}, "windhelm": {"median_fps": 105.0, "p1_low_fps": 78.0}, }, }, "modops-readback.json": { "schema": "modops.settings-audit.v1", "status": "PASS", "differences": [], }, "modops-finalscan.json": { "schema": "modops.finalscan.v1", "ok": True, "counts": {"english_left": 0, "japanese_left": 0, "mojibake_left": 0, "raw_keys": 0}, }, "modops-done.json": {"schema": "modops.done.v1", "status": "DONE", "rows": []}, }
     for name, obj in files.items(): modops.write_json(prof_dir / name, obj)
-
-
 
 class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
     def setUp(self):

@@ -272,5 +272,3 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             hooks.launch = easynpc_launch(mods, appdata, hooks, clock, "2026-12-15 [INF] All tasks completed\n", forms=(0x100,))
             self.assertEqual("CURRENT", _ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)}, hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)["status"])
         self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
-if __name__ == '__main__':
-    unittest.main()

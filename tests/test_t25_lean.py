@@ -1,8 +1,7 @@
 """T25 offline start-of-run redundancy check: retention, protection, fallback, ownership."""
-import datetime, json, os, sys, time, unittest
+import datetime, json, os, time, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2
 import modops_lean, modops_overwrite
 

@@ -1,8 +1,6 @@
 from __future__ import annotations
-import contextlib, io, json, os, unittest
-from pathlib import Path
-from unittest import mock
-from fixture import ModelSettings, modops, put
+import json, unittest
+from fixture import ModelSettings
 import modops_models as models
 _NO_PROBE = {"include_models": False, "light": True, "port_probe": lambda _p: False}
 class ModelConnectorTests(ModelSettings, unittest.TestCase):
@@ -30,5 +28,3 @@ class ModelConnectorTests(ModelSettings, unittest.TestCase):
                 self.assertEqual({"ok": True}, models._lenient_json(raw))
         with self.assertRaises(ValueError):
             models._lenient_json("no json here")
-if __name__ == '__main__':
-    unittest.main()

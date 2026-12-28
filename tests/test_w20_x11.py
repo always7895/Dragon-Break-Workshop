@@ -1,9 +1,7 @@
 """W2-X11: what must still hold after the unused half of the toolkit is gone."""
-import argparse, ast, contextlib, io, json, re, sys, unittest
-from pathlib import Path
+import ast, contextlib, io, json, re, unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT, modops, put
 import modops_autogen, modops_hostlock as hostlock, modops_rules, modops_stability as stability, modops_vfs_engine as vfs
 TOOLS = sorted((ROOT / "tools").glob("*.py"))
@@ -47,5 +45,3 @@ class Lists(FakeMO2, unittest.TestCase):
             for text in (stability.LOOT_USERLIST, json.dumps({"plugins": []})):
                 with mock.patch.object(stability, "LOOT_USERLIST", text), contextlib.suppress(Exception): stability.loot_reuse(self.ctx)
         self.assertEqual([True, True], [text in row for text, row in zip((stability.LOOT_USERLIST, json.dumps({"plugins": []})), seen, strict=True)])
-
-if __name__ == "__main__": unittest.main()

@@ -1,8 +1,6 @@
 """E14: Completionist is allowlisted per script, the SKI alias per quest; Pilgrim and SOS stay unlisted."""
-import sys, unittest
-from pathlib import Path
+import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_loggates as gates
 

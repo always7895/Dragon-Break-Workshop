@@ -5,10 +5,10 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from modops_shared import as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, read_json, read_json_dict, read_json_or, write_json
+from modops_shared import load_consts
+load_consts(globals(), "size_c")
 SMOKE = 0
-VERIFIED_MAX, SIZE_MAX = 1500, 5000
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
-TIER_STATES = ("VERIFIED", "UNVERIFIED")
 def _cf(names): return {n.casefold() for n in names}
 def _linked(p): return p.is_symlink() or p.is_junction()
 def _enabled_rows(catalogue): return [r for r in catalogue.get("entries", []) if isinstance(r, dict) and r.get("enabled", True)]
@@ -234,12 +234,8 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
     return {"schema": "modops.tier-readiness.v1", "target_tier": target_tier, "status": "BLOCKED" if blockers else "UNVERIFIED" if open_gates else "READY",
             "esl_bias_pct": esl, "missing_dependencies": missing, "open_gates": open_gates, "blockers": blockers, "budget": budget, "caps": {"full": full_cap, "light": light_cap}}
 # Renewal: waves R0..R8, promotion receipts, scoring.
-RENEWAL_SCHEMA, JOURNAL_SCHEMA, QUARANTINE_SCHEMA, QUARANTINE_FILE = "modops.renewal-unit.v1", "modops.renewal-journal.v1", "modops.renewal-quarantine.v1", "modops-renewal-quarantine.json"
 STAGES, RETRYABLE, MAX_WAVES_PER_TIER, MAX_WAVE_RETRIES, TIER_STEP = tuple(f"R{i}" for i in range(9)), frozenset(("R2", "R3", "R4", "R5", "R6")), 6, 1, 500
-UNIT_KEYS = ("schema", "unit_id", "tier", "wave_index", "replaces_mods", "adds_entries", "save_safe", "rollback_snapshot_required")
-_UNIT_ID, _HEX64 = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"), re.compile(r"[0-9a-f]{64}")
 MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES, ESL_FLAG = 8 << 30, 200_000, 0x0200
-SNAPSHOT_FILES, SAVE_MODES = ("modlist.txt", "plugins.txt", "loadorder.txt"), ("active_save", "clean_save", "new_game")
 def _journal(path, obj): atomic_replace_bytes(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"), make_parents=True, durable=True)
 def validate_unit(u):
     if not isinstance(u, dict): return ["SCHEMA_INVALID:unit"]
@@ -425,10 +421,7 @@ def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, ca
         except (AttributeError, KeyError, TypeError): good = False
         failed += [] if good else [f"{pid}:{name}"]
     return {"status": "FAIL" if failed else "PASS", "failed": failed, "verified_max": verified_max if failed else target_tier}
-RUNTIME, PRE_WAVE_INVALIDATE = "1.7.104", ("pandora_output", "oar_cache", "community_shaders_cache")
-PLUGIN_NAME = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I)
 # points: quality tier 0..3, CHT coverage 0..1, ESL, supersedes current, per defect, per full (non-ESL) plugin slot
-W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3
 def gate(cand, runtime=RUNTIME):
     if cand.get("dll") and runtime not in cand.get("runtimes", ()): return "BLOCKED_RUNTIME_INCOMPAT"
     return None if cand.get("pin_verified") is True and cand.get("contents_known") is not False else "BLOCKED_UNVERIFIED_SOURCE"
@@ -437,23 +430,19 @@ def score(cand, current_id=None):
     return (W_QUALITY * quality + round(W_CHT * cht) + W_ESL * bool(cand.get("esl")) + W_SUPERSEDE * (current_id in cand.get("supersedes", ()))
             + W_DEFECT * int(cand.get("known_defects", 0)) + W_SLOT * int(cand.get("full_slots", 0)))
 def rank(cand, current_id=None): return score(cand, current_id), max(3, int(cand.get("quality_tier") or 0))  # tiers above the score cap break ties
-_GENERIC = frozenset("""the and for with from all one new old better best improved enhanced realistic immersive authentic redone remake reworked remastered simple simply high quality ultra texture retexture mesh model replacer overhaul complex material parallax pbr enb community shader skyrim special edition vanilla mod pack update performance""".split())
 @lru_cache(maxsize=4096)
 def _stems(text): return frozenset(w.rstrip("s") for w in re.findall(r"[a-z]{3,}", str(text or "").casefold()))
 @lru_cache(maxsize=4096)
 def subject(name): return (toks := _stems(name)) - _GENERIC or toks - {"old", "new"}  # an all-generic name keeps its own words
-_CLASS = re.compile(r"\b(?:(?:fe)?males?|(?:wo)?m[ae]n|child(?:ren)?|el(?:f|ves|ven)|altmer|bosmer|dunmer|orcs?|orsimer|khajiit|argonians?|vampires?|nords?|bretons?|redguards?|imperials?|cbbe|3bb?a|3bbb|bhunp|u?unp|ube|himbo|sos|sam|tng)\b", re.I)
 def content_class(name): return {w.casefold().rstrip("s") for w in _CLASS.findall(str(name or ""))}  # sex, race and body
 def same_subject(old, name, summary=""):  # bidirectional subject overlap; an add-on succeeds nothing
     addon = re.search(r"\b(patch(?:es)?|add-?on|compat\w*|fix(?:es)? for)\b", f"{old} {name} {summary}", re.I)
     o, n, ns = subject(old), _stems(name), subject(name)
     return bool(not addon and content_class(old) == content_class(name) and o & n and 2 * len(o & (n | _stems(summary))) > len(o) and (o <= _GENERIC or 2 * len(o & ns) > len(ns)))
-_RES = re.compile(r"(?i)(?<!\d)(?:(16|[1248])k(?:(?-i:(?![a-z]))|(?=tex|parallax|pbr))|(?<!\d\.)(1024|2048|4096|8192|16384)(?!\d))")
 def res_fits(tex, old_name, new_text):  # never above the host's tier, nor below what it already holds
     tier = lambda s: max((int(k or int(px) // 1024) for k, px in _RES.findall(str(s or ""))), default=0)
     cap, cur, nxt = {"1K": 1, "2K": 2, "16K": 16}.get(tex, 8), tier(old_name), tier(new_text)
     return (not nxt or nxt <= cap) and not (cur <= cap and 0 < nxt < cur)
-_EDITION = frozenset("english en version versions gog steam or and lower higher older newer above below".split())
 def repick(entries, files, contents, tier):
     """Better files on installed pages. files {modid: rows}; contents(pairs) -> {fileid: paths} proves the same plugins; None there: not indexed yet."""
     from modops_add import FOREIGN, MAIN, foreign, manifest_paths

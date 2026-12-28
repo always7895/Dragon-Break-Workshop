@@ -1,10 +1,9 @@
 import ast, base64, contextlib, ctypes, hashlib, json, os, random, re, shutil, subprocess, sys
-import tempfile, threading, time, unittest; from pathlib import Path; from types import SimpleNamespace
-from unittest import mock; sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import tempfile, threading, time, unittest; from pathlib import Path; from types import SimpleNamespace; from unittest import mock
+from fixture import CHILD_LIMIT, ROOT, TOOLS
 import fixture  # noqa: F401  a quiet PC
 import modops_audio as au, modops_elevate as el, modops_hardware as hw
-from fixture import CHILD_LIMIT
-TOOLS = Path(__file__).resolve().parents[1] / "tools"; LANE = Path(__file__).resolve().parents[2]
+LANE = ROOT.parent
 PS1 = TOOLS / "bootstrap-elevated.ps1"; NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 class FakeHost:
     def __init__(self, **states):

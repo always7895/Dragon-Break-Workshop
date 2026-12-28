@@ -1,8 +1,6 @@
 """S1/S2: LOD leaves the go and verify gate; the QA gate rests on native facts and one camera shot."""
-import contextlib, io, json, shutil, sys, types, unittest
-from pathlib import Path
+import contextlib, io, json, shutil, types, unittest
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeLod, FakeMO2, modops, put  # noqa: E402
 import test_action_qa as _aq, test_t22_qa_spot as _t22, test_t37_regress as _t37  # noqa: E402
 import modops_autogen as ag, modops_build_pipeline as bp, modops_uiqa as ui, modops_worldqa as wq  # noqa: E402

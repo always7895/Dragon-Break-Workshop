@@ -9,8 +9,9 @@ from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
 CHILD_LIMIT = 180  # seconds for any child process of a test: a busy PC needs 30 s just to start Python
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(TOOLS))
 if not sys.pycache_prefix:  # bytecode outside the tree, for this process and its children; run_parallel sets its own
     sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"] = str(Path(tempfile.gettempdir()) / "dbw-pycache")
     compileall.compile_dir(ROOT / "tools", maxlevels=0, quiet=2)

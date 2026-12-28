@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import modops  # noqa: F401
+import fixture
 import modops_models as models, modops_translate as tr, modops_vision as vision
 
 _TINY_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 128

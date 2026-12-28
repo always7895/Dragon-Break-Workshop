@@ -1125,7 +1125,3 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         r0 = (u._cache_token is not None, tr._ci_lookup("IRON SWORD", u), tr._ci_lookup("No Match Here", u))
         u["Silver Bow"] = "銀弓"
         self.assertEqual((r0, u._cache_token, tr._ci_lookup("SILVER BOW", u)), ((True, "鐵劍", None), None, "銀弓"))
-
-
-if __name__ == "__main__":
-    unittest.main()

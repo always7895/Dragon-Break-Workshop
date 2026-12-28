@@ -1,5 +1,4 @@
 """Bounded, fail-closed model-assisted CHT dictionary batches for the existing go fill."""
-from __future__ import annotations
 import json, os, re, struct, time
 from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -123,7 +122,7 @@ def official_glossary(game, profile_dir):
     _save(cache_path, report)
     return report
 _REAL_APPLY_TABLE, _REAL_APPLY, _REAL_BATCH_PROBLEMS, _REAL_TAIWAN_UNIFY = owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify
-_AUTHORITY_SOURCE_CACHE: dict[tuple, dict[str, str]] = {}
+_AUTHORITY_SOURCE_CACHE = {}
 def _unified(en, zh, rules=None): return tr.taiwan_unify(owner_terms.apply(en, zh, rules), include_owner=False)
 def _valid_terms(source): return {k: v for k, v in source.items() if isinstance(k, str) and isinstance(v, str) and tr.batch_problems(k, v) is None}
 def _authority_tables(official, hand, overrides, learned):

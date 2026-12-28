@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import inspect
 import random
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_uiqa as uiqa  # noqa: E402
 import modops_vision as vision  # noqa: E402

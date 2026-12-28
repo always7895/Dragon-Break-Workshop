@@ -1,7 +1,7 @@
 """Offline regression of night-walk grid calibration; no MO2 or game access."""
 import statistics, unittest
 from unittest import mock
-from fixture import modops  # noqa: F401
+import fixture
 import modops_worldqa as wq
 
 def image(grid):

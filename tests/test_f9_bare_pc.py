@@ -1,7 +1,6 @@
 """F9 bare-PC preflight, refusals and resumable owner-download wait."""
 import contextlib, io, json, unittest
-from fixture import ROOT  # noqa: F401
-import modops_bootstrap as boot, test_fresh_bootstrap as fresh
+import test_fresh_bootstrap as fresh, modops_bootstrap as boot
 class _Case(unittest.TestCase):
     def setUp(self): fresh.FreshBootstrapOffline.setUp(self)
     seed_skse = fresh.FreshBootstrapOffline.seed_skse

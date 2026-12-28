@@ -5,9 +5,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
-if str(TOOLS_DIR) not in sys.path: sys.path.insert(0, str(TOOLS_DIR))
-from fixture import CHILD_LIMIT, FakeMO2
+from fixture import CHILD_LIMIT, TOOLS as TOOLS_DIR
 import modops, modops_shared, modops_stability, modops_worldqa
 
 class _LiveLoopbackLease:

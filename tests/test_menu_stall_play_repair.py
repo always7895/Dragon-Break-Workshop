@@ -1,5 +1,5 @@
 """Offline menu-stall and PLAY crash-safety regressions; no real launch."""
-import base64, contextlib, datetime as dt, io, os, tempfile, unittest
+import base64, contextlib, datetime as dt, io, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock

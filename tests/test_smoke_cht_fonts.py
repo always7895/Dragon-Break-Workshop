@@ -116,5 +116,3 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         self.assertEqual(b'owner file', (self.output / 'owner.txt').read_bytes())
         self.assertEqual(before, self.modlist.read_bytes())
         self.assertFalse((self.output / RECEIPT).exists())
-if __name__ == '__main__':
-    unittest.main()

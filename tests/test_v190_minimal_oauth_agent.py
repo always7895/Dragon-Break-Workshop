@@ -29,5 +29,3 @@ class BackendValidationTests(unittest.TestCase):
             cfile.write_text(json.dumps(cdoc), encoding="utf-8")
             rep = src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
             self.assertEqual((2, 1), (c_calls[0], rep["count"]))
-if __name__ == "__main__":
-    unittest.main()

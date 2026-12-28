@@ -1,12 +1,11 @@
 """INV67-INV70: a process stopped before any file-system write leaves a state the next run completes.
 Copy into tests/. On df66c1a3 all four classes fail; each passes with its fix from A19.md."""
-import collections, contextlib, io, itertools, json, os, sys, tempfile, unittest
+import contextlib, io, itertools, json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, modops, put, zip_file
-import modops_hostlock as hl, modops_size as size
+import modops_hostlock as hl
 from test_formal_invariants_proofs import _RenewalProof, _env
 
 class Killed(BaseException): pass
@@ -88,5 +87,3 @@ class INV70KilledUpdateRollsForward(unittest.TestCase):
             with self.subTest(at=at): self.assertEqual([], [a for a in wanted if a.endswith("-1.zip")])
             if done: break
         self.assertGreater(at, 30)
-
-if __name__ == "__main__": unittest.main()

@@ -3,9 +3,9 @@ import json, random, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops  # noqa: F401
+from fixture import ROOT
 import modops_model_translate as mt, modops_translate as tr, test_t32_pex_notifications as _pex, test_smoke_translate as _t
 from _helpers import bsa_file
-ROOT = Path(__file__).resolve().parents[1]
 OFFICIAL = {  # texts the game ships: none may be rejected
     "Safe": "保險箱", "The hall is down the stairs to the right.": "大廳在樓梯下方的右邊。", "I should speak with Delvin Mallory in the Ragged Flagon.": "我該到漏壺去找戴爾文．馬洛里談談。",
     "Well met. What brings you to Dawnstar?": "幸會。什麼風把你吹來晨星城？", "Divines bless your kind heart.": "聖靈保佑善良的你。", "Welcome to the College of Winterhold.": "歡迎來到冬堡學院。",
@@ -123,4 +123,3 @@ class RefillTests(FakeMO2, unittest.TestCase):
         rows = run()
         out = next((self.mo2 / "mods/Out").rglob("a.ini"))
         with mock.patch.object(tr, "atomic_replace_bytes", side_effect=AssertionError("rewritten")): self.assertEqual((1, rows, "filterByArmors=A.esp|800:weight=2\n"), (len(rows), run(), out.read_text(encoding="utf-8")))
-if __name__ == "__main__": unittest.main()

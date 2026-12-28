@@ -2,7 +2,7 @@
 import json, unittest
 from unittest import mock
 from fixture import modops
-import modops_add as add, modops_compat_patches as cpp, modops_nexus_api, modops_owner_click as oc, modops_size as size, modops_sources as src
+import modops_add as add, modops_compat_patches as cpp, modops_owner_click as oc, modops_size as size, modops_sources as src
 import test_e8b_go_compat_hook as e8b
 RDO, AIO, COTN = "Relationship Dialogue Overhaul.esp", "AI Overhaul.esp", "COTN - Dawnstar.esp"
 P = "AI Overhaul - "

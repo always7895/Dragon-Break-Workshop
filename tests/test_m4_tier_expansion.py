@@ -1,13 +1,10 @@
 """M4 Phase D tier-expansion readiness gate. Offline; temp files only."""
 import json
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops  # noqa: E402
 from modops_size import TIER_EXPANSION_FILE, VERIFIED_MAX, tier_expansion_readiness  # noqa: E402

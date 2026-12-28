@@ -1,10 +1,9 @@
 """S7: WER dump clone is crash evidence, not a second launch; diagnostic-only knobs."""
-import contextlib, sys, tempfile, unittest
+import contextlib, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_autodebug, modops_stability, modops_worldqa as wq
 

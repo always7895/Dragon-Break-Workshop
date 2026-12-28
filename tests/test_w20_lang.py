@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, ROOT, put
-import modops, modops_done, modops_owner_click as page, modops_ready, modops_sort as ms
+import modops, modops_done, modops_owner_click as page, modops_sort as ms
 CJK = re.compile("[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]")
 LABELS = json.loads((ROOT / "config/mo2-labels.json").read_text(encoding="utf-8"))
 MESSAGES = json.loads((ROOT / "config/ready-messages.json").read_text(encoding="utf-8"))

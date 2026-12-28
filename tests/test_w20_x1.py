@@ -1,9 +1,8 @@
 """W20 X1: prune ownership, durable profile files, FOMOD conditions, archive recognition and payload checks."""
-import contextlib, io, itertools, os, random, re, sys, unittest
+import contextlib, io, itertools, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, modops, put, zip_file
 import modops_lean as lean, modops_nexus_api, modops_owner_click as owner_click, modops_shared as shared, modops_size as size
 
@@ -295,5 +294,3 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
                 self.ANSWERS([(browser / next(iter(names)), 15309, 1)]):
             found = quiet(modops.resolve_nexus, self.ctx, [row], wait_seconds=0, write_page=False)
         self.assertEqual(({n for n, ours in names.items() if ours}, self.mo2 / "downloads" / next(iter(names))), (set(hashed), found["Dodge"]))  # MD5 decides among them
-
-if __name__ == "__main__": unittest.main()

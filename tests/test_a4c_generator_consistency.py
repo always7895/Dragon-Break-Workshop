@@ -1,8 +1,8 @@
 """A4c: a failed go leaves EasyNPC Output consistent with its receipt; the face check ignores the"""
-import contextlib, hashlib, io, json, shutil, sys, tempfile, unittest
+import contextlib, hashlib, io, json, shutil, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 from easynpc_fixture import facegeom, make_bsa  # noqa: E402
 from fixture import FakeClock, FakeEasyNpc, make_hooks, put  # noqa: E402
 from test_p3_order_faces_textures import HEAD_DEFAULT, HEAD_HAIR, NPC, OUT, RACE, Base, npc, race_record, tint, u32, write_plugin  # noqa: E402

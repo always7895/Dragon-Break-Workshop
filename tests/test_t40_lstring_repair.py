@@ -1,8 +1,7 @@
 """T40: localized-flag plugins with inline lstrings (and the reverse) are detected and repaired."""
-import struct, sys, tempfile, unittest, zlib
+import struct, tempfile, unittest, zlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2  # noqa: E402
 import modops, modops_conflicts as conflicts, modops_lstring as ls  # noqa: E402
 

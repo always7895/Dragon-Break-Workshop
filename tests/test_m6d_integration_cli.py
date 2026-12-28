@@ -2,7 +2,7 @@ from __future__ import annotations
 import argparse, contextlib, inspect, io, json, os, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, ModelSettings, modops, put
+from fixture import FakeMO2, ModelSettings, modops
 import modops_models as models
 PI_EVENTS=b'\n'.join((json.dumps(e).encode() for e in ({'type': 'message_end', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': '{"user":true}'}]}}, {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'hmm'}, {'type': 'text', 'text': '<think>plan</think>\n```json\n{"ok": true}\n```'}]}}, {'type': 'agent_end', 'messages': []})))
 def run_main(argv):
@@ -23,7 +23,6 @@ class TempSettings(ModelSettings, unittest.TestCase):
             (folder / "pi-launcher.js").write_text("// launcher\n", encoding="utf-8")
         found = {"pi": folder / "pi.cmd", "node": folder / "node.exe"}
         return folder, lambda name: str(found[name]) if name in found else (name if Path(name).is_file() else None)
-
 
 class PiHarnessTests(TempSettings):
     @unittest.skipUnless(os.name == "nt", "pi.cmd wrappers exist on Windows only")
@@ -65,7 +64,6 @@ class PiHarnessTests(TempSettings):
             self.assertEqual("", kw["prompt"])
             models.run("translate", "hello", backend="harness:pi", model="openai/gpt-x:high", settings=self.cfg, listing=listing, runner=runner)
             self.assertEqual(["--model", "openai/gpt-x:high"], calls[1][0][-3:-1])
-
 
 class LocalEngineTests(TempSettings):
     def test_reasoning_engine_output_is_extracted(self):
@@ -167,5 +165,3 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
             self.assertEqual("ERROR", modops.verify_crash_diagnosis(self.ctx, report)["status"])
         src = inspect.getsource(modops.run_one_game_stage)
         self.assertLess(src.index("name_crash(ctx, report, world, launch_ts)"), src.index("raise ModopsError(modops_worldqa.crash_message(world))"))
-if __name__ == '__main__':
-    unittest.main()

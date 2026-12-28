@@ -1,5 +1,4 @@
 """In-world QA: enter a disposable world, walk, idle, and name the mod behind a crash."""
-from __future__ import annotations
 import base64, contextlib, copy, ctypes, datetime as dt, json, math, os, re, shutil, stat, statistics, struct, subprocess, sys, threading, time, uuid, zipfile, zlib
 from ctypes import wintypes
 from pathlib import Path
@@ -55,7 +54,7 @@ def main_menu_frame_when_rendered(log_lines, capture, *, settle_s, sleep=time.sl
     if not any("event=QA_MAIN_MENU_READY" in line for line in log_lines): return None
     sleep(settle_s)
     return capture()
-def _sidecars(path: Path): return Path(f"{path}{BACKUP_SUFFIX}"), Path(f"{path}{ABSENT_SUFFIX}")
+def _sidecars(path): return Path(f"{path}{BACKUP_SUFFIX}"), Path(f"{path}{ABSENT_SUFFIX}")
 def restore_stale(path):
     path = Path(path)
     backup, absent = _sidecars(path)
@@ -65,7 +64,7 @@ def restore_stale(path):
 def restore_stale_overrides(profile_dir): return [n for n in PROFILE_INIS + PROFILE_LISTS + ("loadorder.txt", "SkyrimCustom.ini") if restore_stale(Path(profile_dir) / n)]
 class RestoreFailed(OSError): pass
 class ProfileFile:
-    def __init__(self, path: Path): self.path, self.original, self.applied = Path(path), None, False
+    def __init__(self, path): self.path, self.original, self.applied = Path(path), None, False
     def render(self, text): return None
     def _restore_or_fail(self, label, unlink=None):
         try:
@@ -97,7 +96,7 @@ class ProfileFile:
             self.applied = False
         return False
 class ProfileIni(ProfileFile):
-    def __init__(self, path: Path, settings: dict):
+    def __init__(self, path, settings):
         super().__init__(path)
         self.settings = settings
     def render(self, text):
@@ -150,7 +149,7 @@ def qa_tool(ctx):
         _must(up == QA_COC_UPSTREAM_COMMIT and cl == QA_COC_COMMONLIB_COMMIT and all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in (d_sha, s_sha)), "invalid local DLL/source SHA256 or source commit pin", ValueError)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: raise QaToolError(f"catalogue qa_tools.{COC_TOOL} is unusable: {type(exc).__name__}: {exc}") from exc
     return {"commit": up, "commonlib_commit": cl, "dll_sha256": d_sha, "source_sha256": s_sha}
-def _write_atomic(path: Path, data: bytes): atomic_replace_bytes(path, data)
+def _write_atomic(path, data): atomic_replace_bytes(path, data)
 def _skse_header_summary(dll_path):
     info = _stability().parse_skse_version(dll_path)
     header = {k: info.get(k) for k in ("status", "reason", "address_library_independent", "signature_independent", "exact_runtime_match")}
@@ -534,9 +533,7 @@ def _native_poll_guard(guard):
     guarded.native_poll_guard = guarded
     return guarded
 class NativeQAControl:
-    COMMANDS = {"prepare", "state", "flames", "draw", "bow", "healing", "book", "open_book", "shout", "equip", "activate", "equipment_restore", "restore", "combat_quiet", "spot", "camera_frame", "camera_unframe", "camera_los", "yaw_step",
-                "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove", "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed",
-                "combat_killmove_prep", "combat_killmove_restore", "face_dummy", "face_alvor", "face_sigrid", "face_khajiit", "face_end", "talk", "craft", "perf_start", "perf_stop", "perf_sample", "perf_reset", "vista_lock", "vista_night", "vista_release", "l3_fly_on", "l3_fly_off", "survey", "menus_close", "camera_first", "camera_third"}
+    COMMANDS = _NATIVE_COMMANDS
     TOUR = re.compile(r"tour [\w .@/-]{1,85}", re.ASCII)  # one console line of modops_tour.py
     def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         self.pid, self.launched_at = pid, launched_at
@@ -1972,7 +1969,6 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
             result["reason"] = "QA_SAVE_CLEANUP_UNCERTAIN" if unsettled else ("SAVE_REFUSED_BY_GAME" if result.get("save_refusals") else "SAVE_FILE_NOT_CREATED")
         else: cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
     return result
-_TABLES = {"PLUGINS", "MODULES", "SKSE PLUGINS", "SYSTEM SPECS"}
 def parse_crash_log(text):
     sections = []
     for line in text.splitlines():
@@ -2096,14 +2092,9 @@ def native_session_expiry_restore(lines):
     proof = [r[2] for r in before] + [events[expiry[0]][2]]
     stamps = [_coc_datetime(ln, ms=True) for ln in proof]
     return proof if all(stamps) and dt.timedelta(0) <= stamps[2] - stamps[0] <= dt.timedelta(seconds=1) else None
-NATIVE_SESSION_S, NATIVE_STATE_WAIT_S, NATIVE_RESERVE_S, NATIVE_MCM_MIN_S = 900.0, 12.0, 20.0, 60.0
 NATIVE_OCCLUSION_RECOVERY_S = 4 * (0.8 + 0.5)
-CAPTURE_TIMEOUT_S, ARRIVAL_CAPTURE_TIMEOUT_S, FOCUS_RETURN_S, SAME_SCENE_GAP_S = 4.0, 10, 8.0, 1.5
-CONSOLE_OPEN_S, CONSOLE_PAUSE_S, CONSOLE_ENTER_S, CONSOLE_CLOSE_S, CONSOLE_KEY_GAP_S = 0.6, 1.5, 1.0, 0.6, 0.04
-LOAD_POLL_OVERSHOOT_S, NATIVE_SESSION_BUDGET = 5.0, "NATIVE_SESSION_BUDGET"
 NATIVE_RESTORE_S = NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S
 NATIVE_TAIL_S, VISION_RESULT_TIMEOUT_S = NATIVE_RESTORE_S + NATIVE_RESERVE_S, 360.0
-MENUS_LATER_STEPS = ("menu_close", "equipment_restore", "walk_perf", "idle")
 def console_cost_s(command, *, save=False): return CONSOLE_OPEN_S + CONSOLE_PAUSE_S + CONSOLE_ENTER_S + (CONSOLE_CLOSE_S if save else 0.0) + CONSOLE_KEY_GAP_S * (len(command) - 1) + (6 if save else 5) * CAPTURE_TIMEOUT_S
 def native_step_cost_s(step):
     import modops_combat_qa, modops_uiqa
@@ -2139,7 +2130,6 @@ def run_vista_perf(request, wait, budget, frame_generation, night=None):
             frames = qa.native_perf(request("perf_stop"))
     finally: request("vista_release")
     return qa.evaluate_vista_perf(frames, locked, frame_generation)
-DWM_THROTTLE_HZ, DWM_AWAKE_HZ, DWM_WAKE_MAX_S = 45.0, 60.0, 30.0
 def dwm_flush_hz(*, samples=5, dwm=None, clock=time.perf_counter):
     if type(samples) is not int or samples < 1 or (os.name != "nt" and dwm is None): return None
     try:
@@ -2595,20 +2585,7 @@ def menu_stall_sample(ctx, st, pid, since, menu_papyrus, run_dir, elapsed, previ
     window, cpu, tail = owned_skyrim_window_hung(pid), st._process_cpu_seconds(pid), coc_log_tail(ctx, since, lines=1)
     picture = capture_window(pid, run_dir / f"menu-stall-{int(elapsed):03d}.png", timeout=3, max_width=640, max_bytes=1_000_000)
     return {"since_menu_s": round(elapsed, 1), "window": window, "cpu_s": cpu, "cpu_delta_s": round(cpu - previous_cpu, 3) if cpu is not None and previous_cpu is not None else None, "coc_last_line": tail[-1] if tail else None, "papyrus_changed": _papyrus_marker(ctx, since) not in (None, menu_papyrus), "screen_state": classify_menu_stall(ctx, since, menu_papyrus, window, frame=picture), "menu_visual": menu_stall_visual_proof(picture), "screenshot": picture}
-ADVISOR_MAX_CALLS, ADVISOR_EVERY, ADVISOR_JOIN = 40, 15, 10
-ADVISOR_ACT_P, ADVISOR_MAX_ACTIONS, ADVISOR_ACT_MAX_AGE = 0.80, 3, 10
-ADVISOR_ENTER_STAGES = ("world_settle", "walk", "idle")
-ADVISOR_MAX_WIDTH, ADVISOR_MAX_BYTES, ADVISOR_FLAG_P, ADVISOR_TIMEOUT_S = 448, 16 * 1024 * 1024, 0.6, 115.0
-ADVISOR_FLAG_SCREENS, ADVISOR_IN_WORLD = ("message_box", "black_or_frozen", "other_window"), ("world_signal", "walk_start", "walk_end", "idle_end")
-ENTER_ACTION = "press_enter_to_dismiss_message"
 ADVISOR_QUESTIONS = read_json(Path(__file__).resolve().parents[1] / "config" / "advisor-questions.json")
-CHARACTER_QUESTIONS = {  # asked on in-world frames only, beside ADVISOR_QUESTIONS
-    "neck_seam_or_grey_face": {"type": "noul", "instructions": "Does a character show a sharp grey or dark discolored head or neck seam mismatched against the body skin?"},
-    "floating_or_exploded_hair": {"type": "noul", "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"}}
-CHARACTER_FLAGS, CHARACTER_FLAG_P = {"neck_seam_or_grey_face": "CHARACTER_NECK_SEAM_OR_GREY_FACE", "floating_or_exploded_hair": "HAIR_FLOATING_EXPLODED"}, 0.65
-HEALTH_DEFECTS = {"visual_artifact": "RENDER_ARTIFACT", "english_or_rawkey": "ENGLISH_LEAK", "ui_overlap_or_broken": "HUD_OVERLAP", "tofu_glyph": "TOFU_GLYPH", "unknown_spam": "NOTIFICATION_SPAM"}
-DEFECT_REPAIR = {**dict.fromkeys(CHARACTER_FLAGS.values(), "faceforward"), "RENDER_ARTIFACT": "texture_qa", "ENGLISH_LEAK": "cht", "HUD_OVERLAP": "hud_layout", "TOFU_GLYPH": "fonts", "NOTIFICATION_SPAM": "mod_settings"}
-HEALTH_PAIRS = {"after-walk": "final", "action-activate": "action-activate-2", "visit-dungeon": "visit-dungeon-2"}  # two frames of one scene
 def mark_transient(health):  # a defect the second frame of the same scene does not show is a glitch: reported, never a PASS
     for first, second in HEALTH_PAIRS.items():
         if (health.get(first) or {}).get("status") == "FAIL" and (health.get(second) or {}).get("status") == "PASS":
@@ -2783,7 +2760,6 @@ def _stability():
     import modops_stability
     return modops_stability
 WALK_PLAN = [(n, (lambda s, m=m, a=a: getattr(s, m)(*a)), c) for n, m, a, c in _WQ["walk_plan"]]
-WALK_FOREGROUND_RETURN_S, WALK_MAX_INTERRUPTIONS = 10.0, 3
 def _await_foreground(sender, check, limit_s, poll_s=0.25, *, recovery=None, stamp=None, owner_input_at_loss=False):
     if recovery is not None:
         out = recovery.wait(check=check, limit_s=limit_s, stamp=stamp, phase="walk", owner_input_at_loss=owner_input_at_loss, injected_tick=sender._last_injected_tick)
@@ -3906,12 +3882,6 @@ def world_qa(ctx, **kwargs):
         except OSError:
             if not aborted: raise
     return out
-SESSION_STATES = (
-    "INIT", "BOOTING", "MAIN_MENU", "IN_WORLD", "RETURNING_TO_MENU", "NEW_GAME",
-    "RELOAD_VERIFY", "CLOSING", "DIAGNOSING", "DONE", "CRASHED", "RECOVERED", "FAILED",
-)
-_NG_KEY_MAP = {"enter": "Enter", "escape": "Escape", "space": "Space", "up": "Up", "down": "Down",
-    "left": "Left", "right": "Right", "tab": "Tab", "grave": "Grave", "period": "Period"}
 class _NewGameSenderAdapter:
     def __init__(self, sender): self._s, self.closes = sender, getattr(sender, "closes", lambda: 0)
     def send(self, pid, key):
@@ -4075,13 +4045,9 @@ def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=N
     diag, actions, seen = modops_loggates.classify_live_failures(res, tour_receipt=tour_receipt), [], set()
     e4 = (res.get("log_gates") or {}).get("e4") or {}
     if isinstance(cs := e4.get("community_shaders"), dict) and cs.get("status") not in ("PASS", "N/A", None):
-        provs = modops_autodebug._providers(ctx)
-        by_stem = {modops_autodebug._NORM_STEM.sub("", k[:-4]): m for k, m in provs.items() if k not in modops_autodebug.SYSTEM_DLLS}
-        by_mod = {modops_autodebug._NORM_STEM.sub("", m.casefold()): m for m in provs.values()}
-        for dll in modops_autodebug._cs_incompat_dlls(ctx, 0):
-            if mod := modops_autodebug._match_provider(dll, provs, by_stem, by_mod):
-                diag["findings"].append({"failure_class": "cs_incompatible_dll", "tool": None,
-                                         "action": "skse_dll_quarantine", "culprit": mod, "reason": "CS_INCOMPATIBLE_DLL"})
+        for mod in modops_autodebug.match_dll_mods(ctx, modops_autodebug._cs_incompat_dlls(ctx, 0)):
+            diag["findings"].append({"failure_class": "cs_incompatible_dll", "tool": None,
+                                     "action": "skse_dll_quarantine", "culprit": mod, "reason": "CS_INCOMPATIBLE_DLL"})
     for f in diag["findings"]:
         key = (f["failure_class"], f["tool"] or "", f["action"], f["culprit"] or "")
         if key in seen: continue

@@ -1,10 +1,10 @@
 """T42: camera yaw and recheck for every judged group, repair-aware EasyNPC input, TaskDialog probe."""
-import contextlib, io, json, tempfile, unittest
+import contextlib, io, json, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import ROOT, modops
 import test_t37_regress as _t37
-import modops_autogen as ag, modops_uia as uia, modops_worldqa as wq
+import modops_uia as uia, modops_worldqa as wq
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "t41-texgen-ui-tree.json"
 

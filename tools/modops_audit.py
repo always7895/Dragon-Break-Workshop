@@ -220,7 +220,7 @@ def files_changed(ctx):
         memo = {"top": top, "at": time.time(), "why": fastpath.untested(ctx).rpartition("first: ")[2]}
         modops.write_json(memo_path, memo)
     return memo["why"]
-def receipt_state_hash(mo2_root: Path, profile: str) -> str:
+def receipt_state_hash(mo2_root, profile):
     prof, ini = Path(mo2_root) / "profiles" / profile, Path(mo2_root) / "ModOrganizer.ini"
     try:
         (prof / "plugins.txt").stat()

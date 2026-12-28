@@ -1,6 +1,5 @@
 """T1 window-local IME only: all Win32 calls are fake and no game launches."""
-import pathlib, sys, unittest
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+import unittest
 import fixture  # noqa: F401  a quiet PC
 import modops_ime as ime
 

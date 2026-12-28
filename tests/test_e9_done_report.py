@@ -1,10 +1,9 @@
 """E9: the done report, with fake report files only (no game, no live profile writes)."""
-import json, os, sys, tempfile, time, unittest
+import json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-sys.path.insert(0, str(TOOLS))
+from fixture import TOOLS
 import fixture  # noqa: F401  a quiet PC
 import modops_done, modops_loggates, modops_conflict_patch, modops_ready  # noqa: E402
 PG_BODY, CS_FILE = {"BodySlide.receipt":"fp1"}, "C:/MO2/mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json"

@@ -1,11 +1,9 @@
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeCuration, github_release, put, tier_batch
 import modops
 import modops_hardware as hw
@@ -189,5 +187,3 @@ class MultiWave(FakeCuration, unittest.TestCase):
         with mock.patch.object(modops, "Context", return_value=self.ctx), mock.patch.object(src, "curate_to_tier", stub_to):
             rc = modops.run_tier_expand_command(ok_args)
         self.assertEqual((1, str(self.base / "cdir")), (rc, captured["cache_dir"]))
-if __name__ == "__main__":
-    unittest.main()

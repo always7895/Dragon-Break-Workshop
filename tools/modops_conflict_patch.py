@@ -8,10 +8,10 @@ from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_r
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import qa_table, read_json, try_or, write_json
+from modops_shared import load_consts
+load_consts(globals(), "conflict_patch_c")
 MOD_NAME = "ModOps - Conflict Patch"
-OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
 RECEIPT_NAME = ".modops-generate.json"
-VERSION, MAX_MASTERS, DELETED, DISABLED = 7, 253, 0x20, 0x800
 LVL_TYPES, PLAYER = (b"LVLI", b"LVLN", b"LVSP"), ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
 SKIP_TYPES = {b"REFR", b"ACHR", b"ACRE", b"PGRE", b"PMIS", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PHZD", b"NAVM", b"NAVI", b"LAND", b"TES4"}
 RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1", b"OBND", b"EFIT", b"CIS1", b"CIS2"}
@@ -42,7 +42,6 @@ def resolve(form_id, masters, own):
     try: return resolve_formid(form_id, masters, own)
     except PluginError: raise Skip(f"FORMID_MASTER_INDEX_{(form_id >> 24) & 0xff}")
 CTDA_FUNCTIONS = {k: v for v, ks in _RULES["ctda"].items() for k in ks}
-VATS_FORMID_PARAMS = frozenset({0, 1, 2, 3, 9, 10})
 def _ctda_offsets(payload, rtype, tag):
     if len(payload) not in (28, 32): raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
     kind, function = payload[0], struct.unpack_from("<H", payload, 8)[0]
@@ -856,8 +855,6 @@ def type_lookup(meta):
     return owner_type
 VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / "config" / "vmad-fixes.json"
 VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
-FIX_APPLIED, FIX_PRESENT, FIX_INACTIVE, FIX_SKIPPED = "APPLIED", "ALREADY_PRESENT", "INACTIVE", "SKIPPED"
-FIX_REFUSED_TYPES = frozenset({"INFO", "PACK", "SCEN", "PERK", "TERM"})
 def _int_field(value, what):
     try: n = int(value, 16) if isinstance(value, str) else int(value)
     except (TypeError, ValueError): raise ValueError(f"vmad-fixes: {what} is not a number: {value!r}")

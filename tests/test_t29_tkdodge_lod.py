@@ -1,7 +1,6 @@
 """T29: runtime-incompatible DLL guard and LOD output advisory."""
-import json, os, types, unittest
+import json, types, unittest
 from fixture import FakeMO2, modops, ROOT
-import modops_lod
 from test_smoke_compat import CompatFixture
 CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
 class TkDodgeCatalogueTests(unittest.TestCase):

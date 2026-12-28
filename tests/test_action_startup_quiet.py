@@ -1,8 +1,6 @@
 """R3: no jump/sprint input during a busy initialization, strict native proof kept."""
-import ast, sys, unittest
-from pathlib import Path
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+import ast, unittest
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 from modops_worldqa_startup import await_action_startup_quiet
 class _Clock:

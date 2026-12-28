@@ -1,8 +1,7 @@
 """W18 regressions: pi isolation, agy canary records, live-game GPU guard, offline speedups and the R1-5 gaps."""
-import contextlib, io, json, os, sys, types, unittest
+import contextlib, json, os, types, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ModelSettings, modops, put, zip_file
 import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_ready, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_smoke_worldqa as _wqs

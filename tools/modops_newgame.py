@@ -1,5 +1,4 @@
 """Fully automatic new game for the new-game test, plus first-load defaults and classic MCM steps."""
-from __future__ import annotations
 import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
 from modops_shared import _err, _unverified, qa_table, read_json_or, sha256_bytes
@@ -259,7 +258,7 @@ def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, 
             return {**cosave_status(saves_dir, made[0]), "save": made[0]}
         previous = now
     return _unverified("NO_AUTOSAVE_WRITTEN")
-def _unlink_save_pair(saves: Path, stem: str):
+def _unlink_save_pair(saves, stem):
     for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):

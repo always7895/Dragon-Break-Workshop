@@ -63,7 +63,3 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
                 modops.main(["doctor", "--catalog", "cli.json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
                 modops.main(["doctor", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
         self.assertEqual(["cli.json", str(DEFAULT)], [c.args[0].catalog for c in run.call_args_list])
-
-
-if __name__ == "__main__":
-    unittest.main()

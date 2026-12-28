@@ -1,6 +1,5 @@
 """W20 X5: what the owner is asked to download, which file a page gives this PC, and mods that do nothing."""
 import html, itertools, json, random, re, time, unittest
-from pathlib import Path
 from unittest import mock
 from fixture import FakeCuration, FakeMO2, modops, put, searches, zip_file
 import modops_add as add, modops_compat_patches as cpp, modops_owner_click as oc, modops_size as size, modops_sources as src

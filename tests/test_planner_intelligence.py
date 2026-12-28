@@ -1,19 +1,15 @@
 """Unit tests for 100x planner intelligence, MECE 55-subcategory balance, auto-edge wiring, hardware ceilings, and 5000-mod blueprint."""
 import json
-import sys
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeCuration, FakeMO2, ROOT, github_release, modops, put
+from fixture import FakeCuration, FakeMO2, modops, put
 
 import modops_add as add
 import modops_size as size
 import modops_sources as src
-
 
 class AntiFillerAndMainSelection(unittest.TestCase):
     def setUp(self):
@@ -72,7 +68,6 @@ class AntiFillerAndMainSelection(unittest.TestCase):
         self.assertTrue(src.wrong_build(bad_dll))
         safe = src._safe_name("LPT9.esp", 76504, set())
         self.assertFalse(safe.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))})
-
 
 class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
     def test_mece_55_subcategories_and_cat3_overweight_detection(self):
@@ -146,7 +141,6 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
         # 5. ENTRY_FIELDS preserves after and overwrites
         self.assertTrue({"after", "overwrites"} <= add.ENTRY_FIELDS)
 
-
 class HardwareCeilingAndRenewalGuards(FakeMO2, unittest.TestCase):
     def test_hardware_ceiling_adapts_across_pc_tiers_and_rtx5090_4k(self):
         low_pc = {"gpu": {"vram_bytes": 8 * 2**30}, "display": {"height": 1080}, "system": {"ram_bytes": 16 * 2**30}}
@@ -180,7 +174,6 @@ class HardwareCeilingAndRenewalGuards(FakeMO2, unittest.TestCase):
         self.ctx.rules = {"exclusive_groups": [{"group": "fort", "modids": [88801, 88802]}]}
         spec = src.discover_renewal_spec(self.ctx, discover=False)
         self.assertEqual(1, len(spec["slots"]["exclusive-fort"]["candidates"]))
-
 
 class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
     def test_curate_batch_throttles_cat3_and_auto_wires_edges(self):
@@ -216,7 +209,6 @@ class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
         self.assertTrue(all(e.get("after") or e.get("requires") for e in rep["entries"]))
         self.assertIn("taxonomy_balance", rep)
 
-
 class Blueprint5000Readiness(unittest.TestCase):
     PLAN_FILE = Path(r"D:\t\dbw-plan\plan-5000-flagship.json")
 
@@ -241,7 +233,6 @@ class Blueprint5000Readiness(unittest.TestCase):
                 self.assertNotIn(e["modid"], seen_mids)
                 seen_mids.add(e["modid"])
                 self.assertTrue(any(e.get(k) for k in ("requires", "patch_for", "after", "overwrites")), e["name"])
-
 
 class ZeroNotFoundLookupGuards(unittest.TestCase):
     def test_nexus_file_contents_and_file_rows_raise_on_api_error_when_requested(self):
@@ -290,7 +281,6 @@ class ZeroNotFoundLookupGuards(unittest.TestCase):
         parsed, path = add.find_source(SimpleNamespace(), "Vanaheimr: Landscapes (4K PBR) 2.1 SE", fake_search)
         self.assertEqual((145439, None), (parsed["modid"], path))
         self.assertGreaterEqual(len(asked), 2)
-
 
 class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
     URL = "https://www.nexusmods.com/skyrimspecialedition/mods/"
@@ -603,7 +593,3 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         self.assertIn("+oldquest 1.0", restored_ml)
         self.assertIn("+SurvivingAddon", restored_ml)
         self.assertIn("+UserAddedLater", restored_ml)
-
-
-if __name__ == "__main__":
-    unittest.main()

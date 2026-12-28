@@ -1,9 +1,8 @@
 """W20 X2: config/tool-rules.json starts a tool exactly when an input it reads changed."""
-import contextlib, io, json, os, random, struct, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, random, struct, subprocess, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeLod, FakeMO2, fake_xedit, put  # noqa: E402
 import modops, modops_autogen as ag, modops_fastpath as fp, modops_gui_run as gr, modops_rules as rules, modops_stability as st  # noqa: E402
 
@@ -229,5 +228,3 @@ class Settings(FakeMO2, unittest.TestCase):
         self.assertEqual("7000", fade())
         put(self.mo2 / "mods/CS/Grass/tamrielx0y0.cgid", b"\0\0\0\0")
         self.assertEqual(st.GRASS_FADE, fade())
-
-if __name__ == "__main__": unittest.main()

@@ -1,14 +1,10 @@
 """Offline quality checks for the shipped hand dictionary (canon names, glossary leaks, harvest filter)."""
 import hashlib
 import json
-from pathlib import Path
 import re
-import sys
 import unittest
 
-REPO = Path(__file__).resolve().parents[1]
-if str(REPO / "tools") not in sys.path:
-    sys.path.insert(0, str(REPO / "tools"))
+from fixture import ROOT as REPO
 import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr  # noqa: E402
 

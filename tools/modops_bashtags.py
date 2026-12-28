@@ -3,6 +3,8 @@ import contextlib, os, re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
 from modops_shared import read_json, sha256_bytes
+from modops_shared import load_consts
+load_consts(globals(), "bashtags_c")
 class Unknown:
     _instance = None
     def __new__(cls):
@@ -167,7 +169,6 @@ def _mapping(lines, pos, indent, anchors):
         merges.append(val) if key == "<<" else out.__setitem__(key, val)
     merged = {k: v for src in merges for item in (src if isinstance(src, list) else [src]) if isinstance(item, dict) for k, v in item.items()}
     return {**merged, **out}, pos
-REGEX_CHARS = set(":\\*?|")
 def is_regex_name(name): return any(c in REGEX_CHARS for c in str(name))
 def _list(value): return [] if value is None else (value if isinstance(value, list) else [value])
 def _text(content):
@@ -179,9 +180,6 @@ def _text(content):
             if isinstance(r, dict) and "text" in r: return str(r["text"])
             if isinstance(r, str): return r
     return ""
-_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
-_URL = re.compile(r"https?://[^\s)\]>'\"]+")
-NEXUS_MOD = re.compile(r"https?://(?:www\.)?nexusmods\.com/(?P<game>[a-z0-9]+)/mods/(?P<id>\d+)", re.I)
 def format_message(content, subs):
     text, parts = _text(content), [str(s) for s in _list(subs)]
     return re.sub(r"\{(\d+)\}", lambda m: parts[int(m.group(1))] if int(m.group(1)) < len(parts) else m.group(0), text)
@@ -238,7 +236,6 @@ def load_masterlist(path, expected_sha256=None):
     raw = Path(path).read_bytes()
     if expected_sha256 and (digest := sha256_bytes(raw)).casefold() != str(expected_sha256).casefold(): raise MasterlistError(f"masterlist sha256 {digest} does not match the pin {expected_sha256}")
     return Masterlist(parse_yaml(raw.decode("utf-8-sig")), sha256_bytes(raw))
-_TOKEN = re.compile(r'\s*(?:(?P<str>"(?:[^"\\]|\\.)*")|(?P<op>==|!=|<=|>=|<|>)|(?P<lp>\()|(?P<rp>\))|(?P<comma>,)|(?P<num>0[xX][0-9A-Fa-f]+)|(?P<word>[A-Za-z_0-9]+))')
 def _tokens(text):
     out, pos, text = [], 0, text.strip()
     while pos < len(text):
@@ -348,7 +345,6 @@ def tags_for(masterlist, plugin_name, ctx):
                 if tag.remove: urem.add(tag.name)
             elif st: (remove if tag.remove else add).add(tag.name)
     return {"add": (add := add - remove - urem), "remove": remove, "unknown": unknown - add - remove}
-_BASH = re.compile(r"\{\{\s*BASH\s*:([^}]*)\}\}", re.I)
 def parse_bash_tags(text): return list(dict.fromkeys(p.strip() for g in _BASH.findall(text or "") for p in g.split(",") if p.strip()))
 def read_description(path):
     with (path := Path(path)).open("rb") as s:
@@ -360,7 +356,6 @@ def read_description(path):
         try: return raw.decode("utf-8")
         except UnicodeDecodeError: return raw.decode("cp1252", "replace")
     return ""
-_VERSION = re.compile(r"\bversion\b[^0-9A-Za-z]{0,3}v?(\d+(?:\.\d+)*[A-Za-z]?)", re.I)
 def description_version(path): return m.group(1) if (m := _VERSION.search(read_description(path))) else None
 def read_description_tags(path): return parse_bash_tags(read_description(path))
 class DataFileResolver:

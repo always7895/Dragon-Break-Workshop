@@ -1,10 +1,9 @@
 """Synthetic MO2 tree for the MCM preset applier. Never touches a real installation."""
-import contextlib, io, json, sys, tempfile, unittest
+import contextlib, io, json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import modops_mcm
 DEFAULTS = "[General]\nbOn=0\nsCap=abc\n\n[Debug]\nbDraw=0\n"
 def quiet(fn, *args, **kwargs):

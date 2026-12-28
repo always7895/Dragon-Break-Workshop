@@ -265,4 +265,3 @@ class FirstRun(unittest.TestCase):
             self.assertEqual(("", ""), (repair(), repair()))
         self.assertEqual(("1.7.104.0", "1.7.110.0"),
                          (exe.read_text(encoding="utf-8"), (self.project / ".bootstrap/game-before/1.7.110.0/SkyrimSE.exe").read_text(encoding="utf-8")))
-if __name__ == "__main__": unittest.main()

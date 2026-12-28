@@ -1,8 +1,7 @@
 """Offline launcher contract: one window, real pictures of every page; no MO2, game or go is started."""
 import os, pathlib, re, struct, subprocess, tempfile, unittest
-from fixture import CHILD_LIMIT
+from fixture import CHILD_LIMIT, ROOT as REPO
 
-REPO = pathlib.Path(__file__).resolve().parents[1]
 CSC = pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 LAUNCHER = REPO / "tools" / "launcher"
 BUILD = LAUNCHER / "build.ps1"
@@ -89,5 +88,3 @@ class LauncherSmoke(unittest.TestCase):
         tray = code["Service.cs"][code["Service.cs"].index("class TrayApp"):code["Service.cs"].index("class ServiceSelfTest")]
         self.assertTrue("runner.Tick();" in tray and "runner.Poll(" not in tray and "WaitForExit" not in tray and "MessageBox" not in tray)
         self.assertEqual(2, tray.count("menu.Items.Add("))  # open and exit, nothing else
-
-if __name__ == "__main__": unittest.main()

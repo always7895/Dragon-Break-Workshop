@@ -1,10 +1,10 @@
 """T44: Vision backend resilience, MCM low-conf step, pine fringe camera, and LOD autogen."""
 from __future__ import annotations
-import json, math, sys, tempfile, unittest
+import json, math, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 import test_action_qa as _aq, test_t20_qa as _flow, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
 from fixture import put  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_models as models, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402

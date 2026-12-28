@@ -1,19 +1,16 @@
 """Property-based tests for W22 bug fixes, overwrite-first sorting, and formal invariants."""
-import os, random, struct, sys, tempfile, unittest
+import os, random, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401
 import modops_autodebug as ad, modops_fastpath as fp, modops_loggates as lg, modops_mcm as mcm
 import modops_rules as rules, modops_sort as ms, modops_sources as sources, modops_stability as st
-
 
 def _put(path, data=b""):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
     return path
-
 
 class PropertyW22Invariants(unittest.TestCase):
     def test_prop_group_mods_preserves_overwrite_order_under_random_themes(self):
@@ -469,7 +466,3 @@ class PropertyW22Invariants(unittest.TestCase):
         st = _um.Mock(_foreground_skyrim=lambda pid, allow_alt: (False, "foreground/input changed; refusing Alt fallback"))
         fq = wq.focus_qa(_um.Mock(), 7, st, check=lambda: None, steal=lambda *a: True, sleep=lambda s: None)
         self.assertEqual(("UNVERIFIED", "FOCUS_NOT_MOVED", 1), (fq["status"], fq["reason"], len(fq["took_and_back"])))
-
-
-if __name__ == "__main__":
-    unittest.main()

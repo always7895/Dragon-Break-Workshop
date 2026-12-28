@@ -1,5 +1,4 @@
 """Shared engine for unattended GUI generators (DynDOLOD, TexGen, xLODGen, EasyNPC)."""
-from __future__ import annotations
 from modops_stability import _process_image_path, _try, _windows_process_api, mo2_dialog_guard
 from modops_tool_engine import manifest
 import contextlib, ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
@@ -8,8 +7,9 @@ from modops_shared import (
     as_dict, aside_owner, hash_files_many, read_json_dict,
     require_desktop_lease, run_hidden, sha256_json, terminate_tree, wapi, write_json,
 )
+from modops_shared import load_consts
+load_consts(globals(), "gui_run_c")
 class AutogenError(RuntimeError): ui_tree = None
-COMFY_QUEUE_URL, DIALOG_POLL_SECONDS = "http://127.0.0.1:8188/queue", 15
 def sha256_text(value): return sha256_json(value)
 def default_fetch_json(url, timeout=3):
     import modops_net  # S-1: loopback only, no proxy, no redirect
@@ -56,7 +56,6 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
         if hooks.now() >= deadline: return "TIMEOUT"
         hooks.sleep(poll_seconds)
 COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in ("texgen", "dyndolod")}
-_UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
 def completion_button(tool, text):
     if not (spec := tool.get("completion_dialog")) or not text: return ""
     head, _, tail = str(text).partition(" [buttons: ")
@@ -253,16 +252,16 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             _wait_process_exit(proc, exit_wait)
         evidence["seconds"] = round(hooks.now() - started, 1)
         _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
-def _tree_hashes(root: Path):
+def _tree_hashes(root):
     paths = [p for p in sorted(root.rglob("*")) if p.is_file()]
     return dict(zip((p.relative_to(root).as_posix() for p in paths), hash_files_many(paths)))
-def _plain_dir_same_dev(src: Path, dst_parent: Path) -> bool:
+def _plain_dir_same_dev(src, dst_parent):
     def _chk():
         st = os.lstat(src)
         return (not src.is_symlink() and stat.S_ISDIR(st.st_mode)
                 and not (getattr(st, "st_file_attributes", 0) & 0x400) and st.st_dev == os.stat(dst_parent).st_dev)
     return _try(_chk, False, OSError)
-def _retry_replace(src: Path, dst: Path) -> bool:
+def _retry_replace(src, dst):
     for wait in (0.05, 0.1, 0.2, 0.4, 0):
         try: return os.replace(src, dst) is None
         except OSError:
@@ -278,7 +277,7 @@ def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=Non
             trusted = rel in oh and rel in nh and isinstance(rst, (list, tuple)) and list(rst) == [wst.st_size, wst.st_mtime_ns]
             same = (oh[rel] == nh[rel] and wst.st_size == path.stat().st_size) if trusted else filecmp.cmp(path, was, shallow=False)
             if same: os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
-def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, schema: str, fingerprint: str,
+def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, fingerprint,
                    extra=None, receipt_name=".modops-autogen.json", move=False):
     if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
     target = ctx.mo2 / "mods" / mod_name
@@ -330,8 +329,8 @@ def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, sch
         if moved:
             with contextlib.suppress(OSError): produced.mkdir(parents=True, exist_ok=True)
     return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
-def read_state(path: Path): return read_json_dict(path, encoding="utf-8")
-def write_state(path: Path, value): write_json(path, value, indent=1)
+def read_state(path): return read_json_dict(path, encoding="utf-8")
+def write_state(path, value): write_json(path, value, indent=1)
 def tile_colours(files, texconv, *, size=16, runner=run_hidden):
     """[(mean RGB, widest channel spread)] of DDS files in any format; xLODGen's own Texconv decodes and shrinks them."""
     with tempfile.TemporaryDirectory(prefix="modops-tiles-") as tmp:
@@ -344,8 +343,7 @@ def tile_colours(files, texconv, *, size=16, runner=run_hidden):
             planes = [raw[c::4] for c in range(3)]
             out.append((tuple(sum(p) / len(p) for p in planes), max(max(p) - min(p) for p in planes)))
     return out
-_CORE_TERRAIN_PFX = ("dlc", "sovngarde", "blackreach", "skuldafn", "apocrypha", "whiterun", "windhelm", "solitude", "riften", "markarth")
-def _is_core_terrain_world(world: str):
+def _is_core_terrain_world(world):
     w = world.casefold()
     return w == "tamriel" or w.startswith(_CORE_TERRAIN_PFX)
 def check_terrain(out, worlds, texconv, *, runner=run_hidden):

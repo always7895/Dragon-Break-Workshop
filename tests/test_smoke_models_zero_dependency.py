@@ -3,9 +3,9 @@ from __future__ import annotations
 import ast, http.server, inspect, json, os, pathlib, socket, tempfile, threading, time, unittest
 from types import SimpleNamespace
 from unittest import mock
+from fixture import TOOLS
 import fixture, modops, modops_audit, modops_autodebug as ad, modops_models as models, modops_systemone as systemone, modops_model_translate as trans, modops_translate as tr, modops_worldqa as wq
 import test_smoke_model_translate as _mt
-TOOLS = pathlib.Path(fixture.ROOT) / "tools"
 CLIS = ("claude-cli", "codex-cli", "omp", "agy", "pi", "harness:opencode", "harness:copilot-cli")
 def closed_ports(count):
     sockets = [socket.socket() for _ in range(count)]

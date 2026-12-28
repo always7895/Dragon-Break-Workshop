@@ -1,9 +1,8 @@
 """M5-B: OS/GPU/audio optimizer, CS 2.x presets, *_DESC.ini CHT, crash diagnosis, rule logs, save health, doctor."""
-import contextlib, io, json, struct, sys, time, unittest, zlib
+import contextlib, io, json, struct, sys, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT, modops
 import modops_audit, modops_hardware as hw, modops_loggates as lg, modops_sources as src, modops_stability as st, modops_translate as tr
 BAL = "381b4222-f694-41f0-9685-ff5bb260df2e"
@@ -454,4 +453,3 @@ class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
         cand = next(c for c in spec["slots"]["crash-logger"]["candidates"] if c["id"] == "crashlogger-59818")
         self.assertEqual((pref["url"], pref["sha256"], src.PREFERRED), (cand["url"], cand["sha256"], cand["preferred_source"]))
         self.assertNotIn("repo", cand)
-if __name__ == "__main__": unittest.main()

@@ -4,7 +4,6 @@ import contextlib, io, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, 
 from unittest import mock
 from fixture import CHILD_LIMIT, modops
 import modops_stability
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import modops_models as models
 FAKE = pathlib.Path(__file__).with_name("fixture_models.py")
 DEFAULT_CATALOG = [

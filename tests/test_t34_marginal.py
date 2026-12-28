@@ -1,10 +1,7 @@
 """T34: marginal (0.80-0.85) PASS verdicts are re-judged on the extra frame; closes poll natively."""
-import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import fixture  # noqa: F401  a quiet PC
 import modops_uiqa as uiqa  # noqa: E402
 from test_t20_qa import FakeNative, FakeSender  # noqa: E402

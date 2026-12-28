@@ -1,8 +1,8 @@
 """T38: EasyNPC completeness gate, rollback of crashing outputs and the UIA failure tree."""
-import json, sys, tempfile, unittest
+import json, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 from easynpc_fixture import facegeom, make_bsa, make_plugin  # noqa: E402
 from fixture import FakeClock, FakeEasyNpc, FakeMO2, ROOT, make_hooks, put  # noqa: E402
 import modops, modops_autodebug as autodebug, modops_autogen as ag, modops_easynpc_check as chk, modops_gui_run as gr, modops_stability as st  # noqa: E402

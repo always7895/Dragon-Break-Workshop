@@ -210,4 +210,3 @@ class Crashes(unittest.TestCase):
     def test_the_letter_case_in_the_modlist_does_not_matter(self):
         rows = [{"name": "Better Camera"}, {"name": "Camera Fix", "requires": ["better camera"]}]
         self.assertEqual({"Better Camera", "Camera fix"}, self.off("Better Camera", rows, ["Better Camera", "Camera fix"])[1])
-if __name__ == "__main__": unittest.main()

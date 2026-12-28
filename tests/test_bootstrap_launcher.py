@@ -1,8 +1,7 @@
 """Execute the real C# Python bootstrap with fake downloads and probes only."""
 import hashlib, io, json, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
-from fixture import CHILD_LIMIT
-ROOT = Path(__file__).resolve().parents[1]
+from fixture import CHILD_LIMIT, ROOT
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 HARNESS = (Path(__file__).parent / "fixtures" / "bootstrap_harness.cs").read_text(encoding="utf-8")
 

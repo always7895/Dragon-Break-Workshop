@@ -20,10 +20,8 @@ Covers all implicit toolkit invariants:
 import ast
 import itertools
 import json
-import os
 import random
 import struct
-import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -31,12 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-TESTS_DIR = Path(__file__).resolve().parent
-TOOLS = ROOT / "tools"
-for _p in (str(TESTS_DIR), str(TOOLS)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+from fixture import ROOT
 
 import fixture
 from _helpers import U32, bsa_file, group, plugin_bytes, record, sub
@@ -45,7 +38,6 @@ import modops_add as madd
 import modops_conflict_patch as cp
 import modops_conflict_rules as cr
 import modops_fastpath as fp
-import modops_finalscan as fscan
 import modops_lod as mlod
 import modops_mcm as mcm
 import modops_model_translate as mmt
@@ -61,37 +53,29 @@ import test_doc_enforcement as tde
 
 LIVE_4000_CATALOG = Path(r"E:\Modding\Skyrim\MO2\modops\modlist-catalog-4000.json")
 
-
 def _sub(tag, payload):
     return sub(tag.decode() if isinstance(tag, bytes) else tag, payload)
-
 
 def _rec(kind, fid, body, flags=0):
     return record(kind.decode() if isinstance(kind, bytes) else kind, fid, [body], flags=flags)
 
-
 def _grup(label, body, gtype=0):
     return group(label if isinstance(label, bytes) else U32(label), body, gtype)
-
 
 def _tes4(flags=0, masters=(), recs=b""):
     raw = bytearray(plugin_bytes([recs] if recs else [], masters))
     struct.pack_into("<I", raw, 8, flags)
     return bytes(raw)
 
-
 def _write_bsa_v105(path, files):
     Path(path).write_bytes(bsa_file(files))
-
 
 def _nif_with_tex(tex_path):
     raw = tex_path.encode("ascii")
     return b"Gamebryo File Format\nBSShaderTextureSet" + struct.pack("<II", 1, len(raw)) + raw
 
-
 def _stat(fid, modl):
     return _grup(b"STAT", _rec(b"STAT", fid, _sub(b"MODL", modl.encode("ascii") + b"\0")))
-
 
 def _lvli(fid, entries):
     subs = (
@@ -104,7 +88,6 @@ def _lvli(fid, entries):
     for lvl, form, cnt in entries:
         subs += _sub(b"LVLO", struct.pack("<H2xIH2x", lvl, form, cnt))
     return _grup(b"LVLI", _rec(b"LVLI", fid, subs))
-
 
 class FormalInvariantProofTests(unittest.TestCase):
     """Exhaustive small-model proofs and formal invariant verification."""
@@ -823,7 +806,3 @@ class FormalInvariantProofTests(unittest.TestCase):
             with mock.patch.object(mtr, "_fill_one", side_effect=spy_fill), mock.patch.object(mtr, "hash_file", side_effect=alt_hash):
                 mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out3/ModOps - CHT Fill.esp")
             self.assertEqual(["Late.esp"], calls)
-
-
-if __name__ == "__main__":
-    unittest.main()

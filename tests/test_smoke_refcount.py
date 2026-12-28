@@ -2,9 +2,8 @@
 import struct, tempfile, unittest
 from pathlib import Path
 
-from fixture import modops  # noqa: F401
-import modops_refcount as rc
 from test_smoke_compact import group, plugin, record, sr
+import modops_refcount as rc
 
 refs = lambda kind, start, n: b"".join(record(kind, start + i, sr(b"NAME", struct.pack("<I", 1))) for i in range(n))
 build = lambda records, *, esm=False: plugin(group(0x31, records), esm=esm)

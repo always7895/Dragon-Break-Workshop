@@ -1,11 +1,10 @@
-import inspect, os, time, unittest
+import os, time, unittest
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_shared
 
 OLD_NS = (time.time_ns() - 3600 * 10**9)
-
 
 class GeneratorScopeTests(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -63,7 +62,6 @@ class GeneratorScopeTests(FakeMO2, unittest.TestCase):
         self.assertNotEqual(OLD_NS, (self.out / "textures" / "b.dds").stat().st_mtime_ns)
         self.assertFalse(self.out.with_name(self.out.name + ".modops-prev").exists())
 
-
 class HashMemoTests(FakeMO2, unittest.TestCase):
     def test_s6_memo_invalidates_on_size_and_mtime(self):
         path = self.base / "f.bin"
@@ -83,7 +81,6 @@ class HashMemoTests(FakeMO2, unittest.TestCase):
         path.write_bytes(b"ddddd")
         self.assertEqual(modops_shared.sha256_bytes(b"ddddd"), modops_shared.hash_file(path))
 
-
 class SettingsAndNamesTests(FakeMO2, unittest.TestCase):
     def test_c12_corrupt_local_settings_is_modops_error(self):
         path = self.base / "local-settings.json"
@@ -98,7 +95,6 @@ class SettingsAndNamesTests(FakeMO2, unittest.TestCase):
         for bad in ("Data/CONIN$", "Data/CON .txt", "COM²/a.esp"):
             with self.subTest(bad=bad), self.assertRaises(modops.ModopsError): modops.archive_member(bad)
         for ok in ("Console.7z", "CONFIG", "COM10", "Connie"): self.assertEqual(ok, modops.simple_name(ok))
-
 
 class InvariantTests(FakeMO2, unittest.TestCase):
     def test_inv2_truncated_root_dll_is_repaired_atomically(self):
@@ -118,10 +114,7 @@ class InvariantTests(FakeMO2, unittest.TestCase):
              mock.patch.object(modops, "nexus_hash_batch", return_value={}), self.assertRaisesRegex(modops.ModopsError, "manually clicked"):
             modops.resolve_nexus(self.ctx, [row], wait_seconds=0)
 
-
-
 MCMU_INI = "; MCM Unlocked - Mod Settings\r\n\r\n[General]\r\n# Levels of verbosity:\r\niVerboseMode = 1\r\n\r\n# If enabled, the mod will overwrite invalid script files.\r\nbOverwriteInvalidScripts = 1\r\n\r\n[Input]\r\niResetKey = 19\r\n\r\n[Language]\r\nRenameMenu_English = Rename: %s\r\nRenameMenu_Chinese = 重命名：%s\r\n"
-
 
 class McmUnlockedScriptOverwriteTests(FakeMO2, unittest.TestCase):
     """Run 19: MCM Unlocked replaced the CHT ski_configmanager.pex in the CHT Fill mod; tune turns that off and CE-L8 flags it."""
@@ -180,6 +173,3 @@ class McmUnlockedScriptOverwriteTests(FakeMO2, unittest.TestCase):
         ini = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "MCM-Unlocked.ini"
         self.assertRegex(ini.read_text(encoding="utf-8"), r"bOverwriteInvalidScripts\s*=\s*0")
         self.assertEqual([], [r["id"] for r in vfs.live_counterexamples(self.ctx)])
-
-if __name__ == "__main__":
-    unittest.main()

@@ -98,7 +98,6 @@ def _promotion_proof(base, translation):
                     if any(ord(c) < 32 and c not in "\t\r\n" for c in val[:-1].decode("utf-8")): return "ambiguous inline text control characters"
         return None
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"binary safety proof failed: {type(exc).__name__}: {exc}"
-CATEGORIES = ("Core", "1 Fixes, engine and SKSE frameworks", "2 UI, HUD, QoL", "3 Textures: landscape, architecture, clutter", "4 Lighting, weather, water, sky", "5 Flora, trees, grass", "6 NPC and creature appearance, AI, behaviour", "7 Animation, combat, movement (OAR/BFCO-compatible)", "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "9 Quests, new lands, dungeons, followers", "10 Audio, music, immersion", "11 Armour, weapons, items (distributed by SPID/KID)", "Translation", "Generated", "Patches")
 _COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in read_json(Path(__file__).resolve().parents[1] / "config" / "sort-categories.json"))
 _CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), re.sub(r"^\d+\s+", "", cat).casefold())}
 def entry_category(entry):
@@ -302,7 +301,6 @@ def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.js
         try: _UPGRADE_CHAINS = tuple((re.compile(c["legacy"], re.I), re.compile(c["successor"], re.I)) for c in read_json(Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json").get("upgrade_chains", ()))
         except (OSError, ValueError, KeyError, TypeError, re.error): _UPGRADE_CHAINS = ()
     return _UPGRADE_CHAINS
-_DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}
 _VER = r"(?:v\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*)"
 def _dup_stem(s):  # keeps pbr/parallax/part: an addon never collapses onto its base
     s = re.sub(rf"(?:\s+{_VER})?$", "", s, flags=re.I)
@@ -447,7 +445,6 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 # Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
-SOURCES, EXTS = "ModOps - CHT Sources", (".esp", ".esm", ".esl")
 def _bare(vmad):  # script properties without their texts
     from modops_translate import _vmad_spans
     out, last = [], 0

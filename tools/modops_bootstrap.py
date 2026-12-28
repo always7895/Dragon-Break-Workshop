@@ -34,8 +34,6 @@ def offline_reason(exc):
     if names & {"URLError", "HTTPException", "ConnectionError", "TimeoutError", "SSLError"}: return say("first_run", "offline")
     return say("first_run", "scanner") if "PermissionError" in names else None
 class VdfError(ValueError): pass
-_TOKEN = re.compile(r'\s+|//[^\n]*|([{}])|"((?:\\.|[^"\\])*)"|\[\$[^\s{}"]*|([^\s{}"]+)', re.S)  # shortcut: platform conditionals ([$WIN32]) dropped
-_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
 def _tokens(text):
     pos = 0
     while pos < len(text):

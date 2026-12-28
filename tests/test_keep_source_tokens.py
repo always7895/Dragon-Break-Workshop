@@ -2,7 +2,7 @@
 import json, unittest
 from pathlib import Path
 from types import SimpleNamespace
-from fixture import modops  # noqa: F401
+import fixture
 import modops_translate as tr
 
 BOOK_ELLIPSIS = "[pagebreak]<font face='$HandwrittenFont'>\r\n...\r\n</font>"

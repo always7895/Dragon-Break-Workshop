@@ -1,11 +1,8 @@
 """M6-C: stale crash logs, benign E4+ notices, save plugin limits, doctor play verdict."""
 import json
 import os
-import sys
 import unittest
-from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2
 import modops_audit
 import modops_loggates as lg
@@ -47,5 +44,3 @@ class CrashStaleness(FakeMO2, unittest.TestCase):
         rep = modops_audit._latest_crash(self.ctx)
         self.assertEqual(("DIAGNOSED", True, "skyrimse.exe"), (rep["status"], rep["stale"], rep["module"].lower()))
         self.assertEqual(2_000_000, modops_audit._last_clean_run(self.ctx))
-
-if __name__ == "__main__": unittest.main()

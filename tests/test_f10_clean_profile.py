@@ -8,9 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import fixture  # noqa: F401  a quiet PC
-from fixture import CHILD_LIMIT
-
-REPO = Path(__file__).resolve().parents[1]
+from fixture import CHILD_LIMIT, ROOT as REPO
 
 def listing(folder):
     """Names directly under folder; None when it does not exist. No times: the owner's launcher rewrites its own files there meanwhile."""

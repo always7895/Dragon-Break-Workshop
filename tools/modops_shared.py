@@ -1,5 +1,4 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
-from __future__ import annotations
 import copy, ctypes, functools, hashlib, hmac, ipaddress, json, marshal, math, os, re
 import secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
@@ -41,11 +40,11 @@ def inherited_temp_dir(parent, prefix):
             message = f"could not clean inherited staging directory {stage}: {exc}"
             if original is not None and hasattr(original, "add_note"): original.add_note(message)
             print(f"[temp] warning: {message}", file=sys.stderr)
-def sha256_bytes(data: bytes) -> str: return hashlib.sha256(data).hexdigest()
-def sha256_json(obj) -> str: return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+def sha256_bytes(data): return hashlib.sha256(data).hexdigest()
+def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
 _SHARED_POOL, _IN_PMAP = ThreadPoolExecutor(12), threading.local()
-def is_link(path) -> bool: return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
+def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
 def pmap(fn, items, threshold=16):
     items = list(items)
     if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]
@@ -70,7 +69,7 @@ def scan_tree(root, *, skip_dirs=(), recurse=True, lower=True):
                         if pfx or nm.casefold() not in skip_dirs: stack.append((f"{pfx}{nm}/", e.path))
                     elif e.is_file(follow_symlinks=False): yield f"{pfx}{nm}", e
         except OSError: continue
-def hash_cache(path: Path, *, save: bool = False) -> None:
+def hash_cache(path, *, save = False):
     global _HASH_DIRTY
     try:
         if save:
@@ -86,7 +85,7 @@ def hash_cache(path: Path, *, save: bool = False) -> None:
             if isinstance(raw := marshal.loads(Path(path).read_bytes()), dict):
                 with _HASH_LOCK: _HASH_MEMO.update(raw)
     except (OSError, ValueError, TypeError, EOFError): pass
-def _hash_algs(path: Path, algs: tuple[str, ...]) -> tuple[str, ...]:
+def _hash_algs(path, algs):
     global _HASH_DIRTY
     try:
         st = os.stat(path)
@@ -111,12 +110,12 @@ def _hash_algs(path: Path, algs: tuple[str, ...]) -> tuple[str, ...]:
                 for k, d in zip(keys, digs): _HASH_MEMO[k] = d
                 _HASH_DIRTY = True
     return digs
-def hash_file(path: Path, algorithm: str = "sha256") -> str: return _hash_algs(path, (algorithm,))[0]
-def md5_and_sha256(path: Path) -> tuple[str, str]: return _hash_algs(path, ("md5", "sha256"))
-def hash_files_many(paths, algorithm: str = "sha256", *, exists_only: bool = False, fn=None):
+def hash_file(path, algorithm = "sha256"): return _hash_algs(path, (algorithm,))[0]
+def md5_and_sha256(path): return _hash_algs(path, ("md5", "sha256"))
+def hash_files_many(paths, algorithm = "sha256", *, exists_only = False, fn=None):
     one = fn or ((lambda p: hash_file(p, algorithm) if Path(p).is_file() else None) if exists_only else (lambda p: hash_file(p, algorithm)))
     return pmap(one, paths)
-def folder_digest(folder: Path, hash_suffixes=None) -> str:
+def folder_digest(folder, hash_suffixes=None):
     if not Path(folder).is_dir(): return sha256_bytes(b"[]")
     rows, to_hash = [], []
     for rel, e in scan_tree(folder, lower=False):
@@ -128,7 +127,7 @@ def folder_digest(folder: Path, hash_suffixes=None) -> str:
     for (idx, _), dig in zip(to_hash, hash_files_many(p for _, p in to_hash)) if to_hash else (): rows[idx][1] = dig
     rows.sort(key=lambda r: tuple(p.casefold() for p in r[0].split("/")))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
-def generator_modlist_sha256(path: Path, output_mod: str):
+def generator_modlist_sha256(path, output_mod):
     if not (path := Path(path)).is_file(): return None
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
     wanted = output_mod.casefold()
@@ -136,13 +135,13 @@ def generator_modlist_sha256(path: Path, output_mod: str):
     return sha256_bytes("".join(ln for ln in lines if not (ln[:1] in ("+", "-") and ln[1:].strip().casefold() == wanted)).encode("utf-8"))
 def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def _err(exc): return f"{type(exc).__name__}: {exc}"
-def read_json(path: Path, *, encoding="utf-8-sig"):
+def read_json(path, *, encoding="utf-8-sig"):
     with Path(path).open(encoding=encoding) as handle: return json.load(handle)
-def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
+def read_json_or(path, default=None, *, encoding="utf-8-sig"):
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
-def as_dict(val) -> dict: return val if isinstance(val, dict) else {}
-def read_json_dict(path: Path, *, encoding="utf-8-sig") -> dict: return as_dict(read_json_or(Path(path), {}, encoding=encoding))
+def as_dict(val): return val if isinstance(val, dict) else {}
+def read_json_dict(path, *, encoding="utf-8-sig"): return as_dict(read_json_or(Path(path), {}, encoding=encoding))
 def try_or(fn, default=None, exc=Exception, *, on_err=None):
     try: return fn()
     except exc as err: return on_err(err) if on_err is not None else default
@@ -153,7 +152,7 @@ def file_mtime(path):
 def _qa_tables(): return read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")
 def qa_table(section): return copy.deepcopy(_qa_tables()[section])
 def load_consts(ns, section):
-    t = qa_table(section)
+    t = qa_table(section) if isinstance(section, str) else copy.deepcopy(section)
     ns.update(t.get("consts") or ())
     for k, fn in (("tuples", tuple), ("frozensets", frozenset), ("sets", set)): ns.update({n: fn(v) for n, v in (t.get(k) or {}).items()})
     ns.update({n: re.compile(v) for n, v in (t.get("rx") or {}).items()})
@@ -171,7 +170,7 @@ def _replace(temp, path):
         except PermissionError:
             if not wait: raise
             time.sleep(wait)
-def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None) -> None:
+def atomic_replace_bytes(path, data, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None):
     path = Path(path)
     if make_parents: path.parent.mkdir(parents=True, exist_ok=True)
     if durable:
@@ -192,11 +191,11 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         temp.write_bytes(data)
         _replace(temp, path)
     finally: temp.unlink(missing_ok=True)
-def write_json(path: Path, obj, *, indent=2, sort_keys=True, durable=False) -> None:
+def write_json(path, obj, *, indent=2, sort_keys=True, durable=False):
     atomic_replace_bytes(path, (json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n").encode("utf-8"), make_parents=True, durable=durable)
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
-def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
+def terminate_tree(pid, *, runner=None, text=False, timeout=None):
     opts = {"capture_output": True, "check": False, "creationflags": _NO_WINDOW}
     if text: opts["text"] = True
     if timeout is not None: opts["timeout"] = timeout
@@ -208,7 +207,7 @@ def game_launch_env(base_env=None):
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
 ANSI = "mbcs" if os.name == "nt" else "utf-8"
-def profile_text(path) -> str:
+def profile_text(path):
     raw = Path(path).read_bytes()
     if b"\x00" in raw: raise UnicodeDecodeError("utf-8", raw, raw.index(0), raw.index(0) + 1, "null byte in profile text")
     try: return raw.decode("utf-8-sig")
@@ -216,22 +215,22 @@ def profile_text(path) -> str:
         text = raw.decode(ANSI)
         if any(0x80 <= ord(ch) <= 0x9F for ch in text): raise UnicodeDecodeError(ANSI, raw, 0, min(1, len(raw)), "control byte in profile text")
         return text
-def write_profile_text(path, text: str) -> None:
+def write_profile_text(path, text):
     try: data = text.encode(ANSI if Path(path).name.casefold() == "plugins.txt" else "utf-8")
     except UnicodeEncodeError: data = text.encode("utf-8")
     atomic_replace_bytes(path, data, make_parents=True, durable=True)
-def flush_tree(folder) -> None:
+def flush_tree(folder):
     def flush(path):
         if not os.access(path, os.W_OK): os.chmod(path, 0o666)
         with open(path, "rb+") as handle: os.fsync(handle.fileno())
     pmap(flush, (e.path for _, e in scan_tree(folder, lower=False)), 1)
-def _profile_lines(profile_dir, filename: str, prefixes: tuple[str, ...]) -> list[str]:
+def _profile_lines(profile_dir, filename, prefixes):
     path = Path(profile_dir) / filename
     return [line for line in profile_text(path).splitlines() if line.startswith(prefixes)] if path.is_file() else []
-def read_modlist_lines(profile_dir) -> list[str]: return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
-def enabled_mods(profile_dir) -> list[str]: return [ln[1:] for ln in read_modlist_lines(profile_dir) if ln.startswith("+")]
-def active_plugins_list(profile_dir) -> list[str]: return [ln[1:].strip() for ln in _profile_lines(profile_dir, "plugins.txt", ("*",))]
-def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
+def read_modlist_lines(profile_dir): return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
+def enabled_mods(profile_dir): return [ln[1:] for ln in read_modlist_lines(profile_dir) if ln.startswith("+")]
+def active_plugins_list(profile_dir): return [ln[1:].strip() for ln in _profile_lines(profile_dir, "plugins.txt", ("*",))]
+def enable_plugin_lines(profile_dir, names, drop=()):
     key, gone, fresh, want = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, [], {}
     for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
@@ -247,17 +246,17 @@ def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
 def _checked_win32(value):
     if not value: raise ctypes.WinError(ctypes.get_last_error())
     return value
-def _req(cond, msg: str) -> None:
+def _req(cond, msg):
     if not cond: raise DesktopLeaseError(msg)
 _DW, _HD, _BL, _VP, _BY, _PT = wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL, ctypes.c_void_p, ctypes.byref, ctypes.POINTER
 _PDW, _PFT = _PT(_DW), _PT(wintypes.FILETIME)
 def _dll(name): return ctypes.WinDLL(name, use_last_error=True)
-def _wapi(dll, name: str, restype, *argtypes):
+def _wapi(dll, name, restype, *argtypes):
     fn = getattr(_dll(dll) if isinstance(dll, str) else dll, name)
     fn.argtypes, fn.restype = argtypes, restype
     return fn
 wapi, checked_win32 = _wapi, _checked_win32
-def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
+def _lease_process_info(pid):
     k, a = _dll("kernel32"), _dll("advapi32")
     open_proc, close_h = _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW), _wapi(k, "CloseHandle", _BL, _HD)
     wait_s = _wapi(k, "WaitForSingleObject", _DW, _HD, _DW)
@@ -289,7 +288,7 @@ def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
             return sid.value, start_ft, f"{domain.value}\\{name.value}", state == 0x102
         finally: close_h(token)
     finally: close_h(handle)
-def _lease_listener_pid(port: int) -> int:
+def _lease_listener_pid(port):
     table, n = _wapi("iphlpapi", "GetExtendedTcpTable", _DW, _VP, _PDW, _BL, wintypes.ULONG, _DW, wintypes.ULONG), _DW()
     if table(None, _BY(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
     for _ in range(3):
@@ -304,7 +303,7 @@ def _lease_listener_pid(port: int) -> int:
         _req(len(matches) == 1, "Lease endpoint does not have a unique loopback listener")
         return matches[0]
     raise DesktopLeaseError("TCP listener table did not stabilize")
-def _lease_challenge(state: dict) -> None:
+def _lease_challenge(state):
     nonce = secrets.token_hex(32)
     encoded = json.dumps([nonce, {k: v for k, v in state.items() if k != "key"}], sort_keys=True, separators=(",", ":")).encode("ascii")
     expected = hmac.new(bytes.fromhex(state["key"]), encoded, hashlib.sha256).hexdigest().encode("ascii")
@@ -318,14 +317,14 @@ def _lease_challenge(state: dict) -> None:
             if not (part := sock.recv(64 - len(reply))): raise DesktopLeaseError("Lease socket disconnected")
             reply.extend(part)
     _req(hmac.compare_digest(bytes(reply), expected), "Invalid live lease challenge response")
-def _no_reparse_file(path: Path) -> Path:
+def _no_reparse_file(path):
     abs_path = Path(os.path.abspath(path))
     for node in (abs_path, *abs_path.parents):
         info = node.lstat()
         _req(not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400), f"Reparse path rejected: {node}")
     _req(stat.S_ISREG(abs_path.lstat().st_mode), f"Expected regular file: {abs_path}")
     return abs_path
-def _validate_lease_state(state: object, now: float) -> dict:
+def _validate_lease_state(state, now):
     _req(type(state) is dict and state.keys() in (_LEASE_FIELDS, _LEASE_FIELDS | {"input_desktop"}), "Malformed lease state")
     if "input_desktop" in state:
         _req(type(state["input_desktop"]) is str and _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"]), "Invalid isolated desktop name")
@@ -338,7 +337,7 @@ def _validate_lease_state(state: object, now: float) -> dict:
     _req(all(type(n) in (int, float) and math.isfinite(n) for n in (issued, expires, ttl))
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
-def _desktop_fence_path(session_id: int) -> Path:
+def _desktop_fence_path(session_id):
     k = _dll("kernel32")
     get_p, close_h = _wapi(k, "GetCurrentProcess", _HD), _wapi(k, "CloseHandle", _BL, _HD)
     open_tok = _wapi("advapi32", "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
@@ -348,7 +347,7 @@ def _desktop_fence_path(session_id: int) -> Path:
     try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
     return Path(folder.value) / "DragonBreak" / "desktop-leases" / f".desktop-lease-session-{session_id}.json"
-def _lease_desktop_names() -> tuple[str, str, str]:
+def _lease_desktop_names():
     u = _dll("user32")
     tid = _wapi("kernel32", "GetCurrentThreadId", _DW)
     station, t_desk = _wapi(u, "GetProcessWindowStation", _HD), _wapi(u, "GetThreadDesktop", _HD, _DW)
@@ -361,7 +360,7 @@ def _lease_desktop_names() -> tuple[str, str, str]:
     active = _checked_win32(open_in(0, False, 0x0001))
     try: return name(station()), name(t_desk(tid())), name(active)
     finally: _checked_win32(close_d(active))
-def _lease_session_active(session_id: int) -> bool:
+def _lease_session_active(session_id):
     w = _dll("wtsapi32")
     query = _wapi(w, "WTSQuerySessionInformationW", _BL, _HD, _DW, ctypes.c_int, _PT(_VP), _PDW)
     free = _wapi(w, "WTSFreeMemory", None, _VP)
@@ -371,7 +370,7 @@ def _lease_session_active(session_id: int) -> bool:
         _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
         return ctypes.cast(data, _PT(ctypes.c_int)).contents.value == 0
     finally: free(data)
-def require_desktop_lease(context: str = "") -> dict | None:
+def require_desktop_lease(context = ""):
     if not any(k in os.environ for k in _LEASE_ENV_KEYS): return None
     env = {k: os.environ.get(k, "").strip() for k in _LEASE_ENV_KEYS}
     _req(all(env.values()), f"DESKTOP_LEASE_LOST:{context}: incomplete DBW_LEASE_* environment")
@@ -407,32 +406,32 @@ def require_desktop_lease(context: str = "") -> dict | None:
             _req(_lease_session_active(recv_sid), "Isolated Windows session is disconnected")
         return dict(state)
     except Exception as exc: raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
-def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
+def direct_backup_manifests(backup_dir):
     if not backup_dir.is_dir(): return {}
     return {
         e.name: hash_file(e / "manifest.json") if (e / "manifest.json").is_file() else ""
         for e in sorted(backup_dir.iterdir(), key=lambda p: p.name)
         if e.is_dir() and e.name.startswith(("snapshot-", "saves-"))
     }
-def backup_directory_identity(backup: Path) -> dict:
+def backup_directory_identity(backup):
     info = backup.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400:
         raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
-def backup_completion_identity(backup: Path) -> dict:
+def backup_completion_identity(backup):
     before, digest = backup_directory_identity(backup), hash_file(_no_reparse_file(backup / "manifest.json"))
     if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
-def pre_prune_barrier_script() -> bytes | None:
+def pre_prune_barrier_script():
     if not any(k in os.environ for k in _PRUNE_BARRIER_KEYS): return None
     required, path, digest = (os.environ.get(k, "").strip() for k in _PRUNE_BARRIER_KEYS)
     if required != "1" or not path or not _HEX64_RE.fullmatch(digest.lower()): raise RuntimeError("Incomplete or invalid DBW_PRUNE_BARRIER_* environment")
     script = _no_reparse_file(Path(path)).read_bytes()
     if sha256_bytes(script) != digest.lower(): raise RuntimeError("Pre-prune barrier script SHA-256 mismatch")
     return script
-def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_archive_names, archives: bool, direct_backups: dict[str, str], victims: dict[str, list[str]]) -> dict:
+def run_pre_prune_barrier(ctx, *, script_bytes, keep_mod_names, keep_archive_names, archives, direct_backups, victims):
     require_desktop_lease("prune_pre_barrier")
-    def write_sync(p: Path, raw: bytes) -> None:
+    def write_sync(p, raw):
         with p.open("xb") as out:
             out.write(raw)
             out.flush()

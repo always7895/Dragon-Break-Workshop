@@ -1,8 +1,7 @@
 """Grass FasterNGIO stall watchdog: a hung run is stopped and resumed into the same --out."""
-import contextlib, subprocess, sys, tempfile, unittest
+import contextlib, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: F401,E402
 import modops_stability as st  # noqa: E402
 class StallProc:
@@ -36,4 +35,3 @@ class GrassStallTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired): self.run_it([True, False], timeout=0)
     def test_gives_up_after_restarts(self):
         with self.assertRaises(st._GrassStall): self.run_it([True] * 6)
-if __name__ == "__main__": unittest.main()

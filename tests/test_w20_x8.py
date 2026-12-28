@@ -96,5 +96,3 @@ class RepositoryWiring(unittest.TestCase):
         self.assertRegex(src, r"static bool closed = false;\s+if \(closed\) return;")
         self.assertIn("PrepareSurvival(); CloseImeOnce();", src)
         self.assertIn(b"FIRST_RUN_IME_", (ROOT / "tools/first_run/dist/ModOpsFirstRun.dll").read_bytes())
-
-if __name__ == "__main__": unittest.main()

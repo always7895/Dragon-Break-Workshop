@@ -1,9 +1,10 @@
 """System One: local CPU decision models answer the questions code cannot settle (config/decisions.json)."""
-from __future__ import annotations
 import atexit, contextlib, functools, json, os, re, subprocess, threading, time
 from pathlib import Path
 import modops_models as mm
 from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, try_or, write_json
+from modops_shared import load_consts
+load_consts(globals(), "systemone_c")
 DECISIONS, IDLE_S, CACHE_ROWS = mm.ROOT / "config" / "decisions.json", 600, 5000
 _START_FAILED, _OFF, _TIMERS, _SPENT, _LOCK = set(), set(), {}, [0.0], threading.RLock()
 _listing = functools.lru_cache(1)(lambda: mm.detect())  # one look at the harnesses per run
@@ -19,8 +20,6 @@ def _memo(key, make):  # the same question about the same content is asked once,
             rows = [*(read_json_or(path, {}) or {}).items(), (key, value)][-CACHE_ROWS:]
             with contextlib.suppress(OSError): write_json(path, dict(rows), sort_keys=False)  # oldest first
         return value
-_S1_EXE_RX = re.compile(r"(?i)(?:nemotron|piccolo|systemone|decider)")
-_S1_CMD_RX = re.compile(r"(?i)(?:nemotron|piccolo|systemone|decider|lemondecider|(?:-ngl|--n-gpu-layers)(?:\s+|=)0\b)")
 _REAL_RUN_HIDDEN = run_hidden
 def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
     raw = [
@@ -41,11 +40,11 @@ def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
         seen_ids.add(nid)
         if ep[1]: seen_ep.add(ep)
     return nodes
-def _is_local(url: str) -> bool: return try_or(lambda: bool(mm.local_url(url)), False, (ValueError, OSError))
-def _model_is_vision(model_id: str) -> bool:
+def _is_local(url): return try_or(lambda: bool(mm.local_url(url)), False, (ValueError, OSError))
+def _model_is_vision(model_id):
     leaf = Path(str(model_id or "").strip().replace("\\", "/")).name
     return bool(leaf and mm._VISION_MODEL_RX.search(leaf) and not mm._TEXT_ONLY_MODEL_RX.search(leaf))
-def _vision_from_health(base: str, h, get) -> bool:
+def _vision_from_health(base, h, get):
     if not isinstance(h, dict): return False
     if h.get("ocr") or h.get("vision"): return True
     if h.get("vision") is False: return False
@@ -54,14 +53,14 @@ def _vision_from_health(base: str, h, get) -> bool:
     mres = try_or(lambda: get(base + "/v1/models"), {}, Exception)
     rows = (mres.get("data") or mres.get("models") or ()) if isinstance(mres, dict) else ()
     return any(_model_is_vision((r.get("id") or r.get("model") or r.get("name")) if isinstance(r, dict) else r) for r in rows)
-def _probe_vision(url: str, *, http_get=None, cache=None) -> bool:
+def _probe_vision(url, *, http_get=None, cache=None):
     base = url.rstrip("/")
     if cache is not None and base in cache: return cache[base]
     get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
     vis = _vision_from_health(base, try_or(lambda: get(base + "/health"), {}, Exception), get)
     if cache is not None: cache[base] = vis
     return vis
-def _open_url(url: str) -> bool:
+def _open_url(url):
     sp, port = mm.urlsplit(url), mm._port(url)
     if not sp.hostname or port is None: return False
     return mm._port_open(port) if sp.hostname == "127.0.0.1" else mm._port_open(port, host=sp.hostname)
@@ -120,12 +119,12 @@ def ask(topic, state, *, image=None, choices=None, question=None):
         if not got or got[1] < row["threshold"]: return None
         out = {"choice": got[0], "confidence": got[1], "agree": len(said) == 1, "by": got[2]}
     return {**out, "choice": names.get(out["choice"], out["choice"])}
-def _port_pid(port: int) -> int | None:
+def _port_pid(port):
     listing = run_hidden(["netstat", "-ano"]).stdout or ""
     m = re.search(rf"(?m)^\s*TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):{int(port)}\s+\S+\s+LISTENING\s+(\d+)\b", listing)
     pid = int(m[1]) if m else None
     return pid if pid and pid > 4 else None
-def _is_s1_pid(pid: int) -> bool:
+def _is_s1_pid(pid):
     if os.name != "nt": return True
     try:
         from modops_stability import _toolhelp_processes
@@ -325,7 +324,6 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
                     ans["action"] = {**_fuse(a, arb["answers"]["action"]), "arbiter_model": arb["model"]}
             return ans
     return Client()
-MARKED, NOTHING = re.compile(r"(?i)⭐|★|\bdefault\b|\brecommended\b"), re.compile(r"(?i)\s*(none|no|nothing|without|not installed)\b")
 _ISA_PAT = (("avx512", re.compile(r"(?i)\bavx[\s_-]*512\b")), ("avx2", re.compile(r"(?i)\bavx[\s_-]*2\b")), ("avx", re.compile(r"(?i)(?<!no[\s_-])\bavx\b(?!\s*(?:2|512))")), ("none", re.compile(r"(?i)\bno[\s_-]*avx\b")))
 def _by_isa(names, cpu_isa=None):
     left = [n for n in names if not re.search(r"\bVR\b", n)] or names

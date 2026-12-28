@@ -1,5 +1,5 @@
 """E8b: the compatibility patch flow inside go."""
-import inspect, json, unittest
+import json, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_add as addon, modops_bashtags as bt, modops_compat_patches as cpp

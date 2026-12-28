@@ -1,8 +1,8 @@
 """T41: previous LOD outputs hidden from the VFS while generating; tool dialogs never answered."""
-import contextlib, io, re, struct, subprocess, sys, tempfile, unittest
+import contextlib, io, re, struct, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 import test_t35_no_manual as _t35  # noqa: E402
 import modops_autogen as ag  # noqa: E402
 import modops_gui_run as gr  # noqa: E402

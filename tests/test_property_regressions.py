@@ -7,7 +7,6 @@ import json
 import os
 import random
 import struct
-import sys
 import tempfile
 import threading
 import unittest
@@ -15,13 +14,6 @@ import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-
-ROOT = Path(__file__).resolve().parents[1]
-TESTS_DIR = Path(__file__).resolve().parent
-TOOLS = ROOT / "tools"
-for _p in (str(TESTS_DIR), str(TOOLS)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import fixture
 from _helpers import U32, bsa_file, group, plugin_bytes, record, sub
@@ -49,7 +41,6 @@ import modops_translate as mtr
 import modops_vfs_engine as vfs
 import modops_worldqa as mwq
 
-
 def _shrink_list(items):
     """Yield smaller sublists by dropping single elements or halves."""
     n = len(items)
@@ -61,7 +52,6 @@ def _shrink_list(items):
     for i in range(n):
         yield items[:i] + items[i + 1 :]
 
-
 def _shrink_int(val):
     """Yield smaller integers moving toward zero."""
     if val == 0:
@@ -70,7 +60,6 @@ def _shrink_int(val):
     if abs(val) > 1:
         yield val // 2
         yield val - (1 if val > 0 else -1)
-
 
 def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
     """Run deterministic property trials; shrink any failing case before failing."""
@@ -99,28 +88,22 @@ def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
             f"[{name}] seed={seed} trial={trial} failed: {best_detail} | minimal={best!r}"
         )
 
-
 def _sub(tag, payload):
     return sub(tag.decode() if isinstance(tag, bytes) else tag, payload)
-
 
 def _rec(kind, fid, body, flags=0):
     return record(kind.decode() if isinstance(kind, bytes) else kind, fid, [body], flags=flags)
 
-
 def _grup(label, body, gtype=0):
     return group(label if isinstance(label, bytes) else U32(label), body, gtype)
-
 
 def _tes4(flags=0, masters=(), recs=b""):
     raw = bytearray(plugin_bytes([recs] if recs else [], masters))
     struct.pack_into("<I", raw, 8, flags)
     return bytes(raw)
 
-
 def _write_bsa_v105(path, files):
     Path(path).write_bytes(bsa_file(files))
-
 
 class PropertyRegressionTests(unittest.TestCase):
     """Randomized & shrunk regression tests for W13..W35 bug classes."""
@@ -1500,7 +1483,3 @@ class PropertyRegressionTests(unittest.TestCase):
             (prof / "plugins.txt").write_text("*Land2.esp\n*Land1.esp\n", encoding="utf-8")
             dl2 = mrules.digest(mrules.inputs(ctx, "xlodgen"))
             self.assertNotEqual(dl1, dl2)
-
-
-if __name__ == "__main__":
-    unittest.main()

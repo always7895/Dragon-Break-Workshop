@@ -6,10 +6,6 @@ from pathlib import Path
 import random, shlex, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
 
-_TESTS_DIR = Path(__file__).resolve().parent
-if str(_TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_TESTS_DIR))
-
 from fixture import CHILD_LIMIT, FakeMO2, ROOT, modops
 import modops_combat_qa as combat_qa
 import modops_mcm as mcm

@@ -2,9 +2,8 @@
 from copy import copy
 import json, os, pathlib, subprocess, sys, tempfile, time, unittest
 from unittest import mock
-from fixture import CHILD_LIMIT, FakeMO2, modops
+from fixture import CHILD_LIMIT, FakeMO2, modops, ROOT as REPO
 
-REPO = pathlib.Path(__file__).resolve().parents[1]
 CSC = pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 BUILD = REPO / "tools" / "launcher" / "build.ps1"
 

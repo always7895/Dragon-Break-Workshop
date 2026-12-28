@@ -1,10 +1,8 @@
 """M2 classic MCM globals, ESPFE, owned-mod swap and McmRecorder config watch."""
-import json, os, struct, sys, tempfile, unittest, zlib
+import json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops
 import modops_classic_mcm as mcm
@@ -142,7 +140,6 @@ class PapyrusPatchTests(Fixture):
     def snapshot(self, mod):
         return {str(p.relative_to(mod)): p.read_bytes() for p in mod.rglob("*") if p.is_file()}
 
-
     def flaky_replace(self):
         real = os.replace
         def flaky(a, b):
@@ -150,7 +147,6 @@ class PapyrusPatchTests(Fixture):
                 raise OSError("disk full")
             return real(a, b)
         return mock.patch.object(mcm.os, "replace", flaky)
-
 
     def test_crashed_swap_backup_is_never_deleted(self):
         mod = self.seed_existing()

@@ -1,10 +1,10 @@
 """F5: LOD tool switches, log and exit-code gates, LOD plugin placement, order drift and go tail."""
-import contextlib, inspect, json, struct, sys, tempfile, unittest
+import contextlib, inspect, json, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 import test_t35_no_manual as _t35  # noqa: E402
 from fixture import FakeMO2, modops  # noqa: E402
 import modops_autogen as ag, modops_compat, modops_gui_run as gr, modops_lod as lod, modops_mcm, modops_refcount as rc, modops_stability as stability  # noqa: E402

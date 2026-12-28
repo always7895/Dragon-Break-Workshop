@@ -1,8 +1,7 @@
 """A1: TexGen/DynDOLOD success lines, stale-log isolation and the post-verify LOD trigger."""
-import contextlib, io, json, re, sys, tempfile, types, unittest
+import contextlib, io, json, re, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_autogen as ag, modops_gui_run as gr, test_t35_no_manual as _t35, test_t43_camera_los_texgen_complete as _t43  # noqa: E402
 

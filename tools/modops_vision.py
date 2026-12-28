@@ -3,8 +3,8 @@ import base64, inspect, json, math, subprocess, tempfile, threading, time
 from pathlib import Path
 import modops_models as models, modops_systemone as systemone
 from modops_shared import _unverified
-THRESHOLD, MAX_IMAGE, MAX_REASON, MAX_ENGLISH_TEXT, MAX_ENGLISH_LEN = 0.80, 3_000_000, 180, 30, 120
-MODEL_TIMEOUT, VERDICT_BUDGET, MIN_ATTEMPT_S, LATER_RESERVE_S = 35.0, 50.0, 3.0, 10.0
+from modops_shared import load_consts
+load_consts(globals(), "vision_c")
 VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 _AGY_SEMAPHORE = threading.BoundedSemaphore(6)
 _VERIFIED_DIRECT, _TRIPPED_BACKENDS = {}, {}

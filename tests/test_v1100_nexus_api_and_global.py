@@ -171,4 +171,3 @@ class GlobalConfig(unittest.TestCase):
             out, _ = src._curate_global_first(None, {"entries": []}, {}, [], 2000, 5, global_sources_path=path, excl_pats=[], used_ids=used,
                                               used_names=set(), used_plugs=set(), calls=[0], cap=0)
         self.assertEqual((["Mirror Mod"], {424242}), ([o["name"] for o in out], used))
-if __name__ == "__main__": unittest.main()

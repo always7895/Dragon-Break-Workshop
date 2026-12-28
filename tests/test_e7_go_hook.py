@@ -1,13 +1,11 @@
 """E7 hook: go writes the final-winner report and never changes its outcome."""
 import json
-import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops  # noqa: E402
 

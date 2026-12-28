@@ -198,6 +198,3 @@ class CounterexamplesM4Live(unittest.TestCase):
         # Unpaused world moving inside rows 6-8 as well must still be rejected
         mv = [v + 2.0 for v in o_rows]
         self.assertEqual("CONSOLE_STATE_UNCERTAIN", wq._console_open_proof(mk(b_rows), mk(o_rows), mk(mv), LOADED)["reason"])
-
-if __name__ == "__main__":
-    unittest.main()

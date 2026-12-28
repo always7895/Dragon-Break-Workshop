@@ -1,6 +1,5 @@
 """Synthetic-only regression coverage: never launches MO2, Skyrim or a debugger."""
-import contextlib, datetime as dt, io, struct, sys, tempfile, unittest, zlib
-from pathlib import Path
+import contextlib, datetime as dt, io, struct, sys, unittest, zlib
 from types import SimpleNamespace
 from unittest import mock
 

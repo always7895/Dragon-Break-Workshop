@@ -5,21 +5,17 @@ from pathlib import Path
 import modops
 from modops_shared import hash_file, profile_text, read_json, read_json_or, read_modlist_lines, write_json
 from modops_size import size_policy, smoke_names
+from modops_shared import load_consts
+load_consts(globals(), "catalog_c")
 REPO, SYNC, CHANGES, BASE = (
     modops.ROOT / "config" / "modlist-catalog.json",
     modops.ROOT / "config" / "catalog-sync.json",
     "modlist-changes.json",
     ".modops-shipped-base.json",
 )
-OURS = ("schema", "profile", "scale", "stability_baseline", "qa_tools", "grass_generator", "lod_generation", "easynpc_generation")  # pinned with the code
-FILE = """kind modid fileid repo tag url archive archive_size_bytes sha256 md5 version file_name file_version file_category file_date_epoch platform
-preferred_source auto_download""".split()
 ON = FILE + """name enabled nexus_alias_modids plugins plugins_unscanned disabled_plugins archive_plugin_inventory light category purpose_zh why cht tier priority
 requires patch_for dependencies after before auto_requirement_of game_files variants fomod_choice_fileid install_transform exclude_files required_files reinstall
 runtime_incompatible_dlls supported_runtimes min_runtime max_runtime protected_framework generated_output generation_policy profile_disabled""".split()
-OFF = "name enabled kind modid fileid repo keep_installed superseded_by exclude_reason".split()
-PRIVATE = re.compile(r"(?i)\bowner|\btier-\d+ |global-first|\b[a-z]:[\\/]")
-TICKET = re.compile(r"^(?:[CTW]\d+\b[^:]{0,40}|T3_CLASSIFY|STRICT_17104_VET): ")
 def key(row): return row["name"].casefold()
 def links(row): return [n.casefold() for k in ("requires", "patch_for", "dependencies") for n in row.get(k) or ()]
 def in_order(rows): return sorted(rows, key=lambda e: (e.get("enabled") is False, e.get("priority") or 0, key(e)))

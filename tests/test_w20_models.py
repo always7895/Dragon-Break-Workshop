@@ -1,5 +1,5 @@
 """W20: every AI on the PC is found by itself, used through its harness, and never costs money while something free can answer."""
-import contextlib, io, itertools, json, os, random, re, sys, unittest
+import contextlib, io, itertools, json, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import ModelSettings, modops, put
@@ -130,4 +130,3 @@ class Window(Pc):
         self.assertEqual((0, {}), (cli("--use-backend", "auto", "--json")[0], self.doc()["models"]))
         self.assertEqual(2, cli("--use-backend", "nobody", "--json")[0])
         with mock.patch.object(models, "detect", side_effect=OSError("x")): self.assertEqual((0, "AI：無法偵測"), ((bad := cli("--json"))[0], bad[1]["zh"]))
-if __name__ == "__main__": unittest.main()

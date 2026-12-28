@@ -7,10 +7,9 @@ from modops_vfs_engine import (
     PluginError, _READ_Z, _folded, _pk, _plugin, _u32, _up,
     iter_records, iter_subrecords, pack_record, pack_subrecord, read_tes4, resolve_formid,
 )
+from modops_shared import load_consts
+load_consts(globals(), "leveled_c")
 TYPES = (b"LVLI", b"LVLN", b"LVSP")
-MOD_NAME, OUTPUT_NAME = "ModOps - Leveled List Merge", "ModOps - Leveled List Merge.esp"
-RECEIPT_NAME, RECEIPT_SCHEMA = ".modops-generate.json", "modops.leveled-merge-receipt.v1"
-VERSION, MAX_ENTRIES, DELETED = 3, 255, 0x20
 _HEAD = (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG")
 KNOWN = {*_HEAD, b"LLCT", b"LVLO", b"COED", b"MODL", b"MODT", b"MODC"}
 def read_lists(path):

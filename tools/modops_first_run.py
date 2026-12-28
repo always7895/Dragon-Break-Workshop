@@ -1,5 +1,4 @@
 """Normal GO/PLAY pinned first-run native component (offline, snapshot-owned)."""
-from __future__ import annotations
 import json
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json
@@ -17,7 +16,7 @@ def verify_pin():
     header = __import__("modops_stability").parse_skse_version(DLL)
     if header.get("status") != "HEADER_OK" or header.get("name") != "ModOpsFirstRun" or not header.get("compatible"): raise FirstRunError("first-run native DLL header is not compatible")
     return policy
-def _no_links(path: Path):
+def _no_links(path):
     if path.is_symlink() or getattr(path, "is_junction", lambda: False)(): raise FirstRunError(f"first-run destination is a link: {path}")
 def install(ctx):
     policy, mods = verify_pin(), Path(ctx.mo2) / "mods"

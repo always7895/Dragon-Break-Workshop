@@ -1,13 +1,11 @@
 import json
 import re
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
 import modops_size as size
 import modops_sources as src
@@ -292,4 +290,3 @@ class ScaleCeiling(unittest.TestCase):
         self.assertTrue(rep['grow_ok'], rep.get('grow_error'))
         row = rep['entries'][0]
         self.assertEqual(('Tool-2.0.7z', 'v2.0.0'), (row['file_name'], row['file_version']))
-if __name__ == '__main__': unittest.main()

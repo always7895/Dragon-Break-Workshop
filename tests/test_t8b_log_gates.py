@@ -1,9 +1,8 @@
 """T8b log-gate and UI-language tests."""
-import contextlib, io, json, os, sys, tempfile, time, unittest
+import contextlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops_loggates as gates, modops_pandora as pandora, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402
 ALLOW = gates.load_allowlists()

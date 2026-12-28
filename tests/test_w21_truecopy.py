@@ -48,4 +48,3 @@ class TrueCopies(FakeMO2, unittest.TestCase):
         self.assertEqual(["Alpha Lights Patches 應該蓋過 Zeta Ship"], true.problems(self.ctx))
         self.profile_files(modlist="+Alpha Lights Patches\n+Zeta Ship\n", plugins="*Ship.esp\n*LightsShip.esp\n")
         self.assertEqual([], true.problems(self.ctx))
-if __name__ == "__main__": unittest.main()

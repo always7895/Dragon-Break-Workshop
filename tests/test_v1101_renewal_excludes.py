@@ -81,7 +81,3 @@ class RenewalExcludes(unittest.TestCase):
         self.assertTrue(blocked({"modid": 85740, "name": "dTry Plugin Updates"}) and self.hit("dTry Plugin Updates"))
         for s in ("Precision", "BFCO - Attack Behavior Framework", "dTry Key Utils"):
             self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
-
-
-if __name__ == "__main__":
-    unittest.main()

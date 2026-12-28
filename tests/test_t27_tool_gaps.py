@@ -1,8 +1,8 @@
 """T27 offline tool gaps: Pandora patch activation, hotkey registry, owner-run generators."""
-import json, os, unittest
+import json, unittest
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
-import modops_lod, modops_pandora as pandora
+import modops_pandora as pandora
 
 CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
 PRESETS = json.loads((ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))

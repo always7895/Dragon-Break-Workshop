@@ -4,15 +4,11 @@ from __future__ import annotations
 import ast
 import json
 import os
-from pathlib import Path
 import re
-import sys
 import unittest
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+from fixture import ROOT
 
 import fixture
 import modops_hardware as hw
@@ -20,14 +16,11 @@ import modops_models as models
 import modops_refocus as refocus
 import modops_size as size
 
-ROOT = fixture.ROOT
 AGENTS_BUDGET_BYTES = 320
 _COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
-
 def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
-
 
 def _arg_names(args: ast.arguments) -> set[str]:
     names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
@@ -37,7 +30,6 @@ def _arg_names(args: ast.arguments) -> set[str]:
         names.add(args.kwarg.arg)
     return names
 
-
 def _target_names(node: ast.AST) -> list[tuple[str, int]]:
     if isinstance(node, ast.Name):
         return [(node.id, node.lineno)]
@@ -46,7 +38,6 @@ def _target_names(node: ast.AST) -> list[tuple[str, int]]:
     if isinstance(node, ast.Starred):
         return _target_names(node.value)
     return []
-
 
 def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_name: str = "") -> tuple[set[str], list[tuple[str, str, int]]]:
     """Return (free_reads, dead_locals) for a lexical scope without leaking nested bindings."""
@@ -163,12 +154,10 @@ def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_na
                 dead.append((fn_name, name, line))
     return loaded - (bound - nonlocal_or_global), dead
 
-
 def _unused_locals(tree: ast.AST) -> list[tuple[str, str, int]]:
     """Return (func_name, var_name, lineno) for lexically dead local assignments."""
     _, dead = _analyze_scope(getattr(tree, "body", [tree]), set(), report_dead=False)
     return dead
-
 
 class DocEnforcementTests(unittest.TestCase):
     def test_runtime_hardware_smoke_and_focus_parity(self):
@@ -294,7 +283,6 @@ class DocEnforcementTests(unittest.TestCase):
         }
         self.assertEqual({}, tool_dead)
 
-
 class NexusHashBehaviorTests(fixture.FakeMO2, unittest.TestCase):
     def test_resolve_nexus_rejects_unverified_archive_and_writes_click_page(self):
         row = self.entry("VerifyHashMod", kind="nexus", modid=9201, fileid=9202, archive="verify-hash.zip", plugins=["VH.esp"])
@@ -305,7 +293,3 @@ class NexusHashBehaviorTests(fixture.FakeMO2, unittest.TestCase):
                 fixture.modops.resolve_nexus(self.ctx, [row], wait_seconds=0, write_page=True)
         self.assertEqual({}, self.ctx.verified_nexus_md5)
         self.assertTrue((self.ctx.downloads / "modops-nexus-click.html").is_file())
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -204,6 +204,3 @@ class NoPassWithoutEvidence(unittest.TestCase):
         self.assertEqual(len(wq.HEALTH_DEFECTS), len({c for choice in wq.HEALTH_DEFECTS for c in codes(choice, choice)}))
         self.assertLessEqual({"visual_artifact", "ui_overlap_or_broken", "tofu_glyph", "unknown_spam"}, set(wq.HEALTH_DEFECTS))
         for choice in wq.HEALTH_DEFECTS: self.assertEqual([], codes(choice) + codes(choice, next(c for c in wq.HEALTH_DEFECTS if c != choice)))
-
-
-if __name__ == "__main__": unittest.main()

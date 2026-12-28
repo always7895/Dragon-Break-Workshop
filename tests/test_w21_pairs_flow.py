@@ -1,7 +1,6 @@
 """W21-FLOW: the mistakes of the pipeline as pairs (the right case passes, the wrong one is caught) and what must hold whatever the hidden variables are:
 clock and file times, letter case, order of mods and plugins, a cut at any step, free memory, a held lock, a late archive, a second run."""
 import contextlib, errno, io, json, os, random, re, shutil, unittest
-from pathlib import Path
 from unittest import mock
 from _helpers import group, plugin_bytes, record, sub, z
 from fixture import FakeMO2, modops, put
@@ -254,4 +253,3 @@ class Machine(FakeMO2, unittest.TestCase):
             ram, vram = sorted(rng.randrange(1 << 32, 1 << 38) for _ in range(2)), sorted(rng.randrange(1024, 100_000) for _ in range(2))
             low, high = (hostlock.launch_floor(r, v) for r, v in zip(ram, vram))
             self.assertTrue(low[0] < ram[0] and low[1] < vram[0] and low[0] <= high[0] <= hostlock.RAM_MIN_BYTES and low[1] <= high[1] <= hostlock.VRAM_MIN_MIB, seed)
-if __name__ == "__main__": unittest.main()

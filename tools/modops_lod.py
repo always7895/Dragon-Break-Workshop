@@ -3,11 +3,9 @@ import contextlib, re
 from pathlib import Path
 from modops_shared import active_plugins_list, read_json_dict as _read_json, try_or
 from modops_tool_engine import PLUGIN_SUFFIXES
-LOD_ESM, LOD_ESP, OCCLUSION = "dyndolod.esm", "dyndolod.esp", "occlusion.esp"
+from modops_shared import load_consts
+load_consts(globals(), "lod_c")
 LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
-LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward", "modops - classic mcm globals")
-GATES_FILE, GATES_SCHEMA = "modops-lod-gates.json", "modops.lod-gates.v1"
-_UNDERSIDE_TEX_RE = re.compile(rb"(?i)textures[\\/]terrain[\\/][^\x00\r\n]{1,180}\.32\.-?\d+\.-?\d+\.dds")
 def _os_or(fn, default): return try_or(fn, default, OSError)
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
@@ -103,7 +101,6 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *esm_list]
     else: head += esm_list
     return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + tail_list
-_IMPLICIT_MASTERS = frozenset(("skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"))
 def _is_implicit_master(name, extra=()):
     k = name.casefold()
     return k in _IMPLICIT_MASTERS or k in extra or (k.startswith("cc") and k.endswith((".esm", ".esl")))

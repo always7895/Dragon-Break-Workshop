@@ -3,8 +3,6 @@ import hashlib, os, shutil, sys, tempfile, unittest
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_bootstrap as boot, modops_loggates as lg
 import modops_net as net, modops_stability as S1

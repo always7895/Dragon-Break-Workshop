@@ -3,12 +3,13 @@ import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, t
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import as_dict, qa_table
+from modops_shared import load_consts
+load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
 ALLOWED_ACTIONS, INSTALLERS = frozenset(ELEVATED_CHECKS), ("steam", "vcredist", "directx")
 DIRECTX_FILES, STATES = tuple(_EL["directx_files"]), tuple(_EL["states"])
 TASK_SCHEMA, RESULT_SCHEMA, ROLLBACK_SCHEMA, RECEIPT_SCHEMA = (f"dragonbreak.elevation-{n}.v1" for n in ("task", "result", "rollback", "receipt"))
-PAGEFILE_MIN_MB, FLOOR_MB, DISK_RESERVE_MB, MAX_ROOTS, WAIT_S, RESULT_CAP, EXIT_TIMEOUT = 20480, 49152, 16384, 3, 1800, 65536, 1460
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PS1 = Path(__file__).with_name("bootstrap-elevated.ps1")
 EXIT_STATUS = {int(k): v for k, v in _EL["exit_status"].items()}
@@ -44,9 +45,6 @@ try {
 Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 exit $code
 """
-SAFE_RE = re.compile(r'^[A-Za-z]:\\[^*?%"<>|\r\n]*$')
-STEAM_GAME_RE = re.compile(r"\\steamapps\\common\\[^\\]+$", re.I)
-WER_KEY, DUMPS = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"\LocalDumps\SkyrimSE.exe"
 _LATCH = []
 class ElevationError(RuntimeError):
     def __init__(self, message, code=20):
@@ -228,7 +226,6 @@ def verify_safe_result_path(path, host=None):
     try: _clean(p)
     except (ElevationError, OSError): return False
     return _no_reparse_chain(p.parent, host) and not host.is_reparse(p) and not p.is_symlink()
-_OS_OPT_SCHEMAS = {"apply": "modops.os-optimize-apply.v1", "restore": "modops.os-optimize-restore.v1", "audit": "modops.os-optimize.v1"}
 def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=None, include_mpo=False, restore_path=None, launcher=None):
     if action not in _OS_OPT_SCHEMAS: raise ElevationError(f"UNSUPPORTED_ACTION: {action}")
     bad_name = not isinstance(profile, str) or profile.strip(" .") != profile or profile.startswith("-")  # Windows drops trailing dots/spaces: "..", "x." alias other folders

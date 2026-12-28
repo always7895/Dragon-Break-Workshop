@@ -1,9 +1,8 @@
 """W20 X7: the gate 可以從 MO2 直接玩, the `due` contract, and log gates that no longer pass on what they forbid."""
-import contextlib, io, itertools, json, os, random, re, sys, tempfile, time, unittest
+import contextlib, io, itertools, json, os, random, re, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_audit, modops_done, modops_fastpath, modops_hardware, modops_hostlock, modops_models, modops_tour, modops_loggates as lg, modops_ready as ready, modops_stability, test_e9_done_report as e9
 CJK, NOW = re.compile(r"[\u4e00-\u9fff]"), time.time()
@@ -237,4 +236,3 @@ class HonestRowTests(unittest.TestCase):
         for tested in ("h", ""):  # the hash the launch recorded, never the one of now
             self.h.run_report({"modops-world.json": {**e9.good_reports()["modops-world.json"], "state_hash": tested}}, go_report=(go := e9.good_go_report()))
             self.assertEqual(tested, go["state_hash"])
-if __name__ == "__main__": unittest.main()

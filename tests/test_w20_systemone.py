@@ -115,6 +115,3 @@ class SystemOneTests(unittest.TestCase):
         self.says((1, 0.95), (1, 0.95))
         self.assertEqual("no", src._says("same_function", {"new": "A", "installed": "B"}))
         with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}): self.assertIsNone(src._says("same_function", {"new": "A", "installed": "B"}))
-
-
-if __name__ == "__main__": unittest.main()

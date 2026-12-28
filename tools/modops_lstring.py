@@ -1,6 +1,7 @@
 import struct, zlib
 from pathlib import Path
-RECEIPT_NAME, SCHEMA = ".modops-lstring-repair.json", "modops.lstring-repair-receipt.v1"
+from modops_shared import load_consts
+load_consts(globals(), "lstring_c")
 from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unrepairable, _body, _child, _iter_ids, _tes4_end, build_table, classify,
     clear_localized_flag, encode_entry, entry_text, find_defects, generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
     move_inline_to_tables, pack_subrecord as _sub_bytes, string_spans, table_entries, table_kind, unresolved_ids, verify_plugin)
@@ -30,7 +31,6 @@ def repair_row(mo2, enabled_lowest_first, row):
     probs = verify_plugin(fixed, new_tables, before)
     if probs: raise Unrepairable("; ".join(probs[:3]))
     return {path.name: fixed, **{"Strings/" + names[k]: build_table(new_tables[k]) for k in KINDS if len(new_tables[k]) != len(tables[k])}}
-UNSAFE_ALIAS_CTDA, ACTOR_GUARD_FUNCS = frozenset((286, 287, 289, 568)), frozenset((353, 69, 72))  # NULL Actor* on non-actor aliases
 IS_ACTOR_CTDA = struct.pack("<BB2xfHHIIIII", 0, 0, 1.0, 353, 0, 0, 0, 0, 0, 0xFFFFFFFF)
 def _spans(data, pos, end):
     while pos < end:

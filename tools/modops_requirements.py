@@ -6,16 +6,14 @@ from modops_shared import hash_file, qa_table, read_json_or, read_modlist_lines,
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import NexusGithubAdapter, RequirementsSchemaError, requirement_modid
-SCHEMA, CACHE_SCHEMA = "modops.requirements.v1", "modops.requirements-cache.v2"
+from modops_shared import load_consts
+load_consts(globals(), "requirements_c")
 CACHE_TTL, NEGATIVE_TTL, MAX_DEPTH = dt.timedelta(days=7), dt.timedelta(days=1), 3
-DEFAULT_CALL_BUDGET, DEFAULT_TIME_BUDGET = 400, 600
 _RQ = qa_table("requirements")
 _NEXUS_ALIASES = {int(k): tuple(v) for k, v in _RQ["nexus_aliases"].items()}
 _SUPERSEDES = registry_supersedes(_TOOLS := load_tool_registry())
 _KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": _SUPERSEDES.pop("pandora", []), "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]}, *({"modids": [m for m in (_TOOLS[t]["source"].get("modid"), *old) if m]} for t, old in _SUPERSEDES.items()))
 _GEN_PREFIXES = tuple(_RQ["gen_prefixes"])
-_VR_LE_RE = re.compile(r"\b(?:sksevr|skyrim\s+vr|vr[- ]only|vr\s+edition|legendary\s+edition|skyrim\s+le|oldrim|le[- ]only|vr)\b", re.I)
-INSTALLED_REGISTRY, REGISTRY_SCHEMA, _OVERLAYS = "modops-installed-registry.json", "modops.installed-registry.v1", ("Translation", "Generated")
 def _is_real_dir(p): return p.is_dir() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
 def _time(value=None):
     if value is None: return dt.datetime.now(dt.timezone.utc)

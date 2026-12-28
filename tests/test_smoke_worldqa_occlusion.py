@@ -2,8 +2,7 @@
 import copy, tempfile, unittest
 from pathlib import Path
 
-from fixture import modops  # noqa: F401
-import modops_worldqa as wq, test_smoke_worldqa as fixtures
+import test_smoke_worldqa as fixtures, modops_worldqa as wq
 
 class WorldOcclusionSmoke(unittest.TestCase):
     def setUp(self):

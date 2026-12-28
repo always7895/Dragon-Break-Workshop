@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 import test_f11_deleted_records as F, test_p3_conflict_patch as P, test_p3_order_faces_textures as O
-import modops_conflict_patch as cp, modops_deleted_records as dr, modops_faceforward as ff, modops_oar as oar, modops_sort as sort, modops_vfs_engine as v, modops_worldfit as worldfit
+import modops_conflict_patch as cp, modops_deleted_records as dr, modops_faceforward as ff, modops_oar as oar, modops_sort as sort, modops_vfs_engine as v
 from _helpers import group, record, sub, z
 SKY, u32 = "Skyrim.esm", lambda *n: struct.pack(f"<{len(n)}I", *n)
 

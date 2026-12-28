@@ -1,9 +1,8 @@
 """T3: crash-capture preflight (WER LocalDumps + CrashLogger load line) is report-only WARN, with fakes."""
-import sys, tempfile, unittest
+import tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT  # noqa: E402
+import fixture
 import modops_stability as st  # noqa: E402
 LOADED = "plugin CrashLogger.dll (00000001 CrashLogger 011B0000) loaded correctly (handle 31)\n"
 OK_WER = {"DumpFolder": "<folder>", "DumpType": 1, "DumpCount": 5}

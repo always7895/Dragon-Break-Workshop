@@ -1,9 +1,7 @@
 """S5: on the smoke size the UI language part and the MCM rows are report-only (offline)."""
-import sys
 import unittest
 from pathlib import Path
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "tools")]
 import fixture  # noqa: F401  a quiet PC
 import modops_uiqa as ui  # noqa: E402
 from test_t20_qa import FakeNative, FakeSender  # noqa: E402

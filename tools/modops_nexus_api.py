@@ -2,7 +2,8 @@
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from modops_shared import read_json
-API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
+from modops_shared import load_consts
+load_consts(globals(), "nexus_api_c")
 MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
 HEADERS = {"Accept": "application/json", "Application-Name": "DragonBreakWorkshop", "Application-Version": APP_VERSION, "User-Agent": f"DragonBreakWorkshop/{APP_VERSION}"}
 REDACTED = f"<REDACTED:{TARGET}>"
@@ -159,10 +160,6 @@ def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's 
     GITHUB_ETAGS = None  # errors stay in their futures
     if cache and cache.rows: cache.save()
     return futures
-_RES_TIER = re.compile(r"(?i)(?<![a-z0-9])(16k|[1248]k|512|1024|2048|4096|8192)(?![a-z0-9])")
-_RES_NORM = {"512": "1k", "1024": "1k", "2048": "2k", "4096": "4k", "8192": "8k"}
-_ARC_TAIL = re.compile(r"(?i)(?:-\d{3,}(?:-[\da-z.]+)*)?\.(?:zip|7z|rar)$")
-_RUNTIME_VER = re.compile(r"\b1\.(?:5\.97|6\.\d{3,4}|7\.\d{2,3})\b")
 def newer_files(entry, files, installed, own):  # same title first, then its prefix; never an older upload, hotfix-over-main, wrong build, or resolution downgrade
     import html, modops, modops_add, modops_sources as src
     cur_row = next((f for f in files if str(f.get("fileId")) == str(own)), None)

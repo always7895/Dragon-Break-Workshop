@@ -26,7 +26,6 @@ def cpu_isa():
 NON_RT_RANGES = ((0x1F80, 0x1FFF), (0x2180, 0x21FF))
 D3D12_RAYTRACING_TIER_1_0 = 10
 # Ultrawide 4K textures: 3440x1440 (4,953,600 px) and up, with the VRAM a 4K set needs.
-UW_4K_PIXELS, UW_4K_VRAM_GIB = 4_950_000, 20
 SIZE_LADDER = tuple(tuple(r) for r in _HW["size_ladder"])
 ASPECTS = tuple(tuple(r) for r in _HW["aspects"])
 class HardwareError(RuntimeError): pass
@@ -171,8 +170,6 @@ class DxgiDisplayBackend:
                 rows.append({"drive": root[:2], "free_gib": shutil.disk_usage(root).free / GIB, "hdd": self.storage_is_hdd(root)})
         return rows
     def autohdr_enabled(self, game_exe=None): return read_autohdr(game_exe)
-_AUTOHDR_TOKEN_RE = re.compile(r"(?:^|;)\s*AutoHDREnable=(\d+)\s*(?=;|\Z)", re.I)
-_AUTOHDR_EXE_RE = re.compile(r"^[A-Za-z]:\\(?:[^<>:\"/\\|?*\x00-\x1f]+\\)*skyrimse\.exe\Z", re.I)
 def read_autohdr(game_exe=None, *, values=None):
     if values is None:
         import winreg

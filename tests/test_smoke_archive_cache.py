@@ -1,5 +1,5 @@
 """Offline cache-first Nexus acquisition: cache hits, one grouped click page, quarantine."""
-import ast, os, re, time, unittest, zipfile
+import os, re, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops

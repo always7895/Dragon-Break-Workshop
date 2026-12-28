@@ -1,11 +1,10 @@
 """F4: every executable tool go runs is SHA-256 pinned; overrides and .NET are checked."""
-import argparse, hashlib, json, os, sys, tempfile, unittest
+import argparse, hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
-import modops, modops_autogen, modops_toolpins as toolpins, modops_xedit
+import modops, modops_toolpins as toolpins, modops_xedit
 digest = lambda data: hashlib.sha256(data).hexdigest()
 class Base(unittest.TestCase):
     def setUp(self):

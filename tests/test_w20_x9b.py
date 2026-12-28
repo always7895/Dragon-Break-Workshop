@@ -127,4 +127,3 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
             self.assertIsNone(why())
         with contextlib.redirect_stdout(io.StringIO()): report = mcm.apply(self.mo2, self.ctx.profile_dir, {"MyMenu": {"Main": {"fScale": 1.0}}, "__policy__": {"required": ["MyMenu"]}}, snapshot_dir=self.mo2)
         self.assertEqual(("INTENTIONAL_OWNER", [], True), (report["presets"]["MyMenu"]["outcome"], report["blockers"], menu.is_file()))  # a required menu is not taken back either
-if __name__ == "__main__": unittest.main()

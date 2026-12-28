@@ -1,10 +1,9 @@
 """Property tests for historic bug classes that only had example tests (seeded; replay with MODOPS_PROPERTY_SEED)."""
-import collections, contextlib, json, os, struct, subprocess, sys, tempfile, unittest, zipfile
+import collections, contextlib, json, os, struct, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, modops, put
 from _helpers import group, plugin_bytes, record, sub
 import modops_autogen as ag, modops_combat_qa as cq, modops_conflict_patch as cp, modops_gui_run as gr, modops_leveled as lv
@@ -15,7 +14,6 @@ from test_property_bug_regressions import SEED, rng, word
 
 mix = lambda r, s: "".join(c.upper() if r.random() < 0.5 else c.lower() for c in s)
 U32 = lambda n: struct.pack("<I", n)
-
 
 class TransientFailureNeverLatches(unittest.TestCase):
     def test_only_a_run_that_spent_its_budget_blocks_the_next_try(self):
@@ -38,7 +36,6 @@ class TransientFailureNeverLatches(unittest.TestCase):
                 free[0] = True
                 self.assertEqual("ALREADY_TRIED" if why == "tool" else "DONE", go(budget))
                 if why == "tool": self.assertEqual(("ALREADY_TRIED", "FAILED"), (go(budget - r.randint(0, 50)), go(budget + r.randint(1, 50))))
-
 
 class LogGatesReadOnlyThisSession(unittest.TestCase):
     CS = "[00:00:01.000] [ 12] [I] "
@@ -82,7 +79,6 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
                 os.utime(p, (at, at))
                 with self.subTest(seed=SEED, i=i, at=at, text=text): self.assertEqual((None, "STALE_LOG") if at < launch else (text, None) if text.strip() else (None, "EMPTY_LOG"), lg.read_run_log(p, launch))
 
-
 class ToolCompletionIsNeverGuessed(unittest.TestCase):
     def test_log_wait_equals_the_event_oracle(self):
         r = rng("WAIT")
@@ -112,7 +108,6 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
                 if text != real: self.assertEqual("", got)
                 elif set(spec["buttons"]) & set(buttons): self.assertTrue(got)
 
-
 class NamesAreCaseInsensitive(unittest.TestCase):
     def test_a_respelled_profile_gives_the_same_rows(self):
         r = rng("CASE")
@@ -132,7 +127,6 @@ class NamesAreCaseInsensitive(unittest.TestCase):
                     return out + [low((p / f).read_text("utf-8").splitlines()) for f in ("plugins.txt", "loadorder.txt")] + [low(vfs.effective_load_order([spell(n) for n in names], implicit=[spell(names[-1])]))]
             with self.subTest(seed=SEED, i=i, names=names): self.assertEqual(run(str), run(lambda n: mix(r, n)))
 
-
 class EngineLoadOrder(unittest.TestCase):
     def test_masters_and_what_they_need_load_first_and_nothing_else_moves(self):
         r = rng("ENGINE")
@@ -151,7 +145,6 @@ class EngineLoadOrder(unittest.TestCase):
                 want = pinned + [n for n in names if n in early and n not in pinned] + [n for n in names if n not in early and n not in pinned]
                 with self.subTest(seed=SEED, i=i, needs=needs, flag=flag): self.assertEqual(want, vfs.effective_load_order(names, visible, implicit=pinned))
 
-
 class ProcessTreeStopsOnlyRealDescendants(unittest.TestCase):
     def test_a_reused_parent_pid_never_adopts_an_older_process(self):
         r = rng("PIDREUSE")
@@ -164,7 +157,6 @@ class ProcessTreeStopsOnlyRealDescendants(unittest.TestCase):
             with mock.patch.object(st, "_windows_process_api", lambda: kernel), mock.patch.object(st, "_windows_process_parents", lambda: dict(parents)), mock.patch.object(st, "_process_start_time", lambda _k, h: start[h]):
                 got = st._grass_windows_descendant_handles(1)[1]
             with self.subTest(seed=SEED, i=i, parents=parents, start=start): self.assertEqual(sorted(real - {1}), sorted(got))
-
 
 class FomodFileStates(unittest.TestCase):
     def test_every_file_is_in_exactly_one_state_and_groups_follow_boolean_logic(self):
@@ -199,7 +191,6 @@ class FomodFileStates(unittest.TestCase):
                 p.write_bytes(evil.encode("utf-8" if real == "cp1252" else real))
                 with self.subTest(seed=SEED, i=i, evil=evil), self.assertRaises(modops.ModopsError): modops.read_fomod_xml(p)
 
-
 class ArchiveFolderCase(unittest.TestCase):
     def test_folders_merge_across_case_and_colliding_files_are_refused(self):
         r = rng("ARCHIVE")
@@ -220,7 +211,6 @@ class ArchiveFolderCase(unittest.TestCase):
                     for name, text in rows.items(): put(options[r.randint(0, 1)] / name, text)
                     modops._copy_payloads([(o, Path(t) / "in") for o in options if o.is_dir()], Path(t) / "in")
                     self.assertEqual({k.casefold(): v for k, v in rows.items()}, {p.relative_to(Path(t) / "in").as_posix().casefold(): p.read_text() for p in (Path(t) / "in").rglob("*") if p.is_file()})
-
 
 class WinnerIsIndependentOfReadOrder(unittest.TestCase):
     def test_race_and_head_parts_come_from_the_last_plugin_in_the_load_order(self):
@@ -248,7 +238,6 @@ class WinnerIsIndependentOfReadOrder(unittest.TestCase):
                     self.assertEqual([x[-6:] for x in want["race"]], [x[-6:].casefold() for x in heads.race_defaults(key, False)])
                     for ref in heads.defined: self.assertEqual((want[int(ref[-6:], 16)][0], [x[-6:] for x in want[int(ref[-6:], 16)][1]]), (heads.head_type(ref), [x[-6:].casefold() for x in heads.extra_parts(ref)]))
 
-
 class MergesLoseNothing(unittest.TestCase):
     def test_three_way_list_merge_equals_the_set_oracle(self):
         r = rng("MERGE")
@@ -264,7 +253,6 @@ class MergesLoseNothing(unittest.TestCase):
                 self.assertEqual(want, dict(got))
                 self.assertEqual(len(got), len(dict(got)))
                 self.assertEqual(got, cp.merge_items(got, base, lose, add=add, remove=remove, change=change, ordered=ordered))
-
 
 class PassNeedsEveryPieceOfEvidence(unittest.TestCase):
     def test_removing_or_failing_any_evidence_never_leaves_a_pass(self):
@@ -283,7 +271,6 @@ class PassNeedsEveryPieceOfEvidence(unittest.TestCase):
                 for hurt in ({"frames": 0}, {"seconds": 0.5}, {"median_fps": 1.0}, {"avg_fps": 1.0, "p1_low_fps": 1.0}, {"avg_fps": 1.0, "max_frame_ms": 9999.0}): self.assertNotEqual("PASS", cq.evaluate_perf({**f, **hurt}, mon, None, fg)["status"], hurt)
                 self.assertNotEqual("PASS", cq.evaluate_perf(f, SimpleNamespace(baseline_mib=None, peak_mib=5, samples=0), None, fg)["status"])
                 self.assertNotEqual("PASS", cq.merge_vista(cq.evaluate_perf(f, mon, None, fg), cq.evaluate_vista_perf(f, None, fg))["status"])
-
 
 class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
     GRASS = {"backend": "fasterngio", "version": "1.6", "worlds": ["all"]}
@@ -327,7 +314,6 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
             if "MO2" in name: self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
             else: before = now
 
-
 class MergedLeveledListsKeepTheirWeights(unittest.TestCase):
     def test_every_new_entry_keeps_the_count_its_author_gave_it(self):
         r = rng("LEVELED")
@@ -341,7 +327,6 @@ class MergedLeveledListsKeepTheirWeights(unittest.TestCase):
             count = lambda rows: collections.Counter(map(lv._entry_key, rows))
             want = sum((count(lists[n][2:]) for n in names[1:]), count(base))
             with self.subTest(seed=SEED, i=i, lists=lists): self.assertEqual(want, count(got["plan"][0]["entries"]) if got["plan"] else count(lists[names[-1]]))
-
 
 class HungToolIsToldFromASlowOne(unittest.TestCase):
     def test_only_a_stretch_without_new_files_counts_as_a_stall(self):
@@ -364,7 +349,6 @@ class HungToolIsToldFromASlowOne(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired) as late: st._grass_wait(SimpleNamespace(communicate=lambda timeout: self.fail() if timeout < 500 else (_ for _ in ()).throw(subprocess.TimeoutExpired("tool", timeout))), None, st.time.monotonic() + 600)  # nothing to count: one wait to the deadline
         self.assertGreater(late.exception.timeout, 500)
         self.assertEqual("log", st._grass_wait(SimpleNamespace(communicate=lambda timeout: ("log", None)), "out", st.time.monotonic() + 9))
-
 
 class ActionPassMeansTheActionsHappened(unittest.TestCase):
     def test_random_lost_inputs_and_late_states_never_give_a_false_pass(self):
@@ -407,7 +391,6 @@ class ActionPassMeansTheActionsHappened(unittest.TestCase):
             fresh = type(now[key]) is int and now[key] > (base[key] or 0) or base["attack_state"] == 0 and (now["attack_state"] or 0) > 0
             with self.subTest(seed=SEED, i=i, base=base, now=now): self.assertIs(bool(fresh), wq.qa_attack_evidence(power, base, now))
 
-
 class HarvestedTranslationBelongsToItsRecord(unittest.TestCase):
     def test_only_a_clean_chinese_text_of_the_same_record_is_taken(self):
         r = rng("HARVEST")
@@ -423,7 +406,6 @@ class HarvestedTranslationBelongsToItsRecord(unittest.TestCase):
             clean += good
             with self.subTest(seed=SEED, i=i, old=old): self.assertEqual({("a.esp", "WEAP", *field): ("Iron Sword 5 %s", old["texts"][field][1])} if good else {}, got)
         self.assertGreater(clean, 20)
-
 
 class TemporaryProfileEditsAreAlwaysUndone(unittest.TestCase):
     def test_hidden_outputs_come_back_byte_for_byte_after_any_exit(self):
@@ -443,6 +425,3 @@ class TemporaryProfileEditsAreAlwaysUndone(unittest.TestCase):
                     self.assertFalse(dep.exists() or any(x[0] == "+" and any(lod._matches(x[1:], b) for b in ("DynDOLOD Output", "TexGen Output")) for x in rows) or "*Fill.esp" in (p / "plugins.txt").read_text("utf-8-sig"))
                     if boom: raise boom("stop")
                 self.assertEqual(before, {q: q.read_bytes() for q in p.rglob("*") if q.is_file()})
-
-
-if __name__ == "__main__": unittest.main()

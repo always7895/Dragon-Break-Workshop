@@ -1,12 +1,10 @@
 """T34: stale receipt-owned mods are retired after the snapshot; tkuc is active exactly once."""
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
+from fixture import ROOT
 from fixture import FakeMO2, put  # noqa: E402
 import modops  # noqa: E402
 import modops_pandora as pandora  # noqa: E402

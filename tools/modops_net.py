@@ -1,8 +1,7 @@
 """Pinned HTTPS/loopback network gateway with proxy-free redirects."""
 import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
-HEX64, HEX32 = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{32}")
-LOOPBACK = ("127.0.0.1", "::1")
-AUTH_HEADERS = frozenset(("authorization", "apikey", "cookie", "proxy-authorization"))
+from modops_shared import load_consts
+load_consts(globals(), "net_c")
 MAX_REDIRECTS, TIMEOUT, MAX_BYTES, MAX_JSON, CHUNK = 5, 60, 4 << 30, 25 << 20, 1 << 20
 class NetRefused(RuntimeError):
     @property

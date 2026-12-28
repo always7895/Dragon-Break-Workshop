@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops, searches
-import modops_audit as audit, modops_lean as lean, modops_size as size, modops_sources as src
+import modops_lean as lean, modops_size as size, modops_sources as src
 SHA_A, SHA_B = "a" * 64, "b" * 64
 TEX = "3 Textures: landscape, architecture, clutter"
 quiet = lambda: contextlib.redirect_stdout(io.StringIO())
@@ -98,9 +98,6 @@ class PruneAndAuditProof(unittest.TestCase):
             Path(d, "blocker").write_text("file, not a folder", encoding="utf-8")
             ctx, arc = self.case(d, ledger=Path(d, "blocker", "ledger.json"))
             self.assertEqual((True, True), (arc.exists(), (ctx.download_cache / arc.name).exists()))
-
-
-
 
 class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -227,6 +224,3 @@ class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "request_json", return_value={"items": [{"full_name": "a/b"}]}) as rq:
             self.assertEqual([{"full_name": "a/b"}], src._gh_author_repos("topic:skse"))
         self.assertIn("/search/repositories?q=topic:skse+stars:>=25+pushed:>", rq.call_args.args[0])
-
-if __name__ == "__main__":
-    unittest.main()

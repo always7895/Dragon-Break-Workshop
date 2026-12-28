@@ -3,10 +3,8 @@ import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from fixture import CHILD_LIMIT
+from fixture import CHILD_LIMIT, ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
 import modops, modops_requirements, modops_size
 
 class SmokeTierTests(unittest.TestCase):

@@ -36,7 +36,6 @@ def _known_traditional_characters():
     return frozenset(c for v in ent.values() if isinstance(v, str) for c in v) if isinstance(ent, dict) else frozenset()
 _KNOWN_HAN = _known_traditional_characters()
 SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN - {"肴"} | set("丝别剧焕荚软马")), frozenset(s2twp._tables()["st_characters"])
-_SOURCE_SIMPLIFIED_HINTS = frozenset("万筑")
 _CJK_SEQ, _cjk_str = re.compile(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_SEQ.findall(t)))
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 @lru_cache(maxsize=8192)
@@ -59,7 +58,6 @@ def _s2twp_output(text):
         pos = m.end()
     return "".join([*out, s2twp.convert(text[pos:])])
 FORCED_WORDS_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = ROOT / "config/cht-forced-words.json", ROOT / "config/cht-taiwan-unify.json", ROOT / "config/cht-pex-notifications.json", ROOT / "config/cht-skse-ui.json"
-_RESOURCE_SURFACES = ("translation_txt", "localized_strings", "mcm_config", "skse_ui", "tween_json", "pex_notifications")
 _CFG_CACHE = {}
 def _config(path, build):
     if (key := owner_terms.file_stamp(path)) not in _CFG_CACHE: _CFG_CACHE[key] = build((read_json_or(path, {}) or {}) if key[1] is not None else {})
@@ -108,7 +106,7 @@ _COMP_PREFIX = tuple((re.compile(p), t, nu) for p, t, nu in _CT["comp_prefix"])
 _COMP_POSS_ZH, _COMP_NON_EQUIP = _CT["comp_poss_zh"], frozenset(_CT["comp_non_equip"])
 _COMP_NON_EQUIP_ZH = tuple(_CT["comp_non_equip_zh"])
 _COMP_TIER_ZH, _COMP_DUR_ZH = _CT["comp_tier_zh"], _CT["comp_dur_zh"]
-_CI_DICT_CACHE: dict[tuple, object] = {}
+_CI_DICT_CACHE = {}
 _CI_LOCK, _CI_SEQ = threading.Lock(), [0]
 def _ci_wrap(mapping):
     with _CI_LOCK:
@@ -1121,7 +1119,6 @@ def fill_skse_ui(data, rel, dictionary):
         return new
     out = _rewrite_json_values(text, swap) if rel.casefold().endswith(".json") else _rewrite_ini_values(text, swap)
     return (bom + out.encode("utf-8"), changed) if changed else (data, {})
-CE_TRANSLATION_INI, MCM_UNLOCKED_JSON = "SKSE/Plugins/CompareEquipmentNG_translation.ini", "SKSE/Plugins/MCM-Unlocked_UserData.json"
 CE_TRANSLATIONS = dict(_skse_ui()["compare"])
 def fill_compare_translation_ini(data):
     bom, text, changed, out = _bom(data), data.decode("utf-8-sig"), {}, []
@@ -1166,7 +1163,6 @@ def fill_mcm_config(data, dictionary, *, allow_empty=False):
     return (bom + (json.dumps(doc, ensure_ascii=False, indent=2) + ("\n" if raw.endswith("\n") else "")).encode("utf-8"), changes) if changes else (data, {})
 FILL_MOD, FILL_NAME, _PLACEHOLDER = "ModOps - CHT Fill", "ModOps - CHT Fill.esp", _TAG
 CONFLICT_PATCH_MOD, _FILL_PREFIX = "ModOps - Conflict Patch", Path(FILL_NAME).stem.casefold() + " - "
-_UNSOUND = ("localized", "dups", "bad_groups", "errors")  # a fill record with any of these proves nothing
 def _is_generated_fill(plugin):
     name = _low(plugin)
     return plugin["mod"] == FILL_MOD and (name == FILL_NAME.casefold() or (name.startswith(_FILL_PREFIX) and name.endswith(".esp")))
@@ -1591,7 +1587,7 @@ class _CachedDict(dict):
     def setdefault(self, key, default=None):
         if key not in self: self._cache_token = None
         return super().setdefault(key, default)
-_DICTIONARY_CACHE: dict[str, tuple[tuple, dict[str, str]]] = {}
+_DICTIONARY_CACHE = {}
 def load_dictionary(path):
     path = Path(path)
     if not path.is_file(): return {}
@@ -1613,11 +1609,11 @@ def load_dictionary(path):
                 with suppress(OSError, ValueError, TypeError): atomic_replace_bytes(mp, marshal.dumps((mkey, entries), 4), make_parents=True)
         cached = _DICTIONARY_CACHE[stamp[0]] = (stamp, entries)
     return _CachedDict(cached[1], stamp)
-_USABLE_FILL_CACHE: dict[tuple, tuple[dict[str, str], list[dict[str, str]]]] = {}
+_USABLE_FILL_CACHE = {}
 def _file_tok(d):
     return t if isinstance(d, _CachedDict) and (t := d._cache_token) is not None and not (isinstance(t, tuple) and t[:1] == ("ci",)) else None
 def merge_dictionary(hand, harvested): return _CachedDict(hand, t) if not harvested and (t := _file_tok(hand)) is not None else {**harvested, **hand}
-_SMALL_USABLE_CACHE: dict[tuple, tuple[dict[str, str], list[dict[str, str]]]] = {}
+_SMALL_USABLE_CACHE = {}
 _REAL_UF = (owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules, taiwan_unify, classify, classify_source, is_mojibake_text, _unify, SIMPLIFIED_ONLY)
 def _is_real_uf(): return (owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules, taiwan_unify, classify, classify_source, is_mojibake_text, _unify, SIMPLIFIED_ONLY) == _REAL_UF
 def usable_dictionary(entries):
@@ -2083,9 +2079,6 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
     out["records"] = len(selected)
     out["data"] = _tes4_bytes(out["raw_masters"], out["records"], grup_count=gcnt) + content
     return out
-_CHT_SKSE_FONT, _CHT_FULL_CJK_FONT = "NotoSansJP-Medium.ttf", "JunkItOverlay-CJK.ttf"
-_CS_EN, _CS_ZHTW, _SMF_FONT_INI = "skse/plugins/communityshaders/translations/en.json", "skse/plugins/communityshaders/translations/zh_tw.json", "SKSE/Plugins/SKSEMenuFramework.ini"
-_VBT_INI, _DRP_INI = "SKSE/Plugins/VariousBookTags_UserConfig.ini", "SKSE/Plugins/DynamicRegionPopup.ini"
 _DRP_HOLDS = {k: tuple(v) for k, v in _CT["drp_holds"].items()}
 _CHT_FONT_TARGETS = tuple((a, b, frozenset(c)) for a, b, c in _CT["cht_font_targets"])
 def _res_info(relative, source, mod, surface, strings, raw, data, **extra):
@@ -2368,7 +2361,6 @@ def _validated_installed_fill_targets(sc, dictionary):
             if surf:
                 with suppress(_READ_ERRORS): targets[surf].update(_resource_targets(rel, surf, translation_source(sc, rel, src_hit[1]) if surf == "translation_txt" else src_hit[1].read_bytes(), out_path.read_bytes(), dictionary, game, bsa_cache))
     return targets
-SOURCE_RECEIPT_NAME, SOURCE_RECEIPT_SCHEMA = "cht-fill-source-receipt.json", "modops.cht-fill-source-receipt.v1"
 def _edge_ws(s): return s[:len(s) - len(s.lstrip())], s[len(s.rstrip()):]
 def reuse_problem(en, cht):
     if not (isinstance(en, str) and isinstance(cht, str) and cht): return "not text"
@@ -2717,7 +2709,7 @@ def corpus_case_counts(texts, counts=None):
 def lowercase_corpus_words(texts): return {k for k, (low, _cap) in corpus_case_counts(texts).items() if low}
 def is_enforced_glossary_term(term, lowercase_words=()): return bool(isinstance(term, str) and not is_glossary_stopword(term) and (words := _WORD.findall(term)) and (len(words) != 1 or words[0].casefold() not in lowercase_words))
 _GLOSSARY_EN_ENDINGS, _GLOSSARY_MISS = (".", "?", "!", "…"), object()
-_GLOSSARY_ENTRY_CACHE: dict[tuple, dict] = {}
+_GLOSSARY_ENTRY_CACHE = {}
 @lru_cache(maxsize=32)
 def _mainland_re(terms): return re.compile("|".join(parts)) if (parts := [re.escape(t) for t in terms if t]) else None
 def glossary_ambiguous_keys(entries, official_ambiguous=(), chosen_keys=()):

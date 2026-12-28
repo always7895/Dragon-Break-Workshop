@@ -1,9 +1,7 @@
 """F2: a critical gate that is open stops go before the game stage (ModopsError, exit 1)."""
-import contextlib, inspect, io, sys, unittest
-from pathlib import Path
+import contextlib, io, unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_done, modops_fastpath, modops_lod, test_e9_done_report as e9, test_s1h_idempotence as s1h  # noqa: E402
 

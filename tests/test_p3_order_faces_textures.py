@@ -1,6 +1,5 @@
-import hashlib, io, json, os, struct, sys, tempfile, unittest; from contextlib import redirect_stdout
-from pathlib import Path; from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import hashlib, io, json, os, struct, tempfile, unittest
+from contextlib import redirect_stdout; from pathlib import Path; from unittest import mock
 import fixture, modops, modops_autogen as ag, modops_conflicts as conflicts, modops_easynpc_check as chk
 import modops_faceforward as ff, modops_lstring as ls, modops_stability
 import modops_textures as tx, modops_translate as tr, test_smoke_cht_fill_go as _fill

@@ -271,4 +271,3 @@ class RestoreAndHardware(FakeMO2, unittest.TestCase):
         for card, stale in ((None, ""), ([1, 2, 8], ""), ([1, 2, 16], "another graphics card")):
             put(c1, json.dumps({"winner": {"name": preset["name"], "preset": preset}, "card": card}))
             self.assertTrue(stability.c1_stale(self.ctx).startswith(stale) and bool(stability.c1_stale(self.ctx)) == bool(stale))
-if __name__ == "__main__": unittest.main()

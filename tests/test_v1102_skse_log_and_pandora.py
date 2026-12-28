@@ -1,26 +1,21 @@
 """v1.10.2: SKSE log filenames are not failure keywords, stale Pandora ActiveMods codes are turned off."""
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import fixture  # noqa: F401  a quiet PC
 import modops_pandora as pandora  # noqa: E402
 import modops_vfs_engine as vfs  # noqa: E402
 
 DRIF = r"E:\mods\Disabled Reference Integrity Fix\SKSE\Plugins\DisabledReferenceIntegrityFix.dll"
 
-
 def events(text):
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / "SKSE").mkdir()
         (Path(root) / "SKSE" / "skse64.log").write_text(text, encoding="utf-8")
         return [(Path(e["plugin_path"].replace("\\", "/")).name, e["status"]) for e in vfs._read_log(SimpleNamespace(ini=Path(root)), None, [])["events"]]
-
 
 class SkseLogTests(unittest.TestCase):
     def test_checking_line_with_keyword_in_filename_is_not_rejected(self):
@@ -38,7 +33,6 @@ class SkseLogTests(unittest.TestCase):
     def test_only_first_plugin_path_occurrence_is_stripped(self):
         log = "checking plugin Incompatible.dll\nplugin Incompatible.dll (00000001 x 00000001) reported by Incompatible.dll\n"
         self.assertEqual([("Incompatible.dll", "REJECTED")], events(log))
-
 
 class PandoraStaleTests(unittest.TestCase):
     def test_stale_and_deactivated_codes_absent_from_vfs_are_turned_off(self):
@@ -76,7 +70,3 @@ class PandoraStaleTests(unittest.TestCase):
         self.assertEqual(["skysa"], plan["active"])
         self.assertEqual({"skysa": True, "Nemesis": False, "OldMod": False}, {r["code"]: r["active"] for r in saved})
         self.assertNotIn("none", plan["active"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -4,15 +4,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import modops_owner_terms as owner_terms, modops_translate as tr
 from modops_shared import qa_table
+from modops_shared import load_consts
+load_consts(globals(), "closure_c")
 _CL = qa_table("closure")
-_BRACKET = re.compile(r"\[[^\]\r\n]*\]")
 MAINLAND_EXTRA, _INTERJECTIONS = tuple(_CL["mainland_extra"]), frozenset(_CL["interjections"])
-_WORDS, _EDGE = re.compile(r"[A-Za-z](?:[A-Za-z']*[A-Za-z])?"), re.compile(r"\A(\s*).*?(\s*)\Z", re.S)
-_TABLE_ROW, _CJK = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$"), re.compile("[一-鿿]")
 LABEL_FIELDS, VERB_STARTS = ("FULL", "ITXT"), frozenset(_CL["verb_starts"].split())
 _AEDRA, _DAEDRA = tuple(_CL["aedra"]), tuple(_CL["daedra"])
 ALT_FORMS = {k: (_AEDRA if v == "__AEDRA__" else _DAEDRA if v == "__DAEDRA__" else tuple(v)) for k, v in _CL["alt_forms"].items()}
-_QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
 def glossary_table_terms(path):
     terms = {}
     try: text = Path(path).read_text(encoding="utf-8-sig")

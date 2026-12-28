@@ -1,9 +1,8 @@
 """E4: Papyrus stack, d3dx9_42 preload, CommunityShaders, CS zh_TW, NGIO grass cache and SKSE co-save log gates."""
-import datetime as dt, os, shutil, sys, tempfile, time, unittest
+import datetime as dt, os, shutil, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops_loggates as gates
 
@@ -92,8 +91,6 @@ class CommunityShaders(unittest.TestCase):
             self.assertFalse(gates.frame_generation_enabled(ctx, None))
             log.write_text(clean, encoding="utf-8")
             self.assertTrue(gates.frame_generation_enabled(ctx, None) and not gates.frame_generation_enabled(ctx, time.time() + 60))
-
-
 
 CS_CHT = ("[10:45:55.793] [26868] [I] [I18n] Initialized. Locale: en  |  11 available locale(s)  |  2282 fallback keys\n"  # live 1.7.104 CommunityShaders 1.9.1 lines
           "[10:45:55.798] [26868] [I] [I18n] Switched to locale 'zh_TW'.\n"

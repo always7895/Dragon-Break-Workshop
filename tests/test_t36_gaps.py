@@ -1,9 +1,9 @@
 """T36: fixes for LOD detection/reconciliation, EasyNPC CLI/UIA, grass inputs, and HIMBO detection."""
-import functools, io, json, os, re, subprocess, sys, time, unittest
+import functools, json, os, re, subprocess, time, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture
 from easynpc_fixture import make_plugin  # noqa: E402
 from fixture import FakeEasyNpc, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, easynpc_launch, make_hooks, put  # noqa: E402
 import modops, modops_autogen as ag, modops_gui_run as gr, modops_stability as st, modops_uia as uia, modops_worldqa as wq  # noqa: E402

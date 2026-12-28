@@ -1,10 +1,9 @@
 """Regression guard for the documented VERIFY stage order."""
 import ast
 import unittest
-from pathlib import Path
 import fixture  # noqa: F401  a quiet PC
 
-ROOT = Path(__file__).resolve().parents[1]
+from fixture import ROOT
 SOURCE = ROOT / "tools" / "modops_worldqa.py"
 _name = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id
 

@@ -1,9 +1,9 @@
 """W13: tool registry security invariants, zero-to-play bootstrap and QA resilience."""
-import contextlib, io, json, subprocess, tempfile, time, unittest
+import json, subprocess, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import CHILD_LIMIT, FakeMO2, modops, put
-import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw, modops_models as models
+import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
 SHA, ARGV = "ab" * 32, ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]

@@ -1,9 +1,8 @@
 """T43: camera yaw restored with a native line-of-sight guard; TexGen/DynDOLOD completion prompts."""
-import hashlib, json, math, sys, tempfile, unittest
+import hashlib, json, math, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT  # noqa: E402
 import test_action_qa as _aq, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_uia as uia, modops_worldqa as wq  # noqa: E402

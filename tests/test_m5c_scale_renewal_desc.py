@@ -1,8 +1,7 @@
 """M5-C: 20+ renewal slots, retired-mod reclaim, resumable multi-category curation, read-only compact-esl audit, *_DESC.ini CHT, M5-B P3."""
 from pathlib import Path
 from unittest import mock
-import contextlib, io, json, os, re, struct, sys, unittest
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contextlib, io, json, os, re, struct, unittest
 from fixture import FakeMO2, ROOT
 from _helpers import group, plugin_bytes, record
 import modops, modops_hardware as hw, modops_size as size, modops_sources as src, modops_translate as tr
@@ -246,4 +245,3 @@ class M5bCarbonP3(unittest.TestCase):
         run = lambda cmd: mock.Mock(returncode=1, stdout=b"", stderr=b"")
         row = hw.audit_os_optimization(None, runner=run, reg_reader=read, cache_dirs=[])["checks"]["game_mode"]
         self.assertEqual(("UNKNOWN", None), (row["status"], row["current"]))
-if __name__ == "__main__": unittest.main()

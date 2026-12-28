@@ -3,7 +3,6 @@ import json, os, shlex, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import fixture  # noqa: F401  a quiet PC
 import modops_bootstrap as bs, modops_elevate as el, modops_hardware as hw
 RESULT = "os-optimize-result.json"
@@ -244,4 +243,3 @@ class BootstrapCli(unittest.TestCase):
             sys.modules["modops"].main = lambda a: seen.append(a) or 0
             self.assertEqual(0, bs.main(["go", "--profile", "Main"]))
         self.assertEqual(("Main", [["go", "--profile", "Main", "--size", n] for n in ("smoke", "1500")]), (boot.call_args.kwargs["profile"], seen))
-if __name__ == "__main__": unittest.main()
