@@ -23,8 +23,9 @@ from ctypes import wintypes as W
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import (
-    DesktopLeaseError, _err, active_plugins_list, atomic_replace_bytes, hash_file, inherited_temp_dir, is_dict, is_text, load_consts, mkdirs,
-    qa_table, read_json, read_json_or, require_desktop_lease, rtext, run_hidden, terminate_tree, try_or as _try, unlink_ok, wapi, write_json,
+    DesktopLeaseError, _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr, hash_file, inherited_temp_dir,
+    is_dict, is_int, is_list, is_text, load_consts, mkdirs, qa_table, read_json, read_json_or, require_desktop_lease, rtext,
+    run_hidden, terminate_tree, text_of, try_or as _try, unlink_ok, wapi, write_json,
 )
 load_consts(globals(), "stability_rx")
 import modops_rules, modops_toolpins as toolpins, modops_hardware as _hw
@@ -78,7 +79,7 @@ def plugin_light_rules_hash(rules, entries):
     for owner, values in keyed.items():
         ordered = sorted(values, key=lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False, separators=_QT105))
         canonical[owner] = ordered[0] if len(ordered) == 1 else ordered
-    payload = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=_QT105).encode("utf-8")
+    payload = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=_QT105).encode()
     return hashlib.sha256(payload).hexdigest()
 def plugin_light_path(): return Path(os.environ.get("MODOPS_PLUGIN_LIGHT") or _modops().ROOT / "config" / "plugin-light.json")
 def _plugin_light_name(name): return (isinstance(name, str) and bool(name) and "/" not in name and chr(92) not in name and Path(name).suffix.casefold() in PLUGIN_LIGHT_SUFFIXES)
@@ -170,7 +171,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
     result.update({k: [] for k in _QT33})
     result["installed_headers_observed"] = [_try(lambda p=path: {"plugin": plugin, "provider": provider, "light": p.suffix.lower() == ".esl" or bool(_read_header(p)[1] & LIGHT_FLAG)}, exc=(OSError, ValueError, struct.error), on_err=lambda e, pl=plugin, pr=provider: {"plugin": pl, "provider": pr, "unreadable": type(e).__name__}) for plugin, provider, path in inst_obs]
     oname = lambda r: r["name"].casefold() if is_text(r.get("name")) else ""
-    ptargets = lambda r: {t.casefold() for t in r.get("patch_for", []) if is_text(t)} if isinstance(r.get("patch_for"), list) else set()
+    ptargets = lambda r: {t.casefold() for t in r.get("patch_for", []) if is_text(t)} if is_list(r.get("patch_for")) else set()
     for key, identity in idents.items():
         item = visible.get(key)
         pending = []
@@ -202,7 +203,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
                 if (not light and not flags & 1 and path.suffix.lower() == ".esp"
                         and item["provider"] and not _capacity_generated_provider(ctx, item["provider"])):
                     try:
-                        sc_info = (pre_scanned or {}).get(str(path))
+                        sc_info = (pre_scanned or {}).get(os.path.normcase(str(path)))
                         if eligibility(scan_formids(path) if sc_info is None else sc_info)[0]:
                             result["safe_esl_candidates"] += 1
                             result["safe_esl_plugins"].append(identity["name"])
@@ -212,7 +213,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
     result["projected_full"], result["projected_light"] = result["full"] - result["safe_esl_candidates"], result["light"] + result["safe_esl_candidates"]
     return result
 def plugin_light_mismatches(measurement):
-    if not is_dict(measurement) or not isinstance(measurement.get("measured_plugin_classes"), list): raise ValueError("plugin budget measurement unavailable")
+    if not is_dict(measurement) or not is_list(measurement.get("measured_plugin_classes")): raise ValueError("plugin budget measurement unavailable")
     if not (table := load_plugin_light_table()): return []
     diffs = [{"plugin": r["plugin"], "recorded": "light" if saved["light"] else "full", "measured": "light" if r["light"] else "full"} for r in measurement["measured_plugin_classes"] if (saved := table.get(r["plugin"].casefold())) is not None and saved["light"] != r["light"]]
     return sorted(diffs, key=lambda r: r["plugin"].casefold())
@@ -263,7 +264,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT, "limit_light": LIGHT_LIMIT, "implicit_included": True, "counts": totals, "projected_after_fix": {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}, "candidates": cands, "merge_candidates": merge, "issues": problems, "not_flaggable": notes, "flagged": [], "compacted": [], "skipped": [], "snapshot": None, "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": [], "unreadable_blocks": []}
     if ctx.catalogue.is_file():
         try:
-            pre = {str(d["path"]): d["info"] for d in details.values() if d["info"].get("scanned")}
+            pre = {os.path.normcase(str(d["path"])): d["info"] for d in details.values() if d["info"].get("scanned")}
             m = measure_plugin_budget(ctx, _modops().read_catalogue(ctx), pre_scanned=pre)
             result["budget_measurement"] = m
             for k in _QT30: result[k] = {"total": m[k], "full": m[f"{k}_full"], "light": m[f"{k}_light"]}
@@ -279,7 +280,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         if allow:
             for c in potential:
                 if not c.get("mod"): continue
-                ok, reason = preview_one(ctx, c["plugin"], provider=c["mod"], dependents=c.get("dependents") or (), reference_index=ref_idx)
+                ok, reason = preview_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"), reference_index=ref_idx)
                 (proven if ok else pre_skipped).append(c if ok else {"plugin": c["plugin"], "mod": c["mod"], "status": "SKIPPED", "reason": reason})
         forecast = {"full": totals["full"] - len(wanted) - len(proven), "light": totals["light"] + len(wanted) + len(proven)}
         result["preflight"] = {"allow_compact": allow, "verified": [c["plugin"] for c in proven], "forecast": forecast}
@@ -297,6 +298,9 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                     old = struct.unpack("<I", f.read(4))[0]
                     f.seek(8)
                     f.write(struct.pack("<I", old | LIGHT_FLAG))
+                if (det := details.get(c["plugin"])) is not None:
+                    det["light"] = True
+                    det["info"] = {**det["info"], "flags": old | LIGHT_FLAG}
                 result["flagged"].append(c["plugin"])
             result["compacted"], result["skipped"] = compact_capacity(ctx, proven, allow=allow, reference_index=ref_idx)
             if not allow: result["skipped"].extend({"plugin": c["plugin"], "mod": c.get("mod"), "status": "SKIPPED", "reason": "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT"} for c in potential)
@@ -318,7 +322,7 @@ def _installed_version(folder):
     meta = folder / ".modops-install.json"
     if meta.is_file():
         data = read_json_or(meta, encoding="utf-8")
-        return str(data.get("version") or "") if is_dict(data) else ""
+        return text_of(data.get("version")) if is_dict(data) else ""
     if (meta := folder / "meta.ini").is_file():
         cp = configparser.ConfigParser(interpolation=None, strict=False)
         with contextlib.suppress(ValueError, configparser.Error):
@@ -331,7 +335,7 @@ def baseline_status(ctx, entries):
         name = item["name"]
         status = "READY"
         problem = ""
-        expected = str((selected.get(name.casefold()) or {}).get("version") or item["version"])  # the selected row is what gets installed
+        expected = str((gmap(selected, name.casefold())).get("version") or item["version"])  # the selected row is what gets installed
         if item["install_kind"] == "root":
             if (missing := [f for f in item.get("root_files", []) if not ctx.game or not (ctx.game / f).is_file()]): status, problem = "MISSING", "game-root files: " + ", ".join(missing)
         elif selected.get(name.casefold()) is None: status, problem = _QT110
@@ -376,7 +380,7 @@ def _tune_text(path):
     data = path.read_bytes()
     for bom, enc in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
         if data.startswith(bom): return data[len(bom):].decode(enc), enc, bom
-    try: return data.decode("utf-8"), "utf-8", b""
+    try: return data.decode(), "utf-8", b""
     except UnicodeDecodeError:
         enc = "latin-1"  # any byte, back unchanged
         return data.decode(enc), enc, b""
@@ -506,7 +510,7 @@ def readback(ctx, presets=None, *, hardware=None):
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 def graphics_card(ctx): return [(read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu", {}).get(k) for k in _QT24]
 def _display_mode(ctx):
-    disp = (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display") or {}
+    disp = gmap(read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}, "display")
     return [disp.get(k) for k in _QT23]
 def _render_dll_hashes(ctx):
     return {n: (hash_file(p) if (p := _find_config(ctx, f"SKSE/Plugins/{n}.dll")) else None) for n in _QT22}
@@ -515,11 +519,11 @@ def c1_stale(ctx):
     bare = lambda p: {
         **p,
         "cs": {**p.get("cs", {}), "Upscaling": {
-            k: v for k, v in ((p.get("cs") or {}).get("Upscaling") or {}).items() if k != "frameGenerationMode"
+            k: v for k, v in (gmap(gmap(p, "cs"), "Upscaling")).items() if k != "frameGenerationMode"
         }},
     }
     rec = read_json_or(path, {}) or {}
-    if not is_dict(won := (rec.get("winner") or {}).get("preset")): return ""
+    if not is_dict(won := (gmap(rec, "winner")).get("preset")): return ""
     if (card := rec.get("card")) and card != graphics_card(ctx): return "another graphics card or video memory size"
     if (disp := rec.get("display")) and any(cur := _display_mode(ctx)) and disp != cur: return "display resolution or refresh rate changed"
     now = next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if p.get("name") == won.get("name")), None)
@@ -531,7 +535,7 @@ def c1_stale(ctx):
     return next((f"{p.name} was installed after the measurement" for p in dlls if p.stat().st_mtime > path.stat().st_mtime), "")
 def c1_winner_preset(ctx):
     if "another graphics card" in c1_stale(ctx): return {}
-    won = _try(lambda: (read_json(ctx.profile_dir / 'modops-c1.json').get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
+    won = _try(lambda: gmap(gmap(read_json(ctx.profile_dir / 'modops-c1.json'), 'winner'), 'preset'), {}, (OSError, ValueError, AttributeError))
     presets = _try(lambda: read_json(Path(__file__).resolve().parents[1] / "config" / "c1-presets.json")["presets"], [], (OSError, ValueError, KeyError)) if isinstance(won, dict) and won.get("name") else []
     if (cur := next((p for p in presets if is_dict(p) and p.get("name") == won["name"]), None)) is None: return won
     merged = {**won, **cur}
@@ -539,10 +543,10 @@ def c1_winner_preset(ctx):
     return merged
 def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
     hw = read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}
-    vram = (hw.get("gpu") or {}).get("vram_bytes")
-    tex = (hw.get("recommendations") or {}).get("texture_tier")
+    vram = (gmap(hw, "gpu")).get("vram_bytes")
+    tex = (gmap(hw, "recommendations")).get("texture_tier")
     want = (
-        _hw.graphics_preset(_hw.vram_gib(vram), hw.get("display") or {})
+        _hw.graphics_preset(_hw.vram_gib(vram), gmap(hw, "display"))
         if type(vram) in (int, float) and vram > 0
         else {"4K": "ultra", "2K": "high", "1K": "low"}.get(tex)
     )
@@ -551,7 +555,7 @@ def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
 def _tune_overrides(ctx, fps, vrr):
     settings = _modops().read_local_settings()
     saved = dict(old) if is_dict(old := settings.get("tune")) else {}
-    if getattr(ctx, "command", None) == "go": fps = None  # go passes the catalogue default, not an owner choice
+    if ga(ctx, "command") == "go": fps = None  # go passes the catalogue default, not an owner choice
     for k, v in (("fps", fps), ("vrr", vrr)):
         if v == "auto": saved.pop(k, None)
         elif v is not None: saved[k] = v
@@ -559,7 +563,7 @@ def _tune_overrides(ctx, fps, vrr):
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     measured, preset = preset is not None, (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
     explicit_hw, hardware = hardware is not None, dict(_tune_hardware() if hardware is None else hardware)
-    seen = (read_json_or(ctx.profile_dir / "modops-tune.json", {}) or {}).get("hardware") or {}
+    seen = gmap(read_json_or(ctx.profile_dir / "modops-tune.json", {}) or {}, "hardware")
     if not explicit_hw and ({**seen, "vrr": None} == hardware or (hardware.get("refresh_hz") in (None, 0, 1) and seen.get("refresh_hz") and seen.get("gpu") == hardware.get("gpu"))): hardware = seen  # a sleeping display hides VRR/mode: keep the last answer
     hdr_disp = hardware if "hdr_active" in hardware else rep_d if isinstance(rep_d := (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display"), dict) and "hdr_active" in rep_d else _try(_hw.probe_hdr_display, {}) if not explicit_hw and os.name == "nt" else {}
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue.is_file() else {}
@@ -573,8 +577,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         vrr_source = "cli" if cli_vrr else "local-settings"
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"  # never catalogue scale.vrr: it cannot know this monitor
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
-    gpu = str(hardware.get("gpu") or "")
-    vendor = str(hardware.get("vendor") or "").casefold() or (
+    gpu = text_of(hardware.get("gpu"))
+    vendor = cfo(hardware.get("vendor")) or (
         "nvidia" if "nvidia" in gpu.casefold() else "amd" if _AMD_RE.search(gpu) else "intel" if _INTEL_RE.search(gpu) else ""
     )
     nvidia = vendor == "nvidia"
@@ -591,14 +595,14 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_data = json.loads(cs_text or '{"Version": "2-0-6-0", "Upscaling": {}}') if cs else {}  # first run: seed the file
     upscale = cs_data.get("Upscaling") if is_dict(cs_data) else None
     if upscale is not None and not is_dict(upscale): raise ValueError("Community Shaders Upscaling settings are not an object")
-    cs_v2 = is_dict(cs_data) and (v0 := re.split(r"[-.]", str(cs_data.get("Version") or ""), 1)[0]).isdigit() and int(v0) >= 2
+    cs_v2 = is_dict(cs_data) and (v0 := re.split(r"[-.]", text_of(cs_data.get("Version")), 1)[0]).isdigit() and int(v0) >= 2
     hdr = hdr_disp.get("hdr_active") if cs_v2 else None
     vram_b = hardware.get("vram_bytes") or ((hardware.get("vram_mib") or 0) << 20)
     low_vram_fg = bool(vram_b and _hw.vram_gib(vram_b) < _hw.INTEL_FG_MIN_GIB)
     gpu_fg = (hardware.get("fg_supported") if hardware.get("fg_supported") is not None
               else bool(_hw.FG_GPU_RE.search(gpu) or _RTX23_RE.search(gpu)))
     fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and gpu_fg and not low_vram_fg and not preset.get("fallback"))
-    preset_fg = ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1)
+    preset_fg = (gmap(gmap(preset, "cs"), "Upscaling")).get("frameGenerationMode", 1)
     fg_opt_out = saved.get("fg") is False
     if trp:
         c1_doc = c1_raw if is_dict(c1_raw := read_json_or(ctx.profile_dir / "modops-c1.json", {})) else {}
@@ -641,7 +645,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: notes.append("display resolution unknown; existing resolution retained")
     ini_set = {fn: _flat(secs) for fn, secs in _TT["ini_set"].items()}
     if width and height: ini_set["SkyrimPrefs.ini"].update({_QT128: str(int(width)), _QT129: str(int(height))})
-    for fn, secs in (preset.get("ini") or {}).items():
+    for fn, secs in (gmap(preset, "ini")).items():
         ini_set.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]:
         ini_set["Skyrim.ini"].update(
@@ -759,10 +763,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             )
             for k, v in hdr_vals.items(): cs_set("HDR Display", k, v)
         elif hdr is False: cs_set("HDR Display", "enableHDR", False)
-        seen = [x for x in ((cs_data.get("Presets") or {}).get("defaultPacksSeen") or ()) if is_text(x)]
+        seen = [x for x in (gseq(gmap(cs_data, "Presets"), "defaultPacksSeen")) if is_text(x)]
         for k, v in (_QT141, ("defaultPacksSeen", [*seen, *(x for x in _CS_PACKS if x not in seen)])) if has_weather else (): cs_set("Presets", k, v)
         if has_weather or (cs_v2 and trp):
-            cur = [x for x in ((cs_data.get("Presets") or {}).get("baselinePackIds") or ()) if is_text(x) and not (has_weather and x in _CS_PACKS)]
+            cur = [x for x in (gseq(gmap(cs_data, "Presets"), "baselinePackIds")) if is_text(x) and not (has_weather and x in _CS_PACKS)]
             tn = "Theos Render Pipeline"
             cs_set("Presets", "baselinePackIds", [x for x in cur if trp or x != tn] + [tn] * bool(trp and tn not in cur))
     if cs_entries:
@@ -785,7 +789,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         except Exception:
             if snapshot_fn is None: _modops().restore(snap)
             raise
-    if saved != (settings.get("tune") or {}):
+    if saved != (gmap(settings, "tune")):
         path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or _modops().ROOT / "config" / "local-settings.json")
         write_json(path, {**{k: v for k, v in settings.items() if k != "tune"}, **({"tune": saved} if saved else {})}, sort_keys=False)
     if cs and cs_v2 and (cs_data.get("HDR Display") or {}).get("enableHDR") is True and ctx.game and (gexe := Path(ctx.game) / "SkyrimSE.exe").is_file(): _try(lambda: _hw.disable_skyrim_autohdr(ctx, gexe))
@@ -807,8 +811,8 @@ def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
         if path is None: continue
         disks[key] = {"free_gb": _try(lambda: round(shutil.disk_usage(path).free / 2**30, 2), None, OSError), "ssd": "UNKNOWN"}
         if os.name == "nt" and re.fullmatch(r"[A-Z]", drive := str(path.drive).rstrip(":\\").upper()) and (data := _ps_json(f"$d=Get-Partition -DriveLetter '{drive}' -ErrorAction Stop|Get-Disk;$p=Get-PhysicalDisk|Where-Object{{$_.FriendlyName -eq $d.FriendlyName}}|Select-Object -First 1;@{{BusType=([string]$d.BusType);MediaType=([string]$p.MediaType)}}|ConvertTo-Json -Compress", runner=execute)):
-            medium = str(data.get("MediaType", "")).casefold()
-            bus = str(data.get("BusType", "")).casefold()
+            medium = cf(data.get("MediaType", ""))
+            bus = cf(data.get("BusType", ""))
             disks[key].update(ssd=True if (medium == "ssd" or bus == "nvme") else (False if medium == "hdd" else "UNKNOWN"), bus=data.get("BusType"))
     pagefile = {"allocated_gb": None, "system_managed": None, "warning": "PAGEFILE_UNKNOWN"}
     if os.name == "nt":
@@ -834,7 +838,7 @@ def crash_capture_preflight(ctx, *, wer_reader=None):
     wer = (wer_reader or _wer_localdumps)() or {}
     if not wer: problems.append(r"WER LocalDumps\SkyrimSE.exe not set: add HKCU\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe with DumpFolder, DumpType=1, DumpCount=5")
     else:
-        folder = os.path.expandvars(str(wer.get("DumpFolder") or ""))
+        folder = os.path.expandvars(text_of(wer.get("DumpFolder")))
         if not folder or not os.path.isdir(folder) or not os.access(folder, os.W_OK): problems.append("WER DumpFolder missing or not writable: create the folder and point DumpFolder at it")
         if int(wer.get("DumpType") or 0) < 1: problems.append("WER DumpType must be 1 or 2: set DumpType=1")
         if int(wer.get("DumpCount") or 0) < 1: problems.append("WER DumpCount must be at least 1: set DumpCount=5")
@@ -955,7 +959,7 @@ def _loot_log_evidence(data):
     return {"log_tail": lines[-60:], "log_errors": [l for l in lines if "[error]" in l.casefold()][-60:]}
 def _loot_qt_dialog(win):
     title = str(win.get("title", "")).strip()
-    klass = str(win.get("class", "")).casefold()
+    klass = cf(win.get("class", ""))
     return win.get("visible") is True and title and title.casefold() != "loot" and str(win.get("exe", "")).casefold() == "loot.exe" and klass.startswith("qt") and "qwindow" in klass
 def _loot_tail_bytes(log, nbytes):
     with log.open("rb") as s:
@@ -993,7 +997,7 @@ def _hwnd_text(u, hwnd, api, size):
     wapi(u, api, ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, buf := ctypes.create_unicode_buffer(size), size)
     return buf.value
 def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
-    if type(mo2_pid) is not int or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
+    if not is_int(mo2_pid) or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
     closed = []
     def visit(u, hwnd):
         if (pid_fn or _window_pid)(hwnd) != mo2_pid or not wapi(u := user32 or u, "IsWindowVisible", BOOL, HWND)(hwnd): return True
@@ -1172,12 +1176,12 @@ def loot_reuse(ctx):
         state["reason"] = modops_rules.why_changed(known, ref, rows_)
         return None, state
     order = entry.get("order")
-    if not isinstance(order, list) or not is_dict(entry.get("result")) or len(order) != len(names) or {str(n).casefold() for n in order} != state["names"]:
+    if not is_list(order) or not is_dict(entry.get("result")) or len(order) != len(names) or {cf(n) for n in order} != state["names"]:
         state["reason"] = "receipt order does not fit the plugin set"
         return None, state
     plug_text, order_text = _loot_order_texts(ctx, implicit, order)
     core_plug, core_order = _loot_order_texts(ctx, implicit, order, skip_tail=True)
-    h = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
+    h = lambda s: hashlib.sha256(s.encode()).hexdigest()
     core_ok = h(core_plug) == entry.get("plugins_sha256") and h(core_order) == entry.get("loadorder_sha256")
     full_ok = h(plug_text) == entry.get("plugins_sha256") and h(order_text) == entry.get("loadorder_sha256")
     if not (core_ok or full_ok):
@@ -1194,8 +1198,8 @@ def loot_remember(ctx, state, result):
         core_plug, core_order = _loot_order_texts(ctx, imp, order, skip_tail=True)
         rec = {
             "order": order,
-            "plugins_sha256": hashlib.sha256(core_plug.encode("utf-8")).hexdigest(),
-            "loadorder_sha256": hashlib.sha256(core_order.encode("utf-8")).hexdigest(),
+            "plugins_sha256": hashlib.sha256(core_plug.encode()).hexdigest(),
+            "loadorder_sha256": hashlib.sha256(core_order.encode()).hexdigest(),
             "result": {k: v for k, v in result.items() if k != "reused_receipt"},
         }
         entries = _loot_receipt_entries(ctx)
@@ -1338,7 +1342,7 @@ def grass_apply_policy(ctx, status):
         have = _grass_ini_values(text)
         cached = ready or any(next((Path(root) / "Grass").glob("*.cgid"), None) for _, root in _grass_roots(ctx))  # a stale cache still draws far grass; only no cache at all needs the short fade
         fade = _grass_apply_fade(ctx, GRASS_FADE if cached else "7000")
-        todo = [(s, k, v) for s, k, v in wanted if (have.get((s.casefold(), k.casefold())) or "").casefold() != v]
+        todo = [(s, k, v) for s, k, v in wanted if (gstr(have, (s.casefold(), k.casefold()))).casefold() != v]
         if not todo: return {"applied": True, "ready": ready, "changed": [], "fade": fade}
         for s, k, v in todo: text = _grass_set_flag(text, s, k, v)
         _tune_snapshot(ctx, [path], None)
@@ -1685,10 +1689,10 @@ def _grass_dir_entry_count(grass_dir):
             count += 1
     return count
 def _grass_other_cgids(ctx, skip_root):
-    skip_cf = str(skip_root.resolve()).casefold()
+    skip_cf = cf(skip_root.resolve())
     for _, root in _grass_roots(ctx):
         if not (gd := Path(root) / "Grass").is_dir(): continue
-        if str(Path(root).resolve()).casefold() == skip_cf: continue
+        if cf(Path(root).resolve()) == skip_cf: continue
         with os.scandir(gd) as it:
             for e in it:
                 if e.is_dir(follow_symlinks=False) or e.name.casefold().endswith(".cgid"): return True
@@ -1703,7 +1707,7 @@ def _grass_save_stamp(ctx, root, fingerprint, config, cgid_count):
             "cgid_count": cgid_count, "receipt_mtime_ns": rec_st.st_mtime_ns, "receipt_size": rec_st.st_size,
             "log_mtime_ns": log_st.st_mtime_ns, "log_size": log_st.st_size, "grass_dir_mtime_ns": gd_st.st_mtime_ns})
 def _grass_fast_valid(ctx, root, old, fingerprint, config):
-    files = (old.get("completeness") or {}).get("files")
+    files = (gmap(old, "completeness")).get("files")
     if not is_dict(files) or len(files) < _GRASS_FAST_MIN: return False
     stamp = read_json_or(_grass_stamp_path(ctx))
     if not is_dict(stamp) or stamp.get("schema") != "modops.grass-verified.v1": return False
@@ -1737,10 +1741,10 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             old = _modops().load_json(receipt)
             if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or old.get("input_fingerprint") != fingerprint: continue
             if _grass_fast_valid(ctx, root, old, fingerprint, config):
-                cgid_count = len((old.get("completeness") or {}).get("files") or ())
+                cgid_count = len(gseq(gmap(old, "completeness"), "files"))
             else:
                 glog_text = (root / ".modops-grass.log").read_text("utf-8")
-                actual = _grass_completion(root / "Grass", glog_text, config, (old.get("completeness") or {}).get("empty", ()))
+                actual = _grass_completion(root / "Grass", glog_text, config, (gmap(old, "completeness")).get("empty", ()))
                 if actual != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
                 cgid_count = len(actual["files"])
                 _grass_save_stamp(ctx, root, fingerprint, config, cgid_count)
@@ -1831,7 +1835,7 @@ def _sync_active_plugins_after_isolation(ctx):
 def _tasklist_pids(names, *, runner=None, windows=None):
     if not ((os.name == "nt") if windows is None else windows): return set()
     if (names := tuple(names)) and runner is None and windows is None and getattr(subprocess.run, "__module__", "") == "subprocess":
-        wanted = {str(n).casefold() for n in names if n}
+        wanted = {cf(n) for n in names if n}
         with contextlib.suppress(OSError, ValueError, AttributeError, TypeError): return {pid for pid, (_, exe) in _toolhelp_processes(strict=True).items() if exe.casefold() in wanted}
     runner, found = runner or subprocess.run, set()
     for name in names:
@@ -1893,7 +1897,7 @@ def _skyrim_dialog_match():
 def skyrim_dll_dialog():
     return _skyrim_dialog_match()[1]
 def dialog_text_from_children(children):
-    return "\n".join(" ".join(str(t).split()) for c, t in children if str(c).casefold() in _QT3 and str(t).strip())
+    return "\n".join(" ".join(str(t).split()) for c, t in children if cf(c) in _QT3 and str(t).strip())
 def skyrim_dll_dialog_text():
     if os.name != "nt": return ""
     u = ctypes.windll.user32
@@ -1913,7 +1917,7 @@ def skyrim_dll_dialog_text():
         return dialog_text_from_children(out)
     except OSError: return ""
 def _dialog_dlls(ctx, title, body=""):
-    log = Path(ctx.ini) / "SKSE" / "skse64.log" if getattr(ctx, "ini", None) else None
+    log = Path(ctx.ini) / "SKSE" / "skse64.log" if ga(ctx, "ini") else None
     text = rtext(log) if log and log.is_file() else ""
     if title.lower().startswith("skse plugin loader"):
         return sorted(set(_QR166.findall(text)))
@@ -1936,7 +1940,7 @@ def _unsafe_fg(i, pid, exes=FOCUS_UNSAFE_EXES):
     if not (i and i.get("hwnd") and i.get("exe") and i.get("class")) or i.get("pid") == pid or i["class"] == "#32770": return True
     e = i["exe"].casefold()
     return e in exes and not (e == "shellexperiencehost.exe" and i["class"] == "Windows.UI.Core.CoreWindow"
-                              and (i.get("title") or "").casefold() in _QT2)
+                              and (gstr(i, "title")).casefold() in _QT2)
 def _window_pid(hwnd):
     if os.name != "nt" or not hwnd: return None
     owner = DWORD()
@@ -2045,7 +2049,7 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)
         if is_mine(_foreground_hwnd()): return _QT175
-        if switch := getattr(u, "SwitchToThisWindow", None):
+        if switch := ga(u, "SwitchToThisWindow"):
             _try(lambda: switch(hwnd, True), None, (OSError, ValueError, TypeError, AttributeError))
             if is_mine(_foreground_hwnd()): return _QT175
         if not allow_alt: return _QT176
@@ -2427,7 +2431,7 @@ def _quarantine(ctx, mods):
 def running_process_names():
     return [exe for _, exe in _toolhelp_processes(strict=True).values()]
 def c1_blockers(processes):
-    return sorted({str(n).casefold() for n in processes()} & set(C1_GUARD_PROCESSES))
+    return sorted({cf(n) for n in processes()} & set(C1_GUARD_PROCESSES))
 def _files(root, ext):
     root = Path(root)
     return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ext) if root.is_dir() else []

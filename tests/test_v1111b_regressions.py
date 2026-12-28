@@ -298,6 +298,12 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                 src2, tgt3, {}, {"name": "Cur"}, decide=dec, absent={"Fake.esp"},
                 active_file=lambda r: False, installed_file=lambda r: False))
             eq(([True], ["Main", "Opt"]), (seen_opt, calls))
+            # R3 HIGH-1/HIGH-2: decide exception memoized as None (no plan crash), curated replay miss preserves absent
+            tgt4 = Path(td) / "t4"
+            tgt4.mkdir()
+            eq(["Main / 1K"], modops._assemble_decided(
+                src2, tgt4, {}, {"name": "Cur", "curated": True}, decide=lambda *_: (_ for _ in ()).throw(RuntimeError("boom")),
+                absent={"Fake.esp"}, active_file=lambda r: False, installed_file=lambda r: False))
 
     def test_pickup_atomic_move_modid_browser_bootstrap_elevate_and_cs(self):
         eq = self.assertEqual

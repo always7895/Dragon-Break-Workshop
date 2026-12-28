@@ -12093,7 +12093,7 @@
       "_QR105": "(\\t+)",
       "_QR106": "Hotkey[1-8]\\s*",
       "_QR108": "^(?:skse/plugins/|(mcm/)(?:settings|config)/)(.+?)(?:/settings\\.ini)?$",
-      "_QR109": "\"([^\"]+)\"\\s*:\\s*\"?(-?\\w+)",
+      "_QR109": "\"([^\"]+)\"\\s*:\\s*\"?(-?[\\w.]+)",
       "_QR110": "key|toggle|button|bind|dik",
       "_QR111": "max_?buttons|count|(?:^|[._])num(?:[._]|$)",
       "_QR112": "(?i)(?:-1|0x0+|0)",

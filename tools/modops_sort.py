@@ -1,7 +1,7 @@
 import collections, functools, heapq, io, json, os, re, shutil, struct, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import is_dict, is_text, load_consts, read_json, read_json_or, rtext, try_or, write_json
+from modops_shared import cf, ga, gmap, gseq, gstr, is_dict, is_text, load_consts, read_json, read_json_or, rtext, text_of, try_or, write_json
 load_consts(globals(), "sort_rx")
 _PLUGIN_EXTS, _SHAPE_CACHE = _QT25, {}
 def _fields(kind, flags, body, *, skip_xxxx=False):
@@ -95,7 +95,7 @@ def _promotion_proof(base, translation):
                 if ta != tb or ta not in text_fields.get(left[1], ()) or fa & 0x80: return "non-text or ambiguous subrecord differs"
                 for val in (va, vb):
                     if not val.endswith(b"\0") or b"\0" in val[:-1]: return "ambiguous inline text payload"
-                    if any(ord(c) < 32 and c not in "\t\r\n" for c in val[:-1].decode("utf-8")): return "ambiguous inline text control characters"
+                    if any(ord(c) < 32 and c not in "\t\r\n" for c in val[:-1].decode()): return "ambiguous inline text control characters"
         return None
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"binary safety proof failed: {type(exc).__name__}: {exc}"
 _COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in read_json(Path(__file__).resolve().parents[1] / "config" / "sort-categories.json"))
@@ -105,7 +105,7 @@ def entry_category(entry):
         if not is_text(override): raise ValueError("category must be a string")
         if (cat := _CATEGORY_ALIASES.get(_QR101.sub(r"\1 ", override.strip()).casefold())) is None: raise ValueError(f"unknown category: {override}")
         return cat
-    if (kind := str(entry.get("kind", "")).casefold()) in _QT22: return kind.title()
+    if (kind := cf(entry.get("kind", ""))) in _QT22: return kind.title()
     name = str(entry.get("name", ""))
     if _QR102.search(name): return "Translation"
     if entry.get("patch_for") or _QR103.search(name): return "Patches"
@@ -134,7 +134,7 @@ def topological(nodes, predecessors, rank=None):
     if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
-def _pbr_kind(name, rx): return not _NEG_PBR.search(s := str(name or "")) and bool(rx.search(s))
+def _pbr_kind(name, rx): return not _NEG_PBR.search(s := text_of(name)) and bool(rx.search(s))
 def _has_pbr_name(name): return _pbr_kind(name, _PBR_ANY)
 @functools.lru_cache(4096)
 def _pbr_size(root, _mtime):
@@ -146,7 +146,7 @@ def quality_vfs_rank(name, entry=None, root=None):
     try: pbr = root is not None and any(c.name.casefold() == "pbrnifpatcher" and c.is_dir() for c in Path(root).iterdir())
     except OSError: pbr = False
     f = lambda pat: re.search(pat, str(name), re.I)
-    fn = lambda pat: re.search(pat, f"{name} {(entry or {}).get('file_name') or ''}", re.I)
+    fn = lambda pat: re.search(pat, f"{name} {gstr(entry or {}, 'file_name')}", re.I)
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in _QT21): return 0
     if _pbr_kind(name, _PBR_BASE): return 1
     if _pbr_kind(name, _PBR_AIO): return 0.95
@@ -196,7 +196,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
     sc = Scan()
     sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, resource_providers(ctx.mo2, enabled), {}
     sc.strings = _Strings(sc.providers)
-    fits, translations = fit_table(sc), {str(e["name"]).casefold() for e in entries if e.get("name") and entry_category(e) == "Translation"}
+    fits, translations = fit_table(sc), {cf(e["name"]) for e in entries if e.get("name") and entry_category(e) == "Translation"}
     reported = {(r["plugin"].casefold(), r["translation_mod"].casefold()) for r in fits}
     for key, chain in sorted(plugin_copies(sc).items()):
         copies = [_decoded_copy(sc, c) for c in chain]
@@ -218,15 +218,15 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
                   if (p := col["file"].replace("\\", "/").casefold()) not in _QT18 and not p.endswith(".mohidden")}
     edges = set()
     for entry in entries:
-        if (target := names.get(str(entry.get("name", "")).casefold())) is None: continue
+        if (target := names.get(cf(entry.get("name", "")))) is None: continue
         for field in _QT17:
-            refs = entry.get(field) or ()
+            refs = gseq(entry, field)
             for ref in ((refs,) if is_text(refs) else refs):
-                if (other := names.get(str(ref).casefold())) is not None and other != target: edges.add((other, target) if field == "before" else (target, other))
+                if (other := names.get(cf(ref))) is not None and other != target: edges.add((other, target) if field == "before" else (target, other))
     pos_of = lambda o: {n: i for i, n in enumerate(o)}
     cur_pos = pos_of(result)
     n_ord = len(cur_pos)
-    pwin_one = lambda ch, rk: min(ch, key=lambda c: rk.get(c["mod"], n_ord) if c["priority"] >= 0 else n_ord)["mod"]
+    pwin_one = lambda ch, rk: min(ch, key=lambda c: rk.get(c["mod"], n_ord + 1) if c["priority"] >= 0 else n_ord)["mod"]
     cur_plug = {k: pwin_one(ch, cur_pos) for k, ch in sc.cache["copies"].items()}
     cur_col = {p: min(owners, key=cur_pos.__getitem__) for p, owners in collisions.items()}
     by_mod_col, by_mod_plug, by_mod_edge = collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
@@ -254,7 +254,8 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
         if provider is None: return block("blocked", "game Data cannot be moved")
         if winner == provider:
             return block(row["status"], row["reason"]) if row["status"] == "promoted" else block("already_wins", "matching translation already wins")
-        if any(o["plugin"].casefold() == plugin and o["skeleton_fit"] == "MATCH" and o["translation_mod"] == winner for o in fits):
+        if any(o["plugin"].casefold() == plugin and o["skeleton_fit"] == "MATCH"
+               and o["translation_mod"].casefold() == (winner or "").casefold() for o in fits):
             return block("existing_match_wins", "another matching translation already wins")
         if winner is None: return block("blocked", "winning provider cannot be moved above")
         chain = copies_by_key[plugin]
@@ -383,7 +384,7 @@ def script_conflicts(mods_dir, ordered):
         rows.append({"script": script, "winner": mods[-1], "expected": mods[-1] if built[best][1] == built[mods[-1]][1] or (code := _code(dict(found)[best].read_bytes())) and code == _code(dict(found)[mods[-1]].read_bytes()) else best, "rule": "ADDON_OF_THE_OTHERS" if addon else "NEWER_BUILD", "mods": mods})
     return rows
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
-    order, off, moves, mods_dir, skip = list(available_high_first), {}, [], Path(mo2_dir) / "mods", {str(n).casefold() for n in disabled}
+    order, off, moves, mods_dir, skip = list(available_high_first), {}, [], Path(mo2_dir) / "mods", {cf(n) for n in disabled}
     enabled, tops, ui = [n for n in order if n.casefold() not in skip], {}, {}
     for name in enabled:
         root = mods_dir / name
@@ -399,7 +400,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         order.insert(order.index(base) + below, name)
         moves.append({"mod": name, "action": f"{'below' if below else 'above'} {base}"})
     has_plugin = lambda n: any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
-    plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {str(p).casefold() for p in extra_plugins}
+    plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {cf(p) for p in extra_plugins}
     if not any(p.startswith("fwmf") and p.endswith(".esp") for p in plugins): off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
@@ -570,7 +571,7 @@ def patch_edges(mo2, names):
     _PATCH_TOPS = _QT3
     def files(n):
         if n not in trees:
-            trees[n] = {str(Path(d, f).relative_to(root / n)).casefold(): os.path.getsize(Path(d, f))
+            trees[n] = {cf(Path(d, f).relative_to(root / n)): os.path.getsize(Path(d, f))
                         for top in _PATCH_TOPS for d, _, fs in os.walk(root / n / top) for f in fs}
         return trees[n]
     for n, masters in needs.items():
@@ -593,8 +594,8 @@ def patch_edges(mo2, names):
 def with_patches_above(ctx, entries):
     names = [e["name"] for e in entries]
     key = [(n, os.stat(p).st_mtime_ns if (p := Path(ctx.mo2) / "mods" / n).is_dir() else 0) for n in names]
-    if (known := getattr(ctx, "_patch_edges", None)) is None or known[0] != key: known = ctx._patch_edges = (key, patch_edges(ctx.mo2, names))
-    return [{**e, "after": [*(e.get("after") or ()), *known[1][e["name"]]]} if e["name"] in known[1] else e for e in entries]
+    if (known := ga(ctx, "_patch_edges")) is None or known[0] != key: known = ctx._patch_edges = (key, patch_edges(ctx.mo2, names))
+    return [{**e, "after": [*(gseq(e, "after")), *known[1][e["name"]]]} if e["name"] in known[1] else e for e in entries]
 def problems(ctx):
     from modops_vfs_engine import ordered_mods
     high = [*reversed(ordered_mods(ctx.profile_dir))]
@@ -686,7 +687,7 @@ def write_purposes(ctx, ask=None, batch=40):
     rows = [{"i": i, **{k: e[k] for k in _QT0 if e.get(k)}} for i, e in todo.items()]
     reply = (ask or modops_models.run)("translate", "\n".join(LABELS["prompt"]) + "\n" + json.dumps(rows, ensure_ascii=False), timeout=300, profile_dir=ctx.profile_dir) if rows else {}
     count = 0
-    for a in (reply.get("answer") or {}).get("items") or ():
+    for a in gseq(gmap(reply, "answer"), "items"):
         if (e := todo.get(a.get("i"))) is None or not 4 <= len(text := str(a.get("zh"))) <= 30 or not re.search("[\u4e00-\u9fff]", text) or re.search(LABELS["refuse"], text): continue
         e.update(purpose_zh=text, **{"subtype": a["c"]} if a.get("c") in KINDS else {})
         count += 1
@@ -714,7 +715,7 @@ def label_mods(mo2, lang, entries):
     if (main := mo2 / "ModOrganizer.ini").is_file(): _put_ini(main, ("Settings", "language", {"zh": "zh_TW", "en": "en_US"}[lang]))
     for e in entries:
         made = next((n[1:] for n in LABELS["notes"] if not e.get("modid") and re.search(n[0], e["name"], re.I)), None)
-        texts = dict(zip(_QT116, made or (e.get("purpose_zh") or "", e.get("why") or "")))
+        texts = dict(zip(_QT116, made or (gstr(e, "purpose_zh"), gstr(e, "why"))))
         ini, place = mo2 / "mods" / e["name"] / "meta.ini", theme(e)
         stamp = lambda: ini.stat().st_mtime_ns if ini.is_file() else 0
         number = ",".join(str(ids[p]) for p in dict.fromkeys((place, (place[0], ""))))

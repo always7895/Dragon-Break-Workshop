@@ -51,6 +51,15 @@ def rtext(p, enc="utf-8", err="replace"): return p.read_text(enc, err)
 def is_dict(x): return isinstance(x, dict)
 def is_text(x): return isinstance(x, str)
 def is_seq(x): return isinstance(x, (list, tuple))
+def is_list(x): return isinstance(x, list)
+def is_int(x): return type(x) is int
+def cf(x): return str(x).casefold()
+def cfo(x): return str(x or "").casefold()
+def text_of(x): return str(x or "")
+def ga(o, k): return getattr(o, k, None)
+def gmap(d, k): return d.get(k) or {}
+def gseq(d, k): return d.get(k) or ()
+def gstr(d, k): return d.get(k) or ""
 def pmap(fn, items, threshold=16):
     items = list(items)
     if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]
@@ -112,7 +121,8 @@ def _hash_algs(path, algs):
         except OSError: st2 = None
         if st2 is not None and (st2.st_size, st2.st_mtime_ns, st2.st_ino) == base[1:]:
             with _HASH_LOCK:
-                if len(_HASH_MEMO) >= 524288: _HASH_MEMO.clear()
+                if len(_HASH_MEMO) >= 524288:
+                    for old_k in list(_HASH_MEMO)[:len(_HASH_MEMO) // 4]: del _HASH_MEMO[old_k]
                 for k, d in zip(keys, digs): _HASH_MEMO[k] = d
                 _HASH_DIRTY = True
     return digs

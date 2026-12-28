@@ -39,9 +39,41 @@
     "target": "SKSE/Plugins/SmoothCam.json",
     "vanilla_defaults": {
       "alwaysOffsetStealthMeter": false,
+      "offsetStealthMeter": false,
       "hideNonCombatCrosshair": false,
       "hideCrosshairMeleeCombat": false,
-      "disableDeltaTime": false
+      "use3DBowAimCrosshair": true,
+      "use3DMagicCrosshair": true,
+      "useWorldCrosshair": true,
+      "onlyShowCrosshairOnHit": false,
+      "enableInterp": true,
+      "minCameraFollowDistance": 80.0,
+      "minCameraFollowRate": 0.25,
+      "maxCameraFollowRate": 0.66,
+      "zoomMul": 500.0,
+      "zoomMaxSmoothingDistance": 650.0,
+      "enablePitchZoom": false,
+      "disableDeltaTime": false,
+      "customZOffset": 0.0,
+      "nextPresetKey": -1,
+      "shoulderSwapKey": -1,
+      "modToggleKey": -1,
+      "applyZOffsetKey": -1,
+      "toggleUserDefinedOffsetGroupKey": -1,
+      "standing": {
+        "sideOffset": 25.0,
+        "upOffset": 0.0,
+        "zoomOffset": 0.0,
+        "fovOffset": 0.0,
+        "combatMeleeSideOffset": 25.0,
+        "combatMeleeUpOffset": 0.0,
+        "combatMeleeZoomOffset": 0.0,
+        "combatMeleeFOVOffset": 0.0,
+        "combatRangedSideOffset": 25.0,
+        "combatRangedUpOffset": 0.0,
+        "combatMagicSideOffset": 25.0,
+        "combatMagicUpOffset": 0.0
+      }
     }
   },
   "oar": {

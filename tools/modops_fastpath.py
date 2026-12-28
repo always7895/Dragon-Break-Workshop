@@ -2,8 +2,8 @@ import json, os, re
 from pathlib import Path
 import modops_rules
 from modops_shared import (
-    active_plugins_list, atomic_replace_bytes, enabled_mods, hash_cache, hash_file, hash_files_many, is_dict, is_link, read_json_or, scan_tree,
-    sha256_bytes, unlink_ok,
+    active_plugins_list, atomic_replace_bytes, enabled_mods, ga, gmap, hash_cache, hash_file, hash_files_many, is_dict, is_link,
+    read_json_or, scan_tree, sha256_bytes, unlink_ok,
 )
 from modops_vfs_engine import watched
 from modops_shared import load_consts
@@ -30,29 +30,32 @@ def install_digests(ctx):
     out = {**{k: modops_rules.digest(v) for k, v in groups.items()},
            "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir)),
            "install/active plugins": modops_rules.digest(active_plugins_list(ctx.profile_dir))}
-    if getattr(ctx, "mo2", None) and (gdir := Path(ctx.mo2) / "mods" / "Grass Cache").is_dir():
+    if ga(ctx, "mo2") and (gdir := Path(ctx.mo2) / "mods" / "Grass Cache").is_dir():
         rec_p = gdir / ".modops-grass.json"
-        gsub = next((p for p in gdir.iterdir() if p.is_dir() and p.name.casefold() == "grass"), None)
+        gsub = next((p for p in sorted(gdir.iterdir(), key=lambda x: x.name) if p.is_dir() and p.name.casefold() == "grass"), None)
         if rec_p.is_file() and gsub is not None:
+            cgid_rows = []
             with os.scandir(gsub) as it:
-                cgid_n = sum(1 for e in it if e.name.casefold().endswith(".cgid"))
-            if cgid_n:
-                out["install/grass cache"] = sha256_bytes(
-                    f"{hash_file(rec_p)}:{gsub.stat().st_mtime_ns}:{cgid_n}".encode()
-                )
-        elif rows := sorted(
+                for e in it:
+                    if e.is_file(follow_symlinks=False) and e.name.casefold().endswith(".cgid"):
+                        st = e.stat(follow_symlinks=False)
+                        cgid_rows.append(f"{e.name.casefold()}:{st.st_size}:{st.st_mtime_ns}")
+            if cgid_rows:
+                cgid_rows.sort()
+                out["install/grass cache"] = sha256_bytes((hash_file(rec_p) + "\n" + "\n".join(cgid_rows)).encode())
+        if "install/grass cache" not in out and (rows := sorted(
             f"{r}:{(st := e.stat(follow_symlinks=False)).st_size}:{st.st_mtime_ns}"
             for r, e in scan_tree(gdir) if r.endswith(".cgid")
-        ):
+        )):
             out["install/grass cache"] = sha256_bytes("\n".join(rows).encode())
     return out
 def manifest(ctx, entries):
-    cp = (Path(ctx.mo2) / "modops" / "tool-inputs" / "stat-hashes.marshal") if getattr(ctx, "mo2", None) else None
+    cp = (Path(ctx.mo2) / "modops" / "tool-inputs" / "stat-hashes.marshal") if ga(ctx, "mo2") else None
     if cp: hash_cache(cp)
     with modops_rules.shared_scan(ctx):
         metadata, files = watched(ctx, entries)
         files.update(_watch_configs())
-        if (cat := getattr(ctx, "catalogue", None)) and Path(cat).is_file(): files["catalogue"] = Path(cat)
+        if (cat := ga(ctx, "catalogue")) and Path(cat).is_file(): files["catalogue"] = Path(cat)
         safe_dirs = {}
         if not all(_safe_file(p, safe_dirs) for p in files.values()): raise OSError("watched file is missing or linked")
         items = [(n, p) for n, p in files.items() if not LISTS.fullmatch(n)]
@@ -78,7 +81,7 @@ def current(ctx, entries, *, requires_install):
         from modops_overwrite import pending
         why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if pending(ctx, entries)
                else "tour repair" if (Path(ctx.profile_dir) / "modops-tour.json").is_file() and __import__("modops_tour").repairs_pending(ctx) else "")
-        if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], now.get("choices") or {})
+        if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
         return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         return bool(print(f"[tool] fast path RAN ({type(exc).__name__}: {exc})"))
@@ -87,7 +90,7 @@ def untested(ctx, *, install_files=None):
     root = Path(__file__).resolve().parents[1]
     man = seal["manifest"]
     try:
-        was_qa, was_f = man.get("qa") or {}, man["files"]
+        was_qa, was_f = gmap(man, "qa"), man["files"]
         pref = lambda d, p: {n: v for n, v in d.items() if n.startswith(p)}
         now_qa = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa}
         now_w = {n: digest(p) for n, p in _watch_configs().items()}
@@ -96,13 +99,13 @@ def untested(ctx, *, install_files=None):
                    or modops_rules.changed(pref(was_f, "watch/config/"), now_w)
                    or modops_rules.changed(pref(was_f, "install/"), now_i)):
             return why
-        cm = getattr(ctx, "_fastpath_meta", None) if is_dict(install_files) else None
+        cm = ga(ctx, "_fastpath_meta") if is_dict(install_files) else None
         if bad := _diff_choices(man.get("choices"), cm[1] if cm else __import__("modops_audit").choices(ctx)):
             return "choices changed: " + ", ".join(bad)
-        was_m, md = man.get("metadata") or {}, Path(ctx.mo2) / "mods"
+        was_m, md = gmap(man, "metadata"), Path(ctx.mo2) / "mods"
         now_m = cm[0] if cm else {
             "members": sorted(p.name.casefold() for p in md.iterdir() if p.is_dir()) if md.is_dir() else [],
-            "game_runtime": str(Path(ctx.game) / "SkyrimSE.exe") if getattr(ctx, "game", None) else "",
+            "game_runtime": str(Path(ctx.game) / "SkyrimSE.exe") if ga(ctx, "game") else "",
             "profile": str(ctx.profile_dir), "grass_cache": __import__("modops_done")._grass_cache_status(ctx),
         }
         return ("metadata changed: " + ", ".join(b)) if (b := [k for k in now_m if k in was_m and was_m[k] != now_m[k]]) else ""
@@ -114,7 +117,7 @@ def seal(ctx, entries, *, tested=False, pipeline_started=None):
     st = pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx)
     data = {"schema": SCHEMA, "prelaunch_complete": True, "tested": tested, "manifest": manifest(ctx, entries),
             **({} if st is None else {"pipeline_started": float(st)})}
-    atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode("utf-8"), suffix=".new")
+    atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode(), suffix=".new")
     return _receipt(ctx)
 def final_blockers(ctx, done):
     from modops_done import CRITICAL_ROWS
@@ -128,5 +131,5 @@ def final_seal(ctx, entries, outcome, done, **kwargs):
     if why := final_blockers(ctx, done):
         unlink_ok(_receipt(ctx))
         return print("[fastpath] no seal: " + "; ".join(why))
-    tested = outcome == 0 and (getattr(ctx, "_go_report", None) or {}).get("result") == "VERIFY_PASS" and done.get("status") == "DONE"
+    tested = outcome == 0 and (ga(ctx, "_go_report") or {}).get("result") == "VERIFY_PASS" and done.get("status") == "DONE"
     return seal(ctx, entries, tested=tested, **kwargs)

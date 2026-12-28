@@ -217,7 +217,9 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         exe2 = put(self.mo2 / "mods" / "PGPatcher 2.4.0" / "PGPatcher" / "PGPatcher.exe", b"synthetic")
         self.assertEqual(exe2, modops.find_pgpatcher(self.ctx))
         modops.carry_pgpatcher_settings(self.ctx, exe2)
-        self.assertEqual(('{"params": {}}', True), ((exe2.parent / "cfg" / "settings.json").read_text("utf-8"), (self.mo2 / "modops" / "pgpatcher-settings.json").is_file()))
+        carried = modops.load_json(exe2.parent / "cfg" / "settings.json")
+        self.assertEqual(({}, str(self.mo2 / "mods" / "PGPatcher Output"), True), (
+            carried.get("params"), carried["output"]["dir"], (self.mo2 / "modops" / "pgpatcher-settings.json").is_file()))
         out = self.mo2 / "mods" / "PGPatcher Output"
         put(out / "meshes" / "armor" / "original.nif", b"\\x00kept-original\\xff")
         (out / "meta.ini").write_bytes(b"[General]\\nname=original\\n")

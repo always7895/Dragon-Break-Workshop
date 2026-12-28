@@ -1,7 +1,7 @@
 from collections import Counter
 from pathlib import Path
 from modops_decision_engine import read_record
-from modops_shared import _err, pmap
+from modops_shared import _err, cf, pmap
 from modops_vfs_engine import (
     PluginError, _READ_Z, _folded, _pk, _plugin, _u32, _up,
     iter_records, iter_subrecords, pack_record, pack_subrecord, read_tes4, resolve_formid,
@@ -53,11 +53,12 @@ def add_entries(entries, extra, key=_entry_key):
 def _brief(row): return {"record": f"{row['type']} {row['key'][0]}:{row['key'][1]:06X}", "winner": row["winner"], "added": row["added"]}
 def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
     skip, versions, errors, masters_of = _folded(map(str, exclude)), {}, [], {}
-    todo = [
-        (pos, name, key, item) for pos, name in enumerate(order)
-        if (key := str(name).casefold()) not in skip
-        and (item := visible.get(key)) is not None and not key.startswith("modops - ")
-    ]
+    todo, seen = [], set()
+    for pos, name in enumerate(order):
+        key = cf(name)
+        if key in skip or key in seen or key.startswith("modops - ") or (item := visible.get(key)) is None: continue
+        seen.add(key)
+        todo.append((pos, name, key, item))
     def _read_one(row):
         pos, name, key, item = row
         try: return pos, name, key, item, reader(item["path"]), None

@@ -37,8 +37,13 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
             _, r = req.audit(self.ctx, adapter=ad, persist=True)
         self.assertTrue(len(calls) >= 3 and r["metadata_failures"] >= 2)
         c_data = json.loads((self.ctx.profile_dir / "modops-requirements-cache.json").read_text("utf-8"))
-        self.assertIn("[101]", c_data["items"])
+        self.assertIn(req._cache_key(101), c_data["items"])
         self.assertEqual(2, c_data["cursor"])
+        resp_srv = mock.MagicMock(headers={}, __enter__=lambda s: s, __exit__=lambda *_: False, read=lambda n: b'{"data":null,"errors":[{"message":"Rate limit"}]}')
+        with mock.patch.object(modops.urllib.request, "urlopen", return_value=resp_srv), mock.patch.object(modops, "_nexus_next_call", 0.0), \
+                self.assertRaises(modops.ModopsError) as cm_srv:
+            ad.requirements_batch([101])
+        self.assertNotIsInstance(cm_srv.exception, src.RequirementsSchemaError)
 
         # Schema error stops without splitting
         scalls = []
@@ -115,10 +120,13 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         modops.carry_pgpatcher_settings(self.ctx, exe)
         seeded = json.loads((exe.parent / "cfg/settings.json").read_text("utf-8"))
         self.assertTrue("RACE" in seeded["processing"]["allowedmodelrecordtypes"] and seeded["output"]["dir"].endswith("PGPatcher Output"))
-        put(exe.parent / "log/PGPatcher.log", "Finished patching cleanly\n")
-        done = put(mods / "PGPatcher Output/PGPatcher.esp", b"esp")
+        put(exe.parent / "cfg/settings.json", json.dumps({"output": {"dir": "Z:/old"}}))
+        modops.carry_pgpatcher_settings(self.ctx, exe)
+        self.assertEqual(str(mods / "PGPatcher Output"), modops.load_json(exe.parent / "cfg/settings.json")["output"]["dir"])
+        done = mods / "PGPatcher Output/PGPatcher.esp"
         proc = mock.Mock(pid=999, returncode=0, poll=mock.Mock(return_value=None))
-        with mock.patch("subprocess.Popen", return_value=proc), mock.patch.object(modops, "terminate_tree") as kill, \
+        spawn = lambda *a, **k: (put(exe.parent / "log/PGPatcher.log", "Finished patching cleanly\n"), put(done, b"esp"), proc)[2]
+        with mock.patch("subprocess.Popen", side_effect=spawn), mock.patch.object(modops, "terminate_tree") as kill, \
                 mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]):
             modops.run_mo2_generator(self.ctx, exe, [], "PGPatcher", done_file=done)
         self.assertEqual(1, kill.call_count)
@@ -160,16 +168,18 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
             st.capacity(self.ctx)
         self.assertEqual(1, sf.call_count)
 
-        # 5. fastpath.install_digests fast Grass Cache path
+        # 5. fastpath.install_digests fast Grass Cache path + in-place .cgid tamper detection
         gc = mods / "Grass Cache"
         put(gc / ".modops-grass.json", '{"ok":true}')
-        put(gc / "Grass/a.cgid", b"1")
+        cg_a = put(gc / "Grass/a.cgid", b"1")
         put(self.ctx.profile_dir / "modlist.txt", "+Grass Cache\n")
         d1 = fp.install_digests(self.ctx)["install/grass cache"]
+        cg_a.write_bytes(b"1234")
+        d1b = fp.install_digests(self.ctx)["install/grass cache"]
         put(gc / "Grass/b.cgid", b"2")
-        self.assertNotEqual(d1, fp.install_digests(self.ctx)["install/grass cache"])
+        self.assertTrue(d1 != d1b and d1b != fp.install_digests(self.ctx)["install/grass cache"])
 
-        # 6. OAR cross-mod equal-priority ties detection & deterministic resolution
+        # 6. OAR cross-mod equal-priority ties: cascade preserves order (no inversion) + player-vs-player tie
         hkx = "meshes/actors/character/animations/openanimationreplacer/x/s1"
         c_txt = json.dumps({"priority": 100, "conditions": [{"condition": "IsSneaking"}]})
         trees = [("LowMod", [(f"{hkx}/config.json", put(mods / "LowMod" / hkx / "config.json", c_txt)), (f"{hkx}/a.hkx", put(mods / "LowMod" / hkx / "a.hkx", b"1"))]),
@@ -179,6 +189,9 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         self.assertEqual((1, 0), (len(res0["ties"]), res0["changed"]))
         res1 = oar.apply(self.ctx, trees, resolve_ties=True)
         self.assertEqual((1, 1, 99), (len(res1["ties"]), res1["changed"], json.loads((mods / oar.MOD_NAME / hkx / "user.json").read_text("utf-8"))["priority"]))
+        r_inv = [{"folder": f"f{i}", "owner": f"O{i}", "player": False, "open": False, "priority": p, "files": {"a.hkx"}} for i, p in enumerate((99, 100, 100))]
+        r_pp = [{"folder": f"p{i}", "owner": f"O{i}", "player": True, "open": False, "priority": 100, "files": {"a.hkx"}} for i in range(2)]
+        self.assertEqual(({"f0": 98, "f1": 99}, {"p1": 101}), (oar.equal_priority_ties(r_inv)[1], oar.equal_priority_ties(r_pp)[1]))
 
         # 7. compat_patches batches _batch_mod_files across candidate modids
         rep = {"counts": {}, "candidates": [{"nexus_modid": 11, "status": "NEEDS_FILE", "patch_plugins": ["P1.esp"]},
@@ -224,11 +237,11 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         put(mods / "Keys/SKSE/Plugins/UnsearchedCorpsesIndicator.ini", "iToggleKey = 38\niToggleModifier = 0\n")
         put(mods / "Keys/SKSE/Plugins/FightWithMe.ini", "[BattlePlan]\niKey = 71\niOverheadKey = 76\niGamepadKey = 2\niOverheadGamepadKey = 128\n")
         put(self.mo2 / "overwrite/SKSE/Plugins/wheeler/Controls.ini", "[InputBindings.MKB]\ntoggleWheel = 34\ntoggleEditHints = 35\n")
-        # 4. SmoothCam preset auto-seed + vanilla overwrite cleanup vs customized overwrite preservation
+        # 4. SmoothCam preset auto-seed + vanilla overwrite cleanup vs customized overwrite preservation + Wheeler Run 2+ mirror + JSON float
+        put(mods / "Keys/SKSE/Plugins/float_ok.json", '{"buttonScale": 2.5}')
         preset_d = {"alwaysOffsetStealthMeter": True, "hideNonCombatCrosshair": True, "hideCrosshairMeleeCombat": True,
                     "disableDeltaTime": True, "shoulderSwapKey": -1}
-        vanilla_d = {"alwaysOffsetStealthMeter": False, "hideNonCombatCrosshair": False, "hideCrosshairMeleeCombat": False,
-                     "disableDeltaTime": False, "shoulderSwapKey": -1}
+        vanilla_d = mcm.read_json(mcm.RUNTIME_PRESETS_FILE)["smoothcam"]["vanilla_defaults"]
         put(mods / "SCMod/SKSE/Plugins/SmoothCam.dll", b"dll")
         put(mods / "SCPreset/SKSE/Plugins/SmoothCamPreset3.json", json.dumps(preset_d))
         ow_sc = put(self.mo2 / "overwrite/SKSE/Plugins/SmoothCam.json", json.dumps(vanilla_d))
@@ -240,14 +253,18 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         self.assertEqual(("APPLIED", True, False, preset_d), (
             rep["smoothcam"]["status"], rep["smoothcam"]["overwrite_cleared"], ow_sc.exists(),
             json.loads((mods / mcm.MOD_NAME / "SKSE/Plugins/SmoothCam.json").read_text("utf-8"))))
-        self.assertTrue((mods / mcm.MOD_NAME / "SKSE/Plugins/wheeler/Controls.ini").is_file())
+        wh_m = mods / mcm.MOD_NAME / "SKSE/Plugins/wheeler/Controls.ini"
+        self.assertTrue(wh_m.is_file())
         self.assertEqual([], mcm.key_problems(self.ctx))
-        # Owner-customized overwrite SmoothCam.json is preserved untouched
-        custom_d = {**vanilla_d, "alwaysOffsetStealthMeter": True}
+        # Wheeler Run 2+ mirror updates without failing read-only verify; customized SmoothCam offset preserves ow_sc & reports ow_sc path
+        put(self.mo2 / "overwrite/SKSE/Plugins/wheeler/Controls.ini", "[InputBindings.MKB]\ntoggleWheel = 35\ntoggleEditHints = 22\n# edited\n")
+        self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"])
+        custom_d = {**vanilla_d, "standing": {**vanilla_d["standing"], "sideOffset": 33.0}}
         put(ow_sc, json.dumps(custom_d))
         with contextlib.redirect_stdout(io.StringIO()):
             rep2 = mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
-        self.assertEqual((False, custom_d), (rep2["smoothcam"]["overwrite_cleared"], json.loads(ow_sc.read_text("utf-8"))))
+        self.assertEqual((False, str(ow_sc), True, custom_d), (
+            rep2["smoothcam"]["overwrite_cleared"], rep2["smoothcam"]["path"], "# edited" in wh_m.read_text("utf-8"), modops.load_json(ow_sc)))
 
         # 5. verify_runtime_settings & go_readback preserve undecided_menus and key_problems
         put(mods / "Keys/MCM/Config/StillUndecided/settings.ini", "[A]\nx=1\n")

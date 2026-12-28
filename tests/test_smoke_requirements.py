@@ -154,7 +154,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         cat["entries"][0]["fileid"] = 991
         modops.write_catalogue(self.ctx.catalogue, cat)
         requirements.audit(self.ctx, adapter=adapter, now=start + dt.timedelta(days=8))
-        self.assertEqual([888, 888], calls)
+        self.assertEqual([888, 888, 888], calls)
     def test_go_requirement_gate_and_dependency_ordering(self):
         class StopAudit(Exception): pass
         class FallbackReached(Exception): pass
@@ -440,7 +440,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_query", side_effect=fail), mock.patch.object(modops, "_nexus_next_call", 0.0):
             requirements.audit(self.ctx, adapter=NexusGithubAdapter())
             requirements.audit(self.ctx, adapter=NexusGithubAdapter())
-        self.assertEqual(([100000, 100025], 50, {}), (starts, self.cache()["cursor"], self.cache()["items"]))
+        self.assertEqual(([100000, 100000], 0, {}), (starts, self.cache()["cursor"], self.cache()["items"]))
         self.setUp()
         base = self.entry("USSEP Framework", kind="local", plugins=["SharedUSSEP.esm"])
         cht = self.entry("CHT USSEP Overlay", kind="translation", plugins=["SharedUSSEP.esm"])

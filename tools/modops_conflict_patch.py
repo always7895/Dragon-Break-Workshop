@@ -6,7 +6,7 @@ import modops_leveled as lv, modops_worldfit as worldfit
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import is_dict, is_text, pmap, qa_table, read_json, try_or, write_json
+from modops_shared import cf, ga, gseq, is_dict, is_list, is_text, pmap, qa_table, read_json, try_or, write_json
 from modops_shared import load_consts
 load_consts(globals(), "conflict_patch_c")
 MOD_NAME = "ModOps - Conflict Patch"
@@ -137,7 +137,7 @@ def encode_parts(parts, fid):
     return b"".join(p if isinstance(p, bytes) else struct.pack("<I", fid(p.key) if p.key else 0) for p in parts)
 def encode_master(name):
     try: return name.encode("cp1252") + b"\0"
-    except UnicodeEncodeError: return name.encode("utf-8") + b"\0"  # e.g. a Chinese plugin name
+    except UnicodeEncodeError: return name.encode() + b"\0"  # e.g. a Chinese plugin name
 def origins_of(subs): return {p.key[0] for _t, parts in subs for p in parts if isinstance(p, F) and p.key}
 def scan_plugin(path, own):
     path, own, recs, refs = Path(path), own.casefold(), {}, {}
@@ -150,8 +150,8 @@ def scan_plugin(path, own):
             elif kind == b"REFR" and (idx := fid >> 24) < len(masters): refs[masters[idx].casefold(), fid & 0xffffff] = (pos, end, flags)
     return {"masters": masters, "flags": tes4["flags"], "recs": recs, "refs": refs}
 def _vfs_roots(tagger):
-    facts = getattr(getattr(tagger, "__self__", tagger), "facts", None)
-    return list(reversed(getattr(facts, "data_roots", None) or getattr(facts, "roots", None) or ()))
+    facts = ga(getattr(tagger, "__self__", tagger), "facts")
+    return list(reversed(ga(facts, "data_roots") or ga(facts, "roots") or ()))
 def _build_str_idx(folders):
     by_dir = {}
     bsas = {}
@@ -312,7 +312,7 @@ class RecordingFacts(FileFacts):
         return res
     def list_dir(self, directory):
         res = super().list_dir(directory)
-        self.probes[f"d:{str(directory).replace(chr(92), '/').strip('/').casefold()}"] = sorted(res) if isinstance(res, list) else res
+        self.probes[f"d:{str(directory).replace(chr(92), '/').strip('/').casefold()}"] = sorted(res) if is_list(res) else res
         return res
     def checksums(self, path):
         res = super().checksums(path)
@@ -331,7 +331,7 @@ def probes_match(probes, data_roots, game_root=None):
         if kind == "d":
             if facts is None: facts = FileFacts(data_roots, game_root)
             got = facts.list_dir(arg)
-            if (sorted(got) if isinstance(got, list) else got) != want: return False
+            if (sorted(got) if is_list(got) else got) != want: return False
         elif kind == "f":
             found = _one_file(arg)
             if (None if found is None else bool(found)) != want: return False
@@ -349,13 +349,13 @@ class Tagger:
             from modops_conflicts import is_master_plugin
             vis, facts = self.visible, self.facts
             def versions(p):
-                if not (it := vis.get(str(p).casefold())): return None
+                if not (it := vis.get(cf(p))): return None
                 try: return B.description_version(it["path"])
                 except (OSError, ValueError, zlib.error): return None
             self.ctx = B.ConditionContext(active=self.order, files=facts.files if facts else None, list_dir=facts.list_dir if facts else None, checksums=facts.checksums if facts else None, is_master=lambda n: is_master_plugin(n, it["path"]) if (it := vis.get(str(n).casefold())) else None, versions=versions)
         return self.ctx
     def tags(self, key):
-        if (key := str(key).casefold()) not in self.cache:
+        if (key := cf(key)) not in self.cache:
             names = set()
             if (it := self.visible.get(key)) is not None:
                 if self.masterlist is not None: names |= set(B.tags_for(self.masterlist, it["name"], self._context())["add"])
@@ -367,7 +367,7 @@ def scan_order(order, visible):
     todo = []
     seen = set()
     for name in order:
-        if (item := visible.get(key := str(name).casefold())) is not None and key not in seen:
+        if (item := visible.get(key := cf(name))) is not None and key not in seen:
             seen.add(key)
             todo.append((key, item))
     scanned = pmap(lambda kv: (kv[0], kv[1], scan_plugin(kv[1]["path"], kv[1]["name"])), todo, threshold=8)
@@ -379,7 +379,7 @@ def scan_order(order, visible):
         for key, item, d in scanned
     }
 def analyse(order, visible, generated, tagger, *, meta=None):
-    keys = [str(n).casefold() for n in order if str(n).casefold() in visible]
+    keys = [cf(n) for n in order if cf(n) in visible]
     meta = scan_order(order, visible) if meta is None else meta
     pos, by, gen_by = {k: i for i, k in enumerate(keys)}, collections.defaultdict(list), collections.defaultdict(list)
     for pk in keys:
@@ -457,9 +457,12 @@ def shown_again(meta, positions, masters, generated):
     for origin, wanted in origins.items():
         for f, pos, _k, flags, obj, end in _own_records(meta[origin]["path"]):
             if obj in wanted: wanted[obj] = _ref_state(f, pos, end, flags, meta[origin]["masters"], origin)
-    handles = {}
+    handles = collections.OrderedDict()
     def state(pk, key):
-        if pk not in handles: handles[pk] = open(meta[pk]["path"], "rb")
+        if pk in handles: handles.move_to_end(pk)
+        else:
+            if len(handles) >= 64: try_or(handles.popitem(last=False)[1].close, None, OSError)
+            handles[pk] = open(meta[pk]["path"], "rb")
         return _ref_state(handles[pk], *meta[pk]["refs"][key], meta[pk]["masters"], pk)
     rows = []
     left = 0
@@ -476,7 +479,7 @@ def shown_again(meta, positions, masters, generated):
                     "hidden_by": meta[hider]["name"], "shown_by": meta[winner]["name"],
                 })
     finally:
-        for fh in handles.values(): fh.close()
+        for fh in handles.values(): try_or(fh.close, None, OSError)
     return rows, left
 def hidden_ini(rows):
     return "[Properties]\n" + "".join("0x{1}~{0}|flags(0x800)\n".format(*r["reference"].rsplit(":", 1)) for r in rows) if rows else ""
@@ -501,7 +504,7 @@ def _items(name, dsubs):
         elif name == "inventory" and tag == "COED" and items: items[-1][2] = parts
         elif name in _QT9 and tag in _QT8: items.append((parts[0].key, None))
         elif name == "factions" and tag == "SNAM": items.append((parts[0].key, bytes(parts[1])))
-    return [tuple(i) if isinstance(i, list) else i for i in items]
+    return [tuple(i) if is_list(i) else i for i in items]
 def _validate_effects(rtype, dsubs):
     if not any(t == "OBND" and len(p) == 1 and isinstance(p[0], bytes) and len(p[0]) == 12 for t, p in dsubs): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:OBND")
     state, count = _QT105  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
@@ -796,7 +799,7 @@ def _world_group(worlds, cells, fid):
         return wdata + (_grup(struct.pack("<I", wfid), 1, body) if body else b"")
     return _grup(b"WRLD", 0, b"".join(one(w) for w in sorted(worlds)))
 def build_plugin(items, order, visible, number=1):
-    pos = {str(n).casefold(): i for i, n in enumerate(order)}
+    pos = {cf(n): i for i, n in enumerate(order)}
     used = set()
     worlds = {}
     for kind, item in items:
@@ -814,7 +817,7 @@ def build_plugin(items, order, visible, number=1):
     sources.update({(w := i["world"]["built"])["rk"]: {"plugin": w["source"], "changed": w["changed"]} for k, i in items if k == "rec" and i.get("world")})
     return tes4 + content, {"name": part_name(number), "records": records, "masters": [visible[k]["name"] for k in masters], "keys": sorted(keys), "sources": sources}
 def partition(items, order, visible):
-    pos = {str(n).casefold(): i for i, n in enumerate(order)}
+    pos = {cf(n): i for i, n in enumerate(order)}
     sort_key = lambda e: (pos.get((k := (e[1]["rk"] if e[0] == "rec" else e[1]["key"]))[0], 0), k[1], e[0], e[1].get("type", ""))
     parts, current, used, dropped = [], [], set(), []
     for entry in sorted(items, key=sort_key):
@@ -897,7 +900,7 @@ def type_lookup(meta):
     def owner_type(key):
         if (origin := key[0]) not in cache:
             item = meta.get(origin)
-            cache[origin] = {obj: kind.decode() for orig, obj, kind in (item.get("recs") or ()) if orig == origin} if item is not None else {}
+            cache[origin] = {obj: kind.decode() for orig, obj, kind in (gseq(item, "recs")) if orig == origin} if item is not None else {}
         if (hit := cache[origin].get(key[1])) is None and origin not in full and (item := meta.get(origin)) is not None:
             full.add(origin)
             for _f, _p, kind, _fl, obj, _e in _own_records(item["path"]): cache[origin].setdefault(obj, kind.decode())
@@ -917,7 +920,7 @@ def _text_field(row, key, what):
 def load_vmad_fixes(path=None):
     if not (path := Path(path) if path else VMAD_FIXES_FILE).is_file(): return []
     data = read_json(path)
-    if not is_dict(data) or data.get("schema") != VMAD_FIXES_SCHEMA or not isinstance(data.get("fixes"), list): raise ValueError("vmad-fixes: wrong schema")
+    if not is_dict(data) or data.get("schema") != VMAD_FIXES_SCHEMA or not is_list(data.get("fixes")): raise ValueError("vmad-fixes: wrong schema")
     out = []
     seen = set()
     for row in data["fixes"]:
@@ -927,7 +930,7 @@ def load_vmad_fixes(path=None):
         what = f"fix {fid}"
         rtype = _text_field(row, "type", f"fix {fid}")
         if len(rtype) != 4 or rtype in FIX_REFUSED_TYPES: raise ValueError(f"vmad-fixes: {what} record type {rtype} is not supported")
-        if not isinstance(row.get("properties"), list) or not row["properties"]: raise ValueError(f"vmad-fixes: {what} has no properties")
+        if not is_list(row.get("properties")) or not row["properties"]: raise ValueError(f"vmad-fixes: {what} has no properties")
         props = []
         names = set()
         for prop in row["properties"]:
@@ -1087,7 +1090,7 @@ def rules_digest():
         },
         sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o),
     )
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    return hashlib.sha256(blob.encode()).hexdigest()
 def string_files(plugin_path):
     plugin = Path(plugin_path)
     stem = Path(plugin_path).stem.casefold() + "_"
@@ -1103,15 +1106,15 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
     rows = []
     used = set()
     tag_rows = []
-    excl = {str(x).casefold() for x in exclusions or ()}
-    excluded_active = [key for name in order if (key := str(name).casefold()) in excl and key in visible]
+    excl = {cf(x) for x in exclusions or ()}
+    excluded_active = [key for name in order if (key := cf(name)) in excl and key in visible]
     excl_set = set(excluded_active)
     ref_excl = set()
     vfs_roots = list(dict.fromkeys(Path(r) for r in roots))
     all_dirs = list(dict.fromkeys([*vfs_roots, *(Path(it["path"]).parent for it in visible.values())])) if vfs_roots else []
     str_idx = _build_str_idx(all_dirs) if vfs_roots else None
     for name in order:
-        if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - ") or key in excl: continue
+        if (item := visible.get(key := cf(name))) is None or key.startswith("modops - ") or key in excl: continue
         p = Path(item["path"])
         used.add(str(p))
         rows.append([name, stat_sha256(p, cache)])
@@ -1154,4 +1157,4 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
         **({"excluded_active": excluded_active} if excl_stats else {}),
         "excluded_masters": excl_stats, "tags": tag_rows,
     }
-    return hashlib.sha256(json.dumps(blob, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(blob, ensure_ascii=False).encode()).hexdigest()

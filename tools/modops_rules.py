@@ -1,9 +1,9 @@
-import contextlib, fnmatch, io, json, marshal, os, re, struct, time
-from concurrent.futures import ThreadPoolExecutor
+import contextlib, fnmatch, io, json, marshal, os, re, struct, threading, time
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as _wait_futures
 from pathlib import Path
 from modops_shared import (
-    _err, active_plugins_list, atomic_replace_bytes, hash_cache, hash_file, is_dict, load_consts, read_json, read_json_dict, read_json_or,
-    sha256_bytes, sha256_json, write_json,
+    _err, active_plugins_list, atomic_replace_bytes, cf, ga, gmap, hash_cache, hash_file, is_dict, load_consts, read_json,
+    read_json_dict, read_json_or, sha256_bytes, sha256_json, write_json,
 )
 load_consts(globals(), "rules_c")
 from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, PluginError, bsa_inventory, iter_subrecords, ordered_mods, read_tes4
@@ -14,7 +14,7 @@ _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogC
 _LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
 _PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
 _CACHE_SIG = sha256_json([SCHEMA, "v3-wrld-land", sorted({t for rule in RULES.values() for t in rule.get("types", ())})])[:12]
-def _disk_path(ctx): return Path(ctx.mo2) / "modops" / f"rules-parsed-{_CACHE_SIG}.marshal" if getattr(ctx, "mo2", None) else None
+def _disk_path(ctx): return Path(ctx.mo2) / "modops" / f"rules-parsed-{_CACHE_SIG}.marshal" if ga(ctx, "mo2") else None
 def _disk_load(ctx):
     if not (p := _disk_path(ctx)) or str(p) in _DISK_LOADED: return
     _DISK_LOADED.add(str(p))
@@ -59,8 +59,8 @@ def shared_scan(ctx):
     finally:
         if not had and hasattr(ctx, "_scan_trees"): delattr(ctx, "_scan_trees")
 def scan(ctx):
-    if getattr(ctx, "_scan_trees", None) is not None: return ctx._scan_trees
-    roots = [("<game>", Path(game) / "Data")] if (game := getattr(ctx, "game", None)) else []
+    if ga(ctx, "_scan_trees") is not None: return ctx._scan_trees
+    roots = [("<game>", Path(game) / "Data")] if (game := ga(ctx, "game")) else []
     roots += [(n, Path(ctx.mo2) / "mods" / n) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
     res = [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
     if hasattr(ctx, "_scan_trees"): ctx._scan_trees = res
@@ -139,12 +139,12 @@ def program(): return sha256_json([hash_file(p) for p in sorted((ROOT / "tools")
 def _ini_loaded_bsas(ctx, trees, active_stems):
     vals = {}
     ini_paths = []
-    if (game := getattr(ctx, "game", None)):
+    if (game := ga(ctx, "game")):
         ini_paths.append(Path(game) / "Skyrim_Default.ini")
-    if (prof := getattr(ctx, "profile_dir", None)):
+    if (prof := ga(ctx, "profile_dir")):
         for fn in _QT107:
             ini_paths.append(Path(prof) / fn)
-    if (ini_d := getattr(ctx, "ini", None)):
+    if (ini_d := ga(ctx, "ini")):
         for fn in _QT108:
             ini_paths.append(Path(ini_d) / fn)
     for _, rows in trees:
@@ -166,7 +166,7 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
     return {a for items in vals.values() for a in items}, bool(vals)
 _LOOT_DLL_CACHE, _LOOT_DLL_RE = {}, re.compile(r"skse/plugins/([^/'\"\s)]+\.dll)", re.I)
 def _loot_masterlist_dlls(ctx):
-    if not (mo2 := getattr(ctx, "mo2", None)): return None
+    if not (mo2 := ga(ctx, "mo2")): return None
     ml = Path(mo2) / "modops" / "loot-data" / "Skyrim Special Edition" / "masterlist.yaml"
     if not ml.is_file(): return None
     with contextlib.suppress(OSError):
@@ -184,14 +184,14 @@ def inputs(ctx, tool, trees=None, **facts):
     if rule.get("types") or rule.get("files"):
         found = winners(rule, trees := trees or scan(ctx))
         names = {}
-        implicit = __import__("modops").implicit_game_plugins(ctx) if getattr(ctx, "game", None) else BASE_PLUGINS
+        implicit = __import__("modops").implicit_game_plugins(ctx) if ga(ctx, "game") else BASE_PLUGINS
         wanted = re.compile("(?m)^(?:" + rule.get("files", "(?!)") + ")")
         active = list(dict.fromkeys(n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir))))
         active_set = set(active)
         active_stems = {n.rsplit(".", 1)[0] for n in active if "." in n}
         inactive_stems = {n.rsplit(".", 1)[0] for n in found if n.endswith(PLUGIN_EXTS) and n not in active_set and "." in n}
         ini_bsas, has_ini_arc = _ini_loaded_bsas(ctx, trees, active_stems) if rule.get("bsa") and rule.get("files") != "." else (set(), False)
-        game_data = str((Path(ctx.game) / "Data").resolve()).casefold() if getattr(ctx, "game", None) else ""
+        game_data = cf((Path(ctx.game) / "Data").resolve()) if ga(ctx, "game") else ""
         touched = {}
         touched_sigs = {}
         whole = rule.get("types") == ["*"]
@@ -223,7 +223,7 @@ def inputs(ctx, tool, trees=None, **facts):
                     b = name[:-4]
                     is_loaded = name in ini_bsas or any(b == s or b == s + " - textures" or b.startswith(s + " - ") for s in active_stems)
                     is_inactive = any(b == s or b == s + " - textures" or b.startswith(s + " - ") for s in inactive_stems)
-                    in_game = inner is None and game_data and str(Path(path).parent.resolve()).casefold() == game_data
+                    in_game = inner is None and game_data and cf(Path(path).parent.resolve()) == game_data
                     if not is_loaded and (has_ini_arc or is_inactive) and not in_game: continue
             rows[name] = f"{size}:{mtime}"
         bsa_names = [r[:-4] for r in rows if r.endswith(".bsa")]
@@ -234,7 +234,7 @@ def inputs(ctx, tool, trees=None, **facts):
             rows[name] = sha256_bytes(b"\n".join(l for l in Path(found[name][0]).read_bytes().splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
         for name in (n for n in read if n in _QT111):
             rows[name] = sha256_bytes(Path(found[name][0]).read_bytes().removeprefix(b"\xef\xbb\xbf"))
-    for key, folder in (("root", getattr(ctx, "game", None)), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
+    for key, folder in (("root", ga(ctx, "game")), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := rule.get(key)): continue
         for p in [*(sorted(folder.iterdir()) if (folder := Path(folder)).is_dir() else ()), *[Path(ctx.mo2) / "ModOrganizer.ini"] * (key == "profile")]:
             if p.is_file() and re.match(pattern, p.name.casefold()): rows[f"~{key}/{p.name.casefold()}"] = sha256_bytes(_MO2_UI.sub(b"", p.read_bytes())) if p.name == "ModOrganizer.ini" else hash_file(p)
@@ -254,17 +254,33 @@ def changed(was, now):
 def damaged(folder, files, *, ctx=None):
     if not is_dict(files) or not files: return "its receipt lists no files"
     root = Path(folder)
-    mo2 = Path(ctx.mo2) if ctx is not None and getattr(ctx, "mo2", None) else (
+    mo2 = Path(ctx.mo2) if ctx is not None and ga(ctx, "mo2") else (
         root.parent.parent if root.parent.name.casefold() == "mods" else None
     )
     cp = mo2 / "modops" / "tool-inputs" / "stat-hashes.marshal" if mo2 is not None else None
     if cp is not None: hash_cache(cp)
-    def bad(rel):
-        try: return hash_file(root.joinpath(*str(rel).split("/"))) != str(files[rel]).casefold()
-        except OSError: return True
     files = {rel: d for rel, d in files.items() if not re.match(TABLE["moved_outputs"], rel.casefold())}
-    hit_rel = next((f"output file missing or changed: {rel}" for rel, hit in zip(files, _POOL.map(bad, files)) if hit), "")
-    if cp is not None and not getattr(ctx, "dry", False): hash_cache(cp, save=True)
+    stop = threading.Event()
+    def bad(rel):
+        if stop.is_set(): return ""
+        try: bad_f = hash_file(root.joinpath(*str(rel).split("/"))) != cf(files[rel])
+        except OSError: bad_f = True
+        if bad_f:
+            stop.set()
+            return f"output file missing or changed: {rel}"
+        return ""
+    futs = [_POOL.submit(bad, rel) for rel in files]
+    hit_rel = ""
+    try:
+        for fut in as_completed(futs):
+            if msg := fut.result():
+                hit_rel = msg
+                break
+    finally:
+        stop.set()
+        for fut in futs: fut.cancel()
+        _wait_futures(futs)
+    if cp is not None and ctx is not None and not getattr(ctx, "dry", False): hash_cache(cp, save=True)
     return hit_rel
 def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (_QR112.sub("-", tool).casefold() + ".json")
 def listed(ctx, tool): return k if is_dict(k := read_json_or(_lists(ctx, tool), {})) else {}
@@ -288,7 +304,7 @@ def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", 
         keep_list(ctx, tool, known, stored, rows)
     status = start if why else "CURRENT"
     reason = why or "inputs and output unchanged"
-    last = ((getattr(ctx, "_go_report", None) or {}).get("tools", {}).get(label) or [{}])[-1]
+    last = ((ga(ctx, "_go_report") or {}).get("tools", {}).get(label) or [{}])[-1]
     if start and (status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason)): __import__("modops").record_tool(ctx, label, status, reason)
     return fp, why
 def mark(ctx):
@@ -318,7 +334,7 @@ def pending(ctx):
         rows, (tried, *keys) = inputs(ctx, tool, trees, **extra_facts), at.get("failed", [""])
         failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
         if tool == "easynpc" and not mods:
-            if ((read_json_or(Path(ctx.profile_dir) / "modops-autogen.json", {}) or {}).get("easynpc") or {}).get("status") == "DISABLED": continue
+            if (gmap(read_json_or(Path(ctx.profile_dir) / "modops-autogen.json", {}) or {}, "easynpc")).get("status") == "DISABLED": continue
             en_auto = read_json_or(Path(ctx.profile_dir) / "modops-easynpc-auto.json", {}) or {}
             if en_auto.get("status") in ("REJECTED", "OUTPUT_INCOMPLETE", "GENERATION_FAILURE", "OUTPUT_EMPTY") or (en_auto.get("status") == "FAILED" and BLAMES_INPUTS.search(str(en_auto.get("error") or ""))): failed = en_auto.get("input_fingerprint")
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
