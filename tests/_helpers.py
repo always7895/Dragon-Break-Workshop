@@ -2,22 +2,31 @@
 import struct, zlib
 
 U32 = lambda n: struct.pack("<I", n)
-sub = lambda kind, data: kind.encode() + struct.pack("<H", len(data)) + data
+_b = lambda v: v if isinstance(v, bytes) else v.encode()
+sub = lambda kind, data: _b(kind) + struct.pack("<H", len(data)) + data
 z = lambda text: text.encode("utf-8") + b"\0"
 
 def record(kind, form_id, subs, flags=0, compress=False):
-    body = b"".join(subs)
+    body = subs if isinstance(subs, bytes) else b"".join(subs)
     if compress:
         body, flags = U32(len(body)) + zlib.compress(body), flags | 0x00040000
-    return kind.encode() + struct.pack("<IIIIHH", len(body), flags, form_id, 0, 44, 0) + body
+    return _b(kind) + struct.pack("<IIIIHH", len(body), flags, form_id, 0, 44, 0) + body
 
 def group(label, content, group_type=0):
-    label = label if isinstance(label, bytes) else label.encode()
-    return b"GRUP" + U32(24 + len(content)) + label + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + content
+    lbl = label if isinstance(label, bytes) else U32(label) if isinstance(label, int) else label.encode()
+    body = bytes(content) if isinstance(content, (bytes, bytearray)) else b"".join(content)
+    return b"GRUP" + U32(24 + len(body)) + lbl + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + body
 
-def plugin_bytes(groups, masters=(), localized=False, flags=0):
-    hdr = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub("MAST", m.encode() + b"\0") + sub("DATA", b"\0" * 8) for m in masters)
+def plugin_bytes(groups, masters=(), localized=False, flags=0, enc="utf-8"):
+    hdr = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub("MAST", m.encode(enc) + b"\0") + sub("DATA", b"\0" * 8) for m in masters)
     return b"TES4" + struct.pack("<IIIIHH", len(hdr), (0x80 if localized else 0) | flags, 0, 0, 44, 0) + hdr + b"".join(groups)
+
+def tes4_raw(flags=0, masters=(), recs=b""):
+    return plugin_bytes([recs] if recs else [], masters, flags=flags)
+
+def write_bsa(path, files):
+    from pathlib import Path
+    Path(path).write_bytes(bsa_file(files))
 
 def strings_file(entries, kind="strings"):
     directory, data = b"", b""

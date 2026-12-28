@@ -5,9 +5,7 @@ from types import SimpleNamespace
 from modops_shared import _err, atomic_replace_bytes, hash_file, load_consts, process_start, read_json, read_json_or, owner_texts, say, write_json
 from modops_tool_engine import need
 _BS = load_consts(globals(), "bootstrap")
-PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
-INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
-OWNER_WAIT_SECONDS, GAME_DIR = 24 * 3600, Path("steamapps", "common", "Skyrim Special Edition")
+PIN_FILE, GAME_DIR = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", Path("steamapps", "common", "Skyrim Special Edition")
 SKYRIM_KEYS = tuple(tuple(r) for r in _BS["skyrim_keys"])
 PREFS_KEYS = tuple(tuple(r) for r in _BS["prefs_keys"])
 class BootstrapError(RuntimeError): pass
@@ -286,19 +284,36 @@ class Bootstrap:
     def _verified(self, path, pin): return _regular(path, allow_cloud_leaf=True) and hash_file(path) == pin["sha256"]
     def find_archive(self, name):
         pin, seen = self._pin(name), set()
+        modid = (m.group(1) if (m := re.search(r"/mods/([1-9]\d*)", pin.get("url", ""))) else None)
+        partials = (".crdownload", ".part", ".partial", ".download", ".unfinished", ".tmp", ".dbw-tmp", ".aria2")
         def _ok(cand, skip):
             try: return self._verified(cand, pin)
-            except BootstrapError:
-                if not skip: raise
+            except (BootstrapError, OSError) as exc:
+                if not skip and isinstance(exc, BootstrapError): raise
                 return False
-        for folder, skip_link in ((self.cache, False), (Path(self.settings["downloads_dir"]), False), (Path(self.ops.downloads()), True)):
+        extra = []
+        try:
+            if dl_s := self.settings.get("downloads_dir"):
+                ns = SimpleNamespace(downloads=Path(dl_s), mo2=Path(m) if (m := self.settings.get("mo2_root")) else None)
+                extra = [(p, True) for p in __import__("modops")._browser_download_dirs(ns)]
+        except (ImportError, OSError, AttributeError): pass
+        folders = [(self.cache, False), (Path(self.settings["downloads_dir"]), False), (Path(self.ops.downloads()), True), *extra]
+        prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [Path(pin["filename"]).stem]))
+        mid_rx = re.compile(rf"-{re.escape(modid)}-(?:[0-9a-z._]+-)+\d{{8,12}}\.(?:7z|zip|rar)$") if modid else None
+        for folder, skip_link in folders:
             if folder in seen: continue
             seen.add(folder)
             if _ok(cand := folder / pin["filename"], skip_link): return cand
-            if not folder.is_dir(): continue
-            prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [Path(pin["filename"]).stem]))
-            for cand in folder.iterdir():
+            try:
+                entries = sorted(
+                    (p for p in (folder.iterdir() if folder.is_dir() else ()) if not p.name.casefold().endswith(partials)),
+                    key=lambda p: p.stat().st_mtime_ns if p.exists() else 0, reverse=True,
+                )
+            except OSError: continue
+            for cand in entries:
                 if cand.name.casefold().startswith(prefixes) and _ok(cand, skip_link): return cand
+            for cand in entries if mid_rx else ():
+                if mid_rx.search(cand.name.casefold()) and _ok(cand, True): return cand
         return None
     def download(self, url, target, sha256=None):
         """Waits for the network, the clock or the virus scanner and then goes on by itself."""
@@ -439,7 +454,8 @@ class Bootstrap:
         if writable_there: library = writable_there[0]
         elif steam and self.ops.writable(fallback / "steamapps" / "common"): library = fallback
         else: library = there[0] if there else fallback
-        self.discover(planned=library / GAME_DIR)
+        planned = library / GAME_DIR
+        self.discover(planned=planned)
         self.receipt["host"] = self.ops.provision_host(self)
         self.ask_clicks(self.clicks())  # the owner is here now: all clicks first, the long download afterwards
         idle, opened = 0, set()
@@ -469,10 +485,11 @@ class Bootstrap:
             if not user: return say("first_run", "steam_login")
             done, total = next(((int(kv_get(s, "BytesDownloaded") or 0), t) for s in map(app_state, steam_libraries([exe])) if (t := int(kv_get(s, "BytesToDownload") or 0))), (0, 0))
             if total: return say("first_run", "steam_loads", done * 100 // total)
-            if idle > 12 or not _manifest(library).exists(): once(f"steam://install/{STEAM_APP_ID}")
+            if idle >= 2 or not _manifest(library).exists(): once(f"steam://install/{STEAM_APP_ID}")
             return say("first_run", "steam_waits", drive)
         self.wait(status)
         _need(self.discover(), say("steps", "steam"))
+        if self.game.resolve() != planned.resolve(): self.receipt["host"] = self.ops.provision_host(self)
     def fix_version(self, game, actual):
         """Our own copy needs nobody. Without one, Steam's signed-in client fetches the old files and the owner pastes one line per part."""
         def aside(name):
@@ -523,8 +540,15 @@ class Bootstrap:
         """Masters and English voices; Steam fetches what is missing, in English when it was set to a language with other voices."""
         def missing():
             gone = [n for n in (*REQUIRED_MASTERS, VOICES, TEXTS) if not (path := game / "Data" / n).is_file()]
-            if TEXTS not in gone:
-                with (game / "Data" / TEXTS).open("rb") as f: gone += [] if b"skyrim_chinese.strings" in f.read(1 << 20).lower() else [TEXTS]
+            if TEXTS not in gone and os.environ.get("MODOPS_LANG", "").casefold() != "en":
+                p = game / "Data" / TEXTS
+                try:
+                    if paths := __import__("modops_vfs_engine").bsa_paths(p):
+                        has_zh = any(n.casefold().endswith("skyrim_chinese.strings") for n in paths)
+                    else:
+                        with p.open("rb") as f: has_zh = b"skyrim_chinese.strings" in f.read(1 << 20).lower()
+                except Exception: has_zh = False
+                if not has_zh: gone.append(TEXTS)
             return gone
         state = app_state(library := game.parents[2]) if len(game.parents) > 2 else {}
         if not (gone := missing()) or not state and not set(gone) & set(REQUIRED_MASTERS): return

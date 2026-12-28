@@ -3,21 +3,12 @@ import struct, tempfile, unittest, zlib
 from pathlib import Path
 
 from fixture import FakeMO2  # noqa: E402
+from _helpers import U32 as sid, group, plugin_bytes, record, sub, z as zs  # noqa: E402
 import modops, modops_conflicts as conflicts, modops_lstring as ls  # noqa: E402
 
 NAME = "賈斯汀"
-sub = lambda tag, payload: tag + struct.pack("<H", len(payload)) + payload
-zs = lambda text: text.encode("utf-8") + b"\0"
-sid = lambda n: struct.pack("<I", n)
 table = lambda kind, rows: ls.build_table([(i, ls.encode_entry(kind, t.encode("utf-8"))) for i, t in rows])
-group = lambda label, records: b"GRUP" + struct.pack("<I", 24 + len(inner := b"".join(records))) + label + struct.pack("<IHHHH", 0, 0, 0, 0, 0) + inner
-plugin = lambda localized, groups: b"TES4" + struct.pack("<IIIIHH", len(b := sub(b"HEDR", struct.pack("<fII", 1.7, 0, 0x800))), 0x80 if localized else 0, 0, 0, 44, 0) + b + b"".join(groups)
-
-def record(kind, form_id, subs, flags=0, compress=False):
-    body = b"".join(subs)
-    if compress:
-        flags, body = flags | 0x00040000, struct.pack("<I", len(body)) + zlib.compress(body)
-    return kind + struct.pack("<IIIIHH", len(body), flags, form_id, 0, 44, 0) + body
+plugin = lambda localized, groups: plugin_bytes(groups, localized=localized)
 
 mixed_plugin = lambda: plugin(True, [
     group(b"NPC_", [record(b"NPC_", 0x800, [sub(b"EDID", b"A\0"), sub(b"FULL", sid(1))]), record(b"NPC_", 0x801, [sub(b"EDID", b"B\0"), sub(b"FULL", zs(NAME))]),

@@ -17,7 +17,6 @@ from modops_shared import (
     qa_table, read_json, read_json_or, sha256_bytes, sha256_json, write_json,
 )
 load_consts(globals(), "translate_rx")
-CLASSES, SAMPLE_LIMIT, GAME_LABEL, SCHEMA = ("CHT", "CHS", "EN", "OTHER", "ID", "JA"), 20, "(game Data)", "modops.translate.v1"
 _PARSE_ERRORS = (ValueError, struct.error, zlib.error)  # PluginError, UnicodeError and JSON errors are ValueErrors
 _READ_ERRORS = (OSError, *_PARSE_ERRORS)
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +36,6 @@ def _known_traditional_characters():
 _KNOWN_HAN = _known_traditional_characters()
 SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN - {"肴"} | set("丝别剧焕荚软马")), frozenset(s2twp._tables()["st_characters"])
 _CJK_SEQ, _cjk_str = re.compile(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_SEQ.findall(t)))
-JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 @lru_cache(maxsize=8192)
 def _stem(name): return Path(name).stem  # plugin names repeat once per text row
 def is_translation_key(text): return isinstance(text, str) and bool(_TRANSLATION_KEY.match(text.strip()))
@@ -57,7 +55,9 @@ def _s2twp_output(text):
         out.extend((s2twp.convert(text[pos:m.start()]), m.group(0)))
         pos = m.end()
     return "".join([*out, s2twp.convert(text[pos:])])
-FORCED_WORDS_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = ROOT / "config/cht-forced-words.json", ROOT / "config/cht-taiwan-unify.json", ROOT / "config/cht-pex-notifications.json", ROOT / "config/cht-skse-ui.json"
+FORCED_WORDS_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = (
+    ROOT / f"config/cht-{n}.json" for n in ("forced-words", "taiwan-unify", "pex-notifications", "skse-ui")
+)
 _CFG_CACHE = {}
 def _config(path, build):
     if (key := owner_terms.file_stamp(path)) not in _CFG_CACHE: _CFG_CACHE[key] = build((read_json_or(path, {}) or {}) if key[1] is not None else {})
@@ -239,9 +239,11 @@ def classify_source(text): return _classify(text, source=True)
 def is_identifier(text): return bool(_IDENT_CHARS.fullmatch(text)) and ("_" in text or bool(_CAMEL_OR_DIGIT.search(text)))
 def _is_accented_latin(text):
     return (isinstance(text, str) and not is_identifier(text) and not _CJK_RE.search(text) and bool(al := [ord(c) for c in _TAG.sub(" ", text) if c.isalpha()]) and all(o < 128 or 0xC0 <= o <= 0x24F for o in al) and any(0xC0 <= o <= 0x24F for o in al))
-_CP1251_TEXT, _CYR_RUN, _CYR_MIX_NP, _ASCII_PUNCT = re.compile(rb"(?:[\x00-\x7f]|[\x85\x96\x97\xa8\xab\xb8\xbb\xc0-\xff])*"), re.compile(rb"(?:[\xc0-\xff]{2}[\xa8\xb8\xc0-\xff]|[\xc0-\xff][\xa8\xb8\xc0-\xff][\xc0-\xff]|[\xa8\xb8\xc0-\xff][\xc0-\xff]{2})"), re.compile(rb"[\xb8\xe0-\xff][\xa8\xc0-\xdf]|[\xa8\xc0-\xc6][\xa8\xc0-\xdf][\xb8\xe0-\xff]|[\xa8\xb8\xc0-\xff][A-Za-z]|[A-Za-z][\xa8\xb8\xc0-\xff]|\xa8[\xc0-\xdf]\xa8|\xb8[\xe0-\xff]\xb8|\xa8[\xe0-\xff]\xb8|[\xa8\xc0\xc5\xc8\xce\xd3\xdb\xdd\xde\xdf][\xda\xdc]|\xa8[\xa8\xc0\xc5\xc8\xce\xd3\xdb\xdd\xde\xdf]|(?<![\xa8\xc0-\xdf])[\xda\xdb\xdc]|[\xda\xdc]{2}"), str.maketrans({"’": "'", "‘": "'", "´": "'", "“": '"', "”": '"', "…": "..."})
+_ASCII_PUNCT = str.maketrans({"’": "'", "‘": "'", "´": "'", "“": '"', "”": '"', "…": "..."})
 def _is_cyr_punct_only(b): return bool(_CYR_RUN.search(b) and _CP1251_TEXT.fullmatch(b) and not _CYR_MIX_NP.search(b) and _CYR_MIX.search(b) and (b"\xab" in b) == (b"\xbb" in b))
-_HI_BYTES, _ASC_PAD, _CYR_VOWEL, _CYR_SYM, _CYR_ABBR, _DBCS_CH = bytes(range(128, 256)), bytes(c for c in range(128) if not chr(c).isalpha()), frozenset(b"\xa8\xb8\xc0\xc5\xc8\xce\xd3\xdb\xdd\xde\xdf\xe0\xe5\xe8\xee\xf3\xfb\xfd\xfe\xff"), re.compile(rb"(?<![\xb0\xb9])[\xb0\xb9]+(?=[\x00-\x7f\x85\x96\x97\xab\xbb]|$)|(?<![\x80-\x84\x86-\x95\x98-\xaa\xac-\xba\xbc-\xff])\xb9[\xb0\xb9]*|(?<=[\d\xbb])[\xb0\xb9]+|(?<![\x80-\x84\x86-\x95\x98-\xaa\xac-\xff])\xb0+(?=[\xca\xd1\xd4\xf1](?=[\x00-\x7f\x85\x96\x97\xab\xbb]|$))"), re.compile(rb"(?<![\xa8\xb8\xc0-\xff])(?:[\xc0-\xdf](?:(?:[\xa8\xc0-\xdf][\xc0-\xdf])+|[\xa8\xc0-\xdf]+(?=[\xb8\xe0\xe5\xe8\xee\xf3\xfb-\xfe]\x00))(?:[\xe0\xe5\xe8\xee\xf3\xfb]|([\xb8\xfc-\xfe]))|[\xc0-\xdf](?:[\xc0-\xdf]+[\xe0-\xff]{2,4}|[\xa8\xc0-\xdf]+([\xb8\xe0-\xff]{2,4}))|(?:(?<=\x00)[\xa8\xc0-\xdf][\xa8\xc0-\xdf]+(?=[\xb8\xe0\xe5\xe8\xee\xf3\xfb-\xfe])|(?:[\xc0-\xdf]{2})+\xa8)([\xb8\xe0-\xff])|\xa8[\xc0-\xdf]+([\xe0-\xff]{2,4}))(?![\xa8\xb8\xc0-\xff])"), re.compile(rb"[\x81-\xfe][\x40-\x7e\x80-\xfe]|[\s\S]")
+_HI_BYTES = bytes(range(128, 256))
+_ASC_PAD = bytes(c for c in range(128) if not chr(c).isalpha())
+_CYR_VOWEL = frozenset(b"\xa8\xb8\xc0\xc5\xc8\xce\xd3\xdb\xdd\xde\xdf\xe0\xe5\xe8\xee\xf3\xfb\xfd\xfe\xff")
 def _is_2b_big5_alpha(b): return len(s := b.strip(_ASC_PAD)) == 2 and (0xC0 <= s[0] <= 0xF9 or s[0] in b"\x8c\x9c" or (0xA4 <= s[0] <= 0xFD and (len(b.strip(b" \t\r\n.,!?;:\"'()[]{}<>-+*/#%&=~|$@\\^_`")) == 2) == (s[0] < 0xC0))) and (0x41 <= s[1] <= 0x5A or 0x61 <= s[1] <= 0x7A)
 def _is_prose_raw(raw): return not _is_2b_big5_alpha(raw) and bool((len(raw.translate(None, _HI_BYTES)) >= 0.5 * len(raw) or _NORDIC_SHORT.fullmatch(raw)) and (b"\xab" in raw) == (b"\xbb" in raw) and (_CP1252_PROSE.fullmatch(raw) or (_EN_CONTEXT.search(raw) and _CP1252_PROSE_EXT.fullmatch(raw))))
 def _is_cyr(raw): return bool(_CYR_RUN.search(raw) and _CP1251_TEXT.fullmatch(raw) and not _CYR_MIX.search(raw) and (b"\xab" in raw) == (b"\xbb" in raw))
@@ -1162,7 +1164,7 @@ def fill_mcm_config(data, dictionary, *, allow_empty=False):
     _mcm_visit(doc, val)
     return (bom + (json.dumps(doc, ensure_ascii=False, indent=2) + ("\n" if raw.endswith("\n") else "")).encode("utf-8"), changes) if changes else (data, {})
 FILL_MOD, FILL_NAME, _PLACEHOLDER = "ModOps - CHT Fill", "ModOps - CHT Fill.esp", _TAG
-CONFLICT_PATCH_MOD, _FILL_PREFIX = "ModOps - Conflict Patch", Path(FILL_NAME).stem.casefold() + " - "
+_FILL_PREFIX = Path(FILL_NAME).stem.casefold() + " - "
 def _is_generated_fill(plugin):
     name = _low(plugin)
     return plugin["mod"] == FILL_MOD and (name == FILL_NAME.casefold() or (name.startswith(_FILL_PREFIX) and name.endswith(".esp")))
@@ -2708,7 +2710,7 @@ def corpus_case_counts(texts, counts=None):
     return counts
 def lowercase_corpus_words(texts): return {k for k, (low, _cap) in corpus_case_counts(texts).items() if low}
 def is_enforced_glossary_term(term, lowercase_words=()): return bool(isinstance(term, str) and not is_glossary_stopword(term) and (words := _WORD.findall(term)) and (len(words) != 1 or words[0].casefold() not in lowercase_words))
-_GLOSSARY_EN_ENDINGS, _GLOSSARY_MISS = (".", "?", "!", "…"), object()
+_GLOSSARY_MISS = object()
 _GLOSSARY_ENTRY_CACHE = {}
 @lru_cache(maxsize=32)
 def _mainland_re(terms): return re.compile("|".join(parts)) if (parts := [re.escape(t) for t in terms if t]) else None

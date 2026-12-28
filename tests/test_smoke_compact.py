@@ -3,28 +3,13 @@ import struct, unittest, zlib
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
+from _helpers import group as _g, plugin_bytes, record as _rec, sub as sr
 import modops_compact as compact
 from modops_stability import capacity, measure_plugin_budget, scan_formids, LIGHT_FLAG
 
-sr = lambda tag, value: tag + struct.pack("<H", len(value)) + value
-
-def record(tag, formid, body, *, compressed=False):
-    hdr, payload = bytearray(24), (struct.pack("<I", len(body)) + zlib.compress(body)) if compressed else body
-    struct.pack_into("<4sIII", hdr, 0, tag, len(payload), 0x40000 if compressed else 0, formid)
-    struct.pack_into("<H", hdr, 20, 44)
-    return bytes(hdr) + payload
-
-def group(label, records, group_type=1):
-    hdr = bytearray(24)
-    struct.pack_into("<4sI", hdr, 0, b"GRUP", len(records) + 24)
-    struct.pack_into("<II", hdr, 8, label, group_type)
-    return bytes(hdr) + records
-
-def plugin(records, *, esm=False):
-    tes4, hdr = sr(b"HEDR", struct.pack("<fII", 1.7, 2, 0)), bytearray(24)
-    struct.pack_into("<4sII", hdr, 0, b"TES4", len(tes4), 1 if esm else 0)
-    struct.pack_into("<H", hdr, 20, 44)
-    return bytes(hdr) + tes4 + records
+record = lambda tag, formid, body, *, compressed=False: _rec(tag, formid, body, compress=compressed)
+group = lambda label, records, group_type=1: _g(label, records, group_type)
+plugin = lambda records, *, esm=False: plugin_bytes([records], flags=1 if esm else 0)
 
 def fixture(*, compressed=False, unsupported=False, esm=False):
     old1, old2 = 0x12345, 0x23111

@@ -23,7 +23,7 @@ _CHOICES = {"a": "Choice A", "b": "Choice B"}
 _OK_ANS = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}
 _QUOTA_ANS = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
 
-def audit_markdown_hygiene(text: str) -> list[str]:
+def audit_markdown_hygiene(text):
     """Violation codes for stale context-rot claims in agent/doc markdown."""
     checks = (("STALE_COMMIT_SHA", re.search(r"\be5b1817f[0-9a-f]*\b", text, re.I)), ("STALE_WORKTREE_PATH", "wt-P8-R22" in text),
               ("STALE_M1_LOC_CAP", re.search(r"\b(?:32,500|32,497|38,913|71,410)\b", text)),
@@ -35,7 +35,7 @@ _PRIVATE_PATH = re.compile(r"(?i)[a-z]:[\\/]{1,2}users[\\/]{1,2}(?!public\b|<|%|
 # shortcut: user-path hits in files outside this suite's owner, keyed by path with a count ceiling; drop each entry once its file is scrubbed
 _PRIVATE_PATH_BASELINE = {"tests/test_cht_v140_engine.py": 1, "tests/test_fresh_bootstrap.py": 6, "tests/test_m2_swap_preflight.py": 6, "tests/test_m3_network_nexus.py": 1, "tests/test_property_invariants.py": 6}
 
-def stale_doc_commands(text: str) -> list[str]:
+def stale_doc_commands(text):
     """Documented modops.py commands the real parser rejects, plus any --promote without --size (it would silently promote 2000)."""
     class Parsed(BaseException): pass
     real, bad = argparse.ArgumentParser.parse_known_args, []
@@ -52,10 +52,10 @@ def stale_doc_commands(text: str) -> list[str]:
         if failed: bad.append(cmd.strip())
     return bad
 
-def stale_doc_paths(text: str) -> list[str]:
+def stale_doc_paths(text):
     return [p for p in re.findall(r"(?<![\w./\\<>-])(?:tools|config|tests|docs)/[\w./-]*\w", text) if p != "config/local-settings.json" and not (ROOT / p).exists()]
 
-def _write_lf(path: Path, text: str) -> None:
+def _write_lf(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
 
@@ -336,7 +336,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
             self.assertEqual(errno.EBADF, ctx.exception.errno)
 
 @functools.lru_cache(maxsize=512)
-def _parsed(path: Path):
+def _parsed(path):
     txt = path.read_text(encoding="utf-8-sig")
     return txt, ast.parse(txt)
 

@@ -2,17 +2,21 @@
 import collections, copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
 import modops, modops_add as add
-from modops_shared import hash_file, qa_table, read_json_or, read_modlist_lines, write_json
+from modops_shared import hash_file, load_consts, qa_table, read_json_or, read_modlist_lines, write_json
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import NexusGithubAdapter, RequirementsSchemaError, requirement_modid
-from modops_shared import load_consts
 load_consts(globals(), "requirements_c")
-CACHE_TTL, NEGATIVE_TTL, MAX_DEPTH = dt.timedelta(days=7), dt.timedelta(days=1), 3
+CACHE_TTL, NEGATIVE_TTL = dt.timedelta(days=7), dt.timedelta(days=1)
 _RQ = qa_table("requirements")
 _NEXUS_ALIASES = {int(k): tuple(v) for k, v in _RQ["nexus_aliases"].items()}
 _SUPERSEDES = registry_supersedes(_TOOLS := load_tool_registry())
-_KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": _SUPERSEDES.pop("pandora", []), "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]}, *({"modids": [m for m in (_TOOLS[t]["source"].get("modid"), *old) if m]} for t, old in _SUPERSEDES.items()))
+_KNOWN_ALTERNATIVES = (
+    _KNOWN_ALT_STATIC[0],
+    {"modids": _SUPERSEDES.pop("pandora", []), "mod_names": _PANDORA_NAMES},
+    *_KNOWN_ALT_STATIC[1:],
+    *({"modids": [m for m in (_TOOLS[t]["source"].get("modid"), *old) if m]} for t, old in _SUPERSEDES.items()),
+)
 _GEN_PREFIXES = tuple(_RQ["gen_prefixes"])
 def _is_real_dir(p): return p.is_dir() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
 def _time(value=None):
@@ -30,7 +34,7 @@ def _transport_failure(exc):
     if isinstance(exc, urllib.error.HTTPError): return exc.code == 429 or exc.code >= 500
     if isinstance(exc, (urllib.error.URLError, OSError, TimeoutError, ConnectionError, http.client.IncompleteRead)): return True
     msg = str(exc).casefold()
-    return ("never downloading from website" in msg or "undefinedfield" in msg or any(t in msg for t in ("quota", "rate limit", "429", "http 5", "timeout", "timed out", "connection", "dns", "network", "service down", "outage", "metadata unavailable", "daily api")))
+    return "never downloading from website" in msg or "undefinedfield" in msg or any(t in msg for t in _TRANSPORT_TERMS)
 def _budgets(ctx):
     s = read_json_or(Path(os.environ.get("MODOPS_LOCAL_SETTINGS", modops.ROOT / "config" / "local-settings.json")), {})
     s = s if isinstance(s, dict) else {}

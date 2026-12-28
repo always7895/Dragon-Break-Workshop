@@ -3,7 +3,8 @@ import contextlib, io, json, os, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put, quiet as _quiet
+_w = lambda path, data: put(path, data, "")
 import modops_done as done, modops_hardware as hw, modops_loggates as lg, modops_mcm as mcm, modops_owner_click as owner
 import modops_requirements as req, modops_sources as src, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import test_e4_log_gates as _e4, test_m2_bootstrap_hw as _m2, test_m5b_optimize_and_doctor as _m5b
@@ -15,13 +16,6 @@ H = {  # (adapter, display, RAM GiB): H1..H4 of the U1b hardware matrix
     "rtx3060_8g": (_m2.adapter(0x10DE, 0x2503, 8, "NVIDIA GeForce RTX 3060"), {"width": 1920, "height": 1080, "refresh_hz": 144}, 16),
     "rx7800xt_16g": (_m2.adapter(0x1002, 0x747E, 16, "AMD Radeon RX 7800 XT"), {"width": 2560, "height": 1440, "refresh_hz": 165}, 32),
     "rtx5090_32g": (_m2.adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090"), {"width": 3840, "height": 2160, "refresh_hz": 240}, 64)}
-
-def _w(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-
-def _quiet(fn, *a, **kw):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
 
 class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
     def setUp(self):
@@ -50,8 +44,7 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         self.assertLessEqual(rep["recommendations"]["recommended_max_tier"], 1000)
         self.assertIn("VRAM_BELOW_6GIB", rep["recommendations"]["tier_caps"])
         self.assertEqual(("1024", "4000"), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
-        self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), v)
-        self.assertEqual((2, False), (v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")], res["frame_generation"]))
+        self.assertEqual((2, 2, False), (v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")], res["frame_generation"]))
 
     def test_h2_rtx3060_144hz_dlss_and_fg_off_below_200hz_in_both_plans(self):
         rep, res, v = self.tune("rtx3060_8g")
@@ -62,11 +55,10 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
     def test_h3_rx7800xt_1440p_high_preset_never_dlss(self):
         rep, res, v = self.tune("rx7800xt_16g")
         self.assertEqual(("2K", "4096", "10000"), (rep["recommendations"]["texture_tier"], v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
-        self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), v)
-        self.assertEqual(2, v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")])
-        self.assertFalse(res["frame_generation"])  # 165 Hz < 200 Hz
+        self.assertEqual((2, 2), (v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")]))
+        self.assertFalse(res["frame_generation"])  # high preset keeps FG off
         c1 = {"name": "ultra", "cs": {"Upscaling": {"upscaleMethod": 3, "qualityMode": 0}}}  # an old C1 winner that still carries DLSS
-        self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), self.tune("rx7800xt_16g", preset=c1)[2])
+        self.assertEqual(2, self.tune("rx7800xt_16g", preset=c1)[2][("SettingsUser.json", "Upscaling", "upscaleMethod")])
 
     def test_h4_rtx5090_4k240_ultra_dlss_fg_off(self):
         rep, res, v = self.tune("rtx5090_32g")

@@ -1,11 +1,8 @@
 """Nexus REST metadata gateway with in-memory credentials."""
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-from modops_shared import read_json
-from modops_shared import load_consts
+from modops_shared import load_consts, read_json
 load_consts(globals(), "nexus_api_c")
-MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
-HEADERS = {"Accept": "application/json", "Application-Name": "DragonBreakWorkshop", "Application-Version": APP_VERSION, "User-Agent": f"DragonBreakWorkshop/{APP_VERSION}"}
 REDACTED = f"<REDACTED:{TARGET}>"
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
 class SecretBuffer:
@@ -160,7 +157,7 @@ def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's 
     GITHUB_ETAGS = None  # errors stay in their futures
     if cache and cache.rows: cache.save()
     return futures
-def newer_files(entry, files, installed, own):  # same title first, then its prefix; never an older upload, hotfix-over-main, wrong build, or resolution downgrade
+def newer_files(entry, files, installed, own, *, texture_tier=None):  # same title first, then prefix, never downgrade resolution
     import html, modops, modops_add, modops_sources as src
     cur_row = next((f for f in files if str(f.get("fileId")) == str(own)), None)
     raw_title = (cur_row.get("name") if isinstance(cur_row, dict) and cur_row.get("name") else entry.get("file_name")) or ""
@@ -172,6 +169,7 @@ def newer_files(entry, files, installed, own):  # same title first, then its pre
         rts = _RUNTIME_VER.findall(s)
         out = re.sub(r"(?i)[\s_-]*(?<![a-z0-9])\(?v?\d+(?:[._]\d+)+\w*\)?|[\s_-]+v\d+\b", "", s).strip()
         return f"{out} {' '.join(rts)}".strip() if rts else out
+    stem = lambda s: re.sub(r"\s+", " ", _RES_TIER.sub(" ", bare(s))).strip()
     cat = lambda f: str(f.get("category", "")).upper()
     cur_addon = bool(title and src._ADDON_MAIN.search(title))
     rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "1"))
@@ -180,17 +178,40 @@ def newer_files(entry, files, installed, own):  # same title first, then its pre
     since = (epoch(cur_row) if isinstance(cur_row, dict) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
     listed = any(str(f.get("fileId")) == str(own) for f in rows)
     res_of = lambda s: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
-    cur_res = res_of(title)
-    def wrong_res(f):
-        if not cur_res: return False
-        cand = res_of(name(f))
-        return bool(cand) and cand != cur_res
-    def variant(f):  # undated 1.2L and 1.2S offered side by side are editions; 1.0a that left the page for 1.0b was patched
+    cur_res, tier_l = res_of(title), str(texture_tier or "").casefold()
+    allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in ("MAIN", "1", "OLD_VERSION", "ARCHIVED"))
+    pool = list(named) if named or patch else (list(rows) if not title or allow_single else [])
+    up_ids = set()
+    can_up = bool(tier_l == "4k" and cur_res == "2k" and not entry.get("variants") and not patch and title)
+    if can_up:
+        cur_stem = stem(title)
+        ref_sz = int(
+            (cur_row or {}).get("sizeInBytes") or entry.get("size_bytes")
+            or max((int(x.get("sizeInBytes") or 0) for x in pool if res_of(name(x)) == "2k"), default=0)
+        )
+        seen_ids = {f.get("fileId") for f in pool}
+        for f in rows:
+            fid, r = f.get("fileId"), res_of(name(f))
+            if fid is not None and stem(name(f)) == cur_stem and (r == "4k" or not r and ref_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * ref_sz):
+                if fid not in seen_ids: pool.append(f), seen_ids.add(fid)
+                up_ids.add(fid)
+    def variant(f):
         (a, x, *b), (c, y, *d) = modops.version_key(f.get("version", "")), modops.version_key(installed)
         return listed and not (epoch(f) or since) and bool(x and y) and (a, b) == (c, d)
-    allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in ("MAIN", "1", "OLD_VERSION", "ARCHIVED"))
-    pool = named if named or patch else (rows if not title or allow_single else [])
-    return [f for f in pool if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since and not variant(f) and not wrong_res(f)]
+    ok_ver = lambda f: (
+        bool(v := f.get("version", "")) and not modops.version_newer(installed, v) and not (since and 0 < epoch(f) < since - 86400)
+        if f.get("fileId") in up_ids
+        else modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since
+    )
+    cands = [f for f in pool if ok_ver(f) and not variant(f)]
+    has_ft = bool(tier_l) and any(res_of(name(x)) in ("", tier_l) for x in cands)
+    has_4k = can_up and any(res_of(name(x)) == "4k" for x in cands)
+    bad_r = {"4k": ("2k", "1k"), "2k": ("4k", "1k"), "1k": ("4k", "2k")}.get(tier_l, ())
+    def wrong_res(f):
+        cand = res_of(name(f))
+        if not cur_res: return bool(has_ft and cand in bad_r)
+        return (False if cand == "4k" else has_4k if not cand else cand != cur_res) if can_up else bool(cand) and cand != cur_res
+    return [f for f in cands if not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
     """(nexus, github) lookups. query: 25 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
     import modops, modops_sources

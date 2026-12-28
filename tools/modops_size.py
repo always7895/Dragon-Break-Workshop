@@ -4,8 +4,7 @@ from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, read_json, read_json_dict, read_json_or, write_json
-from modops_shared import load_consts
+from modops_shared import as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, load_consts, read_json, read_json_dict, read_json_or, write_json
 load_consts(globals(), "size_c")
 SMOKE = 0
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
@@ -233,9 +232,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
     blockers, open_gates = [n for n, bad in checks if bad], [g for g in gates if ev.get(g) != "PASS"]
     return {"schema": "modops.tier-readiness.v1", "target_tier": target_tier, "status": "BLOCKED" if blockers else "UNVERIFIED" if open_gates else "READY",
             "esl_bias_pct": esl, "missing_dependencies": missing, "open_gates": open_gates, "blockers": blockers, "budget": budget, "caps": {"full": full_cap, "light": light_cap}}
-# Renewal: waves R0..R8, promotion receipts, scoring.
-STAGES, RETRYABLE, MAX_WAVES_PER_TIER, MAX_WAVE_RETRIES, TIER_STEP = tuple(f"R{i}" for i in range(9)), frozenset(("R2", "R3", "R4", "R5", "R6")), 6, 1, 500
-MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES, ESL_FLAG = 8 << 30, 200_000, 0x0200
+# Renewal: waves R0..R8, promotion receipts, scoring (constants loaded from qa-tables.json size_c).
 def _journal(path, obj): atomic_replace_bytes(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"), make_parents=True, durable=True)
 def validate_unit(u):
     if not isinstance(u, dict): return ["SCHEMA_INVALID:unit"]
@@ -464,14 +461,21 @@ def repick(entries, files, contents, tier):
         if cur is None: continue
         (res, words), name, old = parse(cur), str(cur.get("name")), str(cur.get("category")).upper() in ("OLD_VERSION", "ARCHIVED")
         mains = [f for f in files[e["modid"]] if is_main(f) and (e["modid"], f["fileId"]) not in taken and foreign(f.get("name")) <= foreign(name) and wrong_build(f) <= wrong_build(cur)]  # what every file says tells nothing
-        same = [(r, int(f.get("date") or 0), f) for f in mains for r, w in [parse(f)] if w == words and res <= r <= max(cap, res)]
+        cur_sz = int(cur.get("sizeInBytes") or 0)
+        eff_r = lambda f, r: (
+            3 if tier == "4K" and res in (1, 2) and r == 0
+            and cur_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * cur_sz else r
+        )
+        same = [(er, int(f.get("date") or 0), f) for f in mains for r, w in [parse(f)] for er in [eff_r(f, r)] if w == words and res <= er <= max(cap, res)]
         top = [t for t in same if (t[1] > int(cur.get("date") or 0) if old else t[0] > res > 0) and (not res or t[0] == max(t[0] for t in same))]
         if len(top) > 1: top = [t for t in top if _RES.findall(str(t[2].get("name"))) == _RES.findall(name)]
         twin = [f for f in mains if plain(f) == plain(cur) and (foreign(f.get("name")) < foreign(name) or wrong_build(f) < wrong_build(cur))]
         if len(twin) == 1: add(e, twin[0], *(("FOREIGN", f"取代外語版檔案「{name}」", 80) if foreign(name) else ("WRONG_BUILD", f"目前的「{name}」是給其他遊戲版本用的", 95)))
         elif len(top) == 1:  # two are a choice
             if old: add(e, top[0][2], "OUTDATED", f"目前的檔案 {cur.get('version') or ''} 已被作者標示為舊版", 10)
-            elif not e.get("variants"): add(e, top[0][2], "LOWRES", f"提高材質解析度：{res}K → {top[0][0]}K", top[0][0] / res)  # variants: the texture tier's own step
+            elif not e.get("variants"):
+                top_k = 4 if top[0][0] == 3 else top[0][0]
+                add(e, top[0][2], "LOWRES", f"提高材質解析度：{res}K → {top_k}K", top_k / res)
         elif e["modid"] in single and _ADDON_MAIN.search(name) and not re.search(r"(?i)\bno\b", name) and not _ADDON_MAIN.search(e["name"]):
             whole = [f for f in mains if is_part(f)] if is_part(cur) else [f for f in mains if not _ADDON_MAIN.search(str(f.get("name")))]
             for f in whole if is_part(cur) or len(whole) == 1 else (): add(e, f, "ADDON_ONLY", f"目前只裝了附加檔「{name}」，缺少這個主檔", 90)
@@ -496,7 +500,6 @@ def dir_matches_cand(d, c):  # an nx-* peer reuses a folder only with the same N
     meta, rec = meta_ids(d), read_json_or(d / ".modops-install.json") or {}
     rm, rf = (rec.get(k) or meta.get(k) for k in ("modid", "fileid"))
     return rm == mid and (not (fid := c.get("fileid")) or rf == fid)
-STALE_PER_RUN, PAGE_FRESH = 175, 7 * 86400  # five batched searches; a page is asked again after a week
 def stale_round(rows, old, path):  # earlier finds first, then every category in turn, longest unchecked first
     doc, seen, now = path and read_json_or(path) or {}, Counter(), int(time.time())
     scan, found = doc.get("checked", {}), doc.get("found", ())
@@ -639,18 +642,21 @@ def audit_taxonomy_balance(entries, cfg=None):
 def hardware_ceiling_check(hardware, *, current_mods=1000, target_mods=None, full_plugins=0, light_plugins=0,
                            ref_handles=None, peak_vram_mib=None, added_vram_mib=0, full_cap=244, light_cap=3800, ref_cap=800_000):
     """Hardware-adaptive texture tier, VRAM, plugin-slot, and RefHandle ceiling check for any PC."""
+    import modops_hardware as _hw
     hw = as_dict(hardware)
     gpu, disp, sysinfo = hw.get("gpu") or {}, hw.get("display") or {}, hw.get("system") or {}
     vram_b = int(gpu.get("vram_bytes") or 0)
     ram_b = int(sysinfo.get("ram_bytes") or 0)
-    height = int(disp.get("height") or 0)
+    width, height = int(disp.get("width") or 0), int(disp.get("height") or 0)
+    vram_g = _hw.vram_gib(vram_b) if vram_b > 0 else 0
     vram_gib = round(vram_b / 2**30, 2) if vram_b > 0 else 0.0
     vram_mib = vram_b // 2**20 if vram_b > 0 else 0
     ram_gib = round(ram_b / 2**30, 1) if ram_b > 0 else 0.0
-    tex = "4K" if vram_gib >= 20.0 and (height == 0 or height >= 2160) else ("2K" if vram_gib >= 10.0 else "1K")
-    rec_max = 5000 if vram_gib >= 28.0 and (ram_gib == 0.0 or ram_gib >= 64.0) else (
-        4500 if vram_gib >= 20.0 else 4000 if vram_gib >= 16.0 else 3000 if vram_gib >= 10.0 else 2000)
-    os_res = 4096 if vram_mib >= 24576 else 1536 if vram_mib >= 8192 else 1024
+    uw_4k = width * height >= _hw.UW_4K_PIXELS and vram_g >= _hw.UW_4K_VRAM_GIB
+    tex = "4K" if (vram_g >= 20 and (height == 0 or height >= 2160)) or uw_4k else ("2K" if vram_g >= 10 else "1K")
+    rec_max = 5000 if vram_g >= 28 and (ram_gib == 0.0 or ram_gib >= 64.0) else (
+        4500 if vram_g >= 20 else 4000 if vram_g >= 16 else 3000 if vram_g >= 10 else 2000)
+    os_res = 4096 if vram_g >= 24 else 1536 if vram_g >= 8 else 1024
     vram_qa_cap = max(0, min(int(vram_mib * 0.86), vram_mib - os_res)) if vram_mib > 0 else 0
     proj_vram = (int(peak_vram_mib) + int(added_vram_mib)) if peak_vram_mib is not None else None
     blockers = []
@@ -772,7 +778,7 @@ def _locate_archive(cand, ctx):
     roots = [Path(r) for r in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None)) if r]
     hits = [r / str(fn) for fn in (cand.get("archive"), cand.get("file_name")) if _bare(fn) for r in roots]
     if type(mid := cand.get("modid")) is int:
-        idx = _dl_index(ctx)
+        idx = _dl_index(ctx, want=(mid,))
         hits.append(idx["by_id"].get((mid, cand["fileid"])) if cand.get("fileid") else idx["by_mod"].get(mid))
     return next((p for p in hits if p and p.is_file() and (not cand.get("sha256") or hash_file(p) == str(cand["sha256"]).lower())), None)
 def _unpack_candidate(cand, dest, ctx):

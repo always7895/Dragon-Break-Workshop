@@ -19,10 +19,10 @@ import modops_size as size
 AGENTS_BUDGET_BYTES = 320
 _COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
-def _read(rel: str) -> str:
+def _read(rel):
     return (ROOT / rel).read_text(encoding="utf-8")
 
-def _arg_names(args: ast.arguments) -> set[str]:
+def _arg_names(args):
     names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     if args.vararg:
         names.add(args.vararg.arg)
@@ -30,7 +30,7 @@ def _arg_names(args: ast.arguments) -> set[str]:
         names.add(args.kwarg.arg)
     return names
 
-def _target_names(node: ast.AST) -> list[tuple[str, int]]:
+def _target_names(node):
     if isinstance(node, ast.Name):
         return [(node.id, node.lineno)]
     if isinstance(node, (ast.Tuple, ast.List)):
@@ -39,15 +39,11 @@ def _target_names(node: ast.AST) -> list[tuple[str, int]]:
         return _target_names(node.value)
     return []
 
-def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_name: str = "") -> tuple[set[str], list[tuple[str, str, int]]]:
+def _analyze_scope(body_nodes, bound_init, *, report_dead, fn_name=""):
     """Return (free_reads, dead_locals) for a lexical scope without leaking nested bindings."""
-    bound = set(bound_init)
-    assigned: dict[str, int] = {}
-    loaded: set[str] = set()
-    nonlocal_or_global: set[str] = set()
-    dead: list[tuple[str, str, int]] = []
+    bound, assigned, loaded, nonlocal_or_global, dead = set(bound_init), {}, set(), set(), []
 
-    def visit_target(tgt: ast.AST, *, record: bool = True) -> None:
+    def visit_target(tgt, *, record=True):
         if isinstance(tgt, ast.Name):
             bound.add(tgt.id)
             if record and not tgt.id.startswith("_"):
@@ -63,7 +59,7 @@ def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_na
         elif isinstance(tgt, ast.Attribute):
             visit(tgt.value)
 
-    def visit(node: ast.AST) -> None:
+    def visit(node):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             bound.add(node.name)
             for dec in node.decorator_list:
@@ -93,8 +89,7 @@ def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_na
             dead.extend(child_dead)
             return
         if isinstance(node, _COMP_NODES):
-            comp_bound: set[str] = set()
-            comp_loaded: set[str] = set()
+            comp_bound, comp_loaded = set(), set()
             for idx, gen in enumerate(node.generators):
                 iter_free, iter_dead = _analyze_scope([gen.iter], comp_bound if idx else set(), report_dead=False)
                 (comp_loaded if idx else loaded).update(iter_free)
@@ -154,7 +149,7 @@ def _analyze_scope(body_nodes, bound_init: set[str], *, report_dead: bool, fn_na
                 dead.append((fn_name, name, line))
     return loaded - (bound - nonlocal_or_global), dead
 
-def _unused_locals(tree: ast.AST) -> list[tuple[str, str, int]]:
+def _unused_locals(tree):
     """Return (func_name, var_name, lineno) for lexically dead local assignments."""
     _, dead = _analyze_scope(getattr(tree, "body", [tree]), set(), report_dead=False)
     return dead

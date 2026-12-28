@@ -4,7 +4,7 @@ import contextlib, io, itertools, json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, modops, put, zip_file
+from fixture import FakeMO2, modops, put, quiet, zip_file
 import modops_hostlock as hl
 from test_formal_invariants_proofs import _RenewalProof, _env
 
@@ -28,8 +28,6 @@ class Crash:
         finally: Crash.armed = None
         return True
 sys.addaudithook(Crash.hook)
-def quiet(fn, *a, **k):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **k)
 def files(root): return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 class INV67KilledRestoreNeverLeavesATornMod(unittest.TestCase):

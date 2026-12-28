@@ -4,20 +4,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fixture import FakeMO2, modops
+from _helpers import plugin_bytes as _pb, record, sub
 import modops_autodebug as ad, modops_autogen as ag, modops_compat, modops_shared, modops_plugincheck as pc, modops_stability as st, modops_worldqa as world
 
-def sub(tag, data):
-    return tag + struct.pack("<H", len(data)) + data
-
 def plugin_bytes(payload, *, kind=b"QUST", compressed=False, masters=(), formid=0x00000800):
-    tes4 = sub(b"HEDR", struct.pack("<fII", 1.7, 1, 0)) + b"".join(sub(b"MAST", m.encode("ascii") + b"\0") for m in masters)
-    header, record = bytearray(24), bytearray(24)
-    struct.pack_into("<4sII", header, 0, b"TES4", len(tes4), 0)
-    struct.pack_into("<H", header, 20, 44)
-    raw = struct.pack("<I", len(payload)) + zlib.compress(payload) if compressed else payload
-    struct.pack_into("<4sIIII", record, 0, kind, len(raw), pc.COMPRESSED if compressed else 0, formid, 0)
-    struct.pack_into("<H", record, 20, 44)
-    return bytes(header) + tes4 + bytes(record) + raw
+    return _pb([record(kind, formid, payload, compress=compressed)], masters)
 
 def script(props=(), *, status=True, name=b"QuestScript"):
     vmad = struct.pack("<HHH", 5, 2, 1) + struct.pack("<H", len(name)) + name + (b"\x00" if status else b"")

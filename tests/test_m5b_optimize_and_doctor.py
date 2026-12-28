@@ -196,7 +196,8 @@ class InGameTune(FakeMO2, unittest.TestCase):
     def changes(self, **kw): return {(c["section"], c["key"]): c["new"] for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, **kw)["changes"]}
     def test_cs2_and_engine_keys_but_papyrus_experimental_untouched(self):
         got = self.changes(preset=self.preset)
-        self.assertEqual(("8192", "true"), (got[("Patches", "iMaxStdIO")], got[("Patches", "bMaxStdIO")]))
+        self.assertEqual("true", got[("Patches", "bMaxStdIO")])
+        self.assertNotIn(("Patches", "iMaxStdIO"), got)
         self.assertFalse([k for k in got if k[0] == "Experimental"])  # upstream-off experimental Papyrus flags stay as the owner set them
         self.assertEqual((0, 2, 0.5, True, 32.0), (got[("Volumetric Lighting", "ExteriorQuality")], got[("Screen Space GI", "NumSlices")], got[("Cloud Shadows", "Opacity")],
                                                     got[("Disable at Boot", "VolumetricLighting")], got[("Grass Optimizations", "FullDetailPixelSize")]))

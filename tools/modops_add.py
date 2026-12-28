@@ -8,7 +8,7 @@ from modops_shared import (
 )
 load_consts(globals(), "add_rx")
 _CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
-def foreign(name, english=re.compile(r"(?i)\benglish\b|\bEN\b")): return bool(FOREIGN.search(str(name or "")) and not english.search(str(name)) and not CHINESE.search(str(name)))
+def foreign(name, english=_EN_RE): return bool(FOREIGN.search(str(name or "")) and not english.search(str(name)) and not CHINESE.search(str(name)))
 def foreign_page(info, *texts):  # Nexus tags a translation page "Translation"; Traditional Chinese and English translations pass
     if not any((t.get("name") if isinstance(t, dict) else t) == "Translation" for t in info.get("tags") or ()): return False
     txt = " ".join(map(str, (info.get("name"), info.get("summary"), *texts)))
@@ -394,9 +394,8 @@ def apply_selected(ctx, catalogue, results, *, include_review=False, selected_ke
     return {"applied": [e["name"] for e in additions], "backup": str(backup), "manual_page": str(page) if pending or nexus else None, "size": target_size}
 # One question, one answer: does this mod fit my list? Facts first, then System One and Claude for what facts leave open.
 REPO_ROOT = Path(__file__).resolve().parents[1]
-JUDGE, STATE, ARCHIVES = read_json(REPO_ROOT / "config" / "add-rules.json"), "modops-add.json", (".7z", ".zip", ".rar")
-SAY, ADDON = dict(JUDGE["zh"]), re.compile(r"(?i)\b(?:patch(?:es)?|add-?on|refit|compat\w*|tweaks? for|fix(?:es)? for)\b")
-DATA_PATH = re.compile(rf"(?:^|/)((?:{JUDGE['folders']})/.+)$", re.I)
+JUDGE, ARCHIVES = read_json(REPO_ROOT / "config" / "add-rules.json"), (".7z", ".zip", ".rar")
+SAY, DATA_PATH = dict(JUDGE["zh"]), re.compile(rf"(?:^|/)((?:{JUDGE['folders']})/.+)$", re.I)
 def speak(ctx): return SAY.update(JUDGE["en" if getattr(ctx, "lang", "zh") == "en" else "zh"]) or SAY["en"]  # 1: English
 def reason(start): return next(r[1 + SAY["en"]] for r in JUDGE["refuse"] if r[0] == start)
 def listed(names): return SAY["between"].join(names)
@@ -741,18 +740,16 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     files = data_paths(raw_rows)
     cand_q = {
         **(entry or {}), "name": row["name"], "summary": info.get("summary") or "", "description": info.get("description") or "",
-        "nexus_category": info.get("nexus_category") or "",
+        "nexus_category": info.get("nexus_category") or "", "tags": info.get("tags") or (),
         "file_paths": [str(r.get("filePath") or "") for r in raw_rows if isinstance(r, dict)] + list(files),
         "dll_paths": [p for p in files if p.endswith(".dll")], "dlls": bool((row.get("manifest") or {}).get("dlls")),
     }
     gplugs = modops.implicit_game_plugins(ctx) if getattr(ctx, "game", None) and (Path(ctx.game) / "Skyrim.ccc").is_file() else None
-    qcode = src.screen_candidate_quality(cand_q, active, texture_tier=tier, game_data_plugins=gplugs)
+    has_excl_rep = any(r.startswith("exclusive") and ": replaces " in r for r in reasons)
+    qcode = src.screen_candidate_quality(cand_q, active, texture_tier=tier, game_data_plugins=gplugs, allow_foreign_body=has_excl_rep)
     if qcode and qcode != "ORPHAN_PATCH":
         plan["reason_code"] = qcode
-        qmap = {"MODDERS_RESOURCE": "modders_res", "FILLER_NOISE": "filler", "INCOMPATIBLE_DLL_RUNTIME": "old_dll_rt",
-                "INCOMPATIBLE_ANIMATION": "old_anim", "SHADOWED_BY_PBR": "pbr_legacy", "VISUAL_DOWNGRADE": "visual_downgrade",
-                "UI_CONFLICT": "ui_conflict", "ORPHAN_CC_CONTENT": "orphan_patch", "STACK_CONFLICT": "ui_conflict"}
-        raise Verdict("no", SAY["tool"] if qcode == "NON_MOD" else _amsg(qmap.get(qcode, "filler")))
+        raise Verdict("no", SAY["tool"] if qcode == "NON_MOD" else _amsg(_QMAP.get(qcode, "filler")))
     if files and not any("/" in f or f.endswith(CONTENT_EXTENSIONS) for f in files): raise Verdict("no", next(r[2 + SAY["en"]] for r in JUDGE["excluded"] if r[0] == "ENB_ONLY") if re.search(r"(?i)\benb\b|reshade", name) else SAY["tool"])
     added = [d for d in screened_rows([row]) if d.get("entry") and d is not row]
     for r in (row, *added):
@@ -762,7 +759,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     _needs(row, added, [e for e in entries if e not in again], size, zh, {m for m, _ in here}, {str(src.requirement_modid(r)): r.get("modName") for i in infos.values() for r in i.get("requirements") or ()})
     if qcode == "ORPHAN_PATCH":
         pool = [*active, *(d["entry"] for d in added if d.get("entry"))]
-        if src.screen_candidate_quality(cand_q, pool, texture_tier=tier, game_data_plugins=gplugs) == "ORPHAN_PATCH":
+        if src.screen_candidate_quality(cand_q, pool, texture_tier=tier, game_data_plugins=gplugs, allow_foreign_body=has_excl_rep) == "ORPHAN_PATCH":
             plan["reason_code"] = "ORPHAN_PATCH"
             raise Verdict("no", _amsg("orphan_patch"))
     plugins = entry["plugins"]

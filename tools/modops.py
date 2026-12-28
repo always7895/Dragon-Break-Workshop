@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Skyrim SE 1.7.104 / MO2 installer (Python standard library only)."""
-import argparse, contextlib, ctypes, datetime as dt, fnmatch, functools, hashlib, itertools, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile, zlib, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import argparse, contextlib, ctypes, datetime as dt, errno, fnmatch, functools, hashlib, itertools, json, ntpath, os, re
+import shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, uuid, zipfile, zlib
+import urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 if __name__ == "__main__": sys.modules["modops"] = sys.modules[__name__]  # helpers that import modops share this ModopsError
 from collections import Counter
 from contextlib import contextmanager
@@ -9,7 +11,7 @@ from types import SimpleNamespace
 from modops_shared import (_err, _unverified, active_plugins_list, as_dict, aside_owner, atomic_replace_bytes,
     backup_completion_identity, backup_directory_identity, checked_win32, DesktopLeaseError, direct_backup_manifests,
     enabled_mods, flush_tree, folder_digest, game_launch_env, hash_cache, hash_file, hash_files_many,
-    inherited_temp_dir, is_link as _is_link, md5_and_sha256, owner_gone, owner_record, OWNER_SUFFIX, pmap, pre_prune_barrier_script,
+    inherited_temp_dir, is_link as _is_link, load_consts, md5_and_sha256, owner_gone, owner_record, OWNER_SUFFIX, pmap, pre_prune_barrier_script,
     process_start, profile_text, qa_table, read_json, read_json_dict as _json_dict, read_json_or, read_modlist_lines, require_desktop_lease,
     run_pre_prune_barrier, scan_tree, sha256_bytes, sha256_json, terminate_tree, try_or, wapi, write_json,
     write_profile_text as write_text)
@@ -34,21 +36,14 @@ from modops_textures import pgpatcher_purple_signature
 from modops_translate import FILL_MOD
 from modops_vfs_engine import _tes4 as _vfs_tes4
 import modops_autogen as autogen, modops_build_pipeline, modops_compact, modops_compat, modops_conflict_patch as cp, modops_deleted_records, modops_done, modops_faceforward as faceforward, modops_fastpath as fastpath, modops_first_run, modops_fonts, modops_hostlock, modops_lod, modops_lstring, modops_mcm, modops_newgame, modops_ngio, modops_overwrite, modops_refcount, modops_rules, modops_size, modops_sort, modops_stability, modops_textures, modops_translate as tr, modops_vfs_engine, modops_worldqa
-from modops_shared import load_consts
 load_consts(globals(), "modops_c")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = "1.7.104"
-NEXUS_GAME = 1704
-NEXUS_API = "https://api.nexusmods.com/v2/graphql"
-GITHUB_API = "https://api.github.com"
 _CORE = qa_table("core")
-DOWNLOAD_HOSTS = tuple(_CORE["download_hosts"])
-DOWNLOAD_CACHE_NAME = "DBW-Cache"
-CACHE_INDEX = "dbw-cache-index.json"
-QUARANTINE_DIR, PARTIAL_STALE_SECONDS, MAX_JSON = ".dbw-quarantine", 1800, 8 * 1024 * 1024
-REMOTE_KINDS, PARTIAL_SUFFIXES, BASE_MASTERS = tuple(_CORE["remote_kinds"]), tuple(_CORE["partial_suffixes"]), tuple(_CORE["base_masters"])
-DATA_FOLDERS, LOOSE_DATA_SUFFIXES = set(_CORE["data_folders"]), set(_CORE["loose_data_suffixes"])
+DOWNLOAD_HOSTS, REMOTE_KINDS, PARTIAL_SUFFIXES, BASE_MASTERS = (
+    tuple(_CORE[k]) for k in ("download_hosts", "remote_kinds", "partial_suffixes", "base_masters")
+)
+DATA_FOLDERS, LOOSE_DATA_SUFFIXES = (set(_CORE[k]) for k in ("data_folders", "loose_data_suffixes"))
 _ARCHIVE_RESERVED_NAMES = frozenset(_CORE["reserved_names"])
 class ModopsError(Exception): pass
 def _req(cond, msg):
@@ -126,9 +121,11 @@ def _deactivate_plugins(profile_dir, keys):
             disabled.append(name)
     if disabled: write_text(path, "\n".join(lines) + "\n")
     return disabled
+def _is_hex(val, rx=_H64, low=False):
+    return isinstance(val, str) and bool(rx.fullmatch(val.lower() if low else val))
 def check_hash(path, expected, algorithm="sha256"):
-    pat = r"[0-9a-f]{64}" if algorithm == "sha256" else r"[0-9a-f]{32}"
-    _req(isinstance(expected, str) and re.fullmatch(pat, expected.lower()), f"missing/invalid expected {algorithm.upper()} for {path.name}")
+    rx = _H64 if algorithm == "sha256" else _H32
+    _req(_is_hex(expected, rx, True), f"missing/invalid expected {algorithm.upper()} for {path.name}")
     _req((actual := sha256(path) if algorithm == "sha256" else md5(path)).lower() == expected.lower(), f"{path.name}: {algorithm.upper()} mismatch")
     return actual
 def _lines(path): return profile_text(path).splitlines()
@@ -374,7 +371,7 @@ def nexus_query(query, variables):
     raise ModopsError("Nexus metadata retries exhausted")
 def nexus_hash_batch(digests):
     if not digests: return {}
-    _req(len(digests) <= 12 and all(re.fullmatch(r"[0-9a-f]{32}", d) for d in digests), "invalid Nexus metadata batch")
+    _req(len(digests) <= 12 and all(_is_hex(d, _H32) for d in digests), "invalid Nexus metadata batch")
     data = nexus_query("query { " + " ".join([f'h{i}:fileHash(md5:"{d}"){{gameId modFile{{modId fileId name version}}}}' for i, d in enumerate(digests)]) + " }", {})
     return {d: [x["modFile"] for x in data.get(f"h{i}") or [] if str(x.get("gameId")) == str(NEXUS_GAME) and isinstance(x.get("modFile"), dict)] for i, d in enumerate(digests)}
 def nexus_files(modid): return [__import__("modops_sources")._sized(f) for f in nexus_query("query($id:ID!){modFiles(modId:$id,gameId:1704){fileId name version category date sizeInBytes}}", {"id": str(modid)}).get("modFiles") or []]
@@ -577,8 +574,11 @@ def _top_names(mods, names, tops):  # {top-level name: the mods that hold it}: a
     for mod in names:
         with contextlib.suppress(OSError): [tops.setdefault(n.casefold(), []).append(mod) for n in os.listdir(mods / mod)]
     return tops
+def _fomod_rel(value):
+    rel = _fomod_path(value)
+    return rel[5:] if rel.casefold().startswith("data/") else rel
 def fomod_file_active(ctx, rel):  # as after this run: write_profile enables the selected mods last
-    if not (rel := _fomod_path(rel)): return False
+    if not (rel := _fomod_rel(rel)): return False
     if ctx.game and (ctx.game / "Data" / archive_member(rel)).exists(): return True
     mods = _mod(ctx)
     if (tops := getattr(ctx, "_fomod_tops", None)) is None:  # top-level name -> active mods; None: a listed plugin not on disk yet
@@ -587,7 +587,7 @@ def fomod_file_active(ctx, rel):  # as after this run: write_profile enables the
         _top_names(mods, {*enabled_mods(ctx.profile_dir), *(e["name"] for e in rows)} - {e["name"] for e in (_kept_disabled_entries(ctx) if rows else ())}, tops)
     return any(mod is None or (mods / mod / rel).exists() for mod in tops.get(rel.split("/")[0].casefold(), ()))
 def fomod_file_installed(ctx, rel):
-    if fomod_file_active(ctx, rel) or not (rel := _fomod_path(rel)): return bool(rel)
+    if fomod_file_active(ctx, rel) or not (rel := _fomod_rel(rel)): return bool(rel)
     if (tops := getattr(ctx, "_fomod_all", None)) is None: tops = ctx._fomod_all = _top_names(mods := _mod(ctx), os.listdir(mods), {})
     return any((_mod(ctx, mod, rel)).exists() for mod in tops.get(rel.split("/")[0].casefold(), ()))
 def install_rule_inputs(rules, entry):
@@ -614,7 +614,7 @@ def install_rule_inputs_current(meta, expected):
     groups = {}
     for lk, lock in locks.items():
         if not isinstance(lk, str) or not isinstance(lock, dict): return False
-        if not isinstance(sha := lock.get("candidates_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", sha): return False
+        if not _is_hex(lock.get("candidates_sha256")): return False
         if not isinstance(raw := lock.get("choice"), list) or not all(isinstance(c, str) for c in raw) or len(set(raw)) != len(raw): return False
         step_pfx, bare = (int(m.group(1)), lk[m.end():]) if (m := re.match(r"^(\d+):(?=.*/)", lk)) else (None, lk)
         cands = list(dict.fromkeys([bare, *(bare[i + 1:] for i, ch in enumerate(bare) if ch == "/")]))  # step_name may itself hold "/"
@@ -640,28 +640,27 @@ class FomodEscalation(ModopsError):
         super().__init__(f"FOMOD_CHOICE_ESCALATE {payload['step']}/{payload['group_name']}: {[c['name'] for c in payload['candidates']]}")
         self.payload = payload
 def plugin_gate(ctx, **kw): return __import__("modops_plugincheck").gate(ctx, **kw)  # late-bound for patching
-def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **kw):  # what no rule answers is decided, via transient locks
-    def matters(rel):  # would this missing file, once active, install something else? A question nobody answered does not count
-        on = lambda fn: lambda r: _fomod_path(r).casefold() == _fomod_path(rel).casefold() or fn(r)
-        with contextlib.suppress(ModopsError): return assemble_fomod(unpacked, staged, rules, entry, dry=True, **{**kw, "active_file": on(kw["active_file"]), "installed_file": on(kw["installed_file"])}) != plan
+def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **kw):
+    memo = {}
+    _k = lambda p: (
+        p["step_idx"], p["step"], p["group_name"], p["candidates_sha256"],
+        tuple((c["name"], c["type"]) for c in p["candidates"]), bool(p.get("optional_group")),
+    )
+    dec = (lambda e, p: memo[k] if (k := _k(p)) in memo else memo.setdefault(k, decide(e, p))) if decide else None
+    replay = (lambda _e, p: memo.get(_k(p))) if decide else None
+    def matters(rel):
+        on = lambda fn: lambda r: _fomod_rel(r).casefold() == _fomod_rel(rel).casefold() or fn(r)
+        with contextlib.suppress(ModopsError):
+            return assemble_fomod(
+                unpacked, staged, rules, entry, dry=True, decide=replay,
+                **{**kw, "active_file": on(kw["active_file"]), "installed_file": on(kw["installed_file"])},
+            ) != plan
         return False
-    for attempt in range(41):
-        try:
-            choices = assemble_fomod(unpacked, staged, rules, entry, **kw)
-            if missing := set(absent):
-                plan = assemble_fomod(unpacked, staged, rules, entry, dry=True, **kw)
-                absent.intersection_update([rel for rel in missing if matters(rel)])
-            return choices
-        except FomodEscalation as exc:
-            p, names = exc.payload, {c["name"] for c in exc.payload["candidates"]}
-            if attempt == 40: raise
-            try: picked = decide(entry, p) if decide else None
-            except Exception: picked = None
-            if not (isinstance(picked, list) and picked and len(set(picked)) == len(picked) and (len(picked) == 1 or p.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne")) and all(isinstance(x, str) and x in names for x in picked)): raise
-            locks = {**install_rule_inputs(rules, entry).get("fomod_locks", {}), f"{p['step_idx']}:{p['step']}/{p['group_name']}": {"candidates_sha256": p["candidates_sha256"], "choice": picked}}
-            rules = {**rules, "fomod_locks": {**rules.get("fomod_locks", {}), f"{entry.get('modid')}:{entry.get('fileid')}": locks}}
-            shutil.rmtree(staged)
-            staged.mkdir()
+    choices = assemble_fomod(unpacked, staged, rules, entry, decide=dec, **kw)
+    if missing := set(absent):
+        plan = assemble_fomod(unpacked, staged, rules, entry, dry=True, decide=replay, **kw)
+        absent.intersection_update([rel for rel in missing if matters(rel)])
+    return choices
 def read_fomod_xml(path):
     _req(len(raw := Path(path).read_bytes()) <= 4 << 20, f"{Path(path).name}: FOMOD XML_TOO_LARGE")
     if raw.startswith(b"\xef\xbb\xbf"): text = raw[3:].decode("utf-8", "replace")
@@ -680,7 +679,17 @@ def read_fomod_xml(path):
     if head := _XML_DECL.match(text): text = _XML_DECL_ENC.sub("", head.group(0)) + text[head.end():]
     try: return ET.fromstring(text)
     except ET.ParseError as exc: raise ModopsError(f"{Path(path).name}: invalid FOMOD XML: {exc}") from exc
-def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_file=None, archive_sha256=None, dry=False):
+def _adapt_res_choice(selected, usable, texture_tier):
+    if texture_tier not in ("1K", "2K", "4K") or len(selected) != 1 or len(usable) < 2: return selected
+    s1 = __import__("modops_systemone")
+    strip = lambda s: " ".join(re.sub(r"\(\s*[-,/]?\s*\)|\[\s*[-,/]?\s*\]", " ", re.sub(_RES_TOK, " ", s)).casefold().split())
+    if (cur_r := s1._res_val(cur_nm := selected[0].get("name", ""))) is None or cur_r == (want := {"1K": 1, "2K": 2, "4K": 4}[texture_tier]):
+        return selected
+    base = strip(cur_nm)
+    cands = [(r, c) for c in usable if strip(c.get("name", "")) == base and (r := s1._res_val(c.get("name", ""))) is not None]
+    return [min(cands, key=lambda rc: (rc[0] > want, abs(rc[0] - want)))[1]] if len(cands) >= 2 else selected
+def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_file=None, archive_sha256=None, dry=False,
+                   decide=None, texture_tier=None, active_mods=()):
     root = normalize_root(extracted)
     configs, mappings, inputs = [p for p in root.rglob("ModuleConfig.xml") if p.parent.name.lower() == "fomod"], [], install_rule_inputs(rules, entry)
     variant, plugin_wanted = inputs.get("variant_subdir"), {str(n).casefold() for n in inputs.get("fomod_plugins", [])}
@@ -700,7 +709,13 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
         return [] if dry else _copy_payloads(mappings, target) or []
     _req(len(configs) == 1, "multiple FOMOD manifests; cannot choose automatically")
     doc, root = read_fomod_xml(configs[0]), configs[0].parent.parent
-    prefs, flags, answers, active_file = [(None, p) for p in inputs.get("fomod_choices", []) if p] + [(p.get("group"), p["option_substring"]) for p in inputs.get("fomod_preferences", [])], {}, [], active_file or (lambda _rel: False)
+    tier = texture_tier or "2K"
+    sub_tier = lambda s: s.replace("$TEXTURE_TIER", tier) if isinstance(s, str) and "$TEXTURE_TIER" in s else s
+    prefs = (
+        [(None, sub_tier(p)) for p in inputs.get("fomod_choices", []) if p]
+        + [(p.get("group"), sub_tier(p["option_substring"])) for p in inputs.get("fomod_preferences", [])]
+    )
+    flags, answers, active_file = {}, [], active_file or (lambda _rel: False)
     installed_file = installed_file or active_file
     _req(_fomod_deps(doc.find("moduleDependencies"), flags, active_file, installed_file), f"{entry['name']}: FOMOD moduleDependencies not met")
     sequence, pending = {id(node): index for index, node in enumerate(doc.iter())}, {}
@@ -750,14 +765,30 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
         elif not skip_plugin(src): mappings.append((src, target / src.name))
     def forced(step_idx, step_name, group_name, kind, choices, usable, types):
         rank = {id(c): _FOMOD_RANK.get(types[id(c)], 2) for c in usable}
-        top = [c for c in usable if rank[id(c)] == min(rank.values())]
+        top = [c for c in usable if rank[id(c)] == min(rank.values())] if usable else []
         if kind == "SelectAtLeastOne" and top and rank[id(top[0])] <= 1: return [c for c in usable if rank[id(c)] <= 1]
         if len(top) == 1 and (kind != "SelectAtMostOne" or rank[id(top[0])] <= 1): return top
-        if kind == "SelectAtMostOne" and (not top or rank[id(top[0])] > 1): return []  # no author default: install nothing
-        _req(len(top) >= 2, f"{entry['name']}: FOMOD_CHOICE_UNMAPPED NO_USABLE_OPTION {step_name}/{group_name}")
+        opt_group = kind == "SelectAtMostOne" and (not top or rank[id(top[0])] > 1)
+        if opt_group and (decide is None or not top): return []  # no author default: install nothing
+        if not opt_group: _req(len(top) >= 2, f"{entry['name']}: FOMOD_CHOICE_UNMAPPED NO_USABLE_OPTION {step_name}/{group_name}")
+        payload = {"phase": "S", "kind": "fomod_choice", "archive_sha256": archive_sha256 or entry.get("sha256") or hash_file(configs[0], "sha256"),
+                   "step_idx": step_idx, "step": step_name, "group_name": group_name, "group_type": kind,
+                   "candidates_sha256": fomod_candidates_sha256(c.get("name", "") for c in choices),
+                   "candidates": [{"name": c.get("name", ""), "type": types[id(c)]} for c in top],
+                   **({"active_mods": list(active_mods)} if active_mods else {}), **({"optional_group": True} if opt_group else {})}
+        if decide is not None:
+            names = {c["name"] for c in payload["candidates"]}
+            try: picked = decide(entry, payload)
+            except Exception: picked = None
+            if opt_group and isinstance(picked, list) and not picked: return []
+            if (isinstance(picked, list) and picked and len(set(picked)) == len(picked)
+                    and (len(picked) == 1 or kind not in ("SelectExactlyOne", "SelectAtMostOne"))
+                    and all(isinstance(x, str) and x in names for x in picked)):
+                by_name = {c.get("name", ""): c for c in top}
+                return [by_name[x] for x in picked if x in by_name]
+        if opt_group: return []
         if entry.get("added_by_owner") or entry.get("curated"): return top[:1]
-        raise FomodEscalation({"phase": "S", "kind": "fomod_choice", "archive_sha256": archive_sha256 or entry.get("sha256") or hash_file(configs[0], "sha256"), "step_idx": step_idx, "step": step_name,
-                               "group_name": group_name, "group_type": kind, "candidates_sha256": fomod_candidates_sha256(c.get("name", "") for c in choices), "candidates": [{"name": c.get("name", ""), "type": types[id(c)]} for c in top]})
+        raise FomodEscalation(payload)
     queue_files(doc.find("requiredInstallFiles"))
     option_types, locks, visible_choices, empty, flat = {}, inputs.get("fomod_locks", {}), [], set(), lambda s: " ".join(s.split()).lower()  # "The Reach / Colour" also names the step "The Reach "
     for step_idx, step in enumerate(ordered(doc.find("installSteps"), "installStep")):
@@ -785,9 +816,9 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                 locked_pick = matched
             _req(len(required) <= 1 or kind not in ("SelectExactlyOne", "SelectAtMostOne"), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED CONTRADICTORY_REQUIRED {step_name}/{group_name}")
             one_of = kind in ("SelectExactlyOne", "SelectAtMostOne")
-            if locked_pick is not None: selected = locked_pick
+            if locked_pick is not None: selected = _adapt_res_choice(locked_pick, usable, texture_tier) if one_of and not required else locked_pick
             elif kind == "SelectAll": selected = usable
-            elif preferred: selected = preferred
+            elif preferred: selected = _adapt_res_choice(preferred[:1], usable, texture_tier) if one_of and not required else preferred
             elif not one_of and kind != "SelectAtLeastOne": selected = recommended
             elif required and one_of: selected = required
             elif one_of and (isa := __import__("modops_systemone")._by_isa([c.get("name", "") for c in usable])): selected = [c for c in usable if c.get("name") == isa]
@@ -1045,12 +1076,12 @@ def install_one(ctx, entry, archive, *, expected_sha256=None, replace=False):
     _req(archive.is_file(), f"archive missing: {archive}")
     if entry.get("kind") == "nexus":
         _req((expected_md5 := getattr(ctx, "verified_nexus_md5", {}).get(name)), f"{name}: Nexus archive not independently identified through public MD5 metadata")
-        _req(isinstance(expected_md5, str) and re.fullmatch(r"[0-9a-f]{32}", expected_md5.lower()), f"missing/invalid expected MD5 for {archive.name}")
+        _req(_is_hex(expected_md5, _H32, True), f"missing/invalid expected MD5 for {archive.name}")
         got_md5, digest = md5_and_sha256(archive)
         _req(got_md5.lower() == expected_md5.lower(), f"{archive.name}: MD5 mismatch")
     else: digest = sha256(archive)
     if expected_sha256:
-        _req(isinstance(expected_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", expected_sha256.lower()), f"missing/invalid expected SHA256 for {archive.name}")
+        _req(_is_hex(expected_sha256, _H64, True), f"missing/invalid expected SHA256 for {archive.name}")
         _req(digest.lower() == expected_sha256.lower(), f"{archive.name}: SHA256 mismatch")
     with staging_dir(_mod(ctx), ".modops-stage-", owner=True) as temp:
         unpacked, staged = temp / "unpacked", temp / "staged"
@@ -1058,10 +1089,20 @@ def install_one(ctx, entry, archive, *, expected_sha256=None, replace=False):
         staged.mkdir()
         absent, old, known = set(), installed_meta(ctx, entry), {}
         def ask(fn, rel):  # a big patch installer is worked through once for every missing file: each question goes to the disk once
-            if (key := (fn, _fomod_path(rel).casefold())) not in known: known[key] = fn(ctx, rel)
+            if (key := (fn, _fomod_rel(rel).casefold())) not in known: known[key] = fn(ctx, rel)
             return known[key]
         active = lambda rel: ask(fomod_file_active, rel) or bool(absent.add(rel))
-        try: choices = _assemble_decided(unpacked, staged, ctx.rules, entry, getattr(ctx, "_fomod_decider", None), active_file=active, installed_file=lambda rel: active(rel) or ask(fomod_file_installed, rel), archive_sha256=digest, absent=absent)
+        act_mods = tuple(
+            e["name"] for e in getattr(ctx, "_selected_rows", ())
+            if isinstance(e, dict) and e.get("name") and e.get("profile_disabled") is not True
+        )
+        try:
+            choices = _assemble_decided(
+                unpacked, staged, ctx.rules, entry, getattr(ctx, "_fomod_decider", None),
+                active_file=active, installed_file=lambda rel: active(rel) or ask(fomod_file_installed, rel),
+                archive_sha256=digest, absent=absent,
+                texture_tier=getattr(ctx, "_texture_tier", None), active_mods=act_mods,
+            )
         except FomodEscalation as exc:  # a later mod opened a question nobody answered: the working install stays
             if not (old.get("fomod_absent") and old.get("sha256") == digest and install_rule_inputs_current(old, install_rule_inputs(ctx.rules, entry))): raise
             write_json(target / ".modops-install.json", {**old, "fomod_absent": []}, durable=True)
@@ -1173,8 +1214,23 @@ def _browser_download_dirs(ctx):
     if env := os.environ.get("MODOPS_BROWSER_DOWNLOADS"): return [Path(env)]
     if Path(ctx.downloads).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()): return []  # a test in TEMP must never see, let alone clean, the host's folders
     out, lad = [Path.home() / "Downloads"], Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    app = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     with contextlib.suppress(OSError, ImportError), (wr := __import__("winreg")).OpenKey(wr.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k: out.append(Path(os.path.expandvars(wr.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")[0])))  # KnownFolder Downloads
-    out += [Path.home() / ".ego-browser" / "state" / "downloads"] + [Path(str((_json_dict(lad / b / "User Data" / "Default" / "Preferences").get("download") or {}).get("default_directory") or "")) for b in ("Google/Chrome", "Microsoft/Edge", "ego-browser")]
+    out.append(Path.home() / ".ego-browser" / "state" / "downloads")
+    for b in _BROWSER_DIRS:
+        with contextlib.suppress(OSError):
+            for prof in (lad / b / "User Data").iterdir():
+                with contextlib.suppress(OSError):
+                    if prof.is_dir() and (prof.name == "Default" or prof.name.startswith("Profile ")):
+                        if d := str((_json_dict(prof / "Preferences").get("download") or {}).get("default_directory") or ""):
+                            out.append(Path(d))
+    with contextlib.suppress(OSError):
+        for prefs in (app / "Mozilla" / "Firefox" / "Profiles").glob("*/prefs.js"):
+            with contextlib.suppress(OSError, ValueError):
+                txt = prefs.read_text(encoding="utf-8", errors="ignore")
+                fl = re.findall(r'(?m)^\s*user_pref\("browser\.download\.folderList",\s*(\d+)\s*\)', txt)
+                if fl and fl[-1] == "2" and (ms := re.findall(r'(?m)^\s*user_pref\("browser\.download\.dir",\s*"((?:[^"\\]|\\.)+)"\s*\)', txt)):
+                    if d := json.loads(f'"{ms[-1]}"'): out.append(Path(d))
     drives = {Path(ctx.downloads).drive, *([Path(ctx.mo2).drive] if getattr(ctx, "mo2", None) else []), "C:", "D:", "E:"}
     return [p for p in out + [Path(d + "\\") / n for d in sorted(drives - {""}) for n in ("Downloads", "DBW-Cache")] if p.is_absolute()]
 def _archive_ext(path):  # ego-browser saves an extensionless <UUID>: its magic bytes give the type
@@ -1193,7 +1249,11 @@ def _nexus_watch_files(ctx, *, include_browser=True):
     for folder in _watch_folders(ctx, include_browser):
         with contextlib.suppress(OSError):
             files = {p.name.casefold(): p for p in folder.iterdir()}
-            yield from [p for n, p in files.items() if not any(n + s in files for s in (".aria2", ".part", ".crdownload", ".tmp"))]  # still being written
+            yield from [
+                p for n, p in files.items()
+                if not n.endswith((*PARTIAL_SUFFIXES, ".aria2"))
+                and not any(n + s in files for s in (*PARTIAL_SUFFIXES, ".aria2"))
+            ]
 def _watch_archive_names(ctx):
     key = tuple((f, f.stat().st_mtime_ns) for f in _watch_folders(ctx))
     if (memo := getattr(ctx, "_watch_names", None)) and memo[0] == key: return memo[1]
@@ -1266,6 +1326,31 @@ def open_click_page(page, browser=None, waits=True):
         else: print(f"[acquire] WARNING: configured browser is not an existing absolute .exe path: {browser}; using the default browser")
     with contextlib.suppress(OSError): opener(str(page))
     return True
+def _atomic_move_archive(src, target, expected_md5):
+    for delay in (0.1, 0.25, 0.5, 1.0, 0.0):
+        try:
+            os.replace(src, target)
+            return target, True
+        except OSError as exc:
+            if exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == 17: break
+            if getattr(exc, "winerror", None) not in (5, 32) or not delay: raise
+            time.sleep(delay)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.dbw-tmp")
+    try:
+        shutil.copy2(src, tmp)
+        _req(md5(tmp) == expected_md5, f"{target.name}: MD5 changed during cross-drive move")
+        os.replace(tmp, target)
+    finally: tmp.unlink(missing_ok=True)
+    for delay in (0.1, 0.25, 0.5, 1.0, 2.0):
+        try:
+            src.unlink()
+            break
+        except FileNotFoundError: break
+        except PermissionError:
+            with contextlib.suppress(OSError): os.chmod(src, stat.S_IWRITE)
+            time.sleep(delay)
+        except OSError: time.sleep(delay)
+    return target, False
 def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None, inventory_only=False, write_page=True, browser=False):
     _req(not (inventory_only and on_ready is not None), "acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
@@ -1290,7 +1375,8 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
         try: key = (int(row["modid"]), int(row["fileid"]))
         except (KeyError, TypeError, ValueError): continue
         sha_exp, md5_exp = row.get("sha256"), row.get("md5")
-        if (key not in pending or key in resolved or not (isinstance(sha_exp, str) and re.fullmatch(r"[0-9a-f]{64}", sha_exp)) or not (isinstance(md5_exp, str) and re.fullmatch(r"[0-9a-f]{32}", md5_exp))): continue
+        if key not in pending or key in resolved or not _is_hex(sha_exp) or not _is_hex(md5_exp, _H32):
+            continue
         if not (path := store / filename).is_file() or str(path.resolve()).casefold() in excluded: continue
         with contextlib.suppress(OSError):
             if not _nexus_cache_intact(path, row):
@@ -1303,7 +1389,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
     store_rows, known_md5 = cache_index(store) if store is not None else {}, {}
     pidx, last_error, retry_at, last_stalled = provenance_index(ctx), None, 0.0, []
     for row in [*(r for r in store_rows.values() if isinstance(r, dict) and r.get("kind") == "nexus"), *(r for (keys, *_), hits in pidx.items() if keys == ("md5",) for r in hits if str(r.get("uid")).startswith("nexus:")), *entries]:
-        if isinstance(d := row.get("md5"), str) and re.fullmatch(r"[0-9a-f]{32}", d):
+        if _is_hex(d := row.get("md5"), _H32):
             with contextlib.suppress(KeyError, TypeError, ValueError): known_md5.setdefault(d, []).append({"modId": int(row["modid"]), "fileId": int(row["fileid"])})
     ledger_says = lambda sha, key: {(int(h.get("modid") or 0), int(h.get("fileid") or 0)) for h in pidx.get((("sha256",), sha), ())} <= {key}
     pins = {s: [{"modId": k[0], "fileId": k[1]}] for k, rows in pending.items() for e in rows if len(s := str(e.get("sha256")).lower()) == 64 and ledger_says(s, k)}  # 7% of the live pins name a sibling file
@@ -1329,10 +1415,10 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
                 if not keys: continue
                 _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                 if not inventory_only and archive.parent.resolve() != ctx.downloads.resolve() and not _in_cache(ctx, archive):
-                    target = _free_path(ctx.downloads / (archive.stem + (archive.suffix or _archive_ext(archive))), f"-{digest[:12]}-")  # an extensionless browser-state archive gains its type
-                    shutil.move(str(archive), str(target))
-                    archive = target
-                    _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
+                    target = _free_path(ctx.downloads / (archive.stem + (archive.suffix or _archive_ext(archive))), f"-{digest[:12]}-")
+                    excluded.add(str(archive.resolve()).casefold())
+                    archive, need_verify = _atomic_move_archive(archive, target, digest)
+                    if need_verify: _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                     cache[f"{archive}|{(ts := archive.stat()).st_size}|{ts.st_mtime_ns}"] = {"md5": digest, "matches": cache[identity]["matches"]}
                 for key in keys: record_ready(key, archive, digest)
                 discard_spent(ctx, 25)
@@ -1340,15 +1426,21 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
     while len(resolved) < len(pending):
         archive_by_digest, changed = {}, False
         for path in (_nexus_watch_files(ctx, include_browser=browser) if inventory_only else _nexus_watch_files(ctx)):
-            if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
-            if host_browser and path.parent.resolve() != dl_root and not _in_cache(ctx, path) and path.suffix and path.name.casefold() not in pending_names and not ({int(x) for x in re.findall(r"\d+", path.stem)} & pending_mids): continue  # personal archives in ~/Downloads
-            if isinstance((cache_row := store_rows.get(path.name) if _in_cache(ctx, path) else None), dict) and cache_row.get("kind") not in (None, "nexus"): continue
-            if not (info := path.stat()).st_size: continue
-            if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
-                before, digest = (info.st_size, info.st_mtime_ns), md5(path)
-                if before != ((after := path.stat()).st_size, after.st_mtime_ns): continue
-                record = cache[identity] = {"md5": digest, "matches": None}
-                changed = True
+            try:
+                if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
+                if (host_browser and path.parent.resolve() != dl_root and not _in_cache(ctx, path)
+                        and path.suffix and path.name.casefold() not in pending_names
+                        and not ({int(x) for x in re.findall(r"\d+", path.stem)} & pending_mids)):
+                    continue
+                cache_row = store_rows.get(path.name) if _in_cache(ctx, path) else None
+                if isinstance(cache_row, dict) and cache_row.get("kind") not in (None, "nexus"): continue
+                if not (info := path.stat()).st_size: continue
+                if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
+                    before, digest = (info.st_size, info.st_mtime_ns), md5(path)
+                    if before != ((after := path.stat()).st_size, after.st_mtime_ns): continue
+                    record = cache[identity] = {"md5": digest, "matches": None}
+                    changed = True
+            except OSError: continue
             if record.pop("by_pin", None) or record.get("matches") == [] and time.time() - record.get("checked", 0) > 3600: record["matches"] = None
             if isinstance(cache_row, dict) and cache_row.get("md5") and cache_row["md5"] != record["md5"] and not inventory_only:
                 _drop_cache_row(store, path, "MD5 differs from cache index")
@@ -1441,7 +1533,7 @@ def acquire(ctx, entries, *, wait_seconds=None, force=False, on_ready=None, inve
             try:
                 if kind == "nexus" and not nexus.append(exact_nexus_file(e)): continue
                 expected, path = e.get("sha256"), ctx.downloads / archive_name(e["archive"])
-                pin_sha = isinstance(expected, str) and bool(re.fullmatch(r"[0-9a-f]{64}", expected.lower()))
+                pin_sha = _is_hex(expected, _H64, True)
                 if (cached := _verified_cache_archive(ctx, e["archive"], expected)) is not None:
                     acquired[e["name"]] = cached
                     continue
@@ -2939,8 +3031,17 @@ def detect_updates(ctx, entries, *, nexus_lookup=None, github_lookup=None):
                     if (ts := next((_upload_epoch(f) for f in candidates if str(f.get("fileId")) == str(e.get("fileid"))), 0)): e["file_date_epoch"] = ts
                     vt = next((k for k, v in (e.get("variants") or {}).items() if _variant_fileid(v) == own_fid), None) if isinstance(e.get("variants"), dict) else None
                     probe = dict(e, _shared_modid=mid_counts.get(int(e["modid"]), 0) > 1, **({"file_name": re.sub(r"(?i)\b[1248]k\b", str(vt), str(e.get("file_name") or ""))} if vt and e.get("file_name") else {}))
-                    if options := modops_nexus_api.newer_files(probe, candidates, current, own_fid):
-                        best = max(options, key=lambda x: version_key(x.get("version")))
+                    vt_tier = str(vt).upper() if vt and str(vt).upper() in ("1K", "2K", "4K") else None
+                    tex = vt_tier or getattr(ctx, "_texture_tier", None)
+                    if options := modops_nexus_api.newer_files(probe, candidates, current, own_fid, texture_tier=tex):
+                        import modops_sources as src
+                        best = max(
+                            options,
+                            key=lambda x: (
+                                version_key(x.get("version")), *src._tex_key(x, tex),
+                                int(x.get("sizeInBytes") or 0), int(x.get("fileId") or 0),
+                            ),
+                        )
                         found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "old_fileid": own_fid, "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None, "size_bytes": best.get("sizeInBytes")})
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: dark[e["name"]] = type(exc).__name__
@@ -3440,7 +3541,10 @@ def generate_cht_fill(ctx):
             if any(map(_is_link, (*(ents := list(root.rglob("*"))), *rep_root.rglob("*")))): return False
             keep = [(k, p) for p in ents if p.is_file() and (k := norm(p.relative_to(root).as_posix())) not in (CHT_FILL_RECEIPT, "meta.ini")]
             actual, exp_n, ps = dict(zip((k for k, _ in keep), _sha256_many(p for _, p in keep))), {norm(k): v for k, v in expected.items()}, {norm(p) for p in plgs}
-            res_ok = lambda k: next((k.casefold().endswith(e) for p, e in (("strings/", (".strings", ".dlstrings", ".ilstrings")), ("interface/imguiicons/fonts/", (".ttf", ".md", ".txt")), ("interface/tweenoptions/", (".json",)), ("interface/", (".txt", ".ini")), ("mcm/config/", (".json",)), ("skse/plugins/", (".json", ".ini")), ("scripts/", (".pex",))) if k.casefold().startswith(p)), "/" not in k and k.casefold().endswith("_desc.ini"))
+            res_ok = lambda k: next(
+                (k.casefold().endswith(tuple(e)) for p, e in _CHT_RES_EXTS if k.casefold().startswith(p)),
+                "/" not in k and k.casefold().endswith("_desc.ini"),
+            )
             if not (len(exp_n) == len(expected) and actual == exp_n and len(ps) == len(plgs) and all(Path(p).name == p and p.casefold() in valid_names and ((p.casefold() == tr.FILL_NAME.casefold()) if len(plgs) == 1 else (p.casefold() != tr.FILL_NAME.casefold())) for p in plgs) and ps == {k for k in actual if "/" not in k and k.casefold().endswith((".esp", ".esm", ".esl"))} and all(k in ps or (ps and k == norm(tr.SOURCE_RECEIPT_NAME)) or res_ok(k) for k in actual) and all((rep_root / p).is_file() and sha256(rep_root / p) == d for p, d in rep_exp.items())): return False
             try:
                 sf = load_json(rep_root / "cht-fill-summary.json")["fill"]
@@ -3615,7 +3719,7 @@ def check_cht_fill_receipt(output, phase, enabled=False):
             parts = rel.replace("\\", "/").split("/") if isinstance(rel, str) else []
             _req(isinstance(rel, str) and rel and "\\" not in rel and ":" not in rel and not any(ord(ch) < 32 for ch in rel)
                  and not rel.startswith("/") and not any(p in ("", ".", "..") or p.split(".", 1)[0].rstrip(" .").casefold() in _WINDOWS_DEVICE_NAMES for p in parts)
-                 and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+                 and _is_hex(digest),
                  f"CHT_FILL_RECEIPT_INVALID[{phase}]: unsafe or malformed receipt entry")
     if bad := cht_fill_receipt_mismatches(output, outputs, phase if outputs is not None else None):
         shown = "; ".join(f"{r['path']} expected={r['expected'][:12]} actual={r['actual'][:12]} ({r['detail']})" for r in bad[:5])
@@ -3985,8 +4089,7 @@ def keep_generator_rewrites(rec, dest, payload):
     if not isinstance((expected := (hashes or {}).get("/".join(parts[1:]).casefold())), str) or expected.casefold() == str(rec.get("sha256")).casefold(): return False
     with contextlib.suppress(OSError): return dest.is_file() and sha256(dest).casefold() == expected.casefold()
     return False
-# what outputs that stay installed were built from, and which mods crashed: the next go reads it instead of building or crashing again
-KEPT_STATES = tuple(f"modops-{n}.json" for n in ("easynpc-auto", "lod-auto", "lod-run", "autogen-fresh", "grass-auto", "textures-cache", "conflict-patch-hashes", "quarantine", "crash-strikes"))
+# outputs that stay installed & crashed mods: next go reads this instead of rebuilding/crashing (KEPT_STATES in qa-tables.json)
 def restore_go_failure(ctx, tuning, snap):
     safe_go_failure_notice("[go] failure; restoring tune and pre-install snapshots")
     states = {p: p.read_bytes() for n in KEPT_STATES if (p := ctx.profile_dir / n).is_file()}
@@ -4958,12 +5061,9 @@ def go_new_game(go):
                 if fp := modops_rules.decide(go.ctx, "new_game", None)[0]: write_json(ep, {**old, "input_fingerprint": fp})
         return None
     return e3_last_step(go.ctx, 0) or None
-GO_PLAN = (("preconditions", go_preconditions), ("recover", go_recover), ("plan", go_plan), ("decide", go_decide))
-GO_INSTALL = (("snapshot", go_snapshot), ("install", go_install))
-GO_BUILD = (("profile", go_profile), ("settings", go_settings), ("sort", go_sort), ("texture_qa", go_textures),
-            ("generate", go_generate), ("conflict_patch", go_patch), ("first_start", go_first_start), ("grass", go_grass), ("lod", go_lod), ("lod_patch", go_lod_patch), ("cht_fill", go_chinese),
-            ("face_forward", go_faces), ("gates", go_gates), ("final_scan", go_final_scan))
-GO_GAME = (("gpu_wait", go_gpu_wait), ("game", go_game), ("quality", go_quality), ("new_game", go_new_game))
+GO_PLAN, GO_INSTALL, GO_BUILD, GO_GAME = (
+    tuple((k, globals()[fn]) for k, fn in _GO_STEPS[s]) for s in ("GO_PLAN", "GO_INSTALL", "GO_BUILD", "GO_GAME")
+)
 def go_run_steps(go, steps):
     for name, step in steps:
         _timing(go.ctx, name)
@@ -5119,13 +5219,18 @@ def retire_stale_owned_mods(ctx, victims):
 def _kept_disabled_entries(ctx):
     catalog = read_json_or(ctx.catalogue, {}) if ctx.catalogue.is_file() else {}
     return [e for e in (catalog.get("entries", []) if isinstance(catalog, dict) else []) if isinstance(e, dict) and isinstance(e.get("name"), str) and (e.get("keep_installed") is True if e.get("enabled", True) is False else _en(ctx) and entry_category(e) == "Translation")]  # en: switched off, never deleted
-def _arc_modid(arc):
+def _arc_modid(arc, *, strict=False):
     meta, nm = arc.with_name(arc.name + ".meta"), arc.name
-    if m := re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M): return m[1]
+    if not strict and (m := re.search(r"^modID=([1-9]\d*)", meta.read_text("utf-8-sig", "replace") if meta.is_file() else "", re.M)):
+        return m[1]
     if arc.suffix.lower() not in DOWNLOAD_SUFFIXES: return None
     if m := _ARC_TS_RE.match(nm): return m[1]
     if re.search(r"20\d\d-\d\d-\d\dT", nm): return None
-    return m[1] if (m := re.match(r".+?-([1-9]\d{1,6})-v?\d", nm)) else None
+    stem = re.sub(r"(?:-[0-9a-f]{12}-\d+|\s*\(\d+\))$", "", arc.stem, flags=re.I)
+    for pat in (rf"^.+?-([1-9]\d{{1,6}})-{_ARC_VER_N}-\d{{9,10}}$", rf"^.+?-([1-9]\d{{1,6}})-{_ARC_VER}-\d{{9,10}}$",
+                rf"^.+?-([1-9])-{_ARC_VER}-\d{{9,10}}$", *(() if strict else (r".+?-([1-9]\d{1,6})-v?\d",))):
+        if m := re.match(pat, stem, re.I): return m[1]
+    return None
 def _prune_plan(ctx, entries, archives):
     keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), modops_sort.SOURCES.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), modops_newgame.DEFAULTS_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
     all_cat = [*entries, *(future_size_entries(ctx, load_json(ctx.catalogue)) if ctx.catalogue.is_file() else ()), *_kept_disabled_entries(ctx)]
@@ -5356,6 +5461,7 @@ def run_update(args):
     lean_rep = modops_lean.run(ctx, dry=not args.apply, entries=entries)
     if isinstance(lean_rep, dict) and any(r.get("rule") == "shadowed_mod" for r in lean_rep.get("removed") or ()): entries = read_catalogue(ctx)
     go_texture_tier(ctx, entries)
+    ctx._fomod_decider = functools.partial(__import__("modops_systemone").decide_fomod_choice, texture_tier=getattr(ctx, "_texture_tier", None))
     import modops_size as size, modops_sources
     if args.apply and (getattr(args, "include_tools", False) or getattr(args, "weekly", False)): toolpins.renew(ctx)
     if getattr(args, "expand", False) and (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply), discover=not getattr(args, "mirrors_only", False))
@@ -5520,7 +5626,7 @@ def grow_plan(catalogue, batch, *, ctx=None, measured=None):  # measured: the pl
             req_k = ("repo", "tag", "archive") if row["kind"] == "github" else ("sha256", "archive")
             for k in (k for k in req_k if not isinstance(row.get(k), str) or not row[k]): errors.append(f"{label}: {'GitHub' if row['kind'] == 'github' else 'direct'} {k} required")
             if row["kind"] == "direct":
-                if not re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256") or "").lower()): errors.append(f"{label}: direct sha256 invalid")
+                if not _is_hex(row.get("sha256"), _H64, True): errors.append(f"{label}: direct sha256 invalid")
                 if row.get("url") != "" and _src.classify_community_url(str(row.get("url") or ""))[0] != "auto_direct": errors.append(f"{label}: direct url not auto_direct")
             if isinstance(row.get("archive"), str) and row["archive"]:
                 try: archive_name(row["archive"])
@@ -5681,13 +5787,16 @@ def run_grow(args):
 def texture_tier(hardware, scale, override=None):
     if override: return override
     if (vram := hardware.get("vram_bytes")) is None: return None
+    import modops_hardware as hw
     _req(isinstance((policy := scale.get("texture_tiers", {})), dict), "scale.texture_tiers must be an object")
     four, two = policy.get("4K", {}), policy.get("2K", {})
     _req(isinstance(four, dict) and isinstance(two, dict), "texture tier thresholds must be objects")
     four_vram, four_h, two_vram = four.get("min_vram_gib", 20), four.get("min_display_height", 2160), two.get("min_vram_gib", 10)
     _req(not any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in (four_vram, four_h, two_vram)), "texture tier thresholds must be nonnegative numbers")
-    h = hardware.get("display_height")
-    return "4K" if vram >= four_vram * 2**30 and h is not None and h >= four_h else "2K" if vram >= two_vram * 2**30 else "1K"
+    _dim = lambda x: x if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 else None
+    gib, h, w = hw.vram_gib(vram), _dim(hardware.get("display_height")), _dim(hardware.get("display_width"))
+    uw_4k = w is not None and h is not None and w * h >= hw.UW_4K_PIXELS and gib >= max(four_vram, hw.UW_4K_VRAM_GIB)
+    return "4K" if (gib >= four_vram and h is not None and h >= four_h) or uw_4k else "2K" if gib >= two_vram else "1K"
 def _variant_rank(key):
     s = str(key).strip()
     if m := re.match(r"([1248])k(?![a-z0-9])", s, re.I): return int(m[1])

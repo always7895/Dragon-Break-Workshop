@@ -12,12 +12,8 @@ from _helpers import group, plugin_bytes, record, sub, z
 PATCH_LINK = "Patch for Target: [Target - Other Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)"
 
 def plugin(path, description="", master=False, masters=()):
-    text = description.encode() + b"\0" if description else b""
-    body = b"HEDR" + struct.pack("<H", 12) + struct.pack("<fII", 1.71, 0, 0x800)
-    for name in masters:
-        raw = name.encode("cp1252") + b"\0"
-        body += b"MAST" + struct.pack("<H", len(raw)) + raw + b"DATA" + struct.pack("<H", 8) + bytes(8)
-    if text: body += b"SNAM" + struct.pack("<H", len(text)) + text
+    body = sub("HEDR", struct.pack("<fII", 1.71, 0, 0x800)) + b"".join(sub("MAST", m.encode("cp1252") + b"\0") + sub("DATA", bytes(8)) for m in masters)
+    if description: body += sub("SNAM", z(description))
     Path(path).write_bytes(b"TES4" + struct.pack("<IIIII", len(body), 1 if master else 0, 0, 0, 0) + body)
 
 class Facts:

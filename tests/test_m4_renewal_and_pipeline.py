@@ -3,6 +3,7 @@ import json, os, shutil, struct, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 import fixture  # noqa: F401
+from _helpers import group, plugin_bytes, record
 import modops, modops_build_pipeline as bp, modops_size as R
 GIB, SHA = 1 << 30, "ab" * 32
 
@@ -86,11 +87,8 @@ def make_stages(log, fails=None, crash_at=None):
         return run
     return {**{s: stage(s) for s in R.STAGES}, "rollback": lambda rec: log.append(("rollback", rec["stage"], tuple(rec["done"])))}
 def tes4(flags=0, ids=(0x800,), grup=True):
-    recs = b"".join(b"WEAP" + struct.pack("<IIIIHH", 4, 0, fid, 0, 44, 0) + b"\0" * 4 for fid in ids)
-    hedr = b"HEDR" + struct.pack("<HfiI", 12, 1.71, len(ids), 0x900)
-    return b"TES4" + struct.pack("<IIIIHH", len(hedr), flags, 0, 0, 44,
-                                 0) + hedr + (b"GRUP" + struct.pack("<I4sIHHI", 24 + len(recs), b"WEAP", 0, 0, 0,
-                                                                    0) + recs if grup else recs)
+    recs = b"".join(record("WEAP", fid, b"\0" * 4) for fid in ids)
+    return plugin_bytes([group("WEAP", recs) if grup else recs], flags=flags)
 
 class Temp(unittest.TestCase):
     SAVE = ["Skyrim.esm", "Old.esp"]

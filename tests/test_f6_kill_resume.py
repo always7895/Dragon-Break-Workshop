@@ -6,10 +6,8 @@ from unittest import mock
 from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_shared, modops_translate as tr
-from fixture import CHILD_LIMIT, FakeMO2
+from fixture import CHILD_LIMIT, FakeMO2, quiet
 CHILD = (Path(__file__).parent / "fixtures" / "kill_resume_child.py").read_text(encoding="utf-8")
-def quiet(fn, *a, **kw):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
 files_of = lambda folder: {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 def write_output(folder, files, receipt=".modops-autogen.json"):
     folder.mkdir(parents=True, exist_ok=True)

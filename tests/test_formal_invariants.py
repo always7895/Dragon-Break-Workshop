@@ -32,7 +32,10 @@ from unittest import mock
 from fixture import ROOT
 
 import fixture
-from _helpers import U32, bsa_file, group, plugin_bytes, record, sub
+from _helpers import (
+    U32, bsa_file, group, group as _grup, plugin_bytes, record, record as _rec,
+    sub, sub as _sub, tes4_raw as _tes4, write_bsa as _write_bsa_v105,
+)
 import modops
 import modops_add as madd
 import modops_conflict_patch as cp
@@ -52,23 +55,6 @@ import modops_vfs_engine as vfs
 import test_doc_enforcement as tde
 
 LIVE_4000_CATALOG = Path(r"E:\Modding\Skyrim\MO2\modops\modlist-catalog-4000.json")
-
-def _sub(tag, payload):
-    return sub(tag.decode() if isinstance(tag, bytes) else tag, payload)
-
-def _rec(kind, fid, body, flags=0):
-    return record(kind.decode() if isinstance(kind, bytes) else kind, fid, [body], flags=flags)
-
-def _grup(label, body, gtype=0):
-    return group(label if isinstance(label, bytes) else U32(label), body, gtype)
-
-def _tes4(flags=0, masters=(), recs=b""):
-    raw = bytearray(plugin_bytes([recs] if recs else [], masters))
-    struct.pack_into("<I", raw, 8, flags)
-    return bytes(raw)
-
-def _write_bsa_v105(path, files):
-    Path(path).write_bytes(bsa_file(files))
 
 def _nif_with_tex(tex_path):
     raw = tex_path.encode("ascii")

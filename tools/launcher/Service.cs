@@ -269,6 +269,7 @@ namespace DragonBreak {
         [DllImport("user32.dll")] private static extern bool GetLastInputInfo([In, Out] uint[] info);
         internal int DueSeconds = 300, SettleSeconds = 30, TourCooldownSeconds = 600, TourIdleSeconds = 600, LeanHours = 24;
         private readonly string root;
+        private readonly Func<string, string, ProcessStartInfo> defaultCommand;
         private readonly object sync = new object();
         private ServiceOptions options = new ServiceOptions(); private LauncherSettings settings = new LauncherSettings();
         private FileStream queueLock;
@@ -289,7 +290,13 @@ namespace DragonBreak {
         internal bool Running { get { ToolRun run = current; return run != null && !run.Ended; } }
         internal bool Enabled { get { return enabled; } }
         internal bool WantsDownload { get { return Said.Reason == "NEXUS_DOWNLOADS"; } } // `due` waits for a Nexus click
-        internal Runner(string repository) { root = repository; Drive = () => Directory.Exists(Path.GetPathRoot(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root)); Installed = () => File.Exists(Path.Combine(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, "profiles", options.Profile, "plugins.txt")); }
+        internal Runner(string repository) {
+            root = repository;
+            defaultCommand = Command;
+            Drive = () => Directory.Exists(Path.GetPathRoot(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root));
+            Installed = () => File.Exists(Path.Combine(
+                LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, "profiles", options.Profile, "plugins.txt"));
+        }
         private Report Own(string reason, string key) { return new Report(reason, L.Get(key, settings.Language)); }
         // Work that waits for time alone: worth keeping the PC awake.
         internal static bool Holds(string reason) { return reason == "DBW_RESUME" || reason == "OWNER_ACTIVE" || reason == "DOWNLOADING" || reason == "HOST_BUSY"; }
@@ -484,7 +491,11 @@ namespace DragonBreak {
             ThreadPool.QueueUserWorkItem(delegate {
                 try {
                     if (exit != null) Append("[runner] run " + runs + " -> " + run.LogPath);
-                    if (manual) PythonBootstrap.Ensure(root, line => { if (run.Stopped) throw new OperationCanceledException("已停止 / stopped"); run.Feed(line); }); // may download the pinned Python
+                    if (manual || Command == defaultCommand)
+                        PythonBootstrap.Ensure(root, line => {
+                            if (run.Stopped) throw new OperationCanceledException("已停止 / stopped");
+                            run.Feed(line);
+                        }); // may download the pinned Python
                     ProcessStartInfo psi = Command(options.Worktree, "-u " + arguments);
                     psi.EnvironmentVariables["MODOPS_LANG"] = settings.Language;
                     if (manual) psi.EnvironmentVariables["DBW_OWNER_CLICK"] = "1"; // someone is here to answer UAC

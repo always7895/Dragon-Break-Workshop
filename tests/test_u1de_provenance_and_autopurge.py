@@ -3,14 +3,13 @@ import contextlib, hashlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops, searches
+from fixture import FakeMO2, ROOT, modops, put as _put, searches
 import modops_lean as lean, modops_size as size, modops_sources as src
 SHA_A, SHA_B = "a" * 64, "b" * 64
 TEX = "3 Textures: landscape, architecture, clutter"
 quiet = lambda: contextlib.redirect_stdout(io.StringIO())
 def put(path, data=b"x", age=100):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    _put(path, data)
     os.utime(path, (time.time() - age,) * 2)
     return path
 class LedgerLookup(unittest.TestCase):

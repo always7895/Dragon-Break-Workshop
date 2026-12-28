@@ -4,15 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 import fixture
 from easynpc_fixture import facegeom, make_bsa  # noqa: E402
-from fixture import FakeClock, FakeEasyNpc, make_hooks, put  # noqa: E402
+from fixture import FakeClock, FakeEasyNpc, make_hooks, put, quiet as _quiet  # noqa: E402
 from test_p3_order_faces_textures import HEAD_DEFAULT, HEAD_HAIR, NPC, OUT, RACE, Base, npc, race_record, tint, u32, write_plugin  # noqa: E402
 from test_t38_easynpc_rollback import FAIL_LOG, MASTERS  # noqa: E402
 import modops, modops_autogen as ag, modops_conflicts as conflicts, modops_easynpc_check as chk  # noqa: E402
 ESP = "NPC Appearances Merged.esp"
 sha = lambda data: hashlib.sha256(data).hexdigest()
-def _quiet(fn, *args, **kwargs):
-    with contextlib.redirect_stdout(io.StringIO()):
-        return fn(*args, **kwargs)
 class GoFailureRestoreTests(unittest.TestCase):
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a4c-")))

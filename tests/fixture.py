@@ -1,6 +1,6 @@
 """Synthetic TEMP-only MO2 test context. Never uses the owner's installation."""
 from pathlib import Path
-import argparse, compileall, contextlib, ctypes, shutil, struct, winreg, zlib
+import argparse, compileall, contextlib, ctypes, io, shutil, struct, winreg, zlib
 import json, re, threading
 import os
 import sys
@@ -118,6 +118,9 @@ def put(path, data=b"x", newline=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data, encoding="utf-8", newline=newline)
     return path
+
+def quiet(fn, *a, **kw):
+    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
 
 def write_png(path, w, h, rgb_fn):
     chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)

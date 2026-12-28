@@ -58,7 +58,7 @@ STANDALONE_STAGGER = {"test_m2_bootstrap_hw": 33_000_000, "test_release_pipeline
 # measured standalone milliseconds; unlisted modules use max(250, size // 12)
 BATCH_WEIGHT_OVERRIDES = json.loads((Path(__file__).resolve().parent / "fixtures" / "parallel_weights.json").read_text(encoding="utf-8"))
 
-def _tree_lock(tests_dir: Path):
+def _tree_lock(tests_dir):
     """One suite per worktree: a second one waits and says so. The mutex ends with this process."""
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype, k32.WaitForSingleObject.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_uint32)
@@ -67,7 +67,7 @@ def _tree_lock(tests_dir: Path):
         print(f"[suite] another suite is running in {tests_dir.parent}; waiting for it", flush=True)
         k32.WaitForSingleObject(handle, 0xFFFFFFFF)
 
-def _is_main_guard(node) -> bool:
+def _is_main_guard(node):
     return (
         isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
         and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
@@ -75,7 +75,7 @@ def _is_main_guard(node) -> bool:
         and node.test.comparators[0].value == "__main__"
     )
 
-def _expected_count(tests_dir: Path, modules: list[str], env) -> int | None:
+def _expected_count(tests_dir, modules, env):
     """Count tests independently of worker results via AST index + unittest loader for dynamic modules."""
     index, static_total, dynamic = {}, 0, []
     for mod in modules:
@@ -128,7 +128,7 @@ def _expected_count(tests_dir: Path, modules: list[str], env) -> int | None:
     last = (proc.stdout.split() or [""])[-1]
     return int(last) if last.isdigit() else None
 
-def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str) -> dict[str, str]:
+def _worker_env(tests_dir, temp_dir, pycache_dir):
     tools_dir = str(tests_dir.parent / "tools")
     existing = os.environ.get("PYTHONPATH", "")
     py_path = f"{tools_dir}{os.pathsep}{existing}" if existing else tools_dir
@@ -137,7 +137,7 @@ def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str) -> dict[str, s
 
 _AST_CACHE: dict = {}
 _AST_LOCK = threading.Lock()
-def _module_index(tests_dir: Path, module_name: str, cache: dict):
+def _module_index(tests_dir, module_name, cache):
     """(class defs, import aliases, tree) of one tests/ module, parsed once; None when absent or unreadable."""
     if module_name not in cache:
         cache[module_name] = None
@@ -169,7 +169,7 @@ def _module_index(tests_dir: Path, module_name: str, cache: dict):
         cache[module_name] = res
     return cache[module_name]
 
-def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
+def _resolve_base(tests_dir, module_name, expr, cache):
     """(module, class) that a base-class expression names inside tests/, else None."""
     classes, aliases, _ = _module_index(tests_dir, module_name, cache) or ({}, {}, None)
     head, _, attr = expr.partition(".")
@@ -179,7 +179,7 @@ def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
     target = (mod, name) if not attr and name else (mod, attr) if attr and "." not in attr and name is None else (None, None)
     return target if target[0] and _module_index(tests_dir, target[0], cache) else None
 
-def _is_stdlib_non_unittest(expr: str, aliases: dict) -> bool:
+def _is_stdlib_non_unittest(expr, aliases):
     parts = expr.split(".")
     if not all(p.isidentifier() for p in parts):
         return False
@@ -189,7 +189,7 @@ def _is_stdlib_non_unittest(expr: str, aliases: dict) -> bool:
             return root in sys.stdlib_module_names and root not in {"unittest", "doctest", "test"}
     return False
 
-def _chain_inner(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
+def _chain_inner(tests_dir, module_name, expr, cache, seen=frozenset()):
     target = _resolve_base(tests_dir, module_name, expr, cache)
     node = cache[target[0]][0].get(target[1]) if target and target not in seen else None
     if node is None:
@@ -217,7 +217,7 @@ def _chain_inner(tests_dir: Path, module_name: str, expr: str, cache: dict, seen
         tests, hook, is_tc, opaque, stdlib_op = tests | bt, hook or bh, is_tc or btc, opaque or bop, stdlib_op or bso
     return tests, hook, is_tc, opaque, stdlib_op
 
-def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
+def _chain(tests_dir, module_name, expr, cache, seen=frozenset()):
     """(test names, class hook, reaches TestCase, opaque) along a base-class chain, following bases into other tests/ modules.
 
     A base outside tests/ other than unittest's TestCase or a builtin class, a cycle or a test bound by assignment is opaque: its tests are unknown here.
@@ -226,7 +226,7 @@ def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: froz
     return tests, hook, is_tc, (opaque or (is_tc and stdlib_op))
 
 
-def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str = "") -> list[list[str]]:
+def _discover_module_targets(tests_dir, module_name, _temp_dir=""):
     """Return dotted test-ID shards for huge shardable modules, else [[module_name]]."""
     path = tests_dir / f"{module_name}.py"
     if module_name in UNSHARDABLE_MODULES:
@@ -277,7 +277,7 @@ FULL_SUITE_FILES = frozenset(("tests/fixture.py", "tests/_helpers.py", "tools/mo
 SELECTABLE = r"(?:tools|tests)/[^/]+\.py|config/[^/]+\.json"
 
 
-def _local_refs(path: Path, local: set, top_only: bool) -> set:
+def _local_refs(path, local, top_only):
     """Local module names imported by a file (tools: top-level only; tests: any import or dotted string)."""
     tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     if top_only:
@@ -299,7 +299,7 @@ def _local_refs(path: Path, local: set, top_only: bool) -> set:
     return refs & local
 
 
-def changed_modules(tests_dir: Path, base: str = "HEAD"):
+def changed_modules(tests_dir, base="HEAD"):
     """(test modules impacted by files changed against base, reason); (None, reason) selects the full suite.
 
     shortcut: a tools module imported only inside a function does not pull in its importers' tests; CI still runs the full suite on every push."""
@@ -430,7 +430,7 @@ def _close_warm_workers():
                 pass
 
 
-def _get_warm_worker(tests_dir_str: str, temp_root: str, pycache_dir: str):
+def _get_warm_worker(tests_dir_str, temp_root, pycache_dir):
     proc = getattr(_WARM_TLS, "proc", None)
     if proc is not None and proc.poll() is None and getattr(_WARM_TLS, "tdir", None) == tests_dir_str:
         return proc, _WARM_TLS.wtemp
@@ -530,7 +530,7 @@ def _run_target(args):
         shutil.rmtree(sub, ignore_errors=True)
 
 
-def _prewarm_bytecode(tests_dir: Path, workers: int, pycache_dir: str, env: dict[str, str]):
+def _prewarm_bytecode(tests_dir, workers, pycache_dir, env):
     stamp = Path(pycache_dir) / ".stamp"
     st = [(p.stat().st_mtime_ns, p.stat().st_size) for r in (tests_dir.parent / "tools", tests_dir) for p in r.glob("*.py")]
     want = f"{sys.version_info[:3]}:{len(st)}:{max((m for m, _ in st), default=0)}:{sum(s for _, s in st)}"

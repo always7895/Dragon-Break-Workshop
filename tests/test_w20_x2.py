@@ -211,10 +211,10 @@ class Settings(FakeMO2, unittest.TestCase):
         for n in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "TheosRenderPipeline.ini", "CommunityShaders.dll", "TheosRenderPipeline.dll"): put(plugins / n, "[Main]\nx=1\n")
         put(self.ctx.profile_dir / "modlist.txt", "+CS\n"), put(self.ctx.profile_dir / "plugins.txt", "")
         hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"}
-        tune = lambda mode: st.tune(self.ctx, dry_run=True, hardware=hw, preset={"cs": {"Upscaling": {"frameGenerationMode": mode}}})
-        for mode, want in ((0, "false"), (1, "true")):
-            got = {(r["section"], r["key"]): r["new"] for f in tune(mode)["files"] for r in f["settings"]}
-            self.assertEqual((bool(mode), want), (tune(mode)["frame_generation"], got[("FrameGeneration", "Enabled")]))
+        tune = lambda preset: st.tune(self.ctx, dry_run=True, hardware=hw, preset=preset)
+        for preset, on, want in (({"cs": {"Upscaling": {"frameGenerationMode": 0}}}, True, "true"), ({"trp_fg": False, "cs": {"Upscaling": {"frameGenerationMode": 0}}}, False, "false")):
+            got = {(r["section"], r["key"]): r["new"] for f in tune(preset)["files"] for r in f["settings"]}
+            self.assertEqual((on, want), (tune(preset)["frame_generation"], got[("FrameGeneration", "Enabled")]))
             self.assertFalse({k for _, k in got} & {"iShadowMapResolutionPrimary", "iMaxAnisotropy", "bUseCombinedObjects", "fInteriorShadowDistance", "EnabledCreator"})
         ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text(encoding="utf-8"))["presets"] if p["name"] == "ultra")
         c1 = put(self.ctx.profile_dir / "modops-c1.json", json.dumps({"status": "PASS", "winner": {"preset": ultra}}))

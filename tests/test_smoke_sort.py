@@ -1,12 +1,11 @@
 import shutil, struct, unittest
 from pathlib import Path
 from fixture import FakeMO2, modops
+from _helpers import tes4_raw
 from modops_conflicts import ordered_mods, plugin_paths, priority_order, scan_files, scan_plugins
 from modops_stability import capacity, eligibility, scan_formids
 
-def tes4(masters=()):
-    body = b"".join(b"MAST" + (len(m) + 1).to_bytes(2, "little") + m.encode() + b"\0" for m in masters)
-    return b"TES4" + len(body).to_bytes(4, "little") + bytes(16) + body
+tes4 = lambda masters=(): tes4_raw(masters=masters)
 
 def real_tes4(masters=(), records=(), grouped=False):
     data = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode("cp1252") + b"\0" for m in masters)

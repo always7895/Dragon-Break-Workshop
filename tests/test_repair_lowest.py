@@ -2,16 +2,12 @@ import os
 import unittest
 from unittest import mock
 
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put as _put
 import modops_repair
 from modops_sort import repair_lowest_priority
 
 REPAIR = modops_repair.REPAIR_MOD
-
-def put(root, rel, data):
-    path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+put = lambda root, rel, data: _put(root / rel, data)
 
 class RepairSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):

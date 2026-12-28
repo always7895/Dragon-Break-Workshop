@@ -9,7 +9,7 @@ import modops_mcm
 import modops_stability
 class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
     def facts(self, vram=24, height=2160):
-        return {"cpu_name": "CPU", "cpu_cores": 8, "ram_bytes": 32 * 2**30, "gpu_name": "GPU", "vram_bytes": None if vram is None else vram * 2**30, "display_width": 3840, "display_height": height, "refresh_hz": 120, "mo2_free_bytes": 99 * 2**30}
+        return {"cpu_name": "CPU", "cpu_cores": 8, "ram_bytes": 32 * 2**30, "gpu_name": "GPU", "vram_bytes": None if vram is None else vram * 2**30, "display_width": 2560 if height == 1440 else 3840, "display_height": height, "refresh_hz": 120, "mo2_free_bytes": 99 * 2**30}
     def test_vram_display_policy_and_variants(self):
         for vram, h, exp in ((20, 2160, "4K"), (20, 1440, "2K"), (10, 2160, "2K"), (9, 2160, "1K"), (None, 2160, None), (24, None, "2K")):
             with self.subTest(vram=vram, height=h):

@@ -1,9 +1,9 @@
 import struct, unittest
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put
+from _helpers import plugin_bytes, record
 from modops_stability import capacity
 
-def plugin(fid=0x800):
-    return struct.pack("<4sIIIII", b"TES4", 0, 0, 0, 0, 0) + struct.pack("<4sIIIII", b"NPC_", 0, 0, fid, 0, 0)
+plugin = lambda fid=0x800: plugin_bytes([record("NPC_", fid, b"")])
 
 class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
     def test_generated_provider_trees_are_not_flagged(self):

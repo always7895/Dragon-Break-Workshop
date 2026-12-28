@@ -11,7 +11,7 @@ import modops_first_run as first_run
 import modops_mcm as mcm
 import modops_owner_terms as owner_terms
 import modops_translate as tr
-def _read_cfg(name: str) -> dict:
+def _read_cfg(name):
     return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
 class RequiredCoreModsPrecisionTests(unittest.TestCase):
     def test_stability_baseline_root_and_mod_entries(self):
@@ -86,7 +86,7 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
         self.assertEqual(set(), set(diks) & reserved)
 class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
-    def _write_ini(self, rel_root: Path, rel_path: str, text: str):
+    def _write_ini(self, rel_root, rel_path, text):
         target = rel_root / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8", newline="\n")

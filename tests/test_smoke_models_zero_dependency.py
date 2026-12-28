@@ -200,7 +200,7 @@ class NemotronDecisionSmoke(ZeroDependencyBase):
             self.assertEqual((["Green"], ["Red"]), (systemone.decide_fomod_choice(entry, esc), systemone.decide_fomod_choice({}, esc)))  # nobody answers: the first, as every mod manager ticks it
             self.assertEqual(["None"], systemone.decide_fomod_choice({}, {**esc, "candidates": [{"name": n} for n in ("Freed Prisoner", "None")]}))
             ask.side_effect = AssertionError("asked")
-            for names, tier, want in ((("All Green ", "Red Mist Reach⭐"), "4K", "Red Mist Reach⭐"), (("1K", "2K (Default)", "4K"), "4K", "2K (Default)"), (("8K", "4K", "2K"), "4K", "4K"), (("8K", "4K", "2K"), "2K", "2K"), (("8K", "4K"), "1K", "4K"),
+            for names, tier, want in ((("All Green ", "Red Mist Reach⭐"), "4K", "Red Mist Reach⭐"), (("1K", "2K (Default)", "4K"), "4K", "4K"), (("8K", "4K", "2K"), "4K", "4K"), (("8K", "4K", "2K"), "2K", "2K"), (("8K", "4K"), "1K", "4K"),
                                       (("4x", "2x", "1x"), None, "4x"), (("Skyrim VR", "Skyrim SE"), "4K", "Skyrim SE"), (("ENB Light", "No ENB Light"), "4K", "No ENB Light")):
                 self.assertEqual([want], systemone.decide_fomod_choice(entry, {**esc, "candidates": [{"name": n} for n in names]}, tier), names)
             self.assertIsNone(systemone.decide_fomod_choice(entry, {**esc, "group_type": "SelectAll"}))

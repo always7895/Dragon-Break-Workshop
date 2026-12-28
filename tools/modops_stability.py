@@ -33,7 +33,6 @@ from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIX
 _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in ("skse_plugin_ini", "skyrim_ini", "community_shaders_c1"))
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
-LOOT_USERLIST = json.dumps({"plugins": [{"name": "Thaumaturgy.esp", "after": ["Adamant.esp"]}]})  # JSON is YAML; the masterlist has no rule for them
 _plugin_list = active_plugins_list
 _HEADER_CACHE = {}
 def _read_header(path):  # keyed by path, mtime_ns, size; files under 2 s old are not cached
@@ -397,7 +396,8 @@ def _tune_hardware():
             mode.size = ctypes.sizeof(mode)
             if ctypes.windll.user32.EnumDisplaySettingsW(dev.name, -1, ctypes.byref(mode)): facts.update(width=mode.width, height=mode.height, refresh_hz=mode.frequency, gpu=dev.description)
     if gpu := _try(lambda: _hw.select_primary_gpu(_hw.probe_dxgi_adapters())):  # hybrid: dGPU, not display iGPU
-        facts.update(gpu=gpu["description"], vram_mib=gpu["vram_bytes"] >> 20)
+        extra = {k: v for k in _GPU_EXTRA_KEYS if (v := gpu.get(k)) is not None}
+        facts.update(gpu=gpu["description"], vram_mib=gpu["vram_bytes"] >> 20, **extra)
     rows_ = (row.rpartition(",") for row in _nvsmi_lines("name,memory.total")) if facts["gpu"] and not gpu else ()
     facts["vram_mib"] = facts["vram_mib"] or next((int(m) for n, _, m in rows_ if n.strip().casefold() == facts["gpu"].strip().casefold() and m.strip().isdigit()), None)
     return facts
@@ -519,7 +519,11 @@ def c1_winner_preset(ctx):
 def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
     hw = read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}
     vram, tex = (hw.get("gpu") or {}).get("vram_bytes"), (hw.get("recommendations") or {}).get("texture_tier")
-    want = next(n for n, g in (("ultra", 16), ("ultra-gi", 12), ("high", 8), ("medium", 6), ("low", 0)) if _hw.vram_gib(vram) >= g) if type(vram) in (int, float) and vram > 0 else {"4K": "ultra", "2K": "high", "1K": "low"}.get(tex)
+    want = (
+        _hw.graphics_preset(_hw.vram_gib(vram), hw.get("display") or {})
+        if type(vram) in (int, float) and vram > 0
+        else {"4K": "ultra", "2K": "high", "1K": "low"}.get(tex)
+    )
     preset = next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if p.get("name") == (want or "medium")), {})
     return preset if want else {**preset, "fallback": True}
 def _tune_overrides(ctx, fps, vrr):
@@ -549,9 +553,15 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"  # never catalogue scale.vrr: it cannot know this monitor
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
     gpu = str(hardware.get("gpu") or "")
-    nvidia_rtx = (nvidia := "nvidia" in gpu.casefold()) and bool(re.search(r"\bRTX\b", gpu, re.I))
-    nvidia_dlssg = nvidia_rtx and bool(re.search(r"\bRTX [4-9]0[5-9]0D?\b|\b(?:Ada|Blackwell)\b", gpu, re.I))
-    trp = nvidia_dlssg and _find_config(ctx, (tp := "SKSE/Plugins/TheosRenderPipeline") + ".dll")
+    vendor = str(hardware.get("vendor") or "").casefold() or (
+        "nvidia" if "nvidia" in gpu.casefold() else "amd" if _AMD_RE.search(gpu) else "intel" if _INTEL_RE.search(gpu) else ""
+    )
+    nvidia = vendor == "nvidia"
+    nvidia_rtx = nvidia and (hardware.get("upscale_method") == 3 or hardware.get("upscale_method") is None and bool(_RTX_RE.search(gpu)))
+    nvidia_dlssg = nvidia_rtx and (hardware.get("fg_family") == "dlss_g" or hardware.get("fg_family") is None and bool(_DLSSG_RE.search(gpu)))
+    tp = "SKSE/Plugins/TheosRenderPipeline"
+    trp_dll = _find_config(ctx, tp + ".dll")
+    trp = bool(nvidia_dlssg and trp_dll)
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
     if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, no allowlisted owner) breaks Community Shaders frame generation; delete it or add its mod to PROXY_ALLOWLIST" for r in proxies["unknown"]))
@@ -565,10 +575,33 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     vram_b = hardware.get("vram_bytes") or ((hardware.get("vram_mib") or 0) << 20)
     low_vram_fg = bool(vram_b and _hw.vram_gib(vram_b) < _hw.INTEL_FG_MIN_GIB)
     gpu_fg = (hardware.get("fg_supported") if hardware.get("fg_supported") is not None
-              else bool(_hw.FG_GPU_RE.search(gpu) or re.search(r"\bRTX [23]0[5-9]0\b", gpu, re.I)))
+              else bool(_hw.FG_GPU_RE.search(gpu) or _RTX23_RE.search(gpu)))
     fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and gpu_fg and not low_vram_fg and not preset.get("fallback"))
-    fg = bool(fg_ok and (trp or (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale))) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
-    notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if (upscale is None if cs_v2 else not upscale) else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
+    preset_fg = ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1)
+    fg_opt_out = saved.get("fg") is False
+    if trp:
+        c1_doc = c1_raw if isinstance(c1_raw := read_json_or(ctx.profile_dir / "modops-c1.json", {}), dict) else {}
+        c1_fg_off = bool(c1_doc.get("fg") is False or (c1_doc.get("fg_ab") and preset_fg == 0) or preset.get("trp_fg") is False)
+        fg = bool(fg_ok and not fg_opt_out and not c1_fg_off) if refresh else None
+    else:
+        up_ok = upscale is not None if cs_v2 else bool(upscale and "frameGenerationMode" in upscale)
+        fg = bool(fg_ok and not fg_opt_out and up_ok and preset_fg != 0) if refresh else None
+    notes = (
+        (["Community Shaders SettingsUser.json not found, upscaling and frame generation skipped"]
+         if not cs and not trp else
+         ["Community Shaders Upscaling settings missing or empty, skipped"]
+         if cs and (upscale is None if cs_v2 else not upscale) else [])
+        + (["display refresh unknown, frame limit and Community Shaders upscaling skipped"]
+           if not refresh else
+           [f"frame generation disabled below {TUNE_FG_MIN_HZ} Hz"]
+           if refresh < TUNE_FG_MIN_HZ else [])
+    )
+    if refresh and refresh >= 120 and vrr_value is False and vrr_source == "probe":
+        notes.append(
+            "NVIDIA G-Sync/VRR probed off on >=120 Hz display, enable G-Sync for Windowed and Fullscreen or run `tune --vrr on`"
+            if nvidia else
+            "VRR probed off on >=120 Hz display, enable FreeSync/AdaptiveSync or run `tune --vrr on`"
+        )
     if preset.get("fallback"): notes.append("hardware report missing or unusable; medium preset, frame generation off")
     frame_limit = None if not refresh else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     if refresh and fps is not None:
@@ -585,8 +618,15 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: notes.append("display resolution unknown; existing resolution retained")
     ini_set = {fn: _flat(secs) for fn, secs in _TT["ini_set"].items()}
     if width and height: ini_set["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
-    if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]: ini_set["Skyrim.ini"].update(_kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"])))
-    for fn, secs in (preset.get("ini") or {}).items(): ini_set.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
+    for fn, secs in (preset.get("ini") or {}).items():
+        ini_set.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
+    if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]:
+        ini_set["Skyrim.ini"].update(
+            _kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"]))
+        )
+    has_cs = bool(cs or _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"))
+    if has_cs:
+        ini_set["SkyrimPrefs.ini"][("Imagespace", "bDoDepthOfField")] = "0"
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items() if cs_v2 or not preset.get("fallback") or k in (cs_data.get(s) or {})}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     mcm_lang = read_json_or(_modops().ROOT / "config" / "cht-skse-ui.json", {}).get("mcm_unlocked_en" if getattr(ctx, "lang", "zh") == "en" else "mcm_unlocked") or {}
@@ -595,18 +635,29 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite/SKSE/Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
     # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
-    inis, qm = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else (), preset_cs.get(("Upscaling", "qualityMode"), 0)
-    has_cs = bool(cs or _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"))
+    trp_ini = (
+        (_find_config(ctx, tp + ".ini") or (trp_dll.with_suffix(".ini") if trp else None))
+        if trp_dll else None
+    )
+    trp_user = _find_config(ctx, tp + ".User.ini") if trp_dll else None
+    qm = preset_cs.get(("Upscaling", "qualityMode"), 0)
     trp_up = {"UpscaleType": "3"} if (has_cs or qm == 0) else {"UpscaleType": "0", "QualityLevel": {1: "2", 2: "1", 3: "0", 4: "3"}.get(qm, "2")}
     trp_opt = {(s, k): v for s, k, v in _TT["trp_opt"]} | ({("Settings", "QualityLevel"): "2"} if has_cs or qm == 0 else {})
     trp_base = {(s, k): v for s, k, v in _TT["trp_base"]}
-    for t in filter(None, inis):
-        trp_vals = _tune_values(_tune_text(t)[0])
-        seed_trp = not trp_vals
-        updates[t].update({("FrameGeneration", "Enabled"): str(bool(fg)).lower(), **trp_base,
-            **{("Settings", k): v for k, v in trp_up.items()},
-            **{k: v for k, v in trp_opt.items() if seed_trp or (k[0].casefold(), k[1].casefold()) in trp_vals},
-            ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})
+    if trp:
+        for t in filter(None, (trp_ini, trp_user)):
+            trp_vals = _tune_values(_tune_text(t)[0])
+            seed_trp = not trp_vals
+            set_fg = (t == trp_ini) or (not fg and ("framegeneration", "enabled") in trp_vals)
+            updates[t].update({**({("FrameGeneration", "Enabled"): str(bool(fg)).lower()} if set_fg else {}), **trp_base,
+                **{("Settings", k): v for k, v in trp_up.items()},
+                **{k: v for k, v in trp_opt.items() if seed_trp or (k[0].casefold(), k[1].casefold()) in trp_vals},
+                ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})
+    elif trp_dll:
+        for t in filter(None, (trp_ini, trp_user)):
+            if t == trp_ini or ("framegeneration", "enabled") in _tune_values(_tune_text(t)[0]):
+                updates[t][("FrameGeneration", "Enabled")] = "false"
+            if has_cs or not nvidia_rtx: updates[t][("Settings", "UpscaleType")] = "3"
     existing_engine = _tune_values(_tune_text(engine)[0])
     updates[engine].update({k: v for k, v in engine_values.items() if tuple(map(str.casefold, k)) in existing_engine})
     custom_values = _tune_values(_tune_text(custom)[0]) if custom else {}
@@ -646,19 +697,23 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         desired = {**_TT["cs_upscale_base"],
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), rfx := nvidia and not trp),
                    **({"reflexUseMarkersToOptimize": rfx} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),
-                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2, **({"upscaleMethod": 2} if upscale.get("upscaleMethod") == 3 else {})} if cs_v2 else {}),
+                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethod": 2, "upscaleMethodNoDLSS": 2} if cs_v2 else {}),
                    **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg and not trp)}
+        if not nvidia_rtx or (not cs_v2 and "presetDLSS" not in upscale):
+            desired.pop("presetDLSS", None)
+        if cs_v2 and not nvidia_rtx and "presetDLSS" in upscale:
+            cs_entries.append({"section": "Upscaling", "key": "presetDLSS", "old": upscale.pop("presetDLSS"), "new": None})
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
         active_pl = active_plugins_list(ctx.profile_dir)
         has_weather = cs_v2 and any(_WEATHER_RE.search(p) for p in active_pl)
-        uw_re = r"(?i)^(?:vigilant|glenmoril|unslaad|arnima|bsheartland|falskaar|wyrmstooth|midwood).*\.(?:esm|esp|esl)$"
-        has_big_worlds = cs_v2 and (len(active_pl) >= 200 or any(re.match(uw_re, p) for p in active_pl))
-        has_lux = cs_v2 and any(re.match(r"(?i)^lux\.esp$", p) for p in active_pl)
+        has_big_worlds = cs_v2 and (len(active_pl) >= 200 or any(_BIG_WORLDS_RE.match(p) for p in active_pl))
+        has_lux = cs_v2 and any(_LUX_ESP_RE.match(p) for p in active_pl)
         boot_keys = ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ()),
                      *(("UnifiedWater",) if has_big_worlds else ()))
         cs_overrides = {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}
+        if cs_v2: cs_overrides[("Image Based Lighting", "DisableInInteriors")] = 0
         if cs_v2 and vram_b and _hw.vram_gib(vram_b) >= 24 and preset.get("name") in ("ultra", "reference"):
             cs_overrides.update({(s, k): v for s, k, v in _TT["cs_ultra_24g"]})
         if has_lux: cs_overrides.update({(s, k): v for s, k, v in _TT["cs_lux"]})
@@ -671,7 +726,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             if old is not True: boot[bk], cs_data["Disable at Boot"] = True, boot
         if hdr is True:
             pn = pn if type(pn := hdr_disp.get("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
-            for k, v in dict(dontShowHDRWarning=True, enableHDR=True, hdrAutoDetected=True, hdrPaperWhite=203, hdrPeakNits=max(400, min(10000, round(pn))), hdrUIBrightness=1.0).items(): cs_set("HDR Display", k, v)
+            sw = sw if type(sw := hdr_disp.get("sdr_white_nits")) in (int, float) and sw > 0 else 203
+            pw = round(max(80, min(480, sw)))
+            hdr_vals = dict(
+                dontShowHDRWarning=True, enableHDR=True, hdrAutoDetected=True,
+                hdrPaperWhite=pw, hdrPeakNits=max(400, min(10000, round(pn))), hdrUIBrightness=1.0,
+            )
+            for k, v in hdr_vals.items(): cs_set("HDR Display", k, v)
         elif hdr is False: cs_set("HDR Display", "enableHDR", False)
         seen = [x for x in ((cs_data.get("Presets") or {}).get("defaultPacksSeen") or ()) if isinstance(x, str)]
         for k, v in (("activePackId", ""), ("defaultPacksSeen", [*seen, *(x for x in _CS_PACKS if x not in seen)])) if has_weather else (): cs_set("Presets", k, v)

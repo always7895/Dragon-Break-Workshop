@@ -1,11 +1,10 @@
 import collections, datetime, hashlib, json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from unittest import mock
-from fixture import ROOT
+from fixture import FakeMO2, ROOT, put
 import fixture, modops, modops_bashtags as bt, modops_conflict_patch as cp
 import modops_conflict_rules as R, modops_conflicts as conflicts, modops_faceforward as ff
 import modops_leveled as lv, modops_translate as tr
-from fixture import FakeMO2
 from modops_bashtags import UNKNOWN
 from modops_conflicts import iter_records, read_tes4
 from _helpers import group, plugin_bytes, record, strings_file, sub, z
@@ -17,16 +16,13 @@ def lvli(form_id, entries, chance=0, flags=0, lvlg=None, edid='TestList'):
 def plugin(records, masters=()): return plugin_bytes([group('LVLI', b''.join(records))], masters=masters)
 class Env(FakeMO2):
  def mod(self, name, plugins):
-  for file, data in plugins.items():
-   path = self.mo2 / 'mods' / name / file
-   path.parent.mkdir(parents=True, exist_ok=True)
-   path.write_bytes(data)
+  for file, data in plugins.items(): put(self.mo2 / 'mods' / name / file, data)
  def game_plugin(self, name, data): (self.game / 'Data' / name).write_bytes(data)
  def profile(self, mods_high_first, plugins):
-  self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-  (self.ctx.profile_dir / 'modlist.txt').write_text('# header\n' + ''.join((f'+{m}\n' for m in mods_high_first)), encoding='utf-8')
-  (self.ctx.profile_dir / 'plugins.txt').write_text('# header\n' + ''.join((f'*{p}\n' for p in plugins)), encoding='utf-8')
-  (self.ctx.profile_dir / 'loadorder.txt').write_text(''.join((f'{p}\n' for p in plugins)), encoding='utf-8')
+  for fn, body in (('modlist.txt', '# header\n' + ''.join(f'+{m}\n' for m in mods_high_first)),
+                   ('plugins.txt', '# header\n' + ''.join(f'*{p}\n' for p in plugins)),
+                   ('loadorder.txt', ''.join(f'{p}\n' for p in plugins))):
+   put(self.ctx.profile_dir / fn, body)
  def plan(self, mods_high_first, plugins):
   self.profile(mods_high_first, plugins)
   visible = conflicts.plugin_paths(self.mo2, self.game, conflicts.ordered_mods(self.ctx.profile_dir))

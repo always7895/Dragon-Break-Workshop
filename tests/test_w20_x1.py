@@ -3,11 +3,9 @@ import contextlib, io, itertools, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, modops, put, zip_file
+from fixture import FakeMO2, modops, put, quiet, zip_file
 import modops_lean as lean, modops_nexus_api, modops_owner_click as owner_click, modops_shared as shared, modops_size as size
 
-def quiet(fn, *a, **k):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **k)
 def clean(ctx, rows): return lean.run(ctx, entries=rows, temp_dir=ctx.backup.parent / "tmp", runner_dir=None)  # never the host's temp folder
 def fomod(*groups, folder="<folder source='core' destination=''/>"):
     return ("<config><requiredInstallFiles>" + folder + "</requiredInstallFiles><installSteps>" + "".join(groups) + "</installSteps></config>").encode()

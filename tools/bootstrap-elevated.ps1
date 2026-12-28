@@ -13,7 +13,10 @@ $KeyFileSystem = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
 $KeyWer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
 $KeyWerDumps = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe'
 $KeyBethesda = 'HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition'
-$Allowed = @('steam', 'vcredist', 'directx', 'media_pack', 'defender_exclusions', 'pagefile', 'long_paths', 'wer', 'bethesda_registry')
+$Allowed = @(
+    'steam', 'vcredist', 'directx', 'media_pack', 'defender_exclusions',
+    'pagefile', 'long_paths', 'wer', 'bethesda_registry', 'ntfs_last_access', 'ntfs_8dot3'
+)
 $TaskKeys = 'actions,backup_dir,cache_root,dump_folder,exclusion_roots,game_root,installers,mo2_root,pagefile,project_root,run_id,schema,settings_sha256,steam_dir'
 $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
 $MsSigners = @('Microsoft Corporation', 'Microsoft Windows', 'Microsoft Windows Publisher')
@@ -133,6 +136,21 @@ function Get-Prior([string]$Key, [string]$Name) {
     if ($null -eq $item -or $null -eq $item.GetValue($Name)) { return $null }
     return @{ kind = $item.GetValueKind($Name).ToString() } + @{ value = $item.GetValue($Name, $null, 'DoNotExpandEnvironmentNames') }
 }
+$Fsutil = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+function Get-NtfsLastAccess {
+    $txt = (& $Fsutil behavior query disablelastaccess 2>$null) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $txt -match 'DisableLastAccess\s*=\s*(\d)') { return [int]$Matches[1] }
+    return $null
+}
+function Has-Prop($Obj, [string]$Name) {
+    return ($Obj -is [hashtable] -and $Obj.ContainsKey($Name)) -or [bool]$Obj.PSObject.Properties[$Name]
+}
+function Get-Ntfs8dot3([string]$Drive) {
+    $lines = @(& $Fsutil 8dot3name query $Drive 2>$null)
+    $first = $lines | Where-Object { $_.Trim() } | Select-Object -First 1
+    if ($LASTEXITCODE -eq 0 -and $first -match '([01])\s*[\uFF08(]') { return [int]$Matches[1] }
+    return $null
+}
 function Restore-Values($S, [string[]]$Which) {
     if ($Which -contains 'pagefile') { Set-ItemProperty -LiteralPath $KeyMemory -Name PagingFiles -Type $S.paging.kind -Value ([string[]]$S.paging.value) }
     if ($Which -contains 'bethesda_registry') { if ($null -eq $S.bethesda) { Remove-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -Type $S.bethesda.kind -Value $S.bethesda.value } }
@@ -141,6 +159,12 @@ function Restore-Values($S, [string[]]$Which) {
         if ($null -eq $S.dont_show_ui) { Remove-ItemProperty -LiteralPath $KeyWer -Name DontShowUI -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyWer -Name DontShowUI -Type $S.dont_show_ui.kind -Value $S.dont_show_ui.value }
         if (-not $S.dumps_existed) { Remove-Item -LiteralPath $KeyWerDumps -Recurse -ErrorAction SilentlyContinue }
         foreach ($n in @(@('DumpFolder', 'DumpCount', 'DumpType') | Where-Object { $S.dumps_existed })) { if ($null -eq $S.dumps.$n) { Remove-ItemProperty -LiteralPath $KeyWerDumps -Name $n -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyWerDumps -Name $n -Type $S.dumps.$n.kind -Value $S.dumps.$n.value } }
+    }
+    if ($Which -contains 'ntfs_last_access' -and (Has-Prop $S 'ntfs_last_access') -and $null -ne $S.ntfs_last_access) {
+        & $Fsutil behavior set disablelastaccess $S.ntfs_last_access | Out-Null
+    }
+    if ($Which -contains 'ntfs_8dot3' -and (Has-Prop $S 'ntfs_8dot3') -and $null -ne $S.ntfs_8dot3 -and $S.ntfs_8dot3_drive) {
+        & $Fsutil 8dot3name set $S.ntfs_8dot3_drive $S.ntfs_8dot3 | Out-Null
     }
 }
 function Invoke-Step([string]$Name, [scriptblock]$Body) {
@@ -206,9 +230,17 @@ if ($Rollback) {
 # Step 0: rollback snapshot into the pre-created user-owned rollback.json, before any mutation.
 $RollbackFile = Join-Path $RunDir 'rollback.json'
 try {
-    $Snap = @{ schema = 'dragonbreak.elevation-rollback.v1' } + @{ run_id = $RunId } + @{ actions = $Acts } + @{ dbw_added = @() } + @{ cfa_added = @() } + @{ dumps = @{} } +
+    $Mo2Drive = if ($Task.mo2_root -and $Task.mo2_root -match '^(?:\\\\\?\\)?([A-Za-z]:)') {
+        $Matches[1].ToUpperInvariant()
+    } else { $null }
+    $Snap = @{ schema = 'dragonbreak.elevation-rollback.v1' } + @{ run_id = $RunId } + @{ actions = $Acts } +
+        @{ dbw_added = @() } + @{ cfa_added = @() } + @{ dumps = @{} } +
         @{ paging = Get-Prior $KeyMemory 'PagingFiles' } + @{ long_paths = Get-Prior $KeyFileSystem 'LongPathsEnabled' } +
-        @{ dont_show_ui = Get-Prior $KeyWer 'DontShowUI' } + @{ dumps_existed = Test-Path -LiteralPath $KeyWerDumps } + @{ bethesda = Get-Prior $KeyBethesda 'Installed Path' }
+        @{ dont_show_ui = Get-Prior $KeyWer 'DontShowUI' } + @{ dumps_existed = Test-Path -LiteralPath $KeyWerDumps } +
+        @{ bethesda = Get-Prior $KeyBethesda 'Installed Path' } +
+        @{ ntfs_last_access = if ($Acts -ccontains 'ntfs_last_access') { Get-NtfsLastAccess } else { $null } } +
+        @{ ntfs_8dot3 = if ($Acts -ccontains 'ntfs_8dot3' -and $Mo2Drive) { Get-Ntfs8dot3 $Mo2Drive } else { $null } } +
+        @{ ntfs_8dot3_drive = $Mo2Drive }
     foreach ($n in 'DumpFolder', 'DumpCount', 'DumpType') { $Snap.dumps[$n] = Get-Prior $KeyWerDumps $n }
     [IO.File]::WriteAllText($RollbackFile, ($Snap | ConvertTo-Json -Depth 6))
 } catch { exit (Save-Result 20 'ROLLBACK_SNAPSHOT') }
@@ -266,5 +298,31 @@ Invoke-Step 'bethesda_registry' {
     if (-not (Test-Path -LiteralPath $KeyBethesda)) { New-Item -Path $KeyBethesda -Force | Out-Null }
     Set-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -Type String -Value ($Task.game_root.TrimEnd('\') + '\')
     if ((Get-ItemProperty -LiteralPath $KeyBethesda).'Installed Path' -cne ($Task.game_root.TrimEnd('\') + '\')) { throw 'READBACK' }
+}
+if ($Acts -ccontains 'ntfs_last_access') {
+    if ($Snap.ntfs_last_access -in 1, 3) {
+        Set-Step 'ntfs_last_access' 'ALREADY_COMPLIANT' $Snap.ntfs_last_access
+    } else {
+        Invoke-Step 'ntfs_last_access' {
+            & $Fsutil behavior set disablelastaccess 1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or (Get-NtfsLastAccess) -notin 1, 3) { throw 'READBACK' }
+        }
+    }
+}
+if ($Acts -ccontains 'ntfs_8dot3') {
+    if (-not $Mo2Drive) {
+        Set-Step 'ntfs_8dot3' 'NOT_APPLICABLE'
+    } elseif ($Snap.ntfs_8dot3 -eq 1) {
+        Set-Step 'ntfs_8dot3' 'ALREADY_COMPLIANT' $Mo2Drive
+    } else {
+        try {
+            & $Fsutil 8dot3name set $Mo2Drive 1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or (Get-Ntfs8dot3 $Mo2Drive) -ne 1) { throw 'READBACK' }
+            Set-Step 'ntfs_8dot3' 'APPLIED' $Mo2Drive
+        } catch {
+            Restore-Values $Snap @('ntfs_8dot3')
+            Set-Step 'ntfs_8dot3' 'FAILED_RESTORED' $_.FullyQualifiedErrorId
+        }
+    }
 }
 exit (Save-Result $Code 'DONE')

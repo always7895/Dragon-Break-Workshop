@@ -10,7 +10,7 @@ import modops, modops_shared, modops_stability, modops_worldqa
 
 class _LiveLoopbackLease:
     """In-process TCP HMAC responder matching desktop_lease.DesktopLease wire protocol."""
-    def __init__(self, root: Path, *, run_id="run-rc20", attempt_id="att-rc20"):
+    def __init__(self, root, *, run_id="run-rc20", attempt_id="att-rc20"):
         self.root, self.run_id, self.attempt_id, self._native_process_info = root, run_id, attempt_id, modops_shared._lease_process_info
         native_session, self.start_filetime, self.user, alive = self._native_process_info(os.getpid())
         assert alive, "Current process must be alive"
@@ -26,14 +26,14 @@ class _LiveLoopbackLease:
         self.write_state(self.state, self.state)
         self._stop, self._revoked, self.bad_mac = threading.Event(), threading.Event(), False
         self._thread = threading.Thread(target=self._serve, daemon=True)
-    def write_state(self, state: dict, fence: dict) -> None:
+    def write_state(self, state, fence):
         self.state = state
         for p, d in ((self.state_path, state), (self.fence_path, fence)): p.write_text(json.dumps(d), encoding="utf-8")
     env = lambda self: {"DBW_LEASE_STATE_PATH": str(self.state_path), "DBW_LEASE_RUN_ID": self.run_id, "DBW_LEASE_ATTEMPT_ID": self.attempt_id,
                         "DBW_LEASE_SESSION_ID": str(self.session_id), "DBW_LEASE_FENCE_PATH": str(self.fence_path),
                         "DBW_LEASE_HOLDER_PID": str(os.getpid()), "DBW_LEASE_START_FILETIME": str(self.start_filetime)}
     revoke = lambda self: self._revoked.set()
-    def _serve(self) -> None:
+    def _serve(self):
         while not self._stop.is_set():
             try: conn, _ = self.sock.accept()
             except TimeoutError: continue
@@ -131,7 +131,7 @@ class PrePruneBarrierTests(unittest.TestCase):
     def setUp(self):  # these trees prove barrier mechanics on two snapshot victims, not the retention count (INV11 covers that)
         import modops_lean
         self.enterContext(mock.patch.object(modops_lean, "backup_victims", lambda ctx: (sorted(p for p in ctx.backup.iterdir() if p.name.startswith("snapshot-"))[:2], {})))
-    def _build_prune_tree(self, root: Path):
+    def _build_prune_tree(self, root):
         mo2 = root / "mo2"
         profile_dir, mods, states, downloads, backup = mo2 / "profiles" / "ModOps-Main", mo2 / "mods", mo2 / "modops" / "states", mo2 / "downloads", root / "backups"
         for d in (profile_dir, mods, states, downloads, backup, mods / "KeepMod", mods / "ExtraMod"): d.mkdir(parents=True, exist_ok=True)
@@ -153,7 +153,7 @@ class PrePruneBarrierTests(unittest.TestCase):
         ctx.catalogue.write_text(json.dumps({"entries": entries}), encoding="utf-8")
         (profile_dir / "modops-size.json").write_text(json.dumps({"schema": "modops.size.v1", "size": 1000}), encoding="utf-8")
         return ctx, entries
-    def _barrier_script(self, path: Path, body: str) -> str:
+    def _barrier_script(self, path, body):
         path.write_text(body, encoding="utf-8", newline="\n")
         return hashlib.sha256(path.read_bytes()).hexdigest()
     def _assert_nothing_deleted(self, ctx):
@@ -324,7 +324,7 @@ class PrePruneBarrierTests(unittest.TestCase):
 
 class LaunchInputAndFocusLeaseTests(unittest.TestCase):
     _revoked_env = lambda self: _clear_dbw_env() | {"DBW_LEASE_RUN_ID": "revoked"}
-    def _ctx(self, root: Path):
+    def _ctx(self, root):
         ctx = SimpleNamespace(mo2=root / "mo2", profile="ModOps-Main", profile_dir=root / "profile", ini=root / "ini", backup=root / "backup", game=root / "game", downloads=root / "downloads", catalogue=root / "cat.json", download_cache=None, _last_game_launch={})
         for d in (ctx.mo2, ctx.profile_dir, ctx.ini, ctx.backup, ctx.game, ctx.downloads): d.mkdir(parents=True, exist_ok=True)
         return ctx

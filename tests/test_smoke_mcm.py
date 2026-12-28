@@ -3,16 +3,10 @@ import contextlib, io, json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put, quiet
 import modops_mcm
 DEFAULTS = "[General]\nbOn=0\nsCap=abc\n\n[Debug]\nbDraw=0\n"
-def quiet(fn, *args, **kwargs):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*args, **kwargs)
-
-def _w(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data, encoding="utf-8", newline="\n")
-    return path
+_w = lambda path, data: put(path, data, "\n")
 
 class McmPresetSmoke(unittest.TestCase):
     def setUp(self):

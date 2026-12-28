@@ -4,16 +4,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 import fixture
-from fixture import CHILD_LIMIT, FakeMO2, HostProbe, go_stubs, modops, put, zip_file
+from fixture import CHILD_LIMIT, FakeMO2, HostProbe, go_stubs, modops, put, quiet, zip_file
 from _helpers import group, plugin_bytes
 import modops_combat_qa as cq, modops_hostlock as hl, modops_models as models, modops_stability as st, modops_vision as vision, modops_worldqa as wq
 import test_smoke_worldqa as _wq, test_t8a_combat_qa as _t8a
 from test_formal_invariants_proofs import _env
 
 TESTS = sorted(Path(__file__).parent.glob("test_*.py"))
-
-def quiet(fn, *a, **k):
-    with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **k)
 
 
 class SuiteItself(unittest.TestCase):

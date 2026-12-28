@@ -2,20 +2,14 @@
 import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import as_dict, qa_table
-from modops_shared import load_consts
+from modops_shared import as_dict, load_consts, qa_table
 load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
-ALLOWED_ACTIONS, INSTALLERS = frozenset(ELEVATED_CHECKS), ("steam", "vcredist", "directx")
-DIRECTX_FILES, STATES = tuple(_EL["directx_files"]), tuple(_EL["states"])
-TASK_SCHEMA, RESULT_SCHEMA, ROLLBACK_SCHEMA, RECEIPT_SCHEMA = (f"dragonbreak.elevation-{n}.v1" for n in ("task", "result", "rollback", "receipt"))
+ALLOWED_ACTIONS, DIRECTX_FILES, STATES = frozenset(ELEVATED_CHECKS), tuple(_EL["directx_files"]), tuple(_EL["states"])
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PS1 = Path(__file__).with_name("bootstrap-elevated.ps1")
 EXIT_STATUS = {int(k): v for k, v in _EL["exit_status"].items()}
-VC_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
-BETHESDA_KEY = r"SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"
-PS_FLAGS = "-NoProfile -NoLogo -NonInteractive -ExecutionPolicy Bypass"
 # Runs elevated. Only $-variables and doubled-quote literals are substituted (ps_quote).
 STUB = r"""$ErrorActionPreference = 'Stop'
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
@@ -108,6 +102,35 @@ def can_elevate():
     return str(os.environ.get("DBW_UNATTENDED", "")).casefold() not in ("1", "yes", "true", "on") and visible_window_station()
 def console_interactive(): return (os.environ.get("DBW_OWNER_CLICK") == "1" or bool(sys.stdin and sys.stdin.isatty())) and can_elevate()  # the launcher has no console
 def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") == 1
+def _fsutil(): return str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "fsutil.exe")
+def _run_fsutil(*args):
+    try: return subprocess.run([_fsutil(), *args], capture_output=True, text=True, errors="replace", timeout=30, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError): return None
+def _vol_fs(drive):
+    if os.name != "nt": return None
+    try:
+        buf, fn = ctypes.create_unicode_buffer(32), ctypes.WinDLL("kernel32").GetVolumeInformationW
+        fn.argtypes, fn.restype = [ctypes.c_wchar_p, *[ctypes.c_void_p] * 5, ctypes.c_wchar_p, ctypes.c_uint], ctypes.c_int
+        return buf.value.upper() if fn(drive + "\\", *[None] * 5, buf, 32) else None
+    except (AttributeError, OSError): return None
+_FS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+def _rcpt(b): return Path(b.project_root, ".bootstrap", "elevation-receipt.json")
+def _save_json(path, doc):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    (tmp := p.with_name(f"{p.name}.{os.getpid()}.tmp")).write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, p)
+def _merge_rollback(prev_path, cur_path):
+    prev, cur = _read_json(Path(prev_path)), _read_json(Path(cur_path))
+    if not (isinstance(prev, dict) and isinstance(cur, dict) and cur.get("schema") == ROLLBACK_SCHEMA): return
+    pa, m = set(prev.get("actions") or ()), dict(cur)
+    for k, a in _EL["rb_owners"]:
+        if prev.get(k) is not None or (a in pa and k in prev): m[k] = prev[k]
+    if "wer" in pa and "dumps_existed" in prev: m.update(dumps_existed=prev["dumps_existed"], dumps=prev.get("dumps") or {})
+    elif isinstance(pd := prev.get("dumps"), dict):
+        m["dumps"] = {**(m.get("dumps") or {}), **{k: v for k, v in pd.items() if v is not None}}
+    for k in ("actions", "dbw_added", "cfa_added"): m[k] = list(dict.fromkeys([*(prev.get(k) or ()), *(cur.get(k) or ())]))
+    _save_json(cur_path, m)
 def in_system32(*names):
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     return all(os.path.isfile(os.path.join(root, "System32", n)) for n in names)
@@ -133,8 +156,7 @@ class NativeHost:
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # a pwsh parent's PS7 path breaks 5.1 modules
         out = subprocess.run([str(powershell_exe()), "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=90, env=env, creationflags=NO_WINDOW)
         roots = [r for r in (self.b.game_root, self.b.mo2_root, _cache_excluded(getattr(self.b, "cache_root", None))) if r]
-        last = self._pending_receipt  # run()'s post-probe sees this run's result before the receipt is written
-        if last is None: last = _read_json(Path(self.b.project_root) / ".bootstrap" / "elevation-receipt.json")
+        last = self._pending_receipt if self._pending_receipt is not None else _read_json(_rcpt(self.b))
         return exclusion_state([] if out.returncode else out.stdout.split("\n"), roots, last)
     def pagefile_plan(self):
         ms, drive = __import__("modops_hardware").memory_status(), os.environ.get("SystemDrive") or "C:"
@@ -144,11 +166,29 @@ class NativeHost:
     def pagefile(self): return self.pagefile_plan()[0]
     def bethesda_registry(self):  # B-1: HKLM Installed Path must name this game; a never-launched game has none
         return _ok(isinstance(v := _reg("LOCAL_MACHINE", BETHESDA_KEY, "Installed Path"), str) and _fold(v) == _fold(self.b.game_root))
-    def long_paths(self): return _ok(_reg("LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled") == 1)
+    def long_paths(self): return _ok(_reg("LOCAL_MACHINE", _FS_KEY, "LongPathsEnabled") == 1)
     def wer(self):
         d = [[_reg(h, WER_KEY + DUMPS, n) for n in ("DumpFolder", "DumpType", "DumpCount")] for h in ("CURRENT_USER", "LOCAL_MACHINE")]
         ok = any(f and Path(os.path.expandvars(f)).is_dir() and (t or 0) >= 1 and (c or 0) >= 1 for f, t, c in d)
         return _ok(ok and 1 in (_reg("LOCAL_MACHINE", WER_KEY, "DontShowUI"), _reg("CURRENT_USER", WER_KEY, "DontShowUI")))
+    def ntfs_last_access(self):
+        v = _reg("LOCAL_MACHINE", _FS_KEY, "NtfsDisableLastAccessUpdate")
+        if type(v) is int: return _ok((v & 3) in (1, 3))
+        out = _run_fsutil("behavior", "query", "disablelastaccess")
+        m = re.search(r"DisableLastAccess\s*=\s*(\d)", out.stdout or "") if out and out.returncode == 0 else None
+        return _ok(int(m[1]) in (1, 3)) if m else "UNVERIFIED"
+    def ntfs_8dot3(self):
+        drive = ntpath.splitdrive(str(getattr(self.b, "mo2_root", "") or ""))[0].upper()
+        if not re.fullmatch(r"[A-Z]:", drive) or (fs := _vol_fs(drive)) and fs != "NTFS": return "NOT_APPLICABLE"
+        out = _run_fsutil("8dot3name", "query", drive)
+        if out and out.returncode == 0:
+            lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
+            if lines and (m := re.search(r"([01])\s*[\uff08(]", lines[0])):
+                rv = int(rm[1]) if len(lines) >= 2 and (rm := re.search(r"([0-3])\s*[\uff08(]", lines[1])) else 2
+                return "COMPLIANT" if rv == 1 else "MISSING" if rv == 0 else _ok(int(m[1]) == 1)
+        last = self._pending_receipt if self._pending_receipt is not None else _read_json(_rcpt(self.b))
+        step = as_dict(as_dict(as_dict(last).get("actions")).get("ntfs_8dot3"))
+        return "COMPLIANT" if step.get("detail") == drive and step.get("status") in ("APPLIED", "ALREADY_COMPLIANT") else "MISSING"
 def _cache_excluded(root): return root if root and Path(root, "dbw-cache-index.json").is_file() else None  # B-3: = ps1 $CacheOk
 def exclusion_state(lines, roots, last_receipt):
     head, *rest = [l.strip() for l in lines if l.strip()] or [""]
@@ -257,30 +297,27 @@ def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=No
             if isinstance(data := _read_json(res_path), dict) and data.get("schema") == _OS_OPT_SCHEMAS[action]: return code, {**data, "elevated": True}
         return code or 29, {"status": "ELEVATION_FAILED", "exit_code": code or 29}
 def _finish(bootstrap, receipt):
-    path = Path(bootstrap.project_root, ".bootstrap", "elevation-receipt.json")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    (tmp := path.with_name(f"{path.name}.{os.getpid()}.tmp")).write_text(json.dumps(receipt, indent=2, sort_keys=True), encoding="utf-8")
-    return os.replace(tmp, path) or receipt
-def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
+    _save_json(_rcpt(bootstrap), receipt)
+    return receipt
+def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True, carry_ntfs=True):
     if not isinstance(prev, dict): return rec
-    out = dict(rec)
-    prev_rb = prev.get("rollback_file")
-    if carry_rollback and not out.get("rollback_file") and isinstance(prev_rb, str) and bool(prev_rb): out["rollback_file"] = prev_rb
+    out, pa, acts = dict(rec), as_dict(prev.get("actions")), dict(as_dict(rec.get("actions")))
+    if carry_rollback and not out.get("rollback_file") and isinstance(rb := prev.get("rollback_file"), str) and rb:
+        out["rollback_file"] = rb
+    strs = lambda v: isinstance(v, list) and bool(v) and all(isinstance(x, str) for x in v)
     if carry_defender:
-        prev_roots, prev_acts = prev.get("exclusion_roots"), prev.get("actions")
-        prev_def = prev_acts.get("defender_exclusions") if isinstance(prev_acts, dict) else None
-        valid_prev = isinstance(prev_roots, list) and bool(prev_roots) and all(isinstance(x, str) for x in prev_roots)
-        if "exclusion_roots" not in out and valid_prev: out["exclusion_roots"] = list(prev_roots)
-        out_roots = out.get("exclusion_roots")
-        valid_out = isinstance(out_roots, list) and bool(out_roots) and all(isinstance(x, str) for x in out_roots)
-        cur_acts = as_dict(out.get("actions"))
-        if (isinstance(prev_def, dict) and prev_def.get("status") in ("APPLIED", "ALREADY_COMPLIANT", "BLOCKED_BY_POLICY") and "defender_exclusions" not in cur_acts
-                and valid_prev and valid_out and sorted(map(_fold, out_roots)) == sorted(map(_fold, prev_roots))):
-            out["actions"] = {**cur_acts, "defender_exclusions": dict(prev_def)}
+        pr, pd = prev.get("exclusion_roots"), pa.get("defender_exclusions")
+        if "exclusion_roots" not in out and strs(pr): out["exclusion_roots"] = list(pr)
+        or_ = out.get("exclusion_roots")
+        if (isinstance(pd, dict) and pd.get("status") in ("APPLIED", "ALREADY_COMPLIANT", "BLOCKED_BY_POLICY")
+                and "defender_exclusions" not in acts and strs(pr) and strs(or_) and sorted(map(_fold, or_)) == sorted(map(_fold, pr))):
+            acts["defender_exclusions"] = dict(pd)
+    if carry_ntfs and isinstance(p8 := pa.get("ntfs_8dot3"), dict) and p8.get("status") in ("APPLIED", "ALREADY_COMPLIANT"):
+        if isinstance(p8.get("detail"), str) and "ntfs_8dot3" not in acts: acts["ntfs_8dot3"] = dict(p8)
+    if acts != as_dict(rec.get("actions")): out["actions"] = acts
     return out
 def run(bootstrap, *, host=None, launcher=None):
-    host = host or NativeHost(bootstrap)
-    prev = _read_json(Path(bootstrap.project_root, ".bootstrap", "elevation-receipt.json"))
+    host, prev = host or NativeHost(bootstrap), _read_json(_rcpt(bootstrap))
     plan = plan_actions(state := probe(bootstrap, host))
     rec = dict(schema=RECEIPT_SCHEMA, run_id=None, created_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), uac_prompts=0, plan=plan, state=state, exit_code=0, actions={}, reboot_reasons=[])
     if not plan or not host.interactive():
@@ -301,7 +338,7 @@ def run(bootstrap, *, host=None, launcher=None):
     res = res if (res.get("schema"), res.get("run_id")) == (RESULT_SCHEMA, task["run_id"]) else {}
     steps, reasons = res.get("steps") or {}, list(res.get("reboot_reasons") or [])
     actions = {**skipped, **{c: dict(steps.get(c) or {"status": "NOT_RUN"}) for c in runnable}}
-    pend = "defender_exclusions" in runnable and bool(res) and code in (0, 10) and hasattr(host, "_pending_receipt")
+    pend = bool({"defender_exclusions", "ntfs_8dot3"} & set(runnable)) and bool(res) and code in (0, 10) and hasattr(host, "_pending_receipt")
     try:
         if pend: host._pending_receipt = {"exclusion_roots": task["exclusion_roots"], "actions": actions}
         post = probe(bootstrap, host)
@@ -316,9 +353,14 @@ def run(bootstrap, *, host=None, launcher=None):
     rb_path, prev_rb = run_dir / "rollback.json", prev.get("rollback_file") if isinstance(prev, dict) else None
     no_rb_mutation = set(runnable) <= set(INSTALLERS) or code in (21, 23, 24)
     keep_prev_rb = isinstance(prev_rb, str) and bool(prev_rb) and (no_rb_mutation or (code not in (0, 10) and (not rb_path.is_file() or rb_path.stat().st_size == 0)))
+    if not keep_prev_rb and isinstance(prev_rb, str) and prev_rb: _merge_rollback(prev_rb, rb_path)
     for name in ("task.json", "result.json"): (run_dir / name).unlink(missing_ok=True)
     rec.update(run_id=task["run_id"], uac_prompts=1, status=status, exit_code=code, actions=actions, reboot_reasons=reasons, exclusion_roots=task["exclusion_roots"], state=post)
-    final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": prev_rb if keep_prev_rb else str(rb_path), "ps1_sha256": _sha256(PS1) if PS1.is_file() else None}, prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
+    rb_out = prev_rb if keep_prev_rb else str(rb_path)
+    final = _carry_prior(
+        {**rec, "task_sha256": sha, "rollback_file": rb_out, "ps1_sha256": _sha256(PS1) if PS1.is_file() else None},
+        prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False, carry_ntfs=("ntfs_8dot3" not in runnable),
+    )
     return _finish(bootstrap, final)
 def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)

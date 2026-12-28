@@ -93,7 +93,7 @@ def _bad_rt(txt, name=None): return bool(add.BAD_RUNTIME.search(txt) and not add
 def wrong_build(f):
     """True when the file's name or description says it is made for another game build (1.5.97, 1.6.x, GOG, VR) or an older framework."""
     name = f"{f.get('name')} {f.get('version')}"
-    text = re.sub(r"<[^>]*>|\[/?\w[^\]]*\]", " ", f"{f.get('name')} {f.get('description') or ''}")
+    text = _TAG_HTML_RX.sub(" ", f"{f.get('name')} {f.get('description') or ''}")
     if _bad_rt(name, str(f.get("name") or "")) or _bad_rt(text): return True
     builds = _BUILD.findall(text)
     onward = re.search(r"(?i)(?:1\.(?:5|6|7)\.\d+\W*(?:and|or) (?:above|higher|newer|later|up)\b|>=\s*1\.(?:5|6|7)\.\d+)", text)
@@ -117,7 +117,7 @@ def _safe_name(raw, mid, seen):
     plain = lambda s: re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
     mid, n = plain(mid), 1
     clean = out = plain(raw or "")[:155].strip(" .") or f"Nexus {mid}"
-    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", clean, re.I): clean = out = f"Mod {clean} {mid}"
+    if _WIN_DEV_RX.fullmatch(clean): clean = out = f"Mod {clean} {mid}"
     while out.casefold() in seen: out, n = f"{clean[:140].strip(' .')} ({mid}{f'-{n}' if n > 1 else ''})", n + 1
     seen.add(out.casefold())
     return out
@@ -127,9 +127,10 @@ def blocked_fn(cfg=None):
     key = lambda v: _nk(v) or str(v or "").casefold()
     ids, names = {str(i) for i in cfg.get("blocked_modids") or () if i}, {key(n) for n in cfg.get("blocked_names") or () if n}
     return lambda e: str(e.get("modid")) in ids or key(e.get("name")) in names or key(e.get("repo")) in names
-def _dl_index(ctx, want=()):
+def _dl_index(ctx, want=(), *, online=True):
     import modops
-    idx = {"by_id": _oc().arrived(ctx, want), "by_mod": {}, "by_name": {}}
+    idx = {"by_id": _oc().arrived(ctx, want, online=online), "by_mod": {}, "by_name": {}}
+    for (m, _), p in idx["by_id"].items(): idx["by_mod"].setdefault(m, p)
     xd = (getattr(ctx, "local_settings", None) or {}).get("extra_download_dirs")
     for root in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None), *(xd if isinstance(xd, list) else ())):
         if not root or not Path(root).is_dir(): continue
@@ -173,8 +174,7 @@ def _sized(f, k="sizeInBytes"):  # GraphQL sends a string
 def _batch_mod_files(mids, *, query_fn, files_fn, calls, cap, sink=None):
     return _batched(mids, files_fn and (lambda m: files_fn(m) or []), lambda j, m: f'm{j}:modFiles(modId:"{m}",gameId:1704){{fileId name version category categoryId date sizeInBytes description}}',
                     lambda res, j: [_sized(f) for f in res.get(f"m{j}") or []], key=lambda m: m, query_fn=query_fn, calls=calls, cap=cap, sink=sink)
-# top-level value lists are ANDed (live: 0 hits): the extensions go in an OR group
-_ORS = '[{op:OR,fileExtensionExact:[{value:".esp"},{value:".esm"},{value:".esl"},{value:".dll"}]}]'
+# top-level value lists are ANDed (live: 0 hits): the extensions go in an OR group (_ORS loaded from qa-tables.json)
 def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap, sink=None, sample=0):  # None: unknown; sample: other files too
     frag = lambda j, p: f'a{j}:modFileContents(filter:{{fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}]}},count:{sample or 1}){{totalCount nodes{{filePath}}}} c{j}:modFileContents(filter:{{op:AND,fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}],filter:{_ORS}}},count:60){{nodes{{modId filePath}}}}'
     return _batched(pairs, contents_fn and (lambda p: contents_fn(*p)), frag, lambda res, j: ((res.get(f"c{j}") or {}).get("nodes") or []) + (a.get("nodes") or [])[:sample] if (a := res.get(f"a{j}") or {}).get("totalCount") else None,
@@ -193,27 +193,45 @@ def _tex_key(f, tier):
             2 if tier == "4K" and hit("4k") else
             3 if tier == "2K" and hit("2k") and not hit("1k|4k") else
             3 if tier == "1K" and hit("1k|performance|lite") and not hit("2k") else
-            1 if hit("2k") else 0))
+            -2 if tier == "4K" and hit("1k|512|performance|lite") and not hit("4k|2k") else
+            -1 if tier == "4K" and hit("2k") and not hit("4k") else
+            1 if tier in ("1K", "2K") and hit("2k") else 0))
     p = (2 if hit("no[ _-]?esps?|pluginless", nv) else 0) + (1 if hit("esl|espfe", nv) else 0)
     return t, p
 def _union_rx(pats):
     parts = [f"(?i:{p[4:]})" if p.startswith("(?i)") else f"(?:{p})" for p in pats]
     return re.compile("|".join(parts)) if parts else None
 _BASE_SLOTS = _typed(RENEWAL_SLOTS_FILE, "renewal-slots")
-PLATFORM_KEYS = tuple(tuple(p) for p in _BASE_SLOTS.get("platform_keys", ()))
-_OVERHAUL_DEPS = tuple((re.compile(m), re.compile(b)) for m, b in _BASE_SLOTS.get("overhaul_deps", ()))
+_TRAPS, _rc = _BASE_SLOTS.get("curation_traps") or {}, re.compile
+PLATFORM_KEYS = tuple(map(tuple, _BASE_SLOTS.get("platform_keys", ())))
+_OVERHAUL_DEPS = tuple((_rc(m), _rc(b)) for m, b in _BASE_SLOTS.get("overhaul_deps", ()))
 _OVERHAUL_ANY = _union_rx([m for m, _ in _BASE_SLOTS.get("overhaul_deps", ())])
-_FREE_CC = frozenset(p.casefold() for p in _BASE_SLOTS.get("free_cc", ()))
-_PAID_CC_PACKS = tuple((re.compile(p), tuple(c.casefold() for c in cs)) for p, cs in _BASE_SLOTS.get("paid_cc_packs", ()))
+_FREE_CC = frozenset(map(str.casefold, _BASE_SLOTS.get("free_cc", ())))
+_PAID_CC_PACKS = tuple((_rc(p), tuple(map(str.casefold, cs))) for p, cs in _BASE_SLOTS.get("paid_cc_packs", ()))
 _PAID_CC_ANY = _union_rx([p for p, _ in _BASE_SLOTS.get("paid_cc_packs", ())])
-_TRAPS = _BASE_SLOTS.get("curation_traps") or {}
 _BAD_DLL_IDS = frozenset(_TRAPS.get("bad_dll_modids", ()))
-_BAD_DLL_NAMES = frozenset(n.casefold() for n in _TRAPS.get("bad_dll_names", ()))
-_STACK_CONFLICTS = tuple((r["reason"], re.compile(r["cand"]), re.compile(r["active"])) for r in _TRAPS.get("stack_conflicts", ()))
+_BAD_DLL_NAMES = frozenset(map(str.casefold, _TRAPS.get("bad_dll_names", ())))
+_STACK_CONFLICTS = tuple((r["reason"], _rc(r["cand"]), _rc(r["active"])) for r in _TRAPS.get("stack_conflicts", ()))
 _STACK_ANY = _union_rx([r["cand"] for r in _TRAPS.get("stack_conflicts", ())])
-_MTD_ACT = re.compile(_TRAPS["music_non_mtd_active"]) if _TRAPS.get("music_non_mtd_active") else None
-_MTD_CAND = re.compile(_TRAPS["music_non_mtd_cand"]) if _TRAPS.get("music_non_mtd_cand") else None
-_VIS_DOWN_ANY = _union_rx([_VISUAL_DOWNGRADE.pattern, *([_TRAPS["visual_downgrade_extra"]] if _TRAPS.get("visual_downgrade_extra") else ())])
+_MTD_ACT, _MTD_CAND = (_rc(v) if (v := _TRAPS.get(k)) else None for k in ("music_non_mtd_active", "music_non_mtd_cand"))
+_VIS_DOWN_ANY = _union_rx([_VISUAL_DOWNGRADE.pattern, *filter(None, (_TRAPS.get("visual_downgrade_extra"),))])
+_BASE_BLOCKED = blocked_fn(_BASE_SLOTS)
+_BASE_EXCL = tuple(_rc(p, re.I) for p in _BASE_SLOTS.get("exclude_patterns", ()))
+def _is_vr_only(nm, fn="", summ="", nxcat="", tags=()):
+    if str(nxcat or "").casefold() == "vr": return True
+    if any(str(t.get("name") if isinstance(t, dict) else t).casefold() == "skyrim vr required" for t in (tags or ())): return True
+    if fn and (_VR_ONLY_RX.search(fn) or _VR_TOK.search(fn)) and not _SE_AE_TOK.search(fn) and not _VR_MULTI_RX.search(fn): return True
+    full = f"{nm} {fn} {summ}"
+    return not _VR_MULTI_RX.search(full) and bool((_VR_ONLY_RX.search(full) or _VR_TOK.search(nm)) and not _SE_AE_TOK.search(full))
+def _is_foreign_translation(cand, nm, fn, summ, file_paths=()):
+    if add.foreign_page(cand): return True
+    nf, full = f"{nm} {fn}", f"{nm} {fn} {summ}"
+    if add.CHINESE.search(full) or add._EN_TR.search(full): return False
+    if _FOREIGN_STRONG_RX.search(nf) or (add.foreign(nm) or add.foreign(fn)) and (_FOREIGN_TRANS_KW.search(full) or _FOREIGN_TAG_RX.search(nf)): return True
+    if file_paths and not cand.get("file_paths_truncated"):
+        tr = [p.casefold() for p in file_paths if "/interface/translations/" in f"/{p.casefold()}" and p.casefold().endswith(".txt")]
+        if tr and not any(p.endswith(("_english.txt", "_chinese.txt", "_traditional_chinese.txt")) for p in tr): return True
+    return False
 _SRC_T = qa_table("sources")
 _FW_RULES = tuple(tuple(r) for r in _SRC_T["fw_rules"])
 _CAT_ANCHORS = {k: tuple(v) for k, v in _SRC_T["cat_anchors"].items()}
@@ -246,9 +264,8 @@ def _patch_base_info(en):
     if not (" " in head and len(head) >= 8 and len(size._stems(head) - size._GENERIC) >= 1): head = ""
     sb = size.subject(base)
     return base.casefold() if len(base) >= 5 else "", head.casefold(), sb if len(sb) >= 2 else None
-def _active_tuple(existing):
-    return tuple(str(e.get("name") or "") for e in existing
-                 if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
+def _on_rows(existing): return [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
+def _active_tuple(existing): return tuple(str(e.get("name") or "") for e in _on_rows(existing))
 @lru_cache(maxsize=32)
 def _patch_base_rows(names):
     rows = []
@@ -318,8 +335,7 @@ def _cc_orphan(cand, nm, fn, file_paths, have_cc):
             return True
     return False
 def _ui_conflicts_nordic(nm, fn, existing, cat="", nxcat=""):
-    if cat.startswith("10 ") or nxcat == "Audio": return False
-    if not _UI_CONFLICT_RX.search(nm) or re.search(r"(?i)\bnordic[\s-]*ui\b", f"{nm} {fn}"): return False
+    if cat.startswith("10 ") or nxcat == "Audio" or not _UI_CONFLICT_RX.search(nm) or _NORDIC_UI_RX.search(f"{nm} {fn}"): return False
     return _has_nordic_ui(_active_tuple(existing))
 def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
     nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
@@ -365,82 +381,80 @@ def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
             if e.get("modid") in sids or (eplugs & splugs) or re.search(rx, en, re.I): hits.append(en)
     return list(dict.fromkeys(hits))
 def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack=None, has_modern_anim_stack=None,
-                             game_data_plugins=None, installed_cc=None):
+                             game_data_plugins=None, installed_cc=None, allow_foreign_body=False):
     """Strict anti-filler gate: rejects orphan patches, CC orphans, non-mods, 1.5/1.6 DLLs, legacy animations, and PBR-shadowed packs."""
     import modops_size as size
-    nm, fn = str(cand.get("name") or ""), str(cand.get("file_name") or "")
-    summ, nxcat = str(cand.get("summary") or cand.get("why") or ""), str(cand.get("nexus_category") or "")
-    cat = str(cand.get("category") or "")
+    g = lambda k: str(cand.get(k) or "")
+    nm, fn, summ, nxcat, cat = g("name"), g("file_name"), g("summary") or g("why"), g("nexus_category"), g("category")
+    if _STALE.search(f"{nm} {fn}" if fn else nm): return "OBSOLETE_OR_EXCLUDED"
     if nxcat == "Modders Resources" or ("modder" in nm.casefold() and _MODDER_RES_RX.search(nm)): return "MODDERS_RESOURCE"
     if _NON_MOD.search(f"{nm}\n{fn}" if fn and fn != nm else nm): return "NON_MOD"
     if _FILLER_RX.search(nm): return "FILLER_NOISE"
     dll_paths = [str(p) for p in (cand.get("dll_paths") or ())]
-    has_dll = bool(cand.get("dlls")) or any(_SKSE_DLL.search(p) or p.lower().endswith(".dll") for p in dll_paths)
-    if has_dll:
-        fv, fd = str(cand.get("file_version") or ""), str(cand.get("file_description") or "")
-        txt = f"{nm} {fn} {summ} {fd} {' '.join(dll_paths)}"
+    if bool(cand.get("dlls")) or any(_SKSE_DLL.search(p) or p.lower().endswith(".dll") for p in dll_paths):
+        txt = f"{nm} {fn} {summ} {g('file_description')} {' '.join(dll_paths)}"
         vr_only = bool(fn and _VR_TOK.search(fn) and not _SE_AE_TOK.search(fn))
-        if (_hard_bad_dll(cand.get("modid"), dll_paths, f"{txt} {fv}") or _bad_rt(f"{txt} {fv}", fn)
-                or vr_only or (_PRE17_DLL.search(txt) and not _has_ok17_dll(txt))):
+        tfv = f"{txt} {g('file_version')}"
+        if _hard_bad_dll(cand.get("modid"), dll_paths, tfv) or _bad_rt(tfv, fn) or vr_only or (_PRE17_DLL.search(txt) and not _has_ok17_dll(txt)):
             return "INCOMPATIBLE_DLL_RUNTIME"
-    if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
+    if _is_vr_only(nm, fn, summ, nxcat, cand.get("tags") or ()): return "VR_ONLY"
+    if _BASE_BLOCKED(cand): return "BLOCKED_MOD"
     file_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (cand.get("file_paths") or ())]
+    if _is_foreign_translation(cand, nm, fn, summ, file_paths): return "FOREIGN_TRANSLATION"
+    if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
+    body_txt = f"{nm} {fn}" if fn else nm
+    if not allow_foreign_body and _FOREIGN_BODY_RX.search(body_txt) and not _OUR_BODY_RX.search(f"{body_txt} {summ}"):
+        return "INCOMPATIBLE_BODY"
+    if not add.CHINESE.search(f"{nm} {fn} {summ}") and any(_FONT_PATH_RX.search(p) for p in file_paths): return "FONT_FILE"
+    if file_paths and any(_BAT_PATH_RX.search(p) for p in file_paths) and not any(p.casefold().endswith(_GAME_EXTS) for p in file_paths):
+        return "CHEAT_BAT_FILE"
     cc_src = game_data_plugins if game_data_plugins is not None else installed_cc
     have_cc = {str(p).casefold() for p in cc_src} if cc_src is not None else _FREE_CC
     if _cc_orphan(cand, nm, fn, file_paths, have_cc): return "ORPHAN_CC_CONTENT"
     if _overhaul_dep_state(nm, existing, fn, summ) == "MISSING": return "ORPHAN_PATCH"
-    _act, _pbr = None, has_pbr_stack
-    def _active_names():
-        nonlocal _act
-        if _act is None:
-            _act = [str(e.get("name") or "") for e in existing
-                    if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
-        return _act
-    def _pbr_on():
-        nonlocal _pbr
-        if _pbr is None:
-            _pbr = any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in existing
-                       if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled"))
-        return _pbr
+    on = _on_rows(existing)
+    act = [str(e.get("name") or "") for e in on]
+    pbr = has_pbr_stack if has_pbr_stack is not None else any(_PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}") for e in on)
     if _PATCH_TITLE.search(nm) and not cand.get("patch_for"):
         reqs = [str(r).casefold() for r in (cand.get("requires") or ()) if str(r).strip()]
-        if not (reqs and all(r in {n.casefold() for n in _active_names()} for r in reqs)) and not _match_patch_bases(nm, existing, first_only=True):
+        if not (reqs and all(r in {n.casefold() for n in act} for r in reqs)) and not _match_patch_bases(nm, existing, first_only=True):
             return "ORPHAN_PATCH"
-    if (_VIS_DOWN_ANY and _VIS_DOWN_ANY.search(f"{nm} {fn}" if fn else nm)
-            and not _VIS_UPGRADE_CTX.search(nm) and (texture_tier == "4K" or _pbr_on())):
+    if _VIS_DOWN_ANY and _VIS_DOWN_ANY.search(body_txt) and not _VIS_UPGRADE_CTX.search(nm) and (texture_tier == "4K" or pbr):
         return "VISUAL_DOWNGRADE"
     if _ui_conflicts_nordic(nm, fn, existing, cat, nxcat): return "UI_CONFLICT"
+    if ((any(_SKYHUD_PATH_RX.search(p) for p in file_paths) or _SKYHUD_NM_RX.search(nm))
+            and not _NORDIC_UI_RX.search(f"{nm} {fn}") and any(_NORDIC_TRUEHUD_RX.search(n) for n in act)):
+        return "UI_CONFLICT"
+    if file_paths and any(_VANILLA_FACEGEOM_RX.search(p) for p in file_paths) and not _CURATED_NPC_OVH.search(nm):
+        if any(_EASYNPC_RX.search(n) for n in act): return "STANDALONE_FACEGEOM"
     if _STACK_ANY and _STACK_ANY.search(nm) and not _PATCH_TITLE.search(nm):
-        an = _active_names()
         for rsn, crx, arx in _STACK_CONFLICTS:
-            if crx.search(nm) and not arx.search(nm) and any(arx.search(en) for en in an):
-                return rsn
-    if _MTD_ACT and _MTD_CAND and _MTD_CAND.search(nm) and not _PATCH_TITLE.search(nm) and any(_MTD_ACT.search(en) for en in _active_names()):
-        if not re.search(r"(?i)(?:music\s*type\s*distributor|\bmtd\b)", f"{nm} {fn} {summ} {' '.join(file_paths)}"):
+            if crx.search(nm) and not arx.search(nm) and any(arx.search(en) for en in act): return rsn
+    if _MTD_ACT and _MTD_CAND and _MTD_CAND.search(nm) and not _PATCH_TITLE.search(nm) and any(_MTD_ACT.search(en) for en in act):
+        if not _MTD_TXT_RX.search(f"{nm} {fn} {summ} {' '.join(file_paths)}"):
             cand_plgs = {Path(str(p)).name.casefold() for p in (*(cand.get("plugins") or ()), *file_paths)
                          if str(p).casefold().endswith((".esp", ".esl"))}
-            mtd_plgs = {str(p).casefold() for e in existing if isinstance(e, dict) and e.get("enabled", True)
-                        and not e.get("profile_disabled") and _MTD_ACT.search(str(e.get("name") or ""))
-                        for p in (e.get("plugins") or ())}
-            if cand_plgs and not (cand_plgs <= mtd_plgs):
-                return "STACK_CONFLICT"
+            mtd_plgs = {str(p).casefold() for e in on if _MTD_ACT.search(str(e.get("name") or "")) for p in (e.get("plugins") or ())}
+            if cand_plgs and not (cand_plgs <= mtd_plgs): return "STACK_CONFLICT"
     is_tex = (cat == "3 Textures: landscape, architecture, clutter"
               or (nxcat in _TEX_NX_CATS and not cat.startswith(("6 ", "7 ", "8 ", "9 ", "10 ", "11 "))))
     old_aio = bool(_OLD_TEX_AIO.search(nm))
     if old_aio or is_tex:
-        nm_fn = f"{nm} {fn}" if fn else nm
-        low_hit = is_tex and bool(_LOW_RES_TEX_RX.search(nm_fn))
-        arch_hit = is_tex and bool(_ARCH_TEX_RX.search(nm) and _TEX_OVERHAUL_RX.search(nm_fn) and not _ARCH_PROP_EXCL.search(nm))
-        if (old_aio or low_hit or arch_hit) and not _PBR_RX.search(f"{nm_fn} {nxcat} {summ}") and _pbr_on():
+        low_hit = is_tex and bool(_LOW_RES_TEX_RX.search(body_txt))
+        arch_hit = is_tex and bool(_ARCH_TEX_RX.search(nm) and _TEX_OVERHAUL_RX.search(body_txt) and not _ARCH_PROP_EXCL.search(nm))
+        if (old_aio or low_hit or arch_hit) and not _PBR_RX.search(f"{body_txt} {nxcat} {summ}") and pbr:
             if old_aio or (arch_hit and has_pbr_stack is True): return "SHADOWED_BY_PBR"
             ns = size.subject(nm)
-            pbr_rows = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
-                        and _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")]
-            if low_hit and any(size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
-                return "SHADOWED_BY_PBR"
-            if arch_hit and any(_BASE_AIO_RX.search(str(e.get("name") or "")) or size.same_subject(e["name"], nm, summ)
-                                or (ns and ns <= size.subject(e["name"])) for e in pbr_rows):
-                return "SHADOWED_BY_PBR"
+            pbr_rows = [e for e in on if _PBR_RX.search(f"{e.get('name') or ''} {e.get('file_name') or ''}")]
+            hit_p = lambda e: size.same_subject(e["name"], nm, summ) or (ns and ns <= size.subject(e["name"]))
+            if low_hit and any(hit_p(e) for e in pbr_rows): return "SHADOWED_BY_PBR"
+            if arch_hit and any(_BASE_AIO_RX.search(str(e.get("name") or "")) or hit_p(e) for e in pbr_rows): return "SHADOWED_BY_PBR"
+    ex_full, skip_vis = (f"{body_txt} {summ}" if summ else body_txt), (texture_tier == "1K" and not pbr)
+    if any(
+        p.search(ex_full if p.pattern.startswith("(?s:^") else body_txt) for p in _BASE_EXCL
+        if not (skip_vis and _VIS_EXCL_HINT.search(p.pattern)) and not (allow_foreign_body and "BHUNP|UUNP" in p.pattern)
+    ):
+        return "OBSOLETE_OR_EXCLUDED"
     return None
 def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, cfg=None):
     """High-signal curation priority: boosts 1.7.104, True PBR/4K, ESL/SPID/OAR/BFCO, and thin/missing subcategories."""
@@ -452,7 +466,7 @@ def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, 
     if texture_tier == "4K" and re.search(r"(?i)(?<![a-z0-9])4k(?![a-z0-9])", txt): pts += 20.0
     elif texture_tier == "2K" and re.search(r"(?i)(?<![a-z0-9])2k(?![a-z0-9])", txt): pts += 15.0
     if _has_ok17_dll(txt): pts += 15.0
-    if re.search(r"(?i)\b(?:spid|kid|bos|skypatcher|oar|bfco|light placer|model swapper)\b", txt): pts += 15.0
+    if _MODERN_TAG_RX.search(txt): pts += 15.0
     plugs = cand.get("plugins") or ()
     pts += 15.0 if not plugs or _is_light(cand) else -25.0 * len(plugs)
     bal = balance or size.audit_taxonomy_balance(existing, cfg)
@@ -724,10 +738,10 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         txt, spaced = f"{name} {r['summary']}", f"{_spaced(name)} {r['summary']}"
         if mid in used_ids or r.get("rejected_reason") or blocked({"modid": mid, "name": name}) or _bad_rt(txt): return False
         if _STALE.search(name) or _NON_MOD.search(name) or not taken.isdisjoint(_idents({"name": name})): return False
-        if screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs): return False
+        if screen_candidate_quality({**r, "modid": mid}, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs): return False
         if any(p.search(t) for p in excl_pats for t in {txt, spaced}): return False
         return not add._exclusive(catalogue, rules, mid, name=name, category=r["nexus_category"])[1]
-    dl_idx = _dl_index(ctx)  # on-disk archives need no click
+    dl_idx = _dl_index(ctx, want=tuple(int(k) for k in pool), online=False)  # on-disk archives need no click
     qscore = lambda r: score_candidate_quality(r, existing, texture_tier=texture_tier, balance=bal, cfg=cfg) / 200.0
     ranked = lambda: sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
                             key=lambda m: (m not in mir_ids and m not in dl_idx["by_mod"], pool[str(m)]["rank"], m))
@@ -780,7 +794,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 cn = str((ch := _pick_main(fm[m], texture_tier, pool[str(m)]["name"]) or {}).get("name") or "")
                 if not ch or _NON_MOD.search(cn) or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
                     pool[str(m)].update(fileid=None, rejected_reason="NON_MOD" if ch and _NON_MOD.search(cn) else ("LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE"))
-                else: pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"), size_bytes=ch.get("sizeInBytes"))
+                else:
+                    pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"),
+                                        size_bytes=ch.get("sizeInBytes"), file_description=str(ch.get("description") or "")[:500])
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
         if not rate_limited:
             need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
@@ -796,7 +812,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
                 skse_dlls = [d for d in man["dlls"] if _SKSE_DLL.search(d)]
                 r.update(has_contents=True, plugins=man["plugins"], dlls=bool(skse_dlls))
-                if (qbad := screen_candidate_quality(r, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs)):
+                qcand = {**r, "modid": m, "dll_paths": man["dlls"], "file_paths": paths, "file_paths_truncated": len(paths) >= 60}
+                if (qbad := screen_candidate_quality(qcand, existing, texture_tier=texture_tier, has_pbr_stack=has_pbr, game_data_plugins=gplugs)):
                     r["rejected_reason"] = qbad
                 elif not (man["plugins"] or r["dlls"] or fid in useful):
                     r["rejected_reason"] = "ADDS_NOTHING"
@@ -805,6 +822,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
     finally:
         if cache_file: write_json(cache_file, cache)
+    if picked: dl_idx = _dl_index(ctx, want=tuple(picked), online=(discover and query_fn is None))
     batch_entries, click_rows, mir_auto = [auto_wire_edges(e, existing) for e in g_entries], [], 0
     non_esl_used, light_used = g_used  # global-first plugins already spent part of both budgets
     cat3_on = bal["categories"].get(cat3, 0) + sum(1 for e in batch_entries if e.get("category") == cat3)
@@ -936,7 +954,7 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             up = eff_tier or "2K"
             rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
                     and e.get("tier", 1000) <= target_tier and e.get("variants") and type(e.get("modid")) is int}
-            got = _dl_index(ctx)["by_id"]
+            got = _dl_index(ctx, want=tuple(e["modid"] for e in rows.values()), online=(discover and batch_kw.get("query_fn") is None))["by_id"]
             for ch in modops.texture_variants(list(rows.values()), up)[0]:
                 if (mid := rows[ch["name"]]["modid"], fid := ch["planned_fileid"]) not in got:
                     add_click({"modid": mid, "fileid": fid, "name": ch["name"], "url": _nx_files(mid, fid),
@@ -971,7 +989,7 @@ def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, p
             "plugins": plugs, "dll": dll, "runtimes": rts, "save_safe": bool(save_safe), "pin_verified": pin_verified}
 def _valid_gh_repo(repo):
     """owner/name only: no '.'/'..' segment, owner without leading, trailing or doubled dots."""
-    return bool(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/[A-Za-z0-9_.-]+", str(repo))) and str(repo).split("/")[1] not in (".", "..")
+    return bool(_GH_REPO_RX.fullmatch(str(repo))) and str(repo).split("/")[1] not in (".", "..")
 def _gh_latest(repo):
     """Latest GitHub release; {} when offline or refused, GitHub's own message on a 404."""
     import modops
@@ -1144,7 +1162,8 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     by_modid = {m: e for e in existing for m in (*e.get("nexus_alias_modids", ()), e.get("modid")) if type(m) is int}
     by_repo = {str(e["repo"]).casefold(): e for e in existing if e.get("repo")}
     by_norm = {_norm_title(re.sub(rx, "", e["name"])): e for rx in (r"(\s+v?\d+\.[\w.+]*)+$", "^$") for e in existing}
-    dl_idx, reg = _dl_index(ctx), {"mods": [r for r in reg if not r["catalogue_name"]]}
+    want_mids = tuple({m for sl in cfg.get("slots", ()) for kc in sl.get("known_candidates", ()) if type(m := kc.get("modid")) is int and m > 0})
+    dl_idx, reg = _dl_index(ctx, want=want_mids, online=(discover and query_fn is None)), {"mods": [r for r in reg if not r["catalogue_name"]]}
     cached = lambda mid, fid: (dl_idx["by_id"].get((mid, fid)) if fid else dl_idx["by_mod"].get(mid)) if mid else None
     def is_pinned(c):
         nm = c.get("name")
@@ -1279,10 +1298,12 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                       "file_version": str(ch.get("version") or ""), "file_description": fd,
                       "summary": str(nd.get("summary") or ""),
                       "nexus_category": str((nd.get("modCategory") or {}).get("name") or ""), "category": slots[sid]["category"],
-                      "file_paths": raw_paths or (), "dll_paths": man["dlls"], "dlls": bool(man["dlls"]), "plugins": man["plugins"]}
+                      "file_paths": raw_paths or (), "file_paths_truncated": len(raw_paths or ()) >= 60, "dll_paths": man["dlls"],
+                      "dlls": bool(man["dlls"]), "plugins": man["plugins"], "tags": nd.get("tags") or ()}
             q_rej = screen_candidate_quality(cand_q, existing, texture_tier=tex, game_data_plugins=game_data_plugins)
             if (q_rej == "INCOMPATIBLE_DLL_RUNTIME" and not sid.startswith("stale-") and not wrong_build(ch)
-                    and not _hard_bad_dll(mid, man["dlls"], f"{txt} {ch_txt}") and _has_ok17_dll(ch_txt)):
+                    and not _hard_bad_dll(mid, man["dlls"], f"{txt} {ch_txt}") and _has_ok17_dll(ch_txt)
+                    and not _is_vr_only(nm, fn, str(nd.get("summary") or ""), cand_q["nexus_category"], nd.get("tags") or ())):
                 q_rej = None
             if q_rej: continue
             dll_ok = (not man["dlls"]) or (not wrong_build(ch) and _has_ok17_dll(f"{txt} {ch_txt}"))

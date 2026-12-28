@@ -185,7 +185,6 @@ def archive_reference(path, plugin_name):
             raise ArchiveUnverified("unknown archive signature")
     except (ArchiveUnverified, OSError, ValueError, struct.error): return "ARCHIVE_UNVERIFIED"
 SAVE_MAGIC = b"TESV_SAVEGAME"
-MAX_HEADER, MAX_PIXELS, MAX_COMPRESSED, MAX_UNCOMPRESSED, MAX_NAME, MAX_LIGHT, SAVE_CACHE_SCHEMA = 1 << 20, 8_388_608, 256 << 20, 512 << 20, 4096, 4096, "modops.save-cache.v1"
 class SaveFormatError(ValueError): pass
 def _linked(path): return _attempt(lambda: is_link(path), True)
 class Cursor:
@@ -1073,9 +1072,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                 result.setdefault("report_write_errors", []).append(str(exc))
                 print(f"[compat] UNREADABLE report destination {name}: {exc}")
     return result
-MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300
-TEXTURE_CACHE_COMPACT_THRESHOLD = 2000
-SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = _VT["severity_order"], "2026-11-25-texture-triage"
+SEVERITY_ORDER = _VT["severity_order"]
 DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = tuple(_VT["degraded_suffixes"]), FACEGEOM_RE
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 def _allowed_texture_references():
@@ -1399,7 +1396,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     else: result["cache_status"] = "READ_ONLY"
     result["elapsed_seconds"] = round(now() - start_time, 3)
     return result
-FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset(_VT["forms_in_group_label"]), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
+FORMS_IN_GROUP_LABEL = frozenset(_VT["forms_in_group_label"])  # Reversible ESL FormID compaction core (supported TES4 layouts only).
 LAYOUTS = {k.encode(): {sk.encode(): sv for sk, sv in v.items()} for k, v in _VT["layouts"].items()}
 class CompactSkip(ValueError):
     def __init__(self, reason, detail=""):
@@ -1521,7 +1518,6 @@ def validate_rewrite(original, rewritten, mapping, stats):
     restored, reverse_stats = transform(rewritten, {v: k for k, v in mapping.items()}, light=False)
     if stats != reverse_stats or logical_structure(original) != logical_structure(restored): raise CompactSkip("VERIFY_REVERSE_MISMATCH")
     return True
-MAX_SCRIPT_COUNT, MAX_PROPERTIES, MAX_ARRAY, MAX_UNPACKED = 10000, 50000, 100000, 128 << 20  # Fail-closed TES4/VMAD checks of the active winning plugins.
 class VmadError(PluginError): pass
 class VMADReader(Cursor):
     error, short = VmadError, "truncated VMAD scripts section"
@@ -1625,8 +1621,8 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     save()
     return report
-DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
-WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
+NAVMESH, REFERENCES = b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
+WATCHED = REFERENCES | {NAVMESH}
 OFFICIAL_CLEAN_MASTERS, QAC_ALLOWLIST = BASE_PLUGINS[1:], CONFIG_DIR / "quick-auto-clean.json"
 def qac_allowlist(path=QAC_ALLOWLIST):
     names = _folded(OFFICIAL_CLEAN_MASTERS)
@@ -2032,9 +2028,7 @@ def ensure_fonts(ctx, snapshot, write_json):
         pkg.rename(output)
     print("[localize] installed official Traditional Chinese Scaleform fonts")
     return True
-MEDIA = set(_VT["media"])
-MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
-_ZERO_CHUNK = bytes(STREAM_CHUNK)
+MEDIA, _ZERO_CHUNK = set(_VT["media"]), bytes(STREAM_CHUNK)
 def build_reference_index(ctx, candidates, *, progress_every=5000):
     keys = {name.casefold(): {"ascii": name.casefold().encode("utf-8"), "wide": name.casefold().encode("utf-16le"), "provider": str(r.get("mod") or "")} for r in candidates if (name := str(r.get("plugin", ""))).lower().endswith(".esp")}
     hits, symlinks, path_hits, archive_blocks, unreadable_blocks = {k: None for k in keys}, [], [], [], []

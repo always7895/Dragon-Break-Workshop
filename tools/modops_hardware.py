@@ -4,8 +4,7 @@ from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import load_consts, read_json, read_json_or, run_hidden, say, write_json
-GIB = 2**30
+from modops_shared import load_consts, read_json, read_json_or, run_hidden, say, try_or, write_json
 _HW = load_consts(globals(), "hardware")
 VENDORS = {int(k): v for k, v in _HW["vendors"].items()}
 UPSCALE = {k: tuple(v) for k, v in _HW["upscale"].items()}
@@ -24,7 +23,6 @@ def cpu_isa():
     except (OSError, AttributeError): return "avx"
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
 NON_RT_RANGES = ((0x1F80, 0x1FFF), (0x2180, 0x21FF))
-D3D12_RAYTRACING_TIER_1_0 = 10
 # Ultrawide 4K textures: 3440x1440 (4,953,600 px) and up, with the VRAM a 4K set needs.
 SIZE_LADDER = tuple(tuple(r) for r in _HW["size_ladder"])
 ASPECTS = tuple(tuple(r) for r in _HW["aspects"])
@@ -68,8 +66,8 @@ def gamepad_used():
 def on_battery():
     try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] & 0xFF == 0  # ACLineStatus
     except (AttributeError, OSError): return False
-def dxgi_vrr_fallback(*, backend=None):
-    """Vendor-neutral VRR fallback for AMD/Intel adapters: DXGI tearing + high-refresh (>=120 Hz) primary display."""
+def dxgi_vrr_fallback(*, backend=None, reg_reader=None):
+    """Vendor-neutral VRR fallback for AMD/Intel adapters: DXGI tearing + >=120 Hz or Windows VRR opt-in (>60 Hz)."""
     if os.name != "nt" and backend is None: return None
     try:
         b = backend or DxgiDisplayBackend()
@@ -78,7 +76,13 @@ def dxgi_vrr_fallback(*, backend=None):
         tearing = b.supports_tearing() if hasattr(b, "supports_tearing") else True
         if tearing is False: return False
         hz = int(probe_hdr_display(gpu["luid"], backend=b).get("refresh_hz") or 0)
-        return True if hz >= 120 and tearing is True else None
+        if hz >= 120 and tearing is True: return True
+        reader = reg_reader or (getattr(backend, "reg_read", None) if backend is not None else _reg_read)
+        if hz > 60 and tearing is True and reader is not None:
+            val = try_or(lambda: reader("HKCU", AUTOHDR_KEY, AUTOHDR_GLOBAL), "", Exception)
+            if isinstance(val, str) and re.search(r"(?i)(?:^|\x3b)\s*VRROptimizeEnable=1(?:\s*\x3b|\s*\Z)", val):
+                return True
+        return None
     except (AttributeError, OSError, TypeError, ValueError, HardwareError): return None
 def nvapi_vrr(*, backend=None):
     """VRR possible and requested on the primary display; falls back to DXGI+refresh probe on AMD/Intel."""
@@ -302,7 +306,8 @@ def pc_facts(*, backend=None):
     native = _reg_read("HKLM", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "PROCESSOR_ARCHITECTURE")  # an emulated x64 process sees AMD64
     return {"ram_gib": b.system_memory_bytes() / GIB, "gpu": gpu, "cpu_isa": cpu_isa(),
             "display": probe_hdr_display(gpu["luid"], backend=b) if gpu else {}, "drives": b.drives(),
-            "build": sys.getwindowsversion().build, "arm64": native == "ARM64", "on_battery": on_battery(), "audio": __import__("modops_audio").probe_default_audio_format()["code"]}
+            "build": sys.getwindowsversion().build, "arm64": native == "ARM64", "on_battery": on_battery(),
+            "audio": try_or(lambda: __import__("modops_audio").probe_default_audio_format()["code"], "UNKNOWN", Exception)}
 def best_drive(drives, need=SIZE_LADDER[0][3]): return max(drives, key=lambda d: (d["free_gib"] >= need, d["hdd"] is not True, d["free_gib"]), default=None)
 def plan_pc(pc, *, scale_cfg, free_gib=None):
     """List size, textures and start preset for this PC, or `refuse` with the reason; free_gib overrides the best drive (None: do not judge the disk)."""

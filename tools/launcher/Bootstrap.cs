@@ -200,11 +200,33 @@ namespace DragonBreak {
                 throw new InvalidDataException("Python staging path escaped its owned directory");
             NoLinks(path);
         }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WIN32_FIND_DATAW {
+            public uint dwFileAttributes, ftCreationLow, ftCreationHigh, ftLastAccessLow, ftLastAccessHigh;
+            public uint ftLastWriteLow, ftLastWriteHigh, nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstFileW(string path, out WIN32_FIND_DATAW data);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FindClose(IntPtr handle);
+        private static bool IsCloudReparse(string path) {
+            string trimmed = path.TrimEnd('\\', '/');
+            if (String.IsNullOrEmpty(trimmed) || trimmed.EndsWith(":", StringComparison.Ordinal)) return false;
+            WIN32_FIND_DATAW data;
+            IntPtr handle = FindFirstFileW(trimmed, out data);
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return false;
+            try {
+                return (data.dwFileAttributes & 0x400u) != 0 &&
+                    (((data.dwReserved0 & 0xFFFF0FFFu) == 0x9000001Au) || data.dwReserved0 == 0x80000021u);
+            } finally { FindClose(handle); }
+        }
         private static void NoLinks(string path) {
             string current = Path.GetFullPath(path);
             while (!String.IsNullOrEmpty(current)) {
                 if ((File.Exists(current) || Directory.Exists(current)) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 && !IsCloudReparse(current))
                     throw new InvalidDataException("Python bootstrap refuses reparse points: " + current);
                 current = Path.GetDirectoryName(current);
             }

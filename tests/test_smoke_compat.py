@@ -2,6 +2,7 @@ import contextlib, io, json, os, struct, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
+from _helpers import group, record, sub
 import modops_compat
 from modops_stability import parse_skse_version, skse_scan
 RUNTIME, OLD_RUNTIME, DLL_TIME = (1, 7, 104, 0), (1, 6, 1170, 0), 1_700_000_000
@@ -67,13 +68,9 @@ def pe_dll(*, runtimes=(RUNTIME,), independence=0, independence_ex=0, export="SK
     return bytes(data)
 def tes4(*, masters=(), version=1.71, light=False, records=()):
     records = tuple(records)
-    body = b"HEDR" + struct.pack("<HfII", 12, version, len(records), 0x800)
-    for m in masters:
-        enc = m.encode("cp1252") + b"\0"
-        body += b"MAST" + struct.pack("<H", len(enc)) + enc + b"DATA" + struct.pack("<H", 8) + bytes(8)
-    result = struct.pack("<4sIIIII", b"TES4", len(body), 0x200 if light else 0, 0, 0, 44) + body
-    content = b"".join(struct.pack("<4sIIIII", b"NPC_", 0, 0, fid, 0, 44) for fid in records)
-    return result + (struct.pack("<4sI4sIII", b"GRUP", len(content) + 24, b"NPC_", 0, 0, 0) + content if content else b"")
+    body = sub("HEDR", struct.pack("<fII", version, len(records), 0x800)) + b"".join(sub("MAST", m.encode("cp1252") + b"\0") + sub("DATA", bytes(8)) for m in masters)
+    recs = b"".join(record("NPC_", fid, b"") for fid in records)
+    return struct.pack("<4sIIIII", b"TES4", len(body), 0x200 if light else 0, 0, 0, 44) + body + (group("NPC_", recs) if recs else b"")
 class CompatFixture(FakeMO2):
     def setUp(self):
         super().setUp()

@@ -16,7 +16,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 import fixture
-from _helpers import U32, bsa_file, group, plugin_bytes, record, sub
+from _helpers import (
+    U32, bsa_file, group, group as _grup, plugin_bytes, record, record as _rec,
+    sub, sub as _sub, tes4_raw as _tes4, write_bsa as _write_bsa_v105,
+)
 import modops
 import modops_add as madd
 import modops_autodebug as mad
@@ -87,23 +90,6 @@ def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
         test_case.fail(
             f"[{name}] seed={seed} trial={trial} failed: {best_detail} | minimal={best!r}"
         )
-
-def _sub(tag, payload):
-    return sub(tag.decode() if isinstance(tag, bytes) else tag, payload)
-
-def _rec(kind, fid, body, flags=0):
-    return record(kind.decode() if isinstance(kind, bytes) else kind, fid, [body], flags=flags)
-
-def _grup(label, body, gtype=0):
-    return group(label if isinstance(label, bytes) else U32(label), body, gtype)
-
-def _tes4(flags=0, masters=(), recs=b""):
-    raw = bytearray(plugin_bytes([recs] if recs else [], masters))
-    struct.pack_into("<I", raw, 8, flags)
-    return bytes(raw)
-
-def _write_bsa_v105(path, files):
-    Path(path).write_bytes(bsa_file(files))
 
 class PropertyRegressionTests(unittest.TestCase):
     """Randomized & shrunk regression tests for W13..W35 bug classes."""

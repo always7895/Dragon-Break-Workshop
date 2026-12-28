@@ -4,14 +4,12 @@ import fixture, modops, modops_autogen as ag, modops_conflicts as conflicts, mod
 import modops_faceforward as ff, modops_lstring as ls, modops_stability
 import modops_textures as tx, modops_translate as tr, test_smoke_cht_fill_go as _fill
 import test_smoke_textures as _tex, test_t25_lean as _lean
-from easynpc_fixture import facegeom, make_bsa; from fixture import FakeMO2
+from easynpc_fixture import facegeom, make_bsa; from fixture import FakeMO2, put
 from modops_textures import PGPATCHER_RERUN_TOKEN, gate_line, pgpatcher_purple_signature, purple_gate, texture_qa
 from test_smoke_sort import real_tes4, tes4
-from _helpers import group, plugin_bytes, record, strings_file, sub as tsub, z
+from _helpers import U32 as u32, group, plugin_bytes, record, strings_file, sub, sub as tsub, z
 # P3 T4: EasyNPC face check (engine model, race defaults, regression gate) and facegen QA row.
 NPC, RACE, HEAD_DEFAULT, HEAD_HAIR, OUT = 0x800, 0x100, 0x210, 0x211, "NPC Appearances Merged.esp"
-sub = lambda tag, payload: tag + struct.pack("<H", len(payload)) + payload
-u32 = lambda value: struct.pack("<I", value)
 acbs = lambda traits=False: bytes(18) + bytes([1 if traits else 0]) + bytes(5)
 tint = lambda plugin, form: "textures\\actors\\character\\facegendata\\facetint\\%s\\%08x.dds" % (plugin, form)
 race_record = lambda: [(b"EDID", b"R\0"), (b"NAM0", b""), (b"MNAM", b""), (b"HEAD", u32(HEAD_DEFAULT)), (b"FNAM", b""), (b"HEAD", u32(HEAD_DEFAULT))]
@@ -19,12 +17,8 @@ def npc(face_ftst=0x300, parts=(HEAD_HAIR,), edid="Tester", traits=False, templa
     subs = [(b"EDID", edid.encode() + b"\0"), (b"ACBS", acbs(traits=traits)), (b"RNAM", u32(RACE))] + ([(b"TPLT", u32(0x900))] if template else [])
     return subs + [(b"PNAM", u32(p)) for p in parts] + [(b"FTST", u32(face_ftst)), (b"NAM9", struct.pack("<2f", 0.5, 0.25)), (b"TINI", b"\x02\x00")]
 def write_plugin(path, masters, groups, flags=0):
-    body = sub(b"HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub(b"MAST", n.encode("latin-1") + b"\0") + sub(b"DATA", b"\0" * 8) for n in masters)
-    out = b"TES4" + struct.pack("<IIIIHH", len(body), flags, 0, 0, 44, 0) + body
-    for label, records in groups.items():
-        blob = b"".join(label + struct.pack("<IIIIHH", len(d := b"".join(sub(t, p) for t, p in s)), 0, form, 0, 44, 0) + d for form, s in records.items())
-        out += b"GRUP" + struct.pack("<I", 24 + len(blob)) + label + struct.pack("<IHHI", 0, 0, 0, 0) + blob
-    Path(path).parent.mkdir(parents=True, exist_ok=True); Path(path).write_bytes(out)
+    gs = [group(l, [record(l, f, [sub(t, p) for t, p in s]) for f, s in rs.items()]) for l, rs in groups.items()]
+    put(path, plugin_bytes(gs, masters, flags=flags, enc="latin-1"))
 class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="t4_"); self.addCleanup(self._tmp.cleanup)

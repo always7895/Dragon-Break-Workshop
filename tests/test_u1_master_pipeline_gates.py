@@ -3,16 +3,13 @@ import inspect, json, struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put
+_w = lambda path, data: put(path, data, "")
 from _helpers import U32, bsa_file, group, plugin_bytes, record, sub, z
 import modops_add as add, modops_finalscan as fs, modops_model_translate as mt, modops_size as R, modops_sources as src
 import modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs, modops_worldqa as wq
 import test_m4_renewal_and_pipeline as _m4, test_smoke_translate as _t
 DESC_EN = "0x800~A.esp|An expensive golden bowl\n0x801~A.esp|一個昂貴的金碗\n; 0x802~A.esp|A commented row\n0x803~A.esp|\n"
-
-def _w(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
 
 class DescIniGateTests(FakeMO2, unittest.TestCase):  # GAP-1a/b/c
     mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile

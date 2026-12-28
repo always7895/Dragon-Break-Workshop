@@ -66,8 +66,10 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         for gpu in ("NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX"):  # an older CS build without the markers key still tunes
             r = up(tune(self.ctx, dry_run=True, hardware=dict(self.hardware, gpu=gpu)))
             self.assertEqual((False, "NVIDIA" in gpu), ("reflexUseMarkersToOptimize" in r, r["reflexLowLatencyMode"]), gpu)
-        r = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=144, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 1}}})
-        self.assertEqual((False, 141, 0), (r["frame_generation"], r["framerate_limit"], up(r)["frameGenerationMode"]))  # preset FG never beats the FG-off cap
+        r100 = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=100, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 1}}})
+        self.assertEqual((False, 97, 0), (r100["frame_generation"], r100["framerate_limit"], up(r100)["frameGenerationMode"]))  # below FG_MIN_HZ=120 never enables FG
+        r144 = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=144, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 1}}})
+        self.assertEqual((True, 69, 1), (r144["frame_generation"], r144["framerate_limit"], up(r144)["frameGenerationMode"]))  # >=120 Hz allows FG
     def test_ngio_ied_oar_and_quickloot_files(self):
         tune(self.ctx, hardware=self.hardware)
         self.assertFalse((self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini").exists())
@@ -307,7 +309,10 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda ps: snapped.extend(ps) or self.base)
         cs2 = json.loads(self.cs.read_text())
         self.assertTrue(cs2["Image Based Lighting"]["EnableIBL"] is True and cs2["Extended Materials"]["EnableTerrain"] is True and self.cs in snapped)
-        for path, msg in ((("Screen Space Shadows", "SampleCount"), "Screen Space Shadows/SampleCount missing"), (("Upscaling", "presetDLSS"), "Upscaling keys missing.*presetDLSS")):
+        for path, msg in (
+            (("Screen Space Shadows", "SampleCount"), "Screen Space Shadows/SampleCount missing"),
+            (("Upscaling", "frameLimitMode"), "Upscaling keys missing.*frameLimitMode"),
+        ):
             with self.subTest(key=path):
                 self.setUp()
                 data = json.loads(self.cs.read_text())
@@ -388,7 +393,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         with mock.patch("modops_hardware.read_autohdr", return_value=False), mock.patch("modops_hardware.apply_os_optimization") as heal:
             tune(self.ctx, hardware=self.hardware)
             cs = json.loads(self.cs.read_text(encoding="utf-8"))
-            self.assertEqual({"dontShowHDRWarning": True, "enableHDR": True, "hdrAutoDetected": True, "hdrPaperWhite": 203, "hdrPeakNits": 1038, "hdrUIBrightness": 1.0}, cs["HDR Display"])
+            self.assertEqual({"dontShowHDRWarning": True, "enableHDR": True, "hdrAutoDetected": True, "hdrPaperWhite": 480, "hdrPeakNits": 1038, "hdrUIBrightness": 1.0}, cs["HDR Display"])
             self.assertEqual((True, True, True), tuple(cs["Disable at Boot"][k] for k in ("Effects11", "PhysicalSky", "PostProcessing")))
             self.assertEqual({"activePackId": "", "baselinePackIds": ["Theos Render Pipeline"], "defaultPacksSeen": ["Default Physical Sky", "Default Post Processing"]}, cs["Presets"])
             self.assertIn("bUse64bitsHDRRenderTarget = 1", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))

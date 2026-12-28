@@ -1368,7 +1368,6 @@
         "bTreeLodReferenceCaching": "true",
         "bINISettingCollection": "true",
         "bMaxStdIO": "true",
-        "iMaxStdIO": "8192",
         "iSaveGameMaxSize": "128",
         "bRegularQuicksaves": "true"
       },
@@ -2866,7 +2865,9 @@
       "pagefile",
       "long_paths",
       "wer",
-      "bethesda_registry"
+      "bethesda_registry",
+      "ntfs_last_access",
+      "ntfs_8dot3"
     ],
     "directx_files": [
       "X3DAudio1_7.dll",
@@ -2879,6 +2880,15 @@
       "NOT_APPLICABLE",
       "SETTLED",
       "UNVERIFIED"
+    ],
+    "rb_owners": [
+      ["paging", "pagefile"],
+      ["long_paths", "long_paths"],
+      ["dont_show_ui", "wer"],
+      ["bethesda", "bethesda_registry"],
+      ["ntfs_last_access", "ntfs_last_access"],
+      ["ntfs_8dot3", "ntfs_8dot3"],
+      ["ntfs_8dot3_drive", "ntfs_8dot3"]
     ],
     "exit_status": {
       "0": "PROVISIONED",
@@ -2897,6 +2907,11 @@
       "_BUILD": "(?<![\\d.])1\\.(5\\.(?:39|53|62|73|80|97)|6\\.\\d{3,4}|7\\.\\d{2,3})(?!\\d)(\\s*\\+)?",
       "_VER": "(?i)(?:[\\s._-]+v?\\d+\\.[\\w.+-]*)+$|\\.FOMOD\\b.*$|\\.(?:7z|zip|rar)$",
       "_NON_MOD": "(?i)openshield|wireclaw|(?<![a-z0-9])(?:mo2|mod ?organizer(?: ?2)?)[ _-]?(?:plugin|extension|dependency)|modorganizer-|cmake|hlslkit|\\bworkflows\\b|(?:skse|plugin)[ _-]template|\\bxvatrainer\\b|\\bxvasynth\\b(?!\\s+(?:voiced|cleanup|voice|pack|patch|lines?)\\b)|\\bvoice ?(?:trainer|synth)\\b|\\bmodder'?s? ?resource\\b|\\b(?:outfit ?studio|xlodgen|sseedit|wrye ?bash|nifskope|creation ?kit|cathedral ?assets ?optimizer|vramr|pgpatcher|parallaxgen|easynpc|synthesis|zedit|mator ?smash|bethini|champollion|caprica|pynifly|hkxcmd)\\b",
+      "_MTD_TXT_RX": "(?i)(?:music\\s*type\\s*distributor|\\bmtd\\b)",
+      "_MODERN_TAG_RX": "(?i)\\b(?:spid|kid|bos|skypatcher|oar|bfco|light placer|model swapper)\\b",
+      "_WIN_DEV_RX": "(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?",
+      "_GH_REPO_RX": "[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*/[A-Za-z0-9_.-]+",
+      "_TAG_HTML_RX": "<[^>]*>|\\[/?\\w[^\\]]*\\]",
       "_SKSE_DLL": "(?i)(?:^|/)skse/plugins/[^/]+\\.dll$",
       "_PBR_RX": "(?i)(?<!non[ _-])(?<!not[ _-])(?<!no[ _-])(?<!without[ _-])(?<!non[ _-]true[ _-])(?<!no[ _-]true[ _-])(?<!not[ _-]true[ _-])(?<!without[ _-]true[ _-])(?<![a-z0-9])(?:true[\\s_-]*pbr|pbr(?:-?ed)?|complex materials?)(?![\\s_-]+free(?![a-z0-9]))(?!-ed[\\s_-]+free(?![a-z0-9]))(?![a-z0-9])",
       "_LIGHT": "(?i)(?<!non[ -])(?<!not )(?<!no )(?<![a-z0-9])(?:esp-?fe|esl(?:[ -]?(?:flag(?:ged)?|i?fied))?)(?![a-z0-9])",
@@ -2914,8 +2929,8 @@
       "_VISUAL_DOWNGRADE": "(?i)\\b(?:the\\s+fps\\s+mod|fps\\s+boost(?:er)?|insignificant\\s+object\\s+remover|shadow\\s+remover|remove\\s+(?:all\\s+)?shadows?|(?<!cast\\s)no\\s+shadows?|no\\s+grass(?!\\s+in\\s+objects\\b)|potato\\s+(?:mode|textures?|skyrim|graphics)|ultra[- ]?performance|(?:performance|lite|low[- ]?res)\\s+downscal\\w*|texture\\s+downscal\\w*|downscaled?\\s+textures?)\\b",
       "_VIS_UPGRADE_CTX": "(?i)\\b(?:footprints|wearable\\s+lanterns?|inverse\\s+square\\s+lighting)\\b",
       "_NORDIC_UI_BASE": "(?i)^nordic\\s+ui\\b(?!.*\\b(?:patch|preset|bar|widget|markers?|quickloot|console|wait\\s+menu|keyword|tutorial|active\\s+effects)\\b)",
-      "_UI_CONFLICT_RX": "(?i)(?:\\bdear\\s+diary\\b(?!.*\\bkeywords?\\b)|\\b(?:untarnished|edge)\\s+ui\\b|\\b(?:main\\s+)?menu\\s+replacers?\\b|(?<![a-z0-9-])(?:skyui|ui)\\s+(?:theme|skin|reskin|replacer|overhaul)\\b|\\binterface\\s+overhaul\\b)",
-      "_MCO_TOK": "(?i)(?<![a-z0-9])(?:mco|adxp|skysa|dmco)(?![a-z0-9])",
+      "_UI_CONFLICT_RX": "(?i)(?:\\bdear\\s+diary\\b(?!.*\\bkeywords?\\b)|\\b(?:untarnished|edge)\\s+ui\\b|\\bskyhud\\b|\\b(?:main\\s+)?menu\\s+replacers?\\b|(?<![a-z0-9-])(?:skyui|ui)\\s+(?:theme|skin|reskin|replacer|overhaul)\\b|\\binterface\\s+overhaul\\b)",
+      "_MCO_TOK": "(?i)(?<![a-z0-9])(?:mco|adxp|adxpmco|mcodxp|skysa|dmco)(?![a-z0-9])",
       "_OAR_TOK": "(?i)(?<![a-z0-9])oar(?![a-z0-9])",
       "_ED_TAIL": "(?i)(?:[\\s._-]+(?:sse|se|ae|le|final|lite|special edition|anniversary edition|official)|\\s*\\((?:rwt|rw2|rdo|lotd|caco|3dnpc|sse|se|ae)\\))+$",
       "_OPT_DEP_CLAUSE": "(?i)\\((?:compatible\\s+with|with\\s+[^)]*\\bsupport|plus\\s+[^)]*\\bpatch|for\\s+vanilla\\s+and\\b)[^)]*\\)|\\b(?:vanilla\\s+and\\s+|compatible\\s+with\\s+).*$",
@@ -2925,9 +2940,9 @@
       "_CC_MENU_RM": "(?i)\\b(?:no\\s+(?:more\\s+)?creation\\s+club|(?:remove|hide|disable)\\s+[^\\n]{0,30}\\bcreation\\s+club)\\b",
       "_CC_PLG_RX": "(?i)\\bcc[a-z]{6}\\d{3}-[a-z0-9_-]+\\.es[ml]\\b",
       "_CC_DIR_RX": "(?i)(?:^|/)creationclub/([a-z]{6}\\d{3})/",
-      "_OLD_ANIM_FW": "(?i)(?:^|\\b)(?:fores new idles|fnis(?:\\s+(?:se|behavior|creature|pcea2?))?|nemesis unlimited behaviou?r|dynamic animation replacer|attack\\s*-\\s*mco|adxp\\s*\\|\\s*mco|modern combat overhaul|dodge\\s*-\\s*mco|\\bdmco\\b|\\bskysa\\b|attack behavior revamped|combat gameplay overhaul|for honor power attacks?|one click power attacks?|simple power attacks?)\\b",
-      "_OLD_ANIM_MOVESET": "(?i)\\b(?:mco|adxp|skysa|dmco|fnis\\s+only|dar\\s+only|not\\s+compatible\\s+with\\s+oar)\\b",
-      "_OLD_ANIM_PATH": "(?i)(?:^|/)(?:tools/generatefnis_for_users/|meshes/actors/character/behaviors/fnis_|skse/plugins/dynamicanimationreplacer\\.dll|nemesis_engine/mod/(?:mco|dmco|skysa|adxp)/)",
+      "_OLD_ANIM_FW": "(?i)(?:^|\\b)(?:fores new idles|fnis(?:\\s+(?:se|behavior|creature|pcea2?)|[_-]?pcea2?)?|nemesis(?:\\s+unlimited\\s+behaviou?r|[\\s_-]*pcea2?)|dynamic animation replacer|attack\\s*-\\s*mco|adxp\\s*\\|\\s*mco|adxpmco|mcodxp|modern combat overhaul|dodge\\s*-\\s*mco|\\bdmco\\b|\\bskysa\\b|attack behavior revamped|combat gameplay overhaul|for honor power attacks?|one click power attacks?|simple power attacks?)\\b",
+      "_OLD_ANIM_MOVESET": "(?i)\\b(?:mco|adxp|adxpmco|mcodxp|skysa|dmco|nemesis[\\s_-]*pcea2?|fnis[\\s_-]*pcea2?|fnis\\s+only|dar\\s+only|not\\s+compatible\\s+with\\s+oar)\\b",
+      "_OLD_ANIM_PATH": "(?i)(?:^|/)(?:tools/generatefnis_for_users/|meshes/actors/character/behaviors/fnis_|meshes/actors/character/animations/(?:fnis|nemesis)_?pcea2?/|skse/plugins/dynamicanimationreplacer\\.dll|nemesis_engine/mod/(?:mco|dmco|skysa|adxp|adxpmco|mcodxp|nemesispcea|fnispcea)/)",
       "_NEG_FNIS": "(?i)\\b(?:no|without|does not require|doesn'?t require|replaces?|supersedes?)\\s+(?:fnis|dar|nemesis|mco|skysa)\\b",
       "_BFCO_RX": "(?i)\\bbfco\\b",
       "_MODERN_ANIM_RX": "(?i)(?:^open animation replacer\\b|^bfco\\b|^pandora behaviou?r)",
@@ -2945,6 +2960,23 @@
       "_SE_AE_TOK": "(?i)(?<![a-z0-9])(?:se|sse|ae|ng|1\\.6|1\\.7)(?![a-z0-9])",
       "_MODDER_RES_RX": "(?i)\\bmodder'?s? resources?\\b",
       "_BASE_AIO_RX": "(?i)(?:\\bsmim\\b|static mesh improvement|vanilla pbr aio|skurkbro'?s retexture project|vanaheimr\\s*-\\s*landscapes\\s*-\\s*aio)",
+      "_FONT_PATH_RX": "(?i)(?:^|/)interface/(?:fontconfig\\.txt|fonts_[^/]+\\.swf)$",
+      "_VANILLA_FACEGEOM_RX": "(?i)(?:^|/)meshes/actors/character/facegendata/facegeom/(?:skyrim|update|dawnguard|hearthfires|dragonborn)\\.esm/",
+      "_BAT_PATH_RX": "(?i)^(?:data/)?[^/]+\\.bat$",
+      "_FOREIGN_BODY_RX": "(?i)(?<![a-z0-9])(?:bhunp|uunp|unpb?|unpbo|ube|touched\\s+by\\s+dibella|(?<!\\bv)(?<![0-9][._-])7b(?:ase)?|sevenbase)(?![a-z0-9])",
+      "_OUR_BODY_RX": "(?i)(?<![a-z0-9])(?:cbbe|3ba|3bbb|himbo|vanilla|hph|high[\\s-]*poly[\\s-]*head)(?![a-z0-9])",
+      "_SKYHUD_PATH_RX": "(?i)(?:^|/)interface/skyhud/skyhud\\.txt$",
+      "_SKYHUD_NM_RX": "(?i)\\bskyhud\\b",
+      "_NORDIC_UI_RX": "(?i)\\bnordic[\\s-]*ui\\b",
+      "_NORDIC_TRUEHUD_RX": "(?i)(?:\\bnordic[\\s-]*ui\\b|\\btruehud\\b)",
+      "_EASYNPC_RX": "(?i)\\beasynpc\\b",
+      "_CURATED_NPC_OVH": "(?i)\\b(?:bijin|pandorable|kalilies|dibella'?s\\s+blessing|sons\\s+of\\s+nirn|northbourne|modpocalypse|coldsun|courageous\\s+women|pride\\s+of\\s+skyrim|high\\s+poly\\s+npc|cathedral\\s+player\\s+and\\s+npc|nordic\\s+faces)\\b",
+      "_VIS_EXCL_HINT": "(?i)^\\^Remove |Skyrim Performance - More FPS|potato|downscal",
+      "_VR_MULTI_RX": "(?i)\\b(?:(?:not|no|non)\\s+(?:for\\s+|compatible\\s+with\\s+)?(?:skyrim\\s+)?vr|supports?\\s+(?:skyrim\\s+)?vr|vr\\s+support|(?:compatible\\s+with|works\\s+(?:on|in|with)|also\\s+for)\\s+(?:skyrim\\s+)?vr|vr\\s+compatib\\w*|se\\s*/\\s*vr|vr\\s*/\\s*se|flatrim)\\b",
+      "_VR_ONLY_RX": "(?i)\\b(?:skyrim\\s+vr\\s+only|sksevr\\s+only|vr\\s+only|vr\\s+edition|for\\s+skyrim\\s+vr\\b(?!\\s+and))\\b",
+      "_FOREIGN_STRONG_RX": "(?i)(?:\\b(?:pt[-_]?br|chs|zh[-_]cn)\\b|simplified\\s+chinese|tradu[cç][aã]o|traducci[oó]n|traduction|traduzione|[üu]bersetzung|перевод|简体|简中|汉化|[а-яё]{3})",
+      "_FOREIGN_TRANS_KW": "(?i)\\b(?:translat(?:ion|ed|or)|locali[sz](?:ation|ed)|patch\\s+fr|vf|esp\\s+(?:fr|de|es|it|pl|ru|pt|jp|kr)|vers[aã]o|versión|sprachpaket)\\b",
+      "_FOREIGN_TAG_RX": "(?i)(?:\\(\\s*(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|portuguese|pt[-_]?br|brazilian|japanese|korean|czech|turkish|ukrainian|dutch|nederlands|hungarian|thai|vietnamese|ru|rus|fr|de|es|it|pl|pt|jp|kr)\\s*\\)|\\[\\s*(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|portuguese|pt[-_]?br|brazilian|japanese|korean|czech|turkish|ukrainian|dutch|nederlands|hungarian|thai|vietnamese|ru|rus|fr|de|es|it|pl|pt|jp|kr)\\s*\\]|[-:]\\s*(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|portuguese|pt[-_]?br|brazilian|japanese|korean|czech|turkish|ukrainian|dutch|nederlands|hungarian|thai|vietnamese|ru|rus)\\s*$|(?<=\\s)(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polski|portugu[eê]s|portuguese|pt[-_]?br|brazilian|japanese|korean|czech|turkish|ukrainian|dutch|nederlands|hungarian|thai|vietnamese|ru|rus)\\s*$)",
       "QF_RX": "(?i)(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|parallax)|parallax|community shaders|202[5-9])(?![a-z0-9])"
     },
     "frozensets": {
@@ -2984,6 +3016,20 @@
       ]
     },
     "tuples": {
+      "_GAME_EXTS": [
+        ".esp",
+        ".esm",
+        ".esl",
+        ".dll",
+        ".pex",
+        ".bsa",
+        ".nif",
+        ".dds",
+        ".hkx",
+        ".swf",
+        ".xwm",
+        ".fuz"
+      ],
       "_ASSET_PREFIXES": [
         "meshes/",
         "textures/",
@@ -3007,6 +3053,7 @@
       ]
     },
     "consts": {
+      "_ORS": "[{op:OR,fileExtensionExact:[{value:\".esp\"},{value:\".esm\"},{value:\".esl\"},{value:\".dll\"},{value:\".pex\"},{value:\".bsa\"},{value:\".swf\"},{value:\".bat\"}],fileNameWildcard:[{value:\"fontconfig*\"},{value:\"fonts_*\"},{value:\"skyhud*\"}],filePathWildcard:[{value:\"*facegeom/*.nif\"},{value:\"*interface/translations/*.txt\"}]}]",
       "CURATE_CALL_MAX": 600,
       "CURATE_CACHE": "modops.curation-cache.v2",
       "_FORGES": {
@@ -3124,13 +3171,37 @@
       "OK_RUNTIME": "(?i)(?:\\b1\\.7\\.104\\b|\\b1\\.6\\.1170\\+?\\b|\\bNG\\b|\\bAE\\b|anniversary edition)",
       "BAD_RUNTIME": "(?im)(?:\\b1\\.5\\.97\\s+only\\b|\\bVR\\s+only\\b|\\bSE\\s+only\\b|^(?!.*\\b(?:steam|also|not|no|without|except)\\b)(?!.*\\b(?:SE|AE|NG|1\\.6\\.1170|1\\.7\\.104)\\b\\s*(?:[,/&+]|\\band\\b|\\bor\\b).*\\bGOG\\b).*\\bGOG\\b(?!.{0,25}\\b(?:SE|AE|steam)\\b))",
       "CHINESE": "(?i)(?:traditional chinese|chinese traditional|\\bzh[-_]tw\\b|\\bCHT\\b|繁體|繁中)",
-      "FOREIGN": "(?i)\\b(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|japanese|korean|czech|turkish|RU|RUS)\\b|[а-яё]{3}",
+      "FOREIGN": "(?i)\\b(?:french|fran[cç]aise?|german|deutsch|russian|spanish|espa[nñ]ol|italiano?|polish|polski|portugu[eê]s|portuguese|pt[-_]?br|brazilian|chs|simplified\\s+chinese|zh[-_]cn|japanese|korean|czech|turkish|ukrainian|dutch|nederlands|hungarian|thai|vietnamese|tradu[cç][aã]o|traducci[oó]n|traduction|traduzione|[üu]bersetzung|RU|RUS)\\b|[а-яё]{3}|简体|简中|汉化",
       "_EN_TR": "(?i)(?:\\benglish\\s+translation\\b|\\btranslated\\s+(?:to|into)\\s+english\\b|\\(\\s*english\\s*\\)|-\\s*english\\b)",
       "NEXUS_PATH": "(?i)/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?",
       "GITHUB_PATH": "/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?",
       "_SEARCH_NOISE": "(?i)\\([^)]*\\)|\\[[^\\]]*\\]|\\b(?:sse|se|ae|ng|esl|espfe|fomod|pbr|[1248]k)\\b",
       "_PATCH_HUB_RX": "(?i)\\b(?:patch\\s*hub|patch\\s*compendium|patches\\s+all[- ]in[- ]one)\\b",
+      "ADDON": "(?i)\\b(?:patch(?:es)?|add-?on|refit|compat\\w*|tweaks? for|fix(?:es)? for)\\b",
+      "_EN_RE": "(?i)\\benglish\\b|\\bEN\\b",
       "CJK": "[\\u4e00-\\u9fff]"
+    },
+    "consts": {
+      "STATE": "modops-add.json",
+      "_QMAP": {
+        "MODDERS_RESOURCE": "modders_res",
+        "FILLER_NOISE": "filler",
+        "INCOMPATIBLE_DLL_RUNTIME": "old_dll_rt",
+        "INCOMPATIBLE_ANIMATION": "old_anim",
+        "SHADOWED_BY_PBR": "pbr_legacy",
+        "VISUAL_DOWNGRADE": "visual_downgrade",
+        "UI_CONFLICT": "ui_conflict",
+        "ORPHAN_CC_CONTENT": "orphan_patch",
+        "STACK_CONFLICT": "ui_conflict",
+        "BLOCKED_MOD": "filler",
+        "OBSOLETE_OR_EXCLUDED": "filler",
+        "FOREIGN_TRANSLATION": "filler",
+        "VR_ONLY": "old_dll_rt",
+        "INCOMPATIBLE_BODY": "filler",
+        "FONT_FILE": "ui_conflict",
+        "STANDALONE_FACEGEOM": "ui_conflict",
+        "CHEAT_BAT_FILE": "filler"
+      }
     },
     "frozensets": {
       "_ACTIVE_CATS": [
@@ -3371,9 +3442,16 @@
         "dups",
         "bad_groups",
         "errors"
+      ],
+      "_GLOSSARY_EN_ENDINGS": [
+        ".",
+        "?",
+        "!",
+        "…"
       ]
     },
     "consts": {
+      "CONFLICT_PATCH_MOD": "ModOps - Conflict Patch",
       "SAMPLE_LIMIT": 20,
       "GAME_LABEL": "(game Data)",
       "SCHEMA": "modops.translate.v1",
@@ -3634,9 +3712,37 @@
       },
       "REPAIR_MOD": "EasyNPC Missing Asset Repair",
       "REPAIR_RECEIPT": ".modops-repair.json",
-      "REPAIR_SCHEMA": "modops.repair-receipt.v1"
+      "REPAIR_SCHEMA": "modops.repair-receipt.v1",
+      "MAX_HEADER": 1048576,
+      "MAX_PIXELS": 8388608,
+      "MAX_COMPRESSED": 268435456,
+      "MAX_UNCOMPRESSED": 536870912,
+      "MAX_NAME": 4096,
+      "MAX_LIGHT": 4096,
+      "SAVE_CACHE_SCHEMA": "modops.save-cache.v1",
+      "MAX_NIF_SIZE": 33554432,
+      "PARSER_VERSION": 4,
+      "TEXTURE_CACHE_SCHEMA": "modops.textures-cache.v1",
+      "DEFAULT_BUDGET_SECONDS": 300,
+      "TEXTURE_CACHE_COMPACT_THRESHOLD": 2000,
+      "PGPATCHER_RERUN_TOKEN": "2026-11-25-texture-triage",
+      "MAX_RECORD": 134217728,
+      "MAX_SCRIPT_COUNT": 10000,
+      "MAX_PROPERTIES": 50000,
+      "MAX_ARRAY": 100000,
+      "MAX_UNPACKED": 134217728,
+      "DELETED_FLAG": 32,
+      "LIST_LIMIT": 200,
+      "LOAD_ORDERS_KEPT": 4,
+      "MAX_CONTENT": 134217728,
+      "STREAM_CHUNK": 8388608,
+      "HARD_CONTENT_CAP": 4294967296
     },
     "tuples": {
+      "GATE_OK": [
+        "PASS",
+        "WARN"
+      ],
       "MASTER_SUFFIXES": [
         ".esm",
         ".esl"
@@ -3846,7 +3952,14 @@
       "_INI_KV_RE": "^([ \\t]*)([^=;#\\[\\s][^=;#\\[]*?)([ \\t]*=[ \\t]*)(.*?)(\\r?\\n)?$",
       "_WEATHER_RE": "(?i)^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\\.esp)",
       "_SKSE_M": "dispatch message \\((-?\\d+)\\)",
-      "_SKSE_S": "sending message type (-?\\d+) to plugin (\\d+)"
+      "_SKSE_S": "sending message type (-?\\d+) to plugin (\\d+)",
+      "_AMD_RE": "(?i)\\b(?:amd|radeon)\\b",
+      "_INTEL_RE": "(?i)\\b(?:intel|arc)\\b",
+      "_RTX_RE": "(?i)\\bRTX\\b",
+      "_DLSSG_RE": "(?i)\\bRTX [4-9]0[5-9]0D?\\b|\\b(?:Ada|Blackwell)\\b",
+      "_RTX23_RE": "(?i)\\bRTX [23]0[5-9]0\\b",
+      "_BIG_WORLDS_RE": "(?i)^(?:vigilant|glenmoril|unslaad|arnima|bsheartland|falskaar|wyrmstooth|midwood).*\\.(?:esm|esp|esl)$",
+      "_LUX_ESP_RE": "(?i)^lux\\.esp$"
     },
     "frozensets": {
       "MO2_ERR_TITLES": [
@@ -3880,6 +3993,14 @@
       ]
     },
     "consts": {
+      "LOOT_USERLIST": "{\"plugins\": [{\"name\": \"Thaumaturgy.esp\", \"after\": [\"Adamant.esp\"]}]}",
+      "_GPU_EXTRA_KEYS": [
+        "vendor",
+        "device_id",
+        "upscale_method",
+        "fg_family",
+        "fg_supported"
+      ],
       "FULL_LIMIT": 254,
       "LIGHT_LIMIT": 4096,
       "LIGHT_FLAG": 512,
@@ -3936,11 +4057,13 @@
   "hardware": {
     "consts": {
       "HARDWARE_SCHEMA": "modops.hardware-report.v2",
+      "GIB": 1073741824,
+      "D3D12_RAYTRACING_TIER_1_0": 10,
       "SOFTWARE_VENDOR": 5140,
       "FLAG3_SOFTWARE": 2,
       "HDR10_COLOR_SPACE": 12,
       "HIGH_PERFORMANCE": 2,
-      "FG_MIN_HZ": 200,
+      "FG_MIN_HZ": 120,
       "LOW_VRAM_GIB": 8,
       "INTEL_FG_MIN_GIB": 6,
       "RTX_MIN_DEVICE": 7680,
@@ -4087,6 +4210,8 @@
   "bootstrap": {
     "consts": {
       "STEAM_APP_ID": "489830",
+      "OWNER_WAIT_SECONDS": 86400,
+      "INSTALL_STAGING_PREFIX": 56,
       "WINDOWS_MAX_PATH": 260,
       "DEEPEST_INSTALLED_MOD_PATH": 194,
       "DEEPEST_MOD_RELATIVE_PATH": 159,
@@ -4814,6 +4939,11 @@
       ]
     },
     "tuples": {
+      "KEPT_STATES": [
+        "modops-easynpc-auto.json", "modops-lod-auto.json", "modops-lod-run.json",
+        "modops-autogen-fresh.json", "modops-grass-auto.json", "modops-textures-cache.json",
+        "modops-conflict-patch-hashes.json", "modops-quarantine.json", "modops-crash-strikes.json"
+      ],
       "GAME_VERSION": [
         1,
         7,
@@ -4867,13 +4997,54 @@
       ]
     },
     "rx": {
+      "_H64": "[0-9a-f]{64}",
+      "_H32": "[0-9a-f]{32}",
       "_XML_DECL": "(?i)^\\s*<\\?xml[^>]*?\\?>",
       "_XML_DECL_ENC": "(?i)\\s+encoding\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')",
       "_CALENDAR": "\\D*(199\\d|20\\d\\d)(?:([-._])|(?=\\d{4}(?!\\d)))(0?[1-9]|1[0-2])(?(2)\\2)(0?[1-9]|[12]\\d|3[01])(?!\\d)",
       "LOD_OUTPUT": "(?i)(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output|modops - (conflict patch|classic mcm globals|cht fill|face forward))",
-      "_ARC_TS_RE": "(?i)(?i)^.+? ([1-9]\\d{0,6}) (?:v?\\d+(?:[._-]\\w+)+|v?[0-9]{1,3}[a-z]?|(?:alpha|beta|rc)\\b\\S*)(?: (?:(?:alpha|beta|rc)(?: [1-9]\\d?)?\\b\\S*|(?:hotfix|fix|patch|se|ae)\\S*|v?\\d+(?:[._-]\\w+)+|[1-9]\\d?[a-z]?)){0,2} 20\\d\\d-\\d\\d-\\d\\dT\\d\\d-\\d\\dZ [^\\s.]+\\.(?:7z|zip|rar)$"
+      "_ARC_TS_RE": "(?i)^.+? ([1-9]\\d{0,6}) (?:v?\\d+(?:[._-]\\w+)+|v?[0-9]{1,3}[a-z]?|(?:alpha|beta|rc|final|full)\\b\\S*)(?: (?:(?:alpha|beta|rc)(?: [1-9]\\d?)?\\b\\S*|(?:hotfix|fix|patch|se|ae|final|full|update|pbr|ng|[1248]k)\\S*|v?\\d+(?:[._-]\\w+)+|[1-9]\\d?[a-z]?)){0,5} 20\\d\\d-\\d\\d-\\d\\dT\\d\\d-\\d\\dZ [^\\s.]+(?: \\(\\d+\\))?\\.(?:7z|zip|rar)$"
     },
     "consts": {
+      "_RES_TOK": "(?i)(?<![a-z0-9])(?:16k|[1248]k|512|1024|2048|4096|8192)(?:\\s*[x\\xd7]\\s*(?:16k|[1248]k|512|1024|2048|4096|8192))?(?![a-z0-9])",
+      "_ARC_VER_N": "(?:v?(?![1248]k(?:-|$))(?:\\d{1,2}|20\\d\\d)(?:[-._]\\d{1,4})*(?:[a-z]{1,3}\\d*)?|(?:alpha|beta|rc|final|full)(?:[-._]?\\d+)*)",
+      "_ARC_VER": "(?:v?(?![1248]k(?:-|$))\\d{1,4}(?:[-._]\\d{1,4})*(?:[a-z]{1,3}\\d*)?|(?:alpha|beta|rc|final|full)(?:[-._]?\\d+)*)",
+      "_BROWSER_DIRS": [
+        "Google/Chrome",
+        "Microsoft/Edge",
+        "BraveSoftware/Brave-Browser",
+        "Vivaldi",
+        "ego-browser"
+      ],
+      "RUNTIME": "1.7.104",
+      "NEXUS_GAME": 1704,
+      "NEXUS_API": "https://api.nexusmods.com/v2/graphql",
+      "GITHUB_API": "https://api.github.com",
+      "DOWNLOAD_CACHE_NAME": "DBW-Cache",
+      "CACHE_INDEX": "dbw-cache-index.json",
+      "QUARANTINE_DIR": ".dbw-quarantine",
+      "PARTIAL_STALE_SECONDS": 1800,
+      "MAX_JSON": 8388608,
+      "_GO_STEPS": {
+        "GO_PLAN": [["preconditions", "go_preconditions"], ["recover", "go_recover"], ["plan", "go_plan"], ["decide", "go_decide"]],
+        "GO_INSTALL": [["snapshot", "go_snapshot"], ["install", "go_install"]],
+        "GO_BUILD": [
+          ["profile", "go_profile"], ["settings", "go_settings"], ["sort", "go_sort"], ["texture_qa", "go_textures"],
+          ["generate", "go_generate"], ["conflict_patch", "go_patch"], ["first_start", "go_first_start"], ["grass", "go_grass"],
+          ["lod", "go_lod"], ["lod_patch", "go_lod_patch"], ["cht_fill", "go_chinese"], ["face_forward", "go_faces"],
+          ["gates", "go_gates"], ["final_scan", "go_final_scan"]
+        ],
+        "GO_GAME": [["gpu_wait", "go_gpu_wait"], ["game", "go_game"], ["quality", "go_quality"], ["new_game", "go_new_game"]]
+      },
+      "_CHT_RES_EXTS": [
+        ["strings/", [".strings", ".dlstrings", ".ilstrings"]],
+        ["interface/imguiicons/fonts/", [".ttf", ".md", ".txt"]],
+        ["interface/tweenoptions/", [".json"]],
+        ["interface/", [".txt", ".ini"]],
+        ["mcm/config/", [".json"]],
+        ["skse/plugins/", [".json", ".ini"]],
+        ["scripts/", [".pex"]]
+      ],
       "_FOMOD_RANK": {
         "Required": 0,
         "Recommended": 1,
@@ -5195,11 +5366,25 @@
       "EXIT_TIMEOUT": 1460,
       "WER_KEY": "SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting",
       "DUMPS": "\\LocalDumps\\SkyrimSE.exe",
+      "VC_KEY": "SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64",
+      "BETHESDA_KEY": "SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Skyrim Special Edition",
+      "PS_FLAGS": "-NoProfile -NoLogo -NonInteractive -ExecutionPolicy Bypass",
+      "TASK_SCHEMA": "dragonbreak.elevation-task.v1",
+      "RESULT_SCHEMA": "dragonbreak.elevation-result.v1",
+      "ROLLBACK_SCHEMA": "dragonbreak.elevation-rollback.v1",
+      "RECEIPT_SCHEMA": "dragonbreak.elevation-receipt.v1",
       "_OS_OPT_SCHEMAS": {
         "apply": "modops.os-optimize-apply.v1",
         "restore": "modops.os-optimize-restore.v1",
         "audit": "modops.os-optimize.v1"
       }
+    },
+    "tuples": {
+      "INSTALLERS": [
+        "steam",
+        "vcredist",
+        "directx"
+      ]
     },
     "rx": {
       "SAFE_RE": "^[A-Za-z]:\\\\[^*?%\"<>|\\r\\n]*$",
@@ -5412,6 +5597,19 @@
       "GAME": "skyrimspecialedition",
       "TARGET": "ModOrganizer2_APIKEY",
       "APP_VERSION": "1.10.0",
+      "MAX_KEYED_CALLS": 60,
+      "DAILY_FLOOR": 1000,
+      "HOURLY_FLOOR": 100,
+      "FAULT_LIMIT": 3,
+      "FAULT_COOLDOWN": 300,
+      "TIMEOUT": 15,
+      "MAX_BODY": 4194304,
+      "HEADERS": {
+        "Accept": "application/json",
+        "Application-Name": "DragonBreakWorkshop",
+        "Application-Version": "1.10.0",
+        "User-Agent": "DragonBreakWorkshop/1.10.0"
+      },
       "_RES_NORM": {
         "512": "1k",
         "1024": "1k",
@@ -5433,12 +5631,22 @@
       "DEFAULT_CALL_BUDGET": 400,
       "DEFAULT_TIME_BUDGET": 600,
       "INSTALLED_REGISTRY": "modops-installed-registry.json",
-      "REGISTRY_SCHEMA": "modops.installed-registry.v1"
+      "REGISTRY_SCHEMA": "modops.installed-registry.v1",
+      "MAX_DEPTH": 3,
+      "_KNOWN_ALT_STATIC": [
+        {"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]},
+        {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]}
+      ],
+      "_PANDORA_NAMES": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]
     },
     "rx": {
       "_VR_LE_RE": "(?i)\\b(?:sksevr|skyrim\\s+vr|vr[- ]only|vr\\s+edition|legendary\\s+edition|skyrim\\s+le|oldrim|le[- ]only|vr)\\b"
     },
     "tuples": {
+      "_TRANSPORT_TERMS": [
+        "quota", "rate limit", "429", "http 5", "timeout", "timed out", "connection",
+        "dns", "network", "service down", "outage", "metadata unavailable", "daily api"
+      ],
       "_OVERLAYS": [
         "Translation",
         "Generated"
@@ -5459,9 +5667,18 @@
       "W_ESL": 10,
       "W_SUPERSEDE": 25,
       "W_DEFECT": -15,
-      "W_SLOT": -3
+      "W_SLOT": -3,
+      "MAX_WAVES_PER_TIER": 6,
+      "MAX_WAVE_RETRIES": 1,
+      "TIER_STEP": 500,
+      "MAX_ARCHIVE_BYTES": 8589934592,
+      "MAX_ARCHIVE_FILES": 200000,
+      "ESL_FLAG": 512,
+      "STALE_PER_RUN": 175,
+      "PAGE_FRESH": 604800
     },
     "tuples": {
+      "STAGES": ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"],
       "TIER_STATES": [
         "VERIFIED",
         "UNVERIFIED"
@@ -5502,6 +5719,7 @@
       "PLUGIN_NAME": "(?i)[\\w .'()+&!-]{1,120}\\.es[mpl]\\b"
     },
     "frozensets": {
+      "RETRYABLE": ["R2", "R3", "R4", "R5", "R6"],
       "_GENERIC": [
         "all",
         "and",
@@ -5568,13 +5786,80 @@
       ]
     }
   },
+  "owner_click_c": {
+    "consts": {
+      "OWNER_CLICK_PAGE": "modops-nexus-click.html",
+      "OWNER_CLICK_STATE": ".modops-owner-click-state.json",
+      "_STYLE": "<style>body{font:16px/1.65 system-ui,\"Microsoft JhengHei\",sans-serif;max-width:960px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}.cards{padding-left:1.6em}.cards li{margin:.7em 0;padding:.6em .8em;border:1px solid #d0d7de;border-radius:8px;background:#fff;overflow-wrap:anywhere}.cards a:link,.cards a:visited{display:inline-block;background:#0b57d0;color:#fff;border-radius:6px;padding:4px 12px;text-decoration:none;font-weight:600}.cards .done a:link,.cards .done a:visited{background:#e6f4ea;color:#3c4043;text-decoration:line-through}.unmark{display:none}.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>"
+    },
+    "tuples": {
+      "OPTIONAL_LISTS": ["optional_4k", "reinstalls", "repicks", "renewals", "expansions"],
+      "_COMPAT_KEYS": [
+        "status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name",
+        "patch_plugins", "patch_files", "patch_for", "trigger_plugin", "url_text", "size_bytes",
+        "file_version", "file_category", "checked_at"
+      ]
+    }
+  },
   "systemone_c": {
     "rx": {
       "_S1_EXE_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider)",
       "_S1_CMD_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider|lemondecider|(?:-ngl|--n-gpu-layers)(?:\\s+|=)0\\b)",
       "MARKED": "(?i)(?i)⭐|★|\\bdefault\\b|\\brecommended\\b",
-      "NOTHING": "(?i)(?i)\\s*(none|no|nothing|without|not installed)\\b"
-    }
+      "NOTHING": "(?i)(?i)\\s*(none|no|nothing|without|not installed)\\b",
+      "_SKIP_OPT": "(?i)^\\s*(?:none|nothing|not\\s+installed|skip|(?:no|without)(?:\\s+(?:patch|patches|option|thanks|install))?\\s*(?:[-(].*)?)$",
+      "_LANG_NON_EN": "(?i)\\b(?:french|german|spanish|russian|polish|portuguese|pt[-_]?br|italian|japanese|korean|chinese|czech|turkish|dutch|ukrainian)\\b|[\\u3040-\\u30ff\\u4e00-\\u9fff\\uac00-\\ud7af]|[а-яё]{3}",
+      "_RT_ANY_RX": "(?i:\\b(?:1\\.5|1\\.6|1\\.7|SE|AE|NG|GOG)\\b)|\\bLE\\b",
+      "_RT_KEEP_RX": "(?i)\\b(?:(?:1\\.7\\.104|1\\.7\\.\\d+|1\\.6\\.1170)\\b\\+?|NG\\b)|\\bAE\\b",
+      "_EN_OPT_RX": "(?i)\\benglish\\b"
+    },
+    "frozensets": {
+      "_OPT_NOISE": [
+        "patch",
+        "patches",
+        "compat",
+        "compatibility",
+        "support",
+        "for",
+        "addon",
+        "add",
+        "on",
+        "fix",
+        "main",
+        "option",
+        "edition",
+        "version",
+        "se",
+        "ae",
+        "sse"
+      ]
+    },
+    "isa_pat": [
+      ["avx512", "(?i)\\bavx[\\s_-]*512\\b"],
+      ["avx2", "(?i)\\bavx[\\s_-]*2\\b"],
+      ["avx", "(?i)(?<!no[\\s_-])\\bavx\\b(?!\\s*(?:2|512))"],
+      ["none", "(?i)\\bno[\\s_-]*avx\\b"]
+    ],
+    "fomod_drop": [
+      ["\\bVR\\b", "(?i)\\b(?:SE|SSE|AE|NG|flatrim)\\b"],
+      ["(?i:\\b(?:1\\.5\\.97|oldrim)\\b)|\\bLE\\b", "(?i)\\b(?:1\\.7|1\\.6\\.1170|AE|NG)\\b"],
+      ["(?i)\\bGOG\\b", "(?i)\\bsteam\\b"],
+      ["(?i)(?<![a-z0-9])(?:bhunp|uunp|unp(?:b)?|ube|tbd)(?![a-z0-9])", "(?i)(?<![a-z0-9])(?:cbbe|3ba|3bbb|himbo|vanilla)(?![a-z0-9])"],
+      ["(?i)\\b(?:enb\\s+only|for\\s+enb)\\b", "(?i)\\b(?:community\\s+shaders|no\\s+enb)\\b"],
+      ["(?i)(?<![a-z0-9])(?:adxp|mco|adxpmco|mcodxp|skysa|dmco|fnis)(?![a-z0-9])", "(?i)(?<![a-z0-9])(?:bfco|oar|pandora|no\\s+(?:mco|fnis))(?![a-z0-9])"]
+    ],
+    "fomod_prefs": [
+      "(?i)\\b(?:1\\.7\\.104|1\\.7\\.\\d+)\\b\\+?",
+      "(?i)\\b(?:(?:1\\.7\\.104|1\\.7\\.\\d+|1\\.6\\.1170)\\b\\+?|AE\\s*1\\.6\\.1170\\b|NG\\b)",
+      "(?i)\\btrue[\\s_-]*pbr\\b",
+      "(?i)(?<![a-z0-9])pbr(?![a-z0-9])",
+      "(?i)\\b(?:community\\s+shaders|(?:no|non|without)\\b.{0,8}\\benb)\\b",
+      "(?i)\\b(?:bfco|oar|open\\s+animation\\s+replacer|pandora)\\b",
+      "(?i)\\b(?:cbbe[\\s_-]*3ba|3ba|3bbb)\\b",
+      "(?i)\\b(?:cbbe|himbo)\\b",
+      "(?i)\\b(?:pluginless|no[\\s_-]*esp)\\b",
+      "(?i)\\b(?:esp-?fe|esl)\\b"
+    ]
   },
   "vision_c": {
     "consts": {

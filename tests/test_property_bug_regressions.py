@@ -549,15 +549,26 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         t, hw, res, ini, user, _ = self.trp(dry=False)
         cs = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]
         self.assertEqual((0, False, False, False, 3, 0), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "upscaleMethod", "qualityMode")))
-        want = {("FrameGeneration", "Enabled"): "true", ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("SourceDLSSG", "ReflexMode"): "2", ("Overlay", "Language"): "zh-TW", ("Hotkeys", "ToggleOverlay"): "0x79"}
-        for got in (ini, user): self.assertEqual(want, {k: got.get(k) for k in want})
+        want = {
+            ("FrameGeneration", "Enabled"): "true", ("SourceDLSSG", "NeuralRenderingEnabled"): "true",
+            ("SourceDLSSG", "ReflexMode"): "2", ("Overlay", "Language"): "zh-TW", ("Hotkeys", "ToggleOverlay"): "0x79",
+        }
+        self.assertEqual(want, {k: ini.get(k) for k in want})
+        u_want = {k: v for k, v in want.items() if k[0] != "FrameGeneration"}
+        self.assertEqual(u_want, {k: user.get(k) for k in u_want})
+        self.assertNotIn(("FrameGeneration", "Enabled"), user)
         self.assertEqual(("PASS", []), (lambda b: (b["status"], b["differences"]))(st.readback(t.ctx, hardware=hw)))
-        _, _, res, ini, user, cs = self.trp(hz=144)  # 144 Hz: DLSS-G off, neural rendering and Reflex stay
+        _, _, res, ini, user, cs = self.trp(hz=100)  # <120 Hz: DLSS-G off, neural rendering and Reflex stay
         self.assertEqual(("false", "true", "2", False), (ini[("FrameGeneration", "Enabled")], ini[("SourceDLSSG", "NeuralRenderingEnabled")], ini[("SourceDLSSG", "ReflexMode")], res["frame_generation"]))
         self.assertIn(cs.get(("Upscaling", "frameGenerationMode")), (0, "0", None))
+        _, _, r144, i144, _, _ = self.trp(hz=144)  # >=120 Hz: DLSS-G on
+        self.assertEqual(("true", True), (i144[("FrameGeneration", "Enabled")], r144["frame_generation"]))
         self.assertIsNone(self.trp(hz=None)[2]["frame_generation"])
         for gpu in ("AMD Radeon RX 7900 XTX", "NVIDIA GeForce GTX 1080"):
-            with self.subTest(gpu=gpu): self.assertEqual(({}, {}), self.trp(gpu=gpu)[3:5])
+            with self.subTest(gpu=gpu):
+                g_ini, g_user = self.trp(gpu=gpu)[3:5]
+                self.assertEqual(("false", False), (g_ini.get(("FrameGeneration", "Enabled")), ("SourceDLSSG", "NeuralRenderingEnabled") in g_ini))
+                self.assertNotIn(("FrameGeneration", "Enabled"), g_user)
         self.assertEqual("en", self.trp(lang=False)[3][("Overlay", "Language")])
         (t := _tune.TuneSmoke("test_ngio_ied_oar_and_quickloot_files")).setUp()  # no TRP: CS keeps Reflex markers on NVIDIA
         self.addCleanup(t.doCleanups)

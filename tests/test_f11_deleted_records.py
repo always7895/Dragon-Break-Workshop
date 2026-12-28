@@ -4,22 +4,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops
+from _helpers import group, plugin_bytes, record as _rec, sub as sr
 import modops_deleted_records as dr, modops_fastpath
 
 DELETED = 0x20
-sr = lambda tag, val: tag + struct.pack("<H", len(val)) + val
-group = lambda label, payload, gtype=0: struct.pack("<4sI4sI", b"GRUP", len(payload) + 24, label, gtype) + b"\0" * 8 + payload
-
-def record(tag, formid, flags=0, *, compressed=False):
-    body = sr(b"EDID", b"x\0")
-    if compressed:
-        body, flags = struct.pack("<I", len(body)) + zlib.compress(body), flags | 0x40000
-    return struct.pack("<4sIIIIHH", tag, len(body), flags, formid, 0, 44, 0) + body
+record = lambda tag, formid, flags=0, *, compressed=False: _rec(tag, formid, [sr(b"EDID", b"x\0")], flags, compressed)
 
 def plugin(masters=(), *, esm=False, light=False, navm=b"", refs=b""):
-    tes4 = sr(b"HEDR", struct.pack("<fII", 1.71, 1, 0)) + b"".join(sr(b"MAST", m.encode("cp1252") + b"\0") + sr(b"DATA", b"\0" * 8) for m in masters)
-    head = struct.pack("<4sIIIIHH", b"TES4", len(tes4), (1 if esm else 0) | (0x200 if light else 0), 0, 0, 44, 0)
-    return head + tes4 + (group(b"CELL", group(b"\0\0\0\0", group(b"\0\0\0\0", navm, 9), 6)) if navm else b"") + (group(b"CELL", group(b"\0\0\0\0", group(b"\0\0\0\0", refs, 8), 6)) if refs else b"")
+    gs = [group(b"CELL", group(b"\0\0\0\0", group(b"\0\0\0\0", b, t), 6)) for b, t in ((navm, 9), (refs, 8)) if b]
+    return plugin_bytes(gs, masters, flags=(1 if esm else 0) | (0x200 if light else 0))
 
 class DeletedRecordsBase(unittest.TestCase):
     def setUp(self):

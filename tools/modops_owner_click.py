@@ -2,16 +2,11 @@
 import collections, html, json, re, time
 from pathlib import Path
 import modops
-from modops_shared import atomic_replace_bytes, hash_file, read_json, read_json_or
-OWNER_CLICK_PAGE = "modops-nexus-click.html"
-OWNER_CLICK_STATE = ".modops-owner-click-state.json"
+from modops_shared import atomic_replace_bytes, hash_file, load_consts, read_json, read_json_or
+load_consts(globals(), "owner_click_c")
 PAGE = read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")["page"]
-CARDS = PAGE["zh"]["cards"]  # kind: (heading, purpose when the row names none, what happens without the file)
-OPTIONAL_LISTS = ("optional_4k", "reinstalls", "repicks", "renewals", "expansions")
-_VERIFIED = {}
-_STYLE = '<style>body{font:16px/1.65 system-ui,"Microsoft JhengHei",sans-serif;max-width:960px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}.cards{padding-left:1.6em}.cards li{margin:.7em 0;padding:.6em .8em;border:1px solid #d0d7de;border-radius:8px;background:#fff;overflow-wrap:anywhere}.cards a:link,.cards a:visited{display:inline-block;background:#0b57d0;color:#fff;border-radius:6px;padding:4px 12px;text-decoration:none;font-weight:600}.cards .done a:link,.cards .done a:visited{background:#e6f4ea;color:#3c4043;text-decoration:line-through}.unmark{display:none}.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>'  # :visited looks unclicked: browser history from older pages must not fake a click
+CARDS, _VERIFIED = PAGE["zh"]["cards"], {}
 _CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text(encoding="utf-8")
-_COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_files", "patch_for", "trigger_plugin", "url_text", "size_bytes", "file_version", "file_category", "checked_at")
 def _exact_id(value): return type(value) is int and value > 0
 def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid": fileid})
 def _esc(value): return html.escape(str(value), quote=True)
@@ -191,16 +186,32 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
         try: old.unlink()  # one current page: older lists only mislead
         except OSError: continue
     return page
-def arrived(ctx, want=()):  # {(modid, fileid): path} of wanted pages' files; a browser leaves no .meta, so Nexus names each one by MD5
+def _nx_want_hit(f, want, in_dl):
+    if not f.suffix: return True
+    if (m := modops._arc_modid(f, strict=True)) and int(m) in want: return True
+    return bool(in_dl and want & {int(n) for n in re.findall(r"(?:^|[\s-])([1-9]\d{0,6})[\s-](?=v?\d)", f.stem, re.I)})
+def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted pages' files, browser downloads use MD5
     if not getattr(ctx, "downloads", None): return {}
     want = {m for m in (*want, *(r.get("modid") for k in OPTIONAL_LISTS for r in load_state(ctx.downloads).get(k) or ())) if type(m) is int}
-    cache, found = read_json_or(path := Path(ctx.downloads) / ".modops-nexus-cache.json", {}) or {}, {}
+    dl_root, cache, found, meta_hits = Path(ctx.downloads).resolve(), read_json_or(path := Path(ctx.downloads) / ".modops-nexus-cache.json", {}) or {}, {}, {}
     for f in modops._nexus_watch_files(ctx) if want else ():
-        if f.is_file() and modops._archive_ext(f) and want & {int(n) for n in re.findall(r"\d+", f.stem)}:
+        try:
+            if not (f.is_file() and modops._archive_ext(f)): continue
+            if (meta := f.with_name(f.name + ".meta")).is_file():
+                mt = meta.read_text(encoding="utf-8-sig", errors="replace")
+                mid, fid = (int(m[1]) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in ("modID", "fileID"))
+                if mid and fid:
+                    if mid in want: meta_hits[(mid, fid)] = f
+                    continue
+            if not _nx_want_hit(f, want, f.parent.resolve() == dl_root): continue
             st = f.stat()
             row = cache.setdefault(f"{f}|{st.st_size}|{st.st_mtime_ns}", {"md5": None, "matches": None})
             found[f], row["md5"] = row, row["md5"] or modops.md5(f)
-    new = sorted({r["md5"] for r in found.values() if r.get("matches") is None or not r["matches"] and time.time() - r.get("checked", 0) > 3600})  # Nexus may learn a new file later
+        except OSError: continue
+    new = sorted({
+        r["md5"] for r in found.values()
+        if r.get("matches") is None or not r["matches"] and time.time() - r.get("checked", 0) > 3600
+    }) if online else []
     for i in range(0, len(new), 12):
         try: hits = modops.nexus_hash_batch(new[i:i + 12])
         except modops.ModopsError as exc:
@@ -218,7 +229,7 @@ def arrived(ctx, want=()):  # {(modid, fileid): path} of wanted pages' files; a 
             break
         for r in found.values(): r.update({"matches": hits[r["md5"]], "checked": time.time()} if r["md5"] in hits else {})
     if new: modops.write_json(path, cache)
-    return {(int(m["modId"]), int(m["fileId"])): f for f, r in found.items() for m in r.get("matches") or ()}
+    return {**meta_hits, **{(int(m["modId"]), int(m["fileId"])): f for f, r in found.items() for m in r.get("matches") or ()}}
 def publish_optional(ctx, group, rows, output=None, save=True):  # on the one owner page; an explicit output gets its own copy
     from modops_add import pending_nexus_click_entries
     kind = "optional" if group == "optional_4k" else group.removesuffix("s")
