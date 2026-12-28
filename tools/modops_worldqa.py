@@ -4024,6 +4024,11 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
                 _await_event_or_sleep(float(step["wait"]), race_open, sleep=sleep, clock=now)
             else: ng._exec_steps([step], ng_sender, pid, sleep, on_hook=on_hook)
         _await_event_or_sleep(float(spec.get("ap_start_wait", 30)), world_ok, sleep=sleep, clock=now)
+        from modops_worldqa_startup import _is_msgbox_block
+        for _ in range(3):
+            if not _is_msgbox_block(nstate()): break
+            ng_sender.send(pid, "enter")
+            sleep(1.5)
         ng.drive_ap(ng_sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
         ev["steps"].append("ap_driven")
         first = ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,

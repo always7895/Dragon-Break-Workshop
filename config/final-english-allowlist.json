@@ -745,6 +745,18 @@
       "plugin": "interface/translations/skyprompt_english.txt",
       "text": "Icon2Font Ratio",
       "reason": "SkyPrompt MCM technical identifier label (Icon2Font ratio setting)."
+    },
+    {
+      "surface": "pex_notifications",
+      "plugin": "scripts/amondragonshoutcdscript.pex",
+      "text": "[DUT] - ",
+      "reason": "Dragons Use Thu'um internal debug log prefix tag."
+    },
+    {
+      "surface": "pex_notifications",
+      "plugin": "scripts/amondragonshoutcdscript.pex",
+      "text": "[DUT] + ",
+      "reason": "Dragons Use Thu'um internal debug log prefix tag."
     }
   ]
 }

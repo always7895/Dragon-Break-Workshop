@@ -2497,7 +2497,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
         if "unified" in gap or (gap.get("corrupted_source") and not (gap.get("raw_corrupt") and not gap.get("raw_ambig") and "??" not in gap["text"] and not is_mojibake_text(gap["text"]) and gap.get("class") in ("EN", "CHS", "JA"))):
             rep, clean = repair_mojibake_text(gap["text"]), gap.get("clean")
             rep_ok = not is_mojibake_text(rep)
-            cht = (gap.get("unified") or (None if gap.get("raw_ambig") else usable.get(gap["text"]) or (usable.get(rep) if rep_ok else None))
+            cht = (gap.get("unified") or ((usable.get(gap["text"]) if gap.get("class") == "EN" else None) if gap.get("raw_ambig") else usable.get(gap["text"]) or (usable.get(rep) if rep_ok else None))
                    or (rep if rep_ok and gap.get("raw_corrupt") and "??" not in rep and not gap.get("raw_ambig") else None)
                    or (clean and (taiwan_unify(_s2twp_output(clean[1]) if clean[0] == "CHS" else clean[1]) if clean[0] in ("CHT", "CHS") else usable.get(clean[1])))
                    or (rep if rep_ok and rep != gap["text"] and not gap.get("raw_ambig") and not (gap.get("raw_corrupt") and "??" in rep) else None) or (clean[1] if clean else None))
