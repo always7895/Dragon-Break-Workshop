@@ -686,15 +686,16 @@ def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **
         tuple((c["name"], c["type"]) for c in p["candidates"]), bool(p.get("optional_group")),
     )
     dec = (lambda e, p: memo[k] if (k := _k(p)) in memo else memo.setdefault(k, decide(e, p))) if decide else None
-    replay = (lambda _e, p: memo.get(_k(p))) if decide else None
+    replay = (lambda _e, p: memo.get(_k(p), False)) if decide else None
     def matters(rel):
         on = lambda fn: lambda r: _fomod_rel(r).casefold() == _fomod_rel(rel).casefold() or fn(r)
-        with contextlib.suppress(ModopsError):
+        try:
             return assemble_fomod(
                 unpacked, staged, rules, entry, dry=True, decide=replay,
                 **{**kw, "active_file": on(kw["active_file"]), "installed_file": on(kw["installed_file"])},
             ) != plan
-        return False
+        except FomodEscalation: return True
+        except ModopsError: return False
     choices = assemble_fomod(unpacked, staged, rules, entry, decide=dec, **kw)
     if missing := set(absent):
         plan = assemble_fomod(unpacked, staged, rules, entry, dry=True, decide=replay, **kw)
@@ -816,6 +817,7 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                    "candidates_sha256": fomod_candidates_sha256(c.get("name", "") for c in choices),
                    "candidates": [{"name": c.get("name", ""), "type": types[id(c)]} for c in top],
                    **({"active_mods": list(active_mods)} if active_mods else {}), **({"optional_group": True} if opt_group else {})}
+        picked = None
         if decide is not None:
             names = {c["name"] for c in payload["candidates"]}
             try: picked = decide(entry, payload)
@@ -826,7 +828,7 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                     and all(isinstance(x, str) and x in names for x in picked)):
                 by_name = {c.get("name", ""): c for c in top}
                 return [by_name[x] for x in picked if x in by_name]
-        if opt_group: return []
+        if opt_group and picked is not False: return []
         if entry.get("added_by_owner") or entry.get("curated"): return top[:1]
         raise FomodEscalation(payload)
     queue_files(doc.find("requiredInstallFiles"))
@@ -1393,15 +1395,29 @@ def _atomic_move_archive(src, target, expected_md5):
             os.replace(src, target)
             return target, True
         except OSError as exc:
-            if exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == 17: break
-            if getattr(exc, "winerror", None) not in (5, 32) or not delay: raise
+            w = getattr(exc, "winerror", None)
+            if exc.errno == errno.EXDEV or w == 17 or (w in (5, 32) and not delay): break
+            if w not in (5, 32): raise
             time.sleep(delay)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.dbw-tmp")
     try:
-        shutil.copy2(src, tmp)
+        for delay in _QT70:
+            try:
+                shutil.copy2(src, tmp)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or not delay: raise
+                time.sleep(delay)
         _req(md5(tmp) == expected_md5, f"{target.name}: MD5 changed during cross-drive move")
-        os.replace(tmp, target)
-    finally: tmp.unlink(missing_ok=True)
+        for delay in _QT70:
+            try:
+                os.replace(tmp, target)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or not delay: raise
+                time.sleep(delay)
+    finally:
+        with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
     for delay in _QT69:
         try:
             src.unlink()
@@ -1437,7 +1453,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
         except (KeyError, TypeError, ValueError): continue
         sha_exp = row.get("sha256")
         md5_exp = row.get("md5")
-        if key not in pending or key in resolved or not _is_hex(sha_exp) or not _is_hex(md5_exp, _H32):
+        if key not in pending or key in resolved or not _is_hex(sha_exp, low=True) or not _is_hex(md5_exp, _H32, low=True):
             continue
         if not (path := store / filename).is_file() or str(path.resolve()).casefold() in excluded: continue
         with contextlib.suppress(OSError):
@@ -1452,7 +1468,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
     known_md5 = {}
     pidx, last_error, retry_at, last_stalled = provenance_index(ctx), None, 0.0, []
     for row in [*(r for r in store_rows.values() if isinstance(r, dict) and r.get("kind") == "nexus"), *(r for (keys, *_), hits in pidx.items() if keys == ("md5",) for r in hits if str(r.get("uid")).startswith("nexus:")), *entries]:
-        if _is_hex(d := row.get("md5"), _H32):
+        if _is_hex(d := row.get("md5"), _H32, low=True):
             with contextlib.suppress(KeyError, TypeError, ValueError): known_md5.setdefault(d, []).append({"modId": int(row["modid"]), "fileId": int(row["fileid"])})
     ledger_says = lambda sha, key: {(int(h.get("modid") or 0), int(h.get("fileid") or 0)) for h in pidx.get((("sha256",), sha), ())} <= {key}
     pins = {s: [{"modId": k[0], "fileId": k[1]}] for k, rows in pending.items() for e in rows if len(s := str(e.get("sha256")).lower()) == 64 and ledger_says(s, k)}  # 7% of the live pins name a sibling file
@@ -1481,8 +1497,9 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
                 _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                 if not inventory_only and archive.parent.resolve() != ctx.downloads.resolve() and not _in_cache(ctx, archive):
                     target = _free_path(ctx.downloads / (archive.stem + (archive.suffix or _archive_ext(archive))), f"-{digest[:12]}-")
-                    excluded.add(str(archive.resolve()).casefold())
+                    src_key = str(archive.resolve()).casefold()
                     archive, need_verify = _atomic_move_archive(archive, target, digest)
+                    excluded.add(src_key)
                     if need_verify: _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                     cache[f"{archive}|{(ts := archive.stat()).st_size}|{ts.st_mtime_ns}"] = {"md5": digest, "matches": cache[identity]["matches"]}
                 for key in keys: record_ready(key, archive, digest)
@@ -5464,7 +5481,7 @@ def _arc_modid(arc, *, strict=False):
     if arc.suffix.lower() not in DOWNLOAD_SUFFIXES: return None
     if m := _ARC_TS_RE.match(nm): return m[1]
     if re.search(r"20\d\d-\d\d-\d\dT", nm): return None
-    stem = re.sub(r"(?:-[0-9a-f]{12}-\d+|\s*\(\d+\))$", "", arc.stem, flags=re.I)
+    stem = re.sub(r"(?:-[0-9a-f]{12}-\d+|\s*\(\d+\))+$", "", arc.stem, flags=re.I)
     for pat in (rf"^.+?-([1-9]\d{{1,6}})-{_ARC_VER_N}-\d{{9,10}}$", rf"^.+?-([1-9]\d{{1,6}})-{_ARC_VER}-\d{{9,10}}$",
                 rf"^.+?-([1-9])-{_ARC_VER}-\d{{9,10}}$", *(() if strict else (r".+?-([1-9]\d{1,6})-v?\d",))):
         if m := re.match(pat, stem, re.I): return m[1]

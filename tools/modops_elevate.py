@@ -127,7 +127,7 @@ def _merge_rollback(prev_path, cur_path):
     pa = set(prev.get("actions") or ())
     m = dict(cur)
     for k, a in _EL["rb_owners"]:
-        if prev.get(k) is not None or (a in pa and k in prev): m[k] = prev[k]
+        if k in prev and (a in pa or (not pa and prev[k] is not None)): m[k] = prev[k]
     if "wer" in pa and "dumps_existed" in prev: m.update(dumps_existed=prev["dumps_existed"], dumps=prev.get("dumps") or {})
     elif isinstance(pd := prev.get("dumps"), dict):
         m["dumps"] = {**(m.get("dumps") or {}), **{k: v for k, v in pd.items() if v is not None}}
@@ -182,14 +182,18 @@ class NativeHost:
         m = re.search(r"DisableLastAccess\s*=\s*(\d)", out.stdout or "") if out and out.returncode == 0 else None
         return _ok(int(m[1]) in (1, 3)) if m else "UNVERIFIED"
     def ntfs_8dot3(self):
-        drive = ntpath.splitdrive(str(getattr(self.b, "mo2_root", "") or ""))[0].upper()
+        raw_root = re.sub(r"^\\\\\?\\", "", str(getattr(self.b, "mo2_root", "") or ""))
+        drive = ntpath.splitdrive(raw_root)[0].upper()
         if not re.fullmatch(r"[A-Z]:", drive) or (fs := _vol_fs(drive)) and fs != "NTFS": return "NOT_APPLICABLE"
         out = _run_fsutil("8dot3name", "query", drive)
         if out and out.returncode == 0:
             lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
             if lines and (m := re.search(r"([01])\s*[\uff08(]", lines[0])):
                 rv = int(rm[1]) if len(lines) >= 2 and (rm := re.search(r"([0-3])\s*[\uff08(]", lines[1])) else 2
-                return "COMPLIANT" if rv == 1 else "MISSING" if rv == 0 else _ok(int(m[1]) == 1)
+                sys_d = (os.environ.get("SystemDrive") or "C:").upper()
+                if rv == 1 or (rv == 3 and drive != sys_d): return "COMPLIANT"
+                if rv in (0, 3): return "MISSING"
+                return _ok(int(m[1]) == 1)
         last = self._pending_receipt if self._pending_receipt is not None else _read_json(_rcpt(self.b))
         step = as_dict(as_dict(as_dict(last).get("actions")).get("ntfs_8dot3"))
         return "COMPLIANT" if step.get("detail") == drive and step.get("status") in _QT4 else "MISSING"

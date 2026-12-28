@@ -50,7 +50,10 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         )
         t2, h2 = self._case(trp_user="[FrameGeneration]\nEnabled=false\n[Overlay]\nLanguage=zh-TW\n")
         st.tune(t2.ctx, dry_run=False, hardware=h2, preset=c1)
-        self.assertRegex((t2.mo2 / p_sub / inis[1]).read_text("utf-8"), r"(?m)^Enabled\s*=\s*false\b")
+        self.assertRegex((t2.mo2 / p_sub / inis[1]).read_text("utf-8"), r"(?m)^Enabled\s*=\s*true\b")
+        t2u, h2u = self._case(hz=None, trp_user="[FrameGeneration]\nEnabled=true\n")
+        st.tune(t2u.ctx, dry_run=False, hardware=h2u, preset=c1)
+        self.assertRegex((t2u.mo2 / p_sub / inis[1]).read_text("utf-8"), r"(?m)^Enabled\s*=\s*true\b")
         t3, h3 = self._case(trp_user="[FrameGeneration]\nEnabled=true\n")
         with mock.patch.object(modops, "read_local_settings", return_value={"tune": {"fg": False}}):
             r3 = st.tune(t3.ctx, dry_run=False, hardware=h3)

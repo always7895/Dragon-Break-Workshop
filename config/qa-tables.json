@@ -3396,7 +3396,8 @@
    [
     "ntfs_8dot3_drive",
     "ntfs_8dot3"
-   ]
+   ],
+      ["ntfs_8dot3_reg", "ntfs_8dot3"]
   ],
   "exit_status": {
    "0": "PROVISIONED",
@@ -9906,8 +9907,8 @@
    "_S1_EXE_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider)",
    "_S1_CMD_RX": "(?i)(?i)(?:nemotron|piccolo|systemone|decider|lemondecider|(?:-ngl|--n-gpu-layers)(?:\\s+|=)0\\b)",
    "MARKED": "(?i)(?i)⭐|★|\\bdefault\\b|\\brecommended\\b",
-   "NOTHING": "(?i)(?i)\\s*(none|no|nothing|without|not installed)\\b",
-   "_SKIP_OPT": "(?i)^\\s*(?:none|nothing|not\\s+installed|skip|(?:no|without)(?:\\s+(?:patch|patches|option|thanks|install))?\\s*(?:[-(].*)?)$",
+   "NOTHING": "(?i)^\\s*(?:none|nothing|not\\s+installed|skip|(?:no|without)(?:\\s+(?:patch|patches|option|thanks|install))?)\\s*(?:[-(].*)?$",
+   "_SKIP_OPT": "(?i)^\\s*(?:none|nothing|not\\s+installed|skip|(?:no|without)(?:\\s+(?:patch|patches|option|thanks|install))?)\\s*(?:[-(].*)?$",
    "_LANG_NON_EN": "(?i)\\b(?:french|german|spanish|russian|polish|portuguese|pt[-_]?br|italian|japanese|korean|chinese|czech|turkish|dutch|ukrainian)\\b|[\\u3040-\\u30ff\\u4e00-\\u9fff\\uac00-\\ud7af]|[а-яё]{3}",
    "_RT_ANY_RX": "(?i:\\b(?:1\\.5|1\\.6|1\\.7|SE|AE|NG|GOG)\\b)|\\bLE\\b",
    "_RT_KEEP_RX": "(?i)\\b(?:(?:1\\.7\\.104|1\\.7\\.\\d+|1\\.6\\.1170)\\b\\+?|NG\\b)|\\bAE\\b",

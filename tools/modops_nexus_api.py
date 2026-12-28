@@ -213,7 +213,14 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     def wrong_res(f):
         cand = res_of(name(f))
         if not cur_res: return bool(has_ft and cand in bad_r)
-        return (False if cand == "4k" else has_4k if not cand else cand != cur_res) if can_up else bool(cand) and cand != cur_res
+        if not can_up: return bool(cand) and cand != cur_res
+        if cand == "4k": return False
+        if not cand: return has_4k
+        if cand == "2k" and any(
+            u.get("fileId") in up_ids and not modops.version_newer(f.get("version", ""), u.get("version", ""))
+            for u in cands
+        ): return True
+        return cand != cur_res
     return [f for f in cands if not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
     import modops, modops_sources

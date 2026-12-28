@@ -489,7 +489,7 @@ def repick(entries, files, contents, tier):
         if cur is None: continue
         (res, words), name, old = parse(cur), str(cur.get("name")), str(cur.get("category")).upper() in _QT13
         mains = [f for f in files[e["modid"]] if is_main(f) and (e["modid"], f["fileId"]) not in taken and foreign(f.get("name")) <= foreign(name) and wrong_build(f) <= wrong_build(cur)]  # what every file says tells nothing
-        cur_sz = int(cur.get("sizeInBytes") or 0)
+        cur_sz = int(cur.get("sizeInBytes") or e.get("size_bytes") or 0)
         eff_r = lambda f, r: (
             3 if tier == "4K" and res in (1, 2) and r == 0
             and cur_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * cur_sz else r

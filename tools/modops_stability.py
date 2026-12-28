@@ -671,7 +671,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         for t in filter(None, (trp_ini, trp_user)):
             trp_vals = _tune_values(_tune_text(t)[0])
             seed_trp = not trp_vals
-            set_fg = (t == trp_ini) or (not fg and _QT19 in trp_vals)
+            set_fg = fg is not None and (t == trp_ini or _QT19 in trp_vals)
             updates[t].update({**({("FrameGeneration", "Enabled"): str(bool(fg)).lower()} if set_fg else {}), **trp_base,
                 **{("Settings", k): v for k, v in trp_up.items()},
                 **{k: v for k, v in trp_opt.items() if seed_trp or (k[0].casefold(), k[1].casefold()) in trp_vals},

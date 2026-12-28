@@ -358,16 +358,16 @@ def _res_val(name):
     ks = [int(m[1] or m[2]) for m in re.finditer(r"(?i)(?<![\d.])(1|2|4|8|16)\s?k\b|^\s*(1|2|4|8|16)x\s*$", name)]
     px = [int(m[1]) / 1024 for m in re.finditer(r"(?i)(?<![\d.])(512|1024|2048|4096|8192)(?![\d.])", name)]
     return max(ks + px) if (ks or px) else None
-def _narrow_tier(opts, tier):
+def _narrow_tier(opts, tier, opt=False):
     ns = [n for n in opts if not _SKIP_OPT.match(n)]
     sz = {n: r for n in ns if (r := _res_val(n)) is not None}
     if len(sz) < 2 or len(sz) != len(ns): return opts
     best = max((r for r in sz.values() if r <= tier), default=min(sz.values()))
-    return [n for n in ns if sz[n] == best]
+    return [n for n in opts if (opt and _SKIP_OPT.match(n)) or sz.get(n) == best]
 def _active_hits(opts, active_mods):
     mods = [w for m in active_mods if (w := tuple(re.findall(r"[a-z0-9]+", str(m).casefold())))]
     if not mods: return []
-    sub = lambda t, m: t == m or t[:len(m)] == m or (len(t) > 1 and any(m[i:i + len(t)] == t for i in range(len(m) - len(t) + 1)))
+    sub = lambda t, m: t == m or (len(t) > 1 and any(m[i:i + len(t)] == t for i in range(len(m) - len(t) + 1)))
     return [
         n for n in opts if not _SKIP_OPT.match(n)
         and (t := tuple(w for w in re.findall(r"[a-z0-9]+", n.casefold()) if w not in _OPT_NOISE))
@@ -377,13 +377,13 @@ def _filter_setup(names, tier, active_mods=(), *, optional_group=False):
     left = list(names)
     for bad, ok in _FOMOD_DROP: left = [n for n in left if not (bad.search(n) and not ok.search(n))] or left
     if len(left) == 1: return left
-    if len(left := _narrow_tier(left, tier)) == 1: return left
+    if len(left := _narrow_tier(left, tier, optional_group)) == 1: return left
     if any(_RT_ANY_RX.search(n) for n in left) and any(re.search(r"\bAE\b", n) for n in left):
         left = [n for n in left if _RT_KEEP_RX.search(n)] or left
     for pat in _FOMOD_PREFS:
         if 0 < len(kept := [n for n in left if pat.search(n)]) < len(left):
             if len(left := kept) == 1: return left
-    if len(left := _narrow_tier(left, tier)) == 1: return left
+    if len(left := _narrow_tier(left, tier, optional_group)) == 1: return left
     if any(_EN_OPT_RX.search(n) for n in left) and any(_LANG_NON_EN.search(n) for n in left):
         left = [n for n in left if _EN_OPT_RX.search(n)] or left
     if len(left) > 1 and active_mods and not (optional_group and any(NOTHING.match(n) for n in left)):
@@ -403,7 +403,10 @@ def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_
         return [one] if (_active_hits([one], act) or MARKED.search(one)) else []
     if isa := _by_isa(names, cpu_isa=cpu_isa): return [isa]
     left = _filter_setup(names, int((texture_tier or "4K")[:-1]), active_mods=act, optional_group=opt_grp)
-    if len(left) == 1: return left
+    if len(left) == 1:
+        if opt_grp and payload.get("group_type") == "SelectAtMostOne":
+            return left if (_active_hits(left, act) or MARKED.search(left[0])) else []
+        return left
     if len(marked := [n for n in left if MARKED.search(n)]) == 1: return marked
     state = {"mod": entry.get("name", ""), "step": payload.get("step", ""), "group": payload.get("group_name", ""),
              "setup": f"Skyrim SE 1.7.104, {texture_tier or '4K'} textures, PBR, Community Shaders, no ENB, BFCO, OAR, Pandora, CBBE 3BA and HIMBO"}

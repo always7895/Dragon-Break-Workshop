@@ -146,9 +146,13 @@ function Has-Prop($Obj, [string]$Name) {
     return ($Obj -is [hashtable] -and $Obj.ContainsKey($Name)) -or [bool]$Obj.PSObject.Properties[$Name]
 }
 function Get-Ntfs8dot3([string]$Drive) {
-    $lines = @(& $Fsutil 8dot3name query $Drive 2>$null)
-    $first = $lines | Where-Object { $_.Trim() } | Select-Object -First 1
-    if ($LASTEXITCODE -eq 0 -and $first -match '([01])\s*[\uFF08(]') { return [int]$Matches[1] }
+    $lines = @(& $Fsutil 8dot3name query $Drive 2>$null | Where-Object { $_.Trim() })
+    if ($LASTEXITCODE -eq 0 -and $lines.Count -ge 1 -and $lines[0] -match '([01])\s*[\uFF08(]') { return [int]$Matches[1] }
+    return $null
+}
+function Get-Ntfs8dot3Reg([string]$Drive) {
+    $lines = @(& $Fsutil 8dot3name query $Drive 2>$null | Where-Object { $_.Trim() })
+    if ($LASTEXITCODE -eq 0 -and $lines.Count -ge 2 -and $lines[1] -match '([0-3])\s*[\uFF08(]') { return [int]$Matches[1] }
     return $null
 }
 function Restore-Values($S, [string[]]$Which) {
@@ -163,8 +167,12 @@ function Restore-Values($S, [string[]]$Which) {
     if ($Which -contains 'ntfs_last_access' -and (Has-Prop $S 'ntfs_last_access') -and $null -ne $S.ntfs_last_access) {
         & $Fsutil behavior set disablelastaccess $S.ntfs_last_access | Out-Null
     }
-    if ($Which -contains 'ntfs_8dot3' -and (Has-Prop $S 'ntfs_8dot3') -and $null -ne $S.ntfs_8dot3 -and $S.ntfs_8dot3_drive) {
+    if ($Which -contains 'ntfs_8dot3' -and (Has-Prop $S 'ntfs_8dot3') -and $null -ne $S.ntfs_8dot3 -and
+        (Has-Prop $S 'ntfs_8dot3_drive') -and $S.ntfs_8dot3_drive) {
         & $Fsutil 8dot3name set $S.ntfs_8dot3_drive $S.ntfs_8dot3 | Out-Null
+    }
+    if ($Which -contains 'ntfs_8dot3' -and (Has-Prop $S 'ntfs_8dot3_reg') -and $null -ne $S.ntfs_8dot3_reg) {
+        & $Fsutil 8dot3name set $S.ntfs_8dot3_reg | Out-Null
     }
 }
 function Invoke-Step([string]$Name, [scriptblock]$Body) {
@@ -240,7 +248,8 @@ try {
         @{ bethesda = Get-Prior $KeyBethesda 'Installed Path' } +
         @{ ntfs_last_access = if ($Acts -ccontains 'ntfs_last_access') { Get-NtfsLastAccess } else { $null } } +
         @{ ntfs_8dot3 = if ($Acts -ccontains 'ntfs_8dot3' -and $Mo2Drive) { Get-Ntfs8dot3 $Mo2Drive } else { $null } } +
-        @{ ntfs_8dot3_drive = $Mo2Drive }
+        @{ ntfs_8dot3_reg = if ($Acts -ccontains 'ntfs_8dot3' -and $Mo2Drive) { Get-Ntfs8dot3Reg $Mo2Drive } else { $null } } +
+        @{ ntfs_8dot3_drive = if ($Acts -ccontains 'ntfs_8dot3' -and $Mo2Drive) { $Mo2Drive } else { $null } }
     foreach ($n in 'DumpFolder', 'DumpCount', 'DumpType') { $Snap.dumps[$n] = Get-Prior $KeyWerDumps $n }
     [IO.File]::WriteAllText($RollbackFile, ($Snap | ConvertTo-Json -Depth 6))
 } catch { exit (Save-Result 20 'ROLLBACK_SNAPSHOT') }
@@ -310,12 +319,19 @@ if ($Acts -ccontains 'ntfs_last_access') {
     }
 }
 if ($Acts -ccontains 'ntfs_8dot3') {
+    $SysDrive = if ($env:SystemDrive) { $env:SystemDrive.ToUpperInvariant() } else { 'C:' }
+    $NeedReg = $Snap.ntfs_8dot3_reg -eq 0 -or ($Snap.ntfs_8dot3_reg -eq 3 -and $Mo2Drive -eq $SysDrive)
     if (-not $Mo2Drive) {
         Set-Step 'ntfs_8dot3' 'NOT_APPLICABLE'
-    } elseif ($Snap.ntfs_8dot3 -eq 1) {
+    } elseif (($Snap.ntfs_8dot3_reg -eq 1 -or ($Snap.ntfs_8dot3_reg -eq 3 -and $Mo2Drive -ne $SysDrive)) -or
+              (-not $NeedReg -and $Snap.ntfs_8dot3 -eq 1)) {
         Set-Step 'ntfs_8dot3' 'ALREADY_COMPLIANT' $Mo2Drive
     } else {
         try {
+            if ($NeedReg) {
+                & $Fsutil 8dot3name set 2 | Out-Null
+                if ($LASTEXITCODE -ne 0 -or (Get-Ntfs8dot3Reg $Mo2Drive) -ne 2) { throw 'READBACK' }
+            }
             & $Fsutil 8dot3name set $Mo2Drive 1 | Out-Null
             if ($LASTEXITCODE -ne 0 -or (Get-Ntfs8dot3 $Mo2Drive) -ne 1) { throw 'READBACK' }
             Set-Step 'ntfs_8dot3' 'APPLIED' $Mo2Drive
