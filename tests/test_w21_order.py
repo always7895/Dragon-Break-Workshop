@@ -5,9 +5,9 @@ from _helpers import bsa_file, plugin_bytes
 from fixture import FakeMO2, modops, put
 from test_t32_pex_notifications import make_pex
 import modops_sort as so
-TINT, HEAD = "textures/actors/character/facegendata/facetint/skyrim.esm/", "meshes/actors/character/facegendata/facegeom/skyrim.esm/"
+TINT = "textures/actors/character/facegendata/facetint/skyrim.esm/"
+HEAD = "meshes/actors/character/facegendata/facegeom/skyrim.esm/"
 def script(text, *more, built=1):
-    """A compiled script that shows `text`; each name in `more` is one more function."""
     names = [b"Manager", b"Register", b"Debug", b"Notification", b"::nonevar", text.encode(), *(m.encode() for m in more)]
     data = make_pex(names, functions=[(1, [(25, [(1, 2), (1, 3), (1, 4), (3, 1), (2, 5)])]), *((6 + i, []) for i in range(len(more)))])
     return data[:8] + built.to_bytes(8, "big") + data[16:]
@@ -19,7 +19,8 @@ class Order(FakeMO2, unittest.TestCase):
     def mod(self, name, files):
         for rel, data in files.items(): put(self.mods / name / rel, data)
     def guard(self, names):
-        snap, out = mock.Mock(), io.StringIO()
+        snap = mock.Mock()
+        out = io.StringIO()
         with contextlib.redirect_stdout(out): order = so.guard(self.ctx, names, snapshot=snap)
         return order, snap, out.getvalue()
     def test_an_old_translated_script_is_hidden_and_a_true_one_stays(self):
@@ -47,8 +48,8 @@ class Order(FakeMO2, unittest.TestCase):
         self.mod("Menu", {"Menu.bsa": bsa_file({"scripts/m.pex": script("Ready")})})
         self.mod("Recorder", {"scripts/m.pex": script("Ready", "Record")})  # replaces it on purpose
         self.mod("Menu CHT", {"scripts/m.pex": script("就緒")})
-        self.assertEqual([], so.unsafe(self.mo2, ["Recorder", "Menu"]))
-        self.assertEqual(["Menu CHT"], [n for _, n, _ in so.unsafe(self.mo2, ["Menu CHT", "Recorder", "Menu"])])
+        self.assertEqual(([], ['Menu CHT']),
+            (so.unsafe(self.mo2, ['Recorder', 'Menu']), [n for _, n, _ in so.unsafe(self.mo2, ['Menu CHT', 'Recorder', 'Menu'])]))
     def test_the_same_code_built_again_is_no_conflict(self):
         self.mod("Shack", {"scripts/a.pex": script("Hi", built=1), "scripts/b.pex": script("Hi", built=1)})
         self.mod("Master", {"scripts/a.pex": script("Hello", built=5), "scripts/b.pex": script("Hi", "Fixed", built=5)})

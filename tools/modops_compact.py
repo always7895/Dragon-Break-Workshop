@@ -62,7 +62,8 @@ def budget_compaction_projection(ctx, entries):
     try: depends = all_dependents(ctx, entries)
     except CompactSkip: return []
     import modops
-    candidates, seen = [], set()
+    todo = []
+    seen = set()
     for row in entries:
         if not isinstance(row, dict) or not row.get("enabled", True) or not isinstance(owner := row.get("name"), str): continue
         try:
@@ -71,15 +72,22 @@ def budget_compaction_projection(ctx, entries):
         for plugin in row.get("plugins", []):
             if (key := plugin.casefold()) not in seen and key not in depends:
                 seen.add(key)
-                if preview_one(ctx, plugin, provider=owner, dependents=depends.get(key, ()))[0]: candidates.append(plugin)
-    return candidates
+                todo.append((plugin, owner, key))
+    if not todo: return []
+    ref_idx = build_reference_index(ctx, [{"plugin": p, "mod": o} for p, o, _ in todo], progress_every=0)
+    return [
+        plugin for plugin, owner, key in todo
+        if preview_one(ctx, plugin, provider=owner, dependents=depends.get(key, ()), reference_index=ref_idx)[0]
+    ]
 def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=validate_rewrite, reference_index=None):
     skip = lambda reason, **extra: {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": reason, **extra}
     path = ctx.mo2 / "mods" / provider / name
     if not allow: return skip("PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT")
     if not _esp_ok(path): return skip("NOT_REGULAR_ESP")
     rdir = path.parent / ".modops-compact"
-    orig_file, receipt, before_hash = rdir / (name + ".orig"), rdir / (name + ".json"), digest(data := path.read_bytes())
+    orig_file = rdir / (name + ".orig")
+    receipt = rdir / (name + ".json")
+    before_hash = digest(data := path.read_bytes())
     if not receipt.exists() and orig_file.is_file() and digest(orig_file.read_bytes()) == before_hash: orig_file.unlink()
     if receipt.exists() or orig_file.exists():
         if isinstance(prev := read_json_or(receipt, {}, encoding="utf-8"), dict) and orig_file.is_file():
@@ -113,7 +121,8 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
         "new_records": len(mapping), "source_sha256": before_hash, "target_sha256": rec["target_sha256"],
     }
 def compact_capacity(ctx, candidates, *, allow=False, reference_index=None):
-    compacted, skipped = [], []
+    compacted = []
+    skipped = []
     for c in candidates:
         if c.get("reason") != "NEW_FORMID_OUT_OF_RANGE": continue
         res = compact_one(ctx, c["plugin"], provider=c["mod"], dependents=c.get("dependents") or (), allow=allow, reference_index=reference_index)

@@ -20,7 +20,8 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         self.assertLess(pos["Patch"], pos["Base"])
         self.assertEqual(self.plan([self.candidate("Other", 11, plugins=[])], [base])[3]["full"], bud["full"])
         b2 = self.entry("Base", plugins=["Shared.esp"], priority=0)
-        mid, top = self.candidate("Middle", 10, patch_for=["base"]), self.candidate("Top", 11, patch_for=["BASE", "middle"])
+        mid = self.candidate("Middle", 10, patch_for=["base"])
+        top = self.candidate("Top", 11, patch_for=["BASE", "middle"])
         for batch in ([mid, top], [top, mid]):
             p2 = {r["name"]: r["priority"] for r in self.plan(batch, [b2])[0]["entries"]}
             self.assertTrue(p2["Top"] < p2["Middle"] < p2["Base"])
@@ -46,17 +47,19 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
             self.assertIn(t, str(c2.exception))
 
     def test_partial_report_and_no_writes_on_invalid_run(self):
-        catalog, batch = self.ctx.catalogue, self.base / "batch.json"
+        catalog = self.ctx.catalogue
+        batch = self.base / "batch.json"
         catalog.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}}), encoding="utf-8")
         batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]}), encoding="utf-8")
-        before, out = catalog.read_bytes(), io.StringIO()
+        before = catalog.read_bytes()
+        out = io.StringIO()
         with mock.patch.object(modops, "Context", return_value=self.ctx), contextlib.redirect_stdout(out):
             with self.assertRaises(modops.ModopsError):
                 modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=True))
         rep = out.getvalue()
-        self.assertEqual((7, 6, 0, 2), tuple(map(int, re.search(r"\bfull\s+(\d+)/(\d+),\s+light\s+(\d+)/(\d+)", rep).groups())))
-        self.assertEqual({"UnknownA.esp", "UnknownB.esp"}, {l.partition("PROVISIONAL:")[2].strip() for l in rep.splitlines() if "PROVISIONAL:" in l})
-        self.assertEqual(before, catalog.read_bytes())
+        self.assertEqual(((7, 6, 0, 2), {'UnknownA.esp', 'UnknownB.esp'}, before),
+            (tuple(map(int, re.search('\\bfull\\s+(\\d+)/(\\d+),\\s+light\\s+(\\d+)/(\\d+)', rep).groups())),
+            {l.partition('PROVISIONAL:')[2].strip() for l in rep.splitlines() if 'PROVISIONAL:' in l}, catalog.read_bytes()))
         catalog.write_text(json.dumps({"entries": []}), encoding="utf-8")
         batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), encoding="utf-8")
         b_raw = catalog.read_bytes()

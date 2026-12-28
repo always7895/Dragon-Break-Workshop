@@ -6,12 +6,12 @@ from unittest import mock
 from fixture import FakeMO2, ROOT, modops
 import modops_audit, modops_hardware as hw, modops_loggates as lg, modops_sources as src, modops_stability as st, modops_translate as tr
 BAL = "381b4222-f694-41f0-9685-ff5bb260df2e"
-GPU_KEY, MPO_KEY = hw.OS_REGISTRY["hags"][1], hw.OS_REGISTRY["mpo"][1]
+GPU_KEY = hw.OS_REGISTRY["hags"][1]
+MPO_KEY = hw.OS_REGISTRY["mpo"][1]
 
 def wave_blob(rate):  # VT_BLOB header then WAVEFORMATEX (tag, channels, rate, ...)
     return b"\x41\0\0\0\x01\0\0\0" + struct.pack("<HHIIHH", 0xFFFE, 2, rate, rate * 4, 4, 16)
 class FakeOS:
-    """fsutil / powercfg / nvidia-smi and the registry as plain state; admin=False refuses what Windows refuses."""
     def __init__(self, admin=True):
         self.admin, self.la, self.d83, self.active, self.schemes, self.calls = admin, 2, 0, BAL, {BAL, hw.HIGH_PLAN}, []
         dev = rf"{hw.MMDEV}\{{dev1}}"
@@ -21,7 +21,8 @@ class FakeOS:
     def state(self): return (self.la, self.d83, self.active, sorted(self.schemes), dict(self.reg))
     def run(self, cmd):
         self.calls.append(list(cmd))
-        out, rc = "", 0
+        out = ""
+        rc = 0
         if cmd[0] == "fsutil" and (cmd[2] == "set" or cmd[1] == "8dot3name") and not self.admin:
             return SimpleNamespace(returncode=1, stdout=b"", stderr=b"Error 5: Access is denied.")
         if cmd[:3] == ["fsutil", "behavior", "query"]: out = f"DisableLastAccess = {self.la}  (System Managed, Last Access Time Updates ENABLED)"
@@ -68,9 +69,8 @@ class OsOptimizer(unittest.TestCase):
         fake = FakeOS()
         before = fake.state()
         res = hw.apply_os_optimization(self.ctx, dry_run=True, **self.kw(fake), reg_writer=fake.write)
-        self.assertEqual(before, fake.state())
-        self.assertEqual(["ntfs_last_access", "ntfs_8dot3", "power_plan", "game_mode", "game_dvr"], [s["name"] for s in res["steps"]])
-        self.assertEqual([], list(self.tmp.glob("os-optimize-backup-*.json")))
+        self.assertEqual((before, ['ntfs_last_access', 'ntfs_8dot3', 'power_plan', 'game_mode', 'game_dvr'], []),
+            (fake.state(), [s['name'] for s in res['steps']], list(self.tmp.glob('os-optimize-backup-*.json'))))
     def test_apply_snapshots_first_is_idempotent_and_restores_exactly(self):
         fake, seen = FakeOS(), []
         before, run = fake.state(), fake.run
@@ -79,8 +79,8 @@ class OsOptimizer(unittest.TestCase):
             return run(cmd)
         res = hw.apply_os_optimization(self.ctx, dry_run=False, include_mpo=True, backup_dir=self.tmp, runner=guarded, reg_reader=fake.read, reg_writer=fake.write, cache_dirs=self.cache)
         self.assertTrue(seen and all(seen))
-        self.assertEqual({"APPLIED"}, {s["result"]["status"] for s in res["steps"]})
-        self.assertEqual((1, 1, hw.MODOPS_ULTIMATE, hw.MPO_OFF), (fake.la, fake.d83, fake.active, fake.reg[("HKLM", MPO_KEY, "OverlayTestMode")]))
+        self.assertEqual(({'APPLIED'}, (1, 1, hw.MODOPS_ULTIMATE, hw.MPO_OFF)),
+            ({s['result']['status'] for s in res['steps']}, (fake.la, fake.d83, fake.active, fake.reg['HKLM', MPO_KEY, 'OverlayTestMode'])))
         again = hw.apply_os_optimization(self.ctx, dry_run=True, include_mpo=True, **self.kw(fake), reg_writer=fake.write)
         self.assertEqual([], again["steps"])
         backup = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
@@ -150,8 +150,8 @@ class OsOptimizer(unittest.TestCase):
                                ("磁碟區狀態為：1 （已停用 8dot3 名稱建立）。\n登錄狀態為：2 （每個磁碟區設定 - 預設值）。", 0, (1, "OPTIMAL")),
                                ("Volume state unknown\nThe registry state is: 1 (x)", 0, (None, "UNKNOWN")), ("Error:  Access is denied.", 5, (None, "UNKNOWN"))):
             row = hw.audit_os_optimization(self.ctx, runner=run_with(text, rc), reg_reader=FakeOS().read, cache_dirs=self.cache)["checks"]["ntfs_8dot3"]
-            self.assertEqual(want, (row["current"], row["status"]))
-            self.assertEqual(rc != 0 and row["status"] == "UNKNOWN", row.get("detail", "").startswith("NEEDS_ELEVATION"))
+            self.assertEqual((want, rc != 0 and row['status'] == 'UNKNOWN'),
+                ((row['current'], row['status']), row.get('detail', '').startswith('NEEDS_ELEVATION')))
     def test_unreadable_or_non_dword_registry_is_unknown_and_never_planned(self):
         fake = FakeOS()
         def read(hive, key, name):
@@ -175,8 +175,7 @@ class OsOptimizer(unittest.TestCase):
     def test_audio_over_48k_and_mpo_preview_in_summary(self):
         audit = hw.audit_os_optimization(self.ctx, **self.kw(FakeOS()), include_mpo=True)
         lines = modops._optimize_lines({"os": audit, "game": {"status": "OPTIMAL", "pending": []}})
-        self.assertIn("[optimize] change audio: 96000 Hz -> <= 48000 Hz", lines)
-        self.assertIn(f"[optimize] change mpo: None -> {hw.MPO_OFF}", lines)
+        self.assertTrue(('[optimize] change audio: 96000 Hz -> <= 48000 Hz' in lines) and (f'[optimize] change mpo: None -> {hw.MPO_OFF}' in lines))
         self.assertEqual("ADVISORY", hw.audit_os_optimization(self.ctx, **self.kw(FakeOS()))["checks"]["mpo"]["status"])
 class InGameTune(FakeMO2, unittest.TestCase):
     HW = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"}
@@ -208,16 +207,14 @@ class InGameTune(FakeMO2, unittest.TestCase):
         self.cs.write_text(json.dumps(doc), encoding="utf-8")  # a full CS 1.x file: no Version, every owned key present
         got = {(c["section"], c["key"]) for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, preset=self.preset)["changes"] if c["file"] == str(self.cs)}
         cs2 = {(s, k) for s, keys in self.preset["cs2"].items() for k in keys} - set(have)
-        self.assertTrue(cs2 and got and got <= set(have))
-        self.assertIn(("Screen Space GI", "ResolutionMode"), got)
+        self.assertTrue((cs2 and got and (got <= set(have))) and (('Screen Space GI', 'ResolutionMode') in got))
     def test_old_c1_winner_gains_cs2_and_audit_reports_without_writing(self):
         winner = {k: v for k, v in self.preset.items() if k != "cs2"}
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "low", "preset": winner}}), encoding="utf-8")
         self.assertEqual(self.preset["cs2"], st.c1_winner_preset(self.ctx)["cs2"])
         before = self.cs.read_bytes()
         with mock.patch.object(st, "_tune_hardware", return_value=self.HW): audit = st.optimize_game_audit(self.ctx)
-        self.assertEqual(before, self.cs.read_bytes())
-        self.assertEqual(("CHANGE", False), (audit["status"], audit["scrambled_bugs"]["valid_json"]))
+        self.assertEqual((before, ('CHANGE', False)), (self.cs.read_bytes(), (audit['status'], audit['scrambled_bugs']['valid_json'])))
         self.assertIn(("Cloud Shadows", "Opacity", 0.5), {(p["section"], p["key"], p["new"]) for p in audit["pending"]})
 DESC = ("# header comment\r\n\r\n0xF~Skyrim.esm|A septim, the standard currency of the Empire.|99\r\n"
         "0x12~Update.esm|<font color='#FFD700'>Rare</font> coin worth 5 gold.\r\n"
@@ -228,9 +225,9 @@ DICT = {"A septim, the standard currency of the Empire.": "一枚賽普金幣，
 class DescIni(unittest.TestCase):
     def test_parse_keeps_prefix_priority_comments_and_eol(self):
         rows = [r for r in tr.parse_desc_ini(DESC) if "text" in r]
-        self.assertEqual(("0xF~Skyrim.esm", "99", "\r\n"), (rows[0]["key"], rows[0]["priority"], rows[0]["eol"]))
-        self.assertEqual(("MQ105Horn", None, "-1"), (rows[2]["key"], rows[2]["priority"], rows[3]["priority"]))
-        self.assertEqual(DESC, "".join(r["raw"] for r in tr.parse_desc_ini(DESC)))
+        self.assertEqual((('0xF~Skyrim.esm', '99', '\r\n'), ('MQ105Horn', None, '-1'), DESC),
+            ((rows[0]['key'], rows[0]['priority'], rows[0]['eol']), (rows[2]['key'], rows[2]['priority'], rows[3]['priority']),
+            ''.join((r['raw'] for r in tr.parse_desc_ini(DESC)))))
     def test_translate_uses_dictionary_and_guards_tags(self):
         out, changed = tr.translate_desc_ini(DESC, DICT)
         lines = out.split("\r\n")
@@ -247,8 +244,9 @@ class DescIni(unittest.TestCase):
         out, changed = tr.translate_desc_ini(text, bad)
         self.assertEqual(({}, text), (changed, out))  # a | in the text would add a field, so even a row with its own |5 keeps English
         odd = "0x1~A.esp|<font>Gem.|1 \n0x2~A.esp|Gem.|<font>|1\n"  # live ScrollDescriptions2_DESC.ini rows 91 and 123
-        self.assertEqual([("<font>Gem.", "1", "|1 "), ("Gem.", None, "|<font>|1")], [(r["text"], r["priority"], r["tail"]) for r in tr.parse_desc_ini(odd) if "text" in r])
-        self.assertEqual("0x1~A.esp|<font>寶石。|1 \n0x2~A.esp|寶石。|<font>|1\n", tr.translate_desc_ini(odd, {"<font>Gem.": "<font>寶石。", "Gem.": "寶石。"})[0])
+        self.assertEqual(([('<font>Gem.', '1', '|1 '), ('Gem.', None, '|<font>|1')], '0x1~A.esp|<font>寶石。|1 \n0x2~A.esp|寶石。|<font>|1\n'),
+            ([(r['text'], r['priority'], r['tail']) for r in tr.parse_desc_ini(odd) if 'text' in r],
+            tr.translate_desc_ini(odd, {'<font>Gem.': '<font>寶石。', 'Gem.': '寶石。'})[0]))
     def test_report_and_providers_take_root_files_only(self):
         mo2 = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
         (sub := (mod := mo2 / "mods" / "M") / "sub").mkdir(parents=True)
@@ -307,15 +305,14 @@ class CrashDiagnosis(unittest.TestCase):
         self.assertEqual(["SKSE_PLUGIN_DLL", "SKELETON_PHYSICS"], [h["code"] for h in dll["hints"]])  # nvwgf2umx in MODULES is no evidence
         self.assertEqual(["hdtsmp64.dll+12A40", "somemod.dll+400"], dll["top_frames"])
         nif = self.diag("crash-2.log", CRASH_NIF)
-        self.assertEqual(("game", ["meshes\\armor\\broken\\cuirass.nif"], ["BrokenArmor.esp"]), (nif["faulting"], nif["assets"], nif["plugins"]))
-        self.assertEqual(["MESH_NIF", "PLUGIN_RECORD"], [h["code"] for h in nif["hints"]])
+        self.assertEqual((('game', ['meshes\\armor\\broken\\cuirass.nif'], ['BrokenArmor.esp']), ['MESH_NIF', 'PLUGIN_RECORD']),
+            ((nif['faulting'], nif['assets'], nif['plugins']), [h['code'] for h in nif['hints']]))
         master = self.diag("crash-3.log", CRASH_MASTER)
         self.assertEqual(["MISSING_MASTER", "PLUGIN_RECORD"], [h["code"] for h in master["hints"]])
         __import__("os").utime(master["log"], (2e9, 2e9))
         self.assertEqual(master["log"], lg.diagnose_crash_log(self.dir)["log"])  # a folder yields its newest crash log
     def test_absent_log(self):
-        self.assertEqual("ABSENT", lg.diagnose_crash_log(self.dir)["status"])
-        self.assertEqual("ABSENT", lg.diagnose_crash_log(None)["status"])
+        self.assertEqual(('ABSENT', 'ABSENT'), (lg.diagnose_crash_log(self.dir)['status'], lg.diagnose_crash_log(None)['status']))
     def test_apostrophes_non_utf8_and_non_files(self):
         text = CRASH_NIF.replace('"meshes\\armor\\broken\\cuirass.nif"', '"meshes\\lydia\'s\\body.nif"').replace('("BrokenArmor.esp")', '("Lydia\'s Armor.esp")')
         (log := self.dir / "crash-1.log").write_bytes(text.encode("utf-8") + b"\tRSP+90: (TESNPC*) \"Caf\xe9\" [0x00000014] (\"Skyrim.esm\")\n")
@@ -339,12 +336,14 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         w("bos", "[1] [E] \tfail : [0x2D847~Skyrim.esm|0x800~Off.esp] (SWAP formID not found)", "[1] [E] \tfail : [0x1~Skyrim.esm|SomeEditorId] (SWAP formID not found)")
         w("skypatcher", "[1][info] Gone.esp not found or is not a valid plugin file, skipping config file .\\Data\\SKSE\\Gone.esp.ini.", "[1][error] Failed to dispatch message to MergeMapper")
         out = lg.triage_rule_logs(self.mo2, self.ctx.profile_dir, self.skse)
-        self.assertEqual((3, 2, 2), tuple(out[k] for k in ("missing_plugin", "active_plugin_error", "unattributed")))
-        self.assertEqual(("LOG_MISSING", 1), (out["logs"]["spid"]["status"], out["logs"]["bos"]["missing_plugin"]))
+        self.assertEqual(((3, 2, 2), ('LOG_MISSING', 1)),
+            (tuple((out[k] for k in ('missing_plugin', 'active_plugin_error', 'unattributed'))),
+            (out['logs']['spid']['status'], out['logs']['bos']['missing_plugin'])))
         self.profile_files(plugins="")
         self.assertEqual((0, 0, 7), tuple(lg.triage_rule_logs(self.mo2, self.ctx.profile_dir, self.skse)[k] for k in ("missing_plugin", "active_plugin_error", "unattributed")))
     def test_jbo_warning_is_benign_only_with_all_paths_in_every_hkx(self):
-        warn, char = "WARN : FNIS Parser > Scan FNIS Animations > JBO in defaultmale > FAILED\n", self.base / "out" / "meshes" / "actors" / "character"
+        warn = "WARN : FNIS Parser > Scan FNIS Animations > JBO in defaultmale > FAILED\n"
+        char = self.base / "out" / "meshes" / "actors" / "character"
         self.assertEqual(11, len(lg._JBO_ANIMS))
         for rel in lg._JBO_HKX:
             self.assertFalse(lg.jbo_verified(self.base / "out"))
@@ -359,7 +358,9 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         rows = lg.bodyslide_uncovered_rows(self.mo2, ["HDT Necklaces", "Stringy Body", "Unbuilt Amulet"])
         self.assertEqual(["INFO", "WARN", "WARN"], [r["status"] for r in rows])
     def test_hardware_report_reads_auto_hdr_for_the_game_exe(self):
-        exe, seen, hdr = self.game / "SkyrimSE.exe", [], {"hdr_active": True}
+        exe = self.game / "SkyrimSE.exe"
+        seen = []
+        hdr = {"hdr_active": True}
         values = {"directxuserglobalsettings": "AutoHDREnable=1;", str(exe).casefold(): "AutoHDREnable=0;"}
         read = lambda e: seen.append(e) or hw.read_autohdr(e, values=values)
         for cs, want in ((False, "HDR_PASSTHROUGH"), (True, "CS_HDR")):

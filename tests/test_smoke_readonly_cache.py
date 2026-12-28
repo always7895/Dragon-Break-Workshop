@@ -22,11 +22,15 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
 
     def test_precedence_overlap_refusals_and_direct_github_cache_hits(self):
         self.assertIsNone(self.ctx.download_cache)
-        row, path = self.entry("Default", kind="direct", archive="default.zip", url="https://example.test/default.zip"), self.archive(self.ctx.downloads / "default.zip")
+        row = self.entry("Default", kind="direct", archive="default.zip", url="https://example.test/default.zip")
+        path = self.archive(self.ctx.downloads / "default.zip")
         row["sha256"] = modops.sha256(path)
         with mock.patch.object(modops.urllib.request, "urlopen", side_effect=AssertionError("no network")):
             self.assertEqual(path, modops.acquire(self.ctx, [row], wait_seconds=0)["Default"])
-        cfg_c, env_c, cli_c, settings = self.base / "configured-cache", self.base / "env-cache", self.base / "cli-cache", self.base / "read-only-settings.json"
+        cfg_c = self.base / "configured-cache"
+        env_c = self.base / "env-cache"
+        cli_c = self.base / "cli-cache"
+        settings = self.base / "read-only-settings.json"
         modops.write_json(settings, {"download_cache_dir": str(cfg_c)})
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings), "MODOPS_DOWNLOAD_CACHE": ""}):
             self.assertEqual(cfg_c, modops.Context(self.args).download_cache)
@@ -58,8 +62,10 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(parents=True)
         modops.prune(self.ctx, [drow], archives=True)
         self.assertEqual((before, False), (self.snapshot(cache, include_index=False), (cache / ".modops-nexus-cache.json").exists()))  # seconds old: maybe still written
-        valid, bad = self.archive(self.ctx.downloads / "local.zip", b"valid"), self.archive(cache / "local.zip", b"wrong")
-        bad_b, frow = bad.read_bytes(), self.entry("Direct fallback", kind="https", archive="local.zip", url="https://example.test/local.zip", sha256=modops.sha256(valid))
+        valid = self.archive(self.ctx.downloads / "local.zip", b"valid")
+        bad = self.archive(cache / "local.zip", b"wrong")
+        bad_b = bad.read_bytes()
+        frow = self.entry("Direct fallback", kind="https", archive="local.zip", url="https://example.test/local.zip", sha256=modops.sha256(valid))
         with mock.patch.object(modops.urllib.request, "urlopen", side_effect=AssertionError("no network")):
             self.assertEqual(valid, modops.acquire(self.ctx, [frow])["Direct fallback"])
             bad.unlink()
@@ -83,7 +89,8 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((path, [path], digest, False), (found[row["name"]], installed, self.ctx.verified_nexus_md5[row["name"]], path.exists()))
         self.assertTrue((self.ctx.downloads / ".modops-nexus-cache.json").is_file() and (self.ctx.downloads / "modops-nexus-click.html").is_file()
                         and not (cache / "modops-nexus-click.html").exists() and not (self.ctx.downloads / path.name).exists())
-        bad, good = self.archive(cache / "m2.zip", b"unmatched"), self.archive(self.ctx.downloads / "m2.zip", b"matching")
+        bad = self.archive(cache / "m2.zip", b"unmatched")
+        good = self.archive(self.ctx.downloads / "m2.zip", b"matching")
         b2, r2, d2 = self.snapshot(cache), self.entry("Nexus fallback", kind="nexus", modid=201, fileid=301, archive=good.name), modops.md5(good)
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda vs: {d: ([{"modId": 201, "fileId": 301}] if d == d2 else []) for d in vs}):
             f2 = modops.resolve_nexus(self.ctx, [r2], wait_seconds=0)
@@ -103,7 +110,9 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
 
 class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
     def test_profile_settings_init_go_marker_ordering_and_fomod_dest(self):
-        settings, exp, prior = self.ctx.profile_dir / "settings.ini", b"[General]\nLocalSettings=true\nLocalSaves=true\n", b"[General]\r\nLocalSettings=false\r\nLocalSaves=false\r\n"
+        settings = self.ctx.profile_dir / "settings.ini"
+        exp = b"[General]\nLocalSettings=true\nLocalSaves=true\n"
+        prior = b"[General]\r\nLocalSettings=false\r\nLocalSaves=false\r\n"
         self.assertFalse(self.ctx.profile_dir.exists())
         for _ in range(2):
             modops.write_profile(self.ctx, [])
@@ -117,7 +126,9 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(exp, settings.read_bytes())
         shutil.rmtree(self.ctx.profile_dir)
         self.catalog([])
-        events, real_audit, real_prof = [], modops_requirements.audit, modops.write_profile
+        events = []
+        real_audit = modops_requirements.audit
+        real_prof = modops.write_profile
         class StopAfterProfile(Exception):
             pass
         def audit_ord(ctx, **kw):
@@ -144,7 +155,8 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
             with self.assertRaises(StopAfterProfile):
                 modops.run_go(self.args)
         self.assertEqual((["requirements", "profile"], exp), (events, settings.read_bytes()))
-        root, target = self.base / "source", self.base / "installed"
+        root = self.base / "source"
+        target = self.base / "installed"
         for rel, data in (("nested/keep.txt", b"keep"), ("other/flatten.txt", b"flat"), ("third/dir.txt", b"directory")):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)

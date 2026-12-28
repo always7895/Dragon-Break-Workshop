@@ -12,7 +12,8 @@ class Options(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = put(Path(tmp) / "s", "[Options]\nSimpleRecords=1\n\n[SSE LOD Options]\nTerrainGammaLOD4=9\n\n[Init]\nFirstStart=1\n")
             for _ in range(2): ag.write_terrain_options(path)
-            text, row = path.read_text(encoding="utf-8"), load_tool_registry()["xlodgen"]
+            text = path.read_text(encoding="utf-8")
+            row = load_tool_registry()["xlodgen"]
             with self.assertRaisesRegex(pins.ToolPinError, "not a pinned build"): pins.require("xlodgen", put(Path(tmp) / row["exe"], b"other build"))
         self.assertTrue(text.count("[SSE LOD Options]") == 1 and all(s in text for s in ("SimpleRecords=1", "FirstStart=1", "First64Start = 0")))
         rows = dict(re.findall(r"(?m)^(\w+) ?= ?(.*)$", text.split("[SSE LOD Options]")[1].split("\n[")[0]))
@@ -47,7 +48,8 @@ class Window(unittest.TestCase):
             tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
             with tempfile.TemporaryDirectory() as tmp, contextlib.nullcontext() if ok else self.assertRaises(gr.AutogenError): self.assertEqual("SUCCESS", gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e")["status"])
     def test_a_finished_tool_that_stays_open_is_closed_and_never_costs_the_whole_timeout(self):
-        exe, done = Path("X:/Tools/xLODGenx64.exe").resolve(), "[00:27] LOD generation done."
+        exe = Path("X:/Tools/xLODGenx64.exe").resolve()
+        done = "[00:27] LOD generation done."
         for text, code, image, closed in ((done, "ascii", exe, 1), (done, "utf-16-le", exe, 1), ("[00:20] Building terrain LOD textures", "ascii", exe, 0), (None, "ascii", exe, 0), (done, "ascii", Path("C:/other.exe"), 0)):
             sent, raw = [], (text or "").encode(code) + b"\0\0"
             class User:
@@ -118,11 +120,11 @@ class Tiles(unittest.TestCase):
                 with mock.patch.object(gr, "tile_colours", colours), contextlib.nullcontext() if ok else self.assertRaisesRegex(gr.AutogenError, "TERRAIN_FLAT"): gr.check_terrain(tmp, list(worlds), "t")
 class Chain(FakeLod, unittest.TestCase):
     def lod(self, **kw):
-        hooks, spec = self.hooks_for_success(**kw), {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}
+        hooks = self.hooks_for_success(**kw)
+        spec = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}
         res = ag.autogen_lod(self.ctx, spec, hooks, snapshot=lambda *a, **k: self.base / "snap", restore=self.restores.append)
         return res["status"], [n.split(".")[0] for n in hooks.started], res
     def test_no_generator_sees_what_is_made_after_it(self):
-        """2026-12-24: TexGen stopped at a record of the last Chinese fill that lies over another kind of record in the renewed mod; EasyNPC and PGPatcher would copy such old records."""
         later, made = ("ModOps - Conflict Patch", "ModOps - CHT Fill", "ModOps - Face Forward"), ("PGPatcher Output", "TexGen Output")
         self.tools_installed()
         for name in (*later, *made): self.add_mod(name, files=[f"{name} - X.esp"])
@@ -142,14 +144,14 @@ class Chain(FakeLod, unittest.TestCase):
         self.assertEqual(("CURRENT", ["TexGen", "xLODGenx64", "DynDOLOD"]), self.lod()[:2])
         self.assertTrue((old / "out.bin").is_file() and "E113" not in (self.profile / "plugins.txt").read_text())
         self.assertEqual(("CURRENT", []), self.lod()[:2])
-        put(self.mo2 / "mods/Ground/textures/pbr/landscape/dirt01.dds", b"1")  # TexGen reads no PBR ground
+        put(self.mo2 / "mods/Ground/textures/pbr/landscape/dirt01.dds", b"1")  # TexGen + xLODGen both track PBR landscape
         before = (old / ".modops-autogen.json").read_bytes()
-        for started in (["xLODGenx64"], []):  # these inputs failed once: not tried again until they change
+        for started in (["TexGen", "xLODGenx64"], []):  # these inputs failed once: not tried again until they change
             status, ran, res = self.lod(fail_exe="xLODGenx64.exe") if started else self.lod()
             self.assertEqual(("CURRENT", started, before), (status, ran, (old / ".modops-autogen.json").read_bytes()))
             self.assertIn("遠處地形 LOD 維持原狀", res["reason"])
         put(self.mo2 / "mods/Ground/textures/pbr/landscape/dirt02.dds", b"1")
-        self.assertEqual(("CURRENT", ["xLODGenx64"]), self.lod()[:2])
+        self.assertEqual(("CURRENT", ["TexGen", "xLODGenx64"]), self.lod()[:2])
     def test_grass_lod_follows_the_cache_and_its_failure_costs_only_the_grass(self):
         self.tools_installed(), self.profile_files(modlist="+Lux\n+Grass Cache\n")
         control = put(self.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini", "[GrassConfig]\nDynDOLOD-Grass-Mode = 0\n")
@@ -159,8 +161,8 @@ class Chain(FakeLod, unittest.TestCase):
         with mock.patch("modops_hardware.pc_facts", return_value={"gpu": {"vram_bytes": 32 << 30}, "ram_gib": 189}), mock.patch("modops_stability._tune_snapshot"):
             cells(1)
             last = put(ini.parent / "Presets/DynDOLOD_SSE_Default.ini", "[DynDOLOD]\nTamriel=1\n")  # a tick on a world it remembers as ticked would take it away
-            self.assertEqual((["TexGen", "xLODGenx64", "DynDOLOD"], True, True), (self.lod()[1], "DynDOLOD-Grass-Mode = 2" in control.read_text(), "Wizard = 0" in ini.read_text()))
-            self.assertEqual(([], False), (self.lod()[1], last.exists()))
+            self.assertEqual(((['TexGen', 'xLODGenx64', 'DynDOLOD'], True, True), ([], False)),
+                ((self.lod()[1], 'DynDOLOD-Grass-Mode = 2' in control.read_text(), 'Wizard = 0' in ini.read_text()), (self.lod()[1], last.exists())))
             cells(2)
             self.assertEqual(["DynDOLOD"], self.lod()[1])
             cells(3)

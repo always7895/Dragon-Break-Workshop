@@ -54,7 +54,8 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(({"1000": 1}, {"1000": 1}), (counts(v3), sizes_json(v3)["tiers"]))
 
     def test_grow_tiers_batch_and_topological_order(self):
-        policy, existing = size_policy({"scale": {}}), [self.entry(f"E{i:04d}") for i in range(1057)]
+        policy = size_policy({"scale": {}})
+        existing = [self.entry(f"E{i:04d}") for i in range(1057)]
         self.assertEqual((1500, 1500, 2000, 4500, 5000), (assign_tier(existing, [], {"name": "First"}, {}, policy),
                          assign_tier(existing, [self.entry(f"N{i}", tier=1500) for i in range(442)], {"name": "Continue"}, {}, policy),
                          assign_tier(existing, [self.entry(f"N{i}", tier=1500) for i in range(443)], {"name": "NextUnit"}, {}, policy),
@@ -81,7 +82,8 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def test_budgets_and_compact_projection(self):
         large = self.entry("Large", tier=1500, plugins=[f"Full{i}.esp" for i in range(240)], light=False, priority=1)
         data = self.catalogue([self.entry("Small", plugins=[], priority=0), large])
-        t1, t2 = tier_budget_table(data, ctx=None, max_size=1000), tier_budget_table(data, ctx=None, max_size=2000)
+        t1 = tier_budget_table(data, ctx=None, max_size=1000)
+        t2 = tier_budget_table(data, ctx=None, max_size=2000)
         self.assertEqual(([1000], False, [1000, 1500, 2000], t2[1]["full"]), ([r["size"] for r in t1], t1[0]["over"], [r["size"] for r in t2], t2[2]["full"]))
         self.ctx.command, self.ctx.size = "go", 1000
         self.assertIsInstance(modops.enforce_install_budget(self.ctx, modops.read_catalogue(self.ctx)), dict)

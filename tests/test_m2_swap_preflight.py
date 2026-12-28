@@ -23,11 +23,8 @@ def log(fault="SkyrimSE.exe+012B3A9", extra="", plugin="Skyrim.esm"):
 class CrashTriageTests(unittest.TestCase):
     def test_parse_fields(self):
         p = lg.parse_crashlogger_log(log(extra="\t[ 5] 0x7FFA00000000 BadMod.dll+00ABCDE", plugin="BadMod.esp"))
-        self.assertEqual((p["exception"], p["module"], p["rva"]), ("EXCEPTION_ACCESS_VIOLATION", "SkyrimSE.exe", 0x12B3A9))
-        self.assertEqual(p["frames"][-1], ("BadMod.dll", 0xABCDE))
-        self.assertEqual(len(p["frames"]), 6)
-        self.assertEqual((p["formids"], p["files"]), (["0A013BBF"], ["BadMod.esp"]))
-        self.assertEqual(len(p["assets"]), 1)
+        self.assertEqual(((p['exception'], p['module'], p['rva']), (p['frames'][-1], len(p['frames']), (p['formids'], p['files'])), len(p['assets'])),
+            (('EXCEPTION_ACCESS_VIOLATION', 'SkyrimSE.exe', 1225641), (('BadMod.dll', 703710), 6, (['0A013BBF'], ['BadMod.esp'])), 1))
         self.assertFalse(p["device_removed"])
     def test_parse_from_path(self):
         d = Path(tempfile.mkdtemp(prefix="dbw-m2w2-"))
@@ -73,13 +70,13 @@ class NetGatewayTests(unittest.TestCase):
             fn(*a, **kw)
         self.assertEqual(code, cm.exception.code)
     def test_check_url_allowlist(self):
-        self.assertEqual("github.com", net.check_url("https://github.com/a/b", HOSTS).hostname)
-        self.assertEqual(443, net.check_url("https://GitHub.com:443/x", HOSTS).port)
+        self.assertEqual(('github.com', 443),
+            (net.check_url('https://github.com/a/b', HOSTS).hostname, net.check_url('https://GitHub.com:443/x', HOSTS).port))
         for url, code in (("https://user:pw@github.com/x", "USERINFO_REFUSED"), ("https://github.com@evil.example/x", "USERINFO_REFUSED"), ("http://github.com/x", "HTTPS_REQUIRED"), ("ftp://github.com/x", "HTTPS_REQUIRED"), ("https://140.82.112.3/x", "RAW_IP_REFUSED"), ("https://[::1]/x", "RAW_IP_REFUSED"), ("https://evil.github.com/x", "HOST_NOT_ALLOWED"), ("https://github.com./x", "HOST_NOT_ALLOWED"), ("https://github.com.evil.example/x", "HOST_NOT_ALLOWED"), ("https://github.com:8443/x", "PORT_REFUSED"), ("https://github.com:99999/x", "URL_MALFORMED"), ("https://[::1/x", "URL_MALFORMED")):
             self.refused(code, net.check_url, url, HOSTS)
     def test_loopback_only(self):
-        self.assertEqual(8188, net.check_url("http://127.0.0.1:8188/q", (), loopback=True).port)
-        self.assertEqual("::1", net.check_url("http://[::1]:5000/", (), loopback=True).hostname)
+        self.assertEqual((8188, '::1'),
+            (net.check_url('http://127.0.0.1:8188/q', (), loopback=True).port, net.check_url('http://[::1]:5000/', (), loopback=True).hostname))
         for url in ("http://localhost:8188/q", "https://127.0.0.1:8188/q", "http://127.0.0.1/q", "http://10.0.0.1:80/", "http://u@127.0.0.1:1/"):
             with self.assertRaises(net.NetRefused, msg=url):
                 net.check_url(url, (), loopback=True)

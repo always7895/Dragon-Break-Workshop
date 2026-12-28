@@ -106,7 +106,7 @@ def _hash_algs(path, algs):
         except OSError: st2 = None
         if st2 is not None and (st2.st_size, st2.st_mtime_ns, st2.st_ino) == base[1:]:
             with _HASH_LOCK:
-                if len(_HASH_MEMO) >= 262144: _HASH_MEMO.clear()
+                if len(_HASH_MEMO) >= 524288: _HASH_MEMO.clear()
                 for k, d in zip(keys, digs): _HASH_MEMO[k] = d
                 _HASH_DIRTY = True
     return digs
@@ -117,7 +117,8 @@ def hash_files_many(paths, algorithm = "sha256", *, exists_only = False, fn=None
     return pmap(one, paths)
 def folder_digest(folder, hash_suffixes=None):
     if not Path(folder).is_dir(): return sha256_bytes(b"[]")
-    rows, to_hash = [], []
+    rows = []
+    to_hash = []
     for rel, e in scan_tree(folder, lower=False):
         if e.name == "meta.ini" or e.name.startswith(".modops-"): continue
         if hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes:
@@ -151,10 +152,14 @@ def file_mtime(path):
 @functools.lru_cache(1)
 def _qa_tables(): return read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")
 def qa_table(section): return copy.deepcopy(_qa_tables()[section])
+def _deep_tuple(v): return tuple(_deep_tuple(x) for x in v) if isinstance(v, list) else v
 def load_consts(ns, section):
     t = qa_table(section) if isinstance(section, str) else copy.deepcopy(section)
     ns.update(t.get("consts") or ())
-    for k, fn in (("tuples", tuple), ("frozensets", frozenset), ("sets", set)): ns.update({n: fn(v) for n, v in (t.get(k) or {}).items()})
+    for k, fn in (("tuples", tuple), ("ntuples", _deep_tuple), ("frozensets", frozenset), ("sets", set)):
+        ns.update({n: fn(v) for n, v in (t.get(k) or {}).items()})
+    for k, fn in (("btuples", tuple), ("bfrozensets", frozenset), ("bsets", set)):
+        ns.update({n: fn(s.encode("latin-1") for s in v) for n, v in (t.get(k) or {}).items()})
     ns.update({n: re.compile(v) for n, v in (t.get("rx") or {}).items()})
     ns.update({n: re.compile(v.encode("latin-1")) for n, v in (t.get("brx") or {}).items()})
     return t
@@ -236,8 +241,10 @@ def enable_plugin_lines(profile_dir, names, drop=()):
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = Path(profile_dir) / fn
         rows = [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone]
-        on, keep = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {}
-        live, new = on | want.keys(), [n for k, n in want.items() if k not in on]
+        on = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}
+        keep = {}
+        live = on | want.keys()
+        new = [n for k, n in want.items() if k not in on]
         for i, ln in enumerate([pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]):
             keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)
         write_profile_text(path, "\n".join(keep.values()) + "\n")
@@ -257,8 +264,10 @@ def _wapi(dll, name, restype, *argtypes):
     return fn
 wapi, checked_win32 = _wapi, _checked_win32
 def _lease_process_info(pid):
-    k, a = _dll("kernel32"), _dll("advapi32")
-    open_proc, close_h = _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW), _wapi(k, "CloseHandle", _BL, _HD)
+    k = _dll("kernel32")
+    a = _dll("advapi32")
+    open_proc = _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW)
+    close_h = _wapi(k, "CloseHandle", _BL, _HD)
     wait_s = _wapi(k, "WaitForSingleObject", _DW, _HD, _DW)
     get_times = _wapi(k, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)
     pid_sid = _wapi(k, "ProcessIdToSessionId", _BL, _DW, _PDW)
@@ -289,7 +298,8 @@ def _lease_process_info(pid):
         finally: close_h(token)
     finally: close_h(handle)
 def _lease_listener_pid(port):
-    table, n = _wapi("iphlpapi", "GetExtendedTcpTable", _DW, _VP, _PDW, _BL, wintypes.ULONG, _DW, wintypes.ULONG), _DW()
+    table = _wapi("iphlpapi", "GetExtendedTcpTable", _DW, _VP, _PDW, _BL, wintypes.ULONG, _DW, wintypes.ULONG)
+    n = _DW()
     if table(None, _BY(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
     for _ in range(3):
         raw = ctypes.create_string_buffer(n.value)
@@ -339,10 +349,12 @@ def _validate_lease_state(state, now):
     return state
 def _desktop_fence_path(session_id):
     k = _dll("kernel32")
-    get_p, close_h = _wapi(k, "GetCurrentProcess", _HD), _wapi(k, "CloseHandle", _BL, _HD)
+    get_p = _wapi(k, "GetCurrentProcess", _HD)
+    close_h = _wapi(k, "CloseHandle", _BL, _HD)
     open_tok = _wapi("advapi32", "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
     folder_fn = _wapi("shell32", "SHGetFolderPathW", wintypes.LONG, wintypes.HWND, ctypes.c_int, _HD, _DW, wintypes.LPWSTR)
-    folder, token = ctypes.create_unicode_buffer(260), _HD()
+    folder = ctypes.create_unicode_buffer(260)
+    token = _HD()
     _checked_win32(open_tok(get_p(), 0x000C, _BY(token)))
     try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
@@ -350,11 +362,14 @@ def _desktop_fence_path(session_id):
 def _lease_desktop_names():
     u = _dll("user32")
     tid = _wapi("kernel32", "GetCurrentThreadId", _DW)
-    station, t_desk = _wapi(u, "GetProcessWindowStation", _HD), _wapi(u, "GetThreadDesktop", _HD, _DW)
-    open_in, close_d = _wapi(u, "OpenInputDesktop", _HD, _DW, _BL, _DW), _wapi(u, "CloseDesktop", _BL, _HD)
+    station = _wapi(u, "GetProcessWindowStation", _HD)
+    t_desk = _wapi(u, "GetThreadDesktop", _HD, _DW)
+    open_in = _wapi(u, "OpenInputDesktop", _HD, _DW, _BL, _DW)
+    close_d = _wapi(u, "CloseDesktop", _BL, _HD)
     query = _wapi(u, "GetUserObjectInformationW", _BL, _HD, ctypes.c_int, _VP, _DW, _PDW)
     def name(handle):
-        buf, needed = ctypes.create_unicode_buffer(128), _DW()
+        buf = ctypes.create_unicode_buffer(128)
+        needed = _DW()
         _checked_win32(query(_checked_win32(handle), 2, buf, ctypes.sizeof(buf), _BY(needed)))
         return buf.value
     active = _checked_win32(open_in(0, False, 0x0001))
@@ -364,7 +379,8 @@ def _lease_session_active(session_id):
     w = _dll("wtsapi32")
     query = _wapi(w, "WTSQuerySessionInformationW", _BL, _HD, _DW, ctypes.c_int, _PT(_VP), _PDW)
     free = _wapi(w, "WTSFreeMemory", None, _VP)
-    data, count = _VP(), _DW()
+    data = _VP()
+    count = _DW()
     _checked_win32(query(None, session_id, 8, _BY(data), _BY(count)))
     try:
         _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
@@ -419,7 +435,8 @@ def backup_directory_identity(backup):
         raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
 def backup_completion_identity(backup):
-    before, digest = backup_directory_identity(backup), hash_file(_no_reparse_file(backup / "manifest.json"))
+    before = backup_directory_identity(backup)
+    digest = hash_file(_no_reparse_file(backup / "manifest.json"))
     if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
 def pre_prune_barrier_script():
@@ -438,7 +455,9 @@ def run_pre_prune_barrier(ctx, *, script_bytes, keep_mod_names, keep_archive_nam
             os.fsync(out.fileno())
     with tempfile.TemporaryDirectory(prefix="dbw-prune-barrier-") as tmp:
         tmp_dir = Path(tmp)
-        staged_script, req_path, rec_path = tmp_dir / "barrier.py", tmp_dir / "request.json", tmp_dir / "receipt.json"
+        staged_script = tmp_dir / "barrier.py"
+        req_path = tmp_dir / "request.json"
+        rec_path = tmp_dir / "receipt.json"
         write_sync(staged_script, script_bytes)
         payload = {
             "schema": "modops.pre-prune-barrier-request.v1",

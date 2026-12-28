@@ -75,7 +75,8 @@ def _own_processes(*, strict=False):
     _asking.processes = True  # for this thread alone: real_host() would show the owner's MO2 to every other one meanwhile
     try: table = _real_processes(strict=strict)
     finally: _asking.processes = False
-    own, grown = {os.getpid()}, True
+    own = {os.getpid()}
+    grown = True
     while grown: own |= (grown := {pid for pid, (parent, _) in table.items() if parent in own} - own)
     return table if _host_open else {pid: row for pid, row in table.items() if pid in own}
 
@@ -144,11 +145,12 @@ def zip_file(path, files):
     return path
 
 class FakeClock:
-    def __init__(self):
-        self.t = 0.0
+    def __init__(self, step=0.1):
+        self.t, self.step, self.slept = 0.0, step, []
     def now(self):
         return self.t
     def sleep(self, seconds):
+        self.slept.append(seconds)
         self.t += seconds
 
 class FakeProc:
@@ -311,7 +313,8 @@ class FakeMO2:
 
 class FakeEasyNpc(FakeMO2):
     """FakeMO2 with the Lux mod, an EasyNPC tool folder and its log folder."""
-    SPEC, MODLIST = {"enabled": True, "idle_wait_seconds": 0}, "+Lux\n"
+    SPEC = {"enabled": True, "idle_wait_seconds": 0}
+    MODLIST = "+Lux\n"
 
     def setUp(self):
         super().setUp()
@@ -372,7 +375,8 @@ class FakeLod(FakeMO2):
 
 class FakeBodySlide(FakeMO2):
     """FakeMO2 with a BodySlide tool mod and one SliderSet source mod per GROUPS row; the last group is the one built."""
-    TOOL, GROUPS = "BodySlide and Outfit Studio 6.1.0", {"CBBE": "CBBE", "3BA": "CBBE Bodies"}
+    TOOL = "BodySlide and Outfit Studio 6.1.0"
+    GROUPS = {"CBBE": "CBBE", "3BA": "CBBE Bodies"}
 
     def setUp(self):
         super().setUp()
@@ -410,7 +414,8 @@ class FakeRenewal(FakeMO2):
 
 class FakeCuration(FakeMO2):
     """FakeMO2 with one catalogue row, one Nexus category slot and SOURCES as the pinned GitHub mods."""
-    SOURCES, PAGE = [], 6
+    SOURCES = []
+    PAGE = 6
 
     def setUp(self):
         super().setUp()

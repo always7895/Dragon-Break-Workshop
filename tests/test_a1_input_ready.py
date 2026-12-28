@@ -16,7 +16,9 @@ class StuckThenClearBridge(aq.PollingBridge):
         return reply
 
 class ReadySender(aq.Sender):
-    lefts, latch_attack_at, combat_after = 0, None, None
+    lefts = 0
+    latch_attack_at = None
+    combat_after = None
 
     def action(self, event, ms, during=None):
         self.bridge.at_input = getattr(self.bridge, "at_input", []) + [dict(self.bridge.last)]

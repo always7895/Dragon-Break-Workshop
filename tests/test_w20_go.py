@@ -32,7 +32,6 @@ class _GoFlowMix(FakeMO2):
         put(mods / "Textures/textures/armor/steel.dds", b"DDS one")
         self.receipts, self.events, self.crash, self.start_crash, self.gate_ready = {}, [], [], [], True
     def tool(self, name, value=None):
-        """A fake tool that starts exactly when the real rule table says so; its receipt survives like a file in its output mod."""
         def run(ctx, *a, **k):
             if name in ("easynpc", "dyndolod", "grass", "new_game"): self.forced(name)
             fp, why = rules.decide(ctx, name, self.receipts.get(name))
@@ -62,9 +61,9 @@ class _GoFlowMix(FakeMO2):
         return {"status": "DONE" if ok else "NOT_DONE", "rows": [{"id": i, "status": "NOT_DONE" if i in left else "DONE"} for i in ("lod", "grass", "second_go")], "ready": self.gate(ctx)}
     def gate(self, ctx, **k): return {"ready": self.gate_ready, "blockers": [] if self.gate_ready else ["NEWEST_SAVE"], "checks": []}
     def go(self, *extra, **args):
-        """(exit code or exception, events, output) of one go."""
         self.events, out = [], io.StringIO()
-        real_write, real_snap = modops.write_profile, modops.snapshot
+        real_write = modops.write_profile
+        real_snap = modops.snapshot
         note = lambda name, fn: lambda *a, **k: (self.events.append(name), fn(*a, **k))[1]
         p = mock.patch.object
         with contextlib.ExitStack() as s:
@@ -84,7 +83,6 @@ class _GoFlowMix(FakeMO2):
     def seal(self): return json.loads((self.ctx.profile_dir / fastpath.RECEIPT).read_text(encoding="utf-8"))
     @contextlib.contextmanager
     def spied(self, calls):
-        """Notes the first call of every step in WIRED; enters after the stubs of go(), so it wraps those too."""
         with contextlib.ExitStack() as s:
             for name in WIRED:
                 owner, _, attr = name.rpartition(".")
@@ -119,7 +117,8 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
         self.assertIn("[static] two mods want key K", out)
         self.assertIn("[oar] the animation order stays as it is", out)
     def test_what_failed_offline_keeps_exit_one_and_never_becomes_the_last_good_state(self):
-        good, p = self.mo2 / "modops" / modops.modops_lean.LAST_GOOD, mock.patch.object
+        good = self.mo2 / "modops" / modops.modops_lean.LAST_GOOD
+        p = mock.patch.object
         broken = {"status": "FAILED", "error": "no space"}
         for step in (p(modops, "run_lod_chain", return_value=broken), p(autogen, "grass_after_verify", return_value=broken), p(modops, "run_one_game_stage", lambda ctx, *a: ctx._go_report.update(result="VERIFY_UNVERIFIED") or 1)):
             self.assertEqual((1, False), (self.go(step, retest=True)[0], good.is_file()))
@@ -137,8 +136,7 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
         code, events, _ = self.go()
         self.assertEqual((0, 1, 1), (code, events.count("GAME"), events.count("dyndolod")))
         self.assertTrue({"loot", "dyndolod", "conflict_patch", "cht_fill", "grass", "new_game"} <= self.ran(events) and "pandora" not in events and "easynpc" not in events)
-        self.assertEqual([e for e in ORDER if e in events], [e for e in events if e in ORDER])
-        self.assertEqual((0, []), self.go()[:2])
+        self.assertEqual(([e for e in ORDER if e in events], (0, [])), ([e for e in events if e in ORDER], self.go()[:2]))
     def test_new_code_repeats_the_offline_part_and_new_qa_code_only_the_game(self):
         self.go()
         receipt = self.ctx.profile_dir / fastpath.RECEIPT
@@ -241,11 +239,11 @@ class RestoreAndHardware(FakeMO2, unittest.TestCase):
             put(plug, b"broken"), self.catalog([row(fileid)]), put(self.ctx.profile_dir / "saves/New.ess", b"save")
             for victim in lean.backup_victims(self.ctx)[0]: self.assertNotIn(victim, (last, lean.snapshots_since_good(self.ctx)[0]))
         modops.restore(last, keep=lambda rec, *_: rec["root"] == "mods")  # a failed go goes forward: the list stays
-        self.assertEqual(3, modops.load_json(self.ctx.catalogue)["entries"][0]["fileid"])
-        self.assertEqual(2, len(modops.restore_last_good(self.ctx)))
+        self.assertEqual((3, 2), (modops.load_json(self.ctx.catalogue)['entries'][0]['fileid'], len(modops.restore_last_good(self.ctx))))
         now = modops.load_json(self.ctx.catalogue)["entries"][0]
-        self.assertEqual((1, b"good", b"save"), (now["fileid"], plug.read_bytes(), (self.ctx.profile_dir / "saves/New.ess").read_bytes()))
-        self.assertEqual([False, True, False], [modops.is_held(self.ctx, row(n)) for n in (1, 3, 4)])
+        self.assertEqual(((1, b'good', b'save'), [False, True, False]),
+            ((now['fileid'], plug.read_bytes(), (self.ctx.profile_dir / 'saves/New.ess').read_bytes()),
+            [modops.is_held(self.ctx, row(n)) for n in (1, 3, 4)]))
     def test_a_changed_row_reaches_an_installed_mod_without_its_archive_also_when_cut_at_any_rename(self):
         files, tree = ("Actors/character/a.hkx", "Actors/character/b.hkx", "meshes/actors/character/b.hkx", "textures/skin.dds", "textures/old.dds.mohidden", "M.esp"), lambda: {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
         row, folder, real, results = self.entry("M", kind="nexus", modid=1, fileid=2, exclude_files=["textures/skin.dds"], plugins=["M.esp"]), self.mo2 / "mods/M", modops.os.replace, []
@@ -265,7 +263,8 @@ class RestoreAndHardware(FakeMO2, unittest.TestCase):
         self.assertTrue(all(r == results[0] for r in results) and results[0]["meshes/actors/character/b.hkx"] == b"meshes/actors/character/b.hkx")
         self.assertEqual(["textures/skin.dds"], modops.installed_meta(self.ctx, row)["excluded"])
     def test_another_graphics_card_makes_the_measured_quality_stale(self):
-        report, c1 = self.ctx.profile_dir / "modops-hardware-report.json", self.ctx.profile_dir / "modops-c1.json"
+        report = self.ctx.profile_dir / "modops-hardware-report.json"
+        c1 = self.ctx.profile_dir / "modops-c1.json"
         preset = modops.load_json(modops.ROOT / "config/c1-presets.json")["presets"][0]
         put(report, json.dumps({"gpu": {"vendor_id": 1, "device_id": 2, "vram_bytes": 8}}))
         for card, stale in ((None, ""), ([1, 2, 8], ""), ([1, 2, 16], "another graphics card")):

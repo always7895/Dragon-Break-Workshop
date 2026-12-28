@@ -41,9 +41,13 @@ class MenuStallFlow(unittest.TestCase):
     def simulate(self, screen="menu", *, signal=False, native_arrival=None):
         clock = SimpleNamespace(now=0.0)
         clock.monotonic, clock.time, clock.sleep = lambda: clock.now, lambda: 1762000000.0 + clock.now, lambda s: setattr(clock, "now", clock.now + s)
-        game, sent, shots, cpu = {"started": False, "console_open": False, "typed": []}, [], [], {"value": 0}
+        game = {"started": False, "console_open": False, "typed": []}
+        sent = []
+        shots = []
+        cpu = {"value": 0}
         class Sender:
-            sent, _last_injected_tick = 0, None
+            sent = 0
+            _last_injected_tick = None
             def __init__(self, _pid): pass
             def guard(self): pass
             def key(self, name):
@@ -111,7 +115,8 @@ class MenuStallFlow(unittest.TestCase):
             if not native_arrival: native.restore.assert_not_called()
         return res, sent, shots, clock
     def staged_resend(self, *, news_stage=None):
-        keys, captures = [], []
+        keys = []
+        captures = []
         sender = SimpleNamespace(sent=0, guard=lambda: None)
         sender.key = lambda name: (setattr(sender, "sent", sender.sent + 1), keys.append(name))
         def capture(label):
@@ -136,13 +141,15 @@ class MenuStallFlow(unittest.TestCase):
     def test_resend_flows_and_non_resend_stalls(self):
         expected_keys = ["Grave"] + [("Space" if x == " " else x.upper()) for x in "coc riverwood"] + ["Enter"]
         out, sent, shots, clock = self.simulate(signal=True)
-        resend, rows = out["evidence"]["coc_resend"], out["evidence"]["menu_stall_samples"]
+        resend = out["evidence"]["coc_resend"]
+        rows = out["evidence"]["menu_stall_samples"]
         self.assertEqual(("PASS", "WORLD_PASS", "SENT", expected_keys, [30, 60, 90, 120]), (out["status"], out["reason"], resend["result"]["status"], sent, [round(r["since_menu_s"]) for r in rows[:4]]))
         self.assertGreaterEqual(resend["t"] - next(r["t"] for r in out["evidence"]["timeline"] if r["event"] == "menu_settled"), 120)
         self.assertTrue(all(not r["window"]["hung"] and r["cpu_delta_s"] is not None and r["coc_last_line"] is None and r["screen_state"] == "MAIN_MENU" and r["menu_visual"]["unobscured"] and Path(r["screenshot"]["path"]).is_file() for r in rows[:4]))
         self.assertTrue(all(r.get("resend_deferred") == "QA_COC_STILL_ARMED" for r in rows[3:5]) and "QA_MENU_NOT_READY" in rows[-1]["coc_last_line"] and shots and clock.now >= 150)
         out, sent, shots, _ = self.simulate("menu_coc_logged", signal=True)
-        rows, r_res = out["evidence"]["menu_stall_samples"], out["evidence"]["coc_resend"]["result"]
+        rows = out["evidence"]["menu_stall_samples"]
+        r_res = out["evidence"]["coc_resend"]["result"]
         self.assertEqual(("PASS", "WORLD_PASS", "SENT", "COC_SUBMITTED", len("coc riverwood") + 2, 1, 1, "OPEN_PROOF", True),
                          (out["status"], out["reason"], r_res["status"], r_res["reason"], r_res["keys"], sent.count("Grave"), sent.count("Enter"), r_res["console_open_proof"]["reason"], r_res["typed_console_proof"]["open"]))
         self.assertTrue(all(r["screen_state"] == "MAIN_MENU" and "COC_SUBMITTED" not in (r["coc_last_line"] or "") for r in rows))
@@ -156,7 +163,8 @@ class MenuStallFlow(unittest.TestCase):
         log = resend["coc_log_at_idle_end"]
         self.assertTrue(log["checked"] and len(log["commands"]) == 1 and "command[coc riverwood]" in resend["late_command_line"] and log["commands"][0]["line"] == log["late_line"] and log["commands"][0]["at"] > resend["command_at"] + 1.5 and "Enter" in sent)
         out, sent, _, clock = self.simulate("news")
-        rows, r_res = out["evidence"]["menu_stall_samples"], out["evidence"]["coc_resend"]["result"]
+        rows = out["evidence"]["menu_stall_samples"]
+        r_res = out["evidence"]["coc_resend"]["result"]
         self.assertEqual(("UNVERIFIED", "MAIN_MENU_NEWS_BLOCKING", [], "REFUSED", "MAIN_MENU_NEWS_BLOCKING", 0, 0, "MAIN_MENU"),
                          (out["status"], out["reason"], sent, r_res["status"], r_res["reason"], r_res["keys"], r_res["partial"], out["evidence"]["menu_stall_final"]["screen_state"]))
         self.assertTrue(rows and all(r["screen_state"] == "MAIN_MENU" and r["menu_visual"]["overlay_blocking"] for r in rows) and clock.now < 200)
@@ -171,7 +179,9 @@ class MenuStallFlow(unittest.TestCase):
                              (out["status"], out["reason"], out["evidence"]["papyrus_activity"]["native_state"]["pid"], out["walk"]["status"]) if ready else (out["status"], out["reason"], "papyrus_activity" in out["evidence"]))
     def test_visual_classification_and_staged_resend_guards(self):
         plain, news, shaded, load = live_menu_frame("plain"), live_menu_frame("news"), console_shaded(live_menu_frame("plain")), loading_frame()
-        normal, blocked, proof = wq.menu_stall_visual_proof(plain), wq.menu_stall_visual_proof(news), wq.menu_stall_visual_proof(shaded)
+        normal = wq.menu_stall_visual_proof(plain)
+        blocked = wq.menu_stall_visual_proof(news)
+        proof = wq.menu_stall_visual_proof(shaded)
         self.assertEqual(("MAIN_MENU", True, "MAIN_MENU", False, True, "MAIN_MENU", True, False),
                          (normal["state"], normal["unobscured"], blocked["state"], blocked["unobscured"], blocked["overlay_blocking"], proof["state"], proof["overlay_blocking"], proof["unobscured"]))
         self.assertTrue(blocked["grid_delta"] > 16 and 0.96 < blocked["correlation"] < 0.97 and proof["correlation"] > 0.94 and proof["grid_delta"] > 1.0)
@@ -248,7 +258,8 @@ class PlayCrashSafety(unittest.TestCase):
                 t_sys = {"faulting_module": fault, "stack_hits": ["Bad.dll+0x15"]}
                 self.assertEqual(("unknown", (False, "NO_EVIDENCE")), (ad.select_evidence_culprit(self.ctx, t_sys), ad.can_quarantine(self.ctx, t_sys["probable_mod"], [])))
             self.assertEqual("unknown", ad.select_evidence_culprit(self.ctx, {"faulting_module": "ucrtbase.dll+0x42", "stack_hits": []}, crash_mapping={"mapping": {"probable_mod": "BadMod", "stack_source": None, "via": "plugin:Bad.esp"}}))
-        output, snap = io.StringIO(), self.ctx.backup / "snapshot-before-quarantine"
+        output = io.StringIO()
+        snap = self.ctx.backup / "snapshot-before-quarantine"
         with mock.patch.object(ad, "_active_plugin_masters", return_value=(False, "NO_ACTIVE_PLUGIN_DEPENDENT")), \
              mock.patch.object(stability, "_enabled_mod_names", return_value=["BadMod", "Other"]), \
              mock.patch.object(stability, "_quarantine") as mark_dis, mock.patch.object(stability, "_set_mods") as set_mods, \

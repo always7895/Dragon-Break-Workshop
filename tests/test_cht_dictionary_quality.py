@@ -74,13 +74,16 @@ class DictionaryQualityTests(unittest.TestCase):
         self.assertEqual([], [k[:40] for k, v in entries.items() if tr.batch_problems(k, v)])
         idx = tr.glossary_index({"Master ({})": "大師 ({})", "Master Wizard": "大師級巫師"})
         self.assertTrue("master" not in idx and "master wizard" in idx)
-        self.assertEqual([], [k[:40] for k, v in entries.items() if "({})" in v and not k.endswith("({})")])
-        self.assertEqual([], [k[:40] for k, v in entries.items() if ALREADY_RE.search(v)])
+        self.assertEqual(([], []),
+            ([k[:40] for k, v in entries.items() if '({})' in v and (not k.endswith('({})'))], [k[:40] for k, v in entries.items() if ALREADY_RE.search(v)]
+            ))
         for k in ("黑檀岩長劍", "竹筐後背包：鮮花", "薩里克"):
             self.assertEqual("CHT", tr.classify_source(k))
         self.assertEqual("CHS", tr.classify_source("我万分感激"))
-        self.assertTrue(tr.broken_cht_copy("BLABLA", "AudioTemplate奶牛") and tr.broken_cht_copy("Fortify Magic Resist", "AudioTemplateAtronach風暴"))
-        self.assertFalse(any(tr.broken_cht_copy(a, b) for a, b in (("SkyUI Settings", "SkyUI設定"), ("Iron Sword", "鐵劍"), ("NPC Name", "NPC名稱"))))
+        self.assertTrue(
+            (tr.broken_cht_copy('BLABLA', 'AudioTemplate奶牛') and tr.broken_cht_copy('Fortify Magic Resist', 'AudioTemplateAtronach風暴'))
+            and (not (any((tr.broken_cht_copy(a, b) for a, b in (('SkyUI Settings', 'SkyUI設定'), ('Iron Sword', '鐵劍'), ('NPC Name', 'NPC名稱'))))))
+        )
         for k in ("BLABLA", "Animal Strength", "Completionist: Tracker (Misc Handler)", "Fortify Magic Resist",
                   "Grahl Eyeballs", "Hirstaang Forest", "Rotfiend Abilities", "SprigganFX Ability"):
             self.assertTrue(k in entries and not re.search(r"AudioTemplate|[A-Za-z]{4,}[一-鿿]", entries[k]) and "奶牛" not in entries[k], k)

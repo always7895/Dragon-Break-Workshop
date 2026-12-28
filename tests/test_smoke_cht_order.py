@@ -41,10 +41,11 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
     def test_orphan_dear_diary_skin(self):
         mods = {"Skin": {"interface/deardiary/wood.swf": swf(), "meta.ini": b"", ".modops-install.json": b"{}"}, "Wood and Paper": {"interface/deardiary/inventorymenu.swf": swf(), "interface/exported/moreHUDIE/ahz.swf": swf()},
                 "Plugin": {"interface/deardiary/a.swf": swf(), "A.esp": b""}, "Dll": {"interface/deardiary/a.swf": swf(), "SKSE/Plugins/a.dll": b""}, "moreHUD Inventory Edition": {"interface/exported/moreHUDIE/ahz.swf": swf()}}
-        self.assertEqual(dict.fromkeys(("Skin", "Wood and Paper"), "ORPHAN_UI_SKIN"), self.guard(mods)[1])
-        self.assertEqual({}, self.guard({**mods, "Dear Diary": {"Interface/DearDiary/Config.txt": b""}})[1])
+        self.assertEqual((dict.fromkeys(('Skin', 'Wood and Paper'), 'ORPHAN_UI_SKIN'), {}),
+            (self.guard(mods)[1], self.guard({**mods, 'Dear Diary': {'Interface/DearDiary/Config.txt': b''}})[1]))
     def test_reskins_above_base_and_icon_packs_below_nordic(self):
-        wheel, loading = {"SKSE/Plugins/wheeler/wheelBehavior.ini": b""}, {"interface/loadingmenu.swf": swf()}
+        wheel = {"SKSE/Plugins/wheeler/wheelBehavior.ini": b""}
+        loading = {"interface/loadingmenu.swf": swf()}
         menus = {f"interface/{n}menu.swf": SKYUI for n in ("inventory", "barter", "container")}
         mods = {"ModOps - CHT Fill": loading, "SkyUI Weapons Pack SE": menus, "Extended Hotkey System": {**menus, "SKSE/Plugins/ExtendedHotkeySystem.dll": b""}, "WHEELER - Refined": {**wheel, "SKSE/Plugins/wheeler.dll": b""},
                 "Dragonborn Reskin - Wheeler": wheel, "Loading Menu Overhaul": loading, "Loading Menu Overhaul - NORDIC UI Reskin 1.2": loading, NORDIC: menus, "SkyUI": {"SkyUI_SE.esp": b""}, "Other Reskin": {"interface/other.swf": swf()}}
@@ -60,7 +61,9 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
         order = self.guard(mods)[0]
         self.assertEqual((order, {}, []), vfs_ui_map_guard(self.mo2, order))
     def test_reskins_only_follow_a_base_with_the_same_subject(self):
-        fav, dll, menu = {"interface/favoritesmenu.swf": SKYUI}, {"SKSE/Plugins/x.dll": b""}, lambda n: {f"interface/{n}.swf": swf()}
+        fav = {"interface/favoritesmenu.swf": SKYUI}
+        dll = {"SKSE/Plugins/x.dll": b""}
+        menu = lambda n: {f"interface/{n}.swf": swf()}
         patch = "Favorites Menu Effects Description - Nordic UI Patch 1.2"
         self.assertEqual([], self.guard({"Extended Hotkey System": {**fav, **dll}, patch: fav})[2])
         for base, skin, files in (("Favorites Menu Effects Description 1.2", patch, fav), ("STB Active Effects", "Dragonborn Reskin - STB Active Effects", menu("stb")), ("WHEELER - Refined", "Dragonborn Reskin - Wheeler", menu("wheeler")),
@@ -70,7 +73,8 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
     def test_write_profile_records_the_guard(self):
         self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
         with contextlib.redirect_stdout(out := io.StringIO()): modops.write_profile(self.ctx, [self.entry("Paper"), self.entry("Keep")])
-        rows, guard = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8"), json.loads((self.ctx.profile_dir / "modops-vfs-guard.json").read_text(encoding="utf-8"))
+        rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        guard = json.loads((self.ctx.profile_dir / "modops-vfs-guard.json").read_text(encoding="utf-8"))
         self.assertEqual({"schema": "modops.vfs-guard.v1", "disabled": {"Paper": "ORPHAN_PAPER_MAP"}, "reordered": []}, guard)
         self.assertTrue("-Paper\n" in rows and "+Keep\n" in rows and "auto-disabled 1 incompatible" in out.getvalue() and "Paper.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
     def test_cht_gate_sees_guard_disabled_mods(self):
@@ -94,7 +98,8 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         prof = self.ctx.profile_dir / "modlist.txt"
         prof.write_text("+Translation\n+Base\n", encoding="utf-8")
-        order, entries = ["Base", "Translation"], [self.entry("Base"), self.entry("Translation", requires=["base"])]
+        order = ["Base", "Translation"]
+        entries = [self.entry("Base"), self.entry("Translation", requires=["base"])]
         orig_ent = copy.deepcopy(entries)
         res, rows = cht_safe_priority(self.ctx, order, entries)
         self.assertEqual((["Translation", "Base"], ["Base", "Translation"], orig_ent, "+Translation\n+Base\n", 1),

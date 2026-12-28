@@ -52,15 +52,15 @@ class HostLockTests(unittest.TestCase):
         with mock.patch.object(hl, "_dead_record", side_effect=[{"pid": 1}, False, False]), \
                 self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("racer", timeout=0, poll=0.01):
             self.fail("a waiter that judged an older record dead must not take a live lock")
-        self.assertEqual(live, json.loads(self.path.read_text()))
-        self.assertEqual([self.path], list(self.dir.iterdir()))
+        self.assertEqual((live, [self.path]), (json.loads(self.path.read_text()), list(self.dir.iterdir())))
 
     @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
     def test_third_creator_waits_out_the_takeover_rename_gap(self):
         import threading
         self.path.write_text(json.dumps({"pid": 2**31 - 7, "start": "gone", "token": "dead"}))
         os.utime(self.path, (1, 1))
-        real_replace, seen = os.replace, []
+        real_replace = os.replace
+        seen = []
         def third():
             with hl._guard(self.path): seen.append(hl._try_create(self.path, "third", "t3"))
         def replace(src, dst):
@@ -82,8 +82,9 @@ class HostLockTests(unittest.TestCase):
         self.assertEqual(self.dir / "resume-basalt.json", hl.basalt_resume_path())
         with mock.patch.dict(os.environ, {"PUBLIC": str(self.dir / "pub"), "LOCALAPPDATA": str(self.dir / "user")}):
             del os.environ[hl.LOCK_ENV]
-            self.assertEqual(self.dir / ("pub" if os.name == "nt" else "user") / "Skyrim-ModOps" / "host.lock", hl.lock_path())
-            self.assertEqual(self.dir / "user" / "Skyrim-ModOps" / "resume-basalt.json", hl.basalt_resume_path())
+            self.assertEqual((self.dir / ('pub' if os.name == 'nt' else 'user') / 'Skyrim-ModOps' / 'host.lock',
+                self.dir / 'user' / 'Skyrim-ModOps' / 'resume-basalt.json'),
+                (hl.lock_path(), hl.basalt_resume_path()))
             if os.name == "nt":
                 del os.environ["PUBLIC"]
                 self.assertEqual(Path(r"C:\Users\Public\Skyrim-ModOps\host.lock"), hl.lock_path())
@@ -124,7 +125,8 @@ class HostLockTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
     def test_guard_is_global_and_fails_closed(self):
-        real, names = hl._create_mutex, []
+        real = hl._create_mutex
+        names = []
         with mock.patch.object(hl, "_create_mutex", side_effect=lambda k, n: names.append(n) or real(k, n)), hl._guard(self.path): pass
         self.assertRegex(names[0], r"^Global\\DBW-HostLock-[0-9a-f]{32}$")
         with mock.patch.object(hl, "MUTEX_SDDL", "D:P"), self.assertRaisesRegex(hl.HostLockError, "CreateMutexExW error 5"), hl._guard(self.path):  # a held handle keeps the name alive
@@ -155,7 +157,8 @@ class HostLockTests(unittest.TestCase):
             hl.guard_game_launch()
         self.assertEqual(ram.call_count, 2)
         sleep.assert_called_once_with(2)
-        abyss_row, llama_row = '"abyss.exe","101","Console","1","131,000 K"\n', '"llama-server.exe","202","Console","1","9 K"\n'
+        abyss_row = '"abyss.exe","101","Console","1","131,000 K"\n'
+        llama_row = '"llama-server.exe","202","Console","1","9 K"\n'
         with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row, ""]), mock.patch.object(hl, "_cpu_only_llm_pids", return_value=set()), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa, mock.patch.object(hl, "terminate_tree") as tm:
             self.assertEqual(hl.stop_llm_servers(), [101])

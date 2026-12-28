@@ -10,7 +10,8 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "t41-texgen-ui-tree.jso
 
 class CameraAndEasyNpcT42Tests(unittest.TestCase):
     def _ctx(self, tmp, repair_bytes=None):
-        mo2, profile = Path(tmp) / "MO2", Path(tmp) / "MO2/profiles/P"
+        mo2 = Path(tmp) / "MO2"
+        profile = Path(tmp) / "MO2/profiles/P"
         profile.mkdir(parents=True)
         (mo2 / "mods/Base").mkdir(parents=True)
         (mo2 / "mods/Base/a.esp").write_bytes(b"aaaa")
@@ -34,7 +35,8 @@ class CameraAndEasyNpcT42Tests(unittest.TestCase):
             if g["name"] in wq.CAMERA_JUDGED_GROUPS:
                 self.assertTrue("-recheck" in g["camera_extra_screenshot"]["path"] and "camera_extra_error" not in g, g["name"])
         self.assertEqual(len(res["groups"]) + sum(g["name"] in wq.CAMERA_RECHECK_GROUPS for g in res["groups"]), bridge.calls.count("spot"))
-        steps, go = mock.Mock(**{"generate.return_value": False}), mock.Mock(ctx=mock.Mock(profile_dir=Path("none")), entries=[], retexture=False)
+        steps = mock.Mock(**{"generate.return_value": False})
+        go = mock.Mock(ctx=mock.Mock(profile_dir=Path("none")), entries=[], retexture=False)
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             for name in ("go_lstring_repair", "generate", "hide_stale_generator_copies", "write_profile", "go_e5_report", "plugin_gate", "repair_active_masters", "_active_set", "go_sort"): stack.enter_context(mock.patch.object(modops, name, getattr(steps, name)))
             modops.go_generate(go)

@@ -8,7 +8,8 @@ def _str(text):
     if not isinstance(text, str): raise TypeError("s2twp input must be a string")
     return text
 def _read_dictionary(name):
-    entries, path = {}, _DATA / name
+    entries = {}
+    path = _DATA / name
     for num, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not raw or raw.startswith("#"): continue
         source, sep, rest = raw.partition("\t")
@@ -31,7 +32,8 @@ def _longest_match(text, start, trie):
         if _VALUE in node: best_end, best_val = end, node[_VALUE]
     return best_end, best_val
 def _replace_phrases(text, trie):
-    out, pos = [], 0
+    out = []
+    pos = 0
     while pos < len(text):
         end, rep = _longest_match(text, pos, trie)
         out.append(text[pos] if rep is None else rep)
@@ -48,7 +50,9 @@ def _st_segments(text, tables):
 @lru_cache(maxsize=1)
 def _tables():
     st_p = {**_read_dictionary("STPhrases.txt"), **_CONTEXT_ST_PHRASES}
-    st_c, tw_p, tw_v = _read_dictionary("STCharacters.txt"), _read_dictionary("TWPhrases.txt"), _read_dictionary("TWVariants.txt")
+    st_c = _read_dictionary("STCharacters.txt")
+    tw_p = _read_dictionary("TWPhrases.txt")
+    tw_v = _read_dictionary("TWVariants.txt")
     trad = {ch for d in (st_p, st_c, tw_p, tw_v) for vals in d.values() for v in vals for ch in v}
     return {"st_phrases": st_p, "st_phrase_trie": _trie(st_p), "st_characters": st_c,
             "tw_phrases": tw_p, "tw_phrase_trie": _trie(tw_p), "tw_variants": tw_v, "tw_variant_trie": _trie(tw_v),
@@ -59,7 +63,8 @@ def simplified_conversion(text): return "".join(v for _, v in _st_segments(text,
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def simplified_only_characters(): return _tables()["simplified_only"]
 def one_to_many_expectations(text):
-    tables, out = _tables(), []
+    tables = _tables()
+    out = []
     for src, trad in _st_segments(_str(text), tables):
         if any(ch in tables["one_to_many"] for ch in src):
             exp = _convert_taiwan(trad, tables)

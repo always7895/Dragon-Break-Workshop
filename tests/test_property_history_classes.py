@@ -56,13 +56,14 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
                 if kind == "bad" and name == "skse" and r.random() < 0.5: rows.append(self.LOST % ((slot := r.choice((255, 65535))), slot))
                 elif kind == "bad": rows.insert(r.randint(0, len(rows)) if name != "skse" else 0, self.BAD[name])
                 return "\n".join([pre + head, *rows]) + "\n"
-            last, older = r.choice(("good", "bad", "empty")), [r.choice(("good", "bad", "empty")) for _ in range(r.randint(1, 3))]
+            last = r.choice(("good", "bad", "empty"))
+            older = [r.choice(("good", "bad", "empty")) for _ in range(r.randint(1, 3))]
             now = session(last)
-            alone, after = gate(now), gate("".join(map(session, older)) + now)
+            alone = gate(now)
+            after = gate("".join(map(session, older)) + now)
             with self.subTest(seed=SEED, i=i, gate=name, last=last, older=older):
-                self.assertEqual({"good": "PASS", "bad": "FAIL", "empty": "UNVERIFIED"}[last], alone["status"])
-                self.assertEqual((alone["status"], alone["reason"]), (after["status"], after["reason"]))
-                self.assertEqual("UNVERIFIED", gate("".join(ln + "\n" for ln in ("noise", word(r))))["status"])
+                self.assertEqual(({'good': 'PASS', 'bad': 'FAIL', 'empty': 'UNVERIFIED'}[last], (alone['status'], alone['reason']), 'UNVERIFIED'),
+                    (alone['status'], (after['status'], after['reason']), gate(''.join((ln + '\n' for ln in ('noise', word(r)))))['status']))
                 if name == "cs":  # frame generation switched off on purpose
                     self.assertEqual("PASS" if last == "good" else alone["status"], gate(now.replace(body[0], "x"), expect_fg=False)["status"])
                     if last == "good": self.assertEqual("UNVERIFIED", gate(now.replace(body[r.randint(0, 1)], "x"))["status"])
@@ -84,7 +85,8 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
         r = rng("WAIT")
         for i in range(300):
             clock, at = [0.0], {k: r.choice((None, r.randint(0, 40))) for k in ("ok", "bad", "exit")}
-            limit, poll = r.randint(1, 40), r.randint(1, 7)
+            limit = r.randint(1, 40)
+            poll = r.randint(1, 7)
             seen = lambda k: at[k] is not None and clock[0] >= at[k]
             hooks = gr.Hooks(now=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s), lease=lambda _l: None, read_text=lambda _p: ("made it\n" if seen("ok") else "") + ("broke\n" if seen("bad") else ""))
             got = gr.wait_for_log(hooks, "log", "made it", "broke", limit, poll_seconds=poll, process=SimpleNamespace(poll=lambda: 0 if seen("exit") else None))
@@ -98,7 +100,8 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
         r = rng("DIALOG")
         for i in range(300):
             key = r.choice(sorted(gr.COMPLETION_DIALOGS))
-            spec, tool = gr.COMPLETION_DIALOGS[key], {"completion_dialog": gr.COMPLETION_DIALOGS[key]}
+            spec = gr.COMPLETION_DIALOGS[key]
+            tool = {"completion_dialog": gr.COMPLETION_DIALOGS[key]}
             real = {"texgen": "Exit TexGen, check log or restart?", "dyndolod": "Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log?"}[key]
             text = r.choice((real, "Unresolved FormID [FE%06X]" % r.randrange(1 << 24), "Deleted large references found", "Item not found: " + word(r)))
             buttons = r.sample([*spec["buttons"], "Exit " + key, "Check log", "Cancel", "Ignore", "Restart", "Zip and Exit", "Close"], r.randint(1, 5))
@@ -119,7 +122,8 @@ class NamesAreCaseInsensitive(unittest.TestCase):
             want, drop = r.sample(names, 2), r.sample(names, 1)
             def run(spell):
                 with tempfile.TemporaryDirectory() as t:
-                    p, is_master = Path(t), lambda n: str(n).casefold().endswith((".esm", ".esl"))
+                    p = Path(t)
+                    is_master = lambda n: str(n).casefold().endswith((".esm", ".esl"))
                     (p / "plugins.txt").write_text("".join(("*" if n in active else "") + spell(n) + "\n" for n in names), "utf-8")
                     (p / "loadorder.txt").write_text("".join(spell(n) + "\n" for n in names), "utf-8")
                     out = [low(shared.enable_plugin_lines(p, [spell(n) for n in want], drop=[spell(n) for n in drop]))]
@@ -133,13 +137,15 @@ class EngineLoadOrder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             for i in range(40):
                 names = [f"p{n}{r.choice(('.esp', '.esp', '.esm', '.esl'))}" for n in range(r.randint(3, 8))]
-                needs, flag = {n: set(r.sample(names, r.randint(0, 2))) - {n} for n in names}, {n for n in names if not n.endswith(".esp") or r.random() < 0.2}
+                needs = {n: set(r.sample(names, r.randint(0, 2))) - {n} for n in names}
+                flag = {n for n in names if not n.endswith(".esp") or r.random() < 0.2}
                 visible = {}
                 for n in names:
                     raw = bytearray(plugin_bytes([], masters=[mix(r, m) for m in needs[n]]))
                     raw[8] |= n in flag
                     visible[n] = {"name": n, "path": put(Path(t) / str(i) / n, bytes(raw)), "provider": "M"}
-                early, todo = set(flag), list(flag)
+                early = set(flag)
+                todo = list(flag)
                 while todo: todo += [m for m in needs[todo.pop()] if m not in early and not early.add(m)]
                 pinned = r.sample(names, r.randint(0, 2))
                 want = pinned + [n for n in names if n in early and n not in pinned] + [n for n in names if n not in early and n not in pinned]
@@ -149,7 +155,9 @@ class ProcessTreeStopsOnlyRealDescendants(unittest.TestCase):
     def test_a_reused_parent_pid_never_adopts_an_older_process(self):
         r = rng("PIDREUSE")
         for i in range(200):
-            start, parents, real = {1: 100}, {1: 0}, {1}
+            start = {1: 100}
+            parents = {1: 0}
+            real = {1}
             for pid in range(2, r.randint(4, 14)):
                 parents[pid], start[pid] = r.choice([*start, 77]), r.randint(1, 300)  # 77 is a dead parent; an older child kept a reused number
                 if parents[pid] in real and start[pid] >= start[parents[pid]]: real.add(pid)
@@ -163,13 +171,16 @@ class FomodFileStates(unittest.TestCase):
         import xml.etree.ElementTree as ET
         r = rng("FOMOD")
         state = {f"p{n}.esp": s for n, s in enumerate(("Active", "Inactive", "Missing"))}
-        active, installed = lambda f: state[f] == "Active", lambda f: state[f] != "Missing"
+        active = lambda f: state[f] == "Active"
+        installed = lambda f: state[f] != "Missing"
         def build(depth):
             if depth == 0 or r.random() < 0.3:
                 if r.random() < 0.3: return f'<flagDependency flag="{(f := r.choice("ab"))}" value="{(v := r.choice("01"))}"/>', {"a": "1"}.get(f, "") == v
-                f, want = r.choice(sorted(state)), r.choice(("Active", "Inactive", "Missing"))
+                f = r.choice(sorted(state))
+                want = r.choice(("Active", "Inactive", "Missing"))
                 return f'<fileDependency file="{f}" state="{want}"/>', state[f] == want
-            op, kids = r.choice(("And", "Or")), [build(depth - 1) for _ in range(r.randint(1, 3))]
+            op = r.choice(("And", "Or"))
+            kids = [build(depth - 1) for _ in range(r.randint(1, 3))]
             tag = r.choice(("dependencies", "compositeDependency"))
             return f'<{tag} operator="{op}">{"".join(k for k, _ in kids)}</{tag}>', (any if op == "Or" else all)(v for _, v in kids)
         for i in range(300):
@@ -181,7 +192,8 @@ class FomodFileStates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "ModuleConfig.xml"
             for i in range(120):
-                real, declared = r.choice(("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "cp1252")), r.choice(("", "utf-8", "UTF-16", "windows-1252", "no-such-codec"))
+                real = r.choice(("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "cp1252"))
+                declared = r.choice(("", "utf-8", "UTF-16", "windows-1252", "no-such-codec"))
                 name = "Caf\u00e9 " + ("" if real == "cp1252" else r.choice(("", "\u4e2d\u6587"))) + word(r)
                 xml = (f'<?xml version="1.0" encoding="{declared}"?>' if declared else "") + f"<config><moduleName>{name}</moduleName></config>"
                 if real == "cp1252" and declared == "UTF-16": continue  # no reader can tell these apart
@@ -217,12 +229,17 @@ class WinnerIsIndependentOfReadOrder(unittest.TestCase):
         r = rng("HEADS")
         with tempfile.TemporaryDirectory() as t:
             for i in range(40):
-                order, paths, want = [f"m{n}.esm" for n in range(r.randint(2, 4))], {}, {}
+                order = [f"m{n}.esm" for n in range(r.randint(2, 4))]
+                paths = {}
+                want = {}
                 for n, name in enumerate(order):  # every later plugin overrides records of m0
-                    masters, recs, races = order[:1] if n else (), [], []
+                    masters = order[:1] if n else ()
+                    recs = []
+                    races = []
                     for part in (1, 2, 3):
                         if n == 0 or r.random() < 0.6:
-                            kind, extra = r.randint(1, 6), r.choice((1, 2, 3))
+                            kind = r.randint(1, 6)
+                            extra = r.choice((1, 2, 3))
                             recs.append(record("HDPT", part, [sub("PNAM", U32(kind)), sub("HNAM", U32(extra))]))
                             want[part] = (kind, (f"m0.esm:{extra:06x}",))
                     if n == 0 or r.random() < 0.6:
@@ -243,30 +260,34 @@ class MergesLoseNothing(unittest.TestCase):
         r = rng("MERGE")
         for i in range(400):
             pick = lambda: [(k, r.randint(0, 2)) for k in r.sample("abcdefg", r.randint(0, 6))]
-            base, win, lose = pick(), pick(), pick()
+            base = pick()
+            win = pick()
+            lose = pick()
             add, remove, change, ordered = (r.random() < 0.5 for _ in range(4))
             got = cp.merge_items(win, base, lose, add=add, remove=remove, change=change, ordered=ordered)
             b, w, l = map(dict, (base, win, lose))
             want = {k: (l[k] if change and k in b and k in l and l[k] != b[k] else v) for k, v in w.items() if not (remove and k in b and k not in l)}
             want |= {k: v for k, v in l.items() if add and k not in b and k not in want}
             with self.subTest(seed=SEED, i=i, base=base, win=win, lose=lose, flags=(add, remove, change, ordered)):
-                self.assertEqual(want, dict(got))
-                self.assertEqual(len(got), len(dict(got)))
-                self.assertEqual(got, cp.merge_items(got, base, lose, add=add, remove=remove, change=change, ordered=ordered))
+                self.assertEqual(((want, len(got)), got),
+                    ((dict(got), len(dict(got))), cp.merge_items(got, base, lose, add=add, remove=remove, change=change, ordered=ordered)))
 
 class PassNeedsEveryPieceOfEvidence(unittest.TestCase):
     def test_removing_or_failing_any_evidence_never_leaves_a_pass(self):
         r = rng("PROOF")
         frames = lambda: {"frames": 900, "seconds": 60.0, "median_fps": float(r.randint(40, 200)), "p1_low_fps": float(r.randint(31, 39)), "avg_fps": float(r.randint(40, 200)), "max_frame_ms": float(r.randint(5, 90))}
         for i in range(200):
-            fg, mon = r.choice((True, False, None)), SimpleNamespace(baseline_mib=1000, peak_mib=1000 + r.randint(0, 20000), samples=9)
+            fg = r.choice((True, False, None))
+            mon = SimpleNamespace(baseline_mib=1000, peak_mib=1000 + r.randint(0, 20000), samples=9)
             good = {"combat_qa": {"status": "PASS"}, "perf": cq.evaluate_perf(frames(), mon, None, fg), "face_discoloration_fix": {"status": "PASS"}}
             with self.subTest(seed=SEED, i=i):
                 self.assertIsNone(cq.world_gate(good))
                 key = r.choice(sorted(good))
                 for bad in (None, {}, {"status": r.choice((None, "UNVERIFIED", "FAIL", "pass", True))}): self.assertTrue(cq.world_gate({**good, key: bad}), (key, bad))
-                self.assertTrue(cq.world_gate({k: v for k, v in good.items() if k != key}))
-                self.assertTrue(cq.world_gate(good, combat_vision={"tpose-midswing": {"status": "FAIL"}}))
+                self.assertTrue(
+                    (cq.world_gate({k: v for k, v in good.items() if k != key}))
+                    and (cq.world_gate(good, combat_vision={'tpose-midswing': {'status': 'FAIL'}}))
+                )
                 f = frames()
                 for hurt in ({"frames": 0}, {"seconds": 0.5}, {"median_fps": 1.0}, {"avg_fps": 1.0, "p1_low_fps": 1.0}, {"avg_fps": 1.0, "max_frame_ms": 9999.0}): self.assertNotEqual("PASS", cq.evaluate_perf({**f, **hurt}, mon, None, fg)["status"], hurt)
                 self.assertNotEqual("PASS", cq.evaluate_perf(f, SimpleNamespace(baseline_mib=None, peak_mib=5, samples=0), None, fg)["status"])
@@ -344,8 +365,7 @@ class HungToolIsToldFromASlowOne(unittest.TestCase):
                 quiet = lambda k: k - max([j for j in range(1, k + 1) if plan[min(j, 79)]] or [1])  # polls since the last new file
                 hangs = lambda k: quiet(k) >= (4 if any(plan[1:k + 1]) else 10)  # noqa: B023  a start may take long, a pause after the first file may not
                 end = int(clock[0] // 30)
-                self.assertEqual(stalled, clock[0] < limit)
-                self.assertEqual((stalled, False), (hangs(end), any(map(hangs, range(1, end)))))
+                self.assertEqual((stalled, (stalled, False)), (clock[0] < limit, (hangs(end), any(map(hangs, range(1, end))))))
         with self.assertRaises(subprocess.TimeoutExpired) as late: st._grass_wait(SimpleNamespace(communicate=lambda timeout: self.fail() if timeout < 500 else (_ for _ in ()).throw(subprocess.TimeoutExpired("tool", timeout))), None, st.time.monotonic() + 600)  # nothing to count: one wait to the deadline
         self.assertGreater(late.exception.timeout, 500)
         self.assertEqual("log", st._grass_wait(SimpleNamespace(communicate=lambda timeout: ("log", None)), "out", st.time.monotonic() + 9))
@@ -394,7 +414,8 @@ class ActionPassMeansTheActionsHappened(unittest.TestCase):
 class HarvestedTranslationBelongsToItsRecord(unittest.TestCase):
     def test_only_a_clean_chinese_text_of_the_same_record_is_taken(self):
         r = rng("HARVEST")
-        words, clean = {"CHT": "\u9435\u528d\u8207\u76fe\u724c", "KANA": "\u9244\u306e\u5263\u3068\u76fe", "EN": "Iron Sword"}, 0
+        words = {"CHT": "\u9435\u528d\u8207\u76fe\u724c", "KANA": "\u9244\u306e\u5263\u3068\u76fe", "EN": "Iron Sword"}
+        clean = 0
         for i in range(300):
             kind, same, digits, holder = r.choice(sorted(words)), r.random() < 0.7, r.choice(("5", "5", "6")), r.choice(("%s", "%s", "%d"))
             field = ("a.esp", 0x800, "FULL", 0)
@@ -412,7 +433,8 @@ class TemporaryProfileEditsAreAlwaysUndone(unittest.TestCase):
         r = rng("HIDE")
         for i in range(30):
             with tempfile.TemporaryDirectory() as t, self.subTest(seed=SEED, i=i):
-                p, nl = Path(t), r.choice(("\n", "\r\n"))
+                p = Path(t)
+                nl = r.choice(("\n", "\r\n"))
                 mods = [r.choice("+-") + n for n in r.sample(["DynDOLOD Output", "dyndolod output - old", "TexGen Output", "Lux", "SkyUI", "DynDOLOD Output X"], r.randint(1, 6))]
                 files = {"modlist.txt": mods, "plugins.txt": [r.choice(("*", "")) + n for n in ("Lux.esp", "Fill.esp")], "loadorder.txt": ["Lux.esp", "Fill.esp"]}
                 for name, rows in files.items(): (p / name).write_bytes((r.choice(("", "\ufeff")) + nl.join(rows) + nl).encode("utf-8"))

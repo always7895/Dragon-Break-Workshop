@@ -10,8 +10,8 @@ from test_formal_invariants_proofs import _RenewalProof, _env
 
 class Killed(BaseException): pass
 class Crash:
-    """Stops the run before mutation number `at`; every later one fails too, so `finally` blocks cannot tidy up."""
-    MUTATIONS, armed = {"os.rename", "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.link"}, None
+    MUTATIONS = {"os.rename", "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.link"}
+    armed = None
     @classmethod
     def hook(cls, event, args):
         if (me := cls.armed) is None: return

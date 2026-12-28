@@ -87,7 +87,9 @@ class DecisionLauncherTests(CliTemp):
 class ExecutorAutoStartTests(CliTemp):
     def test_ensure_executor_server_ready_spawn_and_gates(self):
         self.put("L", "Start-Mistral5-Nano-Basalt.ps1")
-        roots, spawned, listing = [self.root / "L"], [], {"data": [{"id": "mistral-5-nano-uncensored"}]}
+        roots = [self.root / "L"]
+        spawned = []
+        listing = {"data": [{"id": "mistral-5-nano-uncensored"}]}
         kw = dict(launcher_roots=roots, port_probe=lambda p: p == 8001, http_get=lambda u: listing, spawner=spawned.append, timeout=0, sleep=lambda s: None)
         up = {"ok": True, "id": "basalt", "url": "http://127.0.0.1:8001/v1", "model": "mistral-5-nano-uncensored", "started": False}
         self.assertEqual(up, models.ensure_executor_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))  # already up: no start needed
@@ -98,7 +100,8 @@ class ExecutorAutoStartTests(CliTemp):
         self.assertEqual([], spawned)
         self.assertEqual({"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, models.ensure_executor_server(env={}, **kw))
         self.assertEqual(["powershell.exe", "-File", str(roots[0] / "Start-Mistral5-Nano-Basalt.ps1"), "-Port", "8001"], spawned[0][:1] + spawned[0][-4:])
-        polls, sleeps = [], []
+        polls = []
+        sleeps = []
         def get(u):
             polls.append(u)
             return {"data": [{"id": "mistral-5-nano-uncensored"}] if len(polls) > 3 else []}
@@ -208,7 +211,8 @@ class MultiSystemOneTests(CliTemp):
         health = {9932: {"status": "ok", "model": "piccolo-4b-vl", "device": "cpu", "ocr": True}, 7001: {"status": "ready", "model": "qwen-vl", "device": "cuda"}}
         nodes = systemone.discover_systemone_nodes(env=env, port_probe=lambda p: p in health, http_get=lambda u: health[int(u.split(":")[2].split("/")[0])])
         self.assertEqual(["nemotron-decision", "piccolo-vl", "systemone", "systemone:7001"], [n["id"] for n in nodes])
-        pic, ext = nodes[1], nodes[3]
+        pic = nodes[1]
+        ext = nodes[3]
         self.assertEqual((True, True, True, True), (pic["reachable"], pic["ocr"], pic["supports_vision"], pic["ready"]))
         self.assertEqual((True, False, False), (ext["supports_vision"], ext["cpu_only"], ext["ready"]))
         good = {"model": models.PICCOLO_VL_MODEL, "answers": {"answer": {"type": "choice", "choice": "yes", "probabilities": {"yes": 0.9, "no": 0.1}}}}
@@ -306,7 +310,8 @@ class MultiSystemOneTests(CliTemp):
         import modops_vision as vision
         (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
         self.addCleanup(vision.reset_tripped_backends)
-        installed, down = [{"id": "piccolo-vl", "script": "x.ps1"}], "LOCAL_CPU_SERVICE_DOWN"
+        installed = [{"id": "piccolo-vl", "script": "x.ps1"}]
+        down = "LOCAL_CPU_SERVICE_DOWN"
         for reason, found, env, starts in ((down, installed, "0", 1), ("NOT_INSTALLED", installed, "0", 0), (down, [], "0", 0), (down, installed, "1", 0)):
             vision.reset_tripped_backends()
             listing = {"backends": [{"name": "piccolo-vl", "status": "UNAVAILABLE", "reason": reason}], "jobs": {"vision": ["piccolo-vl"]}}
@@ -324,7 +329,10 @@ class SecurityRegressionTests(unittest.TestCase):
         import modops_sources as src
         with tempfile.TemporaryDirectory(prefix="dbw-r1-429-") as d:
             base = Path(d)
-            cat_p, slots_p, cdir, page = base / "cat.json", base / "slots.json", base / "cache", base / "click.html"
+            cat_p = base / "cat.json"
+            slots_p = base / "slots.json"
+            cdir = base / "cache"
+            page = base / "click.html"
             cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"Base{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), encoding="utf-8")
             slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), encoding="utf-8")
             from types import SimpleNamespace

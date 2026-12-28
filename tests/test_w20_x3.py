@@ -11,7 +11,9 @@ class Frames(unittest.TestCase):
     def test_every_pixel_counts_when_a_frame_shrinks(self):
         rng = random.Random(20)
         for _ in range(15):
-            w, h, limit = rng.randint(1, 23), rng.randint(1, 17), rng.randint(1, 23)
+            w = rng.randint(1, 23)
+            h = rng.randint(1, 17)
+            limit = rng.randint(1, 23)
             rgb = rng.randbytes(w * h * 3)
             ow, oh, out = wq._decimate(w, h, rgb, limit)
             step = -(-w // limit)
@@ -26,11 +28,13 @@ class Frames(unittest.TestCase):
         for choice, want in (("some_english", "english_or_rawkey"), ("english", "english_or_rawkey"), ("missing", "tofu_glyph"), ("error_notification", "error_notification")):
             seen = []
             v = ui.mod_health_verdict({"path": "f.png"}, context="play_text", judge=lambda p, q, c, e, **kw: (seen.append((q, set(c), e)), said(choice, english_text=["找不到設定檔"]))[1])
-            self.assertEqual((want, ui.MOD_HEALTH_DIAGNOSIS[want], "all_zh", True), (v["choice"], v["diagnosis"], seen[0][2], choice in seen[0][1]))
-            self.assertEqual(["找不到設定檔"] if want in ("english_or_rawkey", "error_notification") else None, v.get("english_text"))
+            self.assertEqual(((want, ui.MOD_HEALTH_DIAGNOSIS[want], 'all_zh', True),
+                ['找不到設定檔'] if want in ('english_or_rawkey', 'error_notification') else None),
+                ((v['choice'], v['diagnosis'], seen[0][2], choice in seen[0][1]), v.get('english_text')))
     def test_a_doubted_error_notice_is_looked_at_again_and_two_doubts_count(self):
         doubt = lambda text: {"status": "UNVERIFIED", "choice": "error_notification", "english_text": [text], "screenshot": "a.png"}
-        a, b = "QuickLoot: 找不到設定檔，使用預設設定", "QuickLoot IE：找不到設定檔，已載入預設值"
+        a = "QuickLoot: 找不到設定檔，使用預設設定"
+        b = "QuickLoot IE：找不到設定檔，已載入預設值"
         self.assertEqual([([], [a]), ([a, b], []), ([], [a, "鐵製盾牌已裝備"])], [wq.screen_notices(h) for h in ({"x": doubt(a)}, {"x": doubt(a), "y": doubt(b)}, {"x": doubt(a), "y": doubt("鐵製盾牌已裝備")})])
         self.assertEqual(([a], []), wq.screen_notices({"x": dict(doubt(a), status="FAIL")}))
         asked, health = [], {"x": doubt(a), "y": {"status": "PASS", "screenshot": "b.png"}}
@@ -42,9 +46,11 @@ class Frames(unittest.TestCase):
         import modops_done as done, modops_ready as ready
         ctx = mock.Mock(lang="zh", profile_dir=Path("p"))
         for mode in (None, "DETERMINISTIC_NO_BACKEND"):
-            s, world = {"verify": {"state_hash": "h"}, "advice": {}, "live": False}, {"vision_mode": mode}
+            s = {"verify": {"state_hash": "h"}, "advice": {}, "live": False}
+            world = {"vision_mode": mode}
             with mock.patch.object(ready, "_receipt", return_value=world), mock.patch.object(ready, "state_hash", return_value="h"), mock.patch.object(done, "_check_status_field", return_value={"status": "DONE"}), mock.patch.object(done, "_object", return_value=world), mock.patch.object(done, "_profile", return_value=Path("p")):
-                row, blocked = done._check_world_block(mock.Mock(), "world", "c", None), ready._tested_set(ctx, s)
+                row = done._check_world_block(mock.Mock(), "world", "c", None)
+                blocked = ready._tested_set(ctx, s)
             self.assertEqual((bool(mode),) * 2 + ("", "DONE"), ("畫面沒有經過判讀" in row.get("warning", ""), "畫面沒有經過判讀" in s["advice"].get("tested_set", ""), blocked, row["status"]))
     def test_menu_overlap_needs_both_frames(self):
         kind = "text_overlap"
@@ -125,7 +131,8 @@ class Combat(unittest.TestCase):
             def request(self, command, **kw):
                 z = self.state["pos_z"] = -100.0 if command == "spot" else max(-178.0, self.state.get("pos_z", -178.0) - 25.0)
                 return dict(super().request(command, **kw), pos_z=z)
-        real, run = _aq.Sender.key, wq.run_action_qa
+        real = _aq.Sender.key
+        run = wq.run_action_qa
         key = lambda sender, name, ms=80, *, during=None: (pressed.append(sender.bridge.state["pos_z"]), real(sender, name, ms, during=during))[1]
         with mock.patch.object(_aq.Sender, "key", key), mock.patch.object(wq, "run_action_qa", lambda *a, **k: run(*a, place_spot=True, pin_camera=True, **k)): res = _aq.ActionQAOffline().run_actions(bridge_factory=Falling)[0]
         self.assertEqual(("PASS", {-178.0}), (res["status"], set(pressed)), res["reason"])
@@ -154,8 +161,8 @@ class Menus(unittest.TestCase):
     def test_dialogue_crafting_and_wait_are_judged_but_only_a_defect_gates(self):
         status = lambda r: {c["name"]: c["status"] for c in r["checks"] if c["name"] in ui.MENU_OPTIONAL}
         away = self.flow()
-        self.assertEqual(("PASS", {k: "UNVERIFIED" for k in ui.MENU_OPTIONAL}), (away["status"], status(away)))
-        self.assertEqual(ui.MENU_OPTIONAL, {r["name"] for r in away["report_only"]})
+        self.assertEqual((('PASS', {k: 'UNVERIFIED' for k in ui.MENU_OPTIONAL}), ui.MENU_OPTIONAL),
+            ((away['status'], status(away)), {r['name'] for r in away['report_only']}))
         good = self.flow(native=OptionalMenusNative(), sender=OptionalMenusSender())
         self.assertEqual(("PASS", {k: "PASS" for k in ui.MENU_OPTIONAL}), (good["status"], status(good)))
         bad = self.flow(judge=lambda path, exp: said("english") if exp == "all_zh" and "dialogue" in path else None, native=OptionalMenusNative(), sender=OptionalMenusSender())
@@ -185,7 +192,8 @@ class Menus(unittest.TestCase):
     def test_the_mcm_page_changes_every_run_and_an_english_one_is_checked_again(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ui, "MCM_ROW_LIMIT", 4):
-            rows, bad = [], {2}
+            rows = []
+            bad = {2}
             for _ in range(ui.MCM_ROW_LIMIT + 3):
                 sender = _flow.FakeSender()
                 res = self.flow(judge=lambda path, exp: said("some_english", english_text=["Enable"]) if exp == "all_zh" and "mcm_page" in path and len(rows) + 1 in bad else None, sender=sender, phase="mcm", profile_dir=tmp)
@@ -278,7 +286,9 @@ class Relaunch(FakeMO2, unittest.TestCase):
                     {"reason": "VISUAL_OR_ACTION_QA_UNVERIFIED"}, {"reason": "ERROR_NOTICE_ON_SCREEN"}, {"reason": flaky[4] + ";PERF_MEDIAN_FPS_BELOW_30"}, {"reason": "COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}):
             self.assertEqual(1, self.play({"status": "UNVERIFIED", **bad}, ok)[1], bad)
     def test_a_defect_of_the_first_session_forbids_the_relaunch(self):
-        flaky, ok, bad = {"status": "UNVERIFIED", "reason": "QA_PLAYER_RESTORE_UNVERIFIED"}, {"status": "PASS", "reason": "WORLD_PASS"}, {"status": "FAIL"}
+        flaky = {"status": "UNVERIFIED", "reason": "QA_PLAYER_RESTORE_UNVERIFIED"}
+        ok = {"status": "PASS", "reason": "WORLD_PASS"}
+        bad = {"status": "FAIL"}
         for seen in ({"camera_qa": {"block": bad}}, {"combat_vision": {"tpose-mounted": bad}}, {"mod_health": {"text-final": dict(bad, choice="error_notification")}}, {"main_menu_qa": bad}, {"perf": bad}, {"ui_qa": {"checks": [dict(bad, name="map")]}},
                      {"combat_qa": {"groups": [dict(bad, name="tk_dodge", reason="X")]}}, {"log_gates": {"blockers": ["PAPYRUS"]}}, {"process_exit": {"classification": "hang"}}):
             self.assertEqual(1, self.play({**flaky, **seen}, ok)[1], seen)
@@ -297,8 +307,8 @@ class Relaunch(FakeMO2, unittest.TestCase):
     def test_replies_of_killed_runs_are_removed(self):
         (folder := Path(self.ctx.ini) / "SKSE").mkdir(parents=True, exist_ok=True)
         for name in ("ModOpsQACoc-1.reply." + "a" * 32, "ModOpsQACoc-1.request", "ModOpsQACoc.log", "Other-1.reply"): (folder / name).write_text("{}", encoding="utf-8")
-        self.assertEqual([], wq.NativeQAControl(self.ctx, 77).cleanup())
-        self.assertEqual(["ModOpsQACoc.log", "Other-1.reply"], sorted(p.name for p in folder.iterdir()))
+        self.assertEqual(([], ['ModOpsQACoc.log', 'Other-1.reply']),
+            (wq.NativeQAControl(self.ctx, 77).cleanup(), sorted((p.name for p in folder.iterdir()))))
     def test_every_native_command_of_the_toolkit_is_known_to_the_plugin(self):
         listed = set(re.findall(r'command != "(\w+)"', CPP[CPP.index("void PostControl()"):]))
         self.assertEqual(wq.NativeQAControl.COMMANDS, listed - {"tour"})  # the tour checks its own line

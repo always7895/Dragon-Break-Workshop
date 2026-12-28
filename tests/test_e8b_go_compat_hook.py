@@ -28,7 +28,8 @@ class _Fixtures(FakeMO2):
         self.enterContext(mock.patch("modops_compat_patches.plan_review"))  # reads Nexus; test_w20_x5 covers it
 
     def report_fn(self, ctx):
-        order, visible = list(self.ORDER), {}
+        order = list(self.ORDER)
+        visible = {}
         for name in order:
             _base.plugin(self.base / name)
             visible[name.casefold()] = {"name": name, "path": self.base / name, "provider": None}
@@ -123,7 +124,8 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
             self.assertEqual("UNVERIFIED", modops.go_compat_patches(self.ctx, self.entries)["status"])
 
 class LucienShape(_Fixtures, unittest.TestCase):
-    YAML, ORDER = LUCIEN_YAML, ["Lucien.esp", "MoonAndStar.esp"]
+    YAML = LUCIEN_YAML
+    ORDER = ["Lucien.esp", "MoonAndStar.esp"]
     def setUp(self):
         super().setUp()
         self.lucien = self.entry("Lucien 1.7.2", kind="nexus", modid=777, fileid=5, plugins=["Lucien.esp"], version="1.7.2", archive="l.zip", tier=1500)
@@ -145,7 +147,8 @@ class LucienShape(_Fixtures, unittest.TestCase):
                               {"nexus_modid": 29194, "file_id": None, "status": "TARGET_NOT_SELECTED", "patch_for": ["LAL"], "patch_plugins": ["B.esp"], "master_owners": {"LAL.esp": "LAL"}}]}
         ent = cpp.prepare_rows(rep, [{"verdict": "ACCEPT", "manifest": {"known": True, "plugins": ["A.esp"]}, "entry": {"name": "P", "modid": 29194, "fileid": 146332}}])[0]["entry"]
         self.assertEqual((["AI Overhaul"], ["3DNPC", "AI Overhaul"]), (ent["patch_for"], ent["requires"]))
-        cat, e_p = modops.load_json(self.ctx.catalogue), {"name": "P", "requires": ["Lucien 1.7.2", "Moon and Star 3.2"], "patch_for": ["Moon and Star 3.2"]}
+        cat = modops.load_json(self.ctx.catalogue)
+        e_p = {"name": "P", "requires": ["Lucien 1.7.2", "Moon and Star 3.2"], "patch_for": ["Moon and Star 3.2"]}
         txt = cpp.explain_refusal(modops.ModopsError("selected mods require size 1500; current size 1000"), e_p, cat, 1000)
         self.assertTrue("requires 'Lucien 1.7.2' is tier 1500" in txt and "Moon and Star" not in txt.split("(", 1)[1])
         self.assertIn("no requires/patch_for entry is above size 1000", cpp.explain_refusal(modops.ModopsError("selected mods require size 1500; current size 1000"), {"name": "Q", "requires": ["Moon and Star 3.2"]}, cat, 1000))

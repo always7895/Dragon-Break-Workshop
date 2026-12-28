@@ -132,7 +132,8 @@ class CurateScale(FakeMO2, unittest.TestCase):
         self.queries.append(q)
         self.assertEqual((0, q.count("{")), (q.count("{{"), q.count("}")))  # a real GraphQL document, not f-string residue
         cat = re.search(r'categoryName: \[\{ value: "(\w+)"', q).group(1)
-        off, n = int((re.search(r"offset: (\d+)", q) or [0, 0])[1]), int(re.search(r"count: (\d+)", q).group(1))
+        off = int((re.search(r"offset: (\d+)", q) or [0, 0])[1])
+        n = int(re.search(r"count: (\d+)", q).group(1))
         base = {"Alpha": 100000, "Beta": 200000, "Gamma": 300000}.get(cat) or 400000 + 1000 * int(cat[1:])
         return {"mods": {"nodes": [{"modId": base + off + i, "name": f"{cat} Mod {off + i}", "summary": "SE", "version": "1.0"} for i in range(n)]}}
     def run_curate(self, **kw):
@@ -142,8 +143,8 @@ class CurateScale(FakeMO2, unittest.TestCase):
     def test_quota_rotation_and_resumable_cache(self):
         cache = self.base / "cur.cache.json"
         first = self.run_curate(cache_path=cache)
-        self.assertEqual({"Alpha": 5, "Beta": 2, "Gamma": 1}, first["by_category"])
-        self.assertEqual({"Alpha": 10, "Beta": 3, "Gamma": 3}, json.loads(cache.read_text(encoding="utf-8"))["offsets"])
+        self.assertEqual(({'Alpha': 5, 'Beta': 2, 'Gamma': 1}, {'Alpha': 10, 'Beta': 3, 'Gamma': 3}),
+            (first['by_category'], json.loads(cache.read_text(encoding='utf-8'))['offsets']))
         self.files_calls.clear()
         again = self.run_curate(cache_path=cache)  # every cached modid is reused: no listing, file or contents call
         self.assertEqual((0, [], [e["modid"] for e in first["entries"]]), (again["api_calls"], self.files_calls, [e["modid"] for e in again["entries"]]))
@@ -162,7 +163,8 @@ class CurateScale(FakeMO2, unittest.TestCase):
             modops.main(["tier-expand", "--curate", "--max-calls", "200", "--cache", str(self.base / "c.json"), "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json")])
         self.assertEqual((200, str(self.base / "c.json")), (cur.call_args.kwargs["max_calls"], cur.call_args.kwargs["cache_path"]))
     def test_resume_pages_on_and_stops_at_exhausted_categories(self):
-        cache, cat = self.base / "cur.cache.json", lambda q: re.search(r'categoryName: \[\{ value: "(\w+)"', q)[1]
+        cache = self.base / "cur.cache.json"
+        cat = lambda q: re.search(r'categoryName: \[\{ value: "(\w+)"', q)[1]
         gamma_end = lambda q, v=None: self.queries.append(q) or {"mods": {"nodes": []}} if '"Gamma"' in q and "offset:" in q else self.query(q, v)
         self.run_curate(cache_path=cache)
         rep = self.run_curate(cache_path=cache, target_count=20, query_fn=gamma_end)  # the pool is short: every category pages on
@@ -184,7 +186,8 @@ class CurateScale(FakeMO2, unittest.TestCase):
             self.assertEqual(({"Alpha": 5, "Beta": 2, "Gamma": 1}, []), (rep["by_category"], [q for q in self.queries if "offset:" in q and "categoryName" in q]))
             self.assertFalse({"abc", "-5", "7", "8"} & set(json.loads(cache.read_text(encoding="utf-8"))["mods"]))
     def test_poisoned_cached_pin_never_auto_downloads(self):
-        cache, mid = self.base / "cur.cache.json", 555
+        cache = self.base / "cur.cache.json"
+        mid = 555
         poison = {"repo": "evil/x", "tag": "9.9", "archive": "x.7z", "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}", "sha256": SHA}
         cache.write_text(json.dumps({"schema": src.CURATE_CACHE, "offsets": {}, "mods": {str(mid): {"name": "Poisoned", "summary": "SE", "category": "Core", "nexus_category": "Alpha",
                          "rank": 0.0, "fileid": 5550, "file_name": "P.7z", "has_contents": True, "plugins": ["P.esl"], "dlls": False, "preferred_source": poison}}}), encoding="utf-8")
@@ -195,8 +198,8 @@ class CurateScale(FakeMO2, unittest.TestCase):
         for bad in (0, -1, src.CURATE_CALL_MAX + 1):
             with self.assertRaisesRegex(ValueError, "max_calls"): self.run_curate(max_calls=bad)
         rep = self.run_curate(max_calls=3)  # below the files/contents reserve: one page per category, then an explicit status
-        self.assertEqual((3, 3, "INSUFFICIENT_CALL_BUDGET"), (rep["api_calls"], rep["effective_max_calls"], rep["call_budget"]))
-        self.assertEqual("OK", self.run_curate()["call_budget"])
+        self.assertEqual(((3, 3, 'INSUFFICIENT_CALL_BUDGET'), 'OK'),
+            ((rep['api_calls'], rep['effective_max_calls'], rep['call_budget']), self.run_curate()['call_budget']))
     def test_pinned_mirror_is_auto_and_leaves_the_click_card(self):
         self.cfg(("Alpha", 1))
         q = lambda qs, _v=None: {"mods": {"nodes": [{"modId": 36869, "name": "Spell Perk Item Distributor", "summary": "SE", "version": "7.3.3"}]}}
@@ -223,8 +226,8 @@ class DescIniDictionary(unittest.TestCase):
         self.assertFalse(re.search("亞曆德|邊塞領|軟腳蝦」奧拉瓦", json.dumps(entries, ensure_ascii=False)))
         text = "".join(f"0x{i:X}~Test.esp|{k}|1\n" for i, k in enumerate(rows, 1))
         out, changed = tr.translate_desc_ini(text, usable)
-        self.assertEqual(len(rows), len(changed))
-        self.assertEqual([], [r["text"] for r in tr.parse_desc_ini(out) if r.get("text") and tr.classify_source(r["text"]) == "EN"])
+        self.assertEqual((len(rows), []),
+            (len(changed), [r['text'] for r in tr.parse_desc_ini(out) if r.get('text') and tr.classify_source(r['text']) == 'EN']))
     @unittest.skipUnless(os.environ.get("MODOPS_LIVE_TESTS") == "1" and (LIVE_DESC / "profiles" / "ModOps-Main" / "modlist.txt").is_file(), "live ModOps-Main (MODOPS_LIVE_TESTS=1)")
     def test_live_desc_files_leave_no_english(self):  # read-only: the winning files translate in memory
         from modops_vfs_engine import ordered_mods

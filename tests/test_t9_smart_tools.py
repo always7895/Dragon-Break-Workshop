@@ -8,7 +8,8 @@ import modops_done, modops_stability as stability, test_smoke_textures as textur
 decisions = lambda ctx, tool: [r["decision"] for r in ctx._go_report.get("tools", {}).get(tool, [])]
 
 class LootReceiptTests(FakeMO2, unittest.TestCase):
-    SEED_PLUGINS, SEED_ORDER = "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n", "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n"
+    SEED_PLUGINS = "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n"
+    SEED_ORDER = "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n"
 
     def setUp(self):
         super().setUp()
@@ -133,7 +134,8 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
             return modops.generate(self.ctx, entries)
 
     def test_pandora_and_pgpatcher_caching(self):
-        p_ent, pg_ent = [self.entry("Pandora Engine")], [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
+        p_ent = [self.entry("Pandora Engine")]
+        pg_ent = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
         self.broken = True
         with self.assertRaises(modops.ModopsError):
             self.generate(p_ent)
@@ -189,7 +191,8 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(b"BSShaderTextureSet\0textures\\props\\missing.dds\0"))
         ent = [self.entry("Mesh Mod")]
-        t1, t2 = modops.run_texture_qa(self.ctx, ent), modops.run_texture_qa(self.ctx, ent)
+        t1 = modops.run_texture_qa(self.ctx, ent)
+        t2 = modops.run_texture_qa(self.ctx, ent)
         self.assertEqual(((0, 1), True, (1, 0), t1["rows"], t1["purple_gate"], ["RAN", "CURRENT"]),
                          ((t1["cache_hits"], t1["cache_misses"]), (self.ctx.profile_dir / "modops-textures-cache.json").is_file(), (t2["cache_hits"], t2["cache_misses"]), t2["rows"], t2["purple_gate"], decisions(self.ctx, "textures")))
         old = (folder / "a.nif").stat()

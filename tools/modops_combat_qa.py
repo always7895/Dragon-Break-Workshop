@@ -6,7 +6,7 @@ from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
 globals().update({"_" + k.upper(): tuple(v) if isinstance(v, list) else v for k, v in _CT["meta"].items()})
 POSES = {k: (q, {**TPOSE_CHOICES, **ec}) for k, (q, ec) in _CT["poses"].items()}
-_NEED_DUMMY = frozenset(("light_attack", "power_attack", "tdm_lock_on", "shout_cast", "two_handed", "unarmed", "kill"))
+_NEED_DUMMY = frozenset(_QT5)
 class _CombatStop(Exception): pass
 class CombatBudgetError(RuntimeError): pass
 def _num(v): return type(v) in (int, float) and math.isfinite(v)
@@ -158,7 +158,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             for i in range(FACE_SHOTS if ok else 0):
                 if i and not face_framed(ask0(cmd)): break
                 paths.append(frame("face-" + name + (f"-{i + 1}" if i else "")))
-            path, after = paths[0] if paths else None, ask0(cmd) if ok else r
+            path = paths[0] if paths else None
+            after = ask0(cmd) if ok else r
             still = bool(ok and face_framed(after))
             ask("face_end")
             _must_rt(wait_f("third_person", 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
@@ -189,7 +190,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if steps: sender.key("W", min(180, 60 + 40 * len(steps)))
             steps.append(1)
             samples.extend(swing())
-        for retry in (0, 1, 2):
+        for retry in _QT4:
             if retry:
                 recenter_spot()
                 hold_dummy(DUMMY_MELEE_REACH)
@@ -241,7 +242,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             def watch(r):
                 seen["dodging"] |= _T(r, "tk_dodging")
                 if _num(st := r.get("stamina_current")): seen["min_stamina"] = min(seen["min_stamina"], st)
-                x, y = r.get("pos_x"), r.get("pos_y")
+                x = r.get("pos_x")
+                y = r.get("pos_y")
                 if all(_num(v) for v in (*pos0, x, y)):
                     seen["moved"] = max(seen["moved"], math.hypot(x - pos0[0], y - pos0[1]))
             watch(sent)
@@ -263,7 +265,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         heal()
         ev0, cd0 = _N(before := state(), "dummy_stagger_events"), before.get("shout_recovery")
         cast_of = lambda s: _num(v := s.get("shout_recovery")) and v > 0.0
-        stag_of = lambda s: any(_T(s, k) for k in ("dummy_staggered", "dummy_ragdoll", "dummy_stagger_latched")) or _N(s, "dummy_stagger_events") > ev0
+        stag_of = lambda s: any(_T(s, k) for k in _QT3) or _N(s, "dummy_stagger_events") > ev0
         r, ev = engage(3, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))),
                        lambda s: cast_of(s) or stag_of(s), 1.5)
         shot_angle("shout", extra=True)
@@ -348,7 +350,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             return verdict(
                 dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD",
                 dummy_ref=ref, health_start=low.get("dummy_health") if low else None, health_after=rr.get("dummy_health"),
-                **_pick(rr, ("dummy_dead", "dummy_distance", "attack_events")), swings=swings, attack_states=samples,
+                **_pick(rr, _QT2), swings=swings, attack_states=samples,
                 fresh_dummy=stuck, killmove_observed=km_seen[0], killmove_screenshot=km_shot[0],
             )
         finally: _try_or(lambda: req("combat_killmove_restore"), None, Exception)
@@ -425,7 +427,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         "power_attack": power_attack, "tdm_lock_on": tdm_lock_on, "tk_dodge": tk_dodge, "shout_cast": shout_cast,
         "kill": kill, "dummy_removed": remove_dummy, "mount_dismount": mount_dismount,
         "face_dummy": lambda: face("dummy", "face_dummy") if ctx["dummy"] else _unverified("SKIPPED_NO_DUMMY"),
-        **{f"face_{n}": (lambda n=n: face(n, "face_" + n)) for n in ("alvor", "sigrid", "khajiit")},
+        **{f"face_{n}": (lambda n=n: face(n, "face_" + n)) for n in _QT1},
         **{k: (lambda c=v[0], p=w_preds[k], a=v[1], b=v[2]: weapon_row(c, p, a, b)) for k, v in _WEAPONS.items()},
     }
     try:
@@ -492,12 +494,12 @@ def judge_face(path, judge, profile_dir=None):
 def judge_face_detail(path, judge, profile_dir=None):
     return dict(_clear_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), report_only=True)
 def judge_tpose(path, judge, profile_dir=None, label=""):
-    """The first clear verdict; a rider is judged from every side and one bad frame decides."""
-    outs, ask = [], (*POSES.get(label, (TPOSE_QUESTION, TPOSE_CHOICES)), "normal", judge, profile_dir)
+    outs = []
+    ask = (*POSES.get(label, (TPOSE_QUESTION, TPOSE_CHOICES)), "normal", judge, profile_dir)
     for one in _shots(path) or [None]:
         outs.append(_clear_verdict(one, *ask))
         if label != "mounted" and outs[-1].get("status") != "UNVERIFIED": break
-    return min(outs, key=lambda o: ("FAIL", "PASS").index(o["status"]) if o.get("status") in ("FAIL", "PASS") else 2)
+    return min(outs, key=lambda o: ("FAIL", "PASS").index(o["status"]) if o.get("status") in _QT0 else 2)
 def tpose_frames(frames):
     groups = {}
     for i in frames or ():
@@ -519,7 +521,6 @@ def nvidia_smi_used_mib(run=subprocess.run):
         return max(vals) if vals else None
     return _try_or(_q, None, Exception)
 def dxgi_used_mib():
-    """Live adapter-wide dedicated VRAM usage in MiB via DXGI primary LUID + Win32 PDH."""
     def _q():
         import modops_hardware as hw
         used = hw.pdh_dedicated_vram_bytes(hw.select_primary_gpu(hw.probe_dxgi_adapters()).get("luid"))
@@ -577,11 +578,13 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
         gates={"median_fps_min": mmin, "p1_low_fps_min": lmin, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": vram_cap},
     )
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_SAMPLE_UNAVAILABLE")
-    base, peak = monitor.baseline_mib, monitor.peak_mib
+    base = monitor.baseline_mib
+    peak = monitor.peak_mib
     delta = (peak - base) if base is not None and peak is not None else None
     out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": delta})
     if frames.get("seconds", 0) < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
-    median, avg = frames["median_fps"], frames.get("avg_fps")
+    median = frames["median_fps"]
+    avg = frames.get("avg_fps")
     if isinstance(active, dict) and active.get("frames"):
         if _num(a := active.get("avg_fps")): avg = min(avg, a) if _num(avg) else a
         if _num(m := active.get("median_fps")):
@@ -612,7 +615,6 @@ def merge_vista(perf, vista):
     if perf.get("status") == "PASS" and vista.get("status") != "PASS": perf.update(status=vista["status"], reason=vista["reason"])
     return perf
 def add_up(result):
-    """The combat verdict from its rows."""
     failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
     result["rows"] = {r["name"]: r["status"] for r in result["groups"]}
     if not result["groups"]: result.update(_unverified("NOT_STARTED"))

@@ -9,7 +9,8 @@ def tag(code, body, long=False):
     return struct.pack("<HI", code << 6 | 0x3F, len(body)) + body if long or len(body) >= 0x3F else struct.pack("<H", code << 6 | len(body)) + body
 
 def define_font(codes, code=75, wide_offsets=False, name="F"):
-    n, w = len(codes), 4 if wide_offsets else 2
+    n = len(codes)
+    w = 4 if wide_offsets else 2
     flags = (0x04 if code == 75 else 0) | (0x08 if wide_offsets else 0)
     table = struct.pack(f"<{n + 1}{'I' if wide_offsets else 'H'}", *([0] * n + [w * (n + 1)]))
     return tag(code, struct.pack("<HBBB", 1, flags, 0, len(name)) + name.encode() + struct.pack("<H", n) + table + struct.pack(f"<{n}{'H' if code == 75 else 'B'}", *map(ord, codes)), long=True)
@@ -59,14 +60,15 @@ class FontExtractTests(unittest.TestCase):
         self.assertRaises(ValueError, fs._swf_glyphs, swf(b"FWS", tag(75, oob), tag(1, struct.pack("<H", ord("龍")))))
         oob_low = struct.pack("<HBBB", 1, 0x04, 0, 1) + b"F" + struct.pack("<HHH", 1, 0, 0) + b"\x00\x00"
         self.assertRaises(ValueError, fs._swf_glyphs, swf(b"FWS", tag(75, oob_low)))
-        self.assertEqual({"A", "B", "C", chr(0x20000), chr(0x20001)}, fs._ttf_glyphs(ttf()))
-        self.assertEqual({"A", "B", "C"}, fs._ttf_glyphs(ttf(pid=0, eid=3, include_f12=False)))
-        self.assertEqual(set(), fs._ttf_glyphs(ttf(pid=3, eid=4, include_f12=False, starts=(0xA440, 0xFFFF), ends=(0xA441, 0xFFFF))))
+        self.assertEqual(({'A', 'B', 'C', chr(131072), chr(131073)}, {'A', 'B', 'C'}, set()),
+            (fs._ttf_glyphs(ttf()), fs._ttf_glyphs(ttf(pid=0, eid=3, include_f12=False)),
+            fs._ttf_glyphs(ttf(pid=3, eid=4, include_f12=False, starts=(42048, 65535), ends=(42049, 65535)))))
         ttc_blob = b"ttcf" + struct.pack(">HHI", 1, 0, 1) + struct.pack(">I", 16) + ttf(include_f12=False, starts=(0x9F8D, 0xFFFF), ends=(0x9F8D, 0xFFFF), base=16)
         self.assertEqual({"龍"}, fs._ttf_glyphs(ttc_blob))
 
 class FinalScanGateTests(FakeMO2, unittest.TestCase):
-    mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile
+    mod = _t.GapSmoke.mod
+    profile = _t.GapSmoke.profile
     rec = staticmethod(lambda kind, fid, **t: _t.record(kind, fid, [_t.sub("EDID", _t.z("Id" + format(fid, "X")))] + [_t.sub(k, _t.z(v)) for k, v in t.items()]))
     def test_profile_fonts_route_book_text_and_fail_on_missing_glyphs(self):
         self.mod("Base", {"A.esp": _t.plugin_bytes([_t.group("WEAP", self.rec("WEAP", 0x800, FULL="龍劍")), _t.group("BOOK", self.rec("BOOK", 0x801, DESC="書"))]),
@@ -81,11 +83,9 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         stack, calls = patched()
         with stack: rep = fs.verify_final_winners(self.ctx)
         c = rep["counts"]
-        self.assertEqual((False, 1, 0, 1), (rep["ok"], c["missing_glyphs"], c["mojibake_left"], c["taiwan_unify_left"]))
-        self.assertEqual([{"where": "A.esp a.esp:000800 WEAP.FULL", "missing": "劍"}], rep["missing_glyph_samples"])
-        self.assertIn("CHT_GLYPH_MISSING: 1 glyphs: 劍", rep["gate_problems"])
-        self.assertIn(("台", "vmad", True), calls)
-        self.assertIn(("書", "plugin", True), calls)
+        self.assertEqual(((False, 1, 0, 1), [{'where': 'A.esp a.esp:000800 WEAP.FULL', 'missing': '劍'}]),
+            ((rep['ok'], c['missing_glyphs'], c['mojibake_left'], c['taiwan_unify_left']), rep['missing_glyph_samples']))
+        self.assertTrue(('CHT_GLYPH_MISSING: 1 glyphs: 劍' in rep['gate_problems']) and (('台', 'vmad', True) in calls) and (('書', 'plugin', True) in calls))
     def test_handwritten_book_uses_handwritten_font_not_book_union(self):
         self.mod("Base", {"A.esp": _t.plugin_bytes([_t.group("BOOK", self.rec("BOOK", 0x801, DESC='<font face="$HandwrittenFont">龍</font>')), _t.group("BOOK", self.rec("BOOK", 0x802, DESC='<font face="$HandwrittenFont">劍</font>'))])})
         self.mod("Fonts", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\nfontlib "Interface\\Handwritten_Font.swf"\n',
@@ -218,22 +218,24 @@ class ClosureAndReportTests(unittest.TestCase):
         r.mt = types.SimpleNamespace(check_answer=lambda *a, **k: None)
         stack, calls = patched()
         with stack:
-            self.assertEqual("mojibake or corrupted characters", r.problem({"en": "Iron"}, "Ã©"))
-            self.assertEqual("non-unified Taiwan terminology or glyph", r.problem({"en": "Isle", "surface": "mcm_config"}, "台島島"))
+            self.assertEqual(('mojibake or corrupted characters', 'non-unified Taiwan terminology or glyph'),
+                (r.problem({'en': 'Iron'}, 'Ã©'), r.problem({'en': 'Isle', 'surface': 'mcm_config'}, '台島島')))
             self.assertIsNone(r.problem({"en": "Taiwan", "class": "EN"}, "台"))  # authoritative exact value wins
-        self.assertEqual([("台島島", "vmad", False)], calls)
-        self.assertEqual(("裂谷",), closure.ALT_FORMS["The Rift"])
+        self.assertEqual(([('台島島', 'vmad', False)], ('裂谷',)), (calls, closure.ALT_FORMS['The Rift']))
         overrides = json.loads((ROOT / "config" / "cht-glossary-overrides.json").read_text(encoding="utf-8"))["overrides"]
         self.assertEqual("高麗菜", next(r["choose"] for r in overrides if r["english"] == "Cabbage"))
     def test_closure_accepts_unified_protected_compounds_and_rejects_mainland_terms(self):
         cl_rules = closure.Rules()
-        self.assertIsNone(cl_rules.problem({"en": "Map Marker", "class": "EN", "surface": "plugin_text"}, "地圖標記"))
-        self.assertIsNone(cl_rules.problem({"en": "Fuzzy Algorithm", "class": "EN", "surface": "mcm_config"}, "模糊演算法"))
-        self.assertIsNone(cl_rules.problem({"en": "Calculate Magicka Cost", "class": "EN", "surface": "mcm_config"}, "計算法力消耗"))
-        self.assertIsNone(cl_rules.problem({"en": "Sour Cream", "class": "EN", "surface": "plugin_text"}, "酸奶油"))
-        self.assertEqual("mainland vocabulary: 圖標", cl_rules.problem({"en": "Map Icon", "class": "EN", "surface": "plugin_text"}, "地圖圖標"))
-        self.assertEqual("mainland vocabulary: 酸奶", cl_rules.problem({"en": "Fresh Yogurt", "class": "EN", "surface": "plugin_text"}, "新鮮酸奶"))
-        self.assertEqual("non-unified Taiwan terminology or glyph", cl_rules.problem({"en": "Map Marker", "class": "EN", "surface": "plugin_text"}, "地圖示記"))
+        self.assertTrue(
+            (cl_rules.problem({'en': 'Map Marker', 'class': 'EN', 'surface': 'plugin_text'}, '地圖標記') is None)
+            and (cl_rules.problem({'en': 'Fuzzy Algorithm', 'class': 'EN', 'surface': 'mcm_config'}, '模糊演算法') is None)
+            and (cl_rules.problem({'en': 'Calculate Magicka Cost', 'class': 'EN', 'surface': 'mcm_config'}, '計算法力消耗') is None)
+            and (cl_rules.problem({'en': 'Sour Cream', 'class': 'EN', 'surface': 'plugin_text'}, '酸奶油') is None)
+        )
+        self.assertEqual(('mainland vocabulary: 圖標', 'mainland vocabulary: 酸奶', 'non-unified Taiwan terminology or glyph'),
+            (cl_rules.problem({'en': 'Map Icon', 'class': 'EN', 'surface': 'plugin_text'}, '地圖圖標'),
+            cl_rules.problem({'en': 'Fresh Yogurt', 'class': 'EN', 'surface': 'plugin_text'}, '新鮮酸奶'),
+            cl_rules.problem({'en': 'Map Marker', 'class': 'EN', 'surface': 'plugin_text'}, '地圖示記')))
         idx = tr.glossary_index({"Map Marker": "地圖標記", "Sour Cream": "酸奶油", "Map Icon": "地圖圖標"}, mainland_terms=cl_rules.taiwan)
         self.assertEqual({"map marker": ("Map Marker", "地圖標記"), "sour cream": ("Sour Cream", "酸奶油")}, dict(idx))
         with tempfile.TemporaryDirectory() as tmp:
@@ -245,31 +247,37 @@ class ClosureAndReportTests(unittest.TestCase):
             self.assertTrue("map marker" in cl_off.index and "sour cream" in cl_off.index)
             self.assertEqual("glossary term not preserved: Map Marker", cl_off.problem({"en": "Find Map Marker", "class": "EN", "surface": "plugin_text"}, "尋找地圖位置"))
             self.assertIsNone(cl_off.problem({"en": "Find Map Marker", "class": "EN", "surface": "plugin_text"}, "尋找地圖標記"))
-            base_dig, unify_copy = mt._rules_digest({}, {}, {}, {}, (), ()), Path(tmp) / "unify.json"
+            base_dig = mt._rules_digest({}, {}, {}, {}, (), ())
+            unify_copy = Path(tmp) / "unify.json"
             doc = json.loads(tr.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))
             doc["protect"].append("臨時測試詞")
             unify_copy.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
             with mock.patch.object(tr, "TAIWAN_UNIFY_PATH", unify_copy): self.assertNotEqual(base_dig, mt._rules_digest({}, {}, {}, {}, (), ()))
         idx_off = tr.glossary_index({"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Soul Gem": "高級靈魂石", "Greater Fear": "高級威懼術"}, mainland_terms=cl_rules.taiwan)
         self.assertEqual({"greater ward": ("Greater Ward", "高級結界術"), "greater healing": ("Greater Healing", "高級治癒術"), "greater soul gem": ("Greater Soul Gem", "高級靈魂石")}, dict(idx_off))
-        self.assertIsNone(mt.check_answer({"en": "Greater Ward", "terms": []}, "高級結界術", taiwan=mt._taiwan_terms(), exact="高級結界術"))
-        self.assertIsNone(cl_rules.problem({"en": "Greater Ward", "class": "EN", "surface": "plugin_text"}, "高級結界術"))
-        self.assertEqual("mainland vocabulary: 高級", cl_rules.problem({"en": "Greater Fear", "class": "EN", "surface": "plugin_text"}, "高級威懼術"))
-        self.assertEqual("mojibake or corrupted characters", mt.check_answer({"en": "Iron Sword", "terms": []}, "鐵劍\ufffd"))
-        self.assertEqual("mojibake or corrupted characters", mt.check_answer({"en": "Boethiah's Pillow Book", "terms": []}, "Boethiah抯 Pillow Book"))
+        self.assertTrue(
+            (mt.check_answer({'en': 'Greater Ward', 'terms': []}, '高級結界術', taiwan=mt._taiwan_terms(), exact='高級結界術') is None)
+            and (cl_rules.problem({'en': 'Greater Ward', 'class': 'EN', 'surface': 'plugin_text'}, '高級結界術') is None)
+        )
+        self.assertEqual(('mainland vocabulary: 高級', 'mojibake or corrupted characters', 'mojibake or corrupted characters'),
+            (cl_rules.problem({'en': 'Greater Fear', 'class': 'EN', 'surface': 'plugin_text'}, '高級威懼術'),
+            mt.check_answer({'en': 'Iron Sword', 'terms': []}, '鐵劍�'),
+            mt.check_answer({'en': "Boethiah's Pillow Book", 'terms': []}, 'Boethiah抯 Pillow Book')))
         with tempfile.TemporaryDirectory() as tmp2:
-            off_cab, ov_cab = {"Cabbage": "捲心菜", "Cabbage Soup": "捲心菜湯", "Hot Cabbage Soup": "熱捲心菜湯", "Eat Cabbage Soup": "吃捲心菜湯", "Buy Cabbage Soup": "買捲心菜湯"}, {"Cabbage": "高麗菜"}
+            off_cab = {"Cabbage": "捲心菜", "Cabbage Soup": "捲心菜湯", "Hot Cabbage Soup": "熱捲心菜湯", "Eat Cabbage Soup": "吃捲心菜湯", "Buy Cabbage Soup": "買捲心菜湯"}
+            ov_cab = {"Cabbage": "高麗菜"}
             cp_cab = Path(tmp2) / "off_cab.json"
             cp_cab.write_text(json.dumps({"entries": off_cab, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}, ensure_ascii=False), encoding="utf-8")
-            self.assertEqual("高麗菜", mt._authority_tables(off_cab, {}, ov_cab, {})["Cabbage"])
-            self.assertEqual("高麗菜湯", mt._authority_tables(off_cab, {}, ov_cab, {})["Cabbage Soup"])
+            self.assertEqual(('高麗菜', '高麗菜湯'),
+                (mt._authority_tables(off_cab, {}, ov_cab, {})['Cabbage'], mt._authority_tables(off_cab, {}, ov_cab, {})['Cabbage Soup']))
             self.assertIsNone(mt.check_answer({"en": "Cabbage", "terms": []}, "高麗菜", exact="高麗菜"))
             self.assertEqual("authoritative official/hand term differs", mt.check_answer({"en": "Cabbage", "terms": []}, "捲心菜", exact="高麗菜"))
             cl_cab = closure.Rules(official_cache=cp_cab)
             self.assertIsNone(cl_cab.problem({"en": "Eat Cabbage Soup.", "class": "EN", "surface": "plugin_text"}, "喝高麗菜湯。"))
-            self.assertEqual("authoritative official/hand term differs: use 高麗菜", cl_cab.problem({"en": "Cabbage", "class": "EN", "surface": "plugin_text"}, "捲心菜"))
-            self.assertEqual("glossary term not preserved: Cabbage Soup", cl_cab.problem({"en": "Order Cabbage Soup.", "class": "EN", "surface": "plugin_text"}, "點一碗蔬菜湯。"))
-            self.assertEqual("魔族", mt._authority_tables({"Daedra": "魔族"}, {}, {}, {"Plain": "魔族"})["Plain"])
+            self.assertEqual(('authoritative official/hand term differs: use 高麗菜', 'glossary term not preserved: Cabbage Soup', '魔族'),
+                (cl_cab.problem({'en': 'Cabbage', 'class': 'EN', 'surface': 'plugin_text'}, '捲心菜'),
+                cl_cab.problem({'en': 'Order Cabbage Soup.', 'class': 'EN', 'surface': 'plugin_text'}, '點一碗蔬菜湯。'),
+                mt._authority_tables({'Daedra': '魔族'}, {}, {}, {'Plain': '魔族'})['Plain']))
         for reason in (
             mt.check_answer({"en": "Iron Sword", "terms": []}, "鐵劍\ufffd"),
             mt.check_answer({"en": "Iron Sword", "terms": []}, "鉄の剣"),
@@ -289,8 +297,7 @@ class ClosureAndReportTests(unittest.TestCase):
             with mock.patch.object(mt, "_overrides", return_value={}), mock.patch.object(tr, "load_dictionary", return_value={"Snowdrift City": "雪漫城"}), mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}):
                 pl3 = mt._queue_plan(ctx3, gp3, scan=types.SimpleNamespace(gaps=[], refill_gaps=[], japanese_gaps=[], heal_gaps=[], parsed=[], cache={}),
                                      official_loader=lambda *_: json.loads(cp3.read_text(encoding="utf-8")))
-            self.assertEqual("白漫城", pl3["fixed"]["Snowdrift City"])
-            self.assertEqual("白漫堡", pl3["fixed"].get("Frost Hold"))
+            self.assertEqual(('白漫城', '白漫堡'), (pl3['fixed']['Snowdrift City'], pl3['fixed'].get('Frost Hold')))
             self.assertTrue("snowdrift city" not in pl3["ambiguous_keys"] and "frost hold" not in pl3["ambiguous_keys"] and "Frost Hold" not in {r["en"] for r in pl3["todo"]}
                             and "Whiterun" not in pl3["ambiguous"] and "Frost Hold" not in pl3["ambiguous"]
                             and "Snowdrift City" in pl3["ambiguous"] and not (set(pl3["official_entries"]) & set(pl3["ambiguous"])))
@@ -317,14 +324,17 @@ class ClosureAndReportTests(unittest.TestCase):
                 vmad_exact = {"text": "Auto Save", "class": "EN", "surface": "vmad", "record": "QUST", "subrecord": "VMAD", "plugin": "M.esp"}
                 vmad_comp = {**vmad_exact, "text": "Auto Save Options"}
                 plug_comp = {**vmad_comp, "surface": "plugin_text", "record": "MESG", "subrecord": "FULL"}
-                self.assertIsNone(tr._t6a_problem(ctx, vmad_exact, tr.taiwan_unify("自動保存", surface="vmad")))
-                self.assertIsNone(tr._t6a_problem(ctx, vmad_comp, "自動儲存選項"))
-                self.assertIsNotNone(tr._t6a_problem(ctx, vmad_comp, "自動保存選項"))
-                self.assertIsNone(tr._t6a_problem(ctx, plug_comp, "自動保存選項"))
+                self.assertTrue(
+                    (tr._t6a_problem(ctx, vmad_exact, tr.taiwan_unify('自動保存', surface='vmad')) is None)
+                    and (tr._t6a_problem(ctx, vmad_comp, '自動儲存選項') is None) and (tr._t6a_problem(ctx, vmad_comp, '自動保存選項') is not None)
+                    and (tr._t6a_problem(ctx, plug_comp, '自動保存選項') is None)
+                )
             finally:
                 tr._T6A.clear()
     def test_round15_chs_s2twp_taiwan_unify_alignment(self):
-        cl_rules, tw, amb = closure.Rules(), mt._taiwan_terms(), mt._ambiguous_examples()
+        cl_rules = closure.Rules()
+        tw = mt._taiwan_terms()
+        amb = mt._ambiguous_examples()
         ok_cases = [
             ("耐力药水", "精力藥水", "plugin_text"), ("黄油面包", "奶油麵包", "plugin_text"),
             ("指南针图标", "羅盤圖示", "plugin_text"), ("界面布局", "介面排版", "vmad"),
@@ -356,7 +366,9 @@ class ClosureAndReportTests(unittest.TestCase):
         ], taiwan=tw))
         self.assertEqual([("精力藥水"), ("介面排版"), None], [it.get("s2twp_baseline") for it in prompt["items"]])
     def test_round16_chs_blocked_bases_ui_terms_bsa_fonts_skse_tween_gmst_and_long_book(self):
-        cl_rules, tw, amb = closure.Rules(), mt._taiwan_terms(), mt._ambiguous_examples()
+        cl_rules = closure.Rules()
+        tw = mt._taiwan_terms()
+        amb = mt._ambiguous_examples()
         for en, cht, surf in (("游戏佈局", "遊戲排版", "plugin_text"), ("游戏中的闲置动作", "遊戲中的待機動作", "plugin_text")):
             where = "WEAP.FULL M.esp"
             self.assertIsNone(mt.check_answer({"en": en, "terms": [], "where": where, "surface": surf}, cht, taiwan=tw, ambiguous=amb, surface=surf), (en, cht))

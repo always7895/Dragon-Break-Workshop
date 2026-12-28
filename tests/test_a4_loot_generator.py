@@ -18,7 +18,8 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         self.log = self.data / "LOOTDebugLog.txt"
 
     def _polls(self, n, grow=""):
-        st, out = {}, []
+        st = {}
+        out = []
         for _ in range(n):
             out.append(stability._loot_stop_signal(self.data, [], st))
             if grow:
@@ -61,7 +62,8 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         self.assertEqual([None] * n, self._polls(n))
 
     def test_ambiguous_load_order_dialog_waits_for_sort_and_fails_only_on_stall(self):
-        n, amb = stability.LOOT_STALL_POLLS, {"pid": 4300, "exe": "LOOT.exe", "title": "Ambiguous load order detected", "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
+        n = stability.LOOT_STALL_POLLS
+        amb = {"pid": 4300, "exe": "LOOT.exe", "title": "Ambiguous load order detected", "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
         def polls(k, wins, st=None, grow=""):
             st, out = {} if st is None else st, []
             for _ in range(k):
@@ -72,7 +74,9 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         self.log.write_text(LOG_OK + "[22:48:14.0] [info]: Beginning sorting operation.\n", encoding="utf-8")  # (a) LOOT keeps sorting behind the dialog
         self.assertEqual([None] * (n + 2), polls(n + 2, [amb], grow="[22:48:15.0] [trace]: sorting\n"))
         self.assertIsNone(stability._loot_stop_signal(self.data, [amb]))
-        pre, mid, post = "[22:48:12.2] [debug]: Parsing the prelude and masterlist.\n", LOG_OK, LOG_OK + "[22:48:20.0] [info]: Sorting operation complete.\n"
+        pre = "[22:48:12.2] [debug]: Parsing the prelude and masterlist.\n"
+        mid = LOG_OK
+        post = LOG_OK + "[22:48:20.0] [info]: Sorting operation complete.\n"
         for text in (None, pre, mid, post):  # (b) missing log, pre-check, mid-sort, post-sort error dialog keeping LOOT open
             self.log.unlink(missing_ok=True)
             if text: self.log.write_text(text, encoding="utf-8")
@@ -81,8 +85,7 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
             self.assertEqual("log_no_sort" if text == mid else None, (polls(n, [])[-1] or {}).get("source"))  # counterexample: without the dialog only mid-sort stalls
         self.log.write_text(pre, encoding="utf-8")  # (c) dialog closes before the stall limit: idle resets
         st = {}
-        self.assertEqual([None] * (n - 1), polls(n - 1, [amb], st))
-        self.assertEqual(([None] * (n + 2), 0), (polls(n + 2, [], st), st["idle"]))
+        self.assertEqual(([None] * (n - 1), ([None] * (n + 2), 0)), (polls(n - 1, [amb], st), (polls(n + 2, [], st), st['idle'])))
         line = "[22:48:13.0] [trace]: Checking that the current install is valid\n"
         self.log.write_text(line.replace("Checking", "Xhecking"), encoding="utf-8")  # (d) same-size in-place overwrite flips checked
         st = {}
@@ -95,8 +98,9 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         tips = dict(amb, title="First-Time Tips")
         err = {"pid": 4301, "exe": "LOOT.exe", "title": "Error", "class": "#32770", "modal": True, "visible": True}
         for wins, want in (([amb, tips], "First-Time Tips"), ([tips, amb], "First-Time Tips"), ([amb, err], "Error"), ([err, amb], "Error")):  # (e) any other modal fails on poll 1
-            self.assertEqual(("blocking_modal", want), tuple(stability._loot_stop_signal(self.data, wins, {})[k] for k in ("source", "message")))
-            self.assertEqual(want, stability._loot_stop_signal(self.data, wins)["message"])
+            self.assertEqual((('blocking_modal', want), want),
+                (tuple((stability._loot_stop_signal(self.data, wins, {})[k] for k in ('source', 'message'))),
+                stability._loot_stop_signal(self.data, wins)['message']))
 
     def test_sort_fails_fast_on_a_stalled_log_not_after_1800s(self):
         proc, calls = mock.Mock(pid=5, wait=mock.Mock(return_value=0)), []
@@ -154,7 +158,8 @@ class LootViewRequirementTests(FakeMO2, unittest.TestCase):
 
     def test_readonly_overridden_dll_and_cleanup_keep_sources_intact(self):
         self._skse_profile("+High\n+Low\n")
-        low, high = self.mo2 / "mods" / "Low" / "SKSE" / "Plugins", self.mo2 / "mods" / "High" / "SKSE" / "Plugins"
+        low = self.mo2 / "mods" / "Low" / "SKSE" / "Plugins"
+        high = self.mo2 / "mods" / "High" / "SKSE" / "Plugins"
         for d, payload in ((low, b"low"), (high, b"high")):
             d.mkdir(parents=True)
             (d / "X.dll").write_bytes(payload)
@@ -173,7 +178,8 @@ class LootViewRequirementTests(FakeMO2, unittest.TestCase):
 
     def test_overwrite_symlinks_and_link_helpers(self):
         self._skse_profile("+Mod\n")
-        mod, over = self.mo2 / "mods" / "Mod" / "SKSE" / "Plugins", self.mo2 / "overwrite" / "SKSE" / "Plugins"
+        mod = self.mo2 / "mods" / "Mod" / "SKSE" / "Plugins"
+        over = self.mo2 / "overwrite" / "SKSE" / "Plugins"
         mod.mkdir(parents=True)
         over.mkdir(parents=True)
         (mod / "X.dll").write_bytes(b"mod")
@@ -190,7 +196,8 @@ class LootViewRequirementTests(FakeMO2, unittest.TestCase):
         plugins = root / "game" / "Data" / "SKSE" / "Plugins"
         self.assertEqual(b"over", (plugins / "X.dll").read_bytes())
         self.assertFalse(linked and (plugins / "Link.dll").exists())
-        ro, rw = self.base / "ro.bin", self.base / "rw.bin"
+        ro = self.base / "ro.bin"
+        rw = self.base / "rw.bin"
         ro.write_bytes(b"a")
         rw.write_bytes(b"b")
         os.chmod(ro, stat.S_IREAD)

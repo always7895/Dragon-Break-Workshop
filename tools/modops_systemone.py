@@ -18,7 +18,8 @@ def _spent_add(topic, dt):
     if isinstance(_SPENT, list): _SPENT[0] += dt
     else: _SPENT[topic] = _SPENT.get(topic, 0.0) + dt
 def _memo(key, make):  # the same question about the same content is asked once, ever
-    path, topic = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Skyrim-ModOps" / "decisions.json", getattr(_CUR_TOPIC, "name", "default")
+    path = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Skyrim-ModOps" / "decisions.json"
+    topic = getattr(_CUR_TOPIC, "name", "default")
     with _LOCK:
         if (known := read_json_or(path, {})) and key in known: return known[key]
         budget = read_json(DECISIONS)["budget_s"]
@@ -33,19 +34,21 @@ def _memo(key, make):  # the same question about the same content is asked once,
 _REAL_RUN_HIDDEN = run_hidden
 def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
     raw = [
-        *((i, u, m, i in ("piccolo-vl", "systemone")) for i, u, m in mm._s1_nodes()),
+        *((i, u, m, i in _QT10) for i, u, m in mm._s1_nodes()),
         *((i, u, m, None) for i, u, m in mm._systemone_extra(settings, env)),
     ]
     e = os.environ if env is None else env
     if launcher_roots is not None or e.get("MODOPS_NO_MODEL_CONFIG") != "1":
         for x in mm.discover_launchers(env=env, roots=launcher_roots):
-            if x.get("role") in ("decision", "vision_decision"):
+            if x.get("role") in _QT7:
                 raw.append((x["id"], x["url"], x.get("model", ""), x.get("role") == "vision_decision" or bool(x.get("supports_vision"))))
-    nodes, seen_ids, seen_ep = [], set(), set()
+    nodes = []
+    seen_ids = set()
+    seen_ep = set()
     for nid, url, mid, vis in raw:
         sp = mm.urlsplit(url)
         ep = ((sp.hostname or "127.0.0.1").casefold(), mm._port(url))
-        if nid in seen_ids or (ep[1] and ep in seen_ep and nid not in ("nemotron-decision", "piccolo-vl", "systemone")): continue
+        if nid in seen_ids or (ep[1] and ep in seen_ep and nid not in _QT9): continue
         nodes.append((nid, url, mid, vis))
         seen_ids.add(nid)
         if ep[1]: seen_ep.add(ep)
@@ -59,7 +62,7 @@ def _vision_from_health(base, h, get):
     if h.get("ocr") or h.get("vision"): return True
     if h.get("vision") is False: return False
     if h.get("model"): return _model_is_vision(h["model"])
-    if h.get("status") not in ("ok", "ready"): return False
+    if h.get("status") not in _QT5: return False
     mres = try_or(lambda: get(base + "/v1/models"), {}, Exception)
     rows = (mres.get("data") or mres.get("models") or ()) if isinstance(mres, dict) else ()
     return any(_model_is_vision((r.get("id") or r.get("model") or r.get("name")) if isinstance(r, dict) else r) for r in rows)
@@ -71,7 +74,8 @@ def _probe_vision(url, *, http_get=None, cache=None):
     if cache is not None: cache[base] = vis
     return vis
 def _open_url(url):
-    sp, port = mm.urlsplit(url), mm._port(url)
+    sp = mm.urlsplit(url)
+    port = mm._port(url)
     if not sp.hostname or port is None: return False
     return mm._port_open(port) if sp.hostname == "127.0.0.1" else mm._port_open(port, host=sp.hostname)
 def _votes(state, question, image, order):
@@ -101,8 +105,6 @@ def _votes(state, question, image, order):
         votes[res["model"]] = [got["choice"], max(got["probabilities"].values())]
     return votes
 def ask(topic, state, *, image=None, choices=None, question=None):
-    """{"choice", "confidence", "agree", "by"} for one row of decisions.json, or None: keep the default of today.
-    choices: a list of names (the answer is one of them) or {key: meaning} in place of the row's own; question likewise."""
     row = read_json(DECISIONS)["topics"][topic]
     if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" or image and not row["on"]: return None
     names = {f"c{i}": str(n) for i, n in enumerate(choices)} if isinstance(choices, (list, tuple)) else {}
@@ -149,7 +151,7 @@ def _is_s1_pid(pid):
         if not info: return False  # fail closed on missing/unreadable PID
         exe = info[1]
         if _S1_EXE_RX.search(exe): return True
-        if exe.casefold() in ("python.exe", "pythonw.exe", "llama-server.exe", "uvicorn.exe"):
+        if exe.casefold() in _QT8:
             import modops_hostlock as hl
             cmd = hl._llm_cmdlines([pid]).get(pid, "")
             return bool(_S1_CMD_RX.search(cmd) and not hl.GPU_LAYERS.search(cmd))
@@ -164,7 +166,6 @@ def _stop(target):  # only servers this process started
     except (ValueError, OSError): return
     if url and (pid := _port_pid(mm._port(url))) and (run_hidden is not _REAL_RUN_HIDDEN or _is_s1_pid(pid)): terminate_tree(pid)
 def stop_decision_server(target, *, force=False, settings=None, env=None, launcher_roots=None):
-    """Stop one System One CPU assistant (owned timer, or verified loopback runtime when force=True)."""
     with _LOCK:
         timer = _TIMERS.pop(target, None)
         if timer is not None: timer.cancel()
@@ -181,11 +182,10 @@ def stop_decision_server(target, *, force=False, settings=None, env=None, launch
     if _port_pid(port) == pid: return {"ok": False, "id": target, "stopped": False, "pid": pid, "reason": "STOP_FAILED"}
     return {"ok": True, "id": target, "stopped": True, "pid": pid}
 def start_decision_servers(target="all", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
-    """Start one named System One assistant or every discovered local CPU System One launcher."""
     known = {nid for nid, u, _, _ in _all_s1_nodes(settings, env, launcher_roots) if _is_local(u)}
     want = [target] if target != "all" else [
         x["id"] for x in mm.discover_launchers(env=env, roots=launcher_roots)
-        if x.get("role") in ("decision", "vision_decision") and "script" in x and x.get("id") in known
+        if x.get("role") in _QT7 and "script" in x and x.get("id") in known
     ]
     if not want: return {"ok": False, "reason": "LAUNCHER_NOT_FOUND", "servers": []}
     results = [
@@ -195,7 +195,6 @@ def start_decision_servers(target="all", *, settings=None, env=None, launcher_ro
     ]
     return {"ok": all(r.get("ok") for r in results), "servers": results}
 def stop_decision_servers(target="all", *, force=False, settings=None, env=None, launcher_roots=None):
-    """Stop one named System One assistant or all known/discovered local System One servers."""
     kw = dict(force=force, settings=settings, env=env, launcher_roots=launcher_roots)
     nodes = _all_s1_nodes(settings, env, launcher_roots)
     picked = nodes if target == "all" else [n for n in nodes if n[0] == target]
@@ -212,20 +211,22 @@ def _keep(target, started=False):  # an idle server gives its memory back
         timer.daemon = True
         timer.start()
 def _start(argv, timeout):  # below normal: the game and the owner go first
-    flags, no = mm.NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0), subprocess.DEVNULL
+    flags = mm.NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    no = subprocess.DEVNULL
     subprocess.run(argv, timeout=timeout, env=mm._safe_environment(), stdin=no, stdout=no, stderr=no, creationflags=flags)  # no pipes: the server it leaves behind would hold them, and this call would wait for ever
 def _valid_answer(q, a, strict=True):
     if not isinstance(a, dict) or a.get("type") != q.get("type"): return False
-    pr, keys = a.get("probabilities"), set(q.get("criteria") or ())
+    pr = a.get("probabilities")
+    keys = set(q.get("criteria") or ())
     if q["type"] == "noul": return mm._unit(a.get("noul"))
     return q["type"] == "choice" and a.get("choice") in keys and isinstance(pr, dict) and set(pr) == keys and all(map(mm._unit, pr.values())) and abs(sum(pr.values()) - 1) <= 0.01 and (not strict or mm._unit(a.get("confidence")))
 def ensure_decision_server(target="nemotron-decision", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
-    _, url, mid, _ = next((n for n in _all_s1_nodes(settings, env, launcher_roots) if n[0] == target), (0, "", "", False))
+    _, url, mid, _ = next((n for n in _all_s1_nodes(settings, env, launcher_roots) if n[0] == target), _QT6)
     if not url: return {"ok": False, "reason": "UNKNOWN_SYSTEMONE"}
     def up(started):
         try:
             get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
-            ok = (port_probe or mm._port_open)(mm._port(url)) and isinstance(h := get(url + "/health"), dict) and h.get("status") in ("ok", "ready")
+            ok = (port_probe or mm._port_open)(mm._port(url)) and isinstance(h := get(url + "/health"), dict) and h.get("status") in _QT5
         except Exception: ok = False
         return {"ok": True, "url": url, "model": mid, "started": started} if ok else None
     if (r := up(False)):
@@ -251,7 +252,7 @@ def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_g
         cpu = h.get("device", "cpu") == "cpu"
         vis = bool(hinted_vis) or (hinted_vis is not False and _vision_from_health(base, h, get))
         out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": ok,
-            "ocr": bool(h.get("ocr")), "ready": h.get("status") in ("ok", "ready") and cpu})
+            "ocr": bool(h.get("ocr")), "ready": h.get("status") in _QT5 and cpu})
     return out
 def _fuse(a, b):  # mean of two nodes' choice probabilities
     p = {k: (v + b["probabilities"][k]) / 2 for k, v in a["probabilities"].items()}
@@ -297,7 +298,8 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
             if size() > lim: return fail("PAYLOAD_TOO_LARGE")
             data = http_post(node[1] + "/v1/systemone", payload={**payload, "media": media} if media else payload,
                 timeout=eff_to)
-            got, answers = data.get("answers") if isinstance(data, dict) else None, {}
+            got = data.get("answers") if isinstance(data, dict) else None
+            answers = {}
             for qid, q in questions.items():
                 if not _valid_answer(q, a := got.get(qid) if isinstance(got, dict) else None): return fail("INVALID_ANSWER")
                 answers[qid] = a
@@ -322,18 +324,19 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             return "ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down"
         def evaluate(self, state, questions, media=None, timeout=timeout):
             ask = lambda q, auto=auto_start: decide(state, q, media=media, auto_start=auto, prefer=preferred, timeout=timeout, **kw)["answers"]
-            if media and isinstance(questions, dict) and {"screen", "render_defect", "error_text", "action"} <= set(questions):  # CPU: one screen pass first
+            if media and isinstance(questions, dict) and _QT4 <= set(questions):  # CPU: one screen pass first
                 if "screen" not in (ans := ask({"screen": questions["screen"]})): return {}
-                sc, sig = ans["screen"], state.get("controller_signal") if isinstance(state, dict) else None
-                if sc.get("choice") not in ("message_box", "black_or_frozen", "other_window") and sc.get("confidence", 0.0) >= 0.80 and sig != "world_signal" and len(questions) == 4:
+                sc = ans["screen"]
+                sig = state.get("controller_signal") if isinstance(state, dict) else None
+                if sc.get("choice") not in _QT3 and sc.get("confidence", 0.0) >= 0.80 and sig != "world_signal" and len(questions) == 4:
                     crit = list(questions["action"]["criteria"])
                     ak = "wait" if sc.get("choice") == "loading_screen" and "wait" in crit else "none" if "none" in crit else crit[0]
                     return {**ans, "action": {"type": "choice", "choice": ak, "probabilities": {k: float(k == ak) for k in crit}, "confidence": 1.0},
-                        **{k: {"type": "noul", "noul": 0.0, "probabilities": {"yes": 0.0, "no": 1.0}, "confidence": 1.0} for k in ("render_defect", "error_text")}}
+                        **{k: {"type": "noul", "noul": 0.0, "probabilities": {"yes": 0.0, "no": 1.0}, "confidence": 1.0} for k in _QT2}}
                 if len(r := ask({k: v for k, v in questions.items() if k != "screen"}, False)) < len(questions) - 1: return {}
                 ans.update(r)
             else: ans = ask(questions)
-            doubt = (a := ans.get("action")) and a["type"] == "choice" and (a["confidence"] < 0.85 or any(ans.get(k, {}).get("noul", 0) >= 0.5 for k in ("render_defect", "error_text")))
+            doubt = (a := ans.get("action")) and a["type"] == "choice" and (a["confidence"] < 0.85 or any(ans.get(k, {}).get("noul", 0) >= 0.5 for k in _QT2))
             if doubt and probe(mm._nemotron_port()):  # fast CPU pass over Piccolo's probabilities
                 seen = {**(state if isinstance(state, dict) else {}), "vision_action": json.dumps(a["probabilities"]), **{k: ans[k]["noul"] for k in ("render_defect", "error_text") if "noul" in ans.get(k, {})}}
                 if (arb := decide(seen, {"action": questions["action"]}, auto_start=False, prefer="nemotron-decision", **kw,
@@ -347,7 +350,7 @@ def _by_isa(names, cpu_isa=None):
     isa_hits = {tag: next((n for n in left if pat.search(n)), None) for tag, pat in _ISA_PAT}
     if sum(v is not None for v in isa_hits.values()) < 2: return None
     cur = cpu_isa or __import__("modops_hardware").cpu_isa()
-    order = ("avx512", "avx2", "avx", "none")
+    order = _QT1
     return next((isa_hits[t] for t in order[order.index(cur) if cur in order else 2:] if isa_hits.get(t)), None)
 _FOMOD_DROP = tuple((re.compile(b), re.compile(o)) for b, o in _S1C["fomod_drop"])
 _FOMOD_PREFS = tuple(re.compile(p) for p in _S1C["fomod_prefs"])
@@ -371,7 +374,6 @@ def _active_hits(opts, active_mods):
         and any(sub(t, m) for m in mods)
     ]
 def _filter_setup(names, tier, active_mods=(), *, optional_group=False):
-    """Narrow FOMOD options deterministically by host VRAM tier and stack rules, returning surviving compatible options."""
     left = list(names)
     for bad, ok in _FOMOD_DROP: left = [n for n in left if not (bad.search(n) and not ok.search(n))] or left
     if len(left) == 1: return left
@@ -391,10 +393,10 @@ def _by_setup(names, tier, active_mods=()):
     left = _filter_setup(names, tier, active_mods=active_mods)
     return left[0] if len(left) == 1 else None
 def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_mods=()):
-    """[option] of one FOMOD group: CPU ISA first, then setup/tier rules, then MARKED tie-break, then model, else None/first."""
     names = [c["name"] for c in payload.get("candidates", ()) if isinstance(c, dict) and c.get("name")]
-    if not names or payload.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne"): return None
-    opt_grp, act = bool(payload.get("optional_group")), active_mods or payload.get("active_mods") or ()
+    if not names or payload.get("group_type") not in _QT0: return None
+    opt_grp = bool(payload.get("optional_group"))
+    act = active_mods or payload.get("active_mods") or ()
     if opt_grp and len(names) == 1:
         one = names[0]
         if any(b.search(one) and not o.search(one) for b, o in _FOMOD_DROP): return []

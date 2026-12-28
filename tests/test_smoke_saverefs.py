@@ -13,10 +13,12 @@ class SaveRefsSmoke(unittest.TestCase):
     def test_ess_formats_malformed_cache_and_invalidation(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            path, zpath = folder / "synthetic.ess", folder / "zlib.ess"
+            path = folder / "synthetic.ess"
+            zpath = folder / "zlib.ess"
             path.write_bytes(make_sse_save(full=["Skyrim.esm", "Test Full.esp"], light=["(sgc) Stagger On Hit.esl", "Expansion.esl"]))
             zpath.write_bytes(make_sse_save(full=["Full.esp"], light=["Light.esl"], compression=1))
-            info, zres = save_details(path), save_details(zpath)
+            info = save_details(path)
+            zres = save_details(zpath)
             self.assertEqual(((True, 2, 2, 12, 78, 2), (True, 1)),
                              ((info["verified"], len(info["full"]), len(info["light"]), info["version"], info["form_version"], info["compression"]),
                               (zres["verified"], len(zres["light"]))))
@@ -27,7 +29,8 @@ class SaveRefsSmoke(unittest.TestCase):
                 f = folder / f"corrupt-{i}.ess"
                 f.write_bytes(raw)
                 self.assertEqual((False, [], []), tuple(save_details(f)[k] for k in ("verified", "full", "light")))
-            ini, profile = folder / "r1/ini", folder / "r1/profile"
+            ini = folder / "r1/ini"
+            profile = folder / "r1/profile"
             for sd in (ini / "Saves", profile / "saves"):
                 sd.mkdir(parents=True)
             ctx = SimpleNamespace(ini=ini, profile_dir=profile)
@@ -81,8 +84,10 @@ class SaveRefsSmoke(unittest.TestCase):
     def test_scopes_permissions_links_junctions_and_progress(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            mo2, ini = root / "s1/MO2", root / "s1/My Games/Saves"
-            main, other = mo2 / "profiles/Main/saves", mo2 / "profiles/Other/saves"
+            mo2 = root / "s1/MO2"
+            ini = root / "s1/My Games/Saves"
+            main = mo2 / "profiles/Main/saves"
+            other = mo2 / "profiles/Other/saves"
             for d in (main, other, ini):
                 d.mkdir(parents=True)
             ctx = SimpleNamespace(ini=ini.parent, profile_dir=main.parent, mo2=mo2)
@@ -133,7 +138,8 @@ class SaveRefsSmoke(unittest.TestCase):
                 u_g, unk_g, _ = sr.collect_save_plugins(c_g)
             self.assertTrue("test.esp" in u_g and unk_g == [])
             if os.name == "nt" and hasattr(Path("."), "is_junction"):
-                ext, j_ini = root / "s4/ext", root / "s4/ini"
+                ext = root / "s4/ext"
+                j_ini = root / "s4/ini"
                 ext.mkdir(parents=True)
                 j_ini.mkdir(parents=True)
                 (ext / "hidden.ess").write_bytes(make_sse_save(full=["Outside.esp"]))

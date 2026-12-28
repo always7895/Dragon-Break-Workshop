@@ -23,7 +23,8 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   row=capture('action-'+name)
   return row.get('path')if isinstance(row,dict)else None
  def await_native(command,required, *,timeout_s=3.5):
-  current,until= (state(command),min(started+EXTRA_BUDGET_S,clock() +timeout_s))
+  current = state(command)
+  until = min(started+EXTRA_BUDGET_S,clock() +timeout_s)
   while clock() <until and(not all((current.get(name)is True for name in required))):
    sleep(0.18)
    current=state()

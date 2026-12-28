@@ -20,8 +20,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             if done_file:
                 done_file.write_bytes(b"TES4")
         with mock.patch.object(modops, "find_pgpatcher", return_value=exe),  mock.patch.object(modops, "run_mo2_generator", side_effect=run_generator) as run,  mock.patch.object(modops, "write_profile"):
-            self.assertTrue(modops.generate(self.ctx, entries))
-            self.assertFalse(modops.generate(self.ctx, entries))
+            self.assertTrue((modops.generate(self.ctx, entries)) and (not (modops.generate(self.ctx, entries))))
             self.assertEqual(1, run.call_count)
             if change == "reorder":
                 modlist.write_text("+Second\n+First\n-Disabled\n", encoding="utf-8")

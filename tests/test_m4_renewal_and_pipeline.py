@@ -5,7 +5,8 @@ from unittest import mock
 import fixture  # noqa: F401
 from _helpers import group, plugin_bytes, record
 import modops, modops_build_pipeline as bp, modops_size as R
-GIB, SHA = 1 << 30, "ab" * 32
+GIB = 1 << 30
+SHA = "ab" * 32
 
 class ImpactGraphTests(unittest.TestCase):
     def test_topo_order_and_validation(self):
@@ -16,15 +17,15 @@ class ImpactGraphTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, msg): bp.topo_order(bad)
     def test_renewal_impact_answers_from_the_rule_table(self):
         run = lambda *paths: set(bp.plan_incremental_tools(None, {"M": [{"path": p, "hash": "1"} for p in paths]})["run"])
-        self.assertEqual({"pgpatcher"}, run("Textures\\Armor\\Iron\\cuirass.dds"))
-        self.assertEqual(set(), run("README.txt", "meshes/actors/character/animations/OpenAnimationReplacer/x/a.hkx"))
-        self.assertEqual({"loot", "new_game"}, run("SKSE/Plugins/Other.dll"))
+        self.assertEqual(({'pgpatcher'}, set(), {'loot', 'new_game'}),
+            (run('Textures\\Armor\\Iron\\cuirass.dds'), run('README.txt', 'meshes/actors/character/animations/OpenAnimationReplacer/x/a.hkx'),
+            run('SKSE/Plugins/Other.dll')))
         self.assertTrue({"loot", "easynpc", "dyndolod", "grass"} <= run("Unknown.esp") and not {"pandora", "bodyslide"} & run("Unknown.esp"))
 cand = lambda cid, **kw: dict({"id": cid, "pin_verified": True, "quality_tier": 1, "save_safe": True}, **kw)
 decide = lambda current, *cands, **slot: R.plan_slot_renewals({"s": dict({"current": current, "candidates": list(cands)}, **slot)})["s"]
 def pex(*strings):
-    head = b"\xfa\x57\xc0\xde" + bytes(12) + b"\x00\x00" * 3
-    return head + struct.pack(">H", len(strings)) + b"".join(struct.pack(">H", len(s)) + s.encode("cp1252") for s in strings)
+    from _helpers import pex_bytes
+    return pex_bytes(strings, enc="cp1252", meta=(b"", b"", b""), ver=(0, 0, 0, 0))
 
 class RenewalScorerTests(unittest.TestCase):
     def test_gates_and_decisions(self):
@@ -59,7 +60,8 @@ class RenewalScorerTests(unittest.TestCase):
         self.assertEqual({"moda.esp": ["SKSE/Plugins/Tweaks_DISTR.ini", "Scripts/PatchQuest.pex"], "modb.esm": ["SKSE/Plugins/x.dll"]},
                          R.soft_dependencies(files))
         with self.assertRaises(ValueError): R.soft_dependencies({"a.pex": b"nope"})
-        old, new = cand("old", plugins=["ModA.esp"]), cand("new", quality_tier=3, plugins=["ModB.esp"])
+        old = cand("old", plugins=["ModA.esp"])
+        new = cand("new", quality_tier=3, plugins=["ModB.esp"])
         self.assertEqual("SUPERSESSION_ORPHANED_PATCHES",
                          R.plan_slot_renewals({"s": {"current": "old", "candidates": [old, new], "save_locked": False}},
                                               soft_refs={"moda.esp": ["x.pex"]})["s"]["decision"])
@@ -205,7 +207,8 @@ class RenewalQuarantineTests(Temp):
         def broken(): raise OSError(28, "disk full")
         self.assertEqual(("SNAPSHOT_FAILED:OSError", [], []),
                          (self.run_unit(make_stages(log := []), snapshot=broken)["reason"], log, self.journals()))
-        asked, verdict = [], {"status": "BLOCKED_ACTIVE_SAVE", "changed": ["a.esp"]}
+        asked = []
+        verdict = {"status": "BLOCKED_ACTIVE_SAVE", "changed": ["a.esp"]}
         res = self.run_unit(make_stages(log := []), invariance=lambda: asked.append(log[-1]) or verdict)
         self.assertEqual(("PLUGIN_INVARIANCE_BLOCKED_ACTIVE_SAVE", ["R6"], ("rollback", "R7", ("R0", "R1", "R2", "R3", "R4", "R5", "R6"))),
                          (res["reason"], asked, log[-1]))
@@ -227,7 +230,9 @@ class RenewalQuarantineTests(Temp):
         (self.tmp / "state" / R.QUARANTINE_FILE).write_text("[]", encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "QUARANTINE_FILE_CORRUPT"): self.run_unit(make_stages([]), plugins=["Skyrim.esm"])
     def test_profile_snapshot_roundtrip(self):
-        prof, ow, snaps = self.tmp / "profile", self.tmp / "overwrite", self.tmp / "snaps"
+        prof = self.tmp / "profile"
+        ow = self.tmp / "overwrite"
+        snaps = self.tmp / "snaps"
         prof.mkdir()
         (ow / "SKSE").mkdir(parents=True)
         for n in ("modlist.txt", "plugins.txt"): (prof / n).write_text(n, encoding="utf-8")

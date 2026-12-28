@@ -12,7 +12,6 @@ MD5 = {f: hashlib.md5(b).hexdigest() for f, b in DATA.items()}
 def reply(status, body=None, headers=None): return status, headers or {}, json.dumps(body).encode() if body is not None else b""
 
 class Api:
-    """Fake api.nexusmods.com transport plus a fake CDN."""
     def __init__(self, premium=True, files=None, link_status=None, raise_on_link=None):
         self.premium, self.files, self.link_status, self.raise_on_link = premium, files or {}, link_status or {}, raise_on_link or {}
         self.urls, self.fetched = [], []
@@ -99,9 +98,9 @@ class AcquirePromotion(FakeMO2, unittest.TestCase):
         with mock.patch.object(src, "_gh_latest", lambda repo: rel(repo, gh[repo])), mock.patch.object(modops, "download_verified", dl), \
              mock.patch.object(modops, "resolve_nexus", lambda c, nx_rows, **_k: seen.extend(e["name"] for e in nx_rows) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
             got = modops.acquire(self.ctx, rows, on_ready=lambda e, p: ready.append((e["name"], p.name)))
-        self.assertEqual((["Plain"], {"SPID": "po3_SPID-9.0.7z", "NND": "NND-9.0.7z"}), (seen, {k: v.name for k, v in got.items()}))
-        self.assertEqual([("SPID", "po3_SPID-9.0.7z"), ("NND", "NND-9.0.7z")], ready)
-        self.assertEqual(("github", "adya/NPCs-Names-Distributor", SHA, "v9.0", None, None), tuple(rows[1].get(k) for k in ("kind", "repo", "sha256", "version", "fileid", "md5")))
+        self.assertEqual(((['Plain'], {'SPID': 'po3_SPID-9.0.7z', 'NND': 'NND-9.0.7z'}), [('SPID', 'po3_SPID-9.0.7z'), ('NND', 'NND-9.0.7z')],
+            ('github', 'adya/NPCs-Names-Distributor', SHA, 'v9.0', None, None)),
+            ((seen, {k: v.name for k, v in got.items()}), ready, tuple((rows[1].get(k) for k in ('kind', 'repo', 'sha256', 'version', 'fileid', 'md5')))))
         self.assertIn("NND: promoted to verified global mirror (github: adya/NPCs-Names-Distributor)", out.getvalue())
     def test_existing_verified_reuse_multifile_and_static_pin_fallback(self):
         pre = self.ctx.downloads / "NND-9.0.7z"
@@ -141,19 +140,18 @@ class GlobalConfig(unittest.TestCase):
             host = url.split("/")[2]
             self.assertEqual(("community_click_card", host, plat), src.classify_community_url(url))
             self.assertIn(host, tier3["hosts"])
-            self.assertEqual("refused", src.classify_community_url(url.replace("https", "http"))[0])
-            self.assertEqual("refused", src.classify_community_url(url.replace(host, host + ":8443"))[0])
+            self.assertEqual(('refused', 'refused'),
+                (src.classify_community_url(url.replace('https', 'http'))[0], src.classify_community_url(url.replace(host, host + ':8443'))[0]))
         self.assertEqual("refused", src.classify_community_url("https://skyrim.2game.info/x")[0])  # 32-bit LE refused
         self.assertEqual(("refused", "nsfw_disabled"), (lambda r: (r[0], r[2]))(src.classify_community_url("https://gamer-mods.ru/load/skyrim_se/ljubov_18/1")))
         self.assertEqual(("refused", "nsfw_disabled"), (lambda r: (r[0], r[2]))(src.classify_community_url("https://www.loverslab.com/x")))
         for name in ("community-sources.json", "network-closure.json", "global-sources.json"):
             self.assertNotIn(b"\r", (ROOT / "config" / name).read_bytes())
     def test_mirrors_and_global_rows(self):
-        base, every = src.load_direct_mirrors(), src.all_direct_mirrors()
-        self.assertEqual(base, every[:len(base)])
-        self.assertEqual(len(every), len({m["modid"] for m in every}))
-        self.assertGreaterEqual(len(every), 27)
-        self.assertTrue({73081, 41252, 74689, 148718, 175062, 195573, 190890, 200921} <= {m["modid"] for m in every})
+        base = src.load_direct_mirrors()
+        every = src.all_direct_mirrors()
+        self.assertEqual((base, len(every)), (every[:len(base)], len({m['modid'] for m in every})))
+        self.assertTrue((len(every) >= 27) and ({73081, 41252, 74689, 148718, 175062, 195573, 190890, 200921} <= {m['modid'] for m in every}))
         rows = src.load_global_sources()["curated_entries"]
         self.assertGreaterEqual(len(rows), 74)
         repos = {r["repo"] for r in rows}

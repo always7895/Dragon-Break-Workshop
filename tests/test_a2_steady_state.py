@@ -5,12 +5,15 @@ import unittest
 from pathlib import Path
 from fixture import FakeMO2, ROOT, modops, put
 import modops_first_run as first_run
-CATALOGUE, RULES = ROOT / "config" / "modlist-catalog.json", ROOT / "config" / "modops-rules.json"
+CATALOGUE = ROOT / "config" / "modlist-catalog.json"
+RULES = ROOT / "config" / "modops-rules.json"
 PATCH = "Environs - Hroggar's House - Patch Collection 2.0.6"
-LUX_ORBIS, LUX = "Environs - Hroggars House - Lux Orbis Patch.esp", "Environs - Hroggars House - Lux Patch.esp"
+LUX_ORBIS = "Environs - Hroggars House - Lux Orbis Patch.esp"
+LUX = "Environs - Hroggars House - Lux Patch.esp"
 MORTHAL = "Environs - Hroggars House - Spaghettis Morthal Patch.esp"
 EXPECTED_MASTERS = {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "Environs Master Plugin.esp", "Lux - Resources.esp", "Lux Orbis.esp", "Environs - Hroggars House.esp", "Lux.esp"}
-DENIZENS, DENIZENS_FOLDER = "Environs - Hroggars House - Denizens of Morthal Patch.esp", "Environs - Hroggars House - Denizens of Morthal Patch"
+DENIZENS = "Environs - Hroggars House - Denizens of Morthal Patch.esp"
+DENIZENS_FOLDER = "Environs - Hroggars House - Denizens of Morthal Patch"
 ARCHIVE_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
 <config><moduleName>Environs - Hroggar's House - Patch Collection</moduleName><installSteps order="Explicit">
 <installStep name="Patches"><optionalFileGroups order="Explicit">

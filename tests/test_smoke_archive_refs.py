@@ -8,12 +8,13 @@ from fixture_ess import lz4_literal_block
 from modops_archive_refs import archive_reference, bsa_inventory
 
 def bsa105(members, *, compressed=False, flip=False, embedded=False, trailing=b""):
-    """Build a directory with real 24-byte v105 folder records and u64 offset."""
     folder = b"scripts\0"
     names = b"".join(name.encode("ascii") + b"\0" for name, _ in members) + trailing
     payload_start = 36 + 24 + 1 + len(folder) + 16 * len(members) + len(names)
     flags = 3 | (4 if compressed else 0) | (0x100 if embedded else 0)
-    records, payloads, pos = [], [], payload_start
+    records = []
+    payloads = []
+    pos = payload_start
     for name, data in members:
         value = struct.pack("<I", len(data)) + lz4_literal_block(data) if compressed != flip else data
         if embedded:
@@ -53,8 +54,7 @@ class BSA105Smoke(unittest.TestCase):
             members = bsa_inventory(pad)
             self.assertEqual((1, b"\0" * 9, None), (len(members), members.remainder, archive_reference(pad, "Pack.esp")))
             pad.write_bytes(bsa105([("harmless.ini", b"unrelated")], trailing=b"Pack.esp\0stale data"))
-            self.assertEqual(b"Pack.esp\0stale data", bsa_inventory(pad).remainder)
-            self.assertEqual("ARCHIVE_FILENAME_REFERENCE", archive_reference(pad, "Pack.esp"))
+            self.assertEqual((b'Pack.esp\x00stale data', 'ARCHIVE_FILENAME_REFERENCE'), (bsa_inventory(pad).remainder, archive_reference(pad, 'Pack.esp')))
             raw = bytearray(bsa105([("first.ini", b"1"), ("second.ini", b"2")]))
             struct.pack_into("<I", raw, 28, len(b"first.ini\0"))
             (td_p / "truncated-names.bsa").write_bytes(raw)
@@ -65,8 +65,7 @@ class BSA105Smoke(unittest.TestCase):
         if not archive.is_file():
             self.skipTest(f"{filename} not present")
         rows = bsa_inventory(archive)
-        self.assertGreater(len(rows), 0)
-        self.assertTrue(all(r["version"] == 105 and r["offset"] >= 36 for r in rows))
+        self.assertTrue((len(rows) > 0) and (all((r['version'] == 105 and r['offset'] >= 36 for r in rows))))
         if check_non_ref:
             self.assertIsNone(archive_reference(archive, "zzz_modops_no_real_reference_991.esp"))
 

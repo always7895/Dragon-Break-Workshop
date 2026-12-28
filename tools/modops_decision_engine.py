@@ -11,5 +11,6 @@ def compact_masters(used, pos):
     return list(index), lambda k: (index[k[0]] << 24) | k[1] if k else 0
 def read_record(f, pos, end, flags):
     f.seek(pos)
-    head, body = f.read(24), f.read(end - pos - 24)
+    head = f.read(24)
+    body = f.read(end - pos - 24)
     return head, decompress_record(body) if flags & COMPRESSED else body

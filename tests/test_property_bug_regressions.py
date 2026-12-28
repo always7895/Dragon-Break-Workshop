@@ -30,11 +30,13 @@ class C01SkseLogKeyword(unittest.TestCase):
             ctx = SimpleNamespace(ini=Path(d))
             (Path(d) / "SKSE").mkdir()
             for i in range(60):
-                rows, lines = [], []
+                rows = []
+                lines = []
                 for n in range(r.randint(1, 5)):
                     stem = r.choice(self.KEYS) + r.choice(("", "_", " ", "-")) + word(r) + str(n)
                     path = r.choice(("Data\\SKSE\\Plugins\\", "C:\\Games\\Incompatible Mods\\Data\\SKSE\\Plugins\\", "")) + stem + ".dll"
-                    q, ok = r.choice(("", '"')), r.random() < 0.5
+                    q = r.choice(("", '"'))
+                    ok = r.random() < 0.5
                     lines += [f"checking plugin {q}{path}{q}", f"plugin {q}{path}{q} (00000001 {stem} 00000001) " + ("loaded correctly (handle 3)" if ok else r.choice(self.REJECT))]
                     rows.append("LOADED" if ok else "REJECTED")
                 old = "SKSE64 runtime: initialize (version = 1.7.104 01070680 1DA0)\nplugin Old.dll (1 Old 1) disabled, stale launch\n"
@@ -53,13 +55,13 @@ class C02PandoraActiveMods(unittest.TestCase):
             existing = [{"code": case(r.choice(names)), "active": r.random() < 0.5, "priority": r.choice((1, 7, "x", None, 3.5, -2))} for _ in range(r.randint(0, 6))]
             existing += r.sample([None, "junk", {"code": ""}, {"active": True}, 5], r.randint(0, 3))
             pick = r.sample(names, r.randint(0, len(names)))
-            chosen, off = [case(c) for c in pick[: len(pick) // 2]], [case(c) for c in pick[len(pick) // 2:]]
+            chosen = [case(c) for c in pick[: len(pick) // 2]]
+            off = [case(c) for c in pick[len(pick) // 2:]]
             top = max([p for e in existing if isinstance(e, dict) and e.get("code") and isinstance(p := e.get("priority"), int)] + [0])
             with self.subTest(seed=SEED, i=i):
                 rows = pd.merge_active_mods(existing, chosen, off)
                 act = set(pd.active_set(rows))
-                self.assertLessEqual({c.casefold() for c in chosen}, act)
-                self.assertFalse(act & {c.casefold() for c in off})
+                self.assertTrue(({c.casefold() for c in chosen} <= act) and (not (act & {c.casefold() for c in off})))
                 fresh = [row["priority"] for row in rows[len([e for e in existing if isinstance(e, dict) and e.get("code")]):]]
                 self.assertEqual(len(fresh), len(set(fresh)))
                 self.assertTrue(all(p > top for p in fresh))
@@ -79,7 +81,8 @@ class C03PandoraAllowlist(unittest.TestCase):
             bad = any(l.startswith(("ERROR", "FATAL")) for l in lines)
             shuffled = r.sample(lines, len(lines))
             with self.subTest(seed=SEED, i=i):
-                a, b = lg.gate_pandora("\n".join(lines), allow), lg.gate_pandora("\n".join(shuffled + lines[:1]), allow)
+                a = lg.gate_pandora("\n".join(lines), allow)
+                b = lg.gate_pandora("\n".join(shuffled + lines[:1]), allow)
                 self.assertEqual((bad, bad), (a["blocking"], b["blocking"]))
 
 class C04ResultFileToctou(unittest.TestCase):
@@ -117,7 +120,8 @@ class C11OwnerClickFilter(unittest.TestCase):
 
 class C12CorruptLocalSettings(unittest.TestCase):
     def test_any_corrupt_settings_file_is_a_modops_error(self):
-        r, doc = rng("C12"), json.dumps({"mo2": "C:/MO2", "profile": "P", "downloads_dir": "C:/dl"})
+        r = rng("C12")
+        doc = json.dumps({"mo2": "C:/MO2", "profile": "P", "downloads_dir": "C:/dl"})
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "local-settings.json"
             for i in range(60):
@@ -135,7 +139,8 @@ class C13JsonStdoutPurity(unittest.TestCase):
             def noisy(*_a, **_k):
                 print(word(r, 30, string.printable))
                 return res
-            out, err = io.StringIO(), io.StringIO()
+            out = io.StringIO()
+            err = io.StringIO()
             with mock.patch.object(modops, "Context", return_value=SimpleNamespace()), mock.patch.object(audit, "run_doctor", side_effect=noisy), \
                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 modops.run_health_command(SimpleNamespace(json=True, command="doctor"))
@@ -182,7 +187,8 @@ class C22IniRoundTrip(unittest.TestCase):
             for s in r.sample(secs, r.randint(0, 3)):
                 lines.append(f"[{s}]" + r.choice(("", " ; note")))
                 for _ in range(r.randint(0, 4)):
-                    k, v = "k" + word(r, 3, string.ascii_lowercase) + r.choice(("", " x")), word(r)
+                    k = "k" + word(r, 3, string.ascii_lowercase) + r.choice(("", " x"))
+                    v = word(r)
                     lines.append(f"{k} = {v}" + r.choice(("", " ; c")))
                     orig.setdefault((s.casefold(), k), v)
             text = nl.join(lines) + (nl if lines and r.random() < 0.8 else "")
@@ -204,7 +210,8 @@ class C24FullSlotsAndMd5(unittest.TestCase):
             plugs = [word(r) + r.choice((".esp", ".esm", ".esl")) for _ in range(r.randint(0, 5))]
             e = {"name": "M", "plugins": plugs, "light": r.random() < 0.2, "md5": r.choice(("0" * 32, "", None, 5))}
             with self.subTest(seed=SEED, i=i):
-                c, more = src._cand_from_entry(e, "id"), src._cand_from_entry({**e, "plugins": plugs + ["x.esp"]}, "id")
+                c = src._cand_from_entry(e, "id")
+                more = src._cand_from_entry({**e, "plugins": plugs + ["x.esp"]}, "id")
                 self.assertEqual(0 if c["esl"] else len(plugs), c["full_slots"])
                 self.assertGreaterEqual(more["full_slots"], c["full_slots"] if not e["light"] else 0)
                 self.assertEqual(e["md5"] if isinstance(e["md5"], str) and e["md5"] else None, c.get("md5"))
@@ -220,8 +227,7 @@ class C26ClickPageEscaping(unittest.TestCase):
                 oc.write_owner_page(Path(d) / "p.html", required=rows[:2], optional_4k=[{**x, "purpose": r.choice(evil), "replaces": r.choice(evil)} for x in rows])
                 page = (Path(d) / "p.html").read_text(encoding="utf-8")
                 with self.subTest(seed=SEED, i=i):
-                    self.assertTrue(all(h.startswith("https://") for h in re.findall(r'href="([^"]*)"', page)))
-                    self.assertNotIn("<b data-x", page)
+                    self.assertTrue((all((h.startswith('https://') for h in re.findall('href="([^"]*)"', page)))) and ('<b data-x' not in page))
                     self.assertEqual(html.escape(evil[0], quote=True), oc._esc(evil[0]))
 
 class C33AtomicTmpCleanup(unittest.TestCase):
@@ -238,8 +244,7 @@ class C33AtomicTmpCleanup(unittest.TestCase):
                     if durable: shared.atomic_replace_bytes(target, os.urandom(32), durable=True, replace=boom)
                     else:
                         with mock.patch.object(shared.os, "replace", boom): shared.atomic_replace_bytes(target, os.urandom(32))
-                self.assertEqual(old, target.read_bytes())
-                self.assertEqual(["t.bin"], [p.name for p in Path(d).iterdir()])
+                self.assertEqual((old, ['t.bin']), (target.read_bytes(), [p.name for p in Path(d).iterdir()]))
 
 class C35ModalMessageBox(unittest.TestCase):
     def test_visible_modal_dialog_is_never_activated(self):
@@ -261,7 +266,8 @@ class C39CommunityShadersFg(unittest.TestCase):
         for i in range(120):
             rows = [line("I", "CommunityShaders v1.4"), line("I", "[Upscaling] DLSS enabled")]
             rows += [line(r.choice("ID"), word(r, 12, string.ascii_lowercase + " ")) for _ in range(r.randint(0, 5))]
-            fg, err = r.random() < 0.5, r.random() < 0.3
+            fg = r.random() < 0.5
+            err = r.random() < 0.3
             if fg: rows.append(line("I", "[Frame Generation] Frame Generation enabled"))
             if err: rows.insert(r.randint(1, len(rows)), line(r.choice("EC"), "Shader compile failed"))
             expect = r.random() < 0.5
@@ -271,7 +277,8 @@ class C39CommunityShadersFg(unittest.TestCase):
 
 class PostloadConsoleRetry(unittest.TestCase):
     def test_transient_menu_blocked_retries_and_persistent_block_fails_closed(self):
-        r, pid = rng("postload"), 4242
+        r = rng("postload")
+        pid = 4242
         good = {"pid": pid, "schema": "modops.qa-control.v1", "command": "state", "request_id": "0" * 32, "ok": True, "ready": True, "control_map_present": True,
                 "movement_controls_enabled": True, "menu_blocked": False, "first_person": True, "third_person": False}
         for i in range(60):
@@ -280,8 +287,7 @@ class PostloadConsoleRetry(unittest.TestCase):
             sleeps = []
             with mock.patch.object(wq, "require_desktop_lease"), self.subTest(seed=SEED, i=i, n=n):
                 proof = wq._postload_console_proof({}, pid, lambda: next(states), lambda: None, sleeps.append)
-                self.assertEqual(n < 16, proof["closed"])
-                self.assertEqual(min(n, 15), len(sleeps))
+                self.assertEqual((n < 16, min(n, 15)), (proof['closed'], len(sleeps)))
                 self.assertLessEqual(sum(sleeps), 3.0)
         with mock.patch.object(wq, "require_desktop_lease") as lease:  # Run 18: blocked on the first poll, clear on the second
             states, guard = iter([dict(good, menu_blocked=True), good]), mock.Mock()
@@ -299,11 +305,11 @@ class T15QualityFirst(unittest.TestCase):
             a, b = sorted(r.sample(range(len(order)), 2))  # order[a] is preferred over order[b]
             tier = lambda k: src._peer_tier(base, f"Rocks {order[k]}", pol, fps)
             with self.subTest(seed=SEED, i=i):
-                self.assertGreaterEqual(min(tier(a), tier(b)), 1)
-                self.assertGreaterEqual(tier(a), tier(b))
+                self.assertTrue((min(tier(a), tier(b)) >= 1) and (tier(a) >= tier(b)))
 
     def test_enabled_successors_only_add_exclusions(self):
-        r, succ = rng("T15s"), [{"name": n} for n in ("Open Animation Replacer", "Lux", "Kontrol", "Community Shaders")]
+        r = rng("T15s")
+        succ = [{"name": n} for n in ("Open Animation Replacer", "Lux", "Kontrol", "Community Shaders")]
         base = {p.pattern for p in src._excl(CFG, [])}
         for i in range(60):
             on = [dict(s, enabled=r.choice((True, False, None))) for s in r.sample(succ, r.randint(0, len(succ)))]
@@ -323,7 +329,6 @@ SP = "SKSE/Plugins/SkyPatcher/weapon/w.ini"
 DLL = lambda *names: {f"SKSE/Plugins/{n}": "" for n in names}
 
 class CeLiveRunCounterexamples(unittest.TestCase):
-    """CE-L1..CE-L7: every live-run failure class is caught statically, and the real fix clears it (lowest priority first)."""
     CASES = [
         ("CE-L1", {"sc": DLL("SmoothCam.dll"), "fb": DLL("SmoothCam_FollowBones_Default.txt")}, ["sc"], ["sc", "fb"]),
         ("CE-L1", {"p": DLL("PrismaUI.dll"), "lib": {"PrismaUI/libs/a.js": "x"}}, ["p"], ["p", "lib"]),
@@ -354,7 +359,8 @@ class CeLiveRunCounterexamples(unittest.TestCase):
 
 class StaleModAndSkyPatcherCht(unittest.TestCase):
     def test_is_stale_mod_counts_months_and_never_ages_out_dll_frameworks(self):
-        now, month = 2_000_000_000, 30.44 * 86400
+        now = 2_000_000_000
+        month = 30.44 * 86400
         for age, extra, want in ((19, {}, True), (17, {}, False), (19, {"dlls": ["x.dll"]}, False), (None, {}, False)):
             e = {"name": "m", **({"file_date_epoch": int(now - age * month)} if age else {}), **extra}
             with self.subTest(age=age, extra=extra): self.assertIs(src.is_stale_mod(e, now=now, months=18), want)
@@ -419,7 +425,8 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
         for i in range(60):
             with tempfile.TemporaryDirectory() as d, self.subTest(seed=SEED, i=i):
                 ctx, mods, entries = self.world(d, r)
-                culprits, gate = r.sample(sorted(mods), r.randint(1, min(3, len(mods)))), r.choice(("FAIL", "FAIL", "FAIL", "PASS"))
+                culprits = r.sample(sorted(mods), r.randint(1, min(3, len(mods))))
+                gate = r.choice(("FAIL", "FAIL", "FAIL", "PASS"))
                 rep = {"purple_gate": gate, "rows": [{"severity": "PURPLE", "mod": m} for m in culprits] + [{"severity": "DEGRADED", "mod": "Other"}]}
                 with mock.patch.object(modops, "write_profile") as wp, mock.patch.object(modops, "run_texture_qa", return_value={"rescan": i}) as rq, contextlib.redirect_stdout(io.StringIO()):
                     got = modops._auto_quarantine_purple(ctx, entries, rep, ["T"])
@@ -434,7 +441,9 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
                 ctx, mods, entries = self.world(d, r)
                 strikes = {}
                 for j in range(8):
-                    m, stale, sysdll = r.choice(sorted(mods)), r.random() < 0.3, r.random() < 0.15
+                    m = r.choice(sorted(mods))
+                    stale = r.random() < 0.3
+                    sysdll = r.random() < 0.15
                     dx = {"faulting": ("C:\\Windows\\System32\\ntdll.dll" if sysdll else f"D:\\mods\\{m}\\SKSE\\Plugins\\{mods[m][1].upper()}") + "+0x1A2B",
                           "stack_dlls": ["KERNELBASE.dll"], "stale": stale}
                     with contextlib.redirect_stdout(io.StringIO()): got = ad.auto_quarantine_crash_dll(ctx, dx, entries)
@@ -463,7 +472,8 @@ class C41DisplayStandbyWakeAndC1RelaunchPolarity(unittest.TestCase):
             second, idle_v, idles = {"status": "FAIL", "reason": "SECOND_" + word(r)}, r.choice(({}, False, None, 0, {"idle": True}, True, {"waited": 3})), []
             runs = [first, second, {"status": "FAIL", "reason": "THIRD"}]
             got = c1._trial("P", "fg-off", {"name": "P"}, lambda: runs.pop(0), lambda p: None, 0, idle=lambda: idles.append(1) or idle_v)
-            retry, busy = first["reason"] == "SKYRIM_ALREADY_RUNNING" and bool(idle_v), first["reason"] == "SKYRIM_ALREADY_RUNNING"
+            retry = first["reason"] == "SKYRIM_ALREADY_RUNNING" and bool(idle_v)
+            busy = first["reason"] == "SKYRIM_ALREADY_RUNNING"
             with self.subTest(seed=SEED, i=i, first=first, idle=idle_v):
                 self.assertEqual((len(runs), len(idles), got["reason"]), (2 - retry, 1 + busy, (second if retry else first)["reason"] or "C1_NOT_RUN"))
 
@@ -483,7 +493,8 @@ class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
         r = rng("C42")
         for i in range(120):
             tag = r.choice(("(Superseded)", "( superceded )", "OBSOLETE", "Deprecated", "", "Supersede", "deprecation", "(superseded by v2"))
-            name, stale = f"Mod{word(r, 8, string.digits)} {tag} {word(r, 4, string.digits)}", tag in ("(Superseded)", "( superceded )", "OBSOLETE", "Deprecated")
+            name = f"Mod{word(r, 8, string.digits)} {tag} {word(r, 4, string.digits)}"
+            stale = tag in ("(Superseded)", "( superceded )", "OBSOLETE", "Deprecated")
             files = [{"name": name, "category": "MAIN", "fileId": 9, "version": "2"}, {"name": "Core", "category": "MAIN", "fileId": 3, "version": "1"}]
             with self.subTest(seed=SEED, i=i, name=name):
                 self.assertEqual((stale, stale), (bool(src._STALE.search(name)), src._pick_main(files)["fileId"] == 3))
@@ -492,7 +503,6 @@ class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
         self.assertEqual("(m not in mir_ids and m not in dl_idx['by_mod'], pool[str(m)]['rank'], m)", ast.unparse(key.body))
 
 class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
-    """正反例: perf spike exemption vs C1 demote, TRP DLSS 5 tune, owner click page, archive magic bytes, VFS tool/downscale guard."""
     def perf(self, avg, median, p1, max_ms, fg=None, delta=500):
         ft = {"frames": 5000, "seconds": 60, "avg_fps": avg, "median_fps": median, "p1_low_fps": p1, "max_frame_ms": max_ms}
         mon = SimpleNamespace(baseline_mib=2000, peak_mib=2000 + delta, samples=3)
@@ -590,13 +600,16 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
             plan = oc.owner_click_plan(required=rows(names))
             plan["needs_fomod_pin"], plan["url_only"] = ([{"name": c, "modid": 1} for c in caveats] for _ in "ab")
             return oc.render_owner_download_html(plan).lower()
-        ok, bad = render(["ok%d" % i for i in range(len(evil))], ["ok"] * len(evil)), render(evil, evil)
+        ok = render(["ok%d" % i for i in range(len(evil))], ["ok"] * len(evil))
+        bad = render(evil, evil)
         tags = lambda s: len(re.findall(r'<[^<>]*\bhref="', s))  # real href attributes; escaped text may still spell href="
-        self.assertEqual((1, tags(ok)), (bad.count("<script"), tags(bad)))
-        self.assertEqual(-1, oc._CLICK_JS.find('href="'))
+        self.assertEqual(((1, tags(ok)), -1), ((bad.count('<script'), tags(bad)), oc._CLICK_JS.find('href="')))
 
     def test_archive_ext_magic_bytes_positive_and_counterexamples(self):
-        zip_, z7, rar, png = b"PK\x03\x04rest", b"7z\xbc\xaf\x27\x1crest", b"Rar!\x1a\x07rest", b"\x89PNG\r\n\x1a\n"
+        zip_ = b"PK\x03\x04rest"
+        z7 = b"7z\xbc\xaf\x27\x1crest"
+        rar = b"Rar!\x1a\x07rest"
+        png = b"\x89PNG\r\n\x1a\n"
         cases = [("a1b2c3", z7, ".7z"), ("d4e5f6", zip_, ".zip"), ("0a9b8c", rar, ".rar"), ("x.crdownload", zip_, ""), (".hidden", z7, ""), ("n.txt", zip_, ""), ("n.png", zip_, ""),
                  ("img", png, ""), ("page", b"<!doctype html>", ""), ("empty", b"", "")]
         with tempfile.TemporaryDirectory() as d:
@@ -605,7 +618,9 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 with self.subTest(name=name): self.assertEqual(want, modops._archive_ext(p))
 
     def test_progressive_size_defers_install_failures_and_fomod_locks_positive_and_counterexamples(self):
-        dup, esc, sha = modops.ModopsError("a.zip: duplicate archive path"), modops.FomodEscalation({"step": "S1", "group_name": "G", "candidates": []}), modops.ModopsError("a.zip: SHA256 mismatch")
+        dup = modops.ModopsError("a.zip: duplicate archive path")
+        esc = modops.FomodEscalation({"step": "S1", "group_name": "G", "candidates": []})
+        sha = modops.ModopsError("a.zip: SHA256 mismatch")
         single = [dup, esc, modops.FomodEscalation({"step": "Color Mismatch", "group_name": "G", "candidates": []}), modops.ModopsError("archive path case alias or file/directory collision"),
                   modops.ModopsError("Chooser: unrelated install failure"), zipfile.BadZipFile("bad magic")]
         unsafe = [sha, modops.ModopsError("MD5 mismatch"), modops.ModopsError("7-Zip: There is not enough space on the disk"), modops.ModopsError("Access is denied")]
@@ -620,14 +635,15 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                     self.assertRegex(lock["candidates_sha256"], r"^[0-9a-f]{64}$")
                     self.assertTrue(lock["choice"] and len(set(lock["choice"])) == len(lock["choice"]))
         slots = json.loads((ROOT / "config/renewal-slots.json").read_text(encoding="utf-8"))
-        self.assertIn("\\bMantella\\b", slots["exclude_patterns"])
-        self.assertTrue({"98631", "113445"} <= set(slots["blocked_modids"]))
-        pat, cat = re.compile(r"\bMantella\b", re.I), json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        self.assertTrue(('\\bMantella\\b' in slots['exclude_patterns']) and ({'98631', '113445'} <= set(slots['blocked_modids'])))
+        pat = re.compile(r"\bMantella\b", re.I)
+        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
         self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and pat.search(e["name"])])
         self.assertTrue(pat.search("Mantella - Bring NPCs to Life") and not pat.search("Mantellan Crux") and not pat.search("Amantella"))
 
     def test_orphan_rdo_settings_loader_blocked_and_4k_fomod_locks(self):
-        loader, update = "Relationship Dialogue Overhaul - Update and MCM - Legacy Settings Loader", "Relationship Dialogue Overhaul - Update and MCM"
+        loader = "Relationship Dialogue Overhaul - Update and MCM - Legacy Settings Loader"
+        update = "Relationship Dialogue Overhaul - Update and MCM"
         def guard(names):
             with tempfile.TemporaryDirectory() as d:
                 for n in names: ((p := Path(d) / "mods" / n / "Scripts/rdo_mcmconfig.pex").parent.mkdir(parents=True, exist_ok=True), p.write_bytes(b"x"))
@@ -653,8 +669,8 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 self.assertEqual({**dict.fromkeys(tools, "STANDALONE_TOOL_MOD"), **dict.fromkeys(old, "OBSOLETE_DOWNSCALE_PACK")}, off)
         self.assertEqual({}, guard({"Skyrim 2019": tex, "Skyrim HD SE": tex}))  # no PBR / 202X successor active: old packs stay
         legacy = {"PBR Landscapes (Legacy)": tex, "Skyrim HD SE": tex}  # a legacy PBR pack is no successor of itself
-        self.assertEqual({}, guard(legacy))
-        self.assertEqual(dict.fromkeys(legacy, "OBSOLETE_DOWNSCALE_PACK"), guard({**legacy, "Tomato's Complex Parallax Material Landscapes AIO": tex}))
+        self.assertEqual(({}, dict.fromkeys(legacy, 'OBSOLETE_DOWNSCALE_PACK')),
+            (guard(legacy), guard({**legacy, "Tomato's Complex Parallax Material Landscapes AIO": tex})))
 
 NIF = lambda *tex: b"BSShaderTextureSet\0" + b"".join(len(t).to_bytes(4, "little") + t.encode() for t in tex)
 LANG, STEPS = "Please select a language.", (("日本語", "English"), ("Default", "No Low beams"))
@@ -681,7 +697,9 @@ def culprit_world(r, n):  # n crash candidates through an SKSE fault plus DLL di
 
 class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
     def test_prop_texture_qa_disabled_modlist_exclusion_and_purple_quarantine(self):
-        r, prof, mods = rng("W7tex"), self.ctx.profile_dir, self.mo2 / "mods"
+        r = rng("W7tex")
+        prof = self.ctx.profile_dir
+        mods = self.mo2 / "mods"
         prof.mkdir(parents=True, exist_ok=True)
         for i in range(20):
             shutil.rmtree(mods)
@@ -706,8 +724,10 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             got = modops._auto_quarantine_purple(self.ctx, entries, first, ["T"])
         rescan = rq.call_args.kwargs["changed_mods"]  # the culprit's cached winners are re-read
         self.assertEqual(("FAIL", "PASS", ["T", names[1]]), (first["purple_gate"], got["purple_gate"], rescan))
-        self.assertIn(f"-{names[1]}", (prof / "modlist.txt").read_text(encoding="utf-8").splitlines())
-        self.assertIn(names[1], json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
+        self.assertTrue(
+            (f'-{names[1]}' in (prof / 'modlist.txt').read_text(encoding='utf-8').splitlines())
+            and (names[1] in json.loads((prof / 'modops-quarantine.json').read_text(encoding='utf-8')))
+        )
     def test_prop_requirements_memoized_index_and_scan_files_scandir_oracle(self):
         import modops_conflicts as cf, modops_requirements as rq
         r, gm = rng("W7req"), ("skyrim.esm", "Update.esm", "DAWNGUARD.ESM", "x.esm")
@@ -732,7 +752,9 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                 self.assertEqual([want(e) for e in rows] * 2, got)
                 got = [rq._game_master_present(ctx, m, _memo=k) for k in (memo, None) for m in gm]
                 self.assertEqual([m.casefold() in masters for m in gm] * 2, got)
-                mods, order, seen = Path(d) / "tree", [f"T{j}" for j in range(r.randint(1, 5))], {}
+                mods = Path(d) / "tree"
+                order = [f"T{j}" for j in range(r.randint(1, 5))]
+                seen = {}
                 for m in order:
                     for _ in range(r.randint(0, 6)):
                         put(mods / m / r.choice(("", "a/", "A/b/")) / r.choice(("x.dds", "y.NIF", "z.esp", ".modops-install.json")))
@@ -742,7 +764,8 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                           for _, o in sorted(seen.items()) if len(w := list(dict.fromkeys(n for n, _ in o))) > 1]
                 self.assertEqual(oracle, cf.scan_files(mods, order))
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(rq._MASTERS_CACHE, clear=True):
-            p, ns = Path(d) / "p.esp", time.time_ns() - 10**11
+            p = Path(d) / "p.esp"
+            ns = time.time_ns() - 10**11
             for i, ms in enumerate((["A.esm"], ["A.esm", "Bb.esm"], ["Ab.esm", "C.esm"], ["Ac.esm", "D.esm"])):  # size moves, then mtime only
                 put(p, plugin_bytes([], masters=ms))
                 os.utime(p, ns=(ns + i * 1000, ns + i * 1000))
@@ -769,7 +792,8 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
         self.assertEqual({f"1:/{LANG}", f"2:/{LANG}"}, set(locks["109619:467705"]))
         env = mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"})
         with tempfile.TemporaryDirectory() as d, env, contextlib.redirect_stdout(io.StringIO()):
-            rules, cur = {"fomod_locks": {"1:2": fomod_locks(("English", "Default"))}}, modops.install_rule_inputs_current
+            rules = {"fomod_locks": {"1:2": fomod_locks(("English", "Default"))}}
+            cur = modops.install_rule_inputs_current
             self.assertEqual([f"{LANG} / English", f"{LANG} / Default"], ans := fomod_run(d, rules))
             exp = modops.install_rule_inputs(rules, {"name": "Lang", "modid": 1, "fileid": 2})
             self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ans}, exp))
@@ -777,14 +801,15 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             bare = {"fomod_locks": {"1: Textures": {"candidates_sha256": "0" * 64, "choice": ["4K"]}}}  # no slash: not a step prefix
             self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ["1: Textures / 4K"]}, bare))
             slash = {"fomod_locks": {"0:Patches (1/2)/Lighting": {"candidates_sha256": "a" * 64, "choice": ["Lux"]}}}  # "/" inside step_name
-            self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ["Lighting / Lux"]}, slash))
-            self.assertFalse(cur({"install_rule_inputs": {}, "fomod": ["Lighting / ELFX"]}, slash))
+            self.assertTrue(
+                (cur({'install_rule_inputs': {}, 'fomod': ['Lighting / Lux']}, slash))
+                and (not (cur({'install_rule_inputs': {}, 'fomod': ['Lighting / ELFX']}, slash)))
+            )
             for k in range(2):  # either step's answer tampered
                 self.assertFalse(cur({"install_rule_inputs": {}, "fomod": [a if j != k else f"{LANG} / 日本語" for j, a in enumerate(ans)]}, exp))
             asked = []
             pick = lambda e, p: asked.append(p["step_idx"]) or [STEPS[p["step_idx"]][1 - p["step_idx"]]]
-            self.assertEqual(ans, fomod_run(d, {}, pick))
-            self.assertEqual([0, 1], asked)
+            self.assertEqual((ans, [0, 1]), (fomod_run(d, {}, pick), asked))
             both = lambda e, p: [c["name"] for c in p["candidates"]]  # wrong arity for SelectExactlyOne
             for bad in (lambda e, p: None, lambda e, p: ["Klingon"], both, lambda e, p: 1 / 0):
                 self.assertRaises(modops.FomodEscalation, fomod_run, d, {}, bad)
@@ -793,8 +818,10 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             with mock.patch("modops_size.VERIFIED_MAX", 500):  # tier 0 (SMOKE) is verified, never coerced to 1000
                 self.assertRaises(modops.FomodEscalation, fomod_run, d, {}, lambda e, p: ["English"], {**verified, "tier": 0})
     def test_prop_female_horse_mount_oar_leak_and_quest_vmad_pex_audit(self):
-        r, A = rng("W7anim"), "character/animations/"
-        O, D = A + "OpenAnimationReplacer/S/", A + "DynamicAnimationReplacer/_CustomConditions/9/"
+        r = rng("W7anim")
+        A = "character/animations/"
+        O = A + "OpenAnimationReplacer/S/"
+        D = A + "DynamicAnimationReplacer/_CustomConditions/9/"
         LEAK = ({"horse/mt_ride.hkx": ""}, {O + "config.json": '{"conditions":[]}', O + "a.hkx": ""},
                 {O + "config.json": '{"name":"Catwalk Preset","conditions":[],"conditionPresets":[]}', O + "a.hkx": ""},
                 {A + "DynamicAnimationReplacer/_CustomConditions/8/_conditions.txt": "IsFemale()", A + "DynamicAnimationReplacer/_CustomConditions/8/a.hkx": "",
@@ -816,8 +843,10 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
         vmad = lambda *ns: struct.pack("<hhH", 5, 2, len(ns)) + b"".join(struct.pack("<H", len(n)) + n.encode() + b"\0\0\0" for n in ns)
         for i in range(12):
             with tempfile.TemporaryDirectory() as d, self.subTest(seed=SEED, i=i):
-                ctx, mod = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods/Q"
-                scripts, deleted = [f"qf_{word(r, 5, string.ascii_lowercase)}_{k}" for k in range(r.randint(1, 4))], r.random() < 0.2
+                ctx = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None)
+                mod = Path(d) / "mods/Q"
+                scripts = [f"qf_{word(r, 5, string.ascii_lowercase)}_{k}" for k in range(r.randint(1, 4))]
+                deleted = r.random() < 0.2
                 self.assertEqual(scripts, ad.vmad_script_names(vmad(*scripts)))
                 fate = {s: r.choice(("loose", "loose_be", "bsa", "missing", "corrupt")) for s in scripts}
                 magic = {"loose": b"\xfa\x57\xc0\xde", "loose_be": b"\xde\xc0\x57\xfa", "corrupt": b"BAD!"}
@@ -828,7 +857,8 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                 quest = record("QUST", 0x800, [sub("VMAD", vmad(*scripts))], 0x20 if deleted else 0)
                 put(mod / "Q.esp", plugin_bytes([group("QUST", quest)]))
                 put(ctx.profile_dir / "modlist.txt", "+Q\n"), put(ctx.profile_dir / "plugins.txt", "*Q.esp\n")
-                rep, missing = audit.quest_script_audit(ctx), sorted(s for s, f in fate.items() if f == "missing")
+                rep = audit.quest_script_audit(ctx)
+                missing = sorted(s for s, f in fate.items() if f == "missing")
                 want = "FAIL" if deleted or "corrupt" in fate.values() else "WARN" if missing else "PASS"
                 self.assertEqual((want, 1, missing), (rep["status"], rep["quests_checked"], rep["missing_pex"]))
                 if not i:
@@ -852,7 +882,9 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
         with mock.patch.object(ad, "_active_plugin_names", return_value=[]):
             for i in range(40):
                 names, prov, tri, dlg = culprit_world(r, r.randint(2, 5))
-                k, conf, how = r.randrange(len(names)), r.choice((0.75, 0.9, 0.5, 0.74)), r.choice(("ok", "none", "other"))
+                k = r.randrange(len(names))
+                conf = r.choice((0.75, 0.9, 0.5, 0.74))
+                how = r.choice(("ok", "none", "other"))
                 ans = None if how == "none" or conf < 0.75 else {"choice": names[k] if how == "ok" else "Ambiguous or core engine fault", "confidence": conf, "by": "m"}
                 with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(systemone, "ask", return_value=ans):
                     got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg)
@@ -863,15 +895,17 @@ class AblationFailureModeRegressions(unittest.TestCase):
     def test_scalar_requires_and_locked_launcher_root(self):
         import modops_requirements as rq
         lux = [{"name": "Lux"}, {"name": "Lux Patch", "requires": "Lux", "patch_for": "Lux"}]
-        self.assertEqual(lux, rq.curated_only(SimpleNamespace(lang="zh"), lux))
-        self.assertEqual([lux[0]], rq.curated_only(SimpleNamespace(lang="zh"), [lux[0], {"name": "Orphan", "requires": "Missing"}]))
+        self.assertEqual((lux, [lux[0]]),
+            (rq.curated_only(SimpleNamespace(lang='zh'), lux),
+            rq.curated_only(SimpleNamespace(lang='zh'), [lux[0], {'name': 'Orphan', 'requires': 'Missing'}])))
         with mock.patch.object(Path, "is_file", return_value=True), mock.patch.object(Path, "is_symlink", side_effect=PermissionError("locked")):
             self.assertEqual([], models.discover_launchers(roots=[Path(tempfile.gettempdir()) / "locked"]))
 
     def test_resolve_nexus_rate_limit_failover_cache_keep_and_personal_archive_skip(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
-        dl, br = tmp / "dl", tmp / "browser"
+        dl = tmp / "dl"
+        br = tmp / "browser"
         dl.mkdir(), br.mkdir()
         ctx = SimpleNamespace(downloads=dl, download_cache=None, mo2=tmp / "mo2")
         row = lambda mid, fid, arc: {"name": f"M{mid}-{fid}", "kind": "nexus", "modid": mid, "fileid": fid, "archive": arc}
@@ -879,7 +913,8 @@ class AblationFailureModeRegressions(unittest.TestCase):
         limited = mock.patch.object(modops, "nexus_hash_batch", side_effect=modops.ModopsError("Nexus metadata API rate limited after bounded retries"))
         env = mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(br)})
         (a := br / "a.7z").write_bytes(b"7z\xbc\xaf\x27\x1c alpha")
-        sec, digest = nx.SecretBuffer(bytearray(b"k" * 20)), modops.md5(a)
+        sec = nx.SecretBuffer(bytearray(b"k" * 20))
+        digest = modops.md5(a)
         with env, limited, mock.patch.object(nx, "premium_files", return_value=[]), mock.patch.object(nx, "read_credential", return_value=sec), mock.patch.object(nx, "md5_search", return_value=[{"modId": 5, "fileId": 6}]) as ms:
             self.assertEqual({"M5-6": dl / "a.7z"}, modops.resolve_nexus(ctx, [row(5, 6, "a.7z")], wait_seconds=0, write_page=False))
         self.assertEqual((digest, bytes(20), False), (ms.call_args.args[0], bytes(sec._buf), a.exists()))
@@ -927,7 +962,8 @@ class AblationFailureModeRegressions(unittest.TestCase):
                 self.assertTrue(wq.clear_caps_lock(sleep=lambda s: None, lease=False, get_state=lambda st_=st_: int(st_["caps"]), send_vk=vk))
                 self.assertEqual(cmd, device(cmd, st_["caps"]))
         for state in (0, 0xFFFE, -128):
-            calls, sleeps = [], []
+            calls = []
+            sleeps = []
             with mock.patch.object(wq, "require_desktop_lease") as lease:
                 self.assertFalse(wq.clear_caps_lock(sleep=sleeps.append, get_state=lambda state=state: state, send_vk=calls.append))
             self.assertEqual(([], [], 0), (calls, sleeps, lease.call_count), state)
@@ -958,13 +994,12 @@ class AblationFailureModeRegressions(unittest.TestCase):
             raw, reads = Raw(scan), iter(states)  # (1, 1): readback stays on, yet VK_CAPITAL went out so _mark_sent still runs
             with mock.patch.object(wq, "clear_caps_lock", side_effect=lambda **k: real(**k, lease=False, get_state=lambda: next(reads), send_vk=raw.log.append)) as clr:  # Raw.key never reaches SendInput
                 wq._type_console_chars(raw, cmds[0], lambda s: None)
-            self.assertEqual((head, len(cmds[0])), (raw.log[:len(head)], raw.sent))
-            self.assertEqual((0, None) if head == ["C"] else (1, raw._mark_sent), (clr.call_count, clr.call_args and clr.call_args.kwargs["on_emit"]))
+            self.assertEqual(((head, len(cmds[0])), (0, None) if head == ['C'] else (1, raw._mark_sent)),
+                ((raw.log[:len(head)], raw.sent), (clr.call_count, clr.call_args and clr.call_args.kwargs['on_emit'])))
         order = []
         with mock.patch.object(ng.KeySender, "send", lambda self, pid, key: order.append(key)), mock.patch.object(wq, "clear_caps_lock", side_effect=lambda **k: order.append(("caps", k["lease"]))) as clr:
             ng.type_text(ng.KeySender(lambda pid: None), 1, "prid 8b466438", sleep=(nap := lambda s: None), _ks=ng.KeySender.send)  # _ks = the send in place: stands in for the unpatched method
-            self.assertEqual([("caps", False), *"prid", "space", *"8b466438"], order)
-            self.assertEqual({"sleep": nap, "lease": False}, clr.call_args.kwargs)
+            self.assertEqual(([('caps', False), *'prid', 'space', *'8b466438'], {'sleep': nap, 'lease': False}), (order, clr.call_args.kwargs))
             ng.type_text(ng.KeySender(lambda pid: None), 1, "prid 8b466438", sleep=lambda s: None)  # class-patched send, default _ks: no host CapsLock toggle
             inst, sent = ng.KeySender(lambda pid: None), []
             inst.send = lambda pid, key: sent.append(key)
@@ -981,7 +1016,6 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         return raw[:28] if short else raw
 
     def holds(self, cv, actor, truth):
-        """Reference TESCondition item on a Subject ref; a non-actor (Container, FormType 28) crashes 1.7.104 under console TLS."""
         op, _, comp, func = struct.unpack_from("<BB2xfH", cv)
         runon = struct.unpack_from("<I", cv, 20)[0]
         if not runon and not op & 0x10 and not actor and func in self.UNSAFE: raise RuntimeError("EXCEPTION_ACCESS_VIOLATION SkyrimSE.exe+0CE325F reading 0x88")
@@ -990,7 +1024,6 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         return (value == comp) == (not op >> 5)
 
     def evaluate(self, ctdas, actor, truth):
-        """OR binds to the next item; a false OR-clause stops the AND chain (short circuit)."""
         clause = False
         for cv in ctdas:
             clause = clause or self.holds(cv, actor, truth)
@@ -1036,11 +1069,14 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         fixed, n = ls.guard_qust_alias_ctdas(raw)
         self.assertEqual((fixed, 0), ls.guard_qust_alias_ctdas(fixed), tag)
         if not n: self.assertIs(raw, fixed, tag)
-        before, after, inserted = self.segments(raw), self.segments(fixed), 0
+        before = self.segments(raw)
+        after = self.segments(fixed)
+        inserted = 0
         self.assertEqual([f for f, _ in before], [f for f, _ in after], tag)
         for (flags, s0), (_, s1) in zip(before, after):
             for (kind, a), (_, b) in zip(s0, s1):
-                ca, cb = self.valid(a), self.valid(b)
+                ca = self.valid(a)
+                cb = self.valid(b)
                 if kind != "ALST" or flags & 0x20 or a == b:
                     self.assertEqual(a, b, tag)
                 else:
@@ -1062,7 +1098,8 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         return fixed, n
 
     def test_prop_qust_alias_is_actor_guard_and_non_lod_crash_keep(self):
-        r, c = rng("qust-alias-guard"), self.ctda
+        r = rng("qust-alias-guard")
+        c = self.ctda
         smart = self.alias_plugin([[c(289), c(46, comp=0.0)]] * 3)
         horses = self.alias_plugin([[c(560, op=1), c(46), c(1), c(289, comp=0.0)]] * 20)
         for raw, want in ((smart, 3), (horses, 20)):
@@ -1084,7 +1121,8 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         self.assertGreater(seen, 20)
         with self.assertRaises(vfs.PluginError): ls.guard_qust_alias_ctdas(smart[:-5])
         # repair_lstring_defects: the overlay guards the winning QUST plugin, retries a NEW_CRASH_LOG LOD rollback and skips generator outputs
-        prof, mods = self.ctx.profile_dir, self.mo2 / "mods"
+        prof = self.ctx.profile_dir
+        mods = self.mo2 / "mods"
         prof.mkdir(parents=True, exist_ok=True)
         for mod, fn, raw in (("Smart NPC Potions", "Smart_NPC_Potions.esp", smart), ("Clean Mod", "Clean.esp", safe[-1]), ("DynDOLOD Output", "DynDOLOD.esp", horses), ("Broken Mod", "Broken.esp", smart[:-5])):
             (mods / mod).mkdir(parents=True)
@@ -1103,7 +1141,8 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         self.assertEqual(stamp, (overlay / "Smart_NPC_Potions.esp").stat().st_mtime_ns)
         # rollback_fresh_autogen keeps LOD outputs only when a fresh NEW_CRASH_LOG names non-LOD plugins or an add-on DLL
         import modops_autogen
-        fresh, crash = [{"mod": "DynDOLOD Output", "kind": "lod"}, {"mod": "TexGen Output", "kind": "lod"}, {"mod": "EasyNPC Output", "kind": "easynpc"}], {"status": "CRASH", "reason": "NEW_CRASH_LOG"}
+        fresh = [{"mod": "DynDOLOD Output", "kind": "lod"}, {"mod": "TexGen Output", "kind": "lod"}, {"mod": "EasyNPC Output", "kind": "easynpc"}]
+        crash = {"status": "CRASH", "reason": "NEW_CRASH_LOG"}
         dx = lambda **k: {"status": "DIAGNOSED", "stale": False, "module": "SkyrimSE.exe", "plugins": ["Skyrim.esm", "Smart_NPC_Potions.esp"], "assets": [], **k}
         every = [r["mod"] for r in fresh]
         for report, world, want in (({"crash_diagnosis": dx()}, crash, ["EasyNPC Output"]), ({"crash_diagnosis": dx(module="po3_Tweaks.dll", plugins=[])}, crash, ["EasyNPC Output"]),
@@ -1127,7 +1166,8 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
     def test_graphics_hdr_physical_sky_and_trp_sharpening_matrix(self):
         with tempfile.TemporaryDirectory() as d:
             ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
-            trp, prof = mods / "Theo's Render Pipeline/SKSE/Plugins", ctx.profile_dir
+            trp = mods / "Theo's Render Pipeline/SKSE/Plugins"
+            prof = ctx.profile_dir
             put(trp / "TRP.dll"), put(trp / "zh-TW.ini"), put(prof / "modlist.txt", "+Theo's Render Pipeline\n+Community Shaders\n")
             ini = lambda sharp: put(trp / "TheosRenderPipeline.ini", f"[Main]\nNeuralRenderingEnabled=true\n Sharpening = {sharp}\n")
             cs = lambda hdr, sky, ver="2.0.6-0": put(mods / "Community Shaders/SKSE/Plugins/CommunityShaders/SettingsUser.json",
@@ -1188,29 +1228,36 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
                 self.assertIs(want, modops.github_folder_intact(Path(d), {"sha256": "a" * 64}))
     def test_vfs_pbr_clobbers_follow_priority_and_skip_generated_output(self):
         with tempfile.TemporaryDirectory() as d:
-            ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
-            pbr, sky, out = mods / "Illustrious Whiterun PBR", mods / "Skyland Whiterun", mods / "PGPatcher Output"
+            ctx = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None)
+            mods = Path(d) / "mods"
+            pbr = mods / "Illustrious Whiterun PBR"
+            sky = mods / "Skyland Whiterun"
+            out = mods / "PGPatcher Output"
             put(pbr / "PBRNifPatcher/a.json", "{}"), put(pbr / "textures/whiterun/stone.dds"), put(pbr / "textures/whiterun/stone_rmaos.dds")
             put(pbr / "textures/terrain/tamriel/lod.dds"), put(sky / "textures/terrain/tamriel/lod.dds"), put(sky / "textures/whiterun/stone.dds")
             put(sky / "textures/whiterun/roof.dds"), put(out / "textures/whiterun/stone.dds"), put(ctx.profile_dir / "modops-textures.json", '{"purple_gate": "PASS"}')
             for top, want, status in (("Skyland Whiterun\n+Illustrious Whiterun PBR", (1, ["Skyland Whiterun"]), "WARN"), ("Illustrious Whiterun PBR\n+Skyland Whiterun", (0, []), "PASS")):
                 with self.subTest(top=top):
                     put(ctx.profile_dir / "modlist.txt", f"+PGPatcher Output\n+{top}\n")
-                    rep, tex = audit.vfs_pbr_clobbers(ctx), self.qa(ctx)["textures"]
-                    self.assertEqual(want, (rep["clobbered_files"], rep["top_clobberers"]))
-                    self.assertEqual((status, want[0], want[1]), (tex["status"], tex["pbr_clobbered"], tex["pbr_clobberers"]))
+                    rep = audit.vfs_pbr_clobbers(ctx)
+                    tex = self.qa(ctx)["textures"]
+                    self.assertEqual((want, (status, want[0], want[1])),
+                        ((rep['clobbered_files'], rep['top_clobberers']), (tex['status'], tex['pbr_clobbered'], tex['pbr_clobberers'])))
             put(sky / "PBRNifPatcher/b.json", "{}")  # a second PBR provider on top restores the PBR winner
             put(ctx.profile_dir / "modlist.txt", "+Skyland Whiterun\n+Illustrious Whiterun PBR\n")
             self.assertEqual(0, audit.vfs_pbr_clobbers(ctx)["clobbered_files"])
     def test_visual_fidelity_flags_clipped_sky_and_ringing_but_not_a_clean_frame(self):
-        w, h = 64, 48
+        w = 64
+        h = 48
         frame = lambda f: bytes(c for y in range(h) for x in range(w) for c in f(x, y))
         ring = frame(lambda x, y: (255,) * 3 if y < h // 4 else (50, 200, 100, 0)[x % 4:x % 4 + 1] * 3)
         clean = frame(lambda x, y: (60 + y, 120 + y, 255) if y < h // 4 else (min(200, max(40, 40 + (x - 29) * 40)),) * 3)
-        bad, good = wq.visual_fidelity_metrics(w, h, ring), wq.frame_metrics(w, h, clean)["visual_fidelity"]
+        bad = wq.visual_fidelity_metrics(w, h, ring)
+        good = wq.frame_metrics(w, h, clean)["visual_fidelity"]
         self.assertLessEqual({"SKY_WHITE_CLIPPED", "SEVERE_HALO_RINGING"}, set(bad["warnings"]))
-        self.assertEqual((1.0, 1.0), (bad["sky_clip_fraction"], bad["halo_overshoot_ratio"]))
-        self.assertEqual(([], 0.0, 0.0, 0.0), (good["warnings"], good["sky_clip_fraction"], good["halo_overshoot_ratio"], good["black_crush_fraction"]))
+        self.assertEqual(((1.0, 1.0), ([], 0.0, 0.0, 0.0)),
+            ((bad['sky_clip_fraction'], bad['halo_overshoot_ratio']),
+            (good['warnings'], good['sky_clip_fraction'], good['halo_overshoot_ratio'], good['black_crush_fraction'])))
         self.assertGreaterEqual(good["dynamic_range_p95_p05"], 100.0)
         flat = wq.visual_fidelity_metrics(w, h, bytes([128]) * (w * h * 3))
         self.assertEqual((["FLAT_DYNAMIC_RANGE"], 0.0), (flat["warnings"], flat["dynamic_range_p95_p05"]))
@@ -1233,8 +1280,7 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
                 ids = [f"c{word(r, 4, string.ascii_lowercase)}{n}" for n in range(r.randint(2, 6))]
                 slots, win = self.slots(*(self.cand(i, cht_coverage=0.5) for i in r.sample(ids, len(ids)))), r.choice(ids)
                 calls, before, pick = self.arbitrate(slots, {"choice": win})
-                self.assertEqual((1, win), (len(calls), pick))
-                self.assertEqual(set(ids), set(calls[0][1]))
+                self.assertEqual(((1, win), set(ids)), ((len(calls), pick), set(calls[0][1])))
                 self.assertLess(len(json.dumps(calls[0])), 1200)
                 strip = lambda sl: [{k: v for k, v in c.items() if k != "cht_coverage"} for c in sl["s"]["candidates"]]
                 self.assertEqual(strip(before), strip(slots))  # tier, pin, save_safe and plugins never change
@@ -1244,8 +1290,7 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
             with self.subTest(ans=repr(ans)):
                 slots = self.slots(self.cand("b"), self.cand("a"), self.cand("low", quality_tier=1), self.cand("evil-unpinned", quality_tier=3, pin_verified=False))
                 calls, before, pick = self.arbitrate(slots, ans)
-                self.assertEqual((1, before, "a"), (len(calls), slots, pick))
-                self.assertEqual({"a", "b"}, set(calls[0][1]))
+                self.assertEqual(((1, before, 'a'), {'a', 'b'}), ((len(calls), slots, pick), set(calls[0][1])))
     def test_unpinned_or_save_unsafe_candidates_never_enter_the_tie(self):
         win = {"choice": "b"}
         for slots in (self.slots(self.cand("a"), self.cand("b", pin_verified=False)), self.slots(self.cand("a"), self.cand("b", save_safe=False), locked=True),
@@ -1261,7 +1306,8 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
             return audit.holistic_qa(ctx)["dimensions"]
     def test_trp_user_ini_overrides_base_sharpening_including_numeric_true(self):
         with tempfile.TemporaryDirectory() as d:
-            trp, prof = Path(d) / "mods/Theo's Render Pipeline/SKSE/Plugins", Path(d) / "p"
+            trp = Path(d) / "mods/Theo's Render Pipeline/SKSE/Plugins"
+            prof = Path(d) / "p"
             put(trp / "TRP.dll"), put(trp / "zh-TW.ini"), put(prof / "modlist.txt", "+Theo's Render Pipeline\n")
             for base, user, flagged in (("false", "Sharpening = 1", True), ("true", "Sharpening = false", False), ("true", "Other=1", True),
                                         ("1", None, True), ("false", None, False), ("false", "sharpening=TRUE", True), ("true", "Sharpening = 10", False)):
@@ -1299,7 +1345,6 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
 
 V141_CODES = ("SKIN_HEAD_BODY_MISMATCH", "ORPHAN_HPH_ASSET", "PLAYER_NPC_OVERRIDE", "FSMP_WIND_EXPLOSION", "RFR_LEGACY_BOS_TARGET")
 def v141_stack(d, skin=(), tri=None, nif=None, hph_esm=False, npc=None, hair=False, smp_dll=False, wind=None, bos=False, rfr=None, worldqa=None, files=()):
-    """One mod per asset (no overlaps, so each owner wins); returns (dimensions, sorted v141 codes from holistic_qa)."""
     root, owners, plugins = Path(d), [], ["*Skyrim.esm"] + (["*High Poly Head.esm"] if hph_esm else [])
     def add(mod, rel, data=b"x"): owners.append(mod), put(root / "mods" / mod / rel, data)
     for part, mod, n in skin: add(mod, f"textures/actors/character/male/male{part}.dds", b"x" * n)
@@ -1331,7 +1376,8 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
             dims, codes = v141_stack(d)
             self.assertEqual(([], None, None, None), (codes, *(dims[k].get("warnings") for k in ("characters", "animations", "patches"))))
     def test_skin_family_and_sk_dummy(self):
-        bnp, mos = "BnP Male Skin", "Males of Skyrim by zzjay"
+        bnp = "BnP Male Skin"
+        mos = "Males of Skyrim by zzjay"
         for skin, bad in (([("head", bnp + " 2.2 fix", 9), ("body_1", bnp + " 4K", 9)], False),
                           ([("head", "BnP Female Skin 2.1 Update", 9), ("body_1", "BnP Female Skin 4K CBBE", 9)], False), ([("head", mos, 9), ("body_1", bnp, 9)], True),
                           ([("head", mos, 9), ("body_1", mos + " Update", 9), ("head_sk", bnp + " SK", 152)], True),
@@ -1363,8 +1409,7 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
             with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
                 dims = v141_stack(d, worldqa=doc)[0]
                 self.assertEqual((["HAIR_FLOATING_EXPLODED"], "WARN"), (dims["characters"]["warnings"], dims["characters"]["status"]))
-                self.assertIn("HAIR_FLOATING_EXPLODED", dims["graphics"]["missing"])
-                self.assertNotIn("BOGUS", dims["graphics"]["missing"])
+                self.assertTrue(('HAIR_FLOATING_EXPLODED' in dims['graphics']['missing']) and ('BOGUS' not in dims['graphics']['missing']))
     def test_frtri003_vertex_count_beats_file_size(self):
         for verts, bad in ((996, False), (2000, False), (2001, True), (4524, True)):
             with self.subTest(verts=verts): self.assertEqual(["ORPHAN_HPH_ASSET"] if bad else [], self.codes(files=[("meshes/actors/character/character assets/femalehead.tri", (b"FRTRI003" + struct.pack("<I", verts)).ljust(342_000, b"\0"))]))
@@ -1395,7 +1440,8 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
                 p = lambda key, c: {"choice": c, "probabilities": {k: float(k == c) for k in wq.ADVISOR_QUESTIONS[key]["criteria"]}}
                 return {"screen": p("screen", "in_world"), "action": p("action", "none"), "render_defect": {"noul": 0.1}, "error_text": {"noul": 0.1},
                         **{k: {"noul": v} for k, v in s.extra.items() if k in questions}}
-        neck, hair = "neck_seam_or_grey_face", "floating_or_exploded_hair"
+        neck = "neck_seam_or_grey_face"
+        hair = "floating_or_exploded_hair"
         for signal, extra, want in (("walk_end", {neck: 0.7, hair: 0.64}, ["CHARACTER_NECK_SEAM_OR_GREY_FACE"]), ("idle_end", {neck: 0.2, hair: 0.65}, ["HAIR_FLOATING_EXPLODED"]),
                                     ("menu_settled", {neck: 0.9, hair: 0.9}, None), ("walk_end", {}, None)):
             with self.subTest(signal=signal, extra=extra):
@@ -1415,7 +1461,8 @@ class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
         for i in range(8):
             P, E1, E2, C1, C2, Q = r.sample(range(0x800, 0xFFFFFF), 6)
             hd = lambda fid, *h: record("HDPT", fid, [sub("EDID", b"P%06x\0" % (fid & 0xFFFFFF)), sub("MODL", b"part.nif\0"), sub("PNAM", struct.pack("<I", r.randrange(5)))] + [sub("HNAM", struct.pack("<I", x)) for x in h])
-            ref, row = (lambda f: f"base.esp:{f:06x}"), (lambda *f: {"face": tuple((b"PNAM", f"base.esp:{x:06x}".encode()) for x in f), "rnam": None, "female": False})
+            ref = lambda f: f"base.esp:{f:06x}"
+            row = lambda *f: {"face": tuple((b"PNAM", f"base.esp:{x:06x}".encode()) for x in f), "rnam": None, "female": False}
             with self.subTest(seed=SEED, i=i), tempfile.TemporaryDirectory() as d:
                 (base := Path(d) / "base.esp").write_bytes(plugin_bytes([group("HDPT", hd(P, E1, 0) + hd(E1, E2) + hd(E2) + hd(C1, C2) + hd(C2, C1) + hd(Q))]))
                 (over := Path(d) / "over.esp").write_bytes(plugin_bytes([group("HDPT", hd(P))], masters=("base.esp",)))
@@ -1442,7 +1489,8 @@ class SheatheDrawReissueRaceTests(unittest.TestCase):
         seen = []
         class ReissueBridge(_aq.PollingBridge):  # ModOpsQACoc drawUntil: every state poll inside 3 s restarts the 1.4 s draw
             draw_until = anim_ready_at = None
-            last_state_at, draw_gap = 0.0, 0.0
+            last_state_at = 0.0
+            draw_gap = 0.0
             def request(self, command, **kw):
                 now = self.clock.monotonic()
                 if command == "draw": self.draw_gap, self.draw_until, self.anim_ready_at = now - self.last_state_at, now + 3.0, now + 1.4
@@ -1474,7 +1522,8 @@ class W15VersionAndUpdateHonesty(FakeMO2, unittest.TestCase):
         for a, b in (("2.0.0", "2.0"), ("2.0", "2"), ("v2.0", "2.0.0.0"), ("unknown", "1"), ("1", "unknown")): self.assertFalse(modops.version_newer(a, b) or "unknown" not in (a, b) and modops.version_newer(b, a), (a, b))
         self.assertTrue(modops.version_newer("2.0a", "2.0") and modops.version_newer("xedit-4.1.5g", "4.1.5f"))  # a bare letter is a later hotfix, never an alpha
     def test_tools_come_first_and_a_429_opens_the_breaker(self):
-        r, tools = rng("W15U"), [{"id": f"t{i}", "label": f"T{i}", "source": "nexus", "ref": 10 + i, "version": "1.0"} for i in range(4)]
+        r = rng("W15U")
+        tools = [{"id": f"t{i}", "label": f"T{i}", "source": "nexus", "ref": 10 + i, "version": "1.0"} for i in range(4)]
         self.ctx.profile_dir.mkdir(), self.enterContext(mock.patch.object(modops.tool_engine, "tool_registry_status", return_value=tools))
         for limit in (0, 1, 3, 4, *(r.randint(5, 30) for _ in range(4))):
             calls, rows = [], [self.entry(f"M{i}", kind="nexus", modid=1000 + i, fileid=4) for i in range(30)]
@@ -1485,8 +1534,10 @@ class W15VersionAndUpdateHonesty(FakeMO2, unittest.TestCase):
             with self.subTest(seed=SEED, limit=limit), contextlib.redirect_stdout(io.StringIO()):
                 res = modops.detect_updates(self.ctx, rows, nexus_lookup=lookup, github_lookup=lambda _r: "0")
                 seen = {x["name"]: x for x in res if x["source"] == "tool"}
-                self.assertEqual(([10, 11, 12, 13, *range(1000, 1030)][:limit + 1], max(0, limit - 4)), (calls, sum(x["source"] == "nexus" for x in res)))
-                self.assertEqual([("2.0", True) if i < limit else ("unknown", None) for i in range(4)], [(seen[t["label"]]["available"], seen[t["label"]].get("update")) for t in tools])
+                self.assertEqual((([10, 11, 12, 13, *range(1000, 1030)][:limit + 1], max(0, limit - 4)),
+                    [('2.0', True) if i < limit else ('unknown', None) for i in range(4)]),
+                    ((calls, sum((x['source'] == 'nexus' for x in res))), [(seen[t['label']]['available'], seen[t['label']].get('update')) for t in tools]
+                    ))
 class W15StopAndSort(unittest.TestCase):
     def test_a_surviving_pid_is_never_reported_as_stopped(self):
         for rc, term, survives in itertools.product((0, 1), (False, True), (False, True)):
@@ -1555,9 +1606,13 @@ class W15PexAndQaEvidence(unittest.TestCase):
     def test_pex_shows_exactly_the_literals_that_reach_the_screen(self):
         r = rng("W15P")
         for i in range(80):
-            names, funcs, want = [b"Debug", b"Notification", b"MessageBox", b"::nonevar", b"Trace", b"fn"], [], set()
+            names = [b"Debug", b"Notification", b"MessageBox", b"::nonevar", b"Trace", b"fn"]
+            funcs = []
+            want = set()
             for n in range(r.randint(1, 5)):
-                shown, leaked, plain = r.random() < .7, r.random() < .3, r.random() < .8
+                shown = r.random() < .7
+                leaked = r.random() < .3
+                plain = r.random() < .8
                 text = f"You found relic {n}!" if plain else f"Relic{n}"
                 names.append(text.encode())
                 funcs += [(25, [(1, 0), (1, r.choice((1, 2)) if hit else 4), (1, 3), (3, 1), (2, len(names) - 1)]) for hit in [True] * shown + [False] * leaked]
@@ -1579,13 +1634,14 @@ class W15PexAndQaEvidence(unittest.TestCase):
             health = {first: {"status": a, "choice": "visual_artifact"}, second: {"status": b, "choice": "visual_artifact"}}
             with self.subTest(pair=first, a=a, b=b), mock.patch("builtins.print"):
                 wq.mark_transient(health)
-                self.assertEqual(("TRANSIENT" if (a, b) == ("FAIL", "PASS") else a, b), (health[first]["status"], health[second]["status"]))
-                self.assertEqual((a, b) == ("FAIL", "FAIL"), bool(wq.visual_blocking_defects({"mod_health": health})))
+                self.assertEqual((('TRANSIENT' if (a, b) == ('FAIL', 'PASS') else a, b), (a, b) == ('FAIL', 'FAIL')),
+                    ((health[first]['status'], health[second]['status']), bool(wq.visual_blocking_defects({'mod_health': health}))))
     def test_rule_triage_is_report_only_and_optional(self):
         ctx = SimpleNamespace(mo2=Path("M"), profile_dir=Path("P"), ini=Path("I"))
         def boom(*_a): raise ValueError("bad log")
         for fn, want in ((lambda *a: {"missing_plugin": 2, "args": a}, {"missing_plugin": 2, "args": (Path("M"), Path("P"), Path("I/SKSE"))}), (boom, "RULE_TRIAGE_ERROR"), (None, None)):
-            res, finished = {"status": "PASS", "game_closed": True}, []
+            res = {"status": "PASS", "game_closed": True}
+            finished = []
             with mock.patch.object(lg, "evaluate_run", return_value={"status": "PASS", "blockers": []}), mock.patch.object(lg, "evaluate_e4", return_value={}), mock.patch.object(lg, "merge_e4"), mock.patch.object(lg, "summary_lines", return_value=[]), mock.patch.object(lg, "triage_rule_logs", fn, create=True):
                 wq._apply_log_gates(ctx, res, 1.0, finished.append)
             got = res["log_gates"].get("rule_triage")
@@ -1606,7 +1662,9 @@ class W15PexAndQaEvidence(unittest.TestCase):
             finally: watch.close(), proc.poll() is None and proc.kill()
             self.assertIsNone(watch.handle)
     def test_post_exit_log_blocks_only_on_the_last_session(self):
-        head, bad, ok = "SKSE64 runtime: initialize (version = 1.7.104)\n", "plugin C:\\Data\\SKSE\\Plugins\\{}.dll (00000001 X 00000001) {}\n", "loaded correctly (handle 1)"
+        head = "SKSE64 runtime: initialize (version = 1.7.104)\n"
+        bad = "plugin C:\\Data\\SKSE\\Plugins\\{}.dll (00000001 X 00000001) {}\n"
+        ok = "loaded correctly (handle 1)"
         rows = [bad.format("Disabled", reason) for reason in C01SkseLogKeyword.REJECT if "couldn't" not in reason] + ["couldn't load plugin C:\\Data\\SKSE\\Plugins\\X.dll (error 126)\n"]
         for row, stale in itertools.product(rows, (False, True)):
             with self.subTest(row=row, stale=stale): self.assertIs(not stale, lg.gate_skse_cosave(head + row + head * stale + bad.format("Incompatible", ok))["reason"] == "SKSE_PLUGIN_REJECTED")
@@ -1629,7 +1687,8 @@ class W15BodySlideColdInstall(FakeBodySlide, unittest.TestCase):
                 put(self.slides(name) / "SliderGroups/g.xml", f'<SliderGroups><Group name="{grp}"/></SliderGroups>')
                 if sets: put(self.slides(name) / "SliderSets/s.osp", "<SliderSet/>")
             self.profile_files(modlist="".join(f"{'+' if on else '-'}{n}\n" for n, _g, on, _s in extra) + "".join(f"+{m}\n" for m in (self.TOOL, *self.GROUPS)))
-            used, got = [(n, g) for n, g, on, sets in extra if on and sets], bp._cold_config(self.ctx, self.config)
+            used = [(n, g) for n, g, on, sets in extra if on and sets]
+            got = bp._cold_config(self.ctx, self.config)
             with self.subTest(seed=SEED, i=i, extra=extra):
                 self.assertEqual((sorted({"CBBE", "CBBE Bodies"} | {g for _n, g in used} - {"HIMBO Set"}), sorted([*self.GROUPS, *(n for n, _g in used)])), (got["groups"], sorted(got["source_mods"])))
                 self.assertEqual(["Only"], bp._cold_config(self.ctx, {**self.config, "cold_install_groups": ["Only"]})["groups"])
@@ -1638,8 +1697,8 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
     def test_real_terminate_stops_only_the_owned_pid(self):
         target, sibling = procs = [subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], creationflags=subprocess.CREATE_NO_WINDOW) for _ in range(2)]
         try:
-            self.assertEqual((True, 1, None), (st._win_terminate_pid(target.pid), target.wait(5), sibling.poll()))
-            self.assertEqual([False, False], [st._win_terminate_pid(pid) for pid in (0, 99999999)])
+            self.assertEqual(((True, 1, None), [False, False]),
+                ((st._win_terminate_pid(target.pid), target.wait(5), sibling.poll()), [st._win_terminate_pid(pid) for pid in (0, 99999999)]))
             with mock.patch.object(st, "skyrim_pids", side_effect=lambda **_k: {sibling.pid} if sibling.poll() is None else set()), mock.patch.object(st, "terminate_tree", return_value=SimpleNamespace(returncode=1)):
                 self.assertEqual(([], None), (st.stop_owned_skyrim({sibling.pid}), sibling.poll()))  # it ran before the automation: never ours
                 self.assertEqual(([sibling.pid], 1), (st.stop_owned_skyrim(set()), sibling.wait(5)))
@@ -1654,8 +1713,8 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
         got = [(rq.match_installed_mod(reg, modid=m, fileid=f) or {}).get("folder") for m, f in ((1, 99), (1, 3), (11, 3))]
         self.assertEqual(["A", "B", None], got)
     def test_data_folders_and_elevated_script_path(self):
-        self.assertEqual((False, True), ("skypatcher" in modops.DATA_FOLDERS, "dyndolod" in modops.DATA_FOLDERS))
-        self.assertEqual((ROOT / "tools" / "bootstrap-elevated.ps1", True), (el.PS1, el.PS1.is_file()))
+        self.assertEqual(((False, True), (ROOT / 'tools' / 'bootstrap-elevated.ps1', True)),
+            (('skypatcher' in modops.DATA_FOLDERS, 'dyndolod' in modops.DATA_FOLDERS), (el.PS1, el.PS1.is_file())))
     def test_every_go_cleans_the_official_masters(self):
         for extra in ({}, {"dirty_plugins": ["X.esp"]}):
             go = _idem.GoIdempotenceTests("go")
@@ -1680,7 +1739,8 @@ def pin_shape_ok(pins):  # config lint: the installer itself never checks shapes
 def pinned_install(steps, pins):  # steps: [(step, group, options)]; -> (answers or the exception name, installed files)
     with tempfile.TemporaryDirectory() as d:
         (tgt := Path(d) / "out").mkdir()
-        q, body = lambda s: html.escape(s, quote=True), ""
+        q = lambda s: html.escape(s, quote=True)
+        body = ""
         for i, (step, grp, opts) in enumerate(steps):
             for j, _ in enumerate(opts): put(Path(d) / f"x/s{i}o{j}/{i}-{j}.txt")
             plugs = "".join(f'<plugin name="{q(o)}"><files><folder source="s{i}o{j}"/></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>' for j, o in enumerate(opts))
@@ -1714,12 +1774,15 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
             with self.subTest(seed=SEED, i=i, target=target, ready=ready, esps=esps):  # a full cache costs no call
                 self.assertEqual(([7000 + n for n in range(target)], ready >= target, ready >= target), ([e["modid"] for e in rep["entries"]], not asked, rep["api_calls"] == 0))
     def test_prop_fbac9a7a_capacity_scans_records_of_flag_candidates_only(self):
-        r, real = rng("fbac9a7a"), st.scan_formids
+        r = rng("fbac9a7a")
+        real = st.scan_formids
         for i in range(25):
             names, want, issues, odd = [], set(), set(), set()
             for p in [*(self.mo2 / "mods").rglob("*.es?"), *(self.game / "Data").glob("*.es?")]: p.unlink()
             for n in range(r.randint(1, 6)):
-                name, mod, kind = f"P{n}{r.choice(('.esp', '.esm', '.esl'))}", r.random() < 0.6, r.choice(("ok", "odd", "bad"))
+                name = f"P{n}{r.choice(('.esp', '.esm', '.esl'))}"
+                mod = r.random() < 0.6
+                kind = r.choice(("ok", "odd", "bad"))
                 data = b"JUNK" * 9 if kind == "bad" else plugin_bytes([record("NPC_", 0x05000800 if kind == "odd" else 0x800, [])])  # odd: no master 5, as a full scan of Skyrim.esm met
                 put((self.mo2 / "mods/M" if mod else self.game / "Data") / name, data), names.append(name)
                 if (cand := mod and name.endswith(".esp")) and kind != "bad": want.add(name)
@@ -1728,11 +1791,13 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
             self.profile_files(modlist="+M\n", plugins="".join(f"*{n}\n" for n in names))
             with self.subTest(seed=SEED, i=i, names=names), mock.patch.object(st, "scan_formids", side_effect=real) as scan:
                 res = st.capacity(self.ctx)
-                self.assertEqual((want, issues, len(names) - len(issues)), ({c.args[0].name for c in scan.call_args_list}, {x["plugin"] for x in res["issues"]}, sum(res["counts"].values())))
-                self.assertEqual((odd, set()), ({c["plugin"] for c in res["candidates"] if c["reason"] == "FORMID_SCAN_FAILED"}, odd & set(res["merge_candidates"])))
+                self.assertEqual(((want, issues, len(names) - len(issues)), (odd, set())),
+                    (({c.args[0].name for c in scan.call_args_list}, {x['plugin'] for x in res['issues']}, sum(res['counts'].values())),
+                    ({c['plugin'] for c in res['candidates'] if c['reason'] == 'FORMID_SCAN_FAILED'}, odd & set(res['merge_candidates']))))
     @unittest.skipUnless(Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe").is_file(), "Framework64 C# 5 compiler unavailable")
     def test_prop_b8c68350_launcher_preview_is_never_clamped_to_the_desktop(self):
-        app, out = self.base / "DragonBreak.exe", self.base / "pictures"
+        app = self.base / "DragonBreak.exe"
+        out = self.base / "pictures"
         call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=CHILD_LIMIT)
         built = call("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest")
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
@@ -1746,7 +1811,8 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
         for i in range(12):
             delay = r.uniform(0.02, 0.39)
             class LateSheathe(_aq.PollingBridge):
-                at, dropped = None, False
+                at = None
+                dropped = False
                 def request(self, command, **kw):
                     if command == "flames": self.at = self.clock.monotonic()
                     elif not self.dropped and self.at is not None and self.clock.monotonic() - self.at >= delay: self.dropped, self.state["weapon_drawn"] = True, False
@@ -1777,7 +1843,8 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
                 return {"status": "PASS", "backend": "fake", "answer": {"choice": want, "confidence": .97}}
             res = ui.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png", "image": {"grid": probe if l == "ui-mcm-page-probe" else page}}, judge=judge, health_check=lambda: False, sleep=lambda _s: None, phase="mcm", deferred_checks=deferred)
             for row, frame, extra, name, ro in deferred or (): ui.apply_ui_verdict(row, ui._recheck_verdict(frame, extra, lambda f: ui.ui_verdict(f, name, judge=judge), distinct_extra=True, next_page=row.get("next_page_screenshot"), report_only=ro))
-            row, opened = next(c for c in res["checks"] if c["name"] == "mcm_page"), pane in ("blank", "list")
+            row = next(c for c in res["checks"] if c["name"] == "mcm_page")
+            opened = pane in ("blank", "list")
             doubt = reason == "VISION_LOW_CONFIDENCE" and choice != "error" or status == "FAIL" and choice != "error"
             with self.subTest(seed=SEED, i=i, reason=reason, choice=choice, lang=lang, pane=pane, deferred=deferred is not None):
                 self.assertEqual(("PASS" if opened and doubt and lang else status if lang else "FAIL", opened, 2 + opened), (row["status"], "next_page_screenshot" in row, sender.keys.count("Enter")))

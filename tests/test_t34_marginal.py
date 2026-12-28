@@ -28,9 +28,12 @@ class MarginalAndSlowCloseTests(unittest.TestCase):
         self.assertEqual("FAIL", o_bad["status"])
         self.assertNotIn("recheck", uiqa.camera_group_verdict(self.group, judge=judge_by_path({})))
         self.assertEqual("PASS", uiqa.camera_group_verdict({"screenshot": {"path": "a.png"}}, judge=judge_by_path({"a.png": .8}))["status"])
-        sender, native = FakeSender(), FakeNative()
+        sender = FakeSender()
+        native = FakeNative()
         sender.native = native
-        stale, orig_key, orig_req = {"n": 0}, sender.key, native.request
+        stale = {"n": 0}
+        orig_key = sender.key
+        orig_req = native.request
         sender.key = lambda nm, hold_ms=80: orig_key(nm, hold_ms) or (stale.update(n=2) if nm == "Escape" else None)
         def req(cmd, **kw):
             out = orig_req(cmd, **kw)

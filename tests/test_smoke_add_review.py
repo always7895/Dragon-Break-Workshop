@@ -76,19 +76,22 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(([889], 1), (r_ok["requires_modids"], len(add.apply_selected(self.ctx, cat_ok, [r_ok])["applied"])))
         for ov, reason in (({"enabled": False}, "disabled"), ({"keep_disabled": True}, "disabled"), ({"tier": 1500}, "above the selected size")):
             self.catalog([self.entry("Existing framework", modid=889, **ov)])
-            c_sub, r_sub = modops.load_json(self.ctx.catalogue), self.screen(dataset=self.info(requirements=[{"modId": 889}]))
+            c_sub = modops.load_json(self.ctx.catalogue)
+            r_sub = self.screen(dataset=self.info(requirements=[{"modId": 889}]))
             self.assertTrue((r_sub["verdict"], r_sub["requires_modids"], r_sub["entry"]["requires"]) == ("REVIEW", [889], [])
                             and "required Nexus mod 889 is in the catalogue but " + reason in r_sub["blocking"])
             with self.assertRaisesRegex(modops.ModopsError, "required Nexus dependency"):
                 add.apply_selected(self.ctx, c_sub, [r_sub], include_review=True, selected_keys=[add.selection_key(r_sub)])
         self.catalog([])
-        c_unk, r_unk = modops.load_json(self.ctx.catalogue), self.screen(dataset=self.info(requirements_unverified=True))
+        c_unk = modops.load_json(self.ctx.catalogue)
+        r_unk = self.screen(dataset=self.info(requirements_unverified=True))
         self.assertIn("requirements metadata unavailable; cannot prove masters", r_unk["blocking"])
         with self.assertRaisesRegex(modops.ModopsError, "requirements metadata unavailable"):
             add.apply_selected(self.ctx, c_unk, [r_unk], include_review=True, selected_keys=[add.selection_key(r_unk)])
 
     def test_apply_refuses_rows_that_no_longer_match_their_evidence(self):
-        cat, k = modops.load_json(self.ctx.catalogue), add.selection_key
+        cat = modops.load_json(self.ctx.catalogue)
+        k = add.selection_key
         rev = self.screen(dataset=self.info(contents=None))
         with self.assertRaisesRegex(modops.ModopsError, "include-review"): add.apply_selected(self.ctx, cat, [rev], selected_keys=[k(rev)])
         leg = self.screen(dataset=self.info(contents=["SKSE/Plugins/Legacy.dll"], files=[{"fileId": 990, "category": "MAIN", "name": "SE 1.5.97 only", "version": "1.2"}]))
@@ -106,7 +109,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
 
     def test_github_urls_batching_real_catalogue_click_page_and_graphql(self):
         self.catalog([])
-        cat, gh_url = modops.load_json(self.ctx.catalogue), "https://github.com/a/tool/releases/tag/v1"
+        cat = modops.load_json(self.ctx.catalogue)
+        gh_url = "https://github.com/a/tool/releases/tag/v1"
         gh_row = add.screen_one(gh_url, cat, ctx=self.ctx, github=lambda *_: {
             "name": "Tool", "version": "v1", "metadata_complete": True, "contents": ["Textures/test.dds"],
             "files": [{"name": "tool.zip", "digest": "sha256:" + "a" * 64, "browser_download_url": "https://github.com/a/tool/releases/download/v1/tool.zip"}]})

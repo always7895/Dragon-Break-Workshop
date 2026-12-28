@@ -10,7 +10,6 @@ import modops_classic_mcm as mcm
 # M2-W3 offline suite: Q2 ESPFE GLOB overrides.
 
 def master_plugin(own, masters=()):
-    """A master whose own GLOB records use the top byte len(masters)."""
     return mcm.build_espfe(list(masters), sorted((len(masters) << 24 | fid, e, f, v) for fid, e, f, v in own))
 
 class Fixture(unittest.TestCase):
@@ -53,8 +52,7 @@ class EspfeTests(Fixture):
         one = mcm.compile_classic_glob_espfe(self.ctx, self.specs, dry_run=True)["bytes"]
         two = mcm.compile_classic_glob_espfe(self.ctx, dict(self.specs, globals=self.specs["globals"][::-1]), dry_run=True)["bytes"]
         _, masters, globs = mcm.read_plugin(one)
-        self.assertEqual(one, two)
-        self.assertEqual(one, mcm.build_espfe(masters, sorted((fid,) + rec for fid, rec in globs.items())))
+        self.assertEqual((one, one), (two, mcm.build_espfe(masters, sorted(((fid,) + rec for fid, rec in globs.items())))))
 
     def test_fail_closed_cases(self):
         cases = {"Q2_MASTER_MISSING": {"master": "Missing.esp", "formid": 0x800, "value": 1},
@@ -93,10 +91,12 @@ class GoClassicMcmTests(unittest.TestCase):
             (prof := mo2 / "profiles" / "P").mkdir(parents=True)
             src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "AHZShowIngredientWidget", "s", 1.0), (0x10FDA, "AHZIngredientsWidgetStyle", "s", 0.0)], ["Skyrim.esm"]))
             for fn, text in (("modlist.txt", "# h\n+moreHUD\n"), ("plugins.txt", "*AHZmoreHUD.esp\n"), ("loadorder.txt", "AHZmoreHUD.esp\n")): (prof / fn).write_text(text, encoding="utf-8")
-            ctx, esp = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, dry=False), mo2 / "mods" / mcm.CLASSIC_MOD_NAME / mcm.CLASSIC_ESP_NAME
+            ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, dry=False)
+            esp = mo2 / "mods" / mcm.CLASSIC_MOD_NAME / mcm.CLASSIC_ESP_NAME
             status = modops.go_classic_mcm(ctx)["status"]
             self.assertEqual(("GENERATED", (0x200, ["AHZmoreHUD.esp"], {0x22ED: ("AHZShowIngredientWidget", "s", 0.0)})), (status, mcm.read_plugin(esp.read_bytes())))
-            stamp, rows = esp.stat().st_mtime_ns, lambda: [(prof / fn).read_text(encoding="utf-8").splitlines() for fn in ("modlist.txt", "plugins.txt", "loadorder.txt")]
+            stamp = esp.stat().st_mtime_ns
+            rows = lambda: [(prof / fn).read_text(encoding="utf-8").splitlines() for fn in ("modlist.txt", "plugins.txt", "loadorder.txt")]
             self.assertEqual(("CURRENT", stamp), (modops.go_classic_mcm(ctx)["status"], esp.stat().st_mtime_ns))  # unchanged input: no rewrite
             self.assertEqual([["# h", "+moreHUD", "+" + mcm.CLASSIC_MOD_NAME], ["*AHZmoreHUD.esp", "*" + mcm.CLASSIC_ESP_NAME], ["AHZmoreHUD.esp", mcm.CLASSIC_ESP_NAME]], rows())
             (prof / "plugins.txt").write_text("AHZmoreHUD.esp\n*" + mcm.CLASSIC_ESP_NAME + "\n", encoding="utf-8")
@@ -113,8 +113,8 @@ class GoClassicMcmTests(unittest.TestCase):
                 self.assertEqual(("OFF", made), (modops.go_classic_mcm(ctx)["status"], (ctx.mo2 / "mods" / mcm.CLASSIC_MOD_NAME).is_dir()))
 
 def tags(data):
-    """Top-level record and GRUP tags, then the records inside each GRUP, in file order."""
-    out, pos = [], 0
+    out = []
+    pos = 0
     while pos + 24 <= len(data):
         tag, size = struct.unpack_from("<4sI", data, pos)
         out.append(tag)
@@ -156,5 +156,4 @@ class PapyrusPatchTests(Fixture):
             mcm._commit(mod, {"x.txt": b"x"})
         self.assertEqual(before, self.snapshot(mod))
         mcm._commit(mod, {"x.txt": b"x"})
-        self.assertEqual({"x.txt": b"x"}, self.snapshot(mod))
-        self.assertEqual([mcm.CLASSIC_MOD_NAME], sorted(p.name for p in self.mods.iterdir()))
+        self.assertEqual(({'x.txt': b'x'}, [mcm.CLASSIC_MOD_NAME]), (self.snapshot(mod), sorted((p.name for p in self.mods.iterdir()))))

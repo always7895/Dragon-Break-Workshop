@@ -19,9 +19,9 @@ class PickMainSupplements(unittest.TestCase):
             self.assertEqual(100, self.pick(mains(*rows)), rows)
 
     def test_lone_or_all_supplement_mains_still_pick_newest(self):
-        self.assertEqual(7, self.pick(mains((7, "Scrambled Bugs - Hotfix"))))
-        self.assertEqual(8, self.pick(mains((8, "Foo Compatibility Patch"))))
-        self.assertEqual(20, self.pick(mains((10, "Foo Patch 1.0"), (20, "Foo Patch 1.1"))))
+        self.assertEqual(((7, 8), 20),
+            ((self.pick(mains((7, 'Scrambled Bugs - Hotfix'))), self.pick(mains((8, 'Foo Compatibility Patch')))),
+            self.pick(mains((10, 'Foo Patch 1.0'), (20, 'Foo Patch 1.1')))))
         self.assertIsNone(src._pick_main([]))
 
     def test_description_never_demotes_a_real_main(self):
@@ -32,12 +32,13 @@ class PickMainSupplements(unittest.TestCase):
 
     def test_texture_tier_still_wins(self):
         files = mains((1, "Trees 1K"), (2, "Trees 2K"), (3, "Trees 4K"))
-        self.assertEqual([1, 2, 3], [self.pick(files, t) for t in ("1K", "2K", "4K")])
-        self.assertEqual(3, self.pick(files))
+        self.assertEqual(([1, 2, 3], 3), ([self.pick(files, t) for t in ('1K', '2K', '4K')], self.pick(files)))
 
     def test_4k_rejects_reduced_and_low_res_variants(self):
         for low in ("Trees Reduced", "Trees with low-res-textures", "Trees Mid Quality Pack", "Trees x1024", "Trees 512", "Trees FPS Boost", "Trees Downscaled 1K"):
             self.assertEqual(2, self.pick(mains((1, low), (2, "Trees Main")), "4K"), low)
         self.assertEqual(3, self.pick(mains((3, "Trees 4K Cubemaps"), (4, "Trees Lite")), "4K"))
-        self.assertTrue(all(src._LOW_4K.search(n) for n in ("Skyrim with low res", "Low_Res_Textures", "Mid-Quality-Pack", "FPS-Boost", "x1024")))
-        self.assertFalse(any(src._LOW_4K.search(n) for n in ("Lowres Rocks", "Trees 4K", "Version 5120", "Cubemaps")))
+        self.assertTrue(
+            (all((src._LOW_4K.search(n) for n in ('Skyrim with low res', 'Low_Res_Textures', 'Mid-Quality-Pack', 'FPS-Boost', 'x1024'))))
+            and (not (any((src._LOW_4K.search(n) for n in ('Lowres Rocks', 'Trees 4K', 'Version 5120', 'Cubemaps')))))
+        )

@@ -25,7 +25,9 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
                      for i, (_l, middle, winner) in enumerate(self.CASES)]
     def test_base_loser_middle_winner(self):
         def want(case, linked):
-            loser, middle, winner = case[0], case[1], case[1] if case[2] is None else case[2]
+            loser = case[0]
+            middle = case[1]
+            winner = case[1] if case[2] is None else case[2]
             if winner != (middle if linked else 0) or linked and middle: return winner  # the winner, or the mod it builds on, chose this value after the loser
             return loser if linked or not middle else middle  # nobody else touched it: the last edit counts
         for linked, tags in itertools.product((False, True), ({}, {"loser.esp": {"Keywords", "Stats"}})):
@@ -60,7 +62,8 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
             for i, (a, b) in enumerate(cases):
                 with self.subTest(tags=tags, a=a, b=b): self.assertEqual(Counter(base) + (Counter(a) | Counter(b)), got.get(i, Counter(base + b)))
     def test_removed_on_purpose_template_flags_and_deleted_losers_stay(self):
-        weap, npc = (lambda n, flags=0: [group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W")), sub("DATA", struct.pack("<IfH", n, 1, 5))], flags=flags))]), lambda flags, template, health: [group("NPC_", P.npc(0x800, "N", acbs=struct.pack("<I14xHhh", flags, template, health, 0)))]
+        weap = lambda n, flags=0: [group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W")), sub("DATA", struct.pack("<IfH", n, 1, 5))], flags=flags))]
+        npc = lambda flags, template, health: [group("NPC_", P.npc(0x800, "N", acbs=struct.pack("<I14xHhh", flags, template, health, 0)))]
         for case, game, lose, fix, win, want in (("its patch took the value back", weap(5), weap(9), weap(5), weap(5), 0), ("no patch", weap(5), weap(9), None, weap(5), 1), ("deleted loser", weap(5), weap(5, 0x20), None, weap(5), 0),
                                                  ("template flags differ", npc(0, 0x80, 1), npc(2, 0, 1), None, npc(0, 0x80, 1), 0), ("same template flags", npc(0, 0x80, 1), npc(2, 0x80, 1), None, npc(0, 0x80, 1), 1)):
             with self.subTest(case):
@@ -117,9 +120,9 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         ours = lambda: [modops_mcm.player_choice(self.ctx, p, ours=True) for p in (self.mo2 / "overwrite/MCM/Settings").glob("*.ini")]  # left by our own game session
         ours()
         with mock.patch("modops_mcm._load_presets", return_value=presets):
-            self.assertEqual({k: why for k, (_l, why) in want.items() if why}, {r["path"].rsplit("/", 1)[1]: r["reason"] for r in v.scan(self.ctx, [])})
-            self.assertEqual(3, len(v.quarantine(self.ctx, [])["moved"]))
-            self.assertEqual([], v.scan(self.ctx, []))
+            self.assertEqual(({k: why for k, (_l, why) in want.items() if why}, (3, [])),
+                ({r['path'].rsplit('/', 1)[1]: r['reason'] for r in v.scan(self.ctx, [])}, (len(v.quarantine(self.ctx, [])['moved']), v.scan(self.ctx, []))
+                ))
         self.assertEqual({"Free.ini", "Need.ini", "States.json", "a.ess"}, {p.name for p in (self.mo2 / "overwrite").rglob("*") if p.is_file()})
         self.assertTrue((self.mo2 / "mods" / v.OW_QUARANTINE_MOD / "MCM/Settings/Gone.ini").is_file())  # kept 30 days with its receipt
         put("overwrite/MCM/Settings/Vetted.ini", "[A]\nb=1\nc=2\n")
@@ -135,14 +138,14 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         path = self.mod / "Base.esm"
         os.utime(path, (t := path.stat().st_mtime - 5, t))
         with mock.patch.object(v, "iter_records", wraps=v.iter_records) as walk:
-            first, again = v.vmad_scan_plugin(path), v.vmad_scan_plugin(path)
+            first = v.vmad_scan_plugin(path)
+            again = v.vmad_scan_plugin(path)
             self.assertEqual((first, 1), (again, walk.call_count))
             self.write("Base.esm", F.plugin(esm=True))
             self.assertNotEqual((first["records"], 1), (v.vmad_scan_plugin(path)["records"], walk.call_count))
 
 class Order(unittest.TestCase):
     def guard(self, mods):
-        """{mod: {path: bytes}}, highest priority first -> (order, moves)"""
         with tempfile.TemporaryDirectory() as d:
             for name, files in mods.items():
                 for rel, data in files.items():
@@ -152,7 +155,8 @@ class Order(unittest.TestCase):
             return order, sort.script_conflicts(Path(d) / "mods", order[::-1]), off
     pex = staticmethod(lambda built, body=b"": b"\xfa\x57\xc0\xde\3\2\0\1" + struct.pack(">Q", built * 86400) + (body or str(built).encode()))
     def test_older_scripts_step_down(self):
-        pex, plug = self.pex, lambda *own: P.t12_conflict_patch_plugin([], masters=own)
+        pex = self.pex
+        plug = lambda *own: P.t12_conflict_patch_plugin([], masters=own)
         order, rows, off = self.guard({"Old Mine": {"Scripts/Mine.pex": pex(100)}, "Middle": {"textures/a.dds": b"x"}, "New Mine": {"scripts/mine.pex": pex(900)}})
         self.assertEqual((["New Mine", "Old Mine", "Middle"], {}), (order, off))
         for name, extra, winner in (("another file would change hands", {"meshes/a.nif": b"x"}, {"Mesh": {"meshes/a.nif": b"y"}}), ("translated copy between", {}, {"CHT - Mine": {"scripts/mine.pex": pex(100, b"zh")}}),
@@ -195,13 +199,14 @@ class Face(O.Base):
             (self.base / "plugins.txt").write_text("*Skyrim.esm\n*Winner.esp\n", encoding="utf-8")
             like = {"mods_dir": self.mods, "mods_lowest_first": ["Winner", "Faces"], "game_data": self.game, "plugin_names": self.names}
             return len(ff.detect(ff._load_order(like))), ff.fingerprint(like, self.base, self.base)
-        old, new = flagged(b"..OldHair.."), flagged(b"..PlainHair....")
+        old = flagged(b"..OldHair..")
+        new = flagged(b"..PlainHair....")
         self.assertEqual((1, 0), (old[0], new[0]))
         self.assertNotEqual(old[1], new[1])  # a replaced face mesh is an input
 
 class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
-    """Generated strips of exterior cells (0,0), (1,0)...: heights come from one function of x, so an untouched border always closes."""
-    WORLD, BASES = 0x3C, 0x900
+    WORLD = 0x3C
+    BASES = 0x900
     ref = staticmethod(lambda i, x, z_=0.0, base=0x900, more=(), flags=0, y=64.0: record("REFR", i, [sub("NAME", u32(base)), *more, sub("DATA", struct.pack("<6f", x, y, z_, 0, 0, 0))], flags=flags))
     def land(self, cell, height):
         rows = [[int(height(cell * 4096 + 128 * i)) // 8 for i in range(33)]] * 33
@@ -217,7 +222,8 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
         for name, data in mods.items(): self.mod(name, {name + ".esp": data if isinstance(data, bytes) else self.plug(data)})
         return self.execute([*mods][::-1], [n + ".esp" for n in mods])
     def test_ground_follows_the_objects_that_stand_on_it(self):
-        rnd, flat = random.Random(6), lambda x: 0
+        rnd = random.Random(6)
+        flat = lambda x: 0
         for round_ in range(8):
             start, end = rnd.randint(0, 1) * 4096 + 1000, 9000 + rnd.randint(0, 2000)
             hill = lambda x: 80 * min(6, max(0, min(x - start, end - x) // 128))
@@ -267,7 +273,8 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
         self.assertNotEqual(before, cp.fingerprint(order, vis))  # new LOD plugins make the patch run again
     def test_swap_file_belongs_to_the_receipt_and_the_report_names_the_pairs(self):
         import modops, modops_done as done
-        big, small = {0: [self.ref(0x01000800 + i, 300 * i + 300) for i in range(12)]}, {0: [self.ref(0x01000800 + i, 300 * i + 309, more=[sub("VMAD", b"")] if i > 4 else []) for i in range(6)]}
+        big = {0: [self.ref(0x01000800 + i, 300 * i + 300) for i in range(12)]}
+        small = {0: [self.ref(0x01000800 + i, 300 * i + 309, more=[sub("VMAD", b"")] if i > 4 else []) for i in range(6)]}
         self.play({0: []}, Big=big, Small=small)
         ini = self.mo2 / "mods" / cp.MOD_NAME / "BaseObjectSwapper/ModOps - Conflict Patch_SWAP.ini"
         with mock.patch.object(modops, "BASE_MASTERS", (SKY,)):
@@ -288,7 +295,8 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
 
 class AnimationOrder(unittest.TestCase):
     def test_unconditional_means_no_condition_that_is_switched_on(self):
-        on, off = {"condition": "IsFemale"}, {"condition": "IsMale", "disabled": True}
+        on = {"condition": "IsFemale"}
+        off = {"condition": "IsMale", "disabled": True}
         for conditions, free in (([], True), ([off], True), ([off, off], True), ([on], False), ([off, on], False), (None, True)):
             with tempfile.TemporaryDirectory() as d:
                 (p := Path(d) / "config.json").write_text(json.dumps({"name": "s", "priority": 5, "conditions": conditions}), encoding="utf-8")
@@ -298,9 +306,11 @@ class AnimationOrder(unittest.TestCase):
         rnd = random.Random(16)
         for round_ in range(15):
             with tempfile.TemporaryDirectory() as d:
-                base, trees = "meshes/actors/character/animations/", []
+                base = "meshes/actors/character/animations/"
+                trees = []
                 for n in range(rnd.randint(2, 6)):
-                    rows, mod = [], f"Mod {n}"
+                    rows = []
+                    mod = f"Mod {n}"
                     for i in range(rnd.randint(1, 3)):
                         folder = f"{base}openanimationreplacer/m{n}/s{i}/"
                         doc = {"name": "s", "priority": rnd.choice((3, 100, 100, 500, 900, 68000)), "conditions": rnd.choice(([], [], [{"condition": "IsFemale"}], [{"condition": "IsFemale", "disabled": True}]))}
@@ -308,7 +318,8 @@ class AnimationOrder(unittest.TestCase):
                         p.write_text(json.dumps(doc), encoding="utf-8")
                         rows += [(folder + "config.json", str(p), 1, 1)] + [(folder + clip, "", 1, 1) for clip in ("idle.hkx", "run.hkx", "_variants_walk/1.hkx") if rnd.random() < .7]
                     trees.append((mod, rows))
-                before, ctx = {p: p.read_bytes() for p in Path(d).rglob("*.json")}, SimpleNamespace(mo2=Path(d))
+                before = {p: p.read_bytes() for p in Path(d).rglob("*.json")}
+                ctx = SimpleNamespace(mo2=Path(d))
                 rows = oar.submods(trees)
                 (moved, _silent), result = oar.order(rows), oar.apply(ctx, trees)
                 now = lambda r: moved.get(r["folder"], r["priority"])

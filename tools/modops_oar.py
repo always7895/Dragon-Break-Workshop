@@ -7,8 +7,8 @@ from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_
 MOD_NAME, STATE, FALLBACK = "ModOps - MCM Presets", ".modops-animation-order.json", 10  # below 10 the author wants every other mod to win
 _IN = re.compile(r"(meshes/actors/.+/animations/)openanimationreplacer/([^/]+/[^/]+)/(.+)")
 def submods(trees):
-    """Active submods of the winning files; `trees` as modops_rules.scan, lowest priority first. A user.json replaces the author's settings but not the name."""
-    clips, out = {}, []
+    clips = {}
+    out = []
     won = {r[0]: (owner, r[1]) for owner, rows in trees if owner != MOD_NAME for r in rows if "/openanimationreplacer/" in r[0]}
     for name in won:
         if not name.endswith(".hkx") or not (m := _IN.fullmatch(name)): continue
@@ -25,8 +25,6 @@ def submods(trees):
                     "open": all(isinstance(c, dict) and c.get("disabled") for c in data.get("conditions") or ())})
     return out
 def order(rows):
-    """({folder: new priority} of the unconditional submods that silence another mod, {(silenced mod, unconditional mod): files}). Each goes just under all of those;
-    unconditional ones keep their order. A setting the player saved in game stays."""
     free, moved, floor, silent = {}, {}, {}, Counter()
     for r in rows:
         for f in () if r["open"] else r["files"]: free.setdefault(f, []).append(r)
@@ -37,17 +35,63 @@ def order(rows):
         if below: moved[r["folder"]] = min(below) - 1
         floor.update(dict.fromkeys(r["files"], moved.get(r["folder"], r["priority"])))
     return moved, silent
-def apply(ctx, trees=None):
-    """Write the managed user.json files into the managed settings mod and drop the ones no longer needed. Authors' files are never touched,
-    nor one of ours that the player changed since: the game saves into the winning file."""
+def equal_priority_ties(rows, *, moved=None):
+    moved = moved or {}
+    by_prio = {}
+    for idx, r in enumerate(rows):
+        if r["files"]: by_prio.setdefault(moved.get(r["folder"], r["priority"]), []).append((idx, r))
+    used = {moved.get(r["folder"], r["priority"]) for r in rows}
+    ties = []
+    offsets = {}
+    for prio, grp in sorted(by_prio.items()):
+        if len({r["owner"] for _, r in grp}) < 2: continue
+        seen = set()
+        for i in range(len(grp)):
+            if i in seen: continue
+            comp = []
+            stk = [i]
+            seen.add(i)
+            while stk:
+                cur = grp[stk.pop()]
+                comp.append(cur)
+                for j, (_, rb) in enumerate(grp):
+                    if j not in seen and cur[1]["files"] & rb["files"]:
+                        seen.add(j)
+                        stk.append(j)
+            if len({r["owner"] for _, r in comp}) < 2: continue
+            ordered = sorted(comp, key=lambda x: (-x[0], x[1]["folder"]))
+            shared = set().union(*(a[1]["files"] & b[1]["files"] for k, a in enumerate(ordered) for b in ordered[k + 1:] if a[1]["owner"] != b[1]["owner"]))
+            if not shared: continue
+            grp_off = {}
+            nxt = prio - 1
+            for _, r in ordered[1:]:
+                if r["player"]: continue
+                while nxt in used: nxt -= 1
+                grp_off[r["folder"]] = offsets[r["folder"]] = nxt
+                used.add(nxt)
+                nxt -= 1
+            ties.append({"priority": prio, "owners": list(dict.fromkeys(r["owner"] for _, r in ordered)),
+                         "folders": [r["folder"] for _, r in ordered], "shared_files": len(shared), "offsets": grp_off})
+    return ties, offsets
+def apply(ctx, trees=None, *, resolve_ties=False):
     rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees)
     (moved, silent), folder = order(rows), Path(ctx.mo2) / "mods" / MOD_NAME
-    old, state = read_json_or(folder / STATE, {}).get("files", {}), {}
-    files = {at + "/user.json": json.dumps({**r["data"], "priority": moved[at]}, ensure_ascii=False, indent=1).encode("utf-8") for r in rows if (at := r["folder"]) in moved}
-    result = {"moved": sorted(moved), "silenced": {f"{a} < {b}": n for (a, b), n in sorted(silent.items())}, "changed": 0}
+    ties, tie_offsets = equal_priority_ties(rows, moved=moved)
+    effective = {**moved, **tie_offsets} if resolve_ties else moved
+    old = read_json_or(folder / STATE, {}).get("files", {})
+    state = {}
+    files = {
+        at + "/user.json": json.dumps({**r["data"], "priority": effective[at]}, ensure_ascii=False, indent=1).encode("utf-8")
+        for r in rows if (at := r["folder"]) in effective
+    }
+    result = {
+        "moved": sorted(effective), "silenced": {f"{a} < {b}": n for (a, b), n in sorted(silent.items())},
+        "ties": ties, "changed": 0,
+    }
     if getattr(ctx, "dry", False) or not files and not old: return result
     for rel in sorted({*old, *files}):
-        at, want = folder / rel, sha256_bytes(files[rel]) if rel in files else None
+        at = folder / rel
+        want = sha256_bytes(files[rel]) if rel in files else None
         now = hash_file(at) if at.is_file() else None
         yours = now not in (None, old.get(rel), want)
         if want or yours: state[rel] = old.get(rel) if yours else want

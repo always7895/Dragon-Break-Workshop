@@ -3,6 +3,8 @@ import contextlib, re
 from pathlib import Path
 from modops_shared import active_plugins_list, read_json_dict as _read_json, try_or
 from modops_tool_engine import PLUGIN_SUFFIXES
+from modops_vfs_engine import BASE_PLUGINS
+_IMPLICIT_MASTERS = frozenset(p.casefold() for p in BASE_PLUGINS)
 from modops_shared import load_consts
 load_consts(globals(), "lod_c")
 LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
@@ -10,7 +12,6 @@ def _os_or(fn, default): return try_or(fn, default, OSError)
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
 def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run=False):
-    """Remove optional DynDOLOD *_underside.nif shadow caps whose referenced LOD32 terrain .dds is absent from VFS."""
     root = Path(output_dir)
     if not (terrain := root / "meshes" / "terrain").is_dir(): return []
     nifs = [p for p in sorted(terrain.rglob("*")) if p.is_file() and p.name.casefold().endswith("_underside.nif")]
@@ -81,14 +82,16 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
         if not grew_e: break
         esm_deps |= grew_e
     raw_head = [n for n in rest if n.casefold() not in in_tail and n.casefold() not in esm_deps]
-    head_m, head_r = [n for n in raw_head if is_master(n)], [n for n in raw_head if not is_master(n)]
+    head_m = [n for n in raw_head if is_master(n)]
+    head_r = [n for n in raw_head if not is_master(n)]
     if masters_of is not None and head_m and head_r:
         m_need = {m for n in head_m for m in mset(n)}
         while grew_hm := {m for n in head_r if n.casefold() in m_need for m in mset(n)} - m_need: m_need |= grew_hm
         if hm_hoist := [n for n in head_r if n.casefold() in m_need]:
             hk0 = {n.casefold() for n in hm_hoist}
             head_m, head_r = _topo_band(head_m + hm_hoist, masters_of), [n for n in head_r if n.casefold() not in hk0]
-    head, at = head_m + head_r, len(head_m)
+    head = head_m + head_r
+    at = len(head_m)
     esm_list = _topo_band([n for n in rest if n.casefold() in esm_deps], masters_of)
     tail_list = _topo_band([n for n in rest if n.casefold() in in_tail], masters_of)
     if LOD_ESM in found and masters_of is not None:
@@ -103,7 +106,7 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + tail_list
 def _is_implicit_master(name, extra=()):
     k = name.casefold()
-    return k in _IMPLICIT_MASTERS or k in extra or (k.startswith("cc") and k.endswith((".esm", ".esl")))
+    return k in _IMPLICIT_MASTERS or k in extra or (k.startswith("cc") and k.endswith(_QT0))
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names, problems = list(names), []
     if masters_of is not None:
@@ -119,7 +122,8 @@ def placement_problems(names, is_master, tail=(), masters_of=None):
             bad = []
             for n in names:
                 if not is_master(n): continue
-                seen, stack = set(), list(mset(n))
+                seen = set()
+                stack = list(mset(n))
                 while stack:
                     if (m := stack.pop()) in seen: continue
                     seen.add(m)
@@ -127,7 +131,8 @@ def placement_problems(names, is_master, tail=(), masters_of=None):
                 if seen & non_m_lod: bad.append(n)
             if bad:
                 problems.append(f"LOD_MASTER_HOIST: {', '.join(bad)} hoists non-master LOD above regular plugins")
-    want, have = place_lod_plugins(names, is_master, tail, masters_of), {n.casefold(): i for i, n in enumerate(names)}
+    want = place_lod_plugins(names, is_master, tail, masters_of)
+    have = {n.casefold(): i for i, n in enumerate(names)}
     if want != names:
         moved = [(n.casefold(), f"LOD_ORDER: {n} at {at + 1}, expected {i + 1}")
                  for i, n in enumerate(want) if (at := have[n.casefold()]) != i]
@@ -145,8 +150,8 @@ def _dedupe_rows(lines):
         kept.append(ln)
     return kept, slots, names, active
 def _follow_order(kept, slots, names, placed, keep_unlisted=None):
-    """Put loadorder.txt rows in placed order; drop non-implicit orphans and insert missing placed rows next to their neighbour."""
-    rows, keys = {n.casefold(): kept[i] for i, n in zip(slots, names)}, {n.casefold() for n in placed}
+    rows = {n.casefold(): kept[i] for i, n in zip(slots, names)}
+    keys = {n.casefold() for n in placed}
     drop = {i for i, n in zip(slots, names) if n.casefold() not in keys and not (keep_unlisted and keep_unlisted(n))}
     shared = [n.casefold() for n in placed if n.casefold() in rows]
     if not shared: return [ln for idx, ln in enumerate(kept) if idx not in drop] + placed
@@ -179,12 +184,15 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None,
 def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fingerprint_now, count_refs, tail=(), masters_of=None):
     from modops_refcount import FAIL_THRESHOLD
     from modops_stability import FULL_LIMIT, LIGHT_LIMIT
-    active, capacity = list(filter(None, active_plugins_list(profile := Path(ctx.profile_dir)))), capacity_result or {}
-    problems, state = placement_problems(active, is_master, tail, masters_of), _read_json(profile / "modops-lod-auto.json")
+    active = list(filter(None, active_plugins_list(profile := Path(ctx.profile_dir))))
+    capacity = capacity_result or {}
+    problems = placement_problems(active, is_master, tail, masters_of)
+    state = _read_json(profile / "modops-lod-auto.json")
     built = state.get("input_fingerprint") if state.get("status") == "CURRENT" else None
     if not built: problems.append("ORDER_UNVERIFIED: modops-lod-auto.json holds no CURRENT input fingerprint")
     elif fingerprint_now != built: problems.append("ORDER_DRIFT: the load order differs from the one LOD was generated for")
-    extra, counts = [n for n in implicit if n.casefold() not in {a.casefold() for a in active}], capacity.get("counts") or {}
+    extra = [n for n in implicit if n.casefold() not in {a.casefold() for a in active}]
+    counts = capacity.get("counts") or {}
     lights = sum(bool(is_light(n)) for n in extra)
     if capacity.get("implicit_included"): full, light = int(counts.get("full", 0)), int(counts.get("light", 0))
     else: full, light = int(counts.get("full", 0)) + len(extra) - lights, int(counts.get("light", 0)) + lights

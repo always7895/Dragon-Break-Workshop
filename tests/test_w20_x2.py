@@ -50,7 +50,8 @@ class Table(unittest.TestCase):
         trees = rules.scan(self.ctx)
         return {t: rules.digest(rules.inputs(self.ctx, t, trees)) for t in TOOLS}
     def expect(self, want, act, label):
-        before, _ = self.last or self.prints(), act()
+        before = self.last or self.prints()
+        _ = act()
         self.last = after = self.prints()
         self.assertEqual({*want}, {t for t in TOOLS if before[t] != after[t]}, label)
     def test_random_edits_start_exactly_the_tools_of_the_impact_matrix(self):
@@ -101,14 +102,13 @@ class Table(unittest.TestCase):
         self.ctx._go_report = {}
         self.write("A", "meshes/a.nif", b"1"), self.profile(["A"], [])
         good, why = rules.decide(self.ctx, "pgpatcher", None)
-        self.assertEqual("no receipt", why)
-        self.assertEqual((good, ""), rules.decide(self.ctx, "pgpatcher", good))
-        self.assertEqual("output files changed", rules.decide(self.ctx, "pgpatcher", good, "output files changed")[1])
+        self.assertEqual((('no receipt', (good, '')), 'output files changed'),
+            ((why, rules.decide(self.ctx, 'pgpatcher', good)), rules.decide(self.ctx, 'pgpatcher', good, 'output files changed')[1]))
         for old in ("0" * 64, {"mods": []}, 7, ["x"]): self.assertIn("another rule set", rules.decide(self.ctx, "pgpatcher", json.dumps(old))[1])
         self.write("A", "meshes/b.nif", b"1")
         fresh, why = rules.decide(self.ctx, "pgpatcher", good)
-        self.assertEqual((True, "1 input(s) changed, first: meshes/b.nif"), (fresh != good, why))
-        self.assertEqual("1 input(s) changed, first: fact exe", rules.decide(self.ctx, "pgpatcher", fresh, exe="new")[1])
+        self.assertEqual(((True, '1 input(s) changed, first: meshes/b.nif'), '1 input(s) changed, first: fact exe'),
+            ((fresh != good, why), rules.decide(self.ctx, 'pgpatcher', fresh, exe='new')[1]))
         self.assertIn({"decision": "RAN", "reason": why}, self.ctx._go_report["tools"]["PGPatcher"])
         with mock.patch.object(rules.os, "scandir", side_effect=PermissionError("locked")): self.assertEqual((None, True), ((r := rules.decide(self.ctx, "pgpatcher", fresh))[0], r[1].startswith("inputs unreadable")))
     def test_content_is_read_once_and_a_same_size_edit_still_counts(self):
@@ -143,7 +143,8 @@ class Table(unittest.TestCase):
     def test_fast_path_sees_every_edit_inside_a_mod(self):  # A17 F1, A19 #6
         self.write("A", "meshes/a.nif", b"1"), self.write("A", "A.esp", plugin({"WEAP": b"1"})), self.write("PGPatcher Output", "meshes/p.nif", b"1")
         self.profile(["PGPatcher Output", "A"], ["A.esp"])
-        rows, never = [{"name": "A"}, {"name": "PGPatcher Output"}], lambda *_: False
+        rows = [{"name": "A"}, {"name": "PGPatcher Output"}]
+        never = lambda *_: False
         edits = (lambda: self.write("A", "A.esp", plugin({"WEAP": b"2"})), lambda: self.write("A", "meshes/a.nif", b"2"), lambda: self.write("A", "textures/t.dds", b"2"),
                  (self.ctx.mo2 / "mods/PGPatcher Output/meshes/p.nif").unlink, lambda: self.write("", "Scripts/x.pex", b"2"), lambda: put(self.ctx.game / "SkyrimSE.exe", b"x"))
         with mock.patch("modops_done._grass_cache_status", return_value="ALREADY_DONE"), mock.patch("modops_overwrite.pending", return_value=[]):

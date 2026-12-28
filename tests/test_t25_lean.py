@@ -52,11 +52,13 @@ class QaEvidenceTests(LeanBase, unittest.TestCase):
 class BackupTests(LeanBase, unittest.TestCase):
     make = lambda self, prefix, count: [touch(self.ctx.backup / f"{prefix}-20261101T0000{i:02d}Z-aaaa{i:02d}" / "manifest.json").parent for i in range(count)]
     def test_backup_retention_protection_and_prune_plan(self):
-        snaps, saves = self.make("snapshot", 8), self.make("saves", 8)
+        snaps = self.make("snapshot", 8)
+        saves = self.make("saves", 8)
         rep = self.lean()
         self.assertEqual(([False] * 7 + [True], [False] * 7 + [True], 1, 1), ([p.exists() for p in snaps], [p.exists() for p in saves], rep["kept"]["snapshots"], rep["kept"]["save_backups"]))
         self.setUp()
-        day, whole = lambda n: (datetime.date.today() - datetime.timedelta(n)).strftime("%Y%m%d"), {"records": [{"root": "profile"}]}
+        day = lambda n: (datetime.date.today() - datetime.timedelta(n)).strftime("%Y%m%d")
+        whole = {"records": [{"root": "profile"}]}
         for name, doc in (("20261101", whole), ("20261102", whole), ("20261103", {"records": [{"root": "mods"}]})): touch(self.ctx.backup / f"snapshot-{name}T000000Z-aaaaaa" / "manifest.json", json.dumps(doc).encode())
         for n in range(60): touch(self.ctx.backup / f"saves-{day(n)}T000000Z-aaaaaa" / "manifest.json", b'{"files": ["a.ess"]}')
         self.lean()
@@ -101,13 +103,18 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
         self.assertIsNone(modops_lean.default_runner(self.ctx))
         self.ctx.local_settings = {"service": {"queue": str(self.runner)}}
         self.assertEqual(self.runner, modops_lean.default_runner(self.ctx))
-        old, old_m = touch(self.temp_dir / "fresh-bootstrap-1" / "a.bin", age=3 * DAY), touch(self.temp_dir / "modops-xyz" / "a.bin", age=2 * DAY)
-        new, foreign, plain = touch(self.temp_dir / "modops-new" / "a.bin"), touch(self.temp_dir / "other-old" / "a.bin", age=9 * DAY), touch(self.temp_dir / "modops-file.txt", age=9 * DAY)
+        old = touch(self.temp_dir / "fresh-bootstrap-1" / "a.bin", age=3 * DAY)
+        old_m = touch(self.temp_dir / "modops-xyz" / "a.bin", age=2 * DAY)
+        new = touch(self.temp_dir / "modops-new" / "a.bin")
+        foreign = touch(self.temp_dir / "other-old" / "a.bin", age=9 * DAY)
+        plain = touch(self.temp_dir / "modops-file.txt", age=9 * DAY)
         for folder in (old.parent, old_m.parent, foreign.parent): os.utime(folder, (time.time() - 3 * DAY,) * 2)
         self.lean()
         self.assertTrue(not old.parent.exists() and not old_m.parent.exists() and new.exists() and foreign.exists() and plain.exists())
     def test_second_copies_of_finished_outputs_go_and_everything_still_needed_stays(self):
-        auto, tool, local = self.mo2 / "modops/autogen", self.ctx.tools / "dyndolod-standalone", self.base / "local"
+        auto = self.mo2 / "modops/autogen"
+        tool = self.ctx.tools / "dyndolod-standalone"
+        local = self.base / "local"
         cache = self.mo2 / "overwrite/SKSE/Plugins/FasterFileCopy_cache"
         gone = [auto / "lod/xlodgen/textures/a.dds", auto / "easynpc/output/merged.bsa", tool / "TexGen_Output/a.dds", tool / "Edit Scripts/Export/a.txt", cache / "Removed.bsa.decomp", local / "DragonBreak/qa_coc_deps/build-old/x.obj"]
         kept = [auto / "lod/xlodgen-evidence.json", auto / "easynpc/profile.json", tool / "DynDOLODx64.exe", tool / "Edit Scripts/DynDOLOD/a.ini", cache / "Here.bsa.decomp", self.mo2 / "mods/M/Here.bsa",
@@ -124,7 +131,8 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
                 self.assertEqual([], [p for p in kept if not p.exists()], status)
                 self.assertEqual([] if status == "CURRENT" else gone[:4], [p for p in gone if p.exists()], status)  # an unfinished run is still looked at
     def test_models_tmp_is_swept_only_without_a_custom_temp_dir(self):
-        local, system = self.base / "local", self.base / "system-temp"
+        local = self.base / "local"
+        system = self.base / "system-temp"
         root = local / "DragonBreak" / "models-tmp"
         system.mkdir()
         def fill():
@@ -132,7 +140,8 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
                 touch(root / name / "prompt.txt")
                 os.utime(root / name, (time.time() - age * DAY,) * 2)
         fill()
-        old, kept = ["agy-canary-old", "modops-prompt-old"], ["modops-model-new", "other-old"]
+        old = ["agy-canary-old", "modops-prompt-old"]
+        kept = ["modops-model-new", "other-old"]
         rows = lambda rep, key: sorted((Path(r["path"]).name, r["rule"]) for r in rep[key])
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}), mock.patch("tempfile.gettempdir", return_value=str(system)):
             self.lean()
@@ -150,10 +159,13 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
 
 class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
     def test_ownership_errors_dry_run_summary_and_empty_mods(self):
-        outside, mod_file, game_file = touch(self.base / "outside" / "run-20200101-000000.log", age=99 * DAY), touch(self.mo2 / "mods" / "Real Mod" / "a.esp"), touch(self.game / "Data" / "x.esp", age=99 * DAY)
+        outside = touch(self.base / "outside" / "run-20200101-000000.log", age=99 * DAY)
+        mod_file = touch(self.mo2 / "mods" / "Real Mod" / "a.esp")
+        game_file = touch(self.game / "Data" / "x.esp", age=99 * DAY)
         self.lean()
         self.assertTrue(outside.exists() and mod_file.exists() and game_file.exists())
-        state, victim = modops_lean._Run(False), touch(self.base / "elsewhere" / "f.txt")
+        state = modops_lean._Run(False)
+        victim = touch(self.base / "elsewhere" / "f.txt")
         self.assertEqual((False, True, "OUTSIDE_OWNED_ROOT", False), (state.remove(victim, self.ctx.backup, "x"), victim.exists(), state.failed[0]["error"], state.remove(self.ctx.backup, self.ctx.backup, "x")))
         folder = self.ctx.backup / "snapshot-20261101T000001Z-aaaaaa"
         touch(folder / "manifest.json")
@@ -166,7 +178,8 @@ class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
         self.assertEqual((6, 5, False), (len(self.names(self.ctx.backup)), r_dry["removed_files"], (self.ctx.profile_dir / "modops-lean.json").exists()))
         touch(self.ctx.backup / "saves-20261101T000006Z-aaaaaa" / "m.json", b"y" * 10)
         with mock.patch("builtins.print") as pr: self.lean()
-        line, data = [c.args[0] for c in pr.call_args_list if c.args][0], json.loads((self.ctx.profile_dir / "modops-lean.json").read_text(encoding="utf-8"))
+        line = [c.args[0] for c in pr.call_args_list if c.args][0]
+        data = json.loads((self.ctx.profile_dir / "modops-lean.json").read_text(encoding="utf-8"))
         self.assertTrue(line.startswith("[lean] 已釋放空間：") and "6 個檔案" in line and data["schema"] == modops_lean.SCHEMA and data["removed_files"] == 6)
         mods = self.mo2 / "mods"
         for n in ("Empty Orphan", "Catalogued Empty", "Has File", "Block_separator"): (mods / n).mkdir()
@@ -206,8 +219,10 @@ class OverwriteDeletionTests(LeanBase, unittest.TestCase):
         r4 = modops_overwrite.quarantine(self.ctx, self.entries)
         self.assertEqual((1, []), (len(r4["moved"]), r4["adopted"]))
         self.setUp()
-        folder, now = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD, time.time()
-        old, fresh = touch(folder / "Data/SKSE/Plugins/a.ini", b"o"), touch(folder / "Data/SKSE/Plugins/b.ini", b"n")
+        folder = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD
+        now = time.time()
+        old = touch(folder / "Data/SKSE/Plugins/a.ini", b"o")
+        fresh = touch(folder / "Data/SKSE/Plugins/b.ini", b"n")
         (folder / "meta.ini").write_text("[General]\n", encoding="utf-8")
         modops_overwrite._write_receipt(folder / modops_overwrite.RECEIPT, {"schema": modops_overwrite.SCHEMA, "files": [{"path": "a", "stored_as": "Data/SKSE/Plugins/a.ini", "at": now - 40 * DAY}, {"path": "b", "stored_as": "Data/SKSE/Plugins/b.ini", "at": now - 1 * DAY}]})
         r5 = self.lean()
@@ -226,5 +241,6 @@ class WiringTests(LeanBase, unittest.TestCase):
         rep = self.lean()
         self.assertTrue(arch.exists() and (self.mo2 / "mods" / "Unknown Mod" / "a.esp").exists() and rep["orphans_reported"]["archives"] == [{"name": "Old Mod-1.0.zip", "bytes": 2048}] and "Unknown Mod" in rep["orphans_reported"]["mods"])
         text = (Path(modops_lean.__file__).parent / "modops.py").read_text(encoding="utf-8")
-        go, upd = text[text.index("def go_plan("):], text[text.index("def run_update("):]
+        go = text[text.index("def go_plan("):]
+        upd = text[text.index("def run_update("):]
         self.assertTrue(go.index("modops_lean.run(") < go.index("go_texture_tier(") and upd.index("modops_lean.run(") < upd.index("detect_updates(ctx"))

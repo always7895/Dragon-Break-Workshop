@@ -4,7 +4,7 @@ import modops_bashtags as bashtags
 from modops_shared import load_consts
 load_consts(globals(), "conflict_rules_c")
 RECORD_CLASS_ORDER = (NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT)
-WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if bashtags.TAG_FACTS.get(real, {}).get("phase1") in ("SAFE", "SAFE_IF")}))
+WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if bashtags.TAG_FACTS.get(real, {}).get("phase1") in _QT0}))
 PARTIAL_TAG_WHOLE_SUBRECORDS = {"C.Climate": frozenset({"XCCM"})}
 NEVER_WHOLE = frozenset({("CELL", "DATA")})
 def whitelisted(record_type, subrecord, tag_names=None):
@@ -23,15 +23,18 @@ def base_plugin(plugin, holders, masters, position):
     return max(earlier, key=position.__getitem__) if earlier else holders[0]
 def untagged_kind(winner_value, winner_base_value, equal=operator.eq): return "A" if equal(winner_value, winner_base_value) else "B"
 def pure_addition(loser_items, loser_base_items, winner_items):
-    loser, base, winner = set(loser_items), set(loser_base_items), set(winner_items)
+    loser = set(loser_items)
+    base = set(loser_base_items)
+    winner = set(winner_items)
     return loser > base and not (base - loser) and bool((loser - base) - winner)
 def resolve_a(winner, differing, masters, position):
-    """(loser to forward or None, reason): the last one in load order; a loser that another loser builds on never comes last."""
     pool = [p for p in differing if p not in masters.get(winner, frozenset())]
     return max(pool, key=position.__getitem__, default=None), "LAST_IN_LOAD_ORDER" if len(pool) > 1 else "SINGLE_LOSER"
 def classify_group(record_type, subrecord, winner, kind, rows, masters, position, group_whitelisted=None):
     if group_whitelisted is None: group_whitelisted = whitelisted(record_type, subrecord)
-    own, out, untagged_a = masters.get(winner, frozenset()), {}, []
+    own = masters.get(winner, frozenset())
+    out = {}
+    untagged_a = []
     for loser, row in rows.items():
         newer = row.get("newer")  # a master of the winner that loads after this loser set the winner's value
         if loser in own: out[loser] = (KEPT, "WINNER_MASTERS_LOSER")

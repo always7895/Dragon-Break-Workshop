@@ -92,10 +92,12 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         for a in vers:
             self.assertEqual(0, bt.compare_versions(a, a))
             for b in vers:
-                ab, ba = bt.compare_versions(a, b), bt.compare_versions(b, a)
+                ab = bt.compare_versions(a, b)
+                ba = bt.compare_versions(b, a)
                 self.assertEqual(ab, -ba)
                 for c in vers:
-                    bc, ac = bt.compare_versions(b, c), bt.compare_versions(a, c)
+                    bc = bt.compare_versions(b, c)
+                    ac = bt.compare_versions(a, c)
                     if ab == 0: self.assertEqual(bc, ac)
                     if ab < 0 and bc < 0: self.assertLess(ac, 0)
     def test_prop_kleene_k3_algebra_exhaustive(self):
@@ -150,7 +152,8 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         mods = ["ModOps - CHT Fill", "DynDOLOD Output - E115", "PGPatcher Output", "BodySlide Output", "Pandora Output", "SkyUI", sort.REPAIR_MOD]
         for _ in range(100):
             ns = self.rng.sample(mods, self.rng.randint(1, len(mods)))
-            p1, r1 = sort.pgpatcher_priority(ns), sort.repair_lowest_priority(ns)
+            p1 = sort.pgpatcher_priority(ns)
+            r1 = sort.repair_lowest_priority(ns)
             self.assertEqual((sorted(ns), p1), (sorted(p1), sort.pgpatcher_priority(p1)))
             self.assertEqual((sorted(ns), r1), (sorted(r1), sort.repair_lowest_priority(r1)))
             if sort.REPAIR_MOD in r1: self.assertEqual(sort.REPAIR_MOD, r1[-1])
@@ -337,7 +340,8 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         paths = {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}
         for p in paths.values():
             p.write_bytes(b"1111")
-        order, vis = list(paths), {n.casefold(): {"path": str(p)} for n, p in paths.items()}
+        order = list(paths)
+        vis = {n.casefold(): {"path": str(p)} for n, p in paths.items()}
         before = cp.fingerprint(order, vis, cache={})
         for _ in range(8):
             paths["ModOps - Face Forward.esp"].write_bytes(self.rng.randbytes(16))
@@ -348,11 +352,14 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             self.assertNotEqual(before, before := cp.fingerprint(order, vis, cache={}))
     def test_prop_lod_profile_capture_and_partial_disable_sync_loadorder(self):
         import modops_autogen as ag
-        prof, mo2 = self.base / "i5" / "prof", self.base / "i5" / "mo2"
+        prof = self.base / "i5" / "prof"
+        mo2 = self.base / "i5" / "mo2"
         prof.mkdir(parents=True)
         (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
         (mo2 / "mods" / "DynDOLOD Output" / "DynDOLOD.esp").write_bytes(b"LOD")
-        ml, pl, lo = b"+Base\n+DynDOLOD Output\n", b"*Base.esp\n*DynDOLOD.esp\n", b"Base.esp\nDynDOLOD.esp\n"
+        ml = b"+Base\n+DynDOLOD Output\n"
+        pl = b"*Base.esp\n*DynDOLOD.esp\n"
+        lo = b"Base.esp\nDynDOLOD.esp\n"
         for name, data in (("modlist.txt", ml), ("plugins.txt", pl), ("loadorder.txt", lo)):
             (prof / name).write_bytes(data)
         with ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):

@@ -3,7 +3,8 @@ from fixture import FakeMO2, modops
 
 class SnapshotSmoke(FakeMO2, unittest.TestCase):
     def test_snapshot_restore_profile_ini_and_game_root(self):
-        profile, mod = self.mo2 / "profiles" / "Smoke", self.mo2 / "mods" / "Replace"
+        profile = self.mo2 / "profiles" / "Smoke"
+        mod = self.mo2 / "mods" / "Replace"
         profile.mkdir()
         mod.mkdir()
         (profile / "plugins.txt").write_text("*Old.esp\n", encoding="utf-8")

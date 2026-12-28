@@ -27,7 +27,8 @@ class RejectedPairTests(unittest.TestCase):
             en = f"Restores {a:,} points of Health."
             self.assertIsNone(tr.suspect_pair(en, f"恢復{a}點生命。"))
             self.assertIn("numbers", tr.suspect_pair(en, f"恢復{b}點生命。"))
-            words, han = rnd.randint(6, 60), rnd.randint(1, 60)
+            words = rnd.randint(6, 60)
+            han = rnd.randint(1, 60)
             why = tr.suspect_pair(" ".join(["stone"] * words), "石" * han)
             self.assertEqual(han < 0.4 * words or han > max(7, 4 * words + 4, 5 * words), bool(why), (words, han))
         for n, zh in enumerate("一二三四五六七八九十", 1): self.assertIsNone(tr.suspect_pair(f"Chapter {n}: the road", f"第{zh}章：道路"))
@@ -56,7 +57,8 @@ class RejectedPairTests(unittest.TestCase):
             self.assertEqual({label}, set(tr.pex_literals("Menu", _pex.make_pex([n.encode() for n in names], functions=[(3, code)]))))
 
 class RefillTests(FakeMO2, unittest.TestCase):
-    PLUGIN, HAND = "Same.esp", ROOT / "config/cht-dictionary.json"
+    PLUGIN = "Same.esp"
+    HAND = ROOT / "config/cht-dictionary.json"
     def setUp(self):
         super().setUp()
         load = tr.load_dictionary
@@ -93,7 +95,9 @@ class RefillTests(FakeMO2, unittest.TestCase):
         self.assertEqual([REJECTED[english[0]], "我需要一點錢。", "冰封之路的刀刃", "寂靜的提燈"], self.shown(first))  # the overlay line with a good entry heals at once
         todo = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(({english[0], english[1]}, 2, 0), ({r["text"] for r in todo["rejected"]}, first["todo"]["rejected"], first["todo"]["unique"]))
-        answers, asked, refills = {english[0]: "需要我幫忙嗎？", english[1]: "什麼事？"}, [], []
+        answers = {english[0]: "需要我幫忙嗎？", english[1]: "什麼事？"}
+        asked = []
+        refills = []
         def runner(_job, prompt, **_kw):
             asked.extend(i["text"] for i in json.loads(prompt)["items"])
             return {"ok": True, "answer": {k: answers[k] for k in asked[-2:]}}
@@ -106,15 +110,15 @@ class RefillTests(FakeMO2, unittest.TestCase):
             self.assertEqual((2, [1]), (run(runner=runner)["accepted_strings"], refills))
         self.assertEqual(sorted(answers), sorted(asked))
         second = self.fill(None)
-        self.assertEqual((["需要我幫忙嗎？", "什麼事？", "冰封之路的刀刃", "寂靜的提燈"], 0), (self.shown(second), second["todo"]["rejected"]))
-        self.assertEqual("NOTHING_LEFT", run(runner=runner)["reason"])
+        self.assertEqual(((['需要我幫忙嗎？', '什麼事？', '冰封之路的刀刃', '寂靜的提燈'], 0), 'NOTHING_LEFT'),
+            ((self.shown(second), second['todo']['rejected']), run(runner=runner)['reason']))
     def test_the_shipped_menu_file_wins_unless_an_override_says_better(self):
         keys = [f"$Key{i}" for i in range(40)] + ["$Name"]
         text = lambda fn: b"\xff\xfe" + "".join(f"{k}\t{fn(k)}\r\n" for k in keys).encode("utf-16-le")
         (self.game / "Data/Skyrim - Interface.bsa").write_bytes(bsa_file({"interface/translate_english.txt": text(str), "interface/translate_chinese.txt": text(lambda k: "姓名" if k == "$Name" else "AXE" if k == "$Key7" else f"官方文字{k[4:]}")}))
         got = tr.fill_translation_txt(text(lambda k: f"舊譯{k[4:]}"), {}, allow_empty=True, name="interface/translate_english.txt", official=tr._official_ui("interface/translate_english.txt", self.game))[1]
-        self.assertEqual({k.casefold(): "名稱" if k == "$Name" else f"官方文字{k[4:]}" for k in keys if k != "$Key7"}, got)
-        self.assertEqual({}, tr._official_ui("interface/translations/skyui_se_english.txt", self.game))
+        self.assertEqual(({k.casefold(): '名稱' if k == '$Name' else f'官方文字{k[4:]}' for k in keys if k != '$Key7'}, {}),
+            (got, tr._official_ui('interface/translations/skyui_se_english.txt', self.game)))
     def test_an_unchanged_name_overlay_is_not_rewritten(self):
         source = self.mo2 / "mods/A/SKSE/Plugins/SkyPatcher/armor/a.ini"
         source.parent.mkdir(parents=True)

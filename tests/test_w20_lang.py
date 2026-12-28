@@ -10,7 +10,6 @@ LABELS = json.loads((ROOT / "config/mo2-labels.json").read_text(encoding="utf-8"
 MESSAGES = json.loads((ROOT / "config/ready-messages.json").read_text(encoding="utf-8"))
 def runs(names, place): return 1 + sum(place[a][0] != place[b][0] for a, b in zip(names, names[1:]))
 def broken(high, got, off, keys, rules):
-    """What another order would change: the winner of a file, also with our generated mods switched off, or a rule."""
     def wins(order, hidden): return {k: n for n in reversed(order) if n not in off and not (hidden and n.startswith("ModOps - ")) for k in keys[n]}
     out = [f"winner, generated hidden: {h}" for h in (False, True) if wins(high, h) != wins(got, h)]
     out += [f"{g} no longer above {n}" for g in got if g.startswith("ModOps - ") and g not in off for n in got if n not in off and high.index(g) < high.index(n) and got.index(g) > got.index(n)]
@@ -76,9 +75,9 @@ class LanguageDataTests(unittest.TestCase):
         rows = [{"name": "Alpha", "kind": "nexus", "modid": 5, "fileid": 6, "purpose_zh": "加入新的狼群", "why": "Adds wolf packs", "needed_by": ["Beta"]}]
         extra = [{"name": "Gamma", "modid": 7, "fileid": 8, "kind": k, "purpose": "換成 4K 檔", "replaces": "Old", "size_bytes": 5 << 20} for k in ("repick", "renewal", "expansion")]
         plan = page.owner_click_plan(required=rows, optional_4k=extra, compat_candidates=[{"status": "NEEDS_FILE", "nexus_modid": 9, "trigger_plugin": "X.esp"}], needs_fomod_pin=[{"modid": 3, "fileid": 4, "name": "Pin"}])
-        zh, en = page.render_owner_download_html(plan), page.render_owner_download_html(plan, "en")
-        self.assertTrue("用途：加入新的狼群；〈Beta〉需要它" in zh and "Adds wolf packs" in en)
-        self.assertIsNone(CJK.search(re.sub("(?s)<style>.*?</style>", "", en)))
+        zh = page.render_owner_download_html(plan)
+        en = page.render_owner_download_html(plan, "en")
+        self.assertTrue(('用途：加入新的狼群；〈Beta〉需要它' in zh and 'Adds wolf packs' in en) and (CJK.search(re.sub('(?s)<style>.*?</style>', '', en)) is None))
         done = [modops_done._row("loot", "LOOT PASS", modops_done.NOT_DONE, "x.json", "未完成")]
         self.assertIsNone(CJK.search(modops_done._summary_en(done, modops_done.NOT_DONE, {})))
 class LabelTests(FakeMO2, unittest.TestCase):
@@ -99,8 +98,10 @@ class LabelTests(FakeMO2, unittest.TestCase):
         for want in ('comments="第 0 個模組"', 'comments="第 2 個模組"', "language=zh_TW", "|生物與動物|106", "六、人物與生物_separator", 'category="10202,102,7,"', "\\x81ea\\x5df1"): self.assertIn(want, text)
         self.assertEqual(zh, self.write("zh", rows)[0])  # nothing is written twice
         en, text = self.write("en", rows)
-        self.assertTrue("language=en_US" in text and 'Mod \\"0\\"' in text and "06 People and creatures_separator" in text)
-        self.assertIsNone(CJK.search(text.replace("7|我的分類|0", "")))
+        self.assertTrue(
+            ('language=en_US' in text and 'Mod \\"0\\"' in text and ('06 People and creatures_separator' in text))
+            and (CJK.search(text.replace('7|我的分類|0', '')) is None)
+        )
         self.assertEqual({k: v for k, v in zh.items() if "_separator" not in k}, {k: v for k, v in self.write("zh", rows)[0].items() if "_separator" not in k})
     def test_a_note_does_not_make_our_own_mods_foreign(self):
         import modops_vfs_engine as vfs
@@ -115,8 +116,8 @@ class LabelTests(FakeMO2, unittest.TestCase):
         self.catalog([{**self.entry(n), "why": "Adds wolves"} for n in ("Good", "Long", "Ad", "Silent")])
         reply = [{"i": 0, "zh": "野外新增狼群", "c": "creatures"}, {"i": 1, "zh": "長" * 31}, {"i": 2, "zh": "完美的狼群模組"}, {"i": 9, "zh": "沒有這一個模組"}]
         ask = mock.Mock(return_value={"ok": True, "answer": {"items": reply}})
-        self.assertEqual(1, ms.write_purposes(self.ctx, ask))
-        self.assertEqual([("野外新增狼群", "creatures")] + [(None, None)] * 3, [(e.get("purpose_zh"), e.get("subtype")) for e in modops.load_json(self.ctx.catalogue)["entries"]])
-        self.assertEqual(0, ms.write_purposes(self.ctx, mock.Mock(return_value={"ok": False, "answer": None})))
+        self.assertEqual((1, [('野外新增狼群', 'creatures')] + [(None, None)] * 3, 0),
+            (ms.write_purposes(self.ctx, ask), [(e.get('purpose_zh'), e.get('subtype')) for e in modops.load_json(self.ctx.catalogue)['entries']],
+            ms.write_purposes(self.ctx, mock.Mock(return_value={'ok': False, 'answer': None}))))
         self.ctx.lang = "en"
         self.assertEqual((0, 1), (ms.write_purposes(self.ctx, ask), ask.call_count))  # English: no model call

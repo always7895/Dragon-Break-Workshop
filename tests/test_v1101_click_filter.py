@@ -17,8 +17,7 @@ class ClickFilterTests(unittest.TestCase):
             html = page.read_text(encoding="utf-8")
         names = [r["mod_name"] for g in plan["groups"].values() for r in g] + [r["name"] for r in plan["url_only"]]
         self.assertEqual(sorted(names), ["Active 4K", "Active Mod"])
-        self.assertIn("mods/11?", html)
-        self.assertIn("mods/12?", html)
+        self.assertTrue(('mods/11?' in html) and ('mods/12?' in html))
         for mid in (272, 58250, 99, 145140):
             self.assertNotIn(f"mods/{mid}?", html)
         self.assertEqual(plan["overall"]["total"], 1)
@@ -27,8 +26,7 @@ class ClickFilterTests(unittest.TestCase):
         def c(mid, **kw):
             return {"status": "PENDING_OWNER_CLICK", "nexus_modid": mid, "file_id": mid * 10, "file_name": f"P{mid}.7z", "file_check": "MATCH", "patch_plugins": [f"P{mid}.esp"], **kw}
         compat = [c(700), c(701, enabled=False), c(702, profile_disabled=True), c(703, enabled=False, status="MASTERLIST_URL_ONLY")]
-        self.assertFalse(oc.compat_download_ok(compat[1]))
-        self.assertFalse(oc.compat_download_ok(compat[2]))
+        self.assertFalse((oc.compat_download_ok(compat[1])) or (oc.compat_download_ok(compat[2])))
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / oc.OWNER_CLICK_PAGE
             plan = oc.write_owner_page(page, required=[_e("Active Mod", 11)], optional_4k=None, compat_candidates=compat)
@@ -67,9 +65,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         c1["file_check"], c2["file_check"], c3["file_check"] = "API_UNAVAILABLE", "NAME_ONLY", "NO_MATCH"
         cache = {}
         cpp._cache_store({"candidates": [c1, c2, c3]}, cache, 1000.0, {c1["id"], c2["id"], c3["id"]})
-        self.assertNotIn(cpp._cache_key(c1), cache)
-        self.assertNotIn(cpp._cache_key(c2), cache)
-        self.assertIn(cpp._cache_key(c3), cache)
+        self.assertTrue((cpp._cache_key(c1) not in cache) and (cpp._cache_key(c2) not in cache) and (cpp._cache_key(c3) in cache))
         # Pre-existing poisoned transient entries from older runs are ignored by _cache_apply.
         poisoned = {
             cpp._cache_key(c1): {"check": "API_UNAVAILABLE", "at": 999.0},
@@ -80,9 +76,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                  self._cand(94863, "The Heart of Dibella QE - RS Children Patch.esp", trigger=c2["trigger_plugin"]),
                  self._cand(77777, "RealMissing.esp")]
         cpp._cache_apply({"candidates": fresh}, poisoned, 1000.0)
-        self.assertFalse(fresh[0].get("cached_miss"))
-        self.assertFalse(fresh[1].get("cached_miss"))
-        self.assertTrue(fresh[2].get("cached_miss"))
+        self.assertTrue((not (fresh[0].get('cached_miss') or fresh[1].get('cached_miss'))) and (fresh[2].get('cached_miss')))
 
     def test_patcher_scripts_and_skypatcher_advisories_never_needs_file(self):
         u_164 = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/164/", "nexus_mod_id": 164, "nexus_game": "skyrimspecialedition"}
@@ -133,8 +127,8 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         with mock.patch.object(add, "nexus_file_contents", side_effect=fake_contents):
             cpp.resolve_files(rep, files=files_map.get)
         self.assertTrue(seen_raise and all(seen_raise))
-        self.assertEqual((c_cow["status"], c_cow["file_check"]), ("NEEDS_FILE", "API_UNAVAILABLE"))
-        self.assertEqual((c_dib["status"], c_dib["file_check"], c_dib["file_id"]), ("PENDING_OWNER_CLICK", "MATCH", 406162))
+        self.assertEqual(((c_cow['status'], c_cow['file_check']), (c_dib['status'], c_dib['file_check'], c_dib['file_id'])),
+            (('NEEDS_FILE', 'API_UNAVAILABLE'), ('PENDING_OWNER_CLICK', 'MATCH', 406162)))
         # REST v1 fallback when GraphQL is rate-limited.
         class _Sec:
             def __enter__(self): return self
@@ -145,8 +139,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
              mock.patch.object(nx, "read_credential", return_value=_Sec()), \
              mock.patch.object(nx, "_get", return_value=rest_payload):
             rows = cpp._file_rows(66666)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["fileId"], rows[0]["category"], rows[0]["sizeInBytes"]), (349127, "OPTIONAL", 426092))
+        self.assertEqual((len(rows), (rows[0]['fileId'], rows[0]['category'], rows[0]['sizeInBytes'])), (1, (349127, 'OPTIONAL', 426092)))
 
     def test_hub_checked_none_needed_and_go_stage_order_and_property(self):
         hub_txt = (
@@ -238,7 +231,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             return b"TES4" + struct.pack("<IIIII", len(body), 0, 0, 0, 0) + body
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            mo2, prof, game = t / "mo2", t / "mo2" / "profiles" / "P", t / "game"
+            mo2 = t / "mo2"
+            prof = t / "mo2" / "profiles" / "P"
+            game = t / "game"
             (game / "Data").mkdir(parents=True)
             prof.mkdir(parents=True)
             for mod, pl, ms in (
@@ -285,9 +280,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
     def test_translate_throughput_and_add_replace_cli_flag(self):
         import modops_model_translate as mt, modops_models as models
         self.assertEqual((mt.PARALLEL, mt.DEFAULT_BATCH_SIZE, mt.BATCH_TIMEOUT), (10, 40, 180))
-        self.assertGreaterEqual(models.MAX_TIMEOUT, 180)
-        self.assertGreaterEqual(mt.DEFAULT_BATCH_LIMIT, 1000)
-        self.assertGreaterEqual(mt.SAVE_EVERY, 5)
+        self.assertTrue((models.MAX_TIMEOUT >= 180) and (mt.DEFAULT_BATCH_LIMIT >= 1000) and (mt.SAVE_EVERY >= 5))
         seen = {}
         with mock.patch("modops_add.run_add", side_effect=lambda a: (seen.update(replace=a.replace, text=a.text), 0)[1]), \
              mock.patch.object(modops, "_skip_hostlock", return_value=True):
@@ -343,7 +336,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         # Z2P-CRIT-02B/2C: Baked Goods stem + dialog_text absorbed DLL + SkyLine.log busy DLL.
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            mo2 = t / "mo2"
+            prof = t / "mo2" / "profiles" / "P"
+            ini = t / "ini"
             prof.mkdir(parents=True)
             (ini / "SKSE").mkdir(parents=True)
             for mod, dll in (("Baked Goods - Skyrim Engine Fixes 1.9.4", "BakedGoods.dll"),
@@ -392,7 +387,8 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         import modops_bootstrap as bs
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            dl, good = t / "dl", t / "dl" / "tool-good.zip"
+            dl = t / "dl"
+            good = t / "dl" / "tool-good.zip"
             dl.mkdir()
             (dl / "tool-bad.zip").write_bytes(b"bad")
             good.write_bytes(b"good-data")
@@ -416,7 +412,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         # Z2P-HIGH-05: write_page_with_state prunes higher-tier zombie click cards on downsize.
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            dl, prof, cat = t / "dl", t / "prof", t / "cat.json"
+            dl = t / "dl"
+            prof = t / "prof"
+            cat = t / "cat.json"
             dl.mkdir()
             prof.mkdir()
             cat.write_text(json.dumps({"entries": [
@@ -429,8 +427,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             ])
             ctx_sz = types.SimpleNamespace(downloads=dl, download_cache=None, mo2=t, profile_dir=prof, catalogue=cat, lang="zh", size=1000)
             html = oc.write_page_with_state(ctx_sz, []).read_text(encoding="utf-8")
-            self.assertIn("mods/10?", html)
-            self.assertNotIn("mods/20?", html)
+            self.assertTrue(('mods/10?' in html) and ('mods/20?' not in html))
         # #138 live fixes: CrashLoggerSSE v1.29 [ 1][P] frame without 0x address + CommunityShaders.log Incompatible DLL.
         import modops_worldqa as wq
         cl_text = "CALL STACK ([P]robable / [S]tack scan):\n[ 0][P] SkyrimSE.exe+041E9E8\n[ 1][P] ItemBasedTempering.dll+005D7DE\n"
@@ -439,7 +436,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         self.assertEqual("P", parsed["stack_sources"]["ItemBasedTempering.dll"])
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            mo2 = t / "mo2"
+            prof = t / "mo2" / "profiles" / "P"
+            ini = t / "ini"
             prof.mkdir(parents=True)
             (ini / "SKSE").mkdir(parents=True)
             for mod, dll in (("Item Based Tempering", "ItemBasedTempering.dll"), ("Dynamic Terrain Deformation skse", "NMN_DeformableTerrain.dll")):
@@ -478,15 +477,18 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         # R3-CRIT-01: 1,2,3,4,5 list numbers, Icon2Font leet digit, 2nd->二日, live book editorial brackets, BOOK. advisory glossary.
         self.assertIsNone(mt.check_answer({"en": "1,2,3,4,5. There are five chicks. Letter says that 6 chicks?", "where": "INFO.NAM1 G.esm"},
                                           "1、2、3、4、5。這裡有五隻小雞。信上卻說有6隻小雞？"))
-        self.assertIsNone(mt.check_answer({"en": "Icon2Font Ratio", "where": "txt.value s.txt"}, "圖示與字型比例"))
-        self.assertIsNone(mt.check_answer({"en": "2nd of Frostfall", "where": "BOOK.DESC B.esp"}, "霜降月二日"))
+        self.assertTrue(
+            (mt.check_answer({'en': 'Icon2Font Ratio', 'where': 'txt.value s.txt'}, '圖示與字型比例') is None)
+            and (mt.check_answer({'en': '2nd of Frostfall', 'where': 'BOOK.DESC B.esp'}, '霜降月二日') is None)
+        )
         self.assertTrue(mt._book_live_atoms_match("Read [illegible] by Prince Ebel] [pagebreak] <font size='18'>text</font>",
                                                   "閱讀［無法辨識］由艾貝爾王子［原文如此］ [pagebreak] <font size='18'>內文</font>"))
         self.assertFalse(mt._book_live_atoms_match("Read [pagebreak] text", "閱讀內文"))
         # R3-CRIT-02: rollback_fresh_autogen keeps unrelated fresh autogen when probable_mod names a distinct culprit.
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            mo2, prof = t / "mo2", t / "mo2" / "profiles" / "P"
+            mo2 = t / "mo2"
+            prof = t / "mo2" / "profiles" / "P"
             prof.mkdir(parents=True)
             (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
             (prof / "modlist.txt").write_text("+DynDOLOD Output\n+Item Based Tempering\n", encoding="utf-8")
@@ -500,7 +502,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         # R3-HIGH-01: dispatch_auto_repairs quarantines CS Incompatible DLL from CommunityShaders.log.
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
-            mo2, prof, ini = t / "mo2", t / "mo2" / "profiles" / "P", t / "ini"
+            mo2 = t / "mo2"
+            prof = t / "mo2" / "profiles" / "P"
+            ini = t / "ini"
             prof.mkdir(parents=True)
             (ini / "SKSE").mkdir(parents=True)
             d = mo2 / "mods" / "Dynamic Terrain Deformation skse" / "SKSE" / "Plugins"
@@ -568,7 +572,8 @@ class PeriodicUltraLeanTests(unittest.TestCase):
                     (rd / "modops-world.json").write_text(json.dumps({"status": "FAIL"}), encoding="utf-8")
             # 4) modops-replace-snapshots: active unsettled kept (even >24h), settled pruned, orphaned >24h pruned.
             rep_root = ctx.profile_dir / "modops-replace-snapshots"
-            active_rep, settled_rep = rep_root / "active111111", rep_root / "settled22222"
+            active_rep = rep_root / "active111111"
+            settled_rep = rep_root / "settled22222"
             for d in (active_rep, settled_rep):
                 d.mkdir(parents=True)
                 (d / "modlist.txt.bak").write_text("+A\n", encoding="utf-8")
@@ -592,32 +597,34 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             # Removing the active recovery journal shrinks remaining snapshots strictly to <= KEEP_SNAPSHOTS (3).
             (ctx.mo2 / "modops" / "modops-restore-journal.json").unlink()
             lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
-            self.assertLessEqual(len(list(ctx.backup.glob("snapshot-*"))), lean.KEEP_SNAPSHOTS)
-            self.assertLessEqual(len(list(ctx.backup.glob("saves-*"))), lean.KEEP_SAVE_BACKUPS)
+            self.assertTrue(
+                (len(list(ctx.backup.glob('snapshot-*'))) <= lean.KEEP_SNAPSHOTS) and (len(list(ctx.backup.glob('saves-*'))) <= lean.KEEP_SAVE_BACKUPS)
+            )
             for qr in qa_roots:
                 self.assertEqual(lean.KEEP_QA_RUNS, len(list(qr.iterdir())))
-            self.assertTrue(active_rep.is_dir())
-            self.assertFalse(settled_rep.exists())
-            self.assertTrue(all(not f.exists() for f in stale_files))
-            self.assertTrue(fresh_tmp.is_file())
-            self.assertTrue(all(not p.exists() for p in pycs))
-            self.assertGreater(rep["removed_files"], 0)
+            self.assertTrue(
+                (active_rep.is_dir()) and (not (settled_rep.exists()))
+                and (all((not f.exists() for f in stale_files)) and fresh_tmp.is_file() and all((not p.exists() for p in pycs)))
+                and (rep['removed_files'] > 0)
+            )
             # 6) Orphaned >24h replace-snapshot without modops-add.json is pruned; fresh (<24h) unstated is kept.
             (ctx.profile_dir / "modops-add.json").unlink()
-            old_orph, fresh_orph = rep_root / "oldorph33333", rep_root / "neworph44444"
+            old_orph = rep_root / "oldorph33333"
+            fresh_orph = rep_root / "neworph44444"
             for d in (old_orph, fresh_orph):
                 d.mkdir(parents=True)
                 (d / "x.txt").write_text("x", encoding="utf-8")
             os.utime(old_orph, (now - 2 * 86400, now - 2 * 86400))
             lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
-            self.assertFalse(old_orph.exists())
-            self.assertTrue(fresh_orph.is_dir())
+            self.assertTrue((not (old_orph.exists())) and (fresh_orph.is_dir()))
             # 7) Spent archive in download_cache is pruned while an uninstalled enabled mod's archive is preserved.
-            spent_arc, need_arc = ctx.download_cache / "SpentMod-1.0.7z", ctx.download_cache / "NeedMod-1.0.7z"
+            spent_arc = ctx.download_cache / "SpentMod-1.0.7z"
+            need_arc = ctx.download_cache / "NeedMod-1.0.7z"
             for arc, raw in ((spent_arc, b"spent-archive-bytes"), (need_arc, b"needed-archive-bytes")):
                 arc.write_bytes(raw)
                 os.utime(arc, (now - 120, now - 120))
-            s_sha, n_sha = modops.sha256(spent_arc), modops.sha256(need_arc)
+            s_sha = modops.sha256(spent_arc)
+            n_sha = modops.sha256(need_arc)
             (ctx.mo2 / "mods" / "SpentMod").mkdir(parents=True)
             (ctx.mo2 / "mods" / "SpentMod" / "SpentMod.esp").write_bytes(b"TES4")
             (ctx.mo2 / "mods" / "SpentMod" / ".modops-install.json").write_text(
@@ -638,11 +645,11 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             ]
             ctx.catalogue.write_text(json.dumps({"entries": arc_entries}), encoding="utf-8")
             lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=arc_entries)
-            self.assertFalse(spent_arc.exists())
-            self.assertTrue(need_arc.is_file())
+            self.assertTrue((not (spent_arc.exists())) and (need_arc.is_file()))
             # 8) CLI modops.py lean --dry-run and _skip_hostlock contract.
-            self.assertTrue(modops._skip_hostlock(["modops.py", "lean", "--dry-run"]))
-            self.assertFalse(modops._skip_hostlock(["modops.py", "lean", "--profile", "P"]))
+            self.assertTrue(
+                (modops._skip_hostlock(['modops.py', 'lean', '--dry-run'])) and (not (modops._skip_hostlock(['modops.py', 'lean', '--profile', 'P'])))
+            )
             with mock.patch.object(lean, "run", return_value={"schema": lean.SCHEMA, "dry_run": True, "removed_files": 0}) as m_run:
                 rc = modops.main(["lean", "--dry-run", "--profile", "P", "--mo2", str(ctx.mo2), "--game-root", str(ctx.game)])
             self.assertEqual((0, True), (rc, m_run.call_args.kwargs["dry"]))
@@ -694,9 +701,7 @@ class PeriodicUltraLeanTests(unittest.TestCase):
                  mock.patch.object(modops.autogen, "clear_pending_lod"), \
                  mock.patch.object(modops, "go_c1", side_effect=AssertionError("must not launch standalone go_c1")), \
                  mock.patch.object(modops, "go_ap_cycle", side_effect=AssertionError("must not launch standalone go_ap_cycle")):
-                self.assertIsNone(modops.go_game(go))
-                self.assertIsNone(modops.go_quality(go))
-                self.assertIsNone(modops.go_new_game(go))
+                self.assertTrue((modops.go_game(go) is None) and (modops.go_quality(go) is None) and (modops.go_new_game(go) is None))
             self.assertEqual(1, len(seen_kwargs))
             self.assertTrue(seen_kwargs[0].get("unified") and seen_kwargs[0].get("c1") and seen_kwargs[0].get("new_game"))
             self.assertEqual(1, m_prep.call_count)

@@ -9,7 +9,6 @@ SCHEMA = "modops.owner-terms.v1"
 _CACHE = {}
 _RUN = []  # stamps already read by the run that holds one_stat_per_run
 def file_stamp(path):
-    """(path, size, mtime_ns), or (path, None, None) for a missing file: read once per held run, else on every call."""
     if _RUN and path in _RUN[-1]: return _RUN[-1][path]
     try: stamp = (str(path), (st := path.stat()).st_size, st.st_mtime_ns)
     except OSError: stamp = (str(path), None, None)
@@ -17,7 +16,6 @@ def file_stamp(path):
     return stamp
 @contextmanager
 def one_stat_per_run():
-    """Every text of one scan, fill or pipeline sees the same rules; a config edit counts from the next run on."""
     _RUN.append(_RUN[-1] if _RUN else {})
     try: yield
     finally: _RUN.pop()
@@ -32,10 +30,13 @@ def _req(ok, msg):
     if not ok: raise ValueError(msg)
 def _parse(data):
     _req(isinstance(data, dict) and data.get("schema") == SCHEMA and isinstance(data.get("rules"), list), "owner terms: bad schema")
-    rules, seen = [], set()
+    rules = []
+    seen = set()
     for row in data["rules"]:
         _req(isinstance(row, dict), "owner terms: rule is not an object")
-        rid, trig, flags = row.get("id"), row.get("trigger"), row.get("flags", "")
+        rid = row.get("id")
+        trig = row.get("trigger")
+        flags = row.get("flags", "")
         _req(isinstance(rid, str) and rid and rid not in seen and isinstance(trig, str), "owner terms: rule needs a unique id and a trigger")
         _req(flags in ("", "i"), f"owner terms {rid}: flags must be '' or 'i'")
         seen.add(rid)

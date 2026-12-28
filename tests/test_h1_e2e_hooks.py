@@ -39,7 +39,8 @@ class E1FinalVerify(TempCase):
                 before = autogen.lod_fingerprint(ctx, {})
                 self.assertTrue(modops.enable_lod_outputs(ctx, ["DynDOLOD Output"], entries))
                 modops.lock_lod_order(ctx)
-                mods, active = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), modops.active_plugins_list(ctx.profile_dir)
+                mods = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+                active = modops.active_plugins_list(ctx.profile_dir)
                 order = (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines()
                 self.assertEqual((["# header", "+ModOps - Conflict Patch", "+SomeMod", "+DynDOLOD Output", "+Later"], before), (mods, autogen.lod_fingerprint(ctx, {})))
                 self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) & set(order) and "B.esp" not in active and "B.esp" in order)
@@ -51,7 +52,8 @@ class E1FinalVerify(TempCase):
         order = modops.sort_mods(entries)
         dyn, tex, xlod = (order.index(n) for n in ("DynDOLOD Output - E115", "TexGen Output - E114", "xLODGen Terrain Output - E113"))
         self.assertTrue(dyn < tex < xlod < order.index("ModOps - CHT Fill") < order.index("ModOps - Conflict Patch"))  # the pinned layers rank last, so a plain rank scan stops on them
-        low, high = order[dyn - 1], order[xlod + 1]
+        low = order[dyn - 1]
+        high = order[xlod + 1]
         for name, pend, rows in (("first build, suffix-less", ["TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output"], ""),
                                  ("catalogue names, xLODGen row disabled", ["TexGen Output", "xLODGen Terrain Output - E113", "DynDOLOD Output - E115"], "-xLODGen Terrain Output - E113\n")):
             with self.subTest(name):
@@ -66,7 +68,8 @@ class E1FinalVerify(TempCase):
                 before = autogen.lod_fingerprint(ctx, {})
                 self.assertTrue(modops.enable_lod_outputs(ctx, pend, entries))
                 modops.lock_lod_order(ctx)
-                mods, active = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), modops.active_plugins_list(ctx.profile_dir)
+                mods = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+                active = modops.active_plugins_list(ctx.profile_dir)
                 self.assertEqual((["# header", "+ModOps - Conflict Patch", "+ModOps - CHT Fill", "+" + low, "+" + pend[2], "+" + pend[0], "+" + pend[1], "+" + high], before), (mods, autogen.lod_fingerprint(ctx, {})))
                 self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) and "B.esp" not in active and "B.esp" in (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines())
     def test_lod_gate_writes_its_verdict_and_stops_a_drifted_order(self):
@@ -84,7 +87,8 @@ class E3LastStep(TempCase):
         ctx = make_ctx(self.root, mode, self.SPEC if catalogue is None else catalogue)
         (ctx.profile_dir / "SkyrimPrefs.ini").write_text("[MAIN]\nbSaveOnPause=1\n", encoding="utf-8")
         (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)  # an earlier PASS on the same inputs would be reused
-        seen, ap = {}, self.root / "AlternatePerspective.esp"
+        seen = {}
+        ap = self.root / "AlternatePerspective.esp"
         ap.write_bytes(b"")
         def cycle(spec, **kw):
             seen.update(ini=(ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"), kw=kw)
@@ -135,7 +139,8 @@ class E4Mapping(unittest.TestCase):
         g2 = modops_loggates.merge_e4({"status": "PASS", "blockers": []}, {"skse_cosave": {"status": "UNVERIFIED", "reason": "SKSE_X"}})
         self.assertEqual(("PASS", [], ["skse_cosave"]), (g2["status"], g2["blockers"], g2["e4_unverified"]))
         for payload, exp_fin, exp_unv in (({"papyrus": {"status": "FAIL", "reason": "PAPYRUS_STACK_DUMP"}}, [("PAPYRUS_STACK_DUMP", "UNVERIFIED")], None), ({"papyrus": {"status": "UNVERIFIED", "reason": "PAPYRUS_NO_LOG"}}, [], ["papyrus"])):
-            res, fin = {"status": "PASS", "game_closed": True}, []
+            res = {"status": "PASS", "game_closed": True}
+            fin = []
             with mock.patch.object(modops_loggates, "evaluate_run", lambda c, a: {"status": "PASS", "reason": "LOG_GATES_CLEAN", "blockers": []}),  mock.patch.object(modops_loggates, "evaluate_e4", lambda c, a: payload):
                 modops_worldqa._apply_log_gates(SimpleNamespace(), res, 123.0, lambda r, status=None: fin.append((r, status)))
             self.assertTrue(fin == exp_fin and "e4" in res["log_gates"] and (not exp_unv or res["log_gates"]["e4_unverified"] == exp_unv))

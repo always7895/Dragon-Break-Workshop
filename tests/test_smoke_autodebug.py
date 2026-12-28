@@ -83,7 +83,8 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         watch = {"status": "WATCH", "watch": ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"], "errors": [], "review": [], "masters": [], "vmad_errors": [], "form43_records": 1428, "records": 1428}
         mal = {"status": "MALFORMED", "watch": [], "review": [], "errors": ["QUST 0x00000800 VmadError: invalid property"], "vmad_errors": ["QUST 0x00000800 VmadError: invalid property"], "masters": []}
         with mock.patch("builtins.print") as pr:
-            f_w, s_w = self.fake_gate({"Bad.esp": watch}, fix=False), self.fake_gate({"Bad.esp": watch}, fix=False)
+            f_w = self.fake_gate({"Bad.esp": watch}, fix=False)
+            s_w = self.fake_gate({"Bad.esp": watch}, fix=False)
             chg = self.fake_gate({"Bad.esp": mal}, fix=False)
             self.fake_gate({"Bad.esp": mal}, fix=False)
             self.fake_gate({"Bad.esp": dict(watch, watch=["DIFFERENT_WATCH_REASON"])}, fix=False)
@@ -193,14 +194,17 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                 modops.restore_go_failure(self.ctx, None, saved)
                 raise
         coc = dt.datetime(2026, 11, 20, 1, 33, 57).timestamp()
-        burst, early, followup = "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568, "[11/20/2026 - 01:34:16AM] Premature log line\n", "[11/20/2026 - 01:34:27AM] Follow-up script event\n"
+        burst = "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568
+        early = "[11/20/2026 - 01:34:16AM] Premature log line\n"
+        followup = "[11/20/2026 - 01:34:27AM] Follow-up script event\n"
         pap.write_text(burst + early, encoding="utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True))
         pap.write_text(burst + early + followup, encoding="utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc))
         sig = world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True)
         self.assertEqual((coc, 568, 30), (sig["burst_at"], sig["burst_lines"], sig["followup_delay"]))
-        coc2, row = dt.datetime(2026, 11, 10, 20, 38, 4).timestamp(), lambda s, m: f"[11/10/2026 - 08:38:{s:02d}PM] {m}\n"
+        coc2 = dt.datetime(2026, 11, 10, 20, 38, 4).timestamp()
+        row = lambda s, m: f"[11/10/2026 - 08:38:{s:02d}PM] {m}\n"
         pap.write_text("".join(row(9, f"new game {i}") for i in range(26)) + row(39, "FollowerStats OnMenuOpen"), encoding="utf-8")
         self.assertEqual(("papyrus_activity", None), (world.papyrus_activity_signal(self.ctx, 0, coc_at=coc2)["signal"], world.papyrus_activity_signal(self.ctx, 0, coc_at=coc2 + 40)))
         (self.ini / "SKSE/skse64.log").write_text("[2026-11-10 20:37:50.0] plugin ModOpsQACoc.dll loaded\n", encoding="utf-8")
@@ -274,8 +278,7 @@ class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(ag, "read_json", side_effect=PermissionError("locked")), self.assertRaises(PermissionError): ag.update_quarantine_file(self.q, dict.clear)
         self.q.unlink()
         with mock.patch.object(modops_shared.os, "fsync", wraps=modops_shared.os.fsync) as sync:
-            self.assertEqual({"A": 1}, ag.update_quarantine_file(self.q, lambda d: d.update(A=1)))
-            self.assertEqual(1, sync.call_count)
+            self.assertEqual(({'A': 1}, 1), (ag.update_quarantine_file(self.q, lambda d: d.update(A=1)), sync.call_count))
             modops_shared.write_json(self.q.with_name("plain.json"), {})
             self.assertEqual(1, sync.call_count)
         ag.unquarantine_outputs(self.ctx, ["a"])
@@ -294,8 +297,7 @@ class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
         def denied(_days): raise PermissionError("denied")
         netio = event(1019, "23T07:49:48", "NETIO.SYS"), event(1001, "23T07:49:48", "0x000000d1 (0x8)")
         older = event(1001, "21T16:44:51", "0x0000001e (0x5)"), event(1019, "21T16:44:50", "NETIO.SYS")
-        self.assertEqual(("OK", 0), (lambda r: (r["status"], r["count"]))(check()))
-        self.assertEqual(("OK", 1), (lambda r: (r["status"], r["count"]))(check(*netio)))
+        self.assertEqual((('OK', 0), ('OK', 1)), ((lambda r: (r['status'], r['count']))(check()), (lambda r: (r['status'], r['count']))(check(*netio))))
         for bad in (check("<Event>"), check("<Event/>"), ag.bsod_preflight_warning(read=denied)): self.assertEqual("UNVERIFIED", bad["status"])
         warn = check(*netio, *older, scan=lambda: ["adgnetworkwfpdrv"])
         self.assertEqual(("WARN", "NETIO.SYS", 2, ["adgnetworkwfpdrv"]), tuple(warn[k] for k in ("status", "bucket", "count", "wfp_drivers")))

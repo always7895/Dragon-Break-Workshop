@@ -26,7 +26,8 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         rec.write_text(json.dumps(saved), encoding="utf-8")
 
     def test_pin_install_ownership_tamper_and_upgrades(self):
-        pol, hdr = first_run.verify_pin(), parse_skse_version(first_run.DLL)
+        pol = first_run.verify_pin()
+        hdr = parse_skse_version(first_run.DLL)
         self.assertEqual(("ModOpsFirstRun", hashlib.sha256(first_run.SOURCE.read_bytes()).hexdigest(),
                           hashlib.sha256(first_run.DLL.read_bytes()).hexdigest(), "HEADER_OK", True),
                          (pol["plugin"], pol["source_sha256"], pol["dll_sha256"], hdr["status"], hdr["compatible"]))
@@ -40,8 +41,10 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
             first_run.install(self.ctx)
         self.assertFalse(self.folder.exists())
         self.assertEqual("INSTALLED", first_run.install(self.ctx)["status"])
-        dll, rec_p = self.folder / first_run.REL, self.folder / first_run.RECEIPT
-        b_dll, b_rec = dll.read_bytes(), rec_p.read_bytes()
+        dll = self.folder / first_run.REL
+        rec_p = self.folder / first_run.RECEIPT
+        b_dll = dll.read_bytes()
+        b_rec = rec_p.read_bytes()
         self.assertEqual(("EXACT", b_dll, b_rec, pol["dll_sha256"]),
                          (first_run.install(self.ctx)["status"], dll.read_bytes(), rec_p.read_bytes(), first_run.sha256(dll)))
         modops.write_profile(self.ctx, [self.entry("Other")])

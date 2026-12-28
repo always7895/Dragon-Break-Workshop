@@ -22,7 +22,8 @@ class RefCountSmoke(unittest.TestCase):
         self.mo2 = Path(self.temp.name) / "MO2"
         self.profile = self.mo2 / "profiles/Synthetic"
         self.profile.mkdir(parents=True)
-        a, b = self.mo2 / "mods/ModA", self.mo2 / "mods/ModB"
+        a = self.mo2 / "mods/ModA"
+        b = self.mo2 / "mods/ModB"
         a.mkdir(parents=True)
         b.mkdir(parents=True)
         (self.profile / "modlist.txt").write_text("+ModB\n+ModA\n", encoding="utf-8")
@@ -54,7 +55,8 @@ class RefCountSmoke(unittest.TestCase):
         self.assertEqual((rc.TOP_N, sorted(counts, reverse=True), 25), (len(rt["top"]), counts, counts[0]))
 
     def test_nested_world_cell_groups_esl_and_empty_profile(self):
-        mod, cid = self.mo2 / "mods/ModB", 0x1001
+        mod = self.mo2 / "mods/ModB"
+        cid = 0x1001
         pers = group(cid, flagged(b"REFR", 0x1100, rc.PERSISTENT_FLAG) + flagged(b"ACHR", 0x1101, rc.PERSISTENT_FLAG), group_type=8)
         temp = group(cid, flagged(b"REFR", 0x1200, 0) + record(b"PARW", 0x1201, sr(b"NAME", struct.pack("<I", 1)))
                      + record(b"ACRE", 0x1202, sr(b"NAME", struct.pack("<I", 1)))

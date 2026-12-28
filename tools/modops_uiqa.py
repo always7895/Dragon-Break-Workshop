@@ -8,7 +8,7 @@ _CFG = Path(__file__).resolve().parents[1] / "config"
 _PROMPTS, _QT = read_json(_CFG / "uiqa-prompts.json"), load_consts(globals(), "uiqa")
 globals().update({"_" + k.upper(): v for k, v in _QT["prompts"].items()})
 globals().update({k: _PROMPTS[k] for k in _PROMPT_KEYS})
-CAMERA_PARTS, CAMERA_PRESENCE_PARTS = (tuple(map(tuple, _PROMPTS[k])) for k in ("CAMERA_PARTS", "CAMERA_PRESENCE_PARTS"))
+CAMERA_PARTS, CAMERA_PRESENCE_PARTS = (tuple(map(tuple, _PROMPTS[k])) for k in _QT12)
 def _get(d, *ks):
     for k in ks: d = d.get(k) if isinstance(d, dict) else None
     return d
@@ -17,7 +17,7 @@ def _pick(row, *keys): return {k: row.get(k) for k in keys}
 def _fpath(f): return f.get("path") if isinstance(f, dict) else None
 def _grid(frame): return g if isinstance(g := _get(frame, "image", "grid"), list) and len(g) == 144 else None
 def _required(phase, mcm_gating):
-    return (MENU_PHASE_REQUIRED if phase in ("all", "menus") else set()) | (MCM_PHASE_REQUIRED if mcm_gating and phase != "menus" else set())
+    return (MENU_PHASE_REQUIRED if phase in _QT2 else set()) | (MCM_PHASE_REQUIRED if mcm_gating and phase != "menus" else set())
 def question_parts(kind):
     if kind == "mcm_page": screen, ok, other = _MCM_PAGE_SCREEN + MCM_PAGE_SHAPE, _MCM_PAGE_OK, MCM_NOT_A_PAGE
     else: screen, ok, other = f"Which menu is open? Is it: {DESCRIPTION[kind]}?", "Yes: " + DESCRIPTION[kind], OTHER_CHOICES["other"]
@@ -36,7 +36,7 @@ def question_parts(kind):
     )
 def english_strings(verdict):
     ans = _dict(_get(verdict, "answer"))
-    if ans.get("choice") not in ("some_english", "english", "error_notification"): return []
+    if ans.get("choice") not in _QT11: return []
     return [t for t in (ans.get("english_text") or ()) if isinstance(t, str) and t.strip()]
 def log_english_text(name, verdict):
     if strings := _dict(verdict).get("english_text"):
@@ -46,7 +46,8 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
     started, report_only = time.monotonic(), tuple(report_only or ())
     def ask(part):
         key, prompt, choices, expected = part
-        t0, v = time.monotonic(), judge(path, prompt, choices, expected, profile_dir=profile_dir)
+        t0 = time.monotonic()
+        v = judge(path, prompt, choices, expected, profile_dir=profile_dir)
         v = dict(v) if isinstance(v, dict) else _unverified("VISION_BAD_VERDICT")
         v.setdefault("elapsed_s", round(time.monotonic() - t0, 3))
         if v.get("status") == "FAIL" and (note := NOT_A_DEFECT.get(_get(v, "answer", "choice"))):
@@ -56,12 +57,14 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="judge-part") as pool:
         done = list(pool.map(ask, parts))
     verdicts = [v for k, v in done if k not in report_only]
-    fails, bad = [v for v in verdicts if v.get("status") == "FAIL"], [v for v in verdicts if v.get("status") != "PASS"]
+    fails = [v for v in verdicts if v.get("status") == "FAIL"]
+    bad = [v for v in verdicts if v.get("status") != "PASS"]
     if not verdicts: status, reason = "UNVERIFIED", "VISION_ALL_PARTS_REPORT_ONLY"
     elif not bad: status, reason = "PASS", "VISION_EXPECTED"
     elif fails: status, reason = "FAIL", fails[0].get("reason", "VISION_WRONG_CHOICE")
     else: status, reason = "UNVERIFIED", next((v["reason"] for v in bad if v.get("reason") in UNSURE), bad[0].get("reason", "VISION_NOT_VERIFIED"))
-    results, out = dict(done), dict((fails or bad or verdicts or [done[0][1]])[0])
+    results = dict(done)
+    out = dict((fails or bad or verdicts or [done[0][1]])[0])
     if english := english_strings(results.get("language")): out["english_text"] = english
     out.update(
         status=status, reason=reason, parts=results, elapsed_s=round(time.monotonic() - started, 3),
@@ -80,7 +83,8 @@ def _decode_png_luma(path):
     pos, w, h, bit, ctype, idat = 8, 0, 0, 8, 2, bytearray()
     while pos + 12 <= len(raw):
         ln = struct.unpack(">I", raw[pos:pos + 4])[0]
-        tp, dt = raw[pos + 4:pos + 8], raw[pos + 8:pos + 8 + ln]
+        tp = raw[pos + 4:pos + 8]
+        dt = raw[pos + 8:pos + 8 + ln]
         pos += 12 + ln
         if tp == b"IHDR" and len(dt) >= 10: w, h, bit, ctype = struct.unpack(">IIBB", dt[:10])
         elif tp == b"IDAT": idat.extend(dt)
@@ -90,9 +94,11 @@ def _decode_png_luma(path):
     except zlib.error: return 0, 0, []
     stride = 1 + w * bpp
     if len(dec) < h * stride: return 0, 0, []
-    rows, prev = [], bytearray(w * bpp)
+    rows = []
+    prev = bytearray(w * bpp)
     for y in range(h):
-        ft, cur = dec[y * stride], bytearray(dec[y * stride + 1:(y + 1) * stride])
+        ft = dec[y * stride]
+        cur = bytearray(dec[y * stride + 1:(y + 1) * stride])
         if ft == 1:
             for i in range(bpp, len(cur)): cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
         elif ft == 2:
@@ -101,9 +107,13 @@ def _decode_png_luma(path):
             for i in range(len(cur)): cur[i] = (cur[i] + (((cur[i - bpp] if i >= bpp else 0) + prev[i]) >> 1)) & 0xFF
         elif ft == 4:
             for i in range(len(cur)):
-                a, b, c = (cur[i - bpp] if i >= bpp else 0), prev[i], (prev[i - bpp] if i >= bpp else 0)
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
                 p0 = a + b - c
-                pa, pb, pc = abs(p0 - a), abs(p0 - b), abs(p0 - c)
+                pa = abs(p0 - a)
+                pb = abs(p0 - b)
+                pc = abs(p0 - c)
                 cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 0xFF
         prev = cur
         rows.append([(cur[i] * 77 + cur[i + 1] * 150 + cur[i + 2] * 29) >> 8 for i in range(0, len(cur), bpp)])
@@ -143,14 +153,14 @@ def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, repo
         return {"status": "FAIL", "reason": "WIDGET_CLIPPED_BY_LETTERBOX", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
 def interior_shadow_crush(frame):
-    """Detect crushed near-black interior/dungeon frames from viewport luma percentiles."""
     if not (path := _fpath(frame)): return None
     w, h, rows = _decode_png_luma(path)
     if not rows: return None
     flat = sorted(rows[y][x] for y in range(h // 10, h - h // 10, 2) for x in range(0, w, 2))
     if not flat: return None
     n = len(flat)
-    p50, p75 = flat[n // 2], flat[(n * 3) // 4]
+    p50 = flat[n // 2]
+    p75 = flat[(n * 3) // 4]
     crushed = round(sum(1 for v in flat if v < 16) * 100.0 / n, 1)
     if p50 < 20 and p75 < 42 and crushed >= 45.0:
         return {
@@ -163,9 +173,8 @@ def interior_shadow_crush(frame):
         }
     return None
 def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge, profile_dir=None):
-    """Report-only mod-health judgement of one screenshot."""
     if not (path := _fpath(frame)): return _unverified("MOD_HEALTH_SCREENSHOT_MISSING", context=context)
-    if any(t in str(context).lower() for t in ("dungeon", "interior")) and (crush := interior_shadow_crush(frame)):
+    if any(t in str(context).lower() for t in _QT10) and (crush := interior_shadow_crush(frame)):
         return dict(crush, context=context, choice="interior_too_dark")
     ask = (question_parts("play")[1][1:] if context == "play_text"
            else (_MOD_HEALTH_PROMPT.format(ctx=context.replace("_", " "), notice=_PROMPTS["NOTICE_NOTE"]), MOD_HEALTH_CHOICES, "mod_healthy"))
@@ -186,7 +195,8 @@ def is_marginal(verdict):
     low = min_confidence(verdict) if _dict(verdict).get("status") == "PASS" else None
     return low is not None and low < MARGINAL_CONFIDENCE
 def prefer_stronger(first, second, first_shot, second_shot):
-    low1, low2 = min_confidence(first), min_confidence(second)
+    low1 = min_confidence(first)
+    low2 = min_confidence(second)
     keep1 = second.get("status") == "PASS" and low1 is not None and (low2 is None or low2 <= low1)
     return {
         **(first if keep1 else second),
@@ -197,14 +207,17 @@ def prefer_stronger(first, second, first_shot, second_shot):
         },
     }
 def _may_use_next_page(first, report_only=()):
-    screen, language = _dict(_get(first, "parts", "screen")), _dict(_get(first, "parts", "language"))
-    choice, spoken = _get(screen, "answer", "choice"), _get(language, "answer", "choice")
+    screen = _dict(_get(first, "parts", "screen"))
+    language = _dict(_get(first, "parts", "language"))
+    choice = _get(screen, "answer", "choice")
+    spoken = _get(language, "answer", "choice")
     unsure = (screen.get("reason") in UNSURE and choice != "error") or choice == "no_options"
     clean = language.get("status") == "PASS" or (language.get("reason") in UNSURE and spoken == "all_zh")
-    return (unsure or (screen.get("status") == "FAIL" and choice in ("other", "loading"))) and (clean or "language" in report_only)
+    return (unsure or (screen.get("status") == "FAIL" and choice in _QT9)) and (clean or "language" in report_only)
 def _recheck_verdict(frame, extra, evaluate, *, time_left=None, deadline_reason="", first_key="first",
                      distinct_extra=False, null_model=False, next_page=None, report_only=()):
-    first_shot, extra_path = _fpath(frame), _fpath(extra)
+    first_shot = _fpath(frame)
+    extra_path = _fpath(extra)
     expired = lambda: time_left is not None and time_left() <= 0
     if expired():
         return _unverified(deadline_reason, screenshot=first_shot, **({"backend": None, "model": None} if null_model else {}))
@@ -217,7 +230,7 @@ def _recheck_verdict(frame, extra, evaluate, *, time_left=None, deadline_reason=
     if not extra_path or (distinct_extra and extra_path == first_shot): return first
     fading = _get(first, "parts", "screen", "answer", "choice") == "text_overlap"
     low = (fading or (first.get("status") == "UNVERIFIED" and first.get("reason") in UNSURE)
-           or first.get("reason") in ("MAP_VIEWPORT_BLANK_OR_HAZE", "WIDGET_CLIPPED_BY_LETTERBOX"))
+           or first.get("reason") in _QT8)
     if not (low or is_marginal(first)): return first
     if expired(): return dict(first, recheck_skipped=deadline_reason)
     second = evaluate(extra)
@@ -246,7 +259,8 @@ def steering(verdict):
     return verdict
 def model_navigation_choice(verdict, choices):
     ans = _dict(_get(verdict, "answer"))
-    choice, conf = ans.get("choice"), ans.get("confidence")
+    choice = ans.get("choice")
+    conf = ans.get("confidence")
     return choice if choice in choices and _is_num(conf) and conf >= modops_vision.THRESHOLD else None
 def merge_ui_results(first, second):
     joined = lambda key: list(first.get(key) or ()) + list(second.get(key) or ())
@@ -256,7 +270,9 @@ def merge_ui_results(first, second):
         first, checks=checks, navigation=joined("navigation"), phase="all",
         elapsed_s=round(first.get("elapsed_s", 0) + second.get("elapsed_s", 0), 3), phases=[first.get("phase"), second.get("phase")],
     )
-    s1, s2, native_only = first.get("status"), second.get("status"), "PASS_WITH_NATIVE_EXCEPTIONS"
+    s1 = first.get("status")
+    s2 = second.get("status")
+    native_only = "PASS_WITH_NATIVE_EXCEPTIONS"
     ok = ("PASS", native_only)
     if s1 in ok and s2 in ok:
         merged.update({"status": native_only, "reason": first.get("reason")} if native_only in (s1, s2)
@@ -288,7 +304,8 @@ def _mcm_right_panel_blank(frame):
     grid = _grid(frame)
     return grid is not None and all(_is_num(v) and v < 3.0 for r in range(2, 7) for v in grid[r * 16 + 5:r * 16 + 13])
 def _mcm_page_list_moved(before, after):
-    a, b = _grid(before), _grid(after)
+    a = _grid(before)
+    b = _grid(after)
     return bool(a and b) and any(abs(a[r * 16 + c] - b[r * 16 + c]) > 1.0 for r in range(1, 7) for c in (2, 3))
 def apply_ui_verdict(row, verdict):
     row["verdict"], row["status"] = verdict, verdict["status"]
@@ -296,7 +313,8 @@ def apply_ui_verdict(row, verdict):
     recheck = verdict.get("recheck") or {}
     if recheck.get("second_screenshot") and recheck.get("kept", "second") == "second": row["screenshot"] = recheck["second_screenshot"]
 def finalize_ui_result(result, *, mcm_gating=True):
-    checks, required = result.get("checks", []), _required(result.get("phase", "all"), mcm_gating)
+    checks = result.get("checks", [])
+    required = _required(result.get("phase", "all"), mcm_gating)
     required |= {r["name"] for r in checks if r["name"] in MENU_OPTIONAL and r.get("status") == "FAIL"}
     checked = {r["name"] for r in checks if r.get("status") == "PASS" and r["name"] in required}
     exceptions = [r["name"] for r in checks if r["name"] == "book" and r.get("status") == "UNVERIFIED" and r.get("reason") in BOOK_NATIVE_EXCEPTIONS]
@@ -304,7 +322,8 @@ def finalize_ui_result(result, *, mcm_gating=True):
         checked.add("book")
         for r in checks:
             if r["name"] == "book": r.update(status="NATIVE_UNAVAILABLE", native_reason=r["reason"])
-    close_checks, report_only = [r for r in checks if r["name"].endswith("_closed")], []
+    close_checks = [r for r in checks if r["name"].endswith("_closed")]
+    report_only = []
     for r in checks:
         v = r.get("verdict") or {}
         if (not mcm_gating and r["name"] in MCM_PHASE_REQUIRED) or (r["name"] in MENU_OPTIONAL and r.get("status") == "UNVERIFIED"):
@@ -320,10 +339,9 @@ def finalize_ui_result(result, *, mcm_gating=True):
 def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile_dir=None, health_check=None,
                   phase="all", clock=time.monotonic, sleep=time.sleep, language_gating=True, mcm_gating=True,
                   deadline_s=None, deferred_checks=None, again=()):
-    """again: menus whose first picture was refused; a message of the moment that lay over it is gone by now."""
-    _must(phase in ("all", "menus", "mcm"), "phase must be all, menus or mcm", ValueError)
+    _must(phase in _QT7, "phase must be all, menus or mcm", ValueError)
     call_start = clock()
-    hud_wait = wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in ("all", "menus") else None
+    hud_wait = wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in _QT2 else None
     start = clock()
     budget = UI_BUDGET_S if deadline_s is None else max(0.0, min(UI_BUDGET_S, deadline_s - (start - call_start)))
     row_ro, checks, navigation, pending = () if language_gating else ("language",), [], [], []
@@ -351,7 +369,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             if is_open(flag): return True
             if not sleep_first: sleep(delay)
         return not sleep_first and is_open(flag)
-    pool, nav_pool = (concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix=n) for n in ("ui-judge", "ui-nav"))
+    pool, nav_pool = (concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix=n) for n in _QT6)
     close_flags = ("menu_blocked", "book_menu_open", *MENU_FLAG.values())
     timeout_v = lambda rem, **kw: _unverified(
         "JUDGE_UI_BUDGET_EXCEEDED" if rem <= JUDGE_RESULT_TIMEOUT_S else "JUDGE_TimeoutError", backend=None, model=None, **kw
@@ -475,7 +493,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         prep = nreq("book")
         if prep.get("ok") is not True or prep.get("book_available") is not True:
             return missing("book", "NATIVE_BOOK_PREPARATION_UNVERIFIED")
-        for polls in (11, 11, 11, 15):
+        for polls in _QT5:
             if nreq("open_book").get("ok") is not True:
                 if is_open("book_menu_open"): break
                 return missing("book", "NATIVE_BOOK_OPEN_REFUSED")
@@ -493,7 +511,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             if "GAME_HEALTH_FAILED" in str(exc): raise
             if not any(c["name"] == name for c in checks): missing(name, str(exc)[:90])
             poll_flag(MENU_FLAG[name], 14)
-            _must(closed(state()) or any(close_menu(name, key) for key in ("Tab", "Escape")), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
+            _must(closed(state()) or any(close_menu(name, key) for key in _QT4), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
             checks[:] = [c for c in checks if c["name"] != name + "_closed" or c["status"] == "PASS"]
     def open_crafting():
         if phase == "mcm": nreq("spot")
@@ -508,7 +526,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         return row if row and any(c.get("name") == "mcm_page" and c.get("english_text") for c in last.get("checks") or ()) else row % MCM_ROW_LIMIT + 1
     def settled_mcm_page(step, label="mcm_page", **extra):
         previous = frame = None
-        settled, signal = False, poll_flag("journal_menu_open", 18)
+        settled = False
+        signal = poll_flag("journal_menu_open", 18)
         if signal: sleep(MCM_PAGE_FIRST_SETTLE_S)
         for _ in range(4 if signal else 0):
             sleep(0.12)
@@ -554,7 +573,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         sleep(0.12)
         found_list, failure = find_mcm_list()
         if found_list is None:
-            for name in ("mcm_list", "mcm_page"): missing(name, failure or "MCM_LIST_NOT_REACHED")
+            for name in _QT3: missing(name, failure or "MCM_LIST_NOT_REACHED")
             return must_close("mcm-navigation")
         check_menu("mcm_list", frame=found_list)
         navigation.append({"step": "mcm-row", "row": (row := next_mcm_row())})
@@ -569,17 +588,17 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         "dialogue": lambda: open_optional("dialogue", lambda: nreq("talk").get("ok") is True, "Tab"),
     }
     try:
-        if phase in ("all", "menus"):
+        if phase in _QT2:
             for m in _MENU_SEQ: handlers.get(m, lambda n=m: direct(n))()
         for name in again: (open_crafting if name == "crafting" else direct)(name)
-        if phase in ("all", "mcm"): route_mcm()
+        if phase in _QT1: route_mcm()
         settle_all()
         if deferred_checks is None and any(
             r["name"] == "inventory" and _get(r, "verdict", "parts", "screen", "answer", "choice") == "text_overlap"
             for r in checks
         ):
             sleep(6.0)
-            checks[:] = [r for r in checks if r["name"] not in ("inventory", "inventory_closed")]
+            checks[:] = [r for r in checks if r["name"] not in _QT0]
             direct("inventory")
             settle_all()
         if deferred_checks and all(r["status"] == "PASS" for r in checks if r["name"].endswith("_closed")):

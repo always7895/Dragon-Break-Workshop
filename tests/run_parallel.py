@@ -77,7 +77,9 @@ def _is_main_guard(node):
 
 def _expected_count(tests_dir, modules, env):
     """Count tests independently of worker results via AST index + unittest loader for dynamic modules."""
-    index, static_total, dynamic = {}, 0, []
+    index = {}
+    static_total = 0
+    dynamic = []
     for mod in modules:
         parsed = _module_index(tests_dir, mod, index)
         if parsed is None:
@@ -253,7 +255,8 @@ def _discover_module_targets(tests_dir, module_name, _temp_dir=""):
     for name, (mod, attr) in aliases.items():
         if attr and mod != module_name and (info := _chain(tests_dir, module_name, name, index))[2] and (info[0] or info[3]):
             return [[module_name]]
-    shardable, unshardable = [], []
+    shardable = []
+    unshardable = []
     for name in classes:
         tests, hook, is_tc, opaque = _chain(tests_dir, module_name, name, index)
         if opaque:
@@ -589,7 +592,8 @@ def main(argv=None):
     global _WARM_TESTS_DIR
     _WARM_TESTS_DIR = str(tests_dir)
     try:
-        tasks, batchable = [], []
+        tasks = []
+        batchable = []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]
         warm = _prewarm_bytecode(tests_dir, ns.workers, pycache_dir, prewarm_env)
         count_box = [None]

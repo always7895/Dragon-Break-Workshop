@@ -31,7 +31,8 @@ class World:
         if "shield" in self.fail: self.s.update(shield_worn=True, weapon_drawn=False, right_empty=True, right_is_sword=False)  # Run 10 1H+Shield graph desync
         self.r_drops = 2 if "drop_draw_twice" in self.fail else 10 ** 6 if "drop_draw_all" in self.fail else 0  # lost R edges
     def request(self, command, guard=None, timeout=6.0):
-        s, ok = self.s, True
+        s = self.s
+        ok = True
         self.calls.append(command)
         self.events.append(("cmd", command))
         self.clock.t += 0.05
@@ -223,7 +224,8 @@ class CombatGroupTests(unittest.TestCase):
         res_d, w_d, _ = run(drift=True)
         rk_fail = rows(run(kill=True)[0])["kill"]
         res_hp1, w_hp1, _ = run(hp1_never=True)
-        rk_hp1, rp = rows(res_hp1)["kill"], rows(run()[0])["power_attack"]
+        rk_hp1 = rows(res_hp1)["kill"]
+        rp = rows(run()[0])["power_attack"]
         self.assertTrue(rows(res_d)["kill"]["status"] == "PASS" and sum(r["name"] == "kill" for r in res_d["groups"]) == 1 and w_d.swing_distances and max(w_d.swing_distances) <= cq.DUMMY_MELEE_REACH
                         and (rk_fail["status"], rk_fail["reason"], rk_fail["swings"], rk_fail["attack_states"]) == ("FAIL", "DUMMY_NOT_DEAD", cq.KILL_SWINGS, [2])
                         and (rk_hp1["status"], rk_hp1["reason"], w_hp1.calls.count("combat_hp1"), res_hp1["status"], rk_hp1["report_only"], res_hp1["rows"]["kill"], len(res_hp1["rows"])) == ("UNVERIFIED", "DUMMY_ONE_HEALTH_UNVERIFIED", 3, "PASS", True, "UNVERIFIED", 17)
@@ -231,7 +233,8 @@ class CombatGroupTests(unittest.TestCase):
         for flag, exp_stag in (("stagger_only", True), ("power", False)):
             r = rows(run(**{flag: True})[0])["power_attack"]
             self.assertEqual(("FAIL", "POWER_ATTACK_NO_STAGGER", exp_stag), (r["status"], r["reason"], r["dummy_staggered"]))
-        r_so, r_sr = run(spot_once=True)[0], run(spot_refused=True)[0]
+        r_so = run(spot_once=True)[0]
+        r_sr = run(spot_refused=True)[0]
         self.assertEqual(("PASS", 1, wq.QA_SPOT["x"] + 900, "FAIL", "QA_SPOT_REFUSED", True, True), (r_so["status"], len(r_so["spot_misses"]), r_so["spot_misses"][0]["pos_x"], rows(r_sr)["spot"]["status"], rows(r_sr)["spot"]["reason"], r_sr["spot_misses"][0]["refused"], "in_combat" in r_sr["spot_misses"][0]))
         for fail in ({}, {"shout_cd": True}, {"shout_stagger": True}): self.assertEqual("PASS", rows(run(**fail)[0])["shout_cast"]["status"])
         r_sc, _, _ = run(shout_cd=True, shout_stagger=True)
@@ -300,7 +303,8 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         self.assertEqual(("FAIL", "PERF_MEDIAN_FPS_BELOW_30", 25.0, "PASS", 100.0, "PASS", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_TOO_SHORT", "UNVERIFIED", "PERF_VRAM_UNAVAILABLE"),
                          (ra["status"], ra["reason"], ra["median_fps_active"], rb["status"], rb["median_fps_gated"], cq.evaluate_perf(self.frames(), m, active=None)["status"],
                           cq.evaluate_perf(None, m)["reason"], cq.evaluate_perf(self.frames(frames=0), m)["reason"], cq.evaluate_perf(self.frames(seconds=20.0), m)["reason"], rv["status"], rv["reason"]))
-        locked, frames = {"ok": True, "vista_locked": True, "vista_weather": 1, "vista_hour": 12.0}, self.frames(seconds=24.0)
+        locked = {"ok": True, "vista_locked": True, "vista_weather": 1, "vista_hour": 12.0}
+        frames = self.frames(seconds=24.0)
         r = cq.evaluate_vista_perf(frames, locked, frame_generation=False)
         self.assertEqual(("PASS", "PERF_VISTA_GATES_MET", 12.0, "PASS"), (r["status"], r["reason"], r["game_hour"], cq.evaluate_vista_perf(self.frames(seconds=24.0, median_fps=65.0), locked, True)["status"]))
         for f, fg, exp in ((self.frames(seconds=24.0, median_fps=25.0), False, "PERF_VISTA_MEDIAN_FPS_BELOW_30"), (self.frames(seconds=24.0, median_fps=25.0), True, "PERF_VISTA_MEDIAN_FPS_BELOW_30"),
@@ -310,12 +314,15 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         spiky = self.frames(avg_fps=89.3, median_fps=93.1, p1_low_fps=20.6, max_frame_ms=954.1)  # loading spikes under a sustained 89 FPS stay report-only
         self.assertEqual([("PASS", True), ("PASS", True), ("PASS", False)], [(r["status"], r.get("spike_exempted", False)) for r in (cq.evaluate_perf(spiky, m), cq.evaluate_vista_perf(dict(spiky, seconds=24.0), locked), cq.evaluate_perf(self.frames(), m))])
         self.assertEqual("PERF_MEDIAN_FPS_BELOW_30", cq.evaluate_perf(self.frames(avg_fps=29.0), m)["reason"])  # a low sustained average fails without spikes
-        p1, p2, p3 = {"status": "PASS", "reason": "PERF_GATES_MET"}, {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_30"}, {"status": "PASS", "reason": "PERF_GATES_MET"}
+        p1 = {"status": "PASS", "reason": "PERF_GATES_MET"}
+        p2 = {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_30"}
+        p3 = {"status": "PASS", "reason": "PERF_GATES_MET"}
         cq.merge_vista(p1, {"status": "FAIL", "reason": "PERF_VISTA_HITCH_ABOVE_100MS"})
         cq.merge_vista(p2, {"status": "UNVERIFIED", "reason": "PERF_VISTA_LOCK_UNCONFIRMED"})
         cq.merge_vista(p3, {"status": "PASS", "reason": "PERF_VISTA_GATES_MET"})
         self.assertEqual(("FAIL", "PERF_VISTA_HITCH_ABOVE_100MS", "PERF_MEDIAN_FPS_BELOW_30", "PASS"), (p1["status"], p1["reason"], p2["reason"], p3["status"]))
-        sent, waits = [], []
+        sent = []
+        waits = []
         sample = dict(ok=True, perf_frames=2000, perf_seconds=24.0, perf_median_fps=100.0, perf_p1_low_fps=70.0, perf_avg_fps=99.0, perf_max_frame_ms=20.0)
         req = lambda c: (sent.append(c), {"ok": True, "vista_locked": True, "vista_weather": 7, "vista_hour": 12.0} if c == "vista_lock" else sample if c == "perf_stop" else {"ok": True})[1]
         for cmd_list, cond_fn, exp in (
@@ -394,16 +401,16 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(all(p for c, p in log if c in ("spot", "combat_horse", "combat_remove", "face_end")))
         recenter = cmds.index("spot", cmds.index("face_dummy"))
         self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 6)
-        self.assertEqual([("combat-midswing", True), ("combat-midswing-2", True)], [(l, at) for l, _, at in shots if l.startswith("combat-midswing")])
-        self.assertEqual(["combat-midswing.png", "combat-midswing-2.png"], [f["path"] for f in res["frames"] if f["label"] == "midswing"])
+        self.assertEqual(([('combat-midswing', True), ('combat-midswing-2', True)], ['combat-midswing.png', 'combat-midswing-2.png']),
+            ([(l, at) for l, _, at in shots if l.startswith('combat-midswing')], [f['path'] for f in res['frames'] if f['label'] == 'midswing']))
         res_p, log_p, _ = self.combat(power=True)
         cmds_p = [c for c, _ in log_p]
         self.assertEqual(([f"combat-midswing{'' if i == 1 else f'-{i}'}.png" for i in range(1, 7)], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p[:cmds_p.index("combat_dodge")])))
         self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
         self.assertEqual({}, cq.tpose_frames(None))
         mounted_paths = ["combat-mounted.png", "combat-mounted-2.png", "combat-mounted-3.png"]
-        self.assertEqual(mounted_paths, [f["path"] for f in res["frames"] if f["label"] == "mounted"])
-        self.assertEqual(mounted_paths, cq.tpose_frames(res["frames"])["mounted"])
+        self.assertEqual((mounted_paths, mounted_paths),
+            ([f['path'] for f in res['frames'] if f['label'] == 'mounted'], cq.tpose_frames(res['frames'])['mounted']))
         self.assertTrue({"combat-mounted", "combat-mounted-2", "combat-mounted-3"} <= {l for l, p, _ in shots if not p} and mouses == [(900, 0), (900, 0)])
         res_m, _, _ = self.combat(mount=True)
         self.assertEqual(([], []), ([f for f in res_m["frames"] if f["label"] == "mounted"], self._last_world.mouses))
@@ -485,8 +492,9 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
     def test_face_detail_check_is_separate_and_report_only(self):
         seen = []
         out = cq.judge_face_detail(["a.png", "b.png"], lambda p, q, c, e, profile_dir=None: (seen.append((p, sorted(c), e)), {"status": "FAIL", "answer": {"choice": "hair"}})[1])
-        self.assertEqual(([("a.png", ["eyes", "hair", "mouth", "ok", "unclear"], "ok")], "FAIL", True, ["match", "dark", "unclear"]), (seen, out["status"], out["report_only"], list(cq.FACE_CHOICES)))
-        self.assertEqual([], wq.visual_blocking_defects({"combat_vision": {"facedetail-alvor": out, "facedetail-sigrid": out}}))
+        self.assertEqual((([('a.png', ['eyes', 'hair', 'mouth', 'ok', 'unclear'], 'ok')], 'FAIL', True, ['match', 'dark', 'unclear']), []),
+            ((seen, out['status'], out['report_only'], list(cq.FACE_CHOICES)),
+            wq.visual_blocking_defects({'combat_vision': {'facedetail-alvor': out, 'facedetail-sigrid': out}})))
         run_src = inspect.getsource(wq._run)
         self.assertLess(run_src.rindex("owned_game.close()"), run_src.rindex("_try_or(settle_vision"))  # the game is closed before the last verdicts are awaited
         self.assertNotIn("\n        settle_vision()\n", run_src)
@@ -527,9 +535,10 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             cmds = [c for c, _ in log]
             engage_idx = cmds.index("combat_engage")
             self.assertEqual("PASS", res["status"])
-            self.assertTrue(any(c == "combat_spawn" for c, _ in log[engage_idx:]))
-            self.assertTrue(all(p for c, p in log if c == "combat_spawn"))
-            self.assertFalse(any(p for c, p in log if c == "combat_engage"))
+            self.assertTrue(
+                (any((c == 'combat_spawn' for c, _ in log[engage_idx:])) and all((p for c, p in log if c == 'combat_spawn')))
+                and (not (any((p for c, p in log if c == 'combat_engage'))))
+            )
         res_once, _, _ = run(drop_unarmed_once=True)
         u_once = rows(res_once)["unarmed"]
         self.assertEqual(("PASS", "PASS", [0, 2], True), (res_once["status"], u_once["status"], u_once["attack_states"], u_once["attack_event_seen"]))
@@ -563,34 +572,32 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         s1_idx = next(i for i, e in enumerate(tail) if e[0] == "combat-shout")
         yaw_idx = next(i for i, e in enumerate(tail) if e[0] == "yaw_step")
         s2_idx = next(i for i, e in enumerate(tail) if e[0] == "combat-shout-2")
-        self.assertLess(tail[0][2], wq.QA_SPOT["x"])
-        self.assertTrue(tail[0][3] is True and clear_idx < spot_idx < cam_idx < s1_idx < yaw_idx < s2_idx)
-        self.assertTrue(tail[spot_idx][1] is True and tail[cam_idx][1] is False and all(tail[i][1] is True for i in (s1_idx, yaw_idx, s2_idx)))
-        self.assertTrue(tail[s1_idx][1:] == (True, wq.QA_SPOT["x"], False) and tail[s2_idx][1:] == (True, wq.QA_SPOT["x"], False))
+        self.assertTrue(
+            (tail[0][2] < wq.QA_SPOT['x']) and (tail[0][3] is True and clear_idx < spot_idx < cam_idx < s1_idx < yaw_idx < s2_idx)
+            and (tail[spot_idx][1] is True and tail[cam_idx][1] is False and all((tail[i][1] is True for i in (s1_idx, yaw_idx, s2_idx))))
+            and (tail[s1_idx][1:] == (True, wq.QA_SPOT['x'], False) and tail[s2_idx][1:] == (True, wq.QA_SPOT['x'], False))
+        )
         self.assertEqual(["combat-shout.png", "combat-shout-2.png"], cq.tpose_frames(res["frames"])["shout"])
         clock2, log2 = Clock(), []
         w2 = World(clock2)
         orig2 = w2.request
         w2.request = lambda cmd, **kw: (log2.append(cmd), orig2(cmd, **kw))[1]
         res2 = cq.run_combat(w2, w2, capture=lambda l: {} if l == "combat-shout" else {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock2.monotonic, sleep=clock2.sleep)
-        self.assertNotIn("shout", cq.tpose_frames(res2["frames"]))
-        self.assertNotIn("yaw_step", log2[log2.index("combat_dodge"):])
+        self.assertTrue(('shout' not in cq.tpose_frames(res2['frames'])) and ('yaw_step' not in log2[log2.index('combat_dodge'):]))
     def test_light_attack_recenters_equips_before_engage_and_steps_on_retry(self):
         res, world, _ = run(face_dummy_small_drift=True, sheathed=True)
-        self.assertEqual("PASS", rows(res)["light_attack"]["status"])
-        self.assertEqual(wq.QA_SPOT["x"] + 90.0, world.face_dummy_end_x)
+        self.assertEqual(('PASS', wq.QA_SPOT['x'] + 90.0), (rows(res)['light_attack']['status'], world.face_dummy_end_x))
         self.assertLess(abs(world.face_dummy_end_x - wq.QA_SPOT["x"]), wq.QA_SPOT_XY_TOLERANCE)
         after_face = world.events.index(("cmd", "face_end"))
         spot_i = world.events.index(("cmd", "spot"), after_face)
         eq_i = world.events.index(("cmd", "combat_weapon_1h"), after_face)
         draw_i = world.events.index(("key", "R", 80), after_face)
         eng_i = world.events.index(("cmd", "combat_engage"), after_face)
-        self.assertTrue(after_face < spot_i < eq_i < draw_i < eng_i)
-        self.assertFalse(any(k == "W" for k, _ in world.keys))
+        self.assertTrue((after_face < spot_i < eq_i < draw_i < eng_i) and (not (any((k == 'W' for k, _ in world.keys)))))
         res_once, w_once, _ = run(light_once=True)
         r_once = rows(res_once)["light_attack"]
-        self.assertEqual(("PASS", "PASS", 2), (res_once["status"], r_once["status"], len(r_once["attack_states"])))
-        self.assertEqual([("W", 100)], [k for k in w_once.keys if k[0] == "W"])
+        self.assertEqual((('PASS', 'PASS', 2), [('W', 100)]),
+            ((res_once['status'], r_once['status'], len(r_once['attack_states'])), [k for k in w_once.keys if k[0] == 'W']))
         sw1 = w_once.events.index(("button", "left", 300))
         w1 = w_once.events.index(("key", "W", 100), sw1)
         sw2 = w_once.events.index(("button", "left", 300), w1)
@@ -602,8 +609,8 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         r_fail = rows(res_fail)["light_attack"]
         self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 12),  # 4 swings, then two recentred retries of 4
                          (res_fail["status"], r_fail["status"], r_fail["reason"], len(r_fail["attack_states"])))
-        self.assertEqual([("W", 100), ("W", 140), ("W", 180)] * 3, [k for k in w_fail.keys if k[0] == "W"])
-        self.assertEqual("PASS", rows(res_fail)["power_attack"]["status"])
+        self.assertEqual(([('W', 100), ('W', 140), ('W', 180)] * 3, 'PASS'),
+            ([k for k in w_fail.keys if k[0] == 'W'], rows(res_fail)['power_attack']['status']))
         w3 = w_fail.events.index(("key", "W", 180))
         last_sw = w_fail.events.index(("button", "left", 300), w3)
         fail_spot = w_fail.events.index(("cmd", "spot"), last_sw)
@@ -647,27 +654,32 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
             self.assertEqual("combat_stuck" not in flags, "draw" in world.calls, flags)
     def test_shield_flushes_through_2h_and_roadside_horse_walks_clear(self):
         res, log, _ = M2PerfPauseMidswingTposeTests.combat(self, shield=True)
-        cmds, w = [c for c, _ in log], self._last_world
+        cmds = [c for c, _ in log]
+        w = self._last_world
         self.assertEqual(("PASS", "PASS"), (res["status"], rows(res)["light_attack"]["status"]))
-        two, one = cmds.index("combat_weapon_2h"), cmds.index("combat_weapon_1h")
+        two = cmds.index("combat_weapon_2h")
+        one = cmds.index("combat_weapon_1h")
         self.assertTrue(two < one < cmds.index("combat_engage") and log[two][1] and log[one][1])
         self.assertEqual(["combat_weapon_2h"], [c for c in cmds[:one] if c.startswith("combat_weapon_")])
         self.assertIn("WEAPON_EQUIP_UNVERIFIED", rows(run(shield=True, **{"2h": True})[0])["light_attack"]["reason"])  # unverified BothHands flush fails closed
         res, w, _ = run(roadside=True)
-        ev, row = w.events, rows(res)["mount_dismount"]
+        ev = w.events
+        row = rows(res)["mount_dismount"]
         self.assertEqual(("PASS", "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", False), (row["status"], row["reason"], w.s["horse_present"]))
         horse = ev.index(("cmd", "combat_horse"))
         self.assertTrue(ev.index(("cmd", "combat_quiet"), ev.index(("cmd", "combat_remove"))) < ev.index(("key", "R", 80), ev.index(("cmd", "combat_remove"))) < horse)
         self.assertTrue(ev.index(("cmd", "combat_mount")) < ev.index(("sit",)) < ev.index(("mouse", 900, 0)))
-        self.assertEqual([("E", 120), ("W", 750), ("E", 360)], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"])
-        self.assertEqual([(900, 0), (900, 0)], w.mouses)
+        self.assertEqual(([('E', 120), ('W', 750), ('E', 360)], [(900, 0), (900, 0)]),
+            ([k for k in w.keys[w.keys.index(('E', 120)):] if k[0] in 'EWS'], w.mouses))
         res, w, _ = run(slow_dismount=True)  # late dismount must not re-tap E and re-mount
         self.assertEqual(("PASS", [("E", 120)]), (rows(res)["mount_dismount"]["status"], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"]))
     def test_unarmed_wedged_draw_recovers_via_1h_cycle_and_fails_closed(self):
         for permanent in (False, True):
             clock = Clock()
             world = World(clock)
-            orig_req, orig_key, wedged = world.request, world.key, [False]
+            orig_req = world.request
+            orig_key = world.key
+            wedged = [False]
             def req(cmd, **kw):
                 if cmd == "combat_weapon_unarmed":
                     wedged[0] = permanent or (world.calls.count("combat_weapon_unarmed") == 0)
@@ -694,8 +706,7 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
                 clock.sleep(left.pop(0))
                 return codes.pop(0) if codes else 0
             return wq.dwm_flush_hz(dwm=mock.Mock(DwmFlush=flush), clock=clock.monotonic, **kw)
-        self.assertEqual(240.0, probe([0.001] + [1 / 240] * 5))
-        self.assertEqual(32.22, probe([0.03] + [1 / 32.22] * 5))
+        self.assertEqual((240.0, 32.22), (probe([0.001] + [1 / 240] * 5), probe([0.03] + [1 / 32.22] * 5)))
         self.assertIsNone(probe([0.001] * 6, [-2144980991]))  # composition disabled, at warmup and mid-sample
         self.assertIsNone(probe([0.001] * 6, [0, 0, -2144980991]))
         self.assertIsNone(probe([0.0] * 6))
@@ -717,9 +728,10 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
     def test_prepare_walk_perf_wakes_dwm_and_resets_capped_frames(self):
         self.assertIs(False, self.prepare(32.22, 32.22, 240.0))
         self.sender.mouse.assert_called_once_with(0, 0, steps=1)
-        self.assertEqual(([2.0, 2.0], ["perf_sample", "perf_reset"]), (self.waits, self.cmds))
-        self.assertEqual({"refresh_hz": 240, "combat_hz": [32.22], "before_hz": 32.22, "after_hz": 240.0, "waited_s": 4.0}, self.evidence["dwm_vblank_recovery"])
-        self.assertEqual({"combat_median_fps": 32.22, "combat_p1_low_fps": 31.5, "combat_max_frame_ms": 34.0, "dwm_hz": 240.0}, self.evidence["perf_reset_after_dwm_throttle"])
+        self.assertEqual((([2.0, 2.0], ['perf_sample', 'perf_reset']),
+            {'refresh_hz': 240, 'combat_hz': [32.22], 'before_hz': 32.22, 'after_hz': 240.0, 'waited_s': 4.0},
+            {'combat_median_fps': 32.22, 'combat_p1_low_fps': 31.5, 'combat_max_frame_ms': 34.0, 'dwm_hz': 240.0}),
+            ((self.waits, self.cmds), self.evidence['dwm_vblank_recovery'], self.evidence['perf_reset_after_dwm_throttle']))
         self.assertIs(False, self.prepare(240.0))  # already awake again: no nudge, the capped combat frames still go
         self.assertEqual(([], 0, ["perf_sample", "perf_reset"]), (self.waits, self.sender.mouse.call_count, self.cmds))
         self.assertIs(False, self.prepare(32.22, 240.0, mouse_error=wq.ForegroundLost("lost")))

@@ -31,16 +31,20 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         for r in rows: (mods / r["name"]).mkdir()
         self.ctx.profile_dir.mkdir(parents=True)
         modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {"B": ""})
-        col, stale = mods / "二、介面_separator", mods / "ModOps stale 001_separator"
+        col = mods / "二、介面_separator"
+        stale = mods / "ModOps stale 001_separator"
         col.mkdir(), stale.mkdir()
         (col / "owner.txt").write_text("owner", encoding="utf-8"), (stale / ".modops-separator").write_text("managed", encoding="utf-8")
         modops.write_profile(self.ctx, rows)
         path = self.ctx.profile_dir / "modlist.txt"
         first = path.read_text(encoding="utf-8")
-        lines, real = [s for s in first.splitlines() if s and not s.startswith("#")], {r["name"] for r in rows}
+        lines = [s for s in first.splitlines() if s and not s.startswith("#")]
+        real = {r["name"] for r in rows}
         self.assertEqual(["+C", "-三、貼圖：地景、建築、雜物_separator", "+A", "-B", "+D", "-二、介面（續）_separator"], lines)  # the owner's own folder keeps its name
-        self.assertTrue(all((mods / s[1:] / n).is_file() for s in lines if s[1:] not in real for n in (".modops-separator", "meta.ini")))
-        self.assertFalse(stale.exists() or (col / ".modops-separator").exists())
+        self.assertTrue(
+            (all(((mods / s[1:] / n).is_file() for s in lines if s[1:] not in real for n in ('.modops-separator', 'meta.ini'))))
+            and (not (stale.exists() or (col / '.modops-separator').exists()))
+        )
         modops.write_profile(self.ctx, rows)
         self.assertEqual((first, "owner", "Translation", CATEGORIES[1]),
                          (path.read_text(encoding="utf-8"), (col / "owner.txt").read_text(encoding="utf-8"), entry_category(self.entry("CHT - Example")), entry_category(self.entry("CHT - Example", category=CATEGORIES[1]))))
@@ -74,14 +78,17 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "light 3/2"): modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"L{i}.esl" for i in range(3)], light=True)]})
         for invalid in ({"hard_full": 255}, {"reserve_full": -1}, {"light": True}, {"soft_full": 245}, {"hard_full": 5, "reserve_full": 6}):
             with self.assertRaisesRegex(modops.ModopsError, "scale.plugin_budget"): modops.grow_plan({"entries": [], "scale": {"plugin_budget": invalid}}, {"entries": [self.candidate(requires=["Missing"])]})
-        cat_p, batch_p = self.base / "budget-catalog.json", self.base / "budget-batch.json"
+        cat_p = self.base / "budget-catalog.json"
+        batch_p = self.base / "budget-batch.json"
         cat_p.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 210, "hard_full": 250, "reserve_full": 10, "light": 1000}}}), encoding="utf-8")
         batch_p.write_text(json.dumps({"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(232 - len(modops.BASE_MASTERS))])]}), encoding="utf-8")
-        before, out3 = cat_p.read_bytes(), io.StringIO()
+        before = cat_p.read_bytes()
+        out3 = io.StringIO()
         with contextlib.redirect_stdout(out3): self.assertEqual(0, modops.main(["grow", "--add", str(batch_p), "--catalog", str(cat_p), "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--dry-run"]))
         self.assertTrue("full 232/240" in out3.getvalue() and "WARNING" in out3.getvalue() and "PROVISIONAL: P0.esp" in out3.getvalue() and (cat_p.read_bytes(), list(self.base.glob("budget-catalog.json.backup-*"))) == (before, []))
     def test_bands_cli_fixed_point_snapshot_page_and_go_restore(self):
-        base, other = self.entry("Old Texture", priority=0, category=CATEGORIES[3]), self.entry("Old Framework", priority=1, category=CATEGORIES[1])
+        base = self.entry("Old Texture", priority=0, category=CATEGORIES[3])
+        other = self.entry("Old Framework", priority=1, category=CATEGORIES[1])
         rows = [self.candidate("Texture", modid=10, fileid=11, category=CATEGORIES[3]), self.candidate("UI", modid=12, fileid=13, category=CATEGORIES[2], cht=900, cht_fileid=901),
                 self.candidate("Addon", modid=14, fileid=15, requires=["old texture"]), self.candidate("Patch", modid=16, fileid=17, category="Patches", requires=["Addon"], patch_for=["old framework", "Texture"]),
                 self.candidate("Untranslated", modid=18, fileid=19, category=CATEGORIES[4], cht=902)]
@@ -90,14 +97,17 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         for a, b in (("Old Texture", "Old Framework"), ("Texture", "Old Texture"), ("Texture", "Old Framework"), ("Addon", "Old Texture"), ("UI - Traditional Chinese", "UI"), ("Patch", "Addon"), ("Patch", "Old Framework"), ("Patch", "Texture")):
             self.assertLess(ordered.index(a), ordered.index(b))
         self.assertEqual((["Old Texture"], [("Untranslated", 902)], 6, ordered), (next(e for e in res["entries"] if e["name"] == "Addon")["dependencies"], untran, len(adds), modops.sort_mods(res["entries"])))
-        cat_p, cand_p = self.base / "catalog.json", self.base / "batch.json"
+        cat_p = self.base / "catalog.json"
+        cand_p = self.base / "batch.json"
         cat_p.write_text(json.dumps({"z_marker": "first", "entries": [self.entry("Existing")], "a_marker": "last"}, indent=1) + "\n", encoding="utf-8")
         cand_p.write_text(json.dumps({"entries": [self.candidate()]}), encoding="utf-8")
-        old, args = cat_p.read_bytes(), ["grow", "--add", str(cand_p), "--catalog", str(cat_p), "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game)]
+        old = cat_p.read_bytes()
+        args = ["grow", "--add", str(cand_p), "--catalog", str(cat_p), "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game)]
         with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(0, modops.main(args + ["--dry-run"]))
         self.assertEqual((old, []), (cat_p.read_bytes(), list(self.base.glob("catalog.json.backup-*"))))
         with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(modops.os, "replace", wraps=modops.os.replace) as rep: self.assertEqual(0, modops.main(args))
-        backups, text = list(self.base.glob("catalog.json.backup-*")), cat_p.read_text(encoding="utf-8")
+        backups = list(self.base.glob("catalog.json.backup-*"))
+        text = cat_p.read_text(encoding="utf-8")
         self.assertTrue(any(Path(c.args[1]) == cat_p for c in rep.call_args_list) and text.index('"z_marker"') < text.index('"entries"') < text.index('"a_marker"')
                         and (len(backups), backups[0].read_bytes(), len(modops.load_json(cat_p)["entries"]), text) == (1, old, 2, json.dumps(json.loads(text), indent=1, ensure_ascii=False) + "\n"))
         self.catalog([self.entry("Target", enabled=False), self.entry("Patch", kind="nexus", modid=3, fileid=4, patch_for=["Target"])])
@@ -113,7 +123,8 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "resolve_nexus", return_value={}) as res2: modops.acquire(self.ctx, sel2)
         self.assertEqual(["Survivor"], [r["name"] for r in res2.call_args.args[1]])
         row = self.entry("Existing")
-        folder, state = self.mo2 / "mods" / row["name"], self.mo2 / "modops" / "states" / (modops.hashlib.sha256(row["name"].casefold().encode()).hexdigest()[:20] + ".json")
+        folder = self.mo2 / "mods" / row["name"]
+        state = self.mo2 / "modops" / "states" / (modops.hashlib.sha256(row["name"].casefold().encode()).hexdigest()[:20] + ".json")
         folder.mkdir(), (folder / "old.txt").write_text("old", encoding="utf-8"), modops.write_json(state, {"version": "old"})
         snap = modops.snapshot(self.ctx, mods=[row["name"]])
         modops.write_json(state, {"version": "new"}), (folder / "old.txt").unlink(), modops.restore(snap)
@@ -121,7 +132,9 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         import modops_stability
         self.setUp()
         rows_g = [self.entry(f"Item {i:02}", kind="nexus", modid=100 + i, fileid=200 + i, priority=i, category=CATEGORIES[2 if i < 13 else 3]) for i in range(26)] + [self.entry("Alias", kind="nexus", modid=100, fileid=200, priority=26, category=CATEGORIES[3])]
-        matches, pending_page, observed = {}, [], []
+        matches = {}
+        pending_page = []
+        observed = []
         def create(i):
             arc = self.ctx.downloads / f"{i}.zip"
             with zipfile.ZipFile(arc, "w") as z: z.writestr("data.txt", str(i))
@@ -139,7 +152,8 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         mods = self.mo2 / "mods"
         for name in ("Example", "Late Patch"):
             (mods / name).mkdir(), (mods / name / "meta.ini").write_text("[General]\n", encoding="utf-8")
-        old_s, owner = mods / "ModOps stale 001_separator", mods / "ModOps owner 001_separator"
+        old_s = mods / "ModOps stale 001_separator"
+        owner = mods / "ModOps owner 001_separator"
         old_s.mkdir(), (old_s / ".modops-separator").write_text("managed", encoding="utf-8"), (old_s / "meta.ini").write_text("old metadata", encoding="utf-8")
         owner.mkdir(), (owner / ".modops-separator").write_text("managed", encoding="utf-8"), (owner / "notes.txt").write_text("keep", encoding="utf-8")
         self.ctx.profile_dir.mkdir()

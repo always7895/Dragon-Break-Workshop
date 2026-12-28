@@ -41,7 +41,8 @@ class WalkerSmoke(unittest.TestCase):
     def test_tes4_extended_masters_and_escape_boundaries(self):
         name = "M\u00e9tal.esm".encode("cp1252") + b"\0"
         body = sub("HEDR", struct.pack("<fII", 1.71, 7, 0x800)) + b"XXXX" + struct.pack("<HI", 4, len(name)) + b"MAST\x00\x00" + name + sub("MAST", b"Other.esm\0") + sub("MAST", b"Raw\x81.esm\0\0")
-        data, names = record("TES4", 0, [body]), ["M\u00e9tal.esm", "Other.esm", "Raw\x81.esm"]
+        data = record("TES4", 0, [body])
+        names = ["M\u00e9tal.esm", "Other.esm", "Raw\x81.esm"]
         self.path.write_bytes(data)
         meta = read_tes4(io.BytesIO(data), len(data))
         hdr = tr.plugin_header(self.path)
@@ -90,11 +91,14 @@ class WalkerSmoke(unittest.TestCase):
         forbidden = [(40, 40 + len(opaque)), (len(head) + 48, len(data))]
         class HeadersOnly(io.BytesIO):
             def read(self, size=-1):
-                start, end = self.tell(), len(data) if size < 0 else self.tell() + size
+                start = self.tell()
+                end = len(data) if size < 0 else self.tell() + size
                 if any(start < b and end > a for a, b in forbidden): raise AssertionError("record/opaque header payload was read")
                 return super().read(size)
         with mock.patch.object(Path, "open", side_effect=lambda *a, **k: HeadersOnly(data)):
-            info, conflicts, header = scan_formids(self.path), plugin_records(self.path), _read_header(self.path)
+            info = scan_formids(self.path)
+            conflicts = plugin_records(self.path)
+            header = _read_header(self.path)
         self.assertEqual(((len(head) - 24, 0), {"flags": 0, "masters": ["Base.esm"], "new_records": 1, "new_ids": [0x800], "all_records": 1, "hedr_version": None},
                           ({("candidate.esp", 0x800)}, 1, [])), (header, info, (conflicts["records"], conflicts["compressed_records_skipped"], conflicts["errors"])))
         first = record("DIAL", 0x800, []) + group(struct.pack("<I", 0x800), record("INFO", 0x801, [sub("NAM1", z("First"))], compress=True), 7)
@@ -127,7 +131,8 @@ class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
             (d / "textures").mkdir(parents=True)
             (d / "Candidate.esp").write_bytes(data)
             (d / "textures" / "shared.dds").write_bytes(name.encode())
-        light, ov = self.mo2 / "mods" / "High" / "Light.esl", self.mo2 / "overwrite"
+        light = self.mo2 / "mods" / "High" / "Light.esl"
+        ov = self.mo2 / "overwrite"
         light.write_bytes(record("TES4", 0, [], flags=0x200))
         (ov / "textures").mkdir(parents=True)
         (ov / "Candidate.esp").write_bytes(b"invalid overwrite plugin")

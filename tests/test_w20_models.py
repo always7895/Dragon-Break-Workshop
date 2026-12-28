@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest import mock
 from fixture import ModelSettings, modops, put
 import modops_models as models, modops_ready
-OK, ANSWER = {"status": "OK", "reason": "", "stderr": b""}, b'{"ok": true}'
+OK = {"status": "OK", "reason": "", "stderr": b""}
+ANSWER = b'{"ok": true}'
 class Pc(ModelSettings, unittest.TestCase):
-    """An empty PC in a folder with a space and Chinese characters; install() puts a program on it."""
     def setUp(self):
         super().setUp()
         home = self.home = self.root / "使 用者"
@@ -127,6 +127,5 @@ class Window(Pc):
         self.install("codex"), self.said.update({("codex", True): b"Logged in using ChatGPT"})
         self.assertEqual({"schema", "zh", "ready", "problems"}, set(cli("--json")[1]))
         self.assertEqual((0, "AI：優先 Codex，其餘自動（Codex）", "codex-cli"), ((got := cli("--use-backend", "codex-cli", "--json"))[0], got[1]["zh"], self.doc()["models"]["first"]))
-        self.assertEqual((0, {}), (cli("--use-backend", "auto", "--json")[0], self.doc()["models"]))
-        self.assertEqual(2, cli("--use-backend", "nobody", "--json")[0])
+        self.assertEqual(((0, {}), 2), ((cli('--use-backend', 'auto', '--json')[0], self.doc()['models']), cli('--use-backend', 'nobody', '--json')[0]))
         with mock.patch.object(models, "detect", side_effect=OSError("x")): self.assertEqual((0, "AI：無法偵測"), ((bad := cli("--json"))[0], bad[1]["zh"]))

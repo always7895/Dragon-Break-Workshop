@@ -37,7 +37,8 @@ class SuiteItself(unittest.TestCase):
     def test_no_test_can_list_change_or_delete_the_owners_files(self):
         own, out = Path(self.enterContext(tempfile.TemporaryDirectory())), next(p for p in (fixture.OWNER_HOME / "Downloads", Path("C:/ProgramData")) if fixture._outside(p, fixture.READ_FOLDERS))  # the home of a service account lies in the readable Windows folder
         put(own / "a", "x").replace(own / "b"), (own / "b").unlink(), (own / "d").mkdir(), shutil.rmtree(own / "d")
-        gone, inside = out / "x10-no-such-file.zip", own / "c"
+        gone = out / "x10-no-such-file.zip"
+        inside = own / "c"
         for name, act in {"list": lambda: os.listdir(out), "glob": lambda: list(out.glob("*")), "write": lambda: gone.write_text(""), "delete": gone.unlink, "folder": gone.mkdir, "tree": lambda: shutil.rmtree(gone),
                           "move in": lambda: os.replace(gone, inside), "move out": lambda: os.replace(put(inside), gone), "link": lambda: os.link(put(inside), gone)}.items():
             with self.subTest(name), self.assertRaises(HostProbe): act()
@@ -45,7 +46,8 @@ class SuiteItself(unittest.TestCase):
     def test_every_module_uses_the_quiet_pc_and_the_shared_child_limit(self):
         trees = {p.stem: ast.parse(p.read_text(encoding="utf-8-sig")) for p in TESTS}
         uses = {m: {a.name for n in ast.walk(t) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom)} for m, t in trees.items()}
-        reached, grown = {"fixture"}, True
+        reached = {"fixture"}
+        grown = True
         while grown: reached |= (grown := {m for m, names in uses.items() if names & reached} - reached)
         self.assertEqual([], sorted(set(trees) - reached))
         def first(tree):  # what comes first in a file: the quiet PC or the program, which copies names of the real one when it is loaded
@@ -60,14 +62,16 @@ class SuiteItself(unittest.TestCase):
         self.assertEqual([], short)
     def test_a_test_file_without_tests_is_a_mistake(self):
         empty = lambda text: not re.search(r"(?m)^[ ]+def test\w*\(", text)  # it would pass in silence: one wrong replacement cut 18 tests away
-        self.assertEqual((True, False), (empty("import os\nFOREIGN = 1\n"), empty("class A:\n    def test_a(self): pass\n")))
-        self.assertEqual([], [p.name for p in Path(__file__).parent.glob("test_*.py") if empty(p.read_text(encoding="utf-8"))])
+        self.assertEqual(((True, False), []),
+            ((empty('import os\nFOREIGN = 1\n'), empty('class A:\n    def test_a(self): pass\n')),
+            [p.name for p in Path(__file__).parent.glob('test_*.py') if empty(p.read_text(encoding='utf-8'))]))
     def test_a_second_suite_in_one_tree_says_that_it_waits(self):
         code = "import sys, pathlib, run_parallel as r; r._tree_lock(pathlib.Path(sys.argv[1])); print('IN', flush=True); sys.stdin.read()"
         start = lambda tree: self.enterContext(subprocess.Popen([sys.executable, "-B", "-c", code, tree], cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
         first = start("one")
         self.assertEqual("IN\n", first.stdout.readline())
-        second, other = start("one"), start("two")
+        second = start("one")
+        other = start("two")
         self.assertEqual(("[suite] another suite is running", "IN\n"), (second.stdout.readline()[:32], other.stdout.readline()))
         first.kill()
         self.assertEqual("IN\n", second.stdout.readline())
@@ -124,7 +128,6 @@ class RollbackAndGates(FakeMO2, unittest.TestCase):
 
 
 class RestoreKeepsEverySave(FakeMO2, unittest.TestCase):
-    """T1: a restore brings the profile back exactly and never drops a save."""
     def setUp(self):
         super().setUp()
         self.p = self.ctx.profile_dir
@@ -138,7 +141,9 @@ class RestoreKeepsEverySave(FakeMO2, unittest.TestCase):
     def test_any_history_of_saves(self):
         r = random.Random(20261223)
         for i in range(12):
-            before, saves, snap = self.files(False), self.files(True), quiet(modops.snapshot, self.ctx)
+            before = self.files(False)
+            saves = self.files(True)
+            snap = quiet(modops.snapshot, self.ctx)
             for step in range(r.randrange(1, 7)):
                 p = self.p / "saves" / r.choice(("S0.ess", "S1.ess", "deep/S2.ess", f"存檔{i}-{step}.ess"))
                 if p.is_file() and r.random() < 0.25: p.unlink()
@@ -149,7 +154,9 @@ class RestoreKeepsEverySave(FakeMO2, unittest.TestCase):
             with self.subTest(i=i): self.assertEqual((before, {**saves, **live}), (self.files(False), self.files(True)))
         self.assertEqual(["Smoke"], [p.name for p in self.p.parent.iterdir()])
     def test_a_cut_restore_is_repaired_by_go_and_by_the_next_restore(self):
-        snap, old, new = quiet(modops.snapshot, self.ctx), self.p.with_name("Smoke.modops-old"), self.p.with_name("Smoke.modops-new")
+        snap = quiet(modops.snapshot, self.ctx)
+        old = self.p.with_name("Smoke.modops-old")
+        new = self.p.with_name("Smoke.modops-new")
         for i, (staged, empty, by_go) in enumerate((s, e, g) for s in (False, True) for e, g in ((False, True), (False, False), (True, False))):
             put(self.p / f"saves/Later{i}.ess", "later")
             want = self.files(True)
@@ -167,7 +174,6 @@ class RestoreKeepsEverySave(FakeMO2, unittest.TestCase):
 
 
 class NoPassWithoutEvidence(unittest.TestCase):
-    """T2: doubts, lone stop events and two sightings of one defect."""
     def test_a_later_model_never_overrules_a_doubt(self):
         r, names, choices = random.Random(7), ("claude-cli", "agy", "omp", "codex-cli"), {"good": "right", "bad": "wrong", "odd": "strange"}
         for i in range(150):

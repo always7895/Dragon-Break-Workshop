@@ -66,10 +66,12 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
             with mock.patch("builtins.print") as out2: self.assertTrue(modops.requires_install(self.ctx, r))
             out2.assert_any_call(f"[install] {msg_name}: rule change pending archive")
             self.assertFalse((self.ctx.downloads / "modops-nexus-click.html").exists())
-        srow, sarc = self.entry("Pin Swap", kind="direct", modid=31, fileid=52), _zip(self.base / "pin-swap.zip", {"fomod/ModuleConfig.xml": _ab_xml(), "A/selected.txt": b"A", "B/selected.txt": b"B"})
+        srow = self.entry("Pin Swap", kind="direct", modid=31, fileid=52)
+        sarc = _zip(self.base / "pin-swap.zip", {"fomod/ModuleConfig.xml": _ab_xml(), "A/selected.txt": b"A", "B/selected.txt": b"B"})
         self.ctx.rules = {"fomod_choices": {"31:52": ["Pick / Variant / A"]}}
         self.assertTrue(modops.install_one(self.ctx, srow, sarc))
-        target, receipt = self.mo2 / "mods" / srow["name"], self.mo2 / "mods" / srow["name"] / ".modops-install.json"
+        target = self.mo2 / "mods" / srow["name"]
+        receipt = self.mo2 / "mods" / srow["name"] / ".modops-install.json"
         self.assertEqual((["Pick / Variant / A"], False), (modops.load_json(receipt)["install_rule_inputs"]["fomod_choices"], modops.requires_install(self.ctx, srow)))
         self.ctx.rules["fomod_choices"]["31:52"] = ["Pick / Variant / B"]
         self.assertTrue(modops.requires_install(self.ctx, srow) and modops.install_one(self.ctx, srow, sarc, replace=True) and ((target / "selected.txt").read_bytes(), modops.requires_install(self.ctx, srow)) == (b"B", False))
@@ -80,7 +82,8 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(b"B", (target / "selected.txt").read_bytes())
         modops.write_json(receipt, {k: v for k, v in modops.load_json(receipt).items() if k != "install_rule_inputs"})
         self.assertFalse(modops.requires_install(self.ctx, srow))
-        vrow, varc = self.entry("Variant Swap", kind="direct", modid=33, fileid=44), _zip(self.base / "variant-swap.zip", {"A/Example.esp": b"A", "B/Example.esp": b"B"})
+        vrow = self.entry("Variant Swap", kind="direct", modid=33, fileid=44)
+        varc = _zip(self.base / "variant-swap.zip", {"A/Example.esp": b"A", "B/Example.esp": b"B"})
         self.ctx.rules = {"variant_subdir": {"33:44": "A"}}
         modops.install_one(self.ctx, vrow, varc)
         vtgt = self.mo2 / "mods" / vrow["name"]
@@ -90,7 +93,8 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(b"A", (vtgt / "Example.esp").read_bytes())
         self.ctx.rules["variant_subdir"]["33:44"] = "B"
         self.assertTrue(modops.requires_install(self.ctx, vrow) and modops.install_one(self.ctx, vrow, varc, replace=True) and ((vtgt / "Example.esp").read_bytes(), modops.requires_install(self.ctx, vrow)) == (b"B", False))
-        erow, body = self.entry("Flag Swap", kind="direct", modid=10, fileid=11), b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
+        erow = self.entry("Flag Swap", kind="direct", modid=10, fileid=11)
+        body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
         earc = _zip(self.base / "flag-swap.zip", {"SimpleTaxes_Extended.esp": struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body})
         self.ctx.rules = {}
         modops.install_one(self.ctx, erow, earc)
@@ -141,7 +145,9 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(modops.install_one(self.ctx, trow, tarc))
         tgt = self.mo2 / "mods" / trow["name"]
         installed = tgt / "SimpleTaxes_Extended.esp"
-        copy, rec, again = installed.read_bytes(), modops.load_json(tgt / ".modops-install.json")["esl_flag_clears"][0], modops.apply_declared_esl_flag_clears(tgt, rules, trow)
+        copy = installed.read_bytes()
+        rec = modops.load_json(tgt / ".modops-install.json")["esl_flag_clears"][0]
+        again = modops.apply_declared_esl_flag_clears(tgt, rules, trow)
         with zipfile.ZipFile(tarc) as z: self.assertEqual(plug, z.read("SimpleTaxes_Extended.esp"))
         self.assertEqual((0, plug[:8], plug[12:], orig_sha, "SimpleTaxes_Extended.esp", True, hashlib.sha256(plug).hexdigest(), hashlib.sha256(copy).hexdigest(), False, rec["after_sha256"]),
                          (_plugin_header(installed)["flags"] & 0x200, copy[:8], copy[12:], modops.sha256(tarc), rec["plugin"], rec["changed"], rec["before_sha256"], rec["after_sha256"], again[0]["changed"], again[0]["after_sha256"]))
@@ -234,7 +240,9 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((st[0]["status"], cmd[3:5]) == ("RAN", ["run", "--arguments"]) and all(tok in cmd[5] for tok in ("-qac", "-autoload", "-autoexit", "-D:", "-I:", "Dirty.esp")))
         self.setUp()
         from modops_stability import parse_skse_version, skse_scan
-        ok, bad, indep = self.base / "exact.dll", self.base / "old.dll", self.base / "independent.dll"
+        ok = self.base / "exact.dll"
+        bad = self.base / "old.dll"
+        indep = self.base / "independent.dll"
         ok.write_bytes(fake_pe_skse_dll("Exact"))
         bad.write_bytes(fake_pe_skse_dll("Old", runtime=(1 << 24) | (6 << 16) | (1170 << 4)))
         indep.write_bytes(fake_pe_skse_dll("Indep", independent=True))
@@ -271,7 +279,9 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+CBPC\n")
         plugins = self.mo2 / "mods" / "CBPC" / "SKSE" / "Plugins"
         plugins.mkdir(parents=True)
-        dll, log, receipt = plugins / "cbp.dll", self.ini / "SKSE" / "skse64.log", self.mo2 / "mods" / "CBPC" / ".modops-install.json"
+        dll = plugins / "cbp.dll"
+        log = self.ini / "SKSE" / "skse64.log"
+        receipt = self.mo2 / "mods" / "CBPC" / ".modops-install.json"
         dll.write_bytes(fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4)))
         os.utime(dll, (20, 20))
         log.parent.mkdir(parents=True)
@@ -292,7 +302,8 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
 class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
     def test_tune_skse_repair_baseline_loot_disk_and_cleanup(self):
         from modops_stability import LOOT_PIN, baseline_status, disk_preflight, loot_sort, tune
-        eng, disp = self.mo2 / "mods" / "Engine" / "SKSE" / "Plugins" / "EngineFixes.toml", self.mo2 / "mods" / "Display" / "SKSE" / "Plugins" / "SSEDisplayTweaks.ini"
+        eng = self.mo2 / "mods" / "Engine" / "SKSE" / "Plugins" / "EngineFixes.toml"
+        disp = self.mo2 / "mods" / "Display" / "SKSE" / "Plugins" / "SSEDisplayTweaks.ini"
         eng.parent.mkdir(parents=True)
         disp.parent.mkdir(parents=True)
         eng.write_text("[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n[MemoryManager]\nbOverrideMemoryManager = false\n", encoding="utf-8")
@@ -376,7 +387,7 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
             res = modops_stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", clock=iter((0, 0, 1801)).__next__)
         self.assertTrue((res["status"], killed.call_args.args[0]) == ("FALLBACK", ["taskkill", "/PID", "4101", "/T", "/F"]) and "TimeoutExpired" in res["reason"])
         gp = mock.Mock(pid=4102, poll=mock.Mock(return_value=None))
-        with mock.patch.object(modops.subprocess, "Popen", return_value=gp), mock.patch.object(modops.subprocess, "run") as killed2, mock.patch.object(modops.time, "monotonic", side_effect=[0, 1201]):
+        with mock.patch.object(modops.subprocess, "Popen", return_value=gp), mock.patch.object(modops.subprocess, "run") as killed2, mock.patch.object(modops.time, "monotonic", side_effect=[0, 5401]):
             with self.assertRaisesRegex(modops.ModopsError, "timed out"): modops.run_mo2_generator(self.ctx, self.base / "PGPatcher.exe", [], "PGPatcher", done_file=self.base / "PGPatcher.esp")
             self.assertEqual(["taskkill", "/PID", "4102", "/T", "/F"], killed2.call_args.args[0])
         with mock.patch.object(modops.subprocess, "run") as killed3:
@@ -438,7 +449,8 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue((rep["mode"], rep["result"], rep["prune"]["ran"], rep["launch_attempts"]) == ("VERIFY", "FAILED", False, 0)
                             and "required CHT fonts unavailable" in rep["error"] and not (any("[launch] BOOTED" in l for l in lines) or (self.mo2 / "mods" / "ModOps - CHT Fonts").exists()))
         self.setUp()
-        mods, states = self.mo2 / "mods", self.mo2 / "modops" / "states"
+        mods = self.mo2 / "mods"
+        states = self.mo2 / "modops" / "states"
         for n in ("Keep", "Old 1.0", "SKSE Scripts"):
             put(mods / n / "f.txt", "x"), put(mods / n / ".modops-install.json", "{}")
         modops.record_provenance(modops.prov_path(self.ctx), "installed", {"name": "X", "kind": "github", "repo": "a/b", "archive": "x.7z", "sha256": modops.sha256_bytes(b"a")})
@@ -463,7 +475,8 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
                         and (self.mo2 / "downloads" / "modops-nexus-click.html").exists() and not (self.mo2 / "downloads" / "x.7z.meta").exists()
                         and left == ["saves-20261104T000000Z-aaa", "snapshot-20261106T000000Z-aaa"])
         def run_fomod(xml, folders, rules, entry, **kw):
-            src, tgt = self.base / "src", self.base / "out"
+            src = self.base / "src"
+            tgt = self.base / "out"
             (src / "fomod").mkdir(parents=True, exist_ok=True)
             tgt.mkdir(exist_ok=True)
             for folder, files in folders.items():
@@ -477,7 +490,8 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         cbbe = "<config><installSteps><installStep name='Body Types'><optionalFileGroups><group name='Female Body Type' type='SelectExactlyOne'><plugins><plugin name='CBBE'><files><folder source='A' destination=''/></files></plugin><plugin name='CBBE 3BA'><files><folder source='B' destination=''/></files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>"
         c1, f1 = run_fomod(cbbe, {"A": {"A.esp": b"a"}, "B": {"B.esp": b"b"}}, {"fomod_choices": {"1:2": ["Body Types / Female Body Type / CBBE 3BA"]}}, self.entry("W", modid=1, fileid=2))
         c2, f2 = run_fomod(cbbe, {"A": {"A.esp": b"a"}, "B": {"B.esp": b"b"}}, {"fomod_choices": {"1:101": ["Body Types / Female Body Type / CBBE 3BA"]}}, self.entry("W", modid=1, fileid=102, fomod_choice_fileid=101))
-        old, new = fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4)), fake_pe_skse_dll("CBPC")
+        old = fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4))
+        new = fake_pe_skse_dll("CBPC")
         c3, f3 = run_fomod("<config><installSteps><installStep name='Game'><optionalFileGroups><group name='Skyrim Version' type='SelectExactlyOne'><plugins><plugin name='Skyrim 1.7'><files><folder source='B' destination='SKSE/Plugins'/></files></plugin><plugin name='Skyrim 1.6.1170'><files><folder source='A' destination='SKSE/Plugins'/></files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>", {"A": {"cbp.dll": old}, "B": {"cbp.dll": new}}, {}, self.entry("CBPC", modid=1, fileid=2))
         c4, f4 = run_fomod("<config><installSteps><installStep name='Main'><optionalFileGroups><group name='Build' type='SelectExactlyOne'><plugins><plugin name='A old'><conditionFlags><flag name='rt'>old</flag></conditionFlags><typeDescriptor><type name='Optional'/></typeDescriptor></plugin><plugin name='B new'><conditionFlags><flag name='rt'>new</flag></conditionFlags><typeDescriptor><dependencyType><defaultType name='Optional'/><patterns><pattern><dependencies><gameDependency version='1.6.1130'/></dependencies><type name='Recommended'/></pattern></patterns></dependencyType></typeDescriptor></plugin></plugins></group></optionalFileGroups></installStep></installSteps><conditionalFileInstalls><patterns><pattern><dependencies><flagDependency flag='rt' value='old'/></dependencies><files><folder source='Old' destination=''/></files></pattern><pattern><dependencies><flagDependency flag='rt' value='new'/></dependencies><files><folder source='New' destination=''/></files></pattern></patterns></conditionalFileInstalls></config>", {"Old": {"old.esp": b"o"}, "New": {"new.esp": b"n"}}, {}, self.entry("UI", modid=1, fileid=2))
         c5, _ = run_fomod("<config><installSteps><installStep name='S'><optionalFileGroups><group name='Profile' type='SelectExactlyOne'><plugins><plugin name='Full'><files><folder source='F' destination=''/></files></plugin><plugin name='None'><files/></plugin></plugins></group><group name='Patch' type='SelectExactlyOne'><plugins><plugin name='Main'><files><folder source='M' destination=''/></files><typeDescriptor><type name='Recommended'/></typeDescriptor></plugin><plugin name='None of these'><files/></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>", {"F": {"f.esp": b"f"}, "M": {"m.esp": b"m"}}, {"fomod_preferences": [{"mod_glob": "W*", "group": "Profile", "option_substring": "None"}]}, self.entry("W", modid=1, fileid=2))
@@ -486,7 +500,9 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(((["Female Body Type / CBBE 3BA"], {"B.esp": b"b"}, ["Female Body Type / CBBE 3BA"], {"B.esp": b"b"}), (["Skyrim Version / Skyrim 1.7"], new), (["Build / B new"], {"new.esp": b"n"}), ["Patch / Main", "Profile / None"], {"winner.txt": b"high", "tie.txt": b"high"}, (["Build / A selected"], {"base.txt": b"A", "always.txt": b"B", "usable.txt": b"U", "required.txt": b"R"})), ((c1, f1, c2, f2), (c3, f3["SKSE/Plugins/cbp.dll"]), (c4, f4), c5, f6, (c7, f7)))
         with self.assertRaisesRegex(modops.ModopsError, "FOMOD moduleDependencies not met"): run_fomod("<config><moduleDependencies><gameDependency version='9.9.9'/></moduleDependencies><requiredInstallFiles><file source='A/file.txt' destination='file.txt'/></requiredInstallFiles></config>", {"A": {"file.txt": b"x"}}, {}, self.entry("Wrong Runtime"))
         deps = lambda st: ElementTree.fromstring(f"<dependencies><fileDependency file='Data/Example.esp' state='{st}'/></dependencies>")
-        absent, disabled, enabled = (lambda _f: False), (lambda _f: True), (lambda _f: True)
+        absent = lambda _f: False
+        disabled = lambda _f: True
+        enabled = lambda _f: True
         for args, exp in (((deps("Active"), {}, absent, absent), False), ((deps("Inactive"), {}, absent, absent), False), ((deps("Missing"), {}, absent, absent), True), ((deps("Inactive"), {}, absent, disabled), True), ((deps("Missing"), {}, absent, disabled), False), ((deps("Active"), {}, enabled, enabled), True), ((deps("Inactive"), {}, enabled, enabled), False), ((deps("Missing"), {}, enabled, enabled), False), ((deps("Inactive"), {}, absent), False), ((deps("Missing"), {}, absent), True)):
             self.assertIs(modops._fomod_deps(*args), exp)
         xml = ("<config><installSteps><installStep name='S'><optionalFileGroups><group name='Patches' type='SelectAtMostOne'><plugins>"

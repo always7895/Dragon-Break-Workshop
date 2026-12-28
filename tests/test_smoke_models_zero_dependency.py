@@ -177,14 +177,17 @@ class NemotronDecisionSmoke(ZeroDependencyBase):
             with mock.patch.object(models, "_http_json", return_value=json.loads(body)):
                 row = next(r for r in models.detect(model_catalog=[], profile_dir=self.root, port_probe=lambda p: p == models._nemotron_port())["backends"] if r["name"] == "nemotron-decision")
             self.assertEqual(want, (row["status"], row["reason"]))
-        self.assertEqual("LOCAL_CPU_SERVICE_DOWN", systemone.decide({}, self.Q, port_probe=lambda p: False, http_post=self.post(self.GOOD))["reason"])
-        self.assertEqual("AUTO_START_DISABLED", systemone.decide({}, self.Q, env={"MODOPS_NO_MODEL_CONFIG": "1"})["reason"])
+        self.assertEqual(('LOCAL_CPU_SERVICE_DOWN', 'AUTO_START_DISABLED'),
+            (systemone.decide({}, self.Q, port_probe=lambda p: False, http_post=self.post(self.GOOD))['reason'],
+            systemone.decide({}, self.Q, env={'MODOPS_NO_MODEL_CONFIG': '1'})['reason']))
         sent = []
         res = systemone.decide({"mod": "x" * 5000, **{f"f{i}": "y" * 900 for i in range(5)}, "note": "/home/" + "someone/a.txt", "n": 3}, self.Q, http_post=self.post(self.GOOD, sent))
         self.assertEqual((True, models.NEMOTRON_DECISION_MODEL, self.GOOD), (res["ok"], res["model"], res["answers"]))
         url, payload = sent[0]
-        self.assertTrue(url.endswith("/v1/systemone") and payload["model"] == "nemotron-3.5-decision" and payload["state"]["n"] == 3)
-        self.assertTrue(len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) <= 1600 and "someone" not in json.dumps(payload))
+        self.assertTrue(
+            (url.endswith('/v1/systemone') and payload['model'] == 'nemotron-3.5-decision' and (payload['state']['n'] == 3))
+            and (len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) <= 1600 and 'someone' not in json.dumps(payload))
+        )
         big = {"q": {"type": "noul", "instructions": "y" * 2000}}
         self.assertEqual("PAYLOAD_TOO_LARGE", systemone.decide({}, big, http_post=self.post({"q": {"type": "noul", "noul": 0.5}}))["reason"])
         bad = ({"q1": {**self.GOOD["q1"], "probabilities": {"k1": 0.5, "k2": 0.2}}}, {"q1": {**self.GOOD["q1"], "choice": "k9"}}, {"q1": {**self.GOOD["q1"], "confidence": 1.5}},
@@ -195,7 +198,8 @@ class NemotronDecisionSmoke(ZeroDependencyBase):
                 self.assertEqual((False, "INVALID_ANSWER", {}), (res["ok"], res["reason"], res["answers"]))
         self.assertEqual("NO_QUESTIONS", systemone.decide({}, {})["reason"])
         self.assertFalse(systemone.decide({}, self.Q, http_post=lambda *a, **k: (_ for _ in ()).throw(OSError("down")))["ok"])
-        entry, esc = {"name": "Some Mod"}, {"step": "Main", "group_name": "Textures", "group_type": "SelectExactlyOne", "candidates": [{"name": "Red"}, {"name": "Green"}, {"name": "Blue"}]}
+        entry = {"name": "Some Mod"}
+        esc = {"step": "Main", "group_name": "Textures", "group_type": "SelectExactlyOne", "candidates": [{"name": "Red"}, {"name": "Green"}, {"name": "Blue"}]}
         with mock.patch.object(systemone, "ask", side_effect=lambda topic, state, choices: {"choice": choices[1]} if state["mod"] == "Some Mod" else None) as ask:
             self.assertEqual((["Green"], ["Red"]), (systemone.decide_fomod_choice(entry, esc), systemone.decide_fomod_choice({}, esc)))  # nobody answers: the first, as every mod manager ticks it
             self.assertEqual(["None"], systemone.decide_fomod_choice({}, {**esc, "candidates": [{"name": n} for n in ("Freed Prisoner", "None")]}))
@@ -229,8 +233,9 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
         with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(ad, "_active_plugin_names", return_value=[]):
             for ans in ({"choice": "Evil.esp"}, None):
                 with mock.patch.object(systemone, "ask", return_value=ans):
-                    self.assertEqual("RealMod", ad.select_evidence_culprit(None, {"faulting_module": "real.dll+0x10"}))
-                    self.assertEqual("unknown", ad.select_evidence_culprit(None, {"faulting_module": "a.dll"}, dialog_dlls=["b.dll"]))
+                    self.assertEqual(('RealMod', 'unknown'),
+                        (ad.select_evidence_culprit(None, {'faulting_module': 'real.dll+0x10'}),
+                        ad.select_evidence_culprit(None, {'faulting_module': 'a.dll'}, dialog_dlls=['b.dll'])))
         prof = self.root / "Profile"
         prof.mkdir()
         (prof / "modops-capacity.json").write_text('{"over_capacity": true}', encoding="utf-8")

@@ -19,7 +19,8 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
         def doctor(_ctx):
             print("[install] Nexus Pin: rule change pending archive")
             return {"schema": "modops.doctor.v1"}
-        out, err = io.StringIO(), io.StringIO()
+        out = io.StringIO()
+        err = io.StringIO()
         with mock.patch.object(modops_audit, "run_doctor", side_effect=doctor), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = modops.main(["doctor", "--json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
         self.assertEqual((0, "modops.doctor.v1"), (rc, json.loads(out.getvalue())["schema"]))
@@ -32,11 +33,9 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
 
     def test_catalog_precedence(self):
         custom = str(self.base / "cat-4000.json")
-        self.assertEqual(Path(custom), self.resolve({"catalog": custom}))
-        self.assertEqual(DEFAULT, self.resolve({}))
-        self.assertEqual(DEFAULT, self.resolve({"catalog": "  "}))
-        self.assertEqual(DEFAULT, self.resolve({"catalog": 4000}))
-        self.assertEqual(Path("cli.json"), self.resolve({"catalog": custom}, "cli.json"))
+        self.assertEqual(((Path(custom), DEFAULT, DEFAULT), (DEFAULT, Path('cli.json'))),
+            ((self.resolve({'catalog': custom}), self.resolve({}), self.resolve({'catalog': '  '})),
+            (self.resolve({'catalog': 4000}), self.resolve({'catalog': custom}, 'cli.json'))))
 
     def test_cli_default_reads_settings_catalog(self):
         custom = str(self.base / "cat-4000.json")
@@ -48,8 +47,8 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
 
     def test_settings_catalog_strips_anchors_and_guards(self):
         custom = str(self.base / "cat-4000.json")
-        self.assertEqual(str(ROOT / "config" / "custom.json"), modops.settings_catalog({"catalog": " config/custom.json "}))
-        self.assertEqual(custom, modops.settings_catalog({"catalog": f"  {custom}\n"}))
+        self.assertEqual((str(ROOT / 'config' / 'custom.json'), custom),
+            (modops.settings_catalog({'catalog': ' config/custom.json '}), modops.settings_catalog({'catalog': f'  {custom}\n'})))
         for bad in (None, [], 123, "x", {"catalog": None}):
             self.assertEqual(str(DEFAULT), modops.settings_catalog(bad))
 

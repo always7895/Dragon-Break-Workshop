@@ -185,7 +185,8 @@ class BodyslideCameraAndActionGateTests(FakeMO2, unittest.TestCase):
         vd = lambda **ov: {**{n: {"status": "PASS"} for n in wq.CAMERA_JUDGED_GROUPS}, **ov}
         blk, warn = ui.camera_gate(vd(draw_sword={"status": "FAIL", "reason": "VISION_WRONG_CHOICE"}, block={"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE"}))
         self.assertEqual(([], {"draw_sword", "block"}, (["third_person"], []), (["third_person"], []), ["third_person"], ["third_person"]), (blk, {w["group"] for w in warn}, ui.camera_gate(vd(third_person={"status": "FAIL"})), ui.camera_gate(vd(third_person={"status": "UNVERIFIED"})), ui.camera_gate({})[0], ui.camera_gate(None)[0]))
-        asked, seen = [], []
+        asked = []
+        seen = []
         judge = lambda path, prompt, choices, expected, **kw: asked.append((prompt, expected)) or {"status": "PASS", "backend": "x", "answer": {"choice": expected, "confidence": .95}}
         self.assertTrue((ui.camera_verdict({"path": "a.png"}, judge=judge, gating=True)["status"], len(asked)) == ("PASS", 1) and "rendered, opaque and present" in asked[0][0] and "head to" not in asked[0][0])
         asked.clear()

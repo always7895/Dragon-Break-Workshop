@@ -7,7 +7,9 @@ from fixture import FakeBodySlide, FakeMO2, modops, put as _write
 import modops_build_pipeline as build
 XPMSSE = "XP32 Maximum Skeleton Special Extended - XPMSSE"
 RAGDOLLS = "Realistic Ragdolls and Force SE 1.92"
-PANDORA, TK_OLD, TK_NEW = "Pandora Output", "TK Dodge SE 3.18", "TK Dodge RE - Script Free v0.55-rc3"
+PANDORA = "Pandora Output"
+TK_OLD = "TK Dodge SE 3.18"
+TK_NEW = "TK Dodge RE - Script Free v0.55-rc3"
 SKELETON = "meshes/actors/character/character assets/skeleton.nif"
 FEMALE = "meshes/actors/character/character assets female/skeleton_female.nif"
 BEHAVIOUR = "meshes/actors/character/behaviors/1hm_behavior.hkx"

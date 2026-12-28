@@ -9,7 +9,8 @@ def image(grid):
             "grid_size": [16, 9], "grid": list(grid), "sample_count": 2304}
 
 def flipped(grid, count):
-    lo, hi = grid[0], grid[1]
+    lo = grid[0]
+    hi = grid[1]
     return [(hi if v == lo else lo) if i < count else v for i, v in enumerate(grid)]
 
 def walk_checks(arrival, after):

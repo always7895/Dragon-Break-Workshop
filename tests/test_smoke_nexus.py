@@ -36,7 +36,8 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
         chosen, skipped = modops.patch_entries(self.ctx, ["Mod A", "Mod B"])
         self.assertEqual((["A+B Patch"], ["Mod A", "Mod B"], []), ([p["name"] for p in chosen], chosen[0]["after"], skipped))
         self.assertIn("mods/34567?tab=files&amp;file_id=89012", click_page(chosen, self.base / "click.html").read_text(encoding="utf-8"))
-        a, b = self.entry("Mod A", priority=0), self.entry("Mod B", priority=1)
+        a = self.entry("Mod A", priority=0)
+        b = self.entry("Mod B", priority=1)
         patch = self.entry("A+B Patch", priority=2, kind="direct", archive="patch.zip", url="https://example.org/patch.zip", sha256="f" * 64)
         self.catalog([a, b])
         cat = modops.load_json(self.base / "catalog.json")
@@ -57,7 +58,9 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
 
 class NexusScaleSmoke(FakeMO2, unittest.TestCase):
     def test_batching_recheck_and_429_retry(self):
-        entries, by_digest, calls = [], {}, []
+        entries = []
+        by_digest = {}
+        calls = []
         for i in range(25):
             entries.append(self.entry(f"Pack-{i}", kind="nexus", modid=100 + i, fileid=1000 + i, archive="placeholder.bin"))
             arc = self.ctx.downloads / f"Manual-{i}.zip"
@@ -68,7 +71,8 @@ class NexusScaleSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((25, 3, 25, True), (len(resolved), len(calls), len(self.ctx.verified_nexus_md5), (self.ctx.downloads / ".modops-nexus-cache.json").is_file()))
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("should use unchanged cache")):
             self.assertEqual(set(resolved), set(modops.resolve_nexus(self.ctx, entries, wait_seconds=0)))
-        row, arc = self.entry("Manual", kind="nexus", modid=99, fileid=111), self.base / "Manual.zip"
+        row = self.entry("Manual", kind="nexus", modid=99, fileid=111)
+        arc = self.base / "Manual.zip"
         with zipfile.ZipFile(arc, "w") as z:
             z.writestr("Data/file.txt", b"valid")
         self.ctx.verified_nexus_md5 = {"Manual": modops.md5(arc)}

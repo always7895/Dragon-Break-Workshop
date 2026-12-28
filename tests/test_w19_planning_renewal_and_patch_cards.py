@@ -4,7 +4,9 @@ from unittest import mock
 from fixture import modops
 import modops_add as add, modops_compat_patches as cpp, modops_owner_click as oc, modops_size as size, modops_sources as src
 import test_e8b_go_compat_hook as e8b
-RDO, AIO, COTN = "Relationship Dialogue Overhaul.esp", "AI Overhaul.esp", "COTN - Dawnstar.esp"
+RDO = "Relationship Dialogue Overhaul.esp"
+AIO = "AI Overhaul.esp"
+COTN = "COTN - Dawnstar.esp"
 P = "AI Overhaul - "
 ROW = lambda fid, name, cat="MISCELLANEOUS": {"fileId": fid, "name": name, "version": "1.0", "category": cat, "date": 1, "sizeInBytes": 1420}
 
@@ -20,7 +22,8 @@ class Hub(unittest.TestCase):
     FILES = [ROW(316873, P + "Relationship Dialogue Overhaul Patch"), ROW(316874, P + "RDO Updated Patch"), ROW(5, P + "Embers XD + Requiem Patch"), ROW(6, P + "Embers XD Patch", "ARCHIVED")]
     PLUGINS = {316873: P + "Relationship Dialogue Overhaul Patch.esp", 316874: P + "RDO Updated Patch.esp", 5: P + "Embers XD + Requiem Patch.esp", 6: P + "Embers XD Patch.esp"}
     def run_hub(self, edition="Final", trigger=AIO, files=None, contents=None, **kw):
-        rep, own = {"candidates": [hub(trigger, 35823)]}, owners(edition)
+        rep = {"candidates": [hub(trigger, 35823)]}
+        own = owners(edition)
         cpp.resolve_hub_files(rep, [RDO, AIO, COTN, "Embers XD.esm", "Embers XD.esp"], own, files or (lambda _m: self.FILES), contents or (lambda _m, f: ["Data/" + self.PLUGINS[f]]), **kw)
         return rep
     def picked(self, *a, **kw): return [(c["status"], c["file_id"]) for c in self.run_hub(*a, **kw)["candidates"]]
@@ -38,12 +41,14 @@ class Hub(unittest.TestCase):
         names = ["COTN Dawnstar - AI Overhaul Patch.esp", "COTN Dawnstar - Embers XD Patch.esp"] + [f"COTN Dawnstar - Absent{i} Patch.esp" for i in range(185)]
         kw = {"trigger": COTN, "files": lambda _m: [ROW(811241, "Collection", "MAIN")], "contents": lambda *_: names + ["fomod/ModuleConfig.xml"]}
         rep = self.run_hub(**kw)
-        self.assertEqual(("MASTERLIST_URL_ONLY", [(811241, names[:2])]), (rep["candidates"][0]["status"], [(p["fileid"], p["patches"]) for p in rep["needs_fomod_pin"]]))
-        self.assertEqual([("PENDING_OWNER_CLICK", 811241)], self.picked(rules={"fomod_choices": {"35823:811241": {"o": 1}}}, **kw))
+        self.assertEqual((('MASTERLIST_URL_ONLY', [(811241, names[:2])]), [('PENDING_OWNER_CLICK', 811241)]),
+            ((rep['candidates'][0]['status'], [(p['fileid'], p['patches']) for p in rep['needs_fomod_pin']]),
+            self.picked(rules={'fomod_choices': {'35823:811241': {'o': 1}}}, **kw)))
         rep["counts"] = {}
         self.assertEqual(rep["needs_fomod_pin"], cpp.publish_candidates(object(), {}, rep, [])["needs_fomod_pin"])
     def test_offline_keeps_cache_and_time(self):
-        cache, off = {}, mock.Mock(side_effect=modops.ModopsError("HTTP 429"))
+        cache = {}
+        off = mock.Mock(side_effect=modops.ModopsError("HTTP 429"))
         self.run_hub(cache=cache, now=100)
         for now, calls in ((200, 0), (100 + 8 * 86400, 1)):
             item = self.run_hub(cache=cache, now=now, files=off)["candidates"][0]

@@ -27,7 +27,8 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         return tr._open_plugin(Path(path), lambda mm, size: ((hdr := tr.read_tes4(mm, size)),
             {(k.decode(), f): {"flags": fl, "body": b, "fields": dict(iter_subrecords(b))} for (pos, k, fl, f, end, _), _ in tr._record_paths(mm, size, hdr["start"]) for b in [tr._record_body(mm, pos, end, fl)]}))
     def test_dialogue_cell_and_extra_winning_master(self):
-        dial_id, info_id = 0x02000900, 0x02000901
+        dial_id = 0x02000900
+        info_id = 0x02000901
         source = plugin_bytes([group("DIAL", record("DIAL", dial_id, [sub("EDID", z("SyntheticDialogue")), sub("PNAM", struct.pack("<f", 25.0)), sub("QNAM", u32(0x02000222)), sub("DATA", b"\0\x07\x01\0"), sub("SNAM", b"HELO"), sub("TIFC", u32(1))]) +
             group(u32(dial_id), record("INFO", info_id, [sub("NAM1", z("A test greeting")), sub("RNAM", z("Example response"))]), 7))], masters=["Skyrim.esm", "Update.esm"])
         winner = plugin_bytes([group("DIAL", record("DIAL", 0x01000900, [sub("EDID", z("WinningDialogue")), sub("FULL", z("Winning topic")), sub("PNAM", struct.pack("<f", 72.0)), sub("BNAM", u32(0x02000333)), sub("QNAM", u32(0x01000222)), sub("DATA", b"\0\x07\x01\0"), sub("SNAM", b"HELO"), sub("TIFC", u32(2))]))], masters=["Skyrim.esm", "Inigo.esp"])
@@ -36,12 +37,14 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         scan, result = self.fill({"A test greeting": "測試問候"})
         info = result["files"][0]
         header, rows = self.inspect(info["path"])
-        df, inf = rows["DIAL", dial_id]["fields"], rows["INFO", info_id]["fields"]
+        df = rows["DIAL", dial_id]["fields"]
+        inf = rows["INFO", info_id]["fields"]
         self.assertEqual((1, 2, 1, {0}, [], ["Skyrim.esm", "Update.esm", "Inigo.esp", "Inigo Official Patch SE.esp"], header["masters"], {("DIAL", dial_id), ("INFO", info_id)}, z("WinningDialogue"), z("Winning topic"),
                           struct.pack("<f", 72.0), u32(0x03000333), u32(0x02000222), z("測試問候"), z("Example response"), source, winner),
                          (sum(g["text"] == "A test greeting" for g in scan.gaps), result["records"], result["strings"], result["filled"], result["skipped"]["records"], info["masters"], info["masters"], set(rows),
                           df[b"EDID"], df[b"FULL"], df[b"PNAM"], df[b"BNAM"], df[b"QNAM"], inf[b"NAM1"], inf[b"RNAM"], (self.mo2 / "mods/Original/Inigo.esp").read_bytes(), (self.mo2 / "mods/Winner/Inigo Official Patch SE.esp").read_bytes()))
-        cell_id, refr_id = 0x01000810, 0x01000811
+        cell_id = 0x01000810
+        refr_id = 0x01000811
         src_c = plugin_bytes([group("CELL", record("CELL", cell_id, [sub("FULL", z("Source chamber")), sub("DATA", b"\x01\0")]) +
             group(u32(cell_id), group(u32(cell_id), record("REFR", refr_id, [sub("FULL", z("Unused label")), sub("NAME", u32(0x200)), sub("DATA", b"\0" * 24)]), 8), 6))], masters=["Skyrim.esm"])
         win_c = plugin_bytes([group("CELL", record("CELL", cell_id, [sub("EDID", z("OccludedChamber")), sub("FULL", z("Winning chamber")), sub("DATA", b"\x03\0"), sub("XCLL", b"\x55" * 92),
@@ -53,7 +56,8 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         fc = rows_c["CELL", cell_id]["fields"]
         self.assertEqual((2, 1, ["Skyrim.esm", "Source.esp", "Occlusion.esp"], z("Winning chamber"), b"\x55" * 92, u32(0x333) + u32(0x02000123), u32(0x02000444), 0, z("未使用標示")),
                          (res_c["records"], res_c["strings"], hdr_c["masters"], fc[b"FULL"], fc[b"XCLL"], fc[b"XCLR"], fc[b"LTMP"], rows_c["CELL", cell_id]["flags"] & 0x40000, rows_c["REFR", refr_id]["fields"][b"FULL"]))
-        dial, info2 = 0x01000800, 0x01000801
+        dial = 0x01000800
+        info2 = 0x01000801
         src2 = plugin_bytes([group("DIAL", record("DIAL", dial, [sub("FULL", z("Source topic"))]) + group(u32(dial), record("INFO", info2, [sub("NAM1", z("Another test reply"))]), 7))], masters=["Skyrim.esm"])
         win2 = plugin_bytes([group("DIAL", record("DIAL", 0x02000800, [sub("EDID", z("Patch wins")), sub("BNAM", u32(0x01000444)), sub("QNAM", u32(0x02000333)), sub("PNAM", struct.pack("<f", 47.0))]))], masters=["Skyrim.esm", "Auxiliary.esm", "A.esp", "Unused.esm"])
         self.install("A", src2, "A.esp"), self.install("Aux", plugin_bytes([]), "Auxiliary.esm"), self.install("Winner", win2, "W.esp")
@@ -63,7 +67,8 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((2, 1, ["Skyrim.esm", "A.esp", "Auxiliary.esm", "W.esp"], u32(0x02000444), u32(0x01000333), struct.pack("<f", 47.0), False),
                          (res2["records"], res2["strings"], hdr2["masters"], rows2["DIAL", dial]["fields"][b"BNAM"], rows2["DIAL", dial]["fields"][b"QNAM"], rows2["DIAL", dial]["fields"][b"PNAM"], "Unused.esm" in hdr2["masters"]))
     def test_corrupted_remap_two_children_localized_and_nested(self):
-        dial_id, info_id = 0x800, 0x801
+        dial_id = 0x800
+        info_id = 0x801
         source = plugin_bytes([group("DIAL", record("DIAL", dial_id, [sub("FULL", z("Old parent"))]) + group(u32(dial_id), record("INFO", info_id, [sub("NAM1", z("Untranslated child"))]), 7))])
         winner = plugin_bytes([group("DIAL", record("DIAL", 0x800, [sub("FULL", z("Winning parent")), sub("BNAM", u32(0x222)), sub("QNAM", u32(0x223))]))], masters=["A.esp"])
         self.install("A", source, "A.esp"), self.install("W", winner, "W.esp")
@@ -111,11 +116,14 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((r_nest["records"], r_nest["strings"], r_nest["filled"], h_n["masters"], set(rw_n), rw_n["WRLD", 0x800]["flags"] & 0x40000, rw_n["WRLD", 0x800]["fields"][b"FULL"], rw_n["CELL", 0x801]["fields"][b"FULL"], rw_n["REFR", 0x802]["fields"][b"FULL"])
                         == (3, 1, {0}, ["A.esp", "WorldPatch.esp", "CellPatch.esp"], {("WRLD", 0x800), ("CELL", 0x801), ("REFR", 0x802)}, 0, z("New world"), z("New cell"), z("巢狀燈籠")) and not any(r["reason"].startswith("required parent loses") for r in r_nest["skipped"]["records"]))
     def test_second_build_signed_bridge_wrld_rnam_and_master_cap(self):
-        dial, info, weapon = 0x02000900, 0x02000901, 0x02000902
+        dial = 0x02000900
+        info = 0x02000901
+        weapon = 0x02000902
         source = plugin_bytes([group("WEAP", record("WEAP", weapon, [sub("FULL", z("Steel Sword"))])), group("DIAL", record("DIAL", dial, [sub("FULL", z("Original topic"))]) + group(u32(dial), record("INFO", info, [sub("NAM1", z("Welcome, traveller"))]), 7))], masters=["Skyrim.esm", "Update.esm"])
         for winning_patch in (True, False):
             self.setUp(), self.install("Original", source, "Inigo.esp")
-            enabled, plugins = ["Original"], ["Inigo.esp"]
+            enabled = ["Original"]
+            plugins = ["Inigo.esp"]
             if winning_patch:
                 self.install("Patch", plugin_bytes([group("DIAL", record("DIAL", 0x01000900, [sub("FULL", z("Winning topic")), sub("BNAM", u32(0x02000333)), sub("QNAM", u32(0x01000222))]))], masters=["Skyrim.esm", "Inigo.esp"]), "Inigo Official Patch SE.esp")
                 enabled.append("Patch"), plugins.append("Inigo Official Patch SE.esp")

@@ -52,7 +52,8 @@ def module_consts(tree):
     out = {}
     for node in tree.body:
         if not isinstance(node, ast.Assign): continue
-        t, val = node.targets[0], node.value
+        t = node.targets[0]
+        val = node.value
         pairs = zip(t.elts, val.elts) if isinstance(t, ast.Tuple) and isinstance(val, ast.Tuple) else ((t, val),)
         out.update({a.id: b.value for a, b in pairs if isinstance(a, ast.Name) and _is_str(b)})
     return out
@@ -79,19 +80,24 @@ def net_imports(rel, tree):
         names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
             [f"{node.module}.{a.name}" for a in node.names] + [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
         )
-        hit, status = sorted(set(names) & set(NET_MODULES)), "NET_IMPORT_OUTSIDE_GATEWAY"
+        hit = sorted(set(names) & set(NET_MODULES))
+        status = "NET_IMPORT_OUTSIDE_GATEWAY"
         if _is_str(node): hit, status = (["shell"] if SHELL_RE.search(node.value) else []), "NET_SHELL_OUTSIDE_GATEWAY"
         rows.extend({"file": rel, "line": node.lineno, "module": m, "status": status} for m in hit)
     return rows
 def scan_source(rel, text, closure):
-    tree, gateway = ast.parse(text, filename=rel), Path(rel).stem in (GATEWAY, GATEWAY + "_slice")
-    consts, parents, nodes = module_consts(tree), {}, list(ast.walk(tree))
+    tree = ast.parse(text, filename=rel)
+    gateway = Path(rel).stem in (GATEWAY, GATEWAY + "_slice")
+    consts = module_consts(tree)
+    parents = {}
+    nodes = list(ast.walk(tree))
     mods = {(a.asname or a.name).split(".")[0] for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     for node in nodes:
         for child in ast.iter_child_nodes(node): parents[child] = node
     req_names = {t.id for n in nodes if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
                  and call_name(n.value) == "Request" for t in n.targets if isinstance(t, ast.Name)}
-    sites, literals = [], []
+    sites = []
+    literals = []
     for node in nodes:
         if _is_str(node):
             for url in URL_RE.findall(node.value):
@@ -132,7 +138,8 @@ def remediate(row, closure):
 def verify(tools_dir, config_dir, closure=None):
     tools_dir, config_dir = Path(tools_dir), Path(config_dir)
     closure = closure or load_closure(config_dir / "network-closure.json")
-    pys, jss = sorted(tools_dir.rglob("*.py")), sorted(config_dir.rglob("*.json"))
+    pys = sorted(tools_dir.rglob("*.py"))
+    jss = sorted(config_dir.rglob("*.json"))
     if not pys or not jss: raise FileNotFoundError(f"nothing to scan in {tools_dir} / {config_dir}")
     sites, literals, pins, imports = [], [], [], []
     for py in pys:
@@ -144,7 +151,8 @@ def verify(tools_dir, config_dir, closure=None):
         if js != config_dir / "network-closure.json":
             pins.extend(audit_pins(js.relative_to(config_dir.parent).as_posix(), read_json(js)))
     counts = Counter(r["status"] for r in sites + literals + pins + imports)
-    open_lits, open_pins = [r for r in literals if r["status"] in OPEN], [r for r in pins if r["status"] != "VALID"]
+    open_lits = [r for r in literals if r["status"] in OPEN]
+    open_pins = [r for r in pins if r["status"] != "VALID"]
     open_rows = [r for r in sites + imports if r["status"] in OPEN] + open_lits + open_pins
     return {
         "schema": CLOSURE_SCHEMA, "verdict": "OPEN" if OPEN & set(counts) else "CLOSED",
@@ -160,7 +168,8 @@ def _past(val):
         t = val if isinstance(val, (int, float)) else dt.datetime.fromisoformat(val or "").timestamp()
         return t if 0 < t <= time.time() else None
 def _last_clean_run(ctx):
-    prof, out = Path(ctx.profile_dir), []
+    prof = Path(ctx.profile_dir)
+    out = []
     for name, key, ok in (("verify", "result", CLEAN_RESULTS), ("done", "status", ("DONE",))):
         doc = _read_json(f := prof / f"modops-{name}.json") or {}
         if t := _past(doc.get("last_clean_verify")): out.append(t)
@@ -188,14 +197,14 @@ def _latest_crash(ctx):
     if dx.get("status") == "DIAGNOSED" and not dx.get("stale") and _dll_removed(ctx, dx, log): dx["status"] = "RESOLVED_BY_CHANGE"
     return dx
 def choices(ctx):
-    """The language and list size the owner chose, and this PC."""
     import modops_hardware as hw, modops_size, modops_stability as st
-    pc, ram = st._try(st._tune_hardware, {}), st._try(lambda: round(hw.memory_status().total_phys / hw.GIB))
+    pc = st._try(st._tune_hardware, {})
+    ram = st._try(lambda: round(hw.memory_status().total_phys / hw.GIB))
     size = st._try(lambda: modops_size.selected_size(ctx, read_json(ctx.catalogue)))
     return {"language": getattr(ctx, "lang", None), "size": size, **{"hardware " + k: pc.get(k) for k in _HW_KEYS}, "hardware ram": ram}
 def arrived(ctx, since):
-    """(new finished archives of wanted files, mods whose download is missing, still downloading)."""
-    size, mods = (_read_json(Path(ctx.profile_dir) / "modops-size.json") or {}).get("size"), Path(ctx.mo2) / "mods"
+    size = (_read_json(Path(ctx.profile_dir) / "modops-size.json") or {}).get("size")
+    mods = Path(ctx.mo2) / "mods"
     rows = [e for e in read_json(ctx.catalogue)["entries"]
             if e.get("kind") == "nexus" and e.get("enabled", True) and not (isinstance(size, int) and isinstance(e.get("tier"), int) and e["tier"] > size)]
     waiting = (_read_json(Path(ctx.profile_dir) / "modops-saves.json") or {}).get("waiting") or {}
@@ -208,20 +217,22 @@ def arrived(ctx, since):
         )): new.append(path)
     return sorted(p.name for p in new), missing, growing or any(p.stat().st_mtime > now - 60 for p in new)
 def files_changed(ctx):
-    """The first file that differs from the tested install."""
     import modops_fastpath as fastpath
-    memo_path, seal = Path(ctx.profile_dir) / "modops-ready-files.json", Path(ctx.profile_dir) / fastpath.RECEIPT
+    memo_path = Path(ctx.profile_dir) / "modops-ready-files.json"
+    seal = Path(ctx.profile_dir) / fastpath.RECEIPT
     rows = [seal.stat().st_mtime_ns if seal.is_file() else 0]
     for mod in enabled_mods(ctx.profile_dir):
         with os.scandir(Path(ctx.mo2) / "mods" / mod) as found:
             rows.append([mod, sorted([e.name, e.is_file() and (e.stat().st_size, e.stat().st_mtime_ns)] for e in found if e.name != "meta.ini")])
-    top, memo = sha256_bytes(json.dumps(rows).encode()), _read_json(memo_path) or {}
+    top = sha256_bytes(json.dumps(rows).encode())
+    memo = _read_json(memo_path) or {}
     if memo.get("top") != top or not 0 <= time.time() - memo["at"] < 86400:
         memo = {"top": top, "at": time.time(), "why": fastpath.untested(ctx).rpartition("first: ")[2]}
         modops.write_json(memo_path, memo)
     return memo["why"]
 def receipt_state_hash(mo2_root, profile):
-    prof, ini = Path(mo2_root) / "profiles" / profile, Path(mo2_root) / "ModOrganizer.ini"
+    prof = Path(mo2_root) / "profiles" / profile
+    ini = Path(mo2_root) / "ModOrganizer.ini"
     try:
         (prof / "plugins.txt").stat()
         (prof / "modlist.txt").stat()
@@ -231,9 +242,10 @@ def receipt_state_hash(mo2_root, profile):
         return sha256_bytes(json.dumps([plugs, enabled_mods(prof)]).encode())
     except (OSError, ValueError): return ""
 def run_doctor(ctx):
-    """The final gate, the last done report, and the static checks of the installed set."""
     import modops_ready
-    qa, play, done = _safe(lambda: holistic_qa(ctx)), modops_ready.gate(ctx), _read_json(Path(ctx.profile_dir) / "modops-done.json") or {}
+    qa = _safe(lambda: holistic_qa(ctx))
+    play = modops_ready.gate(ctx)
+    done = _read_json(Path(ctx.profile_dir) / "modops-done.json") or {}
     seen = {w for d in (qa.get("dimensions") or {}).values() for w in d.get("warnings") or ()}
     blockers = play["blockers"] + [c for c in HOLISTIC_BLOCKERS if c in seen]
     return {
@@ -272,7 +284,8 @@ def quest_script_audit(ctx):
     return {"status": st, "quests_checked": len(win), "scripts_checked": len(scripts), "deleted_quests": deleted,
             "missing_pex": missing, "known_missing": known, "corrupt_pex": corrupt, "older_scripts": older}
 def vfs_pbr_clobbers(ctx, order=None):
-    seen, mods_dir = {}, Path(ctx.mo2) / "mods"
+    seen = {}
+    mods_dir = Path(ctx.mo2) / "mods"
     for m in (m for m in order or modops.ordered_mods(ctx.profile_dir) if not _rx(r"output|^modops - ", m)):
         pbr = (root := mods_dir / m).is_dir() and (
             _rx(r"\b(?:true\s*pbr|pbr(?:ed)?)\b", m) or any(q.name.casefold() == "pbrnifpatcher" and q.is_dir() for q in root.iterdir())
@@ -294,7 +307,8 @@ def holistic_qa(ctx):
     pick_on = lambda pairs: [k for k, on in pairs if on]
     opt = lambda k, val: {k: val} if val else {}
     dr, c1, tex, vg = (rj(n) for n in ("deleted-records", "c1", "textures", "vfs-guard"))
-    ds, udr = dr.get("status"), (dr.get("udr") or {}).get("by_plugin")
+    ds = dr.get("status")
+    udr = (dr.get("udr") or {}).get("by_plugin")
     vanilla = ds == "WARN" and udr is not None and v._folded(udr) <= v._folded([*v._implicit(ctx), "ccBGSSSE001-Fish.esm"])
     gfx, trp, pandora, ui = [], mod(r"\btheo.?s render pipeline\b"), mod(r"^pandora output$"), hit(*_UI_CODES)
     if trp:
@@ -307,7 +321,8 @@ def holistic_qa(ctx):
     act_list = _safe(lambda: modops.active_plugins_list(prof), ())
     cs = _read_json(w[1]) if (w := win("skse/plugins/communityshaders/settingsuser.json")) else None
     if isinstance(cs, dict) and re.match(r"[2-9]|\d\d", str(cs.get("Version"))):
-        hdr, en = (rj("hardware-report").get("display") or {}).get("hdr_active"), (cs.get("HDR Display") or {}).get("enableHDR") is True
+        hdr = (rj("hardware-report").get("display") or {}).get("hdr_active")
+        en = (cs.get("HDR Display") or {}).get("enableHDR") is True
         act_txt = "\n" + "\n".join(act_list).casefold() + "\n"
         wx = any(_rx(r"^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\.esp)", p) for p in act_list)
         gfx += pick_on((
@@ -324,7 +339,8 @@ def holistic_qa(ctx):
     adv = _safe(lambda: [f for f in wq["advisor"]["summary"]["warnings"] if f in _CHAR_V], [])
     gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str)), *adv]))
     pbr = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []})
-    hair, ca = hit("ORPHAN_HAIR_PATCH"), "meshes/actors/character/character assets/"
+    hair = hit("ORPHAN_HAIR_PATCH")
+    ca = "meshes/actors/character/character assets/"
     roots = _vfs_roots(ctx)
     bsa_sk = lambda rel: any(rel in v.bsa_paths(q) for _, r in roots for q in r.glob("*.bsa"))
     skel = {n: any(win(r) is not None or bsa_sk(r) for r in (f"{ca}{n}.nif", *((ca[:-1] + " female/skeleton_female.nif",) if n == "skeleton_female" else ())))
@@ -401,6 +417,7 @@ def _findings(qa, live):
     return out + [f"{r['id']} {r['problem']}" for r in live] if isinstance(live, list) else [f"static checks: {live.get('error')}"]
 def doctor_lines(rep):
     from modops_ready import gate_lines
-    play, found = rep["ready_to_play"], _findings(rep["holistic_qa"], rep["live_counterexamples"])
+    play = rep["ready_to_play"]
+    found = _findings(rep["holistic_qa"], rep["live_counterexamples"])
     head = "YES" if play["ready"] else f"NO {play['blockers']}"
     return [f"[doctor] {line}" for line in (f"ready to play: {head}", *gate_lines(play), *(rep["done"]["summary_zh"] or "").splitlines(), *found)]

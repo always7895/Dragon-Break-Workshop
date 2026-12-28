@@ -18,18 +18,16 @@ class StartupQuietGateTests(unittest.TestCase):
     def test_startup_quiet_gate_outcomes(self):
         out = self.run_gate(stamp=lambda t: 1 if t < 15 else 2)
         self.assertEqual("PASS", out["status"])
-        self.assertGreaterEqual(out["elapsed_s"], 25)
-        self.assertGreaterEqual(out["samples"][-1]["quiet_s"], 10)
-        self.assertGreaterEqual(out["samples"][-1]["consecutive_fast"], 4)
-        self.assertGreaterEqual(self.guards, 4)
+        self.assertTrue(
+            (out['elapsed_s'] >= 25) and (out['samples'][-1]['quiet_s'] >= 10) and (out['samples'][-1]['consecutive_fast'] >= 4) and (self.guards >= 4)
+        )
         self.assertEqual(("UNVERIFIED", "STARTUP_QUIET_DEADLINE"), (lambda o: (o["status"], o["reason"]))( self.run_gate(stamp=lambda t: int(t // 2), max_wait_s=16, min_settle_s=5, quiet_s=8)))
         out = self.run_gate(stamp=1, latency=1.3, max_wait_s=12, min_settle_s=3, quiet_s=3)
         self.assertEqual("UNVERIFIED", out["status"])
         self.assertFalse(any(s["native_fast_ready"] for s in out["samples"]))
         self.setUp()
-        self.assertEqual("GAME_HEALTH_FAILED", self.run_gate(stamp=1, health=True)["reason"])
-        self.assertEqual(0, self.probes)
-        self.assertEqual("PAPYRUS_LOG_UNAVAILABLE", self.run_gate(stamp=None)["reason"])
+        self.assertEqual((('GAME_HEALTH_FAILED', 0), 'PAPYRUS_LOG_UNAVAILABLE'),
+            ((self.run_gate(stamp=1, health=True)['reason'], self.probes), self.run_gate(stamp=None)['reason']))
         class ForegroundLost(Exception):
             pass
         out = await_action_startup_quiet( read_log_stamp=lambda: 1, probe_state=lambda: {}, valid_state=bool, guard=lambda: (_ for _ in ()).throw(ForegroundLost()), health_check=lambda: False, clock=lambda: self.clock.t, sleep=self.clock.sleep)

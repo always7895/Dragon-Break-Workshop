@@ -15,7 +15,9 @@ class Unknown:
 UNKNOWN = Unknown()
 class MasterlistError(ValueError): pass
 def _scan(text, flow=False):
-    quote, depth, i = None, 0, 0
+    quote = None
+    depth = 0
+    i = 0
     while i < len(text):
         c = text[i]
         if quote == "'":
@@ -33,12 +35,14 @@ def _scan(text, flow=False):
 def _flow_complete(text): return _scan(text, flow=True)
 def _plain(text):
     t = text.strip()
-    if t in ("~", "null", "Null", "NULL", ""): return None
-    if t in ("true", "True"): return True
-    if t in ("false", "False"): return False
+    if t in _QT12: return None
+    if t in _QT11: return True
+    if t in _QT10: return False
     return int(t) if re.fullmatch(r"-?\d+", t) else t
 def _quoted(text, pos):
-    quote, out, i = text[pos], [], pos + 1
+    quote = text[pos]
+    out = []
+    i = pos + 1
     while i < len(text):
         c = text[i]
         if quote == "'":
@@ -68,9 +72,11 @@ class _Flow:
     def value(self):
         self._ws()
         if self.i >= len(self.s): raise MasterlistError("empty flow value")
-        if (c := self.s[self.i]) in ("[", "{"):
+        if (c := self.s[self.i]) in _QT8:
             self.i += 1
-            end_ch, items, out = ("]" if c == "[" else "}"), [], {}
+            end_ch = "]" if c == "[" else "}"
+            items = []
+            out = {}
             while not self._next(end_ch):
                 if c == "[": items.append(self.value())
                 else:
@@ -81,18 +87,18 @@ class _Flow:
         return self.anchors[self.scalar(stop=",]}")[1:]] if c == "*" else self.scalar(stop=",]}")
     def scalar(self, stop):
         self._ws()
-        if self.s[self.i:self.i + 1] in ("'", '"'):
+        if self.s[self.i:self.i + 1] in _QT7:
             val, self.i = _quoted(self.s, self.i)
             return val
         start = self.i
         while self.i < len(self.s) and self.s[self.i] not in stop:
             self.i += 1
-            if self.s[self.i - 1] == ":" and ":" in stop and self.s[self.i:self.i + 1] not in (" ", ""): continue
+            if self.s[self.i - 1] == ":" and ":" in stop and self.s[self.i:self.i + 1] not in _QT9: continue
         raw = self.s[start:self.i].strip()
         return raw if raw.startswith("*") else _plain(raw)
 def _find_key(text):
     if not text: return None
-    if text[0] in ("'", '"'):
+    if text[0] in _QT7:
         try: key, pos = _quoted(text, 0)
         except MasterlistError: return None
         rest = text[pos:].lstrip()
@@ -101,7 +107,8 @@ def _find_key(text):
     m = re.match(r"([^:]+?)\s*:(?:\s+(.*))?$", text)
     return (m.group(1).strip(), (m.group(2) or "").strip()) if m and not text.startswith("- ") else None
 def parse_yaml(text):
-    lines, buf = [], None
+    lines = []
+    buf = None
     for raw in text.lstrip("\ufeff").splitlines():
         if buf is not None: buf[1] += " " + raw.strip()
         else:
@@ -123,7 +130,7 @@ def _is_open_flow(body):
     t = body
     while t.startswith("- "): t = t[2:].lstrip()
     val = re.sub(r"^&\S+\s*", "", found[1] if (found := _find_key(t)) is not None else t)
-    return val[:1] in ("[", "{") and not _flow_complete(val)
+    return val[:1] in _QT8 and not _flow_complete(val)
 def _block(lines, pos, indent, anchors):
     if pos >= len(lines): return None, pos
     ind, body = lines[pos]
@@ -134,20 +141,22 @@ def _inline(rest, anchors):
     anchor = None
     if (m := re.match(r"&(\S+)\s*(.*)$", rest)): anchor, rest = m.group(1), m.group(2)
     if rest.startswith("*"): val = anchors[rest[1:].strip()]
-    elif rest[:1] in ("[", "{"): val = _Flow(rest, anchors).value()
-    elif rest[:1] in ("'", '"'):
+    elif rest[:1] in _QT8: val = _Flow(rest, anchors).value()
+    elif rest[:1] in _QT7:
         val, end = _quoted(rest, 0)
         if rest[end:].strip(): raise MasterlistError(f"trailing text after quoted scalar: {rest[:60]!r}")
-    elif rest[:1] in ("|", ">"): raise MasterlistError("block scalars are not supported")
+    elif rest[:1] in _QT6: raise MasterlistError("block scalars are not supported")
     else: val = _plain(rest)
     if anchor is not None: anchors[anchor] = val
     return val
 def _sequence(lines, pos, indent, anchors):
     items = []
     while pos < len(lines) and lines[pos][0] == indent and (lines[pos][1].startswith("- ") or lines[pos][1] == "-"):
-        body, rest = lines[pos][1], lines[pos][1][1:].lstrip(" ")
+        body = lines[pos][1]
+        rest = lines[pos][1][1:].lstrip(" ")
         if not rest or re.match(r"&(\S+)$", rest):
-            anchor, nxt = (rest[1:] if rest else None), pos + 1
+            anchor = rest[1:] if rest else None
+            nxt = pos + 1
             val, pos = _block(lines, nxt, lines[nxt][0], anchors) if nxt < len(lines) and lines[nxt][0] > indent else (None, nxt)
             if anchor is not None: anchors[anchor] = val
         elif _find_key(rest) is not None:
@@ -157,7 +166,8 @@ def _sequence(lines, pos, indent, anchors):
         items.append(val)
     return items, pos
 def _mapping(lines, pos, indent, anchors):
-    out, merges = {}, []
+    out = {}
+    merges = []
     while pos < len(lines) and lines[pos][0] == indent and (found := _find_key(lines[pos][1])) is not None:
         key, rest = found
         pos, anchor = pos + 1, None
@@ -184,7 +194,8 @@ def format_message(content, subs):
     text, parts = _text(content), [str(s) for s in _list(subs)]
     return re.sub(r"\{(\d+)\}", lambda m: parts[int(m.group(1))] if int(m.group(1)) < len(parts) else m.group(0), text)
 def message_urls(text):
-    seen, rows = set(), []
+    seen = set()
+    rows = []
     for _lbl, url in _LINK.findall(text):
         seen.add(url)
         rows.append(url)
@@ -240,7 +251,8 @@ def _tokens(text):
     out, pos, text = [], 0, text.strip()
     while pos < len(text):
         if not (m := _TOKEN.match(text, pos)) or m.end() == pos: raise ValueError(f"cannot tokenize at {text[pos:pos + 20]!r}")
-        pos, kind = m.end(), m.lastgroup
+        pos = m.end()
+        kind = m.lastgroup
         out.append((kind, m.group(kind)[1:-1] if kind == "str" else m.group(kind)))
     return out
 def _kleene_and(a, b): return False if (a is False or b is False) else (UNKNOWN if (a is UNKNOWN or b is UNKNOWN) else True)
@@ -248,10 +260,13 @@ def _kleene_or(a, b): return True if (a is True or b is True) else (UNKNOWN if (
 def _kleene_not(a): return UNKNOWN if a is UNKNOWN else (not a)
 def compare_versions(left, right):
     parts = lambda v: [int(p) if p.isdigit() else p.casefold() for p in re.findall(r"\d+|[A-Za-z]+", str(v))]
-    a, b = parts(left), parts(right)
+    a = parts(left)
+    b = parts(right)
     for i in range(max(len(a), len(b))):
-        x, y = (a[i] if i < len(a) else 0), (b[i] if i < len(b) else 0)
-        kx, ky = ((1, x) if isinstance(x, int) else (0, x)), ((1, y) if isinstance(y, int) else (0, y))
+        x = a[i] if i < len(a) else 0
+        y = b[i] if i < len(b) else 0
+        kx = (1, x) if isinstance(x, int) else (0, x)
+        ky = (1, y) if isinstance(y, int) else (0, y)
         if kx != ky: return -1 if kx < ky else 1
     return 0
 _OPS = {"==": lambda c: c == 0, "!=": lambda c: c != 0, "<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0}
@@ -268,13 +283,15 @@ class ConditionContext:
         norm = str(path)
         last = norm.rsplit("/", 1)[-1]
         if is_regex_name(last) and self.list_dir is not None:
-            names, rx = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else ""), self.regex(last)
+            names = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else "")
+            rx = self.regex(last)
             return UNKNOWN if names is None or rx is None else any(rx.fullmatch(n) for n in names)
         return UNKNOWN if self.files is None or (res := self.files(norm)) is None else bool(res)
     def count_files(self, path):
         if self.list_dir is None: return UNKNOWN
         norm = str(path)
-        names, rx = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else ""), self.regex(norm.rsplit("/", 1)[-1])
+        names = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else "")
+        rx = self.regex(norm.rsplit("/", 1)[-1])
         return UNKNOWN if names is None or rx is None else sum(1 for n in names if rx.fullmatch(n))
 class _Parser:
     def __init__(self, tokens, ctx): self.t, self.i, self.ctx = tokens, 0, ctx
@@ -293,7 +310,7 @@ class _Parser:
     def expr(self): return self._bin(self.and_expr, "or", _kleene_or)
     def and_expr(self): return self._bin(self.not_expr, "and", _kleene_and)
     def not_expr(self):
-        if self.peek() == ("word", "not"):
+        if self.peek() == _QT5:
             self.i += 1
             return _kleene_not(self.not_expr())
         if self.peek()[0] != "lp": return self.func()
@@ -307,7 +324,7 @@ class _Parser:
         args = []
         while self.peek()[0] != "rp":
             kind, val = self.take()
-            if kind not in ("str", "op", "num", "word"): raise ValueError(f"unexpected argument {val!r}")
+            if kind not in _QT4: raise ValueError(f"unexpected argument {val!r}")
             args.append((kind, val))
             if self.peek()[0] == "comma": self.i += 1
         self.take("rp")
@@ -317,8 +334,8 @@ class _Parser:
         has = lambda p: True if p.casefold() in ctx.active else ctx.exists(p)
         if name == "active" and len(args) == 1 and strs:
             return (UNKNOWN if (rx := ctx.regex(strs[0])) is None else any(rx.fullmatch(n) for n in ctx.active)) if is_regex_name(strs[0]) else (strs[0].casefold() in ctx.active)
-        if name in ("many_active", "many_plugins") and strs: return UNKNOWN if (rx := ctx.regex(strs[0])) is None else sum(1 for n in ctx.active if rx.fullmatch(n)) > 1
-        if name in ("file", "readable") and len(args) == 1 and strs: return has(strs[0])
+        if name in _QT3 and strs: return UNKNOWN if (rx := ctx.regex(strs[0])) is None else sum(1 for n in ctx.active if rx.fullmatch(n)) > 1
+        if name in _QT2 and len(args) == 1 and strs: return has(strs[0])
         if name == "many" and strs: return UNKNOWN if (c := ctx.count_files(strs[0])) is UNKNOWN else c > 1
         if name == "is_master" and strs: return UNKNOWN if ctx.is_master is None or (ans := ctx.is_master(strs[0])) is None else bool(ans)
         if name == "checksum" and len(args) == 2 and args[0][0] == "str":
@@ -326,9 +343,10 @@ class _Parser:
             if (crc := ctx.checksums(strs[0])) is None: return UNKNOWN
             try: return crc == int(args[1][1], 16)
             except ValueError: return UNKNOWN
-        if name in ("version", "product_version") and len(args) == 3 and [a[0] for a in args] == ["str", "op", "str"]:
-            op, src = args[1][1], (ctx.versions if name == "version" else ctx.product_versions)
-            if (ex := has(strs[0])) is False: return op in ("!=", "<", "<=")
+        if name in _QT1 and len(args) == 3 and [a[0] for a in args] == ["str", "op", "str"]:
+            op = args[1][1]
+            src = ctx.versions if name == "version" else ctx.product_versions
+            if (ex := has(strs[0])) is False: return op in _QT0
             if src is None or ex is UNKNOWN or (have := src(strs[0])) is None: return UNKNOWN
             return _OPS[op](compare_versions(have, args[2][1]))
         return UNKNOWN
@@ -400,7 +418,8 @@ FORMID_LAYOUT = {(t, s): {k: tuple(v) if k.endswith("fids") else v for k, v in r
 PHASE1_TAGS = {k: tuple(v) for k, v in _TAG_DATA["phase1_tags"].items()}
 TAG_ALIASES = _TAG_DATA["tag_aliases"]
 def tags_covering(record_type, subrecord, tag_names):
-    rt, sub = (record_type.decode() if isinstance(record_type, bytes) else str(record_type)), (subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord))
+    rt = record_type.decode() if isinstance(record_type, bytes) else str(record_type)
+    sub = subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord)
     return [name for name in (t for n in tag_names for t in TAG_ALIASES.get(n, [n])) if any((ts is None or rt in ts) and (ss is None or sub in ss) for ts, ss in TAG_COVERAGE.get(name, ()))]
 def file_crc32(path):
     crc = 0

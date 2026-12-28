@@ -21,14 +21,15 @@ def cell_matches(spec, obs):
     return (obs["exterior"] is True and obs.get("worldspace_form_id") == spec["worldspace_form_id"] and (not spec.get("exact") or obs["cell_form_id"] == spec["form_id"]))
 def _cell_view(obs):
     if not isinstance(obs, dict) or obs.get("loaded") is not True: return {"loaded": False, "reason": (obs or {}).get("reason")}
-    fid, wid = obs.get("cell_form_id"), obs.get("worldspace_form_id")
+    fid = obs.get("cell_form_id")
+    wid = obs.get("worldspace_form_id")
     return {"loaded": True, "cell_form_id": None if fid is None else f"{fid:08X}", "cell_name": obs.get("cell_name"), "exterior": obs.get("exterior"), "worldspace": obs.get("worldspace"),
             "worldspace_form_id": None if wid is None else f"{wid:08X}", "position": obs.get("position")}
 def build_record(spec, status, reason, *, before=None, arrived=None, observations=(), arrival_s=None, stable_s=None, console=None, crash_log=None, when=None):
     when = when or _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
     record = {"status": status, "reason": reason, "command": spec["command"], "editor_id": spec["editor_id"], "expected_form_id": f"{spec['form_id']:08X}", "kind": spec["kind"], "cell": _cell_view(arrived),
               "before": _cell_view(before), "time": when, "arrival_s": arrival_s, "stable_s": stable_s, "samples": len(observations), "crash_log": (str(crash_log) if crash_log is not None else "") or None}
-    if console is not None: record["console"] = {k: console[k] for k in ("status", "reason", "keys", "command_at") if isinstance(console, dict) and k in console}
+    if console is not None: record["console"] = {k: console[k] for k in _QT0 if isinstance(console, dict) and k in console}
     return record
 def evaluate_visit(spec, before, observations, *, alive, crash=None, console=None, stable_s=STABLE_S, when=None):
     obs_list = [o for o in observations if isinstance(o, dict)]
@@ -41,7 +42,8 @@ def evaluate_visit(spec, before, observations, *, alive, crash=None, console=Non
         loaded = [o for o in obs_list if o.get("loaded") is True]
         return fail("NO_SAMPLES") if not obs_list else fail("WRONG_CELL" if loaded else "LOADING_NOT_FINISHED", loaded[-1] if loaded else obs_list[-1])
     arrived, window = obs_list[first], obs_list[first:]
-    start, span = float(arrived.get("t") or 0.0), float(window[-1].get("t") or 0.0) - float(arrived.get("t") or 0.0)
+    start = float(arrived.get("t") or 0.0)
+    span = float(window[-1].get("t") or 0.0) - float(arrived.get("t") or 0.0)
     if span + 1e-9 < stable_s: return fail("WINDOW_TOO_SHORT", arrived, arrival_s=round(start, 1), stable_s=round(span, 1))
     bad = [o for o in window if not cell_matches(spec, o)]
     if not cell_matches(spec, window[-1]) or len(bad) > MAX_BAD_SAMPLES:
@@ -54,7 +56,9 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
     console, submitted = send(before), clock()
     if not isinstance(console, dict) or console.get("status") != "SENT":
         return refused("CONSOLE_" + str((console.get("reason") if isinstance(console, dict) else None) or "NOT_SENT"), console)
-    observations, arrived_at, aborted = [], None, False
+    observations = []
+    arrived_at = None
+    aborted = False
     while True:
         if tick(sleep_s):
             aborted = True
@@ -67,7 +71,9 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
     record = evaluate_visit(spec, before, observations, alive=alive(), crash=crash_probe(), console=console, stable_s=stable_s, when=when)
     return (dict(record, status="FAIL", reason="HEALTH_CHECK_ABORTED") if aborted and record["status"] == "PASS" else record), aborted
 def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, **options):
-    visits, failure, aborted = {}, None, False
+    visits = {}
+    failure = None
+    aborted = False
     for spec in VISITS:
         if failure: visits[spec["key"]] = build_record(spec, "NOT_RUN", BUDGET_REASON if failure[1] == BUDGET_REASON else f"AFTER_{failure[0].upper()}_FAILED")
         elif fits is not None and not fits(spec): visits[spec["key"]], failure = build_record(spec, "NOT_RUN", BUDGET_REASON), (spec["key"], BUDGET_REASON)
@@ -78,7 +84,6 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
             if record["status"] != "PASS": failure = (spec["key"], record["reason"])
     return visits, failure, aborted
 def lighting_report(frames):
-    """Only a pitch-black or blank render in every frame fails; overexposure is report-only, because grabbing an HDR swapchain clips highlights."""
     frames = [f for f in frames if isinstance(f, dict)]
     lumas = [0.0 if f.get("error") == "SCREENSHOT_BLANK" else m for f in frames if f.get("error") == "SCREENSHOT_BLANK" or type(m := (f.get("image") or {}).get("mean_luma")) in (int, float)]
     clipped = any("SKY_WHITE_CLIPPED" in (((f.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ()) for f in frames)

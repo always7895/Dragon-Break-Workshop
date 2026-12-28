@@ -31,6 +31,6 @@ class KeptSourceTokenTests(unittest.TestCase):
                  "record": "BOOK", "subrecord": "DESC", "plugin": "Fixture.esp", "formid": "01000001"} for v in (*KEPT, *real_texts)]
         scan = SimpleNamespace(ctx=SimpleNamespace(profile="Fixture"), gaps=gaps, parsed=[{"record": {"localized": False}}])
         todo = tr.cht_todo(scan)
-        self.assertEqual(({"strings": 6, "unique": 6}, 2, 2), (todo["kept_source"], todo["strings"], todo["unique"]))
-        self.assertEqual(set(real_texts), {i["en"] for b in tr.todo_batches(scan) for i in b})
-        self.assertEqual(set(KEPT) | set(real_texts), {i["en"] for b in tr.todo_batches(scan, include_kept_source=True) for i in b})
+        self.assertEqual((({'strings': 6, 'unique': 6}, 2, 2), set(real_texts), set(KEPT) | set(real_texts)),
+            ((todo['kept_source'], todo['strings'], todo['unique']), {i['en'] for b in tr.todo_batches(scan) for i in b},
+            {i['en'] for b in tr.todo_batches(scan, include_kept_source=True) for i in b}))

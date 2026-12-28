@@ -20,7 +20,8 @@ def version_data(*, runtimes=(RUNTIME,), independence=0, independence_ex=0, name
     struct.pack_into("<16I", data, 780, *(values + [0] * (16 - len(values))))
     return bytes(data)
 def version_resource(version):
-    hi, lo = (version[0] << 16) | version[1], (version[2] << 16) | version[3]
+    hi = (version[0] << 16) | version[1]
+    lo = (version[2] << 16) | version[3]
     fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, hi, lo, hi, lo, 0x3F, 0, 0x40004, 2, 0, 0, 0)
     root = bytearray(struct.pack("<HHH", 0, len(fixed), 0))
     root.extend("VS_VERSION_INFO\0".encode("utf-16le"))
@@ -107,7 +108,8 @@ class PluginVersionDataSmoke(CompatFixture, unittest.TestCase):
         info = parse_skse_version(self.put(self.base / "actual.dll", pe_dll(runtimes=(OLD_RUNTIME,), decoy=version_data(runtimes=(RUNTIME,)))))
         self.assertEqual(("HEADER_BAD", False, False), (info["status"], info["compatible"], info["exact_runtime_match"]))
         dll = self.put(self.base / "exact.dll", pe_dll())
-        info, old = parse_skse_version(dll, runtime=RUNTIME), parse_skse_version(dll, runtime=OLD_RUNTIME)
+        info = parse_skse_version(dll, runtime=RUNTIME)
+        old = parse_skse_version(dll, runtime=OLD_RUNTIME)
         self.assertEqual(("HEADER_OK", True, True, "CompatProbe", "HEADER_BAD", False), (info["status"], info["compatible"], info["exact_runtime_match"], info["name"], old["status"], old["compatible"]))
         for fname, al_exp, cases in (("portable.dll", True, ((5, 2, True), (1, 3, True), (1, 2, False), (5, 0, False))), ("signature.dll", False, ((6, 0, True), (2, 1, True), (2, 0, False)))):
             for ind, ext, expected in cases:
@@ -124,22 +126,26 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
             for d in dlls: s.write(f"plugin {d.name} (00000000  00000000) no version data 0 (handle 0)\n")
         os.utime(log, (DLL_TIME + 100, DLL_TIME + 100))
     def test_no_version_helper_and_real_rejections(self):
-        helper, plugin = self.dll("Crash Logger", "msdia140.dll", export="DiaGetClassObject"), self.dll("Crash Logger", "CrashLogger.dll")
+        helper = self.dll("Crash Logger", "msdia140.dll", export="DiaGetClassObject")
+        plugin = self.dll("Crash Logger", "CrashLogger.dll")
         self.profile(["+Crash Logger"])
         self._append_no_version(self.log([(plugin.name, "LOADED")]), helper)
         snap = mock.Mock()
-        report, scanned = self.report([self.entry("Crash Logger")], fix=True, snapshot_fn=snap), skse_scan(self.ctx, fix=True, snapshot_fn=snap)
+        report = self.report([self.entry("Crash Logger")], fix=True, snapshot_fn=snap)
+        scanned = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         row = self.rows(report)["Crash Logger"]
         self.assertTrue((row["verdict"]) in (("FITS", "FITS_UNVERIFIED")) and (("NON_PLUGIN", [], [], [], [])) == ((next(a["status"] for a in row["artifacts"] if a.get("dll") == helper.name), report["would_disable"], scanned["would_disable"], report["disabled"], scanned["disabled"])))
         snap.assert_not_called()
         self.setUp()
-        helper, plugin = self.dll("Broken", "helper.dll", export="OtherExport"), self.dll("Broken", "plugin.dll")
+        helper = self.dll("Broken", "helper.dll", export="OtherExport")
+        plugin = self.dll("Broken", "plugin.dll")
         self.profile(["+Broken"])
         self._append_no_version(self.log([(plugin.name, "REJECTED")]), helper)
         self.assertEqual(["Broken"], skse_scan(self.ctx)["would_disable"])
         report = self.report([self.entry("Broken")])
         self.assertEqual(("DOES_NOT_FIT", ["Broken"]), (self.rows(report)["Broken"]["verdict"], report["would_disable"]))
-        query, helper2 = self.dll("Legacy", "legacy.dll", export="SKSEPlugin_Query"), self.dll("Rejected", "other.dll", export="OtherExport")
+        query = self.dll("Legacy", "legacy.dll", export="SKSEPlugin_Query")
+        helper2 = self.dll("Rejected", "other.dll", export="OtherExport")
         self.profile(["+Legacy", "+Rejected"])
         self._append_no_version(self.log([(helper2.name, "REJECTED")]), query, helper2)
         self.assertTrue(({"Legacy", "Rejected"}) == (set(self.report([self.entry("Legacy"), self.entry("Rejected")])["would_disable"])) and ({"Legacy", "Rejected"}) == (set(skse_scan(self.ctx)["would_disable"])))
@@ -172,8 +178,10 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
             self.log([(dll2.name, "LOADED")], timestamp=ts)
             self.assertEqual(exp, modops_compat.inspect_dlls(self.ctx)["dlls"][0]["status"])
         self.log([(dll2.name, "REJECTED")], timestamp=DLL_TIME + 100)
-        before, snap = (self.ctx.profile_dir / "modlist.txt").read_bytes(), mock.Mock()
-        rep, scan = self.report([self.entry("Updated")], fix=True, snapshot_fn=snap), skse_scan(self.ctx, fix=True, snapshot_fn=snap)
+        before = (self.ctx.profile_dir / "modlist.txt").read_bytes()
+        snap = mock.Mock()
+        rep = self.report([self.entry("Updated")], fix=True, snapshot_fn=snap)
+        scan = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         self.assertEqual(("FITS_UNVERIFIED", "HEADER_OK", [], [], before), (self.rows(rep)["Updated"]["verdict"], scan["dlls"][0]["status"], rep["disabled"], scan["disabled"], (self.ctx.profile_dir / "modlist.txt").read_bytes()))
         snap.assert_not_called()
         self.assertFalse((self.ctx.profile_dir / "modops-quarantine.json").exists())
@@ -258,7 +266,9 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         self.assertTrue((("HEADER_BAD", before)) == ((modops_compat.inspect_dlls(self.ctx)["dlls"][0]["status"], cache.read_bytes())) and ("DOES_NOT_FIT") == (self.rows(self.report([self.entry("Unproven")]))["Unproven"]["verdict"]))
         self.setUp()
         rel = Path("SKSE") / "Plugins" / "shared.dll"
-        game, mod, ow = self.put(self.game / "Data" / rel, pe_dll()), self.dll("Provider", "shared.dll"), self.put(self.mo2 / "overwrite" / rel, pe_dll())
+        game = self.put(self.game / "Data" / rel, pe_dll())
+        mod = self.dll("Provider", "shared.dll")
+        ow = self.put(self.mo2 / "overwrite" / rel, pe_dll())
         self.profile(["+Provider"])
         for expected, remove in ((ow, None), (mod, ow), (game, mod)):
             with self.subTest(expected=str(expected)):
@@ -271,7 +281,8 @@ class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
     def test_plugin_bad_and_implicit_masters(self):
         plugin = self.plugin("Bad Light Tax", "BadLight.esp", light=True, records=(0x023F02,))
         self.profile(["+Bad Light Tax"], active=["BadLight.esp"])
-        row, snap = self.entry("Bad Light Tax", plugins=["BadLight.esp"]), mock.Mock()
+        row = self.entry("Bad Light Tax", plugins=["BadLight.esp"])
+        snap = mock.Mock()
         rep = self.report([row], fix=True, snapshot_fn=snap)
         art = self.artifact(self.rows(rep)["Bad Light Tax"], "plugin")
         self.assertTrue((("PLUGIN_BAD", [], [], 1, "BadLight.esp")) == ((art["status"], rep["would_disable"], rep["disabled"], len(rep["launch_blockers"]), rep["launch_blockers"][0]["plugin"])) and ("ESL new FormIDs") in (art["reason"]))
@@ -287,7 +298,8 @@ class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
         modops.write_text(self.game / "Skyrim.ccc", creation + "\nAbsentCreation.esl\n")
         self.plugin("Child", "Child.esp", masters=masters)
         self.profile(["+Child"], active=("Child.esp",), order=("Child.esp",))
-        before, snap = (self.ctx.profile_dir / "plugins.txt").read_bytes(), mock.Mock()
+        before = (self.ctx.profile_dir / "plugins.txt").read_bytes()
+        snap = mock.Mock()
         rep = self.report([self.entry("Child")], fix=True, snapshot_fn=snap)
         row = self.rows(rep)["Child"]
         self.assertEqual(("FITS", [], [], [], before), (row["verdict"], self.artifact(row, "plugin")["missing_masters"], self.artifact(row, "plugin")["late_masters"], rep["disabled"], (self.ctx.profile_dir / "plugins.txt").read_bytes()))
@@ -408,7 +420,8 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         before = self.tree()
         with mock.patch.object(modops, "snapshot") as s: rep = modops_compat.compat(self.ctx)
         s.assert_not_called()
-        jp, mp = self.ctx.profile_dir / "modops-compat.json", self.ctx.profile_dir / "modops-compat.md"
+        jp = self.ctx.profile_dir / "modops-compat.json"
+        mp = self.ctx.profile_dir / "modops-compat.md"
         self.assertEqual(rep, json.loads(jp.read_text(encoding="utf-8")))
         md = mp.read_text(encoding="utf-8")
         self.assertTrue("Unverified" in md and "FITS_UNVERIFIED" in md and "1.7.104" in md and "FITS_UNVERIFIED" in modops_compat.summary(rep))
@@ -426,7 +439,8 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         self.assertTrue(ml == (self.ctx.profile_dir / "modlist.txt").read_bytes() and jp.is_file() and mp.is_file())
 class CompatFixSmoke(CompatFixture, unittest.TestCase):
     def test_fix_and_skse_scan_isolation(self):
-        rejected, loaded = self.dll("Rejected", "reject.dll"), self.dll("Loaded", "loaded.dll", runtimes=(OLD_RUNTIME,))
+        rejected = self.dll("Rejected", "reject.dll")
+        loaded = self.dll("Loaded", "loaded.dll", runtimes=(OLD_RUNTIME,))
         for mod, fn, kw in (("Header Bad", "header.dll", {"runtimes": (OLD_RUNTIME,)}), ("Duplicate Winner", "shared.dll", {}), ("Duplicate Loser", "shared.dll", {})):
             self.dll(mod, fn, **kw)
         self.plugin("Rejected", "Rejected.esp")
@@ -469,22 +483,27 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         self.assertTrue("-Rejected" in lines and all("+" + n in lines for n in ("Header Bad", "Winner", "Loser")) and not (self.ctx.profile_dir / "modops-skse-proven.json").exists())
 class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
     def test_unreadable_providers_never_isolate(self):
-        good, denied = self.dll("Readable", "good.dll"), self.dll("Denied", "denied.dll")
+        good = self.dll("Readable", "good.dll")
+        denied = self.dll("Denied", "denied.dll")
         plugin = self.plugin("Denied", "Denied.esp")
         root = self.mo2 / "mods" / "Denied"
-        receipt, meta = root / ".modops-install.json", root / "meta.ini"
+        receipt = root / ".modops-install.json"
+        meta = root / "meta.ini"
         modops.write_json(receipt, {"version": "1.0"})
         modops.write_text(meta, "[General]\nversion=1.0\n")
         self.catalog([self.entry("Readable"), self.entry("Denied")])
         self.log([(good.name, "LOADED"), (denied.name, "REJECTED")])
-        orig_scan, orig_stat = os.scandir, os.stat
+        orig_scan = os.scandir
+        orig_stat = os.stat
         for kind, blocked in (("scandir", root), ("scandir", denied.parent), ("stat", root), ("stat", denied.parent), ("stat", denied), ("stat", plugin), ("stat", receipt), ("stat", meta)):
             with self.subTest(kind=kind, path=str(blocked)):
                 self.profile(["+Readable", "+Denied"], active=("Denied.esp",))
-                before, snap = (self.ctx.profile_dir / "modlist.txt").read_bytes(), mock.Mock()
+                before = (self.ctx.profile_dir / "modlist.txt").read_bytes()
+                snap = mock.Mock()
                 patcher = (mock.patch("os.scandir", side_effect=lambda p: (_ for _ in ()).throw(PermissionError(13, "denied", str(p))) if Path(p) == blocked else orig_scan(p)) if kind == "scandir" else mock.patch("os.stat", side_effect=lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(p))) if Path(p) == blocked else orig_stat(p, *a, **k)))
                 with patcher:
-                    rep, scan = self.report(fix=True, snapshot_fn=snap, write_reports=(kind == "scandir")), skse_scan(self.ctx, fix=True, snapshot_fn=snap)
+                    rep = self.report(fix=True, snapshot_fn=snap, write_reports=(kind == "scandir"))
+                    scan = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
                 rows = self.rows(rep)
                 self.assertTrue((("FITS", "UNVERIFIED_UNREADABLE", [], [])) == ((rows["Readable"]["verdict"], rows["Denied"]["verdict"], rep["disabled"], scan["disabled"])) and (any(e["path"] == str(blocked) and e["status"] == "UNREADABLE" for e in rep["unreadable"])))
                 if kind == "scandir":
@@ -504,7 +523,8 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
         with mock.patch("os.scandir", side_effect=scan_fn):
             rep = self.report([self.entry("Child"), self.entry("Denied"), self.entry("Lower")], fix=True, snapshot_fn=snap)
         rows = self.rows(rep)
-        cart, lart = self.artifact(rows["Child"], "plugin"), self.artifact(rows["Lower"], "skse_dll")
+        cart = self.artifact(rows["Child"], "plugin")
+        lart = self.artifact(rows["Lower"], "skse_dll")
         self.assertEqual(([], ["Hidden.esm"], "FITS_UNVERIFIED", "UNKNOWN", False, "FITS_UNVERIFIED", []), (cart["missing_masters"], cart["unverified_masters"], rows["Child"]["verdict"], lart["status"], lart["effective"], rows["Lower"]["verdict"], rep["disabled"]))
         snap.assert_not_called()
         rejected = self.dll("Rejected", "rejected.dll")

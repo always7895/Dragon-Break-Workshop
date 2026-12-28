@@ -12,7 +12,8 @@ import modops_owner_terms as ot
 import modops_translate as tr
 REAL = Path(fixture.ROOT) / "config" / "cht-owner-terms.json"
 def strings_table(kind, entries):
-    directory, body = bytearray(), bytearray()
+    directory = bytearray()
+    body = bytearray()
     for sid, text in entries.items():
         directory += struct.pack("<II", sid, len(body))
         raw = (text if isinstance(text, bytes) else text.encode("utf-8")) + b"\0"
@@ -152,7 +153,8 @@ class VanillaTables(unittest.TestCase):
         english = {1: "Daedric Armor", 2: "The Aedra and Daedra", 3: "Plain Sword", 4: "Daedra"}
         chinese = {1: "魔族護甲", 2: "創世神與外來神", 3: "普通劍，魔族", 4: "魔族"}
         for kind in ("strings", "dlstrings", "ilstrings"):
-            base, current = strings_table(kind, english), strings_table(kind, chinese)
+            base = strings_table(kind, english)
+            current = strings_table(kind, chinese)
             data, changed = tr.owner_term_strings(base, current, kind)
             self.assertEqual({1: "魔神護甲", 2: "聖靈與魔神", 4: "魔神"}, changed)
             table = {k: tr.decode_text(v) for k, v in tr.parse_strings(data, kind).items()}
@@ -161,7 +163,8 @@ class VanillaTables(unittest.TestCase):
             self.assertEqual({}, none)
             self.assertEqual(data, again)
     def test_strings_overlay_unchanged_when_nothing_triggers(self):
-        base, current = strings_table("strings", {1: "Gold"}), strings_table("strings", {1: "金幣"})
+        base = strings_table("strings", {1: "Gold"})
+        current = strings_table("strings", {1: "金幣"})
         data, changed = tr.owner_term_strings(base, current, "strings")
         self.assertEqual({}, changed)
         self.assertIs(current, data)
@@ -176,7 +179,8 @@ class VanillaTables(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="owner-terms-")
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        english_file, cht_file = root / "base.strings", root / "cht.strings"
+        english_file = root / "base.strings"
+        cht_file = root / "cht.strings"
         english_file.write_bytes(strings_table("strings", {1: "Daedric Armor", 2: "Gold"}))
         cht_file.write_bytes(strings_table("strings", {1: "魔族護甲", 2: "金幣"}))
         rel = "strings/skyrim_english.strings"

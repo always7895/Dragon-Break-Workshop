@@ -50,15 +50,17 @@ class PropertyW22Invariants(unittest.TestCase):
                     self.assertEqual(expected_winner, actual_winner, (trial, rel))
                 # Case-insensitive rule order must be preserved
                 if c_rules:
-                    a, b = mid[0], mid[1]
+                    a = mid[0]
+                    b = mid[1]
                     self.assertEqual(hi.index(a) < hi.index(b), pos[a] > pos[b], trial)
                 # Specialized PBR always above baseline PBR
-                self.assertGreater(pos["Tomato's Solitude PBR"], pos["Static Mesh Improvement Mod - SMIM PBR 2.1"])
-                self.assertGreater(pos["Tomato's Solitude PBR"], pos["Vanilla PBR AIO 1.33.1"])
+                self.assertTrue(
+                    (pos["Tomato's Solitude PBR"] > pos['Static Mesh Improvement Mod - SMIM PBR 2.1'])
+                    and (pos["Tomato's Solitude PBR"] > pos['Vanilla PBR AIO 1.33.1'])
+                )
                 # Bottom-pinned mods stay below every regular mod
                 for regular in mid:
-                    self.assertLess(pos[ms.SOURCES], pos[regular])
-                    self.assertLess(pos[ms.REPAIR_MOD], pos[regular])
+                    self.assertTrue((pos[ms.SOURCES] < pos[regular]) and (pos[ms.REPAIR_MOD] < pos[regular]))
 
     def test_prop_install_digests_invariant_to_input_dict_permutation(self):
         rng = random.Random(42)
@@ -192,11 +194,11 @@ class PropertyW22Invariants(unittest.TestCase):
             before = vfs_snapshot()
             lean.run(ctx, dry=False, runner_dir=None, temp_dir=root / "tmp", entries=[e for e in entries if e["enabled"]])
             self.assertEqual(before, vfs_snapshot())
-            self.assertFalse((ctx.mo2 / "mods/ShadowedAsset").exists())
-            self.assertFalse((ctx.mo2 / "mods/RetiredOwned").exists())
-            self.assertTrue((ctx.mo2 / "mods/SourceForGen").exists())
-            self.assertTrue((ctx.mo2 / "mods/ShadowedWithEsp").exists())
-            self.assertTrue((ctx.mo2 / "mods/UserUnowned").exists())
+            self.assertTrue(
+                (not ((ctx.mo2 / 'mods/ShadowedAsset').exists() or (ctx.mo2 / 'mods/RetiredOwned').exists()))
+                and ((ctx.mo2 / 'mods/SourceForGen').exists()) and ((ctx.mo2 / 'mods/ShadowedWithEsp').exists())
+                and ((ctx.mo2 / 'mods/UserUnowned').exists())
+            )
             kept_os = sorted(p.name for p in ctx.profile_dir.glob("os-optimize-backup-*.json"))
             self.assertEqual(["os-optimize-backup-20260103-000000.json", "os-optimize-backup-20260105-000000.json"], kept_os)
 
@@ -224,12 +226,12 @@ class PropertyW22Invariants(unittest.TestCase):
         self.assertIsNone(hw.FG_GPU_RE.search("AMD Radeon RX 580"))
         self.assertIn(hw.cpu_isa(), ("avx512", "avx2", "avx", "none"))
         # 4. Ordering: _UI_PINNED rejects non-generators; place_lod_plugins keeps master-flagged DynDOLOD.esm dep in master block
-        self.assertIsNone(ms._UI_PINNED.search("Grass Cache Helper NG 1.0.3"))
-        self.assertIsNone(ms._UI_PINNED.search("EasyNPC"))
-        self.assertIsNotNone(ms._UI_PINNED.search("EasyNPC Output"))
+        self.assertTrue(
+            (ms._UI_PINNED.search('Grass Cache Helper NG 1.0.3') is None) and (ms._UI_PINNED.search('EasyNPC') is None)
+            and (ms._UI_PINNED.search('EasyNPC Output') is not None)
+        )
         ordered = lod.place_lod_plugins(["Skyrim.esm", "Dep.esm", "Mod.esp", "DynDOLOD.esm", "DynDOLOD.esp"], lambda n: n.endswith(".esm"), masters_of=lambda n: ["DynDOLOD.esm"] if n == "Dep.esm" else [])
-        self.assertLess(ordered.index("DynDOLOD.esm"), ordered.index("Dep.esm"))
-        self.assertLess(ordered.index("Dep.esm"), ordered.index("Mod.esp"))
+        self.assertTrue((ordered.index('DynDOLOD.esm') < ordered.index('Dep.esm')) and (ordered.index('Dep.esm') < ordered.index('Mod.esp')))
         # 5. Crash triage ignores CrashLogger.dll and prefers real mod over ModOps - CHT Fill
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -245,22 +247,24 @@ class PropertyW22Invariants(unittest.TestCase):
         import json, unittest.mock, modops_add as add, modops_c1 as c1, modops_combat_qa as cqa, modops_systemone as s1
         # 1. FOMOD CPU ISA auto-selection & tier-first before MARKED
         isa_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "AVX (recommended)"}, {"name": "AVX2"}, {"name": "AVX-512"}, {"name": "No-AVX"}]}
-        self.assertEqual(["AVX-512"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="avx512"))
-        self.assertEqual(["AVX2"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="avx2"))
-        self.assertEqual(["No-AVX"], s1.decide_fomod_choice({"name": "FSMP"}, isa_group, texture_tier="4K", cpu_isa="none"))
+        self.assertEqual((['AVX-512'], ['AVX2'], ['No-AVX']),
+            (s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='avx512'),
+            s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='avx2'),
+            s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='none')))
         tex_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "4K"}, {"name": "2K"}, {"name": "1K"}]}
         self.assertEqual(["2K"], s1.decide_fomod_choice({"name": "Tex"}, tex_group, texture_tier="2K"))
         # 2. C1 ladder skips fg-on when fg_capable=False
         seen = []
         cfg = {"fg_ratio_max": 1.25, "presets": [{"name": "high", "ini": {}, "cs": {"Upscaling": {"frameGenerationMode": 0}}, "cs2": {}}]}
         rep = c1.run_ladder(cfg, run=lambda: (seen.append(1), {"status": "PASS", "c1": {"fg": False, "vistas": [{"key": k, "status": "PASS", "frame_time": {"p1_low_fps": 60, "median_fps": 80, "avg_fps": 80, "max_frame_ms": 20}} for k in ("whiterun", "riften", "windhelm")]}})[1], apply=lambda p: None, save=lambda r: None, readback=lambda: {"status": "PASS"}, fg_capable=False)
-        self.assertEqual(1, len(seen))
-        self.assertEqual("PASS", rep["status"])
+        self.assertEqual((1, 'PASS'), (len(seen), rep['status']))
         # 3. pgpatcher_priority keeps generated layers above PGPatcher/BodySlide/Pandora when PGPatcher Output is present
         ordered = ms.pgpatcher_priority(["BodySlide Output", "Pandora Output", "PGPatcher Output", "EasyNPC Output", "ModOps - Conflict Patch", "ModOps - CHT Fill", "Base"])
-        self.assertLess(ordered.index("ModOps - CHT Fill"), ordered.index("PGPatcher Output"))
-        self.assertLess(ordered.index("ModOps - Conflict Patch"), ordered.index("PGPatcher Output"))
-        self.assertLess(ordered.index("PGPatcher Output"), ordered.index("BodySlide Output"))
+        self.assertTrue(
+            (ordered.index('ModOps - CHT Fill') < ordered.index('PGPatcher Output'))
+            and (ordered.index('ModOps - Conflict Patch') < ordered.index('PGPatcher Output'))
+            and (ordered.index('PGPatcher Output') < ordered.index('BodySlide Output'))
+        )
         # 4. gpu_vram_used_mib falls back to DXGI when nvidia-smi returns None
         with unittest.mock.patch.object(cqa, "nvidia_smi_used_mib", return_value=None), unittest.mock.patch.object(cqa, "dxgi_used_mib", return_value=4096):
             self.assertEqual(4096, cqa.gpu_vram_used_mib())
@@ -271,8 +275,7 @@ class PropertyW22Invariants(unittest.TestCase):
             ctx.profile_dir.mkdir(parents=True)
             _put(ctx.catalogue, json.dumps({"entries": [{"name": "Ice", "plugins": ["Ice.esp"]}]}))
             _put(ctx.profile_dir / add.STATE, json.dumps({"pending": [{"names": ["Ice"], "before": []}]}))
-            self.assertEqual([], add.settle(ctx, 1, "Service error occurred"))
-            self.assertEqual([], add.settle(ctx, 3, "Ice failed"))
+            self.assertEqual(([], []), (add.settle(ctx, 1, 'Service error occurred'), add.settle(ctx, 3, 'Ice failed')))
 
     def test_prop_w27_visual_first_dlss5_spell_and_autodebug(self):
         import json, struct, modops_conflict_patch as cp, modops_conflicts as mc, modops_loggates as lg, modops_stability as st, modops_worldqa as wqa
@@ -308,8 +311,7 @@ class PropertyW22Invariants(unittest.TestCase):
         self.assertEqual("FAIL", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [E] DLSS NR init failed\n")["status"])
         self.assertEqual("UNVERIFIED", lg.gate_trp("[06:02:29.627] [1] [I] TheosRenderPipeline v0-8-1-0\n[06:02:29.628] [1] [I] startup\n")["status"])
         # 3. SPEL record conflict merging + adversarial FormID/CTDA/EffectItem grammar invariants
-        self.assertIn("SPEL", cp.LAYOUT)
-        self.assertIn("SPEL", cp.ORDER)
+        self.assertTrue(('SPEL' in cp.LAYOUT) and ('SPEL' in cp.ORDER))
         spit = b"\x00" * 32 + struct.pack("<I", 0x00012345)
         self.assertEqual(2, len(cp.decode_sub("SPEL", "SPIT", spit, ["Skyrim.esm"], "ModA.esp")))
         self.assertFalse(cp.same(((b"\x00\x08\x00\x01", (("F", ("moda.esp", 0x800)),)),), ((b"\x00\x08\x00\x01", (("F", ("modb.esp", 0x800)),)),)))
@@ -339,8 +341,10 @@ class PropertyW22Invariants(unittest.TestCase):
             log = 'Unhandled exception at 0x0001 SkyrimSE.exe+0010\nPOSSIBLE RELEVANT OBJECTS:\n\tName: "Data\\meshes\\clutter\\king\'s_blade.nif"\n'
             mapped = wqa.map_crash_to_mods(ctx, log)
             self.assertEqual(("BadMeshMod", "asset:Data\\meshes\\clutter\\king's_blade.nif"), (mapped["probable_mod"], mapped["via"]))
-            self.assertIsNone(wqa.ModIndex(ctx).asset_winner("C:/Windows/System32/bad.nif"))
-            self.assertIsNone(wqa.ModIndex(ctx).asset_winner("actors\\character\\behaviors\\0_master.hkx"))
+            self.assertTrue(
+                (wqa.ModIndex(ctx).asset_winner('C:/Windows/System32/bad.nif') is None)
+                and (wqa.ModIndex(ctx).asset_winner('actors\\character\\behaviors\\0_master.hkx') is None)
+            )
             import modops_autodebug as ad
             self.assertEqual((False, "PROTECTED_FRAMEWORK"), ad.can_quarantine(ctx, "Crash Logger 1.27.0", [{"name": "Crash Logger 1.27.0", "enabled": True}]))
         # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades; newer_files guards 1.5.97 & archive filenames
@@ -370,22 +374,22 @@ class PropertyW22Invariants(unittest.TestCase):
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800)), (b"SPLO", struct.pack("<I", 0x01000800)), (b"SPLO", struct.pack("<I", 0x02000800))]}
         p2 = {"type": b"NPC_", "flags": 0, "masters": ["Skyrim.esm", "ModA.esp", "Dawnguard.esm"], "own": "P2.esp",
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800)), (b"SPLO", struct.pack("<I", 0x01000800)), (b"SPLO", struct.pack("<I", 0x02000800))]}
-        g1, g2 = cp.groups_of(p1), cp.groups_of(p2)
+        g1 = cp.groups_of(p1)
+        g2 = cp.groups_of(p2)
         self.assertTrue(cp.same(g1["KWDA"], g2["KWDA"]) and cp.same(g1["SPLO"], g2["SPLO"]))
         m1 = {"type": b"MISC", "flags": 0, "masters": ["Skyrim.esm", "Dawnguard.esm", "ModA.esp"], "own": "P1.esp",
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800))]}
         m2 = {"type": b"MISC", "flags": 0, "masters": ["Skyrim.esm", "ModA.esp", "Dawnguard.esm"], "own": "P2.esp",
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800))]}
         self.assertTrue(cp.same(cp.groups_of(m1)["KWDA"], cp.groups_of(m2)["KWDA"]))
-        self.assertEqual(("lightmaster.esl", 0x100), cp.resolve(0x100, ["LightMaster.esl", "Skyrim.esm"], "Patch.esp"))
-        self.assertEqual(("skyrim.esm", 0x14), cp.resolve(0x14, [], "Standalone.esp"))
+        self.assertEqual((('lightmaster.esl', 256), ('skyrim.esm', 20)),
+            (cp.resolve(256, ['LightMaster.esl', 'Skyrim.esm'], 'Patch.esp'), cp.resolve(20, [], 'Standalone.esp')))
         with self.assertRaises(cp.Skip):
             cp._validate_effects("SPEL", [("OBND", [b"\0" * 12]), ("EFID", [cp.F(("skyrim.esm", 0x800))]), ("EFIT", [b"\0" * 12]), ("CIS1", [b"x\0"])])
         # 3. place_lod_plugins hoists non-master .esp masters of DynDOLOD.esm ahead of DynDOLOD.esm
         out = lod.place_lod_plugins(["Skyrim.esm", "Early.esp", "BaseWorld.esp", "HoistedWorld.esp", "DynDOLOD.esm", "DynDOLOD.esp"],
             lambda n: n.lower().endswith(".esm"), masters_of=lambda n: ["HoistedWorld.esp"] if n == "DynDOLOD.esm" else (["BaseWorld.esp"] if n == "HoistedWorld.esp" else []))
-        self.assertLess(out.index("BaseWorld.esp"), out.index("HoistedWorld.esp"))
-        self.assertLess(out.index("HoistedWorld.esp"), out.index("DynDOLOD.esm"))
+        self.assertTrue((out.index('BaseWorld.esp') < out.index('HoistedWorld.esp')) and (out.index('HoistedWorld.esp') < out.index('DynDOLOD.esm')))
         # 4. ModIndex.winner(base=True) returns highest-priority non-CHT mod; asset_winner keeps /data/ subfolder
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -398,9 +402,9 @@ class PropertyW22Invariants(unittest.TestCase):
             _put(ctx.mo2 / "overwrite/Grass/tamrielx0000y0000.cgid", b"\x01\x02\x03\x04\x05")
             _put(ctx.profile_dir / "modlist.txt", "+ModA_CHT\n+ModA_Hotfix\n+ModA_Base\n+Scrolls\n")
             idx = wqa.ModIndex(ctx)
-            self.assertEqual("ModA_Hotfix", idx.winner("ModA.esp", base=True))
-            self.assertEqual("Scrolls", idx.asset_winner("meshes/clutter/data/scroll.nif"))
-            self.assertEqual("Scrolls", idx.asset_winner(r"\Data\meshes\clutter\data\scroll.nif"))
+            self.assertEqual((('ModA_Hotfix', 'Scrolls'), 'Scrolls'),
+                ((idx.winner('ModA.esp', base=True), idx.asset_winner('meshes/clutter/data/scroll.nif')),
+                idx.asset_winner('\\Data\\meshes\\clutter\\data\\scroll.nif')))
             self.assertTrue(any(r["reason"] == "STALE_GRASS_CACHE" for r in vfs.scan(ctx, [])))
             # _vfs_roots unwraps bound method tagger.tags -> reversed data_roots; Reader prefers plugin.parent when roots=()
             ff = cp.FileFacts([root / "game/Data", root / "mo2/mods/ModBase", root / "mo2/mods/ModCHT"])
@@ -423,29 +427,27 @@ class PropertyW22Invariants(unittest.TestCase):
         self.assertNotIn("Faster HDT-SMP", json.loads((repo_root / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"])
         mon = SimpleNamespace(baseline_mib=1000, peak_mib=1000 + 8000, samples=5)
         frames = {"frames": 3600, "seconds": 60, "median_fps": 60, "p1_low_fps": 50, "avg_fps": 60, "max_frame_ms": 20}
-        self.assertEqual("FAIL", cqa.evaluate_perf(frames, mon, vram_total_mib=8192)["status"])
-        self.assertEqual("PASS", cqa.evaluate_perf(frames, mon, vram_total_mib=32768)["status"])
+        self.assertEqual(('FAIL', 'PASS'),
+            (cqa.evaluate_perf(frames, mon, vram_total_mib=8192)['status'], cqa.evaluate_perf(frames, mon, vram_total_mib=32768)['status']))
         self.assertIn("log_trp", done.LABEL_ZH)
         with rules.shared_scan(SimpleNamespace(mo2=Path("."), profile_dir=Path("."))): pass
 
     def test_prop_w31_w33_lang_translate_speed_invariants(self):
         import json, unittest.mock as _um, modops_model_translate as mt, modops_translate as tr, modops_worldqa as wq
         d = {"Flames": "烈焰術", "Iron Sword": "鐵劍", "Success": "成功", "Locked": "已上鎖", "Display": "顯示", "Whiterun": "白漫城"}
-        self.assertEqual("法術書：烈焰術", tr._translation_for("Spell Tome: Flames", d, "plugin"))
-        self.assertEqual("烈焰術之鐵劍", tr._translation_for("Iron Sword of Flames", d, "plugin"))
-        self.assertEqual("極致烈焰術之鐵劍", tr._translation_for("Iron Sword of Extreme Flames", d, "plugin"))
-        self.assertEqual('"成功"', tr._translation_for('"Success"', d, "skse_ui"))
-        self.assertEqual("<img src='X'>已上鎖", tr._translation_for("<img src='X'>Locked", d, "skse_ui"))
-        self.assertEqual("[顯示]", tr._translation_for("[Display]", d, "skse_ui"))
-        self.assertEqual("5 秒", tr._translation_for("5 Seconds", d, "skse_ui"))
-        self.assertEqual("白漫城的鑰匙", tr._translation_for("Whiterun's Key", d, "plugin"))
-        self.assertFalse(tr._numbers_differ("Costs 200,000 gold.", "花費 200，000 金幣。"))
-        self.assertNotIn("肴", tr.SIMPLIFIED_ONLY)
-        self.assertEqual("CHT", tr.classify("佳肴"))
-        self.assertEqual("影格率反鋸齒滑桿分頁", tr.taiwan_unify("幀率抗鋸齒滑塊選項卡", surface="skse_ui"))
+        self.assertEqual(('法術書：烈焰術', '烈焰術之鐵劍', '極致烈焰術之鐵劍', '"成功"', "<img src='X'>已上鎖", ('[顯示]', '5 秒'), '白漫城的鑰匙'),
+            (tr._translation_for('Spell Tome: Flames', d, 'plugin'), tr._translation_for('Iron Sword of Flames', d, 'plugin'),
+            tr._translation_for('Iron Sword of Extreme Flames', d, 'plugin'), tr._translation_for('"Success"', d, 'skse_ui'),
+            tr._translation_for("<img src='X'>Locked", d, 'skse_ui'),
+            (tr._translation_for('[Display]', d, 'skse_ui'), tr._translation_for('5 Seconds', d, 'skse_ui')),
+            tr._translation_for("Whiterun's Key", d, 'plugin')))
+        self.assertTrue((not (tr._numbers_differ('Costs 200,000 gold.', '花費 200，000 金幣。'))) and ('肴' not in tr.SIMPLIFIED_ONLY))
+        self.assertEqual(('CHT', '影格率反鋸齒滑桿分頁'), (tr.classify('佳肴'), tr.taiwan_unify('幀率抗鋸齒滑塊選項卡', surface='skse_ui')))
         # UI hotkeys & non-equipment heads are never mis-composed
-        self.assertIsNone(tr._translation_for("Custom Key", {"Custom": "自訂"}, "skse_ui"))
-        self.assertIsNone(tr._translation_for("Font of Magicka", {"Font": "字型", "Magicka": "法力"}, "plugin"))
+        self.assertTrue(
+            (tr._translation_for('Custom Key', {'Custom': '自訂'}, 'skse_ui') is None)
+            and (tr._translation_for('Font of Magicka', {'Font': '字型', 'Magicka': '法力'}, 'plugin') is None)
+        )
         # PredictablePersuasion TagRegex (with 威嚇) & DynamicRegionPopup HoldRegions CHT aliases & quoted '=' INI key
         pp = b'[TagRegex]\nsPersuadeTagRegex = " \\((Persuade)\\)$"\nsIntimidateTagRegex = " \\((Intimidate)\\)$"\n[CheckResults]\nsSuccessText = "Success"\n'
         pp_out, pp_chg = tr.fill_skse_ui(pp, "skse/plugins/predictablepersuasion.ini", d)
@@ -453,13 +455,11 @@ class PropertyW22Invariants(unittest.TestCase):
         self.assertEqual(3, len(pp_chg))
         trp_line = '"Intel XeFG presenter; latency owner=XeLL" = "當前幀率"\n'.encode("utf-8")
         trp_out, trp_chg = tr.fill_skse_ui(trp_line, "skse/plugins/theosrenderpipeline/lang/zh-tw.ini", d)
-        self.assertEqual('"Intel XeFG presenter; latency owner=XeLL" = "目前影格率"\n', trp_out.decode("utf-8"))
-        self.assertEqual(1, len(trp_chg))
+        self.assertEqual(('"Intel XeFG presenter; latency owner=XeLL" = "目前影格率"\n', 1), (trp_out.decode('utf-8'), len(trp_chg)))
         drp = b"[HoldRegions]\nHaafingar = Haafingar\nWhiterunHold = Whiterun Hold\nThePale = The Pale\n"
         drp_out, drp_chg = tr._patch_drp_ini(drp)
         self.assertTrue("海芬加領" in drp_out.decode("utf-8") and "Whiterun Hold, 白漫領, 白漫" in drp_out.decode("utf-8") and "蒼原領" in drp_out.decode("utf-8"))
-        self.assertEqual(3, len(drp_chg))
-        self.assertEqual({}, tr._patch_drp_ini(drp_out)[1])
+        self.assertEqual((3, {}), (len(drp_chg), tr._patch_drp_ini(drp_out)[1]))
         # Prompt context carries mod & ctx; focus_qa aborts immediately on desktop refusal
         pr = json.loads(mt._batch_prompt([{"en": "Charge", "class": "EN", "where": "PERK.FULL M.esp", "mod": "CombatMod", "ctx": "edid=PerkShieldCharge", "terms": []}]))
         self.assertEqual(("CombatMod", "edid=PerkShieldCharge"), (pr["items"][0]["mod"], pr["items"][0]["ctx"]))

@@ -25,7 +25,8 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "".join(f"*{p}\n" for p in plugins))
 
     def test_sort_determinism_masters_loot_order_and_quarantine_providers(self):
-        r1, r2 = self.entry("Base", priority=0, plugins=["A.esm"]), self.entry("Child", priority=1, plugins=["B.esp"], dependencies=["Base"])
+        r1 = self.entry("Base", priority=0, plugins=["A.esm"])
+        r2 = self.entry("Child", priority=1, plugins=["B.esp"], dependencies=["Base"])
         self.make_mod("Base", "A.esm", tes4())
         self.make_mod("Child", "B.esp", tes4(["A.esm"]))
         self.assertEqual((modops.sort_mods([r1, r2]), ["A.esm", "B.esp"]), (modops.sort_mods([r1, r2]), modops.sort_plugins(self.ctx, [r1, r2])))
@@ -47,7 +48,8 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         ents, pfile = [self.entry(n) for n in ("A", "B", "C", "D")], self.ctx.profile_dir / "plugins.txt"
         modops.write_profile(self.ctx, ents)
         order = lambda: [l.lstrip("*") for l in pfile.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
-        comp, loot = order(), ["C.esp", "D.esp", "B.esp", "A.esp"]
+        comp = order()
+        loot = ["C.esp", "D.esp", "B.esp", "A.esp"]
         self.assertNotEqual(comp, loot)
         pfile.write_text("".join(f"*{p}\n" for p in loot), encoding="utf-8")
         modops.write_profile(self.ctx, ents, keep_plugin_order=True)
@@ -75,7 +77,8 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.make_mod("Broken", "Broken.esp", real_tes4(masters=["Lost.esm"]))
         (self.ctx.profile_dir / "plugins.txt").write_text("*Broken.esp\n", encoding="utf-8")
         self.assertTrue(any(x["issue"] == "MISSING_MASTER" for x in scan_plugins(self.mo2, self.game, self.ctx.profile_dir, ["Broken"])["issues"]))
-        a, b = self.entry("Patch", priority=0, after=["Base"]), self.entry("Base", priority=1)
+        a = self.entry("Patch", priority=0, after=["Base"])
+        b = self.entry("Base", priority=1)
         for e in (a, b):
             self.make_mod(e["name"], "textures/test.dds", e["name"].encode())
             self.make_mod(e["name"], "shared.dds", e["name"].encode())

@@ -16,7 +16,6 @@ def load(ctx): return {"schema": "modops.tour.v1", "stops": {}, "tried": {}, "re
 def _model(name): return ("" if (low := name.casefold().replace("\\", "/")).startswith("meshes/") else "meshes/") + low
 def _save(ctx, receipt): write_json(Path(ctx.profile_dir) / RECEIPT, receipt)
 def cells(path):
-    """[(plugin, id, world, file position, end with its references)] of every cell in one plugin; world rows have a negative position."""
     with v._plugin(path) as (f, size, head), mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
         inside, names, rows, world, pos = 0, [m.casefold() for m in head["masters"]] + [Path(path).name.casefold()], [], None, head["start"]
         while pos + 24 <= size:
@@ -36,7 +35,6 @@ def cells(path):
             else: world, inside, pos = None if group == 0 else world, group, pos + 24
         return rows
 class Install:
-    """What wins in the install: files by path, records by cell. Built once per tour."""
     def __init__(self, ctx):
         self.files, self.plugins, self.archives, self.index, self.packed, self.sums = {}, {}, [], {}, None, {}
         for owner, rows in rules.scan(ctx):
@@ -78,8 +76,8 @@ class Install:
         return got.get(b"EDID", b"").rstrip(b"\0").decode("latin-1"), struct.unpack_from("<ii", got[b"XCLC"]) if b"XCLC" in got else None
     def owner(self, plugin): return None if (o := self.plugins.get(str(plugin).casefold(), (None,))[0]) == "<game>" else o
     def added(self):
-        """One stop in every worldspace and in the biggest interior each enabled mod adds, biggest first."""
-        best, home = {}, ("skyrim.esm", 0x3C)
+        best = {}
+        home = ("skyrim.esm", 0x3C)
         for (plugin, fid), rows in self.index.items() if self.borders else ():
             if plugin == home[0] and rows[0][1] == home and rows[0][2] > 0 and (at := self.edid(plugin, rows[0][2])[1]) in self.borders:
                 yield {"id": f"border {at[0]} {at[1]}", "zh": f"路網接縫 {at[0]}, {at[1]}", "en": f"Road edge {at[0]}, {at[1]}", "cell": f"{plugin}:{fid:06X}", "go": f"cow tamriel {at[0]} {at[1]}", "out": True}
@@ -95,7 +93,6 @@ class Install:
                 "go": f"cow {edid} {at[0]} {at[1]}" if world else f"coc {edid}", "out": bool(world), "sky": False}
 def fingerprint(stop, row, install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in row.get("files", ())], list(install.records(_key(stop["cell"])))])
 def plan(receipt, install):
-    """The stops of the next tour: never seen, unfinished or changed since; places first, the race menu last."""
     kinds = [[*CFG["places"], *install.added()], CFG["states"], CFG["menus"]]
     every = [dict(s, kind=k) for k, stops in zip(KINDS, kinds) for s in stops if s["cell"].rsplit(":", 1)[0].casefold() in install.plugins]
     receipt["stops"] = {s["id"]: receipt["stops"][s["id"]] for s in every if s["id"] in receipt["stops"]}
@@ -111,7 +108,6 @@ def plan(receipt, install):
         s.setdefault("hour", CFG["hours"][(i + turn) % 4] if spin else 12)
     return places + rest
 def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, stability, clock=time.monotonic, vram=cq.gpu_vram_used_mib, mark=lambda _event: None, **_):
-    """Visit every stop, then walk the same places again until the run is long enough to show a leak. True = the game stopped."""
     start, first_tick, laps, rows = clock(), stability._last_input_tick(), tour.setdefault("laps", []), tour["rows"]
     owner_is_back = lambda: stability._last_input_tick() not in (first_tick, getattr(sender, "_last_injected_tick", None))
     def ask(command):  # a refused command proves nothing that follows it
@@ -141,11 +137,14 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
             if shoot: frames.append(view(f"{label}-{n}"))
             if shoot and not n and kind == "place": again = view(label + "-same")  # the same view twice: surfaces that flicker differ
             seen.append(ask("survey"))
-        perf, last, surveys = cq.native_perf(ask("perf_stop")) or {}, seen[-1], [r.get("survey") or {} for r in seen]
+        perf = cq.native_perf(ask("perf_stop")) or {}
+        last = seen[-1]
+        surveys = [r.get("survey") or {} for r in seen]
         s = surveys[-1]
         if kind == "menu": ask("menus_close")
         if stop["id"] == "m-race": native.request("equipment_restore")  # undo race-menu edits before endurance laps & final restore
-        images, want = [f["image"] for f in frames if f.get("image")], stop.get("want") or {}
+        images = [f["image"] for f in frames if f.get("image")]
+        want = stop.get("want") or {}
         reached = want in (last.get("open_menus") or ()) if isinstance(want, str) else all({**last, **s}.get(k) == x for k, x in want.items())
         why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(not f.get("path") for f in frames) else ""
         facts = {k: s.get(k) for k in ("refs", "actors", "unloaded", "floating", "memory_mb", "stacks", "overstressed", "cell_winner", "female")}
@@ -186,7 +185,6 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
             lap[stop["id"]] = row.get("facts") or {}
     end("DONE")
 def endurance(laps):
-    """The same places compared between two laps: memory, graphics memory, frame time and script backlog must not climb."""
     if len(laps) < 2: return _unverified("TOUR_TOO_SHORT")
     def growth(field, ratio=False):
         pairs = [(a[k][field], laps[-1][k][field]) for a in laps[-2:-1] for k in a if k in laps[-1] and a[k].get(field) and laps[-1][k].get(field)]
@@ -197,14 +195,14 @@ def endurance(laps):
         ("slower", bool(out["fps_ratio"]) and 1 / out["fps_ratio"] > LIMITS["frame_time_growth"]), ("scripts", out["stacks"] > LIMITS["stacks"])) if hit]
     return {**out, **(_unverified("TOUR_FACTS_MISSING") if None in out.values() and not bad else {"status": "FAIL" if bad else "PASS", "bad": bad})}
 def judge(row, stop, look, lang="zh"):
-    """The verdict of one stop. A class counts when two frames show it, or one frame and a fact; anything less is a doubt."""
     choices = {"clean": "No clear defect", **{k: (d.get(f"see_{lang}") or d["see"]) for k, d in DEFECTS.items() if "see" in d and d.get("of") in (None, stop["kind"], stop.get("id"))}}
     tpl = stop.get("ask") or CFG["questions"].get(f"{stop['kind']}_{lang}") or CFG["questions"][stop["kind"]]
     question = tpl.format(stop.get(lang) or stop["zh"], sex="woman" if row["facts"].get("female") else "man") + CFG["questions"]["words"]
     asked = [look(p, question, choices, "clean") for p in row["frames"]]
     if not asked: return dict(row, status="UNREACHED", why="NO_FRAME")
     if any(str(a.get("reason")).startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row, status="SEEN" if (n := row.get("unjudged", 0) + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
-    facts, votes = row["facts"], Counter((a.get("answer") or {}).get("choice") for a in asked if a.get("status") == "FAIL")
+    facts = row["facts"]
+    votes = Counter((a.get("answer") or {}).get("choice") for a in asked if a.get("status") == "FAIL")
     hints = {"missing_or_purple": facts["purple"] > LIMITS["purple_share"] or row.get("untextured"), "floating_or_buried": facts["floating"], "bad_light": facts["luma"] is not None and facts["luma"] < visits.PITCH_BLACK_LUMA}
     sure = [c for c, n in votes.items() if n >= 2 or hints.get(c)] + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and facts["fps"] < LIMITS["min_fps"])) if hit]
     text = list(dict.fromkeys(t for a in asked for t in (a.get("answer") or {}).get("english_text") or ()))
@@ -212,7 +210,6 @@ def judge(row, stop, look, lang="zh"):
     unsure = sorted({*flicker, *((a.get("answer") or {}).get("choice") or "?" for a in asked if a.get("status") != "PASS")} - set(sure))
     return {**row, "status": "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "why": "", "defects": sure, "doubts": unsure, "text": text}
 def attribute(row, defect, install, stop=None):
-    """The mods that own what stands at that spot, the best evidence first; the game's own files are nobody's fault."""
     if "{}" not in DEFECTS[defect]["fix"]: return []  # what stands nearby says nothing about words, layout or movement
     internal = ("ModOps - ", "DynDOLOD Output", "TexGen Output", "xLODGen")
     if defect == "missing_file": votes = [install.owner(by) for _, by in row["missing"]]
@@ -232,7 +229,6 @@ def _homes(ctx, tool):
     roots = [Path(ctx.mo2) / "mods" / m for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [Path(ctx.profile_dir)]
     return [(r / at["file"], data, at["field"]) for r in roots if (data := read_json_or(r / at["file"], {}))]
 def stale(ctx, tool):
-    """Take back the fingerprint of a tool's last good run, so the next go runs it once more. False: it never ran here."""
     for path, data, field in (homes := _homes(ctx, tool)): write_json(path, {**data, field: None})
     return bool(homes)
 def repairs_pending(ctx): return [t for t in load(ctx).get("redo", ()) if any(not data.get(field) for _, data, field in _homes(ctx, t))]
@@ -244,7 +240,6 @@ def _prep_row(row, install):
     row.update(files=sorted({*models, *skins}), missing=lost, untextured=[t for t, main in skins.items() if main and not install.file(t)][:8])
     return row
 def finish(ctx, receipt, stops, install, look, *, pre=None):
-    """After the game: judge what was seen, run each repairing tool once more per stop, name the mods behind the rest."""
     todo = [(s, _prep_row(receipt["stops"][s["id"]], install)) for s in stops if (receipt["stops"].get(s["id"]) or {}).get("status") == "SEEN"]
     with ThreadPoolExecutor(5) as pool:
         futs = [pre[s["id"]] if pre and s["id"] in pre else pool.submit(judge, r, s, look, _lang(ctx)) for s, r in todo]
@@ -262,45 +257,43 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
             _save(ctx, receipt)
 def unjudged(receipt): return sum(r.get("why") == "NO_JUDGE" for r in receipt["stops"].values())
 def state(ctx):
-    """(key of ready-messages details, number): what the gate may claim about the tour."""
     n = unjudged(receipt := load(ctx))
     seen = sum(r.get("status") not in ("AGAIN", "UNREACHED") for r in receipt["stops"].values())
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
-    """[name, expected, what the running game holds]; expected null in tour.json: the value of the profile."""
     text = "\n".join(profile_text(p) for n in ("Skyrim.ini", "SkyrimPrefs.ini") if (p := Path(ctx.profile_dir) / n).is_file())
     want = lambda name, fixed: fixed if fixed is not None else next((float(x) for x in re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:]), None)
     return [[name, want(name, fixed), (got or {}).get(name)] for name, fixed in CFG["settings"].items()]
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
 def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
 def report(receipt, lang="zh"):
-    """The owner's lines: what was seen, what is wrong, what is done about it."""
-    say, rows, count = CFG["words"][lang], receipt["stops"], Counter(r["status"] for r in receipt["stops"].values())
+    say = CFG["words"][lang]
+    rows = receipt["stops"]
+    count = Counter(r["status"] for r in receipt["stops"].values())
     unseen = count["UNREACHED"] + count["AGAIN"]
     out = [say["head"].format(len(rows) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"], count["DOUBT"], unseen, receipt.get("left", 0))]
     if n := unjudged(receipt): out.append(say["not_viewed"].format(n))
     out += [say["setting"].format(name, want, got) for name, want, got in receipt.get("settings") or () if want not in (None, got)]
     for sid, row in rows.items():
-        words, where = say["quote"].format(say["join"].join(row["text"][:3])) if row.get("text") else "", _where(sid, row, lang)
+        words = say["quote"].format(say["join"].join(row["text"][:3])) if row.get("text") else ""
+        where = _where(sid, row, lang)
         if "error_notice" in (row.get("doubts") or ()): out.append(say["notice"].format(where, words))
         for name in row.get("defects") or ():
-            mods, d = say["join"].join((row.get("mods") or {}).get(name) or ()) or say["who"], DEFECTS[name]
+            mods = say["join"].join((row.get("mods") or {}).get(name) or ()) or say["who"]
+            d = DEFECTS[name]
             out.append(say["defect"].format(where, d[lang], words if name in ("error_notice", "english_text") else "") + (say["once"] if row["status"] == "AGAIN"
                 else say["redo"].format(rules.RULES[d["tool"]]["label"]) if row["status"] == "REPAIRING" and d["tool"] else say["advice"].format(d["fix_en" if lang == "en" else "fix"].format(mods))))
     end = receipt.get("endurance") or {}
     return out + ([say["long"].format(say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if end.get("status") in ("PASS", "FAIL") else [])
 def blockers(ctx):
-    """The crashes and serious defects of the installed set: the only results that hold "ready to play" back."""
     lang = _lang(ctx)
     return [CFG["words"][lang]["blocker"].format(_where(i, r, lang), DEFECTS[d][lang]) for i, r in load(ctx)["stops"].items() if r["status"] in ("DEFECT", "REPAIRING", "CRASH") for d in r.get("defects") or () if DEFECTS[d].get("serious")]
 def wanted(ctx):
-    """Cheap: does the idle PC still owe a tour? Only after "ready to play"; one stat of the profile, no scan."""
     import modops_ready
     if (receipt := load(ctx)) and repairs_pending(ctx): return False  # the repair comes first, then the second look
     due = receipt.get("state_hash") != modops_ready.state_hash(ctx) or receipt.get("left") or any(r["status"] in OPEN for r in receipt["stops"].values())
     return bool(due and not {*modops_ready.gate(ctx, deep=False)["blockers"]} - {"WORLD_TOUR"})  # its own finding must not stop the second look
 def run(ctx, *, probe=None, look=None, install=None):
-    """One tour: plan, launch once, look, close the game, judge, repair. A later call resumes what is left."""
     import functools, modops, modops_models, modops_ready
     receipt, install = load(ctx), install or Install(ctx)
     receipt["redo"] = repairs_pending(ctx)

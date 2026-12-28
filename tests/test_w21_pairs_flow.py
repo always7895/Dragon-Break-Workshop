@@ -9,7 +9,6 @@ import test_smoke_tune as smoke, test_w20_go as w20
 FOREIGN = ("Größe".encode("cp1252") + b" ", "設定".encode("cp950"), b"\x81\xff")
 mixed = lambda rng, s: "".join(rng.choice((c.upper(), c.lower())) for c in s)
 def spelled(rng, path):
-    """The same file with other capitals in its name."""
     path.rename(tmp := path.with_name("tmp.x")), tmp.rename(new := path.with_name(mixed(rng, path.name)))
     return new
 class Flow(w20._GoFlowMix, unittest.TestCase):
@@ -20,7 +19,8 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
         limit = modops.CRASH_RELAUNCHES + 1
         for seed in (1, 2):
             with self.subTest(seed=seed):
-                rng, ran = random.Random(seed), []
+                rng = random.Random(seed)
+                ran = []
                 self.fresh()
                 self.start_crash, self.crash = [rng.choice(([], ["Armour"])) for _ in range(rng.randint(0, 3))], [rng.choice((["World"], ["Armour"], "unknown")) for _ in range(rng.randint(0, 3))]
                 for _ in range(9):
@@ -51,14 +51,14 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
         self.assertEqual({"pgpatcher"}, self.ran(self.go()[1]))
     def test_an_archive_that_arrives_in_the_middle_starts_nothing_again(self):
         def generate(ctx, entries): return put(self.mo2 / "downloads/Middle-98-1-0.7z", b"7z") or self.generate(ctx, entries)
-        self.assertEqual(0, self.go(mock.patch.object(modops, "generate", generate))[0])
-        self.assertEqual((0, []), self.go()[:2])
+        self.assertEqual((0, (0, [])), (self.go(mock.patch.object(modops, 'generate', generate))[0], self.go()[:2]))
         self.assertTrue((self.mo2 / "downloads/Middle-98-1-0.7z").is_file())
     def test_an_extra_start_leaves_evidence_and_budget_of_the_test_alone(self):
         world = self.ctx.profile_dir / "modops-world.json"
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         for seed in range(24):
-            rng, budget = random.Random(seed), object()
+            rng = random.Random(seed)
+            budget = object()
             proof, self.ctx._go_launch_budget = rng.choice((None, b"", rng.randbytes(40))), budget
             world.unlink(missing_ok=True) if proof is None else put(world, proof)
             stop = rng.choice((None, modops.ModopsError, KeyboardInterrupt, OSError))
@@ -86,7 +86,8 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
             self.assertEqual((off, off is None), (report.get("switched_off"), "Armour" in enabled()))
         self.assertEqual((0, False, True), (self.go()[0], "Armour" in enabled(), "World" in enabled()))  # the next go leaves it off
     def test_a_disk_that_fills_up_on_the_way_stops_there_and_costs_no_tool_twice(self):
-        ran, names = [], modops_ready.TEXT["go"]
+        ran = []
+        names = modops_ready.TEXT["go"]
         for part in ("GO_INSTALL", "GO_BUILD", "GO_GAME"):
             for stop, _ in getattr(modops, part)[1::3]:
                 with self.subTest(stop=stop):
@@ -130,7 +131,9 @@ class Inputs(FakeMO2, unittest.TestCase):
         self.assertEqual({True, False}, seen)
     def test_a_young_file_is_read_again_even_when_size_and_time_are_the_same(self):
         self.profile_files(modlist="+A\n", plugins="")
-        path, seen, now = self.mo2 / "mods/A/skse/a.ini", [], __import__("time").time_ns()
+        path = self.mo2 / "mods/A/skse/a.ini"
+        seen = []
+        now = __import__("time").time_ns()
         for data in (b"one", b"two", b"one"):
             put(path, data), os.utime(path, ns=(now, now))
             seen.append(rules.digest(rules.inputs(self.ctx, {"files": "skse/"})))
@@ -151,13 +154,16 @@ class Settings(smoke._TuneSmokeMix, unittest.TestCase):
     def values(self, path): return stability._tune_values(stability._tune_text(path)[0])
     def tune(self, hardware, **kw): return stability.tune(self.ctx, hardware=hardware, snapshot_fn=lambda changed: self.base / "snap", **kw)
     def test_a_second_tune_changes_nothing_and_foreign_keys_stay(self):
-        plugins, p = self.add_mod("TRP", {"TheosRenderPipeline.dll": b"x"}), self.ctx.profile_dir
+        plugins = self.add_mod("TRP", {"TheosRenderPipeline.dll": b"x"})
+        p = self.ctx.profile_dir
         inis = [plugins / "TheosRenderPipeline.ini", plugins / "TheosRenderPipeline.User.ini"]
         files = {inis[0]: ("FrameGeneration", "VSync"), inis[1]: ("FrameGeneration", "VSync"), p / "Skyrim.ini": ("Bethesda.net", "bEnablePlatform"), p / "SkyrimCustom.ini": ("Bethesda.net", "bEnablePlatform"), p / "SkyrimPrefs.ini": ("Display", "iVSyncPresentInterval"), self.base_display: ("Render", "FramerateLimit")}
         for seed in range(8):
-            rng, foreign = random.Random(seed), {}
+            rng = random.Random(seed)
+            foreign = {}
             for path, (section, key) in files.items():
-                end, blocks = rng.choice(("\r\n", "\n")), []
+                end = rng.choice(("\r\n", "\n"))
+                blocks = []
                 foreign[path] = {(rng.choice((section, "Zebra")).casefold(), f"foreign{i}"): str(rng.random()) for i in range(rng.randint(0, 4))}
                 for (sec, k), v in foreign[path].items(): blocks.append(f"[{mixed(rng, sec)}]{end}{mixed(rng, k)}={v}{rng.choice(('', ' ; mine'))}{end}")
                 blocks += [f"[{mixed(rng, section)}]{end}; note{end}{mixed(rng, key)} = {rng.randint(0, 9)}{end}" for _ in range(rng.randint(0, 2))]  # missing, once, or twice
@@ -186,7 +192,8 @@ class Settings(smoke._TuneSmokeMix, unittest.TestCase):
     def test_xedit_is_answered_once_and_keeps_its_other_settings(self):
         import datetime as dt
         for seed in range(12):
-            rng, day = random.Random(seed), dt.date(2026, 1, 1) + dt.timedelta(seed * 40)
+            rng = random.Random(seed)
+            day = dt.date(2026, 1, 1) + dt.timedelta(seed * 40)
             put(path := self.base / f"x{seed}/Plugins.sseviewsettings", rng.choice((b"", b"[Init]\r\nFirst64Start=1\r\nTheme=Dark\r\n", b"\xef\xbb\xbf[options]\nshowtip=1\nFont=Arial\n[Init]\nFirstStart=0\n")))
             kept = {k: v for k, v in self.values(path).items() if k[1] in ("theme", "font")}
             once, twice = (stability.prepare_xedit(path, day).read_bytes() for _ in range(2))
@@ -215,10 +222,12 @@ class Keeps(FakeMO2, unittest.TestCase):
         self.assertEqual([], modops._owned_prune_plan(self.ctx, rows, False)[1]["mods"])
     def test_what_goes_with_a_crashing_mod_is_all_that_needs_it(self):
         for seed in range(60):
-            rng, names = random.Random(seed), [f"M{i}" for i in range(9)]
+            rng = random.Random(seed)
+            names = [f"M{i}" for i in range(9)]
             needs = {n: {b for b in names[:i] if rng.random() < .15} for i, n in enumerate(names)}
             rows = [{"name": n, "enabled": rng.random() < .9, rng.choice(("requires", "patch_for")): [mixed(rng, b) for b in needs[n]]} for n in names]
-            on, with_it = {r["name"] for r in rows if r["enabled"]}, {"M0"}
+            on = {r["name"] for r in rows if r["enabled"]}
+            with_it = {"M0"}
             for n in names[1:]: with_it |= {n} if n in on and needs[n] & with_it else set()
             got = autodebug.add_ons("m0", rng.sample(rows, 9))
             self.assertEqual(None if len(with_it) > 6 else with_it - {"M0"}, None if got is None else {e["name"] for e in got}, seed)
@@ -242,7 +251,8 @@ class Machine(FakeMO2, unittest.TestCase):
                     self.assertEqual(not taken, path.is_file())
                     path.unlink(missing_ok=True)
     def test_ci_runs_beside_a_go_but_never_beside_the_game_and_never_unasked(self):
-        busy, broken = hostlock.HostLockBusy("x"), hostlock.HostLockError("x")
+        busy = hostlock.HostLockBusy("x")
+        broken = hostlock.HostLockError("x")
         for error, words, game, code, waits in ((busy, ["--beside"], [True, True, False], 0, 2), (busy, [], [False], 3, 0), (broken, ["--beside"], [False], 3, 0)):
             p = mock.patch.object
             with self.subTest(words=words, error=type(error).__name__), p(hostlock, "held", side_effect=error), p(hostlock, "skyrim_live", side_effect=game), p(hostlock.time, "sleep") as sleep, p(hostlock.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, contextlib.redirect_stderr(io.StringIO()):
@@ -250,6 +260,7 @@ class Machine(FakeMO2, unittest.TestCase):
     def test_no_pc_is_asked_for_more_memory_than_it_has(self):
         for seed in range(200):
             rng = random.Random(seed)
-            ram, vram = sorted(rng.randrange(1 << 32, 1 << 38) for _ in range(2)), sorted(rng.randrange(1024, 100_000) for _ in range(2))
+            ram = sorted(rng.randrange(1 << 32, 1 << 38) for _ in range(2))
+            vram = sorted(rng.randrange(1024, 100_000) for _ in range(2))
             low, high = (hostlock.launch_floor(r, v) for r, v in zip(ram, vram))
             self.assertTrue(low[0] < ram[0] and low[1] < vram[0] and low[0] <= high[0] <= hostlock.RAM_MIN_BYTES and low[1] <= high[1] <= hostlock.VRAM_MIN_MIB, seed)

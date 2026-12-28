@@ -107,7 +107,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
     def test_failed_modes_seasons_worlds_and_corrupt_collision(self):
         self.generate()
-        prev, before = (self.accepted_bytes(), (self.ctx.profile_dir / 'modlist.txt').read_bytes())
+        prev = self.accepted_bytes()
+        before = (self.ctx.profile_dir / 'modlist.txt').read_bytes()
         self.stale()
         for mode in ('missing_cell', 'missing_world', 'no_summary', 'truncated', 'nonzero', 'failed', 'skipped', 'changed_input'):
             with self.subTest(mode=mode):
@@ -148,7 +149,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         prev = self.accepted_bytes()
         self.stale()
         self.mode('timeout')
-        checked, orig_temp = ([], stability.inherited_temp_dir)
+        checked = []
+        orig_temp = stability.inherited_temp_dir
         @contextlib.contextmanager
         def inspect_log(*args, **kwargs):
             with orig_temp(*args, **kwargs) as run:
@@ -160,7 +162,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                     log.rename(probe)
                     probe.rename(log)
                     checked.append(True)
-        pid_file, real_wait = self.game / 'Data' / 'fake-grass-child.pid', stability._grass_wait
+        pid_file = self.game / 'Data' / 'fake-grass-child.pid'
+        real_wait = stability._grass_wait
         def wait_from_its_start(proc, out, _deadline):  # a busy PC needs longer than any fixed limit to start the fake
             end = time.monotonic() + CHILD_LIMIT
             while not pid_file.is_file() and time.monotonic() < end: time.sleep(0.05)
@@ -186,7 +189,9 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         if os.name != 'nt': self.skipTest('Windows TerminateProcess semantics')
         import ctypes
         class TimedOutProcess:
-            pid, returncode, killed = (424242, None, False)
+            pid = 424242
+            returncode = None
+            killed = False
             poll = lambda self: self.returncode
             def communicate(self, timeout):
                 if self.returncode is None: raise subprocess.TimeoutExpired('fake MO2', timeout)
@@ -205,7 +210,9 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             CloseHandle = lambda self, handle: self.closed.append(handle)
         for exits in (True, False):
             with self.subTest(descendant_exits=exits):
-                proc, kern, run = (TimedOutProcess(), ExitingChildKernel(exits), self.base / f'grass-timeout-{exits}')
+                proc = TimedOutProcess()
+                kern = ExitingChildKernel(exits)
+                run = self.base / f'grass-timeout-{exits}'
                 run.mkdir()
                 with mock.patch.object(stability.subprocess, 'Popen', return_value=proc), mock.patch.object(stability, '_grass_windows_descendant_handles', return_value=(kern, [12345])), mock.patch.object(stability, 'terminate_tree') as tree, self.assertRaises(subprocess.TimeoutExpired if exits else RuntimeError) as raised: stability._grass_run(self.ctx, self.game / 'fake.exe', [], 0.1, run)
                 if not exits: self.assertIn('descendant did not exit', str(raised.exception))
@@ -218,7 +225,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         fail_p = lambda p, c: (_ for _ in ()).throw(OSError('injected profile write failure')) if p == modlist else write_t(p, c)
         with mock.patch.object(modops, 'write_text', side_effect=fail_p), self.assertRaises(OSError): self.generate()
         self.assertEqual((prev, before), (self.accepted_bytes(), modlist.read_bytes()))
-        rename, write_b = (Path.rename, Path.write_bytes)
+        rename = Path.rename
+        write_b = Path.write_bytes
         fail_pub = lambda p, c: (_ for _ in ()).throw(OSError('injected publication failure')) if p == modlist else write_t(p, c)
         fail_ren = lambda p, t: (_ for _ in ()).throw(OSError('injected target restore failure')) if p.name == 'previous' else rename(p, t)
         with mock.patch.object(modops, 'write_text', side_effect=fail_pub), mock.patch.object(Path, 'rename', fail_ren), self.assertRaises(stability.GrassSafetyError) as c1: self.generate()
@@ -292,7 +300,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
                 path.unlink()
         self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
-        rows, swaps = lambda: modops_rules.inputs(self.ctx, 'grass'), self.mo2 / 'overwrite' / 'Seasons' / 'MainFormSwap_WIN.ini'
+        rows = lambda: modops_rules.inputs(self.ctx, 'grass')
+        swaps = self.mo2 / 'overwrite' / 'Seasons' / 'MainFormSwap_WIN.ini'
         swaps.write_bytes(b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n')
         before = rows()
         swaps.write_bytes(b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n\n;C|D\n0x3~DynDOLOD.esm|0x4~DynDOLOD.esm\n')  # LOD exists now
@@ -334,7 +343,8 @@ class GrassFilesScan(unittest.TestCase):
 class Mo2ErrorDialogGuard(unittest.TestCase):
     WINDOWS = {1: (77, True, '錯誤', 'Qt671QWindowIcon'), 2: (77, True, 'Error', '#32770'), 3: (77, True, 'ModOrganizer', 'Qt671QWindowIcon'), 4: (99, True, 'Error', '#32770'), 5: (77, False, '錯誤', 'Qt671QWindowIcon'), 6: (77, True, '無法接收次要程序的資料', 'Qt671QWindowIcon')}
     def close(self, pid=77, verify=lambda pid, start: True, **kw):
-        posted, w = ([], self.WINDOWS)
+        posted = []
+        w = self.WINDOWS
         def text(buf, value):
             buf.value = value
             return len(value)
@@ -344,9 +354,9 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
     def test_closes_only_owned_visible_error_boxes(self):
         self.assertEqual((2, [(1, 16, 0, 0), (2, 16, 0, 0)]), self.close())
         seen = []
-        self.assertEqual((0, []), self.close(verify=lambda pid, start: seen.append((pid, start)) or False, mo2_start=5))
-        self.assertEqual([(77, 5)], seen)
-        self.assertEqual((0, []), self.close(verify=lambda pid, start: start == 5, mo2_start=6))
+        self.assertEqual((((0, []), [(77, 5)]), (0, [])),
+            ((self.close(verify=lambda pid, start: seen.append((pid, start)) or False, mo2_start=5), seen),
+            self.close(verify=lambda pid, start: start == 5, mo2_start=6)))
         for pid in (True, False, 0, -1, None, 77.0):
             with self.subTest(pid=pid): self.assertEqual((0, []), self.close(pid=pid, verify=lambda *a: self.fail('verified a bad pid')))
     def test_guard_polls_only_real_or_injected_processes(self):
@@ -359,8 +369,7 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
             if len(calls) >= 2: done.set()
         proc = SimpleNamespace(pid=77, poll=lambda: next(polls, 0))
         with stability.mo2_dialog_guard(proc, interval=0.001, close_fn=closer): self.assertTrue(done.wait(5))
-        self.assertTrue(2 <= len(calls) <= 3 and set(calls) == {77})
-        self.assertLessEqual(stability.mo2_dialog_guard.__wrapped__.__kwdefaults__['interval'], 0.25)
+        self.assertTrue((2 <= len(calls) <= 3 and set(calls) == {77}) and (stability.mo2_dialog_guard.__wrapped__.__kwdefaults__['interval'] <= 0.25))
     def test_guard_sweeps_sibling_mo2_pids(self):
         class Proc(subprocess.Popen): pid, _child_created, poll = (77, False, lambda self: 0)
         swept, hit = ([], threading.Event())
@@ -369,5 +378,4 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
             if {77, 88} <= set(swept): hit.set()
         with mock.patch.object(stability.os, 'name', 'nt'), mock.patch.object(stability, '_tasklist_pids', return_value={88}), mock.patch.object(stability, 'close_mo2_error_dialogs', side_effect=close):
             with stability.mo2_dialog_guard(Proc.__new__(Proc), interval=0.001):
-                self.assertTrue(hit.wait(5))
-                self.assertLessEqual({77, 88}, set(swept))
+                self.assertTrue((hit.wait(5)) and ({77, 88} <= set(swept)))

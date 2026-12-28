@@ -19,7 +19,6 @@ def inputs(ctx):
     files = [*(ROOT / "tools").glob("*.py"), *(p for p in (ROOT / "config").rglob("*.json") if not p.name.startswith("local-settings") and p != Path(ctx.catalogue))]
     return {"catalogue": hash_file(ctx.catalogue), "toolkit": sha256_json({p.relative_to(ROOT).as_posix(): hash_file(p) for p in sorted(files)}), **__import__("modops_audit").choices(ctx)}
 def changed(ctx, now=None):
-    """Reasons for inputs that differ from the last report. HARDWARE_CHANGED: the quality ladder is stale."""
     was, now = _receipt(ctx, "modops-done.json").get("inputs") or {}, now or inputs(ctx)
     new = {k.split()[0] for k in now if was.get(k) != now[k] and (k in FILES or None not in (was.get(k), now[k]))}
     return [f"{k.upper()}_CHANGED" for k in ("language", "size", "hardware", *FILES) if k in new]
@@ -28,7 +27,6 @@ def ai_note(ctx):  # the same words until it is solved, so the tray tells it onc
     said = [words(ctx)["ai"][why].format(name) for name, why in models.lacking()]
     return "".join(said + [words(ctx)["ai"]["PAID"].format(models.PAID_CALLS[0])] * bool(models.PAID_CALLS[0]))
 def dry_judges(ctx):
-    """The AIs without quota while no other one can look at the pictures of a game test."""
     import modops_models as models
     models.detect(profile_dir=ctx.profile_dir)
     return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
@@ -36,12 +34,12 @@ def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and name
     kept = _dict(lock.lock_path().with_name("gpu-kept.json"))
     return _say(ctx, "gpu_kept", _sep(ctx).join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""
 def low_disk(ctx):
-    """One sentence while the drive of the mods or of the saves has less than 20 GB free."""
     drives = {Path(p).drive: p for p in (ctx.mo2, ctx.ini) if Path(p).is_dir()}
     return "".join(_say(ctx, "low_disk", d) for d in sorted(drives) if shutil.disk_usage(drives[d]).free < MIN_FREE)
 def _game_version(ctx, s):
     import modops
-    now, skse = modops.file_version(Path(ctx.game) / "SkyrimSE.exe"), [p.stem[7:].replace("_", ".") for p in Path(ctx.game).glob("skse64_*.dll")]
+    now = modops.file_version(Path(ctx.game) / "SkyrimSE.exe")
+    skse = [p.stem[7:].replace("_", ".") for p in Path(ctx.game).glob("skse64_*.dll")]
     return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
 def _done_rows(ctx, s):
     if not (rows := s["done"].get("rows")): return _say(ctx, "no_report")
@@ -74,7 +72,8 @@ def _load_order(ctx, s):
     base = _base(ctx)  # MO2 may list the game's own plugins in only one file
     return "" if [n for n in order if n not in base] == [n for n in plugins if n not in base] else _say(ctx, "order_differs")
 def _in_job(pid):
-    k32, inside = ctypes.WinDLL("kernel32"), ctypes.c_int(0)
+    k32 = ctypes.WinDLL("kernel32")
+    inside = ctypes.c_int(0)
     k32.OpenProcess.restype = ctypes.c_void_p
     if not (handle := k32.OpenProcess(0x1000, False, pid)): return False
     k32.IsProcessInJob(ctypes.c_void_p(handle), None, ctypes.byref(inside))
@@ -84,7 +83,8 @@ def _pids(s, exe): return [pid for pid, (_, name) in s["processes"].items() if n
 def _mo2_process(ctx, s):
     for pid in _pids(s, "modorganizer.exe"):
         parent = s["processes"].get(at := s["processes"][pid][0], (0, ""))[1].casefold()
-        born, before = process_start(pid), process_start(at) if parent else None
+        born = process_start(pid)
+        before = process_start(at) if parent else None
         if parent != "explorer.exe" and isinstance(before, int) and isinstance(born, int) and before <= born and _in_job(pid): return _say(ctx, "mo2_in_job")
         if not isinstance(born, int) or born / 1e7 - 11644473600 < s["ended"]: return _say(ctx, "mo2_old")
     return ""
@@ -106,9 +106,10 @@ def _world_tour(ctx, s):
     return _sep(ctx, True).join(tour.blockers(ctx)[:3]) if s["live"] else ""  # a go ends before the next look
 CHECKS = {name: globals()["_" + name] for name in TEXT["checks"]}
 def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
-    """{"ready", "blockers", "checks"}. A check that raises blocks. done, verify: the reports of a go that still runs."""
     from modops_stability import _toolhelp_processes
-    folder, rows, end = Path(ctx.profile_dir), [], words(ctx)["gate"][-1]
+    folder = Path(ctx.profile_dir)
+    rows = []
+    end = words(ctx)["gate"][-1]
     s = {"done": done or _receipt(ctx, "modops-done.json"), "verify": verify or _receipt(ctx, "modops-verify.json"), "deep": deep, "live": not done, "advice": {},
         "ended": time.time() if done else max(_mtime(folder / "modops-verify.json"), _mtime(folder / "modops-done.json")), "processes": _toolhelp_processes() if processes is None else processes}
     for cid, check in CHECKS.items():
@@ -118,7 +119,6 @@ def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
         rows.append({"id": cid, "ok": not detail, "label": label, "zh": "".join(part + end for part in (wrong.format(detail), repair)).strip() if detail else s["advice"].get(cid, "")})
     return {"ready": all(r["ok"] for r in rows), "blockers": [r["id"].upper() for r in rows if not r["ok"]], "checks": rows, "words": words(ctx)["gate"]}
 def reconfirm(ctx):
-    """A go found nothing to do: the last report speaks for today's toolkit and list. A new language, size or PC needs a real run."""
     done = _receipt(ctx, "modops-done.json")
     kept = {k: v for k, v in (done.get("inputs") or {}).items() if k not in FILES and v is not None}
     write_json(_at(ctx, "modops-done.json"), {**done, "inputs": {**inputs(ctx), **kept}, "go_started": time.time()})
@@ -127,7 +127,6 @@ def gate_lines(result):
     ask, yes, no, good, bad, colon, _ = result.get("words") or TEXT["gate"]
     return [ask + (yes if result["ready"] else no)] + [good + r["label"] + (colon + r["zh"].lstrip()) * bool(r["zh"].strip()) if r["ok"] else bad + r["zh"] for r in result["checks"]]
 def due(ctx, *, count=True):
-    """{"action", "reason", "zh"}: what the service does now. Two failed tries for the same inputs: a pause."""
     import modops_saves as saves
     from modops_stability import _toolhelp_processes
     say = lambda action, reason, *details: {"action": action, "reason": reason, "zh": (ended + " " * bool(ended and not ended.endswith(" ") and words(ctx) is not TEXT)) + words(ctx)["due"][reason].format(*details) + low_disk(ctx) * (reason != "DISK_SHORT")}
@@ -154,7 +153,8 @@ def due(ctx, *, count=True):
         if not result["ready"]: return say("WAIT", "WORLD_TOUR", _sep(ctx, True).join(tour.blockers(ctx)[:3]))
         return {**(answer := say("READY", "READY")), "zh": answer["zh"] + ai_note(ctx) + gpu_note(ctx) + saves.notice(ctx)}
     key = sha256_json([why, now, state_hash(ctx), new])
-    verify, last = _receipt(ctx, "modops-verify.json"), next((r for r in reversed(runs) if r[1] != "TOUR"), None)
+    verify = _receipt(ctx, "modops-verify.json")
+    last = next((r for r in reversed(runs) if r[1] != "TOUR"), None)
     if passing := last and bool(last[0] > _mtime(_at(ctx, "modops-verify.json")) or PASSING.search(str(verify.get("error")))): last[1] = ""  # that was no try
     back = (used := sum(r[1] == key and time.time() - r[0] < TRY_FOR_S for r in runs) >= MAX_TRIES) and not result["ready"] and saves.can_fall_back(ctx)
     if used and not back:

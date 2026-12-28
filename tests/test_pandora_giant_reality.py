@@ -16,8 +16,9 @@ class PandoraGiantReality(unittest.TestCase):
             (root / "overwrite" / "meshes" / "other.txt").write_text("x")
             output = root / "out"
             self.assertEqual(["meshes/actors/giant/Behaviors/GiantBehavior.hkx"], pandora.adopt_overwrite_outputs(root / "overwrite", output))
-            self.assertTrue((output / "meshes/actors/giant/Behaviors/GiantBehavior.hkx").is_file())
-            self.assertFalse((root / "overwrite" / "meshes" / "actors").exists())
+            self.assertTrue(
+                ((output / 'meshes/actors/giant/Behaviors/GiantBehavior.hkx').is_file()) and (not ((root / 'overwrite' / 'meshes' / 'actors').exists()))
+            )
             self.assertEqual(["giant"], pandora.verify_output(output, {"active": ["giant"]}, {"verify": {"giant": {"graphs": ["giantbehavior"]}}}))
             self.assertRaises(pandora.PandoraPatchMissing, lambda: pandora.verify_output(root / "empty", {"active": ["giant"]}, {"verify": {"giant": {"graphs": ["giantbehavior"]}}}))
     def test_live_active_set_and_check_spec_validation(self):
@@ -25,8 +26,7 @@ class PandoraGiantReality(unittest.TestCase):
         for code in LIVE_ACTIVE:
             self.assertIn(code, rules, code)
             self.assertTrue(rules[code].get("graphs") or rules[code].get("key_strings") or rules[code].get("no_check"), code)
-        self.assertIn("1hm_behavior", rules["bfco"]["graphs"])
-        self.assertIn("BFCO_", rules["bfco"]["key_strings"])
+        self.assertTrue(('1hm_behavior' in rules['bfco']['graphs']) and ('BFCO_' in rules['bfco']['key_strings']))
         plan = {"active": ["giant", "patckf"], "patches": {"giant": {"graphs": ["giantbehavior"]}, "patckf": {"graphs": []}}}
         self.assertEqual(([], []), pandora.check_spec(plan, self.spec()))
         errors, _ = pandora.check_spec(plan, {"verify": {"giant": {"graphs": ["wrongbehavior"]}}})

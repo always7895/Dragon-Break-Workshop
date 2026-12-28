@@ -34,6 +34,16 @@
     },
     "min_skeletons": 20
   },
+  "smoothcam": {
+    "dll_gate": "SKSE/Plugins/SmoothCam.dll",
+    "target": "SKSE/Plugins/SmoothCam.json",
+    "vanilla_defaults": {
+      "alwaysOffsetStealthMeter": false,
+      "hideNonCombatCrosshair": false,
+      "hideCrosshairMeleeCombat": false,
+      "disableDeltaTime": false
+    }
+  },
   "oar": {
     "path": "SKSE/Plugins/OpenAnimationReplacer.ini",
     "engine_fixes_path": "SKSE/Plugins/EngineFixes.toml",
@@ -108,6 +118,11 @@
     "SKSE/Plugins/SwiftPotionNG.ini": {"Health System": {"H_Hotkey": ["71", "82"]}, "Stamina System": {"S_Hotkey": ["74", "78"]}},
     "SKSE/Plugins/loki_NFAC.ini": {"SETTINGS": {"key": ["199", "210"]}},
     "SKSE/Plugins/DialogueMoreNPCInfo.ini": {"General": {"iToggleButton": ["38", "34"]}, "Mods": {"bHandToHand": {"when": "HandtoHand.esp", "value": ["true", "false"]}}},
+    "SKSE/Plugins/DetailedMiniMap.ini": {"Map": {"ToggleKey": ["43", "49"], "LocalMapKey": ["26", "38"], "BeamKey": ["27", "48"]}},
+    "SKSE/Plugins/DetailedMiniMap_User.ini": {"Map": {"ToggleKey": ["43", "49"], "LocalMapKey": ["26", "38"], "BeamKey": ["27", "48"]}},
+    "SKSE/Plugins/DragonAspectFlight.ini": {"Hotkeys": {"ActivationCode": ["21", "0x30", "48"]}},
+    "SKSE/Plugins/UnsearchedCorpsesIndicator.ini": {"": {"iToggleKey": ["51", "38"]}},
+    "SKSE/Plugins/FightWithMe.ini": {"BattlePlan": {"iKey": ["80", "71"]}},
     "Convenient Reading.ini": {"Interface": {"fBookDistance": ["110.0000", "87.0000"]}}
   },
   "classic_papyrus_mcms": [
@@ -165,7 +180,23 @@
     {"mod": "Immersive Horses Script Fixes", "plugin": "", "script": "ihoConfigMenuScript.pex", "decision": "Immersive Horses is not installed, no plugin uses it"},
     {"mod": "Denji - Custom Skills Menu for CSF v3", "plugin": "", "script": "metaSkillMenuMCM.pex", "decision": "no active plugin attaches it"},
     {"mod": "Sofia follower bsa patch", "plugin": "", "script": "SofiaMCMscript.pex", "decision": "Sofia is not installed, no plugin uses it"},
-    {"mod": "XP32 Maximum Skeleton Special Extended - XPMSSE", "plugin": "", "script": "XPMSEMCM.pex", "decision": "its plugin is off, the skeleton needs no menu"}
+    {"mod": "XP32 Maximum Skeleton Special Extended - XPMSSE", "plugin": "", "script": "XPMSEMCM.pex", "decision": "its plugin is off, the skeleton needs no menu"},
+    {"mod": "Skyrim Reputation", "plugin": "SkyrimReputation_SSE.esp", "script": "sr_mcm_scr.pex", "decision": "author defaults track reputation naturally without manual setup"},
+    {"mod": "Clockwork", "plugin": "Clockwork.esp", "script": "clwmcm01script.pex", "decision": "author defaults keep the quest pacing and transport as designed"},
+    {"mod": "The Wheels of Lull", "plugin": "WheelsOfLull.esp", "script": "_lull_mcmconfig.pex", "decision": "author defaults keep quest progression and debug switches clean"},
+    {"mod": "Sanguine Symphony 1.3.5", "plugin": "Sanguine Symphony.esp", "script": "ssmainquestsettingsmcmscript.pex", "decision": "author defaults balance gore and dismemberment without manual setup"},
+    {"mod": "Dismembering Framework 1.2.3", "plugin": "Dismembering Framework.esm", "script": "dfmainquestsettingsmcmscript.pex", "decision": "menu managed by its settings loader defaults, see defaults_ok"},
+    {"mod": "Conduit", "plugin": "Conduit.esp", "script": "cste_mcmlayoutscript.pex", "decision": "author defaults tune weapon-infusion cost and duration out of the box"},
+    {"mod": "Spellsiphon", "plugin": "Spellsiphon.esp", "script": "kssc_mcmlayoutscript.pex", "decision": "author defaults provide the designed Draw/Ward combat loop with no extra keys"},
+    {"mod": "Shadow of Skyrim", "plugin": "Shadow of Skyrim.esp", "script": "_ShadowOfSkyrimMCM.pex", "decision": "author defaults configure nemesis death recovery without manual edits"},
+    {"mod": "Honed Metal", "plugin": "HonedMetal.esp", "script": "hm_mcm.pex", "decision": "author defaults configure blacksmith and enchanter service costs cleanly"},
+    {"mod": "Quick Light SE", "plugin": "QuickLight.esp", "script": "aaaQLMCMScript.pex", "decision": "author defaults toggle lantern on hold Activate with no extra hotkey"},
+    {"mod": "Helios 2.01", "plugin": "Helios.esp", "script": "Helios_MCM.pex", "decision": "author defaults align Helios lighting with the installed weather profile"},
+    {"mod": "GLENMORIL", "plugin": "Glenmoril.esm", "script": "revmcmscript.pex", "decision": "author defaults preserve the designed questline difficulty and progression"},
+    {"mod": "Unslaad", "plugin": "Unslaad.esm", "script": "crbmcmscript.pex", "decision": "author defaults preserve the designed questline difficulty and progression"},
+    {"mod": "Conditional Expressions", "plugin": "Conditional Expressions.esp", "script": "condiexp_MCM.pex", "decision": "author defaults enable subtle facial reactions with no extra hotkeys"},
+    {"mod": "Chatty NPCs and Followers", "plugin": "ChattyNPCs.esp", "script": "JB1ChattyMCMScript.pex", "decision": "author defaults pace ambient follower chatter cleanly"},
+    {"mod": "Echoes of Oblivion", "plugin": "EchoesOfOblivion.esp", "script": "JB1EOOMCMScript.pex", "decision": "author defaults keep the mod's encounters and balance as authored"}
   ],
   "tier_a_skse_configs": [
     {"path": "SKSE/Plugins/EngineFixes.toml", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Fixes gate check)"},

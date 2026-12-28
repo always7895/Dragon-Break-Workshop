@@ -138,7 +138,8 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         folder.mkdir()
         (folder / "Dirty.esp").write_bytes(b"TES4" + bytes(24))
         (folder / "Other.esp").write_bytes(b"TES4" + bytes(24))
-        rec_p, exe = folder / ".modops-install.json", self.base / "SSEEdit.exe"
+        rec_p = folder / ".modops-install.json"
+        exe = self.base / "SSEEdit.exe"
         rec_p.write_text(json.dumps({"name": "Dirty", "sha256": "a" * 64}), encoding="utf-8")
         (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
         exe.write_bytes(b"fake")
@@ -165,7 +166,8 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         self.assertEqual((1, ("UNVERIFIED", "OUTPUT_IN_OVERWRITE"), ("SKIP", "OUTPUT_IN_OVERWRITE"), (modops.sha256(folder / "Dirty.esp"), modops.sha256(ov), "OUTPUT_IN_OVERWRITE")),
                          (ex.call_count, (f_ov[0]["status"], f_ov[0]["reason"]), (s_ov[0]["status"], s_ov[0]["reason"]), (st_ov["before_sha256"], st_ov["overwrite_sha256"], st_ov["output"])))
         ov.unlink()
-        data, calls = self.game / "Data", []
+        data = self.game / "Data"
+        calls = []
         for n in ("Update.esm", "Dawnguard.esm", "Skyrim.esm"):
             (data / n).write_bytes(b"TES4" + n.encode())
         sources = {n: modops.sha256(data / n) for n in ("Update.esm", "Dawnguard.esm", "Skyrim.esm")}
@@ -179,7 +181,8 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             out.write_bytes(b"CLEANED" + pl.encode())
             return mock.MagicMock(wait=mock.Mock(return_value=0))
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen", side_effect=xedit_clean):
-            c1, c2 = modops.clean_official_masters(self.ctx), modops.clean_official_masters(self.ctx)
+            c1 = modops.clean_official_masters(self.ctx)
+            c2 = modops.clean_official_masters(self.ctx)
         cmod = self.mo2 / "mods" / modops.CLEAN_MASTERS_MOD
         self.assertEqual((["RAN", "RAN", "SKIP", "SKIP"], ["CURRENT", "CURRENT", "SKIP", "SKIP"], 2, b"CLEANEDUpdate.esm", False, sources, False, ["# Generated", "+" + modops.CLEAN_MASTERS_MOD, "+Other"]),
                          ([r["status"] for r in c1], [r["status"] for r in c2], len(calls), (cmod / "Update.esm").read_bytes(), (cmod / "Skyrim.esm").exists(), {n: modops.sha256(data / n) for n in sources}, (self.mo2 / "overwrite" / "Update.esm").exists(), (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()))
@@ -188,10 +191,10 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             c3 = modops.clean_official_masters(self.ctx)
         self.assertEqual(("RAN", 3), (c3[0]["status"], len(calls)))
     def test_a_first_start_of_xedit_asks_nothing(self):
-        """2026-12-24: on settings from the day before, xEdit stood at "You have started the 64bit version" and nobody was there to click."""
         import configparser
         from modops_stability import prepare_xedit
-        view, day = self.base / "Plugins.sseviewsettings", datetime.date(2026, 11, 30)
+        view = self.base / "Plugins.sseviewsettings"
+        day = datetime.date(2026, 11, 30)
         answers = {"init": {"firststart": "1", "first64start": "0"}, "options": {"showtip": "0", "nogithubcheck": "1", "nonexusmodscheck": "1"},
                    "developermessage": {"version": "99999999", "lastshownon": "46356"}}
         for before, kept in (("", {}), ("\ufeff[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=0\n\n[Init]\nFirst64Start=1\n", {"frmmain": {"left": "1"}})):

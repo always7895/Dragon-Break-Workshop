@@ -72,8 +72,7 @@ class AntiFillerAndMainSelection(unittest.TestCase):
 class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
     def test_mece_55_subcategories_and_cat3_overweight_detection(self):
         cfg = src._slots_cfg()
-        self.assertEqual(55, len(cfg["subcategory_taxonomy"]))
-        self.assertEqual(11, len(cfg["category_quotas"]))
+        self.assertEqual((55, 11), (len(cfg['subcategory_taxonomy']), len(cfg['category_quotas'])))
         cat3 = "3 Textures: landscape, architecture, clutter"
         entries = [
             {"name": f"Wall PBR {i}", "enabled": True, "category": cat3} for i in range(15)
@@ -85,12 +84,9 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
             {"name": "Dragon War", "enabled": True, "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing"},
         ]
         bal = size.audit_taxonomy_balance(entries, cfg)
-        self.assertEqual(len(entries), bal["total"])
-        self.assertEqual(len(entries), sum(bal["subcategories"].values()))
+        self.assertEqual((len(entries), len(entries)), (bal['total'], sum(bal['subcategories'].values())))
         self.assertIn(cat3, bal["overweight_categories"])
-        self.assertEqual(1, bal["subcategories"]["6.4"])
-        self.assertEqual(1, bal["subcategories"]["10.4"])
-        self.assertEqual(1, bal["subcategories"]["8.12"])
+        self.assertEqual((1, 1, 1), (bal['subcategories']['6.4'], bal['subcategories']['10.4'], bal['subcategories']['8.12']))
         self.assertIn("5.4", bal["missing_subcategories"])
 
     def test_score_boosts_thin_subcategory_and_penalizes_overweight_cat3(self):
@@ -121,23 +117,19 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
         # 1. Specialized PBR pack wires after + overwrites over SMIM & Vanilla PBR AIO
         pbr = {"name": "Tomato's Solitude True PBR", "tier": 4000, "category": "3 Textures: landscape, architecture, clutter", "requires": []}
         src.auto_wire_edges(pbr, existing)
-        self.assertIn("SMIM SE 2-08", pbr["after"])
-        self.assertIn("Vanilla PBR AIO 1.33.1", pbr["overwrites"])
+        self.assertTrue(('SMIM SE 2-08' in pbr['after']) and ('Vanilla PBR AIO 1.33.1' in pbr['overwrites']))
         # 2. OAR animation wires requires + after OAR
         anim = {"name": "Vanargand OAR Moveset", "tier": 4000, "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "requires": []}
         src.auto_wire_edges(anim, existing)
-        self.assertIn("Open Animation Replacer", anim["requires"])
-        self.assertIn("Open Animation Replacer", anim["after"])
+        self.assertTrue(('Open Animation Replacer' in anim['requires']) and ('Open Animation Replacer' in anim['after']))
         # 3. Patch wires patch_for + requires + after
         patch = {"name": "Northern Roads - PBR Compatibility Patch", "tier": 4000, "category": "Patches", "requires": []}
         src.auto_wire_edges(patch, existing)
-        self.assertIn("Northern Roads 1.3.1", patch["patch_for"])
-        self.assertIn("Northern Roads 1.3.1", patch["requires"])
+        self.assertTrue(('Northern Roads 1.3.1' in patch['patch_for']) and ('Northern Roads 1.3.1' in patch['requires']))
         # 4. Generic quest gets USSEP anchor and never points to higher-tier Future Tier Mod
         quest = {"name": "The Whispering Crypt", "tier": 4000, "category": "9 Quests, new lands, dungeons, followers", "requires": []}
         src.auto_wire_edges(quest, existing)
-        self.assertIn("Unofficial Skyrim Special Edition Patch", quest["after"])
-        self.assertNotIn("Future Tier Mod", quest.get("after", []))
+        self.assertTrue(('Unofficial Skyrim Special Edition Patch' in quest['after']) and ('Future Tier Mod' not in quest.get('after', [])))
         # 5. ENTRY_FIELDS preserves after and overwrites
         self.assertTrue({"after", "overwrites"} <= add.ENTRY_FIELDS)
 
@@ -152,9 +144,9 @@ class HardwareCeilingAndRenewalGuards(FakeMO2, unittest.TestCase):
             rtx5090, current_mods=4000, target_mods=5000, full_plugins=142,
             light_plugins=3200, ref_handles=650000, peak_vram_mib=25500,
         )
-        self.assertEqual(("1K", 2000, True), (low_r["texture_tier"], low_r["recommended_max_tier"], low_r["ok"]))
-        self.assertEqual(("2K", 4000, True), (mid_r["texture_tier"], mid_r["recommended_max_tier"], mid_r["ok"]))
-        self.assertEqual(("4K", 5000, True), (hi_r["texture_tier"], hi_r["recommended_max_tier"], hi_r["ok"]))
+        self.assertEqual((('1K', 2000, True), ('2K', 4000, True), ('4K', 5000, True)),
+            ((low_r['texture_tier'], low_r['recommended_max_tier'], low_r['ok']), (mid_r['texture_tier'], mid_r['recommended_max_tier'], mid_r['ok']),
+            (hi_r['texture_tier'], hi_r['recommended_max_tier'], hi_r['ok'])))
         over_vram = size.hardware_ceiling_check(
             rtx5090, current_mods=4000, target_mods=5000, full_plugins=250,
             light_plugins=3900, ref_handles=810000, peak_vram_mib=30000,
@@ -204,10 +196,10 @@ class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
             slots_path=slots, global_first=False, texture_tier="4K",
         )
         names = [e["name"] for e in rep["entries"]]
-        self.assertIn("Tavern Bard Lute Songs", names)
-        self.assertNotIn("Extra Wall 4K PBR", names)
-        self.assertTrue(all(e.get("after") or e.get("requires") for e in rep["entries"]))
-        self.assertIn("taxonomy_balance", rep)
+        self.assertTrue(
+            ('Tavern Bard Lute Songs' in names) and ('Extra Wall 4K PBR' not in names)
+            and (all((e.get('after') or e.get('requires') for e in rep['entries']))) and ('taxonomy_balance' in rep)
+        )
 
 class Blueprint5000Readiness(unittest.TestCase):
     PLAN_FILE = Path(r"D:\t\dbw-plan\plan-5000-flagship.json")
@@ -219,12 +211,11 @@ class Blueprint5000Readiness(unittest.TestCase):
         self.assertEqual("modops.plan-5000-flagship.v1", doc["schema"])
         proof = doc["final_5000_proof"]
         self.assertEqual(5000, proof["total_mods"])
-        self.assertTrue(proof["full_ok"] and proof["full_plugins"] <= 244)
-        self.assertTrue(proof["light_ok"] and proof["light_plugins"] <= 3800)
-        self.assertTrue(proof["ref_handles_ok"] and proof["ref_handles"] < 800000)
-        self.assertTrue(proof["vram_ok"] and proof["vram_rtx5090_4k_mib"] <= 27680)
-        self.assertTrue(proof["cat3_cap_ok"] and proof["cat3_share_at_5000"] <= 0.22)
-        self.assertTrue(proof["zero_edgeless_new_entries"])
+        self.assertTrue(
+            (proof['full_ok'] and proof['full_plugins'] <= 244) and (proof['light_ok'] and proof['light_plugins'] <= 3800)
+            and (proof['ref_handles_ok'] and proof['ref_handles'] < 800000) and (proof['vram_ok'] and proof['vram_rtx5090_4k_mib'] <= 27680)
+            and (proof['cat3_cap_ok'] and proof['cat3_share_at_5000'] <= 0.22) and (proof['zero_edgeless_new_entries'])
+        )
         self.assertEqual([], proof["missing_subcategories_at_5000"])
         seen_mids = set()
         for wave in doc["waves"].values():
@@ -238,8 +229,7 @@ class ZeroNotFoundLookupGuards(unittest.TestCase):
     def test_nexus_file_contents_and_file_rows_raise_on_api_error_when_requested(self):
         err = modops.ModopsError("rate limited")
         with mock.patch.object(modops, "nexus_query", side_effect=err):
-            self.assertIsNone(add.nexus_file_contents(94863, 406162))
-            self.assertIsNone(add.file_rows(94863, 406162))
+            self.assertTrue((add.nexus_file_contents(94863, 406162) is None) and (add.file_rows(94863, 406162) is None))
             with self.assertRaises(modops.ModopsError):
                 add.nexus_file_contents(94863, 406162, raise_on_api_error=True)
             with self.assertRaises(modops.ModopsError):
@@ -262,8 +252,7 @@ class ZeroNotFoundLookupGuards(unittest.TestCase):
             {"fileId": 406162, "name": "The Heart of Dibella QE - RS Children patch", "category": "OPTIONAL"},
             {"fileId": 100000, "name": "Old Build", "category": "OLD_VERSION"},
         ]
-        self.assertEqual(406162, add.choose_file(opt_only)[0]["fileId"])
-        self.assertEqual(406162, src._pick_main(opt_only)["fileId"])
+        self.assertEqual((406162, 406162), (add.choose_file(opt_only)[0]['fileId'], src._pick_main(opt_only)['fileId']))
         main_vs_fix = [
             {"fileId": 10, "name": "Dragon Mod", "category": "MAIN"},
             {"fileId": 20, "name": "Dragon Mod - Hotfix", "category": "MAIN"},
@@ -350,8 +339,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
             with self.subTest(name=nm, code=code):
                 self.page(mid, nm, paths, **extra)
                 card, plan = self.check_mod(mid)
-                self.assertEqual(self.KEYS, set(card))
-                self.assertEqual(("no", "REJECT", code, []), (card["kind"], plan["decision"], plan["reason_code"], plan["rows"]))
+                self.assertEqual((self.KEYS, ('no', 'REJECT', code, [])), (set(card), (card['kind'], plan['decision'], plan['reason_code'], plan['rows'])))
                 self.assertTrue(2 <= len(card["zh"]) <= 4 and all(add.CJK.search(s) for s in card["zh"]), card["zh"])
                 with mock.patch.object(self.ctx, "lang", "en"):
                     en_card, en_plan = self.check_mod(mid)
@@ -395,17 +383,18 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
             nexus_category="Quests and Adventures",
         )
         card, plan = self.check_mod(21061, replace=True, opinion=lambda *_: {"better": "installed"})
-        self.assertEqual(self.KEYS, set(card))
-        self.assertEqual(("replaces", "REPLACE"), (card["kind"], plan["decision"]))
-        self.assertEqual(["Destroy The Dark Brotherhood - Quest Expansion 1.03"], card["replaces"])
+        self.assertEqual(((self.KEYS, ('replaces', 'REPLACE')), ['Destroy The Dark Brotherhood - Quest Expansion 1.03']),
+            ((set(card), (card['kind'], plan['decision'])), card['replaces']))
         self.assertEqual(
             {"Destroy The Dark Brotherhood QE - USSEP Patch", "Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0"},
             set(plan["cascade_disable"]),
         )
         self.assertNotIn("Lux Orbis - Patch Hub 4.7 Orbis Patches", plan["cascade_disable"])
         new_entry = plan["rows"][0]["entry"]
-        self.assertIn("Unofficial Skyrim Special Edition Patch", new_entry.get("after", []))
-        self.assertNotIn("Destroy The Dark Brotherhood - Quest Expansion 1.03", new_entry.get("after", []))
+        self.assertTrue(
+            ('Unofficial Skyrim Special Edition Patch' in new_entry.get('after', []))
+            and ('Destroy The Dark Brotherhood - Quest Expansion 1.03' not in new_entry.get('after', []))
+        )
 
         # Write state and run accept(): snapshot, disable + supersede old & orphans, prune hub, reclaim folders
         sha = add.hash_file(self.ctx.catalogue)
@@ -419,31 +408,32 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         stale.mkdir(parents=True, exist_ok=True)
         (stale / "stale.tmp").write_bytes(b"old")
         acc = add.accept(self.ctx, card["token"], allow_replace=True)
-        self.assertTrue(Path(acc["backup"]).is_file())
-        self.assertFalse((stale / old_q["name"]).exists())
-        self.assertEqual(["Destroy The Dark Brotherhood - Quest Expansion 1.03"], acc["replaced"])
-        self.assertEqual(2, len(acc["cascade_disabled"]))
-        self.assertEqual(3, len(acc["reclaimed"]))
+        self.assertTrue((Path(acc['backup']).is_file()) and (not ((stale / old_q['name']).exists())))
+        self.assertEqual(((['Destroy The Dark Brotherhood - Quest Expansion 1.03'], 2), 3),
+            ((acc['replaced'], len(acc['cascade_disabled'])), len(acc['reclaimed'])))
         rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
         self.assertFalse(rows["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["enabled"])
         self.assertEqual(["Penitus Oculatus 1.0"], rows["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["superseded_by"])
-        self.assertFalse(rows["Destroy The Dark Brotherhood QE - USSEP Patch"]["enabled"])
-        self.assertFalse(rows["Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0"]["enabled"])
-        self.assertTrue(rows["Lux Orbis - Patch Hub 4.7 Orbis Patches"]["enabled"])
-        self.assertNotIn("Destroy The Dark Brotherhood - Quest Expansion 1.03", rows["Lux Orbis - Patch Hub 4.7 Orbis Patches"]["patch_for"])
-        self.assertFalse((self.mo2 / "mods" / "Destroy The Dark Brotherhood - Quest Expansion 1.03").exists())
+        self.assertTrue(
+            (not (rows['Destroy The Dark Brotherhood QE - USSEP Patch']['enabled']))
+            and (not (rows['Destroy The Dark Brotherhood QE - Artificer Patch 1.0.0']['enabled']))
+            and (rows['Lux Orbis - Patch Hub 4.7 Orbis Patches']['enabled'])
+            and ('Destroy The Dark Brotherhood - Quest Expansion 1.03' not in rows['Lux Orbis - Patch Hub 4.7 Orbis Patches']['patch_for'])
+            and (not ((self.mo2 / 'mods' / 'Destroy The Dark Brotherhood - Quest Expansion 1.03').exists()))
+        )
         ml_raw = ml.read_bytes()
-        self.assertNotIn(b"\r\n", ml_raw)
-        self.assertIn("-Destroy The Dark Brotherhood - Quest Expansion 1.03", ml_raw.decode("utf-8"))
+        self.assertTrue((b'\r\n' not in ml_raw) and ('-Destroy The Dark Brotherhood - Quest Expansion 1.03' in ml_raw.decode('utf-8')))
 
         # Rollback on failure restores catalogue, folders, and modlist.txt cleanly
         rolled = add.settle(self.ctx, 1, "Penitus_Oculatus.esp caused CTD")
         self.assertEqual(1, len(rolled))
         restored = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
-        self.assertTrue(restored["Destroy The Dark Brotherhood - Quest Expansion 1.03"]["enabled"])
-        self.assertTrue(restored["Destroy The Dark Brotherhood QE - USSEP Patch"]["enabled"])
-        self.assertTrue((self.mo2 / "mods" / "Destroy The Dark Brotherhood - Quest Expansion 1.03").is_dir())
-        self.assertIn("+Destroy The Dark Brotherhood - Quest Expansion 1.03", ml.read_text(encoding="utf-8"))
+        self.assertTrue(
+            (restored['Destroy The Dark Brotherhood - Quest Expansion 1.03']['enabled'])
+            and (restored['Destroy The Dark Brotherhood QE - USSEP Patch']['enabled'])
+            and ((self.mo2 / 'mods' / 'Destroy The Dark Brotherhood - Quest Expansion 1.03').is_dir())
+            and ('+Destroy The Dark Brotherhood - Quest Expansion 1.03' in ml.read_text(encoding='utf-8'))
+        )
 
     def test_replace_via_loot_inc_and_worldspace_overlap_and_accept_clean_mod(self):
         ussep = self.installed("Unofficial Skyrim Special Edition Patch", 266, category="1 Fixes, engine and SKSE frameworks")
@@ -520,8 +510,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
             acc = add.accept(self.ctx, c_rep["token"], allow_replace=True)
         self.assertTrue(acc["deferred_for_save"])
         self.assertEqual([], acc["reclaimed"])
-        self.assertTrue((self.mo2 / "mods" / old_q["name"]).is_dir())
-        self.assertIn(f"+{old_q['name']}", ml.read_text(encoding="utf-8"))
+        self.assertTrue(((self.mo2 / 'mods' / old_q['name']).is_dir()) and (f"+{old_q['name']}" in ml.read_text(encoding='utf-8')))
 
     def test_ce_live_7abc_allow_replace_gate_and_case_insensitive_cascade_modlist_pruning(self):
         old_q = self.installed(
@@ -575,21 +564,15 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
 
         # Step-1 --replace token accepted cleanly (allow_replace=None): flips mixed-case +oldquest 1.0 & prunes mixed-case hub requires
         acc = add.accept(self.ctx, card["token"])
-        self.assertEqual(["OldQuest 1.0"], acc["replaced"])
-        self.assertEqual(["SurvivingAddon"], acc["cascade_disabled"])
+        self.assertEqual((['OldQuest 1.0'], ['SurvivingAddon']), (acc['replaced'], acc['cascade_disabled']))
         ml_lines = ml.read_text(encoding="utf-8").splitlines()
-        self.assertIn("-oldquest 1.0", ml_lines)
-        self.assertIn("-SurvivingAddon", ml_lines)
+        self.assertTrue(('-oldquest 1.0' in ml_lines) and ('-SurvivingAddon' in ml_lines))
         rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
-        self.assertFalse(rows["OldQuest 1.0"]["enabled"])
-        self.assertFalse(rows["SurvivingAddon"]["enabled"])
-        self.assertEqual(["OtherBase"], rows["Multi Patch Hub"]["requires"])
-        self.assertEqual(["OtherBase", "Third"], rows["Multi Patch Hub"]["patch_for"])
+        self.assertFalse((rows['OldQuest 1.0']['enabled']) or (rows['SurvivingAddon']['enabled']))
+        self.assertEqual((['OtherBase'], ['OtherBase', 'Third']), (rows['Multi Patch Hub']['requires'], rows['Multi Patch Hub']['patch_for']))
 
         # Surviving edit to modlist.txt between accept() and settle() is preserved on rollback
         put(ml, ml.read_text(encoding="utf-8") + "+UserAddedLater\n")
         add.settle(self.ctx, 1, "NewQuest.esp crashed")
         restored_ml = ml.read_text(encoding="utf-8").splitlines()
-        self.assertIn("+oldquest 1.0", restored_ml)
-        self.assertIn("+SurvivingAddon", restored_ml)
-        self.assertIn("+UserAddedLater", restored_ml)
+        self.assertTrue(('+oldquest 1.0' in restored_ml) and ('+SurvivingAddon' in restored_ml) and ('+UserAddedLater' in restored_ml))

@@ -76,10 +76,8 @@ def _lvli(fid, entries):
     return _grup(b"LVLI", _rec(b"LVLI", fid, subs))
 
 class FormalInvariantProofTests(unittest.TestCase):
-    """Exhaustive small-model proofs and formal invariant verification."""
 
     def test_inv_f1_blocks_exhaustive_all_3node_dags_and_themes(self):
-        """INV-F1 (PROVED): _blocks preserves every above edge over all 2^3 DAGs x 3^3 theme maps = 216 models."""
         low = ["a", "b", "c"]
         pairs = [("a", "b"), ("a", "c"), ("b", "c")]
         checked = 0
@@ -92,8 +90,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 group = dict(zip(low, themes))
                 blocks = msort._blocks(low, above, group)
                 flat = [m for _, blk in blocks for m in blk]
-                self.assertEqual(set(low), set(flat))
-                self.assertEqual(len(low), len(flat))
+                self.assertEqual((set(low), len(low)), (set(flat), len(flat)))
                 pos = {m: i for i, m in enumerate(flat)}
                 for u, outs in above.items():
                     for v in outs:
@@ -102,13 +99,13 @@ class FormalInvariantProofTests(unittest.TestCase):
         self.assertEqual(216, checked)
 
     def test_inv_f2_effective_load_order_and_hoisting_exhaustive_with_cycles(self):
-        """INV-F2 (PROVED): effective_load_order & hoisted_plugins terminate on cycles, compute exact closure, and are idempotent."""
         names = ["A.esp", "B.esp", "C.esp"]
         keys = [n.casefold() for n in names]
         dir_edges = [(i, j) for i in range(3) for j in range(3) if i != j]  # 6 possible directed edges
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            checked, file_cache = 0, {}
+            checked = 0
+            file_cache = {}
             # Exhaustively check all 64 directed master graphs (including cycles!) x 8 master-flag masks = 512 models
             for emask in range(1 << len(dir_edges)):
                 adj = {k: [] for k in keys}
@@ -153,9 +150,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             self.assertEqual(512, checked)
 
     def test_inv_f3_plugins_loadorder_parity_and_capacity_boundaries(self):
-        """INV-F3: plugins.txt == loadorder.txt parity via lock_lod_order and 254 full / 4096 light capacity limits."""
-        self.assertEqual(254, mstab.FULL_LIMIT)
-        self.assertEqual(4096, mstab.LIGHT_LIMIT)
+        self.assertEqual((254, 4096), (mstab.FULL_LIMIT, mstab.LIGHT_LIMIT))
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td)
             (prof / "plugins.txt").write_text(
@@ -198,7 +193,6 @@ class FormalInvariantProofTests(unittest.TestCase):
                 self.assertEqual(expect_fail, has_budget_fail, f"capacity boundary wrong for ({full}, {light})")
 
     def test_inv_f4_fomod_deps_boolean_algebra_exhaustive(self):
-        """INV-F4 (PROVED): _fomod_deps matches exact Boolean semantics across all 2^3 flag states & operators."""
         for op in ("And", "Or"):
             xml = (
                 f"<dependencies operator='{op}'>"
@@ -220,7 +214,6 @@ class FormalInvariantProofTests(unittest.TestCase):
                 self.assertEqual(expect, got, f"fileDependency wrong for active={active}, installed={installed}, state={state}")
 
     def test_inv_f5_overwrite_dominance_grass_index_and_pbr_aio_bsa(self):
-        """INV-F5: group_mods preserves grass_index relative to higher mods and keeps specialized PBR above AIO/BSA bases."""
         with tempfile.TemporaryDirectory() as td:
             mods = Path(td)
             # 1. Grass Cache stays below HighMod and above LowMod even with disjoint files and Grass in generated theme
@@ -236,8 +229,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 {"HighMod": (2, ""), "Grass Cache": (made, ""), "LowMod": (0, "")},
             )
             flat = [m for _, grp in out for m in grp]
-            self.assertLess(flat.index("LowMod"), flat.index("Grass Cache"))
-            self.assertLess(flat.index("Grass Cache"), flat.index("HighMod"))
+            self.assertTrue((flat.index('LowMod') < flat.index('Grass Cache')) and (flat.index('Grass Cache') < flat.index('HighMod')))
 
             # 2. Vanaheimr AIO / Skurkbro AIO with BSAs stay below specialized PBR packs across arbitrary themes
             for base_name in ("Vanaheimr - Landscapes - AIO", "Skurkbro's Retexture Project AIO"):
@@ -251,15 +243,19 @@ class FormalInvariantProofTests(unittest.TestCase):
                 places = {n: (rng.randrange(0, made), "") for n in high}
                 g = msort.group_mods(mods, high, set(), places)
                 lf = [m for _, grp in g for m in grp]
-                self.assertLess(lf.index("Vanaheimr - Landscapes - AIO"), lf.index("Tomato's Solitude PBR"))
-                self.assertLess(lf.index("Skurkbro's Retexture Project AIO"), lf.index("Tomato's Solitude PBR"))
+                self.assertTrue(
+                    (lf.index('Vanaheimr - Landscapes - AIO') < lf.index("Tomato's Solitude PBR"))
+                    and (lf.index("Skurkbro's Retexture Project AIO") < lf.index("Tomato's Solitude PBR"))
+                )
 
     def test_inv_f6_bsa_and_loose_dominance_facemodel_and_texture_qa(self):
-        """INV-F6: FaceModel & texture_qa obey Skyrim VFS law (overwrite > mod loose > game loose > plugin-order winning BSA)."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            gd, mo2, prof = root / "game/Data", root / "mo2", root / "mo2/profiles/P"
-            mods, ow = mo2 / "mods", mo2 / "overwrite"
+            gd = root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            mods = mo2 / "mods"
+            ow = mo2 / "overwrite"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
             fg = "meshes/actors/character/facegendata/facegeom/skyrim.esm/00000800.nif"
@@ -315,10 +311,11 @@ class FormalInvariantProofTests(unittest.TestCase):
             self.assertEqual("ModP2", (by_mesh.get("meshes/p.nif") or {}).get("source_mod"))
 
     def test_inv_f7_tool_trigger_soundness_and_fastpath_equivalence(self):
-        """INV-F7: fastpath catches Grass Cache deletion & missing active plugins; unloaded BSA skipped when Archive INI set."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, game = root / "mo2", root / "mo2/profiles/P", root / "game"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            game = root / "game"
             (mo2 / "mods/Grass Cache/grass").mkdir(parents=True)
             (mo2 / "mods/Grass Cache/grass/tamrielx0000y0000.cgid").write_bytes(b"CGID")
             (mo2 / "mods/ModA").mkdir(parents=True)
@@ -347,33 +344,33 @@ class FormalInvariantProofTests(unittest.TestCase):
 
             # 3. Deleting a Grass Cache .cgid MUST invalidate both current() and untested()
             (mo2 / "mods/Grass Cache/grass/tamrielx0000y0000.cgid").unlink()
-            self.assertFalse(fp.current(ctx, entries, requires_install=lambda c, e: False))
-            self.assertTrue(fp.untested(ctx))
+            self.assertTrue((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
 
             # 4. Re-seal then append missing *Ghost.esp to plugins.txt -> MUST invalidate both
             fp.seal(ctx, entries, tested=True)
             (prof / "plugins.txt").write_text("*ModA.esp\n*Ghost.esp\n", encoding="utf-8")
-            self.assertFalse(fp.current(ctx, entries, requires_install=lambda c, e: False))
-            self.assertTrue(fp.untested(ctx))
+            self.assertTrue((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
 
     def test_inv_f8_cht_binary_safety_damage_inline4_and_formid_clamping(self):
-        """INV-F8: _damage catches localized flag / numeric GMST / GRUP move; _looks_inline4 & _clamp_record_formids sound."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             # 1. _damage catches TES4 LOCALIZED_FLAG diff
-            p1, p2 = root / "loc.esp", root / "nonloc.esp"
+            p1 = root / "loc.esp"
+            p2 = root / "nonloc.esp"
             p1.write_bytes(_tes4(flags=0x80))
             p2.write_bytes(_tes4(flags=0x00))
             self.assertTrue(msort._damage(p1, p2), "_damage missed LOCALIZED_FLAG drop")
 
             # 2. _damage catches numeric GMST.DATA mutation (fDiffMultHPByPC)
-            g1, g2 = root / "gmst1.esp", root / "gmst2.esp"
+            g1 = root / "gmst1.esp"
+            g2 = root / "gmst2.esp"
             g1.write_bytes(_tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 1.0))))))
             g2.write_bytes(_tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 999.0))))))
             self.assertTrue(msort._damage(g1, g2), "_damage missed numeric GMST.DATA mutation")
 
             # 3. _damage catches INFO relocated across DIAL GRUPs
-            m1, m2 = root / "dial1.esp", root / "dial2.esp"
+            m1 = root / "dial1.esp"
+            m2 = root / "dial2.esp"
             info = _rec(b"INFO", 0x802, _sub(b"NAM1", b"hi\0"))
             d0 = _rec(b"DIAL", 0x800, _sub(b"EDID", b"D0\0"))
             d1 = _rec(b"DIAL", 0x801, _sub(b"EDID", b"D1\0"))
@@ -382,11 +379,11 @@ class FormalInvariantProofTests(unittest.TestCase):
             self.assertTrue(msort._damage(m1, m2), "_damage missed INFO GRUP parent relocation")
 
             # 4. _looks_inline4 / classify: valid uint32 ID 0x00313031 stays ok; inline 'a\nb\0' detected
-            p_id, p_nl = root / "id.esp", root / "nl.esp"
+            p_id = root / "id.esp"
+            p_nl = root / "nl.esp"
             p_id.write_bytes(_tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", struct.pack("<I", 0x00313031))))))
             p_nl.write_bytes(_tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", b"a\nb\0")))))
-            self.assertEqual("ok", vfs.classify(vfs.ls_scan_plugin(p_id)))
-            self.assertEqual("all_inline_localized", vfs.classify(vfs.ls_scan_plugin(p_nl)))
+            self.assertEqual(('ok', 'all_inline_localized'), (vfs.classify(vfs.ls_scan_plugin(p_id)), vfs.classify(vfs.ls_scan_plugin(p_nl))))
 
             # 5. _clamp_record_formids clamps WEAP.CNAM and NPC_.SNAM out-of-range master indices
             weap_body = _sub(b"CNAM", struct.pack("<I", 0x02000999))
@@ -399,10 +396,11 @@ class FormalInvariantProofTests(unittest.TestCase):
             self.assertEqual(0x01000777, struct.unpack_from("<I", clamped_n, 6)[0])
 
     def test_inv_f9_conflict_patch_relev_delev_multilevel_and_determinism(self):
-        """INV-F9: leveled_rows Relev+Delev handles multi-level entries sharing a FormID; partition/build_plugin deterministic."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            base_p, loser_p, win_p = root / "Skyrim.esm", root / "Loser.esp", root / "Winner.esp"
+            base_p = root / "Skyrim.esm"
+            loser_p = root / "Loser.esp"
+            win_p = root / "Winner.esp"
             base_p.write_bytes(_tes4(flags=1, recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1)])))
             loser_p.write_bytes(_tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (10, 0x900, 1)])))
             win_p.write_bytes(_tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1), (2, 0x902, 1)])))
@@ -418,14 +416,11 @@ class FormalInvariantProofTests(unittest.TestCase):
                 "forwards": [{"class": cr.FORWARD_TAGGED, "loser": "loser.esp", "base": "skyrim.esm", "tags": ["Relev", "Delev"], "sub": "LVLO"}],
             }]
             rows, skipped, tagged = cp.leveled_rows(plan, {"plan": []}, meta, pos)
-            self.assertEqual([], skipped)
-            self.assertEqual(1, tagged)
-            self.assertEqual(1, len(rows))
+            self.assertEqual(([], 1, 1), (skipped, tagged, len(rows)))
             got = [(e[0][1], e[1], e[2]) for e in rows[0]["entries"]]
             self.assertEqual([(0x900, 1, 1), (0x902, 2, 1), (0x900, 10, 1)], got)
 
     def test_inv_f10_sources_wrong_build_4k_monotonicity_and_mcm_owner_edit_readback(self):
-        """INV-F10: wrong_build catches 1.5.97-only descriptions; 4K-2K beats 2K on 4K tier; mcm.apply accepts preserved owner edits."""
         # 1. wrong_build rejects 1.5.97 only even when description mentions "2 or higher"
         f_1597 = {
             "fileId": 1,
@@ -452,7 +447,8 @@ class FormalInvariantProofTests(unittest.TestCase):
         # 3. modops_mcm.apply preserves owner edits without triggering a false FAILED blocker
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof = root / "mo2", root / "mo2/profiles/P"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
             prof.mkdir(parents=True)
             (mo2 / "mods/DemoMod/MCM/Config/Demo").mkdir(parents=True)
             (mo2 / "mods/DemoMod/MCM/Config/Demo/settings.ini").write_text("[Display]\nfScale=1.0\nbExtra=0\n", encoding="utf-8")
@@ -462,12 +458,9 @@ class FormalInvariantProofTests(unittest.TestCase):
             ini = mo2 / "mods" / mcm.MOD_NAME / "MCM/Settings/Demo.ini"
             ini.write_text("[Display]\nfScale=2.5\n", encoding="utf-8")
             r2 = mcm.apply(mo2, prof, {"Demo": {"Display": {"fScale": 1.0, "bExtra": 1}}})
-            self.assertEqual("APPLIED", r2["presets"]["Demo"]["outcome"])
-            self.assertEqual(["Display.fScale"], r2["presets"]["Demo"]["owner_kept"])
-            self.assertEqual([], r2["blockers"])
+            self.assertEqual(('APPLIED', ['Display.fScale'], []), (r2['presets']['Demo']['outcome'], r2['presets']['Demo']['owner_kept'], r2['blockers']))
 
     def test_inv_f11_repo_and_live_4000_catalog_formal_invariants(self):
-        """INV-F11: Repo & live 4000 catalogs have 0 dupes, 0 dangling deps, acyclic DAG, valid exclusions, PBR & tier monotonicity."""
         catalogs = [(ROOT / "config/modlist-catalog.json", json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8")))]
         with fixture.real_host():
             if LIVE_4000_CATALOG.is_file():
@@ -522,7 +515,6 @@ class FormalInvariantProofTests(unittest.TestCase):
                     self.assertLess(rs, rb, f"{cat_path.name}: PBR rank inversion {s['name']} ({rs}) >= {b['name']} ({rb})")
 
     def test_inv_f12_ce_live_4_6_7_8_counterexample_proofs(self):
-        """INV-F12: Formal/executable verification of CE-LIVE-4 (PostLoad SKSE), CE-LIVE-6 (_backend_status), CE-LIVE-7, CE-LIVE-8."""
         # CE-LIVE-4: SKSE kPostLoad (type 0) & kPostPostLoad (type 1) hang attribution
         for mtype in (0, 1, 6, 8):
             skse_log = (
@@ -534,8 +526,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             )
             stall = mstab._data_loaded_stall(skse_log)
             self.assertIsNotNone(stall, f"missed SKSE stall for message type {mtype}")
-            self.assertEqual("BakedGoods.dll", stall.get("plugin"))
-            self.assertEqual(25, stall.get("handle"))
+            self.assertEqual(('BakedGoods.dll', 25), (stall.get('plugin'), stall.get('handle')))
 
         # CE-LIVE-6: _backend_status tolerates minimal listing rows without 'reason'
         st, rsn = mmod._backend_status({"backends": [{"name": "agy", "status": "AVAILABLE"}]}, "agy", "gemini")
@@ -548,7 +539,6 @@ class FormalInvariantProofTests(unittest.TestCase):
         self.assertEqual([], tde._unused_locals(t_comp))
 
     def test_inv_f13_ce_live_1_2_3_5_counterexample_proofs(self):
-        """INV-F13: Executable verification of CE-LIVE-1A/1B (LOD/parity), CE-LIVE-2 (xlodgen WRLD/LAND), CE-LIVE-3 (loot_reuse), CE-LIVE-5."""
         # CE-LIVE-1A: AfterDyn.esl mastering DynDOLOD.esp stays after DynDOLOD.esp; DynDOLOD.esm stays before Normal.esp
         names = ["Skyrim.esm", "Normal.esp", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
         mf = {"Skyrim.esm": True, "Normal.esp": False, "DynDOLOD.esm": True, "DynDOLOD.esp": False, "AfterDyn.esl": True}
@@ -577,7 +567,9 @@ class FormalInvariantProofTests(unittest.TestCase):
         # while STILL detecting real LAND collisions on the same FormID
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            gd = root / "game/Data"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
             (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
@@ -616,7 +608,9 @@ class FormalInvariantProofTests(unittest.TestCase):
         # CE-LIVE-3: loot_reuse remains valid after post-sort ModOps - CHT Fill tail plugin is appended
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            gd = root / "game/Data"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
             (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
@@ -684,11 +678,11 @@ class FormalInvariantProofTests(unittest.TestCase):
             self.assertEqual(1, res.get("accepted_batches"))
 
     def test_inv_f14_round2_counterexample_proofs(self):
-        """INV-F14: Executable verification of Round 2 counterexamples R2-CE-1A/1B, R2-CE-2A/2B, R2-CE-3A/3B, R2-CE-4, R2-CE-5A."""
         # R2-CE-1A / 1B: modops_add.accept allow_replace gate polarity
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof = root / "mo2", root / "mo2/profiles/P"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
             prof.mkdir(parents=True)
             (mo2 / "mods/OldMod").mkdir(parents=True)
             cat_path = root / "cat.json"
@@ -748,10 +742,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             )
             mlod.lock_lod_order(prof, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, s: Path(p).write_text(s, encoding="utf-8", newline="\n"))
             lo = [l.strip() for l in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-            self.assertNotIn("GhostOrphan.esl", lo)
-            self.assertNotIn("GhostOrphan.esm", lo)
-            self.assertIn("Dawnguard.esm", lo)
-            self.assertIn("ccBGSSSE001-Fish.esm", lo)
+            self.assertTrue(('GhostOrphan.esl' not in lo) and ('GhostOrphan.esm' not in lo) and ('Dawnguard.esm' in lo) and ('ccBGSSSE001-Fish.esm' in lo))
 
         # R2-CE-4: _unused_locals subscript slice comprehension has zero false positives
         t_sub = ast.parse("def f(new):\n    new[(h := next((idx for idx, l in enumerate(new) if l), 0)):h] = []\n    return new\n")
@@ -760,7 +751,9 @@ class FormalInvariantProofTests(unittest.TestCase):
         # R2-CE-5A: cht-fill-cache survives unrelated early plugin insert AND invalidates on code hash change
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            gd = root / "game/Data"
             (mo2 / "modops").mkdir(parents=True)
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
@@ -783,7 +776,9 @@ class FormalInvariantProofTests(unittest.TestCase):
             with mock.patch.object(mtr, "_fill_one", side_effect=AssertionError("R2-CE-5A: early plugin insert busted cache")):
                 mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out2/ModOps - CHT Fill.esp")
             # Altering modops_translate.py code digest MUST invalidate cache and invoke _fill_one!
-            calls, real_fill, real_hash = [], mtr._fill_one, mtr.hash_file
+            calls = []
+            real_fill = mtr._fill_one
+            real_hash = mtr.hash_file
             def spy_fill(plugin, *a, **kw):
                 calls.append(plugin["name"])
                 return real_fill(plugin, *a, **kw)

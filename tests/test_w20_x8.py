@@ -35,7 +35,6 @@ class HostLockTruth(unittest.TestCase):
         self.assertRegex(out.getvalue(), r"\A\[hostlock\] 等待另一個工作結束：ci-suite（最多 \d+ 分鐘）\n\Z")
 
     def test_a_suite_runs_beside_a_long_go_but_never_beside_the_game(self):
-        """2026-12-24: CI waited behind a go of several hours and would have failed without running one test."""
         self.path.write_text(json.dumps({**owner_record(), "purpose": "modops go", "token": "t"}), encoding="utf-8")
         log, run = [], lambda *flags: hl._main(["run", "--timeout", "0", *flags, "ci-suite", "--", "cmd", "/c", "exit 7"])
         done = lambda cmd, **kw: log.append(kw["creationflags"] & hl.subprocess.BELOW_NORMAL_PRIORITY_CLASS) or mock.Mock(returncode=7)  # low priority starved it beside xLODGen
@@ -79,8 +78,8 @@ class PlayGuard(unittest.TestCase):
             self.lock = Path(tmp) / "host.lock"
             listing = '"abyss.exe","11","","",""\n"llama-server.exe","22","","",""\n'
             want = [33, "ollama", "comfy", 33, "ollama", "comfy", "resume", ("comfy", "start")]  # only basalt (33) and ComfyUI can be started again; 11 and 22 stay and are named
-            self.assertEqual(want, self.play([True] * 4, ["comfy stop exit 1", "stopped comfy"], listing + '"basalt.exe","33","","",""\n'))
-            self.assertEqual(["resume"], self.play([], []))
+            self.assertEqual((want, ['resume']),
+                (self.play([True] * 4, ['comfy stop exit 1', 'stopped comfy'], listing + '"basalt.exe","33","","",""\n'), self.play([], [])))
             for purpose, log in (("modops go", []), ("suite", ["ollama", "comfy", "resume", ("comfy", "start")])):  # a go owns its game; a suite does not keep the GPU from the owner
                 self.lock.write_text(json.dumps({**owner_record(), "token": "t", "purpose": purpose}), encoding="utf-8")
                 self.assertEqual(log, self.play([True], ["stopped comfy"]))

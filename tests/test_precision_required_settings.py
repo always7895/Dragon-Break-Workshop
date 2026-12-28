@@ -20,8 +20,8 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
         expected = ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes 7.0.21", "SSE Engine Fixes Part 2",
                     "Crash Logger 1.27.0", "SSE Display Tweaks 0.5.25", "powerofthree's Tweaks 1.17.1 1.7.99+", "Papyrus Tweaks NG 4.2.1",
                     "Actor Limit Fix Anniversary 9", "No Grass In Objects NG 2.0.3", "Grass Cache Helper NG 1.0.3", "Bug Fixes SSE 10")
-        self.assertEqual(list(expected), [item["name"] for item in baseline])
-        self.assertEqual({"SKSE64", "SSE Engine Fixes Part 2"}, {item["name"] for item in baseline if item.get("install_kind") == "root"})
+        self.assertEqual((list(expected), {'SKSE64', 'SSE Engine Fixes Part 2'}),
+            ([item['name'] for item in baseline], {item['name'] for item in baseline if item.get('install_kind') == 'root'}))
         mod_baseline = {item["name"] for item in baseline if item.get("install_kind") == "mod"}
         self.assertEqual(set(expected) - {"SKSE64", "SSE Engine Fixes Part 2"}, mod_baseline)
         entries = {entry["name"]: entry for entry in catalog["entries"]}
@@ -31,8 +31,8 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
     def test_pinned_native_qa_first_run_and_grass_generator(self):
         catalog = _read_cfg("modlist-catalog.json")
         qa = catalog["qa_tools"]["modops_qa_coc"]
-        self.assertEqual(qa["source_sha256"], hashlib.sha256((ROOT / qa["source"]).read_bytes()).hexdigest())
-        self.assertEqual(qa["dll_sha256"], hashlib.sha256((ROOT / qa["dll"]).read_bytes()).hexdigest())
+        self.assertEqual((qa['source_sha256'], qa['dll_sha256']),
+            (hashlib.sha256((ROOT / qa['source']).read_bytes()).hexdigest(), hashlib.sha256((ROOT / qa['dll']).read_bytes()).hexdigest()))
         policy = first_run.verify_pin()
         self.assertTrue(policy["normal_go_play"] and policy["runtime"] == "1.7.104")
         grass = catalog["grass_generator"]
@@ -56,10 +56,10 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         dist_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["fShadowDistance"] for p in presets]
         lod_vals = [p["ini"]["SkyrimPrefs.ini"]["LOD"]["fLODFadeOutMultObjects"] for p in presets]
         upscale_modes = [p["cs"]["Upscaling"]["qualityMode"] for p in presets]
-        self.assertTrue(all(a >= b for a, b in zip(res_vals, res_vals[1:])))
-        self.assertTrue(all(a >= b for a, b in zip(dist_vals, dist_vals[1:])))
-        self.assertTrue(all(a >= b for a, b in zip(lod_vals, lod_vals[1:])))
-        self.assertTrue(all(a <= b for a, b in zip(upscale_modes, upscale_modes[1:])))
+        self.assertTrue(
+            (all((a >= b for a, b in zip(res_vals, res_vals[1:])))) and (all((a >= b for a, b in zip(dist_vals, dist_vals[1:]))))
+            and (all((a >= b for a, b in zip(lod_vals, lod_vals[1:])))) and (all((a <= b for a, b in zip(upscale_modes, upscale_modes[1:]))))
+        )
         required_cs = {"Screen Space GI", "Screen Space Shadows", "Extended Materials", "Upscaling"}
         for preset in presets:
             self.assertTrue(required_cs <= set(preset["cs"]), preset["name"])
@@ -73,8 +73,7 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         mcm._validate(presets)
         policy = presets["__policy__"]
         known = set(presets) - {"__policy__"}
-        self.assertTrue(set(policy["required"]) <= known)
-        self.assertTrue(set(policy["intentional_owners"]) <= known)
+        self.assertTrue((set(policy['required']) <= known) and (set(policy['intentional_owners']) <= known))
         self.assertEqual(set(), set(policy["defaults_ok"]) & known)
         self.assertIn("BetterThirdPersonSelection", policy["required"])
         self.assertEqual(-1, presets["fth_ItJustWorks"]["Control"]["iHotkey"])
@@ -111,10 +110,9 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
             },
         }
         rep = mcm.apply(self.mo2, self.ctx.profile_dir, subset)
-        self.assertEqual([], rep["blockers"])
-        self.assertEqual(("APPLIED", True), (rep["presets"]["Precision"]["outcome"], rep["presets"]["Precision"]["effective_verified"]))
-        self.assertEqual("INTENTIONAL_OWNER", rep["presets"]["TrueHUD"]["outcome"])
-        self.assertEqual("PASS", mcm.verify_applied(self.ctx, subset)["status"])
+        self.assertEqual(([], ('APPLIED', True), ('INTENTIONAL_OWNER', 'PASS')),
+            (rep['blockers'], (rep['presets']['Precision']['outcome'], rep['presets']['Precision']['effective_verified']),
+            (rep['presets']['TrueHUD']['outcome'], mcm.verify_applied(self.ctx, subset)['status'])))
         overlay_ini = mods / mcm.MOD_NAME / "MCM" / "Settings" / "Precision.ini"
         overlay_ini.write_text("[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=1\n", encoding="utf-8")
         fail_ver = mcm.verify_applied(self.ctx, subset)
@@ -130,12 +128,10 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         (snap / "manifest.json").write_text("{}\n", encoding="utf-8")
         adopted = mcm.apply(self.mo2, self.ctx.profile_dir, subset, snapshot_dir=snap)
         self.assertEqual([], adopted["blockers"])
-        self.assertIn("bCustomExtra", adopted["presets"]["Precision"]["owner_kept"][0])
-        self.assertFalse(ow_file.exists())
+        self.assertTrue(('bCustomExtra' in adopted['presets']['Precision']['owner_kept'][0]) and (not (ow_file.exists())))
         self.assertEqual("PASS", mcm.verify_applied(self.ctx, subset)["status"])
         restored = mcm.restore_overwrite_adoptions(snap, self.mo2)
-        self.assertEqual([str(ow_file)], restored)
-        self.assertEqual(ow_orig, ow_file.read_bytes())
+        self.assertEqual(([str(ow_file)], ow_orig), (restored, ow_file.read_bytes()))
     def test_translate_cached_dict_and_usable_fill_cache_invalidation(self):
         dict_path = self.base / "dict.json"
         dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), encoding="utf-8")
@@ -182,14 +178,12 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
             sc_gap = SimpleNamespace(gaps=[{"text": "Dragon Ring"}], refill_gaps=[])
             with mock.patch.object(tr, "_translation_for", side_effect=lambda t, _d: "龍戒" if t == "Dragon Ring" else None):
                 out_gap = tr._usable_fill_dictionary(sc_gap, d2)
-            self.assertEqual("龍戒", out_gap[0]["Dragon Ring"])
-            self.assertEqual(7, calls)
+            self.assertEqual(('龍戒', 7), (out_gap[0]['Dragon Ring'], calls))
             out_clean = tr._usable_fill_dictionary(sc_empty, d2)
             self.assertNotIn("Dragon Ring", out_clean[0])
             self.assertEqual(7, calls)
             out_clean[0]["Injected"] = "污染"
             out_clean[1].append({"en": "Injected", "reason": "mutated"})
             out_isolated = tr._usable_fill_dictionary(sc_empty, d2)
-            self.assertNotIn("Injected", out_isolated[0])
-            self.assertFalse(any(r.get("en") == "Injected" for r in out_isolated[1]))
+            self.assertTrue(('Injected' not in out_isolated[0]) and (not (any((r.get('en') == 'Injected' for r in out_isolated[1])))))
             self.assertEqual(7, calls)

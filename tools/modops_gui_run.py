@@ -29,7 +29,8 @@ def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
     try: queue = fetch_json(url)
     except (OSError, ValueError): return True, "ComfyUI not reachable"
     if not isinstance(queue, dict): return False, "ComfyUI queue unreadable"
-    running, pending = queue.get("queue_running") or [], queue.get("queue_pending") or []
+    running = queue.get("queue_running") or []
+    pending = queue.get("queue_pending") or []
     return (False, f"ComfyUI busy: {len(running)} running, {len(pending)} pending") if (running or pending) else (True, "ComfyUI queue empty")
 def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
     hooks.lease(label)
@@ -44,7 +45,9 @@ def _read_log_candidate(hooks, log_path):
     target = log_path() if callable(log_path) else log_path
     return '' if not target else '\n'.join(hooks.read_text(p) for p in target if p) if isinstance(target, (list, tuple)) else hooks.read_text(target)
 def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None, dialog=None):
-    ok, bad, next_dialog = _re_m(success), _re_m(failure), hooks.now()
+    ok = _re_m(success)
+    bad = _re_m(failure)
+    next_dialog = hooks.now()
     while True:
         text = _read_log_candidate(hooks, log_path)
         if bad is not None and bad.search(text): return "FAILURE"
@@ -55,7 +58,7 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
             if dialog(): return "DIALOG"
         if hooks.now() >= deadline: return "TIMEOUT"
         hooks.sleep(poll_seconds)
-COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in ("texgen", "dyndolod")}
+COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in _QT2}
 def completion_button(tool, text):
     if not (spec := tool.get("completion_dialog")) or not text: return ""
     head, _, tail = str(text).partition(" [buttons: ")
@@ -63,7 +66,8 @@ def completion_button(tool, text):
     present = {n.strip().casefold(): n.strip() for n in tail[:-1].split(", ")}
     return next((present[w.casefold()] for w in spec["buttons"] if not _UNSAFE_BUTTON.search(w) and w.casefold() in present), "")
 def log_confirms_completion(hooks, tool, *, attempts=3, pause=2, prompt=""):
-    ok, bad = _re_m(tool.get("success_regex")), _re_m(tool.get("failure_regex"))
+    ok = _re_m(tool.get("success_regex"))
+    bad = _re_m(tool.get("failure_regex"))
     for i in range(attempts):
         text = _read_log_candidate(hooks, tool["log_path"])
         if bad is not None and bad.search(text): return False
@@ -82,7 +86,8 @@ def run_ui(hooks, spec, label):
         raise err
     return result
 def normalize_ui_tree(tree, limit=500):
-    rows, stack = [], [tree]
+    rows = []
+    stack = [tree]
     while stack and len(rows) < limit:
         if isinstance(item := stack.pop(0), (list, tuple)): stack = list(item) + stack
         elif isinstance(item, dict): rows.append({str(k): v for k, v in item.items()})
@@ -110,7 +115,9 @@ def check_switches(tool):
         if not any(re.fullmatch(p, str(arg)) for p in allowed): raise AutogenError(f"UNSUPPORTED_SWITCH: {tool['label']}: {arg}")
 def check_final_log(hooks, tool, *, attempts=3, pause=2):
     if not (spec := tool.get("final_log")): return []
-    bad, fail, req = _re_m(spec.get("errors")), _re_m(tool.get("failure_regex")), list(spec.get("required", ()))
+    bad = _re_m(spec.get("errors"))
+    fail = _re_m(tool.get("failure_regex"))
+    req = list(spec.get("required", ()))
     missing = req
     for i in range(attempts):
         text = _read_log_candidate(hooks, tool["log_path"])
@@ -120,7 +127,6 @@ def check_final_log(hooks, tool, *, attempts=3, pause=2):
         if i + 1 < attempts: hooks.sleep(pause)
     raise AutogenError(f"LOG_INCOMPLETE: {tool['label']}: missing {missing[0]}")
 class Form:
-    """One window class of one tool, driven with window messages only: no focus, no mouse."""
     def __init__(self, exe, cls, timeout, u=None, image=None):
         from ctypes import wintypes as W
         self.u, self.W, self.kids, self.image, end = u or ctypes.WinDLL("user32", use_last_error=True), W, {}, image, time.monotonic() + timeout
@@ -138,12 +144,11 @@ class Form:
         self.send(h, msg, w, buf := ctypes.create_unicode_buffer(300))
         return buf.value
     def holds(self, h, words):
-        """Does a long text hold these words? Never waits for a busy window; xLODGen's log field answers in ANSI."""
         def ask(msg, w, buf=None):
             self.call("SendMessageTimeoutW", ctypes.c_ssize_t, (self.W.HWND, self.W.UINT, ctypes.c_size_t, ctypes.c_void_p, self.W.UINT, self.W.UINT, ctypes.POINTER(ctypes.c_size_t)), h, msg, w, buf, 2, 5000, ctypes.byref(n := ctypes.c_size_t()))
             return n.value
         ask(0xD, (size := ask(0xE, 0) + 1), buf := ctypes.create_unicode_buffer(size))
-        return any(words.encode(code) in ctypes.string_at(buf, 2 * size) for code in ("ascii", "utf-16-le"))
+        return any(words.encode(code) in ctypes.string_at(buf, 2 * size) for code in _QT1)
     def owner(self, h):
         self.call("GetWindowThreadProcessId", self.W.DWORD, (self.W.HWND, ctypes.POINTER(self.W.DWORD)), h, ctypes.byref(pid := self.W.DWORD()))
         if self.image: return self.image(pid.value)
@@ -155,7 +160,6 @@ class Form:
         return hits[0]
     def click(self, h): self.send(h, 0xF5, name="PostMessageW")
 def tick_worldspaces(form, first):
-    """Names of all worldspaces of the window; those from row `first` on get their tick."""
     (box,), names = form.kids["TCheckListBox"], []
     for i in range(form.send(box, 0x18B)):  # LB_GETCOUNT, LB_GETTEXT, LB_SETCURSEL and a typed space, which toggles the tick
         names.append(form.text(box, 0x189, i))
@@ -164,18 +168,15 @@ def tick_worldspaces(form, first):
             form.send(box, 0x102, 32)
     return names
 def pick_worldspaces(exe, worlds, timeout, **api):
-    """Tick every worldspace in xLODGen's options window and press Generate. It opens with its first row, Tamriel, ticked."""
     names = tick_worldspaces(form := Form(exe, "TfrmLODGen", timeout, **api), 1)
     if absent := [w for w in worlds if not any(n.startswith(w + " ") for n in names)]: raise AutogenError(f"UI_STEP_FAILED: xlodgen: worldspace not listed: {', '.join(absent)}")
     form.click(form.find("Generate"))
     return names
 def close_finished(exe, **api):
-    """-autoexit does nothing after Generate was pressed (seen 2026-12-24): xLODGen stays open and writes its log only when it closes."""
     try: form = Form(exe, "TfrmMain", 0, **api)
     except AutogenError: return
     if any(form.holds(h, "LOD generation done.") for h in form.kids.get("TMemo", ())): form.send(form.top, 0x10, name="PostMessageW")
 def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
-    """DynDOLOD's advanced window: every worldspace, rules of the preset, grass LOD with its mode and density, OK."""
     form = Form(exe, "TfrmDynDOLODAdvanced", max(timeout, 1800), **api)
     form.click(form.find(want["preset"]))
     sleep(5)  # the posted click starts first; the next sent message then waits until the rules are loaded
@@ -194,7 +195,8 @@ def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
     form.click(form.find("OK"))
 def run_gui_tool(hooks, tool, *, evidence_path):
     label, started = tool["label"], hooks.now()
-    deadline, exit_wait = started + int(tool.get("timeout_seconds", 3600)), int(tool.get("exit_wait_seconds", 60))
+    deadline = started + int(tool.get("timeout_seconds", 3600))
+    exit_wait = int(tool.get("exit_wait_seconds", 60))
     evidence, proc = {"tool": label, "status": "RUNNING", "args": list(tool.get("args", []))}, None
     try:
         check_switches(tool)
@@ -262,18 +264,20 @@ def _plain_dir_same_dev(src, dst_parent):
                 and not (getattr(st, "st_file_attributes", 0) & 0x400) and st.st_dev == os.stat(dst_parent).st_dev)
     return _try(_chk, False, OSError)
 def _retry_replace(src, dst):
-    for wait in (0.05, 0.1, 0.2, 0.4, 0):
+    for wait in _QT0:
         try: return os.replace(src, dst) is None
         except OSError:
             if wait: time.sleep(wait)
     return False
 def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=None):
-    """A regenerated file with the old bytes keeps its old time: tools and texture caches that read it stay current."""
-    nh, oh, os_map = new_hashes or {}, old_hashes or {}, old_stats or {}
+    nh = new_hashes or {}
+    oh = old_hashes or {}
+    os_map = old_stats or {}
     for path in Path(new).rglob("*"):
         with contextlib.suppress(OSError):
             if not (path.is_file() and (was := Path(old) / (rel := path.relative_to(new).as_posix())).is_file()): continue
-            wst, rst = was.stat(), os_map.get(rel)
+            wst = was.stat()
+            rst = os_map.get(rel)
             trusted = rel in oh and rel in nh and isinstance(rst, (list, tuple)) and list(rst) == [wst.st_size, wst.st_mtime_ns]
             same = (oh[rel] == nh[rel] and wst.st_size == path.stat().st_size) if trusted else filecmp.cmp(path, was, shallow=False)
             if same: os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
@@ -332,7 +336,6 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
 def read_state(path): return read_json_dict(path, encoding="utf-8")
 def write_state(path, value): write_json(path, value, indent=1)
 def tile_colours(files, texconv, *, size=16, runner=run_hidden):
-    """[(mean RGB, widest channel spread)] of DDS files in any format; xLODGen's own Texconv decodes and shrinks them."""
     with tempfile.TemporaryDirectory(prefix="modops-tiles-") as tmp:
         (listing := Path(tmp) / "list.txt").write_text("\n".join(map(str, files)), encoding="utf-8")
         done = runner([str(texconv), "-nologo", "-y", "-m", "1", "-w", str(size), "-h", str(size), "-f", "R8G8B8A8_UNORM", "-o", tmp, "-flist", str(listing)], timeout=1800)
@@ -347,8 +350,9 @@ def _is_core_terrain_world(world):
     w = world.casefold()
     return w == "tamriel" or w.startswith(_CORE_TERRAIN_PFX)
 def check_terrain(out, worlds, texconv, *, runner=run_hidden):
-    """{worldspace: diffuse tiles}; refuses terrain LOD that misses a file kind on any LOD level, or has black, purple or mostly one-colour tiles."""
-    base, tiles, have = Path(out), {}, set()
+    base = Path(out)
+    tiles = {}
+    have = set()
     for path in [*base.glob("[Tt]extures/[Tt]errain/*/*.dds"), *base.glob("[Mm]eshes/[Tt]errain/*/*.btr")]:
         if not (m := re.fullmatch(r"(?i)(.+)\.(4|8|16|32)\.-?\d+\.-?\d+(_n)?\.(dds|btr)", path.name)): continue
         have.add((m[1].casefold(), int(m[2]), kind := (m[3] or "").casefold() + "." + m[4].casefold()))

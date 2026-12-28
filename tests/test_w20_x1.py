@@ -23,7 +23,8 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         self.catalog(rows), self.enterContext(self.ANSWERS(arcs)), quiet(clean, self.ctx, (on := modops.read_catalogue(self.ctx)))
         with contextlib.suppress(modops.ModopsError): quiet(modops.acquire, self.ctx, on, wait_seconds=0, on_ready=lambda e, a: modops.install_one(self.ctx, e, a, replace=True))
         self.profile_files(modlist="".join(f"+{e['name']}\n" for e in on))
-        asked, page = owner_click.load_state(self.ctx.downloads), self.mo2 / "downloads/modops-nexus-click.html"
+        asked = owner_click.load_state(self.ctx.downloads)
+        page = self.mo2 / "downloads/modops-nexus-click.html"
         return [("required" if int(f) in {r["fileid"] for r in asked.get("required") or ()} else "4k", int(f)) for f in re.findall(r"file_id=(\d+)", page.read_text(encoding="utf-8") if page.is_file() else "")]
     def test_only_what_nothing_waits_for_goes(self):
         gone = {"installed": True, "disabled": True, "no row": True, "superseded": True, "github": True, "not installed": False, "renewal": False, "newer, asked for": False, "unknown": False}
@@ -31,7 +32,8 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
             self.setUp()
             self.ctx.download_cache = self.base / "DBW-Cache"
             arc, twin = (put(self.base / where / n, what.encode()) for n in ("Mod-50-1-0.zip", "Mod-50-1-0 (1).zip"))
-            row, sha = self.nexus("Mod", enabled=what not in ("disabled", "no row"), fileid=61 if what in ("superseded", "newer, asked for") else 60), modops.sha256(arc)
+            row = self.nexus("Mod", enabled=what not in ("disabled", "no row"), fileid=61 if what in ("superseded", "newer, asked for") else 60)
+            sha = modops.sha256(arc)
             if what not in ("not installed", "renewal"): put(self.mo2 / "mods/Mod/Mod.esp"), modops.write_json(self.mo2 / "mods/Mod/.modops-install.json", {**row, "sha256": sha})
             if what == "renewal": row = self.nexus("Old", fileid=1), owner_click.save_optional(self.ctx.downloads, "renewals", [{"modid": 50, "fileid": 60, "name": "Mod"}])
             self.catalog([row] if isinstance(row, dict) and what != "no row" else [])
@@ -44,17 +46,20 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "_prune_plan", return_value=("keep", {"mods": [ours, made, hand], "snapshots": []})):
             self.assertEqual(("keep", {"mods": [ours, made], "snapshots": []}), modops._owned_prune_plan(self.ctx, [], []))
     def test_the_last_copy_stays(self):  # one file of a page that is empty, or no longer lists it, or marks it removed
-        row, api = self.nexus("Mod"), modops_nexus_api.update_cache(self.ctx)
+        row = self.nexus("Mod")
+        api = modops_nexus_api.update_cache(self.ctx)
         for at, (page, stays) in enumerate((([], 1), ([{"fileId": 61}], 1), ([{"fileId": 60, "category": "REMOVED"}], 1), ([{"fileId": 60, "category": "ARCHIVED"}], 0), (None, 0)), 1):
             api.rows = {} if page is None else {"update:50": [1, 1, page]}  # the check may be old
             api.save(), (arc := zip_file(self.mo2 / "downloads/Mod.zip", {"Mod.esp": b"TES4"})), [os.utime(put(self.mo2 / "downloads" / n, arc.read_bytes()), (at, at)) for n in ("Mod.zip", "Mod (1).zip")], modops._rmtree(self.mo2 / "mods"), (self.mo2 / "mods").mkdir()
             self.go([row], [(self.mo2 / "downloads/Mod.zip", 50, 60)]), self.catalog([row])
             with self.subTest(page=page), contextlib.redirect_stdout(out := io.StringIO()): clean(self.ctx, [row]), self.assertEqual((stays, bool(stays)), (len([*(self.mo2 / "downloads").glob("*.zip")]), "已無法再下載" in out.getvalue()))
     def test_the_record_replaces_the_archive(self):
-        row, arc = self.nexus("Mod", version="1.0"), zip_file(self.mo2 / "downloads/Mod.zip", {"Mod.esp": b"TES4"})
+        row = self.nexus("Mod", version="1.0")
+        arc = zip_file(self.mo2 / "downloads/Mod.zip", {"Mod.esp": b"TES4"})
         facts = {"size_bytes": arc.stat().st_size, "sha256": modops.sha256(arc), "md5": modops.md5(arc), "modid": 50, "fileid": 60, "archive": "Mod.zip", "name": "Mod", "status": "archive_pruned"}
-        self.assertEqual([], self.go([row], [(arc, 50, 60)]))
-        self.assertEqual((False, facts), (arc.exists(), {k: v for k, v in modops.provenance_rows(modops.prov_path(self.ctx))[0].items() if k in facts}))
+        self.assertEqual(([], (False, facts)),
+            (self.go([row], [(arc, 50, 60)]),
+            (arc.exists(), {k: v for k, v in modops.provenance_rows(modops.prov_path(self.ctx))[0].items() if k in facts})))
         self.assertFalse(modops.requires_install(self.ctx, row) or self.go([row]))
         found = modops.detect_updates(self.ctx, [row], nexus_lookup=lambda m: [{"fileId": 70, "name": "Mod", "version": "2.0", "category": "MAIN"}], github_lookup=lambda r: "0")
         self.assertEqual([70], [f["fileid"] for f in found if f["source"] == "nexus"])
@@ -70,7 +75,8 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         self.assertFalse(modops.requires_install(self.ctx, a) or (self.mo2 / "mods/A/patch.esp").exists())
         self.assertEqual(([], True, []), (self.go([a, c, b], [(make(a), 50, 60)]), (self.mo2 / "mods/A/patch.esp").is_file(), list((self.mo2 / "downloads").glob("*.zip"))))
     def test_an_archive_only_the_owner_has_stays(self):
-        arc, tool = zip_file(self.mo2 / "downloads/Own.zip", {"Own.esp": b"TES4"}), put(self.mo2 / "downloads/engine.7z", b"part 2")
+        arc = zip_file(self.mo2 / "downloads/Own.zip", {"Own.esp": b"TES4"})
+        tool = put(self.mo2 / "downloads/engine.7z", b"part 2")
         row = self.entry("Own", kind="direct", archive=arc.name, sha256=modops.sha256(arc), plugins=["Own.esp"])
         modops.record_provenance(modops.prov_path(self.ctx), "installed", {"name": "Engine", "kind": "nexus", "modid": 1, "fileid": 2, "archive": tool.name, "sha256": modops.sha256(tool)})
         with mock.patch.dict(os.environ, {"MODOPS_ENGINE_PART2_ARCHIVE": str(tool)}), contextlib.redirect_stdout(out := io.StringIO()):
@@ -78,7 +84,8 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
             [os.utime(p, (1, 1)) for p in (arc, tool)], clean(self.ctx, [row])
         self.assertTrue((self.mo2 / "mods/Own/Own.esp").is_file() and arc.is_file() and tool.is_file() and f"已保留在 {arc}" in out.getvalue())
     def test_a_failed_go_keeps_the_repair_its_archive_paid_for(self):
-        row, data = self.nexus("Mod"), zip_file(self.base / "Mod.zip", {"Mod.esp": b"TES4"}).read_bytes()
+        row = self.nexus("Mod")
+        data = zip_file(self.base / "Mod.zip", {"Mod.esp": b"TES4"}).read_bytes()
         self.go([row], [(put(self.mo2 / "downloads/Mod.zip", data), 50, 60)])
         (self.mo2 / "mods/Mod/Mod.esp").unlink()
         snap = quiet(modops.snapshot, self.ctx, mods=["Mod"])
@@ -89,7 +96,8 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
     def test_patch_archives_outlive_the_rollback_point(self):
         for fails in (True, False):
             self.setUp()
-            arc, bases = zip_file(self.mo2 / "downloads/P.zip", {"P.esp": b"TES4"}), [self.entry("A"), self.entry("B")]
+            arc = zip_file(self.mo2 / "downloads/P.zip", {"P.esp": b"TES4"})
+            bases = [self.entry("A"), self.entry("B")]
             [put(self.mo2 / f"mods/{n}/{n}.esp") for n in "AB"], self.enterContext(self.ANSWERS([(arc, 50, 60)])), quiet(modops.initialize_go_profile_marker, self.ctx), self.profile_files(modlist="+A\n+B\n")
             modops.write_json(self.base / "catalog.json", {"entries": bases, "patches": [{"requires-all": ["A", "B"], "patch": self.nexus("P")}]})
             with mock.patch.object(modops, "write_profile", side_effect=ValueError("late failure") if fails else None), contextlib.suppress(ValueError): quiet(modops.run_conflicts, self.ctx, bases, fix=True, wait_seconds=0)
@@ -134,7 +142,8 @@ class PowerCut(FakeMO2, unittest.TestCase):
     LISTS = {"modlist.txt", "plugins.txt", "loadorder.txt", ".modops-minimal-profile.json", "modops-quarantine.json"}
     def test_profile_files_are_flushed_before_the_rename(self):
         put(self.mo2 / "mods/A/A.esp", b"TES4" + bytes(20)), modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {"A": "stale digest"})
-        seen, real = {}, shared.atomic_replace_bytes
+        seen = {}
+        real = shared.atomic_replace_bytes
         def spy(path, data, **k): return seen.setdefault(Path(path).name, []).append(k.get("durable", False)) or real(path, data, **k)
         with mock.patch.object(shared, "atomic_replace_bytes", spy):
             quiet(modops.write_profile, self.ctx, [self.entry("A")]), modops.drop_modlist_entries(self.ctx, ["A"]), shared.enable_plugin_lines(self.ctx.profile_dir, ["B.esp"])
@@ -145,7 +154,8 @@ class PowerCut(FakeMO2, unittest.TestCase):
         with mock.patch.object(os, "replace", lambda a, b: (order.append((Path(b).name, os.fsync.call_count - flushed)), real(a, b))[1]): quiet(modops.install_one, self.ctx, row, arc)
         self.assertGreaterEqual(dict(order)["A"], 10)  # nine meshes and the receipt
     def test_a_zeroed_marker_is_rebuilt_only_beside_our_own_files(self):
-        marker, owned = self.ctx.profile_dir / ".modops-minimal-profile.json", {"schema": "modops.minimal-profile.v1", "profile": "Smoke"}
+        marker = self.ctx.profile_dir / ".modops-minimal-profile.json"
+        owned = {"schema": "modops.minimal-profile.v1", "profile": "Smoke"}
         for damage, (name, text, ours) in itertools.product((bytes(90), b"", b'{"schema": "mod'), (("modlist.txt", "+User\n# Generated by Dragon Break Workshop\n+A\n", True), ("modops-size.json", "{}", True), ("modlist.txt", "+A\n", False))):
             put(marker, damage), [p.unlink() for p in marker.parent.iterdir() if p != marker], put(marker.parent / name, text)
             with self.subTest(damage=damage[:3], name=name, ours=ours):
@@ -178,7 +188,8 @@ class FomodSeesTheModsOfThisRun(FakeMO2, unittest.TestCase):
                 self.assertEqual([], self.go(self.rows(names, listed), [patch_step("B.esp")]))
                 self.assertEqual("B" in names, (self.mo2 / "mods/A/patch.esp").is_file())
     def test_a_big_patch_installer_asks_the_disk_once_per_file(self):
-        asked, real = [], modops.fomod_file_active
+        asked = []
+        real = modops.fomod_file_active
         with mock.patch.object(modops, "fomod_file_active", side_effect=lambda ctx, rel: asked.append(rel) or real(ctx, rel)): self.go(self.rows("A"), [patch_step(f"P{n}.esp") for n in range(40)])
         self.assertLessEqual(len(asked), 4 * 40)  # it was 40 times 40, each over every mod folder: an installer with 200 patches took an hour
     def test_a_new_question_keeps_the_working_install(self):
@@ -232,13 +243,14 @@ class ArchivesOnDiskAreRecognised(FakeMO2, unittest.TestCase):
 class PayloadAndUpdates(FakeMO2, unittest.TestCase):
     ANSWERS = staticmethod(ArchivesGoOnceTheirModIsInstalled.ANSWERS)
     def test_an_update_keeps_the_owners_note_and_hidden_files(self):
-        mod, row = self.mo2 / "mods/M", self.entry("M", kind="github", version="2", archive="m.zip")
+        mod = self.mo2 / "mods/M"
+        row = self.entry("M", kind="github", version="2", archive="m.zip")
         put(mod / "meta.ini", "[General]\nmodid=7\ncomments=my own note\n"), put(mod / "textures/a.dds.mohidden", b"old"), put(mod / "textures/gone.dds.mohidden", b"old")
         archive = zip_file(self.base / "m.zip", {"textures/a.dds": b"new", "textures/b.dds": b"new"})
         quiet(modops.install_one, self.ctx, row, archive, replace=True)
         files = {p.relative_to(mod).as_posix() for p in mod.rglob("*") if p.is_file() and p.name != ".modops-install.json"}
-        self.assertEqual({"meta.ini", "textures/a.dds.mohidden", "textures/b.dds"}, files)
-        self.assertEqual("[General]\ncomments=my own note\n", (mod / "meta.ini").read_text(encoding="utf-8"))
+        self.assertEqual(({'meta.ini', 'textures/a.dds.mohidden', 'textures/b.dds'}, '[General]\ncomments=my own note\n'),
+            (files, (mod / 'meta.ini').read_text(encoding='utf-8')))
     def test_moving_a_folder_never_overwrites_a_hidden_file(self):
         root = self.base / "m"
         for rel, data in (("actors/x.hkx", b"1"), ("meshes/actors/x.hkx", b"2"), ("meshes/actors/x.hkx.mohidden", b"3")): put(root / rel, data)
@@ -248,8 +260,8 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
         for suffix in ".pas .synth .bat .exe .py .ico .psc .rar .txt .dds .ini".split(): put(self.mo2 / "mods" / suffix[1:] / ("a" + suffix))
         for name, files in {"off": ["a.dll.disabled-1.6.1170"], "swapped": ["a.dll.disabled-1.6.1170", "a.dll"]}.items(): [put(self.mo2 / "mods" / name / "SKSE/Plugins" / f) for f in files]
         rows = modops.payload_report(self.ctx, [self.entry(p.name) for p in (self.mo2 / "mods").iterdir()])
-        self.assertEqual({"dds", "ini", "swapped"}, {r["name"] for r in rows if r["status"] == "COMPLETE"})
-        self.assertEqual([["SKSE/Plugins/a.dll.disabled-1.6.1170"]], [r["missing_paths"] for r in rows if r["name"] == "off"])
+        self.assertEqual(({'dds', 'ini', 'swapped'}, [['SKSE/Plugins/a.dll.disabled-1.6.1170']]),
+            ({r['name'] for r in rows if r['status'] == 'COMPLETE'}, [r['missing_paths'] for r in rows if r['name'] == 'off']))
     def test_a_direct_row_with_a_new_pin_is_installed_again(self):  # a killed update leaves the new row beside the old files
         row = self.entry("A", kind="https", url="https://x/a.zip", archive="a.zip", sha256=modops.sha256(arc := zip_file(self.mo2 / "downloads/a.zip", {"a.esp": b"TES4"})))
         quiet(modops.install_one, self.ctx, row, arc)

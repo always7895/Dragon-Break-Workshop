@@ -2,18 +2,19 @@
 from collections import Counter
 from pathlib import Path
 from modops_decision_engine import read_record
-from modops_shared import _err
+from modops_shared import _err, pmap
 from modops_vfs_engine import (
     PluginError, _READ_Z, _folded, _pk, _plugin, _u32, _up,
     iter_records, iter_subrecords, pack_record, pack_subrecord, read_tes4, resolve_formid,
 )
 from modops_shared import load_consts
 load_consts(globals(), "leveled_c")
-TYPES = (b"LVLI", b"LVLN", b"LVSP")
-_HEAD = (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG")
+TYPES = _QT1
+_HEAD = _QT0
 KNOWN = {*_HEAD, b"LLCT", b"LVLO", b"COED", b"MODL", b"MODT", b"MODC"}
 def read_lists(path):
-    lists, errors = {}, []
+    lists = {}
+    errors = []
     with _plugin(path := Path(path)) as (f, size, tes4):
         masters = tes4["masters"]
         res = lambda fid: resolve_formid(fid, masters, path.name)
@@ -43,8 +44,9 @@ def read_lists(path):
     return {"masters": masters, "lists": lists, "errors": errors}
 def _entry_key(entry): return tuple(entry[:3])
 def add_entries(entries, extra, key=_entry_key):
-    """Append what `extra` has more of than `entries`, copy by copy: authors repeat an entry to raise its chance. Returns the number added."""
-    have, seen, before = Counter(map(key, entries)), Counter(), len(entries)
+    have = Counter(map(key, entries))
+    seen = Counter()
+    before = len(entries)
     for entry in extra:
         seen[k := key(entry)] += 1
         if seen[k] > have[k]: entries.append(entry)
@@ -52,22 +54,34 @@ def add_entries(entries, extra, key=_entry_key):
 def _brief(row): return {"record": f"{row['type']} {row['key'][0]}:{row['key'][1]:06X}", "winner": row["winner"], "added": row["added"]}
 def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
     skip, versions, errors, masters_of = _folded(map(str, exclude)), {}, [], {}
-    for pos, name in enumerate(order):
-        if (key := str(name).casefold()) in skip or (item := visible.get(key)) is None or key.startswith("modops - "): continue
-        try: data = reader(item["path"])
-        except (OSError, ValueError) as exc:
-            errors.append(f"{name}: {_err(exc)}")
+    todo = [
+        (pos, name, key, item) for pos, name in enumerate(order)
+        if (key := str(name).casefold()) not in skip
+        and (item := visible.get(key)) is not None and not key.startswith("modops - ")
+    ]
+    def _read_one(row):
+        pos, name, key, item = row
+        try: return pos, name, key, item, reader(item["path"]), None
+        except (OSError, ValueError) as exc: return pos, name, key, item, None, f"{name}: {_err(exc)}"
+    loaded = pmap(_read_one, todo, threshold=8) if reader is read_lists else [_read_one(r) for r in todo]
+    for pos, name, key, item, data, err in loaded:
+        if err is not None:
+            errors.append(err)
             continue
         errors.extend(data["errors"])
         masters_of[key] = _folded(data["masters"])
         for rk, rec in data["lists"].items(): versions.setdefault(rk, []).append((pos, item["name"], rec))
-    plan, skipped = [], []
+    plan = []
+    skipped = []
     for rk, rows in versions.items():
         definer = next((r for r in rows if r[1].casefold() == rk[0]), None)
-        overriders, winner = [r for r in rows if r is not definer and not r[2]["flags"] & DELETED], rows[-1]
+        overriders = [r for r in rows if r is not definer and not r[2]["flags"] & DELETED]
+        winner = rows[-1]
         if definer is None or len(overriders) < 2 or winner is definer or winner[2]["flags"] & DELETED: continue
-        base, base_refs = {_entry_key(e) for e in definer[2]["entries"]}, {e[0] for e in definer[2]["entries"]}
-        merged, added_by = list(winner[2]["entries"]), {}
+        base = {_entry_key(e) for e in definer[2]["entries"]}
+        base_refs = {e[0] for e in definer[2]["entries"]}
+        merged = list(winner[2]["entries"])
+        added_by = {}
         for at, (_p, name, rec) in enumerate(overriders):
             if name == winner[1] or any(name.casefold() in masters_of.get(l[1].casefold(), ()) for l in overriders[at + 1:]): continue
             if n := add_entries(merged, [e for e in rec["entries"] if _entry_key(e) not in base and e[0] not in base_refs]):

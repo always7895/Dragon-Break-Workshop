@@ -12,7 +12,8 @@ group = lambda label, records, group_type=1: _g(label, records, group_type)
 plugin = lambda records, *, esm=False: plugin_bytes([records], flags=1 if esm else 0)
 
 def fixture(*, compressed=False, unsupported=False, esm=False):
-    old1, old2 = 0x12345, 0x23111
+    old1 = 0x12345
+    old2 = 0x23111
     b1 = sr(b"EDID", b"TestObject\0") + sr(b"DATA", b"\x00" * 8) + sr(b"KSIZ", struct.pack("<I", 1)) + sr(b"KWDA", struct.pack("<I", old2))
     b2 = sr(b"EDID", b"Container\0") + sr(b"LNAM", struct.pack("<I", old1)) + (sr(b"QQQQ", b"\0" * 4) if unsupported else b"")
     return plugin(group(old1, record(b"MISC", old1, b1, compressed=compressed) + record(b"FLST", old2, b2)), esm=esm)
@@ -38,7 +39,8 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
     def test_allocation_headers_compressed_restore_and_archival(self):
         self.assertEqual({0x12345: 0x800, 0x23111: 0x801}, compact.allocation(scan_formids(self.path)))
         res = self._run_one()
-        transformed, info = self.path.read_bytes(), scan_formids(self.path)
+        transformed = self.path.read_bytes()
+        info = scan_formids(self.path)
         self.assertTrue((res["status"], self._run_one()["status"]) == ("COMPACTED", "ALREADY_COMPACTED") and self.original != transformed and bool(info["flags"] & LIGHT_FLAG))
         self.assertEqual(([0x800, 0x801], 0x800, self.original, "RESTORED", self.original),
                          (info["new_ids"], struct.unpack_from("<I", transformed, 50)[0], (self.folder / ".modops-compact/Pack.esp.orig").read_bytes(),
@@ -111,7 +113,8 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual(reason, self._run_one()["reason"])
             finally:
                 f.unlink()
-        modlist, foreign = self.ctx.profile_dir / "modlist.txt", self.mo2 / "mods/AnotherMod"
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        foreign = self.mo2 / "mods/AnotherMod"
         old = modlist.read_text(encoding="utf-8")
         foreign.mkdir(parents=True)
         for rel, content, reason, is_for in (
@@ -138,7 +141,9 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("CONFIG_FORMID_REFERENCE", compact.external_blocker(self.ctx, self.path, "Mod"))
         ow.unlink()
         from modops_archive_refs import archive_reference
-        arc, member, name = self.folder / "Scripts.bsa", b"Papyrus script uses Pack.esp", b"script.pex\x00"
+        arc = self.folder / "Scripts.bsa"
+        member = b"Papyrus script uses Pack.esp"
+        name = b"script.pex\x00"
         arc.write_bytes(struct.pack("<4s8I", b"BSA\x00", 104, 36, 3, 1, 1, 0, len(name), 0) + struct.pack("<QII", 0, 1, 0) + b"\x02a\x00" + struct.pack("<QII", 0, len(member), 36 + 16 + 3 + 16 + len(name)) + name + member)
         self.assertEqual(("ARCHIVE_SCRIPT_DLL_REFERENCE", "ARCHIVE_SCRIPT_DLL_REFERENCE"), (archive_reference(arc, "Pack.esp"), compact.external_blocker(self.ctx, self.path, "Mod")))
         arc.write_bytes(b"BSA\x00invalid")
@@ -185,7 +190,8 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(["Pack.esp"], compact.budget_compaction_projection(self.ctx, [entry]))
             inact = self.mo2 / "mods/Disabled"
             inact.mkdir()
-            base_b, mast = bytearray(plugin(record(b"FLST", 0x800, sr(b"LNAM", b"\x00\x00\x00\x00")))), sr(b"MAST", b"Pack.esp\x00")
+            base_b = bytearray(plugin(record(b"FLST", 0x800, sr(b"LNAM", b"\x00\x00\x00\x00"))))
+            mast = sr(b"MAST", b"Pack.esp\x00")
             ln = struct.unpack_from("<I", base_b, 4)[0]
             out_b = bytearray(base_b[:24 + ln] + mast + base_b[24 + ln:])
             struct.pack_into("<I", out_b, 4, ln + len(mast))

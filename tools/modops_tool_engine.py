@@ -56,7 +56,8 @@ def render_tool_argv(entry, *, output, data, profile):
 def registry_supersedes(reg=None):
     return {t: list(e["supersedes"]) for t, e in (load_tool_registry() if reg is None else reg).items() if e["enabled"] and e.get("supersedes")}
 def tool_registry_status(ctx, reg=None):
-    cached, out = read_json_or(Path(ctx.mo2) / "modops" / "tool-updates.json", {}), []
+    cached = read_json_or(Path(ctx.mo2) / "modops" / "tool-updates.json", {})
+    out = []
     ups = cached.get("updates") if isinstance(cached, dict) else None  # a malformed cache means "no update known"
     newer = {k: r.get("available") for r in (ups if isinstance(ups, list) else ()) if isinstance(r, dict)
              for k in (r.get("name"), r.get("repo")) if isinstance(k, (str, int))}

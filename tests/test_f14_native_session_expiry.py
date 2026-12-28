@@ -54,7 +54,8 @@ class PausingSender(_flow.FakeSender):
                 self.native.open_flag = None
 
 def fixture(stuck=False, escape_opens_pause=False):
-    native, sender = PausingNative(stuck=stuck, escape_opens_pause=escape_opens_pause), PausingSender()
+    native = PausingNative(stuck=stuck, escape_opens_pause=escape_opens_pause)
+    sender = PausingSender()
     sender.native = native
     return sender, native
 
@@ -104,7 +105,8 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
     def test_slow_judge_and_session_deadline_cap_ui_budget(self):
         release, started, seen = threading.Event(), threading.Event(), []
         self.addCleanup(release.set)
-        sender, native = _flow.FakeSender(), _flow.FakeNative()
+        sender = _flow.FakeSender()
+        native = _flow.FakeNative()
         sender.native = native
         capture = lambda lbl: (seen.append(lbl) if lbl.startswith("ui-inventory") else (started.wait(5) if seen else None)) or capture_stub(lbl)
         judge = lambda path, prompt, choices, exp, **kw: (started.set(), release.wait(30)) and passing(exp) if "inventory" in path else passing(exp)
@@ -124,7 +126,8 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
         self.assertTrue(r_m.is_set() and t_m < 8 and rm["status"] == "UNVERIFIED" and not nm.blocked and "CLOSE_UNVERIFIED" not in rm["reason"])
         self.assertEqual(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Down", "Down", "Down", "Down", "Down", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),
                          (rm["navigation"][0]["verdict"]["reason"], sm.keys, {c.get("reason") for c in rm["checks"] if c["name"].startswith("mcm_") and not c["name"].endswith("_closed")}))
-        calls, now = [], [0.0]
+        calls = []
+        now = [0.0]
         s_sf, n_sf = fixture()
         j_sf = lambda p, q, c, exp, **k: (calls.append(p), (now.__setitem__(0, 1000.0), {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "other", "confidence": .4}})[1] if "inventory-recheck" not in p else passing(exp))[1]
         r_sf = uiqa.run_ui_checks(s_sf, n_sf, capture_stub, judge=j_sf, health_check=lambda: False, clock=lambda: now[0], sleep=lambda _: None, phase="menus")
@@ -155,7 +158,8 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
 class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
     def test_step_cost_table_and_formulas(self):
         import modops_visits as visits
-        req, cap = wq.NATIVE_REQUEST_TIMEOUT_S, wq.CAPTURE_TIMEOUT_S
+        req = wq.NATIVE_REQUEST_TIMEOUT_S
+        cap = wq.CAPTURE_TIMEOUT_S
         wp = req + wq.NATIVE_OCCLUSION_RECOVERY_S + 5 * cap
         v_cost = wq.console_cost_s("coc bleakfallsbarrow01") + wq.FOCUS_RETURN_S + visits.ARRIVAL_TIMEOUT_S + visits.STABLE_S + visits.POLL_S + 1.0
         self.assertEqual((req + 12, wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S, wp, wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * req + wq.PERF_EXTENSION_MAX_S + wp,
@@ -179,7 +183,8 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         self.assertEqual(4 * (0.2 + uiqa.CLOSE_POLLS * 0.25 + (1 + uiqa.CLOSE_POLLS) * read) + read, wq.native_step_cost_s("menu_close"))
         with mock.patch.object(uiqa, "CLOSE_READ_TIMEOUT_S", 6.0):
             self.assertAlmostEqual(105.8, wq.native_step_cost_s("menu_close"))
-        end, chain = 10_000.0, sum(wq.native_step_cost_s(s) for s in ("walk_perf", "idle", "save_check")) + wq.NATIVE_TAIL_S
+        end = 10_000.0
+        chain = sum(wq.native_step_cost_s(s) for s in ("walk_perf", "idle", "save_check")) + wq.NATIVE_TAIL_S
         self.assertAlmostEqual(end - sum(wq.native_step_cost_s(s) for s in wq.MENUS_LATER_STEPS) - wq.NATIVE_TAIL_S, wq.NativeSessionBudget(end).deadline_before(*wq.MENUS_LATER_STEPS))
         self.assertTrue("menu_close" in wq.MENUS_LATER_STEPS and wq.native_step_cost_s("save_check") + wq.SAVE_CHECK_SAVE_TIMEOUT < 10_000
                         and chain < wq.NATIVE_SESSION_S and chain + wq.native_step_cost_s("equipment_restore") + wq.native_step_cost_s("menu_close") < wq.NATIVE_SESSION_S)
@@ -202,13 +207,15 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         self.assertTrue(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
         now[0] += wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle")
         self.assertTrue(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S <= 1900.0 - wq.NATIVE_RESERVE_S + 1e-9)
-        b, step = mk(), wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle")
+        b = mk()
+        step = wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle")
         now[0] = 1900.0 - step - wq.NATIVE_TAIL_S
         self.assertTrue(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
         now[0] += (wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * wq.NATIVE_REQUEST_TIMEOUT_S + wq.PERF_EXTENSION_MAX_S
                    + wq.NATIVE_REQUEST_TIMEOUT_S + wq.NATIVE_OCCLUSION_RECOVERY_S + 5 * wq.CAPTURE_TIMEOUT_S + wq.IDLE_SECONDS + wq.WALK_FOREGROUND_RETURN_S + wq.CAPTURE_TIMEOUT_S)
         self.assertTrue(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S <= 1900.0 + 1e-9)
-        b, extra = mk(), wq.native_step_cost_s("walk_post") + wq.native_step_cost_s("idle")
+        b = mk()
+        extra = wq.native_step_cost_s("walk_post") + wq.native_step_cost_s("idle")
         now[0] = 1900.0 - (wq.native_step_cost_s("perf_yaw") + extra + wq.NATIVE_TAIL_S)
         self.assertTrue(b.fits("perf_yaw", extra=extra))
         now[0] += 0.5
@@ -241,7 +248,9 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         for lines, launched in (([], armed - 70), ([ARMED], armed + 5), ([started], poster + 5)):
             self.assertAlmostEqual(launched + wq.NATIVE_SESSION_S, wq.native_session_end(lines, launched))
             self.assertAlmostEqual(launched + wq.NATIVE_SESSION_S - wq.NATIVE_TAIL_S, wq.native_session_deadline(lines, launched))
-        done, pending, failed = concurrent.futures.Future(), concurrent.futures.Future(), concurrent.futures.Future()
+        done = concurrent.futures.Future()
+        pending = concurrent.futures.Future()
+        failed = concurrent.futures.Future()
         done.set_result({"status": "PASS"})
         failed.set_exception(RuntimeError("backend"))
         b0 = time.monotonic()
@@ -250,11 +259,13 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         self.assertEqual(({"status": "UNVERIFIED", "reason": "JUDGE_NATIVE_SESSION_DEADLINE:third_person"}, {"status": "PASS"}, {"status": "X"}, "JUDGE_RuntimeError:x"),
                          (out["third_person"], out["first_person"], out["skip"], wq.settle_vision_jobs({"x": failed}, deadline=1e12)["x"]["reason"]))
         al = gates.load_allowlists()
-        r_tdm, r_unk = gates.gate_tdm(TDM_LOG, al, {"truedirectionalmovement.dll", "tk_dodge_re.dll", "truehud.dll"}), gates.gate_tdm(TDM_LOG, al, None)
+        r_tdm = gates.gate_tdm(TDM_LOG, al, {"truedirectionalmovement.dll", "tk_dodge_re.dll", "truehud.dll"})
+        r_unk = gates.gate_tdm(TDM_LOG, al, None)
         self.assertEqual(("PASS", "TDM_API_CLEAN", ["[W] Failed to obtain Dodge Framework API"]), (r_tdm["status"], r_tdm["reason"], gates.gate_tdm(TDM_LOG, al, {"dodgeframework.dll"})["api_errors"]))
         self.assertTrue(r_unk["status"] == "REPORTED" and "[W] Failed to obtain IDRC API" in r_unk["api_errors"])
         with tempfile.TemporaryDirectory() as tmp:
-            root, prof = Path(tmp), Path(tmp) / "profiles/P"
+            root = Path(tmp)
+            prof = Path(tmp) / "profiles/P"
             prof.mkdir(parents=True)
             (prof / "modlist.txt").write_text("", encoding="utf-8")
             (root / "overwrite/SKSE/Plugins").mkdir(parents=True)

@@ -9,7 +9,6 @@ from fixture import CHILD_LIMIT, TOOLS as TOOLS_DIR
 import modops, modops_shared, modops_stability, modops_worldqa
 
 class _LiveLoopbackLease:
-    """In-process TCP HMAC responder matching desktop_lease.DesktopLease wire protocol."""
     def __init__(self, root, *, run_id="run-rc20", attempt_id="att-rc20"):
         self.root, self.run_id, self.attempt_id, self._native_process_info = root, run_id, attempt_id, modops_shared._lease_process_info
         native_session, self.start_filetime, self.user, alive = self._native_process_info(os.getpid())
@@ -113,9 +112,11 @@ class LeaseGuardTests(unittest.TestCase):
             with self.assertRaises(modops_shared.DesktopLeaseError) as failure: modops_shared.require_desktop_lease("revoked")
             self.assertNotIn("expired", str(failure.exception))
     def test_isolated_lease_uses_the_authenticated_desktop_and_active_session(self):
-        desktop, wrong = "DBWPrivate-" + "a" * 32, "DBWPrivate-" + "b" * 32
+        desktop = "DBWPrivate-" + "a" * 32
+        wrong = "DBWPrivate-" + "b" * 32
         with tempfile.TemporaryDirectory() as tmp, _LiveLoopbackLease(Path(tmp)) as lease:
-            env, state = _clear_dbw_env() | lease.env(), dict(lease.state, input_desktop=desktop)
+            env = _clear_dbw_env() | lease.env()
+            state = dict(lease.state, input_desktop=desktop)
             lease.write_state(state, state)
             for names, connected, override, refusal in ((("WinSta0", desktop, desktop), True, None, None), (("WinSta0", desktop, "Default"), True, None, "no longer active"),
                                                       (("WinSta0", "Default", desktop), True, None, "no longer active"), (("OtherStation", desktop, desktop), True, None, "no longer active"),
@@ -198,7 +199,8 @@ class PrePruneBarrierTests(unittest.TestCase):
                     (ctx.mo2 / "mods" / "ExtraMod" / "nested" / "owner.txt").write_bytes(b"original")
                 if kind == "changed_catalogue": ctx.catalogue.write_text(json.dumps({"entries": entries + [{"name": "ExtraMod", "kind": "nexus", "enabled": 0}]}), encoding="utf-8")
                 with _LiveLoopbackLease(root) as lease:
-                    script, env = root / f"barrier_{kind}.py", {"DBW_PRUNE_BARRIER_REQUIRED": "1"}
+                    script = root / f"barrier_{kind}.py"
+                    env = {"DBW_PRUNE_BARRIER_REQUIRED": "1"}
                     mutations = {
                         "mutate_backup": "(Path(req['backup_root']) / 'snapshot-20261111T000000Z-a1' / 'manifest.json').write_bytes(b'{}')\n",
                         "changed_state": "Path(req['prune_context']['states_dir'], 'extra.json').write_text(json.dumps({'name': 'KeepMod'}), encoding='utf-8')\n",
@@ -217,7 +219,9 @@ class PrePruneBarrierTests(unittest.TestCase):
     def test_pinned_victim_handshake_and_replacement_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            victim, pin, revoked = ctx.mo2 / "mods" / "ExtraMod", modops._pinned_prune_targets, False
+            victim = ctx.mo2 / "mods" / "ExtraMod"
+            pin = modops._pinned_prune_targets
+            revoked = False
             @contextmanager
             def pin_and_revoke(path, expected):
                 nonlocal revoked
@@ -241,7 +245,10 @@ class PrePruneBarrierTests(unittest.TestCase):
             victim = ctx.mo2 / "mods" / "ExtraMod"
             (victim / "nested").mkdir()
             (victim / "nested" / "owner.txt").write_bytes(b"preserved contents")
-            source, preserved, replacement, attempts = victim / "nested" / "fixture.exe", root / "preserved-copy.exe", root / "replacement.txt", []
+            source = victim / "nested" / "fixture.exe"
+            preserved = root / "preserved-copy.exe"
+            replacement = root / "replacement.txt"
+            attempts = []
             source.write_bytes(b"disposable executable-named file")
             os.link(source, preserved)
             os.link(source, victim / "nested" / "another-approved-link.exe")
@@ -303,7 +310,10 @@ class PrePruneBarrierTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
             ctx.catalogue.write_text('{"entries":[]}', encoding="utf-8")
-            pin, identity, controls_pinned, revoked = modops._pin_prune_controls, modops._prune_optional_identity, False, False
+            pin = modops._pin_prune_controls
+            identity = modops._prune_optional_identity
+            controls_pinned = False
+            revoked = False
             @contextmanager
             def pin_controls(inputs):
                 nonlocal controls_pinned
@@ -350,7 +360,8 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             self.assertFalse(any(m.called for m in (sender._send_scan, sender._send_mouse, sender._send_button)))
             with mock.patch.object(modops_worldqa, "atomic_replace_bytes") as arb, self.assertRaises(modops_shared.DesktopLeaseError): client.request("state")
             arb.assert_not_called()
-        front, sent = [99], []
+        front = [99]
+        sent = []
         s2 = modops_worldqa.InputSender(99, foreground_pid=lambda: front[0], sleep=lambda _: None, send_scan=lambda code, up: sent.append((code, up)))
         with mock.patch.object(modops_worldqa, "require_desktop_lease", side_effect=lambda _: front.__setitem__(0, 98)), self.assertRaises(modops_worldqa.ForegroundLost): s2.key("W")
         self.assertEqual([], sent)
@@ -444,7 +455,8 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
 
 class LauncherBuildSmokeTests(unittest.TestCase):
     def test_launcher_compiles_with_csharp5_and_reports_commit_sha(self):
-        build_ps1, sha = TOOLS_DIR / "launcher" / "build.ps1", "86aaca5ca6d69cfab7a0a9fa7b41a0bb331d46ce"
+        build_ps1 = TOOLS_DIR / "launcher" / "build.ps1"
+        sha = "86aaca5ca6d69cfab7a0a9fa7b41a0bb331d46ce"
         ps = lambda f, *a, env=None: subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(f), *a], env=env, capture_output=True, text=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

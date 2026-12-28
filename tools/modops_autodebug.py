@@ -6,7 +6,7 @@ from modops_shared import load_consts, _err, active_plugins_list, read_json_or, 
 load_consts(globals(), "autodebug_rx")
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
-MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
+MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, _QT3
 class DumpError(ValueError): pass
 def read_minidump(path, *, max_hits=40):
     with Path(path).open("rb") as f:
@@ -45,7 +45,8 @@ def _parse_minidump(blob, *, max_hits=40):
     params = list(struct.unpack_from("<15Q", blob, ex_pos + 40))[:count_params]
     ctx_size, ctx_pos = struct.unpack_from("<II", blob, ex_pos + 160)
     if ctx_pos + ctx_size > len(blob) or ctx_size < 0x100: raise DumpError("faulting thread context missing")
-    rsp, rip = struct.unpack_from("<Q", blob, ctx_pos + 0x98)[0], struct.unpack_from("<Q", blob, ctx_pos + 0xF8)[0]
+    rsp = struct.unpack_from("<Q", blob, ctx_pos + 0x98)[0]
+    rip = struct.unpack_from("<Q", blob, ctx_pos + 0xF8)[0]
     memory = []
     if 9 in streams:
         pos, length = streams[9]
@@ -115,7 +116,9 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
         if (pos := pos + (k := struct.calcsize(f) if n is None else n)) > len(p): raise ValueError("truncated VMAD")
         return p[pos - k:pos] if n is not None else struct.unpack_from(f, p, pos - k)[0]
     with suppress(ValueError, struct.error):
-        ver, _fmt, count = num("<h"), num("<h"), num("<H")
+        ver = num("<h")
+        _fmt = num("<h")
+        count = num("<H")
         for _ in range(count if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
             names.append(num("", num("<H")).decode("latin-1"))
             for _ in range(num("<xH")):
@@ -137,7 +140,8 @@ def _crashlog_probable_dlls(ctx, since):
         logs = [p for p in (Path(ctx.ini) / "SKSE").glob("crash-*.log") if p.is_file() and p.stat().st_mtime >= since]
         if not logs: return []
         text = max(logs, key=lambda p: p.stat().st_mtime).read_text(encoding="utf-8", errors="replace")
-        in_stack, out = False, []
+        in_stack = False
+        out = []
         for line in text.splitlines():
             if _CL_STACK_HEAD.match(line): in_stack = "RECONSTRUCTED" not in line.upper()
             elif line and not line[0].isspace() and line.rstrip().endswith(":"): in_stack = False
@@ -171,11 +175,12 @@ def match_dll_mods(ctx, tokens):
     return [m for t in toks if (m := _match_provider(t, provs, by_stem, by_mod))]
 def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), dialog_text=""):
     reasons, (providers, by_stem, by_mod) = [], _provider_index(ctx)
-    triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
+    triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(_QT2)]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
     if fault in providers and fault not in SYSTEM_DLLS: reasons.append(("SKSE_DLL_FAULT", providers[fault]))
     gate = gate_report or {}
-    deact, active = {str(n).casefold() for n in gate.get("disabled", [])}, {n.casefold() for n in _active_plugin_names(ctx)}
+    deact = {str(n).casefold() for n in gate.get("disabled", [])}
+    active = {n.casefold() for n in _active_plugin_names(ctx)}
     for row in gate.get("scanned", []):
         plug = str(row.get("plugin", "")).casefold()
         if row.get("status") == "MALFORMED" and row.get("provider") and plug in active and plug not in deact: reasons.append(("MALFORMED_PLUGIN", row["provider"]))
@@ -203,7 +208,7 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     names = {n for _, n in reasons}
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
     triage["probable_reasons"] = [{"type": t, "mod": m} for t, m in reasons]
-    if triage["probable_mod"] == "unknown" and fault in ("xaudio2_7.dll", "xaudio2_9.dll", "ucrtbase.dll") and (triage.get("audio_sample_rate_hz") or 0) > 48000:
+    if triage["probable_mod"] == "unknown" and fault in _QT1 and (triage.get("audio_sample_rate_hz") or 0) > 48000:
         triage["audio_hint"] = "Audio sample rate >48 kHz may crash XAudio2 at startup; set Windows default format to 48 kHz."
     if len(names) > 1:  # below the threshold the culprit stays unknown
         state = {k: triage.get(k) for k in ("faulting_module", "rip")} | {"reasons": json.dumps(triage["probable_reasons"]), "papyrus": " | ".join(map(str, (triage.get("papyrus_tail") or [])[:2]))}
@@ -239,7 +244,7 @@ def _active_plugin_masters(ctx, rows):
     from modops_plugincheck import profile_winners
     own = {str(n).casefold() for e in rows for n in e.get("plugins") or ()}
     for folder in (Path(ctx.mo2) / "mods" / e["name"] for e in rows):
-        if folder.is_dir(): own.update(f.name.casefold() for f in folder.glob("*") if f.suffix.casefold() in (".esp", ".esm", ".esl"))
+        if folder.is_dir(): own.update(f.name.casefold() for f in folder.glob("*") if f.suffix.casefold() in _QT0)
     if not own: return False, "NO_PLUGIN_MASTERS"
     active, visible = profile_winners(ctx)
     for plugin in active:
@@ -257,8 +262,8 @@ def catalogue_for_quarantine(ctx):
     try: return modops.read_catalogue(ctx)
     except FileNotFoundError: return None
 def add_ons(culprit, entries):
-    """The enabled mods made for this one, and those made for them: useless without it, so they go with it. None: more than five, or one that must stay."""
-    names, found = {culprit.casefold()}, []
+    names = {culprit.casefold()}
+    found = []
     while more := [e for e in entries if e.get("enabled", True) and str(e.get("name", "")).casefold() not in names and names & {str(x).casefold() for k in ("requires", "patch_for") for x in e.get(k) or ()}]:
         found, names = found + more, names | {e["name"].casefold() for e in more}
         if len(found) > 5 or any(protected_framework(e["name"]) or e.get("framework") is True or e.get("kind") == "generated" for e in more): return None
@@ -298,7 +303,6 @@ def quarantine(ctx, culprit, entries):
     print(f"[triage] auto-disabled {', '.join(off)}; snapshot: {snap}; restore: {cmd}")
     return {"status": "QUARANTINED", "mod": culprit, "mods": off, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
 def auto_quarantine_crash_dll(ctx, dx, entries=()):
-    """Second fresh crash in one add-on's SKSE DLL: quarantine it (no baseline, ModOps, generator or depended-on mod); the next profile write keeps it off."""
     if not isinstance(dx, dict) or dx.get("stale") or getattr(ctx, "dry", False): return None
     import modops
     from modops_autogen import quarantine_digest, update_quarantine_file
@@ -318,5 +322,4 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
     return culprit
 def section_header(line):
-    """CrashLogger section name at column 0, or None; register labels such as RAX: never open a section."""
     return m.group(1) if (m := SECTION_RE.match(line)) and not REGISTER_LABEL.fullmatch(m.group(1)) else None

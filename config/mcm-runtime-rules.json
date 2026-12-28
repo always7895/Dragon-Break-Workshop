@@ -14,7 +14,7 @@
     "_KEY_BASES": ["MCM/Settings", "MCM/Config", "SKSE/Plugins"],
     "_KEY_EXTS": [".ini", ".toml", ".json"],
     "_SKYRIM_INIS": ["SkyrimPrefs.ini", "Skyrim.ini"],
-    "_AUDIT_SECS": ["community_shaders", "oar", "controlmap", "bos_swap_configs", "fsmp"],
+    "_AUDIT_SECS": ["community_shaders", "oar", "controlmap", "bos_swap_configs", "fsmp", "smoothcam"],
     "_REC_FIELDS": ["source", "defaults_sha256", "preset_sha256", "keys"],
     "_OW_OK": {
       "status": "ok",

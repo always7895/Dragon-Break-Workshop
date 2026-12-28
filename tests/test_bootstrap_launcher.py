@@ -12,7 +12,8 @@ class LauncherBootstrapOffline(unittest.TestCase):
         cls.compiled = tempfile.TemporaryDirectory(prefix="bootstrap-csharp-")
         cls.addClassCleanup(cls.compiled.cleanup)
         d = Path(cls.compiled.name)
-        src, msrc = d / "Harness.cs", d / "Marker.cs"
+        src = d / "Harness.cs"
+        msrc = d / "Marker.cs"
         src.write_text(HARNESS, encoding="utf-8")
         msrc.write_text('using System; using System.IO; using System.Reflection;\ninternal static class Marker { private static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("DRAGONBREAK_TEST_MARKER"), "unverified marker ran"); Console.WriteLine(Assembly.GetExecutingAssembly().Location); } }\n', encoding="utf-8")
         cls.harness, cls.marker = d / "BootstrapHarness.exe", d / "Marker.exe"

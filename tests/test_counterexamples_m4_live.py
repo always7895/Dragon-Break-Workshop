@@ -46,7 +46,8 @@ class CounterexamplesM4Live(unittest.TestCase):
         f = _slc.sample_frame
         grid = [55.0] * 64 + [52.0] * 16 + [30.0] * 16 + [10.0] * 16 + [13.7] * 16 + [11.5] * 16
         mic = {"path": "fake/m.png", "image": {"mean_luma": 36.0, "spread_luma": 18.0, "grid_size": [16, 9], "grid": grid}}
-        p, pp = wq._console_open_proof(f("b"), mic, mic, LOADED), wq._postload_console_panel_proof(mic)
+        p = wq._console_open_proof(f("b"), mic, mic, LOADED)
+        pp = wq._postload_console_panel_proof(mic)
         self.assertEqual(("darkening", "OPEN_PROOF", False), (p["direction"], p["reason"], pp["panel_detected"]))
         self.assertGreaterEqual(pp["separator_step"], 3.0)
         self.assertTrue(pp["separator_band_ratio"] <= 0.93 and pp["bottom_to_top_ratio"] <= 0.78, pp)
@@ -67,9 +68,11 @@ class CounterexamplesM4Live(unittest.TestCase):
         prose = ("The Daedric Scourge of the Archmage Syrabane is one of the most popular relics of myth and fable. "
                  "In Tamriel's ancient history, Syrabane saved all of the continent by judicious use of his ring "
                  "and the power it gave him over the forces of magic and the wills of men.")
-        part, en = f"<p>魔族災禍</p>[pagebreak]<p>{prose}</p>", f"<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>"
+        part = f"<p>魔族災禍</p>[pagebreak]<p>{prose}</p>"
+        en = f"<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>"
         body = "</p>[pagebreak]<p>{0}災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>"
-        cn_map, en_map = {7: ("<p>魔族災禍" + body.format("魔族")).encode()}, {7: en.encode()}
+        cn_map = {7: ("<p>魔族災禍" + body.format("魔族")).encode()}
+        en_map = {7: en.encode()}
         got = tr._repair_string(7, part.encode(), {}, cn_map, en_map)
         self.assertEqual("<p>魔神災禍" + body.format("魔神"), got)
         pages = "".join(f"[pagebreak]<p>第{i}頁，死靈法師之王的故事。</p>" for i in range(15))
@@ -89,8 +92,7 @@ class CounterexamplesM4Live(unittest.TestCase):
     def test_ce20_rtx5090_c1_fg_rollback_vrr_and_reflex(self):
         r = _c1.Ladder({"ultra": 60}, {"ultra": 90}).go()  # FG frame time above the ratio
         got = (r["status"], r["reason"], r["fg_rollback"], r["selected_fg"], r["fg_ab"]["status"])
-        self.assertEqual(("PASS", "C1_PASS_FG_OFF", True, False, "FAIL"), got)
-        self.assertEqual((235, 117), (hw.vrr_frame_cap(240, False), hw.vrr_frame_cap(240, True)))
+        self.assertEqual((('PASS', 'C1_PASS_FG_OFF', True, False, 'FAIL'), (235, 117)), (got, (hw.vrr_frame_cap(240, False), hw.vrr_frame_cap(240, True))))
         self.replay(_tune, "TuneSmoke.test_c1_fg_off_winner_caps_vrr_at_refresh_minus_5_with_nvidia_reflex",
                     "TuneSmoke.test_older_cs_without_markers_and_144hz_preset_fg")
 
@@ -99,8 +101,7 @@ class CounterexamplesM4Live(unittest.TestCase):
 
     def test_ce22a_mod_health_verdict_and_diagnosis(self):
         choices = ("mod_healthy", "unknown_spam", "english_or_rawkey", "tofu_glyph", "ui_overlap_or_broken", "visual_artifact", "error_notification")
-        self.assertEqual(choices, tuple(uiqa.MOD_HEALTH_CHOICES))
-        self.assertEqual(set(choices[1:]), set(uiqa.MOD_HEALTH_DIAGNOSIS))
+        self.assertEqual((choices, set(choices[1:])), (tuple(uiqa.MOD_HEALTH_CHOICES), set(uiqa.MOD_HEALTH_DIAGNOSIS)))
         self.assertIn("moreHUD AHZShowIngredientWidget", uiqa.MOD_HEALTH_DIAGNOSIS["unknown_spam"]["culprits"])
         calls = []
         for choice in choices:
@@ -147,7 +148,10 @@ class CounterexamplesM4Live(unittest.TestCase):
     def test_ce23_cs20_sparse_settings_user_tune(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, ini, game = root / "mo2", root / "mo2/profiles/ModOps-Main", root / "ini", root / "game"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/ModOps-Main"
+            ini = root / "ini"
+            game = root / "game"
             for d in (prof, ini, game, root / "bak"): d.mkdir(parents=True, exist_ok=True)
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini, game=game, profile="ModOps-Main", backups=root / "bak", catalogue=root / "cat.json")
             for rel, txt in (("mods/ef/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n"),

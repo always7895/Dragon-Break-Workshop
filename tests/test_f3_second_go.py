@@ -26,8 +26,7 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
         self.ctx.rules = {"fomod_choices": {"41:52": ["Language / Pick / English"]}}
         self.ctx.verified_nexus_md5 = {row["name"]: modops.md5(archive)}
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(modops.requires_install(self.ctx, row))
-            self.assertTrue(modops.install_one(self.ctx, row, archive))
+            self.assertTrue((modops.requires_install(self.ctx, row)) and (modops.install_one(self.ctx, row, archive)))
         self.assertFalse((self.mo2 / "mods" / row["name"] / "facegen.nif").exists())
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
@@ -39,8 +38,8 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
         self.fill_profile(["Base.esp", "Patch.esp"])
         out = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
         result = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, out)
-        self.assertEqual(["Base.esp"], [f["source"] for f in result["files"]])
-        self.assertEqual({"fill master inactive or absent: Gone.esp"}, {r["reason"] for r in result["skipped"]["records"] if r.get("plugin") == "Patch.esp"})
+        self.assertEqual((['Base.esp'], {'fill master inactive or absent: Gone.esp'}),
+            ([f['source'] for f in result['files']], {r['reason'] for r in result['skipped']['records'] if r.get('plugin') == 'Patch.esp'}))
         self.assertIn("fill master inactive or absent: Gone.esp", result["skipped"]["by_reason"])
         self.fill_profile(["Base.esp", *[Path(f["path"]).name for f in result["files"]]])
         (self.ctx.profile_dir / "modlist.txt").write_text("+" + tr.FILL_MOD + "\n+Patch\n+Base\n", encoding="utf-8")
@@ -65,8 +64,7 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
         self.assertFalse(second["cached"])
         self.assertEqual(1, len(second["plugins"]))
         stale = set(first["plugins"]) - set(second["plugins"])
-        self.assertTrue(stale)
-        self.assertFalse(any((self.mo2 / "mods" / tr.FILL_MOD / n).exists() for n in stale))
+        self.assertTrue((stale) and (not (any(((self.mo2 / 'mods' / tr.FILL_MOD / n).exists() for n in stale)))))
         active = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
         self.assertFalse(any(n in active for n in stale))
         with contextlib.redirect_stdout(io.StringIO()):

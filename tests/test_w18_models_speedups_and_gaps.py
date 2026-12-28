@@ -5,8 +5,11 @@ from unittest import mock
 from fixture import FakeMO2, ModelSettings, modops, put, zip_file
 import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_ready, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_smoke_worldqa as _wqs
-NANO, BASALT, GUARD = "local-basalt/mistral-5-nano-uncensored", "provider:basalt", "GPU_RESERVED_CPU_ONLY_UNVERIFIED"
-CHOICES, ANSWER = {"yes": "Yes", "no": "No"}, {"choice": "yes", "confidence": 0.95, "reason": "seen"}
+NANO = "local-basalt/mistral-5-nano-uncensored"
+BASALT = "provider:basalt"
+GUARD = "GPU_RESERVED_CPU_ONLY_UNVERIFIED"
+CHOICES = {"yes": "Yes", "no": "No"}
+ANSWER = {"choice": "yes", "confidence": 0.95, "reason": "seen"}
 PNG, CHAT = b"\x89PNG\r\n\x1a\n" + b"\0" * 200, {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
 PI_OUT = json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": json.dumps(ANSWER)}]}}).encode()
 def provider(url="http://127.0.0.1:8001/v1", mid="mistral-5-nano-uncensored", images=("text", "image"), **kw):
@@ -43,8 +46,9 @@ class PiIsolation(ModelCase):
         (args, doc, files), = self.calls
         self.assertEqual({"local-basalt", "local-text"}, set(doc["providers"]))
         basalt = doc["providers"]["local-basalt"]
-        self.assertEqual({"baseUrl": "http://127.0.0.1:8001/v1", "api": "openai-completions", "apiKey": "local"}, {k: v for k, v in basalt.items() if k != "models"})
-        self.assertEqual(({"id", "name", "reasoning", "input", "contextWindow"}, ["text", "image"]), (set(basalt["models"][0]), basalt["models"][0]["input"]))
+        self.assertEqual(({'baseUrl': 'http://127.0.0.1:8001/v1', 'api': 'openai-completions', 'apiKey': 'local'},
+            ({'id', 'name', 'reasoning', 'input', 'contextWindow'}, ['text', 'image'])),
+            ({k: v for k, v in basalt.items() if k != 'models'}, (set(basalt['models'][0]), basalt['models'][0]['input'])))
         self.assertFalse([bad for bad in ("!", "$", "sk-secret", "headers", "example.com") if bad in json.dumps(doc)])
         at = args.index("-p")
         self.assertEqual((["models.json"], [*self.pi, "-p"], "--agent-dir", "--offline"), (files, args[:3], args[at + 1], args[at + 3]))
@@ -65,7 +69,8 @@ class PiIsolation(ModelCase):
     def test_vision_unwraps_the_launcher_attaches_the_image_and_refuses_text_models(self):
         for name in ("pi", "harness:pi"):
             with self.subTest(name):
-                res, args = self.judge(name), self.calls.pop()[0]
+                res = self.judge(name)
+                args = self.calls.pop()[0]
                 self.assertEqual(("PASS", name, "yes"), (res["status"], res["backend"], res["answer"]["choice"]), res)
                 self.assertEqual(([*self.pi, "-p", "--agent-dir"], True), (args[:4], args[-1].startswith("@") and args[-1].endswith("frame.png")))
         for bad in ("local-text/plain", "plain", "local-text/plain:high", "LOCAL-TEXT/PLAIN", ""):
@@ -128,7 +133,8 @@ class AgyCanary(ModelCase):
         models._agy_canary_file(self.prof).unlink(), self.record(None, 3)
         self.assertTrue(models._agy_verified(self.prof))  # the shared record alone is enough
     def test_a_record_counts_only_for_its_extension_mode(self):
-        strict, opened = {"extensions": False}, {"extensions": True}
+        strict = {"extensions": False}
+        opened = {"extensions": True}
         verified = lambda: tuple(models._agy_verified(self.prof, config=c) for c in (None, {}, {"allow_harness_extensions": True}))
         for own, shared, want in (((1, "PASS", {}), (1, "PASS", strict), (True, True, False)), ((2, "PASS", opened), (1, "FAIL", {}), (False, False, True)),
                                   ((1, "PASS", opened), (2, "FAIL", opened), (False, False, False)), ((5, "PASS", opened), (5, "FAIL", opened), (False, False, False)),
@@ -141,18 +147,21 @@ class AgyCanary(ModelCase):
             put(self.cfg, json.dumps({"models": {"allow_harness_extensions": value}}))
             seen = []
             rec = models.agy_isolation_canary(self.prof, runner=lambda args, **kw: seen.extend(args) or {"status": "ERROR"}, settings=self.cfg)
-            self.assertEqual((value is True, value is not True, True), (rec["extensions"], "--disable-slash-commands" in seen, "--sandbox" in seen))
-            self.assertEqual(rec, json.loads(models._agy_canary_file(self.prof).read_text("utf-8")))
+            self.assertEqual(((value is True, value is not True, True), rec),
+                ((rec['extensions'], '--disable-slash-commands' in seen, '--sandbox' in seen),
+                json.loads(models._agy_canary_file(self.prof).read_text('utf-8'))))
 class BasaltLiveGuard(ModelCase):
     def test_port_8001_is_free_offline_and_reserved_in_game(self):
-        self.assertEqual(("AVAILABLE", ["mistral-5-nano-uncensored"]), (self.row(BASALT)["status"], self.row(BASALT)["models"]))
-        self.assertEqual((True, "PASS", 2), (self.run_job(BASALT, "m")["ok"], self.judge(BASALT, "m")["status"], len(self.calls)))
+        self.assertEqual((('AVAILABLE', ['mistral-5-nano-uncensored']), (True, 'PASS', 2)),
+            ((self.row(BASALT)['status'], self.row(BASALT)['models']),
+            (self.run_job(BASALT, 'm')['ok'], self.judge(BASALT, 'm')['status'], len(self.calls))))
         self.live = self.calls.clear() is None
         self.assertEqual(("UNAVAILABLE", GUARD), (self.row(BASALT)["status"], self.row(BASALT)["reason"]))
         self.assertEqual((GUARD, GUARD, []), (self.run_job(BASALT, "m")["error"], self.judge(BASALT, "m")["attempts"][0]["reason"], self.calls))  # stale listing, no POST
         put(self.cfg, json.dumps({"models": {"cpu_only_models": [BASALT]}}))
-        self.assertEqual(("AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED"), (self.row(BASALT)["status"], self.row(BASALT)["reason"]))
-        self.assertEqual((True, "PASS", 2), (self.run_job(BASALT, "m")["ok"], self.judge(BASALT, "m")["status"], len(self.calls)))
+        self.assertEqual((('AVAILABLE', 'LOCAL_ENDPOINT_CONFIGURED'), (True, 'PASS', 2)),
+            ((self.row(BASALT)['status'], self.row(BASALT)['reason']),
+            (self.run_job(BASALT, 'm')['ok'], self.judge(BASALT, 'm')['status'], len(self.calls))))
 class SpeedupsAndGates(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -169,7 +178,8 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
         self.assertEqual(base, (os.utime(over, (5, 5)), fp())[1])
         self.assertNotEqual(base, (put(over, "x=2"), fp())[1])  # same size, new content
     def test_data_resolver_maps_every_file_and_skips_linked_folders(self):
-        low, high = self.base / "low", self.base / "high"
+        low = self.base / "low"
+        high = self.base / "high"
         for path in (low / "Meshes/A.nif", low / "Shared.esp", high / "shared.ESP", high / "SKSE/Plugins/B.dll", high / "Link/hidden.txt"): put(path)
         class Entry:  # creating a real symlink needs a Windows privilege
             def __init__(self, e): self.e, self.name, self.path, self.is_file = e, e.name, e.path, e.is_file
@@ -178,14 +188,16 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
         @contextlib.contextmanager
         def scandir(folder):
             with real(folder) as it: yield [Entry(e) for e in it]
-        resolver, want = bashtags.DataFileResolver([low, self.base / "absent", high]), {"meshes/a.nif": low / "Meshes/A.nif", "shared.esp": high / "shared.ESP", "skse/plugins/b.dll": high / "SKSE/Plugins/B.dll"}
+        resolver = bashtags.DataFileResolver([low, self.base / "absent", high])
+        want = {"meshes/a.nif": low / "Meshes/A.nif", "shared.esp": high / "shared.ESP", "skse/plugins/b.dll": high / "SKSE/Plugins/B.dll"}
         with mock.patch.object(bashtags.os, "scandir", scandir): resolver._build()
         self.assertEqual(want, resolver._index)
         self.assertEqual({**want, "link/hidden.txt": high / "Link/hidden.txt"}, (resolver._build(), resolver._index)[1])  # a real folder of that name is read
     def test_fomod_without_game_files_is_unmapped(self):
         xml = "<config><requiredInstallFiles><folder source='In' destination=''/></requiredInstallFiles></config>"
         for name, inner, ok in (("Only Pictures", "preview.jpg", False), ("Real Mod", "Meshes/a.nif", True)):
-            arc, row = zip_file(self.base / f"{name}.zip", {"fomod/ModuleConfig.xml": xml, f"In/{inner}": b"x"}), {"name": name, "kind": "direct", "modid": 1, "fileid": 2}
+            arc = zip_file(self.base / f"{name}.zip", {"fomod/ModuleConfig.xml": xml, f"In/{inner}": b"x"})
+            row = {"name": name, "kind": "direct", "modid": 1, "fileid": 2}
             with self.subTest(name), (contextlib.nullcontext() if ok else self.assertRaisesRegex(modops.ModopsError, "FOMOD_CHOICE_UNMAPPED")): modops.install_one(self.ctx, row, arc)
             self.assertEqual(ok, (self.mo2 / "mods" / name).exists())
     def test_probable_frames_and_thread_dumps(self):
@@ -202,8 +214,7 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
             self.ctx._go_report = {"result": result}
             modops._persist_go_report(self.ctx)
             out.append(modops.load_json(self.profile / "modops-verify.json").get("last_clean_verify"))
-        self.assertEqual((None, True, 1), (out[0], bool(out[1]), len(set(out[1:]))))
-        self.assertEqual(audit._past(out[1]), audit._last_clean_run(self.ctx))
+        self.assertEqual(((None, True, 1), audit._past(out[1])), ((out[0], bool(out[1]), len(set(out[1:]))), audit._last_clean_run(self.ctx)))
     def test_crash_of_a_removed_dll_is_resolved_but_a_game_crash_blocks(self):
         dll = put(self.mo2 / "mods/Core/SKSE/Plugins/Cool.dll")
         def status(module, listed="Cool.dll"):

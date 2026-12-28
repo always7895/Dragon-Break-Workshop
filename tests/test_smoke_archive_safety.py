@@ -86,7 +86,8 @@ class ArchiveSafetySmoke(unittest.TestCase):
         for alias in ("meshes/Third.nif", "Meshes/model.nif"):
             self.assertRaises(modops.ModopsError, modops.safe_target, self.out, alias, case_cache=cache)
         shutil.rmtree(self.out)
-        source, repl = self.root / "source", self.root / "replacement.bin"
+        source = self.root / "source"
+        repl = self.root / "replacement.bin"
         source.mkdir()
         for i in range(24):
             (source / f"{i}.bin").write_bytes(bytes([i]))
@@ -97,7 +98,9 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertRaises(modops.ModopsError, modops._copy_payloads, [(repl, self.out / "new.bin"), (repl, self.out / "textures/model.dds")], self.out)
         self.assertFalse((self.out / "new.bin").exists())
         shutil.rmtree(self.out)
-        src2, outside, probe = self.root / "src2", self.root / "outside", self.root / "probe"
+        src2 = self.root / "src2"
+        outside = self.root / "outside"
+        probe = self.root / "probe"
         src2.mkdir()
         outside.mkdir()
         (src2 / "a").write_bytes(b"a")
@@ -178,7 +181,8 @@ class ArchiveSafetySmoke(unittest.TestCase):
                           (self.out / "textures/new-name.dds").read_bytes(), (self.out / "meshes/custom/model.nif").read_bytes()))
         shutil.rmtree(self.out)
         for i, bad in enumerate(("../", "..\\", "textures/../../", "NUL/", "C:/")):
-            t, node = self.root / f"bad-{i}", ET.Element("files")
+            t = self.root / f"bad-{i}"
+            node = ET.Element("files")
             ET.SubElement(node, "file", source="Opt/a.dds", destination=bad)
             self.assertRaises(modops.ModopsError, modops.install_sources, node, wsrc, t)
             self.assertFalse(t.exists())
@@ -188,7 +192,8 @@ class ArchiveSafetySmoke(unittest.TestCase):
             self.assertEqual({"x.nif", "y.nif"}, {p.name for p in next(self.out.iterdir()).iterdir()})
             shutil.rmtree(self.out)
         self.make_zip(["Meshes/x.nif"])
-        seven, calls = self.root / "7z.exe", []
+        seven = self.root / "7z.exe"
+        calls = []
         seven.touch()
         def run_fb(cmd, **kw):
             calls.append(cmd[1])

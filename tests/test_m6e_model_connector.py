@@ -12,8 +12,9 @@ class ModelConnectorTests(ModelSettings, unittest.TestCase):
             if url.endswith('/api/tags'):
                 return {"models": [{"name": "qwen2.5:14b"}, {"name": "bad name"}, {"name": "qwen2.5:14b"}, "x"]}
             return {"data": [{"id": "phi-4"}, {"id": "--yolo"}, {"id": "a;b"}, {"id": "llava"}]}
-        self.assertEqual(["qwen2.5:14b"], models.probe_local_models("http://127.0.0.1:11434", "ollama", http_get=get))
-        self.assertEqual(["llava", "phi-4"], models.probe_local_models("http://127.0.0.1:1234/v1", http_get=get))
+        self.assertEqual((['qwen2.5:14b'], ['llava', 'phi-4']),
+            (models.probe_local_models('http://127.0.0.1:11434', 'ollama', http_get=get),
+            models.probe_local_models('http://127.0.0.1:1234/v1', http_get=get)))
         models.probe_local_models("http://127.0.0.1:8080", http_get=get)
         self.assertEqual(['http://127.0.0.1:11434/api/tags', 'http://127.0.0.1:1234/v1/models', 'http://127.0.0.1:8080/v1/models'], seen)
         for bad in ('http://10.0.0.5:11434', 'https://api.openai.com/v1', 'http://127.0.0.1'):

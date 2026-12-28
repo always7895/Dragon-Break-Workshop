@@ -6,8 +6,10 @@ from unittest import mock
 from fixture import TOOLS
 import fixture  # noqa: F401  a quiet PC
 import modops_done, modops_loggates, modops_conflict_patch, modops_ready  # noqa: E402
-PG_BODY, CS_FILE = {"BodySlide.receipt":"fp1"}, "C:/MO2/mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json"
-PRE_PIDS, FINAL_PIDS = [101], [202]
+PG_BODY = {"BodySlide.receipt":"fp1"}
+CS_FILE = "C:/MO2/mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json"
+PRE_PIDS = [101]
+FINAL_PIDS = [202]
 PGPATCHER_RECEIPT, CONFLICT_RECEIPT = Path("mods/PGPatcher Output/.modops-generate.json"), Path("mods/ModOps - Conflict Patch/.modops-generate.json")
 CS_OK = {"changes":[{"file":"C:/MO2/mods/Other/EngineFixes.toml","key":"x"}],"notes":[],"dry_run":True}
 BUDGET = SimpleNamespace(record=lambda: {}, backup=None)
@@ -325,7 +327,9 @@ class GoHookAndContractTests(unittest.TestCase):
   c_dry.assert_not_called()
  def test_writer_source_contracts(self):
   src = (TOOLS / "modops.py").read_text(encoding="utf-8")
-  s, world, lg = conflict_summary(), e4_wrap(), (TOOLS / "modops_loggates.py").read_text(encoding="utf-8")
+  s = conflict_summary()
+  world = e4_wrap()
+  lg = (TOOLS / "modops_loggates.py").read_text(encoding="utf-8")
   self.assertTrue(all(k in s for k in ("invariant_ok", "errors", "classes_sum", "conflict_records"))
    and set(world["e4"]) == {"skse_inactive","papyrus","engine_fixes_preload","community_shaders","skse_cosave"}
    and all(n in lg for n in (*world["e4"], "signatures"))

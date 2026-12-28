@@ -40,7 +40,9 @@ class SystemOneTests(unittest.TestCase):
             return {"ok": True, "model": prefer, "answers": {"q": {"choice": list(questions["q"]["criteria"])[pick], "probabilities": {"x": p}}}}
         self.enterContext(mock.patch.object(s1, "decide", decide)), self.enterContext(mock.patch.object(models, "_port_open", return_value=True))
         for n, (a, b, pa, topic) in enumerate(itertools.product((0, 1), (0, 1), (0.95, 0.6), ("same_function", "translation_ok"))):
-            row, pb, clear = ROWS[topic], 0.9, a == b and pa >= ROWS[topic]["threshold"]
+            row = ROWS[topic]
+            pb = 0.9
+            clear = a == b and pa >= ROWS[topic]["threshold"]
             for reply in (None,) if clear else (None, {"choice": list(row["choices"])[1], "confidence": 0.9}, {"choice": "invented", "confidence": 0.9}, {"choice": list(row["choices"])[0], "confidence": 0.3}):
                 self.says((a, pa), (b, pb))
                 self.claude.reset_mock(), setattr(self.claude, "return_value", {"ok": reply is not None, "answer": reply, "backend": "claude-cli"})
@@ -74,7 +76,8 @@ class SystemOneTests(unittest.TestCase):
         self.assertEqual(1, decide.call_count)
 
     def test_a_started_server_runs_below_normal_and_is_stopped_when_idle(self):
-        up, stopped = [], []
+        up = []
+        stopped = []
         with mock.patch.object(models, "discover_launchers", return_value=[{"id": "nemotron-decision", "script": "x.ps1"}]), mock.patch.object(s1, "IDLE_S", 0.05), \
                 mock.patch.object(subprocess, "run", side_effect=lambda argv, **kw: up.append(kw["creationflags"])), mock.patch.object(s1.atexit, "register"), \
                 mock.patch.object(s1, "run_hidden", return_value=mock.Mock(stdout=f"  TCP    127.0.0.1:{self.url.rpartition(':')[2]}    0.0.0.0:0    LISTENING    4711\n")), \

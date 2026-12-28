@@ -52,7 +52,8 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertTrue((out["ok"], out["answer"]["choice"], seen["extra_files"]) == (True, "a", {"frame.png": self.img.read_bytes()}) and "frame.png" in seen["files"]
                         and all(f in seen["argv"] for f in ("--settings", "--sandbox", "--disable-slash-commands", "--output-format")) and "--mode" not in seen["argv"])
         self.assertEqual(("json", "gemini-4-hydrogen-low"), (seen["argv"][seen["argv"].index("--output-format") + 1], seen["argv"][seen["argv"].index("--model") + 1]))
-        avail, picked = ["gemini-4-carbon-high", "gemini-4-hydrogen-medium", "gemini-4-neon-low"], []
+        avail = ["gemini-4-carbon-high", "gemini-4-hydrogen-medium", "gemini-4-neon-low"]
+        picked = []
         for req, exp in (("gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium"), ("gemini-3.8-flash-medium", "gemini-4-hydrogen-medium"),
                          ("gemini-3.8-flash-high", "gemini-4-carbon-high"), ("gemini-4-hydrogen-low", "gemini-4-neon-low")):
             self.assertEqual(exp, models._pick_agy_model(req, avail))
@@ -74,8 +75,10 @@ class VisionResilienceTests(unittest.TestCase):
         import copy, functools
         absent = lambda name, status="UNAVAILABLE", reason="NOT_INSTALLED": {"name": name, "status": status, "reason": reason, "models": []}
         bare = {"backends": [absent("claude-cli"), absent("agy")], "jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, {"backend": "none"}, {"backend": "agy"}]}}
-        judge, frame = functools.partial(vision.judge, listing=bare), {"path": str(self.img)}
-        mm, cam = ui.ui_verdict(frame, "main_menu", judge=judge), ui.camera_group_verdict({"screenshot": frame}, judge=judge, gating=True)
+        judge = functools.partial(vision.judge, listing=bare)
+        frame = {"path": str(self.img)}
+        mm = ui.ui_verdict(frame, "main_menu", judge=judge)
+        cam = ui.camera_group_verdict({"screenshot": frame}, judge=judge, gating=True)
         self.assertTrue(mm["reason"].startswith("VISION_NO_VERIFIED_BACKEND:claude-cli=UNAVAILABLE,agy=UNAVAILABLE") and cam["status"] == "UNVERIFIED")
         checks = [{"name": n, "status": "UNVERIFIED", "verdict": mm, "screenshot": str(self.img)} for n in sorted(ui.MENU_PHASE_REQUIRED)] + [{"name": n + "_closed", "status": "PASS"} for n in sorted(ui.MENU_PHASE_REQUIRED - {"tween"})]
         checks += [{"name": n, "status": "UNVERIFIED", "reason": "MCM_NAVIGATION_UNVERIFIED", "screenshot": None} for n in ("mcm_list", "mcm_page")] + [{"name": "mcm-navigation_closed", "status": "PASS"}]
@@ -106,8 +109,10 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertEqual({}, {name: got for name, (r, lst) in cases.items() if (got := wq.deterministic_vision_fallback(r, lst)) is not None})
         self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
         src = Path(wq.__file__).read_text(encoding="utf-8")
-        self.assertIn('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)', src)
-        self.assertLess(src.index("res.update(vision_mode=vision_mode)"), src.index("if visits_due(visual_checks, smoke, screenshots, gated):"))
+        self.assertTrue(
+            ('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)' in src)
+            and (src.index('res.update(vision_mode=vision_mode)') < src.index('if visits_due(visual_checks, smoke, screenshots, gated):'))
+        )
 
 class McmAndPineCameraTests(unittest.TestCase):
     def test_combat_pocket_is_flagged_report_only_and_never_turns_the_player(self):
@@ -165,13 +170,15 @@ class LodAutogenT44Tests(unittest.TestCase):
         for _ in range(2):
             r = self.run_lod(self.case.hooks_for_success())
             self.assertEqual(("CURRENT", False), (r["status"], "rolled_back" in r))
-            self.assertTrue(all((self.case.mo2 / "mods" / b).is_dir() for b in ("TexGen Output", "DynDOLOD Output")))
-            self.assertIn("拿不到 xLODGen", r["reason"])
+            self.assertTrue(
+                (all(((self.case.mo2 / 'mods' / b).is_dir() for b in ('TexGen Output', 'DynDOLOD Output')))) and ('拿不到 xLODGen' in r['reason'])
+            )
 
     def test_per_tool_reuse_ui_steps_and_dialogs(self):
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+TexGen Output - E114\n+DynDOLOD Output\n", encoding="utf-8")
-        own, tex_mod = ag.modops_rules.decide(self.case.ctx, "texgen", None)[0], self.case.add_mod("TexGen Output - E114", files=["textures/lod.dds"])
+        own = ag.modops_rules.decide(self.case.ctx, "texgen", None)[0]
+        tex_mod = self.case.add_mod("TexGen Output - E114", files=["textures/lod.dds"])
         (tex_mod / ".modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "older chain", "tool_inputs": own, "tool": "texgen", "preset": "High", "files": {"textures/lod.dds": ag.hash_file(tex_mod / "textures/lod.dds")}}), encoding="utf-8")
         hooks, seen = self.case.hooks_for_success(), {}
         inner = hooks.launch
@@ -190,7 +197,8 @@ class LodAutogenT44Tests(unittest.TestCase):
             self.assertEqual(want, gr.completion_button(tool, txt))
         self.assertEqual(["Save & Exit", "Exit DynDOLOD"], ag.ui_steps("dyndolod", "High", ["Tamriel"])["finish_steps"][0]["fallbacks"])
         with tempfile.TemporaryDirectory() as tmp:
-            tp, ini_rel = Path(tmp), Path("Edit Scripts/DynDOLOD/DynDOLOD_SSE.ini")
+            tp = Path(tmp)
+            ini_rel = Path("Edit Scripts/DynDOLOD/DynDOLOD_SSE.ini")
             (tp / "src" / ini_rel).parent.mkdir(parents=True)
             (tp / "src/DynDOLODx64.exe").write_bytes(b"exe")
             (tp / "src" / ini_rel).write_text("[DynDOLOD]\nWizard=0\nExpert=1\n", encoding="utf-8")

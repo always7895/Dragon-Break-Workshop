@@ -28,8 +28,15 @@ def write_bsa(path, files):
     from pathlib import Path
     Path(path).write_bytes(bsa_file(files))
 
+def pex_bytes(strings, *, tail=b"", enc="utf-8", meta=(b"x.psc", b"user", b"pc"), ver=(3, 2, 0, 1)):
+    enc_s = lambda s: s if isinstance(s, bytes) else s.encode(enc)
+    pstr = lambda b: struct.pack(">H", len(b)) + b
+    head = bytes((0xFA, 0x57, 0xC0, 0xDE, *ver)) + b"\0" * 8 + b"".join(pstr(m) for m in meta)
+    return head + struct.pack(">H", len(strings)) + b"".join(pstr(enc_s(s)) for s in strings) + tail
+
 def strings_file(entries, kind="strings"):
-    directory, data = b"", b""
+    directory = b""
+    data = b""
     for sid, text in entries:
         directory, raw = directory + struct.pack("<II", sid, len(data)), z(text)
         data += raw if kind == "strings" else U32(len(raw)) + raw
@@ -41,8 +48,12 @@ def bsa_file(resources, version=105, compressed=False, embedded=False):
         f, n = rel.rsplit("/", 1)
         folders.setdefault(f, []).append((n, raw))
     names = b"".join(n.encode() + b"\0" for rows in folders.values() for n, _ in rows)
-    rec_sz, dir_sz = (24 if version == 105 else 16), sum(2 + len(f.encode()) + 16 * len(r) for f, r in folders.items())
-    offset, directory, payload, records = 36 + len(folders) * rec_sz + dir_sz + len(names), bytearray(), bytearray(), bytearray()
+    rec_sz = 24 if version == 105 else 16
+    dir_sz = sum(2 + len(f.encode()) + 16 * len(r) for f, r in folders.items())
+    offset = 36 + len(folders) * rec_sz + dir_sz + len(names)
+    directory = bytearray()
+    payload = bytearray()
+    records = bytearray()
     for folder, rows in folders.items():
         foff = 36 + len(folders) * rec_sz + len(directory) + len(names)
         records.extend(struct.pack("<QIIQ", 0, len(rows), 0, foff) if version == 105 else struct.pack("<QII", 0, len(rows), foff))

@@ -9,7 +9,6 @@ SEEDS = range(24)
 quiet = lambda: contextlib.redirect_stdout(io.StringIO())
 mixed = lambda rng, s: "".join(rng.choice((c.upper(), c.lower())) for c in s)
 def weapons(rng, count=4):
-    """{form: {tag: value}}: what a small plugin says."""
     return {0x01000800 + i: {"EDID": z(f"W{i}"), "FULL": z(f"Sword {rng.random()}"), "DATA": U32(rng.randrange(9999)), "CTDA": bytes(rng.randrange(256) for _ in range(32)), "TNAM": U32(rng.randrange(1 << 32)), "DESC": z("Sharp")} for i in range(count)}
 def build(rows, *, packed=False, masters=("Skyrim.esm",)):
     def one(form, fields):
@@ -18,9 +17,12 @@ def build(rows, *, packed=False, masters=("Skyrim.esm",)):
     return plugin_bytes([group("WEAP", b"".join(one(f, v) for f, v in rows.items()))], masters=list(masters))
 class Texts(FakeMO2, unittest.TestCase):
     def test_a_text_file_holds_every_line_of_its_copies_and_keeps_the_words_of_the_top_one(self):
-        rel, u16 = "interface/translations/x_english.txt", lambda rows, end: b"\xff\xfe" + "".join(f"{k}\t{v}{end}" for k, v in rows).encode("utf-16-le")
+        rel = "interface/translations/x_english.txt"
+        u16 = lambda rows, end: b"\xff\xfe" + "".join(f"{k}\t{v}{end}" for k, v in rows).encode("utf-16-le")
         for seed in SEEDS:
-            rng, chain, all_keys = random.Random(seed), [], {}
+            rng = random.Random(seed)
+            chain = []
+            all_keys = {}
             for level in range(rng.randint(1, 4)):  # low to high
                 rows = [(mixed(rng, f"$Key{k}"), f"{level}-{k}") for k in rng.sample(range(9), rng.randint(0, 6))]
                 put(path := self.base / f"{seed}-{level}/X_english.txt", u16(rows, rng.choice(("\r\n", "\n"))))
@@ -36,25 +38,26 @@ class Texts(FakeMO2, unittest.TestCase):
         for seed in SEEDS:
             rng = random.Random(seed)
             put(lib := self.base / "Interface/Ui.swf", swf(rng.choice((b"FWS", b"CWS")), define_font("龍", name="Wqy-MicroHei"), define_font("a", name="Plain")))
-            known, other = mixed(rng, "wqy-microhei"), rng.choice(("Other", "Wqy", "Wqy-MicroHei-Bold"))
+            known = mixed(rng, "wqy-microhei")
+            other = rng.choice(("Other", "Wqy", "Wqy-MicroHei-Bold"))
             config = f'fontlib "Interface\\Ui.swf"\r\nmap "$A" = "{known}" Normal\r\nmap "$B" = "{other}" Bold\r\nvalidNameChars " wqy-microhei"\r\n'.encode()
             data, changed = tr._exact_font_names(config, lambda rel: ("M", lib))
             self.assertEqual(config.replace(b'= "' + known.encode(), b'= "Wqy-MicroHei'), data, seed)
-            self.assertEqual({known: "Wqy-MicroHei"} if known != "Wqy-MicroHei" else {}, changed)
-            self.assertEqual((data, {}), tr._exact_font_names(data, lambda rel: ("M", lib)))
+            self.assertEqual(({known: 'Wqy-MicroHei'} if known != 'Wqy-MicroHei' else {}, (data, {})),
+                (changed, tr._exact_font_names(data, lambda rel: ('M', lib))))
         self.assertEqual((config, {}), tr._exact_font_names(config, lambda rel: None))  # an unreadable library changes nothing
     def test_translating_a_script_never_renames_anything_in_it(self):
         from test_t32_pex_notifications import make_pex
         for seed in SEEDS:
             rng = random.Random(seed)
-            tab, state = rng.choice(("General", "Main Menu", "Combat")), rng.choice(("General", "Main", "Idle"))
+            tab = rng.choice(("General", "Main Menu", "Combat"))
+            state = rng.choice(("General", "Main", "Idle"))
             names = [b"Menu", b"OnPageReset", b"a_page", b"::temp0", tab.encode(), b"AddHeaderOption", b"self", b"Hello there", state.encode(), b"GotoState"]
             code = [(15, [(1, 3), (1, 2), (2, 4)]), (23, [(1, 5), (1, 6), (1, 3), (3, 1), (2, 7)]), (23, [(1, 9), (1, 6), (1, 3), (3, 1), (2, 8)])]
             raw = make_pex(names, functions=[(1, code), (8, [])])  # a function carries the name of the state
             out, changed = tr.fill_pex_notifications(raw, "Menu", {"General": "一般", "Main Menu": "主選單", "Combat": "戰鬥", "Hello there": "哈囉", "Main": "主要", "Idle": "閒置"})
             self.assertEqual({"Hello there"} | ({tab} - {state}), set(changed), (seed, tab, state))
-            self.assertEqual(tr._pex_parse(raw)[2], tr._pex_parse(out)[2])
-            self.assertEqual(len(tr._pex_string_table(raw)[1]), len(tr._pex_string_table(out)[1]))
+            self.assertEqual((tr._pex_parse(raw)[2], len(tr._pex_string_table(raw)[1])), (tr._pex_parse(out)[2], len(tr._pex_string_table(out)[1])))
 class Order(FakeMO2, unittest.TestCase):
     def test_any_change_but_a_text_makes_a_copy_unfit(self):
         for seed in SEEDS:
@@ -78,7 +81,8 @@ class Order(FakeMO2, unittest.TestCase):
         mods = self.mo2 / "mods"
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         for seed in SEEDS:
-            rng, names = random.Random(seed), [f"{seed} {n}" for n in ("Zeta CHT Pack", "Overlay CHT", "Base A", "Base B")]
+            rng = random.Random(seed)
+            names = [f"{seed} {n}" for n in ("Zeta CHT Pack", "Overlay CHT", "Base A", "Base B")]
             for plugin in ("A.esp", "B.esp", "C.esp"):
                 rows = weapons(rng, 2)
                 for name in rng.sample(names, rng.randint(1, 4)):
@@ -87,7 +91,8 @@ class Order(FakeMO2, unittest.TestCase):
                     put(mods / name / (mixed(rng, plugin[0]) + ".esp"), build(new))
             for n in names: (mods / n).mkdir(parents=True, exist_ok=True)
             data = lambda: sorted({p.read_bytes() for p in mods.glob("*/*") if p.is_file()})
-            before, order = data(), rng.sample(names, 4)
+            before = data()
+            order = rng.sample(names, 4)
             with quiet(): after = true.guard(self.ctx, order)
             self.assertEqual((before, order), (data(), [n for n in after if n != true.SOURCES]), seed)
             self.assertEqual([], true.unsafe(self.mo2, after), seed)
@@ -98,7 +103,8 @@ class Order(FakeMO2, unittest.TestCase):
             for n in (*names, true.SOURCES): __import__("shutil").rmtree(mods / n, ignore_errors=True)
     def test_every_patch_wins_whatever_order_the_list_comes_in(self):
         for seed in SEEDS:
-            rng, names = random.Random(seed), [f"{seed}-{c}" for c in "abcdefgh"]
+            rng = random.Random(seed)
+            names = [f"{seed}-{c}" for c in "abcdefgh"]
             wants = [(a, b) for b, a in itertools.combinations(names, 2) if rng.random() < .3]  # a is made for b
             for n in names:
                 needs = [f"{b}.esp" for a, b in wants if a == n]
@@ -120,7 +126,8 @@ class Reruns(FakeMO2, unittest.TestCase):
             self.assertIn(rel, [r[0] for r in rules._tree(self.mo2 / "mods/M", False)])  # the same file shipped by a mod counts
         for rel in ("skse/plugins/mcm-unlocked.json", "seasons/mainformswap_win.ini"): self.assertFalse(rules.RUNTIME.fullmatch(rel), rel)
     def test_the_list_is_the_same_while_only_our_own_outputs_come_and_go(self):
-        own, key = ["ModOps - CHT Fill", "DynDOLOD Output - E1", "TexGen Output"], None
+        own = ["ModOps - CHT Fill", "DynDOLOD Output - E1", "TexGen Output"]
+        key = None
         for n in ("Real", "Other", *own): put(self.mo2 / "mods" / n / f"{n}.esp")
         for seed in SEEDS:
             rng = random.Random(seed)

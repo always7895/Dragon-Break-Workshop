@@ -26,7 +26,8 @@ REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": 
 class DirectMirrors(unittest.TestCase):
     def test_config_schema_slugs_hosts_and_catalogue_coverage(self):
         doc = json.loads((ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8"))
-        mirrors, closure = src.load_direct_mirrors(), json.loads((ROOT / "config" / "network-closure.json").read_text(encoding="utf-8"))
+        mirrors = src.load_direct_mirrors()
+        closure = json.loads((ROOT / "config" / "network-closure.json").read_text(encoding="utf-8"))
         self.assertEqual(("modops.direct-mirrors.v1", len(doc["mirrors"])), (doc["schema"], len(mirrors)))  # no row is dropped as invalid
         self.assertGreaterEqual(len(mirrors), 10)
         self.assertEqual(len({m["repo"].casefold() for m in mirrors}), len(mirrors))
@@ -55,8 +56,8 @@ class DirectMirrors(unittest.TestCase):
         offhost = fb(nexus, github_fn=lambda r: {**REL, "assets": [{**REL["assets"][0], "browser_download_url": "https://evil.example/po3_SPID-7.4.0.7z"}]})
         self.assertTrue(all("sha256" not in g and "url" not in g for g in (unpinned, offhost)))  # unverified: click card, never auto
         nx_url = {"name": "N", "kind": "nexus", "modid": 5, "url": "https://www.nexusmods.com/skyrimspecialedition/mods/5?tab=files", "sha256": SHA}
-        self.assertEqual("nexus_fallback", fb(nx_url, mirrors=[])["source_policy"])
-        self.assertEqual("nexus_fallback", fb(nexus, github_fn=self.fail, prefer_non_nexus=False)["source_policy"])
+        self.assertEqual(('nexus_fallback', 'nexus_fallback'),
+            (fb(nx_url, mirrors=[])['source_policy'], fb(nexus, github_fn=self.fail, prefer_non_nexus=False)['source_policy']))
 
     def test_name_match_needs_version_tail_and_modid_wins(self):
         ms = [{"name": "Precision", "modid": 72347, "kind": "github", "repo": "ersh1/Precision"}, {"name": "Open Animation Replacer", "modid": None, "kind": "github", "repo": "ersh1/OpenAnimationReplacer"}]
@@ -69,7 +70,8 @@ class DirectMirrors(unittest.TestCase):
                          ({"name": "Photo Mode 1.0", "modid": 150000}, {"name": "Photo Mode 1.0-CHT"}, {"name": "Photo Mode 3.0.4 1.7.99+", "modid": 0})])
 
     def test_unpinned_case_and_asset_rules(self):
-        nexus, asset = {"name": "Spell Perk Item Distributor", "kind": "nexus", "modid": 36869, "fileid": 9}, REL["assets"][0]
+        nexus = {"name": "Spell Perk Item Distributor", "kind": "nexus", "modid": 36869, "fileid": 9}
+        asset = REL["assets"][0]
         go = lambda *assets, mirrors=None: src.resolve_preferred_source(nexus, mirrors=mirrors, github_fn=lambda r: {**REL, "assets": list(assets)})
         un = go({**asset, "digest": ""})
         self.assertEqual(("nexus_fallback", "UNPINNED_RELEASE_ASSET", 9, None, None), (un["source_policy"], un["reason"], un["fileid"], un.get("url"), un.get("sha256")))
@@ -99,8 +101,8 @@ class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
 
     def test_update_uses_pinned_mirror_else_nexus(self):
         sent, saved, log = self._apply(REL)
-        self.assertEqual(("github", "powerof3/Spell-Perk-Item-Distributor", "v7.4.0", SHA), (sent["kind"], sent["repo"], sent["version"], sent["sha256"]))
-        self.assertEqual(("github", SHA), (saved["kind"], saved["sha256"]))
+        self.assertEqual((('github', 'powerof3/Spell-Perk-Item-Distributor', 'v7.4.0', SHA), ('github', SHA)),
+            ((sent['kind'], sent['repo'], sent['version'], sent['sha256']), (saved['kind'], saved['sha256'])))
         self.assertIn("verified non-Nexus mirror powerof3/Spell-Perk-Item-Distributor", log)
         for rel in ({}, {**REL, "tag_name": "7.3.0"}):  # offline, or a mirror older than the installed version
             sent, saved, _ = self._apply(rel)
@@ -123,12 +125,13 @@ class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
 
     def test_next_github_release_refreshes_url_and_sha256(self):
         _, saved, _ = self._apply(REL)
-        new_sha, new_url = "cd" * 32, "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.5.0/po3_SPID-7.5.0.7z"
+        new_sha = "cd" * 32
+        new_url = "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.5.0/po3_SPID-7.5.0.7z"
         ch = {"name": saved["name"], "source": "github", "installed": "v7.4.0", "available": "v7.5.0", "tag": "v7.5.0", "entry": saved}
         with mock.patch.object(modops, "github_asset", return_value={"url": new_url, "sha256": new_sha, "name": "po3_SPID-7.5.0.7z", "version": "v7.5.0"}):
             sent, saved2, _ = self._apply({}, old=saved, change=ch)
-        self.assertEqual(("v7.5.0", "po3_SPID-7.5.0.7z", new_url, new_sha), (saved2["tag"], saved2["archive"], saved2["url"], saved2["sha256"]))
-        self.assertEqual(new_sha, sent["sha256"])
+        self.assertEqual((('v7.5.0', 'po3_SPID-7.5.0.7z', new_url, new_sha), new_sha),
+            ((saved2['tag'], saved2['archive'], saved2['url'], saved2['sha256']), sent['sha256']))
 
 class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -181,8 +184,9 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
         no_launch = lambda *_a, **_k: self.fail("E3 must not relaunch on an unchanged fingerprint")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual("PASS", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
-            self.assertIn("[newgame] E3 CURRENT (input fingerprint unchanged)", out.getvalue())
-            self.assertTrue(json.loads(ev.read_text(encoding="utf-8"))["cached"])
+            self.assertTrue(
+                ('[newgame] E3 CURRENT (input fingerprint unchanged)' in out.getvalue()) and (json.loads(ev.read_text(encoding='utf-8'))['cached'])
+            )
             self.ctx.force_e3 = True  # forced: the cycle runs again (and here stops at the missing Alternate Perspective)
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
             self.ctx.force_e3 = False
@@ -220,8 +224,7 @@ class ChangedSelection(unittest.TestCase):
         self.assertEqual(["test_a", "test_b", "test_c", "test_new"], self.pick("tools/modops_c.py")[0])  # untracked tests and mock.patch strings count
         for rel, why in (("config/orphan.json", "no direct reader"), ("tools/modops_shared.py", "modops_shared.py changed"), ("tests/fixture.py", "fixture.py changed")):
             mods, reason = self.pick(rel)
-            self.assertIsNone(mods)
-            self.assertIn(why, reason)
+            self.assertTrue((mods is None) and (why in reason))
         self.assertEqual((None, True), (lambda r: (r[0], "failed" in r[1]))(run_parallel.changed_modules(self.root / "tests", "no-such-ref")))
 
     def test_config_change_selects_readers(self):
@@ -249,8 +252,7 @@ class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
             return True
         rep = self.renew(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), stage_hooks={"R2": lock_work})
         self.assertGreater(len(locked), 0)  # the hook really locked work files before R8
-        self.assertEqual("PROMOTED", rep["results"][0]["status"])
-        self.assertEqual([], [p.name for p in self.state.glob("renew-*")])
+        self.assertEqual(('PROMOTED', []), (rep['results'][0]['status'], [p.name for p in self.state.glob('renew-*')]))
 
     def test_unpinned_mirror_keeps_cached_nexus_archive(self):
         self.catalog([self.entry("Crash Logger", kind="nexus", category="Core", modid=59596, fileid=1, plugins=[], priority=1)])

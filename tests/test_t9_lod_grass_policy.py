@@ -20,7 +20,8 @@ class GrassPolicy(FakeMO2, unittest.TestCase):
         self.assertTrue(stability.grass_apply_policy(self.ctx, {"status": "NEEDS_PRECACHE"})["applied"])
         got2 = self.values()
         self.assertEqual(("false", "true", "false"), (got2[("grassconfig", "only-load-from-cache")], got2[("grassconfig", "use-grass-cache")], got2[("grassconfig", "extend-grass-distance")]))
-        prefs, skyrim = self.ctx.profile_dir / "SkyrimPrefs.ini", self.ctx.profile_dir / "Skyrim.ini"
+        prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
+        skyrim = self.ctx.profile_dir / "Skyrim.ini"
         prefs.write_text("[Grass]\nfGrassStartFadeDistance = 7000\n", encoding="utf-8")
         skyrim.write_text("[Grass]\nfGrassMaxStartFadeDistance = 7000\n", encoding="utf-8")
         self.ini.write_text("[GrassConfig]\nUse-grass-cache = false\n", encoding="utf-8")

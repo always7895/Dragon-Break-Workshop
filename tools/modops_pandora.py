@@ -21,7 +21,8 @@ def discover_patches(mods_dir, enabled_mods):
         for engine in ENGINE_DIRS:
             if not (root := mods_dir / mod / engine / "mod").is_dir(): continue
             for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-                code, builtin = folder.name.casefold(), mod.casefold().startswith(PANDORA_BASE_PREFIX)
+                code = folder.name.casefold()
+                builtin = mod.casefold().startswith(PANDORA_BASE_PREFIX)
                 if builtin and code in patches and not patches[code]["builtin"]: continue
                 info = _read_info(folder / "info.ini") if (folder / "info.ini").is_file() else {}
                 graphs = sorted(d.name.casefold() for d in folder.iterdir() if d.is_dir() and d.name.casefold() not in NON_GRAPH_DIRS)
@@ -42,7 +43,9 @@ def desired_active(patches, spec, plugins, file_exists):
         elif _auto_satisfied(p["auto"], plugins, file_exists): chosen[code] = "auto condition present: " + p["auto"]
     return chosen, sorted(deactivate)
 def check_spec(plan, spec):
-    rules, errors, unchecked = {str(c).casefold(): v for c, v in ((spec or {}).get("verify") or {}).items()}, [], []
+    rules = {str(c).casefold(): v for c, v in ((spec or {}).get("verify") or {}).items()}
+    errors = []
+    unchecked = []
     for code in plan["active"]:
         if not isinstance(rule := rules.get(code), dict):
             unchecked.append(code)
@@ -52,7 +55,8 @@ def check_spec(plan, spec):
         if (patch := (plan.get("patches") or {}).get(code)) is not None: errors.extend(f"{code}: graph {g} is not a graph folder of the patch {patch['graphs']}" for g in wanted if g not in patch["graphs"])
     return errors, unchecked
 def adopt_overwrite_outputs(overwrite, output):
-    moved, root = [], overwrite / "meshes" / "actors"
+    moved = []
+    root = overwrite / "meshes" / "actors"
     if not root.is_dir(): return moved
     for path in sorted(root.rglob("*.hkx")):
         if not path.is_symlink() and path.is_file():
@@ -62,7 +66,8 @@ def adopt_overwrite_outputs(overwrite, output):
     for d in sorted([p for p in root.rglob("*") if p.is_dir()] + [root], key=lambda p: len(p.parts), reverse=True): _try(lambda: d.rmdir(), None, OSError)
     return moved
 def merge_active_mods(existing, codes, off=()):
-    rows, seen = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")], {}
+    rows = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")]
+    seen = {}
     for r in rows: seen.setdefault(str(r["code"]).casefold(), []).append(r)  # every case variant follows its code
     top = max([p for r in rows if isinstance(p := r.get("priority"), int) and not isinstance(p, bool)] + [0])  # a malformed priority is skipped, not fatal
     for code in sorted({str(c).casefold() for c in codes}):
@@ -78,7 +83,8 @@ def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if i
 def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False):
     patches = discover_patches(mods_dir, enabled_mods)
     chosen, off = desired_active(patches, spec, plugins, lambda rel: any((mods_dir / m / rel).is_file() for m in enabled_mods))
-    path, existing = output / ACTIVE_FILE, (raw if isinstance(raw := read_json_or(output / ACTIVE_FILE, []), list) else [])
+    path = output / ACTIVE_FILE
+    existing = raw if isinstance(raw := read_json_or(output / ACTIVE_FILE, []), list) else []
     changed = (rows := merge_active_mods(existing, chosen, set(off) | {str(r["code"]).casefold() for r in existing if isinstance(r, dict) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
     if changed and not dry: write_json(path, rows, indent=2, sort_keys=False)
     return {"active": (act := active_set(rows)), "chosen": chosen, "changed": changed, "patches": {c: patches[c] for c in act if c in patches}}
@@ -97,17 +103,22 @@ def verify_output(output, plan, spec):
         missing.extend(f'{code}: key string {text} not in any output graph' for text in rule.get('key_strings', []) if not any((str(text).encode('utf-8') in blob(p) for files in graphs.values() for p in files)))
     if missing: raise PandoraPatchMissing("PANDORA_PATCH_MISSING " + "; ".join(missing))
     return sorted(c for c in plan["active"] if c in rules)
+_SKIP_ANIM_DIRS = frozenset(("openanimationreplacer", "dynamicanimationreplacer"))
 def keep_originals(mods_dir, enabled_mods, store):
-    """Copies of every file Pandora may overwrite inside a mod. They survive a killed run; the archives are gone after the install."""
     for mod in (m for m in enabled_mods if m.casefold() != OUTPUT_MOD):
-        for p in (mods_dir / mod / WATCH_ROOT).rglob("*"):
-            if p.suffix.casefold() in WATCH_SUFFIXES and not p.is_symlink() and p.is_file():
-                (dst := store / p.relative_to(mods_dir)).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
+        if not (root := mods_dir / mod / WATCH_ROOT).is_dir(): continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d.casefold() not in _SKIP_ANIM_DIRS]
+            for fn in filenames:
+                if not fn.casefold().endswith(WATCH_SUFFIXES): continue
+                p = Path(dirpath) / fn
+                if not p.is_symlink() and p.is_file():
+                    (dst := store / p.relative_to(mods_dir)).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, dst)
 def _copy_atomic(src, dst): atomic_replace_bytes(dst, Path(src).read_bytes(), make_parents=True, suffix=".tmp")
 def put_originals_back(mods_dir, output, store):
-    """Moves what Pandora wrote into a mod to its output and restores the mod; also finishes the job of a killed run."""
-    moved, info = [], lambda f: (f.stat().st_size, f.stat().st_mtime_ns)
+    moved = []
+    info = lambda f: (f.stat().st_size, f.stat().st_mtime_ns)
     try:
         for kept in sorted(p for p in store.rglob("*") if p.is_file()):
             mod, *parts = kept.relative_to(store).parts

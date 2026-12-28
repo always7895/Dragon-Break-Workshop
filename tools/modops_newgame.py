@@ -31,7 +31,8 @@ def render_file(spec):
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
     files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (spec.get("files") or {}).items()}
-    classic, has_recorder = [], any(str(n).casefold().startswith("mcm recorder") for n in mods_installed)
+    classic = []
+    has_recorder = any(str(n).casefold().startswith("mcm recorder") for n in mods_installed)
     for item in spec.get("classic_mcm") or []:
         mode = item.get("mode", "defaults")
         row = {"name": item.get("name", ""), "mod": item.get("mod", ""), "mode": mode}
@@ -49,7 +50,8 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     target = ctx.mo2 / "mods" / spec.get("defaults_mod", DEFAULTS_MOD)
     result = {"status": "CURRENT", "files": len(resolved["files"]), "classic": resolved["classic"]}
     if not resolved["files"]: return result
-    digest, receipt_path = {rel: sha256_bytes(data) for rel, data in sorted(resolved["files"].items())}, target / RECEIPT
+    digest = {rel: sha256_bytes(data) for rel, data in sorted(resolved["files"].items())}
+    receipt_path = target / RECEIPT
     previous = read_json_or(receipt_path, {}, encoding="utf-8")
     if isinstance(previous, dict) and previous.get("files") == digest and all((target / rel).is_file() for rel in digest): return result
     snap = snapshot(ctx, mods=[target.name])
@@ -79,7 +81,8 @@ class KeySender:
         import ctypes
         from modops_worldqa import _input_types
         code, extended = SCANCODES[key]
-        hwnd, user32 = self.hwnd_for_pid(pid), ctypes.WinDLL("user32", use_last_error=True)
+        hwnd = self.hwnd_for_pid(pid)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         if hwnd and user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)
             time.sleep(0.2)
@@ -139,7 +142,8 @@ def new_cycle_saves(before, after, slot=SAVE_SLOT):
     mine = slot.lower() + "."
     return sorted(name for name in after if name not in before and not name.lower().startswith(mine))
 def cosave_status(saves_dir, slot=SAVE_SLOT):
-    ess, skse = Path(saves_dir) / (slot + ".ess"), Path(saves_dir) / (slot + ".skse")
+    ess = Path(saves_dir) / (slot + ".ess")
+    skse = Path(saves_dir) / (slot + ".skse")
     try:
         (ess_size), (skse_size) = (ess.stat().st_size if ess.is_file() else 0), (skse.stat().st_size if skse.is_file() else None)
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
@@ -190,7 +194,8 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                         refrs.append((formid, base))
                         cells.setdefault(formid, cell_name)
     except (OSError, ValueError, PluginError) as exc: raise NewGameError("cannot read the AP plugin: " + type(exc).__name__) from exc
-    result, names = {}, set()
+    result = {}
+    names = set()
     for label in wanted:
         found = direct[label] | {f for f, base in refrs if base in bases[label]}
         _must_ng(bool(found), f"AP {label} reference not found in the plugin")
@@ -212,7 +217,8 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     except (OSError, ValueError, ImportError, struct.error): return _unverified("ESS_UNREADABLE")
     detail = save_details(path)
     if not detail.get("verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
-    table, active_folded = detail["full"] + detail["light"], {str(n).casefold() for n in active}
+    table = detail["full"] + detail["light"]
+    active_folded = {str(n).casefold() for n in active}
     missing = [p for p in table if p.casefold() not in active_folded]
     result = {**header, "plugins": len(table), "missing_masters": missing}
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
@@ -224,7 +230,8 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     return {**result, "status": "PASS", "reason": "LANDED"}
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
                   slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
-    ess, result = Path(saves_dir) / (slot + ".ess"), _unverified("NO_SAVE_BEFORE_DEADLINE")
+    ess = Path(saves_dir) / (slot + ".ess")
+    result = _unverified("NO_SAVE_BEFORE_DEADLINE")
     while True:
         console_save(sender, pid, slot, sleep=sleep)
         sleep(2.0)
@@ -263,7 +270,9 @@ def _unlink_save_pair(saves, stem):
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple(spec.get("start_location_markers") or START_MARKERS)
-    exact, saves, budget = tuple(refs.get("start_cells") or ()), Path(saves_dir), int(spec.get("timeout_seconds", 900))
+    exact = tuple(refs.get("start_cells") or ())
+    saves = Path(saves_dir)
+    budget = int(spec.get("timeout_seconds", 900))
     evidence, open_pids = {"status": "UNVERIFIED", "steps": []}, []
     _unlink_save_pair(saves, slot)
     before = snapshot_saves(saves)
@@ -311,7 +320,8 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         from modops_worldqa import _try_or
         for pid in list(open_pids): _try_or(lambda p=pid: shut(p), None, Exception, lambda exc: (evidence.setdefault("close_errors", []).append(_err(exc)), evidence.update(status="FAIL")))
     after = snapshot_saves(saves)
-    untouched, created = owner_saves_untouched(before, after, slot), new_cycle_saves(before, after, slot)
+    untouched = owner_saves_untouched(before, after, slot)
+    created = new_cycle_saves(before, after, slot)
     evidence.update(owner_saves_untouched=untouched, cycle_saves=created)
     for name in (*created, slot + ".ess"): _unlink_save_pair(saves, name.rsplit(".", 1)[0])
     if not untouched: evidence.update(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if evidence["status"] == "PASS" else {}))

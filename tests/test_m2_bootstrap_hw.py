@@ -50,7 +50,8 @@ while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PAREN
     [IO.File]::Move("$f.tmp", "$f.out")
     $n++
 }"""
-    folder, calls = None, 0
+    folder = None
+    calls = 0
     @classmethod
     def run(cls, text, **env):
         """(exit code, output lines) of `text`, run with these environment variables."""
@@ -59,7 +60,8 @@ while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PAREN
             unittest.addModuleCleanup(cls.close)
             cls.proc = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cls.LOOP], stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
                                         env={**os.environ, "DBW_PS": str(cls.folder), "DBW_PARENT": str(os.getpid())})
-        script, end = cls.folder / f"{cls.calls}.ps1", time.monotonic() + CHILD_LIMIT
+        script = cls.folder / f"{cls.calls}.ps1"
+        end = time.monotonic() + CHILD_LIMIT
         cls.calls += 1
         (new := script.with_suffix(".new")).write_text("".join("$env:%s = '%s'\n" % (k, v.replace("'", "''")) for k, v in env.items()) + text + "\n", encoding="utf-8-sig")
         os.replace(new, script)
@@ -127,7 +129,8 @@ class PlanProperties(unittest.TestCase):
         self.assertEqual("MISSING", el.pagefile_plan([], 8192, 10**6)[0])
 class RootContainment(ScratchCase):
     def test_bad_roots_rejected_before_any_prompt(self):
-        host, temp = FakeHost(), os.environ.get("TEMP", r"C:\Windows\Temp")
+        host = FakeHost()
+        temp = os.environ.get("TEMP", r"C:\Windows\Temp")
         bad = ["relative\\x", r"\\server\share\x", "\\\\?\\C:\\x", "C:\\", r"C:\Program Files\x", r"C:\ProgramData\x", temp + r"\x", r"C:\Users", os.environ["USERPROFILE"], r"C:\a*b", r"C:\%TEMP%\x", r"C:\a\..\b", "C:\\a\\", "", None]
         for path in bad:
             with self.assertRaises(el.ElevationError, msg=path) as cm:
@@ -362,7 +365,8 @@ $defs = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.Function
 . ([scriptblock]::Create((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n"))
 """
 class ElevatedStub(unittest.TestCase):
-    SRC, TASK = r"C:\proj\m2\tools\bootstrap-elevated.ps1", r"C:\proj\.bootstrap\elevate\r1\task.json"
+    SRC = r"C:\proj\m2\tools\bootstrap-elevated.ps1"
+    TASK = r"C:\proj\.bootstrap\elevate\r1\task.json"
     def stub(self, src=SRC, **kw):
         args = el.elevated_args(src, "a" * 64, self.TASK, "b" * 64, **kw)
         head, _, blob = args.rpartition(" ")
@@ -668,7 +672,8 @@ class UltrawideCapsAndHdr(unittest.TestCase):
         self.assertTrue(all(c < 2500 for c in (hw.TIER_CAPS["RAM_16GIB_OR_LESS"], hw.TIER_CAPS["VRAM_BELOW_8GIB"])))
         self.assertLess(hw.TIER_CAPS["HDD_STORAGE"], 3000)
     def test_auto_hdr_policy_and_registry_parse(self):
-        hdr, sdr = {"hdr_active": True}, {"hdr_active": False}
+        hdr = {"hdr_active": True}
+        sdr = {"hdr_active": False}
         self.assertEqual("CONFLICT", hw.auto_hdr_policy(hdr, cs_hdr=True, autohdr=True)["status"])
         self.assertEqual("DISABLE_AUTOHDR_FOR_SKYRIMSE", hw.auto_hdr_policy(hdr, cs_hdr=True, autohdr=None)["action"])
         self.assertEqual(("CS_HDR", None), tuple(hw.auto_hdr_policy(hdr, cs_hdr=True, autohdr=False).values()))

@@ -16,9 +16,9 @@ class CatalogueRules(unittest.TestCase):
         tier = {e["name"].casefold(): e.get("tier", 1000) for e in ON}
         bad = [(e["name"], n) for e in ON for k in ("requires", "patch_for", "dependencies") for n in e.get(k) or ()
                if tier.get(n.casefold(), 10 ** 6) > e.get("tier", 1000)]
-        self.assertEqual([], bad)
-        self.assertEqual([], [e["name"] for e in ROWS if e not in ON and not (e.get("exclude_reason") or e.get("disabled_reason"))])
-        self.assertEqual(set(), {v.casefold() for v in RULES["provided_requirements"].values()} - set(tier) - {"bootstrap", "runtime"})
+        self.assertEqual((([], []), set()),
+            ((bad, [e['name'] for e in ROWS if e not in ON and (not (e.get('exclude_reason') or e.get('disabled_reason')))]),
+            {v.casefold() for v in RULES['provided_requirements'].values()} - set(tier) - {'bootstrap', 'runtime'}))
 
     def test_no_lock_takes_the_smaller_of_two_texture_sizes(self):
         bad = []

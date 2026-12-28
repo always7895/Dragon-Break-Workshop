@@ -38,7 +38,8 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
 
     def test_second_process_refused_and_killed_holder_releases_lock(self):
         lock, info = self.modops._go_lock_paths(self.ctx)
-        ready, child = self.base / "fake-held-ready.txt", self.base / "fake-go-lock-holder.py"
+        ready = self.base / "fake-held-ready.txt"
+        child = self.base / "fake-go-lock-holder.py"
         child.write_text("import sys, time\nfrom pathlib import Path\nfrom types import SimpleNamespace\nsys.path.insert(0, sys.argv[1])\nimport modops\n"
                          "modops.Context = lambda a: a\nctx = SimpleNamespace(mo2=Path(sys.argv[2]), profile=sys.argv[3], dry=False)\n"
                          "def fake_go(args):\n    Path(sys.argv[4]).write_text('HELD', encoding='utf-8')\n    time.sleep(90)\nmodops._exclusive_go_profile(fake_go)(ctx)\n",

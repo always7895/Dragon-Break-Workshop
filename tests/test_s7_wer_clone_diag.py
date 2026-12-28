@@ -101,8 +101,6 @@ class WerCloneAndKnobsTests(unittest.TestCase):
     def test_skyrim_pids_windows_guard(self):
         fake = lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","4242","Console","1","1,000 K"\n')
         with mock.patch.object(modops_stability.os, "name", "nt"):
-            self.assertEqual({4242}, modops_stability.skyrim_pids(runner=fake))
-            self.assertEqual(set(), modops_stability.skyrim_pids(runner=fake, windows=False))
+            self.assertEqual(({4242}, set()), (modops_stability.skyrim_pids(runner=fake), modops_stability.skyrim_pids(runner=fake, windows=False)))
         with mock.patch.object(modops_stability.os, "name", "posix"):
-            self.assertEqual(set(), modops_stability.skyrim_pids(runner=fake))
-            self.assertEqual({4242}, modops_stability.skyrim_pids(runner=fake, windows=True))
+            self.assertEqual((set(), {4242}), (modops_stability.skyrim_pids(runner=fake), modops_stability.skyrim_pids(runner=fake, windows=True)))

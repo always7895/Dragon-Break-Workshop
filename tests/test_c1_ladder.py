@@ -8,7 +8,6 @@ vistas = lambda median, status="PASS": [{"key": k, "status": status, "reason": "
 world = lambda median, fg=True, status="PASS", wstatus="PASS": {"status": wstatus, "reason": "X", "c1": {"fg": fg, "vistas": vistas(median, status)}}
 
 class Ladder:
-    """Fake launcher: the median fps of a launch depends on the applied preset and its FG mode (on: fps, off: off_fps)."""
     def __init__(self, fps, off_fps=None):
         self.fps, self.off_fps, self.applied, self.saved = fps, off_fps or {}, [], []
 
@@ -80,7 +79,8 @@ class LadderTests(unittest.TestCase):
         self.addCleanup(t.doCleanups)
         ini = t.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n", "TheosRenderPipeline/Lang/zh-TW.ini": ""}) / "TheosRenderPipeline.ini"
         stability.tune(t.ctx, hardware=t.hardware)
-        cs, text = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"], ini.read_text(encoding="utf-8")
+        cs = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]
+        text = ini.read_text(encoding="utf-8")
         self.assertEqual((0, False, False, 3), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "upscaleMethod")))
         self.assertTrue(all(f"{k} = {v}" in text for k, v in (("Enabled", "true"), ("NeuralRenderingEnabled", "true"), ("ReflexMode", 2), ("ToggleOverlay", "0x79"), ("Language", "zh-TW"), ("UpscaleType", 3), ("Sharpening", "false"), ("Sharpness", "0.0"))), text)
         self.assertEqual("PASS", stability.readback(t.ctx, hardware=t.hardware)["status"])

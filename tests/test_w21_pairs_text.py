@@ -28,7 +28,8 @@ class Texts(unittest.TestCase):
     def test_an_answer_that_lost_or_doubled_a_tag_is_refused(self):
         for rng in map(random.Random, SEEDS):
             tags = rng.sample(TOKENS, rng.randint(1, 4))
-            en, zh = "Strike the wolf " + " and ".join(tags) + " then run", lambda t: "攻擊那隻狼 " + "和 ".join(t) + " 然後逃跑"
+            en = "Strike the wolf " + " and ".join(tags) + " then run"
+            zh = lambda t: "攻擊那隻狼 " + "和 ".join(t) + " 然後逃跑"
             self.assertIsNone(mt.check_answer({"en": en}, zh(tags)), tags)
             for bad in (tags[1:], [*tags, tags[0]], *([[tags[0][:-1], *tags[1:]]] if tags[0] != "10%" else ())):  # 百分之 10 is good Chinese
                 with self.subTest(tags=tags, bad=bad): self.assertIsNotNone(mt.check_answer({"en": en}, zh(bad)))
@@ -55,12 +56,12 @@ class Texts(unittest.TestCase):
             data = b"\xff\xfe" + "".join(f"{k}\t{v}{rng.choice((chr(13) + chr(10), chr(10)))}" for k, v in rows).encode("utf-16-le")
             fill = lambda raw: (got[0] if isinstance(got := tr.fill_translation_txt(raw, words), tuple) else got) or raw
             once = fill(data)
-            self.assertEqual([(k.casefold(), words.get(v, v)) for k, v in rows], tr._translation_txt_pairs(once))
-            self.assertEqual(once, fill(once))
+            self.assertEqual(([(k.casefold(), words.get(v, v)) for k, v in rows], once), (tr._translation_txt_pairs(once), fill(once)))
     def test_owner_terms_hold_after_one_pass(self):
         rules = ot._parse({"schema": ot.SCHEMA, "rules": [{"id": "whiterun", "trigger": r"\bWhiterun\b", "flags": "i", "replace": [["雪漫城", "白漫城"]], "scope": "place", "reason": "owner"}]})
         for rng in map(random.Random, SEEDS):
-            english, old = mixed(rng, "Go to Whiterun now"), "前往" + "雪漫城" * rng.randint(1, 3) + rng.choice(("", " ", "\r\n"))
+            english = mixed(rng, "Go to Whiterun now")
+            old = "前往" + "雪漫城" * rng.randint(1, 3) + rng.choice(("", " ", "\r\n"))
             once = ot.apply(english, old, rules)
             self.assertEqual((old.replace("雪漫城", "白漫城"), once, old), (once, ot.apply(english, once, rules), ot.apply("Go to Whiteruns", old, rules)))
             self.assertEqual((False, True, True), tuple(bool(x) for x in (ot.missing_forms(english, once, rules), ot.missing_forms(english, old, rules), ot.old_forms(english, old, rules))))
@@ -191,7 +192,8 @@ class Crashes(unittest.TestCase):
             names = [f"Mod {n}" for n in range(rng.randint(1, 9))] + rng.choice(([], ["SkyUI 5"], ["Tool"]))
             rows = [{"name": n, "enabled": rng.random() < .9, "framework": n == "Tool", rng.choice(("requires", "patch_for")): [mixed(rng, x) for x in rng.sample(names, min(len(names), rng.choice((0, 0, 1, 2)))) if x != n]} for n in names]
             rng.shuffle(rows)
-            culprit, want = rng.choice([r["name"] for r in rows]), set()
+            culprit = rng.choice([r["name"] for r in rows])
+            want = set()
             grow = {culprit}
             while grow - want:
                 want |= grow
@@ -205,8 +207,9 @@ class Crashes(unittest.TestCase):
         self.assertEqual({"Better Camera", "Camera Fix"}, self.off("Better Camera", rows)[1])
     def test_the_culprit_itself_is_found_in_any_letter_case(self):
         rows = [{"name": "Better Camera"}]
-        self.assertEqual(("QUARANTINED", {"better CAMERA"}), (lambda r: (r[0]["status"], r[1]))(self.off("Better Camera", rows, enabled=["better CAMERA", "Other"])))
-        self.assertEqual("ALREADY_DISABLED", self.off("Better Camera", rows, enabled=["Other"])[0]["status"])
+        self.assertEqual((('QUARANTINED', {'better CAMERA'}), 'ALREADY_DISABLED'),
+            ((lambda r: (r[0]['status'], r[1]))(self.off('Better Camera', rows, enabled=['better CAMERA', 'Other'])),
+            self.off('Better Camera', rows, enabled=['Other'])[0]['status']))
     def test_the_letter_case_in_the_modlist_does_not_matter(self):
         rows = [{"name": "Better Camera"}, {"name": "Camera Fix", "requires": ["better camera"]}]
         self.assertEqual({"Better Camera", "Camera fix"}, self.off("Better Camera", rows, ["Better Camera", "Camera fix"])[1])

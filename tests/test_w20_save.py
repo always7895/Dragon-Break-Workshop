@@ -14,11 +14,11 @@ def plugin(light, ids, dropped_override=False):
     return bytes(raw)
 def pex(variables, literal="text"):
     names = sorted({"x", literal, *(t for pair in variables for t in pair)})
-    word, own = lambda t: struct.pack(">H", names.index(t)), sorted(p for p in variables if p[0])
+    word = lambda t: struct.pack(">H", names.index(t))
+    own = sorted(p for p in variables if p[0])
     return (b"\xfa\x57\xc0\xde" + bytes(12) + b"\0\0" * 3 + struct.pack(">H", len(names)) + b"".join(struct.pack(">H", len(n.encode())) + n.encode() for n in names) + b"\x01" + bytes(8) + b"\0\x01" + bytes(7) + b"\0\x01\0\0" + b"\0\0\0\x01"
             + word("x") + bytes(4) + word(next(t for v, t in variables if not v)) + bytes(8) + struct.pack(">H", len(own)) + b"".join(word(v) + word(t) + bytes(4) + b"\x02" + word(literal) for v, t in own))
 class World(unittest.TestCase):
-    """Mods with one plugin or script each; `have` is the model that says what every file holds."""
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="w4-")))
         self.mo2, self.prof = root / "MO2", root / "MO2/profiles/P"
@@ -66,10 +66,12 @@ class Classes(World):
             for i in range(rng.randint(1, 3)):  # lowest priority first
                 copies.append(rng.choice((None, vary(), vary(), base)))
                 self.mod(f"M{case}-{i}", key if copies[i] else None, copies[i], packed=script and rng.random() < .4)
-            pick, new = rng.randrange(len(copies)), rng.choice(("gone", None, vary(), vary(), vary()))
+            pick = rng.randrange(len(copies))
+            new = rng.choice(("gone", None, vary(), vary(), vary()))
             rank = lambda i: (0 if not script or (self.mo2 / f"mods/M{case}-{i}/scripts").is_dir() else -1, i)  # a loose script wins over an archive
             order = sorted((i for i, c in enumerate(copies) if c), key=rank)
-            before, others = order[-1] if order else None, [i for i in order if i != pick]
+            before = order[-1] if order else None
+            others = [i for i in order if i != pick]
             in_save = rng.random() < .8
             path = self.save([key] if in_save and not script else [], {key: copies[before]} if in_save and script and before is not None else {}, at=NOW + case)
             staged = self.mod(f"M{case}-{pick}", key if new not in ("gone", None) else None, new, folder=self.root / f"staged{case}", on=False)
@@ -103,7 +105,8 @@ class Runs(World):
         self.assertEqual(({"A", "B"}, {"A": "remove", "Next": "add", "Big": "add"}), (set(got), self.waiting()))  # Look goes: only a texture
         self.assertTrue(got["A"]["enabled"] and got["A"]["save_held"] and "2 項" not in saves.notice(self.ctx()) and "3 項更新要開新遊戲" in saves.notice(self.ctx()))
         for ids, held in (({0x801, 0x802}, False), ({0x802}, True)):
-            staged, entry = self.mod("B", "B.esp", (False, ids), folder=self.root / f"s{held}", on=False), self.row("B", 2)
+            staged = self.mod("B", "B.esp", (False, ids), folder=self.root / f"s{held}", on=False)
+            entry = self.row("B", 2)
             self.assertEqual((held, 1 if held else 2), (saves.guard(self.ctx(), entry, staged), entry["fileid"]))
         self.assertEqual([1, 2], [self.hold([self.row("A"), self.row("B", f)])["B"]["fileid"] - (f - 2) for f in (2, 3)])  # another file is a new chance
         self.assertEqual("等你開新遊戲時才會加入", saves.add_note(self.ctx(), True))
@@ -136,7 +139,8 @@ class Runs(World):
         for i in range(60): self.save(name=f"Q{i}", at=NOW - i * 43200)
         reason = lambda: (r := saves.after_play(self.ctx()))["reason"] + ("!" if not r["zh"] else "")
         self.assertEqual("PLAYED", reason())
-        kept, index = sorted((self.root / "backup/played").glob("*.ess")), json.loads((self.root / "backup/played/index.json").read_text())
+        kept = sorted((self.root / "backup/played").glob("*.ess"))
+        index = json.loads((self.root / "backup/played/index.json").read_text())
         self.assertTrue(20 < len(kept) == len(index) <= 42 and all(modops.sha256(p) == index[p.stem][".ess"] and p.with_suffix(".skse").is_file() for p in kept))
         self.assertEqual("PLAYED!", reason())  # nothing new, nothing to say
         self.event = {"Message": "Event Name: AppHangB1 P1: SkyrimSE.exe"}
@@ -177,11 +181,11 @@ class Runs(World):
         self.put(self.mo2 / "modops/last-good.json", {"at": NOW + 900})
         self.assertTrue(modops.snapshot(ctx) and saves.can_fall_back(ctx))
 class Review(World):
-    """The cases of the data review S4."""
     def test_going_back_loses_nothing_the_owner_clicked_added_or_set(self):
         ctx, add = self.ctx(), self.prof / "modops-add.json"
         self.mod("Old"), self.mod("Replaced")
-        old, rows = [self.row("Old"), self.row("New", 2), self.row("Replaced")], lambda: json.loads(ctx.catalogue.read_text())["entries"]
+        old = [self.row("Old"), self.row("New", 2), self.row("Replaced")]
+        rows = lambda: json.loads(ctx.catalogue.read_text())["entries"]
         self.put(ctx.catalogue, {"entries": old}), self.put(self.mo2 / "modops/last-good.json", {"at": NOW}), self.put(self.prof / "SkyrimPrefs.ini", "fGamma=1")
         modops.snapshot(ctx, mods=["New", "Mine", "Never on"])
         self.on.remove("Replaced")
@@ -199,13 +203,16 @@ class Review(World):
             self.assertEqual((again, "fGamma=2", not again), ("Mine" in saves._held(ctx), (self.prof / "SkyrimPrefs.ini").read_text(), bool(json.loads(add.read_text())["pending"]) if add.is_file() else False))
             self.assertEqual([], [n for n in ("Old", "New", "Mine", "Never on") if not (self.mo2 / "mods" / n / "textures/a.dds").is_file()])
             kept = saves.hold(ctx, [e for e in rows() if e["enabled"]], rows())
-            self.assertEqual({"Old", "Replaced"} if again else {"Old", "Mine"}, {e["name"] for e in kept})
-            self.assertEqual([] if again else ["Replaced"], [p.name for p in modops.stale_owned_mods(ctx, kept)])
+            self.assertEqual(({'Old', 'Replaced'} if again else {'Old', 'Mine'}, [] if again else ['Replaced']),
+                ({e['name'] for e in kept}, [p.name for p in modops.stale_owned_mods(ctx, kept)]))
         self.assertFalse(saves.can_fall_back(ctx))
     def test_only_a_whole_save_backup_counts(self):
-        ctx, victims = self.ctx(), lambda: modops.modops_lean.backup_victims(self.ctx())[0]
+        ctx = self.ctx()
+        victims = lambda: modops.modops_lean.backup_victims(self.ctx())[0]
         self.save()
-        good, copy, full = modops.backup_saves(ctx), modops.shutil.copytree, OSError(28, "No space left on device")
+        good = modops.backup_saves(ctx)
+        copy = modops.shutil.copytree
+        full = OSError(28, "No space left on device")
         with mock.patch.object(modops, "_tree_hashes", side_effect=full), self.assertRaises(OSError): modops.backup_saves(ctx)
         self.assertEqual([good], list(ctx.backup.glob("saves-*")))
         (torn := ctx.backup / "saves-29990101T000000Z-aaaaaa/profile").mkdir(parents=True)  # a power cut leaves no manifest
@@ -228,8 +235,7 @@ class Review(World):
         self.assertEqual(["ours.esp"], saves.lost(ctx))
     def test_a_session_cut_by_a_blue_screen_is_handled_at_the_next_start(self):
         self.save()
-        self.assertEqual("已備份 1 個新存檔。", saves.catch_up(self.ctx()))
-        self.assertEqual("", saves.catch_up(self.ctx()))
+        self.assertEqual(('已備份 1 個新存檔。', ''), (saves.catch_up(self.ctx()), saves.catch_up(self.ctx())))
         self.save(name="Save2", at=time.time() + 5)
         self.assertEqual("已備份 1 個新存檔。", saves.catch_up(self.ctx()))
 class Due(World):

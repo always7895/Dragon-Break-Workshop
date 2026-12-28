@@ -24,7 +24,6 @@ def _edid(name):
     return sub("EDID", name.encode("latin-1") + b"\x00")
 
 class RandomizedWithinCategoryOrderTests(unittest.TestCase):
-    """Owner Rule #1: overwrite/load-order correctness always beats intra-category order."""
 
     def test_randomized_within_category_overwrite_invariants(self):
         rng = random.Random(20261226)
@@ -202,13 +201,12 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
             "ModOps - Face Forward.esp",
         ]
         placed = lod.place_lod_plugins(raw, is_m, masters_of=m_fn)
-        self.assertLess(placed.index("HoistedBase.esp"), placed.index("DynDOLOD.esm"))
-        self.assertLess(placed.index("DynDOLOD.esm"), placed.index("PatchA.esm"))
-        self.assertLess(placed.index("PatchA.esm"), placed.index("PatchB.esm"))
-        self.assertLess(placed.index("PatchB.esm"), placed.index("Regular.esp"))
-        self.assertLess(placed.index("DynDOLOD.esp"), placed.index("Occlusion.esp"))
-        self.assertLess(placed.index("Occlusion.esp"), placed.index("TailA.esp"))
-        self.assertLess(placed.index("TailA.esp"), placed.index("TailB.esp"))
+        self.assertTrue(
+            (placed.index('HoistedBase.esp') < placed.index('DynDOLOD.esm')) and (placed.index('DynDOLOD.esm') < placed.index('PatchA.esm'))
+            and (placed.index('PatchA.esm') < placed.index('PatchB.esm')) and (placed.index('PatchB.esm') < placed.index('Regular.esp'))
+            and (placed.index('DynDOLOD.esp') < placed.index('Occlusion.esp')) and (placed.index('Occlusion.esp') < placed.index('TailA.esp'))
+            and (placed.index('TailA.esp') < placed.index('TailB.esp'))
+        )
         self.assertEqual([], lod.placement_problems(placed, is_m, masters_of=m_fn))
 
         # Verify lock_lod_order achieves 100% plugins.txt == loadorder.txt parity
@@ -218,8 +216,7 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         lod.lock_lod_order(self.ctx.profile_dir, is_m, lambda p, t: Path(p).write_text(t, encoding="utf-8"), masters_of=m_fn)
         plugs = [l.lstrip("*") for l in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
         lo = [l.strip() for l in (self.ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-        self.assertEqual(plugs, lo)
-        self.assertEqual(placed, plugs)
+        self.assertEqual((plugs, placed), (lo, plugs))
 
     def test_cht_damage_localized_gmst_and_partial_facegen_and_repair_lowest(self):
         # CE-11a: LOCALIZED_FLAG (0x80) flip must be rejected by _damage
@@ -242,7 +239,8 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         info_rec = record("INFO", 0x900, [sub("NAM1", b"Hello\x00")])
         g_info_a = [group("DIAL", record("DIAL", 0x800, [_edid("D1")]) + group(struct.pack("<I", 0x800), info_rec, 7) + record("DIAL", 0x801, [_edid("D2")]))]
         g_info_b = [group("DIAL", record("DIAL", 0x800, [_edid("D1")]) + record("DIAL", 0x801, [_edid("D2")]) + group(struct.pack("<I", 0x801), info_rec, 7))]
-        p_ia, p_ib = put(self.base / "ia.esp", plugin_bytes(g_info_a)), put(self.base / "ib.esp", plugin_bytes(g_info_b))
+        p_ia = put(self.base / "ia.esp", plugin_bytes(g_info_a))
+        p_ib = put(self.base / "ib.esp", plugin_bytes(g_info_b))
         self.assertIn("has other fields", ms._damage(p_ia, p_ib))
 
         # CE-13: _clamp_record_formids clamps WEAP.CNAM, NPC_.SNAM, COED, and CTDA out-of-range FormIDs
@@ -251,8 +249,7 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         self.assertEqual(0x01000999, struct.unpack_from("<I", clamped_w, 6)[0])
         npc_body = sub("SNAM", struct.pack("<II", 0x02000777, 0)) + sub("COED", struct.pack("<III", 0x02000888, 0, 0))
         clamped_n = tr._clamp_record_formids(npc_body, b"NPC_", own=1)
-        self.assertEqual(0x01000777, struct.unpack_from("<I", clamped_n, 6)[0])
-        self.assertEqual(0x01000888, struct.unpack_from("<I", clamped_n, 20)[0])
+        self.assertEqual((16779127, 16779400), (struct.unpack_from('<I', clamped_n, 6)[0], struct.unpack_from('<I', clamped_n, 20)[0]))
 
         # TRANSLATION regex alignment
         for lbl in ("Mod zh-TW", "Mod Taiwan Localization", "Mod - CHT"):
@@ -266,8 +263,7 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "mods/PartialPack/textures/actors/character/facegendata/facetint/skyrim.esm/00000002.dds", b"oldTintB")
         put(self.mo2 / "mods/TintOnlyB/textures/actors/character/facegendata/facetint/skyrim.esm/00000002.dds", b"oldTintB")
         edges = ms.patch_edges(self.mo2, ["WholeB", "PartialPack", "TintOnlyB"])
-        self.assertIn("TintOnlyB", edges.get("WholeB", ()))
-        self.assertNotIn("PartialPack", edges.get("WholeB", ()))
+        self.assertTrue(('TintOnlyB' in edges.get('WholeB', ())) and ('PartialPack' not in edges.get('WholeB', ())))
 
         # repair_lowest_priority puts SOURCES strictly below REPAIR_MOD (case-insensitive)
         out = ms.repair_lowest_priority([ms.SOURCES.lower(), ms.REPAIR_MOD.lower(), "Alpha", "Beta"])
@@ -308,7 +304,8 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         order = ["Skyrim.esm", "AddMod.esp", "ReplMod.esp", "WinMod.esp"]
         vis_m = modops.plugin_paths(self.mo2, self.game, ["AddMod", "ReplMod", "WinMod"])
         analysis = cp.analyse(order, vis_m, set(), lambda _p: set())
-        meta, positions = analysis["meta"], analysis["positions"]
+        meta = analysis["meta"]
+        positions = analysis["positions"]
         for it in meta.values():
             it["masters_set"] = frozenset(m.casefold() for m in it["masters"])
         plan = {
@@ -433,8 +430,8 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "mods/M2/Late.ini", b"[Archive]\nsResourceArchiveList=Shared.bsa\n")
         found, settings = tr.runtime_resources(self.ctx, ["M1", "M2"], ["Late.esp"])
         # Shared.bsa is re-referenced by Late.ini AFTER Middle.bsa, so Shared.bsa must load LAST and win!
-        self.assertEqual(["Middle.bsa", "Shared.bsa"], [Path(a["path"]).name for a in settings["loaded_archives"]])
-        self.assertEqual(strings_file([(1, "FromShared")]), found["strings/test_english.strings"][-1][1].read_bytes())
+        self.assertEqual((['Middle.bsa', 'Shared.bsa'], strings_file([(1, 'FromShared')])),
+            ([Path(a['path']).name for a in settings['loaded_archives']], found['strings/test_english.strings'][-1][1].read_bytes()))
 
         # finalscan._vfs_bytes uses loaded_archives order rather than arbitrary left-pane order
         sc = SimpleNamespace(ctx=self.ctx, enabled=["M1", "M2"], winners={}, runtime=settings)
@@ -473,7 +470,6 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.ctx.lang = "zh"
 
     def test_audit_installed_masters_never_cascades_generated_output(self):
-        """#47 root cause 1: stale generated-output TES4 masters blocked in pass 1 must WARN (regenerate), never strip the generated output."""
         import modops_requirements as req
         entries = [
             {"name": "Waterfalls", "kind": "nexus", "enabled": True, "tier": 1000, "plugins": ["Waterfalls.esp", "Waterfalls - SLaWF.esp"]},
@@ -490,15 +486,11 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         kept = req.audit_installed_masters(self.ctx, entries, report)
         kept_names = {e["name"] for e in kept}
         # Waterfalls is blocked (missing Landscape and Water Fixes.esp), but DynDOLOD Output - E115 and Sky Sync MUST stay in entries!
-        self.assertNotIn("Waterfalls", kept_names)
-        self.assertIn("DynDOLOD Output - E115", kept_names)
-        self.assertIn("Sky Sync", kept_names)
+        self.assertTrue(('Waterfalls' not in kept_names) and ('DynDOLOD Output - E115' in kept_names) and ('Sky Sync' in kept_names))
         e115_row = next(r for r in report["parents"] if r["name"] == "DynDOLOD Output - E115")
-        self.assertEqual("REVIEW", e115_row["state"])
-        self.assertEqual("WARN", e115_row["action"])
+        self.assertEqual(('REVIEW', 'WARN'), (e115_row['state'], e115_row['action']))
 
     def test_write_profile_preserves_present_lod_and_keeps_cht_fill_active(self):
-        """#47 root cause 2: write_profile after face-forward must keep present/enabled LOD outputs active and ordered before CHT Fill / Face Forward."""
         entries = [
             {"name": "Auri", "kind": "nexus", "enabled": True, "tier": 1000, "plugins": ["018Auri.esp"]},
         ]
@@ -525,17 +517,15 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         )
         modops.write_profile(self.ctx, entries, keep_plugin_order=True)
         masters_rep = json.loads((self.ctx.profile_dir / "modops-masters.json").read_text(encoding="utf-8"))
-        self.assertEqual([], masters_rep["deactivated"])
-        self.assertEqual([], masters_rep["missing_masters"])
+        self.assertEqual(([], []), (masters_rep['deactivated'], masters_rep['missing_masters']))
         active = modops.active_plugins_list(self.ctx.profile_dir)
-        self.assertIn("DynDOLOD.esp", active)
-        self.assertIn("ModOps - CHT Fill - 018Auri.esp", active)
-        self.assertIn("ModOps - Face Forward.esp", active)
-        self.assertLess(active.index("DynDOLOD.esp"), active.index("ModOps - CHT Fill - 018Auri.esp"))
-        self.assertLess(active.index("ModOps - CHT Fill - 018Auri.esp"), active.index("ModOps - Face Forward.esp"))
+        self.assertTrue(
+            ('DynDOLOD.esp' in active) and ('ModOps - CHT Fill - 018Auri.esp' in active) and ('ModOps - Face Forward.esp' in active)
+            and (active.index('DynDOLOD.esp') < active.index('ModOps - CHT Fill - 018Auri.esp'))
+            and (active.index('ModOps - CHT Fill - 018Auri.esp') < active.index('ModOps - Face Forward.esp'))
+        )
 
     def test_terrain_dark_custom_realm_and_orphan_underside_nif_pruning(self):
-        """#71: dark custom realms allow pitch-black void tiles (still refuse purple); orphan *_underside.nif caps without LOD32 are pruned."""
         import modops_gui_run as gr
         def _run_terrain(world, tile_rgb):
             with tempfile.TemporaryDirectory() as tmp:
@@ -566,12 +556,9 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         put(self.ctx.game / "Data/BsaWorld.bsa", bsa_file({"textures/terrain/bsaworld/bsaworld.32.0.0.dds": b"dds"}))
         pruned = lod.prune_orphan_underside_nifs(out_dir, self.ctx)
         self.assertEqual(["meshes/terrain/zghfelixrealm/zghfelixrealm_underside.nif"], pruned)
-        self.assertTrue(ok_nif.is_file())
-        self.assertTrue(bsa_nif.is_file())
-        self.assertFalse(bad_nif.is_file())
+        self.assertTrue((ok_nif.is_file() and bsa_nif.is_file()) and (not (bad_nif.is_file())))
 
     def test_non_utf16_translation_txt_recovery_and_allowlists(self):
-        """#79: non-UTF-16-LE *_english.txt recovers clean lower UTF-16 CHT or normalizes to UTF-16 LE BOM; Warden/Glenmoril allowlists valid."""
         # 1. Corrupted UTF-8 BOM winner over clean lower UTF-16 LE BOM CHT provider -> recovers clean UTF-16 LE BOM CHT
         rel = "interface/translations/audio overhaul skyrim_english.txt"
         base_p = put(self.mo2 / "mods/AOS/Interface/Translations/audio overhaul skyrim_english.txt",
@@ -609,7 +596,6 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual(22, len(glen))
 
     def test_carbon_r1_dialog_stall_lod_triggers_pbr_rank_and_patch_layouts(self):
-        """#110 Carbon R1 fixes: Z2P-CRIT-02B/2C, Z2P-HIGH-01, Z2P-HIGH-03, Z2P-HIGH-08, Z2P-MED-04."""
         # 1. Z2P-CRIT-02B: _dialog_dlls parses body DLLs and normalizes space-mismatched titles against skse64.log
         skse_log = (
             "plugin BakedGoods.dll (00000001 BakedGoods 01090030) loaded correctly (handle 25)\n"
@@ -656,16 +642,15 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "overwrite/seasons/mainformswap_win.ini", b"[Forms]\n0x1~Skyrim.esm\n")
         put(self.mo2 / "mods/M1/seasons/rules_win.ini", b"[Forms]\n0x2~Skyrim.esm\n")
         dyn_in = rules.inputs(self.ctx, "dyndolod")
-        self.assertNotIn("seasons/serialization.ini", dyn_in)
-        self.assertNotIn("seasons/mainformswap_win.ini", dyn_in)
-        self.assertIn("seasons/rules_win.ini", dyn_in)
+        self.assertTrue(
+            ('seasons/serialization.ini' not in dyn_in) and ('seasons/mainformswap_win.ini' not in dyn_in) and ('seasons/rules_win.ini' in dyn_in)
+        )
 
         # 4. Z2P-HIGH-08 + Z2P-MED-04: BSA PBR rank, >600-file .pex promotion, patch_edges modern dirs, FLST/ENCH/AMMO/MISC layouts
         bsa_pbr = self.mo2 / "mods/BSA Pack - PBR"
         put(bsa_pbr / "BSAPack.bsa", bsa_file({"textures/pbr/a.dds": b"x"}))
         self.assertGreater(ms.quality_vfs_rank("BSA Pack - PBR", root=bsa_pbr), 0.45)
-        self.assertEqual(0.675, ms.quality_vfs_rank("Clutter - PBR 2K"))
-        self.assertEqual(0, ms.quality_vfs_rank("TruePBR"))
+        self.assertEqual((0.675, 0), (ms.quality_vfs_rank('Clutter - PBR 2K'), ms.quality_vfs_rank('TruePBR')))
         # patch_edges covers PBRNifPatcher / LightPlacer / BaseObjectSwapper / SkyPatcher
         put(self.mo2 / "mods/BaseMod/Base.esp", plugin_bytes([], masters=["Skyrim.esm"]))
         put(self.mo2 / "mods/BaseMod/PBRNifPatcher/rock.json", b"{}")
@@ -674,13 +659,11 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertIn("BaseMod", ms.patch_edges(self.mo2, ["PatchMod", "BaseMod"]).get("PatchMod", []))
         # Conflict patch LAYOUT includes FLST, ENCH, MISC (AMMO stays intentionally unsupported per test_p3_conflict_patch)
         for rtype in ("FLST", "ENCH", "MISC"):
-            self.assertIn(rtype, cp.LAYOUT)
-            self.assertIn(rtype, cp.ORDER)
+            self.assertTrue((rtype in cp.LAYOUT) and (rtype in cp.ORDER))
         self.assertEqual("formlist", cp.family_of("FLST", "LNAM"))
         self.assertIsNone(cp.family_of("CELL", "LNAM"))
 
     def test_carbon_r1_shrink_inv_ce_live_1_2_3_grass_faststat_and_cht_cache(self):
-        """#113 Carbon R1 fixes: CE-LIVE-1A/1B, CE-LIVE-2, CE-LIVE-3, F-09 grass fast-stat, F-04 CHT per-plugin cache."""
         # 1. CE-LIVE-1A: master-flagged .esl depending on DynDOLOD.esp goes to tail; DynDOLOD.esm stays before non-master Normal.esp
         names = ["Skyrim.esm", "Normal.esp", "LateMaster.esl", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
         mflags = {"Skyrim.esm": True, "Normal.esp": False, "LateMaster.esl": True, "DynDOLOD.esm": True, "DynDOLOD.esp": False, "AfterDyn.esl": True}
@@ -690,9 +673,10 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             "AfterDyn.esl": ["Skyrim.esm", "DynDOLOD.esp"],
         }
         placed = lod.place_lod_plugins(names, lambda n: mflags[n], masters_of=lambda n: masters[n])
-        self.assertLess(placed.index("DynDOLOD.esm"), placed.index("Normal.esp"))
-        self.assertLess(placed.index("LateMaster.esl"), placed.index("Normal.esp"))
-        self.assertLess(placed.index("DynDOLOD.esp"), placed.index("AfterDyn.esl"))
+        self.assertTrue(
+            (placed.index('DynDOLOD.esm') < placed.index('Normal.esp')) and (placed.index('LateMaster.esl') < placed.index('Normal.esp'))
+            and (placed.index('DynDOLOD.esp') < placed.index('AfterDyn.esl'))
+        )
         self.assertEqual(placed, lod.place_lod_plugins(placed, lambda n: mflags[n], masters_of=lambda n: masters[n]))
 
         # 2. CE-LIVE-1B: lock_lod_order drops orphan non-master .esp from loadorder.txt while keeping implicit .esm intact
@@ -773,8 +757,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             fail_gf = mock.patch.object(st, "_grass_files", side_effect=AssertionError("fast-stat should skip _grass_files"))
             with mock.patch.object(st.time, "time_ns", return_value=future_ns), fail_gf:
                 res_fast = st.grass_precache(self.ctx, execute=False)
-                self.assertEqual("ALREADY_DONE", res_fast["status"])
-                self.assertEqual(2, res_fast["cgid_count"])
+                self.assertEqual(('ALREADY_DONE', 2), (res_fast['status'], res_fast['cgid_count']))
             # Adding an overwrite .cgid invalidates fast-stat immediately
             put(self.mo2 / "overwrite/Grass/Extra.cgid", b"\x01\x00\x00\x00C")
             with mock.patch.object(st.time, "time_ns", return_value=future_ns):
@@ -795,8 +778,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         # Second build with extra unrelated dictionary entry must hit per-plugin cache for both plugins (0 _fill_one calls!)
         with mock.patch.object(tr, "_fill_one", side_effect=AssertionError("per-plugin cache missed")):
             out2 = tr.build_cht_fill(self.ctx, {"Iron Blade": "鐵刃", "Steel Axe": "鋼斧", "Unrelated Bow": "無關弓"}, self.base / "fill2/ModOps - CHT Fill.esp")
-        self.assertEqual(2, len(out2["files"]))
-        self.assertEqual(out1["strings"], out2["strings"])
+        self.assertEqual((2, out1['strings']), (len(out2['files']), out2['strings']))
         # Changing ModA's translation invalidates ONLY ModA (1 _fill_one call, ModB stays cached!)
         seen_calls = []
         real_fill_one = tr._fill_one
@@ -805,8 +787,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             return real_fill_one(plugin, *a, **kw)
         with mock.patch.object(tr, "_fill_one", side_effect=spy_fill_one):
             out3 = tr.build_cht_fill(self.ctx, {"Iron Blade": "精鐵長刃", "Steel Axe": "鋼斧"}, self.base / "fill3/ModOps - CHT Fill.esp")
-        self.assertEqual(["ModA.esp"], seen_calls)
-        self.assertEqual(2, len(out3["files"]))
+        self.assertEqual((['ModA.esp'], 2), (seen_calls, len(out3['files'])))
 
         # 7. R2-S-HIGH-03: inserting an unrelated early plugin must NOT bust cht-fill-cache for downstream plugins
         put(self.mo2 / "mods/EarlyMod/Early.esl", plugin_bytes([], masters=["Skyrim.esm"]))
@@ -829,10 +810,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         )
         lod.lock_lod_order(prof2, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, t: Path(p).write_text(t, encoding="utf-8"))
         lo2 = [l.strip() for l in (prof2 / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-        self.assertNotIn("GhostOrphan.esl", lo2)
-        self.assertNotIn("GhostOrphan.esm", lo2)
-        self.assertIn("Update.esm", lo2)
-        self.assertIn("ccBGSSSE001-Fish.esm", lo2)
+        self.assertTrue(('GhostOrphan.esl' not in lo2) and ('GhostOrphan.esm' not in lo2) and ('Update.esm' in lo2) and ('ccBGSSSE001-Fish.esm' in lo2))
 
         # 9. R2-HIGH-04: LOOT ignores SKSE DLLs not referenced by masterlist.yaml; RACE layout & spells family; ESL overflow shard
         ml_path = self.mo2 / "modops/loot-data/Skyrim Special Edition/masterlist.yaml"
@@ -840,15 +818,12 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "mods/ModA/SKSE/Plugins/Unreferenced.dll", b"v1")
         put(self.mo2 / "mods/ModA/SKSE/Plugins/Referenced.dll", b"r1")
         l_in1 = rules.inputs(self.ctx, "loot")
-        self.assertNotIn("skse/plugins/unreferenced.dll", l_in1)
-        self.assertIn("skse/plugins/referenced.dll", l_in1)
+        self.assertTrue(('skse/plugins/unreferenced.dll' not in l_in1) and ('skse/plugins/referenced.dll' in l_in1))
         put(self.mo2 / "mods/ModA/SKSE/Plugins/Unreferenced.dll", b"v2")
         self.assertEqual(l_in1, rules.inputs(self.ctx, "loot"))
         ml_path.unlink()
-        self.assertIn("RACE", cp.LAYOUT)
-        self.assertIn("RACE", cp.ORDER)
-        self.assertEqual("spells", cp.family_of("RACE", "SPLO"))
-        self.assertEqual("keywords", cp.family_of("RACE", "KWDA"))
+        self.assertTrue(('RACE' in cp.LAYOUT) and ('RACE' in cp.ORDER))
+        self.assertEqual(('spells', 'keywords'), (cp.family_of('RACE', 'SPLO'), cp.family_of('RACE', 'KWDA')))
 
         # 10. #163: CS 2.x tune() sets Disable at Boot.UnifiedWater=True on Vicn/mega-worldspace profiles while leaving vanilla untouched
         put(self.mo2 / "mods/Eng/SKSE/Plugins/EngineFixes.toml", "[Memory]\n")
@@ -868,7 +843,6 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual([], [c for c in t2["changes"] if c.get("key") == "UnifiedWater"])
 
     def test_w36_9_owner_terms_unarmed_retry_and_inventory_toast_retry(self):
-        """#168.2-4: '艾德拉' accepted for Aedra/Aedric, unarmed retries once after settle, inventory waits 3s and retries text_overlap once."""
         import modops_combat_qa as cq
         import modops_owner_terms as ot
         import modops_uiqa as uiqa
@@ -877,14 +851,15 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
 
         # #168.2: '艾德拉' accepted by both aedra and aedric rules
         rules_ot = ot.load_rules()
-        self.assertEqual([], ot.missing_forms("those who call themselves Aedra", "那群自稱艾德拉之輩", rules_ot))
-        self.assertEqual([], ot.missing_forms("Aedric artifacts", "艾德拉神器", rules_ot))
+        self.assertEqual(([], []),
+            (ot.missing_forms('those who call themselves Aedra', '那群自稱艾德拉之輩', rules_ot), ot.missing_forms('Aedric artifacts', '艾德拉神器', rules_ot)))
 
         # #168.3 + #172.2: combat_weapon_unarmed settles + retries once, and settle_input tolerates 6.5s BFCO recovery lag
         clock, shots = Clock(), []
         world = World(clock)
         real_req = world.request
-        unarmed_n, lag_until = [0], [None]
+        unarmed_n = [0]
+        lag_until = [None]
         def flaky_req(cmd, guard=None, timeout=6.0):
             if cmd == "combat_weapon_unarmed":
                 unarmed_n[0] += 1
@@ -911,8 +886,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             s1, n1, lambda l: {"path": f"x/{l}.png"}, judge=lambda *a, **k: {"status": "PASS", "answer": {"choice": "x", "confidence": 0.99}},
             health_check=lambda: False, sleep=sleeps1.append, phase="menus", deferred_checks=deferred1,
         )
-        self.assertIn(6.0, sleeps1)
-        self.assertGreaterEqual(s1.keys.count("I"), 2)
+        self.assertTrue((6.0 in sleeps1) and (s1.keys.count('I') >= 2))
 
         # #172.1b: synchronous mode waits 6.0s unpaused and retries inventory once when text_overlap fails both initial shots
         s2, n2, sleeps2, inv_shots = FakeSender(), FakeNative(), [], [0]
@@ -926,12 +900,10 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
                 return {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "text_overlap", "confidence": 0.95}}
             return {"status": "PASS", "answer": {"choice": expected, "confidence": 0.98}}
         res_u = uiqa.run_ui_checks(s2, n2, cap2, judge=judge2, health_check=lambda: False, sleep=sleeps2.append, phase="menus")
-        self.assertEqual("PASS", res_u["status"])
-        self.assertEqual(2, inv_shots[0])
+        self.assertEqual(('PASS', 2), (res_u['status'], inv_shots[0]))
         self.assertGreaterEqual(sleeps2.count(6.0), 3)
 
     def test_w36_21_dialogue_letterbox_clip_hud_repair_and_rtx5090_lux_lighting(self):
-        """#215+#218: DialogueMoreNPCInfo letterbox auto-repair, pixel clip/crush gates, and flagship RTX 5090 + Lux CS tuning."""
         import modops_mcm as mcm
         import modops_uiqa as uiqa
 
@@ -946,8 +918,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*HandtoHand.esp\n")
         audit = mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         dmni_out = (self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini").read_text(encoding="utf-8")
-        self.assertIn("iPosY=430", dmni_out.replace(" ", ""))
-        self.assertIn("bHandToHand=true", dmni_out.replace(" ", ""))
+        self.assertTrue(('iPosY=430' in dmni_out.replace(' ', '')) and ('bHandToHand=true' in dmni_out.replace(' ', '')))
         self.assertTrue(any("TrueHUD.ini" in w for w in audit["hud_coord_warnings"]), audit["hud_coord_warnings"])
         self.assertFalse(any("DialogueMoreNPCInfo.ini" in w for w in audit["hud_coord_warnings"]))
 
@@ -970,8 +941,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         )
         v_clip = uiqa.ui_verdict({"path": str(clipped)}, "dialogue", judge=lambda *a, **k: {"status": "PASS"})
         self.assertEqual(("FAIL", "WIDGET_CLIPPED_BY_LETTERBOX"), (v_clip["status"], v_clip["reason"]))
-        self.assertFalse(uiqa._letterbox_widget_clip({"path": str(two_posts)}))
-        self.assertFalse(uiqa._letterbox_widget_clip({"path": str(clean)}))
+        self.assertFalse((uiqa._letterbox_widget_clip({'path': str(two_posts)})) or (uiqa._letterbox_widget_clip({'path': str(clean)})))
 
         # 3. Deterministic interior shadow-crush gate catches crushed black dungeon & passes lit interior
         dark_int = write_png(self.base / "int-dark.png", 320, 200, lambda x, y: (4, 4, 4))
@@ -993,11 +963,10 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         st.tune(self.ctx, hardware=hw5090)
         cs_d = json.loads(cs_p.read_text(encoding="utf-8"))
         self.assertIs(True, cs_d["Light Limit Fix"]["EnableLocalShadows"])
-        self.assertEqual(4, cs_d["Screen Space Shadows"]["SampleCount"])
-        self.assertEqual((8, 10, 0), (cs_d["Screen Space GI"]["NumSlices"], cs_d["Screen Space GI"]["NumSteps"], cs_d["Screen Space GI"]["ResolutionMode"]))
-        self.assertEqual(0, cs_d["Image Based Lighting"]["DisableInInteriors"])
-        self.assertEqual(1.35, cs_d["Screen Space GI"]["GIStrength"])
-        self.assertEqual(1.25, cs_d["Linear Lighting"]["ambientMult"])
+        self.assertEqual((4, (8, 10, 0), (0, 1.35), 1.25),
+            (cs_d['Screen Space Shadows']['SampleCount'],
+            (cs_d['Screen Space GI']['NumSlices'], cs_d['Screen Space GI']['NumSteps'], cs_d['Screen Space GI']['ResolutionMode']),
+            (cs_d['Image Based Lighting']['DisableInInteriors'], cs_d['Screen Space GI']['GIStrength']), cs_d['Linear Lighting']['ambientMult']))
         t2 = st.tune(self.ctx, hardware=hw5090)
         cs_row = next(f for f in t2["files"] if f["path"] == str(cs_p))
         self.assertFalse(cs_row["changed"])
@@ -1007,11 +976,11 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         import modops_fastpath as fp
         sdt = put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks.ini", b"[Render]\nFramerateLimit=235\n")
         sdt_c = put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks_Custom.ini", b"[HAVOK]\nEnabled=true\n")
-        in1_loot, in1_fp = rules.inputs(self.ctx, "loot"), fp.install_digests(self.ctx)
+        in1_loot = rules.inputs(self.ctx, "loot")
+        in1_fp = fp.install_digests(self.ctx)
         sdt.write_bytes(b"\xef\xbb\xbf[Render]\nFramerateLimit=235\n")
         sdt_c.write_bytes(b"\xef\xbb\xbf[HAVOK]\nEnabled=true\n")
-        self.assertEqual(in1_loot, rules.inputs(self.ctx, "loot"))
-        self.assertEqual(in1_fp, fp.install_digests(self.ctx))
+        self.assertEqual((in1_loot, in1_fp), (rules.inputs(self.ctx, 'loot'), fp.install_digests(self.ctx)))
         sdt.write_bytes(b"\xef\xbb\xbf[Render]\nFramerateLimit=120\n")
         self.assertNotEqual(in1_loot, rules.inputs(self.ctx, "loot"))
         self.assertNotEqual(in1_fp, fp.install_digests(self.ctx))
@@ -1024,16 +993,13 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         cr_out = self.mo2 / "mods/ModOps - MCM Presets/Convenient Reading.ini"
         self.assertTrue(cr_out.is_file())
         cr_txt = cr_out.read_text(encoding="utf-8").replace(" ", "")
-        self.assertIn("fBookDistance=110.0000", cr_txt)
-        self.assertIn("fNoteDistance=77.0000", cr_txt)
-        self.assertIn("bHideBookBG=true", cr_txt)
+        self.assertTrue(('fBookDistance=110.0000' in cr_txt) and ('fNoteDistance=77.0000' in cr_txt) and ('bHideBookBG=true' in cr_txt))
         self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"])
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n")
         mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         self.assertFalse(cr_out.is_file())
 
     def test_v1102_screen_candidate_quality_hardening_traps_and_positives(self):
-        """v1102: screen_candidate_quality blocks 5 live 4000->5000 dry-run trap classes while preserving legitimate positives."""
         import modops_sources as src
         cat3 = "3 Textures: landscape, architecture, clutter"
         existing = [
@@ -1049,9 +1015,10 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         # 1. Visual downgrade traps blocked on 4K or PBR stack, allowed on 1K without PBR
         for nm in ("The FPS Mod", "Insignificant Object Remover", "Shadow Remover", "No Grass", "Skyrim Ultra Performance Downscale"):
             with self.subTest(trap="VISUAL_DOWNGRADE", name=nm):
-                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, existing, texture_tier="4K"))
-                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, [], texture_tier="4K", has_pbr_stack=False))
-                self.assertEqual("VISUAL_DOWNGRADE", src.screen_candidate_quality({"name": nm}, [], texture_tier="2K", has_pbr_stack=True))
+                self.assertEqual(('VISUAL_DOWNGRADE', 'VISUAL_DOWNGRADE', 'VISUAL_DOWNGRADE'),
+                    (src.screen_candidate_quality({'name': nm}, existing, texture_tier='4K'),
+                    src.screen_candidate_quality({'name': nm}, [], texture_tier='4K', has_pbr_stack=False),
+                    src.screen_candidate_quality({'name': nm}, [], texture_tier='2K', has_pbr_stack=True)))
                 self.assertIsNone(src.screen_candidate_quality({"name": nm}, [], texture_tier="1K", has_pbr_stack=False))
         # NGIO and CPU priority optimizer are NOT visual downgrades
         for ok_nm in ("No Grass In Objects NG 2.0.3", "Skyrim Priority SE AE - CPU Performance FPS Optimizer", "Vampires Cast No Shadow"):

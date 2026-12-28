@@ -13,7 +13,8 @@ def newer(*files): return [f["fileId"] for f in nx.newer_files({"file_name": "Mo
 class DownloadResilience(FakeMO2, unittest.TestCase):
     def test_active_aria2_and_fresh_archives_are_never_quarantined(self):
         row = self.entry("Wanted", kind="nexus", modid=7, fileid=8, archive="wanted.zip")
-        arc, side = put(self.ctx.downloads / "wanted.zip", b"half"), put(self.ctx.downloads / "wanted.zip.aria2", b"x")
+        arc = put(self.ctx.downloads / "wanted.zip", b"half")
+        side = put(self.ctx.downloads / "wanted.zip.aria2", b"x")
         for sidecar, age, kept in ((True, 120, True), (False, 0, True), (False, 120, False)):
             if not sidecar: side.unlink(missing_ok=True)
             os.utime(arc, (time.time() - age,) * 2)
@@ -55,7 +56,8 @@ class DownloadResilience(FakeMO2, unittest.TestCase):
         for new, ts, want in (("1.2S", None, []), ("1.3", None, [2]), ("1.3", 300, [2]), ("1.3", 100, []), ("1.1", 300, [])):
             with self.subTest(new=new, ts=ts): self.assertEqual(want, newer(upload(1, "1.2L", ts and 200), upload(2, new, ts)))
     def test_unknown_archives_are_quarantined_after_sixty_seconds(self):
-        row, match = self.entry("W", kind="nexus", modid=7, fileid=8, archive="w.zip"), {"modId": 7, "fileId": 8}
+        row = self.entry("W", kind="nexus", modid=7, fileid=8, archive="w.zip")
+        match = {"modId": 7, "fileId": 8}
         for age, matches, kept in ((-3600, [], True), (0, [], True), (50, [], True), (9999, [match], True), (70, [], False)):
             arc = put(self.ctx.downloads / "w.zip", b"half%d" % age)
             os.utime(arc, (time.time() - age,) * 2)
@@ -71,7 +73,8 @@ class DownloadResilience(FakeMO2, unittest.TestCase):
                 with self.assertRaisesRegex(modops.ModopsError, "waiting for 1"): modops.resolve_nexus(self.ctx, [self.entry("W", kind="nexus", modid=7, fileid=8, archive="w.zip")], wait_seconds=0)
                 self.assertEqual(queries, net.call_count)
     def test_verified_local_archives_install_while_nexus_is_down(self):
-        good, unknown = put(self.ctx.downloads / "g.zip", b"good"), put(self.ctx.downloads / "u.zip", b"unknown")
+        good = put(self.ctx.downloads / "g.zip", b"good")
+        unknown = put(self.ctx.downloads / "u.zip", b"unknown")
         rows = [{**self.entry("G", kind="nexus", modid=1, fileid=2, archive="g.zip"), "md5": modops.md5(good)}, self.entry("U", kind="nexus", modid=3, fileid=4, archive="u.zip")]
         for wait, message in ((0, "waiting for 1"), (5, "Nexus down")):
             ready = []
@@ -83,7 +86,8 @@ class DownloadResilience(FakeMO2, unittest.TestCase):
             cache = nx.update_cache(self.ctx)
             cache.rows = {"cooldown_until": [time.time() - 100, 100 + left, time.time() + left]}
             cache.save()
-            files, query = mock.Mock(return_value=[]), mock.Mock(side_effect=modops.ModopsError("batch down"))
+            files = mock.Mock(return_value=[])
+            query = mock.Mock(side_effect=modops.ModopsError("batch down"))
             with self.subTest(left=left), contextlib.nullcontext() if calls else self.assertRaisesRegex(modops.ModopsError, "rate limited until"): nx.update_lookups(self.ctx, [1], [], files=files, latest=mock.Mock(), query=query)[0](1)
             self.assertEqual(calls, files.call_count)
     def test_every_calendar_form_is_kept_apart_from_versions(self):
@@ -137,7 +141,8 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
         now = time.time()
         with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(self.base / "host.lock")}), mock.patch.object(hl, "skyrim_live", return_value=False):
             for stamp, calls in ((now, 1), (now - 7 * 3600, 0), (None, 0), ("abc", 0), ([1], 0), (now + 9e9, 0)):
-                marker, start = put(hl.basalt_resume_path(), json.dumps({"stopped_at": stamp})), mock.Mock(return_value={"ok": True})
+                marker = put(hl.basalt_resume_path(), json.dumps({"stopped_at": stamp}))
+                start = mock.Mock(return_value={"ok": True})
                 with self.subTest(stamp=stamp):
                     for _ in range(2): hl.resume_llm_servers(env={}, starter=start)
                     self.assertEqual((calls, False), (start.call_count, marker.exists()))
@@ -151,5 +156,5 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
             with self.subTest(text=text): self.assertEqual({text} if kept else set(), self.pex_literals(text))
         for silent in ("$Bards College", "<font color='#FFCC66'>$ATLAS_Towns&Settlements</font>", "Meshes\\Terrain\\", "\\Trees", "&lt;&lt;&lt;"):  # 2026-12-24: 101 of 104 texts "left in English" were keys and paths
             with self.subTest(text=silent): self.assertEqual(set(), self.pex_literals(silent))
-        self.assertEqual(("塔裡爾理克製造", "他很克制"), tuple(map(tr.taiwan_unify, ("塔裡爾理克製造", "他很克製"))))
-        self.assertEqual(set(), self.pex_literals("Speech check failed", script="DbBigStringArrayExample"))
+        self.assertEqual((('塔裡爾理克製造', '他很克制'), set()),
+            (tuple(map(tr.taiwan_unify, ('塔裡爾理克製造', '他很克製'))), self.pex_literals('Speech check failed', script='DbBigStringArrayExample')))

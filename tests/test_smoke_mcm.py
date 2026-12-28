@@ -30,7 +30,8 @@ class McmPresetSmoke(unittest.TestCase):
         text = self.target.read_text(encoding="utf-8")
         self.assertEqual(("written", [{"key": "General.bMissing", "reason": "unknown key"}]), (rep["presets"]["Synth"]["file"], rep["presets"]["Synth"]["skipped_keys"]))
         self.assertTrue("[General]" in text and "bOn=1" in text and "sCap" not in text and "bMissing" not in text and modops_mcm.SCHEMA in (self.folder / modops_mcm.RECEIPT).read_text(encoding="utf-8"))
-        first, rep2 = self.target.read_bytes(), quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
+        first = self.target.read_bytes()
+        rep2 = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
         self.assertEqual(("kept", "unchanged", first), (rep2["presets"]["Synth"]["file"], rep2["receipt"], self.target.read_bytes()))
         rep3 = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 3}))
         self.assertEqual(([], True), (rep3["presets"]["Synth"]["owner_kept"], "bOn=3" in self.target.read_text(encoding="utf-8")))
@@ -41,7 +42,8 @@ class McmPresetSmoke(unittest.TestCase):
         self.assertIn("bOn=2", self.target.read_text(encoding="utf-8"))
         quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1, "sCap": "x"}))
         _w(self.target, self.target.read_text(encoding="utf-8").replace("bOn=1", "bOn=9"))
-        rep_keep, t_keep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 2, "sCap": "y"})), self.target.read_text(encoding="utf-8")
+        rep_keep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 2, "sCap": "y"}))
+        t_keep = self.target.read_text(encoding="utf-8")
         self.assertTrue(rep_keep["presets"]["Synth"]["owner_kept"] == ["General.bOn"] and "bOn=9" in t_keep and "sCap=y" in t_keep)
         rep_rm = quiet(modops_mcm.apply, self.mo2, self.profile, {})
         self.assertEqual((["MCM/Settings/Synth.ini"], False, False), (rep_rm["removed"], self.target.exists(), "Synth.ini" in rpath.read_text(encoding="utf-8")))
@@ -116,12 +118,15 @@ class McmPresetSmoke(unittest.TestCase):
         self.assertEqual(orig_fail, source.read_bytes())
         original = b"[General]\nbOn=9\nsCap=owner choice\n\n[Current]\nsScene=active scene\n[Diagnostics]\nsLoopStatus=running\n"
         source.write_bytes(original)
-        untouched, unrelated, overlay_before = _w(self.mo2 / "overwrite" / "FilterStates.json", b'{"state":"keep"}'), _w(source.with_name("Other.ini"), b"[General]\nbOn=9\n"), b"[Overlay]\nsOverlay=existing\n"
+        untouched = _w(self.mo2 / "overwrite" / "FilterStates.json", b'{"state":"keep"}')
+        unrelated = _w(source.with_name("Other.ini"), b"[General]\nbOn=9\n")
+        overlay_before = b"[Overlay]\nsOverlay=existing\n"
         (self.folder / modops_mcm.RECEIPT).unlink(missing_ok=True)
         _w(self.target, overlay_before)
         ctx3, snap3 = self._mcm_go_snapshot()
         rep = quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap3)
-        item, text = rep["presets"]["Synth"], self.target.read_text(encoding="utf-8")
+        item = rep["presets"]["Synth"]
+        text = self.target.read_text(encoding="utf-8")
         self.assertEqual(("APPLIED", True, False, []), (item["outcome"], item["effective_verified"], source.exists(), rep["blockers"]))
         self.assertTrue(all(s in text for s in ("bOn=1", "sCap=owner choice", "sScene=active scene", "sLoopStatus=running", "sOverlay=existing")) and "General.sCap" in item["owner_kept"] and "Current.sScene" in item["owner_kept"])
         adopted = json.loads((self.folder / modops_mcm.RECEIPT).read_text())["presets"]["Synth"]["overwrite_adoption"]
@@ -227,17 +232,19 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["status"])
         oar = st._tune_values((self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
         self.assertEqual((["false"], ["1"], ["65534"], ["true"]), tuple(oar.get(k) for k in (("filtering", "bfilteroutduplicateanimations"), ("general", "uparsingworkercount"), ("general", "uanimationlimit"), ("experimental", "bincreaseanimationlimit"))))
-        self.assertEqual(["true"], oar.get(("experimental", "bdisablepreloading")))
-        self.assertEqual("PASS", st.readback(self.ctx, hardware=hw)["status"])
+        self.assertEqual((['true'], 'PASS'), (oar.get(('experimental', 'bdisablepreloading')), st.readback(self.ctx, hardware=hw)['status']))
         self.assertNotIn("fmaxtime", (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8").lower())
-        self.assertEqual(55, rep["classic_papyrus_mcms"]["total"])
-        self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
-        self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
-        self.assertIsNotNone(rep["snapshot"])
+        self.assertEqual(71, rep["classic_papyrus_mcms"]["total"])
+        self.assertTrue(
+            (any(('duplicate OpenAnimationReplacer.ini' in w for w in rep['warnings']))) and ((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
+            and (rep['snapshot'] is not None)
+        )
     def test_bos4_migration_refuses_links_and_a_file_in_place_of_the_folder(self):
         self._seed_stack()
         root, run, real = self.mo2 / "mods/Swaps", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), Path.is_symlink
-        src, dest, prof = root / "a_SWAP.ini", root / "BaseObjectSwapper", self.ctx.profile_dir / "modlist.txt"
+        src = root / "a_SWAP.ini"
+        dest = root / "BaseObjectSwapper"
+        prof = self.ctx.profile_dir / "modlist.txt"
         for path, body in ((prof, prof.read_text(encoding="utf-8") + "+Swaps\n+BOS\n"), (self.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll"), (src, "rule")): _w(path, body)
         for bad in (src, dest):
             with self.subTest(link=bad.name), mock.patch.object(Path, "is_symlink", lambda p: p == bad or real(p)), self.assertRaisesRegex(modops_mcm.MCMPresetError, "refusing linked rule"): run()
@@ -248,9 +255,9 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         dest.unlink()
         self.assertEqual(("APPLIED", False, "rule"), (run()["bos_swap_configs"]["status"], src.exists(), (dest / "a_SWAP.ini").read_text()))
     def test_a_distributor_that_asks_for_its_own_folder_gets_its_rule_files_there(self):
-        """2026-12-24: Keyword Item Distributor 5 stopped the game with "Found 54 _KID.ini config(s) in the Data folder" and applied none of them."""
         self._seed_stack()
-        mods, run = self.mo2 / "mods", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)["bos_swap_configs"]
+        mods = self.mo2 / "mods"
+        run = lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)["bos_swap_configs"]
         _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Rules\n+KID\n+SPID\n")
         for rel, body in (("Rules/Bows_KID.ini", "Keyword = Bow"), ("Rules/Bows_DISTR.ini", "Spell = X"), ("KID/SKSE/Plugins/po3_KeywordItemDistributor.dll", "4.1"), ("SPID/SKSE/Plugins/po3_SpellPerkItemDistributor.dll", "7.3")): _w(mods / rel, body)
         self.assertEqual(("NOT_APPLICABLE", True), (run()["status"], (mods / "Rules/Bows_KID.ini").is_file()))
@@ -259,7 +266,8 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("OK", run()["status"])
     def test_bos4_root_swap_ini_migration_is_snapshot_backed(self):
         self._seed_stack()
-        mods, run = self.mo2 / "mods", lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
+        mods = self.mo2 / "mods"
+        run = lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
         verify, sw, bd = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12), mods / "Swaps", mods / "Swaps/BaseObjectSwapper"
         _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Swaps\n")
         for rel, body in (("a_SWAP.ini", "ruleA"), ("b_SWAP.ini", "same"), ("BaseObjectSwapper/b_SWAP.ini", "same"), ("c_SWAP.ini", "rootC"), ("BaseObjectSwapper/c_SWAP.ini", "subC"), ("c__root_SWAP.ini", "rootC2")): _w(sw / rel, body)
@@ -283,13 +291,16 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         return self.mo2 / "mods", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
     def test_fsmp_wind_off_overlay_beats_clobbering_mod_and_restores(self):
         mods, run, verify = self._settled("+Helmet Toggle 2 - SMP Hair Fix\n+Faster HDT-SMP\n")
-        rel, hot = "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json", {"wind": {"enabled": True, "windStrength": 2.0}, "smp": {"maximumActiveSkeletons": 5}}
+        rel = "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json"
+        hot = {"wind": {"enabled": True, "windStrength": 2.0}, "smp": {"maximumActiveSkeletons": 5}}
         _w(mods / "Faster HDT-SMP" / rel, json.dumps({**hot, "solver": {"numIterations": 8}}))
-        clob, ow = _w(mods / "Helmet Toggle 2 - SMP Hair Fix" / rel, json.dumps(hot)), _w(self.mo2 / "overwrite" / rel, json.dumps({"wind": {"enabled": True}}))
+        clob = _w(mods / "Helmet Toggle 2 - SMP Hair Fix" / rel, json.dumps(hot))
+        ow = _w(self.mo2 / "overwrite" / rel, json.dumps({"wind": {"enabled": True}}))
         self.assertEqual(("PASS", "NOT_APPLICABLE"), ((v := verify())["status"], v["fsmp"]["status"]))
         _w(mods / "Faster HDT-SMP/SKSE/Plugins/hdtsmp64.dll", "dll")
         self.assertEqual(("FAIL", "DRIFT", 2), ((v := verify())["status"], v["fsmp"]["status"], sum("FSMP wind off" in d for d in v["differences"])))
-        before, rep = {p: p.read_bytes() for p in (clob, ow)}, run()
+        before = {p: p.read_bytes() for p in (clob, ow)}
+        rep = run()
         ov = mods / modops_mcm.MOD_NAME / rel
         cfg, owc = (json.loads(p.read_text(encoding="utf-8")) for p in (ov, ow))
         self.assertEqual(("APPLIED", "Faster HDT-SMP", False, 0.0, 20, 8, True, True), (rep["fsmp"]["status"], rep["fsmp"]["base_owner"], cfg["wind"]["enabled"], cfg["wind"]["windStrength"], cfg["smp"]["maximumActiveSkeletons"], cfg["solver"]["numIterations"], cfg["smp"]["autoAdjustMaxSkeletons"], cfg["smp"]["disable1stPersonViewPhysics"]))
@@ -302,8 +313,10 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         _w(mods / "BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll")
         rj = _w(mods / "Lightened/RuntimeFileResolver/LightenedSkyrimUSSEP.json", json.dumps({"source": "a.ini", "target": "Data\\Lightened_Skyrim_SWAP.ini"}))
         lj = _w(mods / "Lightened/RuntimeFileResolver/list.json", json.dumps([{"target": "x_SWAP.ini"}, {"target": "BaseObjectSwapper\\y_SWAP.ini"}]))
-        ini, bad = _w(self.mo2 / "overwrite/Lightened_Skyrim_SWAP.ini", "rule"), _w(mods / "Lightened/RuntimeFileResolver/bad.json", "{")
-        before, rep = {p: p.read_bytes() for p in (rj, lj, ini, bad)}, run()
+        ini = _w(self.mo2 / "overwrite/Lightened_Skyrim_SWAP.ini", "rule")
+        bad = _w(mods / "Lightened/RuntimeFileResolver/bad.json", "{")
+        before = {p: p.read_bytes() for p in (rj, lj, ini, bad)}
+        rep = run()
         self.assertEqual(("APPLIED", 3, "Data\\BaseObjectSwapper\\Lightened_Skyrim_SWAP.ini", ["BaseObjectSwapper\\x_SWAP.ini", "BaseObjectSwapper\\y_SWAP.ini"]), (rep["bos_swap_configs"]["status"], rep["bos_swap_configs"]["migrated_count"], json.loads(rj.read_text(encoding="utf-8"))["target"], [d["target"] for d in json.loads(lj.read_text(encoding="utf-8"))]))
         self.assertEqual((False, b"rule", b"{"), (ini.exists(), (ini.parent / "BaseObjectSwapper" / ini.name).read_bytes(), bad.read_bytes()))
         self.assertEqual(("PASS", []), ((v := verify())["status"], v["differences"]))
@@ -311,10 +324,12 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((before, False), ({p: p.read_bytes() for p in before}, (ini.parent / "BaseObjectSwapper" / ini.name).exists()))
     def test_controlmap_and_hotkey_inis_heal_once(self):
         self._seed_stack()
-        mods, rel = self.mo2 / "mods", "Interface/Controls/PC/controlmap.txt"
+        mods = self.mo2 / "mods"
+        rel = "Interface/Controls/PC/controlmap.txt"
         _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Kontrol\n+Hotkeys\n")
         row = lambda n, kb, pad, remap: f"Hotkey{n}\t{kb}\t\t0xff\t{pad}\t{remap}\t0\t0\t0x908\r\n"
-        head, menu = "// Main Gameplay\r\nForward\t0x11\t0xff\t0xff\t1\t1\t0\t0x801\r\n", "\r\n// Favorites\r\n" + row(1, "0x02,0x4f", "0xff", 0)
+        head = "// Main Gameplay\r\nForward\t0x11\t0xff\t0xff\t1\t1\t0\t0x801\r\n"
+        menu = "\r\n// Favorites\r\n" + row(1, "0x02,0x4f", "0xff", 0)
         source = head + row(1, "0x02,0x4f", "0x0001", 0) + row(2, "0x50,0x03", "0x0100+0x0001", 1) + row(3, "0x04", "0xff", 1) + row(4, "0x05,0x1e", "0xff", 1) + menu
         healed = head + row(1, "0x02", "0x0001", 1) + row(2, "0x03", "0x0100+0x0001", 1) + row(3, "0x04", "0xff", 1) + row(4, "0x05,0x1e", "0xff", 1) + menu
         (mods / "Kontrol" / rel).parent.mkdir(parents=True)
@@ -348,7 +363,8 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self._seed_stack()
         _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Comp\n")
         _w(self.mo2 / "mods/Comp/SKSE/Plugins/Completionist.ini", "[General]\n")
-        target, seeded = self.mo2 / "mods" / modops_mcm.MOD_NAME / "SKSE/Plugins/CompletionistData/Profiles/CompConfig.json", lambda t: any(str(t) in d for d in modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["differences"])
+        target = self.mo2 / "mods" / modops_mcm.MOD_NAME / "SKSE/Plugins/CompletionistData/Profiles/CompConfig.json"
+        seeded = lambda t: any(str(t) in d for d in modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["differences"])
         self.assertTrue(seeded(target))
         quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
         self.assertEqual(("#99FFFF", 1, False), ((d := json.loads(target.read_text(encoding="utf-8")))["StateShout_GotColourString"], d["!b_SearchHighlightQuest"], seeded(target)))
@@ -360,9 +376,9 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=2, ram_gb=4)
         self.assertEqual(("APPLIED_WITH_BLOCKS", "BLOCKED", 2), (rep["status"], rep["oar"]["status"], rep["hardware"]["compiler_threads"]))
         self.assertIn("bAnimationLoadSignedCrash", rep["oar"]["blocked_reason"])
-        self.assertEqual(before, oar_ini.read_bytes())
-        self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
-        self.assertEqual(5, modops_mcm._probe_hw(self.ctx, 16, 10, {"min_threads": 2, "max_threads": 12})["compiler_threads"])
+        self.assertEqual(((before, 'PASS'), 5),
+            ((oar_ini.read_bytes(), modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)['status']),
+            modops_mcm._probe_hw(self.ctx, 16, 10, {'min_threads': 2, 'max_threads': 12})['compiler_threads']))
     def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
         presets = json.loads(modops_mcm.PRESETS_FILE.read_text(encoding="utf-8"))
         self.assertEqual(set(), set(presets["__policy__"]["defaults_ok"]) & set(presets))

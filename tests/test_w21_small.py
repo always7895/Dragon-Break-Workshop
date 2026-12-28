@@ -47,7 +47,8 @@ class Small(unittest.TestCase):
         self.assertEqual(before, (self.root / wq.PROVEN).read_bytes())  # a covered doubt is no new proof
     def test_a_picture_that_waited_in_the_queue_is_asked_for_again_after_the_others(self):
         import concurrent.futures as cf, modops_worldqa as wq
-        clock, asked = [0.0], []
+        clock = [0.0]
+        asked = []
         class Job:
             def __init__(self, name, ready): self.name, self.ready, self.cancelled = name, ready, False
             def cancel(self): self.cancelled = True
@@ -58,8 +59,9 @@ class Small(unittest.TestCase):
                 return {"status": "PASS"}
         jobs = {"book": Job("book", 70), "map": Job("map", 55), "never": Job("never", 1e9), "done": {"status": "PASS"}}
         out = wq.settle_vision_jobs(jobs, 1000, clock=lambda: clock[0], cap_s=50)
-        self.assertEqual((list(jobs), ["PASS", "PASS", "UNVERIFIED", "PASS"]), (list(out), [v["status"] for v in out.values()]))
-        self.assertEqual((["book", "map", "never", "book", "never"], "JUDGE_TimeoutError:never", [False, False, True]), (asked, out["never"]["reason"], [j.cancelled for j in list(jobs.values())[:3]]))
+        self.assertEqual(((list(jobs), ['PASS', 'PASS', 'UNVERIFIED', 'PASS']),
+            (['book', 'map', 'never', 'book', 'never'], 'JUDGE_TimeoutError:never', [False, False, True])),
+            ((list(out), [v['status'] for v in out.values()]), (asked, out['never']['reason'], [j.cancelled for j in list(jobs.values())[:3]])))
         clock[0] = 990.0
         self.assertEqual("JUDGE_NATIVE_SESSION_DEADLINE:x", wq.settle_vision_jobs({"x": Job("x", 2000)}, 1000, clock=lambda: clock[0], cap_s=50)["x"]["reason"])
     def test_the_taskbar_takes_the_focus_and_no_console_is_opened(self):
@@ -87,7 +89,9 @@ class Small(unittest.TestCase):
     def test_a_line_of_another_sentence_is_refused_and_a_right_one_kept(self):
         import hashlib, json, modops_translate as tr
         self.addCleanup(tr.know_official, {})
-        inside, centre, zh = "Come inside. The other masters will meet us there.", "Stand in the center of the room and prepare yourself.", "站在屋子中間，準備好體驗灰鬍子之聲吧。"
+        inside = "Come inside. The other masters will meet us there."
+        centre = "Stand in the center of the room and prepare yourself."
+        zh = "站在屋子中間，準備好體驗灰鬍子之聲吧。"
         self.assertIsNone(tr.suspect_pair(inside, zh))
         tr.know_official({centre: zh, "Steel Sword": "鋼劍"})
         self.assertEqual("official translation of another sentence", tr.suspect_pair(inside, zh))
@@ -102,7 +106,8 @@ class Small(unittest.TestCase):
     def test_only_new_empty_terminal_windows_are_closed_after_a_game(self):
         from unittest import mock
         import modops_stability as st, modops_worldqa as wq
-        term, closed = "CASCADIA_HOSTING_WINDOW_CLASS", []
+        term = "CASCADIA_HOSTING_WINDOW_CLASS"
+        closed = []
         windows = {1: ("Notepad", "Terminal"), 2: (term, "Terminal"), 3: (term, "PowerShell")}
         text = lambda u, hwnd, api, size: windows[hwnd][api == "GetWindowTextW"]
         with mock.patch.object(st, "_enum_windows", lambda fn: next((None for h in list(windows) if fn(None, h) is False), None)), mock.patch.object(st, "_hwnd_text", text), mock.patch.object(st, "_u32"), mock.patch.object(wq, "wapi", lambda *a: lambda hwnd, *_: closed.append(hwnd)):
@@ -137,7 +142,9 @@ class Small(unittest.TestCase):
     def test_a_lost_byte_beside_an_apostrophe_is_dropped_and_the_repaired_words_are_translated(self):
         import modops_model_translate as mt, modops_translate as tr
         from types import SimpleNamespace
-        broken, words, cht = "You\ufffd'd think Whiterun is safe, friend.", "You'd think Whiterun is safe, friend.", "你會以為白漫城很安全，朋友。"
+        broken = "You\ufffd'd think Whiterun is safe, friend."
+        words = "You'd think Whiterun is safe, friend."
+        cht = "你會以為白漫城很安全，朋友。"
         for text, fixed in ((broken, words), ("a\ufffdb", "a\ufffdb"), ("\ufffd'quoted'", "\ufffd'quoted'"), (words, words)): self.assertEqual(fixed, tr.repair_mojibake_text(text))
         self.assertEqual((cht, None), (tr._translation_for(broken, {words: cht}, "plugin"), tr._translation_for("Lost\ufffdword", {words: cht}, "plugin")))
         gap = lambda text: {"class": "EN", "text": text, "mod": "M", "surface": "mcm_config", "plugin": "a.json", "record": "-", "subrecord": "json", "n": -1, "formid": "x", "corrupted_source": "\ufffd" in text}
@@ -159,8 +166,7 @@ class Small(unittest.TestCase):
     def test_cosave_list_exists_only_after_a_load(self):
         start = "SKSE64 runtime: initialize (version = 2.3.1)\n"
         row = lg.gate_skse_cosave(start + "init complete\ncreating co-save\nSaving plugin list:\n")
-        self.assertEqual(("N/A", False), (row["status"], row["blocking"]))
-        self.assertEqual([], lg.summary_lines({"e4": {"skse_cosave": row}}))
+        self.assertEqual((('N/A', False), []), ((row['status'], row['blocking']), lg.summary_lines({'e4': {'skse_cosave': row}})))
         for text, why in ((start, "SKSE never finished its start"), (start + "init complete\nloading co-save\n", "a load without a readable list")):
             self.assertEqual("UNVERIFIED", lg.gate_skse_cosave(text)["status"], why)
         self.assertEqual("PASS", lg.gate_skse_cosave(start + "loading co-save\nLoading plugin list:\n\t(0 -> 0)\tSkyrim.esm\n")["status"])
@@ -174,7 +180,8 @@ class Small(unittest.TestCase):
             self.assertFalse(lg.dead_rule_file(text, ids), why)
 
     def test_dead_rule_files_hide_and_come_back(self):
-        profile, mod = self.root / "profile", self.root / "mods" / "Enemies"
+        profile = self.root / "profile"
+        mod = self.root / "mods" / "Enemies"
         put(profile / "modlist.txt", "+Enemies\n+Magic\n-Off\n"); put(profile / "plugins.txt", "*Magic.esp\n")
         put(self.root / "mods/Magic/Magic.esp", plugin(0x801))
         put(mod / "Dead_DISTR.ini", "Spell = 0x900~Magic.esp|Key\n"); put(mod / "Live_DISTR.ini", "Spell = 0x801~Magic.esp|Key\n")
@@ -218,9 +225,8 @@ class Small(unittest.TestCase):
                   mock.patch.object(st, "require_desktop_lease", return_value={}),
                   mock.patch.object(st, "wapi")):
                 return st._foreground_skyrim(42, user32=u32, allow_alt=True), u32.keybd_event.call_count
-        self.assertEqual(((True, None), 0), run_case([200, 200, 200, 200, 100]))
-        self.assertEqual(((True, None), 2), run_case([200, 200, 200, None, None, None]))
-        self.assertEqual(((False, "foreground/input changed; refusing Alt fallback"), 0), run_case([200, 200, 200, 300, 300, 300]))
+        self.assertEqual(((((True, None), 0), ((True, None), 2)), ((False, 'foreground/input changed; refusing Alt fallback'), 0)),
+            ((run_case([200, 200, 200, 200, 100]), run_case([200, 200, 200, None, None, None])), run_case([200, 200, 200, 300, 300, 300])))
 
     def test_merge_ui_results_replaces_retried_check_row(self):
         import modops_uiqa as uiqa

@@ -13,7 +13,6 @@ import test_action_qa as _aq, test_smoke_cht_fill_go as _x, test_t20_qa as _t20_
 from modops_worldqa_startup import await_action_startup_quiet
 FakeNative = _t20_qa.ActionsExtraFakeNative
 class LateCastSender:
-    """Cast flag is true only at the start of the hold and gone by the 600 ms sample."""
     def __init__(self, native, *, succeed_on=1): self.native, self.presses, self.succeed_on, self.first_ms, self.keys = native, 0, succeed_on, [], []
     guard = lambda self: None
     mouse = lambda self, dx, dy, steps=4: None
@@ -105,7 +104,8 @@ class TweenAndCompareIni(unittest.TestCase):
         self.assertTrue(data.startswith(b"\xef\xbb\xbf") and "buttonCompareText = 比較\r\n" in text and 'damageLabelText = <font color="#D4D4D4" size="12">傷害:</font>\r\n' in text and "leftHand = 左手" in text and "# Text to display next to button hint" in text and "notApplicable = N/A" in text and "normalWrapperEnd = </font>" in text)
         self.assertEqual(({"buttoncomparetext", "damagelabeltext", "lefthand"}, (data, {})), (set(changed), tr.fill_compare_translation_ini(data)))
         with tempfile.TemporaryDirectory() as tmp:
-            mo2, bak = Path(tmp) / "mo2", Path(tmp) / "bak"
+            mo2 = Path(tmp) / "mo2"
+            bak = Path(tmp) / "bak"
             tgt = mo2 / "overwrite" / tr.CE_TRANSLATION_INI
             tgt.parent.mkdir(parents=True)
             tgt.write_bytes(CE_INI.encode("utf-8"))
@@ -140,7 +140,8 @@ class TabMenuAndCameraJudge(unittest.TestCase):
             if key: self.assertIn(needle, sc[key]["choices"])
         self.assertEqual({"third_person", "jump_sprint", "draw_sword", "light_attacks", "power_attack", "block", "flames"}, set(wq.CAMERA_JUDGED_GROUPS))
     def test_deferred_checks_and_finalize_ui_result(self):
-        sender, native = _t20_qa.FakeSender(), _t20_qa.FakeNative()
+        sender = _t20_qa.FakeSender()
+        native = _t20_qa.FakeNative()
         sender.native = native
         deferred = []
         res = ui.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png"}, judge=lambda p, pr, ch, ex, **kw: {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}, health_check=lambda: False, sleep=lambda _s: None, phase="menus", deferred_checks=deferred)
@@ -210,7 +211,8 @@ class McmCombatAndAtlasTests(unittest.TestCase):
         self.assertEqual(("SENT", "NATIVE_PROTECTION_VERIFIED_COMBAT_PENDING", False), (res["status"], res["reason"], wq.qa_native_ready(res["state"])))
         dictionary, _ = tr.usable_dictionary(tr.load_dictionary(ROOT / "config/cht-dictionary.json"))
         self.assertEqual(("阿特拉斯 地圖標記", "自動載入設定"), (dictionary["Atlas Map Markers"], dictionary["Autoload Settings"]))
-        tab, nl = "\t", "\r\n"
+        tab = "\t"
+        nl = "\r\n"
         src = f"$ATLAS_AtlasMapMarkers{tab}Atlas Map Markers{nl}$AutoloadSettings_Header{tab}Autoload Settings{nl}"
         data, changed = tr.fill_translation_txt(bytes.fromhex("fffe") + src.encode("utf-16-le"), dictionary)
         rendered = data[2:].decode("utf-16-le")
@@ -235,9 +237,12 @@ class LockedFillSwap(unittest.TestCase):
             res = modops.go_cht_fill(self.ctx)
         new = set(res["plugins"])
         self.assertEqual((modops.FILL_LOCK_RETRIES, False, 1, new, True), (len(calls), res["cached"], len(new), set(self.receipt()["plugins"]), modops.generate_cht_fill(self.ctx)["cached"]))
-        self.assertTrue(all(not (self.output / n).exists() for n in old - new) and all((self.output / n).is_file() for n in new))
-        self.assertIn("+" + tr.FILL_MOD, (self.ctx.profile_dir / "modlist.txt").read_text())
-        before, f_snap = self.read_profile(), self.files()
+        self.assertTrue(
+            (all((not (self.output / n).exists() for n in old - new)) and all(((self.output / n).is_file() for n in new)))
+            and ('+' + tr.FILL_MOD in (self.ctx.profile_dir / 'modlist.txt').read_text())
+        )
+        before = self.read_profile()
+        f_snap = self.files()
         self.set_dictionary({"Iron Sword": "鋼劍"})
         with mock.patch.object(pathlib.Path, "rename", locked_rename(pathlib.Path.rename)), \
              mock.patch.object(modops, "_sync_fill_dir", side_effect=[OSError("locked file"), None]), \
@@ -246,10 +251,12 @@ class LockedFillSwap(unittest.TestCase):
         self.assertTrue("CHT_FILL_STALE_LOCKED" in txt and "deactivated" not in txt and self.read_profile() == before and self.files() == f_snap)
         folder = self.h.base / "putfile"
         folder.mkdir()
-        src, dst = folder / "src.txt", folder / "dest.txt"
+        src = folder / "src.txt"
+        dst = folder / "dest.txt"
         src.write_bytes(b"new")
         dst.write_bytes(b"old")
-        real_rep, rc = modops.os.replace, []
+        real_rep = modops.os.replace
+        rc = []
         with mock.patch.object(modops.os, "replace", lambda a, b: rc.append(1) or ((_ for _ in ()).throw(PermissionError(13, "denied", None, 5)) if len(rc) < 3 else real_rep(a, b))):
             modops._put_file(src, dst)
         self.assertEqual(b"new", dst.read_bytes())
@@ -319,16 +326,13 @@ class SetupLoss(unittest.TestCase):
         self.assertEqual(("windowsterminal.exe", 2, True), (events[0]["thief_exe"], events[0]["tries"], events[0]["regained"]))
         proxy, _, sent, events = wrapped(_t20_qa.FakeStability(accept_on=None), {"front": "other"})
         self.assertRaises(wq.ForegroundLost, lambda: proxy.key("Enter", 10))
-        self.assertEqual([], sent)
-        self.assertEqual((3, False), (events[0]["tries"], events[0]["regained"]))
+        self.assertEqual(([], (3, False)), (sent, (events[0]['tries'], events[0]['regained'])))
         self.assertTrue(refocus_mod.make_refocus(1, LateStability(front_after_polls=4), events=[], sleep=lambda _s: None)())
         proxy, raw, _, events = wrapped(_t20_qa.FakeStability(accept_on=1), {"front": "other"})
-        self.assertEqual(99, proxy._foreground_pid())
-        self.assertEqual([], events)
+        self.assertEqual((99, []), (proxy._foreground_pid(), events))
         self.assertIs(raw._last_injected_tick, proxy._last_injected_tick)
         src = (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8")
-        self.assertIn("sender = ui_sender = modops_refocus.RefocusSender(", src)
-        self.assertNotIn(" sender = InputSender(state[\"pid\"])", src)
+        self.assertTrue(('sender = ui_sender = modops_refocus.RefocusSender(' in src) and (' sender = InputSender(state["pid"])' not in src))
 class SaveCheckLoss(unittest.TestCase):
     def test_save_check_console_regain_and_refuse(self):
         proxy, _, _, events = wrapped(_t20_qa.FakeStability(accept_on=1), {"front": "other"})
@@ -364,7 +368,8 @@ def spawn_call(node):
     return isinstance(fn, ast.BoolOp) and any(isinstance(v, ast.Attribute) and ast.unparse(v) in {"subprocess." + n for n in SPAWN} for v in fn.values)
 class NoConsoleWindowScan(unittest.TestCase):
     def test_spawn_sites_terminate_tree_and_service_cs(self):
-        missing, seen = [], 0
+        missing = []
+        seen = 0
         for path in sorted((ROOT / "tools").glob("modops*.py")):
             if path.name in PRE_GAME_ONLY: continue
             src = path.read_text(encoding="utf-8")
@@ -413,7 +418,8 @@ class ThiefOwnerAndFocusRerun(unittest.TestCase):
         self.assertEqual((200, 100, "python.exe"), (owner["pid"], owner["ppid"], owner["children"][1]["exe"]))
     def test_mid_hold_focus_rerun_and_key_release(self):
         def run_with(lost_calls, regain):
-            cnt, orig = {"lost": 0, "regain": 0}, _aq.Sender.button
+            cnt = {"lost": 0, "regain": 0}
+            orig = _aq.Sender.button
             def btn(s, name, ms, *, during=None):
                 if name == "right" and ms == 1800 and cnt["lost"] < lost_calls:
                     cnt["lost"] += 1
@@ -429,7 +435,8 @@ class ThiefOwnerAndFocusRerun(unittest.TestCase):
         self.assertTrue(r2["status"] != "PASS" and r2["failed_group"] == "flames" and c2["regain"] == 1)
         r3, _ = run_with(1, False)
         self.assertEqual(("UNVERIFIED", "flames", False), (r3["status"], r3["failed_group"], r3["focus_reruns"][0]["regained"]))
-        state, sent = {"front": "game"}, []
+        state = {"front": "game"}
+        sent = []
         raw = wq.InputSender(7, foreground_pid=lambda: 7 if state["front"] == "game" else 99, foreground_hwnd=lambda: 1 if state["front"] == "game" else 2, main_hwnd=lambda pid: 1, last_input=lambda: 1, send_scan=lambda code, up: sent.append((code, up)), sleep=lambda _: state.update(front="other"))
         with self.assertRaises(wq.ForegroundLost): raw.key("W", 500)
         self.assertEqual([(wq.SCAN["W"], False), (wq.SCAN["W"], True)], sent)
@@ -447,9 +454,10 @@ class CameraSplit(unittest.TestCase):
         return ui.camera_verdict({"path": "a.png"}, judge=judge), calls
     def test_camera_verdict_and_extra_frame_recheck(self):
         out, calls = self.run_cam(lambda p, e: verdict(e, e, .9))
-        self.assertEqual(("PASS", {"yes", "behind_level"}, {"visibility", "position"}), (out["status"], {e for _, e in calls}, set(out["parts"])))
-        self.assertEqual("FAIL", self.run_cam(lambda p, e: verdict(e, "partly" if e == "yes" else e, .95))[0]["status"])
-        self.assertEqual("FAIL", self.run_cam(lambda p, e: verdict(e, "below" if e == "behind_level" else e, .95))[0]["status"])
+        self.assertEqual((('PASS', {'yes', 'behind_level'}, {'visibility', 'position'}), 'FAIL', 'FAIL'),
+            ((out['status'], {e for _, e in calls}, set(out['parts'])),
+            self.run_cam(lambda p, e: verdict(e, 'partly' if e == 'yes' else e, 0.95))[0]['status'],
+            self.run_cam(lambda p, e: verdict(e, 'below' if e == 'behind_level' else e, 0.95))[0]['status']))
         out, _ = self.run_cam(lambda p, e: verdict(e, e, .6 if e == "yes" else .9))
         self.assertEqual(("UNVERIFIED", "VISION_LOW_CONFIDENCE", .8), (out["status"], out["reason"], vision.THRESHOLD))
         group = {"screenshot": {"path": "first.png"}, "camera_extra_screenshot": {"path": "extra.png"}}
@@ -460,8 +468,8 @@ class CameraSplit(unittest.TestCase):
         out = ui.camera_group_verdict(group, judge=judge)
         self.assertEqual(("PASS", "first.png", {"first.png", "extra.png"}), (out["status"], out["recheck"]["first_screenshot"], set(seen)))
         seen.clear()
-        self.assertEqual("UNVERIFIED", ui.camera_group_verdict(dict(group, camera_extra_screenshot=None), judge=judge)["status"])
-        self.assertEqual({"first.png"}, set(seen))
+        self.assertEqual(('UNVERIFIED', {'first.png'}),
+            (ui.camera_group_verdict(dict(group, camera_extra_screenshot=None), judge=judge)['status'], set(seen)))
 class NoInlineJudging(unittest.TestCase):
     def test_no_inline_judging_order_and_timing(self):
         result, _, _ = _aq.ActionQAOffline("run_actions").run_actions()
@@ -469,8 +477,7 @@ class NoInlineJudging(unittest.TestCase):
         for name in wq.CAMERA_RECHECK_GROUPS:
             row = next(g for g in result["groups"] if g["name"] == name)
             extra = row["camera_extra_screenshot"]["path"]
-            self.assertTrue(extra.endswith(name + "-recheck.png") or name + "-recheck" in extra)
-            self.assertNotIn("camera_verdict", row)
+            self.assertTrue((extra.endswith(name + '-recheck.png') or name + '-recheck' in extra) and ('camera_verdict' not in row))
         self.assertNotIn("camera_judge", wq.run_action_qa.__code__.co_varnames)
         order = models.DEFAULT_ORDERS["vision"]
         self.assertEqual(("claude-cli", "agy"), (order[0], order[1]["backend"]))
@@ -481,8 +488,7 @@ class NoInlineJudging(unittest.TestCase):
             img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 200)
             out = vision.judge(img, "q", {"a": "A", "b": "B"}, "a", listing=listing, invoke=lambda *a: {"ok": True, "answer": {"choice": "a", "confidence": .9, "reason": "ok"}})
         self.assertEqual("claude-cli", out["backend"])
-        self.assertIn("elapsed_s", out)
-        self.assertIn("elapsed_s", out["attempts"][0])
+        self.assertTrue(('elapsed_s' in out) and ('elapsed_s' in out['attempts'][0]))
 class MenuSplit(_t20_qa.UIFlowOffline):
     def test_menu_split_and_rejudge(self):
         r = ui.ui_verdict({"path": "m.png"}, "inventory", judge=lambda p, pr, c, e, **kw: verdict(e, "some_english" if e == "all_zh" else e, .95))
@@ -494,8 +500,7 @@ class MenuSplit(_t20_qa.UIFlowOffline):
                 if path.endswith("mcm_page.png") or "mcm_page" in path and "recheck" not in path: return verdict(expected, expected, .5)
             return self.judge(path, prompt, choices, expected)
         row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
-        self.assertTrue(row.get("extra_screenshot"))
-        self.assertTrue(any("recheck" in p for p in seen))
+        self.assertTrue((row.get('extra_screenshot')) and (any(('recheck' in p for p in seen))))
     def test_mcm_page_low_confidence_splash_steps_to_subpage(self):
         for reason, want_status in (("VISION_LOW_CONFIDENCE", "PASS"), ("VISION_NO_VERIFIED_BACKEND", "UNVERIFIED")):
             seen = []
@@ -510,15 +515,15 @@ class MenuSplit(_t20_qa.UIFlowOffline):
             row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
             self.assertEqual((True, want_status), (any("retry" in p for p in seen), row["status"]), reason)
 def make_pex(strings):
-    head = bytes((0xFA, 0x57, 0xC0, 0xDE, 3, 2, 0, 1)) + b"\0" * 8 + b"".join(struct.pack(">H", len(n)) + n for n in (b"x.psc", b"user", b"pc"))
-    return head + struct.pack(">H", len(strings)) + b"".join(struct.pack(">H", len(s)) + s for s in strings) + b"TAILBYTES"
+    from _helpers import pex_bytes
+    return pex_bytes(strings, tail=b"TAILBYTES")
 class PexNotifications(unittest.TestCase):
     dic = {"PDGAXP Initialised!": "PDGAXP 已初始化！", "MCM: Registered": "MCM：已註冊", "new menu(s).": "個新選單。"}
     def test_pex_replacement_allowlist_providers_and_dictionary(self):
         out, changed = tr.fill_pex_notifications(make_pex([b"Notification", b"PDGAXP Initialised!", b"OnInit"]), "PDGAXP_playerscript", self.dic)
-        self.assertEqual(({"PDGAXP Initialised!": "PDGAXP 已初始化！"}, [b"Notification", "PDGAXP 已初始化！".encode(), b"OnInit"], True), (changed, tr._pex_string_table(out)[1], out.endswith(b"TAILBYTES")))
-        self.assertEqual((out, {}), tr.fill_pex_notifications(out, "PDGAXP_playerscript", self.dic))
-        self.assertEqual({}, tr.fill_pex_notifications(make_pex([b"MCM: Registered ", b" new menu(s)."]), "UnlistedModScript", self.dic)[1])
+        self.assertEqual((({'PDGAXP Initialised!': 'PDGAXP 已初始化！'}, [b'Notification', 'PDGAXP 已初始化！'.encode(), b'OnInit'], True), (out, {}), {}),
+            ((changed, tr._pex_string_table(out)[1], out.endswith(b'TAILBYTES')), tr.fill_pex_notifications(out, 'PDGAXP_playerscript', self.dic),
+            tr.fill_pex_notifications(make_pex([b'MCM: Registered ', b' new menu(s).']), 'UnlistedModScript', self.dic)[1]))
         self.assertNotIn("unlistedmodscript", tr.PEX_NOTIFICATIONS)
         _, ski = tr.fill_pex_notifications(make_pex([b"MCM: Registered ", b" new menu(s)."]), "SKI_ConfigManager", self.dic)
         self.assertEqual({"MCM: Registered ", " new menu(s)."}, set(ski))
@@ -531,8 +536,10 @@ class PexNotifications(unittest.TestCase):
             (sc / "PDGAXP_playerscript.pex").write_bytes(make_pex([b"PDGAXP Initialised!"]))
             (sc / "Unlisted.pex").write_bytes(make_pex([b"x"]))
             found = tr.resource_providers(Path(d), ["ModA"])
-        self.assertTrue("scripts/pdgaxp_playerscript.pex" in found and "scripts/unlisted.pex" not in found)
-        self.assertIn('"pex_notifications"', Path(tr.__file__).read_text(encoding="utf-8"))
+        self.assertTrue(
+            ('scripts/pdgaxp_playerscript.pex' in found and 'scripts/unlisted.pex' not in found)
+            and ('"pex_notifications"' in Path(tr.__file__).read_text(encoding='utf-8'))
+        )
         real = tr.load_dictionary(HERE.parent / "config/cht-dictionary.json")
         self.assertTrue(all(k in real for k in ("PDGAXP Initialised!", "MCM: Registered", "new menu(s).")))
 class HudAndZoomChecks(unittest.TestCase):
@@ -570,7 +577,8 @@ def make_fill(root, files, receipt_files=None):
     return out
 class Round10And11Tests(unittest.TestCase):
     def run_with(self, fail_flames, fail_resync=False):
-        real, seen = _aq.Bridge.request, {"flames": 0, "resync_pending": False, "resync_failed": 0}
+        real = _aq.Bridge.request
+        seen = {"flames": 0, "resync_pending": False, "resync_failed": 0}
         def request(bridge, cmd, *, guard=None, timeout=3):
             if cmd == "flames":
                 seen["flames"] += 1
@@ -588,15 +596,16 @@ class Round10And11Tests(unittest.TestCase):
     def test_timeout_reruns_and_language_exceptions(self):
         r0, _ = self.run_with(0)
         r1, s1 = self.run_with(1)
-        note, fl1 = r1["native_reruns"][0], [g for g in r1["groups"] if g["name"] == "flames"]
+        note = r1["native_reruns"][0]
+        fl1 = [g for g in r1["groups"] if g["name"] == "flames"]
         self.assertEqual((("PASS", []), ("PASS", 2, 1, "flames", "NATIVE_REPLY_TIMEOUT", True, "NATIVE_REPLY_TIMEOUT", 1, 2, "PASS", True)), ((r0["status"], r0["native_reruns"]), (r1["status"], s1["flames"], len(r1["native_reruns"]), note["group"], note["reason"], note["resync"]["ok"], note["first_attempt"]["reason"], len(fl1), fl1[0]["attempt"], fl1[0]["status"], fl1[0]["during"]["casting_flames"])))
         r2, s2 = self.run_with(2)
         fl2 = [g for g in r2["groups"] if g["name"] == "flames"]
         r3, s3 = self.run_with(1, fail_resync=True)
         fl3 = [g for g in r3["groups"] if g["name"] == "flames"]
         self.assertTrue((r2["status"], r2["reason"], s2["flames"], len(r2["native_reruns"]), fl2[0]["attempt"], fl2[0]["status"]) == ("UNVERIFIED", "NATIVE_REPLY_TIMEOUT", 2, 1, 2, "UNVERIFIED") and r2["native_reruns"][0]["first_attempt"]["reason"])
-        self.assertEqual(("UNVERIFIED", 1, False, False), (r3["status"], s3["flames"], r3["native_reruns"][0]["resync"]["ok"], "attempt" in fl3[0]))
-        self.assertEqual("Rainbows Remade initialized", ui.LANGUAGE_EXCEPTION_LINE)
+        self.assertEqual((('UNVERIFIED', 1, False, False), 'Rainbows Remade initialized'),
+            ((r3['status'], s3['flames'], r3['native_reruns'][0]['resync']['ok'], 'attempt' in fl3[0]), ui.LANGUAGE_EXCEPTION_LINE))
         for kind in ("inventory", "map", "main_menu"):
             prompt = ui.question_parts(kind)[1][1]
             self.assertTrue("'Rainbows Remade initialized'" in prompt and "any other wording is English" in prompt and prompt.count("Rainbows") == 1)
@@ -648,7 +657,8 @@ class Round10And11Tests(unittest.TestCase):
                 modops.cht_fill_enabled(ml)
             (ml / "modlist.txt").write_bytes(b"\xff\xfe\x00bad\x80")
             with self.assertRaises(modops.ModopsError): modops.cht_fill_enabled(ml)
-            outside, out_j = root / "outside", make_fill(root / "j", {"a.txt": b"x"})
+            outside = root / "outside"
+            out_j = make_fill(root / "j", {"a.txt": b"x"})
             outside.mkdir()
             (outside / "payload.txt").write_bytes(b"EXTERNAL")
             link = out_j / "linked"

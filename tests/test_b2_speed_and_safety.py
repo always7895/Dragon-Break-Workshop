@@ -57,8 +57,7 @@ class GeneratorScopeTests(FakeMO2, unittest.TestCase):
         self.exe.write_bytes(b"tool two")  # forces a re-run
         self.payload["b.dds"] = b"two"
         self.generate("+Meshy\n")
-        self.assertEqual(2, len(self.runs))
-        self.assertEqual(OLD_NS, (self.out / "textures" / "a.dds").stat().st_mtime_ns)
+        self.assertEqual((2, OLD_NS), (len(self.runs), (self.out / 'textures' / 'a.dds').stat().st_mtime_ns))
         self.assertNotEqual(OLD_NS, (self.out / "textures" / "b.dds").stat().st_mtime_ns)
         self.assertFalse(self.out.with_name(self.out.name + ".modops-prev").exists())
 
@@ -98,7 +97,8 @@ class SettingsAndNamesTests(FakeMO2, unittest.TestCase):
 
 class InvariantTests(FakeMO2, unittest.TestCase):
     def test_inv2_truncated_root_dll_is_repaired_atomically(self):
-        dll, good = self.game / "d3dx9_42.dll", b"GOOD-DLL" * 64
+        dll = self.game / "d3dx9_42.dll"
+        good = b"GOOD-DLL" * 64
         dll.write_bytes(good[:10])  # left by a killed copy
         def fake_extract(archive, out, seven_zip=None): (out / "d3dx9_42.dll").write_bytes(good)
         with mock.patch.dict(os.environ, {"MODOPS_ENGINE_PART2_ARCHIVE": str(self.base / "ef.7z")}), mock.patch.object(modops, "check_hash"), \
@@ -117,7 +117,6 @@ class InvariantTests(FakeMO2, unittest.TestCase):
 MCMU_INI = "; MCM Unlocked - Mod Settings\r\n\r\n[General]\r\n# Levels of verbosity:\r\niVerboseMode = 1\r\n\r\n# If enabled, the mod will overwrite invalid script files.\r\nbOverwriteInvalidScripts = 1\r\n\r\n[Input]\r\niResetKey = 19\r\n\r\n[Language]\r\nRenameMenu_English = Rename: %s\r\nRenameMenu_Chinese = 重命名：%s\r\n"
 
 class McmUnlockedScriptOverwriteTests(FakeMO2, unittest.TestCase):
-    """Run 19: MCM Unlocked replaced the CHT ski_configmanager.pex in the CHT Fill mod; tune turns that off and CE-L8 flags it."""
     def test_tune_disables_overwrite_keeps_comments_and_is_idempotent(self):
         from pathlib import Path
         from modops_stability import tune

@@ -5,10 +5,12 @@ import fixture  # noqa: F401
 import modops_translate as tr
 import test_smoke_translate as _smoke
 class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
-    """Refill inputs, source receipts and the rules that keep bad text from being reused."""
-    mod, plugin, fill = _smoke.GapSmoke.mod, _smoke.GapSmoke.plugin, _smoke.GapSmoke.fill
+    mod = _smoke.GapSmoke.mod
+    plugin = _smoke.GapSmoke.plugin
+    fill = _smoke.GapSmoke.fill
     weap = staticmethod(_smoke.GapSmoke.weap)
-    LOSER, WINNER = "Bawbs.esp", "Adamant.esp"
+    LOSER = "Bawbs.esp"
+    WINNER = "Adamant.esp"
     def profile(self, mods_high_first, plugins):
         self.mod("M", {"M.esm": _smoke.plugin_bytes([])})
         _smoke.GapSmoke.profile(self, [*mods_high_first, "M"], ["M.esm", *plugins])
@@ -135,7 +137,8 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
             self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
             self.assertIn((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
             self.setUp()
-            orig_app, orig_chk = tr.owner_terms.apply, tr._t6a_problem
+            orig_app = tr.owner_terms.apply
+            orig_chk = tr._t6a_problem
             tr.owner_terms.apply, tr._t6a_problem = (lambda e, c, rules=None: c), (lambda *a: None)
             try:
                 self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))

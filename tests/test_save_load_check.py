@@ -143,7 +143,8 @@ class SaveLoadOffline(unittest.TestCase):
   logs = [(self.ctx.ini / "SKSE" / "crash-old.log", -90, b"previous launch"), (self.ctx.ini / "SKSE" / "crash-first.log", -40, b"first log"), (self.ctx.mo2 / "overwrite" / "SKSE" / "crash-newest.log", -20, b"newest launch crash")]
   for path, delta, data in logs: os.utime(_wf(path, data), (self.clock.base + delta,) * 2)
   res = self.run_check(health_check=self.load_crashes)
-  ev, directory = res["crash_evidence"], self.run_dir / "save-check-crash"
+  ev = res["crash_evidence"]
+  directory = self.run_dir / "save-check-crash"
   self.assertEqual(("FAIL", "GAME_HEALTH_FAILED_DURING_LOAD", "VERIFIED", str(directory), "VERIFIED", {self.ess.name, self.ess.with_suffix(".skse").name, logs[-1][0].name}), (res["status"], res["reason"], ev["status"], ev["directory"], res["cleanup"]["status"], {p.name for p in directory.iterdir()}))
   expected = {str(self.ess): b"save contents" * 4000, str(self.ess.with_suffix(".skse")): b"cosave", str(logs[-1][0]): logs[-1][2]}
   for r in ev["files"]:
@@ -322,7 +323,8 @@ class SaveLoadOffline(unittest.TestCase):
   self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED", 3), (r3["status"], r3["reason"], self.sender.keys.count("Grave")))
   p3.assert_called_once_with()
   self.setUp()
-  orig_guard, focus_lost = self.sender.guard, False
+  orig_guard = self.sender.guard
+  focus_lost = False
   self.sender.guard = lambda: (_ for _ in ()).throw(wq.ForegroundLost("End of native read")) if focus_lost else orig_guard()
   def read_then_lose():
    nonlocal focus_lost
@@ -337,7 +339,8 @@ class SaveLoadOffline(unittest.TestCase):
     self.setUp()
     self._patch_capture(lambda step, o, t=label, fn=frame_fn: fn() if step == t else o(step))
     res = self.run_check(run_dir=self.run_dir.with_name(f"20261116-12000{idx}"))
-    ld, target = res["commands"]["load"]["console_close_proof"], "after_load" if label == "save-check-after-load" else "post_20s"
+    ld = res["commands"]["load"]["console_close_proof"]
+    target = "after_load" if label == "save-check-after-load" else "post_20s"
     self.assertEqual(("FAIL", "CONSOLE_LEFT_OPEN", False, "current_frame_panel_region", False), (res["status"], res["reason"], ld[target]["closed"], ld[target]["method"], self.ess.exists()))
  _cmd = lambda self, cmd: wq.send_guarded_console_command(self.sender, cmd, capture=self.capture, epoch=self.clock.epoch, clock=self.clock.monotonic, sleep=self.clock.sleep, closed_world_reference=self.closed_world_reference())
  def test_console_open_frame_focus_loss_whitelist_and_interkey(self):
@@ -385,7 +388,9 @@ class SaveLoadOffline(unittest.TestCase):
   res = self.run_check()
   self.assertEqual(("PASS", ["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME], 1), (res["status"], self.sender.commands, res["commands"]["load"]["enter_retries"]), res)
  def test_lost_load_enter_retry_frame_reaches_visual_reload(self):
-  ae, dropped, shots = {"path": "fake/after-enter.png", "image": {"mean_luma": 0.001, "spread_luma": 0.08, "grid_size": [16, 9], "grid": [0.0] * 144}}, [], []
+  ae = {"path": "fake/after-enter.png", "image": {"mean_luma": 0.001, "spread_luma": 0.08, "grid_size": [16, 9], "grid": [0.0] * 144}}
+  dropped = []
+  shots = []
   def key(name, hold_ms=80):
    if name == "Enter" and not dropped and "".join(self.sender.buffer).startswith("load"): return dropped.append(self.sender.keys.append(name) or setattr(self.sender, "sent", self.sender.sent + 1))
    return FakeConsole.key(self.sender, name, hold_ms)
@@ -519,7 +524,8 @@ class SaveHistoryOffline(unittest.TestCase):
   self.assertEqual((b"new bytes", b"untouched"), (self.original.read_bytes(), other.read_bytes()))
   self.setUp()
   self.original.write_bytes(b"QA run history")
-  rewrite, writes = wq._rewrite_qa_history, []
+  rewrite = wq._rewrite_qa_history
+  writes = []
   def fail_first(stream, data):
    writes.append(data)
    if len(writes) == 1:
@@ -537,7 +543,8 @@ class WorldReportCopyOffline(unittest.TestCase):  # Run-scoped report snapshots 
   self.ctx = SimpleNamespace(profile_dir=self.profile)
  _result = lambda self, stamp, reason: {"status": "UNVERIFIED", "reason": reason, "evidence": {"source": "offline_fixture"}, "evidence_dir": str(self.profile / "modops-worldqa" / stamp)}
  def test_every_run_and_abort_preserve_report(self):
-  a, b = self._result("20261116-060942", "FIRST_RUN_REASON"), self._result("20261116-061942", "SECOND_RUN_REASON")
+  a = self._result("20261116-060942", "FIRST_RUN_REASON")
+  b = self._result("20261116-061942", "SECOND_RUN_REASON")
   with mock.patch.object(wq, "prune_runs", return_value=[]), mock.patch.object(modops, "game_save_backup"), mock.patch.object(wq, "live_world_probe", side_effect=[a, b]):
    wq.world_qa(self.ctx)
    first = self.profile / "modops-worldqa" / "20261116-060942" / "modops-world.json"

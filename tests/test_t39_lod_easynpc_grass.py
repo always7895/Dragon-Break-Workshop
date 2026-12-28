@@ -12,7 +12,8 @@ _sub = lambda tag, payload: tag + struct.pack("<H", len(payload)) + payload
 def _plugin(path, localized, full_payloads, compress=False):
     records = b""
     for index, payload in enumerate(full_payloads):
-        body, flags = _sub(b"EDID", b"N%d\0" % index) + _sub(b"FULL", payload), 0
+        body = _sub(b"EDID", b"N%d\0" % index) + _sub(b"FULL", payload)
+        flags = 0
         if compress:
             body, flags = struct.pack("<I", len(body)) + zlib.compress(body), 0x40000
         records += b"NPC_" + struct.pack("<IIIIHH", len(body), flags, 0x800 + index, 0, 0, 0) + body
@@ -33,7 +34,8 @@ class T39Tests(unittest.TestCase):
         prefs = overrides["SkyrimPrefs.ini"]
         self.assertEqual((False, 1), (any(k[0] == "Grass" for ini in overrides.values() for k in ini), (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8").count("ini_overrides().items()")))
         with tempfile.TemporaryDirectory() as tmp:
-            p, orig = Path(tmp) / "SkyrimPrefs.ini", b"[Grass]\r\nbAllowCreateGrass=1\r\n"
+            p = Path(tmp) / "SkyrimPrefs.ini"
+            orig = b"[Grass]\r\nbAllowCreateGrass=1\r\n"
             p.write_bytes(orig)
             with wq.ProfileIni(p, {**prefs, ("Grass", "bAllowCreateGrass"): "0"}):
                 self.assertIn("bAllowCreateGrass = 0", p.read_text(encoding="utf-8"))
@@ -70,11 +72,12 @@ class T39Tests(unittest.TestCase):
             tree = [{"depth": 0, "name": "TexGen"}, {"depth": 1, "id": "MainInstruction", "name": "Installation path not allowed."}]
             hooks = case.hooks_for_success()
             hooks.uia = type("Uia", (), {"run": lambda s, sp: {"ok": False, "steps": [{"op": "click", "ok": False, "error": "x"}], "tree": tree}})()
-            self.assertEqual("FAILED", case.run_lod(hooks)["status"])
-            self.assertEqual(tree, json.loads((case.profile / "modops-lod-auto.json").read_text(encoding="utf-8"))["ui_tree"])
+            self.assertEqual(('FAILED', tree),
+                (case.run_lod(hooks)['status'], json.loads((case.profile / 'modops-lod-auto.json').read_text(encoding='utf-8'))['ui_tree']))
         finally:
             case.doCleanups()
-        clock, driver = _t35.FakeClock(), _t35.FakeUia()
+        clock = _t35.FakeClock()
+        driver = _t35.FakeUia()
         hooks = _t35.make_hooks(clock, logs={"log": "Done"}, uia_driver=driver, proc=_t35.FakeProc(pid=777, clock=clock))
         with tempfile.TemporaryDirectory() as tmp:
             gr.run_gui_tool(hooks, {"label": "t", "exe": "t.exe", "process": "T", "log_path": "log", "success_regex": "Done", "failure_regex": None}, evidence_path=Path(tmp) / "e.json")

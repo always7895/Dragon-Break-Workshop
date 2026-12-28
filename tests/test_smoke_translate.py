@@ -5,7 +5,9 @@ from fixture import ROOT, FakeMO2, modops
 import modops_finalscan as fs, modops_translate as tr
 from modops_conflicts import iter_subrecords
 from _helpers import U32, bsa_file, group, plugin_bytes, record, strings_file, sub, z
-EN, CHT_TEXT, CHS_TEXT = "Iron Sword", "鐵劍", "铁剑"
+EN = "Iron Sword"
+CHT_TEXT = "鐵劍"
+CHS_TEXT = "铁剑"
 _tes4_len = lambda data: data[:24 + struct.unpack_from("<I", data, 4)[0]]
 def npc_nontext_payloads(path):
     return tr._open_plugin(path, lambda mm, sz: {
@@ -31,7 +33,8 @@ class GlossaryPolicySmoke(unittest.TestCase):
     def test_s1_v1_v2_support_and_core_fallbacks(self):
         off = {"Black": "黑色", "Imperial": "帝國人", "Optional": "其它可選材料", "Khajiit": "虎人", "Tamriel": "泰姆瑞爾大陸", "Skyrim": "天際省", "Magicka": "法力", "Kynesgrove": "凱娜之林"}
         rev = {"Reviewed Hand": "人工定稿", "Reviewed Override": "審核定稿"}
-        idx, corpus = tr.glossary_index({**off, **rev}), dict(off)
+        idx = tr.glossary_index({**off, **rev})
+        corpus = dict(off)
         for i, s in enumerate("abcde"):
             corpus.update({f"The Black banner {s} is visible.": "黑色旗幟可見。" if i == 0 else "旗幟已出現。", f"Imperial guards near the city {s}.": "城外有警衛。",
                            f"Optional chapter {s} is available.": "可自行選擇章節。", f"Khajiit traders visit market {s}.": "虎人商人來訪。",
@@ -88,7 +91,8 @@ class GlossaryPolicySmoke(unittest.TestCase):
         self.assertTrue("khajiit" in val and init["basis"]["khajiit"] == "official-full" and "khajiit" not in inv)
         self.assertEqual((5, 17, 1), (chg2["agree"]["khajiit"], chg2["total"]["khajiit"], len(tr._GLOSSARY_SUPPORT_CACHE)))
         ents = {"Black Marsh": "黑沼死池術", "NPC": "大家", "Auri": "悠璃", "Scotti": "斯科蒂", "Shield": "盾牌", "Zyra": "紫拉", "Khajiit": "虎人", "Red Mountain": "紅山"}
-        l1_idx, l1_c = tr.glossary_index(ents), dict(ents)
+        l1_idx = tr.glossary_index(ents)
+        l1_c = dict(ents)
         for i in range(9):
             l1_c[f"Auri says message {i}."] = "悠璃說了這句話。" if i < 6 else "她說了這句話。"
             l1_c[f"The Shield recipe {i} is found."] = "盾牌配方在這裡。" if i < 5 else "配方在這裡。"
@@ -175,7 +179,8 @@ class ClassifyBatchAndIdSmoke(unittest.TestCase):
             p = Path(tmp) / "d.json"
             p.write_text(json.dumps({"notes": "keep", "entries": {}}), encoding="utf-8")
             tr.save_dictionary(p, {"b": "乙", "a": "甲"})
-            raw, data = p.read_bytes(), json.loads(p.read_bytes())
+            raw = p.read_bytes()
+            data = json.loads(p.read_bytes())
             self.assertTrue(b"\r" not in raw and "甲".encode() in raw and (list(data["entries"]), data["notes"]) == (["a", "b"], "keep"))
 class _ProfileBase(FakeMO2):
     def mod(self, name, files):
@@ -189,12 +194,15 @@ class _ProfileBase(FakeMO2):
         (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
 class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
     def test_bsa_names_padding_and_encodings(self):
-        raw, arc = bsa_file({"interface/translations/abc_english.txt": b"legacy text"}), self.base / "legacy-names.bsa"
+        raw = bsa_file({"interface/translations/abc_english.txt": b"legacy text"})
+        arc = self.base / "legacy-names.bsa"
         self.assertIn(b"abc_english.txt", raw)
         arc.write_bytes(raw.replace(b"abc_english.txt", b"\xf3bc_english.txt"))
         self.assertEqual(b"legacy text", tr._bsa_resources(arc)["interface/translations/óbc_english.txt"].read_bytes())
-        rel, payload = "interface/translations/sample_english.txt", b"resource text"
-        raw2, off_at = bytearray(bsa_file({rel: payload})), 36 + 24 + 1 + len(b"interface/translations\0") + 12
+        rel = "interface/translations/sample_english.txt"
+        payload = b"resource text"
+        raw2 = bytearray(bsa_file({rel: payload}))
+        off_at = 36 + 24 + 1 + len(b"interface/translations\0") + 12
         end = raw2.index(b"sample_english.txt\0") + len(b"sample_english.txt\0")
         raw2[end:end] = b"\0\0\0"
         struct.pack_into("<I", raw2, off_at, struct.unpack_from("<I", raw2, off_at)[0] + 3)
@@ -207,11 +215,13 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         damaged[end - 1:end + 3] = b"xyzq"
         arc2.write_bytes(damaged)
         with self.assertRaises(ValueError): tr._bsa_resources(arc2)
-        arc3, p3 = self.base / "strange-names.bsa", bsa_file({"strings/alpha_english.strings": strings_file([(7, "Iron Sword")])})
+        arc3 = self.base / "strange-names.bsa"
+        p3 = bsa_file({"strings/alpha_english.strings": strings_file([(7, "Iron Sword")])})
         for repl, dec in ((b"\x90lpha_english.strings", "\x90lpha_english.strings"), (b"\xd6\xd0pha_english.strings", "öðpha_english.strings")):
             arc3.write_bytes(p3.replace(b"alpha_english.strings", repl))
             self.assertEqual(["strings/" + dec], list(tr._bsa_resources(arc3)))
-        u_name, u_bsa = "strings/中文_english.strings", bsa_file({"strings/中文_english.strings": strings_file([(9, "Iron Sword")])})
+        u_name = "strings/中文_english.strings"
+        u_bsa = bsa_file({"strings/中文_english.strings": strings_file([(9, "Iron Sword")])})
         arc3.write_bytes(u_bsa)
         self.assertIn(u_name, tr._bsa_resources(arc3))
         self.mod("Translations", {"中文.esp": plugin_bytes([]), "中文.bsa": u_bsa})
@@ -226,7 +236,8 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         (self.mo2 / "mods/Reader/Reader.ini").write_bytes(b"; \x81\x8d\x8f\x90\x9d\n[Archive]\nsResourceArchiveList=Reader - Assets.bsa\n")
         found, settings = tr.runtime_resources(self.ctx, ["Reader"], ["Reader.esp"])
         self.assertTrue("strings/reader_english.strings" not in found and [r["reason"] for r in settings["ini_ignored"]] == ["UnicodeDecodeError"])
-        main, custom = self.ctx.profile_dir / "Skyrim.ini", self.ctx.profile_dir / "SkyrimCustom.ini"
+        main = self.ctx.profile_dir / "Skyrim.ini"
+        custom = self.ctx.profile_dir / "SkyrimCustom.ini"
         main.write_text("junk\n[General]\nsLanguage=CHINESE\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"): tr._runtime_settings(self.ctx)
         main.write_text("junk\n[General]\nsLanguage=ENGLISH\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", encoding="utf-8")
@@ -259,7 +270,8 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         tmpl.write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n", encoding="utf-8")
         res = tr._runtime_settings(self.ctx)
         self.assertTrue(res["configured_archives"] == ["TemplateOnly.bsa"] and str(tmpl) in res["ini_inputs"])
-        alt, old_ini = self.base / "ini-source", self.ctx.ini
+        alt = self.base / "ini-source"
+        old_ini = self.ctx.ini
         alt.mkdir()
         (alt / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=Alternate.bsa\n", encoding="utf-8")
         self.ctx.ini = alt
@@ -282,7 +294,8 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual((text.replace("Iron Sword", CHT_TEXT).replace(CHS_TEXT, CHT_TEXT).encode("utf-16-le"), {"$a": CHT_TEXT, "$c": CHT_TEXT}, (raw, {})),
                          (res, chg, tr.fill_translation_txt(raw, {})))
         with self.assertRaises(ValueError): tr.fill_translation_txt(raw, {EN: "鐵劍\n$NEW\t鍵"})
-        key, qraw = "$qlie_SortRule_Enchanted", b"\xff\xfe" + "$qlie_SortRule_Gold\tGold\r\n".encode("utf-16-le")
+        key = "$qlie_SortRule_Enchanted"
+        qraw = b"\xff\xfe" + "$qlie_SortRule_Gold\tGold\r\n".encode("utf-16-le")
         full = tr.add_missing_translation_keys(qraw, "QuickLootIE_english.txt")
         self.assertTrue(key + "\tEnchanted Items\r\n" in full[2:].decode("utf-16-le") and full == tr.add_missing_translation_keys(full, "quicklootie_ENGLISH.txt")
                         and qraw == tr.add_missing_translation_keys(qraw, "Other_english.txt") and "Gold\r\n" + key in tr.add_missing_translation_keys(qraw[:-4], "QuickLootIE_english.txt")[2:].decode("utf-16-le"))
@@ -311,7 +324,8 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         self.mod("L", {"Strings/L_english.DLSTRINGS": strings_file([], "dlstrings")})
         self.assertEqual(3, tr.scan_profile(self.ctx).report["overall"]["unresolved"])
         (self.mo2 / "mods/L/Strings/L_english.DLSTRINGS").unlink()
-        loc, brel = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", U32(1))]))], localized=True), "strings/B_english.strings"
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", U32(1))]))], localized=True)
+        brel = "strings/B_english.strings"
         self.mod("High", {"A.esp": plugin_bytes([]), "A.bsa": bsa_file({brel: strings_file([(1, "First")])}),
                           "Inactive.bsa": bsa_file({brel: strings_file([(1, "Inactive")])}), "B - Unloaded.bsa": bsa_file({brel: strings_file([(1, "Must not load")])})})
         self.mod("Low", {"B.esp": loc, "B.bsa": bsa_file({brel: strings_file([(1, "Second")])}, version=104, compressed=True)})
@@ -335,17 +349,20 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual("First", tr.scan_profile(self.ctx).gaps[0]["text"])
         (self.mo2 / "mods/High/A.bsa").unlink()
         self.assertEqual("Inactive", tr.scan_profile(self.ctx).gaps[0]["text"])
-        lrel, hpath = "strings/L_english.strings", self.base / "hand.json"
+        lrel = "strings/L_english.strings"
+        hpath = self.base / "hand.json"
         self.mod("L", {"L.esm": loc, "L.bsa": bsa_file({lrel: strings_file([(1, EN)])}),
                        "Interface/Translations/UI_english.txt": "\ufeff$Name\t铁剑\r\n$Keep\t已完成\r\n".encode("utf-16-le"),
                        "Interface/Translations/UI_chinese.txt": "\ufeff$Name\t不是目前文字\r\n".encode("utf-16-le")})
         self.profile(["L"], ["L.esm"])
         hpath.write_text(json.dumps({"entries": {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT}}), encoding="utf-8")
         snap = lambda: {str(p): p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()}
-        before, pipe = snap(), tr.cht_pipeline(self.ctx, self.base / "pipeline", hpath)
+        before = snap()
+        pipe = tr.cht_pipeline(self.ctx, self.base / "pipeline", hpath)
         self.assertEqual(([], {"plugin_text": 0, "translation_txt": 1, "localized_strings": 1}, 33.33, 100.0, 0, before),
                          (pipe["fill"]["files"], pipe["fill"]["surface_strings"], pipe["coverage"]["before"]["percent_cht"], pipe["coverage"]["after"]["percent_cht"], pipe["todo"]["strings"], snap()))
-        again, old_in = tr.cht_pipeline(self.ctx, self.base / "again", hpath), tr.cht_pipeline_inputs(self.ctx, hpath)
+        again = tr.cht_pipeline(self.ctx, self.base / "again", hpath)
+        old_in = tr.cht_pipeline_inputs(self.ctx, hpath)
         self.assertEqual((pipe["fingerprint"], [Path(r["path"]).read_bytes() for r in pipe["fill"]["resource_files"]]),
                          (again["fingerprint"], [Path(r["path"]).read_bytes() for r in again["fill"]["resource_files"]]))
         self.mod("L", {"L.bsa": bsa_file({lrel: strings_file([(1, "Other Sword")])})})
@@ -363,7 +380,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.mod("A", {"A.esp": plugin_bytes([group("WEAP", weap), group("ARMO", record("ARMO", 0x801, [sub("FULL", z(CHS_TEXT))])), group("STAT", b"\xff" * 40), dial])})
         self.profile(["A"], ["A.esp"])
         rep, mods = self.report()
-        tot, samples = mods["A"]["totals"], {(s["record"], s["subrecord"]): s for s in mods["A"]["samples"]}
+        tot = mods["A"]["totals"]
+        samples = {(s["record"], s["subrecord"]): s for s in mods["A"]["samples"]}
         self.assertEqual((2, 1, 3, 0, 4, 33.33, {("WEAP", "FULL"), ("ARMO", "FULL"), ("DIAL", "FULL"), ("INFO", "NAM1")}, "a.esp:000800", "A.esp"),
                          (tot["CHT"], tot["CHS"], tot["EN"], tot["OTHER"], mods["A"]["untranslated"], rep["overall"]["percent_cht"], set(samples), samples[("WEAP", "FULL")]["formid"], samples[("WEAP", "FULL")]["plugin"]))
         self.mod("A", {"A.esp": plugin_bytes([group("NPC_", record("NPC_", 0x800, [sub("FULL", z("Bandit")), sub("SHRT", z("盜賊"))], compress=True))])})
@@ -398,7 +416,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.profile(["Zh", "Base"], [])
         rep, mods = self.report()
         files = {t["file"]: t for t in rep["translation_files"]}
-        pair, solo = files["interface/translations/mod_english.txt"], files["interface/translations/solo_english.txt"]
+        pair = files["interface/translations/mod_english.txt"]
+        solo = files["interface/translations/solo_english.txt"]
         self.assertEqual(("Zh", "Zh", 3, 1, ["$c"], False, (0, 3), ("Base", None, 1), None, (1, 1)),
                          (pair["english_provider"], pair["chinese_provider"], pair["keys"], pair["missing_in_chinese"], pair["missing_samples"], pair["same_keys_in_chinese"],
                           (mods["Zh"]["surfaces"]["translation_txt"]["CHT"], mods["Zh"]["surfaces"]["translation_txt"]["EN"]),
@@ -410,7 +429,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.profile(["Done", "Few", "Many"], ["Few.esp", "Many.esp", "Done.esp"])
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}
         jp, mp = tr.write_report(tr.build_report(self.ctx), self.base / "report")
-        saved, md = json.loads(jp.read_text(encoding="utf-8")), mp.read_text(encoding="utf-8")
+        saved = json.loads(jp.read_text(encoding="utf-8"))
+        md = mp.read_text(encoding="utf-8")
         self.assertEqual((["Many", "Few", "Done"], [2, 1, 0], 25.0, before, False),
                          ([m["mod"] for m in saved["mods"]], [m["untranslated"] for m in saved["mods"]], saved["overall"]["percent_cht"],
                           {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}, (self.ctx.profile_dir / "modops-translate.json").exists()))
@@ -431,13 +451,15 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.mod(i_mod, {"Interface/ImGuiIcons/Fonts/" + font: b"synthetic-font", "Interface/ImGuiIcons/Fonts/OFL.txt": b"SIL OPEN FONT LICENSE"})
         dialogue = "\ufeff[Settings]\r\nbLoadFontsOnce = false\r\n[ButtonFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 40\r\n[TitleFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 42\r\n[LocalHistoryFont]\r\nsFont = Jost-Regular.ttf\r\nfSpacing = -0.5\r\n[GlobalHistoryFont]\r\nsFont = Jost-Regular.ttf\r\niSize = 34\r\n"
         subtitles = "[FuturaFont]\r\nsFont = \r\niSize = 28\r\n[PrimaryFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 31\r\n[SecondaryFont]\r\nsFont = NotoSansJP-Medium.ttf\r\niSize = 25\r\n[DragonFont]\r\nsFont = Dragon-Script.ttf\r\niSize = 15\r\n"
-        a, b = "Interface/DialogueHistory/fonts.ini", "Interface/FloatingSubtitles/fonts.ini"
+        a = "Interface/DialogueHistory/fonts.ini"
+        b = "Interface/FloatingSubtitles/fonts.ini"
         self.mod(d_mod, {a: dialogue.encode("utf-8")})
         self.mod(s_mod, {b: subtitles.encode("utf-8")})
         self.profile([s_mod, d_mod, i_mod], [])
         scan = tr.scan_profile(self.ctx)
         built = tr.build_cht_fill(self.ctx, {}, self.base / "fonts-fill/ModOps - CHT Fill.esp", scan=scan)
-        out_a, out_b = (self.base / "fonts-fill" / a).read_bytes(), (self.base / "fonts-fill" / b).read_bytes()
+        out_a = (self.base / "fonts-fill" / a).read_bytes()
+        out_b = (self.base / "fonts-fill" / b).read_bytes()
         self.assertTrue((len(built["resource_files"]), built["surface_strings"]["font_ini"]) == (2, 5) and out_a.startswith(b"\xef\xbb\xbf") and not out_b.startswith(b"\xef\xbb\xbf"))
         self.assertEqual((dialogue.encode("utf-8"), subtitles.encode("utf-8"), dialogue.lstrip("\ufeff").replace("Jost-Medium.ttf", font).replace("Jost-Regular.ttf", font), subtitles.replace("Jost-Medium.ttf", font)),
                          ((self.mo2 / "mods" / d_mod / a).read_bytes(), (self.mo2 / "mods" / s_mod / b).read_bytes(), out_a.decode("utf-8-sig"), out_b.decode("utf-8-sig")))
@@ -477,7 +499,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         data, chg = tr.fill_translation_txt(full, json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
         self.assertEqual((full, "自訂技能", "自訂技能", "上一頁", "下一頁", "RDO：正在初始化對話大修……"), (tr.add_missing_translation_keys(full, "translate_english.txt"), *(chg[k] for k in ("$cskills", "$hint_cskill", "$leftbumper_hint", "$rightbumper_hint", "$rdostartingupmsg"))))
         self.assertTrue("$RDOStartingUpMsg\tRDO：" in data[2:].decode("utf-16-le") and raw == tr.add_missing_translation_keys(raw, "Other_english.txt"))
-        rel, v_mod = "SKSE/Plugins/VariousBookTags_UserConfig.ini", "Various Book Tags"
+        rel = "SKSE/Plugins/VariousBookTags_UserConfig.ini"
+        v_mod = "Various Book Tags"
         self.mod(v_mod, {rel: "[General]\nSkillTags = true ; skill names\nModNameTags = true\nOtherTags = true\n"})
         self.profile([v_mod], [])
         fills = tr._cht_skse_font_fills(tr.scan_profile(self.ctx))
@@ -496,7 +519,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         mcm = rep["mcm_configs"][0]
         self.assertEqual(((6, 2, 2), {"CHT": 2, "EN": 2}), ((mcm["strings"], mcm["cjk"], mcm["keyed"]), {k: v for k, v in mods["M"]["surfaces"]["mcm_config"].items() if k in ("CHT", "EN") and v}))
         g1 = {"modName": "Precision", "displayName": "Precision", "pages": [{"pageDisplayName": "Precision settings", "content": [{"id": "Precision", "type": "toggle", "text": "Enable Precision", "help": "Precision"}]}]}
-        exp_disp, rel1 = ["Precision", "Precision settings", "Enable Precision", "Precision"], "MCM/Config/Precision/config.json"
+        exp_disp = ["Precision", "Precision settings", "Enable Precision", "Precision"]
+        rel1 = "MCM/Config/Precision/config.json"
         orig1 = (json.dumps(g1, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         self.mod("PrecisionMod", {rel1: orig1})
         self.profile(["PrecisionMod"], [])
@@ -519,7 +543,8 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
             self.mod("M", {rel3: raw3})
             self.profile(["M"], [])
             sc3 = tr.scan_profile(self.ctx)
-            idxs, od = [i for i, it in enumerate(sc3.gaps) if it["surface"] == "mcm_config"], self.base / ("mcm-bom" if has_bom else "mcm-plain")
+            idxs = [i for i, it in enumerate(sc3.gaps) if it["surface"] == "mcm_config"]
+            od = self.base / ("mcm-bom" if has_bom else "mcm-plain")
             b3 = tr.build_cht_fill(self.ctx, f3_tr, od / "ModOps - CHT Fill.esp", scan=sc3)
             prod = (od / rel3).read_bytes()
             d3 = json.loads(prod.decode("utf-8-sig"))
@@ -549,7 +574,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         return tr.translation_fit(self.mo2 / "mods/Base/Same.esp", self.mo2 / "mods/Tr/Same.esp")
     def fill(self, dictionary, scan=None): return tr.build_cht_fill(self.ctx, dictionary, self.base / "out" / tr.FILL_NAME, scan=scan)
     def _install_fill(self, fill_res, base_mods, base_plugins):
-        plugins, resources = {}, {}
+        plugins = {}
+        resources = {}
         for item in fill_res["files"]:
             p = Path(item["path"])
             plugins[p.name.casefold()] = p.read_bytes()
@@ -635,7 +661,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual({(0x800, "FULL", 0): "鐵劍".encode(), (0x800, "DESC", 0): b"Not in the dictionary", (0x801, "FULL", 0): "鋼劍".encode(), (0x801, "DESC", 0): "鋼劍".encode()},
                          {(t[1], t[3], t[4]): t[5].rstrip(b"\0") for t in tr.read_plugin_text(path)["texts"]})
         out = path.read_bytes()
-        pos, recs = len(_tes4_len(out)), {}
+        pos = len(_tes4_len(out))
+        recs = {}
         while pos < len(out):
             if out[pos:pos + 4] == b"GRUP":
                 pos += 24
@@ -646,7 +673,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                          (recs[0x01000801][0], [k for k, _ in recs[0x01000801][1]], dict(recs[0x01000801][1])[b"DNAM"], dict(recs[0x01000801][1])[b"EDID"], dict(recs[0x01000800][1])[b"DESC"]))
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Iron Sword"))})
         self.profile(["A"], ["A.esp"])
-        f1, f2 = self.fill({"Iron Sword": "鐵劍"}, tr.scan_profile(self.ctx)), self.fill({"Iron Sword": "鐵劍"}, tr.scan_profile(self.ctx))
+        f1 = self.fill({"Iron Sword": "鐵劍"}, tr.scan_profile(self.ctx))
+        f2 = self.fill({"Iron Sword": "鐵劍"}, tr.scan_profile(self.ctx))
         again = tr.scan_profile(self.ctx, extra=[(tr.FILL_NAME, f1["files"][0]["path"])])
         self.assertEqual((Path(f1["files"][0]["path"]).read_bytes(), {0, 1}, (2, 0, 100.0, 2)),
                          (Path(f2["files"][0]["path"]).read_bytes(), f1["filled"], (again.report["overall"]["CHT"], again.report["overall"]["untranslated"], again.report["overall"]["percent_cht"], again.report["overall"]["overridden"])))
@@ -696,7 +724,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         q_mod, q_plug, qf, qd, qfz, qdz = "Apothecary Plus", "Apothecary.esp", "The azure apothecary vessel shines.", "A traveller writes beside a waterfall.", "蔚藍藥劑容器閃耀。", "旅人在瀑布旁寫作。"
         self.mod(q_mod, {q_plug: self.plugin(self.weap(0x800, FULL=qf, DESC=qd))})
         self.profile([q_mod], [q_plug])
-        queue, loader = self.base / "translation-queue", lambda _g, _p: {"schema": mt.SCHEMA, "entries": {}, "ambiguous": {}, "sources": []}
+        queue = self.base / "translation-queue"
+        loader = lambda _g, _p: {"schema": mt.SCHEMA, "entries": {}, "ambiguous": {}, "sources": []}
         bef = tr.scan_profile(self.ctx)
         self.assertEqual(2, mt.export_translation_queue(self.ctx, queue, scan=bef, official_loader=loader, report=lambda _: None)["strings"])
         self._install_fill(self.fill({qf: qfz}, bef), [q_mod], [q_plug])
@@ -727,7 +756,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.profile([tr.FILL_MOD], [tr.FILL_NAME])
         sc_o = tr.scan_profile(self.ctx)
         self.assertEqual(([], [], 1, {}, []), (sc_o.gaps, sc_o.refill_gaps, sc_o.report["overall"]["unresolved"], tr.harvest_dictionary(sc_o)["entries"], self.fill({ghost: "被遺棄的銀色紀念碑閃耀。"}, sc_o)["files"]))
-        hf, hd = "The gentle amber flower glows.", "A silver leaf falls slowly."
+        hf = "The gentle amber flower glows."
+        hd = "A silver leaf falls slowly."
         htr = {hf: "溫柔琥珀色花朵發光。", hd: "銀色葉片緩緩飄落。"}
         self.mod("Herbs", {"Herbs.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", U32(7))]) + record("WEAP", 0x801, [sub("FULL", U32(8))]))], localized=True), "Strings/Herbs_english.STRINGS": strings_file([(7, hf), (8, hd)])})
         self.profile(["Herbs"], ["Herbs.esp"])
@@ -742,9 +772,14 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                          (([g["text"] for g in hcur.gaps], [g["mod"] for g in hcur.gaps], hf in tr.harvest_dictionary(hcur)["entries"]), (len(href["files"]), href["strings"], newest["source_mod"]),
                           tr.parse_strings(Path(newest["path"]).read_bytes(), "strings"), (haft.gaps, haft.report["overall"]["untranslated"])))
     def test_nested_cells_malformed_records_and_edge_cases(self):
-        wid, pid, eid, rid = 0x800, 0x01000800, 0x801, 0x01000804
-        world, pers = record("WRLD", wid, [sub("FULL", z("World")), sub("WNAM", U32(0x900))], compress=True), record("CELL", pid, [sub("FULL", z("Persistent cell")), sub("DATA", b"\x00\x00")])
-        ext, room = record("CELL", eid, [sub("FULL", z("Exterior cell")), sub("XCLC", struct.pack("<ii", -33, 65))]), record("CELL", rid, [sub("FULL", z("Room")), sub("DATA", b"\x01\x00")], compress=True)
+        wid = 0x800
+        pid = 0x01000800
+        eid = 0x801
+        rid = 0x01000804
+        world = record("WRLD", wid, [sub("FULL", z("World")), sub("WNAM", U32(0x900))], compress=True)
+        pers = record("CELL", pid, [sub("FULL", z("Persistent cell")), sub("DATA", b"\x00\x00")])
+        ext = record("CELL", eid, [sub("FULL", z("Exterior cell")), sub("XCLC", struct.pack("<ii", -33, 65))])
+        room = record("CELL", rid, [sub("FULL", z("Room")), sub("DATA", b"\x01\x00")], compress=True)
         marker = lambda fid, t: record("REFR", fid, [sub("NAME", U32(0x900)), sub("XMRK", b""), sub("FULL", z(t)), sub("DATA", b"\0" * 24)])
         stamped = lambda lbl, c, k=0: (d := group(lbl, c, k))[:16] + b"\x11\x22\x33\x44\x55\x66\x77\x88" + d[24:]
         blocks = stamped(U32(4), stamped(U32(84), room + record("CELL", 0x01000805, [sub("FULL", z("Untouched room"))]), 3), 2)
@@ -761,14 +796,17 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         def inspect(start, end, ancestry=()):
             cur = start
             while cur < end:
-                hdr, ln = data[cur:cur + 24], struct.unpack_from("<I", data, cur + 4)[0]
+                hdr = data[cur:cur + 24]
+                ln = struct.unpack_from("<I", data, cur + 4)[0]
                 if hdr[:4] == b"GRUP":
-                    lim, cp = cur + ln, ancestry + ((struct.unpack_from("<I", hdr, 12)[0], hdr[8:12]),)
+                    lim = cur + ln
+                    cp = ancestry + ((struct.unpack_from("<I", hdr, 12)[0], hdr[8:12]),)
                     self.assertTrue(lim <= end and hdr[16:24] == b"\x11\x22\x33\x44\x55\x66\x77\x88")
                     groups.append(cp)
                     inspect(cur + 24, lim, cp)
                 else:
-                    lim, fid = cur + 24 + ln, struct.unpack_from("<I", hdr, 12)[0]
+                    lim = cur + 24 + ln
+                    fid = struct.unpack_from("<I", hdr, 12)[0]
                     self.assertNotIn(fid, records)
                     records[fid] = (ancestry, data[cur:lim])
                 cur = lim
@@ -787,7 +825,9 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual((source, data, 5, {"World", "Exterior cell", "Untouched room", "Untouched marker"}),
                          ((self.ctx.mo2 / "mods/A/A.esp").read_bytes(), Path(self.fill(d_map)["files"][0]["path"]).read_bytes(), aft.report["overall"]["CHT"], {g["text"] for g in aft.gaps}))
         shutil.rmtree(self.base / "out", ignore_errors=True)
-        c_rec, m_rec, w_rec = record("CELL", 0x801, [sub("FULL", z("Cell"))]), record("REFR", 0x802, [sub("FULL", z("Marker"))]), record("WRLD", 0x800, [sub("FULL", z("World"))])
+        c_rec = record("CELL", 0x801, [sub("FULL", z("Cell"))])
+        m_rec = record("REFR", 0x802, [sub("FULL", z("Marker"))])
+        w_rec = record("WRLD", 0x800, [sub("FULL", z("World"))])
         for bad_src in (group("WRLD", group(U32(0x800), c_rec, 1)), group("WRLD", w_rec + group(U32(0x800), c_rec + group(U32(0x999), group(U32(0x999), m_rec, 9), 6), 1)),
                         group("WRLD", w_rec + group(U32(0x800), c_rec + group(U32(0x801), group(U32(0x999), m_rec, 9), 6), 1))):
             self.mod("A", {"A.esp": plugin_bytes([bad_src])})
@@ -848,7 +888,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self._install_fill(res, mods, plugins)
         with mock.patch.object(tr, "load_dictionary", lambda _p: dict(dictionary)): return res, fs.verify_final_winners(self.ctx, glyphs=None)
     def test_ui_key_overrides_pass_fill_and_final_scan(self):
-        rel, cht = "Interface/Translations/skyui_se_english.txt", {"Back": "返回", "Magnitude": "大小", "Mask": "面具"}
+        rel = "Interface/Translations/skyui_se_english.txt"
+        cht = {"Back": "返回", "Magnitude": "大小", "Mask": "面具"}
         rows = lambda *v: b"\xff\xfe" + "".join(f"{k}\t{x}\r\n" for k, x in zip(("$Back", "$Backpack", "$MAGNITUDE", "$Mask", "$NAME"), v)).encode("utf-16-le")
         fixed = ["返回", "背包", "強度", "面具"]
         for source in (("返回", "返回", "大小", "麵具", "姓名"), ("Back", "Back", "Magnitude", "Mask", "姓名")):
@@ -856,8 +897,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
             self.profile(["UI"], [])
             res, final = self._final_after_fill(cht, ["UI"], [])
             out = {Path(r["path"]).name: list(tr.parse_translation_txt(Path(r["path"])).values()) for r in res["resource_files"]}
-            self.assertEqual({"skyui_se_english.txt": [*fixed, "姓名"], "other_english.txt": ["返回", "返回", "大小", "面具", "姓名"]}, out)
-            self.assertEqual((True, []), (final["ok"], final["gate_problems"]))
+            self.assertEqual(({'skyui_se_english.txt': [*fixed, '姓名'], 'other_english.txt': ['返回', '返回', '大小', '面具', '姓名']}, (True, [])),
+                (out, (final['ok'], final['gate_problems'])))
             fill = self.mo2 / "mods" / tr.FILL_MOD / rel
             fill.write_bytes(rows("返回", "上一步", "強度", "面具", "姓名"))
             with mock.patch.object(tr, "load_dictionary", lambda _p: dict(cht)): bad = fs.verify_final_winners(self.ctx, glyphs=None)
@@ -870,18 +911,21 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.mod("Camel", {"Camel.esp": plugin_bytes([group(rt, record(rt, 0x800 + i, [sub("EDID", z(f"Id{i}")), sub("FULL", z(name))])) for i, (rt, name) in enumerate(recs)])})
         self.profile(["Camel"], ["Camel.esp"])
         scan = tr.scan_profile(self.ctx)
-        self.assertEqual({(rt, "TestChest", "EN") for rt in items}, {(g["record"], g["text"], g["class"]) for g in scan.gaps if g["text"] != "NPC"})
-        self.assertEqual({x for x in ids if x[1] != "NPC"}, {(r["record"], r["text"]) for r in scan.plugin_nonprose["camel.esp"]})
+        self.assertEqual(({(rt, 'TestChest', 'EN') for rt in items}, {x for x in ids if x[1] != 'NPC'}),
+            ({(g['record'], g['text'], g['class']) for g in scan.gaps if g['text'] != 'NPC'},
+            {(r['record'], r['text']) for r in scan.plugin_nonprose['camel.esp']}))
         self.assertGreaterEqual(fs.verify_final_winners(self.ctx, glyphs=None, scan=scan)["counts"]["english_left"], len(items))
         res, final = self._final_after_fill({"TestChest": "測試箱", "NPC": "人物", "DialogueHassan": "哈桑對話"}, ["Camel"], ["Camel.esp"])
-        self.assertEqual({"測試箱", "人物"}, {tr.decode_text(t[5]) for f in res["files"] for t in tr.read_plugin_text(Path(f["path"]))["texts"]})
-        self.assertEqual((0, True, []), (final["counts"]["english_left"], final["ok"], final["gate_problems"]))
+        self.assertEqual(({'測試箱', '人物'}, (0, True, [])),
+            ({tr.decode_text(t[5]) for f in res['files'] for t in tr.read_plugin_text(Path(f['path']))['texts']},
+            (final['counts']['english_left'], final['ok'], final['gate_problems'])))
         loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", U32(1))])), group("FURN", record("FURN", 0x801, [sub("FULL", U32(2))]))], localized=True)
         self.mod("LocCamel", {"LocCamel.esp": loc, "Strings/LocCamel_english.STRINGS": strings_file([(1, "FXdustDropWEP"), (2, "WriteOnTable")])})
         self.profile(["LocCamel"], ["LocCamel.esp"])
         lscan = tr.scan_profile(self.ctx)
-        self.assertEqual([], [g for g in lscan.gaps if g["text"] in ("FXdustDropWEP", "WriteOnTable")])
-        self.assertEqual(0, fs.verify_final_winners(self.ctx, glyphs=None, scan=lscan)["counts"]["english_left"])
+        self.assertEqual(([], 0),
+            ([g for g in lscan.gaps if g['text'] in ('FXdustDropWEP', 'WriteOnTable')],
+            fs.verify_final_winners(self.ctx, glyphs=None, scan=lscan)['counts']['english_left']))
     def test_todo_and_cht_pipeline_flows(self):
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Repeated"), self.weap(0x802, FULL="Repeated"), self.weap(0x803, FULL="Poison"))})
         self.mod("B", {"B.esp": self.plugin(self.weap(0x900, FULL="Elsewhere"))})
@@ -930,7 +974,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.mod("NPC Data", {npc_plug: npc_src, "Strings/NPC Appearances Local_english.STRINGS": strings_file([(s, sh) for _, _, _, s, sh in targets]),
                               "Strings/NPC Appearances Local_english.DLSTRINGS": strings_file([(s, f"Wrong {s}") for _, _, _, s, _ in targets], "dlstrings")})
         self.profile(["NPC Data"], [npc_plug])
-        npc_hand, src_path = self.base / "npc-hand.json", self.mo2 / "mods/NPC Data" / npc_plug
+        npc_hand = self.base / "npc-hand.json"
+        src_path = self.mo2 / "mods/NPC Data" / npc_plug
         npc_hand.write_text(json.dumps({"entries": {s: t for _, s, t, _, _ in targets}}), encoding="utf-8")
         def check_npc(sc, path):
             parsed = tr.read_plugin_text(path)
@@ -956,7 +1001,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         rm = tr.cht_pipeline(self.ctx, self.base / "npc-miss", npc_hand)
         self.assertEqual((1, 1, 1, [], {"SHRT ID 77: localized resource unavailable": 1}, bad_npc),
                          (rm["coverage"]["before"]["CHS"], rm["coverage"]["after"]["CHS"], rm["todo"]["strings"], rm["fill"]["files"], rm["fill"]["skipped"]["by_reason"], src_path.read_bytes()))
-        w_src, wh = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("铁剑"))]))], localized=True), self.base / "wh.json"
+        w_src = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("铁剑"))]))], localized=True)
+        wh = self.base / "wh.json"
         self.mod("Weapons", {"Localized Weapon.esp": w_src})
         self.profile(["Weapons"], ["Localized Weapon.esp"])
         wh.write_text(json.dumps({"entries": {"铁剑": "鐵劍"}}), encoding="utf-8")
@@ -968,7 +1014,8 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.profile([tr.FILL_MOD, "Base"], ["A.esp", tr.FILL_NAME])
         sc_cp = tr.scan_profile(self.ctx)
         self.assertEqual((1, ["干部门"], ["干部门"]), (sc_cp.report["overall"]["CHS"], [g["text"] for g in sc_cp.gaps], [g["text"] for g in sc_cp.refill_gaps]))
-        stxt, ttxt = "Moldy Troll Fat", "發霉的巨魔脂肪"
+        stxt = "Moldy Troll Fat"
+        ttxt = "發霉的巨魔脂肪"
         self.assertEqual(("CHT", "CHT"), (tr.classify_source(ttxt), tr.classify(ttxt)))
         self.mod("Base", {"Base.esp": self.plugin(self.weap(0x800, FULL=stxt))})
         self.profile(["Base"], ["Base.esp"])

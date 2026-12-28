@@ -4,7 +4,10 @@ from unittest import mock
 import contextlib, hashlib, io, json, re, unittest, zipfile
 from fixture import FakeMO2, ROOT, github_release, modops, put, searches
 import modops_size as size, modops_sort as sort, modops_sources as src
-REAL, OLD, NEW, TEX = ROOT / "config/renewal-slots.json", 1_300_000_000, 4_000_000_000, sort.CATEGORIES[3]
+REAL = ROOT / "config/renewal-slots.json"
+OLD = 1_300_000_000
+NEW = 4_000_000_000
+TEX = sort.CATEGORIES[3]
 NEW_SLOTS = set("""weather-overhaul water-overhaul mountain-textures landscape-textures snow-shader grass-overhaul female-skin male-skin perk-overhaul magic-overhaul combat-ai creature-bears creature-wolves city-overhaul town-overhaul music-soundtrack""".split())
 class Renewal(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -55,14 +58,17 @@ class Renewal(FakeMO2, unittest.TestCase):
         row = lambda spec: (spec["plan"]["stale-9001"]["decision"], [p["id"] for p in spec["peers"].get("stale-9001", ())])
         self.assertEqual(("UPGRADE_REPLACE", ["nx-9003"]), row(self.discover()))  # control: only the gates below stop the others
         blind = self.discover(contents_fn=lambda _m, _f: None)
-        peer, own = blind["peers"]["stale-9001"][0], {"id": "o", "quality_tier": 1, "pin_verified": True}
+        peer = blind["peers"]["stale-9001"][0]
+        own = {"id": "o", "quality_tier": 1, "pin_verified": True}
         self.assertEqual((False, True, ("KEEP_CURRENT", ["nx-9003"])), (peer["contents_known"], peer["pin_verified"], row(blind)))
         self.assertEqual("BLOCKED_UNVERIFIED_SOURCE", size.plan_slot_renewals({"s": {"current": "o", "candidates": [own, peer]}})["s"]["decision"])  # the planner refuses it too
         self.nodes = lambda q, found=[self.offer(9002, "Bears and Rocks 4K"), self.offer(9004, "Dragon Armor 4K")]: found
         self.assertEqual(("KEEP_CURRENT", []), row(self.discover()))  # installed Rocks is no peer; an unrelated mod costs no lookup
     def test_p03_nexus_md5_promotes_and_a_tampered_or_unknown_archive_rolls_back(self):
         self.bears()
-        spec, good, state = self.discover(), self.arc.read_bytes(), lambda: ((self.prof / "modlist.txt").read_bytes(), self.ctx.catalogue.read_bytes(), sorted(p.name for p in self.mods.iterdir()))
+        spec = self.discover()
+        good = self.arc.read_bytes()
+        state = lambda: ((self.prof / "modlist.txt").read_bytes(), self.ctx.catalogue.read_bytes(), sorted(p.name for p in self.mods.iterdir()))
         self.hashes, before = {}, state()  # Nexus no longer knows the file: the local .meta alone pins nothing
         self.arc.write_bytes(good + b"evil")
         for sp in (spec, self.discover()):
@@ -92,8 +98,9 @@ class Renewal(FakeMO2, unittest.TestCase):
     def test_p05_upload_dates_persist_only_with_apply(self):
         self.install(("Better Bears", 9001, None))
         self.files[9001], raw = [{"fileId": 90010, "name": "Bears", "version": "1.0", "category": "MAIN", "date": OLD}], self.ctx.catalogue.read_bytes()
-        self.assertEqual((0, raw), (self.update(apply=False)[0], self.ctx.catalogue.read_bytes()))
-        self.assertEqual((0, OLD), (self.update(apply=True)[0], self.catalogue()["Better Bears"]["file_date_epoch"]))
+        self.assertEqual(((0, raw), (0, OLD)),
+            ((self.update(apply=False)[0], self.ctx.catalogue.read_bytes()),
+            (self.update(apply=True)[0], self.catalogue()['Better Bears']['file_date_epoch'])))
     def test_p06_update_expands_a_tier_vacancy_only_on_request(self):
         self.install(("Rocks", 9002, NEW))
         with mock.patch.object(size, "profile_size", return_value=2000), mock.patch.object(src, "curate_tier_batch") as curate:
@@ -118,7 +125,9 @@ class Renewal(FakeMO2, unittest.TestCase):
             self.assertEqual((False, False), ("vanilla-hair-replacer" in spec["slots"], "UPGRADE_REPLACE" in {r["decision"] for r in spec["plan"].values()}))
         (self.prof / "modlist.txt").unlink()  # no modlist: every enabled catalogue row counts as installed
         self.catalog(rows := modops.load_json(ROOT / "config/modlist-catalog.json")["entries"])
-        ids, spec, names = [s["slot_id"] for s in src._slots_cfg(REAL)["slots"]], self.discover(discover=False, slots_path=REAL), {e["name"] for e in rows}
+        ids = [s["slot_id"] for s in src._slots_cfg(REAL)["slots"]]
+        spec = self.discover(discover=False, slots_path=REAL)
+        names = {e["name"] for e in rows}
         self.assertEqual((set(), len(set(ids))), (NEW_SLOTS - set(ids), len(ids)))
         claims = [c["name"] for s in spec["slots"].values() for c in s["candidates"] if c["name"] in names]
         mine = {c["name"] for s in NEW_SLOTS & set(spec["slots"]) for c in spec["slots"][s]["candidates"]} & names

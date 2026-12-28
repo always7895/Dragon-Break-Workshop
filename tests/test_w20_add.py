@@ -6,7 +6,8 @@ from fixture import FakeMO2, modops, zip_file
 from test_m5c_scale_renewal_desc import esp
 import modops_add as add
 
-URL, KEYS = "https://www.nexusmods.com/skyrimspecialedition/mods/", {"kind", "verdict", "title", "zh", "replaces", "adds", "clicks", "disk_mb", "vram_mb", "new_game", "minutes", "token"}
+URL = "https://www.nexusmods.com/skyrimspecialedition/mods/"
+KEYS = {"kind", "verdict", "title", "zh", "replaces", "adds", "clicks", "disk_mb", "vram_mb", "new_game", "minutes", "token"}
 NEW, OLD = 1_798_000_000, 1_600_000_000  # after and before the runtime of the list came out
 
 class AddCard(FakeMO2, unittest.TestCase):
@@ -73,7 +74,6 @@ class AddCard(FakeMO2, unittest.TestCase):
                 self.assertEqual((kind, False), (english["kind"], bool(add.CJK.search(json.dumps([english["verdict"], english["zh"]], ensure_ascii=False)))), english)
 
     def archive(self, mid, files):
-        """The page's main file lies in the download folder."""
         path = self.ctx.downloads / f"m{mid}.zip"
         zip_file(path, files)
         self.here[(mid, mid + 1000)] = path
@@ -144,7 +144,8 @@ class AddCard(FakeMO2, unittest.TestCase):
             self.assertEqual((kind, "換掉石頭的材質。"), ((c := self.check()[0])["kind"], c["zh"][0]))
 
     def test_overlap_equals_a_plain_comparison(self):
-        rng, pool = random.Random(20), [f"{a}/{b}/{c}.dds" for a in ("textures", "meshes") for b in ("x", "y", "y/z") for c in range(6)]
+        rng = random.Random(20)
+        pool = [f"{a}/{b}/{c}.dds" for a in ("textures", "meshes") for b in ("x", "y", "y/z") for c in range(6)]
         for name, files in (mods := {f"M{n}": set(rng.sample(pool, rng.randrange(len(pool)))) for n in range(12)}).items(): self.installed(name, 1, [f.replace("textures", "Textures") for f in files])
         for _ in range(20):
             mine = rng.sample(pool, rng.randrange(1, len(pool)))
@@ -166,14 +167,16 @@ class AddCard(FakeMO2, unittest.TestCase):
         archive = zip_file(self.base / "My Rocks 1.0.zip", {"My/textures/rocks/%s.dds" % c: b"x" for c in "abc"} | {"My/Rocks.esp": b"TES4"}) or self.base / "My Rocks 1.0.zip"
         args = lambda *a: ["add", "--json", "--profile", self.ctx.profile, "--catalog", str(self.ctx.catalogue), "--mo2", str(self.mo2), *a]
         def run(*a):
-            out, err = io.StringIO(), io.StringIO()
+            out = io.StringIO()
+            err = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: [] for d in ds}), mock.patch.object(modops, "Context", return_value=self.ctx), mock.patch("modops_models.run", return_value={"answer": None}), mock.patch("modops_systemone.ask", return_value=None):
                 return modops.main(args(*a)), out.getvalue()
         code, text = run("--", str(archive))
         card = json.loads(text)
-        self.assertEqual((0, 1, KEYS, "replaces", ["Twin"], True, 0), (code, text.count("\n"), set(card), card["kind"], card["replaces"], card["new_game"], card["clicks"]))
-        self.assertEqual((2, ""), run("--accept", "0" * 64))
-        state, listed = self.ctx.profile_dir / add.STATE, Path(self.ctx.catalogue)
+        self.assertEqual(((0, 1, KEYS, 'replaces', ['Twin'], True, 0), (2, '')),
+            ((code, text.count('\n'), set(card), card['kind'], card['replaces'], card['new_game'], card['clicks']), run('--accept', '0' * 64)))
+        state = self.ctx.profile_dir / add.STATE
+        listed = Path(self.ctx.catalogue)
         for path, change in ((listed, lambda s: s + "\n"), (state, lambda s: s.replace('"My Rocks"', '"Other Rocks"')), (state, lambda s: s.replace('"clicks": 0', '"clicks": 1'))):  # the list or the answer changed after the check
             path.write_text(change(old := path.read_text(encoding="utf-8")), encoding="utf-8")
             self.assertEqual((True, (2, "")), (path.read_text(encoding="utf-8") != old, run("--accept", card["token"])))
@@ -186,5 +189,6 @@ class AddCard(FakeMO2, unittest.TestCase):
         self.assertEqual([], add.settle(self.ctx, 1, "some other mod broke"))
         self.assertEqual([], add.settle(self.ctx, 0))  # not installed yet: still open
         self.assertIn("My Rocks", add.settle(self.ctx, 1, "plugin Rocks.esp is broken")[0]["zh"])
-        self.assertEqual(before, [{k: v for k, v in e.items() if k in before[0]} for e in modops.load_json(self.ctx.catalogue)["entries"]])
-        self.assertEqual([], add.settle(self.ctx, 1, "Rocks.esp"))
+        self.assertEqual((before, []),
+            ([{k: v for k, v in e.items() if k in before[0]} for e in modops.load_json(self.ctx.catalogue)['entries']],
+            add.settle(self.ctx, 1, 'Rocks.esp')))

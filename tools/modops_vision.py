@@ -35,7 +35,7 @@ def _must_v(ok, code):
 def normalize(answer, choices):
     if isinstance(answer, str): answer = json.loads(answer)
     _must_v(isinstance(answer, dict), "VISION_NOT_OBJECT")
-    _must_v({"choice", "confidence", "reason"} <= set(answer) <= {"choice", "confidence", "reason", "english_text"}, "VISION_JSON_SCHEMA")
+    _must_v({"choice", "confidence", "reason"} <= set(answer) <= _QT4, "VISION_JSON_SCHEMA")
     choice, confidence, reason, english = answer["choice"], answer["confidence"], answer["reason"], answer.get("english_text")
     _must_v(english is None or (isinstance(english, list) and all(isinstance(t, str) for t in english)), "VISION_ENGLISH_TEXT")
     _must_v(isinstance(choice, str) and choice in choices, "VISION_UNKNOWN_CHOICE")
@@ -54,9 +54,10 @@ def parse_systemone(answer, choices):
 def _prompt(question, choices): return models._bounded(f"{INJECTION_GUARD}\nQuestion: {question}\nPermitted choices:\n" + "\n".join(f"- {k}: {v}" for k, v in choices.items()))
 def _image(image_path):
     p = Path(image_path)
-    _must_v(not p.is_symlink() and p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg"), "VISION_IMAGE_NOT_REGULAR")
+    _must_v(not p.is_symlink() and p.is_file() and p.suffix.lower() in _QT3, "VISION_IMAGE_NOT_REGULAR")
     _must_v(100 <= p.stat().st_size <= MAX_IMAGE, "VISION_IMAGE_SIZE")
-    data, kind = p.read_bytes(), ("png" if p.suffix.lower() == ".png" else "jpeg")
+    data = p.read_bytes()
+    kind = "png" if p.suffix.lower() == ".png" else "jpeg"
     _must_v((kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n")) or (kind == "jpeg" and data.startswith(b"\xff\xd8")), f"VISION_{kind.upper()}_HEADER")
     return p, data, "image/" + kind
 def _apply_subs(text, subs):
@@ -65,10 +66,12 @@ def _apply_subs(text, subs):
 def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings=None, profile_dir=None, harness_config=None):
     with tempfile.TemporaryDirectory(prefix="modops-vision-", dir=models._safe_prompt_root(context_disabled=True), ignore_cleanup_errors=True) as directory:
         private = Path(directory)
-        copied, text_file = private / ("frame.png" if mime == "image/png" else "frame.jpg"), private / "question.txt"
+        copied = private / ("frame.png" if mime == "image/png" else "frame.jpg")
+        text_file = private / "question.txt"
         copied.write_bytes(content)
         text_file.write_text(prompt, encoding="utf-8", newline="\n")
-        stdin, config = "", models._settings(settings)
+        stdin = ""
+        config = models._settings(settings)
         if backend == "claude-cli":
             payload = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(content).decode("ascii")}}]}}
             executable = _stable_native_executable("claude", backend=backend, settings=settings)
@@ -92,7 +95,8 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
                     "--config", str(models._omp_overlay(directory, model_name, models._ext(config))), "--model=" + model_name, "--smol=" + model_name, "--slow=" + model_name, "--max-time=" + str(int(timeout)), "@" + str(copied), "@" + str(text_file)]
         elif backend == "codex-cli":
             executable = _stable_native_executable("codex", backend=backend, settings=settings)
-            args, stdin = [executable, *models._CODEX_LOCK, "--image", str(copied), "-"], prompt
+            args = [executable, *models._CODEX_LOCK, "--image", str(copied), "-"]
+            stdin = prompt
         elif (backend.startswith("harness:") or backend == "pi") and isinstance(harness_config := harness_config or (models._PI_HARNESS if backend in models._PI_NAMES else None), dict):
             if not harness_config.get("supports_vision"): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
             exe_name = harness_config["executable"]
@@ -240,12 +244,12 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                 if not response.get("ok"):
                     if starting and response.get("error") == "SYSTEMONE_NOT_READY":  # never retry per screenshot
                         with _TRIPPED_LOCK: _TRIPPED_BACKENDS["autostart"] = "START_FAILED"
-                    if (backend in ("claude-cli", "agy", "omp", "codex-cli") or backend.startswith(("provider:", "harness:"))) and _is_quota_failure(response):
+                    if (backend in _QT2 or backend.startswith(_QT1)) and _is_quota_failure(response):
                         with _TRIPPED_LOCK: _TRIPPED_BACKENDS[_trip_key(backend, model_name)] = "QUOTA_EXHAUSTED"
                     attempt(backend, "UNVERIFIED", reason=str(response.get("error"))[:100], elapsed_s=round(time.monotonic() - t_try, 3))
                     continue
                 raw = response["answer"]
-                normalized = raw if "probabilities" in raw and (backend in ("systemone", "piccolo-vl") or backend.startswith("systemone:")) else normalize(raw, choices)
+                normalized = raw if "probabilities" in raw and (backend in _QT0 or backend.startswith("systemone:")) else normalize(raw, choices)
                 conf, ok_choice = normalized["confidence"], normalized["choice"] == expected
                 candidate = {"backend": backend, "model": model_name, "answer": normalized, "status": "UNVERIFIED" if conf < THRESHOLD else ("PASS" if ok_choice else "FAIL"),
                              "reason": "VISION_LOW_CONFIDENCE" if conf < THRESHOLD else ("VISION_EXPECTED" if ok_choice else "VISION_WRONG_CHOICE")}

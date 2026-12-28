@@ -37,7 +37,8 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         return None, out.getvalue()
     def test_fomod_dot_destination_maps_to_data_root_and_dotdot_still_refused(self):
         self.assertEqual(("", "meshes", "a/../b"), (modops._fomod_path("."), modops._fomod_path("./meshes"), modops._fomod_path("a/../b")))
-        root, target = self.base / "fomod", self.base / "target"
+        root = self.base / "fomod"
+        target = self.base / "target"
         (root / "core" / "meshes").mkdir(parents=True), target.mkdir()
         (root / "core" / "meshes" / "x.nif").write_bytes(b"nif")
         for dest, want in (('.', target), ('./meshes', target / 'meshes')):
@@ -64,8 +65,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_purple_gate_fail_stops_before_the_generators(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": 7})
         self.assertIsInstance(exc, modops.ModopsError)
-        self.assertIn("purple texture gate FAIL (7 winning meshes", str(exc))
-        self.assertNotIn("generate", self.calls)
+        self.assertTrue(('purple texture gate FAIL (7 winning meshes' in str(exc)) and ('generate' not in self.calls))
     def test_purple_gate_pass_continues(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "PASS"})
         self.assertIsInstance(exc, Stop)
@@ -139,11 +139,11 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
                 acquire, install = self.acquire_with(error)
                 exc, out = self.go(self.progressive_rows(), acquire=acquire, extra=(install,))
                 self.assertIsInstance(exc, Stop, out)
-                self.assertIn(("wait", 0), self.calls)
-                self.assertIn(f"[install] {tag} Chooser", out)
-                self.assertIn("[acquire] DEFERRED 4 entry(s) pending download/FOMOD", out)
-                self.assertEqual((4, ["Chooser", "Dependent", "Late", "Unclicked"]), (self.size_doc["deferred"], self.size_doc["deferred_names"]))
-                self.assertEqual({"Chooser": f"{type(error).__name__}: {error}"}, self.size_doc["deferred_reasons"])
+                self.assertTrue(
+                    (('wait', 0) in self.calls) and (f'[install] {tag} Chooser' in out) and ('[acquire] DEFERRED 4 entry(s) pending download/FOMOD' in out)
+                )
+                self.assertEqual(((4, ['Chooser', 'Dependent', 'Late', 'Unclicked']), {'Chooser': f'{type(error).__name__}: {error}'}),
+                    ((self.size_doc['deferred'], self.size_doc['deferred_names']), self.size_doc['deferred_reasons']))
     def test_progressive_still_aborts_on_hash_disk_and_access_errors(self):
         for error in (modops.ModopsError("Chooser: SHA256 mismatch"), modops.ModopsError("Chooser: MD5 changed"), OSError(errno.ENOSPC, "disk full"), PermissionError(errno.EACCES, "locked")):
             with self.subTest(error=repr(error)):
@@ -198,35 +198,38 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_new_archive_invalidates_the_fastpath_prefilter(self):
         self.assertEqual(["A", "Dependent", "Late", "Unclicked"], self.fastpath_seen(new_archive=True)["fastpath"])
     def test_archive_arriving_during_the_previous_go_invalidates_the_prefilter(self):
-        self.assertEqual(["A"], self.fastpath_seen(new_archive=False, started=True)["fastpath"])
-        self.assertEqual(["A", "Dependent", "Late", "Unclicked"], self.fastpath_seen(new_archive=True, started=True)["fastpath"])
+        self.assertEqual((['A'], ['A', 'Dependent', 'Late', 'Unclicked']),
+            (self.fastpath_seen(new_archive=False, started=True)['fastpath'], self.fastpath_seen(new_archive=True, started=True)['fastpath']))
     def test_non_dict_size_doc_skips_the_prefilter_without_crashing(self):
         seen = self.fastpath_seen(new_archive=False, size_doc=["Unclicked"], expect=modops.ModopsError)  # truthy non-dict: the size-state validator, not an AttributeError
         self.assertTrue("fastpath" not in seen and "invalid profile size state" in str(seen["exc"]))
     def test_a_list_the_go_wrote_itself_keeps_the_prefilter(self):  # its content is in the seal, its time says nothing
         self.assertEqual(["A"], self.fastpath_seen(new_archive=False, touch="catalogue")["fastpath"])
     def test_batch_provenance_writes_once_even_on_error(self):
-        path, writes, real = self.base / "prov.json", [], modops.atomic_replace_bytes
+        path = self.base / "prov.json"
+        writes = []
+        real = modops.atomic_replace_bytes
         rows = [{"kind": "local", "name": f"M{i}", "sha256": f"{i:064x}"} for i in range(3)]
         with mock.patch.object(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
             with self.assertRaises(RuntimeError), modops.batch_provenance():
                 for r in rows: modops.record_provenance(path, "installed", r)
                 self.assertEqual([], writes)
                 raise RuntimeError("mid-batch")
-            self.assertEqual(1, len(writes))
-            self.assertEqual({("M0", "installed"), ("M1", "installed"), ("M2", "installed")}, {(r["name"], r["status"]) for r in modops.provenance_rows(path)})
+            self.assertEqual((1, {('M0', 'installed'), ('M1', 'installed'), ('M2', 'installed')}),
+                (len(writes), {(r['name'], r['status']) for r in modops.provenance_rows(path)}))
             modops.record_provenance(path, "evicted", rows[0])
             self.assertEqual(2, len(writes))
         self.assertEqual([], modops._PROV_BATCH)
     def test_flush_provenance_writes_now_and_keeps_the_batch_open(self):
-        path, writes, real = self.base / "prov.json", [], modops.atomic_replace_bytes
+        path = self.base / "prov.json"
+        writes = []
+        real = modops.atomic_replace_bytes
         rows = [{"kind": "local", "name": f"M{i}", "sha256": f"{i:064x}"} for i in range(2)]
         with mock.patch.object(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
             with modops.batch_provenance():
                 modops.record_provenance(path, "installed", rows[0])
                 modops.flush_provenance()
-                self.assertEqual((1, ["M0"]), (len(writes), [r["name"] for r in modops.provenance_rows(path)]))
-                self.assertEqual([{}], modops._PROV_BATCH)
+                self.assertEqual(((1, ['M0']), [{}]), ((len(writes), [r['name'] for r in modops.provenance_rows(path)]), modops._PROV_BATCH))
                 modops.flush_provenance()  # empty batch: no write
                 modops.record_provenance(path, "installed", rows[1])
                 self.assertEqual(1, len(writes))
@@ -234,7 +237,8 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertEqual([], modops._PROV_BATCH)
         modops.flush_provenance()  # no open batch: no-op
     def test_failed_flush_keeps_rows_for_the_next_flush(self):
-        path, row = self.base / "prov.json", {"kind": "local", "name": "M0", "sha256": "0" * 64}
+        path = self.base / "prov.json"
+        row = {"kind": "local", "name": "M0", "sha256": "0" * 64}
         with modops.batch_provenance():
             modops.record_provenance(path, "installed", row)
             with mock.patch.object(modops, "_write_provenance", side_effect=OSError("disk full")), self.assertRaises(OSError): modops.flush_provenance()
@@ -249,13 +253,15 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             data[0x1600:0x1600 + len(blob)] = blob
             (path := self.base / f"{code.hex()}.dll").write_bytes(bytes(data))
             return path
-        se, ae = dll(b"\x66\x83\xf8\x06\x0f\x95\xc0\xfe\xc0"), dll(b"\x66\x83\xf8\x06\x0f\x92\xc0\xfe\xc0")
+        se = dll(b"\x66\x83\xf8\x06\x0f\x95\xc0\xfe\xc0")
+        ae = dll(b"\x66\x83\xf8\x06\x0f\x92\xc0\xfe\xc0")
         rex, cross = dll(b"\x66\x41\x83\xf8\x06\x41\x0f\x95\xc0\x41\xfe\xc0"), dll(b"\x66\x83\xf8\x06\x0f\x95\xc0\xfe\xc1")  # r8w/r8b; setne al + inc cl
         for path, runtime, status in ((se, (1, 7, 104, 0), 'HEADER_BAD'), (se, (1, 6, 1170, 0), 'HEADER_OK'), (ae, (1, 7, 104, 0), 'HEADER_OK'), (rex, (1, 7, 104, 0), 'HEADER_BAD'), (cross, (1, 7, 104, 0), 'HEADER_OK')):
             info = modops_stability.parse_skse_version(path, runtime=runtime)
             self.assertEqual((status, status == "HEADER_OK"), (info["status"], info["compatible"]), (path.name, runtime, info["reason"]))
     def test_fresh_easynpc_install_lifts_its_own_quarantine_only(self):
-        mods, prof = self.mo2 / "mods", self.ctx.profile_dir
+        mods = self.mo2 / "mods"
+        prof = self.ctx.profile_dir
         prof.mkdir(parents=True, exist_ok=True)
         put(mods / "Lux" / "Lux.esp", b"x")
         put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")

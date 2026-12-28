@@ -18,7 +18,8 @@ def _fake_k32(*, first=0x80000000, fail=False):
     return ns
 
 def _fake_u32(thread_name, input_name):
-    closed, names = [], {101: thread_name, 202: input_name}
+    closed = []
+    names = {101: thread_name, 202: input_name}
     def query(handle, index, buf, size, needed):
         if index != 2 or handle not in names:
             return False
@@ -57,8 +58,8 @@ class DisplayAwakeTests(unittest.TestCase):
 
     def test_desktop_isolation_status_reports_and_closes(self):
         u_iso = _fake_u32("exebox-TEST", "Default")
-        self.assertEqual({"thread_desktop": "exebox-TEST", "input_desktop": "Default", "isolated": True}, st.desktop_isolation_status(user32=u_iso, kernel32=_fake_k32()))
-        self.assertEqual([202], u_iso.closed)
+        self.assertEqual(({'thread_desktop': 'exebox-TEST', 'input_desktop': 'Default', 'isolated': True}, [202]),
+            (st.desktop_isolation_status(user32=u_iso, kernel32=_fake_k32()), u_iso.closed))
         u_same = _fake_u32("Default", "Default")
-        self.assertEqual({"thread_desktop": "Default", "input_desktop": "Default", "isolated": False}, st.desktop_isolation_status(user32=u_same, kernel32=_fake_k32()))
-        self.assertEqual([202], u_same.closed)
+        self.assertEqual(({'thread_desktop': 'Default', 'input_desktop': 'Default', 'isolated': False}, [202]),
+            (st.desktop_isolation_status(user32=u_same, kernel32=_fake_k32()), u_same.closed))

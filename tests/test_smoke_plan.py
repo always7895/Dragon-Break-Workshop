@@ -19,7 +19,8 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.catalog([self.entry("Auto Input Switch 1.3.1"), self.entry("Regular Mod")])
         self.ctx.rules = {"keep_disabled": [{"mod_glob": "Auto Input Switch*", "reason": "test"}]}
         self.assertEqual(["Regular Mod"], [e["name"] for e in modops.read_catalogue(self.ctx)])
-        cmd_b, readme = (ROOT / "go.cmd").read_bytes(), (ROOT / "README.md").read_text(encoding="utf-8")
+        cmd_b = (ROOT / "go.cmd").read_bytes()
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertTrue(cmd_b.count(b"\n") == cmd_b.count(b"\r\n") <= 7 and b'build.ps1" -IfStale' in cmd_b and b'start "" "%~dp0DragonBreak.exe"' in cmd_b)
         self.assertFalse(b"--console" in cmd_b or b"modops.py" in cmd_b)
         self.assertTrue("VERIFY_PASS" in readme and "--play" not in readme)

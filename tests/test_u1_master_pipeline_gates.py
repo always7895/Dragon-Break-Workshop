@@ -12,7 +12,8 @@ import test_m4_renewal_and_pipeline as _m4, test_smoke_translate as _t
 DESC_EN = "0x800~A.esp|An expensive golden bowl\n0x801~A.esp|一個昂貴的金碗\n; 0x802~A.esp|A commented row\n0x803~A.esp|\n"
 
 class DescIniGateTests(FakeMO2, unittest.TestCase):  # GAP-1a/b/c
-    mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile
+    mod = _t.GapSmoke.mod
+    profile = _t.GapSmoke.profile
     def weapon_plugin(self, text): return plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("Id800")), sub("FULL", z(text))]))])
     def test_finalscan_counts_and_fails_on_english_desc_rows(self):
         self.mod("Base", {"A.esp": self.weapon_plugin("鐵劍"), "Bowl_DESC.ini": DESC_EN})
@@ -26,8 +27,7 @@ class DescIniGateTests(FakeMO2, unittest.TestCase):  # GAP-1a/b/c
     def test_model_todo_queues_each_english_desc_row_once(self):
         _w(p := self.base / "M" / "Bowl_DESC.ini", DESC_EN + "0x804~A.esp|An expensive golden bowl\n")
         winners = {"bowl_desc.ini": ("Desc Mod", p), "sub/deep_desc.ini": ("Desc Mod", p)}
-        self.assertEqual(2, len(tr.desc_ini_report(winners, limit=None)["samples"]))
-        self.assertEqual(1, len(tr.desc_ini_report(winners, limit=1)["samples"]))
+        self.assertEqual((2, 1), (len(tr.desc_ini_report(winners, limit=None)['samples']), len(tr.desc_ini_report(winners, limit=1)['samples'])))
         todo = mt._mod_todo(SimpleNamespace(gaps=[], parsed=[], winners=winners), known={}, index=None)
         self.assertEqual([("An expensive golden bowl", "Desc Mod")], [(r["en"], r["mod"]) for r in todo])
         self.assertEqual([], mt._mod_todo(SimpleNamespace(gaps=[], parsed=[], winners=winners), known={"An expensive golden bowl": "金碗"}, index=None))
@@ -49,7 +49,8 @@ class McmUnlockedLanguageTests(FakeMO2, unittest.TestCase):  # GAP-2
         _w(ini := self.mo2 / "mods/MCMU/SKSE/Plugins/MCM-Unlocked.ini", MCMU)
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+MCMU\n+Engine\n+Display\n")
         st.tune(self.ctx, hardware=HW)
-        text, cht = ini.read_bytes().decode("utf-8"), json.loads((Path(st._modops().ROOT) / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["mcm_unlocked"]
+        text = ini.read_bytes().decode("utf-8")
+        cht = json.loads((Path(st._modops().ROOT) / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["mcm_unlocked"]
         self.assertEqual(9, len(cht))
         for k, v in cht.items():
             self.assertIn(f"{k} = {v}\r\n", text)
@@ -132,8 +133,9 @@ class RuntimeBlocklistTests(FakeMO2, unittest.TestCase):  # GAP-4a, GAP-10
         self.assertTrue("-dMenu NG" in rows and "+Keep Me" in rows, rows)
     def test_run29c_input_hijack_orphan_and_superseded_mods_are_excluded(self):
         cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text(encoding="utf-8"))
-        self.assertTrue({"60878", "168593", "86467"} <= set(cfg["blocked_modids"]))
-        self.assertNotIn("One Click Power Attack NG active", cfg["blocked_modids"]["86467"])
+        self.assertTrue(
+            ({'60878', '168593', '86467'} <= set(cfg['blocked_modids'])) and ('One Click Power Attack NG active' not in cfg['blocked_modids']['86467'])
+        )
         pats = src._excl(cfg, [{"name": "BFCO - Attack Behavior Framework 3.100.11", "enabled": True}])
         for name, bad in (("One Click Power Attack NG", True), ("One Click Power Attack", True), ("(Superseded) Leviathan Animations - Sprint", True),
                           ("First Person Combat Animations Overhaul (superceded)", True), ("BFCO - Attack Behavior Framework 3.100.11", False),
@@ -150,8 +152,8 @@ class SkyPatcherWiringTests(FakeMO2, unittest.TestCase):  # GAP-5
         self.assertEqual(1, len(modops.go_skypatcher_names(self.ctx)))
         self.assertEqual(["# header", "+" + modops.SP_NAMES_MOD, "+WACCF"], ml.read_text(encoding="utf-8").splitlines())
         out = (self.mo2 / "mods" / modops.SP_NAMES_MOD / SP).read_text(encoding="utf-8")
-        self.assertEqual("; filterByWeapons=x:fullName=~Comment~\nfilterByWeapons=Skyrim.esm|0x1:fullName=~鐵劍~\n", out)
-        self.assertEqual([], vfs.live_counterexamples(self.ctx))
+        self.assertEqual(('; filterByWeapons=x:fullName=~Comment~\nfilterByWeapons=Skyrim.esm|0x1:fullName=~鐵劍~\n', []),
+            (out, vfs.live_counterexamples(self.ctx)))
         modops.go_skypatcher_names(self.ctx)
         self.assertEqual(2, ml.read_text(encoding="utf-8").count("+"))  # idempotent
         modops.write_text(ml, "# header\n+" + modops.SP_NAMES_MOD + "\n-WACCF\n")
@@ -194,9 +196,9 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
     def test_dispatch8_same_type_early_return_and_init_complete(self):  # Run 28: SmoothCam early-returned (0) inside kPostLoad (0)
         d, e = (lambda t: f"dispatch message ({t}) to plugin listeners\n"), "dispatched message.\n"
         s = lambda t, *hs: "".join(f"sending message type {t} to plugin {h}\n" for h in hs)
-        pre, post = d(0) + s(0, 1, 2) + d(0) + d(0) + s(0, 3) + e, d(8) + s(8, 1, 3) + e
-        self.assertEqual((True, "3"), st._dispatch8(HEAD + pre + post))
-        self.assertEqual((False, "3"), st._dispatch8(HEAD + pre + post[:-len(e)]))
+        pre = d(0) + s(0, 1, 2) + d(0) + d(0) + s(0, 3) + e
+        post = d(8) + s(8, 1, 3) + e
+        self.assertEqual(((True, '3'), (False, '3')), (st._dispatch8(HEAD + pre + post), st._dispatch8(HEAD + pre + post[:-len(e)])))
         real = "SKSE64 runtime: initialize (version = 2.3.1)\n" + HEAD + pre
         self.assertEqual((False, None), st._dispatch8(real + post))  # still inside SKSE64_Initialize
         self.assertEqual((True, "3"), st._dispatch8(real + "init complete\nhooked dinput\n" + post))
@@ -209,8 +211,8 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
         self.assertEqual((True, "3"), st._dispatch8(custom + d(5) + s(5, 1) + e))
         self.assertEqual((False, "4"), st._dispatch8(custom + d(5) + s(5, 1) + e + s(8, 4)))  # (8) kept sending: it never closed
         boot = "SKSE64 runtime: initialize\n" + HEAD + d(0) + s(0, 1) + d(8) + s(8, 1) + e + e  # custom (8) in kPostLoad
-        self.assertEqual((False, None), st._dispatch8(boot))
-        self.assertEqual((True, "2"), st._dispatch8(boot + "init complete\nhooked dinput\n" + d(8) + s(8, 1, 2) + e))
+        self.assertEqual(((False, None), (True, '2')),
+            (st._dispatch8(boot), st._dispatch8(boot + 'init complete\nhooked dinput\n' + d(8) + s(8, 1, 2) + e)))
         ic = "init complete\n"  # G12: multi-level early returns, chain refutation, reset settle, cross-type propagation
         self.assertEqual((True, "2"), st._dispatch8(d(0) + s(0, 1) + d(0) + s(0, 2) + d(0) + s(0, 3) + e + d(8) + s(8, 1, 2) + e))
         self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 2) + d(8) + s(8, 3) + e + d(5) + s(5, 1) + e))
@@ -218,8 +220,7 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
         self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 2) + d(8) + s(8, 99, 1) + e + d(5) + s(5, 1) + e))
         self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 1, 2) + d(8) + s(8, 3) + e + "Reading translations from Interface\\Translations\\foo.txt\n"))
         cross = d(99) + s(99, 1) + d(0) + s(0, 1) + d(0) + s(0, 2) + d(0) + s(0, 3) + e + e + d(8) + s(8, 1) + e
-        self.assertEqual((True, "1"), st._dispatch8(cross))
-        self.assertEqual((False, None), st._dispatch8(cross + e))
+        self.assertEqual(((True, '1'), (False, None)), (st._dispatch8(cross), st._dispatch8(cross + e)))
         rt = "Reading translations from Interface\\Translations\\foo.txt\n"  # G12 R2: fresh 0-listener closes, handle refutation
         self.assertEqual((True, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(99) + e + rt))
         zero = ic + d(0) + s(0, 1) + d(0) + e + d(8) + s(8, 1) + e
@@ -292,13 +293,15 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
         self.assertEqual((True, "99"), st._dispatch8(ic + "".join(d(0) + s(0, k) for k in range(1, 121)) + d(55) * 18 + s(0, 999) + e * 18 + d(8) + s(8, 99) + e + (d(99) + e) * 100 + rt))  # Neon R10 P2: forced-ER req kept
         inner = ""
         for i in reversed(range(16)): inner = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + inner + (e if i % 2 == 0 else "") + s(100 + i, 99) + e  # Carbon R10 P0-1A
-        self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + inner + s(8, 58) + e))
-        self.assertEqual((False, "1"), st._dispatch8(ic + hd + d(8) + s(8, 1) + inner))
+        self.assertEqual(((True, '58'), (False, '1')),
+            (st._dispatch8(ic + hd + d(8) + s(8, 1) + inner + s(8, 58) + e), st._dispatch8(ic + hd + d(8) + s(8, 1) + inner)))
         inner_b = "".join(d(500 + j) for j in range(40)) + "".join(d(100 + j) + s(100 + j, 1) + e for j in range(16))  # Carbon R10 P0-1B: K1 = 15
         for i in reversed(range(30)): inner_b = d(200 + i) + s(200 + i, 1) + d(200 + i) + s(200 + i, 2) + inner_b + (e + e if i < 15 else e)
         self.assertEqual((True, "99"), st._dispatch8(ic + d(8) + s(8, 1) + d(999) + inner_b + s(8, 99) + e))
         pat = [2, 1, 2, 1, 1, 1, 1, 1, 2, 2, 2, 1, 2, 2, 1, 2]  # Carbon R11 P0-1A/B + Neon R11 P2: bst cnet conservation
-        in_a, in_b, sub2 = "".join(d(100 + i) for i in range(16)) + (d(99) + s(99, 1) + d(88) + e) * 24, (d(99) + e) * 32, (d(99) + s(99, 1) + d(88) + e) * 2
+        in_a = "".join(d(100 + i) for i in range(16)) + (d(99) + s(99, 1) + d(88) + e) * 24
+        in_b = (d(99) + e) * 32
+        sub2 = (d(99) + s(99, 1) + d(88) + e) * 2
         for i in reversed(range(16)):
             in_a = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + in_a + (e if pat[i] == 2 else "") + s(100 + i, 99) + e
             in_b = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + in_b + (e if pat[i] == 2 else "") + sub2 + s(100 + i, 99) + e
@@ -308,10 +311,11 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
         for i in reversed(range(36)): mid_n11 = d(200 + i) + s(200 + i, 1) + d(200 + i) + s(200 + i, 2) + mid_n11 + (e + e if i < 16 else e)
         self.assertEqual((True, "99"), st._dispatch8(ic + d(8) + s(8, 1) + mid_n11 + "".join(d(200 + i) + s(200 + i, 99) + e for i in range(36)) + s(8, 99) + e))
         for n, tail in ((12, ""), (20, ""), (18, "".join(d(100 + i) + s(100 + i, 1, 2, 50) + e for i in range(18)))):  # Neon R12 P0-1, live-handle factored attack
-            body, pt = "".join(d(100 + i) + s(100 + i, 50) + d(88) + e for i in range(n)), [1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1] * 2
+            body = "".join(d(100 + i) + s(100 + i, 50) + d(88) + e for i in range(n))
+            pt = [1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1] * 2
             for i in reversed(range(n)): body = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + body + (e if pt[i] == 2 else "") + s(100 + i, 99) + e
-            self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58) + e))
-            self.assertEqual((False, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58)))
+            self.assertEqual(((True, '58'), (False, '58')),
+                (st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58) + e), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58))))
         self.assertEqual((False, None), st._dispatch8(ic + d(2) + s(2, 1) + d(2) + s(2, 2) + s(2, 3, 3) + e + d(8) + s(8, 1) + e))  # Neon R13 CE-1
         self.assertEqual((False, None), st._dispatch8(ic + d(2) + s(2, 1) + d(2) + s(2, 2) + d(77) + s(77, 1) + d(2) + s(2, 1) + e + e + d(98) + s(98, 1) + e + s(2, 3, 3) + e + d(8) + s(8, 1) + e))  # CE-2
         for pad, n in (("", 11), ("".join(d(900 + k) + s(900 + k, 1) for k in range(18)), 16)):  # Carbon R13, unpadded and 18-frame padded
@@ -320,7 +324,8 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
                 rest = s(0, 999) + d(0) + s(0, *(j for j in range(1, n + 1) if j != tgt)) + e + e * (18 if pad else 0)
                 self.assertEqual((True, "58"), st._dispatch8(ic + hd + pad + body + rest + d(8) + s(8, 58) + e))
         asc = lambda b, n: "".join(d(b + i) + s(b + i, 1) + d(b + i) + s(b + i, 2) for i in range(n)) + e * n  # Carbon R14 CE-A, CE-B
-        unw, keep = (lambda b, m: "".join(s(b + i, 99) + e for i in range(m, -1, -1))), (lambda b, n: "".join(d(b + i) + s(b + i, 77) + e for i in range(n)))
+        unw = lambda b, m: "".join(s(b + i, 99) + e for i in range(m, -1, -1))
+        keep = lambda b, n: "".join(d(b + i) + s(b + i, 77) + e for i in range(n))
         self.assertEqual((True, "58"), st._dispatch8(ic + hd + asc(100, 30) + unw(100, 10) + keep(100, 30) + d(8) + s(8, 58) + e + rt))
         f3 = d(70) + s(70, 1) + d(999) + s(70, 2) + e
         self.assertEqual((True, "58"), st._dispatch8(ic + hd + f3 + asc(200, 28) + asc(300, 48) + unw(300, 12) + unw(200, 2) + keep(200, 28) + keep(300, 48) + d(8) + s(8, 58) + e + rt))
@@ -331,8 +336,9 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
                 self.assertEqual((True, "58"), st._dispatch8(ic + hd + pad + body + rest + d(8) + s(8, 58) + e))
         for nz in ("", "plugin Noise.dll (00000001 Noise 01) loaded correctly (handle 7)\n"):  # kind 4 noise keeps nt between dispatch and send
             fr = "".join(d(100 + i) + nz + s(100 + i, 1) for i in range(15))
-            self.assertEqual([(True, "58"), (False, "2")], [st._dispatch8(ic + hd + d(8) + s(8, 58) + e + fr), st._dispatch8(OPEN8 + fr)])
-            self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 58) + e + d(100) + s(100, 1) + (d(999) + nz + e) * 25 + s(100, 2) + e))
+            self.assertEqual(([(True, '58'), (False, '2')], (True, '58')),
+                ([st._dispatch8(ic + hd + d(8) + s(8, 58) + e + fr), st._dispatch8(OPEN8 + fr)],
+                st._dispatch8(ic + hd + d(8) + s(8, 58) + e + d(100) + s(100, 1) + (d(999) + nz + e) * 25 + s(100, 2) + e)))
     def test_vfs_and_blocklist_edges(self):
         self.assertEqual([False, True, False], [vfs._mcmu_overwrite_off(f"[General]\nbOverwriteInvalidScripts={v}\n") for v in ("off", "false", "")])
         rows, extra = _funcs()

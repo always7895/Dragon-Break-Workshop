@@ -31,5 +31,5 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
                 enabled = [r[1:] for r in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines() if r.startswith("+")]
                 self.assertLess(enabled.index("Base"), enabled.index("Translation"))
                 report = modops.load_json(self.ctx.profile_dir / "modops-cht-stale.json")
-                self.assertEqual("below Base", report["mods"]["Translation"]["action"])
-                self.assertEqual("Shared.esp", report["mods"]["Translation"]["plugins"][0]["plugin"])
+                self.assertEqual(('below Base', 'Shared.esp'),
+                    (report['mods']['Translation']['action'], report['mods']['Translation']['plugins'][0]['plugin']))

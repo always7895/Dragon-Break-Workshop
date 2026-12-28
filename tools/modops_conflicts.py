@@ -1,5 +1,5 @@
 """Offline MO2 conflicts and the shared TES4/GRUP/subrecord walkers."""
-import os
+import heapq, os
 from collections import defaultdict
 from pathlib import Path
 from modops_shared import hash_file
@@ -10,7 +10,8 @@ from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, GENERATOR_PLUGIN_NAMES,
 def priority_order(names, rules):
     names, skipped, out = list(names), [], []
     if len(identities := {n.casefold(): n for n in names}) != len(names): raise ValueError("duplicate modlist names")
-    predecessors, pos = {n: set() for n in names}, {n: i for i, n in enumerate(names)}
+    predecessors = {n: set() for n in names}
+    pos = {n: i for i, n in enumerate(names)}
     for row in rules:
         if (target := identities.get(str(row.get("name", "")).casefold())) is None: continue
         for key in ("after", "before"):
@@ -18,11 +19,19 @@ def priority_order(names, rules):
             for nb in declared:
                 if (ref := identities.get(str(nb).casefold())) is None: skipped.append({"name": target, "reference": nb, "rule": key})
                 else: predecessors[target if key == "after" else ref].add(ref if key == "after" else target)
-    while predecessors:
-        if not (ready := [n for n, needs in predecessors.items() if not needs]): raise ValueError("catalogue after/before priority cycle")
-        out.append(item := min(ready, key=pos.__getitem__))
-        del predecessors[item]
-        for req in predecessors.values(): req.discard(item)
+    indeg = {n: len(needs) for n, needs in predecessors.items()}
+    succ = defaultdict(list)
+    for target, needs in predecessors.items():
+        for req in needs: succ[req].append(target)
+    heap = [(pos[n], n) for n in names if indeg[n] == 0]
+    heapq.heapify(heap)
+    while heap:
+        _, item = heapq.heappop(heap)
+        out.append(item)
+        for nxt in succ[item]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0: heapq.heappush(heap, (pos[nxt], nxt))
+    if len(out) != len(names): raise ValueError("catalogue after/before priority cycle")
     return out, skipped
 def scan_files(mods, ordered, expected_winners=None):
     expected_winners = {str(k).replace("\\", "/").casefold(): v for k, v in (expected_winners or {}).items()}
@@ -42,11 +51,14 @@ def scan_files(mods, ordered, expected_winners=None):
     conflicts = []
     for key, owners in sorted(seen.items()):
         if len(distinct := list(dict.fromkeys(n for n, _ in owners))) < 2: continue
-        expected, winner = expected_winners.get(key), distinct[-1]
+        expected = expected_winners.get(key)
+        winner = distinct[-1]
         conflicts.append({"file": owners[-1][1], "winner": winner, "losers": distinct[:-1], "expected_winner": expected, "unexpected": bool(expected and str(expected).casefold() != winner.casefold())})
     return conflicts
 def generator_ownership_problems(mo2, enabled_lowest_first, generated=()):
-    owners, enabled_keys, problems = generator_owners(Path(mo2) / "mods", generated=generated), {m.casefold() for m in enabled_lowest_first}, []
+    owners = generator_owners(Path(mo2) / "mods", generated=generated)
+    enabled_keys = {m.casefold() for m in enabled_lowest_first}
+    problems = []
     for key, winner in sorted(plugin_paths(Path(mo2), None, enabled_lowest_first).items()):
         if key not in owners or winner["provider"] is None or not any(m.casefold() in enabled_keys for m in owners[key]): continue
         mod = winner["provider"]

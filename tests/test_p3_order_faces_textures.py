@@ -42,7 +42,8 @@ class Base(unittest.TestCase):
 class FaceModelTests(Base):
     def test_a_merged_copy_of_a_part_is_that_part_and_an_odd_npc_leaves_the_plugin(self):
         """2026-12-24: EasyNPC copies a head part to a new form with the same editor ID; 464 NPCs counted as broken for that, and 13 really odd ones cost the other 2,670 their faces."""
-        part, ours = lambda name: [(b"EDID", name + b"\0"), (b"MODL", b"hair.nif\0"), (b"PNAM", u32(3))], lambda *forms: tuple(0x01000000 | f for f in forms)
+        part = lambda name: [(b"EDID", name + b"\0"), (b"MODL", b"hair.nif\0"), (b"PNAM", u32(3))]
+        ours = lambda *forms: tuple(0x01000000 | f for f in forms)
         self.skyrim = {NPC: npc(), NPC + 1: npc(edid="Odd")}; self.write_game()
         write_plugin(self.mods / "Faces/Faces.esp", ["Skyrim.esm"], {b"HDPT": {0x01000850: part(b"HairAsh")}, b"NPC_": {n: npc(0x777, ours(0x850)) for n in (NPC, NPC + 1)}})
         for rel in (f(form) for form in (NPC, NPC + 1) for f in (lambda x: facegeom("skyrim.esm", x), lambda x: tint("skyrim.esm", x))): fixture.put(self.mods / "Faces" / rel.replace("\\", "/"), b"x")
@@ -120,7 +121,8 @@ class FaceForwardTests(Base):
         self.assertEqual(("GENERATED", ["skyrim.esm:00000800"]), (res["status"], res["npcs"]))
         folder, plugin = self.mods / ff.MOD, self.mods / ff.MOD / ff.PLUGIN; data = plugin.read_bytes()
         self.assertTrue(struct.unpack_from("<I", data, 8)[0] & 0x200 and ff.owned(folder) and ff.read_tes4(io.BytesIO(data), len(data))["masters"] == ["Skyrim.esm", "Gone.esp", "Patch.esp", "Fill.esp"])
-        mine, theirs = ff._raw_npcs(plugin, {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1], ff._raw_npcs(self.mods / "Fill" / "Fill.esp", {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
+        mine = ff._raw_npcs(plugin, {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
+        theirs = ff._raw_npcs(self.mods / "Fill" / "Fill.esp", {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
         keep = lambda subs: [(t, p) for t, p in subs if t not in ff.FACE_TAGS]
         self.assertTrue(keep(theirs) == keep(mine) and (b"FULL", "吸血鬼".encode("utf-8") + b"\x00") in mine and [p for t, p in chk.npc_records(plugin)[("skyrim.esm", "00000800")]["face"] if t == b"PNAM"] == [b"skyrim.esm:%06x" % HEAD_HAIR]
                         and hashlib.sha256(data).hexdigest() == json.loads((folder / ff.RECEIPT).read_text(encoding="utf-8"))["files"][ff.PLUGIN])
@@ -290,11 +292,15 @@ class ContextAndTextureTests(unittest.TestCase):
             ctx = ag._face_context(Ctx, "EasyNPC Output")
             self.assertEqual((["Low", "High"], ["Skyrim.esm", "Mod.esp"], Ctx.game / "Data", "EasyNPC Output"), (ctx["mods_lowest_first"], ctx["plugin_names"], ctx["game_data"], ctx["output_mod"]))
         with tempfile.TemporaryDirectory(prefix="t4t_") as raw:
-            mod, memo, fmt = Path(raw), {}, "meshes/actors/character/facegendata/facegeom/faces.esp/%08x.nif"
+            mod = Path(raw)
+            memo = {}
+            fmt = "meshes/actors/character/facegendata/facegeom/faces.esp/%08x.nif"
             write_plugin(mod / "Faces.esp", ["Skyrim.esm"], {b"NPC_": {0x01000800: npc(), 0x00000900: npc()}})
             self.assertEqual((None, "FACEGEN_NOT_LOADED", None, None), (tx._facegen_not_loaded(fmt % 0x800, mod, memo), tx._facegen_not_loaded(fmt % 0x900, mod, memo), tx._facegen_not_loaded("meshes/armor/x.nif", mod, memo), tx._facegen_not_loaded("meshes/actors/character/facegendata/facegeom/missing.esp/00000800.nif", mod, memo)))
 # P3-T1: engine-accurate effective load order, load-order validator, lstring header flags and
-ESM, ESL, LOCALIZED = 0x1, 0x200, 0x80
+ESM = 0x1
+ESL = 0x200
+LOCALIZED = 0x80
 def plugin(groups=(), masters=(), flags=0):
     data = bytearray(plugin_bytes(list(groups), masters=masters)); struct.pack_into("<I", data, 8, flags)
     return bytes(data)
@@ -388,7 +394,8 @@ class GeneratorOwnership(Env, unittest.TestCase):
         self.profile(["zz - Stale CHT Overlay", "EasyNPC Output"], [self.NAME])
         with self.assertRaises(modops.ModopsError) as c1: modops.require_generator_ownership(self.ctx)
         self.assertIn("not by its generator", str(c1.exception))
-        rows, stale_dir = modops.hide_stale_generator_copies(self.ctx), self.mo2 / "mods/zz - Stale CHT Overlay"
+        rows = modops.hide_stale_generator_copies(self.ctx)
+        stale_dir = self.mo2 / "mods/zz - Stale CHT Overlay"
         self.assertEqual(([("zz - Stale CHT Overlay", self.NAME)], False, True), ([(r["mod"], r["plugin"]) for r in rows], (stale_dir / self.NAME).exists(), (stale_dir / (self.NAME + ".mohidden")).is_file()))
         modops.require_generator_ownership(self.ctx)
         self.assertEqual([], modops.hide_stale_generator_copies(self.ctx))
@@ -417,7 +424,8 @@ class HoistingFirstGoAndDynDolod(Env, unittest.TestCase):
         self.assertEqual(["Skyrim.esm", "HearthFires.esm", "Dragonborn.esm", "ccFish.esm", "ccCurios.esm", "Embers XD.esm"],
                          conflicts.effective_load_order(["Dragonborn.esm", "Embers XD.esm", "HearthFires.esm", "ccCurios.esm", "Skyrim.esm", "ccFish.esm"], {}, implicit=["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "ccFish.esm", "ccCurios.esm"]))
     def test_first_go_sequence_and_dyndolod_ownership(self):
-        stale, fresh = plugin([avif(0x900, "Old")], ["Skyrim.esm"], flags=ESL), plugin([avif(0x900, "Fresh")], ["Skyrim.esm", "Inigo.esp"])
+        stale = plugin([avif(0x900, "Old")], ["Skyrim.esm"], flags=ESL)
+        fresh = plugin([avif(0x900, "Fresh")], ["Skyrim.esm", "Inigo.esp"])
         self.mod("zz - Stale CHT Overlay", {self.NAME: stale})
         self.mod("EasyNPC Output", {self.NAME: fresh, ".modops-autogen.json": json.dumps({"files": {self.NAME: hashlib.sha256(fresh).hexdigest()}})})
         self.mod("Inigo", {"Inigo.esp": plugin(masters=["Skyrim.esm"])})
@@ -447,7 +455,8 @@ report = lambda rows, status="COMPLETE": {"status": status, "rows": rows}
 purple = lambda mod, mesh="meshes/a.nif": {"severity": "PURPLE", "mod": mod, "mesh": mesh}
 class AllowlistData(unittest.TestCase):
     def test_allowlist_entries_rows_and_triaged_mods(self):
-        allowed, data = tx._allowed_texture_references(), json.loads(ALLOWLIST.read_text(encoding="utf-8"))
+        allowed = tx._allowed_texture_references()
+        data = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
         self.assertEqual((len(data["entries"]), 6), (len(allowed), sum(1 for k in allowed if k[0] == "emissive gemstones 1.0 - subtle")))
         self.assertTrue(len(allowed) > 150 and all(len(r) > 20 for r in allowed.values()) and ("photo mode 3.0.4 1.7.99+", "meshes/photomode/fullscreen01.nif", "textures/screenshots/screenshot_0.dds") in allowed)
         mods = {k[0] for k in allowed}
@@ -462,8 +471,10 @@ class AllowlistScan(_tex.TextureSmoke):
 class GateTests(unittest.TestCase):
     def test_gate_statuses_and_evidence(self):
         rows = [purple("PGPatcher Output"), purple("A"), purple("A", "meshes/b.nif"), {"severity": "DEGRADED", "mod": "A"}, {"severity": "UNREACHABLE", "mod": "B"}]
-        gate, partial = purple_gate(report(rows)), purple_gate(report(rows, "PARTIAL_TIME_LIMIT"))
-        line, base = gate_line(gate), {**report([]), "archive_unverified": [{"path": "x.ba2", "reason": "BA2_UNVERIFIED"}]}
+        gate = purple_gate(report(rows))
+        partial = purple_gate(report(rows, "PARTIAL_TIME_LIMIT"))
+        line = gate_line(gate)
+        base = {**report([]), "archive_unverified": [{"path": "x.ba2", "reason": "BA2_UNVERIFIED"}]}
         self.assertEqual(("PASS", "FAIL", 3, 1, "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "PASS"),
                          (purple_gate(report([]))["status"], gate["status"], gate["purple_outside_allowlist"], gate["pgpatcher_purple"], partial["status"], purple_gate(None)["status"], purple_gate(base)["status"],
                           purple_gate(report([{"severity": "UNVERIFIED", "mod": "A", "reason": "ARCHIVE_OR_PATH_UNVERIFIED"}]))["status"], purple_gate(report([{"severity": "DEGRADED", "mod": "A"}, {"severity": "UNVERABLE" if False else "UNREACHABLE", "mod": "A"}]))["status"]))
@@ -485,7 +496,8 @@ class RunTextureQa(FakeMO2, unittest.TestCase):
 class CatalogueAndOrder(unittest.TestCase):
     def test_catalogue_exclusions_and_pgpatcher_priority(self):
         from modops_sort import pgpatcher_priority
-        entries, allowed = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"], tx._allowed_texture_references()
+        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        allowed = tx._allowed_texture_references()
         mods = {k[0] for k in allowed}
         cozy, kagouti, mead, v68, key = next(e for e in entries if e["name"] == "Cozy Campfires 1.0"), next(e for e in entries if e["name"].startswith("Kagoutis and Guars- Mihail")), next(e for e in entries if e["name"].startswith("Xocco3's Mead")), next(e for e in entries if e["name"].startswith("V68 T0 - Torch Permanent")), next(k for k in allowed if k[0].startswith("get on with it"))
         got = pgpatcher_priority(["ModOps - CHT Fill", "ModOps - CHT Lstring Repair", "A", "B", "DynDOLOD Output - E115", "Mid", "EasyNPC Output", "Z", "PGPatcher Output"])
@@ -497,8 +509,10 @@ class CatalogueAndOrder(unittest.TestCase):
         self.assertTrue("cozy campfires 1.0" not in mods and not any("torch permanent" in m for m in mods) and mead["enabled"] is False and mead["keep_installed"] is True and (mead.get("disabled_reason") or mead["exclude_reason"]) and not any(k[0].startswith("xocco3") for k in allowed) and allowed[key].startswith("unverified, vanilla placement"))
 class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
     def test_local_exclude_files_and_non_local(self):
-        mod, nexus = self.mo2 / "mods" / "Local Torch", self.mo2 / "mods" / "Nexus Mod" / "meshes"
-        broken, kept = mod / "meshes" / "torch.nif", mod / "meshes" / "off.nif"
+        mod = self.mo2 / "mods" / "Local Torch"
+        nexus = self.mo2 / "mods" / "Nexus Mod" / "meshes"
+        broken = mod / "meshes" / "torch.nif"
+        kept = mod / "meshes" / "off.nif"
         for p in (broken, kept, nexus / "a.nif"):
             p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"nif")
         entry = {"name": "Local Torch", "kind": "local", "enabled": True, "exclude_files": ["meshes/torch.nif"]}
@@ -508,7 +522,8 @@ class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
         self.assertTrue(not broken.exists() and (mod / "meshes" / "torch.nif.mohidden").read_bytes() == b"nif" and kept.is_file())
         self.assertEqual(([], True), (modops.hide_excluded_local_files(self.ctx, [{"name": "Nexus Mod", "kind": "nexus", "exclude_files": ["meshes/a.nif"]}]), (nexus / "a.nif").is_file()))
     def test_write_profile_puts_pgpatcher_output_above_ordinary_mods(self):
-        names, entries = ["Alpha", "Beta", "DynDOLOD Output - E115", "PGPatcher Output", "Gamma"], []
+        names = ["Alpha", "Beta", "DynDOLOD Output - E115", "PGPatcher Output", "Gamma"]
+        entries = []
         for i, n in enumerate(names):
             (self.mo2 / "mods" / n).mkdir(parents=True)
             entries.append(self.entry(n, priority=i, kind="generated" if "Output" in n else "local"))
@@ -531,7 +546,8 @@ class PgpatcherRerunAndLean(_lean.LeanBase, unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "modops-textures.json"
             p.write_text(json.dumps({"status": "COMPLETE", "rows": [purple("PGPatcher Output", "meshes/B.nif"), purple("PGPatcher Output", "meshes/a.nif"), purple("Other")]}))
-            old, new = hashlib.sha256(b"meshes/a.nif\nmeshes/b.nif").hexdigest(), hashlib.sha256(("meshes/a.nif\nmeshes/b.nif\n" + PGPATCHER_RERUN_TOKEN).encode()).hexdigest()
+            old = hashlib.sha256(b"meshes/a.nif\nmeshes/b.nif").hexdigest()
+            new = hashlib.sha256(("meshes/a.nif\nmeshes/b.nif\n" + PGPATCHER_RERUN_TOKEN).encode()).hexdigest()
             sig = pgpatcher_purple_signature(tmp); self.assertTrue(sig == new and sig != old)
             p.write_text(json.dumps({"status": "COMPLETE", "rows": [purple("Other")]}))
             self.assertIsNone(pgpatcher_purple_signature(tmp))
@@ -551,7 +567,8 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         self.catalog(self.entries); self.raw = (self.base / "catalog.json").read_bytes()
     facts = lambda self, vram_gib, height: {"vram_bytes": None if vram_gib is None else vram_gib * GIB, "display_height": height}
     def run_tier(self, hardware):
-        rows, out = modops.read_catalogue(self.ctx), io.StringIO()
+        rows = modops.read_catalogue(self.ctx)
+        out = io.StringIO()
         with mock.patch.object(modops_stability, "planning_hardware", return_value=hardware), redirect_stdout(out):
             modops.go_texture_tier(self.ctx, rows)
         return rows, out.getvalue()

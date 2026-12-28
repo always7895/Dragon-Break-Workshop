@@ -206,7 +206,9 @@ class FreshBootstrapOffline(unittest.TestCase):
         inst2.discover()
         mo2 = inst2.context.mo2
         mo2.mkdir()
-        marker, orig_m, prof = mo2 / "portable.txt", b"owner instance marker\r\n\x00\xffretain exact bytes", inst2.context.profile_dir
+        marker = mo2 / "portable.txt"
+        orig_m = b"owner instance marker\r\n\x00\xffretain exact bytes"
+        prof = inst2.context.profile_dir
         marker.write_bytes(orig_m)
         prof.mkdir(parents=True)
         (prof / "modlist.txt").write_bytes(b"+Owner mod\n")

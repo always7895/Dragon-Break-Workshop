@@ -37,9 +37,9 @@ class PiHarnessTests(TempSettings):
             self.assertIsNone(models._direct_executable(str(folder / "pi.cmd")))
 
     def test_empty_model_flag_is_dropped(self):
-        self.assertEqual(["-p", "@f"], models._drop_empty_model(["-p", "--model", "{model}", "@f"]))
-        self.assertEqual(["-p"], models._drop_empty_model(["-p", "--model={model}", "--model", ""]))
-        self.assertEqual(["--model", "x"], models._drop_empty_model(["--model", "x"]))
+        self.assertEqual((['-p', '@f'], ['-p'], ['--model', 'x']),
+            (models._drop_empty_model(['-p', '--model', '{model}', '@f']), models._drop_empty_model(['-p', '--model={model}', '--model', '']),
+            models._drop_empty_model(['--model', 'x'])))
 
     def test_pi_json_stream_skips_user_text_and_strips_think_and_fence(self):
         self.assertEqual({"ok": True}, models._parse_answer(PI_EVENTS, "harness:pi", mode="pi-json"))
@@ -59,8 +59,7 @@ class PiHarnessTests(TempSettings):
             self.assertEqual((True, {"ok": True}), (res["ok"], res["answer"]))
             args, kw = calls[0]
             self.assertEqual([str(folder / "node.exe"), str(folder / "pi-launcher.js"), "-p"], args[:3])
-            self.assertNotIn("--model", args)
-            self.assertTrue(args[-1].startswith("@") and args[-1].endswith("prompt.txt"))
+            self.assertTrue(('--model' not in args) and (args[-1].startswith('@') and args[-1].endswith('prompt.txt')))
             self.assertEqual("", kw["prompt"])
             models.run("translate", "hello", backend="harness:pi", model="openai/gpt-x:high", settings=self.cfg, listing=listing, runner=runner)
             self.assertEqual(["--model", "openai/gpt-x:high"], calls[1][0][-3:-1])
@@ -108,20 +107,19 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, 'read_catalogue', return_value=[row]), mock.patch.object(modops_lean, 'run'), mock.patch.object(modops, 'detect_updates', return_value=[]) as nexus, mock.patch.object(modops_sources, 'check_mirror_updates', return_value=[mirror]):
             with contextlib.redirect_stdout((buf := io.StringIO())):
                 self.assertEqual(0, modops.run_update(self.args))
-        self.assertIn("Mod: 1.0 -> 1.2 via verified non-Nexus mirror github", buf.getvalue())
-        self.assertIn("1 mod updates", buf.getvalue())
+        self.assertTrue(('Mod: 1.0 -> 1.2 via verified non-Nexus mirror github' in buf.getvalue()) and ('1 mod updates' in buf.getvalue()))
         self.assertEqual(1, nexus.call_count)
     def test_update_resolves_only_nexus_changes_fresh(self):
         import modops_lean, modops_sources
-        row, nx = {"name": "Mod", "kind": "nexus", "modid": 7, "version": "1.0"}, {"name": "Nx", "kind": "nexus", "modid": 8, "version": "1.0"}
+        row = {"name": "Mod", "kind": "nexus", "modid": 7, "version": "1.0"}
+        nx = {"name": "Nx", "kind": "nexus", "modid": 8, "version": "1.0"}
         mirror = {'name': 'Mod', 'source': 'github', 'installed': '1.0', 'available': '1.2', 'tag': '1.2', 'entry': row, 'mirror': {'kind': 'github', 'platform': 'github', 'url': 'https://github.com/a/b/releases/download/1.2/x.7z', 'tag': '1.2'}}
         change = {"name": "Nx", "source": "nexus", "installed": "1.0", "available": "1.1", "entry": nx}
         with mock.patch.object(modops, 'read_catalogue', return_value=[row, nx]), mock.patch.object(modops_lean, 'run'), mock.patch.object(modops, 'detect_updates', return_value=[change]), mock.patch.object(modops_sources, 'check_mirror_updates', return_value=[mirror]), mock.patch.object(modops_sources, 'resolve_preferred_source', return_value={'kind': 'nexus'}) as rps:
             with contextlib.redirect_stdout((buf := io.StringIO())):
                 self.assertEqual(0, modops.run_update(self.args))
         rps.assert_called_once_with(nx, prefer_fresh=True)
-        self.assertNotIn("preferred over Nexus", buf.getvalue())
-        self.assertIn("2 mod updates", buf.getvalue())
+        self.assertTrue(('preferred over Nexus' not in buf.getvalue()) and ('2 mod updates' in buf.getvalue()))
     def test_optimize_latch_exhausted_fails_and_forwards_game_root(self):
         import modops_elevate as el, modops_hardware as hw
         audit = {"schema": "modops.os-optimize.v1", "checks": {}, "summary": {}}

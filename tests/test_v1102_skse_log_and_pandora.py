@@ -37,7 +37,8 @@ class SkseLogTests(unittest.TestCase):
 class PandoraStaleTests(unittest.TestCase):
     def test_stale_and_deactivated_codes_absent_from_vfs_are_turned_off(self):
         with tempfile.TemporaryDirectory() as root:
-            mods, out = Path(root) / "mods", Path(root) / "out"
+            mods = Path(root) / "mods"
+            out = Path(root) / "out"
             folder = mods / "BFCO" / "Nemesis_Engine" / "mod" / "bfco"
             (folder / "1hm_behavior").mkdir(parents=True)
             (folder / "info.ini").write_text("name=bfco\nauto=\n", encoding="utf-8")
@@ -46,13 +47,14 @@ class PandoraStaleTests(unittest.TestCase):
             (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), encoding="utf-8")
             plan = pandora.prepare_active_mods(out, mods, ["BFCO"], [], {"deactivate": ["bfdodge"]})
             saved = json.loads((out / pandora.ACTIVE_FILE).read_text(encoding="utf-8"))
-            self.assertEqual((["bfco"], True), (plan["active"], plan["changed"]))
-            self.assertEqual({"bfco": True, "bfdodge": False, "dmac": False, "SkySA": False}, {r["code"]: r["active"] for r in saved})
-            self.assertEqual(["bfco"], pandora.verify_output(out, plan, {"verify": {"bfco": {"graphs": []}}}))
+            self.assertEqual(((['bfco'], True), {'bfco': True, 'bfdodge': False, 'dmac': False, 'SkySA': False}, ['bfco']),
+                ((plan['active'], plan['changed']), {r['code']: r['active'] for r in saved},
+                pandora.verify_output(out, plan, {'verify': {'bfco': {'graphs': []}}})))
 
     def run_case(self, rows, spec=None, mods=("BFCO",)):
         with tempfile.TemporaryDirectory() as root:
-            mods_dir, out = Path(root) / "mods", Path(root) / "out"
+            mods_dir = Path(root) / "mods"
+            out = Path(root) / "out"
             (mods_dir / "BFCO" / "Nemesis_Engine" / "mod" / "SkySA" / "1hm_behavior").mkdir(parents=True)
             (out / pandora.ACTIVE_FILE).parent.mkdir(parents=True)
             (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), encoding="utf-8")
@@ -61,12 +63,11 @@ class PandoraStaleTests(unittest.TestCase):
 
     def test_engine_builtins_stay_active_when_absent_from_mods(self):
         plan, saved = self.run_case([{"code": "pandora", "active": True, "priority": 1}, {"code": "nemesis", "active": True, "priority": 2}, {"code": "dmac", "active": True, "priority": 3}], mods=())
-        self.assertEqual(["nemesis", "pandora"], plan["active"])
-        self.assertEqual({"pandora": True, "nemesis": True, "dmac": False}, {r["code"]: r["active"] for r in saved})
+        self.assertEqual((['nemesis', 'pandora'], {'pandora': True, 'nemesis': True, 'dmac': False}),
+            (plan['active'], {r['code']: r['active'] for r in saved}))
 
     def test_mixed_case_none_code_and_explicit_deactivate(self):
         rows = [{"code": "skysa", "active": True, "priority": 1}, {"code": None, "active": True}, {"code": "Nemesis", "active": True, "priority": 3}, {"code": "OldMod", "active": True, "priority": 4}]
         plan, saved = self.run_case(rows, {"deactivate": ["NEMESIS"]})
-        self.assertEqual(["skysa"], plan["active"])
-        self.assertEqual({"skysa": True, "Nemesis": False, "OldMod": False}, {r["code"]: r["active"] for r in saved})
+        self.assertEqual((['skysa'], {'skysa': True, 'Nemesis': False, 'OldMod': False}), (plan['active'], {r['code']: r['active'] for r in saved}))
         self.assertNotIn("none", plan["active"])

@@ -25,7 +25,8 @@ class SmokeArrivalTests(FakeMO2, unittest.TestCase):
         return {"at": self.command_at, "line": f"[{dt.datetime.fromtimestamp(self.command_at):%Y-%m-%d %H:%M:%S}] [info] event=COC_SUBMITTED command[coc riverwood] execute[true]"}
 
     def run_followup(self, reply, now_offset):
-        read, b = mock.Mock(return_value=reply), self.command_at
+        read = mock.Mock(return_value=reply)
+        b = self.command_at
         with mock.patch.object(wq, "coc_command_rows", return_value=[self.coc_row()]), mock.patch.object(wq, "require_desktop_lease", return_value=None), \
              mock.patch.object(wq.time, "time", side_effect=[b + now_offset, b + now_offset + 0.5]):
             return wq._smoke_papyrus_followup(self.ctx, self.since, read, mock.Mock(), 4321), read

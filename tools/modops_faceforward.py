@@ -38,7 +38,6 @@ def _load_order(ctx_like):
     model.roots = [Path(ctx_like["mods_dir"]) / m for m in reversed(mods)]
     return model
 def _strings(model, win):
-    """None: inline text; False: localized without loose tables; else the resolver of the highest-priority mod's tables."""
     if not _localized(path := Path(model.plugins[win])): return None
     root = next((d for d in (*model.roots, path.parent) if cp.string_files(d / path.name)), None)
     return cp.StringTables(root / path.name).resolve if root else False
@@ -58,7 +57,6 @@ def _decode(model, names, subs, strings=None):
         out.append((raw_tag, parts))
     return out
 def _in_mesh(model, key, parts, geom, plugin):
-    """True when a loose face mesh from a mod without its own record of the NPC already holds every head part the winner names."""
     if geom[0] != "loose" or model.owner.get(plugin) == geom[1] or not (shapes := [e for p in parts if (e := model.tables.edids.get(p))]):
         return False
     try: mesh = (model.mods_dir / geom[1] / GAME_FACEGEN_DIRS[0][1] / key[0] / f"{key[1]}.nif").read_bytes()
@@ -78,7 +76,8 @@ def detect(model):
 def _split_face(subs, face): return [(t, p) for t, p in subs if (t in FACE_TAGS) == face]
 def build(model, flagged):
     rows = [(key, win, source) for key, win, source, _ in flagged if source]
-    raw, src_raw = _raw_by_plugin(model, [(w, k) for k, w, _ in rows]), _raw_by_plugin(model, [(s, k) for k, _, s in rows])
+    raw = _raw_by_plugin(model, [(w, k) for k, w, _ in rows])
+    src_raw = _raw_by_plugin(model, [(s, k) for k, _, s in rows])
     strings, skipped, plans, used, rank, display = {w: _strings(model, w) for w in raw}, [], [], set(), {}, {}
     for key, win, source in rows:
         if key not in raw[win]: continue
@@ -108,12 +107,14 @@ def build(model, flagged):
     for full in sorted({tuple(p[7]) for p in plans}, key=lambda ns: (-len(ns), ns)):
         if len(used | set(full)) <= cp.MAX_MASTERS: used |= set(full)
     masters, fid = compact_masters(used, _ranks(sorted(rank, key=rank.get)))
-    records, kept = [], []
+    records = []
+    kept = []
     for key, win, source, header, out, face, spot, folded, opaque in plans:
         if opaque and (masters[:len(folded)] != folded or (opaque.startswith("FORMID_") and len(masters) > len(folded))):
             skipped.append((key, opaque))
             continue
-        head_part, skin = [r for r in face if r[0] in HEAD_GROUP], [r for r in face if r[0] not in HEAD_GROUP]
+        head_part = [r for r in face if r[0] in HEAD_GROUP]
+        skin = [r for r in face if r[0] not in HEAD_GROUP]
         skin.sort(key=lambda r: SKIN_GROUP.index(r[0]) if r[0] in SKIN_GROUP[:4] else 4)
         out[spot:spot] = head_part
         anchors = [i for i, (tag, _) in enumerate(out) if tag in SKIN_ANCHORS and i >= spot]
@@ -127,11 +128,13 @@ def build(model, flagged):
     tes4 = b"TES4" + _pk("<IIIIHH", len(head), 0x200, 0, 0, 44, 0) + head
     return (tes4 + pack_grup(b"NPC_", b"".join(records)) if kept else b""), kept, skipped
 def validate(path, model, kept, flagged_rows):
-    problems, rows = [], chk.npc_records(path)
+    problems = []
+    rows = chk.npc_records(path)
     winners = _raw_by_plugin(model, [(w, k) for k, w, _ in kept])
     donors = _raw_by_plugin(model, [(s, k) for k, _, s in kept])
     built = _raw_npcs(path, {k for k, _, _ in kept})
-    strings, order = {w: _strings(model, w) for w in winners}, lambda subs: sorted(subs, key=lambda r: r[0])
+    strings = {w: _strings(model, w) for w in winners}
+    order = lambda subs: sorted(subs, key=lambda r: r[0])
     for key, win, source in kept:
         if (row := rows.get(key)) is None:
             problems.append("MISSING_RECORD " + _fmt(key))
@@ -147,14 +150,14 @@ def validate(path, model, kept, flagged_rows):
         if not same: problems.append("NON_FACE_CHANGED " + _fmt(key))
     return problems
 def fingerprint(ctx_like, mo2, profile_dir):
-    """What config/tool-rules.json says this tool reads, or None when an input cannot be read (then it runs)."""
     import modops_rules as rules
     ctx = SimpleNamespace(mo2=Path(mo2), profile_dir=Path(profile_dir), game=Path(game).parent if (game := ctx_like.get("game_data")) else None)
     try: return rules.digest(rules.inputs(ctx, rules.RULES["face_forward"]))
     except OSError: return None
 def owned(folder): return isinstance(r := read_json_or(Path(folder) / RECEIPT), dict) and r.get("schema") == SCHEMA and r.get("mod") == MOD
 def run(ctx_like, mo2, state_path, *, enabled=True):
-    folder, state = Path(mo2) / "mods" / MOD, read_json_or(Path(state_path), {})
+    folder = Path(mo2) / "mods" / MOD
+    state = read_json_or(Path(state_path), {})
     ours = lambda n: n == PLUGIN + ".tmp" or n.startswith(RECEIPT + ".") and n.endswith(".modops-tmp")
     if folder.exists() and not owned(folder) and not all(ours(p.name) for p in folder.iterdir()):
         return {"status": "FOREIGN_FOLDER", "changed": False}

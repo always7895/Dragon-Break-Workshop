@@ -35,8 +35,7 @@ class Config(unittest.TestCase):
             self.assertEqual(("github", "github", plugs, True, bool(plugs) or None),
                              (r["kind"], r["platform"], r["plugins"], r["plugins_verified"], r.get("esl")), repo)
         others = (ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8")
-        self.assertEqual([], [r for r in NEW if r.casefold() in others.casefold()])
-        self.assertEqual(len(rows), len({r["name"].casefold() for r in rows.values()}))
+        self.assertEqual(([], len(rows)), ([r for r in NEW if r.casefold() in others.casefold()], len({r['name'].casefold() for r in rows.values()})))
 
     def test_renewal_slots_cover_all_categories_and_drop_presets(self):
         cfg = src._slots_cfg()
@@ -72,7 +71,8 @@ class PickMain(unittest.TestCase):
 
     def test_resolve_texture_tier(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        ctx, rep = SimpleNamespace(profile_dir=tmp), tmp / "modops-hardware-report.json"
+        ctx = SimpleNamespace(profile_dir=tmp)
+        rep = tmp / "modops-hardware-report.json"
         self.assertEqual(("2K", None), (src._resolve_texture_tier(ctx, "2K"), src._resolve_texture_tier(ctx, "8K")))
         rep.write_text(json.dumps({"recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
         self.assertEqual(("1K", "4K"), (src._resolve_texture_tier(ctx), src._resolve_texture_tier(ctx, "4K")))
@@ -82,7 +82,8 @@ class PickMain(unittest.TestCase):
         self.assertIsNone(src._resolve_texture_tier(SimpleNamespace()))
 
 class Curation(FakeCuration, unittest.TestCase):
-    PAGE, SOURCES = 60, [{"name": "FullOne", "plugins": ["FullOne.esp"]}, {"name": "LightOne", "plugins": ["LightOne.esp"], "esl": True, "plugins_verified": True}]
+    PAGE = 60
+    SOURCES = [{"name": "FullOne", "plugins": ["FullOne.esp"]}, {"name": "LightOne", "plugins": ["LightOne.esp"], "esl": True, "plugins_verified": True}]
 
     def batch(self, tier=2000, **kw):
         return src.curate_tier_batch(self.ctx, tier, target_count=kw.pop("target_count", 10), max_calls=kw.pop("max_calls", 4),
@@ -94,18 +95,17 @@ class Curation(FakeCuration, unittest.TestCase):
 
     def test_esl_esp_counts_light_and_zero_full_slots(self):
         names = lambda rep: {e["name"]: e["light"] for e in rep["entries"]}
-        self.assertEqual({"FullOne": False, "LightOne": True}, names(self.batch(discover=False)))
-        self.assertEqual({"LightOne": True}, names(self.batch(discover=False, zero_full_slots=True)))
+        self.assertEqual(({'FullOne': False, 'LightOne': True}, {'LightOne': True}),
+            (names(self.batch(discover=False)), names(self.batch(discover=False, zero_full_slots=True))))
         with mock.patch.object(modops, "plugin_budget", return_value={"full": 210, "light": 0}):
-            self.assertEqual({"LightOne": True}, names(self.batch(2500, discover=False)))
-            self.assertEqual({"FullOne": False, "LightOne": True}, names(self.batch(2000, discover=False)))
+            self.assertEqual(({'LightOne': True}, {'FullOne': False, 'LightOne': True}),
+                (names(self.batch(2500, discover=False)), names(self.batch(2000, discover=False))))
 
     def test_page_size_capped_at_50_and_offsets_page_on(self):
         cache = self.base / "c.json"
         for run in (1, 2):
             self.batch(target_count=300, max_calls=10, cache_path=cache)
-            self.assertEqual(run, len(self.queries))
-            self.assertEqual(50 * run, json.loads(cache.read_text(encoding="utf-8"))["offsets"]["Alpha"])
+            self.assertEqual((run, 50 * run), (len(self.queries), json.loads(cache.read_text(encoding='utf-8'))['offsets']['Alpha']))
         self.assertEqual(["50", "50"], [n for q in self.queries for n in re.findall(r"count: (\d+)", q)])
 
     def test_tier_upgrades_follow_hardware_and_advisory(self):
@@ -131,8 +131,8 @@ class Curation(FakeCuration, unittest.TestCase):
         self.assertEqual(("2K", [("2K_TEXTURE_UPGRADE", 12)], ("2K", False)), (rep["texture_tier"], rows, seen[-1]))
         self.report(texture_tier="1K", recommended_max_tier=3000)
         rep, rows = run(include_4k_upgrades=True)
-        self.assertEqual(("4K", [("4K_TEXTURE_UPGRADE", 14)]), (rep["texture_tier"], rows))
-        self.assertEqual(("1K", None), (run(2500)[0]["texture_tier"], run(2500)[0]["hardware_advisory"]))
+        self.assertEqual((('4K', [('4K_TEXTURE_UPGRADE', 14)]), ('1K', None)),
+            ((rep['texture_tier'], rows), (run(2500)[0]['texture_tier'], run(2500)[0]['hardware_advisory'])))
         with self.assertRaises(ValueError):
             src.curate_to_tier(self.ctx, 2000, texture_tier="8K")
 

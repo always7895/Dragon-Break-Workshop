@@ -13,7 +13,8 @@ import modops_uiqa as uiqa  # noqa: E402
 import modops_vision as vision  # noqa: E402
 import modops_worldqa as wq  # noqa: E402
 
-W4K, H4K = 3840, 2160
+W4K = 3840
+H4K = 2160
 
 def gradient_4k():
     base = bytes(range(256)) * (W4K * 3 // 256 + 2)
@@ -38,10 +39,11 @@ class UiCaptureSizeTests(unittest.TestCase):
 
     def test_ui_cap_routes_by_label_and_keeps_explicit_overrides(self):
         src = inspect.getsource(wq._run)
-        self.assertIn("ui_cap = lambda label, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B:", src)
-        self.assertIn("with pause_perf(): return ui_cap(label)", src)
-        self.assertIn("capture=lambda lbl: ui_cap(lbl, max_w=640, max_b=1_000_000)", src)
-        self.assertIn('ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)', src)
+        self.assertTrue(
+            ('ui_cap = lambda label, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B:' in src) and ('with pause_perf(): return ui_cap(label)' in src)
+            and ('capture=lambda lbl: ui_cap(lbl, max_w=640, max_b=1_000_000)' in src)
+            and ('ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)' in src)
+        )
         ui_src = inspect.getsource(uiqa.run_ui_checks)
         self.assertTrue('capture("ui-" + label)' in ui_src and 'capture("hud-wait")' in inspect.getsource(uiqa))
 
@@ -49,16 +51,14 @@ class UiCaptureSizeTests(unittest.TestCase):
         for label in ("ui-inventory", "combat-mounted"):
             out, encoded, size = self.capture(gradient_4k(), label)
             self.assertIn("path", out, out)
-            self.assertEqual([1280, 720], out["size"])
-            self.assertEqual([(1280, 720)], encoded)
+            self.assertEqual(([1280, 720], [(1280, 720)]), (out['size'], encoded))
             self.assertLessEqual(size, wq.VISION_MAX_B)
 
     def test_incompressible_4k_frame_steps_down_within_budget(self):
         out, encoded, size = self.capture(random.Random(20261211).randbytes(W4K * H4K * 3), "ui-book", 1_500_000)
         self.assertIn("path", out, out)
         self.assertEqual((1280, 720), encoded[0])
-        self.assertGreater(len(encoded), 1)
-        self.assertLessEqual(size, 1_500_000)
+        self.assertTrue((len(encoded) > 1) and (size <= 1500000))
 
 class LanguagePromptTests(unittest.TestCase):
     def test_keycaps_exempt_but_english_and_tofu_still_fail(self):

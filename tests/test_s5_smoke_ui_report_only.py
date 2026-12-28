@@ -24,7 +24,8 @@ class Judge:
 class SmokeUiReportOnlyTests(unittest.TestCase):
     FLAGS = {"language_gating": False, "mcm_gating": False}
     def run_ui(self, judge, phase="all", **flags):
-        sender, native = FakeSender(), FakeNative()
+        sender = FakeSender()
+        native = FakeNative()
         sender.native = judge.native = native
         return ui.run_ui_checks(sender, native, lambda l: {"path": "x/" + l + ".png"}, judge=judge, health_check=lambda: False, sleep=lambda s: None, phase=phase, **flags)
 
@@ -33,8 +34,8 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
         next(c for c in first["checks"] if c["name"] == "inventory").update(status="FAIL")  # a message lay over it
         self.assertEqual("UNVERIFIED", ui.finalize_ui_result(dict(first), mcm_gating=False)["status"])
         second = self.run_ui(Judge(), phase="mcm", again=["inventory", "map"])
-        self.assertEqual(["inventory", "inventory_closed", "map", "map_closed"], [c["name"] for c in second["checks"]][:4])
-        self.assertEqual("PASS", ui.finalize_ui_result(ui.merge_ui_results(first, second))["status"])
+        self.assertEqual((['inventory', 'inventory_closed', 'map', 'map_closed'], 'PASS'),
+            ([c['name'] for c in second['checks']][:4], ui.finalize_ui_result(ui.merge_ui_results(first, second))['status']))
 
     def test_default_gating_smoke_report_only_and_worldqa_wiring(self):
         r_def = self.run_ui(Judge(language=FAIL), phase="menus")

@@ -8,7 +8,8 @@ from modops_conflicts import ordered_mods
 
 class SavesSmoke(FakeMO2, unittest.TestCase):
     def test_formal_and_local_saves_copied_without_changes(self):
-        formal, local = self.ini / "Saves", self.mo2 / "profiles/Smoke/saves"
+        formal = self.ini / "Saves"
+        local = self.mo2 / "profiles/Smoke/saves"
         formal.mkdir()
         local.mkdir(parents=True)
         (formal / "a.ess").write_bytes(b"formal")
@@ -55,15 +56,16 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
             returncode=0, stdout='"SkyrimSE.exe","100","Console","1","1 K"\n"SkyrimSE.exe","101","Console","1","1 K"\n' if args[0] == "tasklist" else ""))
         self.assertEqual(([101], ["taskkill", "/PID", "101", "/T", "/F"]), (stopped, tcalls[1]))
     def test_a_quarantined_mod_stays_off_until_its_files_change(self):
-        q_file, entries = self.ctx.profile_dir / "modops-quarantine.json", [self.entry("Good"), self.entry("Bad")]
+        q_file = self.ctx.profile_dir / "modops-quarantine.json"
+        entries = [self.entry("Good"), self.entry("Bad")]
         self.ctx.profile_dir.mkdir(exist_ok=True)
         self.catalog(entries)
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Good\n+Bad\n")
         for m in ("Good", "Bad"): (self.mo2 / "mods" / m).mkdir(exist_ok=True)
         receipt = self.mo2 / "mods/Bad/.modops-install.json"
         receipt.write_bytes(b'{"version":"first"}')
-        self.assertEqual("QUARANTINED", modops_autodebug.quarantine(self.ctx, "Bad", entries)["status"])
-        self.assertEqual({"Bad": modops.sha256(receipt)}, modops.load_json(q_file))
+        self.assertEqual(('QUARANTINED', {'Bad': modops.sha256(receipt)}),
+            (modops_autodebug.quarantine(self.ctx, 'Bad', entries)['status'], modops.load_json(q_file)))
         with mock.patch("builtins.print") as printed:
             modops.write_profile(self.ctx, entries)
         printed.assert_any_call("[quarantine] keeping Bad disabled (an earlier start named it; a new version is tried again)")
@@ -90,7 +92,8 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
                 s.enter_context(mock.patch.object(modops.time, "sleep"))
                 if crash:
                     s.enter_context(mock.patch.object(modops, "newest_crash", return_value=crash))
-                stopped, printed = s.enter_context(mock.patch.object(stability, "stop_owned_skyrim")), s.enter_context(mock.patch("builtins.print"))
+                stopped = s.enter_context(mock.patch.object(stability, "stop_owned_skyrim"))
+                printed = s.enter_context(mock.patch("builtins.print"))
                 return modops.launch(self.ctx, timeout=10, keep_open=keep_open), stopped, printed
         ok1, st1, _ = run_launch([True, False], [set(), {99}, {99}])
         self.assertTrue(ok1)

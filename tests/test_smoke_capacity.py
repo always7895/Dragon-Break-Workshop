@@ -32,7 +32,8 @@ class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(0x200, struct.unpack_from("<I", paths["Synthesis.esp"].read_bytes(), 8)[0])
 
     def test_plugin_with_unresolved_master_index_is_left_unflagged(self):
-        odd, paths = plugin(0x03000800), {}
+        odd = plugin(0x03000800)
+        paths = {}
         for mod, name, data in (("Odd", "Odd.esp", odd), ("Plain", "Plain.esp", plugin())):
             (self.mo2 / "mods" / mod).mkdir()
             paths[name] = self.mo2 / "mods" / mod / name

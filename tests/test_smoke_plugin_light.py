@@ -42,7 +42,8 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         return r
 
     def test_classification_precedence_owners_and_rule_hashes(self):
-        bm, entry = len(modops.BASE_MASTERS), self.row()
+        bm = len(modops.BASE_MASTERS)
+        entry = self.row()
         self.record("Example.esp", True, [entry])
         r = self.budget([entry])
         self.assertEqual(((bm, 1), (0, 1, bm, 0), (0, 1), False),
@@ -66,11 +67,13 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         self.ctx.rules["variant_subdir"]["17:25"], self.ctx.rules["clear_esl_flags"] = "Main", {"999:999": ["Unrelated.esp"]}
         self.assertEqual(1, self.budget([entry])["recorded"])
         self.ctx.rules = {}
-        first, ov = self.row(name="Base", light=True), self.row(name="Translation", light=None, modid=18, fileid=26)
+        first = self.row(name="Base", light=True)
+        ov = self.row(name="Translation", light=None, modid=18, fileid=26)
         self.record("Example.esp", True, [first, ov])
         r_tr = self.budget([first, ov])
         self.assertEqual(((bm, 1, 1), []), ((r_tr["full"], r_tr["light"], r_tr["recorded"]), r_tr["provisional_plugins"]))
-        orig, repl = self.row("Original", "Shared.esp", light=False), {**self.row("Replacement", "Shared.esp", light=True, modid=18, fileid=26), "patch_for": ["Original"]}
+        orig = self.row("Original", "Shared.esp", light=False)
+        repl = {**self.row("Replacement", "Shared.esp", light=True, modid=18, fileid=26), "patch_for": ["Original"]}
         _write_plugin(self.mo2, "Original", "Shared.esp", light=True)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_bytes(b"+Original\n")
@@ -89,7 +92,8 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
                           stability.plugin_owner_id(owner_row), stability.plugin_owner_id(self.entry("Direct Owner", archive="author.zip", sha256="c" * 64))))
 
     def test_loader_validation_and_mismatch_reporting(self):
-        bm, entry = len(modops.BASE_MASTERS), self.row()
+        bm = len(modops.BASE_MASTERS)
+        entry = self.row()
         self.assertEqual({}, stability.load_plugin_light_table())
         self.table.write_text("{broken", encoding="utf-8")
         self.assertEqual({}, stability.load_plugin_light_table())
@@ -110,7 +114,8 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual([], stability.plugin_light_mismatches(stability.measure_plugin_budget(self.ctx, [entry])))
         _write_plugin(self.mo2, "Example", "Example.esp", light=False)
         meas = stability.measure_plugin_budget(self.ctx, [entry])
-        rep, out = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": meas}, io.StringIO()
+        rep = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": meas}
+        out = io.StringIO()
         with mock.patch.object(stability, "measure_plugin_budget", side_effect=AssertionError("no 2nd")), contextlib.redirect_stdout(out):
             modops.annotate_plugin_light_mismatches(self.ctx, rep, [entry])
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -165,7 +170,9 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
                         and counts == {"light": 1, "full": 1, "not_found": 1, "unreadable": 1, "left_out": 1} and set(tbl["plugins"]) == {"ActiveLight.esp", "InactiveFull.esp"})
         with contextlib.redirect_stdout(io.StringIO()) as out2:
             self.assertEqual(0, modops.main(self.argv(write=True)))
-        after, doc, raw = self.snapshot(), modops.load_json(self.table), self.table.read_text(encoding="utf-8")
+        after = self.snapshot()
+        doc = modops.load_json(self.table)
+        raw = self.table.read_text(encoding="utf-8")
         self.assertTrue(set(after) - set(before) == {"plugin-light-only-on-write.json"} and all(after[k] == v for k, v in before.items()) and "[plugin-light] wrote " in out2.getvalue())
         self.assertEqual(("modops.py plugin-light", "Smoke", True, ["ActiveLight.esp", "InactiveFull.esp"], True, False, ["2:22"], stability.plugin_light_rules_hash({}, [self.entries[1]])),
                          (doc["__policy__"]["generated_by"], doc["__policy__"]["profile"], bool(doc["__policy__"]["commit"]), sorted(doc["plugins"]),

@@ -28,9 +28,10 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                          (changes["Nexus"]["fileid"], changes["Nexus"]["file_name"],
                           changes["Nexus"]["file_version"], changes["Github"]["tag"]))
         tools = {x["name"]: x for x in observed if x["source"] == "tool"}
-        self.assertEqual({e["label"] for e in modops.tool_engine.load_tool_registry().values()}, set(tools))
-        self.assertEqual({"PGPatcher", "EasyNPC"}, {n for n, row in tools.items() if row["update"]})
-        self.assertEqual(("nexus/30379", "2.3.1", "unknown"), (tools["SKSE64"]["repo"], tools["SKSE64"]["available"], tools["Python (embedded)"]["available"]))
+        self.assertEqual(({e['label'] for e in modops.tool_engine.load_tool_registry().values()}, {'PGPatcher', 'EasyNPC'},
+            ('nexus/30379', '2.3.1', 'unknown')),
+            (set(tools), {n for n, row in tools.items() if row['update']},
+            (tools['SKSE64']['repo'], tools['SKSE64']['available'], tools['Python (embedded)']['available'])))
         self.catalog([])
         self.args.include_tools, self.args.apply = True, False
         with mock.patch.object(modops, "detect_updates", return_value=observed), contextlib.redirect_stdout(io.StringIO()):
@@ -52,8 +53,8 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         files = [{"fileId": i, "name": "Mod", "version": v, "category": "MAIN"} for i, v in ((5, "1.0b"), (6, "1.0c"))]
         rows = modops.detect_updates(self.ctx, [self.entry("Mod", kind="nexus", modid=1, fileid=4, version="1.0a")],
                                      nexus_lookup=lambda _mid: files, github_lookup=lambda _repo: "0")
-        self.assertEqual([6], [r["fileid"] for r in rows if r["source"] == "nexus"])
-        self.assertEqual({"SKSE64": "2.3.1"}, {r["name"]: r["installed"] for r in rows if r["name"] == "SKSE64"})
+        self.assertEqual(([6], {'SKSE64': '2.3.1'}),
+            ([r['fileid'] for r in rows if r['source'] == 'nexus'], {r['name']: r['installed'] for r in rows if r['name'] == 'SKSE64'}))
 
     def test_apply_update_persists_new_metadata_with_catalogue_serializer(self):
         old = self.entry("Nexus", kind="nexus", modid=123, fileid=4,
@@ -107,7 +108,9 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
     def test_registry_tool_runs_skips_restores_and_never_downloads_nexus(self):
         tool = {"label": "Tool", "enabled": True, "exe": "Tool.exe", "pin": {}, "run": {"argv": ["-o", "{output}"], "output_mod": "Tool Output", "require": ["a.txt"]},
                 "source": {"kind": "github", "repo": "o/r", "tag": "v1", "asset": "Tool.zip", "sha256": "a" * 64}}
-        archive, out, runs = self.base / "Tool.zip", self.mo2 / "mods" / "Tool Output", []
+        archive = self.base / "Tool.zip"
+        out = self.mo2 / "mods" / "Tool Output"
+        runs = []
         with zipfile.ZipFile(archive, "w") as z: z.writestr("bin/Tool.exe", b"tool")
         main = self.entry("Main")
         (mesh := self.mo2 / "mods" / "Main" / "meshes" / "a.nif").parent.mkdir(parents=True)

@@ -40,9 +40,12 @@ class KilledGo(FakeMO2, unittest.TestCase):
             (stage / "unpacked").mkdir()
             quiet(modops.recover_interrupted_go, self.ctx)
             self.assertTrue((stage / "unpacked").is_dir())
-        done, old = self.nexus("Done", b"a" * 100), self.nexus("Killed", b"old" * 50)
+        done = self.nexus("Done", b"a" * 100)
+        old = self.nexus("Killed", b"old" * 50)
         quiet(modops.install_one, self.ctx, old, Path(old["_archive"]))
-        old_files, old_sha, killed = files_of(self.mo2 / "mods" / "Killed"), modops.sha256(Path(old["_archive"])), self.nexus("Killed", b"new" * 50)
+        old_files = files_of(self.mo2 / "mods" / "Killed")
+        old_sha = modops.sha256(Path(old["_archive"]))
+        killed = self.nexus("Killed", b"new" * 50)
         self.kill("install-publish", entries=[done, killed], victim="Killed", md5=self.ctx.verified_nexus_md5)
         self.assertEqual((1, False), (len(self.stages()), (self.mo2 / "mods" / "Killed").exists()))
         actions = quiet(modops.recover_interrupted_go, self.ctx)
@@ -58,7 +61,8 @@ class KilledGo(FakeMO2, unittest.TestCase):
         self.assertEqual(([], ["Fresh"]), (self.stages(), self.plan([done, fresh])))
         self.assert_receipts_match_disk([done])
     def test_killed_output_swaps_and_live_aside(self):
-        target, produced = self.mo2 / "mods" / "Gen Output", self.base / "produced"
+        target = self.mo2 / "mods" / "Gen Output"
+        produced = self.base / "produced"
         write_output(target, {"Gen.esp": b"old build", "meshes/a.nif": b"old mesh"})
         write_output(produced, {"Gen.esp": b"new build", "meshes/a.nif": b"new mesh"}, receipt=None)
         before = files_of(target)
@@ -82,7 +86,8 @@ class KilledGo(FakeMO2, unittest.TestCase):
         entry = self.entry("PGPatcher Output", kind="generated")
         self.ctx.profile_dir.mkdir(exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n", encoding="utf-8")
-        out, exe = self.mo2 / "mods" / "PGPatcher Output", self.base / "PGPatcher.exe"
+        out = self.mo2 / "mods" / "PGPatcher Output"
+        exe = self.base / "PGPatcher.exe"
         write_output(out, {"PGPatcher.esp": b"TES4 previous", ".modops-generate.json": b'{"generator": "PGPatcher"}'}, receipt=None)
         exe.write_bytes(b"synthetic")
         return entry, out, exe
@@ -101,7 +106,9 @@ class KilledGo(FakeMO2, unittest.TestCase):
         self.kill("pgpatcher", entries=[entry], exe=str(exe), partial=str(out))
         with mock.patch.object(modops, "find_pgpatcher", return_value=exe), mock.patch.object(modops, "run_mo2_generator", side_effect=RuntimeError("stop")), self.assertRaisesRegex(RuntimeError, "stop"): quiet(modops.generate, self.ctx, [entry])
         self.assertEqual({"PGPatcher.esp", ".modops-generate.json"}, set(files_of(out)))
-        p_entry, p_out, p_exe = self.entry("Pandora Engine"), self.mo2 / "mods" / "Pandora Output", self.base / "Pandora.exe"
+        p_entry = self.entry("Pandora Engine")
+        p_out = self.mo2 / "mods" / "Pandora Output"
+        p_exe = self.base / "Pandora.exe"
         (self.mo2 / "mods" / p_entry["name"]).mkdir()
         (self.ctx.profile_dir / "modlist.txt").write_text("+Pandora Engine\n", encoding="utf-8")
         write_output(p_out, {".modops-generate.json": b'{"pandora_tag": "old"}'}, receipt=None)
@@ -112,12 +119,15 @@ class CleanFailureKeepsOutputs(unittest.TestCase):
     def test_only_new_outputs_matching_their_receipts_survive_the_failure_restore(self):
         with tempfile.TemporaryDirectory(prefix="f6-keep-") as raw:
             base = Path(raw)
-            mo2, mods, pdir = base / "MO2", base / "MO2" / "mods", base / "MO2" / "profiles" / "Main"
+            mo2 = base / "MO2"
+            mods = base / "MO2" / "mods"
+            pdir = base / "MO2" / "profiles" / "Main"
             for d in (pdir, base / "ini", mods, mo2 / "modops" / "states", base / "b"): d.mkdir(parents=True)
             (pdir / "modlist.txt").write_text("+Rebuilt\n", encoding="utf-8")
             write_output(mods / "Rebuilt", {"R.esp": b"old"})
             write_output(mods / "Edited", {"E.esp": b"old"})
-            fill, reports = mods / tr.FILL_MOD, pdir / "modops-translate"
+            fill = mods / tr.FILL_MOD
+            reports = pdir / "modops-translate"
             def write_fill(data):
                 fill.mkdir(exist_ok=True)
                 reports.mkdir(exist_ok=True)
@@ -159,7 +169,8 @@ class ParkedFillReuse(FakeMO2, unittest.TestCase):
         self.output, self.park = self.mo2 / "mods" / tr.FILL_MOD, Path(self.ctx.backup) / modops.CHT_FILL_PARK
     def fail_after_rebuild(self):
         quiet(modops.generate_cht_fill, self.ctx)
-        old, snap = files_of(self.output), quiet(modops.snapshot, self.ctx, mods=[tr.FILL_MOD])
+        old = files_of(self.output)
+        snap = quiet(modops.snapshot, self.ctx, mods=[tr.FILL_MOD])
         self.mod("A", "Steel Sword")
         quiet(modops.generate_cht_fill, self.ctx)
         rebuilt = files_of(self.output)

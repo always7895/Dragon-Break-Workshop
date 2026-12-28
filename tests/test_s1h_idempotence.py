@@ -38,11 +38,8 @@ class GoIdempotenceTests(FakeMO2, unittest.TestCase):
         before = self.profile_bytes()
         self.assertEqual({"modlist.txt", "plugins.txt"}, set(before))
         second_code, output = self.go()
-        self.assertEqual(0, second_code)
-        self.assertEqual(before, self.profile_bytes())
-        self.assertIn("[requirements] audited", output)
-        self.assertNotIn("INSTALLED", output)
-        self.assertNotIn("[acquire] FETCH", output)
+        self.assertEqual((0, before), (second_code, self.profile_bytes()))
+        self.assertTrue(('[requirements] audited' in output) and ('INSTALLED' not in output) and ('[acquire] FETCH' not in output))
 class MissingArchiveTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -75,8 +72,7 @@ class MissingArchiveTests(FakeMO2, unittest.TestCase):
         archive.write_bytes(b"PK corrupted download")
         code, output = self.run_inventory(row, {"f" * 32: [{"modId": 303, "fileId": 404}]})
         self.assertEqual(3, code)
-        self.assertIn("MISSING 303:404", output)
-        self.assertNotIn("FOUND entry=Gated Nexus", output)
-        self.assertTrue((self.ctx.downloads / "modops-nexus-click.html").is_file())
-        self.assertEqual([], list((self.mo2 / "mods").iterdir()))
-        self.assertEqual(b"PK corrupted download", archive.read_bytes())
+        self.assertTrue(
+            ('MISSING 303:404' in output) and ('FOUND entry=Gated Nexus' not in output) and ((self.ctx.downloads / 'modops-nexus-click.html').is_file())
+        )
+        self.assertEqual(([], b'PK corrupted download'), (list((self.mo2 / 'mods').iterdir()), archive.read_bytes()))

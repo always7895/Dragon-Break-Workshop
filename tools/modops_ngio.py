@@ -11,7 +11,6 @@ DEFAULTS = {(sec, k): (_CL_VAL if v == "__CLIFFS__" else v) for sec, m in _NGIO[
 _LOG_ONLY = {("raycastconfig", "ray-cast-error-message"), ("grassconfig", "profiler-report")}
 def _plain(value): return _try(lambda: float(value), " ".join(value.split()).casefold(), ValueError)
 def settings(values, policy=()):
-    """GrassControl.ini as the cache sees it: a missing key counts as its default, and number format or log switches change nothing."""
     out = {k: v for k, v in DEFAULTS.items() if k not in policy}
     out.update((k, v) for k, v in values.items() if k not in policy and k[0] != "debug" and k not in _LOG_ONLY and (k not in out or _plain(v) != _plain(out[k])))
     return sorted([list(k), v] for k, v in out.items())

@@ -57,7 +57,9 @@ class GenerateWiringTests(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("+BFCO\n", encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("*BFCO.esp\n", encoding="utf-8")
-        mods, out, seen = self.mo2 / "mods", self.mo2 / "mods" / "Pandora Output", {}
+        mods = self.mo2 / "mods"
+        out = self.mo2 / "mods" / "Pandora Output"
+        seen = {}
         make_patch(mods, "BFCO", "Nemesis_Engine", "bfco", "BFCO.esp", ("1hm_behavior",))
         self.ctx.pandora = self.base / "pandora.exe"
         self.ctx.pandora.write_bytes(b"p")
@@ -81,7 +83,9 @@ class GenerateWiringTests(FakeMO2, unittest.TestCase):
 class RegistryCatalogueAndLodTests(FakeMO2, unittest.TestCase):
     def test_hotkeys_presets_readme_catalogue_and_lod(self):
         import modops_mcm
-        values, vanilla, modkeys = {}, {int(k) for k in HOTKEYS["vanilla_controls"]}, {r["dik"] for r in HOTKEYS["mod_keys"]}
+        values = {}
+        vanilla = {int(k) for k in HOTKEYS["vanilla_controls"]}
+        modkeys = {r["dik"] for r in HOTKEYS["mod_keys"]}
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         modops_mcm._validate(PRESETS)
         self.assertIn("## Controls", readme)

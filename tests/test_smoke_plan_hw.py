@@ -22,7 +22,8 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
     def test_cli_apply_backup_atomic_metadata_and_fomod_pin(self):
         cat = self.base / "catalog.json"
         self.catalog([self.entry("Texture", kind="nexus", modid=1, fileid=101, file_name="old", file_version="old", version="old", archive="old.7z", variants={"2k": 101, "4k": {"fileid": 102, "file_name": "new"}})])
-        before, out = cat.read_bytes(), self.base / "report.json"
+        before = cat.read_bytes()
+        out = self.base / "report.json"
         args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str(out)]
         with mock.patch.object(modops_stability, "planning_hardware", return_value=self.facts()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual((0, before, 102), (modops.main(args), cat.read_bytes(), json.loads(out.read_text(encoding="utf-8"))["changes"][0]["planned_fileid"]))
@@ -63,7 +64,8 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                 real_presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
                 defaults.write_text("\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k, v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()), encoding="utf-8")
                 self.args.no_world_review = True
-                real_apply, observed = modops_mcm.apply, {}
+                real_apply = modops_mcm.apply
+                observed = {}
                 def apply(mo2, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
                     lines = (profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
                     self.assertTrue(lines.index("+ModOps - MCM Presets") < lines.index("+Source MCM") and not dry_run and snapshot_dir is not None)

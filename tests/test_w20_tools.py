@@ -8,7 +8,6 @@ import modops_rules, modops_selfupdate, modops_stability, modops_toolpins as pin
 sha, git_sha = lambda data: hashlib.sha256(data).hexdigest(), lambda data: hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 FLAGS = " ".join("--" + f for f in "data plugins out world reject placement game-ini-dir seasons write-empty-cells".split())
 class Publisher(FakeMO2, unittest.TestCase):
-    """GitHub with one release and one list head; every other tool is up to date."""
     def setUp(self):
         super().setUp()
         self.addCleanup(lambda: pins.apply(self.base / "nothing"))
@@ -29,7 +28,8 @@ class Publisher(FakeMO2, unittest.TestCase):
         if "/branches" in url: return [{"name": n, "commit": {"sha": c}} for n, c in (("v0.9", "old"), ("v0.29", self.commits[repo]), ("v9999.0", "too new for this LOOT"), ("test", "x"))]
         if "/contents" in url: return [{"name": Path(s["path"]).name, "sha": git_sha(self.list_text)} for s in pins.LISTS.values() if s["repo"] == repo]
         return {"content": base64.b64encode(self.list_text + self.damage).decode()}
-    damage, due = b"", {}
+    damage = b""
+    due = {}
     def quiet(self, fn, *a):
         with contextlib.redirect_stdout(io.StringIO()) as out: fn(self.ctx, *a)
         return out.getvalue()
@@ -46,8 +46,9 @@ class Publisher(FakeMO2, unittest.TestCase):
                 before, self.latest[repo], self.threat, self.said = self.latest[repo], "v999.0", "virus" if how == "virus" else None, "" if how == "silent" else None
                 self.quiet(pins.renew)
                 if how in ("good", "bad run"):
-                    self.assertEqual(({sha(self.body("v999.0", exe))}, "v999.0"), (set(pins.TOOL_PINS[pid]["sha256"]), pins.REGISTRY[tid]["source"]["tag"]))
-                    self.assertEqual(self.body("v999.0", exe), modops.ensure_registry_tool(self.ctx, tid).read_bytes())
+                    self.assertEqual((({sha(self.body('v999.0', exe))}, 'v999.0'), self.body('v999.0', exe)),
+                        ((set(pins.TOOL_PINS[pid]['sha256']), pins.REGISTRY[tid]['source']['tag']), modops.ensure_registry_tool(self.ctx, tid).read_bytes()
+                        ))
                     self.quiet(pins.settle)  # the tool did not run in this go: nothing is decided
                     self.assertTrue(pins._state(self.ctx.tools)["raised"][tid]["on_trial"])
                     self.ran(tid, "no PASS, no receipt" if (tid, how) == ("loot", "bad run") else "exe changed")
@@ -63,7 +64,8 @@ class Publisher(FakeMO2, unittest.TestCase):
                     self.assertEqual("v999.1", pins.SOURCES[tid]["tag"])
                 self.latest[repo] = before
     def test_the_loot_list_follows_the_loot_version_and_the_hash_git_states(self):
-        target, old = self.ctx.tools / "loot-data" / pins.LISTS["masterlist"]["path"], dict(pins.LISTS["masterlist"])
+        target = self.ctx.tools / "loot-data" / pins.LISTS["masterlist"]["path"]
+        old = dict(pins.LISTS["masterlist"])
         pins._SHIPPED[0]["masterlist"]["pinned"] = "2020-01-01"
         self.addCleanup(pins._SHIPPED[0]["masterlist"].update, old)
         self.commits["loot/skyrimse"], self.damage = "c" * 40, b"x"

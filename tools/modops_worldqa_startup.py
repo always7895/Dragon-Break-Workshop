@@ -52,16 +52,20 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   if stamp is None:
    reason='PAPYRUS_LOG_UNAVAILABLE'
    break
-  log_bps,log_burst= (None,False)
+  log_bps = None
+  log_burst = False
   if prior_stamp!=stamp:
-   now,log_burst= (clock(),True)
+   now = clock()
+   log_burst = True
    if isinstance(stamp, (tuple,list))and isinstance(prior_stamp, (tuple,list))and(len(stamp) >=2)and(len(prior_stamp) >=2)and(type(stamp[1])is int)and(type(prior_stamp[1])is int)and(prior_change_at is not None):
     delta=stamp[1] -prior_stamp[1]
     log_bps=round(delta/max(0.001,now-prior_change_at),1)
     log_burst=delta<0 or log_bps>background_log_rate_bps
-   prior_stamp,prior_change_at= (stamp,now)
+   prior_stamp = stamp
+   prior_change_at = now
    if log_burst:quiet_since,consecutive= (now,0)
-  t0,reply= (clock(),None)
+  t0 = clock()
+  reply = None
   try:
    reply=probe_state()
    latency=clock() -t0
@@ -78,7 +82,8 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   last_reply=reply
   consecutive=consecutive+1 if allowed else 0
   if quiet_since is None and allowed:quiet_since=clock()
-  elapsed,quiet_elapsed= (clock() -started,max(0.0,clock() -quiet_since)if quiet_since is not None else 0.0)
+  elapsed = clock() -started
+  quiet_elapsed = max(0.0,clock() -quiet_since)if quiet_since is not None else 0.0
   samples.append({'t_s':round(elapsed,3),'latency_s':round(latency,3),'native_fast_ready':allowed,'quiet_s':round(quiet_elapsed,3),'consecutive_fast':consecutive,'papyrus_rate_bytes_s':log_bps,'papyrus_startup_burst':log_burst})
   combat_streak=combat_streak+1 if isinstance(reply,dict)and reply.get('in_combat')is True else 0
   menu_streak=menu_streak+1 if _is_msgbox_block(reply)else 0

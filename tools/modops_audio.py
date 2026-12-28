@@ -5,15 +5,11 @@ from modops_shared import load_consts
 load_consts(globals(), "audio_c")
 # Headless boxes have no default endpoint; a sleeping or unplugged HDMI sink invalidates the one it had.
 ENDPOINT_ERRORS = {E_NOTFOUND: "NO_DEFAULT_ENDPOINT", AUDCLNT_E_DEVICE_INVALIDATED: "ENDPOINT_INVALIDATED"}
-GUIDS = [uuid.UUID(s).bytes_le for s in ("bcde0395-e52f-467c-8e3d-c4579291692e", "a95664d2-9614-4f35-a746-de8db63617e6", "1cb9ad4c-dbfa-4c32-b178-c2f568a703b2")]
+GUIDS = [uuid.UUID(s).bytes_le for s in _QT0]
 PKEY_FRIENDLY_NAME = uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le + (14).to_bytes(4, "little")
 def _vt(p, slot, *types): return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(ctypes.cast(p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0][slot])
 def _failed(hr, remote): return {"hr": hr, "remote": remote, "endpoint": ENDPOINT_ERRORS.get(hr, "COM_ERROR")}
 def _wasapi(*, ole=None, user32=None):
-    """Default eRender/eConsole endpoint mix rate and friendly name.
-
-    CoInitializeEx returning S_OK or S_FALSE took a reference, so CoUninitialize is called for both;
-    RPC_E_CHANGED_MODE means the caller's STA owns COM and it is never uninitialized here."""
     ole, vp, pp = ole or ctypes.WinDLL("ole32"), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
     for name, args, res in (("CoInitializeEx", [vp, w.DWORD], ctypes.c_long), ("CoCreateInstance", [vp, vp, w.DWORD, vp, pp], ctypes.c_long),
                             ("CoUninitialize", [], None), ("CoTaskMemFree", [vp], None), ("PropVariantClear", [vp], ctypes.c_long)):
@@ -37,9 +33,9 @@ def _wasapi(*, ole=None, user32=None):
         for o in objs: o.value and _vt(o, 2)(o)
         if owns_com: ole.CoUninitialize()
 def probe_default_audio_format(*, backend=None, live_launch=False):
-    """No endpoint blocks only a live launch (XAudio2 start crash); > 48 kHz always fails."""
     info = (backend or _wasapi)()
-    rate, name = info.get("rate"), str(info.get("name") or "").casefold()
+    rate = info.get("rate")
+    name = str(info.get("name") or "").casefold()
     state = ("FAIL_NO_RENDER_ENDPOINT" if live_launch else "WARN_VIRTUAL_OR_RDP") if not rate else "FAIL_UNSAFE_SAMPLE_RATE" if rate > 48000 else \
         "WARN_VIRTUAL_OR_RDP" if info.get("remote") or rate not in (44100, 48000) or any(v in name for v in VIRTUAL) else "PASS"
     return {**info, "state": state, "code": CODES.get(state), "reason": info.get("endpoint") or (ENDPOINT_ERRORS.get(info.get("hr")) if not rate else None)}

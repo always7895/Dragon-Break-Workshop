@@ -11,8 +11,8 @@ STEP, NEAR, CLOSE, LARGE = 24, 150, 48, 512
 SOLID, PLAIN = (b"STAT", b"TREE", b"FLOR", b"CONT", b"FURN"), {b"EDID", b"NAME", b"DATA", b"XSCL"}
 _OBND_DEF = _pk("<6h", 0, 0, 0, LARGE, 0, 0)
 def _exterior(view, start):
-    """(tag, flags, form, pos, end, world form, cell form) of every record below a worldspace."""
-    pos, stack = start, [(len(view), 0, 0)]
+    pos = start
+    stack = [(len(view), 0, 0)]
     while stack:
         end, world, cell = stack[-1]
         if pos >= end:
@@ -27,7 +27,6 @@ def _exterior(view, start):
             stack.append((pos + size, a if b == 1 else world, a if b in (6, 8, 9) else cell))
             pos += 24
 class World:
-    """Exterior records of the active plugins in load order. A row is (plugin, pos, end, flags, cell)."""
     def __init__(self, meta, order, masters):
         self.meta, self.masters, self.position, self.views, self.heights = meta, masters, _ranks(order), {}, {}
         self.cells, self.lands, self.navs, self.refs = {}, {}, {}, {}
@@ -54,22 +53,22 @@ class World:
         body = self.views[row[0]][row[1] + 24:row[2]]
         return dict(iter_subrecords(decompress_record(body) if row[3] & COMPRESSED else body))
     def ground(self, row):
-        """33 rows of 33 heights, south-west first, or None."""
         if (k := row[:2]) not in self.heights:
             rows = self.heights[k] = []
             if raw := None if row[3] & 0x20 else self.subs(row).get(b"VHGT"):
-                left, steps = _up("<f", raw)[0], _up("<1089b", raw, 4)
+                left = _up("<f", raw)[0]
+                steps = _up("<1089b", raw, 4)
                 for y in range(0, 1089, 33):
                     left += steps[y]
                     rows.append([h * 8 for h in itertools.accumulate((left, *steps[y + 1:y + 33]))])
         return self.heights[k] or None
 def _height(ground, x, y):
     (i, y), (j, x) = divmod(y % FULL / 128, 1), divmod(x % FULL / 128, 1)
-    a, b = ground[int(i)], ground[int(i) + 1]
+    a = ground[int(i)]
+    b = ground[int(i) + 1]
     return (a[int(j)] * (1 - x) + a[int(j) + 1] * x) * (1 - y) + (b[int(j)] * (1 - x) + b[int(j) + 1] * x) * y
 def _changed(a, b): return sum(abs(p - q) > 8 for r, s in zip(a, b) for p, q in zip(r, s))
 def landscape(w):
-    """(LAND records to take from another plugin {key: row}, report rows)."""
     grd, nm, cells, lands, masters = w.ground, w.name, w.cells, w.lands, w.masters
     several = {k: rows for k, rows in lands.items() if len(rows) > 1 and rows[-1][4] in cells}
     objects, chance, taken, report, cset = defaultdict(list), {}, {}, [], {rows[-1][4] for rows in several.values()}
@@ -115,7 +114,6 @@ def landscape(w):
             report.append({"cell": cells[row[4]][1], "ground_of": nm(lands[key][-1][0]), "objects_of": [nm(taken.pop(key)[0])], "gap": gap})
     return taken, report
 def furniture(w):
-    """(plain decoration to hide, report rows) where unrelated mods put solid objects at the same spots, five or more times."""
     nm, cells, rel, sub = w.name, w.cells, w.related, w.subs
     mods, near, pairs, own, kinds, hide = defaultdict(set), defaultdict(list), defaultdict(list), defaultdict(list), {}, {}
     rows = [(k, r) for k, r in w.refs.items() if not r[3] & OFF and r[4] in cells]
@@ -134,7 +132,8 @@ def furniture(w):
                     pairs[a[0][0], b[0][0]].append((a, b))
     wanted = {o[2] for both in pairs.values() for pair in both for o in pair}
     for origin in {k[0] for k in wanted} & set(w.views):
-        view, key = w.views[origin], w.key(origin)
+        view = w.views[origin]
+        key = w.key(origin)
         for pos, tag, flags, form, end, _d in iter_records(view, len(view), 24 + _u32(view, 4), top=SOLID):
             if tag in SOLID and key(form) in wanted and b"marker" not in (subs := sub((origin, pos, end, flags))).get(b"EDID", b"").lower():
                 box = _up("<6h", subs.get(b"OBND", _OBND_DEF))
@@ -160,7 +159,6 @@ def furniture(w):
     ]
     return [{"reference": f"{nm(k[0])}:{k[1]:06X}", "hidden_by": nm(other[0][0]), "shown_by": nm(k[0])} for k, (_o, other) in hide.items()], report
 def navmesh(w):
-    """Broken exterior navmesh borders per pair of mods, beyond those of the official files."""
     navs, known = w.navs, {}
     def links(row):
         if row and row[:2] not in known:
@@ -182,7 +180,9 @@ def navmesh(w):
     win = lambda k: navs.get(k, (None,))[-1]
     first = lambda k: next((r for r in reversed(navs.get(k, ())) if r[0] in OFFICIAL), None)
     around = lambda keys, *picks: {*keys, *(o for k in keys for pick in picks for o, _t in links(pick(k))[1] if o in navs)}
-    ours, pairs, report = around({k for k in navs if win(k)[0] not in OFFICIAL}, win, first), defaultdict(dict), []
+    ours = around({k for k in navs if win(k)[0] not in OFFICIAL}, win, first)
+    pairs = defaultdict(dict)
+    report = []
     old = broken(ours, first)
     for (k, other), kind in broken(ours, win).items():
         if (k, other) not in old: pairs[tuple(sorted({win(k)[0], win(other)[0] if win(other) else other[0]}))][k, other] = kind
@@ -200,7 +200,6 @@ def navmesh(w):
         })
     return sorted(report, key=lambda r: -r["borders"])
 def check(meta, order, masters):
-    """({LAND key: row to forward}, decoration to hide, report) of these plugins."""
     with World(meta, order, masters) as w:
         (land, ground), (hide, places) = landscape(w), furniture(w)
         moved = sorted([*w.cells[row[4]][1], w.name(row[0])] for row in land.values())

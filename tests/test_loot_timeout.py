@@ -9,13 +9,15 @@ import modops_stability as stability
 
 class LootTimeoutRegression(FakeMO2, unittest.TestCase):
     def _fake_pins(self):
-        master, prelude = b"pinned masterlist\n", b"pinned prelude\n"
+        master = b"pinned masterlist\n"
+        prelude = b"pinned prelude\n"
         a = dict(stability.LOOT_MASTERLIST_PIN, sha256=hashlib.sha256(master).hexdigest())
         b = dict(stability.LOOT_PRELUDE_PIN, sha256=hashlib.sha256(prelude).hexdigest())
         return (a, b), {a["url"]: master, b["url"]: prelude}
 
     def test_generation_resource_mod_and_real_catalogue_profile_disabled(self):
-        name, plug = "SSE Terrain Tamriel Extend 2.0 - Generation Resource", "SSE-Terrain-Tamriel-Extend.esm"
+        name = "SSE Terrain Tamriel Extend 2.0 - Generation Resource"
+        plug = "SSE-Terrain-Tamriel-Extend.esm"
         entry = self.entry(name, plugins=[plug], profile_disabled=True)
         self.catalog([entry])
         folder = self.mo2 / "mods" / name
@@ -94,7 +96,8 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         self.assertTrue(all(x in " ".join(cmds[0]) for x in ("--loot-data-path=", "--game-path=", "--game", "Skyrim Special Edition", "--auto-sort")))
 
     def test_sort_marker_verifies_only_a_clean_exit_with_view_output(self):
-        data, out_file = self.base / "ld-marker", self.ctx.tools / "loot-view/appdata/plugins.txt"
+        data = self.base / "ld-marker"
+        out_file = self.ctx.tools / "loot-view/appdata/plugins.txt"
         def run(code, marker=True, drop=False):
             def communicate(timeout=None):
                 (data / "LOOTDebugLog.txt").write_text("[info] Checking that the current install is valid\n" + ("[info] Sorting operation complete.\n" if marker else ""), encoding="utf-8")
@@ -109,9 +112,11 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         self.assertTrue(bad["status"] == "FALLBACK" and "exited 1" in bad["reason"] and "completion_evidence" not in bad)
 
     def test_ambiguous_load_order_dialog_does_not_kill_a_finishing_sort(self):
-        data, out_file = self.base / "ld-ambig", self.ctx.tools / "loot-view/appdata/plugins.txt"
+        data = self.base / "ld-ambig"
+        out_file = self.ctx.tools / "loot-view/appdata/plugins.txt"
         amb = {"pid": 4300, "exe": "LOOT.exe", "title": "Ambiguous load order detected", "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
-        log, polls = data / "LOOTDebugLog.txt", []
+        log = data / "LOOTDebugLog.txt"
+        polls = []
         def communicate(timeout=None):
             polls.append(timeout)
             if len(polls) == 1:

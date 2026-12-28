@@ -17,7 +17,8 @@ def glossary_table_terms(path):
     except OSError: return terms
     for line in text.splitlines():
         if (m := _TABLE_ROW.match(line)):
-            en, zh = m.group(1), m.group(2)
+            en = m.group(1)
+            zh = m.group(2)
             if en not in ("English", "---") and _CJK.search(zh) and not re.search(r"[/(),;]", en + zh) and len(en) <= 40 and "|" not in zh: terms.setdefault(en, zh)
     return terms
 def _surface_form(text, surf): return tr.taiwan_unify(text, surface=surf, include_owner=False) if surf == "vmad" else text
@@ -44,7 +45,8 @@ class Rules:
             if isinstance(data, dict) and isinstance(data.get("entries"), dict):
                 official = unify(owner_terms.apply_table({k: v for k, v in data["entries"].items() if isinstance(k, str) and isinstance(v, str)}, self.owner))
                 ambig_off = {en: unify_amb(en, vs) for en, vs in (data.get("ambiguous", {}) or {}).items()}
-                case_counts, lowercase = data.get("case_counts"), frozenset(data.get("lowercase_words", ()) or ())
+                case_counts = data.get("case_counts")
+                lowercase = frozenset(data.get("lowercase_words", ()) or ())
         for en, vs in ambig_off.items():
             if isinstance(vs, dict) and len(vs) == 1: official.setdefault(en, next(iter(vs)))
         blob = "\n".join(official.values())
@@ -84,7 +86,8 @@ class Rules:
         return f in self.lowercase or f in self._ordinary or word not in self.proper
     @staticmethod
     def _proper_nouns(official):
-        cap, low = Counter(), Counter()
+        cap = Counter()
+        low = Counter()
         for text in official:
             for i, m in enumerate(_WORDS.finditer(text)):
                 w = m.group()
@@ -97,7 +100,7 @@ class Rules:
             return False
         if len(words) == 1: return len(en) >= 5 and en in self.proper and en.casefold() not in self._ordinary
         if any(w == "the" and (i == 0 or words[i - 1] != "of") for i, w in enumerate(words)): return False
-        return all(w[0].isupper() or w in ("of", "the") for w in words) and any(w in self.proper for w in words if w not in ("of", "the"))
+        return all(w[0].isupper() or w in _QT1 for w in words) and any(w in self.proper for w in words if w not in _QT1)
     def _term_problem(self, en, cht, surf="plugin"):
         visible = _mask_hidden(en)
         for word in {w.casefold() for w in _WORDS.findall(visible)}:
@@ -116,11 +119,13 @@ class Rules:
             return f"glossary term not preserved: {term} ({' or '.join(sorted(forms))})"
         return None
     def _name_problem(self, en, cht, surf="plugin"):
-        visible, hits = _mask_hidden(en), []
+        visible = _mask_hidden(en)
+        hits = []
         for name, zh in self.names.items():
             for m in _occurrences(name, visible) if name in visible else ():
                 tail = visible[m.end():]
-                before, after = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()]), re.match(r" ([A-Za-z'-]+)", tail)
+                before = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()])
+                after = re.match(r" ([A-Za-z'-]+)", tail)
                 if (before and before.group(1)[0].isupper() and not before.group(1).endswith("'s")) or (after and after.group(1)[0].isupper()) or re.match(r" of [A-Z]", tail): continue
                 hits.append((m.start(), m.end(), name, zh))
         for start, end, name, zh in sorted(hits):
@@ -131,14 +136,16 @@ class Rules:
     def _english_left(self, en, cht):
         if en == cht: return None
         allowed = set(_WORDS.findall(tr._GLOSSARY_HIDDEN.sub(" ", en)))
-        folded, visible = {w.casefold() for w in allowed}, tr._GLOSSARY_HIDDEN.sub(" ", cht)
+        folded = {w.casefold() for w in allowed}
+        visible = tr._GLOSSARY_HIDDEN.sub(" ", cht)
         for m in _QUOTED.finditer(visible):
             words = _WORDS.findall(m.group())
             if words and all(w.casefold() in folded for w in words): visible = visible.replace(m.group(), " ")
         left = [w for w in _WORDS.findall(visible) if len(w) > 1 and not (w.isupper() and w.casefold() in folded) and not (w in allowed and w[0].isupper() and w.casefold() not in self._ordinary)]
         return ("English words left: " + ", ".join(list(dict.fromkeys(left))[:5])) if left else None
     def problem(self, row, cht):
-        en, surf = row["en"], ("vmad" if row.get("surface") in ("translation_txt", "mcm_config", "vmad", "skse_ui", "tween_json") else "plugin")
+        en = row["en"]
+        surf = "vmad" if row.get("surface") in _QT0 else "plugin"
         if not isinstance(cht, str) or not cht.strip(): return "empty translation"
         if _EDGE.match(cht).groups() != _EDGE.match(en).groups(): return "leading or trailing whitespace differs"
         if tr._KANA.search(en) or tr._KANA.search(cht): return "kana (Japanese) text"

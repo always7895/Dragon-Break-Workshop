@@ -51,9 +51,6 @@
     },
     "BossBars": {
       "uBossBarMaxCount": 3
-    },
-    "FloatingText": {
-      "bEnableFloatingCombatText": 0
     }
   },
   "FEC": {
@@ -257,15 +254,23 @@
     "defaults_ok": {
       "CancelAttackSKSE": "Block cancels a swing, no stamina cost and no extra key: works with BFCO as shipped.",
       "CriticalHitsMakeSense": "Level scaling 0.5 and enchantment/potion scaling 1.0 are the balance the mod exists for.",
+      "DismemberingFramework": "Default dismemberment probabilities and gore toggles work cleanly with BFCO and Sanguine Symphony; no extra key is bound.",
+      "DragonsUseThuum": "Author defaults enable voiced dragon shouts and vanilla-balanced cooldowns without extra hotkeys.",
       "DynamicCollisionAdjustment": "Scale and stance fixes are on, debug shapes are off.",
+      "DynDOLOD": "Settings loader companion for DynDOLOD; DynDOLOD writes its own values with each LOD build.",
       "EVGConditionalIdles": "Every idle is on where it should be; its settings loader script wins over the mod's older copy, so the values set here apply.",
       "Extended Encounters": "50% road and wilderness, 5% dragon, 10% location chances; draugr swarm and bandit raids stay off next to OBIS.",
+      "FireBurns": "Frozen Electrocuted Combustion Settings Loader ID (FireBurns); complements the FEC preset with author defaults.",
+      "HitWhereYouAim": "Default directional hit registration aligns melee and projectile impacts with Precision without manual tuning.",
       "Hothtrooper44_ArmorCompilation": "Alternate Start is already on, which Alternate Perspective needs; armours the author left out of loot stay out.",
+      "Morning Fogs SSE": "Settings loader companion for Morning Fogs SSE; fog between 4 and 7 in the morning matches author defaults.",
+      "PerfectlyValidWards": "Default ward spell-absorption and stamina balance works out of the box without manual MCM edits.",
       "RASS - Visual Effects": "Owns drips, cold breath, dust and lens drops; the same effects of Wet and Cold are switched off instead.",
       "ReadingIsGood": "Notice, sound and 4% per book are the mod's purpose.",
       "Sidequests of Skyrim": "Unvoiced dialogue is off, 50% chance of no quest keeps villagers from all being quest givers.",
       "Simple Offence Suppression MCM": "Friends and innocents cannot be hurt by accident; no toggle key is bound.",
       "Smart_NPC_Potions": "40% use, 4 potions at most and 15% drops are the author's tested balance.",
+      "StealthKillDetectionFix": "Default stealth-kill detection fix behaviour is active as shipped with no extra tuning needed.",
       "Vigilant": "Boss difficulty 0 is the designed fight; the scene skip key is Pause, which nothing else uses.",
       "Wyrmstooth": "Starts after The Way of the Voice at level 10, with quest markers."
     }

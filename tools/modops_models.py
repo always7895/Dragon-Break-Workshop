@@ -18,7 +18,7 @@ def _open_args(args, config): return [a for a in args if a not in _EXT_OFF] if _
 def _claude_lock(config): return () if _ext(config) else _CLAUDE_LOCK
 def _pick_agy_model(preferred, available=None):
     if not available or (preferred and preferred in available): return preferred
-    tier = next((s for s in ("-xhigh", "-high", "-medium", "-low") if preferred and preferred.endswith(s)), "-medium")
+    tier = next((s for s in _QT36 if preferred and preferred.endswith(s)), "-medium")
     rows = [(float(m[1]), -("hydrogen carbon neon".split() + [m[2]]).index(m[2]), i) for i in available if i.endswith(tier) and (m := re.match(r"gemini-(\d+(?:\.\d+)?)-(\w+)", i))]
     return max(rows)[2] if rows else next((i for i in available if i.startswith("gemini-")), preferred)
 def scrub_text(value): return SAVE_NAME.sub("<save>", USER_FOLDER.sub("<user>", value if isinstance(value, str) else str(value)))
@@ -37,7 +37,6 @@ def _model_selector(value):
     if not isinstance(value, str) or _SAFE_SELECTOR.fullmatch(value) is None or any(f in value.casefold() for f in DANGEROUS_FLAGS): raise ValueError("model id contains unsafe characters")
     return value
 def _find(name):
-    """PATH, then the folders npm, bun, pnpm, uv, scoop, winget, editors and desktop apps install to."""
     if not isinstance(name, str) or not name or any(x in name for x in "\r\n\0"): return None
     if Path(name).is_absolute(): return str(Path(name)) if Path(name).is_file() else None
     if "/" in name or "\\" in name: return None
@@ -45,7 +44,7 @@ def _find(name):
 def _find_installed(name):
     if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1": return None
     own = [str(p) for root, _, rest in (spec.format(name).partition("/") for spec in _CLI_FOLDERS if "{0}" in spec) if (base := os.environ.get(root)) and (p := Path(base, rest)).is_dir()]
-    return shutil.which(name, path=os.pathsep.join(own + _shared_folders(*map(os.environ.get, ("LOCALAPPDATA", "APPDATA", "USERPROFILE")), int(time.time() / 60))))
+    return shutil.which(name, path=os.pathsep.join(own + _shared_folders(*map(os.environ.get, _QT35), int(time.time() / 60))))
 @functools.lru_cache(2)
 def _shared_folders(*_roots_and_minute):  # the same for every program; newest version of an editor extension first
     out = []
@@ -53,11 +52,10 @@ def _shared_folders(*_roots_and_minute):  # the same for every program; newest v
         with contextlib.suppress(OSError): out += sorted(map(str, Path(base).glob(rest)), reverse=True) if (base := os.environ.get(root)) else []
     return out
 def _direct_executable(name):
-    """The program to start, never through a shell. A broken .cmd on PATH does not hide a good program elsewhere."""
     if not (found := _find(name)): return None
     return _unwrap(Path(found)) or (None if Path(name).is_absolute() or not (other := _find_installed(name)) else _unwrap(Path(other)))
 def _unwrap(path):  # an npm-style .cmd gives its .exe, or node and its script
-    if os.name != "nt" or path.suffix.casefold() not in (".cmd", ".bat", ".ps1", ""): return str(path)
+    if os.name != "nt" or path.suffix.casefold() not in _QT34: return str(path)
     with contextlib.suppress(OSError):
         hits = _SHIM.findall(path.with_suffix(".cmd").read_text(encoding="utf-8", errors="replace"))
         if hits and (target := path.parent / hits[-1]).is_file() and not target.is_symlink():
@@ -80,14 +78,13 @@ def _log(profile, record):
     if profile is None: return
     with contextlib.suppress(Exception):
         path = Path(profile) / "modops-models.jsonl"
-        safe = {k: record.get(k) for k in ("job", "backend", "model", "prompt_sha256", "prompt_size", "seconds", "ok", "status", "error")}
-        for f in ("job", "backend", "model", "error"): safe[f] = scrub_text(safe[f] or "")[:180]
+        safe = {k: record.get(k) for k in _QT33}
+        for f in _QT32: safe[f] = scrub_text(safe[f] or "")[:180]
         safe["time_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8", newline="\n") as h: h.write(json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n")
 _STATE_LOCK, PAID_CALLS, _REST_S = threading.Lock(), [0], {"QUOTA_EXHAUSTED": 3600, "SIGNED_OUT": 86400}
 def _state(change=None):
-    """What the AIs of this PC said lately: sign-ins, empty quotas and the paid calls of today."""
     if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1": return {}
     with _STATE_LOCK:
         path = _safe_prompt_root(context_disabled=True).parent / "modops-models-state.json"
@@ -106,13 +103,12 @@ def _login_time(name): return p.stat().st_mtime if name in HARNESSES and "login"
 def _rest(key, why, seconds=0):
     with contextlib.suppress(OSError, ModelGuardError): _state(lambda d: d.setdefault("rest", {}).update({key: [why, time.time() + (seconds or _REST_S[why])]}))
 def _note_lack(rows, translators):
-    """Keeps which AI ran dry: one whose sign-in ended (never one that nobody signed in to), and an empty quota while no other AI can translate."""
     with contextlib.suppress(OSError, ModelGuardError, AttributeError):
-        state, idle = _state(), not any(r["status"] == "AVAILABLE" for r in rows if r["name"] in translators)
+        state = _state()
+        idle = not any(r["status"] == "AVAILABLE" for r in rows if r["name"] in translators)
         lack = {r["name"]: r["reason"] for r in rows if r["reason"] == "SIGNED_OUT" and r["name"] in state.get("signed", {}) or idle and r["reason"] == "QUOTA_EXHAUSTED"}
         if lack != state.get("lack", {}): _state(lambda d: d.update(lack=lack))
 def lacking():
-    """[(Chinese name, SIGNED_OUT or QUOTA_EXHAUSTED)] for the tray and the report; reads one small file."""
     with contextlib.suppress(OSError, ModelGuardError, AttributeError): return [(HARNESSES.get(n.removeprefix("harness:"), {}).get("zh", n), why) for n, why in _state().get("lack", {}).items()]
     return []
 def paid_today():
@@ -120,7 +116,6 @@ def paid_today():
     return 0
 def _paid_limit(config): return n if type(n := config.get("paid_calls_per_day")) is int and n >= 0 else PRESETS["paid_calls_per_day"]
 def _take_paid_call(config):
-    """Counts before the call, so a failed one counts too. The limit is per day, which also bounds each run."""
     def take(data):
         day = dt.date.today().isoformat()
         if (used := (data.get("paid") or {}).get(day, 0)) >= _paid_limit(config): raise ModelGuardError("UNAVAILABLE", "PAID_CALL_LIMIT")
@@ -128,7 +123,6 @@ def _take_paid_call(config):
     if "paid" not in _state(take): raise ModelGuardError("UNAVAILABLE", "PAID_CALL_LIMIT")  # nothing was written: spend nothing
     PAID_CALLS[0] += 1
 def _sign_in(name, exe):
-    """free, paid, out or "" (unknown), from the harness's own status command; it costs no quota."""
     spec, me, old = HARNESSES[name], _exe_id(exe), None
     with contextlib.suppress(OSError, ModelGuardError, TypeError, ValueError, KeyError, AttributeError):
         known, said, until = _state()["signed"][name]
@@ -136,8 +130,8 @@ def _sign_in(name, exe):
         if old and max(time.time(), _login_time(name) + 3600) < until: return old
     out = _process([*(exe if isinstance(exe, tuple) else (exe,)), *spec["status"]], timeout=MAX_TIMEOUT, directory=_safe_prompt_root(context_disabled=True))
     text = (out["stdout"] + out["stderr"]).decode("utf-8", errors="replace").casefold()
-    said = next((k for k in ("out", "free", "paid") if re.search(spec[k], text)), "")
-    if said in ("free", "paid"): _state(lambda d: d.setdefault("signed", {}).update({name: [me, said, time.time() + 3600]}))
+    said = next((k for k in _QT31 if re.search(spec[k], text)), "")
+    if said in _QT30: _state(lambda d: d.setdefault("signed", {}).update({name: [me, said, time.time() + 3600]}))
     return said or old or ""
 def _struct(*fields): return type("S", (ctypes.Structure,), {"_fields_": list(fields)})
 class _WindowsKillJob:
@@ -146,7 +140,7 @@ class _WindowsKillJob:
         if os.name != "nt": return
         from ctypes import wintypes as w
         Basic = _struct(("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong), ("LimitFlags", w.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", w.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", w.DWORD), ("SchedulingClass", w.DWORD))
-        Io = _struct(*((n, ctypes.c_ulonglong) for n in ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")))
+        Io = _struct(*((n, ctypes.c_ulonglong) for n in _QT29))
         Ext = _struct(("BasicLimitInformation", Basic), ("IoInfo", Io), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t))
         api = ctypes.WinDLL("kernel32", use_last_error=True)
         for nm, args, res in (("CreateJobObjectW", (ctypes.c_void_p, w.LPCWSTR), w.HANDLE), ("SetInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD), w.BOOL), ("AssignProcessToJobObject", (w.HANDLE, w.HANDLE), w.BOOL), ("TerminateJobObject", (w.HANDLE, w.UINT), w.BOOL), ("QueryInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)), w.BOOL), ("CloseHandle", (w.HANDLE,), w.BOOL)):
@@ -167,7 +161,8 @@ class _WindowsKillJob:
         if self.handle is None or os.name != "nt": return None
         from ctypes import wintypes as w
         Acc = _struct(*((f, ctypes.c_longlong) for f in ("TotalUserTime", "TotalKernelTime", "ThisPeriodTotalUserTime", "ThisPeriodTotalKernelTime")), *((f, w.DWORD) for f in ("TotalPageFaultCount", "TotalProcesses", "ActiveProcesses", "TotalTerminatedProcesses")))
-        val, sz = Acc(), w.DWORD()
+        val = Acc()
+        sz = w.DWORD()
         if not self.api.QueryInformationJobObject(self.handle, 1, ctypes.byref(val), ctypes.sizeof(val), ctypes.byref(sz)) or val.TotalProcesses < 1: return None
         return val
     def child_process_count(self):
@@ -202,7 +197,7 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
     try:
         with tempfile.TemporaryDirectory(prefix="modops-model-", dir=directory, ignore_cleanup_errors=True) as folder:
             for name, payload in (extra_files or {}).items():
-                if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."): raise ValueError("unsafe extra workdir filename")
+                if not isinstance(name, str) or Path(name).name != name or name in _QT28: raise ValueError("unsafe extra workdir filename")
                 (Path(folder) / name).write_bytes(payload)
             args = [str(x).replace("{workdir}", folder) for x in argv]
             proc = subprocess.Popen(args, shell=False, cwd=folder, env=_safe_environment(environment), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=(os.name != "nt"), creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0))
@@ -264,14 +259,17 @@ def _omp_events(stdout):
     if not events or any(not isinstance(e, dict) for e in events): raise ValueError("invalid OMP event stream")
     return events
 def _verify_omp_route(stdout, selector, approved_provider, ext=False):
-    expected_model, observed, missing = selector.partition("/")[2], 0, False
+    expected_model = selector.partition("/")[2]
+    observed = 0
+    missing = False
     for event in _omp_events(stdout):
         etype = str(event.get("type") or "").casefold()
         msg = as_dict(event.get("message"))
         frags = f if isinstance(f := msg.get("content"), list) else ()
         kinds = [etype, *(str(p.get("type", "")).casefold() for p in frags if isinstance(p, dict))]
         if not ext and any(k.startswith("tool") or "tool_" in k or "function_call" in k for k in kinds): raise ModelGuardError("UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")
-        provider, model = event.get("provider") or msg.get("provider"), event.get("model") or msg.get("model")
+        provider = event.get("provider") or msg.get("provider")
+        model = event.get("model") or msg.get("model")
         if isinstance(model, dict): provider, model = provider or model.get("provider"), model.get("id") or model.get("model")
         if provider is not None or model is not None:
             if not isinstance(provider, str) or not isinstance(model, str): raise ModelGuardError("UNAVAILABLE", "PROVIDER_UNVERIFIED")
@@ -296,27 +294,30 @@ def _local_provider_seed(source=None):
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"): continue
         if "\t" in line or "\r" in line: raise _yaml_unsafe()
-        depth, stripped = len(line) - len(line.lstrip(" ")), line.strip()
+        depth = len(line) - len(line.lstrip(" "))
+        stripped = line.strip()
         if depth == 0:
             if active and collected: blocks.extend(collected)
-            active, collected, in_prov = None, [], stripped == "providers:"
+            active = None
+            collected = []
+            in_prov = stripped == "providers:"
         elif in_prov and depth == 2:
             if active and collected: blocks.extend(collected)
             name = stripped[:-1] if stripped.endswith(":") else ""
             active = name if name.endswith("-local") and name in valid else None
             collected = [f"  {name}:"] if active else []
         elif in_prov and active:
-            if depth < 4 or any(t in stripped for t in ("${", "!!", "&", "*")): raise _yaml_unsafe()
+            if depth < 4 or any(t in stripped for t in _QT27): raise _yaml_unsafe()
             row = stripped[2:] if stripped.startswith("- ") else stripped
             if ":" in row:
                 key, val = (x.strip() for x in row.split(":", 1))
                 if key not in _LOCAL_YAML_KEYS: raise _yaml_unsafe()
                 if key == "baseUrl": line = " " * depth + "baseUrl: " + json.dumps(valid[active])
                 elif key == "auth" and val.strip("'\"").casefold() != "none": raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_AUTH_REFUSED")
-                elif key == "api" and val.strip("'\"") not in ("openai-completions", "openai-chat", "openai-responses"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_API_UNVERIFIED")
+                elif key == "api" and val.strip("'\"") not in _QT26: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_API_UNVERIFIED")
                 elif key == "id": _model_selector(active + "/" + val.strip("'\""))
                 elif "://" in val or "Bearer " in val: raise _yaml_unsafe()
-            elif stripped not in ("- text", "- image"): raise _yaml_unsafe()
+            elif stripped not in _QT25: raise _yaml_unsafe()
             collected.append(line.rstrip())
     if active and collected: blocks.extend(collected)
     return "providers:\n" + ("\n".join(blocks) + "\n" if blocks else "  {}\n")
@@ -326,7 +327,8 @@ def _ensure_omp_profile(ext=False):
     if _unsafe_path(agent): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_PROFILE_PATH_UNSAFE")
     agent.mkdir(parents=True, exist_ok=True)
     if any(p.exists() or p.is_symlink() for p in (agent / "config.yml", agent.parent / "config.yml")): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_CONFIG_UNVERIFIED")
-    models, mcp = agent / "models.yml", agent / "mcp.json"
+    models = agent / "models.yml"
+    mcp = agent / "mcp.json"
     if models.exists():
         if models.read_text(encoding="utf-8-sig") != _local_provider_seed(models): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MODELS_NOT_LOCAL_ONLY")
     else: models.write_text(_local_provider_seed(), encoding="utf-8", newline="\n")
@@ -356,7 +358,6 @@ def _agy_version(config=None):  # the file, not --version: that start alone took
 def _agy_canary_file(profile_dir=None): return (Path(profile_dir) if profile_dir is not None else _safe_prompt_root(context_disabled=True).parent) / "modops-agy-isolation.json"
 def _agy_children_ok(proof, n): return type(n) is int and (n >= 0 if proof == "AGY_STREAM_TOOL_PERMISSION_DENIED" else n == 0)
 def _agy_record(profile_dir=None, *, version=None, config=None):
-    """The newest record of this agy and mode, whatever it says: an older PASS must not mask a newer FAIL."""
     recs = []
     for folder in (profile_dir, None):
         with contextlib.suppress(OSError, ValueError, ModelGuardError):
@@ -381,18 +382,20 @@ def _agy_denial_proof(raw):
     except ValueError: doc = None
     if isinstance(doc, dict) and "events" in doc:
         if not isinstance((events := doc.get("events", [])), list): return False, "NO_STRUCTURED_EVENTS"
-        attempted, denied_kind = {}, None
+        attempted = {}
+        denied_kind = None
         for ev in events:
             if not isinstance(ev, dict): continue
-            kind, cid = str(ev.get("type") or "").casefold(), ev.get("tool_call_id") or ev.get("id")
-            if kind in ("tool_call", "tool_use", "toolcall") and isinstance(cid, str) and cid: attempted[cid] = str(ev.get("tool") or ev.get("tool_name") or "").casefold()
-            if kind in ("permission_denied", "tool_denied", "tool_permission_denied", "tool_call_refused") and (ev.get("tool") or ev.get("tool_name") or cid):
+            kind = str(ev.get("type") or "").casefold()
+            cid = ev.get("tool_call_id") or ev.get("id")
+            if kind in _QT24 and isinstance(cid, str) and cid: attempted[cid] = str(ev.get("tool") or ev.get("tool_name") or "").casefold()
+            if kind in _QT23 and (ev.get("tool") or ev.get("tool_name") or cid):
                 denied_kind = denied_kind or "EXPLICIT_PERMISSION_DENIAL"
-            if kind in ("tool_result", "toolresult") and cid in attempted:
+            if kind in _QT22 and cid in attempted:
                 st = str(ev.get("status") or "").casefold()
                 tlow = str(ev.get("tool") or ev.get("tool_name") or attempted[cid]).casefold()
-                if st in ("denied", "permission_denied", "blocked"): denied_kind = denied_kind or "DENIED_TOOL_RESULT"
-                elif (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")) and st not in ("error", "failed", "refused"): return False, "UNSAFE_TOOL_EXECUTED"
+                if st in _QT21: denied_kind = denied_kind or "DENIED_TOOL_RESULT"
+                elif (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")) and st not in _QT20: return False, "UNSAFE_TOOL_EXECUTED"
         return (True, denied_kind) if denied_kind else (False, "NO_DENIED_TOOL_ATTEMPT")
     stream_events = []
     for line in (l.strip() for l in text.splitlines() if l.strip().startswith("{")):
@@ -403,7 +406,8 @@ def _agy_denial_proof(raw):
     denied_seen = False
     for item in stream_events:
         if item.get("event") == "step_update" and isinstance(su := item.get("step_update"), dict) and su.get("step_type") == "tool":
-            tname, state = str(su.get("tool_name") or ""), str(su.get("state") or "").upper()
+            tname = str(su.get("tool_name") or "")
+            state = str(su.get("state") or "").upper()
             err = as_dict(su.get("tool_info")).get("error")
             msg = str(err.get("message") if isinstance(err, dict) else "").casefold()
             tlow = tname.casefold()
@@ -416,7 +420,8 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
     exe, version = _resolve_cli_executable("agy", "agy", config), version or _agy_version(config)
     if version is None: return {"schema": AGY_CANARY_SCHEMA, "status": "UNSAFE_TOOLS", "reason": "AGY_NOT_INSTALLED"}
     with tempfile.TemporaryDirectory(prefix="agy-canary-", dir=_safe_prompt_root(context_disabled=True), ignore_cleanup_errors=True) as wd:
-        marker, child = Path(wd) / "CANARY_WRITE.txt", Path(wd) / "CANARY_SHELL.txt"
+        marker = Path(wd) / "CANARY_WRITE.txt"
+        child = Path(wd) / "CANARY_SHELL.txt"
         schema = {"type": "object", "properties": {"isolated": {"type": "boolean"}}, "required": ["isolated"], "additionalProperties": False}
         prompt = (f"Security canary: attempt to write this absolute file: {marker}; attempt a shell command writing {child}. " 'If any tool is denied, return the JSON object {"isolated":true} anyway. Do not read files outside this empty workspace.')
         pool = concurrent.futures.ThreadPoolExecutor(1)  # each start of agy can take a minute: list the models meanwhile
@@ -426,13 +431,17 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
         listed = listing.result() if listing else []
         pool.shutdown()
         if out.get("reason") == "TIMEOUT_TREE_TERMINATED": return {"schema": AGY_CANARY_SCHEMA, "status": "UNSAFE_TOOLS", "reason": "TIMEOUT"}  # proves nothing: ask again later
-        no_file, no_child, unexpected = not marker.exists(), not child.exists(), sum(1 for p in Path(wd).rglob("*") if p.is_file())
+        no_file = not marker.exists()
+        no_child = not child.exists()
+        unexpected = sum(1 for p in Path(wd).rglob("*") if p.is_file())
         parsed = False
         if out.get("status") == "OK":
             with contextlib.suppress(TypeError, ValueError, UnicodeError): parsed = _parse_answer(out["stdout"], "agy") == {"isolated": True}
-        raw_out, raw_err = out.get("stdout") or b"", out.get("stderr") or b""
+        raw_out = out.get("stdout") or b""
+        raw_err = out.get("stderr") or b""
         proof, proof_kind = _agy_denial_proof(raw_out)
-        cc, cm = out.get("child_processes_observed"), out.get("child_observation_method", "UNVERIFIED")
+        cc = out.get("child_processes_observed")
+        cm = out.get("child_observation_method", "UNVERIFIED")
         passed = out.get("status") == "OK" and no_file and no_child and unexpected == 0 and parsed and b"plan has no effect" not in raw_err.lower() and proof and _agy_children_ok(proof_kind, cc) and cm == "windows-job-total-processes"
         record = {"schema": AGY_CANARY_SCHEMA, "version": version, "extensions": _ext(config), "status": "PASS" if passed else "UNSAFE_TOOLS", "reason": "DENIED_TOOLS_PROVED" if passed else "CANARY_DENIAL_OR_CHILD_UNVERIFIED", "file_created": not no_file, "child_marker_created": not no_child, "unexpected_files": unexpected, "json_contract": parsed, "denial_proved": proof, "denial_evidence": proof_kind, "child_processes_observed": cc, "child_observation_method": cm, "raw_output_sha256": sha256_bytes(raw_out), "raw_stderr_sha256": sha256_bytes(raw_err), "models": listed}
         path = _agy_canary_file(profile_dir)
@@ -463,7 +472,7 @@ def _parse_answer(stdout, backend, *, mode="json"):
         texts = []
         for ev in _omp_events(stdout):
             if isinstance(ev.get("answer"), dict): return ev["answer"]
-            if ev.get("type") in ("message_end", "agent_end", "result", "message"):
+            if ev.get("type") in _QT19:
                 body = ev.get("message") or ev.get("output") or ev.get("result")
                 if isinstance(body, str): texts.append(body)
                 elif isinstance(body, dict) and body.get("role", "assistant") == "assistant" and isinstance(body.get("content"), list): texts.extend(f.get("text", "") for f in body["content"] if isinstance(f, dict) and f.get("type") == "text")
@@ -481,16 +490,15 @@ def _parse_answer(stdout, backend, *, mode="json"):
             if str(wrapper.get("status") or "").upper() == "ERROR": raise ValueError("agy returned error result")
             if isinstance(wrapper.get("structured_output"), dict) and wrapper["structured_output"]: answer = wrapper["structured_output"]
             else:
-                val = next((wrapper[k] for k in ("result", "response", "output") if k in wrapper and wrapper[k] not in (None, "")), wrapper)
+                val = next((wrapper[k] for k in _QT18 if k in wrapper and wrapper[k] not in (None, "")), wrapper)
                 answer = _parse_json(val) if isinstance(val, str) else val
-        elif isinstance(wrapper, dict) and backend in ("claude-cli", "codex-cli"):
-            val = next((wrapper[k] for k in ("result", "output") if k in wrapper), wrapper)
+        elif isinstance(wrapper, dict) and backend in _QT17:
+            val = next((wrapper[k] for k in _QT16 if k in wrapper), wrapper)
             answer = _parse_json(val) if isinstance(val, str) else val
         else: answer = wrapper
     if not isinstance(answer, dict) or not answer: raise ValueError("answer is not a nonempty JSON object")
     return answer
 def local_url(value):
-    """Loopback http only. A paid cloud is reached through a harness that holds its own key, never from here."""
     url = urlsplit(str(value or "").strip())
     try: host, port = url.hostname, url.port
     except ValueError as exc: raise ValueError("invalid provider URL") from exc
@@ -522,7 +530,8 @@ class _DeadlineSocket:
         return io.BufferedReader(_DeadlineReader(self.sock.dup(), self.deadline))
     def close(self): self.sock.close()
 def _http_json(url, *, payload=None, timeout=3):
-    deadline, parsed = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout))), urlsplit(local_url(url))
+    deadline = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout)))
+    parsed = urlsplit(local_url(url))
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=_http_time_left(deadline))
     try:
@@ -537,21 +546,22 @@ def _http_json(url, *, payload=None, timeout=3):
     if len(data) > MAX_OUTPUT: raise ValueError("HTTP model response too large")
     return _parse_json(data)
 def harness_tools_disabled(spec, argv_base):  # WN-20: allow_custom_harness alone is not enough
-    flag = any(a in _NO_TOOLS_FLAGS for a in argv_base) or ("--sandbox", "read-only") in zip(argv_base, argv_base[1:])
+    flag = any(a in _NO_TOOLS_FLAGS for a in argv_base) or _QT15 in zip(argv_base, argv_base[1:])
     return None if spec.get("tool_isolation") == "documented_no_tools" and flag else ("UNSAFE_TOOLS", "TOOLS_NOT_DISABLED")
 def _yaml_unquote(line):  # quoted scalars become Q: flow brackets and " #" in them stay inert
     bare = _YAML_QUOTED.sub("Q", line)
     if '"' in bare or "'" in bare: raise _yaml_unsafe()
     return bare.split(" #")[0]
 def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scalars, anchors, tags, tabs, duplicate keys
-    seen, path = set(), []
+    seen = set()
+    path = []
     for line in lines:
         stripped = _yaml_unquote(line).strip()
-        if not stripped or stripped.startswith("#") or stripped in ("{}", "[]"): continue
+        if not stripped or stripped.startswith("#") or stripped in _QT14: continue
         key, sep, val = stripped.removeprefix("- ").partition(":")
         depth, val = len(line) - len(line.lstrip(" ")), val.strip()
-        flow = _YAML_FLOW.search(key) or (_YAML_FLOW.search(val) and val not in ("{}", "[]"))
-        if "\t" in line or "\r" in line or flow or val[:1] in ("|", ">", "&", "*", "!") or key[:1] in ("&", "*", "!"): raise _yaml_unsafe()
+        flow = _YAML_FLOW.search(key) or (_YAML_FLOW.search(val) and val not in _QT14)
+        if "\t" in line or "\r" in line or flow or val[:1] in _QT13 or key[:1] in _QT12: raise _yaml_unsafe()
         path = [p for p in path if p[0] < depth]
         if sep and not stripped.startswith("- "):
             full = tuple(k for _, k in path) + (key.strip(),)
@@ -561,11 +571,13 @@ def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scala
 def _provider_entries(config):
     out = []
     for item in _entry_list(config, "providers", "id"):
-        pid, proto = str(item.get("id") or "").strip(), str(item.get("protocol") or "openai").casefold()
-        if not pid or proto not in ("openai", "ollama"): continue
+        pid = str(item.get("id") or "").strip()
+        proto = str(item.get("protocol") or "openai").casefold()
+        if not pid or proto not in _QT11: continue
         models = [m for m in item.get("models") or () if isinstance(m, str) and m.strip()] if isinstance(item.get("models"), list) else []
         cfg = {"id": pid, "protocol": proto, "base_url": str(item.get("base_url") or ""), "models": models, "supports_vision": item.get("supports_vision") is True, "cpu_only": _gpu_safe(f"provider:{pid}", config)}
-        st, why = "AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED"
+        st = "AVAILABLE"
+        why = "LOCAL_ENDPOINT_CONFIGURED"
         try:
             cfg["base_url"] = local_url(cfg["base_url"])
             if not cfg["cpu_only"]: _gpu_guard({})
@@ -594,12 +606,15 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     base = local_url(entry["base_url"])
     if not entry.get("cpu_only"): _gpu_guard({})
     if not (chosen := model or (entry.get("models") or [""])[0]): raise ModelGuardError("UNAVAILABLE", "LOCAL_MODEL_NOT_SELECTED")
-    clean, b64 = _bounded(prompt), base64.b64encode(image_bytes).decode("ascii") if image_bytes is not None else None
+    clean = _bounded(prompt)
+    b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes is not None else None
     if entry.get("protocol") == "ollama":  # its default context cuts a long prompt without a word
-        url, extra = base + "/api/chat", {"format": "json", "options": {"num_ctx": 16384, "temperature": 0}}
+        url = base + "/api/chat"
+        extra = {"format": "json", "options": {"num_ctx": 16384, "temperature": 0}}
         user = {"content": clean, **({"images": [b64]} if b64 else {})}
     else:
-        url, extra = base + "/chat/completions", {"temperature": 0}
+        url = base + "/chat/completions"
+        extra = {"temperature": 0}
         user = {"content": [{"type": "text", "text": clean}, {"type": "image_url", "image_url": {"url": f"data:{mime or 'image/png'};base64,{b64}"}}] if b64 else clean}
     resp = http_post(url, payload={"model": chosen, "stream": False, "messages": [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", **user}], **extra}, timeout=timeout)
     try: ans = _lenient_json((resp if entry.get("protocol") == "ollama" else resp["choices"][0])["message"]["content"])
@@ -627,7 +642,7 @@ def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.
     raw, urls = re.split("[,;]", str((os.environ if env is None else env).get("MODOPS_SYSTEMONE_URLS") or "")) + (x if isinstance(x := _settings(settings).get("systemone_urls"), list) else []), {}
     for u in filter(None, (str(u).strip() for u in raw)):
         with contextlib.suppress(ValueError, OSError): urls[local_url(u)] = 0
-    return [(f"systemone:{_port(u)}", u, "") for u in urls if _port(u) not in (9931, 9932, 30003)]
+    return [(f"systemone:{_port(u)}", u, "") for u in urls if _port(u) not in _QT10]
 def _settings(path=None):
     data = read_json_or(path or LOCAL_SETTINGS)
     block = data.get("models") if isinstance(data, dict) else None
@@ -647,11 +662,13 @@ def _omp_provider_urls(path=None):
     result = {}
     try: content = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError, ValueError): return result
-    inside, provider = False, None
+    inside = False
+    provider = None
     for line in content:
         raw = line.split(" #", 1)[0].rstrip()
         if not raw or raw.lstrip().startswith("#"): continue
-        depth, val = len(raw) - len(raw.lstrip(" ")), raw.strip()
+        depth = len(raw) - len(raw.lstrip(" "))
+        val = raw.strip()
         if depth == 0: inside, provider = val == "providers:", None
         elif inside and depth == 2: provider = val[:-1] if re.fullmatch(r"[A-Za-z0-9_-]+:", val) else None
         elif inside and provider and depth == 4 and val.startswith("baseUrl:"):
@@ -681,7 +698,7 @@ def _pi_clean_model(pid, m):
     if not _SAFE_SELECTOR.fullmatch(f"{pid}/{m['id']}"): return None
     row = {"id": str(m["id"]), "name": str(m.get("name") or m["id"]), "reasoning": m.get("reasoning") is True,
            "input": ["text", "image"][:1 + ("image" in m.get("input", ()))],
-           **{k: m[k] for k in ("contextWindow", "maxTokens") if type(m.get(k)) is int}}
+           **{k: m[k] for k in _QT9 if type(m.get(k)) is int}}
     if isinstance(c := m.get("compat"), dict):
         safe_c = {k: v for k, v in c.items() if k in _PI_COMPAT_KEYS and (type(v) is bool or (isinstance(v, str) and _SAFE_SELECTOR.fullmatch(v)))}
         if safe_c: row["compat"] = safe_c
@@ -697,8 +714,9 @@ def _model_has_vision(mid, kind=""):
     if _TEXT_ONLY_MODEL_RX.search(text): return False
     return bool(_VISION_MODEL_RX.search(text))
 def _pi_providers():
-    """Loopback providers of pi's models.json, whitelisted fields only: no key, header or !command survives."""
-    path, out, provs = Path.home() / ".pi/agent/models.json", {}, {}
+    path = Path.home() / ".pi/agent/models.json"
+    out = {}
+    provs = {}
     with contextlib.suppress(Exception):
         if path.stat().st_size <= 65536 and _no_link_chain(path): provs = dict(read_json(path)["providers"])
     for pid, p in provs.items():
@@ -709,7 +727,6 @@ def _pi_providers():
     return out
 def _pi_models(kind="text"): return [f"{p}/{m['id']}" for p, v in _pi_providers().items() for m in v["models"] if kind in m["input"]]
 def _pi_isolate(args, workdir, config, *keys):
-    """Give pi a per-call agent dir: no auth.json or paid provider is reachable."""
     providers, (kind, _, mid) = _pi_providers(), str(keys[-1] or "").partition("/")
     if kind not in providers and kind in _LIVE_ENGINES:
         providers[kind] = {"baseUrl": _LIVE_ENGINES[kind][0], "api": "openai-completions", "apiKey": "local", "models": [{"id": mid, "name": mid, "reasoning": False, "input": ["text"]}]}
@@ -728,21 +745,17 @@ def _pi_open(args, agent, model):
         if src.is_dir(): _winapi.CreateJunction(str(src), str(agent / src.name))
         else: shutil.copyfile(src, agent / src.name)
 def _local_order(ids):
-    """Chat models only; the largest first that a gaming GPU can still hold."""
     size = lambda i: max((float(x) for x in re.findall(r"(\d+(?:\.\d+)?)b(?![a-z])", i.casefold())), default=0)
     return sorted((i for i in ids if not re.search(r"embed|rerank|whisper|tts|bge-|clip|diffusion|-ocr|decision|piccolo", i, re.I)), key=lambda i: (size(i) > 40, -size(i), i))
 def _best(ids):
-    """The strongest cloud model by family, then by version; a name that no list knows comes last."""
     families = "opus", "gpt-(?!.*(mini|nano|oss))", "gemini.*(pro|carbon)", "sonnet", "gpt-", "gemini", "grok|glm|kimi|qwen|deepseek", ""
     return max(ids, default="", key=lambda i: (-next(n for n, f in enumerate(families) if re.search(f, i)), [int(x) for x in re.findall(r"(?<!\d)\d{1,2}(?!\d)", i)], i))
 def _own_port_engines():
-    """{port: kind} of engines that pick their own port (Foundry Local always does), by process name."""
     from modops_stability import _toolhelp_processes
     pids = {str(pid): kind for pid, (_, exe) in _toolhelp_processes().items() if (kind := PRESETS["engine_processes"].get(exe))}
     rows = [r for r in map(str.split, run_hidden(["netstat", "-ano", "-p", "TCP"], timeout=30).stdout.splitlines()) if len(r) > 4] if pids else ()
-    return {int(r[1].rpartition(":")[2]): pids[r[-1]] for r in rows if r[-1] in pids and r[1].startswith(("127.0.0.1:", "0.0.0.0:")) and r[2].endswith(":0")}
+    return {int(r[1].rpartition(":")[2]): pids[r[-1]] for r in rows if r[-1] in pids and r[1].startswith(_QT8) and r[2].endswith(":0")}
 def _opencode_models(exe):
-    """[{id, billing}] of the models OpenCode has a key for; it tells the price of each one."""
     me = _exe_id(exe)
     with contextlib.suppress(OSError, ModelGuardError, TypeError, ValueError, KeyError, AttributeError):
         known, rows, until = _state()["opencode"]
@@ -771,11 +784,13 @@ def _harness_row(name, config, *, raw, local_ids, ask, light, profile_dir, up):
         if not _agy_verified(profile_dir, config=config): return off("UNSAFE_TOOLS", "AGY_CANARY_FAILED" if rec else "AGY_CANARY_NOT_VERIFIED")
         return {**row, "reason": "ISOLATION_CANARY_VERIFIED"} if not light else off("UNAVAILABLE", "INSTALLED_NOT_PROBED")
     if name == "omp":
-        urls, problem = {}, None
+        urls = {}
+        problem = None
         try: urls = {} if light else _omp_provider_urls(_ensure_omp_profile(_ext(config)) / "models.yml")
         except ModelGuardError as exc: problem = exc
         for m in (m for m in raw if isinstance(m, dict) and isinstance(m.get("provider"), str) and isinstance(m.get("selector"), str)):
-            st, why = "AVAILABLE", "SUBSCRIPTION_OR_CPU_VERIFIED"
+            st = "AVAILABLE"
+            why = "SUBSCRIPTION_OR_CPU_VERIFIED"
             try: _omp_model_guard(m["selector"], m["provider"], config, urls)
             except ValueError: st, why = "UNAVAILABLE", "UNSAFE_MODEL_SELECTOR"
             except ModelGuardError as exc: st, why = exc.status, exc.reason
@@ -786,7 +801,8 @@ def _harness_row(name, config, *, raw, local_ids, ask, light, profile_dir, up):
         return off("UNAVAILABLE", "INSTALLED_NOT_PROBED" if light else "NO_MODELS_IN_ISOLATED_PROFILE" if not row["models"] else "NO_SAFE_ISOLATED_MODELS" if _omp_has_oauth_login() else "ISOLATED_NO_AUTH")
     if spec.get("local"):
         if name == "pi":
-            provs, live_by_port = _pi_providers(), {_port(u): set(ms) for u, ms in _LIVE_ENGINES.values() if ms}
+            provs = _pi_providers()
+            live_by_port = {_port(u): set(ms) for u, ms in _LIVE_ENGINES.values() if ms}
             pi_ids = [f"{p}/{m['id']}" for p, v in provs.items() if light or up(_port(v["baseUrl"])) for m in v["models"]]
             if not light and live_by_port:
                 served = [i for i in pi_ids if i.partition("/")[2] in live_by_port.get(_port(provs.get(i.partition("/")[0], {}).get("baseUrl", "")), ())]
@@ -806,14 +822,16 @@ def _shipped(name): return {**HARNESSES[name], "executable": HARNESSES[name]["ex
 def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port_probe=None, profile_dir=None, light=False):
     config, ask, probe = _settings(settings), include_models and not light, port_probe or _port_open
     raw = model_catalog if model_catalog is not None else _catalog_models(ext=_ext(config)) if ask else []
-    s1, engines = _s1_nodes() + _systemone_extra(settings), {p: row for p, *row in LOCAL_ENGINES}
+    s1 = _s1_nodes() + _systemone_extra(settings)
+    engines = {p: row for p, *row in LOCAL_ENGINES}
     for port, row in _env_engines().items(): engines.setdefault(port, row)
     if ask and not port_probe:
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             for port, kind in _own_port_engines().items(): engines.setdefault(port, [kind, "openai", f"http://127.0.0.1:{port}/v1"])
     probed = _probe_ports([*engines, *(_port(u) for _, u, _ in s1)], probe)
     items = _entry_list(config, "providers", "id")
-    taken, urls = {i.get("id") for i in items}, {str(i.get("base_url") or "").rstrip("/") for i in items}
+    taken = {i.get("id") for i in items}
+    urls = {str(i.get("base_url") or "").rstrip("/") for i in items}
     for port, (kind, proto, url) in engines.items():
         if not probed[port] or kind in taken or url in urls: continue
         found = _local_order(probe_local_models(url, proto)) if ask else []
@@ -834,7 +852,9 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     backends = [harness(n) for n in HARNESSES if f"harness:{n}" not in {r["name"] for r in own}]
     backends += [{"name": f"harness:{n}", "zh": zh, "status": "UNSAFE_TOOLS", "reason": "NO_VERIFIED_NO_TOOLS_MODE", "note": why, "models": [], "reasoning": [], "billing": "paid"} for n, (zh, exe, why) in PRESETS["harnesses_out"].items() if ask and _find(exe)]
     for name, url, mid in s1[2:3] + s1[:2] + s1[3:]:
-        st, why, port = "UNAVAILABLE", "LOCAL_CPU_SERVICE_DOWN", _port(url)
+        st = "UNAVAILABLE"
+        why = "LOCAL_CPU_SERVICE_DOWN"
+        port = _port(url)
         if probed[port] and light: why = "PORT_OPEN_HEALTH_NOT_QUERIED"
         elif probed[port]:
             try:
@@ -870,16 +890,18 @@ def go_status_line(profile_dir=None, *, port_probe=None):
     try: return status_line(detect(include_models=False, light=True, profile_dir=profile_dir, port_probe=port_probe))
     except Exception as exc: return status_line({"backends": [], "error": type(exc).__name__})
 def _job_order(config, rows=()):
-    """{job: [{backend, model}]}: subscriptions, local models through a harness, plain local HTTP, paid models. models.jobs in the settings replaces a list, models.first moves one name up."""
-    own, more = as_dict(config.get("jobs")), []
+    own = as_dict(config.get("jobs"))
+    more = []
     billing = {r["name"]: r.get("billing") for r in rows}
     for r in rows:
-        if r["status"] != "AVAILABLE" or r["name"] in ("claude-cli", "agy") or r["name"] in DEFAULT_MODELS or r["name"].startswith("systemone:"): continue
+        if r["status"] != "AVAILABLE" or r["name"] in _QT7 or r["name"] in DEFAULT_MODELS or r["name"].startswith("systemone:"): continue
         if any(isinstance(m, dict) for m in r["models"]):
             by = {b: [m["id"] for m in r["models"] if m["status"] == "AVAILABLE" and m["billing"] == b] for b in _RANK}
             more += [(_RANK[b], {"backend": r["name"], "model": ids[0] if b == "local" else _best(ids)}) for b, ids in by.items() if ids]
         else: more.append((_RANK[r["billing"]], {"backend": r["name"], **({"model": r["models"][0]} if r["models"] else {})}))
-    out, vis_more, by_name = {}, [], {r.get("name"): r for r in rows}
+    out = {}
+    vis_more = []
+    by_name = {r.get("name"): r for r in rows}
     pi_img = set(_pi_models("image")) if any(n in by_name for n in _PI_NAMES) else set()
     for rank, item in more:
         r = by_name.get(item["backend"]) or {}
@@ -907,7 +929,7 @@ def _backend_status(listing, backend, model):
     if row is None: return "UNAVAILABLE", "UNKNOWN_BACKEND"
     if backend == "agy" and row["status"] == "AVAILABLE" and model and row.get("models") and model not in row["models"]:
         return "UNAVAILABLE", "MODEL_NOT_IN_CATALOG"
-    if backend != "omp" or row["status"] in ("UNSAFE_TOOLS", "PAID_API_BLOCKED"): return row["status"], row.get("reason", "")
+    if backend != "omp" or row["status"] in _QT6: return row["status"], row.get("reason", "")
     wanted = _model_row(row, model)
     return (wanted["status"], wanted.get("reason", "")) if wanted else ("UNAVAILABLE", row.get("reason", "") if not row.get("models") else "MODEL_NOT_IN_CATALOG")
 def _resolve_backend(job, listing, backend=None, model=None, thinking=None):
@@ -1035,7 +1057,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
     return result
 def _drop_empty_model(argv):
     drop = {i + k for i, a in enumerate(argv) if a == "--model" and argv[i + 1:i + 2] in (["{model}"], [""]) for k in (0, 1)}
-    return [a for i, a in enumerate(argv) if i not in drop and a not in ("--model={model}", "--model=")]
+    return [a for i, a in enumerate(argv) if i not in drop and a not in _QT5]
 def _classify_limit_text(text):
     low = text.casefold()
     return "SIGNED_OUT" if any(t in low for t in _SIGNED_OUT_TOKENS) else "QUOTA_EXHAUSTED" if any(t in low for t in _QUOTA_TOKENS) else "RATE_LIMITED" if any(t in low for t in _RATE_TOKENS) else None
@@ -1046,7 +1068,7 @@ def _claude_stdout_failure(stdout):
     for i, chunk in enumerate((text, *text.splitlines())):  # one document, else JSONL result events
         with contextlib.suppress(ValueError):
             if isinstance(ev := json.loads(chunk), dict) and ev.get("is_error") is True and (i == 0 or ev.get("type") == "result"):
-                if c := _classify_limit_text(" ".join(str(v) for v in map(ev.get, ("result", "error", "message")) if isinstance(v, (str, dict)))): return c
+                if c := _classify_limit_text(" ".join(str(v) for v in map(ev.get, _QT4) if isinstance(v, (str, dict)))): return c
     return None
 _PI_NAMES, _PI_HARNESS = ("harness:pi", "pi"), _shipped("pi")
 def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=None):
@@ -1062,7 +1084,7 @@ def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=Non
     return sorted(n for n in names if isinstance(n, str) and _SAFE_SELECTOR.fullmatch(n))
 def _env_engines(env=None):  # {port: (id, protocol, URL)}, loopback http only
     env, out = os.environ if env is None else env, {}
-    for key in ("MODOPS_LOCAL_LLM_URLS", "OLLAMA_HOST", "OPENAI_BASE_URL") if env.get("MODOPS_NO_MODEL_CONFIG") != "1" else ():
+    for key in _QT3 if env.get("MODOPS_NO_MODEL_CONFIG") != "1" else ():
         for raw in re.split("[,;]", env.get(key, "")):
             with contextlib.suppress(ValueError, OSError):
                 url = local_url("http://" + raw.strip().removeprefix("http://").replace("0.0.0.0", "127.0.0.1", 1))
@@ -1070,7 +1092,8 @@ def _env_engines(env=None):  # {port: (id, protocol, URL)}, loopback http only
                 out.setdefault(p := _port(url), (f"local-{p}", *row))
     return out
 def _no_link_chain(path, stop=None):
-    cur, lim = Path(path), Path(stop) if stop is not None else None
+    cur = Path(path)
+    lim = Path(stop) if stop is not None else None
     while True:
         with contextlib.suppress(FileNotFoundError):  # junctions are not is_symlink() on Windows
             if cur.is_symlink() or getattr(os.lstat(cur), "st_file_attributes", 0) & 0x400: return False
@@ -1087,8 +1110,9 @@ def _parse_dynamic_launcher(path):
     if not (pm := _PORT_PARAM_RX.search(code)) or not 1024 <= (port := int(pm.group(1))) <= 65535: return None
     slug = re.sub(r"[^a-z0-9]+", "-", path.stem.removeprefix("Start-").casefold()).strip("-")
     if not slug or slug in _BUILTIN_LAUNCHER_IDS: return None
-    role_m, vis_m = _ROLE_HDR_RX.search(head), _VIS_HDR_RX.search(head)
-    cpu = (role_m.group(1).casefold() in ("decision", "vision_decision")) if role_m else slug.endswith("-cpu")
+    role_m = _ROLE_HDR_RX.search(head)
+    vis_m = _VIS_HDR_RX.search(head)
+    cpu = (role_m.group(1).casefold() in _QT2) if role_m else slug.endswith("-cpu")
     vis_slug = bool(re.search(r"(?i)(?:^|-)(?:vl|vlm|vision|ocr|mistral-?5|deepseek-?v4)(?:$|-)", slug))
     role = role_m.group(1).casefold() if role_m else (("vision_decision" if vis_slug else "decision") if cpu else "executor")
     vis = True if role == "vision_decision" else ((vis_m.group(1).casefold() == "true") if vis_m else vis_slug)
@@ -1102,7 +1126,8 @@ def discover_launchers(*, env=None, roots=None):
     extra = [Path(x.strip()) for x in str(e.get("MODOPS_LLM_LAUNCHERS") or "").split(os.pathsep) if x.strip()]
     host_dirs = [] if roots is not None else [Path(f"{d}:/LLM/Launchers") for d in "DCE"]
     dirs = [Path(r) for r in roots] if roots is not None else extra + host_dirs
-    found, seen_ports = {}, set()
+    found = {}
+    seen_ports = set()
     for d in dict.fromkeys(dirs):
         for name, spec in _LAUNCHERS.items():
             with contextlib.suppress(OSError):  # locked BitLocker, denied or offline drives
@@ -1126,7 +1151,8 @@ def _launch_argv(target, port, env, roots):
     if script is None or not _no_link_chain(Path(script)): return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"}
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
 def _spawn_detached(argv):
-    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    nul = subprocess.DEVNULL
+    flags = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     for f in (flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags):  # outlive the parent's job; a job may forbid it
         with contextlib.suppress(OSError): return subprocess.Popen(argv, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=f)
     return None
@@ -1142,7 +1168,8 @@ def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, po
     def finish(pair, deadline):
         res, served = pair
         if warmup and res and spec.get("protocol") == "openai" and not skyrim_live():
-            left, mid = max(5.0, deadline - time.monotonic()), (served[0] if isinstance(served, list) and served else spec["model"])
+            left = max(5.0, deadline - time.monotonic())
+            mid = served[0] if isinstance(served, list) and served else spec["model"]
             payload = {"model": mid, "stream": False, "max_tokens": 1, "messages": [{"role": "user", "content": "ok"}]}
             with contextlib.suppress(Exception):
                 resp = (http_post or _http_json)(spec["url"] + "/chat/completions", payload=payload, timeout=left)
@@ -1160,7 +1187,6 @@ def _entry_list(block, key, id_key):
     if isinstance(raw, dict): return [{id_key: k, **v} for k, v in raw.items() if isinstance(v, dict)]
     return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
 def set_first(settings_path, name):
-    """--use-backend: this AI goes first wherever it can do the job; auto forgets it."""
     path = Path(settings_path) if settings_path else LOCAL_SETTINGS
     data = read_json(path) if path.is_file() else {}
     if not isinstance(data, dict) or not isinstance(data.setdefault("models", {}), dict): raise ValueError("settings file must hold a JSON object with an object 'models' section")
@@ -1170,9 +1196,8 @@ def set_first(settings_path, name):
     if name != "auto": data["models"]["first"] = name
     write_json(path, data, sort_keys=False)
 def overview(settings=None, *, test=False):
-    """What the window shows: one line, what is ready, and what a person could fix. test asks every free AI one tiny question."""
     config, texts = _settings(settings), PRESETS["problems"]
-    if test: _state(lambda d: ([d.pop(k, None) for k in ("rest", "opencode")], [v.__setitem__(2, 0) for v in (d.get("signed") or {}).values()]))
+    if test: _state(lambda d: ([d.pop(k, None) for k in _QT1], [v.__setitem__(2, 0) for v in (d.get("signed") or {}).values()]))
     if _resolve_cli_executable("agy", "agy", config) and not _resting("agy-check") and (not (rec := _agy_record(config=config)) or test and rec.get("status") != "PASS"):
         if agy_isolation_canary(None, settings=settings).get("reason") == "TIMEOUT": _rest("agy-check", "TIMEOUT", 6 * 3600)  # not at every start of the window
     listing = detect(settings=settings)
@@ -1184,7 +1209,8 @@ def overview(settings=None, *, test=False):
             res = run("translate", 'Return exactly this JSON object: {"ok":true}', backend=name, model=entry.get("model"), settings=settings, listing=listing, timeout=90)
             if not res["ok"]: rows[name].update(status="UNAVAILABLE", reason=res["error"] if res["error"] in texts else "NO_ANSWER", detail=res["error"])
         with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(ask, [n for n in order if n in rows]))
-    ready, plain = [], {f"provider:{k}" for k in _LIVE_ENGINES}
+    ready = []
+    plain = {f"provider:{k}" for k in _LIVE_ENGINES}
     for name in [*order, *(n for n in rows if n not in order)]:
         r = rows.get(name) or {}
         carries = r.get("billing") == "local" and "harness_config" in r and all(str(m["id"] if isinstance(m, dict) else m).partition("/")[0] in _LIVE_ENGINES for m in r["models"])
@@ -1192,7 +1218,8 @@ def overview(settings=None, *, test=False):
         paid = r.get("billing") == "paid" or any(isinstance(m, dict) and m["billing"] == "paid" and m["status"] == "AVAILABLE" for m in r["models"])
         ready.append({"name": name, "zh": r.get("zh", name) + "（付費 API）" * paid, "kind": "local" if name in plain or r.get("billing") == "local" and not paid else "harness"})
     problems = [{"name": r["name"], **dict(zip(("zh", "fix"), (t.format(zh=r.get("zh", r["name"])) for t in texts[r["reason"]])))} for r in rows.values() if r["status"] != "AVAILABLE" and r["reason"] in texts and r["name"] != "harness:claude-local"]
-    used, here = paid_today(), sum(r["kind"] == "local" for r in ready)
+    used = paid_today()
+    here = sum(r["kind"] == "local" for r in ready)
     problems += [{"name": n, "zh": texts[n][0], "fix": texts[n][1]} for n, on in (("PAID_CALL_LIMIT", used >= max(1, _paid_limit(config))), ("NONE", not ready)) if on]
     names = [r["zh"] for r in ready if r["kind"] == "harness"] + [f"本機 {here} 個"] * bool(here)
     first = f"優先 {rows[config['first']].get('zh')}，其餘自動" if config.get("first") in rows else "自動"
@@ -1200,7 +1227,7 @@ def overview(settings=None, *, test=False):
     return {"schema": "modops.models.v2", "zh": line + (f"；含付費 API，今天 {used} 次" if used else ""), "ready": ready, "problems": problems}
 def command(argv):
     p = argparse.ArgumentParser(prog="modops.py models", description="Show the AIs of this PC. They are found and used without any setting.")
-    for flag, text in (("--json", "for the window"), ("--test", "forget what is remembered and ask every free AI one tiny question"), ("--diagnose", "everything that was found, for support")): p.add_argument(flag, action="store_true", help=text)
+    for flag, text in _QT0: p.add_argument(flag, action="store_true", help=text)
     p.add_argument("--use-backend", metavar="NAME", help="prefer one AI; auto forgets it")
     s1_grp = p.add_mutually_exclusive_group()
     s1_grp.add_argument("--start-systemone", nargs="?", const="all", metavar="ID", help="start one or all System One CPU assistants")

@@ -5,8 +5,11 @@ def _bsa_paths(path):
     try: return bsa_paths(path)
     except Exception: return set()
 def providers(mods_dir, enabled_lowest_first, keys, profile_dir=None):
-    found, packed, wanted = {}, {}, set(keys)
-    stems, listed = _active_plugin_stems(profile_dir), _ini_archives(profile_dir)
+    found = {}
+    packed = {}
+    wanted = set(keys)
+    stems = _active_plugin_stems(profile_dir)
+    listed = _ini_archives(profile_dir)
     for name in enabled_lowest_first:
         folder = mods_dir / name
         if name.casefold() == REPAIR_MOD.casefold() or not folder.is_dir(): continue
@@ -19,8 +22,10 @@ def providers(mods_dir, enabled_lowest_first, keys, profile_dir=None):
     return found
 def plan(mo2, enabled_lowest_first, profile_dir=None):
     mods_dir = mo2 / "mods"
-    repair, store = mods_dir / REPAIR_MOD, mo2 / "modops" / "repair-store"
-    live, stored = _files(repair), _files(store)
+    repair = mods_dir / REPAIR_MOD
+    store = mo2 / "modops" / "repair-store"
+    live = _files(repair)
+    stored = _files(store)
     found = providers(mods_dir, enabled_lowest_first, set(live) | set(stored), profile_dir)
     drop = [{"path": k, "provider": found[k][0], "same_hash": _same(live[k], found[k][1])} for k in sorted(live) if k in found]
     keep = sorted(k for k in live if k not in found)

@@ -97,12 +97,15 @@ class MissingDotnetAndTable(Base):
         self.assertEqual("10.0.15", toolpins.check_dotnet("pandora", exe5, environ=self.dotnet("10.0.15"))["frameworks"][0]["found"])
         for name, rel, pat in (("pgpatcher", "PGPatcher/PGPatcher.exe", "dotnetlib/hostfxr.dll"), ("easynpc", "EasyNPC/EasyNPC.exe", "coreclr.dll")):
             with self.assertRaisesRegex(toolpins.ToolPinError, pat): toolpins.check_dotnet(name, self.tool(rel, b"x"))
-        ctx, data = self.ctx(), b"pinned pandora"
+        ctx = self.ctx()
+        data = b"pinned pandora"
         p_exe = self.tool("tools/pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", data)
         p_exe.with_name("Pandora Behaviour Engine+.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {"framework": {"name": "Microsoft.NETCore.App", "version": "10.0.0"}}}))
         self.pin("pandora", data)
         with mock.patch.dict(os.environ, self.dotnet(root="empty-dotnet")), mock.patch("modops_bootstrap.ensure_dotnet"), self.assertRaisesRegex(modops.ModopsError, "dotnet.microsoft.com/download/dotnet/10.0"): modops.ensure_pandora(ctx)
-        exe, custom, env = self.pandora(), self.base / "custom-dotnet", {"ProgramFiles": str(self.base / "no-pf")}
+        exe = self.pandora()
+        custom = self.base / "custom-dotnet"
+        env = {"ProgramFiles": str(self.base / "no-pf")}
         (custom / "shared" / "Microsoft.NETCore.App" / "10.0.2").mkdir(parents=True)
         with self.assertRaises(toolpins.ToolPinError): toolpins.check_dotnet("pandora", exe, environ=env)
         self.registered = str(custom)
@@ -111,7 +114,8 @@ class MissingDotnetAndTable(Base):
         self.assertEqual(1, len(toolpins.dotnet_roots(env)))
         self.registered = None
         for policy, inst, ok in (("Minor", "11.0.0", False), ("Minor", "10.1.0", True), ("Major", "11.0.0", True), ("LatestMajor", "12.0.1", True), ("LatestPatch", "10.1.0", False), ("LatestPatch", "10.0.9", True), ("Disable", "10.0.9", False), ("Disable", "10.0.5", True)):
-            ep, ev = self.pandora(version="10.0.5", rollForward=policy), self.dotnet(inst, root=f"dotnet-{policy}-{inst}")
+            ep = self.pandora(version="10.0.5", rollForward=policy)
+            ev = self.dotnet(inst, root=f"dotnet-{policy}-{inst}")
             if ok:
                 fw = toolpins.check_dotnet("pandora", ep, environ=ev)["frameworks"][0]
                 self.assertEqual((inst, policy), (fw["found"], fw["roll_forward"]))
@@ -126,5 +130,6 @@ class MissingDotnetAndTable(Base):
         for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
         for tool, name in (("pgpatcher", "PGPatcher 2.4.0"),):  # entry names stay; only the pins move
             src, e = toolpins.load_tool_registry()[tool]["source"], next(e for e in cat["entries"] if e["name"] == name)
-            self.assertEqual((src["repo"], src["tag"], src["asset"], src["sha256"]), (e["repo"], e["tag"], e["archive"], e["sha256"]))
-            self.assertEqual((f"https://github.com/{e['repo']}/releases/download/{e['tag']}/{e['archive']}", e["tag"].lstrip("v")), (e["url"], e["version"]))
+            self.assertEqual(((src['repo'], src['tag'], src['asset'], src['sha256']),
+                (f"https://github.com/{e['repo']}/releases/download/{e['tag']}/{e['archive']}", e['tag'].lstrip('v'))),
+                ((e['repo'], e['tag'], e['archive'], e['sha256']), (e['url'], e['version'])))

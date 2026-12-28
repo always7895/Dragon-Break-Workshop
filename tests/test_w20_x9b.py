@@ -8,11 +8,12 @@ def cfg(name): return json.loads((ROOT / "config" / name).read_text(encoding="ut
 
 class DataTests(unittest.TestCase):
     def test_no_gameplay_key_is_used_twice_and_the_registry_matches_the_presets(self):
-        keys, rt, presets = cfg("hotkey-defaults-v2.json"), cfg("runtime-settings-presets.json"), cfg("mcm-presets.json")
+        keys = cfg("hotkey-defaults-v2.json")
+        rt = cfg("runtime-settings-presets.json")
+        presets = cfg("mcm-presets.json")
         rows = keys["assignments"] + keys["assignments_ini"] + [r for r in keys["mod_keys"] if r["context"] == "gameplay"]
         diks = [r["dik"] for r in rows]
-        self.assertEqual(sorted(set(diks)), sorted(diks))
-        self.assertEqual(set(), set(diks) & set(keys["fixed"]["the game's own controls"]))
+        self.assertEqual((sorted(set(diks)), set()), (sorted(diks), set(diks) & set(keys['fixed']["the game's own controls"])))
         globs = {g["edid"]: g["value"] for r in rt["classic_papyrus_mcms"] for g in r.get("globals", ())}
         for r in keys["assignments"]: self.assertEqual(r["dik"], presets[r["preset"]][r["section"]][r["key"]], r)
         for r in keys["assignments_ini"]:
@@ -28,10 +29,10 @@ class DataTests(unittest.TestCase):
     def test_c1_reference_is_above_ultra_and_every_step_down_undoes_it(self):
         presets = cfg("c1-presets.json")["presets"]
         merged = [{**{(s, k): v for blk in ("cs", "cs2") for s, kv in p[blk].items() for k, v in kv.items()}} for p in presets]
-        self.assertEqual(["reference", "ultra"], [p["name"] for p in presets[:2]])
-        self.assertEqual([True] + [False] * 6, [m[("Light Limit Fix", "EnableLocalShadows")] for m in merged])
-        self.assertEqual({(0, 0)}, {(m[("Exponential Height Fog", "enabled")], m[("Exponential Height Fog", "volumetricFogEnabled")]) for m in merged})
-        self.assertEqual({2}, {m[("Upscaling", "presetDLSS")] for m in merged if m[("Upscaling", "qualityMode")] < 3})
+        self.assertEqual((['reference', 'ultra'], [True] + [False] * 6, {(0, 0)}, {2}),
+            ([p['name'] for p in presets[:2]], [m['Light Limit Fix', 'EnableLocalShadows'] for m in merged],
+            {(m['Exponential Height Fog', 'enabled'], m['Exponential Height Fog', 'volumetricFogEnabled']) for m in merged},
+            {m['Upscaling', 'presetDLSS'] for m in merged if m['Upscaling', 'qualityMode'] < 3}))
         for key in (("Screen Space GI", "NumSlices"), ("Screen Space GI", "NumSteps"), ("Screen Space Shadows", "SampleCount")):
             self.assertGreater(merged[0][key], merged[1][key])
 
@@ -41,7 +42,8 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         self.mods = self.mo2 / "mods"
         put(self.ctx.profile_dir / "modlist.txt", f"+{mcm.MOD_NAME}\n+Top\n+Low\n+HUD\n")
     def test_undecided_menus_are_reported_once_and_only_for_the_winning_script(self):
-        menu, loader = b"SKI_ConfigBase OnPageReset", b"MCM_ConfigBase OnPageReset"
+        menu = b"SKI_ConfigBase OnPageReset"
+        loader = b"MCM_ConfigBase OnPageReset"
         put(self.mods / "Low/MCM/Config/NewMod/settings.ini", "[A]\nb=1\n")
         put(self.mods / "Low/MCM/Config/Vigilant/settings.ini", "[A]\nb=1\n")
         for mod, name, raw in (("Low", "New_MCM.pex", menu), ("Low", "ahzconfigmenu.pex", menu), ("Top", "Swapped_MCM.pex", loader), ("Low", "Swapped_MCM.pex", menu), ("Low", "MenuHelper.pex", b"SKI_ConfigBase")): put(self.mods / mod / "Scripts" / name, raw)
@@ -55,7 +57,9 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         self.assertEqual([("S", "a", "0"), ("S", "b", "2")], run())
     def test_ini_overlay_copies_the_mod_file_follows_it_and_edits_overwrite_in_place(self):
         rel, key = "SKSE/Plugins/STB_Widgets.ini", ("main", "fposgametimewidgetx")
-        source, ours, theirs = self.mods / "HUD" / rel, self.mods / mcm.MOD_NAME / rel, self.mo2 / "overwrite" / rel
+        source = self.mods / "HUD" / rel
+        ours = self.mods / mcm.MOD_NAME / rel
+        theirs = self.mo2 / "overwrite" / rel
         text = "[Main]\nfPosWeightWidgetX = 559.312012\nfPosGameTimeWidgetX = 530.804016\n[Default]\nfPosGameTimeWidgetX = 530.804016\n"
         put(source, text)
         def run():
@@ -87,8 +91,8 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         put(self.ctx.profile_dir / "modops-tune.json", json.dumps({"files": [{"path": "X/Skyrim.ini", "settings": [{"section": "General", "key": "uGridsToLoad", "new": "5"}]}, {"path": "X/SkyrimPrefs.ini", "settings": [{"section": "Particles", "key": "iMaxDesired", "new": "2000"}]}]}))
         self.rel, copy = "Big.ini", self.mods / mcm.MOD_NAME / "Big.ini"
         self.put_overlay(mod="[General]\nuGridsToLoad=9\n[Display]\nfOwn=1\n[Particles]\niMaxDesired=9750\n")
-        self.assertEqual("PASS", self.apply()[1])
-        self.assertEqual({("general", "ugridstoload"): ["5"], ("display", "fown"): ["1"], ("particles", "imaxdesired"): ["9750"]}, st._tune_values(copy.read_text(encoding="utf-8")))
+        self.assertEqual(('PASS', {('general', 'ugridstoload'): ['5'], ('display', 'fown'): ['1'], ('particles', 'imaxdesired'): ['9750']}),
+            (self.apply()[1], st._tune_values(copy.read_text(encoding='utf-8'))))
         put(self.ctx.profile_dir / "plugins.txt", "Big.esp\n")  # plugin off: the copy goes too
         self.assertEqual(("PASS", False), (self.apply()[1], copy.exists()))
     def test_key_problems_finds_unlisted_and_shared_keys_in_every_format(self):
@@ -111,8 +115,7 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
             self.assertIsNone(why())
             (self.ctx.profile_dir / "modops-player-menus.json").unlink()
             (self.ctx.profile_dir / "modops-done.json").unlink()  # no go ever finished
-            self.assertIsNone(why())
-            self.assertTrue((self.ctx.profile_dir / "modops-player-menus.json").is_file())
+            self.assertTrue((why() is None) and ((self.ctx.profile_dir / 'modops-player-menus.json').is_file()))
             (self.ctx.profile_dir / "modops-player-menus.json").unlink()
             menu.unlink()
             for _ in range(2):  # two of our sessions in one go, each saving the menu

@@ -7,7 +7,6 @@ import fixture  # noqa: F401  a quiet PC
 import modops, modops_audit, modops_done, modops_fastpath, modops_hardware, modops_hostlock, modops_models, modops_tour, modops_loggates as lg, modops_ready as ready, modops_stability, test_e9_done_report as e9
 CJK, NOW = re.compile(r"[\u4e00-\u9fff]"), time.time()
 class ReadyFixture(unittest.TestCase):
-    """A playable install; every breaker below spoils exactly one check."""
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="x7-")))
         self.mo2, self.game = root / "MO2", root / "game"
@@ -90,7 +89,8 @@ class GateTests(ReadyFixture):
         self.put(self.prof / "saves/Save1.ess", "broken")  # the owner's own file: said, never a reason to run
         self.assertTrue((got := ready.gate(self.ctx))["ready"] and "Save1.ess" in "\n".join(ready.gate_lines(got)), got)
     def test_a_changed_file_is_found_and_the_full_scan_is_not_repeated(self):
-        plugin, name = self.mo2 / "mods/Good/Good.esp", self.prof / "modops-ready-files.json"
+        plugin = self.mo2 / "mods/Good/Good.esp"
+        name = self.prof / "modops-ready-files.json"
         plugin.write_bytes(b"1")
         with mock.patch.object(modops_fastpath, "untested", return_value="") as scan:
             for change, scans in ((lambda: None, 1), (lambda: None, 1), (lambda: plugin.write_bytes(b"22"), 2), (plugin.unlink, 3), (lambda: self.put(self.mo2 / "mods/Good/meta.ini", "x"), 3), (lambda: self.put(name, {**json.loads(name.read_text()), "at": NOW - 90000}), 4)):
@@ -109,7 +109,8 @@ class DueTests(ReadyFixture):
                 **{n.upper(): f for n, f in ReadyFixture.BREAKERS.items() if n not in ("mo2_process", "game_version", "world_tour")}}
     def test_every_trigger_with_every_hold(self):
         self.assertEqual({"action": "READY", "reason": "READY", "zh": "可以從 MO2 直接玩了。"}, ready.due(self.ctx))
-        rng, triggers = random.Random("x7-due"), itertools.cycle(self.TRIGGERS)
+        rng = random.Random("x7-due")
+        triggers = itertools.cycle(self.TRIGGERS)
         for why, hold in [*((why, None) for why in self.TRIGGERS), *((next(triggers), hold) for hold in rng.sample([*self.HOLDS] * 2, 2 * len(self.HOLDS)))]:  # each trigger alone, each hold with two of them
             self.fresh(self.TRIGGERS[why], *([self.HOLDS[hold]] if hold else []))
             got = ready.due(self.ctx)

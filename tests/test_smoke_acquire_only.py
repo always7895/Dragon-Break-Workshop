@@ -46,8 +46,10 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         return exit_code, outputs.getvalue(), acquired.call_args.kwargs
 
     def test_mixed_nexus_click_page_found_and_missing_exit_3(self):
-        present, absent = self.row("Found Nexus", 101, 202, "found.zip"), self.row("Missing Nexus", 303, 404, "missing.zip")
-        archive, before_game = self.archive(self.ctx.downloads / "found.zip"), self.file_snapshot(self.game)
+        present = self.row("Found Nexus", 101, 202, "found.zip")
+        absent = self.row("Missing Nexus", 303, 404, "missing.zip")
+        archive = self.archive(self.ctx.downloads / "found.zip")
+        before_game = self.file_snapshot(self.game)
         code, output, arguments = self.execute([present, absent], {modops.md5(archive): [{"modId": 101, "fileId": 202}]})
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
         self.assertEqual((3, 0, before_game, [], True), (code, arguments["wait_seconds"], self.file_snapshot(self.game), list((self.mo2 / "mods").iterdir()), (self.ctx.profile_dir / ".modops-minimal-profile.json").is_file()))
@@ -58,7 +60,8 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
 
     def test_all_nexus_verified_cache_and_downloads_exit_0(self):
         cache = self.base / "SharedCache"
-        cached, downloaded = self.archive(cache / "cached.zip", b"cache bytes"), self.archive(self.ctx.downloads / "local.zip", b"downloads bytes")
+        cached = self.archive(cache / "cached.zip", b"cache bytes")
+        downloaded = self.archive(self.ctx.downloads / "local.zip", b"downloads bytes")
         (cache / "user-note.txt").write_bytes(b"keep")
         before_cache = self.file_snapshot(cache)
         code, output, _ = self.execute([self.row("Cached Nexus", 111, 222, "cached.zip"), self.row("Downloaded Nexus", 333, 444, "local.zip")],
@@ -83,11 +86,14 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
 
     def test_only_existing_verified_direct_and_github_archives_are_counted(self):
         cache = self.base / "SharedCache"
-        valid_direct, valid_github, bad = self.archive(self.ctx.downloads / "direct.zip", b"verified direct"), self.archive(cache / "github.zip", b"verified github"), self.archive(self.ctx.downloads / "bad.zip", b"not pinned")
+        valid_direct = self.archive(self.ctx.downloads / "direct.zip", b"verified direct")
+        valid_github = self.archive(cache / "github.zip", b"verified github")
+        bad = self.archive(self.ctx.downloads / "bad.zip", b"not pinned")
         good = self.entry("Direct Good", kind="direct", archive="direct.zip", url="https://example.invalid/direct.zip", sha256=modops.sha256(valid_direct))
         github = self.entry("GitHub Cache", kind="github", archive="github.zip", repo="owner/repo", tag="v1", sha256=modops.sha256(valid_github))
         missing = self.entry("Direct Invalid", kind="https", archive="bad.zip", url="https://example.invalid/bad.zip", sha256="0" * 64)
-        before_cache, before_bad = self.file_snapshot(cache), bad.read_bytes()
+        before_cache = self.file_snapshot(cache)
+        before_bad = bad.read_bytes()
         with mock.patch.object(modops, "github_asset", side_effect=AssertionError("pinned GitHub must not query")):
             code, output, _ = self.execute([good, github, missing], {}, cli_extra=("--download-cache", str(cache)))
         self.assertEqual((3, before_cache, before_bad, False), (code, self.file_snapshot(cache), bad.read_bytes(), (self.ctx.downloads / "modops-nexus-click.html").exists()))
@@ -141,7 +147,8 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             c_wait = modops.run_acquire_only_inventory(self.ctx, [timed], wait_seconds=7)
         kw = scanned.call_args.kwargs
         self.assertEqual((3, 7, True, None, True, True), (c_wait, kw["wait_seconds"], kw["inventory_only"], kw["on_ready"], kw["force"], "wait up to 7s" in out.getvalue()))
-        clock, sleeps = [0.0], []
+        clock = [0.0]
+        sleeps = []
         with mock.patch.object(modops.time, "monotonic", side_effect=lambda: clock[0]), \
              mock.patch.object(modops.time, "sleep", side_effect=lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s))), \
              mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("empty folder must not query")):

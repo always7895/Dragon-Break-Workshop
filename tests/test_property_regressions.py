@@ -45,7 +45,6 @@ import modops_vfs_engine as vfs
 import modops_worldqa as mwq
 
 def _shrink_list(items):
-    """Yield smaller sublists by dropping single elements or halves."""
     n = len(items)
     if n == 0:
         return
@@ -56,7 +55,6 @@ def _shrink_list(items):
         yield items[:i] + items[i + 1 :]
 
 def _shrink_int(val):
-    """Yield smaller integers moving toward zero."""
     if val == 0:
         return
     yield 0
@@ -65,14 +63,14 @@ def _shrink_int(val):
         yield val - (1 if val > 0 else -1)
 
 def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
-    """Run deterministic property trials; shrink any failing case before failing."""
     rng = random.Random(seed)
     for trial in range(trials):
         sample = gen(rng)
         ok, detail = prop(sample)
         if ok:
             continue
-        best, best_detail = sample, detail
+        best = sample
+        best_detail = detail
         if shrink is not None:
             for _ in range(32):
                 improved = False
@@ -82,7 +80,8 @@ def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
                     except Exception:
                         continue
                     if not c_ok:
-                        best, best_detail = cand, c_detail
+                        best = cand
+                        best_detail = c_detail
                         improved = True
                         break
                 if not improved:
@@ -92,10 +91,8 @@ def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
         )
 
 class PropertyRegressionTests(unittest.TestCase):
-    """Randomized & shrunk regression tests for W13..W35 bug classes."""
 
     def test_w35_group_mods_case_insensitive_rules_and_pbr_base_dominance(self):
-        """W35/W23 (f9f07bdb, 7dfb1037): group_mods preserves case-mismatched rules and PBR > SMIM/Vanilla PBR."""
         with tempfile.TemporaryDirectory() as td:
             mods_dir = Path(td)
             base_names = ["Vanilla PBR AIO 1.33.1", "Static Mesh Improvement Mod - SMIM PBR 2.1"]
@@ -143,7 +140,6 @@ class PropertyRegressionTests(unittest.TestCase):
             _forall(self, "w35_group_mods_pbr_and_rules", 3501, 40, gen, prop)
 
     def test_w35_lod_placement_idempotence_and_master_block_closure(self):
-        """W35/W25 (f9f07bdb, 415a7aeb): place_lod_plugins keeps master dependents in master block & hoists ESP masters."""
         def gen(rng):
             n_m = rng.randint(1, 3)
             n_e = rng.randint(1, 3)
@@ -204,7 +200,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w35_place_lod_plugins", 3502, 120, gen, prop)
 
     def test_w35_safe_name_reserved_windows_names_and_uniqueness(self):
-        """W35/W21 (f9f07bdb, a2008597): _safe_name never returns Windows reserved names or duplicates."""
         reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
         tricky = ["CON", "prn.txt", "NUL", "COM1", "LPT9.esp", "a/b:c*d?e\"f<g>h|i", "   ...  ", "", "Normal Mod"]
 
@@ -231,7 +226,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w35_safe_name", 3503, 100, gen, prop, shrink=_shrink_list)
 
     def test_w34_w31_cht_rebuild_body_and_s2twp_and_allowlist_invariants(self):
-        """W34/W31-W33 (0799f029, fbdb8b2d): _rebuild_body byte-exact non-text preservation, s2twp idempotence, allowlist."""
         # 1. _rebuild_body preserves every non-text subrecord byte-for-byte
         non_text_tags = [b"EDID", b"OBND", b"DATA", b"KWDA", b"MODL", b"YNAM"]
 
@@ -288,7 +282,6 @@ class PropertyRegressionTests(unittest.TestCase):
                         fscan.script_leak_gate(counts)
 
     def test_w30_folder_digest_casefold_sort_and_permutation_invariance(self):
-        """W30 (2dda73c3): folder_digest is invariant to creation order and case-equivalent directory layout."""
         def gen(rng):
             n = rng.randint(1, 8)
             pairs = []
@@ -305,7 +298,8 @@ class PropertyRegressionTests(unittest.TestCase):
 
         def prop(pairs):
             with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
-                p1, p2 = Path(d1), Path(d2)
+                p1 = Path(d1)
+                p2 = Path(d2)
                 for rel, data in pairs:
                     t = p1 / rel
                     t.parent.mkdir(parents=True, exist_ok=True)
@@ -321,7 +315,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w30_folder_digest_order_invariance", 3001, 25, gen, prop, shrink=_shrink_list)
 
     def test_w29_w28_conflict_patch_forward_a_plus_tagged_and_absent_acbs(self):
-        """W29/W28 (cb28f040, d15cdb4d): FORWARD_A runs before FORWARD_TAGGED without clobbering; absent ACBS skips cleanly."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             acbs24 = b"\0" * 24
@@ -411,12 +404,13 @@ class PropertyRegressionTests(unittest.TestCase):
                 self.assertTrue(any(n["reason"] == "TEMPLATE_FLAGS_DIFFER" for n in built2["notes"]))
 
     def test_w28_rules_archive_order_detects_named_bsa_flips(self):
-        """W28/W29 (d15cdb4d, cb28f040): ~archive order detects <stem> - Meshes.bsa / - Main.bsa plugin order flips."""
         suffixes = [" - Meshes.bsa", " - Main.bsa", " - Textures.bsa", " - Animations.bsa"]
         for suffix in suffixes:
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                mo2, prof, game = root / "mo2", root / "mo2/profiles/P", root / "game"
+                mo2 = root / "mo2"
+                prof = root / "mo2/profiles/P"
+                game = root / "game"
                 (mo2 / "mods/ModA").mkdir(parents=True)
                 (mo2 / "mods/ModB").mkdir(parents=True)
                 prof.mkdir(parents=True)
@@ -434,10 +428,11 @@ class PropertyRegressionTests(unittest.TestCase):
                 self.assertNotEqual(d1, d2, f"~archive order missed flip for {suffix}")
 
     def test_w26_w25_repair_active_masters_hoisting_and_skyrim_ccc_implicit(self):
-        """W25/W26 (415a7aeb, 3b0bb249): repair_active_masters respects hoisting and never deactivates unstarred Skyrim.ccc dependents."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            gd = root / "game/Data"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
             (root / "game/Skyrim.ccc").write_text("ccFish.esm\n", encoding="utf-8")
@@ -458,7 +453,6 @@ class PropertyRegressionTests(unittest.TestCase):
             self.assertEqual([], deactivated, f"valid hoisted/Skyrim.ccc plugins falsely deactivated: {deactivated}")
 
     def test_w25_fastpath_install_digests_permutation_and_final_blockers(self):
-        """W25/W23 (415a7aeb, 0709941e): install_digests invariant to input dict order; final_blockers fails closed."""
         def gen(rng):
             n = rng.randint(2, 12)
             keys = [f"meshes/dir{i % 3}/sub{i % 2}/f{i}.nif" for i in range(n)]
@@ -503,7 +497,6 @@ class PropertyRegressionTests(unittest.TestCase):
                 self.assertTrue(fp.final_blockers(ctx, done_bad), f"did not block on {bad_id}=FAILED")
 
     def test_w23_quality_vfs_rank_monotonic_hierarchy(self):
-        """W23 (7dfb1037, 0709941e): strict texture quality hierarchy specialized PBR < AIO < CM < 4K < default < 2K < 1K."""
         spec_pbr = ["Tomato Solitude True PBR", "Nordic Ruins PBR", "PBR Things"]
         aio_mid = ["Skurkbro's Retexture Project AIO", "Vanaheimr - Landscapes - AIO"]
         aio_base = ["Vanilla PBR AIO 1.33.1", "Static Mesh Improvement Mod - SMIM PBR 2.1"]
@@ -521,7 +514,6 @@ class PropertyRegressionTests(unittest.TestCase):
                     self.assertLess(r_hi, r_lo, f"{hi} ({r_hi}) should outrank {lo} ({r_lo})")
 
     def test_w22_w17_normalized_exclusions_and_runtime_incompatible_dlls(self):
-        """W17..W26: normalized_exclusions rejects traversal, backslashes, duplicates, plugins, and non-marked DLLs."""
         bad_entries = [
             {"exclude_files": ["textures\\a.dds"]},
             {"exclude_files": ["../escape.dds"]},
@@ -542,7 +534,6 @@ class PropertyRegressionTests(unittest.TestCase):
         self.assertEqual(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(good))
 
     def test_w20_w19_fomod_assembly_priority_dtd_and_lock_stale_guards(self):
-        """W19/W20/W26: assemble_fomod enforces priority order, rejects DTD, and detects stale fomod_locks."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             # 1. DTD forbidden
@@ -602,7 +593,6 @@ class PropertyRegressionTests(unittest.TestCase):
             self.assertIn("PRESET_STALE", str(cm.exception))
 
     def test_w19_w17_size_tier_assignment_monotonicity_and_cycle_rejection(self):
-        """W17/W19 (a2008597, fbd46a84): assign_batch_tiers preserves tier(dep) <= tier(consumer) and rejects cycles."""
         policy = msize.size_policy({"scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000}})
 
         def gen(rng):
@@ -642,7 +632,6 @@ class PropertyRegressionTests(unittest.TestCase):
             msize.assign_batch_tiers([], {"entries": cyc}, policy, reporter=None)
 
     def test_w26_save_safety_resize_lock_and_unsafe_plugin_preservation(self):
-        """W26 (3b0bb249): resize_save_lock & modops_saves.unsafe always flag removed save plugins and allow supersets."""
         def gen(rng):
             n = rng.randint(2, 7)
             mods = [{"name": f"Mod{i}", "plugins": [f"P{i}.esp"]} for i in range(n)]
@@ -667,7 +656,9 @@ class PropertyRegressionTests(unittest.TestCase):
         # modops_saves.unsafe on real TES4 plugins: removing an own record fails; adding a record passes
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            old_d, new_drop_d, new_add_d = root / "old", root / "drop", root / "add"
+            old_d = root / "old"
+            new_drop_d = root / "drop"
+            new_add_d = root / "add"
             for d in (old_d, new_drop_d, new_add_d):
                 d.mkdir()
             r1 = _rec(b"MISC", 0x01000800, _sub(b"EDID", b"R1\0"))
@@ -678,11 +669,9 @@ class PropertyRegressionTests(unittest.TestCase):
             (new_add_d / "Test.esp").write_bytes(_tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1 + r2 + r3)))
             save = {"path": root / "dummy.ess", "key": ["dummy.ess", 1], "plugins": {"test.esp"}}
             active = msaves.Files([old_d])
-            self.assertEqual(["test.esp"], msaves.unsafe(save, [old_d], [new_drop_d], active))
-            self.assertEqual([], msaves.unsafe(save, [old_d], [new_add_d], active))
+            self.assertEqual((['test.esp'], []), (msaves.unsafe(save, [old_d], [new_drop_d], active), msaves.unsafe(save, [old_d], [new_add_d], active)))
 
     def test_w17_w35_owner_click_and_url_security_invariants(self):
-        """W17/W35 (a2008597, f9f07bdb): owner_click_plan deduplicates & parse_url rejects non-HTTPS/XSS/traversal."""
         bad_urls = [
             "http://www.nexusmods.com/skyrimspecialedition/mods/123",
             "javascript:alert(1)",
@@ -709,7 +698,6 @@ class PropertyRegressionTests(unittest.TestCase):
         self.assertEqual(len(set(keys)), len(keys), f"duplicate click cards emitted: {keys}")
 
     def test_w22_topological_and_sort_mod_priority_random_dags_and_cycles(self):
-        """W22/W23: topological & sort_mod_priority obey every edge and reject every cycle across random graphs."""
         def gen_dag(rng):
             n = rng.randint(2, 10)
             nodes = [f"M{i}" for i in range(n)]
@@ -754,7 +742,6 @@ class PropertyRegressionTests(unittest.TestCase):
                 msort.topological(nodes, deps)
 
     def test_w25_pgpatcher_and_repair_lowest_priority_hierarchy(self):
-        """W25/W21: pgpatcher_priority keeps generated outputs in strict hierarchy and repair_lowest_priority sinks repair/sources."""
         rng = random.Random(2505)
         pool = [
             "ModOps - CHT Fill",
@@ -787,7 +774,6 @@ class PropertyRegressionTests(unittest.TestCase):
             self.assertEqual([msort.REPAIR_MOD, msort.SOURCES], rep_ord[-2:])
 
     def test_w36_4_grow_plan_measured_precedence(self):
-        """W36.4 (e5116d5a): grow_plan honors measured budget whenever errors == []."""
         def gen(rng):
             full = rng.randint(5, 240)
             light = rng.randint(10, 3500)
@@ -838,7 +824,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_4_grow_plan_measured", 3604, 30, gen, prop)
 
     def test_w36_3_utf16_translation_recovery_property(self):
-        """W36.3 (63c7018b): non-UTF-16-LE *_english.txt recovers to valid UTF-16-LE BOM preserving clean pairs."""
         encodings = ("utf-8", "utf-8-sig", "cp1252")
 
         def gen(rng):
@@ -877,7 +862,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_3_utf16_recovery", 3603, 45, gen, prop)
 
     def test_w36_3_autodebug_can_quarantine_random_master_dags(self):
-        """W36.3 (63c7018b): ModOps-* overlays never block quarantine; any active non-ModOps dependent always blocks."""
         def gen(rng):
             has_regular_dep = rng.random() < 0.5
             has_modops_dep = rng.random() < 0.7
@@ -887,7 +871,8 @@ class PropertyRegressionTests(unittest.TestCase):
             has_reg, has_modops = sample
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                mo2, prof = root / "mo2", root / "mo2/profiles/P"
+                mo2 = root / "mo2"
+                prof = root / "mo2/profiles/P"
                 prof.mkdir(parents=True)
                 (mo2 / "mods/TargetMod").mkdir(parents=True)
                 (mo2 / "mods/TargetMod/Target.esp").write_bytes(_tes4(masters=["Skyrim.esm"]))
@@ -921,7 +906,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_3_can_quarantine", 36031, 24, gen, prop)
 
     def test_w36_2_check_terrain_colour_and_worldspace_classification(self):
-        """W36.2 (cb3f5ada): purple tiles fail on all worlds; pitch-black tiles fail iff _is_core_terrain_world."""
         worlds_pool = ["Tamriel", "DLC2SolstheimWorld", "DLC01FalmerValley", "GlenmorilDreamWorld", "Coldharbour"]
 
         def gen(rng):
@@ -957,7 +941,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_2_check_terrain", 3602, 40, gen, prop)
 
     def test_w36_1_compat_cache_state_machine_no_transient_poisoning(self):
-        """W36.1 (b69683a8): transient API_UNAVAILABLE/NAME_ONLY never poison or overwrite prior MATCH in compat cache."""
         states = ("MATCH", "NO_MATCH", "API_UNAVAILABLE", "NAME_ONLY")
 
         def gen(rng):
@@ -983,7 +966,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_1_compat_cache_sm", 3601, 60, gen, prop, shrink=_shrink_list)
 
     def test_w28_w23_spel_remapping_and_graphql_complexity_bound(self):
-        """W28/W23 (d15cdb4d, 752b7fcf): SPEL conflict-patch FormIDs remap cleanly across master orders; GraphQL batch <= 10000."""
         # 1. Nexus modFileContents GraphQL batch complexity <= 10,000 for arbitrary batch lengths
         for n in (1, 15, 20, 45, 100):
             queries = []
@@ -1043,7 +1025,8 @@ class PropertyRegressionTests(unittest.TestCase):
                 meta = {}
                 for p, raw in files:
                     p.write_bytes(raw)
-                    pk, recs = p.name.casefold(), {}
+                    pk = p.name.casefold()
+                    recs = {}
                     with p.open("rb") as fh:
                         sz = p.stat().st_size
                         hdr = vfs.read_tes4(fh, sz)
@@ -1080,7 +1063,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w28_w23_cp_remap_perm", 2823, 14, gen, prop)
 
     def test_w24_cjk_digit_preservation_session_saves_and_vmad_mtime_guard(self):
-        """W24 (f961293e, 05e26229, c23fdf2d): CJK digit preservation, SessionSaves restore, and VMAD 2s mtime cache guard."""
         # 1. CJK hotkey label shortening preserves distinguishing digits ("3")
         self.assertIsNone(mtr.batch_problems("HotKey: CombAttack(3rd)", "連段攻擊（第3人稱）"))
         self.assertIsNotNone(mtr.batch_problems("HotKey: CombAttack(3rd)", "連段攻擊（第三人稱）"))
@@ -1088,7 +1070,9 @@ class PropertyRegressionTests(unittest.TestCase):
         # 2. SessionSaves removes temp QA saves and restores displaced owner autosave from backup
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            prof, ini, bak = root / "prof", root / "ini", root / "bak"
+            prof = root / "prof"
+            ini = root / "ini"
+            bak = root / "bak"
             (prof / "saves").mkdir(parents=True)
             (ini / "Saves").mkdir(parents=True)
             owner_save = prof / "saves/Autosave1_Owner.ess"
@@ -1107,9 +1091,8 @@ class PropertyRegressionTests(unittest.TestCase):
             self.assertTrue(owner_save.is_file())
             self.assertEqual(b"OWNER_DATA_V1", owner_save.read_bytes())
             self.assertFalse((prof / "saves/ModOps_QA_Temp.ess").exists())
-            self.assertEqual(["Autosave1_Owner.ess"], note["session_saves"]["restored"])
-            self.assertEqual(["ModOps_QA_Temp.ess"], note["session_saves"]["removed"])
-            self.assertEqual([], note["session_saves"]["lost"])
+            self.assertEqual(((['Autosave1_Owner.ess'], ['ModOps_QA_Temp.ess']), []),
+                ((note['session_saves']['restored'], note['session_saves']['removed']), note['session_saves']['lost']))
 
         # 3. VMAD mtime settled-file guard: fresh file (<2s old) is not cached across same-size rewrite
         with tempfile.TemporaryDirectory() as td:
@@ -1123,7 +1106,6 @@ class PropertyRegressionTests(unittest.TestCase):
             self.assertEqual("MALFORMED", r2["status"])
 
     def test_w36_4_add_replace_cascade_case_insensitive_and_settle_rollback(self):
-        """W36.4 (e5116d5a, CE-LIVE-7): allow_replace gate, case-insensitive modlist/requires pruning, and exact settle rollback."""
         def gen(rng):
             n_sole = rng.randint(1, 3)
             n_hub = rng.randint(1, 2)
@@ -1134,10 +1116,12 @@ class PropertyRegressionTests(unittest.TestCase):
             n_sole, n_hub, case_flip = sample
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                mo2, prof = root / "mo2", root / "mo2/profiles/P"
+                mo2 = root / "mo2"
+                prof = root / "mo2/profiles/P"
                 prof.mkdir(parents=True)
                 cat_path = root / "cat.json"
-                old_name, other_name = "OldQuest 1.0", "OtherBase"
+                old_name = "OldQuest 1.0"
+                other_name = "OtherBase"
                 entries = [
                     {"name": old_name, "kind": "nexus", "modid": 91001, "fileid": 1, "enabled": True, "plugins": ["OldQuest.esp"], "tier": 1000},
                     {"name": other_name, "kind": "nexus", "modid": 91002, "fileid": 1, "enabled": True, "plugins": [], "tier": 1000},
@@ -1279,7 +1263,6 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w36_4_add_replace_rollback", 36041, 20, gen, prop)
 
     def test_w36_5_translate_profile_concurrent_timeout_tolerance(self):
-        """W36.5 (99c9fca2, CE-LIVE-5, R2-CE-3A/3B): workers in (1, 2, 4, 10) tolerate <max(3, workers) timeouts and wave bursts."""
         def _run_case(workers, total, fail_idx, gate=None):
             with tempfile.TemporaryDirectory() as td:
                 prof = Path(td) / "prof"
@@ -1361,7 +1344,6 @@ class PropertyRegressionTests(unittest.TestCase):
         self.assertEqual(11, r_wave.get("accepted_batches"))
 
     def test_w36_6_lod_effective_load_order_and_xlodgen_permutations(self):
-        """R2-S-MED-01: composed effective_load_order(place_lod_plugins) soundness & xlodgen XXXX/compressed WRLD permutations."""
         # 1. Composed INV-F2 o INV-F3: runtime effective_load_order never hoists non-master DynDOLOD/Occlusion silently
         with tempfile.TemporaryDirectory() as td:
             root, cache = Path(td), {}
@@ -1422,7 +1404,9 @@ class PropertyRegressionTests(unittest.TestCase):
         # 2. Randomized xlodgen XXXX (>64KB OFST) + zlib-compressed WRLD 0x3C stub permutations
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            mo2, prof, gd = root / "mo2", root / "mo2/profiles/P", root / "game/Data"
+            mo2 = root / "mo2"
+            prof = root / "mo2/profiles/P"
+            gd = root / "game/Data"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
             (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))

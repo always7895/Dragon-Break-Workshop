@@ -10,7 +10,10 @@ import modops_translate as tr
 import test_smoke_translate as _smoke
 
 JA_PLUGIN = "Ships.esl"
-SHIP, GUARD, BOX, KEEP = "ソリチュードの長船", "ウィンドヘルム衛兵", "宝箱", "長船"
+SHIP = "ソリチュードの長船"
+GUARD = "ウィンドヘルム衛兵"
+BOX = "宝箱"
+KEEP = "長船"
 
 VIGILANT_FOMOD = (
     "<config><installSteps order='Explicit'>"
@@ -25,7 +28,10 @@ VIGILANT_FOMOD = (
     "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
 
 class JapaneseSourceSmoke(_smoke.FakeMO2, unittest.TestCase):
-    mod, profile, plugin, fill = _smoke.GapSmoke.mod, _smoke.GapSmoke.profile, _smoke.GapSmoke.plugin, _smoke.GapSmoke.fill
+    mod = _smoke.GapSmoke.mod
+    profile = _smoke.GapSmoke.profile
+    plugin = _smoke.GapSmoke.plugin
+    fill = _smoke.GapSmoke.fill
     weap = staticmethod(_smoke.GapSmoke.weap)
     def ja_plugin(self):
         return self.plugin(

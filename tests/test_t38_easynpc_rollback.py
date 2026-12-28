@@ -75,9 +75,11 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         ag.register_fresh_output(self.ctx, "EasyNPC Output", "easynpc", self.easy_state, "f1")
         ag.register_fresh_output(self.ctx, "DynDOLOD Output - E115", "lod", self.lod_state, "f2")
     def test_rollback_quarantine_digest_and_go_gate(self):
-        report, world = {"save_check": {"status": "FAIL", "reason": "GAME_HEALTH_FAILED_DURING_LOAD"}}, {"status": "CRASH", "reason": "PROCESS_EXIT"}
+        report = {"save_check": {"status": "FAIL", "reason": "GAME_HEALTH_FAILED_DURING_LOAD"}}
+        world = {"status": "CRASH", "reason": "PROCESS_EXIT"}
         rows = modops.rollback_fresh_autogen(self.ctx, report, world)
-        es, q = json.loads(self.easy_state.read_text(encoding="utf-8")), json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))
+        es = json.loads(self.easy_state.read_text(encoding="utf-8"))
+        q = json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))
         self.assertTrue(({r["mod"] for r in rows}, (self.profile / "modlist.txt").read_text(encoding="utf-8"), es["status"], q["EasyNPC Output"], report["autogen_rollback"], self.ctx._autogen_fresh, modops.rollback_fresh_autogen(self.ctx, report, world)) == ({"EasyNPC Output", "DynDOLOD Output - E115"}, "-EasyNPC Output\n-DynDOLOD Output - E115\n+Lux\n", "ROLLED_BACK", ag.quarantine_digest(self.mo2 / "mods" / "EasyNPC Output"), rows, [], []) and "GAME_HEALTH_FAILED_DURING_LOAD" in es["reason"])
         put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
         es["input_fingerprint"] = ag.modops_rules.decide(self.ctx, "easynpc", None, choices=[])[0]

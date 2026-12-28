@@ -61,8 +61,7 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_query",
                                side_effect=lambda q, v: (calls.append((q, v)), pages[len(calls) - 1])[1]):
             found = addon.nexus_file_contents(888, 990, page=1)
-        self.assertEqual(["A.esp", "fomod/ModuleConfig.xml"], [n["filePath"] for n in found])
-        self.assertEqual([0, 1], [v["offset"] for _, v in calls])
+        self.assertEqual((['A.esp', 'fomod/ModuleConfig.xml'], [0, 1]), ([n['filePath'] for n in found], [v['offset'] for _, v in calls]))
         self.assertIn('fileExtensionExact:[{value:".esp"}', calls[0][0])
         manifest = addon.manifest_paths(found)
         self.assertTrue(manifest["known"] and manifest["fomod"])

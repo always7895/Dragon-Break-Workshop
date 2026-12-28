@@ -89,7 +89,8 @@ def _analyze_scope(body_nodes, bound_init, *, report_dead, fn_name=""):
             dead.extend(child_dead)
             return
         if isinstance(node, _COMP_NODES):
-            comp_bound, comp_loaded = set(), set()
+            comp_bound = set()
+            comp_loaded = set()
             for idx, gen in enumerate(node.generators):
                 iter_free, iter_dead = _analyze_scope([gen.iter], comp_bound if idx else set(), report_dead=False)
                 (comp_loaded if idx else loaded).update(iter_free)

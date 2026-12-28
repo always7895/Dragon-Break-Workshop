@@ -28,7 +28,8 @@ class LootViewTests(FakeMO2, unittest.TestCase):
         (self.profile / "loadorder.txt").write_text("Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\nGone.esp\n", encoding="utf-8")
 
     def sort_with(self, writer, **kw):
-        commands, appdata = [], self.root / "appdata/plugins.txt"
+        commands = []
+        appdata = self.root / "appdata/plugins.txt"
         runner = lambda cmd, **kwargs: (commands.append((cmd, kwargs)), SimpleNamespace(pid=77, returncode=0, communicate=lambda timeout: (writer(appdata), ("", ""))[1]))[1]
         with mock.patch.object(stability, "ensure_loot_data", return_value=self.data) as ensure:
             return stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=runner, **kw), commands, ensure
@@ -36,7 +37,8 @@ class LootViewTests(FakeMO2, unittest.TestCase):
     def test_view_construction_pass_ordering_and_post_loot_tails(self):
         (self.root / "game/Data").mkdir(parents=True)
         (self.root / "game/Data/Stale.esp").write_bytes(b"x")
-        view, data = stability._loot_build_view(self.ctx, self.root), self.root / "game/Data"
+        view = stability._loot_build_view(self.ctx, self.root)
+        data = self.root / "game/Data"
         self.assertEqual((False, ["A.esp", "B.esp", "C.esl", "Skyrim.esm", "Update.esm"], b"high-A", ["A.esp", "B.esp", "C.esl"], 0, ["*A.esp", "B.esp", "*C.esl"]),
                          ((data / "Stale.esp").exists(), sorted(p.name for p in data.iterdir()), (data / "A.esp").read_bytes(), view["names"],
                           view["copied_instead_of_linked"], (self.root / "appdata/plugins.txt").read_text().splitlines()))

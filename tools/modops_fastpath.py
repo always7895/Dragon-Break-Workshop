@@ -1,5 +1,5 @@
 """The seal of the last complete go: what its offline steps read, and whether the game QA passed on that install."""
-import json, re
+import json, os, re
 from pathlib import Path
 import modops_rules
 from modops_shared import (active_plugins_list, atomic_replace_bytes, enabled_mods, hash_cache, hash_file,
@@ -30,8 +30,19 @@ def install_digests(ctx):
            "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir)),
            "install/active plugins": modops_rules.digest(active_plugins_list(ctx.profile_dir))}
     if getattr(ctx, "mo2", None) and (gdir := Path(ctx.mo2) / "mods" / "Grass Cache").is_dir():
-        if rows := sorted(f"{r}:{(st := e.stat(follow_symlinks=False)).st_size}:{st.st_mtime_ns}"
-                          for r, e in scan_tree(gdir) if r.endswith(".cgid")):
+        rec_p = gdir / ".modops-grass.json"
+        gsub = next((p for p in gdir.iterdir() if p.is_dir() and p.name.casefold() == "grass"), None)
+        if rec_p.is_file() and gsub is not None:
+            with os.scandir(gsub) as it:
+                cgid_n = sum(1 for e in it if e.name.casefold().endswith(".cgid"))
+            if cgid_n:
+                out["install/grass cache"] = sha256_bytes(
+                    f"{hash_file(rec_p)}:{gsub.stat().st_mtime_ns}:{cgid_n}".encode()
+                )
+        elif rows := sorted(
+            f"{r}:{(st := e.stat(follow_symlinks=False)).st_size}:{st.st_mtime_ns}"
+            for r, e in scan_tree(gdir) if r.endswith(".cgid")
+        ):
             out["install/grass cache"] = sha256_bytes("\n".join(rows).encode())
     return out
 def manifest(ctx, entries):
@@ -59,7 +70,7 @@ def current(ctx, entries, *, requires_install):
     ctx._fastpath_install = ctx._fastpath_meta = None
     try:
         if not (before := proof(ctx).get("manifest")): return False
-        if any((now := manifest(ctx, entries))[k] != before.get(k) for k in ("files", "metadata")):
+        if any((now := manifest(ctx, entries))[k] != before.get(k) for k in _QT1):
             return bool(print("[tool] fast path RAN (" + (modops_rules.changed(before["files"], now["files"]) or "selection or mod folders changed") + ")"))
         if new := _diff_choices(before.get("choices"), now.get("choices")):
             return bool(print("[tool] fast path RAN (changed: " + ", ".join(new) + ")"))
@@ -72,7 +83,8 @@ def current(ctx, entries, *, requires_install):
         return bool(print(f"[tool] fast path RAN ({type(exc).__name__}: {exc})"))
 def untested(ctx, *, install_files=None):
     if not (seal := proof(ctx)).get("tested"): return "no complete QA pass is on record for this install"
-    root, man = Path(__file__).resolve().parents[1], seal["manifest"]
+    root = Path(__file__).resolve().parents[1]
+    man = seal["manifest"]
     try:
         was_qa, was_f = man.get("qa") or {}, man["files"]
         pref = lambda d, p: {n: v for n, v in d.items() if n.startswith(p)}
@@ -110,7 +122,7 @@ def final_blockers(ctx, done):
     st = (read_json_or(Path(ctx.profile_dir) / DELETED_RECORDS_REPORT) or {}).get("status")
     return ([f"row {n} {rows[n]}" for n in (*CRITICAL_ROWS, *OFFLINE_ROWS) if rows.get(n, "DONE") != "DONE"]
             + ["row lod missing"] * ("lod" not in rows)
-            + [f"{DELETED_RECORDS_REPORT} {st or 'missing'}"] * (st not in ("PASS", "WARN")))
+            + [f"{DELETED_RECORDS_REPORT} {st or 'missing'}"] * (st not in _QT0))
 def final_seal(ctx, entries, outcome, done, **kwargs):
     if why := final_blockers(ctx, done):
         _receipt(ctx).unlink(missing_ok=True)

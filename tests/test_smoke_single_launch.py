@@ -137,7 +137,8 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(out_b): code, error, _run, prune, _ = self.invoke(self.world())
         self.assertEqual((0, None), (code, error))
         prune.assert_called_once()
-        lines, token = out_b.getvalue().splitlines(), "[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)"
+        lines = out_b.getvalue().splitlines()
+        token = "[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)"
         self.assertEqual([token], [l for l in lines if l.startswith("[launch] BOOTED")])
         self.assertLess(next(i for i, l in enumerate(lines) if l.startswith("[prune]")), lines.index(token))
         for row in (self.world(status="CRASH"), self.world(status="UNVERIFIED"), self.world(status="PASS_UNATTENDED"), self.world(startup="STARTUP_UNVERIFIED"), self.world(restored=False), self.world(closed=False)):
@@ -172,7 +173,9 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                 mo2.wait.assert_called_once_with(timeout=10)
                 if not stop_ok: self.assertIn("Skyrim still running", result["evidence"]["cleanup_error"])
         self.setUp()
-        clock, budget, st = FakeClock(), self.ctx._go_launch_budget, mock.Mock()
+        clock = FakeClock()
+        budget = self.ctx._go_launch_budget
+        st = mock.Mock()
         budget.claim()
         budget.observe({49584})
         st.skyrim_pids.side_effect = [{49584}, {49584}, set()]
@@ -181,7 +184,9 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((True, [], [], [], 3, [0.5, 0.5], {49584}), (r1["game_closed"], r1["late_game_pids"], r1["remaining_pids"], r1["errors"], r1["polls"], clock.intervals, budget.game_pids))
         st.stop_owned_skyrim.assert_not_called()
         self.setUp()
-        c2, b2, st2 = FakeClock(), self.ctx._go_launch_budget, mock.Mock()
+        c2 = FakeClock()
+        b2 = self.ctx._go_launch_budget
+        st2 = mock.Mock()
         b2.claim()
         b2.observe({49584})
         st2.skyrim_pids.side_effect = [{49584, 50000}, {49584}, set()]
@@ -189,7 +194,9 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((r2["game_closed"], r2["late_game_pids"], r2["remaining_pids"]) == (True, [50000], []) and any("budget violation" in e for e in r2["errors"]))
         st2.stop_owned_skyrim.assert_called_once_with(set())
         self.setUp()
-        c3, b3, st3 = FakeClock(), self.ctx._go_launch_budget, mock.Mock()
+        c3 = FakeClock()
+        b3 = self.ctx._go_launch_budget
+        st3 = mock.Mock()
         b3.claim()
         b3.observe({49584})
         st3.skyrim_pids.return_value = {49584}

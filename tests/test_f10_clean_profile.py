@@ -11,7 +11,6 @@ import fixture  # noqa: F401  a quiet PC
 from fixture import CHILD_LIMIT, ROOT as REPO
 
 def listing(folder):
-    """Names directly under folder; None when it does not exist. No times: the owner's launcher rewrites its own files there meanwhile."""
     try:
         with fixture.real_host(): return sorted(os.listdir(folder))
     except FileNotFoundError:

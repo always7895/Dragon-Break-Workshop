@@ -15,7 +15,8 @@ class SaveRefusedOffline(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
     def recovery_capture(self, *, persistent=False, refuse_after_enter=False):
-        c, modal = self.case, {"active": not refuse_after_enter, "dismissed": False}
+        c = self.case
+        modal = {"active": not refuse_after_enter, "dismissed": False}
         orig_key = c.sender.key
         def key(name, hold_ms=80):
             if name == "Escape":
@@ -46,10 +47,13 @@ class SaveRefusedOffline(unittest.TestCase):
         self.assertEqual(frame["preview_sha256"], hashlib.sha256(FIXTURE.with_name("run24-after-enter.png").read_bytes()).hexdigest())
         proof = wq.save_refusal_proof(frame)
         self.assertTrue(proof["known_modal"] and proof["cannot_save_notification"] and proof["blocked"] and not wq.save_refusal_proof(clear_frame("clean"))["blocked"])
-        data, pos, comp = FIXTURE.with_name("run24-after-enter.png").read_bytes(), 8, b""
+        data = FIXTURE.with_name("run24-after-enter.png").read_bytes()
+        pos = 8
+        comp = b""
         while pos < len(data):
             size = struct.unpack_from(">I", data, pos)[0]
-            tag, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + size]
+            tag = data[pos + 4:pos + 8]
+            body = data[pos + 8:pos + 8 + size]
             if tag == b"IHDR":
                 w, h, d, col, *_ = struct.unpack(">IIBBBBB", body)
                 self.assertEqual((8, 2), (d, col))

@@ -86,7 +86,8 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         self.assertIn(("Display", "iShadowMapResolution", "2048"), [(r["section"], r["key"], r["new"]) for f in res["files"] for r in f["settings"]])
 
     def test_h6_high_plan_upgrades_to_ultimate_without_elevation(self):
-        fake, ctx = _m5b.FakeOS(), SimpleNamespace(mo2=Path("X:/Games/MO2"), profile_dir=self.base)
+        fake = _m5b.FakeOS()
+        ctx = SimpleNamespace(mo2=Path("X:/Games/MO2"), profile_dir=self.base)
         fake.active, kw = hw.HIGH_PLAN, {"runner": fake.run, "reg_reader": fake.read, "cache_dirs": []}
         self.assertEqual("OPTIMAL", hw.audit_os_optimization(ctx, **kw)["checks"]["power_plan"]["status"])  # Ultimate not offered: High stays
         fake.schemes.add(hw.ULTIMATE_PLAN)
@@ -196,8 +197,7 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         with mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts))):
             self.assertFalse(_quiet(modops.final_english_report, self.set_lang("zh"))["ok"])
             rep = _quiet(modops.final_english_report, self.set_lang("en"))
-            self.assertEqual((True, "en"), (rep["ok"], rep["lang"]))
-            self.assertEqual("DONE", done._check_english(done._Run(self.ctx, None, None))["status"])
+            self.assertEqual(((True, 'en'), 'DONE'), ((rep['ok'], rep['lang']), done._check_english(done._Run(self.ctx, None, None))['status']))
         (self.ctx.profile_dir / "modops-finalscan.json").unlink()  # its clean result would be reused: no input changed
         with mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts, raw_keys=3))):
             self.assertFalse(_quiet(modops.final_english_report, self.ctx)["ok"])  # en still fails broken $KEY labels

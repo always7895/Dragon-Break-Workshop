@@ -104,7 +104,8 @@ class LodToolsPlacementAndReportTests(unittest.TestCase):
             ctx.profile_dir.mkdir()
             (ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in self.WANT if n.casefold() not in ("skyrim.esm", "update.esm")), encoding="utf-8")
             (ctx.profile_dir / "modops-lod-auto.json").write_text(json.dumps({"status": "CURRENT", "input_fingerprint": "fp"}), encoding="utf-8")
-            base_refs, seen = {"status": "REPORT", "spec_count": 300000, "total": 1800000, "plugins": 13, "missing": [], "unreadable": []}, {}
+            base_refs = {"status": "REPORT", "spec_count": 300000, "total": 1800000, "plugins": 13, "missing": [], "unreadable": []}
+            seen = {}
             rep_fn = lambda *, now="fp", counts=None, refs=None, light=(): lod.post_lod_report(
                 ctx, {"counts": counts or {"full": 9, "light": 2}, "issues": []}, implicit=["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm"],
                 is_master=is_master, is_light=lambda n: n in light, fingerprint_now=now,
@@ -172,7 +173,10 @@ class LootThenLockGo(FakeMO2, unittest.TestCase):
         self.write_order(self.WANT)
         modops.write_json(self.ctx.catalogue, {"schema": "modops.modlist-catalog.v1", "entries": []})
         self.args.soak_minutes, self.args.qa_save = 1, None
-        seen, validated, real_lock, real_val = {}, [], modops.lock_lod_order, modops.require_valid_load_order
+        seen = {}
+        validated = []
+        real_lock = modops.lock_lod_order
+        real_val = modops.require_valid_load_order
         with contextlib.ExitStack() as stack:
             for p in (mock.patch.object(modops, "run_mo2_generator", side_effect=AssertionError("gen")), mock.patch.object(modops, "download_verified", side_effect=AssertionError("dl")),
                       mock.patch.object(modops, "build_identity", return_value="fixture"), mock.patch.object(modops.Context, "validate_live"),

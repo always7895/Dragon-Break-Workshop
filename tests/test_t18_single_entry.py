@@ -8,7 +8,8 @@ from fixture import FakeMO2, ROOT, modops
 
 class ClickPageOpens(FakeMO2, unittest.TestCase):
     def run_wait(self, **kwargs):
-        opened, clock = [], [0.0]
+        opened = []
+        clock = [0.0]
         row = self.entry("Open Page", kind="nexus", modid=9101, fileid=9102, archive="open-page.zip", plugins=["OpenPage.esp"])
         with mock.patch.dict(os.environ, {"DBW_NO_OPEN_PAGES": "0"}), \
              mock.patch.object(modops.os, "startfile", opened.append, create=True), \
@@ -22,8 +23,8 @@ class ClickPageOpens(FakeMO2, unittest.TestCase):
         return opened
 
     def test_click_page_open_and_opt_out(self):
-        self.assertEqual([str(self.ctx.downloads / "modops-nexus-click.html")], self.run_wait(wait_seconds=12))
-        self.assertEqual(1, len(self.run_wait(wait_seconds=7, inventory_only=True)))
+        self.assertEqual(([str(self.ctx.downloads / 'modops-nexus-click.html')], 1),
+            (self.run_wait(wait_seconds=12), len(self.run_wait(wait_seconds=7, inventory_only=True))))
         opened = []
         with mock.patch.dict(os.environ, {"DBW_NO_OPEN_PAGES": "1"}), mock.patch.object(modops.os, "startfile", opened.append, create=True):
             self.assertFalse(modops.open_click_page(Path("x.html")))

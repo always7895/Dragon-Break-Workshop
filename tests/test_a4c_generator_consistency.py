@@ -128,7 +128,8 @@ class FaceCheckTests(Base):
             cp = chk.face_coverage(self.out, OUT, self.mods, self.order, self.game, ["Skyrim.esm", OUT, "Patch.esp"], "EasyNPC Output")
             self.assertEqual((exp_reg, exp_new, exp_lff), (cp["regression"], [m["form"] for m in cp["new_mismatches"]], [(m["form"], m["winner"]) for m in cp["left_to_face_forward"]]))
     def test_inherited_tint_only_is_not_a_regression(self):
-        usmp, fake = layer(16, (0x10, 0x20, 0x30, 0), 100, 652), layer(16, (0x40, 0x50, 0x60, 0), 100, 652)
+        usmp = layer(16, (0x10, 0x20, 0x30, 0), 100, 652)
+        fake = layer(16, (0x40, 0x50, 0x60, 0), 100, 652)
         for usmp_face, out_face, exp in ((npc() + usmp, npc() + usmp, (False, [], [["TINT"]])), (npc() + usmp, npc() + fake, (True, [["TINT"]], [])), (npc(parts=(0x212,)) + usmp, npc(parts=(0x212,)) + usmp, (True, [["PNAM", "TINT"]], []))):
             with self.subTest(exp=exp):
                 self.setUp()
@@ -141,7 +142,9 @@ class FaceCheckTests(Base):
                 self.assertEqual(["Tester skyrim.esm:00000800"], [f"{m['edid']} {m['form']}" for m in cov["new_mismatches"] + cov["inherited_tint"]])
     def test_hybrid_appearance_pnam_and_usmp_tint_is_inherited(self):
         # Run 25 DBInitiate1/2: EasyNPC takes PNAMs + FaceGen from the appearance plugin and TINT layers from USMP.
-        usmp, fake, look = layer(16, (0x10, 0x20, 0x30, 0), 100, 652), layer(16, (0x40, 0x50, 0x60, 0), 100, 652), npc(parts=(HEAD_HAIR, 0x212))
+        usmp = layer(16, (0x10, 0x20, 0x30, 0), 100, 652)
+        fake = layer(16, (0x40, 0x50, 0x60, 0), 100, 652)
+        look = npc(parts=(HEAD_HAIR, 0x212))
         for out_face, exp in ((look + usmp, (False, [], [["TINT"]])), (look + fake, (True, [["TINT"]], []))):
             with self.subTest(exp=exp):
                 self.setUp()

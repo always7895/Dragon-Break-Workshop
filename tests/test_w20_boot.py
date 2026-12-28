@@ -38,7 +38,8 @@ class EveryPc(unittest.TestCase):
         order = ["low", "medium", "high", "ultra-gi", "ultra"]
         rank = lambda facts: (lambda g: (g["size"], order.index(g["preset"]), g["texture_tier"]))(plan(facts))
         for (a, b), screen in itertools.product(itertools.combinations(sorted(CARDS[:5] + CARDS[-3:-2], key=lambda c: c[2]), 2), SCREENS):
-            low, high = rank(pc(16, a, screen)), rank(pc(64, b, screen))
+            low = rank(pc(16, a, screen))
+            high = rank(pc(64, b, screen))
             self.assertTrue(all(x <= y for x, y in zip(low, high)), (a, b, screen))
         self.assertLess(order.index(plan(pc(card=CARDS[4], screen=SCREENS[6]))["preset"]), order.index(plan(pc(card=CARDS[4]))["preset"]))  # 8K costs four times 4K
     def test_a_pc_that_cannot_run_it_hears_why(self):
@@ -51,15 +52,13 @@ class EveryPc(unittest.TestCase):
     def test_driver_age_and_reasons_to_wait(self):
         read = lambda hive, key, name: {"DriverVersion": "9", "DriverDate": "1-5-2025"}[name] if key.endswith("0001") else None
         with mock.patch.object(hw, "_reg_read", read):
-            self.assertEqual({"date": "2025-01-05", "old": True}, hw.driver_age("9", today=datetime.date(2026, 1, 6)))
-            self.assertEqual({}, hw.driver_age("8"))
+            self.assertEqual(({'date': '2025-01-05', 'old': True}, {}), (hw.driver_age('9', today=datetime.date(2026, 1, 6)), hw.driver_age('8')))
         http = lambda code: urllib.error.HTTPError("https://x", code, "", {}, None)
         for exc, want in ((urllib.error.URLError(ssl.SSLCertVerificationError()), "時間"), (urllib.error.URLError("x"), "網路"), (ConnectionResetError(), "網路"), (http(503), "網路"), (PermissionError(), "防毒"), (http(404), None), (OSError(28, "full"), None)):
             self.assertRegex(str(boot.offline_reason(exc)), want or "None")
 
 class Cut(BaseException): pass
 class NewPc(fresh.FakeOps):
-    """A Windows without anything; time passes only while the program waits, and the owner answers what it asks."""
     provision_host = boot.NativeOps.provision_host
     def __init__(self, case):
         super().__init__(case)
@@ -116,7 +115,8 @@ class NewPc(fresh.FakeOps):
         elif "等待你點擊" in line: self.case.seed_skse()
 
 class FirstRun(unittest.TestCase):
-    setUp, seed_skse = fresh.FreshBootstrapOffline.setUp, fresh.FreshBootstrapOffline.seed_skse
+    setUp = fresh.FreshBootstrapOffline.setUp
+    seed_skse = fresh.FreshBootstrapOffline.seed_skse
     def fresh_pc(self):
         FirstRun.setUp(self)
         (self.owner_downloads / self.pins["artifacts"]["skse"]["filename"]).unlink()
@@ -144,8 +144,8 @@ class FirstRun(unittest.TestCase):
         self.assertEqual(("PROVISIONED", ["smoke", "1500"], [list(c for c in el.ELEVATED_CHECKS if c != "media_pack")]),
                          (rec["status"], run.go_sizes(), self.ops.prompts))
         self.assertLessEqual({"steam", "vcredist", "directx"}, set(self.ops.prompts[0]))  # SkyrimSE.exe cannot start without the last two
-        self.assertEqual(1, sum(e[0] == "open_page" for e in self.ops.events))
-        self.assertEqual("1.7.104.0", (self.ops.root / boot.GAME_DIR / "SkyrimSE.exe").read_text(encoding="utf-8"))
+        self.assertEqual((1, '1.7.104.0'),
+            (sum((e[0] == 'open_page' for e in self.ops.events)), (self.ops.root / boot.GAME_DIR / 'SkyrimSE.exe').read_text(encoding='utf-8')))
         self.assertTrue((self.ops.fast / "DBW/MO2/ModOrganizer.exe").is_file())
         lines = [l for l in self.ops.said if l.startswith("[bootstrap]")]
         self.assertEqual([], [l for l in lines if not re.search("[\u4e00-\u9fff]|Owner download required", l)])
@@ -165,10 +165,8 @@ class FirstRun(unittest.TestCase):
                 self.ops.cut = cut
                 self.assertRaises(Cut, self.run_once)
                 self.ops.user = None  # Windows restarted
-                self.assertEqual("PROVISIONED", self.run_once()[0]["status"])
-                self.assertEqual(1, len(self.ops.prompts))
+                self.assertEqual(('PROVISIONED', 1), (self.run_once()[0]['status'], len(self.ops.prompts)))
     def new_windows(self):
-        """Steam is gone; a game and two installations sit on another drive, the older one with the newer complete test."""
         self.fresh_pc()
         self.ops.driver, self.ops.blocked, self.ops.version = True, False, "1.7.104.0"
         self.ops.library = self.ops.fast / "Games of mine"
@@ -195,8 +193,9 @@ class FirstRun(unittest.TestCase):
                 (self.project / "config").mkdir()
                 (self.project / "config/local-settings.json").write_text(json.dumps(settings), encoding="utf-8")
                 rec, run = self.run_once()
-                self.assertEqual((mo2.resolve(), (library / boot.GAME_DIR).resolve(), [None]), (run.context.mo2, run.game, run.go_sizes()))
-                self.assertEqual((str(mo2 / "modops/modlist-catalog-4000.json"), str(self.ops.fast / "backups")), (run.settings["catalog"], run.settings["backup_dir"]))
+                self.assertEqual(((mo2.resolve(), (library / boot.GAME_DIR).resolve(), [None]),
+                    (str(mo2 / 'modops/modlist-catalog-4000.json'), str(self.ops.fast / 'backups'))),
+                    ((run.context.mo2, run.game, run.go_sizes()), (run.settings['catalog'], run.settings['backup_dir'])))
                 self.assertTrue((library / "steam.exe").is_file())  # the new Steam moves in with its old games
                 self.assertFalse([e for e in self.ops.events if e[0] == "download" and "MO2" in e[1]] or [l for l in self.ops.said if "模組清單" in l or "登入" in l])
                 ini = (mo2 / "ModOrganizer.ini").read_text(encoding="utf-8")
@@ -216,7 +215,6 @@ class FirstRun(unittest.TestCase):
         with mock.patch.dict(defaults, {"clock": iter(range(0, 10 ** 6, 100)).__next__} if "clock" in defaults else {}):  # a disk so slow that every look takes minutes
             self.assertEqual((3, 1), tuple(map(len, boot.scan_drives([self.ops.fast], "ModOps-Main"))))
     def test_steam_is_there_the_game_is_not(self):
-        """Permission first, then the download, onto the drive that was judged; other virus scanners get the way that works."""
         for scanner in (False, True):
             self.fresh_pc()
             ops = self.ops
@@ -229,18 +227,21 @@ class FirstRun(unittest.TestCase):
             self.assertEqual(("PROVISIONED", (ops.library / boot.GAME_DIR).resolve(), 1), (rec["status"], run.game, len(ops.prompts)))
             self.assertLess(ops.said.index("UAC"), next(i for i, l in enumerate(ops.said) if "正在開啟 Steam" in l))
             self.assertIn('"42"', (ops.root / "steamapps/libraryfolders.vdf").read_text(encoding="utf-8"))
-            self.assertEqual([], [l for l in ops.said if "再試一次" in l])
-            self.assertEqual(scanner, {boot.INSTALL_PAGES[n] for n in ("vcredist", "directx")} <= {e[1] for e in ops.events if e[0] == "uri"})
+            self.assertEqual(([], scanner),
+                ([l for l in ops.said if '再試一次' in l],
+                {boot.INSTALL_PAGES[n] for n in ('vcredist', 'directx')} <= {e[1] for e in ops.events if e[0] == 'uri'}))
     def test_missing_english_voices_come_from_steam(self):
         for user, uris in ((None, ["steam://validate/489830"]), (7, ["steam://gameproperties/489830", "steam://validate/489830"])):
             self.setUp()
-            acf, voices = self.library / "steamapps/appmanifest_489830.acf", self.game / "Data" / boot.VOICES
+            acf = self.library / "steamapps/appmanifest_489830.acf"
+            voices = self.game / "Data" / boot.VOICES
             acf.write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "UserConfig" { "language" "japanese" } }', encoding="utf-8")
             voices.unlink()
             self.ops.user = user
             with contextlib.redirect_stdout(out := io.StringIO()): self.assertTrue(boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, sleep=lambda s: voices.write_bytes(b"x")).discover())
-            self.assertEqual((uris, user is None), ([e[1] for e in self.ops.events if e[0] == "uri"], '"language" "english"' in acf.read_text(encoding="utf-8")))
-            self.assertEqual(user is not None, "English" in out.getvalue())
+            self.assertEqual(((uris, user is None), user is not None),
+                (([e[1] for e in self.ops.events if e[0] == 'uri'], '"language" "english"' in acf.read_text(encoding='utf-8')), 'English' in out.getvalue()
+                ))
     def test_the_first_evening_starts_small_and_grows(self):
         catalogue = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
         costs = [boot.click_cost(catalogue, n) for n in (0, 1000, 1500)]

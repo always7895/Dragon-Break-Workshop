@@ -69,14 +69,16 @@ class ImeSmoke(unittest.TestCase):
         b2, st2 = Backend(), {"hwnd": 100, "enumerations": 0}
         g2 = ime.GameImeGuard(4242, backend=b2, main_hwnd=lambda _p: (st2.__setitem__("enumerations", st2["enumerations"] + 1), st2["hwnd"])[1])
         self.assertEqual("IME_CLOSED", g2.ensure()["status"])
-        b_enum, b_calls = st2["enumerations"], len(b2.calls)
+        b_enum = st2["enumerations"]
+        b_calls = len(b2.calls)
         for _ in range(100):
             self.assertEqual(("IME_CLOSED", "IME_CLOSED"), (g2.ensure()["status"], g2.ensure(hwnd=100)["status"]))
         self.assertEqual((b_enum, b_calls), (st2["enumerations"], len(b2.calls)))
         st2["hwnd"], b2.open = 200, True
         self.assertEqual(("IME_CLOSED", 200, b_enum + 1), (g2.ensure(hwnd=200)["status"], g2.last["hwnd"], st2["enumerations"]))
         b3 = Backend()
-        orig_m, fails = b3.message, {"n": 1}
+        orig_m = b3.message
+        fails = {"n": 1}
         b3.message = lambda *a, **kw: (fails.__setitem__("n", 0), (_ for _ in ()).throw(TimeoutError("main game message pump loading"))) if fails["n"] else orig_m(*a, **kw)
         g3 = ime.GameImeGuard(4242, backend=b3, main_hwnd=lambda _p: 100)
         f3 = g3.ensure(hwnd=100, phase="loading")

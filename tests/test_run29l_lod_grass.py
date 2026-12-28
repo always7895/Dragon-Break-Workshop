@@ -16,5 +16,5 @@ class Run29lTests(unittest.TestCase):
             msg = "TOOL_DIALOG: dyndolod: Unresolved FormID [FE001C4C] [buttons: x]"
             self.assertIn("slot 0x1 = 'c.esp', record 0xC4C", ag.name_unresolved_formid(type("C", (), {"mo2": mo2, "profile_dir": prof})(), msg))  # no game, gone.esp skipped
             self.assertIn("slot 0x2 = 'c.esp'", ag.name_unresolved_formid(ctx, msg.replace("001", "002")))  # Skyrim.ccc cc.esl is implicit slot 0
-            self.assertEqual("plain", ag.name_unresolved_formid(ctx, "plain"))
-            self.assertEqual(msg.replace("001", "7FF"), ag.name_unresolved_formid(ctx, msg.replace("001", "7FF")))
+            self.assertEqual(('plain', msg.replace('001', '7FF')),
+                (ag.name_unresolved_formid(ctx, 'plain'), ag.name_unresolved_formid(ctx, msg.replace('001', '7FF'))))

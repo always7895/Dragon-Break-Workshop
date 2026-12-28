@@ -40,10 +40,13 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
     want = {g["master"].casefold() for g in specs["globals"]}
     masters = [p for p in ctx.load_order if p.casefold() in want]
     if len(masters) != len(want): raise ValueError("Q2_MASTER_MISSING")
-    index, out = _ranks(masters), []
+    index = _ranks(masters)
+    out = []
     cache = {m.casefold(): read_plugin(read_master(m)) for m in masters}
     for g in specs["globals"]:
-        key, local, value = g["master"].casefold(), g["formid"] & 0xFFFFFF, float(g["value"])
+        key = g["master"].casefold()
+        local = g["formid"] & 0xFFFFFF
+        value = float(g["value"])
         own = cache[key][2].get(len(cache[key][1]) << 24 | local)  # the master's own record, so a true override
         if own is None or own[1] not in ("s", "l", "f") or g.get("edid", own[0]) != own[0]:
             raise ValueError("Q2_FORMID_NOT_OVERRIDE")  # edid pins the form across master updates
@@ -54,7 +57,8 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
     if not dry_run: _commit(Path(ctx.mods_dir) / CLASSIC_MOD_NAME, {CLASSIC_ESP_NAME: data})
     return {"plugin": CLASSIC_ESP_NAME, "bytes": data, "sha256": sha256_bytes(data), "masters": masters}
 def _commit(mod_dir, files):  # swap the whole owned mod in as one unit so the .esp and .pex never diverge (WN-07)
-    stage, old = mod_dir.with_name(mod_dir.name + ".staging"), mod_dir.with_name(mod_dir.name + ".rollback")
+    stage = mod_dir.with_name(mod_dir.name + ".staging")
+    old = mod_dir.with_name(mod_dir.name + ".rollback")
     if old.exists() and not mod_dir.exists(): os.replace(old, mod_dir)  # finish a swap that crashed half way
     for p in (stage, old): shutil.rmtree(p, ignore_errors=True)
     try:

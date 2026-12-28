@@ -7,7 +7,8 @@ import modops_finalscan as fs, modops_translate as tr, test_smoke_translate as _
 utf16 = lambda text, bom=True: (b"\xff\xfe" if bom else b"") + text.encode("utf-16-le")
 
 class FinalScanTests(FakeMO2, unittest.TestCase):
-    mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile
+    mod = _t.GapSmoke.mod
+    profile = _t.GapSmoke.profile
 
     @staticmethod
     def rec(kind, form_id, **texts):

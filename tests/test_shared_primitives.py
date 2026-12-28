@@ -9,7 +9,8 @@ class SharedPrimitivesSmoke(unittest.TestCase):
     def test_hash_bom_atomic_stage_cleanup_and_taskkill(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            p, data = root / "binary", b"abc" * 100000
+            p = root / "binary"
+            data = b"abc" * 100000
             p.write_bytes(data)
             self.assertEqual((hashlib.sha256(data).hexdigest(), hashlib.md5(data).hexdigest(), modops.sha256(p)), (hash_file(p), hash_file(p, "md5"), hash_file(p)))
             jp = root / "example.json"

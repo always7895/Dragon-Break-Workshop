@@ -67,7 +67,8 @@ class Breaker:
             self.delays.append(wait)
     def allow(self): return self.state != "OPEN_AUTH" and self.calls < self.cap and (self.state == "CLOSED" or self.clock() >= self.until)
     def record(self, status, headers):
-        now, h = self.clock(), {str(k).casefold(): v for k, v in (headers or {}).items()}
+        now = self.clock()
+        h = {str(k).casefold(): v for k, v in (headers or {}).items()}
         for k, conv in (("daily-remaining", _num), ("hourly-remaining", _num), ("daily-reset", _epoch), ("hourly-reset", _epoch)):
             if (v := conv(h.get(f"x-rl-{k}"))) is not None: self.limits[k] = v
         low = [p for p, floor in (("daily", DAILY_FLOOR), ("hourly", HOURLY_FLOOR)) if self.limits.get(f"{p}-remaining", floor + 1) <= floor]
@@ -85,7 +86,8 @@ class Breaker:
 def _get(path, secret, *, breaker, transport=None):
     u = urllib.parse.urlsplit(f"https://{API_HOST}/v1/{path}")
     if u.hostname != API_HOST or u.port or not u.path.startswith("/v1/"): raise NexusApiError("URL_REFUSED")
-    endpoint, req = u.path.rsplit("/", 1)[-1].split(".")[0], urllib.request.Request(u.geturl(), headers=HEADERS, method="GET")
+    endpoint = u.path.rsplit("/", 1)[-1].split(".")[0]
+    req = urllib.request.Request(u.geturl(), headers=HEADERS, method="GET")
     send = transport or default_transport()
     try:
         req.add_unredirected_header("apikey", bytes(secret))
@@ -172,14 +174,14 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     stem = lambda s: re.sub(r"\s+", " ", _RES_TIER.sub(" ", bare(s))).strip()
     cat = lambda f: str(f.get("category", "")).upper()
     cur_addon = bool(title and src._ADDON_MAIN.search(title))
-    rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "1"))
+    rows = [f for f in files if (cat(f) not in _QT3 if patch else cat(f) in _QT2)
             and not src.wrong_build(f) and not modops_add.foreign(name(f)) and (patch or cur_addon or not src._ADDON_MAIN.search(name(f)))]
     named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(clean_title)])
     since = (epoch(cur_row) if isinstance(cur_row, dict) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
     listed = any(str(f.get("fileId")) == str(own) for f in rows)
     res_of = lambda s: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
     cur_res, tier_l = res_of(title), str(texture_tier or "").casefold()
-    allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in ("MAIN", "1", "OLD_VERSION", "ARCHIVED"))
+    allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in _QT1)
     pool = list(named) if named or patch else (list(rows) if not title or allow_single else [])
     up_ids = set()
     can_up = bool(tier_l == "4k" and cur_res == "2k" and not entry.get("variants") and not patch and title)
@@ -191,7 +193,8 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         )
         seen_ids = {f.get("fileId") for f in pool}
         for f in rows:
-            fid, r = f.get("fileId"), res_of(name(f))
+            fid = f.get("fileId")
+            r = res_of(name(f))
             if fid is not None and stem(name(f)) == cur_stem and (r == "4k" or not r and ref_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * ref_sz):
                 if fid not in seen_ids: pool.append(f), seen_ids.add(fid)
                 up_ids.add(fid)
@@ -213,7 +216,6 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         return (False if cand == "4k" else has_4k if not cand else cand != cur_res) if can_up else bool(cand) and cand != cur_res
     return [f for f in cands if not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
-    """(nexus, github) lookups. query: 25 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
     import modops, modops_sources
     cache, down = update_cache(ctx), []
     if query and (until := cache.get("cooldown_until")): down.append(modops.ModopsError(f"Nexus metadata API rate limited until {time.ctime(until)}"))
@@ -252,10 +254,12 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
             modops_net.check_url(url := urllib.parse.quote(str(link["URI"]), safe="%/:=&?~+!$,;'@()*[]"), (), host_suffixes=suffixes)
             break
     else: raise NexusApiError("NO_LINK")
-    name, sent = str(row.get("archive") or ""), urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
-    if not name.lower().endswith((".7z", ".zip", ".rar")): name = sent
+    name = str(row.get("archive") or "")
+    sent = urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
+    if not name.lower().endswith(_QT0): name = sent
     path = modops._free_path(ctx.downloads / modops.archive_name(name), "-")
-    part, digest = path.with_name(path.name + ".part"), hashlib.md5()
+    part = path.with_name(path.name + ".part")
+    digest = hashlib.md5()
     try:
         with opener.open(urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"]}), timeout=90) as answer, open(part, "wb") as out:
             while chunk := answer.read(1 << 20): digest.update(chunk), out.write(chunk)
@@ -265,10 +269,10 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
     finally: part.unlink(missing_ok=True)
     return path, found
 def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
-    """Yields (key, path, md5). The official API gives Premium accounts direct links; a free account or no key yields nothing. No link is ever printed."""
     import modops, modops_net
     if not wanted or (secret := read_credential()) is None: return
-    br, suffixes = breaker or Breaker(cap=9 * len(wanted) + 9), read_json(modops.ROOT / "config" / "network-closure.json")["nexus_cdn_suffixes"]
+    br = breaker or Breaker(cap=9 * len(wanted) + 9)
+    suffixes = read_json(modops.ROOT / "config" / "network-closure.json")["nexus_cdn_suffixes"]
     kw = {"secret": secret, "breaker": br, "transport": transport, "cache": MetaCache(None)}
     opener = opener or modops_net.build_opener((), host_suffixes=suffixes)
     with secret:

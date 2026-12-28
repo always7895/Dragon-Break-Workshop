@@ -6,9 +6,8 @@ CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encodi
 class TkDodgeCatalogueTests(unittest.TestCase):
     def test_old_dll_excluded_and_marker_required(self):
         entry = next(e for e in CATALOG["entries"] if e["name"] == "TK Dodge SE 3.18")
-        self.assertEqual(["SKSE/Plugins/TKPlugin.dll"], entry["exclude_files"])
-        self.assertEqual(entry["exclude_files"], entry["runtime_incompatible_dlls"])
-        self.assertEqual(["SKSE/Plugins/TKPlugin.dll"], modops.normalized_exclusions(entry))
+        self.assertEqual(((['SKSE/Plugins/TKPlugin.dll'], entry['exclude_files']), ['SKSE/Plugins/TKPlugin.dll']),
+            ((entry['exclude_files'], entry['runtime_incompatible_dlls']), modops.normalized_exclusions(entry)))
         bad = {"name": "X", "exclude_files": ["SKSE/Plugins/a.dll"]}
         self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES", lambda: modops.normalized_exclusions(bad))
         bad["runtime_incompatible_dlls"] = ["SKSE/Plugins/a.dll"]
@@ -58,8 +57,8 @@ class LodAdvisoryTests(FakeMO2, unittest.TestCase):
         ctx = types.SimpleNamespace(profile_dir=profile, mo2=self.mo2)
         with modops.lod_outputs_disabled(ctx):
             self.assertIn("-DynDOLOD Output - E115", (profile / "modlist.txt").read_text())
-        self.assertEqual(text, (profile / "modlist.txt").read_text(encoding="utf-8"))
-        self.assertEqual("*DynDOLOD.esm\n", (profile / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertEqual((text, '*DynDOLOD.esm\n'),
+            ((profile / 'modlist.txt').read_text(encoding='utf-8'), (profile / 'plugins.txt').read_text(encoding='utf-8')))
         with self.assertRaises(RuntimeError):
             with modops.lod_outputs_disabled(ctx):
                 raise RuntimeError("boom")

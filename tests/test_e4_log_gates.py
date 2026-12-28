@@ -14,7 +14,9 @@ fixture = lambda name: (FIX / name).read_text(encoding="utf-8")
 class Papyrus(unittest.TestCase):
     def test_live_clean_and_allowlist_scoping(self):
         live = fixture("papyrus_live_trim.log")
-        row, clean, row2 = gates.gate_papyrus(live, {}), gates.gate_papyrus(fixture("papyrus_clean_trim.log"), ALLOW), gates.gate_papyrus(live, ALLOW)
+        row = gates.gate_papyrus(live, {})
+        clean = gates.gate_papyrus(fixture("papyrus_clean_trim.log"), ALLOW)
+        row2 = gates.gate_papyrus(live, ALLOW)
         one = {"papyrus_stack_allowlist": [{"pattern": FILE_PROBE, "script": "ACFModCompatibility", "reason": "t"}]}
         scoped = {"papyrus_stack_allowlist": [{"pattern": FILE_PROBE, "script": ACF_SCRIPTS, "reason": "t"},
                                               {"pattern": r"Cannot call BlockActivation\(\) on a None object", "script": "KWFBlockActivation", "reason": "t"}]}
@@ -65,7 +67,9 @@ class Papyrus(unittest.TestCase):
 class EngineFixesPreload(unittest.TestCase):
     def test_preload_cases(self):
         ok = fixture("d3dx9_42_preload.log")
-        r, r2, r3 = gates.gate_d3dx9_preload(ok), gates.gate_d3dx9_preload(ok.replace("\nsuccess\n", "\npreload failed\n")), gates.gate_d3dx9_preload("\n".join(l for l in ok.splitlines() if "registering preload hook" not in l))
+        r = gates.gate_d3dx9_preload(ok)
+        r2 = gates.gate_d3dx9_preload(ok.replace("\nsuccess\n", "\npreload failed\n"))
+        r3 = gates.gate_d3dx9_preload("\n".join(l for l in ok.splitlines() if "registering preload hook" not in l))
         self.assertEqual(("PASS", "D3DX9_PRELOAD_OK", "success", "FAIL", "D3DX9_PRELOAD_FAILED", "UNVERIFIED", "D3DX9_PRELOAD_LINE_NOT_FOUND", "UNVERIFIED"),
                          (r["status"], r["reason"], r["evidence"][1], r2["status"], r2["reason"], r3["status"], r3["reason"],
                           gates.gate_d3dx9_preload(ok.replace("\nsuccess\n", "\nsomething\n"))["status"]))

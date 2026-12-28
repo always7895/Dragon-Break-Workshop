@@ -20,7 +20,6 @@ class CameraFramingPredicateTests(unittest.TestCase):
         self.assertTrue("camera_frame" in wq.NativeQAControl.COMMANDS and "camera_unframe" in wq.NativeQAControl.COMMANDS)
 
 class ZoomBridge(_t22.SpotBridge):
-    """Native zoom model: pinned by camera_frame, restored by camera_unframe."""
     def __init__(self, clock, *, refuse_frame=False, **kwargs):
         super().__init__(clock, **kwargs)
         self.refuse_frame, self.original = refuse_frame, (0.4, 0.4)
@@ -53,7 +52,8 @@ class CameraFramingActionTests(unittest.TestCase):
                 self.assertEqual((1.0, 1.0), (g["camera_frame"]["zoom_target"], g["camera_frame"]["zoom_current"]), g["name"])
         self.assertIn("camera_frame_at_shot", next(g for g in res["groups"] if g["name"] == "third_person"))
         self.assertEqual((0.4, False, 1), (next(g for g in res["groups"] if g["name"] == "sheathe_first_person")["camera_unframed"]["zoom_target"], bridge.state["zoom_framed_by_qa"], bridge.calls.count("camera_unframe")))
-        row, rechecked = next(g for g in res["groups"] if g["name"] == "jump_sprint"), [g for g in res["groups"] if g["name"] in wq.CAMERA_RECHECK_GROUPS]
+        row = next(g for g in res["groups"] if g["name"] == "jump_sprint")
+        rechecked = [g for g in res["groups"] if g["name"] in wq.CAMERA_RECHECK_GROUPS]
         self.assertTrue("-recheck" in row["camera_extra_screenshot"]["path"] and bridge.calls.count("spot") == len(res["groups"]) + len(rechecked) and bridge.calls.count("camera_frame") >= len(wq.CAMERA_JUDGED_GROUPS) + len(rechecked))
         r_ref, _, _ = self.run_zoom(refuse_frame=True)
         self.assertEqual(("UNVERIFIED", "CAMERA_FRAME_UNVERIFIED"), (r_ref["status"], r_ref["reason"]))
@@ -64,7 +64,8 @@ class CameraFramingActionTests(unittest.TestCase):
 class TexGenDynDolodControlTests(unittest.TestCase):
     def test_texgen_dyndolod_lod_tools_and_uia_timeouts(self):
         flow = ag.ui_steps("texgen", "High", ["Tamriel"])
-        ok, start = flow["setup_steps"][0], flow["start_steps"][0]
+        ok = flow["setup_steps"][0]
+        start = flow["start_steps"][0]
         self.assertTrue((ok["op"], ok["id"], ok["window"], ok["optional"]) == ("click", "btnOK", "Module Selection", True)
                         and (start["id"], start["name"], start["window"]) == ("Start", "Start", "TexGen Options") and ok["timeout"] >= 120 and start["timeout"] >= 600)
         uia.validate_spec({"process": "TexGenx64|TexGen64", "title_regex": "TexGen", "steps": [{"op": "wait_window"}] + flow["setup_steps"] + flow["start_steps"]})

@@ -9,11 +9,13 @@ TAIL = (Path(__file__).resolve().parent / "fixtures" / "a1-texgen-log-tail.txt")
 
 class SuccessLineAndTriggerTests(unittest.TestCase):
     def test_regexes_and_lod_triggers(self):
-        tx, dy = ag.DEFAULT_TOOLS["texgen"]["success_regex"], ag.DEFAULT_TOOLS["dyndolod"]["success_regex"]
+        tx = ag.DEFAULT_TOOLS["texgen"]["success_regex"]
+        dy = ag.DEFAULT_TOOLS["dyndolod"]["success_regex"]
         self.assertTrue("TexGen completed successfully" in TAIL and re.search(tx, TAIL, re.M) and re.search(dy, "[03:10] DynDOLOD completed successfully\n", re.M))
         self.assertIsNone(re.search(tx, "[01:06] Waiting for Texconv\nDone\n", re.M) or re.search(ag.DEFAULT_TOOLS["texgen"]["failure_regex"], TAIL, re.M) or re.search(dy, TAIL, re.M))
         with tempfile.TemporaryDirectory() as folder:
-            profile, out = Path(folder), io.StringIO()
+            profile = Path(folder)
+            out = io.StringIO()
             (cat := profile / "cat.json").write_text(json.dumps({"lod_generation": {"automation": {"enabled": True}}}), encoding="utf-8")
             ctx = types.SimpleNamespace(dry=False, catalogue=cat, profile_dir=profile)
             res = {"status": "CURRENT", "tools": {"xlodgen": {"status": "KEPT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output"}}}
@@ -68,7 +70,8 @@ class RealDialogTests(unittest.TestCase):
                 gr.set_aside_old_log(log)
             self.assertEqual((["TexGen_SSE_log.prev.txt"], "second\n"), (sorted(p.name for p in Path(folder).iterdir()), (Path(folder) / "TexGen_SSE_log.prev.txt").read_text(encoding="utf-8")))
         with tempfile.TemporaryDirectory() as folder:
-            log, old = Path(folder) / "TexGen_SSE_log.txt", Path(folder) / "TexGen_SSE_log.prev-123.txt"
+            log = Path(folder) / "TexGen_SSE_log.txt"
+            old = Path(folder) / "TexGen_SSE_log.prev-123.txt"
             old.write_text("legacy", encoding="utf-8")
             log.write_text("current\n", encoding="utf-8")
             with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")): aside = gr.set_aside_old_log(log)

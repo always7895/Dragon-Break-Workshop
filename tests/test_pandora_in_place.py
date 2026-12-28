@@ -4,7 +4,8 @@ from unittest import mock
 import fixture  # noqa: F401  a quiet PC
 import modops_pandora as pandora
 
-REL, OTHER = "meshes/actors/character/_1stperson/behaviors/1hm_behavior.hkx", "meshes/actors/character/behaviors/other.hkx"
+REL = "meshes/actors/character/_1stperson/behaviors/1hm_behavior.hkx"
+OTHER = "meshes/actors/character/behaviors/other.hkx"
 
 class InPlaceTests(unittest.TestCase):
     def setUp(self):

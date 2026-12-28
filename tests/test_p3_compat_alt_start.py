@@ -86,7 +86,8 @@ class CompatPatchesTests(Base):
         rows6, rep6 = run_case(["Unknowable.esp", "Unversioned.esp"])
         rows7, rep7 = run_case(["Target.esp", "Extra.esp"])
         _, rep8 = run_case(["Plain.esp", "Clash.esp"])
-        cls, inc = rep8["counts"]["by_class"], [r for r in rep8["rows"] if r["kind"] == "inc"][0]
+        cls = rep8["counts"]["by_class"]
+        inc = [r for r in rep8["rows"] if r["kind"] == "inc"][0]
         self.assertTrue("Patch to look at." in rows6 and rep6["counts"]["unknown"] == 0 and "Patch when master." not in rows7 and rep7["counts"]["unknown"] == 0)
         self.assertEqual((2, 1, True, "Clash.esp"), (cls["INCOMPATIBLE"], cls["MISSING_REQUIREMENT"], inc["both_active"], inc["incompatible_with"]))
         rep_r = self.report(["Patch X.esp", "Y.esp"])
@@ -137,7 +138,8 @@ class CompatPatchesTests(Base):
         self.assertEqual([], cpp.add_urls(rep))
         calls = []
         cpp.resolve_files(rep, files=lambda m: (calls.append(m), self.FILES)[1], contents=self.contents)
-        item, url = [c for c in rep["candidates"] if c["patch_plugins"] == ["Target - Other Patch.esp"]][0], "https://www.nexusmods.com/skyrimspecialedition/mods/777?tab=files&file_id=12"
+        item = [c for c in rep["candidates"] if c["patch_plugins"] == ["Target - Other Patch.esp"]][0]
+        url = "https://www.nexusmods.com/skyrimspecialedition/mods/777?tab=files&file_id=12"
         self.assertEqual((12, "Target - Other Patch", "MATCH", "PENDING_OWNER_CLICK", url, [url], [777], 1),
                          (item["file_id"], item["file_name"], item["file_check"], item["status"], item["nexus_url"], cpp.add_urls(rep), calls, rep["counts"]["candidates_by_status"]["PENDING_OWNER_CLICK"]))
         _, rep_url = candidates(["Target.esp", "Other4.esp"])
@@ -145,7 +147,8 @@ class CompatPatchesTests(Base):
         cpp.resolve_files(rep_url, files=lambda _m: self.FILES, contents=self.contents)
         self.assertEqual((["https://www.nexusmods.com/skyrimspecialedition/mods/999/"], 999, "MASTERLIST_URL_ONLY", []),
                          (only[0]["url_text"], only[0]["nexus_modid"], [c for c in rep_url["candidates"] if c["nexus_modid"] == 999][0]["status"], cpp.add_urls(rep_url)))
-        hints, hub = ["Target - Other Patch.esp"], [{"fileId": 21, "name": "Patches hub", "category": "MAIN", "date": 1}, {"fileId": 22, "name": "Other stuff", "category": "OPTIONAL", "date": 2}]
+        hints = ["Target - Other Patch.esp"]
+        hub = [{"fileId": 21, "name": "Patches hub", "category": "MAIN", "date": 1}, {"fileId": 22, "name": "Other stuff", "category": "OPTIONAL", "date": 2}]
         self.assertEqual((12, 21, (12, "NAME_ONLY"), (None, "NO_MATCH"), (None, "NO_MATCH")),
                          (cpp.choose_patch_file(777, hints, self.FILES, self.contents)[0]["fileId"], cpp.choose_patch_file(777, hints, hub, lambda _m, f: {21: ["Data/Target - Other Patch.esp"], 22: ["Data/x.esp"]}[f])[0]["fileId"],
                           (cpp.choose_patch_file(777, hints, self.FILES, lambda _m, _f: None)[0]["fileId"], cpp.choose_patch_file(777, hints, self.FILES, lambda _m, _f: None)[1]),
@@ -182,7 +185,8 @@ class CompatPatchesTests(Base):
         ctx_cls.rules = {"fomod_choices": {"777:55": {"option": 1}}}
         out_f2 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k))
         self.assertEqual((1, []), (len(c2), out_f2["needs_fomod_pin"]))
-        a, b = self.report(["Target.esp", "Other.esp"]), self.report(["Target.esp", "Other.esp"])
+        a = self.report(["Target.esp", "Other.esp"])
+        b = self.report(["Target.esp", "Other.esp"])
         path = cpp.write_report(self.base / "profile", a)
         loaded = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((json.dumps(b, sort_keys=True), "modops-compat-patches.json", a["counts"], 1, []),
@@ -261,8 +265,10 @@ class RealCatalogue(unittest.TestCase):
         cls.catalog, cls.rules = load("modlist-catalog.json"), load("modops-rules.json")
         cls.rows = {e["name"]: e for e in cls.catalog["entries"]}
     def test_catalogue_exclusivity_and_matching(self):
-        self.assertTrue(self.rows[AP]["enabled"] and self.rows[EBQO]["enabled"])
-        self.assertIn("BetterQuestObjectives-AlternateStartPatch.esp", self.rows[EBQO]["disabled_plugins"])
+        self.assertTrue(
+            (self.rows[AP]['enabled'] and self.rows[EBQO]['enabled'])
+            and ('BetterQuestObjectives-AlternateStartPatch.esp' in self.rows[EBQO]['disabled_plugins'])
+        )
         for name in (LAL, NB):
             r = self.rows[name]
             why = r.get("disabled_reason") or r["exclude_reason"]

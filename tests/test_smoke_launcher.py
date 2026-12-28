@@ -67,13 +67,16 @@ class LauncherSmoke(unittest.TestCase):
         self.assertEqual([16, 20, 24, 32, 40, 48, 64, 128, 256], [raw[6 + 16 * i] or 256 for i in range(struct.unpack("<HHH", raw[:6])[2])])
 
     def test_manifest_and_build_script(self):
-        manifest, raw = (LAUNCHER / "app.manifest").read_text(encoding="utf-8"), BUILD.read_bytes()
+        manifest = (LAUNCHER / "app.manifest").read_text(encoding="utf-8")
+        raw = BUILD.read_bytes()
         build = raw.decode("utf-8-sig")
         for s in ('level="asInvoker"', "PerMonitorV2"): self.assertIn(s, manifest)
         for s in ("/target:winexe", "/optimize+", "/nowin32manifest", "DragonBreak.exe", "/win32icon:"): self.assertIn(s, build)
         self.assertEqual({p.name for p in LAUNCHER.glob("*.cs")}, set(re.findall(r'"(\w+\.cs)"', build)))
-        self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and "Invoke-Expression" not in build)
-        self.assertIn("/tools/launcher/bin/", (REPO / ".gitignore").read_text())
+        self.assertTrue(
+            (raw.startswith(b'\xef\xbb\xbf') and b'\r' not in raw and ('Invoke-Expression' not in build))
+            and ('/tools/launcher/bin/' in (REPO / '.gitignore').read_text())
+        )
 
     def test_one_window_that_never_blocks(self):
         code = {p.name: p.read_text(encoding="utf-8") for p in LAUNCHER.glob("*.cs")}

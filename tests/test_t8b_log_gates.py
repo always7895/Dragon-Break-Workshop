@@ -48,13 +48,15 @@ class LogGatesAndVisionTests(unittest.TestCase):
                 res = {"status": status, "reason": "KEEP", "game_closed": True}
                 wq._apply_log_gates(object(), res, 1.0, lambda *a, **k: self.fail("no finish"))
                 self.assertEqual(("KEEP", fake), (res["reason"], res["log_gates"]))
-            res_p, calls_p = {"status": "PASS", "game_closed": True}, []
+            res_p = {"status": "PASS", "game_closed": True}
+            calls_p = []
             wq._apply_log_gates(object(), res_p, 123.0, lambda r, status=None, **e: calls_p.append((r, status)) or res_p.update(status=status, reason=r))
             self.assertEqual(([("OAR_LOG_GATE", "UNVERIFIED")], fake), (calls_p, res_p["log_gates"]))
         calls_e = []
         with mock.patch.object(gates, "evaluate_run", side_effect=TypeError("bad ctx")), contextlib.redirect_stdout(io.StringIO()):
             wq._apply_log_gates(object(), {"status": "PASS", "game_closed": True}, 1.0, lambda r, status=None, **k: calls_e.append((r, status)))
-        res_open, res_zero = {"status": "PASS", "game_closed": False}, {"status": "PASS", "game_closed": True}
+        res_open = {"status": "PASS", "game_closed": False}
+        res_zero = {"status": "PASS", "game_closed": True}
         wq._apply_log_gates(object(), res_open, 5.0, lambda *a, **k: self.fail("no finish"))
         wq._apply_log_gates(object(), res_zero, 0.0, lambda *a, **k: self.fail("no finish"))
         self.assertEqual(([("LOG_GATES_UNVERIFIED", "UNVERIFIED")], ["LOG_GATES_UNVERIFIED"], ("N/A", "GAME_CLOSE_UNVERIFIED"), "N/A"), (calls_e, gates.evaluate_run(object(), 1.0)["blockers"], (res_open["log_gates"]["status"], res_open["log_gates"]["reason"]), res_zero["log_gates"]["status"]))

@@ -23,7 +23,9 @@ class TrueCopies(FakeMO2, unittest.TestCase):
         self.mod("Blades", **{"Blades__esp": esp("Iron Sword"), "Good__esp": esp("Iron Sword")})
         self.mod("Old CHT Overlay", **{"Blades__esp": esp("鐵劍", damage=1), "Good__esp": esp("鐵劍"), "Alone__esp": esp("孤本")})
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        names, snap, out = ["Old CHT Overlay", "Blades"], mock.Mock(), io.StringIO()
+        names = ["Old CHT Overlay", "Blades"]
+        snap = mock.Mock()
+        out = io.StringIO()
         with contextlib.redirect_stdout(out): order = true.guard(self.ctx, names, snapshot=snap)
         self.assertEqual([*names, true.SOURCES], order)
         mods = self.mo2 / "mods"

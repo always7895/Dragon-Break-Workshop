@@ -12,7 +12,7 @@ def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid"
 def _esc(value): return html.escape(str(value), quote=True)
 def _text(value): return html.escape(html.unescape(str(value)), quote=False)  # Nexus names arrive entity-encoded (CC&#39;s)
 def _meta(e):
-    size = next((v for k in ("size_bytes", "archive_size_bytes") if _exact_id(v := e.get(k))), None)
+    size = next((v for k in _QT4 if _exact_id(v := e.get(k))), None)
     return {"kind": e.get("kind") if e.get("kind") in CARDS else None, "size_bytes": size, "version": e.get("file_version") or e.get("version"), **{k: e.get(k) for k in ("purpose", "purpose_zh", "why", "replaces")}, "gain": e.get("gain") or 0}
 def _a(url, text): return f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(text)}</a>'
 def _cache_index_map(roots):
@@ -37,8 +37,7 @@ def _verified_in_cache(index, key):
     return None
 def compat_download_ok(item):
     return isinstance(item, dict) and (item.get("enabled") is not False and item.get("profile_disabled") is not True and item.get("status") == "PENDING_OWNER_CLICK" and item.get("file_check") == "MATCH" and item.get("patch_check") != "MISMATCH" and not item.get("needs_pin") and _exact_id(item.get("file_id")) and _exact_id(item.get("nexus_modid")))
-def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=("required", "compat", "4k")):
-    """One card per file in its most urgent group; a file that arrived or sits verified in the cache needs none."""
+def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=_QT3):
     cards, url_only, pins = {}, {}, {}
     for pin in needs_fomod_pin:
         if not (_exact_id(pin.get("modid")) and _exact_id(pin.get("fileid"))): raise ValueError("needs_fomod_pin row lacks exact modid/fileid")
@@ -48,17 +47,19 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
         if not _exact_id(mid): raise ValueError(f"{group} download lacks modid: {name}")
         if not _exact_id(fid): return url_only.update({(mid, name): {"name": name, "modid": mid}})
         if group == "compat" and (mid, fid) in pins: return None
-        meta, file = _meta(e), str(e.get("archive") or e.get("file_name") or "")
+        meta = _meta(e)
+        file = str(e.get("archive") or e.get("file_name") or "")
         row = cards.setdefault((mid, fid), {"modid": mid, "fileid": fid, "mod_name": name, "file_name": file, "url": _file_url(mid, fid), "group": group, "patch_for": [], "entry": e, "meta": meta})
         row.update(file_name=row["file_name"] or file, patch_for=list(dict.fromkeys([*row["patch_for"], *([patch_for] if isinstance(patch_for, str) else patch_for or ())])), meta={**meta, **{k: v for k, v in row["meta"].items() if v}})
     for e in wanted(required):
         if e.get("kind", "nexus") == "nexus": take("required", e, e.get("modid"), e.get("fileid"), str(e.get("name") or ""), e.get("patch_for"))
     for e in wanted(compat_candidates):
-        if e.get("status") in ("PENDING_OWNER_CLICK", "NEEDS_FILE", "MASTERLIST_URL_ONLY") and _exact_id(e.get("nexus_modid")):
+        if e.get("status") in _QT2 and _exact_id(e.get("nexus_modid")):
             lbl = (e.get("patch_plugins") or ([e["file_name"]] if e.get("file_name") else []) or [Path(p).name for p in e.get("patch_files") or ()] or [e.get("trigger_plugin") or ""])[0]
             take("compat", e, e["nexus_modid"], e["file_id"] if compat_download_ok(e) else None, str(lbl), e.get("patch_for"))
     for e in wanted(optional_4k): take("4k", e, e.get("modid"), e.get("fileid"), str(e.get("name") or ""), e.get("patch_for"))
-    index, done = _cache_index_map(cache_roots), {(int(a), int(b)) for a, b in arrived}
+    index = _cache_index_map(cache_roots)
+    done = {(int(a), int(b)) for a, b in arrived}
     open_ = [r for k, r in cards.items() if k not in done and not (r["group"] in cache_groups and _verified_in_cache(index, k))]
     open_.sort(key=lambda r: (-(r["meta"].get("gain") or 0), int(r["entry"].get("priority") or 0), r["mod_name"].casefold(), r["fileid"]))
     by_name = lambda rows: sorted(rows.values(), key=lambda r: (r["name"].casefold(), r["modid"]))
@@ -67,12 +68,14 @@ def _mb(size): return f"{size / 2**30:,.1f} GB" if size >= 2**30 else f"{size / 
 def _names(t, names): return t["comma"].join(t["name"].format(_text(n)) for n in names[:3]) + (t["more"].format(len(names)) if len(names) > 3 else "")
 def _card(t, row):
     g, meta, entry, pairs = row["group"], row["meta"], row.get("entry") or {}, row["patch_for"]
-    kind, zh = meta.get("kind") or "optional" if g == "4k" else g, t is PAGE["zh"]
+    kind = meta.get("kind") or "optional" if g == "4k" else g
+    zh = t is PAGE["zh"]
     reason = meta.get("purpose") if zh or str(meta.get("purpose")).isascii() else None
     does = reason or meta.get("replaces") and t["replaces"].format(t["name"].format(meta["replaces"])) or meta.get("purpose_zh" if zh else "why")
     why = [t["match"].format(t["and"].join(t["name"].format(_text(p)) for p in pairs[:3]))] if len(pairs) > 1 else [t["patch"].format(_names(t, pairs))] if pairs else [_text(does)] if does else []
     if entry.get("needed_by"): why.append(t["needed"].format(_names(t, entry["needed_by"])))
-    size, attr = meta.get("size_bytes"), f' data-kind="{kind}"' if g == "4k" and kind != "optional" else ""
+    size = meta.get("size_bytes")
+    attr = f' data-kind="{kind}"' if g == "4k" and kind != "optional" else ""
     file = t["file"].format(_text(row["file_name"] or row["mod_name"]), _text(meta.get("version") or t["no_version"]), t["size"].format(_mb(size)) if size else t["no_size"])
     return (f'<li data-group="{g}"{attr}>{_a(row["url"], t["get"].format(html.unescape(str(row["mod_name"]))))} <button class="unmark" type="button">{t["unmark"]}</button>'
             f'<div>{file}</div><div>{t["purpose"].format(t["semi"].join(why) or t["cards"][kind][1])}</div><div>{t["without"].format(t["cards"][kind][2])}</div></li>')
@@ -81,13 +84,15 @@ def _total(t, rows):
     return t["files"].format(len(rows)) + (t["sum"].format(_mb(sum(filter(None, sizes)))) if any(sizes) else "") + (t["unknown"].format(n) if (n := sizes.count(None)) else "")
 def render_owner_download_html(plan, lang="zh"):
     t, groups, pins = PAGE[lang], plan["groups"], {r["modid"] for r in plan["needs_fomod_pin"]}
-    todo, optional, card = groups["required"] + groups["compat"], groups["4k"], lambda row: _card(t, row)
+    todo = groups["required"] + groups["compat"]
+    optional = groups["4k"]
+    card = lambda row: _card(t, row)
     out = ['<!doctype html>', f'<html lang="{t["html"]}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">', '<meta http-equiv="refresh" content="30">' * (max(plan["overall"]["total"], len(todo)) > 25), f'<title>{t["title"]}</title>', _STYLE, f'<h1>{t["title"]}</h1>',
            f'<p>{t["todo"].format(_total(t, todo)) if todo else t["nothing"]}{t["optional"].format(_total(t, optional)) if optional else ""}{t["time"].format(time.strftime("%m/%d %H:%M"))}</p>']
     if todo or optional:
         out.append(f'<p>{t["steps"]}</p>')
         out.append(f'<div id="dbw-bar"><span id="dbw-prog" role="status" data-text="{t["clicked"]}"></span> <input id="dbw-q" type="search" placeholder="{t["search"]}..." aria-label="{t["search"]}"> <label><input id="dbw-hide" type="checkbox"> {t["hide"]}</label> <button id="dbw-reset" type="button">{t["reset"]}</button></div>')
-    for key in ("required", "compat"):
+    for key in _QT1:
         if groups[key]: out += [f"<h2>{t['groups'][key]}</h2>", '<ol class="cards">', *map(card, groups[key]), "</ol>"]
     if optional: out.append(f"<h2>{t['groups']['4k']}</h2>")
     for head in dict.fromkeys(t["cards"][r["meta"].get("kind") or "optional"][0] for r in optional):  # the most valuable card decides which heading comes first
@@ -121,7 +126,8 @@ def save_optional(downloads, group, rows):  # GitHub-only rows need no click
     return save_state(downloads, **{group: [{"kind": kind, **r} for r in rows if _exact_id(r.get("modid"))]})
 def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini first, else our receipt
     from modops_vfs_engine import ordered_mods
-    found, mods = set(), Path(ctx.mo2) / "mods"
+    found = set()
+    mods = Path(ctx.mo2) / "mods"
     for name in ordered_mods(ctx.profile_dir):
         try: ini = (mods / name / "meta.ini").read_text(encoding="utf-8-sig", errors="replace")
         except OSError: ini = ""
@@ -130,17 +136,20 @@ def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini fi
     return found
 def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big it is and who needs it
     cat = [e for e in (read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}).get("entries", ()) if isinstance(e, dict)]
-    on, users = [e for e in cat if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")], collections.defaultdict(list)
+    on = [e for e in cat if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")]
+    users = collections.defaultdict(list)
     for e in on:
         for name in e.get("requires") or (): users[str(name).casefold()].append(e["name"])
-    known, ids = {(e.get("modid"), e.get("fileid")): e for e in on}, {e.get("modid") for e in on}
+    known = {(e.get("modid"), e.get("fileid")): e for e in on}
+    ids = {e.get("modid") for e in on}
     for e in on: ids |= {(e.get("modid"), v.get("fileid") if isinstance(v, dict) else v) for v in (e.get("fileid"), *(e.get("variants") or {}).values())}  # a remembered card needs its exact file; this run's own list may be ahead of the catalogue
     sizes = (read_json_or(Path(getattr(ctx, "mo2", None) or "") / "modops" / "renewal-scan-state.json", {}) or {}).get("sizes", {})
     return [{"size_bytes": sizes.get(f"{r.get('modid')}:{r.get('fileid')}"), **known.get((r.get("modid"), r.get("fileid")), {}), **{k: v for k, v in r.items() if v}, "needed_by": users[str(r.get("name")).casefold()]} for r in rows if not cat or r.get("kind", "nexus") != "nexus" or ((r.get("modid"), r["fileid"]) if r.get("pending") and r.get("fileid") else r.get("modid")) in ids]
 def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=None, pins=None):
     state = save_state(downloads := Path(ctx.downloads), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
     roots = [p for p in (getattr(ctx, "download_cache", None), downloads) if p]
-    extra, patches = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if isinstance(e, dict)], list(state.get("compat_candidates") or ())
+    extra = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if isinstance(e, dict)]
+    patches = list(state.get("compat_candidates") or ())
     cat_doc = read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}
     cat_rows = [e for e in cat_doc.get("entries", ()) if isinstance(e, dict)]
     if cat_rows:
@@ -162,7 +171,8 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
         blocked = _src.blocked_fn()
         def _keep_extra(e):
             if _src._NON_MOD.search(str(e.get("name") or "")) or blocked(e): return False
-            mid, fid = e.get("modid"), e.get("fileid")
+            mid = e.get("modid")
+            fid = e.get("fileid")
             if mid in off_mids or (mid, fid) in off_pairs: return False
             if e.get("old_fileid") and (mid, e.get("old_fileid")) in off_pairs: return False
             if e.get("kind") == "renewal" and str(e.get("replaces") or "").casefold() in off_names: return False
@@ -199,7 +209,7 @@ def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted 
             if not (f.is_file() and modops._archive_ext(f)): continue
             if (meta := f.with_name(f.name + ".meta")).is_file():
                 mt = meta.read_text(encoding="utf-8-sig", errors="replace")
-                mid, fid = (int(m[1]) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in ("modID", "fileID"))
+                mid, fid = (int(m[1]) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in _QT0)
                 if mid and fid:
                     if mid in want: meta_hits[(mid, fid)] = f
                     continue

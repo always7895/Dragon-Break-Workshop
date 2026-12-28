@@ -32,11 +32,13 @@ class LiveDefects(unittest.TestCase):
             r = self.g(block(SKI, frame("SKI_PlayerLoadGameAlias", "OnPlayerLoadGame", own)))
             self.assertEqual(("PASS", 1), (r["status"], r["unlisted_stack_blocks"]), own)
         self.assertEqual(1, self.g(block(SKI, frame("SomeOtherAlias", "OnPlayerLoadGame", mhiyh)))["unlisted_stack_blocks"])
-        fav_m, fav_o = "Cannot access an element of a None array", "SKI_FavoritesManagerInstance (FE02882A)"
+        fav_m = "Cannot access an element of a None array"
+        fav_o = "SKI_FavoritesManagerInstance (FE02882A)"
         self.assertEqual(0, self.g(block(fav_m, frame("ski_favoritesmanager", "GetGroupHotkeys", fav_o)))["unlisted_stack_blocks"])
         for s, w in (("SomeOtherScript", fav_o), ("ski_favoritesmanager", "OtherQuest (FE02882B)")):
             self.assertEqual(1, self.g(block(fav_m, frame(s, "GetGroupHotkeys", w)))["unlisted_stack_blocks"], s)
-        ui_m, ui_o = "UICosmeticMenu.OnGameReload() being called on an invalid object", "alias Player on quest UICosmeticMenu (6E000E06)"
+        ui_m = "UICosmeticMenu.OnGameReload() being called on an invalid object"
+        ui_o = "alias Player on quest UICosmeticMenu (6E000E06)"
         self.assertEqual(0, self.g(block(ui_m, frame("UIMenuLoad", "OnPlayerLoadGame", ui_o)))["unlisted_stack_blocks"])
         for s, w in (("SomeOtherScript", ui_o), ("UIMenuLoad", "alias Player on quest OtherQuest (6E000E07)")):
             self.assertEqual(1, self.g(block(ui_m, frame(s, "OnPlayerLoadGame", w)))["unlisted_stack_blocks"], s)

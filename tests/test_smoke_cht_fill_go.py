@@ -32,7 +32,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
     def resource_inputs(self):
         folder = self.mo2 / "mods" / "B"
         (folder / "B.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True))
-        rel, ui = "strings/b_english.strings", folder / "Interface" / "Translations" / "UI_english.txt"
+        rel = "strings/b_english.strings"
+        ui = folder / "Interface" / "Translations" / "UI_english.txt"
         (folder / "B.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Iron Sword")])}))
         ui.parent.mkdir(parents=True, exist_ok=True)
         ui.write_bytes("\ufeff$Name\tSteel Sword\r\n".encode("utf-16-le"))
@@ -40,7 +41,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
     def read_profile(self): return {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
     def receipt(self): return modops.load_json(self.output / ".modops-cht-fill.json")
     def assert_disabled(self, before, plugins):
-        after, exp_plugins = self.read_profile(), before["plugins.txt"]
+        after = self.read_profile()
+        exp_plugins = before["plugins.txt"]
         for name in plugins: exp_plugins = exp_plugins.replace(("*" + name + "\n").encode(), (name + "\n").encode())
         self.assertEqual((before["modlist.txt"].replace(("+" + tr.FILL_MOD).encode(), ("-" + tr.FILL_MOD).encode()), exp_plugins, before["loadorder.txt"]),
                          (after["modlist.txt"], after["plugins.txt"], after["loadorder.txt"]))
@@ -106,7 +108,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         fit = self.ctx.profile_dir / "modops-translate" / "cht-fit.json"
         fit.unlink()
         self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and fit.is_file())
-        old, before_files = set(first["plugins"]), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        old = set(first["plugins"])
+        before_files = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
         snap = modops.snapshot(self.ctx, mods=[tr.FILL_MOD])
         self.set_dictionary({"Iron Sword": "鐵劍"})
         sec = modops.generate_cht_fill(self.ctx)
@@ -140,7 +143,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         path_b.write_bytes(orig_b)
         self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
         gen = modops.generate_cht_fill(self.ctx)
-        before, rdir = self.read_profile(), self.ctx.profile_dir / "modops-translate"
+        before = self.read_profile()
+        rdir = self.ctx.profile_dir / "modops-translate"
         out_snap = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
         rep_snap = {p.name: p.read_bytes() for p in rdir.iterdir()}
         self.set_dictionary({"Iron Sword": "鐵劍"})
@@ -194,7 +198,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                 if m == "traversal": res["fill"]["resource_files"][0]["relative"] = "../escape"
                 elif m == "dup": res["fill"]["resource_files"].append({**res["fill"]["resource_files"][0], "relative": res["fill"]["resource_files"][0]["relative"].swapcase()})
                 else:
-                    p, tgt = Path(res["fill"]["resource_files"][0]["path"]), Path(out_dir) / "link-target"
+                    p = Path(res["fill"]["resource_files"][0]["path"])
+                    tgt = Path(out_dir) / "link-target"
                     tgt.write_bytes(p.read_bytes())
                     p.unlink()
                     try: p.symlink_to(tgt)
@@ -223,7 +228,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"] and p_spy.call_count == 1 and (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()[0] == "+" + tr.FILL_MOD)
             Path(resources[0]["path"]).unlink()
             self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and Path(resources[0]["path"]).is_file())
-        folder, ini = self.mo2 / "mods" / "B", self.ctx.profile_dir / "SkyrimCustom.ini"
+        folder = self.mo2 / "mods" / "B"
+        ini = self.ctx.profile_dir / "SkyrimCustom.ini"
         (folder / "Alternate.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
         ini.write_text("[Archive]\nsResourceArchiveList=B.bsa, Alternate.bsa\n")
         self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and modops.generate_cht_fill(self.ctx)["cached"])
@@ -235,9 +241,11 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and modops.generate_cht_fill(self.ctx)["cached"])
         self.set_dictionary({"Iron Sword": "鐵劍"})
         self.profile("+B\n-Other_separator\n+" + tr.FILL_MOD + "\n+A\n", "*A.esp\n*B.esp\n")
-        before, files = self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        before = self.read_profile()
+        files = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
         rdir = self.ctx.profile_dir / "modops-translate"
-        rfiles, seps = {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}
+        rfiles = {p.name: p.read_bytes() for p in rdir.iterdir()}
+        seps = {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}
         wt = modops.write_text
         with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("publication failure")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), \
              self.assertRaisesRegex(OSError, "publication failure"): modops.generate_cht_fill(self.ctx)

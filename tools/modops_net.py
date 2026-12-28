@@ -55,7 +55,8 @@ def fetch_to_file(url, dest, *, hosts, sha256=None, md5=None, host_suffixes=(), 
     pin = require_pin(sha256) if md5 is None else str(md5).lower()
     if not (HEX64 if md5 is None else HEX32).fullmatch(pin): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(md5))
     check_url(url, hosts, host_suffixes=host_suffixes)
-    digest, size = hashlib.new("sha256" if md5 is None else "md5"), 0
+    digest = hashlib.new("sha256" if md5 is None else "md5")
+    size = 0
     req = urllib.request.Request(url, headers=dict(headers or {}))
     op = opener or build_opener(hosts, redirects=redirects, host_suffixes=host_suffixes)
     part = f"{dest}.{os.getpid()}.part"

@@ -66,7 +66,9 @@ class SelfUpdate(unittest.TestCase):
             with mock.patch.object(su, "launchers", lambda: seen(now[0])):
                 self.assertEqual(want, su.comes_up({1}, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
     def test_removal_takes_back_every_change_oldest_state_last(self):
-        profile, done, root = self.root / "MO2" / "profiles" / "P", [], self.root
+        profile = self.root / "MO2" / "profiles" / "P"
+        done = []
+        root = self.root
         modops.write_json(root / "config" / "local-settings.json", {"mo2_root": str(root / "MO2")})
         dvr, mpo = ({"name": n, "kind": "reg", **dict(zip(("hive", "key", "value"), hw.OS_REGISTRY[n]))} for n in ("game_dvr", "mpo"))
         plan = {"name": "power_plan", "kind": "cmd", "made": True, "previous": "381b4222-f694-41f0-9685-ff5bb260df2e"}
@@ -85,14 +87,14 @@ class SelfUpdate(unittest.TestCase):
             done.append("prompt")
             return answer or su.undo_windows(root, system=True)
         run = lambda argv: mock.Mock(returncode=int(argv[1] == "/delete"), stdout=b"no plan of ours", stderr=b"")  # our power plan is gone already
-        user, pc = [("HKCU", 1), ("HKCU", None)], [("HKLM", None), "third", "second", "first"]
+        user = [("HKCU", 1), ("HKCU", None)]
+        pc = [("HKLM", None), "third", "second", "first"]
         with mock.patch.multiple(el, _shell_execute=elevated, launch_elevated=helper), mock.patch.multiple(hw, _run=run, _reg_write=lambda hive, key, name, value: done.append((hive, value))):
             for answer, stuck, code in ((0, False, 0), (0, True, 1), (22, False, 22)):
                 fill()
                 with mock.patch.object(su, "print", return_value=None) as said: self.assertEqual(code, su.undo_windows(root))
-                self.assertEqual([*user, "prompt", *([] if answer else pc)], done)
-                self.assertEqual("defender_exclusions" if stuck else "", said.call_args[0][0] if said.called else "")
-                self.assertEqual(0 if not code else 2, len(list(profile.glob("*.json"))))
+                self.assertEqual(([*user, 'prompt', *([] if answer else pc)], 'defender_exclusions' if stuck else '', 0 if not code else 2),
+                    (done, said.call_args[0][0] if said.called else '', len(list(profile.glob('*.json')))))
             shutil.rmtree(root / ".bootstrap")
             modops.write_json(profile / "os-optimize-backup-1.json", {"schema": "modops.os-optimize-backup.v1", "steps": []})
             done.clear()
@@ -127,7 +129,8 @@ class Gates(unittest.TestCase):
                 self.assertTrue(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)  # only this mod waits
             self.assertEqual(1, said.call_count)  # Defender off: said once, not a reason to stop
     def test_privacy(self):
-        mail, home = "jane.doe" + "@" + "gmail.com", "C:" + "\\Users\\" + "jdoe\\x"
+        mail = "jane.doe" + "@" + "gmail.com"
+        home = "C:" + "\\Users\\" + "jdoe\\x"
         for data, want in ((mail, ["e-mail"]), (home, ["user path"]), ("gh" + "p_" + "a" * 36, ["key"]), ("by JaneDoe99", ["account"]), ("bot@users.noreply.github.com C:/Us" + "ers/alice/x", [])):
             for raw in (data.encode(), b"\0\0" + data.encode("utf-16-le")): self.assertEqual(want, privacy.hits("config/x.json", raw, {"janedoe99"}), data)
         with mock.patch.object(privacy, "git", return_value=b"") as git, mock.patch.object(privacy, "scan", return_value={"a": ["key"]}), mock.patch("builtins.print"):

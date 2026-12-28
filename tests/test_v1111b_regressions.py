@@ -33,7 +33,8 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         return t, dict(t.hardware, gpu=gpu, refresh_hz=hz, vrr=vrr, **(extra_hw or {}))
 
     def test_trp_dlssg_decoupling_user_persistence_and_non_dlssg_disable(self):
-        c1, p_sub = {"cs": {"Upscaling": {"frameGenerationMode": 0}}}, "mods/TRP/SKSE/Plugins"
+        c1 = {"cs": {"Upscaling": {"frameGenerationMode": 0}}}
+        p_sub = "mods/TRP/SKSE/Plugins"
         inis = ("TheosRenderPipeline.ini", "TheosRenderPipeline.User.ini")
         t, h = self._case(trp_user="[Overlay]\nLanguage=en\n")
         res = st.tune(t.ctx, dry_run=False, hardware=h, preset=c1)
@@ -43,8 +44,10 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
             "Enabled = true" in (t.mo2 / p_sub / inis[0]).read_text("utf-8"), bool(re.search(r"(?m)^Enabled\s*=", u_txt))))
         t_rat, h_rat = self._case(hz=60, trp_user="[Overlay]\nLanguage=en\n")
         st.tune(t_rat.ctx, dry_run=False, hardware=h_rat, preset=c1)
-        self.assertIsNone(re.search(r"(?m)^Enabled\s*=", (t_rat.mo2 / p_sub / inis[1]).read_text("utf-8")))
-        self.assertTrue(st.tune(t_rat.ctx, dry_run=False, hardware=dict(h_rat, refresh_hz=240), preset=c1)["frame_generation"])
+        self.assertTrue(
+            (re.search('(?m)^Enabled\\s*=', (t_rat.mo2 / p_sub / inis[1]).read_text('utf-8')) is None)
+            and (st.tune(t_rat.ctx, dry_run=False, hardware=dict(h_rat, refresh_hz=240), preset=c1)['frame_generation'])
+        )
         t2, h2 = self._case(trp_user="[FrameGeneration]\nEnabled=false\n[Overlay]\nLanguage=zh-TW\n")
         st.tune(t2.ctx, dry_run=False, hardware=h2, preset=c1)
         self.assertRegex((t2.mo2 / p_sub / inis[1]).read_text("utf-8"), r"(?m)^Enabled\s*=\s*false\b")
@@ -136,7 +139,9 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
         f_4k = {"fileId": 1003, "name": "Embers XD 4K", "version": "3.1.1", "category": "MAIN", "sizeInBytes": 400_000_000, "date": 1_999_000}
         e_full = {"name": "Embers XD", "modid": 37085, "fileid": 900, "file_name": "Embers XD", "version": "3.0.0"}
         e_2k = {**e_full, "kind": "nexus", "fileid": 1002, "file_name": "Embers XD 2K", "version": "3.1.1"}
-        f_no_sz, f_nv, f_old = [dict(f_un), dict(f_2k, sizeInBytes=0)], [dict(f_un, version=""), f_2k], [dict(f_un, date=100), f_2k]
+        f_no_sz = [dict(f_un), dict(f_2k, sizeInBytes=0)]
+        f_nv = [dict(f_un, version=""), f_2k]
+        f_old = [dict(f_un, date=100), f_2k]
         f_tier = [dict(f_4k, version="3.2"), dict(f_2k, version="3.2")]
         eq(([1001], [1001], [1003], [], [], [], [], [1002], [1003, 1002]), tuple([f["fileId"] for f in nxapi.newer_files(*a, texture_tier=t)] for a, t in (
             ((e_full, [f_un, f_2k], "3.0.0", 900), "4K"), ((e_2k, [f_un, f_2k], "3.1.1", 1002), "4K"),
@@ -250,7 +255,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
         self.assertTrue(modops.fomod_file_active(self.ctx, r"Data\Lux.esp") and modops.fomod_file_installed(self.ctx, "data/Lux.esp"))
 
         with tempfile.TemporaryDirectory() as td:
-            src_d, tgt = Path(td) / "src", Path(td) / "tgt"
+            src_d = Path(td) / "src"
+            tgt = Path(td) / "tgt"
             for o in ("2K", "4K", "2K Blue", "4K Red", "Armor (CBBE) 2K", "Armor (UNP) 4K", "Tex 2048x2048", "Tex 4096x4096"): put(src_d / o / f"{o}.txt", o)
             grp = lambda g, t, os_: f"<group name='{g}' type='{t}'><plugins>" + "".join(
                 f"<plugin name='{o}'><files><folder source='{o}'/></files></plugin>" for o in os_) + "</plugins></group>"
@@ -270,7 +276,9 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             tgt.mkdir()
             eq(["Body / Armor (CBBE) 2K", "Color / 2K Blue", "Px / Tex 4096x4096", "Res / 4K"], modops.assemble_fomod(
                 src_d, tgt, {"fomod_locks": {"1:2": locks}}, {"name": "Tex", "modid": 1, "fileid": 2}, texture_tier="4K"))
-            src2, tgt2, tgt3 = Path(td) / "s2", Path(td) / "t2", Path(td) / "t3"
+            src2 = Path(td) / "s2"
+            tgt2 = Path(td) / "t2"
+            tgt3 = Path(td) / "t3"
             for o in ("1K", "2K", "4K", "SingleOpt"): put(src2 / o / f"{o}.txt", o)
             g2 = grp("Main", "SelectExactlyOne", ("1K", "2K", "4K")) + grp("Opt", "SelectAtMostOne", ("SingleOpt",))
             put(src2 / "fomod/ModuleConfig.xml", wrap(g2))
@@ -278,7 +286,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             tgt3.mkdir()
             eq(["Main / 2K"], modops.assemble_fomod(
                 src2, tgt2, {"fomod_choices": {"1:3": ["$TEXTURE_TIER"]}}, {"name": "Tex2", "modid": 1, "fileid": 3}, texture_tier=None))
-            seen_opt, calls = [], []
+            seen_opt = []
+            calls = []
             def dec(e, p):
                 calls.append(p["group_name"])
                 if p["group_name"] == "Opt": seen_opt.append(p.get("optional_group"))
@@ -292,7 +301,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
         eq = self.assertEqual
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
-            src_f, dst_f = put(d / "src.7z", b"7z\xbc\xaf\x27\x1cpayload"), d / "dst.7z"
+            src_f = put(d / "src.7z", b"7z\xbc\xaf\x27\x1cpayload")
+            dst_f = d / "dst.7z"
             os.chmod(src_f, stat.S_IREAD)
             exp_md5, real_rep, calls = hashlib.md5(src_f.read_bytes()).hexdigest(), os.replace, []
             def exdev(a, b):
@@ -301,7 +311,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                 return real_rep(a, b)
             with mock.patch.object(modops.os, "replace", side_effect=exdev): eq((dst_f, False), modops._atomic_move_archive(src_f, dst_f, exp_md5))
             self.assertTrue(dst_f.is_file() and not src_f.exists() and any(c.endswith(".dbw-tmp") for c in calls))
-            s2, d2 = put(d / "s2.7z", b"x"), d / "d2.7z"
+            s2 = put(d / "s2.7z", b"x")
+            d2 = d / "d2.7z"
             with mock.patch.object(modops.os, "replace", side_effect=OSError(errno.EEXIST, "exists")):
                 self.assertRaises(OSError, modops._atomic_move_archive, s2, d2, "")
             eq(["37085", "12345", "2347", "9", "37085", "42032", "266", "12604", "266", "37085", "37085"], [modops._arc_modid(d / nm) for nm in (
@@ -377,7 +388,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             c_rb = put(d / "c.json", json.dumps({"schema": el.ROLLBACK_SCHEMA, "actions": ["long_paths"], "ntfs_8dot3": None}))
             el._merge_rollback(p_rb, c_rb)
             eq(0, json.loads(c_rb.read_text("utf-8"))["ntfs_8dot3"])
-            ps1, cs_b = (ROOT / "tools/bootstrap-elevated.ps1").read_text("utf-8-sig"), (ROOT / "tools/launcher/Bootstrap.cs").read_text("utf-8")
+            ps1 = (ROOT / "tools/bootstrap-elevated.ps1").read_text("utf-8-sig")
+            cs_b = (ROOT / "tools/launcher/Bootstrap.cs").read_text("utf-8")
             self.assertTrue("function Has-Prop" in ps1 and r"[\uFF08(]" in ps1 and "ALREADY_COMPLIANT" in ps1
                             and 'EndsWith(":",' in cs_b and "0xFFFF0FFFu" in cs_b and "0x80000021u" in cs_b)
 

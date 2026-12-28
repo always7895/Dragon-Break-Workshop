@@ -69,7 +69,8 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
 
     def test_go_builds_grass_once_after_the_last_plugin_change(self):
         self.configure(timeout=251)
-        plugins, calls = self.profile / "plugins.txt", []
+        plugins = self.profile / "plugins.txt"
+        calls = []
         built = lambda: any(ex for _, ex, _ in calls)
         def grass(ctx, *, execute=False, timeout_seconds=None):
             calls.append((plugins.read_text(encoding="utf-8"), execute, timeout_seconds))

@@ -146,7 +146,9 @@ class VfsSupersession(unittest.TestCase):
         self.assertEqual({old: why for old, _new, why in self.PAIRS}, self.guard([n for p in self.PAIRS for n in p[:2]]))
         self.assertEqual({}, self.guard([old for old, _new, _why in self.PAIRS]))
         self.assertEqual({}, self.guard(["Immersive Citizens - AI Overhaul SE"]))  # a legacy name matching its own successor pattern retires nothing
-        elfx, alla, chain = "Enhanced Lights and FX", "Automated Leveled List Addition", "SUPERSEDED_BY_UPGRADE_CHAIN"
+        elfx = "Enhanced Lights and FX"
+        alla = "Automated Leveled List Addition"
+        chain = "SUPERSEDED_BY_UPGRADE_CHAIN"
         for names, want in ((["Immersive Citizens - AI Overhaul SE", "CHT - Immersive Citizens - AI Overhaul SE"], {}), ([elfx, "Lux Via"], {}),
                             ([elfx, "JK's Skyrim - Lux Patch"], {}), ([elfx, "Lux"], {elfx: chain}), ([alla, "SkyPatcher - NARC Remade"], {}),
                             ([alla, "SkyPatcher 8.0.1"], {alla: chain}), (["Dynamic Animation Replacer", "[CHT] Open Animation Replacer"], {})):
@@ -160,8 +162,9 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
                  "Rocks 1K": 6, "Iconic Hay (Legecy)": 6, "Osmodius Pack": 6, "Rocks 2016": 6, "Rock4Kids": 4, "UI Overhaul": 4}
         self.assertEqual(tiers, {n: sort.quality_vfs_rank(n) for n in tiers})
         (self.mo2 / "mods" / "Plain Rocks" / "PBRNifPatcher").mkdir(parents=True)
-        self.assertEqual((0, 4), (sort.quality_vfs_rank("Plain Rocks", root=self.mo2 / "mods" / "Plain Rocks"), sort.quality_vfs_rank("Plain Rocks")))
-        self.assertEqual(4, sort.quality_vfs_rank("Plain Rocks", root=self.mo2 / "mods" / "missing"))
+        self.assertEqual(((0, 4), 4),
+            ((sort.quality_vfs_rank('Plain Rocks', root=self.mo2 / 'mods' / 'Plain Rocks'), sort.quality_vfs_rank('Plain Rocks')),
+            sort.quality_vfs_rank('Plain Rocks', root=self.mo2 / 'mods' / 'missing')))
         e = lambda n, **k: self.entry(n, **k)
         low = ["Rocks 1K", "Skyland Whiterun", "Skyking Alchemy Ingredients", "Wet and Cold SE 2.4.0", "Rocks 4K", "Rocks Complex Parallax", "Vanilla PBR AIO",
                "Kanjs - Nests and Eggs PBRed", "Wet and Cold - Cleaned and Upscaled PBR", "Illustrious Whiterun 8K PBR"]
@@ -182,14 +185,14 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         self.assertEqual(sorted(["X 4K", "Y 1K"]), sorted(modops.sort_mods([e("X 4K", requires=["Y 1K"]), e("Y 1K", requires=["X 4K"])])))  # hard cycle
     def test_translation_overlays_outrank_english_4k_bases(self):
         import modops
-        e, r = self.entry, sort.quality_vfs_rank
+        e = self.entry
+        r = sort.quality_vfs_rank
         fl = "zz - FastLean V8 Unified Taiwan CHT Overlay"
         cht = "CHT - Final Translation Patch"
         lsc = "Lore-Friendly Load Screen Compendium 2.1 - 16-9 4K"
         self.assertEqual(0, r(fl, {"name": fl, "kind": "translation"}))
         self.assertEqual((0, 4), (r("Some Mod", {"category": "Translation"}), r("UI - Traditional Chinese", {"category": "Translation", "requires": ["UI"]})))
-        self.assertEqual(4, r("Some Mod", {"name": "Some Mod"}))
-        self.assertEqual((3, 5), (r("Some 4K Mod"), r("Some 2K Mod")))
+        self.assertEqual((4, (3, 5)), (r('Some Mod', {'name': 'Some Mod'}), (r('Some 4K Mod'), r('Some 2K Mod'))))
         tr = lambda n: e(n, kind="translation")
         got = modops.sort_mods([e(lsc), tr(fl), tr(cht)])
         self.assertEqual([fl, cht, lsc], got)
@@ -223,8 +226,9 @@ class LowerResAndOrphans(unittest.TestCase):
                 "Tomato's Rocks": T, "Tomato's Rocks PBR": T, "Lamps 1K": ("pbrnifpatcher",), "Lamps 4K": T, "Abc 1K": T, "Abc 4K": T}
         self.assertEqual({}, self.guard(keep))  # plugin/BSA/DLL, meshes vs textures-only, PBR addon, PBRNifPatcher and short stems stay
         T = ("textures",)
-        self.assertEqual({"Skyrim 202X Downscale 4K": "OBSOLETE_DOWNSCALE_PACK"}, self.guard(dict.fromkeys(["Skyrim 202X", "Skyrim 202X Downscale 4K", "Vanilla PBR AIO"], T)))
-        self.assertEqual({}, self.guard(dict.fromkeys(["Skyrim 202X - Part 1 - 4K", "Skyrim 202X - Part 2 - 2K"], T)))
+        self.assertEqual(({'Skyrim 202X Downscale 4K': 'OBSOLETE_DOWNSCALE_PACK'}, {}),
+            (self.guard(dict.fromkeys(['Skyrim 202X', 'Skyrim 202X Downscale 4K', 'Vanilla PBR AIO'], T)),
+            self.guard(dict.fromkeys(['Skyrim 202X - Part 1 - 4K', 'Skyrim 202X - Part 2 - 2K'], T))))
         self.assertEqual(("skyrim 202x - part 1", "skyrim 202x - part 2", 0, 1, 3), (sort._dup_stem("Skyrim 202X - Part 1 - 4K"), sort._dup_stem("Skyrim 202X - Part 2 - 2K"),
                          sort._dup_score("Skyrim 202X Downscale 4K"), sort._dup_score("Skyrim 202X"), sort._dup_score("Mod 4K-2K")))
         for mods, want in (({"Nordic Armor SE": ("nordic.esp", "meshes"), "Nordic Armor SE 2K": T}, {}), ({"Wet and Cold SE 2.4.0": ("wet.esp", "textures"), "Wet and Cold SE 2K": T}, {}),
@@ -233,8 +237,8 @@ class LowerResAndOrphans(unittest.TestCase):
             with self.subTest(mods=mods): self.assertEqual(want, self.guard(mods))  # never loses an asset folder or a base mod's own textures
     def test_dup_stem_is_linear_on_adversarial_suffixes(self):
         start = time.process_time()
-        self.assertEqual("mod" + " - 4k-2k" * 200 + " (pbr)", sort._dup_stem("Mod" + " - 4K-2K" * 200 + " (PBR)"))
-        self.assertEqual("mod", sort._dup_stem("Mod" + " - 4K-2K" * 200))
+        self.assertEqual(('mod' + ' - 4k-2k' * 200 + ' (pbr)', 'mod'),
+            (sort._dup_stem('Mod' + ' - 4K-2K' * 200 + ' (PBR)'), sort._dup_stem('Mod' + ' - 4K-2K' * 200)))
         self.assertLess(time.process_time() - start, 0.5)
     def test_orphan_hair_patch_retires_only_without_its_base(self):
         patch = "Faithful Faces - Vanilla Hair Remake SMP - Consistency Patches"
@@ -277,7 +281,6 @@ class PotatoStrippers(unittest.TestCase):
         self.assertEqual(["salt-wind-45147"], next(c for c in slot["known_candidates"] if c["modid"] == 63979)["supersedes"])
 
 class CharacterSeams(unittest.TestCase):
-    """Run 18/19: skin UV seams, orphan HPH morphs, skin fix ordering and post-FaceGen NPC_ clobbers."""
     def guard(self, mods, order=None):
         with tempfile.TemporaryDirectory() as d:
             for n, files in mods.items():
@@ -302,12 +305,14 @@ class CharacterSeams(unittest.TestCase):
                                 ("Skip The Opening Video", "Alternate Perspective", chain), ("Skip The Opening Video", "Alternate Perspective - Alternate Start", None)):
             with self.subTest(old=old, new=new_): self.assertEqual({old: want} if want else {}, self.guard({old: {}, new_: {}})[1])
     def test_orphan_hph_mods_retire_only_without_high_poly_head(self):
-        meep, waifu, tex = "LDD - MEEP for HPH", "Waifu Expression Redux (With High Poly Head Support)", "Argonian Textures for HPH"
+        meep = "LDD - MEEP for HPH"
+        waifu = "Waifu Expression Redux (With High Poly Head Support)"
+        tex = "Argonian Textures for HPH"
         mods = {meep: {"meshes/actors/character/character assets/eyes.nif": 1}, waifu: {"meshes/actors/character/character assets/femalehead.tri": 1},
                 tex: {"textures/a.dds": 1}, "Vanilla Head": {"meshes/actors/character/character assets/femalehead.nif": 83_000}}
-        self.assertEqual({meep: "ORPHAN_HPH_MOD", waifu: "ORPHAN_HPH_MOD"}, self.guard(mods)[1])
-        self.assertEqual({}, self.guard({**mods, "High Poly Head": {"High Poly Head.esm": 1}})[1])
-        self.assertEqual({}, self.guard({**mods, "HPH Meshes": {"meshes/actors/character/character assets/FemaleHead.nif": 300_000}})[1])
+        self.assertEqual(({meep: 'ORPHAN_HPH_MOD', waifu: 'ORPHAN_HPH_MOD'}, {}, {}),
+            (self.guard(mods)[1], self.guard({**mods, 'High Poly Head': {'High Poly Head.esm': 1}})[1],
+            self.guard({**mods, 'HPH Meshes': {'meshes/actors/character/character assets/FemaleHead.nif': 300000}})[1]))
     def test_skin_update_and_fix_move_above_their_base(self):
         names = ["Modops - Output", "BnP Female Skin 4K CBBE", "BnP Male Skin 4K", "Other Mod"] + ["BnP Female Skin 2.1 Update", "BnP Male Skin 2.2 Fix"]
         order, off, moves = self.guard({n: {"textures/a.dds": 1} for n in names}, names)
@@ -330,7 +335,6 @@ class CharacterSeams(unittest.TestCase):
             with self.subTest(src=src_): self.assertEqual(want, [r[:3] for r in ff.detect(Model())])
 
 class KnownCtdDll(unittest.TestCase):
-    """Run 23: Whereabouts.dll 2.2.0 crashes 1.7.104 in its kNewGame callback."""
     def test_holistic_qa_flags_only_an_active_whereabouts_dll(self):
         import modops_audit as audit
         mod = "Whereabouts NPC Tracker"
@@ -341,8 +345,8 @@ class KnownCtdDll(unittest.TestCase):
                 (prof := Path(d) / "p").mkdir()
                 (prof / "modlist.txt").write_text(row + "\n", encoding="utf-8")
                 patches = audit.holistic_qa(SimpleNamespace(profile_dir=prof, mo2=Path(d), game=None))["dimensions"]["patches"]
-                self.assertEqual(["KNOWN_CTD_DLL_WHEREABOUTS"] if bad else [], patches.get("warnings", []))
-                self.assertEqual("WARN" if bad else "UNKNOWN", patches["status"])
+                self.assertEqual((['KNOWN_CTD_DLL_WHEREABOUTS'] if bad else [], 'WARN' if bad else 'UNKNOWN'),
+                    (patches.get('warnings', []), patches['status']))
     def test_whereabouts_block_hits_no_other_enabled_entry(self):
         keys = {"whereabouts npc tracker", "soulslyly/whereabouts"}
         self.assertTrue(keys <= {n.casefold() for n in CFG["blocked_names"]})

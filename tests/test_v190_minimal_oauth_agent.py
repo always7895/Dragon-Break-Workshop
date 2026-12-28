@@ -10,7 +10,9 @@ class BackendValidationTests(unittest.TestCase):
             from types import SimpleNamespace
             base = Path(d) / "cur"
             base.mkdir()
-            cat_p, slots_p, cfile = base / "cat.json", base / "slots.json", base / "shared.cache.json"
+            cat_p = base / "cat.json"
+            slots_p = base / "slots.json"
+            cfile = base / "shared.cache.json"
             cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"B{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), encoding="utf-8")
             slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), encoding="utf-8")
             ctx = SimpleNamespace(catalogue=cat_p, mo2=base / "mo2", profile_dir=base / "prof", downloads=base / "dl", download_cache=base / "dlc", game=None, rules={})

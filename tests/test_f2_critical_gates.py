@@ -5,7 +5,8 @@ from unittest import mock
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_done, modops_fastpath, modops_lod, test_e9_done_report as e9, test_s1h_idempotence as s1h  # noqa: E402
 
-REAL_GATE_FAILURES, REAL_OUTCOME = modops.critical_gate_failures, modops.critical_outcome
+REAL_GATE_FAILURES = modops.critical_gate_failures
+REAL_OUTCOME = modops.critical_outcome
 OPEN_GATES = {
     "easynpc_failed": ("generators", {"modops-autogen.json": {"easynpc": {"status": "FAILED", "error": "FACE_COVERAGE_REGRESSION"}}}),
     "generator_ownership": ("generators", {"modops-generator-ownership.json": {"problems": ["NPC.esp differs from its receipt hash"]}}),
@@ -112,9 +113,10 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
         self.assertTrue("[fastpath] critical gate open (purple): full prelaunch pipeline required" in out2 and "SHA-256 receipt current" not in out2 and isinstance(code2, modops.ModopsError))
         stage.assert_not_called()
         code3, out3 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "go_done_report", lambda *a, **k: {"rows": list(self.OPEN)})])
-        self.assertEqual((True, 1, False), ("SHA-256 receipt current" in out3, code3, (self.ctx.profile_dir / modops_fastpath.RECEIPT).exists()))
-        self.assertEqual(0, self.go_with(sealed)[0])
-        readback, failed = mock.Mock(return_value={"status": "FAIL", "differences": ["x"]}), mock.Mock()
+        self.assertEqual(((True, 1, False), 0),
+            (('SHA-256 receipt current' in out3, code3, (self.ctx.profile_dir / modops_fastpath.RECEIPT).exists()), self.go_with(sealed)[0]))
+        readback = mock.Mock(return_value={"status": "FAIL", "differences": ["x"]})
+        failed = mock.Mock()
         code4, out4 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "run_one_game_stage", mock.Mock(return_value=0)),
                                                           mock.patch.object(modops, "go_readback", readback), mock.patch.object(modops, "post_verify_failed", failed)])
         self.assertEqual((True, 1, 1, 1), ("SHA-256 receipt current" in out4, code4, readback.call_count, failed.call_count))

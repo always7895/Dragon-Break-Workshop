@@ -33,7 +33,8 @@ class VisionRouteTests(unittest.TestCase):
         return vision.judge(self.img, "q", CHOICES, "a", listing=listing, invoke=invoke, **kw)
 
     def test_an_answer_out_of_form_is_asked_for_once_more(self):
-        good, bad = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}, {"ok": True, "answer": {"choice": "maybe"}}
+        good = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}
+        bad = {"ok": True, "answer": {"choice": "maybe"}}
         for answers, status, asked in (([bad, good], "PASS", 2), ([bad, bad, good], "UNVERIFIED", 2)):
             calls = []
             res = vision.judge(self.img, "q", CHOICES, "a", listing={"backends": [{"name": "claude-cli", "status": "AVAILABLE"}], "jobs": {"vision": [{"backend": "claude-cli"}]}}, invoke=lambda *a: calls.append(a) or answers[len(calls) - 1])
@@ -43,15 +44,16 @@ class VisionRouteTests(unittest.TestCase):
         out = self.judge(lambda b, m, *a: calls.append((b, m)) or GOOD)
         self.assertEqual((["claude-cli"], "PASS", "claude-cli"), ([b for b, _ in calls], out["status"], out["backend"]))
         out2 = self.judge(lambda b, *a: GOOD, listing={"backends": LISTING["backends"]})
-        self.assertEqual(("PASS", "claude-cli"), (out2["status"], out2["backend"]))
-        self.assertEqual("agy", self.judge(lambda b, *a: GOOD if b == "agy" else QUOTA)["backend"])
+        self.assertEqual((('PASS', 'claude-cli'), 'agy'),
+            ((out2['status'], out2['backend']), self.judge(lambda b, *a: GOOD if b == 'agy' else QUOTA)['backend']))
         vision.reset_tripped_backends()
         out3 = self.judge(lambda b, *a: QUOTA)
         self.assertEqual("UNVERIFIED", out3["status"])
         self.assertTrue("claude-cli=" in out3["reason"] and "agy=" in out3["reason"])
 
     def test_verdict_budget_and_reserves(self):
-        seen, clock = {}, [0.0]
+        seen = {}
+        clock = [0.0]
         with mock.patch.object(vision.time, "monotonic", side_effect=lambda: clock[0]):
             out = self.judge(lambda b, *a: (seen.__setitem__(b, vision.VERDICT_BUDGET - clock[0]),
                                             clock.__setitem__(0, clock[0] + vision.VERDICT_BUDGET - 2), QUOTA)[2])

@@ -6,7 +6,8 @@ from fixture import CHILD_LIMIT, FakeMO2, modops, put
 import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
-SHA, ARGV = "ab" * 32, ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]
+SHA = "ab" * 32
+ARGV = ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]
 STAGES = ["loot", "conflict_patch", "compat_patch", "easynpc", "bodyslide", "pandora", "pgpatcher", "grass_cache", "texgen", "dyndolod", "cht_translate",
           "classic_mcm", "texture_qa", "bsa_pack", "shader_prewarm", "skse_audit"]
 def entry(**over):
@@ -22,10 +23,8 @@ class RegistrySecurity(unittest.TestCase):
         with self.subTest(tid=tid, bad=bad), self.assertRaises(ValueError): self.load({tid: bad})
     def test_shipped_registry_stages_and_supersedes(self):
         reg = te.load_tool_registry()
-        self.assertEqual(16, len(reg))
-        self.assertEqual((STAGES, STAGES), (list(build.STAGES), list(build.merge_registry_stages(build.STAGES, reg))))
-        self.assertEqual(set(STAGES), set(build.topo_order()))
-        self.assertEqual({"pandora": [3038, 60033]}, te.registry_supersedes())
+        self.assertEqual(((16, (STAGES, STAGES)), (set(STAGES), {'pandora': [3038, 60033]})),
+            ((len(reg), (list(build.STAGES), list(build.merge_registry_stages(build.STAGES, reg)))), (set(build.topo_order()), te.registry_supersedes())))
         for tid, e in reg.items():
             if e["enabled"]: self.assertTrue(te._pin(e)[1] and all(len(s) == 64 for s in te._pin(e)[1]), tid)
             if e["enabled"] and "manifest" in e: self.assertIn({"sevenzip": "7zip"}.get(tid, tid), pins.TOOL_PINS)
@@ -66,11 +65,14 @@ class RegistrySecurity(unittest.TestCase):
         with self.assertRaises(ValueError): build.topo_order({"a": (("b",), ()), "b": (("a",), ())})
     def test_supersedes_is_modid_only(self):
         for bad in (["Nemesis"], ["3038"], [True], [0], [-1], 3038): self.rejects(entry(supersedes=bad))
-        group, name = next(g for g in reqs._KNOWN_ALTERNATIVES if 60033 in g["modids"]), "Nemesis Creature Behaviour Compatibility"
+        group = next(g for g in reqs._KNOWN_ALTERNATIVES if 60033 in g["modids"])
+        name = "Nemesis Creature Behaviour Compatibility"
         self.assertEqual([3038, 60033], group["modids"])
         for g in (group, {"modids": te.registry_supersedes()["pandora"]}):
-            self.assertFalse(reqs._declared_group_member({"name": name, "modid": 76800}, g) or reqs._requirement_in_group(76800, name, g))
-            self.assertTrue(reqs._declared_group_member({"name": "renamed", "modid": 60033}, g))
+            self.assertTrue(
+                (not (reqs._declared_group_member({'name': name, 'modid': 76800}, g) or reqs._requirement_in_group(76800, name, g)))
+                and (reqs._declared_group_member({'name': 'renamed', 'modid': 60033}, g))
+            )
         self.assertEqual({}, te.registry_supersedes({"demo": entry(enabled=False, supersedes=[1])}))
 class ZeroToPlay(FakeMO2, unittest.TestCase):
     def test_dotnet_pin_and_strict_probe(self):
@@ -148,8 +150,9 @@ class QaResilience(FakeMO2, unittest.TestCase):
                 self.assertEqual((live, live), (adv.running, adv.accepting()))
                 if not live: self.assertFalse(adv.submit("b.png", {"stage": "walk"}))
                 adv.stop(), adv.join(5)
-                self.assertEqual((len(replies), {115.0}), (client.evaluate.call_count, {c.kwargs["timeout"] for c in client.evaluate.call_args_list}))
-                self.assertEqual(not live, "advisor disabled" in adv.evidence()["calls"][-1]["reason"])
+                self.assertEqual(((len(replies), {115.0}), not live),
+                    ((client.evaluate.call_count, {c.kwargs['timeout'] for c in client.evaluate.call_args_list}),
+                    'advisor disabled' in adv.evidence()['calls'][-1]['reason']))
     def test_holistic_patches_and_nine_doctor_lines(self):
         prof = self.ctx.profile_dir
         prof.mkdir(parents=True), modops.write_text(prof / "modlist.txt", "+Where\n")

@@ -30,11 +30,10 @@ class S2TwpTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(expected, s2twp.convert(source))
         simp = s2twp.simplified_only_characters()
-        self.assertTrue({"发", "头"}.issubset(simp) and "干" not in simp)
-        self.assertIn("发", translate.SIMPLIFIED_ONLY)
-        self.assertNotIn("雇", translate.SIMPLIFIED_ONLY)
-        self.assertIn(("发型", "髮型"), s2twp.one_to_many_expectations("发型"))
-        self.assertIn("发", s2twp._tables()["one_to_many"])
+        self.assertTrue(
+            ({'发', '头'}.issubset(simp) and '干' not in simp) and ('发' in translate.SIMPLIFIED_ONLY) and ('雇' not in translate.SIMPLIFIED_ONLY)
+            and (('发型', '髮型') in s2twp.one_to_many_expectations('发型')) and ('发' in s2twp._tables()['one_to_many'])
+        )
         self.assertEqual(("CHS", "CHT", "CHT"),
                          (translate.classify_source("干部门"), translate.classify("干涉"), translate.classify("一群")))
 
@@ -48,8 +47,7 @@ class S2TwpTests(unittest.TestCase):
         trad = "我發現，如果人們以為你是個神秘法師，那他們就會對你睜一隻眼閉一隻眼。"
         self.assertEqual((trad, "CHT", None),
                          (s2twp.convert(trad), translate.classify_source(trad), translate._translation_for(trad, {})))
-        self.assertEqual("頭髮", translate._translation_for("头发", {}))
-        self.assertEqual("手工譯名", translate._translation_for("头发", {"头发": "手工譯名"}))
+        self.assertEqual(('頭髮', '手工譯名'), (translate._translation_for('头发', {}), translate._translation_for('头发', {'头发': '手工譯名'})))
         self.assertIsNone(translate._translation_for("Plain English", {}))
         self.assertEqual("<色彩=红>頭髮 {0}", translate._s2twp_output("<色彩=红>头发 {0}"))
         prompt = json.loads(model_translate._batch_prompt([{"en": "发型", "class": "CHS", "where": "audit"}]))
@@ -65,7 +63,8 @@ class S2TwpTests(unittest.TestCase):
         txt = lambda v: b"\xff\xfe" + f"$Phrase\t{v}\r\n".encode("utf-16-le")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            src, prev = root / "source_english.txt", root / "previous_english.txt"
+            src = root / "source_english.txt"
+            prev = root / "previous_english.txt"
             src.write_bytes(txt("信息"))
             prev.write_bytes(txt("資訊"))
             rel = "interface/translations/source_english.txt"

@@ -8,9 +8,11 @@ import modops_textures as tx
 from modops_textures import summary, texture_qa, texture_slots
 
 def fake_bsa(folder, members):
-    """Minimal validated SSE v105 BSA with named member rows; content not extracted."""
-    directory, names = folder.replace("/", "\\").encode("utf-8") + b"\0", b"".join(m.encode("utf-8") + b"\0" for m in members)
-    cursor, payload, records = 36 + 24 + 1 + len(directory) + 16 * len(members) + len(names), [b"file-content"] * len(members), []
+    directory = folder.replace("/", "\\").encode("utf-8") + b"\0"
+    names = b"".join(m.encode("utf-8") + b"\0" for m in members)
+    cursor = 36 + 24 + 1 + len(directory) + 16 * len(members) + len(names)
+    payload = [b"file-content"] * len(members)
+    records = []
     for blob in payload:
         records.append(struct.pack("<QII", 0, len(blob), cursor))
         cursor += len(blob)
@@ -19,7 +21,6 @@ def fake_bsa(folder, members):
 length_prefixed = lambda value: struct.pack("<I", len(b := value.encode("cp1252") if isinstance(value, str) else value)) + b
 
 def proper_nif_fixture(raw):
-    """Upgrade historical synthetic bare DDS fixtures to real NiStrings."""
     if b"BSShaderTextureSet\0" in raw:
         rem = raw.partition(b"BSShaderTextureSet\0")[2]
         if len(rem) >= 4 and 1 <= int.from_bytes(rem[:4], "little") <= 16: return raw
@@ -40,7 +41,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         f.write_bytes(data)
         return f
     def test_allowlists_and_exact_mod_mesh_matching(self):
-        mesh, allowed = "meshes/photomode/fullscreen01.nif", b"textures\\screenshots\\screenshot_0.dds"
+        mesh = "meshes/photomode/fullscreen01.nif"
+        allowed = b"textures\\screenshots\\screenshot_0.dds"
         r1 = texture_qa(self.ctx, [self.add("Photo Mode 3.0.4 1.7.99+", mesh=mesh, raw=allowed)])
         self.assertTrue((0, 0, 1, "ALLOWED", ["textures/screenshots/screenshot_0.dds"]) == (r1["missing_count"], r1["purple_count"], r1["allowed_count"], r1["rows"][0]["status"], r1["rows"][0]["textures"]) and "runtime-generated screenshot" in r1["rows"][0]["reason"])
         wrong = texture_qa(self.ctx, [self.add("Wrong Photo Mod", mesh=mesh, raw=allowed)])
@@ -57,7 +59,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self._put("Sopa", "textures/pbr/normal.dds")
         r = texture_qa(self.ctx, [row])
         self.assertEqual((1, 0, ["textures/clutter/gone_n.dds"], ["textures/clutter/gone_n.dds"]), (r["missing_count"], r["unverified_count"], r["rows"][0]["textures"], sorted({s["path"] for s in texture_slots(length_prefixed(b"textures\\clutter\\Gone_n.dds"))})))
-        hi, low = self.add("Higher", raw=b"textures\\clutter\\Source.dds\0"), self.entry("Lower")
+        hi = self.add("Higher", raw=b"textures\\clutter\\Source.dds\0")
+        low = self.entry("Lower")
         self._put("Lower", "textures/clutter/SOURCE.dds", b"texture")
         (self.ctx.profile_dir / "modlist.txt").write_text("+Higher\n+Lower\n", encoding="utf-8")
         self.assertEqual(0, texture_qa(self.ctx, [hi, low])["missing_count"])
@@ -70,7 +73,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         for ptxt, exp in (("Shader.esp\n", 1), ("*Shader.esp\n", 0)):
             (self.ctx.profile_dir / "plugins.txt").write_text(ptxt, encoding="utf-8")
             self.assertEqual(exp, texture_qa(self.ctx, [r_act])["missing_count"])
-        row2, alien = self.add("Shader3", raw=b"textures\\clutter\\unknown.dds\0"), self.mo2 / "mods" / "Shader3" / "Alien.ba2"
+        row2 = self.add("Shader3", raw=b"textures\\clutter\\unknown.dds\0")
+        alien = self.mo2 / "mods" / "Shader3" / "Alien.ba2"
         alien.write_bytes(b"BTDX" + bytes(50))
         r1 = texture_qa(self.ctx, [row2])
         self.assertEqual((0, 1, "BA2_UNVERIFIED"), (r1["missing_count"], r1["unverified_count"], r1["archive_unverified"][0]["reason"]))
@@ -84,16 +88,20 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         rep2 = texture_qa(self.ctx, [el])
         self.assertTrue((rep2["missing_count"], rep2["rows"][0]["textures"], rep2["rows"][0]["vanilla_mesh"], rep2["rows"][0]["severity"]) == (1, ["textures/clutter/bucket02.dds", "textures/clutter/bucket02_n.dds"], "meshes/clutter/bucket02b.nif", "PURPLE") and "exclude_files" in rep2["rows"][0]["suggestion"] and "[textures] purple 1" in summary(rep2))
     def test_time_budget_winner_overwrite_and_slot_detection(self):
-        high, mid, low = self.add("High", raw=b"textures\\clutter\\missing.dds"), self.add("Mid", mesh="meshes/clutter/mid.nif", raw=b"textures\\clutter\\fine.dds"), self.add("Low", mesh="meshes/clutter/low.nif", raw=b"textures\\clutter\\other.dds")
+        high = self.add("High", raw=b"textures\\clutter\\missing.dds")
+        mid = self.add("Mid", mesh="meshes/clutter/mid.nif", raw=b"textures\\clutter\\fine.dds")
+        low = self.add("Low", mesh="meshes/clutter/low.nif", raw=b"textures\\clutter\\other.dds")
         (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Mid\n+Low\n", encoding="utf-8")
-        clock, orig = {"value": 0.0}, tx.texture_slots
+        clock = {"value": 0.0}
+        orig = tx.texture_slots
         with mock.patch.object(tx, "texture_slots", side_effect=lambda raw: (res := orig(raw), clock.__setitem__("value", 11.0), res)[0]), mock.patch("builtins.print") as pr:
             rep = texture_qa(self.ctx, [high, mid, low], budget_seconds=10, clock=lambda: clock["value"], progress_every=1)
         self.assertTrue((rep["status"], rep["scanned_meshes"], rep["rows"][0]["mod"], rep["mods_not_reached"]) == ("PARTIAL_TIME_LIMIT", 1, "High", ["Low", "Mid"]) and pr.call_count >= 1)
         early = texture_qa(self.ctx, [high], budget_seconds=0)
         self.assertTrue(early["status"] == "PARTIAL_TIME_LIMIT" and "High" in early["mods_not_reached"])
         self.setUp()
-        lower, upper = self.add("Low", raw=b"textures\\clutter\\low_missing.dds\0"), self.add("High", raw=b"textures\\clutter\\high_missing.dds\0")
+        lower = self.add("Low", raw=b"textures\\clutter\\low_missing.dds\0")
+        upper = self.add("High", raw=b"textures\\clutter\\high_missing.dds\0")
         (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
         r = texture_qa(self.ctx, [lower, upper])
         self.assertEqual((1, 1, 1, ["High"], ["textures/clutter/high_missing.dds"]), (r["winner_count"], r["loser_count"], r["scanned_meshes"], [x["mod"] for x in r["rows"]], r["rows"][0]["textures"]))
@@ -122,13 +130,17 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "plugins.txt").write_text("*ccAsvsse001.esm\n", encoding="utf-8")
         self.assertEqual("PURPLE", texture_qa(self.ctx, [cc])["rows"][0]["severity"])
     def test_pgpatcher_source_provenance_and_allowlist(self):
-        base, gen = self.add("Original", raw=b"textures\\clutter\\one.dds"), self.add("PGPatcher Output", raw=b"textures\\clutter\\two.dds")
+        base = self.add("Original", raw=b"textures\\clutter\\one.dds")
+        gen = self.add("PGPatcher Output", raw=b"textures\\clutter\\two.dds")
         (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Original\n", encoding="utf-8")
         r = texture_qa(self.ctx, [base, gen])
         self.assertEqual(("PGPatcher Output", "Original", False), (r["rows"][0]["mod"], r["rows"][0]["source_mod"], "suggestion" in r["rows"][0]))
         self.setUp()
-        mesh, raw, photo = "meshes/photomode/fullscreen01.nif", b"textures\\screenshots\\screenshot_0.dds", "Photo Mode 3.0.4 1.7.99+"
-        gen2, src = self.add("PGPatcher Output", mesh=mesh, raw=raw), self.entry(photo, plugins=["PhotoMode.esp"])
+        mesh = "meshes/photomode/fullscreen01.nif"
+        raw = b"textures\\screenshots\\screenshot_0.dds"
+        photo = "Photo Mode 3.0.4 1.7.99+"
+        gen2 = self.add("PGPatcher Output", mesh=mesh, raw=raw)
+        src = self.entry(photo, plugins=["PhotoMode.esp"])
         (self.ctx.profile_dir / "modlist.txt").write_text(f"+PGPatcher Output\n+{photo}\n", encoding="utf-8")
         folder = self.mo2 / "mods" / photo
         self._put(photo, "PhotoMode.bsa", fake_bsa("meshes/photomode", ["fullscreen01.nif"]))
@@ -228,7 +240,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         rows = [self.add("Tiger", mesh=f"meshes/cats/m{n}.nif", raw=b"textures\\cats\\fur.dds" if n > 2 else (b"textures\\actors\\Tiger\\tail.dds", b"textures\\lost\\gem.dds\0textures\\lost\\gem_n.dds", b"textures\\cats\\fur.dds")[n]) for n in range(12)][:1]
         for rel, data in (("textures/cats/fur.dds", b"fur"), ("textures/Stock/Tiger/Tail.dds", b"tiger"), ("textures/Stock/White/Tail.dds", b"white"), ("textures/ACTORS/eye.dds", b"eye"), (".modops-install.json", b"{}")): self._put("Tiger", rel, data)
         self.profile_files(modlist="+Tiger\n", plugins="")
-        before, at = texture_qa(self.ctx, rows), self.mo2 / "mods/Tiger/textures"
+        before = texture_qa(self.ctx, rows)
+        at = self.mo2 / "mods/Tiger/textures"
         with mock.patch("builtins.print"): self.assertEqual(["Tiger"], modops.repair_textures(self.ctx, before))
         self.assertEqual((2, 0, b"tiger", b"DDS "), (before["purple_count"], texture_qa(self.ctx, rows)["purple_count"], (at / "actors/Tiger/tail.dds").read_bytes(), (at / "lost/gem.dds").read_bytes()[:4]))
         self.assertEqual([], modops.repair_textures(self.ctx, before))  # nothing is written twice
@@ -262,7 +275,9 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self._put("Effect", "textures/effects/shimmer.dds", b"fixture")
         rep2 = texture_qa(self.ctx, [r_eff])
         self.assertEqual((1, "DEGRADED", ["textures/effects/shimmer_n.dds"], "LENGTH_PREFIXED"), (rep2["missing_count"], rep2["rows"][0]["severity"], rep2["rows"][0]["textures"], rep2["rows"][0]["method"]))
-        first, second, missing = "c:/program files (x86)/steam/steamapps/common/skyrim special edition/data/textures/armor/existing.dds", "textures/d:/game launchers/bethesda/data/textures/armor/second_existing.dds", "d:/game launchers/bethesda/data/textures/armor/still_missing.dds"
+        first = "c:/program files (x86)/steam/steamapps/common/skyrim special edition/data/textures/armor/existing.dds"
+        second = "textures/d:/game launchers/bethesda/data/textures/armor/second_existing.dds"
+        missing = "d:/game launchers/bethesda/data/textures/armor/still_missing.dds"
         r_abs = self.add("Absolute", raw=b"BSEffectShaderProperty\0" + first.encode() + b"\0" + second.encode() + b"\0")
         for rel in ("textures/armor/existing.dds", "textures/armor/second_existing.dds"): self._put("Absolute", rel, b"file")
         self.assertEqual(0, texture_qa(self.ctx, [r_abs])["missing_count"])
@@ -288,7 +303,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self._put("PGPatcher Output", "textures/pbr/landscape/mountains/mountainslab02.dds", b"real NISTRING slot")
         self.assertEqual(0, texture_qa(self.ctx, [self.add("PGPatcher Output", raw=raw_m)])["purple_count"])
         self.setUp()
-        row, mesh = self.add("Cached", mesh="meshes/props/sample.nif", raw=b"textures\\objects\\missing.dds"), self.mo2 / "mods/Cached/meshes/props/sample.nif"
+        row = self.add("Cached", mesh="meshes/props/sample.nif", raw=b"textures\\objects\\missing.dds")
+        mesh = self.mo2 / "mods/Cached/meshes/props/sample.nif"
         with tempfile.TemporaryDirectory(prefix="tex-cache-") as d:
             cache = Path(d) / "modops-textures-cache.json"
             with mock.patch.object(tx, "texture_slots", wraps=tx.texture_slots) as wrapped:
@@ -307,7 +323,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 saved["parser_version"] = -1
                 cache.write_text(json.dumps(saved), encoding="utf-8")
                 self.assertEqual((1, 4), (texture_qa(self.ctx, [row], cache_path=cache)["cache_misses"], wrapped.call_count))
-        ro, target = self.add("ReadOnlyProbe"), self.ctx.profile_dir / "modops-textures-cache.json"
+        ro = self.add("ReadOnlyProbe")
+        target = self.ctx.profile_dir / "modops-textures-cache.json"
         target.unlink(missing_ok=True)
         with mock.patch.object(modops, "write_json", side_effect=AssertionError("unexpected cache write")):
             rep_ro = texture_qa(SimpleNamespace(mo2=self.ctx.mo2, game=self.ctx.game, profile_dir=self.ctx.profile_dir, profile=self.ctx.profile), [ro])

@@ -75,6 +75,8 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
         split = self.entry("Split layout", kind="https", plugins=["FNIS.esp"])
         modops.install_one(self.ctx, split, self.archive("Data/Nemesis_Engine/mod/example.txt", "FNIS.esp", "Optional.esp"))
         folder = self.mo2 / "mods" / split["name"]
-        self.assertTrue((folder / "Nemesis_Engine" / "mod" / "example.txt").is_file() and (folder / "FNIS.esp").is_file())
-        self.assertFalse((folder / "Optional.esp").exists())
+        self.assertTrue(
+            ((folder / 'Nemesis_Engine' / 'mod' / 'example.txt').is_file() and (folder / 'FNIS.esp').is_file())
+            and (not ((folder / 'Optional.esp').exists()))
+        )
         self.assertEqual([], modops.missing_payload(folder, split))

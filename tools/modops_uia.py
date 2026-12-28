@@ -15,8 +15,8 @@ def validate_spec(spec):
     if not spec.get("process") and not spec.get("title_regex"): raise ValueError("UI spec must name a process or a title pattern; never an arbitrary window")
     return spec
 def task_dialog_text(rows):
-    """Format Win32 TaskDialog (class '#32770') rows into one line, or '' when absent."""
-    dialogs, current = [], None
+    dialogs = []
+    current = None
     for row in rows or ():
         if not isinstance(row, dict): continue
         if str(row.get("class") or "") == "#32770" and "Window" in str(row.get("type") or "Window"):
@@ -24,7 +24,9 @@ def task_dialog_text(rows):
             dialogs.append(current)
             continue
         if current is None: continue
-        kind, ident, name = str(row.get("type") or ""), str(row.get("id") or ""), str(row.get("name") or "")
+        kind = str(row.get("type") or "")
+        ident = str(row.get("id") or "")
+        name = str(row.get("name") or "")
         if not name or ident == "MainInstructionIcon": continue
         if ident == "MainInstruction": current["instruction"] = name
         elif kind.endswith("Button"): current["buttons"].append(name)
@@ -45,7 +47,6 @@ class UiaPowerShell:
         try: return json.loads(text.splitlines()[-1]) if text else {"ok": False, "steps": []}
         except (ValueError, IndexError): return {"ok": False, "steps": [{"op": "parse", "ok": False, "error": "unreadable UI output"}]}
     def dialog(self, spec):
-        """One bounded, read-only scan for a tool message box (never clicks)."""
         prefix = "tool dialog: "
         try: result = self.run(dict(spec, steps=[{"op": "dialog"}], timeout=20))
         except Exception:  # noqa: BLE001

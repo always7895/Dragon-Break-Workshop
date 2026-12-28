@@ -42,24 +42,25 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertIn(needle, src)
         # Run 27: kDataLoaded leaves the deadline unarmed; the first main-thread Poll() arms it.
         data_loaded = src.split("SKSE::MessagingInterface::kDataLoaded", 1)[1].split("PostPoll();  // one initial check", 1)[0]
-        self.assertIn("deadline = Clock::time_point{};", data_loaded)
-        self.assertNotIn("Clock::now() + kTimeout", data_loaded)
+        self.assertTrue(('deadline = Clock::time_point{};' in data_loaded) and ('Clock::now() + kTimeout' not in data_loaded))
         # Run 28: the 900 s poster starts on the first task tick after every kDataLoaded handler, not inside kDataLoaded.
         after = src.split("PostPoll();  // one initial check, never self-queued from Poll()\n", 1)[1].split("SKSEPluginLoad(", 1)[0]
-        self.assertTrue(after.startswith("        if (taskInterface) {\n"))
-        self.assertLess(after.index("taskInterface->AddTask([] {"), after.index("StartClockPoster();"))
-        self.assertNotIn("StartClockPoster", data_loaded)
+        self.assertTrue(
+            (after.startswith('        if (taskInterface) {\n')) and (after.index('taskInterface->AddTask([] {') < after.index('StartClockPoster();'))
+            and ('StartClockPoster' not in data_loaded)
+        )
         self.assertEqual(1, src.count("StartClockPoster();"))
         poll = src.split("    void Poll()\n", 1)[1].split("        auto* ui = RE::UI::GetSingleton();", 1)[0]
         self.assertLess(poll.index("if (deadline == Clock::time_point{}) {\n            deadline = Clock::now() + kTimeout;"), poll.index("if (Clock::now() >= deadline)"))
         quiet_fn = src.split("    void QuietCourier(bool quiet)", 1)[1].split("    bool RestoreAll()", 1)[0]
-        self.assertLess(quiet_fn.index("IsCurrentSpeaker(handle)"), quiet_fn.index("courier->Disable()"))
-        self.assertLess(quiet_fn.index("QA_COURIER_DIALOGUE_CLOSED"), quiet_fn.index("courier->Disable()"))
+        self.assertTrue(
+            (quiet_fn.index('IsCurrentSpeaker(handle)') < quiet_fn.index('courier->Disable()'))
+            and (quiet_fn.index('QA_COURIER_DIALOGUE_CLOSED') < quiet_fn.index('courier->Disable()'))
+        )
         pre_load = src.split("SKSE::MessagingInterface::kPreLoadGame", 1)[1].split("SKSE::MessagingInterface::kPostLoadGame", 1)[0]
         post_load = src.split("SKSE::MessagingInterface::kPostLoadGame", 1)[1].split("SKSE::MessagingInterface::kDataLoaded", 1)[0]
         for load_blk in (pre_load, post_load):
-            self.assertIn("courierDisabled = false;", load_blk)
-            self.assertNotIn("courierQuietActive =", load_blk)
+            self.assertTrue(('courierDisabled = false;' in load_blk) and ('courierQuietActive =' not in load_blk))
         for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand(", "script->CompileAndRun(player);"): self.assertNotIn(forbidden, src)
         control = src.split("    ControlResult BuildControlReply(", 1)[1].split("    void PostControl()", 1)[0]
         self.assertGreater(control.index("ReadStamina(ready ? player : nullptr)"), control.index("PreparePlayer(player)"))
@@ -84,7 +85,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         callback = src.split("    class InputTraceSink final", 1)[1].split("    InputTraceSink inputTraceSink;", 1)[0]
         self.assertTrue("std::try_to_lock" in callback and "SKSE::log" not in callback and "Log(" not in callback)
         root = ROOT / "tools" / "qa_coc"
-        script, cmake = (root / "build.ps1").read_text(encoding="utf-8-sig"), (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        script = (root / "build.ps1").read_text(encoding="utf-8-sig")
+        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertTrue((root / "build.ps1").read_bytes().startswith(b"\xef\xbb\xbf") and "vswhere -latest" not in script)
         for tok in ("/Brepro", "/experimental:deterministic", "/pathmap", "/INCREMENTAL:NO", "/DEBUG:NONE", "/PDBALTPATH:ModOpsQACoc.pdb",
                     "-DCMAKE_CXX_FLAGS=", "-DCMAKE_SHARED_LINKER_FLAGS=", "-DCMAKE_STATIC_LINKER_FLAGS=", "$compilerVersion -cne '19.44.35228.0'",
@@ -128,8 +130,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                     "phase.store(Phase::AwaitConsole)", "ui->IsMenuOpen(RE::Console::MENU_NAME)", "SubmitOnUI();"): self.assertIn(tok, poll)
         for tok in ("pollPending.compare_exchange_strong", "taskInterface->AddTask("): self.assertIn(tok, post_poll)
         for tok in ("std::thread poster(", "StopInputTrace();", "StartInputTraceWriter();", "PostPoll();", "std::this_thread::sleep_for("): self.assertIn(tok, poster)
-        self.assertTrue("DrainInputTrace(" not in poster and "RE::" not in poster and "GetSingleton(" not in poster)
-        self.assertTrue("SetVariable(kCommandEntry, kCommand)" in submit and "COC_SUBMITTED command[coc riverwood]" in submit)
+        self.assertTrue(
+            ('DrainInputTrace(' not in poster and 'RE::' not in poster and ('GetSingleton(' not in poster))
+            and ('SetVariable(kCommandEntry, kCommand)' in submit and 'COC_SUBMITTED command[coc riverwood]' in submit)
+        )
         header = stability.parse_skse_version(wq.QA_COC_BUILT_DLL)
         self.assertTrue(header["status"] == "HEADER_OK" and header["compatible"], header)
         with mock.patch.object(modops, "download_verified", side_effect=AssertionError("not permitted")):
@@ -142,7 +146,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         modops.write_json(self.base / "catalog.json", {"qa_tools": {wq.COC_TOOL: self.pin}})
         folder = self.ini / "SKSE"
         folder.mkdir(parents=True, exist_ok=True)
-        native, since = folder / wq.COC_LOG, time.time() - 10
+        native = folder / wq.COC_LOG
+        since = time.time() - 10
         (folder / "CocOnLoad.log").write_text("[2026-11-16 07:28:13] command[coc riverwood] execute[true]\n", encoding="utf-8")
         native.write_text("[2026-11-16 07:28:09.000] [tid=101] [info] event=QA_DATA_LOADED_ARMED tid=101\n[2026-11-16 07:28:11.000] [tid=202] [info] event=QA_COMMAND_SET tid=202\n", encoding="utf-8")
         self.assertEqual(([], None), (wq.coc_command_rows(self.ctx, since), wq.coc_command_time(self.ctx, since)))
@@ -195,7 +200,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                    "PostControl(); if (tasks.queue.size()!=4) return 14; tasks.queue[3](); PostControl(); if (published.back()!=e || processed.size()!=3) return 15;\n"
                    # an exception answers once with ok=false and the same request is never queued again
                    "write(d); PostControl(); tasks.queue[4](); if (controlPending) return 16; for (int i=0; i<5; ++i) PostControl(); return tasks.queue.size()==5 && processed.size()==4 && published.back()==d ? 0 : 17; }\n")
-        msvc, sdk = compiler.parents[3], Path("C:/Program Files (x86)/Windows Kits/10")
+        msvc = compiler.parents[3]
+        sdk = Path("C:/Program Files (x86)/Windows Kits/10")
         if (sdk / "Lib/10.0.26100.0/um/x64").is_dir():
             env = {**os.environ, "PATH": f"{compiler.parent};{sdk / 'bin/10.0.26100.0/x64'};{os.environ.get('PATH', '')}",
                    "INCLUDE": ";".join(str(p) for p in (msvc / "include", *(sdk / "Include/10.0.26100.0" / s for s in ("ucrt", "shared", "um", "winrt")))),
@@ -228,7 +234,9 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             idx, (cpp_text, args_list) = item
             fx_dir = self.base / f"fx-{idx}"
             fx_dir.mkdir(parents=True, exist_ok=True)
-            src_p, obj_p, exe_p = fx_dir / f"dispatch-{idx}.cpp", fx_dir / f"dispatch-{idx}.obj", fx_dir / f"dispatch-{idx}.exe"
+            src_p = fx_dir / f"dispatch-{idx}.cpp"
+            obj_p = fx_dir / f"dispatch-{idx}.obj"
+            exe_p = fx_dir / f"dispatch-{idx}.exe"
             src_p.write_text(cpp_text, encoding="utf-8")
             built = subprocess.run([str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
             runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list] if built.returncode == 0 else []

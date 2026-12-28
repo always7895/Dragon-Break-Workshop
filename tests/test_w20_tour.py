@@ -14,7 +14,6 @@ def plugin(*groups, masters=()): return rec(b"TES4", 0, ("HEDR", struct.pack("<f
 def inside(*cells): return v.pack_grup("CELL", kids(2, 0, kids(3, 0, b"".join(cells))))
 def said(choice, conf=0.9): return {"status": "PASS" if choice == "clean" else "FAIL", "reason": "R", "answer": {"choice": choice, "confidence": conf}}
 class Game:
-    """Answers like the QA plugin: a clock, one cell, menus and flags; `crash_at`, `box_at` and `owner_after` spoil a run."""
     def __init__(self, folder, stops, *, objects=lambda sid: [], leak=0, crash_at=None, box_at=None, owner_after=None, refuse="(?!)", blind="(?!)", held=None):
         self.folder, self.stops, self.objects, self.leak, self.crash_at, self.box_at, self.owner_after = folder, stops, objects, leak, crash_at, box_at, owner_after
         self.now, self.here, self.dead, self.memory, self.sent, self.visited, self.flags, self.menus = 0.0, (0x14FF, True), False, 9000, [], [], {}, []
@@ -177,8 +176,7 @@ class Tour(FakeMO2, unittest.TestCase):
         self.assertEqual(({"ride"}, True, True), ({n for n, (_q, c) in asked.items() if "side_saddle" in c}, "The rider is a man" in asked["ride"][0], "exact words" in asked["riften"][0]))
         self.assertEqual([[]] * 5, [m for i in ("riften", "solitude", "windhelm", "markarth", "ride") for m in receipt["stops"][i]["mods"].values()])
         text = "\n".join(receipt["report"])
-        self.assertNotIn("Ground", text)
-        self.assertTrue("裂谷城：畫面出現錯誤訊息「找不到設定檔」" in text and "佛克瑞斯：畫面上可能有錯誤訊息「找不到設定檔」" in text and "騎姿錯誤" in text)
+        self.assertTrue(('Ground' not in text) and ('裂谷城：畫面出現錯誤訊息「找不到設定檔」' in text and '佛克瑞斯：畫面上可能有錯誤訊息「找不到設定檔」' in text and ('騎姿錯誤' in text)))
     def test_the_game_is_asked_for_three_settings_and_broken_borders_are_visited(self):
         (self.ctx.profile_dir / "SkyrimPrefs.ini").write_text("[General]\nuLargeRefLODGridSize=11\n[Particles]\niMaxDesired=14000\n", encoding="utf-8")
         held = {"uLargeRefLODGridSize:General": 11, "iMaxDesired:Particles": 14000}
@@ -215,13 +213,17 @@ class Contract(unittest.TestCase):
                 elif line[0] == "!": self.assertIn(line[1:], wq.NativeQAControl.COMMANDS)
                 elif not line.startswith("wait "): self.assertRegex("tour " + line, wq.NativeQAControl.TOUR)
             if isinstance(s.get("want"), str): self.assertIn(f'"{s["want"]}"sv', CPP)
-        self.assertTrue(all(d["tool"] is None or d["tool"] in rules.RULES for d in t.DEFECTS.values()))
-        self.assertTrue(all(re.search(r"[一-鿿]", d["zh"]) for d in t.DEFECTS.values()))
+        self.assertTrue(
+            (all((d['tool'] is None or d['tool'] in rules.RULES for d in t.DEFECTS.values())))
+            and (all((re.search('[一-鿿]', d['zh']) for d in t.DEFECTS.values())))
+        )
         self.assertRegex(CPP, r"clamp\(std::atoi\(seconds\), 900, ")
         self.assertEqual([1.0, 0.0], [wq.frame_metrics(40, 20, bytes(c) * 800)["purple_share"] for c in ((250, 10, 250), (90, 90, 95))])
 class Hook(_sw.WorldQaSmoke):
     def test_the_session_runs_the_tour_in_place_of_the_action_tests(self):
-        real, seen, tour = wq.live_world_probe, [], {"stops": [], "session_s": 4200}
+        real = wq.live_world_probe
+        seen = []
+        tour = {"stops": [], "session_s": 4200}
         with mock.patch.object(wq, "live_world_probe", lambda *a, **k: real(*a, **k, tour=tour)), mock.patch.object(t, "run_stage", side_effect=lambda tour, **game: seen.append(set(game))), \
              mock.patch.object(wq, "run_action_qa", side_effect=AssertionError("action tests ran")):
             res = _sw.ProbeFlowSmoke.run_probe(self, pids=lambda: {4242}, calibrated=True)

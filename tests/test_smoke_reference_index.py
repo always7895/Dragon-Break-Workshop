@@ -11,7 +11,6 @@ from test_smoke_archive_refs import bsa105
 from test_smoke_compact import fixture
 
 def sparse(handle):
-    """Mark a new file sparse (FSCTL_SET_SPARSE) so truncate() to 129 MiB / 4 GiB writes no zeros; best effort."""
     if os.name == "nt":
         import ctypes, msvcrt
         ctypes.windll.kernel32.DeviceIoControl(ctypes.c_void_p(msvcrt.get_osfhandle(handle.fileno())), 0x000900C4, None, 0, None, 0, ctypes.byref(ctypes.c_ulong()), None)
@@ -54,7 +53,8 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
             r = build_reference_index(self.ctx, self.candidates())
             self.assertEqual(("ARCHIVE_UNVERIFIED", [str(bad)], True), (r["hits"]["pack.esp"], [b["path"] for b in r["archive_blocks"]], frag in r["archive_blocks"][0]["reason"]))
             bad.unlink()
-        path, target = self.folder / "linked.ini", self.folder / "actual.ini"
+        path = self.folder / "linked.ini"
+        target = self.folder / "actual.ini"
         target.write_text("no content", encoding="utf-8")
         try: path.symlink_to(target)
         except OSError: self.skipTest("Windows symlink creation disabled for this account")
@@ -64,7 +64,9 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
     def test_capacity_json_archive_and_unreadable_blocks(self):
         (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", encoding="utf-8")
         self.ctx.compact = True
-        original, ba2, rpath = (self.folder / "Pack.esp").read_bytes(), self.folder / "Alien.ba2", self.ctx.profile_dir / "modops-capacity.json"
+        original = (self.folder / "Pack.esp").read_bytes()
+        ba2 = self.folder / "Alien.ba2"
+        rpath = self.ctx.profile_dir / "modops-capacity.json"
         ba2.write_bytes(b"BTDX" + bytes(30))
         res = capacity(self.ctx, fix=True)
         modops.write_json(rpath, res)
@@ -101,7 +103,8 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         other.mkdir(parents=True, exist_ok=True)
         (other / "OtherHero.ess").write_bytes(make_sse_save(full=["Pack.esp"], light=["Extra.esl"]))
         used_cur, unk_cur = sr.newest_save_plugin_sets(self.ctx)
-        idx3, c_one = build_reference_index(self.ctx, self.candidates()[:1]), compact.compact_one(self.ctx, "Pack.esp", provider="Provider", allow=True)
+        idx3 = build_reference_index(self.ctx, self.candidates()[:1])
+        c_one = compact.compact_one(self.ctx, "Pack.esp", provider="Provider", allow=True)
         self.assertEqual((False, [], [], True, (False, "SAVE_REFERENCES_PLUGIN"), "SAVE_REFERENCES_PLUGIN", ("SKIPPED", "SAVE_REFERENCES_PLUGIN")),
                          ("pack.esp" in used_cur, unk_cur, idx3["saves"][1], "pack.esp" in idx3["saves"][0], compact.preview_one(self.ctx, "Pack.esp", provider="Provider", reference_index=idx3), compact.preview_one(self.ctx, "Pack.esp", provider="Provider")[1], (c_one["status"], c_one["reason"])))
         (other / "OtherHero.ess").unlink()

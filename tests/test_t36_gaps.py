@@ -59,7 +59,8 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
             _w(p / ".modops-install.json", json.dumps({"modid": 52897, "name": p.name}))
         _w(self.profile / "modlist.txt", f"+{a59.name}\n+{a58.name}\n+{a60.name}\n")
         entries = [{"name": a60.name, "kind": "nexus", "modid": 52897, "enabled": True}]
-        stale, disabled = ag.stale_dyndolod_resources(self.ctx, entries), ag.disable_extra_dyndolod_resources(self.ctx, entries)
+        stale = ag.stale_dyndolod_resources(self.ctx, entries)
+        disabled = ag.disable_extra_dyndolod_resources(self.ctx, entries)
         lines = (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
         self.assertTrue(([x.name for x in stale], disabled, a59.is_dir()) == ([a58.name], [a59.name], True) and f"-{a59.name}" in lines and f"+{a60.name}" in lines)
         modops.shutil.rmtree(a58)
@@ -77,7 +78,6 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
 
 class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
     def test_a_face_mod_installed_later_counts_and_a_persons_pick_stays(self):
-        """2026-12-24: EasyNPC kept its first guesses of August, so "Children of the Ash" never got a face and the whole output was refused."""
         line = lambda npc, old, new: f'{{"master":"Skyrim.esm","id":"{npc}","time":"t","field":"FacePlugin","oldValue":"{old}","newValue":"{new}"}}\n'
         guesses, pick, history, at_start = line("01", "Skyrim.esm", "Skyrim.esm") + line("02", "Skyrim.esm", "Old.esp"), line("01", "Skyrim.esm", "Mine.esp"), self.appdata / "Profile.log", []
         def run(fail=False):
@@ -101,7 +101,8 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         self.setUp()
         self.profile_files(modlist="+ModOps - CHT Fill\n+Lux\n")
         put(self.appdata / "Profile.log", guesses + pick)  # somebody used EasyNPC before this program came: what was changed stays
-        history, at_start = self.appdata / "Profile.log", []
+        history = self.appdata / "Profile.log"
+        at_start = []
         self.assertEqual(("CURRENT", [line("02", "Skyrim.esm", "Old.esp") + pick]), (run(), at_start))
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
@@ -131,7 +132,8 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
             hk.launch = lambda exe, args, f=lf, b=bad_log, d=b_logs: (_w(f, b), d.__setitem__(str(f), b), FakeProc(exits_at=5, clock=self.clock))[-1]
             self.assertEqual("FAILED", self.autogen(hk)["status"], idx)
     def test_stale_merge_custom_mod_root_and_process_exit_waits(self):
-        stale, old_t = self.mo2 / "mods" / "NPC Merge 2026-08-24", time.time() - 3600
+        stale = self.mo2 / "mods" / "NPC Merge 2026-08-24"
+        old_t = time.time() - 3600
         _w(stale / "NPC Appearances Merged.esp", b"old")
         _w(stale / "build_info.json", "{}")
         for p in (stale, stale / "NPC Appearances Merged.esp", stale / "build_info.json"):
@@ -139,7 +141,8 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         custom = self.base / "custom-mods"
         custom.mkdir()
         _w(self.appdata / "Settings.json", json.dumps({"modRootDirectory": str(custom)}))
-        lf, logs = self.appdata / "Log_20261124_100000_0000001.txt", {}
+        lf = self.appdata / "Log_20261124_100000_0000001.txt"
+        logs = {}
         hooks = make_hooks(self.clock, logs=logs)
         hooks.launch = lambda exe, args: (_w(lf, "ok"), logs.__setitem__(str(lf), "2026-11-24 [INF] All tasks completed\n"), FakeProc(clock=self.clock))[-1]
         fail_res = self.autogen(hooks)

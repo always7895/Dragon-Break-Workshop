@@ -33,7 +33,6 @@ CAT3 = "3 Textures: landscape, architecture, clutter"
 
 
 class Category1ScreeningMatrix(unittest.TestCase):
-    """PN-1A..PN-1E: CC orphans, overhaul addons, visual downgrades, stack conflicts, and 1.7.104 DLLs."""
 
     def test_pn1a_paid_cc_orphans_free_cc_and_lookalikes(self):
         paid_cases = (
@@ -67,10 +66,12 @@ class Category1ScreeningMatrix(unittest.TestCase):
         )
         for cand, req_cc in paid_cases:
             with self.subTest(name=cand["name"]):
-                self.assertEqual("ORPHAN_CC_CONTENT", src.screen_candidate_quality(cand, [], game_data_plugins=FREE_CC))
-                self.assertEqual("ORPHAN_CC_CONTENT", src.screen_candidate_quality(cand, [], installed_cc=FREE_CC))
-                self.assertIsNone(src.screen_candidate_quality(cand, [], game_data_plugins=(*FREE_CC, req_cc)))
-                self.assertIsNone(src.screen_candidate_quality(cand, [], installed_cc=(*FREE_CC, req_cc)))
+                self.assertEqual(('ORPHAN_CC_CONTENT', 'ORPHAN_CC_CONTENT'),
+                    (src.screen_candidate_quality(cand, [], game_data_plugins=FREE_CC), src.screen_candidate_quality(cand, [], installed_cc=FREE_CC)))
+                self.assertTrue(
+                    (src.screen_candidate_quality(cand, [], game_data_plugins=(*FREE_CC, req_cc)) is None)
+                    and (src.screen_candidate_quality(cand, [], installed_cc=(*FREE_CC, req_cc)) is None)
+                )
         for ok_cand in (
             {"name": "Creation Club (Rare Curios) - Poison Apple texture swap fix"},
             {"name": "Fishing PBR"},
@@ -141,8 +142,8 @@ class Category1ScreeningMatrix(unittest.TestCase):
         coin_smelt = {"name": "C.O.I.N. - Smelting add-on for your COINS 3",
                       "requires": ["C.O.I.N. - Coins of Interesting Nature 3.5.3"]}
         self.assertIsNone(src.screen_candidate_quality(coin_smelt, coin_base, texture_tier="4K"))
-        self.assertEqual("ORPHAN_PATCH", src.screen_candidate_quality(coin_smelt, baseline, texture_tier="4K"))
-        self.assertEqual("NON_MOD", src.screen_candidate_quality({"name": "xVASynth 3"}, baseline))
+        self.assertEqual(('ORPHAN_PATCH', 'NON_MOD'),
+            (src.screen_candidate_quality(coin_smelt, baseline, texture_tier='4K'), src.screen_candidate_quality({'name': 'xVASynth 3'}, baseline)))
 
     def test_pn1c_visual_downgrade_radial_blur_and_pbr_props(self):
         pbr_stack = [{"name": "Vanilla PBR AIO 1.33.1", "enabled": True, "category": CAT3}]
@@ -223,8 +224,10 @@ class Category1ScreeningMatrix(unittest.TestCase):
             {"name": "Immersive Music - MTD", "file_paths": ["SKSE/Plugins/MusicTypeDistributor/im.json", "Immersive Music.esp"]}, stack))
         # DMCO-only vs BFCO/OAR
         self.assertEqual("INCOMPATIBLE_ANIMATION", src.screen_candidate_quality({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack DMCO"}, stack))
-        self.assertIsNone(src.screen_candidate_quality({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack - BFCO Version"}, stack))
-        self.assertIsNone(src.screen_candidate_quality({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack OAR"}, stack))
+        self.assertTrue(
+            (src.screen_candidate_quality({'name': 'Dodge Pack (DMCO | BFCO)', 'file_name': 'Dodge Pack - BFCO Version'}, stack) is None)
+            and (src.screen_candidate_quality({'name': 'Dodge Pack (DMCO | BFCO)', 'file_name': 'Dodge Pack OAR'}, stack) is None)
+        )
 
     def test_pn1e_pre17_dll_screening_and_dlls_run_pe_headers(self):
         for cand in (
@@ -273,7 +276,6 @@ class Category1ScreeningMatrix(unittest.TestCase):
 
 
 class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
-    """PN-2A..PN-2E: _arc_modid, DAC0DA ordering, retire_superseded, grow_plan, own_list rebase, and speedups."""
 
     def _cand(self, name, **kw):
         return {
@@ -320,8 +322,10 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
 
     def test_pn2b_dac0da_english_translation_order_and_foreign_page(self):
         tag = {"tags": [{"name": "Translation"}]}
-        self.assertFalse(add.foreign_page({**tag, "name": "DAC0DA - English Translation", "summary": "Translation"}))
-        self.assertTrue(add.foreign_page({**tag, "name": "DAC0DA - Spanish Translation", "summary": "Spanish translation"}))
+        self.assertTrue(
+            (not (add.foreign_page({**tag, 'name': 'DAC0DA - English Translation', 'summary': 'Translation'})))
+            and (add.foreign_page({**tag, 'name': 'DAC0DA - Spanish Translation', 'summary': 'Spanish translation'}))
+        )
         base_e = self._cand("DAc0da", modid=134405, fileid=1344050, plugins=["DAc0da.esm"], light=False)
         en_bad = self._cand("DAC0DA - English Translation", modid=135682, fileid=1356820, plugins=["DAc0da.esm"], light=False)
         cat_doc = {"schema": "modops.modlist-catalog.v1", "entries": [base_e]}
@@ -377,9 +381,10 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         if hasattr(self.ctx, "_playthrough"): delattr(self.ctx, "_playthrough")
         entries_live_save = modops.read_catalogue(self.ctx)
         kept_save = modops.retire_superseded(self.ctx, entries_live_save)
-        self.assertIn("Immersive Armors 8.1", {e["name"] for e in kept_save})
-        self.assertIn("IA Dependent Patch", {e["name"] for e in kept_save})
-        self.assertNotIn("Improved Closedfaced Helmets Patches - Immersive Armors Patch 2", {e["name"] for e in kept_save})
+        self.assertTrue(
+            ('Immersive Armors 8.1' in {e['name'] for e in kept_save}) and ('IA Dependent Patch' in {e['name'] for e in kept_save})
+            and ('Improved Closedfaced Helmets Patches - Immersive Armors Patch 2' not in {e['name'] for e in kept_save})
+        )
         # Also honors save_held=True even without an active save
         ess_p.unlink()
         if hasattr(self.ctx, "_playthrough"): delattr(self.ctx, "_playthrough")
@@ -409,8 +414,7 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         # retired_owned_mod_victims excludes ctx.profile_dir and reclaim_retired_mods reads .modops-install.json archive
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Sentinel - An Equipment Overhaul\n+Immersive Armors 8.1\n")
         victims = [p.name for p in vfs.retired_owned_mod_victims(self.ctx, kept)]
-        self.assertIn("Immersive Armors 8.1", victims)
-        self.assertNotIn("Improved Closedfaced Helmets Patches - USSEP patch 2", victims)
+        self.assertTrue(('Immersive Armors 8.1' in victims) and ('Improved Closedfaced Helmets Patches - USSEP patch 2' not in victims))
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Sentinel - An Equipment Overhaul\n")
         rec = size.reclaim_retired_mods(self.ctx, ["Immersive Armors 8.1"], dry_run=True)
         self.assertEqual(str(self.ctx.downloads / "ia81.7z"), rec["candidates"][0]["archive"])
@@ -432,7 +436,8 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         esl_bytes = full_bytes[:8] + struct.pack("<I", 0x200) + full_bytes[12:]
         base_rows = []
         for i in range(240):
-            nm, plg = f"LightMod{i:03d}", f"Light{i:03d}.esp"
+            nm = f"LightMod{i:03d}"
+            plg = f"Light{i:03d}.esp"
             put(self.mo2 / "mods" / nm / plg, esl_bytes)
             base_rows.append(self.entry(nm, plugins=[plg], light=None))
         self.catalog(base_rows)
@@ -456,7 +461,8 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
                 modops.grow_plan({"schema": "modops.modlist-catalog.v1", "entries": []}, {"entries": [cand]}, measured=bad_m)
         # 3-way own_list rebase preserves local edits/deletions/intentional downgrades AND takes shipped S2 updates on untouched mods
         (self.mo2 / "ModOrganizer.exe").write_bytes(b"x")
-        repo, settings = self.base / "shipped.json", {"mo2_root": str(self.mo2)}
+        repo = self.base / "shipped.json"
+        settings = {"mo2_root": str(self.mo2)}
         gh_row = lambda tag, sha: {k: v for k, v in self.entry("M_gh", kind="github", repo="org/mod", tag=tag, sha256=sha, priority=2).items()
                                    if v is not None}
         ship1 = {"schema": "modops.modlist-catalog.v1", "entries": [
@@ -492,32 +498,27 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
             modops.write_catalogue(repo, ship2)
             out_p = cat.own_list(repo, self.mo2, settings)
             res = {e["name"]: e for e in modops.load_json(out_p)["entries"]}
-            self.assertEqual({"M1", "M2", "M_gh", "M_retire", "M_down", "M3", "LocalOnlyMod"}, set(res))
-            self.assertEqual("owner-local-note", res["M1"]["why"])
-            self.assertEqual((25, 1500), (res["M2"]["fileid"], res["M2"]["tier"]))
-            self.assertEqual(("v2.0", "bb" * 32), (res["M_gh"]["tag"], res["M_gh"]["sha256"]))
+            self.assertEqual((({'M1', 'M2', 'M_gh', 'M_retire', 'M_down', 'M3', 'LocalOnlyMod'}, 'owner-local-note'), ((25, 1500), ('v2.0', 'bb' * 32))),
+                ((set(res), res['M1']['why']), ((res['M2']['fileid'], res['M2']['tier']), (res['M_gh']['tag'], res['M_gh']['sha256']))))
             self.assertFalse(res["M_retire"]["enabled"])
             self.assertEqual(0, res["M_down"]["fileid"])
             ch_rows = modops.load_json(out_p.with_name(cat.CHANGES))["changes"]["rows"]
-            self.assertNotIn("M_gh", ch_rows)
-            self.assertNotIn("M_retire", ch_rows)
+            self.assertTrue(('M_gh' not in ch_rows) and ('M_retire' not in ch_rows))
 
     def test_pn2e_conflict_patch_dirs_probes_strings_hash_and_dict_marshal(self):
-        r1, r2 = self.base / "r1", self.base / "r2"
+        r1 = self.base / "r1"
+        r2 = self.base / "r2"
         put(r1 / "SKSE/Plugins/a.dll", b"1")
         put(r1 / "top.esp", b"1")
         put(r2 / "skse/plugins/A.DLL", b"2")
         put(r2 / "SKSE/Plugins/b.ini", b"2")
         dfr = bt.DataFileResolver([r1, r2])
-        self.assertEqual(["top.esp"], dfr.list_dir(""))
-        self.assertEqual({"A.DLL", "b.ini"}, set(dfr.list_dir("SKSE/Plugins")))
+        self.assertEqual((['top.esp'], {'A.DLL', 'b.ini'}), (dfr.list_dir(''), set(dfr.list_dir('SKSE/Plugins'))))
         # Carbon #3: RecordingFacts + probes_match + split-folder string invalidation + rules_digest on _TAG_DATA
         rf = cp.RecordingFacts([r1, r2])
-        self.assertTrue(rf.files("SKSE/Plugins/b.ini"))
-        self.assertFalse(rf.files("SKSE/Plugins/missing.ini"))
+        self.assertTrue((rf.files('SKSE/Plugins/b.ini')) and (not (rf.files('SKSE/Plugins/missing.ini'))))
         self.assertEqual({"A.DLL", "b.ini"}, set(rf.list_dir("SKSE/Plugins")))
-        self.assertIsNotNone(rf.checksums("SKSE/Plugins/b.ini"))
-        self.assertTrue(cp.probes_match(rf.probes, [r1, r2]))
+        self.assertTrue((rf.checksums('SKSE/Plugins/b.ini') is not None) and (cp.probes_match(rf.probes, [r1, r2])))
         put(r2 / "SKSE/Plugins/missing.ini", b"new")
         self.assertFalse(cp.probes_match(rf.probes, [r1, r2]))
         (r2 / "SKSE/Plugins/missing.ini").unlink()
@@ -525,7 +526,8 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         put(r2 / "SKSE/Plugins/b.ini", b"changed")
         self.assertFalse(cp.probes_match(rf.probes, [r1, r2]))
         # Split-folder CHT string-table edit invalidates cp.fingerprint(..., roots=vfs_roots)
-        m_base, m_cht = self.base / "m_base", self.base / "m_cht"
+        m_base = self.base / "m_base"
+        m_cht = self.base / "m_cht"
         esp_p = put(m_base / "Foo.esp", plugin_bytes([]))
         str_p = put(m_cht / "Strings/Foo_english.strings", b"v1-strings")
         vis = {"foo.esp": {"name": "Foo.esp", "path": esp_p}}
@@ -581,15 +583,13 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         self.assertEqual("EMPTY", r1_cp["status"])
         rcpt_p = self.mo2 / "mods" / cp.MOD_NAME / cp.RECEIPT_NAME
         rcpt = modops.load_json(rcpt_p)
-        self.assertIn("fast_fp", rcpt)
-        self.assertIn("tag_probes", rcpt)
+        self.assertTrue(('fast_fp' in rcpt) and ('tag_probes' in rcpt))
         rcpt.pop("fast_fp")
         rcpt.pop("tag_probes")
         modops.write_json(rcpt_p, rcpt)
         self.assertEqual("CURRENT", modops.generate_conflict_patch(self.ctx)["status"])
         backfilled = modops.load_json(rcpt_p)
-        self.assertIn("fast_fp", backfilled)
-        self.assertIn("tag_probes", backfilled)
+        self.assertTrue(('fast_fp' in backfilled) and ('tag_probes' in backfilled))
         # Carbon #4: load_dictionary .marshal sidecar recovers from TypeError on truncated tuple-of-dict
         ddir = self.base / "dict_test"
         ddir.mkdir()
@@ -617,13 +617,13 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
 
 
 class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
-    """PN-3A..PN-3F: BOM symmetry, Convenient Reading verify FAIL, DMNI bottom clip, 1-launch PID, catalog & clicks."""
 
     def test_pn3a_bom_ping_pong_symmetry_and_non_bom_invalidation(self):
         self.ctx.profile_dir.mkdir(exist_ok=True)
         sdt = put(self.mo2 / "mods/Eng/SKSE/Plugins/SSEDisplayTweaks.ini", b"[Render]\nFramerateLimit=235\n")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Eng\n")
-        plain_loot, plain_fp = rules.inputs(self.ctx, "loot"), fp.install_digests(self.ctx)
+        plain_loot = rules.inputs(self.ctx, "loot")
+        plain_fp = fp.install_digests(self.ctx)
         sdt.write_bytes(b"\xef\xbb\xbf[Render]\nFramerateLimit=235\n")
         self.assertEqual((plain_loot, plain_fp), (rules.inputs(self.ctx, "loot"), fp.install_digests(self.ctx)))
         sdt.write_bytes(b"[Render]\nFramerateLimit=235\n")
@@ -668,8 +668,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
         ov = self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini"
         if ov.is_file():
             txt = ov.read_text(encoding="utf-8").replace(" ", "")
-            self.assertNotIn("iPosY=430", txt)
-            self.assertNotIn("bHandToHand=true", txt)
+            self.assertTrue(('iPosY=430' not in txt) and ('bHandToHand=true' not in txt))
 
     def test_pn3d_unified_qa_rejects_pid_change_without_fallback(self):
         with self.assertRaisesRegex(RuntimeError, "PID changed"):
@@ -729,8 +728,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
         # Pure tint-only mod (0 facegeom heads) MUST still sit below BaseQuest
         put(self.mo2 / "mods/TintOnly/textures/actors/character/facegendata/facetint/q.esm/00000001.dds", b"t")
         edges = msort.patch_edges(self.mo2, ["BaseQuest", "FullNPCOverhaul", "TintOnly"])
-        self.assertIn("TintOnly", edges.get("BaseQuest", ()))
-        self.assertNotIn("FullNPCOverhaul", edges.get("BaseQuest", ()))
+        self.assertTrue(('TintOnly' in edges.get('BaseQuest', ())) and ('FullNPCOverhaul' not in edges.get('BaseQuest', ())))
 
 
 class V1104VramAndLocalAiMatrix(unittest.TestCase):
@@ -759,7 +757,8 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
              mock.patch.multiple(hl, _tasklist_csv=lambda: listing, run_hidden=lambda *a, **k: mock.Mock(stdout=cim_out),
                                  query_dxgi_vram_usage=lambda: (512 << 20, 32768 << 20)), \
              mock.patch.object(hl, "terminate_tree") as term:
-            stopped, marker = hl.stop_llm_servers(), json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
+            stopped = hl.stop_llm_servers()
+            marker = json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
         self.assertEqual(([101, 202, 404], [101, 202, 404], {("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}),
                          (stopped, [c.args[0] for c in term.call_args_list], {(e["id"], e.get("port")) for e in marker["engines"]}))
         for bad_cmd, stem in (("cmd.exe /c basalt.exe", "cmd"), ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
@@ -788,7 +787,8 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
              mock.patch.object(mm, "ensure_executor_server", return_value={"ok": True, "id": "basalt", "started": True}) as ens, \
              mock.patch.multiple(mm, _spawn_detached=fake_spawn, _port_open=lambda p: p in open_ports, probe_local_models=lambda *a, **k: ["m1"]), \
              mock.patch.object(hl.time, "sleep"):
-            res, marker_gone = hl.resume_llm_servers(env={}, timeout=10), not hl.basalt_resume_path().exists()
+            res = hl.resume_llm_servers(env={}, timeout=10)
+            marker_gone = not hl.basalt_resume_path().exists()
             events = json.loads(hl.vram_handoff_log_path().read_text(encoding="utf-8"))["events"]
         ens.assert_called_once()
         self.assertEqual((True, 2, True, ["YIELD_TO_GAME", "RESUME_AFTER_GAME"], 30000 - 512),
@@ -870,15 +870,15 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
         oll = next(b for b in det["backends"] if b["name"] == "provider:ollama")
         self.assertTrue(oll["supports_vision"])
         vis_b = [x["backend"] for x in det["jobs"]["vision"]]
-        self.assertIn("provider:ollama", vis_b)
-        self.assertLess(vis_b.index("provider:ollama"), vis_b.index("none"))
+        self.assertTrue(('provider:ollama' in vis_b) and (vis_b.index('provider:ollama') < vis_b.index('none')))
 
     def test_pn5b_multi_systemone_start_vote_fallback_and_stop(self):
         import modops_models as mm, modops_systemone as s1
         ldir = self.base / "s1launch"
         put(ldir / "Start-Nemotron-Decision-CPU.ps1", "param([int]$Port = 9931)\n")
         put(ldir / "Start-CustomGuard-CPU.ps1", "param([int]$Port = 9936)\n# Model ID: custom-guard-4b\n")
-        started, stopped = [], []
+        started = []
+        stopped = []
         # start_decision_servers starts ALL discovered System One CPU launchers (built-in + future custom)
         res = s1.start_decision_servers(
             "all", env={}, launcher_roots=[ldir],
@@ -917,10 +917,10 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
 
 
 class Category6V1106Invariants(FakeMO2, unittest.TestCase):
-    """v1106: Renewal 100x, Non-PBR rank, double conflict-patch, capacity/CGID/LOD speedups, P-V1106-2/3/6."""
 
     def test_pn6a_renewal_100x_offline_fallback_veto_quality_and_17104_dll(self):
-        old_ts, new_ts = 1_300_000_000, 4_000_000_000
+        old_ts = 1_300_000_000
+        new_ts = 4_000_000_000
         self.ctx.profile_dir.mkdir(exist_ok=True)
         slots_f = put(self.base / "slots.json", json.dumps({**src._slots_cfg(), "slots": []}))
         ents = [self.entry(n, kind="nexus", modid=m, fileid=f, category=c, file_date_epoch=t, priority=i) for i, (n, m, f, c, t) in enumerate((
@@ -949,8 +949,10 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
             self.ctx, discover=True, save_mode="clean_save", slots_path=sp, query_fn=qfn,
             files_fn=lambda m: fb.get(m, []), contents_fn=cfn or (lambda _m, f: cb.get(f, [])), github_fn=lambda _r: {})
         with mock.patch.object(src, "_says", return_value=None):
-            off, no_ov = run(), run(lambda _m, f: ["textures/other/unique.dds"] if f == 92010 else cb.get(f, []))
-        op, op_p = off["plan"], off["peers"]
+            off = run()
+            no_ov = run(lambda _m, f: ["textures/other/unique.dds"] if f == 92010 else cb.get(f, []))
+        op = off["plan"]
+        op_p = off["peers"]
         with mock.patch.object(src, "_says", return_value="no"): vp = run()["plan"]
         import modops_size as msz
         for i in range(4): put(self.mo2 / f"mods/CityBig/textures/architecture/whiterun/w{i}.dds", b"x")
@@ -981,30 +983,36 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         p_a, p_d, p_b, p_c = mk_p("A", "A.esp"), mk_p("LOD", "DynDOLOD.esm"), mk_p("B", "B.esp"), mk_p("C", "C.esp", ("Skyrim.esm", "DynDOLOD.esm"))
         fp = lambda o, v: cp.fingerprint(o, v, exclusions={"dyndolod.esm", "dyndolod.esp", "occlusion.esp"})
         v1 = {"a.esp": {"path": p_a}}
-        v2, v3 = {**v1, "dyndolod.esm": {"path": p_d}}, {**v1, "b.esp": {"path": p_b}}
+        v2 = {**v1, "dyndolod.esm": {"path": p_d}}
+        v3 = {**v1, "b.esp": {"path": p_b}}
         fp_d1 = fp(["A.esp", "DynDOLOD.esm"], v2)
         p_d.write_bytes(plugin_bytes([], masters=["Skyrim.esm", "Update.esm"]))
         vc = {**v2, "c.esp": {"path": p_c}}
         fp_m1 = fp(["DynDOLOD.esm", "C.esp"], vc)
         p_d.write_bytes(plugin_bytes([], masters=["Skyrim.esm", "Update.esm", "Dawnguard.esm"]))
         self.assertTrue(flat.index("Whiterun - Non-PBR") < flat.index("Vanilla PBR AIO") < flat.index("TruePBR Whiterun")
-                        and fp_d1 == fp(["A.esp", "DynDOLOD.esm"], v2) and fp(["A.esp"], v1) not in (fp_d1, fp(["A.esp", "B.esp"], v3))
+                        and fp_d1 == fp(["A.esp", "DynDOLOD.esm"], v2) and fp(["A.esp"], v1) == fp_d1
+                        and fp(["A.esp"], v1) != fp(["A.esp", "B.esp"], v3)
                         and fp_m1 != fp(["DynDOLOD.esm", "C.esp"], vc))
 
     def test_pn6c_capacity_header_first_cgid_prune_and_install_output_o1(self):
         import modops_autogen as ag, modops_gui_run as gr, modops_stability as st
-        prof, mods = self.ctx.profile_dir, self.mo2 / "mods"
+        prof = self.ctx.profile_dir
+        mods = self.mo2 / "mods"
         prof.mkdir(exist_ok=True)
         for rel, b in (("LightM/Light.esp", plugin_bytes([], masters=["Skyrim.esm"], flags=0x200)),
                        ("FullM/Full.esp", plugin_bytes([], masters=["Skyrim.esm"])), ("BadM/Corrupt.esp", b"TINY")): put(mods / rel, b)
         put(prof / "modlist.txt", "+LightM\n+FullM\n+BadM\n")
         put(prof / "plugins.txt", "*Light.esp\n*Corrupt.esp\n*Full.esp\n")
-        scanned, real_scan = [], st.scan_formids
+        scanned = []
+        real_scan = st.scan_formids
         with mock.patch.object(st, "scan_formids", side_effect=lambda p: (scanned.append(Path(p).name), real_scan(p))[1]): cap = st.capacity(self.ctx)
         put(self.mo2 / "ModOrganizer.exe", b"MZ")
-        gdir, old_t = mods / "Grass Cache/Grass", time.time() - 3600
+        gdir = mods / "Grass Cache/Grass"
+        old_t = time.time() - 3600
         os.utime(put(gdir / "tamrielx0y0.cgid", b"\x01\x02\x03\x04live"), (old_t, old_t))
-        store, ts_ns = self.mo2 / "modops/grass-cgid-hashes.marshal", int(old_t * 1e9)
+        store = self.mo2 / "modops/grass-cgid-hashes.marshal"
+        ts_ns = int(old_t * 1e9)
         s1, s2 = (str(gdir / "deleted.cgid"), 8, ts_ns, 1), (str(self.base / "gone/x.cgid"), 8, ts_ns, 2)
         put(store, marshal.dumps({s1: "aa" * 32, s2: "bb" * 32}))
         with mock.patch.dict(st._CGID_MEMO, {}, clear=True): got, saved = st._grass_files(gdir), marshal.loads(store.read_bytes())
@@ -1049,7 +1057,9 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
 
     def test_pn6d_zero_payload_and_optional_plugin_exclusions(self):
         import modops_shared as sh, modops_sort as ms
-        prof, mods, arc = self.ctx.profile_dir, self.mo2 / "mods", self.base / "doconly.zip"
+        prof = self.ctx.profile_dir
+        mods = self.mo2 / "mods"
+        arc = self.base / "doconly.zip"
         prof.mkdir(exist_ok=True)
         with zipfile.ZipFile(arc, "w") as z: z.writestr("readme.txt", "docs only")
         with self.assertRaisesRegex(modops.ModopsError, "NO_GAME_PAYLOAD"):
@@ -1090,8 +1100,12 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         import modops_models as mm, modops_systemone as s1, run_parallel as rp
         fake_nodes = [("remote-s1", "http://10.0.0.5:9931", "m", False), ("nemotron-decision", mm.NEMOTRON_DECISION_URL, "m", False)]
         with mock.patch.object(s1, "_all_s1_nodes", return_value=fake_nodes):
-            all_res, one_res, stop_r = s1.stop_decision_servers("all"), s1.stop_decision_server("remote-s1"), s1.stop_decision_servers("remote-s1")
-        ldir, started, q_ab = self.base / "s1col", [], {"type": "choice", "criteria": {"a": "A", "b": "B"}}
+            all_res = s1.stop_decision_servers("all")
+            one_res = s1.stop_decision_server("remote-s1")
+            stop_r = s1.stop_decision_servers("remote-s1")
+        ldir = self.base / "s1col"
+        started = []
+        q_ab = {"type": "choice", "criteria": {"a": "A", "b": "B"}}
         for fn, p in (("Start-Collide-CPU.ps1", 9931), ("Start-Clean-CPU.ps1", 9937)): put(ldir / fn, f"param([int]$Port = {p})\n")
         st_res = s1.start_decision_servers("all", env={}, launcher_roots=[ldir], port_probe=lambda p: str(p) in started,
                                            http_get=lambda _u: {"status": "ready"}, starter=lambda argv, _t: started.append(argv[-1]))

@@ -81,6 +81,12 @@ Edit in MCM or INI/TOML (see `config/hotkey-defaults-v2.json`；可於 MCM 或�
 | Toggle Compass Hotkey | K | 37 |
 | Wheeler: ammo wheel | B | 48 |
 | Dialogue More NPC Info, in dialogue | L | 38 |
+| Detailed MiniMap: toggle | \ | 43 |
+| Detailed MiniMap: local map | [ | 26 |
+| Detailed MiniMap: beam | ] | 27 |
+| Dragon Aspect Flight: activate | Y | 21 |
+| Unsearched Corpse Indicator: toggle | , | 51 |
+| Fight With Me: battle plan | Numpad 2 | 80 |
 
 ## Limits / 限制
 

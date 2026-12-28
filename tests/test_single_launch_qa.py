@@ -2,20 +2,8 @@
 import json, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, put
+from fixture import FakeClock, FakeMO2, put
 import modops_loggates as lg, modops_newgame as ng, modops_tour as tour, modops_worldqa as wq
-
-
-class FakeClock:
-    def __init__(self, step=0.1):
-        self.t, self.step, self.slept = 0.0, step, []
-
-    def now(self):
-        return self.t
-
-    def sleep(self, sec):
-        self.slept.append(sec)
-        self.t += sec
 
 
 class FakeSender:
@@ -74,8 +62,7 @@ class MainMenuReturnTests(unittest.TestCase):
             health_check=lambda: False, sleep=clk.sleep, clock=clk.now, timeout_s=5.0)
         self.assertEqual(("PASS", "MAIN_MENU_REACHED", "journal_quit_to_main_menu", 4242, False),
             (res["status"], res["reason"], res["method"], res["pid"], res["relaunched"]))
-        self.assertEqual(["Escape", *(["Down"] * 10), "Enter", "Down", "Up", "Enter", "Enter"], snd.keys)
-        self.assertEqual(1, nat.restored_calls)
+        self.assertEqual((['Escape', *['Down'] * 10, 'Enter', 'Down', 'Up', 'Enter', 'Enter'], 1), (snd.keys, nat.restored_calls))
         self.assertIn("menus_close", nat.requests)
 
     def test_native_main_menu_command_path(self):
@@ -111,14 +98,18 @@ class MainMenuReturnTests(unittest.TestCase):
         for menus in (["Loading Menu"], ["Fader Menu"], ["RaceSex Menu"], ["Journal Menu"], []):
             rep = {"ok": False, "ready": False, "cell_form_id": 0, "open_menus": menus}
             self.assertFalse(wq._is_main_menu_state(rep, frame=None), menus)
-        self.assertTrue(wq._is_main_menu_state({"ok": False, "ready": False, "open_menus": ["Main Menu"]}, frame=None))
-        self.assertTrue(wq._is_main_menu_state({"ok": False, "ready": False, "main_menu_open": True}, frame=None))
+        self.assertTrue(
+            (wq._is_main_menu_state({'ok': False, 'ready': False, 'open_menus': ['Main Menu']}, frame=None))
+            and (wq._is_main_menu_state({'ok': False, 'ready': False, 'main_menu_open': True}, frame=None))
+        )
         # Visual proof still works when ready=False and no transition menu is open
         vis = {"path": "mm.png", "image": {"mean_luma": 60.0, "spread_luma": 20.0, **wq._MENU_STALL_BG}}
-        self.assertTrue(wq._is_main_menu_state({"ok": False, "ready": False, "open_menus": []}, frame=vis))
-        self.assertFalse(wq._is_main_menu_state({"ok": False, "ready": False, "open_menus": ["Loading Menu"]}, frame=vis))
-        self.assertTrue(wq._is_main_menu_state({"ok": True, "ready": False, "cell_form_id": 0, "open_menus": []}, menu_opened=True))
-        self.assertFalse(wq._is_main_menu_state({"ok": True, "ready": True, "cell_form_id": 0, "open_menus": []}, menu_opened=True))
+        self.assertTrue(
+            (wq._is_main_menu_state({'ok': False, 'ready': False, 'open_menus': []}, frame=vis))
+            and (not (wq._is_main_menu_state({'ok': False, 'ready': False, 'open_menus': ['Loading Menu']}, frame=vis)))
+            and (wq._is_main_menu_state({'ok': True, 'ready': False, 'cell_form_id': 0, 'open_menus': []}, menu_opened=True))
+            and (not (wq._is_main_menu_state({'ok': True, 'ready': True, 'cell_form_id': 0, 'open_menus': []}, menu_opened=True)))
+        )
         for k in ng.SCANCODES: self.assertIn(wq._NG_KEY_MAP.get(k, k.upper()), wq.SCAN, k)
 
 
@@ -171,9 +162,10 @@ class NewGameInProcessStageTests(unittest.TestCase):
                 (ev["status"], ev["single_launch"], ev["pid"], ev["relaunches"], menu_calls, ev["owner_saves_untouched"]))
             self.assertEqual(2, land_n[0])
             # Event-driven polling avoided 65s + 30s + 45s = 140s of blind sleeps
-            self.assertLess(sum(clk.slept), 25.0)
-            self.assertTrue(owner.is_file() and old_auto.is_file() and old_auto.read_bytes() == b"TESV_OLD_AUTO")
-            self.assertFalse((saves / (ng.SAVE_SLOT + ".ess")).exists())
+            self.assertTrue(
+                (sum(clk.slept) < 25.0) and (owner.is_file() and old_auto.is_file() and (old_auto.read_bytes() == b'TESV_OLD_AUTO'))
+                and (not ((saves / (ng.SAVE_SLOT + '.ess')).exists()))
+            )
 
     def test_new_game_stage_fails_closed_when_reload_menu_return_fails(self):
         with tempfile.TemporaryDirectory() as td:
@@ -210,7 +202,8 @@ class UnifiedSessionStateMachineTests(unittest.TestCase):
                 ("new_game_first", ["new_game", "menu_return", "world", "c1", "tour", "close"]),
             ):
                 with self.subTest(order=order):
-                    seq, boots = [], []
+                    seq = []
+                    boots = []
                     def boot():
                         boots.append(4242)
                         return {"status": "PASS", "pid": 4242}
@@ -355,9 +348,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
         }, set(rep["diagnosis"]["failure_classes"]))
         # C-2 check: conflict_patch & face_forward marks created/staled even when modops-tool-marks.json was absent!
         marks = json.loads((self.ctx.profile_dir / "modops-tool-marks.json").read_text(encoding="utf-8"))
-        self.assertIn("conflict_patch", marks)
-        self.assertIsNone(marks["conflict_patch"])
-        self.assertIsNone(marks["face_forward"])
+        self.assertTrue(('conflict_patch' in marks) and (marks['conflict_patch'] is None) and (marks['face_forward'] is None))
         # BadCrashMod quarantined while Crash Logger 1.27.0 stays protected
         self.assertTrue(any(a["culprit"] == "BadCrashMod" and a["outcome"] == "QUARANTINED" for a in rep["actions"]))
         res_base = {"status": "CRASH", "reason": "NEW_CRASH_LOG", "probable_mod": "Crash Logger 1.27.0"}
@@ -371,16 +362,17 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
             return {"status": "PASS", "answer": {"choice": "clean"}}
         row = {"frames": ["a.png"], "facts": {"purple": 0, "floating": 0, "luma": 80, "fps": 60, "flicker": 0}}
         tour.judge(row, {"kind": "menu", "zh": "選單", "en": "Menu"}, fake_look, lang="en")
-        self.assertIn("english_text", seen_choices)
-        self.assertIn("mojibake", seen_choices["english_text"])
-        self.assertNotIn("English words", seen_choices["english_text"])
+        self.assertTrue(
+            ('english_text' in seen_choices) and ('mojibake' in seen_choices['english_text']) and ('English words' not in seen_choices['english_text'])
+        )
 
     def test_c1_stage_uses_fast_native_tour_coc_when_native_provided(self):
         nat = FakeNative([{"ok": True, "ready": True}])
         clk = FakeClock(1.0)
         cfg = {"warmup_s": 0, "specs": [{"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin",
             "form_id": 0x01A27F, "kind": "exterior", "exact": True, "worldspace_form_id": 0x01A26F}]}
-        res, ev = {}, {}
+        res = {}
+        ev = {}
         sample_seq = iter([
             {"loaded": True, "cell": {"formId": "000014FF", "isExterior": True, "worldspaceFormId": "0000003C"}},
             {"loaded": True, "cell": {"formId": "0001A27F", "isExterior": True, "worldspaceFormId": "0001A26F"}},
@@ -396,8 +388,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
                 alive=lambda: True, crash_probe=lambda: None, budget=None,
                 finish=lambda *a, **k: True, mark=lambda _e: None, latest_crash=lambda: None,
                 clock=clk.now)
-        self.assertFalse(aborted)
-        self.assertIn("tour coc whiterunorigin", nat.requests)
+        self.assertTrue((not (aborted)) and ('tour coc whiterunorigin' in nat.requests))
         self.assertEqual(1, len(res["c1"]["vistas"]))
 
     def test_mcm_apply_keeps_owner_edits_and_passes_case_insensitive_numeric_readback(self):
@@ -413,8 +404,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
         entry = rep["presets"]["Synth"]
         self.assertEqual(("APPLIED", True, [], ["General.bOn"]),
             (entry["outcome"], entry["effective_verified"], rep["blockers"], entry["owner_kept"]))
-        self.assertIn("bOn=9", target.read_text(encoding="utf-8"))
-        self.assertIn("sCap=y", target.read_text(encoding="utf-8"))
+        self.assertTrue(('bOn=9' in target.read_text(encoding='utf-8')) and ('sCap=y' in target.read_text(encoding='utf-8')))
 
     def test_runtime_tour_dict_with_list_stops_and_local_saves_resolution(self):
         put(self.ctx.profile_dir / "SkyrimPrefs.ini", "[Particles]\niMaxDesired=14000\n")
@@ -457,8 +447,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
              mock.patch.object(modops.modops_worldqa, "world_qa", side_effect=fake_wqa), \
              mock.patch.object(modops, "prune"):
             rc = modops.run_one_game_stage(self.ctx, args, [])
-        self.assertEqual(0, rc)
-        self.assertEqual({"menu": ["01000800"], "trigger": ["01000801"]}, seen_ng["arg"]["refs"])
+        self.assertEqual((0, {'menu': ['01000800'], 'trigger': ['01000801']}), (rc, seen_ng['arg']['refs']))
         self.assertIn(ng.AP_PLUGIN, seen_ng["arg"]["active"])
         rec = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
         self.assertEqual("PASS", rec["status"])
@@ -481,12 +470,16 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
             rc2 = modops.run_one_game_stage(self.ctx, args, [])
         self.assertEqual((1, [("CRASH", "KDATALOADED_STALL")]), (rc2, named))
         # #158: 60s early-break only fires on pre-kDataLoaded stalls (types 0..7 / SkyLine) when CommunityShaders.log is idle.
-        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "CommunityShaders.dll", "handle": 51}))
-        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "CommunityShaders.dll", "handle": 51, "message_type": 8}))
-        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "handle": 25, "message_type": 0}))
-        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "source": "SkyLine.log"}))
+        self.assertTrue(
+            (not (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'CommunityShaders.dll', 'handle': 51})))
+            and (not (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'CommunityShaders.dll', 'handle': 51, 'message_type': 8})))
+            and (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'BakedGoods.dll', 'handle': 25, 'message_type': 0}))
+            and (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'BakedGoods.dll', 'source': 'SkyLine.log'}))
+        )
         cs_log = put(self.ctx.ini / "SKSE/CommunityShaders.log", "[Unified Water] Building disk cache...\n")
         now_t = cs_log.stat().st_mtime
-        self.assertFalse(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "message_type": 0}, now_wall=now_t + 20.0))
-        self.assertTrue(wq._early_menu_stall_actionable(self.ctx, {"plugin": "BakedGoods.dll", "message_type": 0}, now_wall=now_t + 65.0))
+        self.assertTrue(
+            (not (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'BakedGoods.dll', 'message_type': 0}, now_wall=now_t + 20.0)))
+            and (wq._early_menu_stall_actionable(self.ctx, {'plugin': 'BakedGoods.dll', 'message_type': 0}, now_wall=now_t + 65.0))
+        )
 

@@ -102,7 +102,8 @@ class LodRunTests(unittest.TestCase):
     def test_each_tool_sees_only_fresh_outputs_and_failure_restores(self):
         case = self.case
         hooks = case.hooks_for_success()
-        seen, inner = {}, hooks.launch
+        seen = {}
+        inner = hooks.launch
         hooks.launch = lambda exe, args: (seen.__setitem__(Path(exe).stem.lower(), (case.profile / "modlist.txt").read_text().splitlines()), inner(exe, args))[1]
         original = (case.profile / "modlist.txt").read_bytes()
         result = case.run_lod(hooks)
@@ -170,8 +171,9 @@ class FixTests(unittest.TestCase):
             gr.run_gui_tool(_t35.make_hooks(_t35.FakeClock(), logs={"log.txt": "working"}, uia_driver=Boom()), tool, evidence_path=Path(folder) / "e.json")
         self.assertEqual(["My TexGen"], ag.hidden_outputs([{"key": "texgen", "output_mod": "My TexGen"}]))
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
-        self.assertTrue("IsModal" in text and "TMessageForm" in text)
-        self.assertNotIn('(@($buttons | Where-Object { $_ -match "^&?(Ignore', text.split("$modal -and")[0])
+        self.assertTrue(
+            ('IsModal' in text and 'TMessageForm' in text) and ('(@($buttons | Where-Object { $_ -match "^&?(Ignore' not in text.split('$modal -and')[0])
+        )
     def test_failed_restore_and_autogen_tolerance(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)

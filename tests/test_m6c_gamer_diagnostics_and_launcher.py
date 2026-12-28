@@ -28,9 +28,10 @@ class CrashStaleness(FakeMO2, unittest.TestCase):
         (p := self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), encoding="utf-8")
         os.utime(p, (mtime, mtime))
     def test_since_marks_stale_but_keeps_evidence(self):
-        fresh, old = lg.diagnose_crash_log(self.log), lg.diagnose_crash_log(self.log, since=2_000_000)
-        self.assertEqual((False, 1_000_000.0, True), (fresh["stale"], fresh["mtime"], old["stale"]))
-        self.assertEqual({k: v for k, v in fresh.items() if k != "stale"}, {k: v for k, v in old.items() if k != "stale"})
+        fresh = lg.diagnose_crash_log(self.log)
+        old = lg.diagnose_crash_log(self.log, since=2_000_000)
+        self.assertEqual(((False, 1000000.0, True), {k: v for k, v in fresh.items() if k != 'stale'}),
+            ((fresh['stale'], fresh['mtime'], old['stale']), {k: v for k, v in old.items() if k != 'stale'}))
         self.assertFalse(lg.diagnose_crash_log(self.log, since=500_000)["stale"])
         self.assertEqual("ABSENT", lg.diagnose_crash_log(None, since=1)["status"])
     def test_doctor_crash_is_stale_after_a_clean_run_only(self):
@@ -42,5 +43,5 @@ class CrashStaleness(FakeMO2, unittest.TestCase):
         self.assertFalse(modops_audit._latest_crash(self.ctx)["stale"])  # the crash came after the pass
         self.report("done", {"status": "DONE"}, 2_000_000)
         rep = modops_audit._latest_crash(self.ctx)
-        self.assertEqual(("DIAGNOSED", True, "skyrimse.exe"), (rep["status"], rep["stale"], rep["module"].lower()))
-        self.assertEqual(2_000_000, modops_audit._last_clean_run(self.ctx))
+        self.assertEqual((('DIAGNOSED', True, 'skyrimse.exe'), 2000000),
+            ((rep['status'], rep['stale'], rep['module'].lower()), modops_audit._last_clean_run(self.ctx)))

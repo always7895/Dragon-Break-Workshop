@@ -39,7 +39,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
     def test_c1_fg_off_winner_caps_vrr_at_refresh_minus_5_with_nvidia_reflex(self):
         up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
         off = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 0}}})  # C1 rolled FG back
-        on, amd = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True)), tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True, gpu="AMD Radeon RX 7900 XTX"))
+        on = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True))
+        amd = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True, gpu="AMD Radeon RX 7900 XTX"))
         self.assertEqual(((False, 235, 0), (True, 117, 1)), tuple((r["frame_generation"], r["framerate_limit"], up(r)["frameGenerationMode"]) for r in (off, on)))
         self.assertEqual([(True, True, True, False)] * 2 + [(False, False, False, False)], [tuple(up(r)[k] for k in ("reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "reflexUseFPSLimit")) for r in (off, on, amd)])
     def test_hybrid_laptop_renders_on_dgpu_but_keeps_display_mode(self):
@@ -50,7 +51,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         gpus = [{"description": d, "vendor_id": v, "device_id": i, "vram_bytes": gib << 30} for d, v, i, gib in ((dev.description, 0x8086, 0x9A60, 1), ("NVIDIA GeForce RTX 4070 Laptop GPU", 0x10DE, 0x2820, 8))]
         with mock.patch.object(modops_stability, "_primary_display_device", return_value=dev), mock.patch.object(modops_stability.ctypes, "windll") as dll, mock.patch.object(modops_stability, "_nvsmi_lines", return_value=[]), mock.patch("modops_hardware.probe_dxgi_adapters", side_effect=[gpus, OSError("no DXGI")]):
             dll.user32.EnumDisplaySettingsW.side_effect = settings
-            hw, fallback = modops_stability._tune_hardware(), modops_stability._tune_hardware()
+            hw = modops_stability._tune_hardware()
+            fallback = modops_stability._tune_hardware()
         self.assertEqual(("NVIDIA GeForce RTX 4070 Laptop GPU", 8192, 2560, 1600, 240, dev.description), (*(hw[k] for k in ("gpu", "vram_mib", "width", "height", "refresh_hz")), fallback["gpu"]))
         up = {e["key"]: e["new"] for f in tune(self.ctx, dry_run=True, hardware=hw)["files"] if f["path"] == str(self.cs) for e in f["settings"]}
         self.assertEqual((3, True), (up["upscaleMethod"], up["reflexLowLatencyMode"]))
@@ -243,7 +245,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
                 r = tune(self.ctx, dry_run=True, fps="auto", hardware=dict(self.hardware, refresh_hz=refresh, vrr=vrr))  # "auto" clears the fps=90 saved above
                 self.assertTrue(not r["frame_generation"] and r["framerate_limit"] == exp and any("not found" in n for n in r["notes"]))
         self.setUp()
-        prefs, ini = self.ctx.profile_dir / "SkyrimPrefs.ini", self.ctx.profile_dir / "Skyrim.ini"
+        prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
+        ini = self.ctx.profile_dir / "Skyrim.ini"
         prefs.write_bytes(b"\xef\xbb\xbf[Display]\r\n; comment\r\nbFull Screen=1 ; keep\r\nbFull Screen=1\r\nOther=42\r\n")
         ini.write_bytes(b"[Papyrus]\r\nfExtraTaskletBudgetMS=3\r\nfExtraTaskletBudgetMS=4\r\n")
         res = tune(self.ctx, hardware=self.hardware)
@@ -293,7 +296,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         tune(self.ctx, hardware=self.hardware)
         cs = json.loads(self.cs.read_text())
         self.assertEqual((1, 1, 3, False, True, 0, False, 1), (cs["Image Based Lighting"]["EnableIBL"], cs["Extended Materials"]["EnableTerrain"], cs["Screen Space Shadows"]["SampleCount"], cs["HDR Display"]["enableHDR"], cs["Disable at Boot"]["UnifiedWater"], cs["Exponential Height Fog"]["enabled"], cs["Upscaling"]["frameGenerationAllowInMenus"], cs["Upscaling"]["frameGenerationMode"]))
-        ini, game = modops_stability._tune_values(prefs.read_text()), modops_stability._tune_values((self.ctx.profile_dir / "Skyrim.ini").read_text())
+        ini = modops_stability._tune_values(prefs.read_text())
+        game = modops_stability._tune_values((self.ctx.profile_dir / "Skyrim.ini").read_text())
         for k, v in {("display", "fshadowdistance"): "10000", ("display", "bdrawlandshadows"): "1", ("display", "ireflectionresolutiondivider"): "1", ("particles", "imaxdesired"): "2000", ("decals", "umaxdecals"): "2000", ("display", "bfxaaenabled"): "0", ("display", "busetaa"): "0", ("display", "bsaoenable"): "0", ("display", "bscreenspacereflectionenabled"): "0"}.items():
             self.assertEqual([v], ini[k], k)
         for k, v in {("decals", "umaxskindecalperactor"): "100", ("general", "ugridstoload"): "5"}.items():

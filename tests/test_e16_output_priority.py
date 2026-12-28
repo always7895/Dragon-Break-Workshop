@@ -34,7 +34,8 @@ class WriteProfileOrder(FakeMO2, unittest.TestCase):
         return entries
 
     def assert_intended(self, rows):
-        pg, ordinary = rows.index("PGPatcher Output"), [r for r in rows if r.startswith("Mod ")]
+        pg = rows.index("PGPatcher Output")
+        ordinary = [r for r in rows if r.startswith("Mod ")]
         self.assertTrue(pg < rows.index("Pandora Output") and pg < rows.index("BodySlide Output"))
         last_out = max(rows.index(n) for n in OUTPUTS if n in rows and n not in ("ModOps - CHT Fill", "ModOps - CHT Lstring Repair"))
         self.assertTrue(all(rows.index(n) < rows.index(ordinary[0]) for n in ("PGPatcher Output", "Pandora Output", "BodySlide Output", "EasyNPC Output", "DynDOLOD Output - E115", "TexGen Output - E114", "xLODGen Terrain Output - E113")))

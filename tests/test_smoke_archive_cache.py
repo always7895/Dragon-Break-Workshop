@@ -38,7 +38,8 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         nexus = self.row("Cached Nexus", 42, 43, "nexus-cache.zip")
         wanted = self.archive(self.store / nexus["archive"])
         self.index([nexus])
-        direct, unknown = self.archive(self.store / "direct-extra.zip", b"direct"), self.archive(self.store / "unknown-extra.zip", b"unrelated")
+        direct = self.archive(self.store / "direct-extra.zip", b"direct")
+        unknown = self.archive(self.store / "unknown-extra.zip", b"unrelated")
         idx = modops.cache_index(self.store)
         idx[direct.name] = {"name": "Direct Extra", "kind": "direct", "size": direct.stat().st_size, "sha256": modops.sha256(direct), "md5": modops.md5(direct)}
         modops._write_cache_index(self.store, idx)
@@ -57,7 +58,8 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(len(self.click_items()) == 1 and wanted.is_file())
         for p in self.store.iterdir():
             if p.is_file(): p.unlink()
-        owner_row, owner_p = self.row("Owner Cached", 300, 400, "owner.zip"), self.archive(self.store / "owner.zip")
+        owner_row = self.row("Owner Cached", 300, 400, "owner.zip")
+        owner_p = self.archive(self.store / "owner.zip")
         d_own = modops.md5(owner_p)
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: ([{"modId": 300, "fileId": 400}] if d == d_own else []) for d in ds}):
             self.assertEqual((owner_p, []), (modops.resolve_nexus(self.ctx, [owner_row], wait_seconds=0)["Owner Cached"], self.click_items()))
@@ -74,7 +76,10 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
 
     def test_quarantine_partials_mismatches_and_direct_refetch(self):
         old = time.time() - 90000
-        stale, stale_c, fresh, foreign = self.ctx.downloads / "Mod-1-2.7z.crdownload", self.store / "Other.zip.part", self.ctx.downloads / "Active.zip.part", self.base / "BrowserDownloads" / "Unconfirmed 1.crdownload"
+        stale = self.ctx.downloads / "Mod-1-2.7z.crdownload"
+        stale_c = self.store / "Other.zip.part"
+        fresh = self.ctx.downloads / "Active.zip.part"
+        foreign = self.base / "BrowserDownloads" / "Unconfirmed 1.crdownload"
         for p in (stale, stale_c, fresh, foreign):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"partial")
@@ -83,9 +88,12 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_hash_batch", return_value={}), self.assertRaises(modops.ModopsError):
             modops.resolve_nexus(self.ctx, [self.row("Wanted", 1, 2, "Mod-1-2.7z")], wait_seconds=0)
         self.assertEqual({stale, stale_c}, set(modops.stale_partials(self.ctx)))  # a day old, and not the owner's own browser download
-        corrupt, other, owner = self.archive(self.ctx.downloads / "corrupt.zip", b"truncated"), self.archive(self.ctx.downloads / "unrelated.zip", b"other"), self.archive(self.store / "owner-file.zip", b"owner")
+        corrupt = self.archive(self.ctx.downloads / "corrupt.zip", b"truncated")
+        other = self.archive(self.ctx.downloads / "unrelated.zip", b"other")
+        owner = self.archive(self.store / "owner-file.zip", b"owner")
         os.utime(corrupt, ((t := time.time()) - 120, t - 120))  # past the 60 s active-download guard
-        kept, kept_p = self.row("Kept", 9, 10, "kept.zip"), self.archive(self.store / "kept.zip", b"good")
+        kept = self.row("Kept", 9, 10, "kept.zip")
+        kept_p = self.archive(self.store / "kept.zip", b"good")
         self.index([kept])
         kept_p.write_bytes(kept_p.read_bytes() + b"bitrot")
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: [] for d in ds}), self.assertRaises(modops.ModopsError):
@@ -94,7 +102,8 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
                          (corrupt.exists(), (self.ctx.downloads / ".dbw-quarantine" / "corrupt.zip").is_file(), other.is_file(), owner.is_file(),
                           kept_p.exists(), (self.store / ".dbw-quarantine" / "kept.zip").is_file(), "kept.zip" in modops.cache_index(self.store), len(self.click_items())))
         good = self.archive(self.base / "good.zip", b"good")
-        payload, bad = good.read_bytes(), self.archive(self.ctx.downloads / "direct.zip", b"bad")
+        payload = good.read_bytes()
+        bad = self.archive(self.ctx.downloads / "direct.zip", b"bad")
         d_row = self.entry("Direct", kind="direct", archive="direct.zip", url="https://github.com/o/r/releases/download/1/direct.zip", sha256=modops.sha256(good))
         chunks = [payload, b""]
         import modops_net

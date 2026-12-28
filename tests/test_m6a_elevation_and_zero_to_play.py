@@ -12,7 +12,6 @@ EXE = str(Path(GAME, "SkyrimSE.exe"))
 def split(params): return [a.strip('"') for a in shlex.split(params, posix=False)]
 
 class Launcher:
-    """Stands in for the UAC prompt: records argv and writes the elevated child's result file."""
     def __init__(self, code=0, data=None): self.code, self.data, self.calls = code, data, []
     def __call__(self, exe, params):
         argv = split(params)
@@ -31,9 +30,7 @@ class ElevateOsOptimize(unittest.TestCase):
         run = Launcher(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})
         code, res = el.elevate_os_optimize("apply", profile="ModOps-Main", mo2=self.tmp, catalog=self.tmp / "cat.json", include_mpo=True, launcher=run)
         (exe, argv), = run.calls
-        self.assertEqual(Path(sys.executable).resolve(), exe)
-        self.assertEqual(self.head(), argv[:7])
-        self.assertEqual(RESULT, Path(argv[7]).name)
+        self.assertEqual((Path(sys.executable).resolve(), self.head(), RESULT), (exe, argv[:7], Path(argv[7]).name))
         self.assertEqual(["--profile", "ModOps-Main", "--mo2", str(self.tmp.resolve()), "--catalog", str((self.tmp / "cat.json").resolve()), "--apply", "--include-mpo"], argv[8:])
         self.assertEqual((0, True, []), (code, res["elevated"], res["steps"]))
         self.assertFalse(Path(argv[7]).exists(), "result folder is removed after the run")
@@ -47,18 +44,21 @@ class ElevateOsOptimize(unittest.TestCase):
         self.assertEqual(["--profile", "Main", "--restore-os", str(snap.resolve())], run.calls[0][1][8:])
         with self.assertRaisesRegex(el.ElevationError, "MISSING_RESTORE_PATH"): el.elevate_os_optimize("restore", profile="Main", launcher=Launcher())
     def test_declined_missing_and_tampered_results(self):
-        self.assertEqual((22, {"status": "ELEVATION_DECLINED", "exit_code": 22}), el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(22, {"schema": "modops.os-optimize-apply.v1"})))
-        self.assertEqual((29, {"status": "ELEVATION_FAILED", "exit_code": 29}), el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(0)))
-        self.assertEqual((5, {"status": "ELEVATION_FAILED", "exit_code": 5}), el.elevate_os_optimize("audit", profile="Main", launcher=Launcher(5, {"schema": "modops.os-optimize-apply.v1"})))
-        self.assertEqual("ELEVATION_FAILED", el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(0, ["modops.os-optimize-apply.v1"]))[1]["status"])
-        self.assertEqual("ELEVATION_FAILED", el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(0, {"schema": "x" * 70000}))[1]["status"])
+        self.assertEqual(((22, {'status': 'ELEVATION_DECLINED', 'exit_code': 22}), (29, {'status': 'ELEVATION_FAILED', 'exit_code': 29}),
+            (5, {'status': 'ELEVATION_FAILED', 'exit_code': 5}), 'ELEVATION_FAILED', 'ELEVATION_FAILED'),
+            (el.elevate_os_optimize('apply', profile='Main', launcher=Launcher(22, {'schema': 'modops.os-optimize-apply.v1'})),
+            el.elevate_os_optimize('apply', profile='Main', launcher=Launcher(0)),
+            el.elevate_os_optimize('audit', profile='Main', launcher=Launcher(5, {'schema': 'modops.os-optimize-apply.v1'})),
+            el.elevate_os_optimize('apply', profile='Main', launcher=Launcher(0, ['modops.os-optimize-apply.v1']))[1]['status'],
+            el.elevate_os_optimize('apply', profile='Main', launcher=Launcher(0, {'schema': 'x' * 70000}))[1]['status']))
     def test_reparse_result_file_is_refused(self):
         real, run = el.NativeHost.is_reparse, Launcher(0, {"schema": "modops.os-optimize-apply.v1"})
         with mock.patch.object(el.NativeHost, "is_reparse", lambda self, p: Path(p).name == RESULT or real(self, p)):
             res = el.elevate_os_optimize("apply", profile="Main", launcher=run)
         self.assertEqual((29, "RESULT_UNVERIFIED", []), (res[0], res[1]["status"], run.calls))
     def test_result_folder_swapped_for_a_junction_while_elevated_is_not_read(self):
-        real, swapped = el.NativeHost.is_reparse, []
+        real = el.NativeHost.is_reparse
+        swapped = []
         class Swap(Launcher):
             def __call__(self, exe, params):
                 code = super().__call__(exe, params)
@@ -85,9 +85,10 @@ class ElevateOsOptimize(unittest.TestCase):
         self.assertEqual(1, len(run.calls))
     def test_verify_safe_result_path(self):
         (ok := self.tmp / RESULT).write_text("{}", encoding="utf-8")
-        self.assertTrue(el.verify_safe_result_path(ok))
-        self.assertTrue(el.verify_safe_result_path(self.tmp / "missing.json"))
-        self.assertFalse(el.verify_safe_result_path("\\\\server\\share\\r.json"))
+        self.assertTrue(
+            (el.verify_safe_result_path(ok) and el.verify_safe_result_path(self.tmp / 'missing.json'))
+            and (not (el.verify_safe_result_path('\\\\server\\share\\r.json')))
+        )
         real = el.NativeHost.is_reparse
         for name in (self.tmp.name, RESULT):
             with self.subTest(reparse=name), mock.patch.object(el.NativeHost, "is_reparse", lambda self, p, n=name: Path(p).name == n or real(self, p)):
@@ -115,9 +116,7 @@ class ElevateOsOptimize(unittest.TestCase):
 
 class CanElevate(unittest.TestCase):
     def test_false_under_unittest(self):
-        self.assertTrue(el.under_test_runner())
-        self.assertFalse(el.can_elevate())
-        self.assertFalse(el.console_interactive())
+        self.assertTrue((el.under_test_runner()) and (not (el.can_elevate() or el.console_interactive())))
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_ci_actions_and_unattended_refuse(self):
         env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "DBW_UNATTENDED")}
@@ -138,13 +137,13 @@ class NeedsElevation(unittest.TestCase):
     def setUp(self): self.tmp = self.enterContext(tempfile.TemporaryDirectory())
     def test_os_needs_elevation(self):
         row = lambda **c: {"checks": {k: {"status": v} for k, v in c.items()}}
-        self.assertFalse(hw.os_needs_elevation(row(game_mode="CHANGE", game_dvr="CHANGE", power_plan="CHANGE", hags="CHANGE")))
-        self.assertTrue(hw.os_needs_elevation(row(ntfs_last_access="CHANGE")))
-        self.assertTrue(hw.os_needs_elevation(row(ntfs_8dot3="CHANGE")))
-        self.assertTrue(hw.os_needs_elevation({"checks": {"ntfs_8dot3": {"status": "UNKNOWN", "detail": "NEEDS_ELEVATION: access denied"}}}))
-        self.assertFalse(hw.os_needs_elevation(row(mpo="CHANGE")))
-        self.assertTrue(hw.os_needs_elevation(row(mpo="CHANGE"), include_mpo=True))
-        self.assertFalse(hw.os_needs_elevation({}))
+        self.assertTrue(
+            (not (hw.os_needs_elevation(row(game_mode='CHANGE', game_dvr='CHANGE', power_plan='CHANGE', hags='CHANGE'))))
+            and (hw.os_needs_elevation(row(ntfs_last_access='CHANGE'))) and (hw.os_needs_elevation(row(ntfs_8dot3='CHANGE')))
+            and (hw.os_needs_elevation({'checks': {'ntfs_8dot3': {'status': 'UNKNOWN', 'detail': 'NEEDS_ELEVATION: access denied'}}}))
+            and (not (hw.os_needs_elevation(row(mpo='CHANGE')))) and (hw.os_needs_elevation(row(mpo='CHANGE'), include_mpo=True))
+            and (not (hw.os_needs_elevation({})))
+        )
     def test_restore_needs_elevation_per_step(self):
         self.assertFalse(hw.restore_needs_elevation(backup(self.tmp, [GAME_MODE])))
         self.assertFalse(hw.restore_needs_elevation(backup(self.tmp, [{"name": "power_plan", "kind": "cmd", "previous": hw.HIGH_PLAN, "made": True}])))
@@ -173,8 +172,8 @@ class NeedsElevation(unittest.TestCase):
             self.assertEqual([], uac.calls)
             args.restore_os = backup(self.tmp, [{"name": "ntfs_8dot3", "kind": "cmd", "previous": 0, "drive": "E:"}])
             res = modops._run_optimize(args, ctx)
-        self.assertEqual((1, True, "RESTORED"), (len(uac.calls), res["elevated"], res["steps"][0]["status"]))
-        self.assertEqual(["--restore-os", str(args.restore_os.resolve())], uac.calls[0][1][-2:])
+        self.assertEqual(((1, True, 'RESTORED'), ['--restore-os', str(args.restore_os.resolve())]),
+            ((len(uac.calls), res['elevated'], res['steps'][0]['status']), uac.calls[0][1][-2:]))
         self.assertIn(["--game-root", str(Path(self.tmp).resolve())], [uac.calls[0][1][i:i + 2] for i in range(len(uac.calls[0][1]))])
 
 def runner(_cmd): return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unavailable")
@@ -200,9 +199,9 @@ class AutoHdrAudit(unittest.TestCase):
         self.values.update({hw.AUTOHDR_GLOBAL: "AutoHDREnable=1;", EXE: "AutoHDREnable=0;"})
         self.assertEqual(("OPTIMAL", "CS_HDR"), (lambda r: (r["status"], r["policy"]))(self.audit(game=GAME)["auto_hdr"]))
         del self.values[EXE]
-        self.assertEqual("CHANGE", self.audit(game=GAME)["auto_hdr"]["status"])
-        self.assertEqual(("OPTIMAL", "SDR_DESKTOP"), (lambda r: (r["status"], r["policy"]))(self.audit(False, game=GAME)["auto_hdr"]))
-        self.assertEqual(("OPTIMAL", "AUTOHDR"), (lambda r: (r["status"], r["policy"]))(self.audit(game=GAME, cs_hdr=False)["auto_hdr"]))
+        self.assertEqual(('CHANGE', ('OPTIMAL', 'SDR_DESKTOP'), ('OPTIMAL', 'AUTOHDR')),
+            (self.audit(game=GAME)['auto_hdr']['status'], (lambda r: (r['status'], r['policy']))(self.audit(False, game=GAME)['auto_hdr']),
+            (lambda r: (r['status'], r['policy']))(self.audit(game=GAME, cs_hdr=False)['auto_hdr'])))
         self.assertEqual("CHANGE", self.audit(None, game=GAME)["auto_hdr"]["status"], "no hardware report assumes the HDR target")
     def test_unreadable_is_unknown_and_game_exe_wins(self):
         self.assertEqual(("UNKNOWN", "AUTOHDR_UNVERIFIED", None), (lambda r: (r["status"], r["policy"], r["current"]))(self.audit(game=GAME)["auto_hdr"]))
@@ -213,8 +212,7 @@ class AutoHdrAudit(unittest.TestCase):
         self.assertEqual("CHANGE", self.audit(game=GAME, game_exe="D:\\Other\\SkyrimSE.exe")["auto_hdr"]["status"])
     def test_no_game_keeps_the_old_audit_shape(self):
         checks = self.audit()
-        self.assertNotIn("auto_hdr", checks)
-        self.assertFalse(any(k == hw.AUTOHDR_KEY for _h, k, _n in self.reads))
+        self.assertTrue(('auto_hdr' not in checks) and (not (any((k == hw.AUTOHDR_KEY for _h, k, _n in self.reads)))))
         res = hw.apply_os_optimization(SimpleNamespace(profile_dir=self.tmp, game=GAME), runner=runner, reg_reader=self.reg, cache_dirs=[])
         self.assertIn("auto_hdr", res["audit"]["checks"])
         self.assertNotIn("auto_hdr", [s["name"] for s in res["steps"]], "Auto HDR is surfaced, never written")
@@ -222,8 +220,10 @@ class AutoHdrAudit(unittest.TestCase):
 class BootstrapCli(unittest.TestCase):
     def test_result_unverified_returns_nonzero_exit_code(self):
         import modops
-        self.assertTrue(modops._skip_hostlock(["modops.py", "optimize", "--os-only", "--no-elevate", "--result-file", "r.json"]))
-        self.assertFalse(modops._skip_hostlock(["modops.py", "optimize", "--apply"]))
+        self.assertTrue(
+            (modops._skip_hostlock(['modops.py', 'optimize', '--os-only', '--no-elevate', '--result-file', 'r.json']))
+            and (not (modops._skip_hostlock(['modops.py', 'optimize', '--apply'])))
+        )
         with tempfile.TemporaryDirectory(prefix="dbw-resunv-") as td:
             p = Path(td)
             (p / "profiles" / "Main").mkdir(parents=True)
@@ -232,10 +232,8 @@ class BootstrapCli(unittest.TestCase):
                 self.assertEqual(1, modops.main(["optimize", "--profile", "Main", "--mo2", str(p), "--elevate", "--os-only", "--json"]))
     def test_dangling_profile_flag_stops_before_provisioning(self):
         with mock.patch.object(bs, "Bootstrap", side_effect=AssertionError("provisioned")), mock.patch("sys.stderr"):
-            self.assertEqual(2, bs.main(["go", "--profile"]))
-            self.assertEqual(2, bs.main(["go", "--profile", "--size", "1000"]))
-            self.assertEqual(2, bs.main(["update"]))
-            self.assertEqual(2, bs.main([]))
+            self.assertEqual(((2, 2, 2), 2),
+                ((bs.main(['go', '--profile']), bs.main(['go', '--profile', '--size', '1000']), bs.main(['update'])), bs.main([])))
         with mock.patch.object(bs, "Bootstrap") as boot, mock.patch.dict(sys.modules, {"modops": SimpleNamespace(main=lambda a: 0)}):
             self.assertEqual(0, bs.main(["go", "--profile", "Main", "--size", "1000"]))
             boot.return_value.go_sizes.return_value = ["smoke", "1500"]

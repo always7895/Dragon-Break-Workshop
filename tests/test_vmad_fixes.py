@@ -54,7 +54,8 @@ class Rules(unittest.TestCase):
         for bad in (self.fix(type="INFO"), self.fix(type="QUESTS"), self.fix(object_id="zz"), self.fix(properties=[]), self.fix(id=""), {"schema": "other", "fixes": []}, self.fix(properties=[{"name": "P", "type": "String", "target": {}}])):
             with self.assertRaises(ValueError): cp.load_vmad_fixes(self.write(bad))
         self.assertGreaterEqual(cp.VERSION, 3)
-        first, old = cp.rules_digest(), cp.VMAD_FIXES_FILE
+        first = cp.rules_digest()
+        old = cp.VMAD_FIXES_FILE
         try:
             cp.VMAD_FIXES_FILE = self.write(self.fix())
             self.assertNotEqual(first, cp.rules_digest())

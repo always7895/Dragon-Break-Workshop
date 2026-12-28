@@ -19,9 +19,11 @@ def verify_pin():
 def _no_links(path):
     if path.is_symlink() or getattr(path, "is_junction", lambda: False)(): raise FirstRunError(f"first-run destination is a link: {path}")
 def install(ctx):
-    policy, mods = verify_pin(), Path(ctx.mo2) / "mods"
+    policy = verify_pin()
+    mods = Path(ctx.mo2) / "mods"
     folder = mods / MOD_NAME
-    target, receipt = folder / REL, folder / RECEIPT
+    target = folder / REL
+    receipt = folder / RECEIPT
     for comp in (mods, folder, folder / "SKSE", folder / "SKSE" / "Plugins", target, receipt): _no_links(comp)
     if folder.exists() and not folder.is_dir(): raise FirstRunError("first-run managed folder is not a directory")
     if folder.is_dir():

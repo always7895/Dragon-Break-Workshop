@@ -2,8 +2,10 @@
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap, unittest, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from fixture import CHILD_LIMIT, ROOT as REPO
-RELEASE, CI = REPO / ".github" / "workflows" / "release.yml", REPO / ".github" / "workflows" / "ci.yml"
-BUILD, PROGRAM = REPO / "tools" / "launcher" / "build.ps1", REPO / "tools" / "launcher" / "Program.cs"
+RELEASE = REPO / ".github" / "workflows" / "release.yml"
+CI = REPO / ".github" / "workflows" / "ci.yml"
+BUILD = REPO / "tools" / "launcher" / "build.ps1"
+PROGRAM = REPO / "tools" / "launcher" / "Program.cs"
 class ReleasePipelineContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -25,7 +27,8 @@ class ReleasePipelineContract(unittest.TestCase):
     def included_by_policy(path, allow, denies):
         return bool(re.search(allow, path)) and not any(re.search(pat, path, re.I) and path not in exc for pat, exc in denies)
     def test_package_and_verify_policies_first_run_dll_and_gates(self):
-        package, verify = self.source_policy("Package allowlisted source files", "relative"), self.source_policy("Verify archive contents and embedded tag SHA", "name")
+        package = self.source_policy("Package allowlisted source files", "relative")
+        verify = self.source_policy("Verify archive contents and embedded tag SHA", "name")
         self.assertEqual(package[1], verify[1])
         allowed = ("go.cmd", "uninstall.cmd", "README.md", "LICENSE-THIRD-PARTY.md", "docs/CHANGELOG.md", "tools/setup.ps1", "LICENSE", "LICENSE.txt", "LICENSE-MIT", "tools/modops.py", "tools/launcher/Program.cs", "tools/launcher/build.ps1", "tools/qa_coc/ModOpsQACoc.cpp", "tools/qa_coc/PCH.h", "tools/qa_coc/CMakeLists.txt", "tools/qa_coc/vcpkg.json", "tools/qa_coc/build.ps1", "tools/qa_coc/README.md", "tools/qa_coc/LICENSE", "tools/qa_coc/dist/ModOpsQACoc.dll", "tools/first_run/dist/ModOpsFirstRun.dll", "config/modlist-catalog.json", "config/local-settings.example.json", "docs/MODELS.md")
         forbidden = (".pi/HANDOFF.md", "tests/test_release_pipeline.py", "DragonBreak.exe", "config/local-settings.json", "config/local-settings.json.bak", "tools/local-settings.json", "tools/launcher/bin/DragonBreak.exe", "tools/qa_coc/build/CMakeCache.txt", "tools/qa_coc/out/generated.cpp", "tools/qa_coc/dist/other.dll", "tools/qa_coc/dist/ModOpsQACoc.pdb", "tools/first_run/dist/other.dll", "tools/first_run/dist/ModOpsFirstRun.pdb", "tools/first_run/dist/README.md", "tools/first_run/dist/modopsfirstrun.dll", "tools/qa_coc/dist/README.md", "tools/unexpected.dll", "tools/build.pdb", "tools/__pycache__/modops.pyc", "tools/tests/fixture.py", "tools/.pi/task.md", "tools/artifacts/results.json", "config/saves/owner.ess", "docs/saves/owner.skse", "tools/save.ess", "tools/save.skse", "tools/logs/run.json", "tools/crash.log", "tools/save-backups.zip", "tools/backups/manifest.json", "docs/modops-worldqa/run/modops-world.json", "tools/crash.dmp", "tools/archives/mod.7z", "config/downloads/mod.rar", "docs/Data/Dialogue.txt", "docs/Skyrim_English.txt", "docs/Bethesda.txt", "config/Skyrim_English.strings", "tools/Translations/Skyrim.dlstrings", "docs/book.ilstrings", "tools/mods/Generated CHT/ModOps - CHT Fill.esp", "config/generated.esl", "tools/patch.esm", "tools/game.bsa", "tools/game.ba2", "docs/script.pex", "docs/script.psc")
@@ -52,7 +55,8 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertIsNotNone(manifest, "Missing archive required-content gate")
         required = re.findall(r"'([^']+)'", manifest.group(1))
         self.assertTrue(len(required) == len(set(required)) and native in required and "tools/qa_coc/dist/ModOpsQACoc.dll" in required)
-        pinned, binary = json.loads((REPO / "config/first-run-policy.json").read_text(encoding="utf-8"))["dll_sha256"], (REPO / native).read_bytes()
+        pinned = json.loads((REPO / "config/first-run-policy.json").read_text(encoding="utf-8"))["dll_sha256"]
+        binary = (REPO / native).read_bytes()
         self.assertEqual(hashlib.sha256(binary).hexdigest(), pinned)
         with tempfile.TemporaryDirectory(prefix="dragonbreak-first-run-zip-") as folder:
             archive = pathlib.Path(folder) / "offline-release-acceptance.zip"
@@ -67,7 +71,8 @@ class ReleasePipelineContract(unittest.TestCase):
             with zipfile.ZipFile(archive, "r") as packed:
                 names = packed.namelist()
                 self.assertEqual((len(names), [], packed.read(native), hashlib.sha256(packed.read(native)).hexdigest(), False), (len(set(names)), [p for p in required if p not in names], binary, pinned, any(p.endswith((".pdb", ".lib")) for p in names)))
-        pkg, pub = self.steps["Package allowlisted source files"], self.steps["Publish GitHub Release"]
+        pkg = self.steps["Package allowlisted source files"]
+        pub = self.steps["Publish GitHub Release"]
         self.assertTrue('("DragonBreak-Workshop-" + $tag + ".zip")' in pkg and "$shaPath = $zipPath + '.sha256'" in pkg)
         create = re.findall(r"(?m)^& gh release create (.+)$", pub)
         self.assertEqual(1, len(create))
@@ -118,14 +123,17 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertRegex(param.group(1), r"\[string\]\$CommitSha")
         self.assertTrue(all(tok in self.build for tok in ("DRAGONBREAK_COMMIT_SHA", "git -C $repo rev-parse HEAD", "BuildCommit.g.cs", "AssemblyInformationalVersion", "$inputs + @($buildCommit)")))
         program = PROGRAM.read_text(encoding="utf-8")
-        self.assertIn('if (only == "--version") { Console.WriteLine(BuildInfo.CommitSha); return 0; }', program)
-        self.assertLess(program.index('only == "--version"'), program.index('has("--service")'))
-        self.assertTrue('if not exist "%~dp0.git"' in (REPO / "go.cmd").read_text())
+        self.assertTrue(
+            ('if (only == "--version") { Console.WriteLine(BuildInfo.CommitSha); return 0; }' in program)
+            and (program.index('only == "--version"') < program.index('has("--service")'))
+            and ('if not exist "%~dp0.git"' in (REPO / 'go.cmd').read_text())
+        )
     @unittest.skipUnless(shutil.which("powershell.exe"), "PowerShell 5.1 unavailable")
     def test_workflow_run_blocks_and_build_ps1_parse(self):
         items = [{"name": name, "script": script} for name, script in self.steps.items()] + [{"name": "build.ps1", "path": str(BUILD)}]
         with tempfile.TemporaryDirectory(prefix="ps-parse-") as td:
-            spec, ps1 = pathlib.Path(td) / "items.json", pathlib.Path(td) / "check.ps1"
+            spec = pathlib.Path(td) / "items.json"
+            ps1 = pathlib.Path(td) / "check.ps1"
             spec.write_text(json.dumps(items), encoding="utf-8")
             ps1.write_text("\n".join([
                 "$items = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8 | ConvertFrom-Json",
@@ -149,8 +157,10 @@ class ReleasePipelineContract(unittest.TestCase):
         limited.pop("DRAGONBREAK_COMMIT_SHA", None)
         limited["PATH"] = f"{pathlib.Path(sys.executable).parent};C:/Windows/system32;C:/Windows;C:/Windows/System32/WindowsPowerShell/v1.0"
         with tempfile.TemporaryDirectory(prefix="dragonbreak-no-git-") as folder:
-            base, explicit = pathlib.Path(folder), "a" * 40
-            exe, exe_explicit = base / "b0" / "DragonBreak.exe", base / "b3" / "DragonBreak.exe"
+            base = pathlib.Path(folder)
+            explicit = "a" * 40
+            exe = base / "b0" / "DragonBreak.exe"
+            exe_explicit = base / "b3" / "DragonBreak.exe"
             jobs = [
                 (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(exe), "-NoManifest"], limited, 120),
                 (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(base / "b1" / "bad1.exe"), "-NoManifest", "-CommitSha", "unknown"], limited, 30),

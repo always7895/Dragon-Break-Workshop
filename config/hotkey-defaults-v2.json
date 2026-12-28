@@ -147,6 +147,54 @@
    "file": "SKSE/Plugins/DialogueMoreNPCInfo.ini",
    "section": "General",
    "key": "iToggleButton"
+  },
+  {
+   "feature": "Detailed MiniMap: toggle (moved off N)",
+   "label": "\\",
+   "dik": 43,
+   "file": "SKSE/Plugins/DetailedMiniMap.ini",
+   "section": "Map",
+   "key": "ToggleKey"
+  },
+  {
+   "feature": "Detailed MiniMap: local map (moved off L)",
+   "label": "[",
+   "dik": 26,
+   "file": "SKSE/Plugins/DetailedMiniMap.ini",
+   "section": "Map",
+   "key": "LocalMapKey"
+  },
+  {
+   "feature": "Detailed MiniMap: beam (moved off B)",
+   "label": "]",
+   "dik": 27,
+   "file": "SKSE/Plugins/DetailedMiniMap.ini",
+   "section": "Map",
+   "key": "BeamKey"
+  },
+  {
+   "feature": "Dragon Aspect Flight: activate (moved off B)",
+   "label": "Y",
+   "dik": 21,
+   "file": "SKSE/Plugins/DragonAspectFlight.ini",
+   "section": "Hotkeys",
+   "key": "ActivationCode"
+  },
+  {
+   "feature": "Unsearched Corpse Indicator: toggle (moved off L)",
+   "label": ",",
+   "dik": 51,
+   "file": "SKSE/Plugins/UnsearchedCorpsesIndicator.ini",
+   "section": "",
+   "key": "iToggleKey"
+  },
+  {
+   "feature": "Fight With Me: battle plan (moved off Numpad 7)",
+   "label": "Numpad 2",
+   "dik": 80,
+   "file": "SKSE/Plugins/FightWithMe.ini",
+   "section": "BattlePlan",
+   "key": "iKey"
   }
  ],
  "assignments_mouse": [
@@ -373,6 +421,11 @@
    "context": "gameplay"
   },
   {
+   "dik": 76,
+   "use": "Fight With Me overhead view (Numpad 5)",
+   "context": "gameplay"
+  },
+  {
    "dik": 78,
    "use": "CBBE 3BA PKEY (Numpad +, script default)",
    "context": "gameplay"
@@ -487,8 +540,21 @@
   "communityshaders/settingsuser.json|.skipcompilationkey": "",
   "communityshaders/settingsuser.json|.togglekey": "",
   "compareequipmentng.ini|controls.compare key": "",
+  "detailedminimap.ini|map.beamkey": "Detailed MiniMap beam",
+  "detailedminimap.ini|map.localmapkey": "Detailed MiniMap local map",
+  "detailedminimap.ini|map.togglekey": "Detailed MiniMap toggle",
+  "detailedminimap_user.ini|map.beamkey": "Detailed MiniMap beam",
+  "detailedminimap_user.ini|map.localmapkey": "Detailed MiniMap local map",
+  "detailedminimap_user.ini|map.togglekey": "Detailed MiniMap toggle",
   "dialoguemorenpcinfo.ini|general.itogglebutton": "",
+  "dragonaspectflight.ini|hotkeys.activationcode": "Dragon Aspect Flight",
+  "dragonaspectflight.ini|hotkeys.ascendcode": "",
+  "dragonaspectflight.ini|hotkeys.descendcode": "",
   "extendedhotkeysystem.ini|general.iassignmentkey": "",
+  "fightwithme.ini|battleplan.igamepadkey": "",
+  "fightwithme.ini|battleplan.ikey": "Fight With Me battle plan",
+  "fightwithme.ini|battleplan.ioverheadgamepadkey": "",
+  "fightwithme.ini|battleplan.ioverheadkey": "Fight With Me overhead view",
   "followerequipcontrol.ini|keyboardcontrols.modkeydik": "",
   "followerequipcontrol.ini|weaponenchantmentrecharge.rechargekeydik": "",
   "followersfollow.ini|hotkey.ihotkey": "Followers Follow",
@@ -557,6 +623,8 @@
   "po3_readortakebooks.ini|settings.ialternateactionhotkey": "",
   "quicklootie.json|.quickloot.button.white": "",
   "sksemenuframework.ini|general.togglekey": "SKSE Menu Framework",
+  "smoothcam.json|.shoulderswapkey": "",
+  "smoothcam.json|.toggleuserdefinedoffsetgroupkey": "",
   "smoothcampreset3.json|.shoulderswapkey": "",
   "smoothcampreset3.json|.toggleuserdefinedoffsetgroupkey": "",
   "ssedisplaytweaks.ini|osd.togglekey": "SSE Display Tweaks (Shift)",
@@ -568,6 +636,8 @@
   "theosrenderpipeline.user.ini|hotkeys.toggleoverlay": "",
   "tk dodge re.ini|main.dodgehotkey": "",
   "tk-dodge_custom.toml|settings.udodgekey": "TK Dodge RE",
+  "unsearchedcorpsesindicator.ini|.itogglekey": "Unsearched Corpse Indicator",
+  "unsearchedcorpsesindicator.ini|.itogglemodifier": "",
   "wheeler/ammowheel.defaults.ini|input.togglekeymkb": "Wheeler ammo wheel",
   "wheeler/ammowheel.ini|input.togglekeymkb": "Wheeler ammo wheel",
   "wheeler/controls.defaults.ini|inputbindings.mkb.addemptyentry": "",

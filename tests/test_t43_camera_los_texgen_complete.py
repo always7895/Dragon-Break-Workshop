@@ -37,7 +37,8 @@ class CameraYawAndGuardTests(unittest.TestCase):
     def test_spot_yaw_native_raycast_and_los_outcomes(self):
         self.assertAlmostEqual(math.pi / 2, wq.QA_SPOT["yaw"], places=5)
         self.assertEqual(set(wq.CAMERA_JUDGED_GROUPS), set(wq.CAMERA_RECHECK_GROUPS))
-        src, pins = CPP.read_text(encoding="utf-8"), json.dumps(json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8")))
+        src = CPP.read_text(encoding="utf-8")
+        pins = json.dumps(json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8")))
         self.assertTrue("kSpotYaw = 1.5707964f;" in src and "4.712389f" not in src and hashlib.sha256(CPP.read_bytes()).hexdigest() in pins
                         and hashlib.sha256((ROOT / "tools/qa_coc/dist/ModOpsQACoc.dll").read_bytes()).hexdigest() in pins
                         and all(n in src for n in ('command == "camera_los"', 'command == "yaw_step"', "RE::bhkPickData", "->PickObject(pick)", "RE::bhkWorld::GetWorldScale()",

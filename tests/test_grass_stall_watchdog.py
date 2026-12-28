@@ -5,7 +5,8 @@ from unittest import mock
 import fixture  # noqa: F401,E402
 import modops_stability as st  # noqa: E402
 class StallProc:
-    pid, returncode = 1, 0
+    pid = 1
+    returncode = 0
     def __init__(self, out, stall, n):
         self.out, self.stall, self.n = out, stall, n
     def poll(self): return None

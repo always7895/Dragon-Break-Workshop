@@ -37,7 +37,8 @@ class SpotPredicateAndWiringTests(unittest.TestCase):
         self.assertEqual((blk["source_sha256"], blk["dll_sha256"]),
                          (hashlib.sha256((ROOT / blk["source"]).read_bytes()).hexdigest(), hashlib.sha256((ROOT / blk["dll"]).read_bytes()).hexdigest()))
         w_src = (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
-        body, tail_idx = w_src[w_src.index("def read_pre_save_state"):w_src.index("checks = (evidence.get(")], w_src.index("# Full native restore after the save-check")
+        body = w_src[w_src.index("def read_pre_save_state"):w_src.index("checks = (evidence.get(")]
+        tail_idx = w_src.index("# Full native restore after the save-check")
         self.assertTrue("pre_save_state=read_pre_save_state, pre_save_restored=False" in w_src
                         and '"combat_quiet", guard=_native_poll_guard' in body and body.index("combat_quiet") < body.index("after = read_save_check_state()")
                         and w_src.index('state["phase"] = "walk"') < tail_idx and w_src.index('state["phase"] = "mcm_ui"') < tail_idx)
@@ -70,7 +71,8 @@ class SpotActionTests(unittest.TestCase):
         off_flags = dict(jump_input_enabled=False, ready_weapon_input_enabled=False, sprint_input_enabled=False)
         on_flags = dict(jump_input_enabled=True, ready_weapon_input_enabled=True, sprint_input_enabled=True)
         class OutageSpotBridge(SpotBridge, aq.PollingBridge):
-            outage_until, spot_count = None, 0
+            outage_until = None
+            spot_count = 0
             def request(self, cmd, **kw):
                 if cmd == "spot":
                     self.spot_count += 1
@@ -97,7 +99,8 @@ class SpotActionTests(unittest.TestCase):
         rs, _, bs = self.run_with_spot(bridge_factory=StuckSpotBridge)
         self.assertEqual(("UNVERIFIED", "QA_SPOT_UNVERIFIED", "at_qa_spot", 1), (rs["status"], rs["reason"], rs["groups"][0]["failing_criterion"], bs.calls.count("spot")))
         class LateOutageBridge(SpotBridge, aq.PollingBridge):
-            outage_polls, triggered = 0, False
+            outage_polls = 0
+            triggered = False
             def request(self, cmd, **kw):
                 reply = super().request(cmd, **kw)
                 if cmd == "state" and not self.triggered and self.last_input == "F":

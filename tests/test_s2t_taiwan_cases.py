@@ -74,7 +74,8 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
         self.assertEqual([], failures, "\n".join(failures))
 
     def test_rebuild_keeps_s2t_mapping_for_original_refill_source(self):
-        full, desc = "头发", "Untranslated description"
+        full = "头发"
+        desc = "Untranslated description"
         self._mod("Audit Source", {"Audit Source.esp": _plugin_fixture([{"FULL": full, "DESC": desc}])})
         self._profile(["Audit Source"], ["Audit Source.esp"])
         first = translate.build_cht_fill(self.ctx, {}, self.base / "first" / translate.FILL_NAME, scan=translate.scan_profile(self.ctx))

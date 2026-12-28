@@ -21,16 +21,17 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         self.assertEqual(before, self.modlist.read_bytes())
     def test_fresh_localize_rerun_disable_and_prune(self):
         modops.localize(self.ctx, [])
-        self.assertEqual(self.config, (self.output / 'Interface/fontconfig.txt').read_bytes())
-        self.assertEqual(self.font, (self.output / 'Interface/fonts_cn.swf').read_bytes())
-        self.assertTrue(owned_fonts(self.output))
-        self.assertIn('+' + FONT_MOD, self.modlist.read_text(encoding='utf-8'))
+        self.assertEqual((self.config, self.font),
+            ((self.output / 'Interface/fontconfig.txt').read_bytes(), (self.output / 'Interface/fonts_cn.swf').read_bytes()))
+        self.assertTrue((owned_fonts(self.output)) and ('+' + FONT_MOD in self.modlist.read_text(encoding='utf-8')))
         self.assertEqual(modops.sha256(self.archive), modops.load_json(self.output / RECEIPT)['source_sha256'])
         snapshots = list(self.ctx.backup.glob('snapshot-*/manifest.json'))
         self.assertEqual(1, len(snapshots))
         records = modops.load_json(snapshots[0])['records']
-        self.assertTrue(any(r['root'] == 'mods' and r['rel'] == FONT_MOD and not r['exists'] for r in records))
-        self.assertTrue(any(r['root'] == 'profile' for r in records))
+        self.assertTrue(
+            (any((r['root'] == 'mods' and r['rel'] == FONT_MOD and (not r['exists']) for r in records)))
+            and (any((r['root'] == 'profile' for r in records)))
+        )
         before = {p.name: p.read_bytes() for p in self.output.rglob('*') if p.is_file()}
         with mock.patch.object(modops, 'snapshot') as snap:
             modops.localize(self.ctx, [])
@@ -39,14 +40,12 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.output.rglob('*') if p.is_file()})
         self.assertIn('+' + FONT_MOD, self.modlist.read_text(encoding='utf-8'))
         report = modops.prune(self.ctx, [], archives=False)
-        self.assertNotIn(FONT_MOD, report['mods'])
-        self.assertTrue(owned_fonts(self.output))
+        self.assertTrue((FONT_MOD not in report['mods']) and (owned_fonts(self.output)))
         self.modlist.write_text('-' + FONT_MOD + '\n', encoding='utf-8')
         modops.localize(self.ctx, [])
         modops.write_profile(self.ctx, [])
         text = self.modlist.read_text(encoding='utf-8')
-        self.assertIn('-' + FONT_MOD, text)
-        self.assertNotIn('+' + FONT_MOD, text)
+        self.assertTrue(('-' + FONT_MOD in text) and ('+' + FONT_MOD not in text))
     def test_owner_configs_preserved_and_fallback_order(self):
         self.archive.unlink()
         for owner in ('owner', '(overwrite)', '(data)'):
@@ -85,8 +84,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
             if unlink:
                 self.archive.unlink()
             self.assertRaisesRegex(modops.ModopsError, 'unowned/modified', lambda: modops.localize(self.ctx, []))
-            self.assertEqual(b'owner edit', path.read_bytes())
-            self.assertEqual(before, self.modlist.read_bytes())
+            self.assertEqual((b'owner edit', before), (path.read_bytes(), self.modlist.read_bytes()))
         for resource, data in (('interface/fontconfig_cn.txt', self.config), ('interface/fonts_cn.swf', self.font)):
             with self.subTest(remaining_resource=resource):
                 self.setUp()
@@ -113,6 +111,5 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         before = self.modlist.read_bytes()
         with mock.patch.object(modops, 'snapshot', side_effect=collision), self.assertRaises(modops.ModopsError):
             modops.localize(self.ctx, [])
-        self.assertEqual(b'owner file', (self.output / 'owner.txt').read_bytes())
-        self.assertEqual(before, self.modlist.read_bytes())
+        self.assertEqual((b'owner file', before), ((self.output / 'owner.txt').read_bytes(), self.modlist.read_bytes()))
         self.assertFalse((self.output / RECEIPT).exists())

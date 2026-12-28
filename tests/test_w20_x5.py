@@ -22,7 +22,8 @@ class Repick(unittest.TestCase):
         old = [F(1, "Skeleton", "OLD_VERSION"), F(2, "Skeleton", date=5), F(3, "Skeleton Extra", date=9)]
         self.assertEqual([("OUTDATED", 2)], self.codes(old))
     def test_in_doubt_there_is_no_proposal(self):
-        old, new = lambda name: F(1, name, "OLD_VERSION"), lambda *names: [F(i, n, date=i) for i, n in enumerate(names, 2)]
+        old = lambda name: F(1, name, "OLD_VERSION")
+        new = lambda *names: [F(i, n, date=i) for i, n in enumerate(names, 2)]
         for name, files, want in (("Cool Fix for 1.7.99", new("Cool Fix for 1.7.104", "Cool Fix for 1.5.97"), [("OUTDATED", 2)]), ("Cool Fix", new("Cool Fix for 1.5.97"), []), ("Cool Fix", new("Cool Fix VR only"), []), ("Rocks Part 1", new("Rocks Part 2"), []),
                                   ("Rocks Part 1", new("Rocks Part 1", "Rocks Part 2"), [("OUTDATED", 2)]), ("Rocks 4K", new("Rocks 1K", "Rocks 2K"), []), ("Rocks 2K", new("Rocks 1K", "Rocks 2K"), [("OUTDATED", 3)]), ("Rocks SE", new("Rocks AE"), []), ("Rocks", new("Rocks", "Rocks"), [])):
             with self.subTest(name=name, files=[f["name"] for f in files]): self.assertEqual(want, self.codes([old(name), *files]))
@@ -52,11 +53,13 @@ class Repick(unittest.TestCase):
     def test_any_proposal_is_the_same_mod_and_never_above_the_pc(self):
         rng = random.Random(20)
         for i in range(400):
-            words, res = rng.sample(["Rock", "Rug", "Wall", "Deutsch", "Patch"], 2), lambda: rng.choice(("", " 1K", " 2K", " 4K", " 8K"))
+            words = rng.sample(["Rock", "Rug", "Wall", "Deutsch", "Patch"], 2)
+            res = lambda: rng.choice(("", " 1K", " 2K", " 4K", " 8K"))
             files = [F(n + 1, rng.choice(words) + res(), rng.choice(("MAIN", "MAIN", "OLD_VERSION", "OPTIONAL")), n) for n in range(5)]
             plugins = {n + 1: rng.choice(([], [], ["A.esp"])) for n in range(5)}
             for code, fid in self.codes(files, plugins=plugins):
-                new, cur = files[fid - 1]["name"], files[0]["name"]
+                new = files[fid - 1]["name"]
+                cur = files[0]["name"]
                 with self.subTest(i=i, files=[f["name"] for f in files]):
                     self.assertTrue("Deutsch" in cur or "Deutsch" not in new)
                     if code in ("LOWRES", "OUTDATED"): self.assertEqual((cur.split()[0], True, True), (new.split()[0], plugins[1] == plugins[fid] or code == "OUTDATED" and not plugins[1], "8K" not in new or "8K" in cur))
@@ -115,7 +118,8 @@ class Patches(unittest.TestCase):
         files = [F(1, "Target - Other Patch A", "OPTIONAL"), F(2, "Target - Other Patch B", "OPTIONAL")]
         pick = lambda local: cpp.choose_patch_file(9, ["Other.esp"], files, lambda _m, _f: ["Other.esp"], local=local)[0]["fileId"]
         self.assertEqual((1, 2), (pick(()), pick({2})))
-        group, own = [(f, {"P.esp": {}}) for f in ({"fileId": 1, "name": "x", "plugins": []}, {"fileId": 2, "name": "x", "plugins": []})], {}
+        group = [(f, {"P.esp": {}}) for f in ({"fileId": 1, "name": "x", "plugins": []}, {"fileId": 2, "name": "x", "plugins": []})]
+        own = {}
         self.assertEqual(([], [2]), (cpp._hub_pick(group, own), [g[0]["fileId"] for g in cpp._hub_pick(group, own, {2})]))
         hub = lambda: {"candidates": [{"id": "h", "status": "MASTERLIST_URL_ONLY", "nexus_modid": 19348, "trigger_plugin": "Lantern.esp", "patch_plugins": []}]}
         self.assertEqual([1, 0], [len(cpp.resolve_hub_files(hub(), [], {}, lambda _m: [], lambda *_: None, rejected=r)["candidates"]) for r in ((), {19348})])
@@ -133,12 +137,14 @@ class Plan(FakeMO2, unittest.TestCase):
         pick = {"file_version": "2.0", "plugins": []}
         oc.save_optional(self.ctx.downloads, "repicks", [{**pick, "name": "Rug", "modid": 2, "fileid": 21, "old_fileid": 20, "code": "LOWRES", "file_name": "Rug 4K"}, {**pick, "name": "Voices", "modid": 1, "fileid": 11, "old_fileid": 10, "code": "ADDON_ONLY", "file_name": "Base"}])
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: md5[d] for d in ds}) as net:  # a private file is never sent
-            self.assertEqual(["Rug", "Voices"], cpp.adopt_repicks(self.ctx, modops.load_json(self.ctx.catalogue)))
-            self.assertEqual(([], 1), (cpp.adopt_repicks(self.ctx, modops.load_json(self.ctx.catalogue)), net.call_count))
+            self.assertEqual((['Rug', 'Voices'], ([], 1)),
+                (cpp.adopt_repicks(self.ctx, modops.load_json(self.ctx.catalogue)),
+                (cpp.adopt_repicks(self.ctx, modops.load_json(self.ctx.catalogue)), net.call_count)))
         by = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
         self.assertEqual((21, "Rug 4K 2 1.0.7z", 10, ["Voices - Base"], 11), (by["Rug"]["fileid"], by["Rug"]["archive"], by["Voices"]["fileid"], by["Voices"]["requires"], by["Voices - Base"]["fileid"]))
     def test_every_page_is_reached_and_a_rate_limit_only_pauses(self):
-        asked, spec = [], {"owner_click_needed": [], "plan": {}, "progress": {"checked": 1, "old": 2}}
+        asked = []
+        spec = {"owner_click_needed": [], "plan": {}, "progress": {"checked": 1, "old": 2}}
         def files(mids, *, sink, **_kw): asked.extend(mids), sink.update({m: [F(m * 10, "X 2K"), F(m * 10 + 1, "X 4K")] for m in mids})
         with mock.patch.object(cpp, "PAGES_PER_RUN", 3), mock.patch.multiple(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs}, _resolve_texture_tier=lambda _c: "4K"), mock.patch.object(src, "discover_renewal_spec", return_value=spec) as renew:
             for want in (3, 4, 4): self.assertEqual(want, len(cpp.plan_review(self.ctx, self.rows)["repicks"]))
@@ -192,11 +198,14 @@ class Plan(FakeMO2, unittest.TestCase):
             with mock.patch.object(modops, "nexus_hash_batch", return_value={}) as net: oc.arrived(self.ctx, [2])
             self.assertEqual(want, net.call_count)
     def test_a_found_successor_is_asked_again_and_a_fresh_page_is_not(self):
-        path, rows, now = self.base / "scan.json", [(1, {"modid": m}, "T") for m in range(1, 8)], int(time.time())
+        path = self.base / "scan.json"
+        rows = [(1, {"modid": m}, "T") for m in range(1, 8)]
+        now = int(time.time())
         put(path, json.dumps({"checked": {str(m): now for m in (1, 2, 3)}, "found": [2]}))
         with mock.patch.object(size, "STALE_PER_RUN", 4): self.assertEqual([2, 4, 5, 6], [e["modid"] for _, e, _ in size.stale_round(rows, lambda _e: True, path)])
     def test_mods_that_do_nothing(self):
-        mods, voice = self.mo2 / "mods", "Sound/Voice/{}/femaleeventoned/a.fuz"
+        mods = self.mo2 / "mods"
+        voice = "Sound/Voice/{}/femaleeventoned/a.fuz"
         put(mods / "Voices" / voice.format("Gone.esp"), "v"), put(mods / "Voices/readme.txt", "r"), put(mods / "Rug/textures/r.dds", "r"), put(mods / "Rock/textures/r.dds", "k"), put(mods / "Rock/Rock.bsa", "b"), put(mods / "Wall/textures/w.dds", "w"), put(mods / "Wall" / voice.format("Gone.esp"), "v")
         put(self.ctx.profile_dir / "modops-conflicts.json", json.dumps({"file_overrides": [{"file": "textures/r.dds", "winner": "Rock", "losers": ["Rug"]}]}))
         put(self.ctx.profile_dir / "plugins.txt", "*Base.esp\n")
@@ -224,7 +233,8 @@ class Reconcile(FakeMO2, unittest.TestCase):
             with self.subTest(done=done):
                 self.setUp()
                 self.catalog([]), (prof := self.ctx.profile_dir).mkdir()
-                state, mine = self.mo2 / "modops/renewal-state", self.mo2 / "overwrite/SKSE/me.jslot"
+                state = self.mo2 / "modops/renewal-state"
+                mine = self.mo2 / "overwrite/SKSE/me.jslot"
                 put(prof / "modlist.txt", "+Old\n"), put(self.mo2 / "overwrite/a.txt", "a")
                 snap = size.snapshot_profile(prof, self.mo2 / "overwrite", self.base / "snaps", "u1")
                 put(prof / "modlist.txt", "+New\n"), put(mine, "mine"), put(state / "renew-u1-x/f", "tmp"), put(state / ".rollback-u1.json", "{}")

@@ -5,8 +5,10 @@ import modops_stability
 
 CATALOG = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
 BY = {e["name"]: e for e in CATALOG["entries"]}
-AVG, PEPE = "Actor Value Generator 2.3.6.0", "Perk Entry Point Extender 2.3.7.0"
-ADDON, BASE = "TK Dodge RE Addon v3.3.0", "TK Dodge RE - Script Free v0.55-rc3"
+AVG = "Actor Value Generator 2.3.6.0"
+PEPE = "Perk Entry Point Extender 2.3.7.0"
+ADDON = "TK Dodge RE Addon v3.3.0"
+BASE = "TK Dodge RE - Script Free v0.55-rc3"
 
 class LexiconAndDialogTests(unittest.TestCase):
     def test_catalogue_exclusions_and_dialog_body_capture(self):

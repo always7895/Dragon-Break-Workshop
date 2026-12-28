@@ -228,7 +228,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 
     def test_ce4_runtime_settings_oar_gate_bom_havok_mcm_and_readback(self):
         presets = json.loads(mcm.PRESETS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual((21, 13), (len(set(presets) - {"__policy__"}), len(presets["__policy__"]["defaults_ok"])))
+        self.assertEqual((21, 21), (len(set(presets) - {"__policy__"}), len(presets["__policy__"]["defaults_ok"])))
         hk = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text(encoding="utf-8"))
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
@@ -260,7 +260,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         cp, cp_p = configparser.ConfigParser(interpolation=None, strict=False), configparser.ConfigParser(interpolation=None, strict=False)
         for parser_obj, ini_txt in ((cp, sky_ini), (cp_p, prefs_ini)): parser_obj.read_string(ini_txt)
         self.assertEqual(("0", "1", "1"), (cp.get("VATS", "bVATSDisable"), cp_p.get("Interface", "bGeneralSubtitles"), cp_p.get("Interface", "bDialogueSubtitles")))
-        self.assertEqual((55, 22), (rep["classic_papyrus_mcms"]["total"], len(rep["tier_a_skse_configs"])))
+        self.assertEqual((71, 22), (rep["classic_papyrus_mcms"]["total"], len(rep["tier_a_skse_configs"])))
         self.assertEqual(("PASS", "PASS"), (mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)["status"], st.readback(self.ctx, hardware=hw)["status"]))
 
     def test_ce5_translate_cache_isolation_unicode_hangul_and_atomic_write(self):

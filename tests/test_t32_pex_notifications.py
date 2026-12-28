@@ -21,7 +21,6 @@ def make_pex(strings, variables=(), functions=()):
 
 class MenuTabsAndLists(unittest.TestCase):
     def literals(self, *code, names=(), function=b"OnConfigInit"):
-        """code: (op, args) with the texts themselves; a str is a name, bytes a literal, an int a number."""
         table = [b"MyMCM", function, *names]
         def arg(a): return (3, a) if isinstance(a, int) else (1 if isinstance(a, str) else 2, table.index(raw) if (raw := a.encode() if isinstance(a, str) else a) in table else table.append(raw) or len(table) - 1)
         instrs = [(op, [arg(a) for a in args]) for op, args in code]
@@ -34,8 +33,8 @@ class MenuTabsAndLists(unittest.TestCase):
         self.assertEqual({"Main Menu", "General", "Hi there"}, self.literals(*tabs))
         self.assertEqual({"Main Menu", "Hi there"}, self.literals(*tabs, names=[b"general"], function=b"General"))  # the script has a function of that name
         page = [(15, ["::temp0", "a_page", b"Combat"]), (28, ["CurrentPage", "self", "::temp2"]), (15, ["::temp3", "::temp2", b"Magic"]), (15, ["::temp4", "::temp5", b"Key"]), self.call("SetInfoText", b"Hi there")]
-        self.assertEqual({"Combat", "Magic", "Hi there"}, self.literals(*page, function=b"OnPageReset"))
-        self.assertEqual({"Magic", "Hi there"}, self.literals(*page, function=b"Other"))
+        self.assertEqual(({'Combat', 'Magic', 'Hi there'}, {'Magic', 'Hi there'}),
+            (self.literals(*page, function=b'OnPageReset'), self.literals(*page, function=b'Other')))
 
     def test_the_entries_of_a_list(self):
         filled = [(30, ["::temp1", 2]), (13, ["speeds", "::temp1"]), (33, ["speeds", 0, b"Slow"]), (33, ["speeds", 1, b"Very fast"])]

@@ -35,7 +35,8 @@ class UiaGuardAndGuiToolTests(unittest.TestCase):
             gr.guard(make_hooks(FakeClock(), queue={"queue_running": [1]}), "dyndolod", idle_wait_seconds=20, poll_seconds=15)
         with self.assertRaises(RuntimeError):
             gr.guard(make_hooks(FakeClock(), lease=lambda _: (_ for _ in ()).throw(RuntimeError("DESKTOP_LEASE_LOST"))), "x")
-        c_ok, driver = FakeClock(), FakeUia()
+        c_ok = FakeClock()
+        driver = FakeUia()
         hooks = make_hooks(c_ok, logs={"log.txt": "work\nDone\n"}, uia_driver=driver)
         with tempfile.TemporaryDirectory() as folder:
             ev_path = Path(folder) / "e.json"
@@ -61,7 +62,9 @@ class UiaGuardAndGuiToolTests(unittest.TestCase):
 
 class InstallOutputTests(FakeMO2, unittest.TestCase):
     def test_replace_empty_and_restore(self):
-        snaps, restored, produced = [], [], self.base / "produced"
+        snaps = []
+        restored = []
+        produced = self.base / "produced"
         (produced / "meshes").mkdir(parents=True)
         (produced / "meshes/a.nif").write_bytes(b"new")
         snap_fn = lambda ctx, mods=(): (snaps.append(list(mods)), self.base / "snap")[1]
@@ -274,7 +277,8 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         for fn in ("modops_autogen.py", "modops_gui_run.py", "modops_newgame.py", "modops_uia.py"):
             txt = (ROOT / "tools" / fn).read_text(encoding="utf-8")
             self.assertTrue("nexusmods.com" not in txt and "nexus_link" not in txt)
-        src, target = self.base / "fomod-src", self.base / "out"
+        src = self.base / "fomod-src"
+        target = self.base / "out"
         target.mkdir()
         for fld, plug in (("A", "Hub - Moon and Star.esp"), ("B", "Hub - Wyrmstooth.esp"), ("C", "Hub - Unwanted.esp")):
             put(src / fld / plug, b"x")
@@ -290,7 +294,8 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         self.assertEqual(({"Hub - Moon and Star.esp", "Hub - Wyrmstooth.esp"}, 2, {"fomod_plugins": ["a.esp"]}, {}),
                          ({p.name for p in target.iterdir()}, len(ans), modops.install_rule_inputs({"fomod_plugins": {"A": ["a.esp"]}}, ent("A")),
                           modops.install_rule_inputs({"fomod_plugins": {"A": ["a.esp"]}}, ent("B"))))
-        psrc, pout = self.base / "plain-src", self.base / "plain-out"
+        psrc = self.base / "plain-src"
+        pout = self.base / "plain-out"
         (psrc / "Data").mkdir(parents=True)
         pout.mkdir()
         for plug in ("Env - Lux Patch.esp", "Env - Lux Orbis Patch.esp", "Env - 3DNPCs Patch.esp"):

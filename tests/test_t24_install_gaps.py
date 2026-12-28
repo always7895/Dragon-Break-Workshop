@@ -94,7 +94,7 @@ class DataGapTests(unittest.TestCase):
         presets = modops_mcm.json.loads((modops.ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
         modops_mcm._validate(presets)
         ok = presets["__policy__"]["defaults_ok"]
-        self.assertTrue(len(ok) == 13 and len(set(presets) - {"__policy__"}) == 21 and not (set(ok) & (set(presets) - {"__policy__"})))
+        self.assertTrue(len(ok) == 21 and len(set(presets) - {"__policy__"}) == 21 and not (set(ok) & (set(presets) - {"__policy__"})))
         bad = json.loads(json.dumps(presets))
         bad["__policy__"]["defaults_ok"]["Precision"] = "clash"
         self.assertRaises(modops_mcm.MCMPresetError, lambda: modops_mcm._validate(bad))
@@ -128,7 +128,8 @@ class DataGapTests(unittest.TestCase):
             (prof / "modops-textures.json").write_text(json.dumps(rep), encoding="utf-8")
             self.assertIsNone(modops_textures.pgpatcher_purple_signature(prof))
 class BodySlideMergeTests(FakeBodySlide, unittest.TestCase):
-    TOOL, GROUPS = "Tool", {"Src": "KSA Only"}
+    TOOL = "Tool"
+    GROUPS = {"Src": "KSA Only"}
     def setUp(self):
         super().setUp()
         self.config.update(merge_missing=True, trimorphs=True)
