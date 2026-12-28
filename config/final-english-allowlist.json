@@ -721,6 +721,20 @@
       "reason": "Intentional mystery placeholder name authored as question marks."
     },
     {
+      "formid": "dac0da.esm:0047E6",
+      "record": "TACT",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional Vicn mystery placeholder name authored as question marks in DAc0da."
+    },
+    {
+      "formid": "dac0da.esm:0033BC",
+      "record": "NPC_",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional Vicn mystery placeholder name authored as question marks in DAc0da."
+    },
+    {
       "surface": "skse_ui",
       "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
       "text": "0-{max} ms  |  target {target} FPS ({target_ms} ms)",

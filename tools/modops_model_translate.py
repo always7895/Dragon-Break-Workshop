@@ -874,13 +874,21 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                     saw, (acc, probs, used, stop) = job.result()
                     calls += used
                     if acc:
-                        m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {})
-                        if m["problems"] or m["added"] != len(acc):
-                            probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
-                            acc = {}
+                        orig_acc, kept = dict(acc), {}
+                        m = tr.merge_batch([r for r in batch if r["en"] in orig_acc], orig_acc, kept)
+                        if any(not (isinstance(p, dict) and p.get("en") in orig_acc) for p in m["problems"]):
+                            kept.clear()
+                            probs.update(dict.fromkeys(orig_acc, "MERGE_BATCH_REJECTED"))
                         else:
+                            for p in m["problems"]:
+                                probs[p["en"]] = p.get("reason") or "MERGE_BATCH_REJECTED"
+                                kept.pop(p["en"], None)
+                            for k in orig_acc:
+                                if k not in kept and k not in probs: probs[k] = "MERGE_BATCH_REJECTED"
+                        acc = kept
+                        if acc:
                             _accept(plan, acc)
-                            completed[bid] = _completion(rules_id, sorted(acc))
+                            completed[bid] = _completion(rules_id, sorted(acc))  # L847 re-queues any key missing from learned
                             dirty_dict = dirty_state = True
                             unsaved += 1
                             ok_b += 1

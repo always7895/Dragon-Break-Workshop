@@ -893,7 +893,59 @@
         ],
         0.1
       ]
-    ]
+    ],
+    "rx": {
+      "_COC_REJECTED": "(?i)disabled|incompatible|could(?:n't| not) load|failed to load|must be recompiled|no version data|not a valid plugin|crashed during",
+      "_HEADING": "^\\S.*:\\s*$",
+      "_FRAME": "^\\s*\\[\\s*\\d+\\s*\\](?:\\[([PS?])\\])?\\s+(?:0x[0-9A-Fa-f]+\\s+)?(.*)$",
+      "_STACK_MODULE": "(?i)([A-Za-z0-9_.\\-]+\\.(?:dll|exe))\\+",
+      "_PLUGIN_LIGHT": "(?i)^\\s*\\[\\s*FE\\s*:?\\s*([0-9A-Fa-f]{1,3})\\s*\\]\\s+(.+?\\.(?:esp|esm|esl))\\b",
+      "_PLUGIN_FULL": "(?i)^\\s*\\[\\s*([0-9A-Fa-f]{1,2})\\s*\\]\\s+(.+?\\.(?:esp|esm|esl))\\b",
+      "_OBJECT_HEADER": "(?i)\\[0x([0-9A-Fa-f]{1,8})\\]\\s+\\(\"([^\"]+\\.(?:esp|esm|esl))\"\\)",
+      "_FILE_FIELD": "(?i)\\bFile:\\s*\"([^\"\\n]+?\\.(?:esp|esm|esl))\"",
+      "_FORMID": "(?i)\\bForm ?ID:?\\s*0x([0-9A-Fa-f]{1,8})\\b",
+      "_SKIP_CRASH_OWNERS": "(?i)^(?:overwrite|modops - |(?:pgpatcher|bodyslide|pandora|easynpc|dyndolod|texgen|xlodgen).*output)",
+      "_CRASH_ASSET_RE": "(?i)([\\\"'`])((?:(?!\\1)[^\\r\\n])+?\\.(?:nif|dds|hkx))\\1",
+      "_COC_STAMP": "^\\[(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})",
+      "_COC_EVENT_TID": "\\bevent=(QA_[A-Z_]+)\\b.*?\\btid=(\\d+)\\b",
+      "_COC_STAMP_MS": "^\\[(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\]",
+      "_COC_FAILURE": "QA_MENU_NOT_READY|QA_CONSOLE_NOT_READY|QA_PLUGIN_INIT_FAILED",
+      "TOOL_FLAKES": "ACTION_QA_(?:NATIVE_\\w+|JUMP_NOT_OBSERVED)|SAVE_CHECK_(?:(?:SAVE|LOAD)_INPUT_CONSOLE|PRE_SAVE_STATE)_\\w+|QA_PLAYER_RESTORE_UNVERIFIED|COMBAT_QA_COMBAT_ROW_(?:\\w+NativeQAError:NATIVE_\\w+|SHOUT_CAST_SHOUT_NOT_CAST_NO_EVIDENCE)"
+    },
+    "brx": {
+      "QA_CONSOLE": "(?i)coc riverwood|(?:save|load) modops\\w+|prid [0-9a-f]+|activate player|player\\.moveto [0-9a-f]+",
+      "_PAPYRUS_STAMP": "^\\[(\\d{2}/\\d{2}/\\d{4} - \\d{2}:\\d{2}:\\d{2}[AP]M)\\]"
+    },
+    "frozensets": {
+      "VISION_ABSENT_REASONS": [
+        "LOCAL_CPU_SERVICE_DOWN",
+        "LOCAL_PORT_CLOSED",
+        "NOT_INSTALLED"
+      ],
+      "_CORE_CRASH_ASSETS": [
+        "meshes/actors/character/behaviors/0_master.hkx",
+        "meshes/actors/character/character assets female/skeleton_female.nif",
+        "meshes/actors/character/character assets/skeleton.nif",
+        "meshes/actors/character/characters female/defaultfemale.hkx",
+        "meshes/actors/character/characters/defaultmale.hkx"
+      ],
+      "_CORE_HOOK_DLLS": [
+        "bink2w64.dll",
+        "crashlogger.dll",
+        "enginefixes.dll",
+        "skse64_1_7_104.dll",
+        "tbbmalloc.dll",
+        "usvfs_x64.dll"
+      ],
+      "_TRANSITION_MENUS": [
+        "Console",
+        "Fader Menu",
+        "Journal Menu",
+        "Loading Menu",
+        "MessageBoxMenu",
+        "RaceSex Menu"
+      ]
+    }
   },
   "newgame": {
     "start_markers": [
@@ -3124,6 +3176,127 @@
         "sound",
         "strings",
         "textures"
+      ]
+    }
+  },
+  "sort_rx": {
+    "rx": {
+      "_NEG_PBR": "(?i)(?<![a-z0-9])(?:(?:non|no|not|without)[\\s_-]+(?:true[\\s_-]*)?pbr(?:-?ed)?|(?:true[\\s_-]*)?pbr(?:-?ed)?[\\s_-]+free)(?![a-z0-9])",
+      "_PBR_ANY": "(?i)(?<![a-z0-9])(?:true[\\s_-]*pbr|pbr(?:-?ed)?)(?![a-z0-9])",
+      "_PBR_VAN": "(?i)(?:^vanilla\\s+pbr|\\bvanilla\\s+pbr\\s+aio)\\b",
+      "_PBR_BASE": "(?i)(?:^(?:vanilla|smim)\\s+pbr|\\bsmim\\s+pbr|\\bvanilla\\s+pbr\\s+aio)\\b",
+      "_PBR_AIO": "(?i)(?:skurkbro'?s\\s+(?:retexture\\s+project|.*aio)|vanaheimr\\b.*\\baio)\\b",
+      "_MAP": "_(?:n|p|g|s|f|m|h|em|sk|cnr|rmaos|msn)\\.dds$",
+      "_UI_PINNED": "(?i)^(?:modops - |easynpc(?:[ _]output|\\b.*\\boutput|\\b.*missing asset)|(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?|pgpatcher|pandora|bodyslide)[ _]output|grass cache(?:\\s*\\(|$|\\s+\\d))",
+      "_UI_CHT": "(?i)\\b(?:cht|chinese|translation)\\b",
+      "_UI_STYLED": "(?i)\\b(?:nordic|reskin|dear\\s*diary|untarnished|edge\\s*ui|cht|chinese|translation)\\b",
+      "_UI_RESKIN": "(?i)\\b(?:reskin|nordic(?:\\s+ui|-ish))\\b",
+      "_SUPERSEDED": "(?i)[\\[(]\\s*(?:super[sc]eded|outdated|deprecated|obsolete|old(?: version)?|redundant)\\s*[\\])]",
+      "_ADDON": "(?i)\\b(?:patch|patches|addon)\\b",
+      "_FEM": "(?i)\\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly|wom[ae]n|ladies|kunoichi|valkyrie|catwalk|high\\s*heels?)\\b",
+      "_OBSOLETE_TEX": "(?i)^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\\b|\\(\\s*leg[ae]cy\\s*\\)",
+      "_MODERN_TEX": "(?i)\\b(?:pbr|complex (?:material|parallax)|skyrim 202x(?! downscale))\\b",
+      "TRANSLATION": "(?i)\\b(?:cht|chinese|zh[-_ ]?tw)\\b|taiwan.*(?:translation|overlay|localization)|中文|漢化"
+    },
+    "frozensets": {
+      "CORE_SKYUI_SWFS": [
+        "bartermenu.swf",
+        "containermenu.swf",
+        "craftingmenu.swf",
+        "favoritesmenu.swf",
+        "inventorymenu.swf",
+        "magicmenu.swf",
+        "map.swf",
+        "quest_journal.swf"
+      ],
+      "_UI_NOISE": [
+        "and",
+        "dragonborn",
+        "edition",
+        "for",
+        "from",
+        "interface",
+        "like",
+        "menu",
+        "menus",
+        "nordic",
+        "overhaul",
+        "patch",
+        "patches",
+        "refined",
+        "reskin",
+        "retexture",
+        "skin",
+        "skyrim",
+        "skyui",
+        "special",
+        "style",
+        "styled",
+        "the",
+        "with"
+      ],
+      "_TOOL_EXES": [
+        "bethini.exe",
+        "facefxwrapper.exe",
+        "sse nif optimizer.exe",
+        "sseedit.exe",
+        "sseedit64.exe",
+        "sseeditquickautoclean.exe"
+      ]
+    }
+  },
+  "models_rx": {
+    "rx": {
+      "USER_FOLDER": "(?i)(?:[a-z]:[\\\\/](?:users|documents and settings)[\\\\/][^\\\\/\\s'\\\"<>]+(?:[\\\\/][^\\s'\\\"<>]+)*|/(?:home|users)/[^/\\s'\\\"<>]+(?:/[^\\s'\\\"<>]+)*)",
+      "SAVE_NAME": "(?i)\\b[\\w .(){}\\[\\]-]{1,110}\\.(?:ess|skse)\\b",
+      "_SAFE_SELECTOR": "[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}\\Z",
+      "_YAML_FLOW": "[{}\\[\\]]",
+      "_YAML_QUOTED": "\"(?:[^\"\\\\\\n]|\\\\.)*\"|\\'(?:[^\\'\\n]|\\'\\')*\\'",
+      "_SHIM": "(?i)\"%(?:~dp0|dp0%)[\\\\/]*([^\"%\\r\\n]+\\.(?:exe|[cm]?js))\"",
+      "_VISION_MODEL_RX": "(?i)(?:^|[\\s\\-_/:])(vl|vlm|vision|llava|pixtral|internvl|minicpm-v|mistral[\\s-]*5|deepseek[\\s-]*v4|gemma[\\s-]*3n|gemma[\\s-]*[34]|llama[\\s-]*4|qwen2vl|glm-4v|moondream|multimodal)(?:\\b|[\\s\\-_.:])",
+      "_TEXT_ONLY_MODEL_RX": "(?i)(?<![a-z0-9])gemma[\\s_-]*3[\\s_:-]*1b(?![a-z0-9])",
+      "_PORT_PARAM_RX": "(?i)(?:\\[(?:int|uint16)\\]\\s*)?\\$Port\\s*=\\s*(\\d{4,5})\\b",
+      "_MODEL_ID_RX": "(?m)(?i)^\\s*#\\s*Model\\s+ID\\s*:\\s*([A-Za-z0-9._:/+-]+)",
+      "_ROLE_HDR_RX": "(?m)(?i)^\\s*#\\s*Role\\s*:\\s*(decision|vision_decision|executor)\\b",
+      "_VIS_HDR_RX": "(?m)(?i)^\\s*#\\s*Vision\\s*:\\s*(true|false)\\b"
+    }
+  },
+  "stability_rx": {
+    "rx": {
+      "_INI_KV_RE": "^([ \\t]*)([^=;#\\[\\s][^=;#\\[]*?)([ \\t]*=[ \\t]*)(.*?)(\\r?\\n)?$",
+      "_WEATHER_RE": "(?i)^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\\.esp)",
+      "_SKSE_M": "dispatch message \\((-?\\d+)\\)",
+      "_SKSE_S": "sending message type (-?\\d+) to plugin (\\d+)"
+    },
+    "frozensets": {
+      "MO2_ERR_TITLES": [
+        "erreur",
+        "error",
+        "errore",
+        "fehler",
+        "錯誤",
+        "错误"
+      ],
+      "_LOOT_TAIL_EXCL": [
+        "dyndolod.esm",
+        "dyndolod.esp",
+        "occlusion.esp"
+      ],
+      "FOCUS_UNSAFE_EXES": [
+        "applicationframehost.exe",
+        "consent.exe",
+        "credentialuibroker.exe",
+        "dwm.exe",
+        "explorer.exe",
+        "lockapp.exe",
+        "logonui.exe",
+        "searchhost.exe",
+        "shellexperiencehost.exe",
+        "smartscreen.exe",
+        "systemsettings.exe",
+        "taskmgr.exe",
+        "textinputhost.exe",
+        "winlogon.exe"
       ]
     }
   }

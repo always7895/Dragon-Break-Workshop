@@ -15,7 +15,6 @@ FREEZING, THAWING = b"VM is freezing...", b"VM is thawing..."
 DRIVER_ERRORS = (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired)
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE, QA_COC_BUILT_DLL = QA_COC_ROOT / "ModOpsQACoc.cpp", QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
-_COC_REJECTED = re.compile(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|must be recompiled|no version data|not a valid plugin|crashed during")
 _INPUT_TYPES = None
 def _fnum(v): return type(v) is int or (type(v) is float and math.isfinite(v))
 def _try_or(fn, default=None, exc=(OSError, ValueError), on_err=None): return try_or(fn, default, exc, on_err=on_err)
@@ -65,7 +64,6 @@ def restore_stale(path):
     return False
 def restore_stale_overrides(profile_dir): return [n for n in PROFILE_INIS + PROFILE_LISTS + ("loadorder.txt", "SkyrimCustom.ini") if restore_stale(Path(profile_dir) / n)]
 class RestoreFailed(OSError): pass
-QA_CONSOLE = re.compile(rb"(?i)coc riverwood|(?:save|load) modops\w+|prid [0-9a-f]+|activate player|player\.moveto [0-9a-f]+")
 class ProfileFile:
     def __init__(self, path: Path): self.path, self.original, self.applied = Path(path), None, False
     def render(self, text): return None
@@ -1410,7 +1408,6 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
     return result
 def visits_due(visual_checks, smoke, screenshots, gated): return bool(visual_checks and not smoke and screenshots and gated)
 # Bare-PC VERIFY: passes when every vision backend is absent and all native gates pass.
-VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
 def _no_backend_verdict(verdict):
     if not isinstance(verdict, dict) or verdict.get("status") != "UNVERIFIED" or "recheck" in verdict or not str(verdict.get("reason") or "").startswith("VISION_NO_VERIFIED_BACKEND:"): return False
@@ -1975,12 +1972,6 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
             result["reason"] = "QA_SAVE_CLEANUP_UNCERTAIN" if unsettled else ("SAVE_REFUSED_BY_GAME" if result.get("save_refusals") else "SAVE_FILE_NOT_CREATED")
         else: cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
     return result
-_HEADING, _FRAME = re.compile(r"^\S.*:\s*$"), re.compile(r"^\s*\[\s*\d+\s*\](?:\[([PS?])\])?\s+(?:0x[0-9A-Fa-f]+\s+)?(.*)$")
-_STACK_MODULE = re.compile(r"([A-Za-z0-9_.\-]+\.(?:dll|exe))\+", re.I)
-_PLUGIN_LIGHT = re.compile(r"^\s*\[\s*FE\s*:?\s*([0-9A-Fa-f]{1,3})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
-_PLUGIN_FULL = re.compile(r"^\s*\[\s*([0-9A-Fa-f]{1,2})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
-_OBJECT_HEADER = re.compile(r'\[0x([0-9A-Fa-f]{1,8})\]\s+\("([^"]+\.(?:esp|esm|esl))"\)', re.I)
-_FILE_FIELD, _FORMID = re.compile(r'\bFile:\s*"([^"\n]+?\.(?:esp|esm|esl))"', re.I), re.compile(r"\bForm ?ID:?\s*0x([0-9A-Fa-f]{1,8})\b", re.I)
 _TABLES = {"PLUGINS", "MODULES", "SKSE PLUGINS", "SYSTEM SPECS"}
 def parse_crash_log(text):
     sections = []
@@ -2052,9 +2043,6 @@ class ModIndex:
             cand = (folder / norm).resolve()
             if cand.is_relative_to(folder) and cand.is_file(): return mod
         return None
-_SKIP_CRASH_OWNERS = re.compile(r"^(?:overwrite|modops - |(?:pgpatcher|bodyslide|pandora|easynpc|dyndolod|texgen|xlodgen).*output)", re.I)
-_CORE_CRASH_ASSETS = frozenset(("meshes/actors/character/character assets/skeleton.nif", "meshes/actors/character/character assets female/skeleton_female.nif", "meshes/actors/character/behaviors/0_master.hkx", "meshes/actors/character/characters/defaultmale.hkx", "meshes/actors/character/characters female/defaultfemale.hkx"))
-_CORE_HOOK_DLLS, _CRASH_ASSET_RE = frozenset(("crashlogger.dll", "enginefixes.dll", "tbbmalloc.dll", "skse64_1_7_104.dll", "usvfs_x64.dll", "bink2w64.dll")), re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.(?:nif|dds|hkx))\1", re.I)
 def map_crash_to_mods(ctx, text):
     import modops_loggates as lg
     parsed, index = parse_crash_log(text), ModIndex(ctx)
@@ -2068,7 +2056,6 @@ def map_crash_to_mods(ctx, text):
     if probable is None: probable, via = next(((m, f"asset:{a}") for _, a in dict.fromkeys(_CRASH_ASSET_RE.findall(lg._crash_focus(text))) if (m := index.asset_winner(a))), (None, None))
     return {"probable_mod": probable, "via": via, "stack_source": source, "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
 def crash_mod_report(ctx, crash): return crash if not crash or "mapping" in crash else _try_or(lambda: dict(crash, mapping=map_crash_to_mods(ctx, Path(crash["log"]).read_text(encoding="utf-8", errors="replace"))), None, (OSError, ValueError), lambda exc: dict(crash, mapping={"error": str(exc), "probable_mod": None}))
-_PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")
 def _line_epoch(raw):
     m = _PAPYRUS_STAMP.match(raw.lstrip())
     return _try_or(lambda: dt.datetime.strptime(m.group(1).decode("ascii"), "%m/%d/%Y - %I:%M:%S%p").timestamp()) if m else None
@@ -2097,8 +2084,6 @@ class SignalWatch:
                 self.events.append({"t": round(time.time() - self.since, 1), "marker": kind, "line_t": None if stamp is None else round(stamp - self.since, 1), "line": raw.decode("utf-8", "replace").strip()})
         return self.done
     def evidence(self): return {"log": str(self.log), "done": self.done, "bytes_read": self.offset, "events": self.events, "log_mtime_t": None if self.mtime is None else round(self.mtime - self.since, 1)}
-_COC_STAMP, _COC_EVENT_TID = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"), re.compile(r"\bevent=(QA_[A-Z_]+)\b.*?\btid=(\d+)\b")
-_COC_STAMP_MS = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\]")
 def _coc_datetime(line, *, ms=False):
     m = (_COC_STAMP_MS if ms else _COC_STAMP).match(line)
     return _try_or(lambda: dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f" if ms else "%Y-%m-%d %H:%M:%S"), None, (ValueError, OverflowError, OSError)) if m else None
@@ -2329,7 +2314,6 @@ def classify_menu_stall(ctx, since, menu_papyrus, window, frame=None):
     if menu_stall_visual_proof(frame)["state"] == "MAIN_MENU": return "MAIN_MENU"
     papyrus = _papyrus_marker(ctx, since)
     return "LOADING_SCREEN" if (coc_command_rows(ctx, since) or (papyrus is not None and papyrus != menu_papyrus)) else "UNKNOWN"
-_COC_FAILURE = re.compile(r"QA_MENU_NOT_READY|QA_CONSOLE_NOT_READY|QA_PLUGIN_INIT_FAILED")
 def coc_command_failure(ctx, since): return next((ln.strip() for ln in _coc_log_lines(ctx, since) if _COC_FAILURE.search(ln)), None)
 def encode_png(width, height, rgb):
     stride = width * 3
@@ -3335,8 +3319,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 last_invalid.clear()
                 last_invalid.update({k: reply.get(k) for k in ("ok", "ready", "protected", "tutorials_disabled", "bindings_standard", "in_combat", "menu_blocked", "control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "first_person", "third_person", "weapon_drawn", "sneaking", "swimming", "staggered", "sitting")})
             return ok
+        def _dismiss_startup_menu(n):
+            if protected_capture:
+                try: protected_capture(f"startup-message-box-{n}")
+                except ForegroundLost: raise
+                except Exception: pass
+            ui_sender.guard()
+            ui_sender.key("Enter")
         state["phase"] = "action_startup_quiet"
-        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)), valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=4.0, quiet_s=2.0, recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
+        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)), valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=4.0, quiet_s=2.0, recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)), recover_menu=_dismiss_startup_menu)
         if last_invalid: res["action_startup_quiet"]["last_invalid_state"] = dict(last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS": return fail_if_live("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")
         state["phase"], log_baseline = "actions", action_log_baseline(ctx)
@@ -3816,7 +3807,6 @@ def carry_proofs(profile_dir, key, res, part=""):
     if any(n.startswith("ui_qa.") for n in carried): modops_uiqa.finalize_ui_result(res["ui_qa"])
     if any(n.startswith("combat_qa.") for n in carried): modops_combat_qa.add_up(res["combat_qa"])
     return carried
-TOOL_FLAKES = re.compile(r"ACTION_QA_(?:NATIVE_\w+|JUMP_NOT_OBSERVED)|SAVE_CHECK_(?:(?:SAVE|LOAD)_INPUT_CONSOLE|PRE_SAVE_STATE)_\w+|QA_PLAYER_RESTORE_UNVERIFIED|COMBAT_QA_COMBAT_ROW_(?:\w+NativeQAError:NATIVE_\w+|SHOUT_CAST_SHOUT_NOT_CAST_NO_EVIDENCE)")
 def seen_defects(res):
     """What the session saw go wrong in the game, whatever ended it: a second run must never cover this up."""
     rows = [(f"{key}.{name}", row) for key in ("camera_qa", "combat_vision", "mod_health") for name, row in (res.get(key) or {}).items()] + [(key, res.get(key)) for key in ("main_menu_qa", "perf")]
@@ -3922,7 +3912,6 @@ SESSION_STATES = (
 )
 _NG_KEY_MAP = {"enter": "Enter", "escape": "Escape", "space": "Space", "up": "Up", "down": "Down",
     "left": "Left", "right": "Right", "tab": "Tab", "grave": "Grave", "period": "Period"}
-_TRANSITION_MENUS = frozenset(("Loading Menu", "Fader Menu", "RaceSex Menu", "Journal Menu", "MessageBoxMenu", "Console"))
 class _NewGameSenderAdapter:
     def __init__(self, sender): self._s, self.closes = sender, getattr(sender, "closes", lambda: 0)
     def send(self, pid, key):

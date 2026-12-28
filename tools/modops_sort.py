@@ -2,7 +2,8 @@
 import collections, functools, heapq, io, json, os, re, shutil, struct, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import read_json, read_json_or, try_or, write_json
+from modops_shared import load_consts, read_json, read_json_or, try_or, write_json
+load_consts(globals(), "sort_rx")
 _PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
 def _fields(kind, flags, body, *, skip_xxxx=False):
     """[(tag, value)] of one record; raises when the sizes do not add up, as in a navmesh that lost six bytes."""
@@ -132,14 +133,8 @@ def topological(nodes, predecessors, rank=None):
     if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
-_NEG_PBR = re.compile(r"(?i)(?<![a-z0-9])(?:(?:non|no|not|without)[\s_-]+(?:true[\s_-]*)?pbr(?:-?ed)?|(?:true[\s_-]*)?pbr(?:-?ed)?[\s_-]+free)(?![a-z0-9])")
-_PBR_ANY = re.compile(_RES(r"true[\s_-]*pbr|pbr(?:-?ed)?"), re.I)
-_PBR_VAN = re.compile(r"(?i)(?:^vanilla\s+pbr|\bvanilla\s+pbr\s+aio)\b")
-_PBR_BASE = re.compile(r"(?i)(?:^(?:vanilla|smim)\s+pbr|\bsmim\s+pbr|\bvanilla\s+pbr\s+aio)\b")
-_PBR_AIO = re.compile(r"(?i)(?:skurkbro'?s\s+(?:retexture\s+project|.*aio)|vanaheimr\b.*\baio)\b")
 def _pbr_kind(name, rx): return not _NEG_PBR.search(s := str(name or "")) and bool(rx.search(s))
 def _has_pbr_name(name): return _pbr_kind(name, _PBR_ANY)
-_MAP = re.compile(r"_(?:n|p|g|s|f|m|h|em|sk|cnr|rmaos|msn)\.dds$")
 @functools.lru_cache(4096)
 def _pbr_size(root, _mtime):
     """Median width of up to 16 colour textures under textures/pbr; None without any."""
@@ -287,18 +282,7 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
         if fit == "MATCH" and prev is not None and (reason := _promotion_proof(prev["path"], winner["path"])): fit, reasons = "UNKNOWN", [reason]
         if fit != "MATCH": unsafe.append({"plugin": row["plugin"], "old_provider": GAME_LABEL if prev is not None and old_prov is None else old_prov, "new_provider": GAME_LABEL if provider is None else provider, "translation_mod": None if is_data else row["translation_mod"], "base_mod": row.get("base_mod"), "fit": fit, "reasons": reasons})
     return unsafe
-CORE_SKYUI_SWFS = frozenset(("inventorymenu.swf", "magicmenu.swf", "favoritesmenu.swf", "bartermenu.swf", "containermenu.swf", "craftingmenu.swf", "map.swf", "quest_journal.swf"))
 NORDIC_UI = "nordic ui - interface overhaul"
-_UI_PINNED = re.compile(
-    r"^(?:modops - |easynpc(?:[ _]output|\b.*\boutput|\b.*missing asset)"
-    r"|(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?|pgpatcher|pandora|bodyslide)[ _]output"
-    r"|grass cache(?:\s*\(|$|\s+\d))",
-    re.I,
-)
-_UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
-_UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
-_UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
-_UI_NOISE = frozenset("nordic reskin dragonborn patch patches style styled skin like retexture menu menus overhaul skyui skyrim refined edition special interface the for and with from".split())
 def _ui_subject(name): return {t[:-2] if t.endswith("ie") and len(t) > 5 else t for t in re.findall(r"[a-z]{3,}", name.casefold().replace("quick loot", "quickloot")) if t not in _UI_NOISE}
 def _swf_skyui_state(path):
     raw = path.read_bytes()
@@ -311,19 +295,14 @@ def _paper_map(root, top):
     lod, tex = root / "meshes/terrain/tamriel", root / "textures/terrain/tamriel"
     if any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any((tex / n).is_file() for n in ("skyrim.dds", "back.dds")): return True
     return (lod / "tamriel.32.0.0.btr").is_file() and not any(any(lod.glob(f"tamriel.{n}.*.btr")) for n in (4, 8, 16))
-_SUPERSEDED = re.compile(r"[\[(]\s*(?:super[sc]eded|outdated|deprecated|obsolete|old(?: version)?|redundant)\s*[\])]", re.I)
-_ADDON, _UPGRADE_CHAINS = re.compile(r"\b(?:patch|patches|addon)\b", re.I), None
+_UPGRADE_CHAINS = None
 def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.json, loaded once
     global _UPGRADE_CHAINS
     if _UPGRADE_CHAINS is None:
         try: _UPGRADE_CHAINS = tuple((re.compile(c["legacy"], re.I), re.compile(c["successor"], re.I)) for c in read_json(Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json").get("upgrade_chains", ()))
         except (OSError, ValueError, KeyError, TypeError, re.error): _UPGRADE_CHAINS = ()
     return _UPGRADE_CHAINS
-_FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly|wom[ae]n|ladies|kunoichi|valkyrie|catwalk|high\s*heels?)\b", re.I)
 _DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}
-_TOOL_EXES = frozenset(("bethini.exe", "facefxwrapper.exe", "sse nif optimizer.exe", "sseedit.exe", "sseedit64.exe", "sseeditquickautoclean.exe"))
-_OBSOLETE_TEX = re.compile(r"^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\b|\(\s*leg[ae]cy\s*\)", re.I)
-_MODERN_TEX = re.compile(r"\b(?:pbr|complex (?:material|parallax)|skyrim 202x(?! downscale))\b", re.I)
 _VER = r"(?:v\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*)"
 def _dup_stem(s):  # keeps pbr/parallax/part: an addon never collapses onto its base
     s = re.sub(rf"(?:\s+{_VER})?$", "", s, flags=re.I)
@@ -469,7 +448,6 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 # Who may win a file: a translated copy of a plugin only while it carries the game data of the mod it translates, a patch always over the mod it is made for.
 SOURCES, EXTS = "ModOps - CHT Sources", (".esp", ".esm", ".esl")
-TRANSLATION = re.compile(r"(?i)\b(?:cht|chinese|zh[-_ ]?tw)\b|taiwan.*(?:translation|overlay|localization)|中文|漢化")
 def _bare(vmad):  # script properties without their texts
     from modops_translate import _vmad_spans
     out, last = [], 0

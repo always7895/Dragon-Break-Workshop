@@ -25,8 +25,9 @@ from ctypes import wintypes as W
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import (_err, active_plugins_list, atomic_replace_bytes, DesktopLeaseError, try_or as _try,
-    hash_file, inherited_temp_dir, qa_table, read_json, read_json_or, require_desktop_lease, run_hidden,
+    hash_file, inherited_temp_dir, load_consts, qa_table, read_json, read_json_or, require_desktop_lease, run_hidden,
     terminate_tree, wapi, write_json)
+load_consts(globals(), "stability_rx")
 import modops_rules, modops_toolpins as toolpins, modops_hardware as _hw
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, manifest, modops as _modops, require_idle, rows
@@ -333,7 +334,6 @@ def baseline_status(ctx, entries):
             elif not seen: status, problem = "UNVERIFIED_INSTALLED_VERSION", "no install receipt/meta.ini version"
         results.append({"name": name, "version": expected, "source_page": item["source_page"], "verification": item.get("verification", "UNVERIFIED"), "status": status, "detail": problem})
     return {"schema": "modops.stability-baseline.v1", "items": results, "ready": not (blockers := [r for r in results if r["status"] == "MISSING"]), "blockers": blockers, "unverified": [r["name"] for r in results if r["verification"] in ("UNVERIFIED", "EXPERIMENTAL") or r["status"] in ("UNVERIFIED_INSTALLED_VERSION", "VERSION_MISMATCH")]}
-_INI_KV_RE = re.compile(r"^([ \t]*)([^=;#\[\s][^=;#\[]*?)([ \t]*=[ \t]*)(.*?)(\r?\n)?$")
 def _section_values(text, settings):
     nl, wanted, found, section, out = "\r\n" if "\r\n" in text else "\n", {(s.casefold(), k.casefold()): (s, k, str(v)) for (s, k), v in settings.items()}, set(), "", []
     for line in text.splitlines(keepends=True):
@@ -445,7 +445,6 @@ def planning_hardware(ctx):
     return facts
 CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in _CS_C1["feature_settings"]}, tuple(_CS_C1["proxy_dll_names"])
 PROXY_ALLOWLIST, _CS_PACKS = {}, ("Default Physical Sky", "Default Post Processing")
-_WEATHER_RE = re.compile(r"^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\.esp)", re.I)
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
     allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
     enabled = [name for name, on in profile_mods(ctx.profile_dir) if on]
@@ -907,7 +906,6 @@ def _enum_windows(fn):
 def _hwnd_text(u, hwnd, api, size):
     wapi(u, api, ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, buf := ctypes.create_unicode_buffer(size), size)
     return buf.value
-MO2_ERR_TITLES = frozenset({"error", "錯誤", "错误", "erreur", "fehler", "errore"})
 def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
     if type(mo2_pid) is not int or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
     closed = []
@@ -1030,7 +1028,6 @@ def _loot_apply_order(ctx, view):
     result = [n for _, n in _loot_plugin_lines(view["appdata"] / "plugins.txt", "cp1252") if n.casefold() not in implicit]
     if len(result) != len(view["names"]) or {n.casefold() for n in result} != {n.casefold() for n in view["names"]}: raise ValueError("LOOT plugins.txt readback does not match the seeded plugin set")
     return _loot_write_order(ctx, *_loot_order_texts(ctx, view["implicit"], result))
-_LOOT_TAIL_EXCL = frozenset(("dyndolod.esm", "dyndolod.esp", "occlusion.esp"))
 def _loot_is_tail(name): return (k := name.casefold()) in _LOOT_TAIL_EXCL or k.startswith("modops - ")
 def _loot_order_texts(ctx, implicit_names, result, *, skip_tail=False):
     implicit, profile = {n.casefold() for n in implicit_names}, ctx.profile_dir
@@ -1832,7 +1829,6 @@ def _process_cpu_seconds(pid):
         try: return sum(_process_times(k32, handle)[2:]) / 1e7
         finally: k32.CloseHandle(handle)
     except Exception: return None
-FOCUS_UNSAFE_EXES = frozenset({"consent.exe", "logonui.exe", "winlogon.exe", "lockapp.exe", "taskmgr.exe", "systemsettings.exe", "shellexperiencehost.exe", "searchhost.exe", "textinputhost.exe", "smartscreen.exe", "explorer.exe", "dwm.exe", "credentialuibroker.exe", "applicationframehost.exe",})
 def _unsafe_fg(i, pid, exes=FOCUS_UNSAFE_EXES):
     if not (i and i.get("hwnd") and i.get("exe") and i.get("class")) or i.get("pid") == pid or i["class"] == "#32770": return True
     e = i["exe"].casefold()
@@ -2059,7 +2055,6 @@ def _recent_skse_logs(skse_dir, since):
         return result
     except OSError: return []
 _SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
-_SKSE_M, _SKSE_S = re.compile(r"dispatch message \((-?\d+)\)"), re.compile(r"sending message type (-?\d+) to plugin (\d+)")
 def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton, factored slots
     lines = text.splitlines()
     if "init complete" in lines: lines = lines[lines.index("init complete") + 1:]  # kDataLoaded never runs inside SKSE64_Initialize
