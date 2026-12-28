@@ -5,11 +5,15 @@ import contextlib, io, json, os, re, struct, sys, unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
 from _helpers import group, plugin_bytes, record
-import modops, modops_audit, modops_hardware as hw, modops_size as size, modops_sources as src, modops_translate as tr
-# Every slot modid was checked against live Nexus GraphQL (gameId 1704) on 2026-12-12; ids in the catalogue match it too.
-LIVE_NEXUS_SE = {21085, 69980, 120075, 24858, 76649, 21294, 59596, 59818, 33746, 92109, 3038, 60033, 30872, 57339, 17230, 34705, 86492, 62775, 51614,
-                 45147, 63979, 72347, 12604, 68518, 42161, 1988, 74484, 191684, 117052, 56956, 105799, 77779, 36869, 55728, 60805,
-                 173, 645, 701, 2154, 2347, 2424, 11278, 21654, 25395, 29885, 32444, 43158, 50961, 57976, 63604, 78992, 80343, 97536, 106441, 106659, 141990, 145439, 192113}
+import modops, modops_hardware as hw, modops_size as size, modops_sources as src, modops_translate as tr
+# Every slot modid was checked against live Nexus GraphQL (gameId 1704); ids in the catalogue match it too.
+LIVE_NEXUS_SE = set(map(int, (
+    "21085 69980 120075 24858 76649 21294 59596 59818 33746 92109 3038 60033 30872 57339 17230 34705 86492 62775 51614 "
+    "45147 63979 72347 12604 68518 42161 1988 74484 191684 117052 56956 105799 77779 36869 55728 60805 173 645 701 2154 "
+    "2347 2424 11278 21654 25395 29885 32444 43158 50961 57976 63604 78992 80343 97536 106441 106659 141990 145439 192113 "
+    "2182 2296 3479 6289 6824 9074 9121 11052 12125 20272 21954 22069 24791 26293 27839 29842 30191 33788 37061 37792 "
+    "40102 41028 42731 44899 46000 47541 56235 56520 65274 65402 77947 84735 89775 100985 121336 122291 125349 139375 143767"
+).split()))
 SHA = "ab" * 32
 REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": "sha256:" + SHA,
        "browser_download_url": "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.4.0/po3_SPID-7.4.0.7z"}]}
@@ -18,30 +22,20 @@ class RenewalSlots(unittest.TestCase):
     def test_twenty_plus_real_slots_with_valid_supersession(self):
         cfg = src._slots_cfg()
         cands = [c for sl in cfg["slots"] for c in sl["known_candidates"]]
-        self.assertGreaterEqual(len(cfg["slots"]), 20)
-        self.assertEqual(len(cfg["slots"]), len({sl["slot_id"] for sl in cfg["slots"]}))
-        self.assertEqual(len(cands), len({c["id"] for c in cands}))
         mids = [c["modid"] for c in cands if "modid" in c]
-        self.assertEqual(len(mids), len(set(mids)))  # one modid, one slot
+        self.assertEqual((True, len(cfg["slots"]), len(cands), len(mids)), (len(cfg["slots"]) >= 20, len({sl["slot_id"] for sl in cfg["slots"]}), len({c["id"] for c in cands}), len(set(mids))))
         for sl in cfg["slots"]:
             ids = {c["id"] for c in sl["known_candidates"]}
             self.assertEqual([], [(c["id"], t) for c in sl["known_candidates"] for t in c.get("supersedes", ()) if t not in ids or t == c["id"]])
-        edges, state = {c["id"]: c.get("supersedes", ()) for c in cands}, {}
-        def acyclic(n):  # depth-first: a grey node met again closes a cycle such as A -> B -> A
-            if state.get(n) == 1: return False
-            if state.get(n) == 2: return True
-            state[n] = 1
-            ok = all(acyclic(t) for t in edges.get(n, ()))
-            state[n] = 2
-            return ok
+        edges = {c["id"]: c.get("supersedes", ()) for c in cands}
+        acyclic = lambda n, p=(): n not in p and all(acyclic(t, p + (n,)) for t in edges.get(n, ()))
         self.assertTrue(all(acyclic(n) for n in edges))
         self.assertEqual(set(), set(mids) - LIVE_NEXUS_SE)
         cat = {e["modid"]: e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8-sig"))["entries"] if e.get("modid")}
         self.assertGreaterEqual(sum(c.get("modid") in cat for c in cands), 20)  # installed generations are pinned in the catalogue
         chains = {c["id"]: c.get("supersedes") for c in cands}
-        self.assertEqual(["quickloot-re-21085", "quickloot-ee-69980"], chains["quickloot-ie-120075"])
-        self.assertEqual(["consoleutil-24858"], chains["consoleutil-ng-76649"])
-        self.assertIsNone(chains["cno-ae-191684"])  # live 191684 ships DLL/ESP/MCM only, no SWF: a patch, never a replacement for 74484
+        self.assertEqual((["quickloot-re-21085", "quickloot-ee-69980"], ["consoleutil-24858"], None),
+                         (chains["quickloot-ie-120075"], chains["consoleutil-ng-76649"], chains["cno-ae-191684"]))
         self.assertEqual("1 Fixes, engine and SKSE frameworks", next(sl["category"] for sl in cfg["slots"] if sl["slot_id"] == "base-object-swapper"))
         self.assertTrue({"term": "SPID"}.items() <= next(r for r in cfg["tier_expansion_categories"] if r.get("term") == "SPID").items())
 
@@ -213,10 +207,6 @@ class CurateScale(FakeMO2, unittest.TestCase):
 def esp(new_ids, masters=("Skyrim.esm",), kind="MISC", flags=0, hedr=1.7):
     data = plugin_bytes([group(kind, b"".join(record(kind, fid, []) for fid in new_ids))], masters=masters).replace(struct.pack("<f", 1.7), struct.pack("<f", hedr), 1)
     return data[:8] + struct.pack("<I", flags) + data[12:]
-
-def pex(*strings):
-    w = lambda t: struct.pack(">H", len(t)) + t.encode()
-    return b"\xfa\x57\xc0\xde" + b"\0" * 12 + w("a.psc") + w("u") + w("m") + struct.pack(">H", len(strings)) + b"".join(map(w, strings))
 
 LIVE_DESC = Path(os.environ.get("MODOPS_LIVE_MO2", "")) if os.environ.get("MODOPS_LIVE_MO2") else Path("__none__")
 

@@ -33,12 +33,21 @@ class DownloadResilience(FakeMO2, unittest.TestCase):
             files = [{"fileId": i, "name": "Mod", "version": v, "category": "MAIN", "uploaded_timestamp": ts} for i, v, ts in ((1, "1.2L", 200), (2, "1.2S", uploaded))]
             with self.subTest(uploaded=uploaded): self.assertEqual(want, [f["fileId"] for f in nx.newer_files({"file_name": "Mod", "fileid": 1}, files, "1.2L", 1)])
     def test_rate_limit_cooldown_stops_the_next_run_before_any_call(self):
-        limited = modops.ModopsError("Nexus API rate limited; Retry-After 120s")
-        look = lambda fn: nx.update_lookups(self.ctx, [1], [], files=fn, latest=mock.Mock(), query=fn)[0]
-        with self.assertRaisesRegex(modops.ModopsError, "rate limited"): look(mock.Mock(side_effect=limited))(1)
-        self.assertAlmostEqual(time.time() + 120, nx.update_cache(self.ctx).get("cooldown_until"), delta=30)
-        with self.assertRaisesRegex(modops.ModopsError, "rate limited until"): look(idle := mock.Mock())(1)
+        uc, E, M = lambda: nx.update_cache(self.ctx), modops.ModopsError, mock.Mock
+        look = lambda fn, m=(1,): nx.update_lookups(self.ctx, m, [], files=fn, latest=M(), query=fn)[0]
+        with self.assertRaisesRegex(E, "rate limited"): look(M(side_effect=E("Nexus API rate limited; Retry-After 120s")))(1)
+        self.assertAlmostEqual(time.time() + 120, uc().get("cooldown_until"), delta=30)
+        with self.assertRaisesRegex(E, "rate limited until"): look(idle := M())(1)
         idle.assert_not_called()
+        b25 = {f"m{i}": [{"fileId": 1}] for i in range(25)}
+        uc().put("cooldown_until", 0, 0)
+        look(M(return_value=b25), range(1, 26))
+        look(M(side_effect=[b25, E("unavailable")]), range(101, 130))
+        self.assertTrue(uc().get("update:25") and uc().get("update:125") and not uc().get("update:126"))
+        for err, sec in (("rate limited", 180), ("quota exhausted", 3600)):
+            uc().put("cooldown_until", 0, 0)
+            look(M(side_effect=E(err)), (200,))
+            self.assertAlmostEqual(time.time() + sec, uc().get("cooldown_until"), delta=30)
     def test_only_partial_download_sidecars_hide_an_archive(self):
         arc = put(self.ctx.downloads / "w.zip", b"x")
         for suffix, listed in ((".aria2", False), (".ARIA2", False), (".part", False), (".crdownload", False), (".tmp", False), (".txt", True), (".meta", True)):

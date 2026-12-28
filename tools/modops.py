@@ -364,18 +364,17 @@ def nexus_query(query, variables):
                     try: delay = float(reset)
                     except (ValueError, TypeError): delay = 60.0
                     _nexus_next_call = time.monotonic() + min(120, max(5, delay))
-                else: _nexus_next_call = time.monotonic() + 0.3
+                else: _nexus_next_call = time.monotonic() + 1.2
                 _req(not (obj := json.loads(raw)).get("errors") and isinstance(obj.get("data"), dict), "Nexus GraphQL metadata error; never downloading from website")
                 return obj["data"]
         except urllib.error.HTTPError as exc:
             if exc.code != 429: raise ModopsError(f"Nexus metadata HTTP {exc.code}") from None
-            if attempt == 4: raise ModopsError("Nexus metadata API rate limited after bounded retries") from None
-            retry = exc.headers.get("Retry-After", "") if exc.headers else ""
-            try: delay = float(retry)
-            except (TypeError, ValueError): delay = 2**attempt
-            if not (delay == delay and 0 < delay < 1e9): delay = 2**attempt
-            if delay > 120: raise ModopsError(f"Nexus metadata API rate limited (Retry-After {int(delay)}s); resume later with --cache") from None
-            _nexus_next_call = time.monotonic() + min(120, max(2, delay))
+            try: retry = float((exc.headers or {}).get("Retry-After", ""))
+            except (TypeError, ValueError): retry = 0.0
+            ok = 0 < retry < 1e9
+            _nexus_next_call = time.monotonic() + min(120, max(2, retry if ok else (5, 15, 30, 60, 60)[attempt]))
+            if attempt == 4 or ok and retry > 120:
+                raise ModopsError("Nexus metadata API rate limited" + (f" (Retry-After {max(1, int(retry))}s); resume later with --cache" if ok else " after bounded retries")) from None
         except (urllib.error.URLError, OSError, ValueError) as exc:
             if attempt == 4: raise ModopsError("Nexus metadata unavailable: " + type(exc).__name__) from None
             _nexus_next_call = time.monotonic() + min(16, 2**attempt)

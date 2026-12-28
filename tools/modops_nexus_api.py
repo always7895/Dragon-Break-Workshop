@@ -195,7 +195,7 @@ def newer_files(entry, files, installed, own):  # same title first, then its pre
     pool = named if named or patch else (rows if not title or allow_single else [])
     return [f for f in pool if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since and not variant(f) and not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
-    """(nexus, github) lookups. query: 35 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
+    """(nexus, github) lookups. query: 25 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
     import modops, modops_sources
     cache, down = update_cache(ctx), []
     if query and (until := cache.get("cooldown_until")): down.append(modops.ModopsError(f"Nexus metadata API rate limited until {time.ctime(until)}"))
@@ -205,16 +205,18 @@ def update_lookups(ctx, modids, repos, *, files, latest, query=None):
         if down: raise down[0].with_traceback(None)
         try: rows = call() if call else files(mid)
         except Exception as e:
-            if re.search(r"(?i)rate limited|quota exhausted|unavailable|retries exhausted", str(e)): down.append(e)
-            if query and re.search(r"(?i)rate limited|quota exhausted", str(e)):
-                cache.put("cooldown_until", wait := min(int(m[1]), 86400) if (m := re.search(r"Retry-After (\d+)s", str(e))) else 3600, cache.clock() + wait)
+            s = str(e)
+            if re.search(r"(?i)rate limited|quota exhausted|unavailable|retries exhausted", s): down.append(e)
+            if query and re.search(r"(?i)rate limited|quota exhausted", s):
+                cache.put("cooldown_until", wait := max(1, min(int(m[1]), 86400)) if (m := re.search(r"Retry-After (\d+)s", s)) else (3600 if "quota" in s.lower() else 180), cache.clock() + wait)
             raise
         if query and not call: cache.put(f"update:{mid}", 86400, rows)
         return rows
-    for i in range(0, len(need), 35):
+    for i in range(0, len(need), 25):
         with contextlib.suppress(Exception):  # an outage fills down; any other failed batch is asked again mod by mod
-            got = nexus(None, lambda: modops_sources._batch_mod_files(need[i:i + 35], query_fn=query, files_fn=None, calls=[0], cap=1))
+            got = nexus(None, lambda: modops_sources._batch_mod_files(need[i:i + 25], query_fn=query, files_fn=None, calls=[0], cap=1))
             cache.rows.update({f"update:{m}": [cache.clock(), 86400, rows] for m, rows in got.items() if rows})
+        if down or (end := i + 25) >= len(need) or end % 250 == 0: cache.save()
         if down: break
     tags = dict(zip(names := list(dict.fromkeys(repos)), pooled(latest, names, cache)))
     return nexus, lambda repo: tags[repo].result()
