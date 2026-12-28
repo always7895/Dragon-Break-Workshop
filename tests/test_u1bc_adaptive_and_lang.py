@@ -1,4 +1,3 @@
-"""U1b/U1c: any-hardware tune, renewal hygiene, owner-click mirrors and the zh/en game-language switch."""
 import contextlib, io, json, os, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,13 +72,13 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
             out = REAL_HW_REPORT(self.ctx, execute=fail, dxgi=True)
             self.assertNotIn("dxgi", REAL_HW_REPORT(self.ctx, execute=fail))  # only go asks for the DXGI probe
         self.assertEqual("2K", out["dxgi"]["texture_tier"])
-        self.assertEqual("2K", json.loads((self.ctx.profile_dir / "modops-hardware-report.json").read_text(encoding="utf-8"))["recommendations"]["texture_tier"])
-        self.assertIn("hardware_report(ctx, dxgi=True)", Path(modops.__file__).read_text(encoding="utf-8"))
+        self.assertEqual("2K", json.loads((self.ctx.profile_dir / "modops-hardware-report.json").read_text("utf-8"))["recommendations"]["texture_tier"])
+        self.assertIn("hardware_report(ctx, dxgi=True)", Path(modops.__file__).read_text("utf-8"))
         self.assertEqual("ultra", st._hw_preset(self.ctx)["name"])
         modops.write_json(self.ctx.profile_dir / "modops-c1.json", {"winner": {"preset": {"name": "low", "cs2": {}, "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 1024}}}}}})
         self.assertEqual("1024", self.tune("rx7800xt_16g")[2][("SkyrimPrefs.ini", "Display", "iShadowMapResolution")])
         (self.ctx.profile_dir / "modops-c1.json").unlink()
-        (self.ctx.profile_dir / "modops-hardware-report.json").write_text("{broken", encoding="utf-8")
+        (self.ctx.profile_dir / "modops-hardware-report.json").write_text("{broken", "utf-8")
         self.assertEqual("medium", st._hw_preset(self.ctx)["name"])  # corrupt or missing report: safe medium, FG off even on a fast RTX
         res = st.tune(self.ctx, dry_run=True, hardware={"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"})
         self.assertFalse(res["frame_generation"])
@@ -176,7 +175,7 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         def run(lang, fill_on=False):
             if fill_on: modops.write_text(self.ctx.profile_dir / "modlist.txt", f"+{tr.FILL_MOD}\n")
             with mock.patch("modops_fonts.owned_fonts", return_value=True): _quiet(modops.write_profile, self.set_lang(lang), _quiet(modops.read_catalogue, self.ctx))
-            rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+            rows = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
             return {n: next((r[0] for r in rows if r[1:] == n), None) for n in cht}
 
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -216,9 +215,9 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Shaders\n")
         _quiet(mcm.apply_runtime_settings, self.set_lang("en"), cpu_cores=8, ram_gb=16)
-        self.assertEqual("en", json.loads(cs.read_text(encoding="utf-8"))["General"]["Language"])
+        self.assertEqual("en", json.loads(cs.read_text("utf-8"))["General"]["Language"])
         _quiet(mcm.apply_runtime_settings, self.set_lang("zh"), cpu_cores=8, ram_gb=16)
-        self.assertEqual("zh_TW", json.loads(cs.read_text(encoding="utf-8"))["General"]["Language"])
+        self.assertEqual("zh_TW", json.loads(cs.read_text("utf-8"))["General"]["Language"])
         _w(Path(self.ctx.ini) / "SKSE" / "CommunityShaders.log", _e4.CS_CHT.replace("'zh_TW'", "'en'"))
         zh = lg.evaluate_e4(self.ctx, None, allow={})["cs_cht"]
         en = lg.evaluate_e4(self.set_lang("en"), None, allow={})["cs_cht"]
@@ -235,10 +234,10 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         self.assertIn("AutoSort_English = + 自動排序", ini.read_bytes().decode("utf-8"))
         st.tune(self.set_lang("en"), hardware=_u1.HW)
         text = ini.read_bytes().decode("utf-8")
-        self.assertEqual(text.replace("bOverwriteInvalidScripts = 0", "bOverwriteInvalidScripts = 1"), _u1.MCMU.replace("Choose whether to fully reset.", json.loads((modops.ROOT / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["mcm_unlocked_en"]["ResetWarning_English"]))
+        self.assertEqual(text.replace("bOverwriteInvalidScripts = 0", "bOverwriteInvalidScripts = 1"), _u1.MCMU.replace("Choose whether to fully reset.", json.loads((modops.ROOT / "config/cht-skse-ui.json").read_text("utf-8"))["mcm_unlocked_en"]["ResetWarning_English"]))
         self.assertIn("bOverwriteInvalidScripts = 0", text)
 
     def test_l8_ui_qa_language_is_report_only_in_en(self):
-        src_text = Path(__import__("modops_worldqa").__file__).read_text(encoding="utf-8")
+        src_text = Path(__import__("modops_worldqa").__file__).read_text("utf-8")
         self.assertIn('smoke_menu_report_only = ("language",) if smoke or getattr(ctx, "lang", "zh") == "en" else ()', src_text)
         self.assertIn('"language_gating": not smoke_menu_report_only', src_text)

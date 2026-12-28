@@ -1,4 +1,3 @@
-"""Focused v1111b + R1 adversarial regression tests: GPU/TRP/CS/HDR/VRR, 4K updates, Wave-6 screening, smart FOMOD, pickup and bootstrap."""
 import errno, hashlib, json, os, re, stat, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +26,7 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         else:
             cs_doc = {**({"Version": cs_ver} if cs_ver else {}), **json.loads(t.cs.read_text("utf-8"))}
             for sec, vals in (cs_extra or {}).items(): cs_doc.setdefault(sec, {}).update(vals)
-            t.cs.write_text(json.dumps(cs_doc), encoding="utf-8")
+            t.cs.write_text(json.dumps(cs_doc), "utf-8")
         disp = {"display": display} if display is not None else {}
         modops.write_json(t.ctx.profile_dir / "modops-hardware-report.json", {"gpu": {"vram_bytes": 32 << 30}, **disp})
         return t, dict(t.hardware, gpu=gpu, refresh_hz=hz, vrr=vrr, **(extra_hw or {}))
@@ -60,7 +59,7 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         t3b, h3b = self._case()
         modops.write_json(t3b.ctx.profile_dir / "modops-c1.json", {"fg": False})
         t3c, h3c = self._case()
-        (t3c.ctx.profile_dir / "modops-c1.json").write_text("[]", encoding="utf-8")
+        (t3c.ctx.profile_dir / "modops-c1.json").write_text("[]", "utf-8")
         t4, h4 = self._case(gpu="AMD Radeon RX 7900 XTX", trp_ini="[FrameGeneration]\nEnabled=true\n",
                             trp_user="[FrameGeneration]\nEnabled=true\n")
         st.tune(t4.ctx, dry_run=False, hardware=h4)
@@ -76,7 +75,7 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
             t1, h1 = self._case(gpu=gpu, trp=False, cs_ver="")
             d = json.loads(t1.cs.read_text("utf-8"))
             d["Upscaling"].pop("presetDLSS", None)
-            t1.cs.write_text(json.dumps(d), encoding="utf-8")
+            t1.cs.write_text(json.dumps(d), "utf-8")
             st.tune(t1.ctx, dry_run=False, hardware=h1)
             self.assertNotIn("presetDLSS", json.loads(t1.cs.read_text("utf-8"))["Upscaling"])
         t, h = self._case(
@@ -254,7 +253,7 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
 
         put(self.mo2 / "mods/Lux/Lux.esp", b"TES4")
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Lux\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Lux\n", "utf-8")
         self.assertTrue(modops.fomod_file_active(self.ctx, r"Data\Lux.esp") and modops.fomod_file_installed(self.ctx, "data/Lux.esp"))
 
         with tempfile.TemporaryDirectory() as td:
@@ -397,4 +396,3 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                             and 'EndsWith(":",' in cs_b and "0xFFFF0FFFu" in cs_b and "0x80000021u" in cs_b)
 
 
-if __name__ == "__main__": unittest.main()

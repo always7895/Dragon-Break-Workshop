@@ -52,7 +52,7 @@ class INV68ALiveHolderSurvivesAClockStep(unittest.TestCase):
             with hl.held("go", timeout=1):
                 (lock := hl.lock_path()), os.utime(lock, (1e9, 1e9))  # the wall clock was stepped past the uptime at creation
                 with self.assertRaises(hl.HostLockError), hl.held("ci", timeout=0): pass
-            lock.write_text(json.dumps({**hl.owner_record(), "start": 1}), encoding="utf-8")  # counterexample: the PID was reused
+            lock.write_text(json.dumps({**hl.owner_record(), "start": 1}), "utf-8")  # counterexample: the PID was reused
             with hl.held("ci", timeout=1): pass
 
 class INV69GoSettlesAKilledRenewalFirst(unittest.TestCase):
@@ -66,7 +66,7 @@ class INV69GoSettlesAKilledRenewalFirst(unittest.TestCase):
             quiet(modops.recover_interrupted_go, t.ctx)
             put(t.prof / "modlist.txt", "+Later\n+OldMod\n"), (mine := put(t.mo2 / "overwrite/SKSE/me.jslot", b"mine"))
             quiet(t.renew, {"slots": {}})
-            with self.subTest(at=at): self.assertEqual((True, True), (mine.is_file(), "+Later" in (t.prof / "modlist.txt").read_text(encoding="utf-8")))
+            with self.subTest(at=at): self.assertEqual((True, True), (mine.is_file(), "+Later" in (t.prof / "modlist.txt").read_text("utf-8")))
         self.assertGreater(kills, 5)
 
 class INV70KilledUpdateRollsForward(unittest.TestCase):

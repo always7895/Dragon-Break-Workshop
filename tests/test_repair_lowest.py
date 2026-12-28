@@ -42,8 +42,8 @@ class RepairSmoke(FakeMO2, unittest.TestCase):
                 prof = self.ctx.profile_dir
                 prof.mkdir(parents=True, exist_ok=True)
                 put(self.real, "Real.bsa", b"")
-                (prof / "plugins.txt").write_text(plugins, encoding="utf-8")
-                (prof / "Skyrim.ini").write_text(ini, encoding="utf-8")
+                (prof / "plugins.txt").write_text(plugins, "utf-8")
+                (prof / "Skyrim.ini").write_text(ini, "utf-8")
                 with mock.patch.object(modops_repair, "_bsa_paths", return_value={"textures/a/only.dds"}):
                     modops_repair.prune(self.mo2, ["Real Hair", REPAIR], profile_dir=prof)
                 self.assertEqual(expected, (self.repair / "textures/a/only.dds").exists())
@@ -64,7 +64,7 @@ class RepairSmoke(FakeMO2, unittest.TestCase):
             (repair_lowest_priority([REPAIR.lower(), 'A', 'B']), (repair_lowest_priority([REPAIR, 'A', 'B']), repair_lowest_priority(['A']))))
         entries = [self.entry("Real Hair", priority=5), self.entry(REPAIR, priority=900, kind="local")]
         modops.write_profile(self.ctx, entries)
-        rows = [l[1:].strip() for l in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        rows = [l[1:].strip() for l in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
                 if l[:1] in "+-" and l[1:].strip() in ("Real Hair", REPAIR)]
         self.assertEqual(["Real Hair", REPAIR], rows)
         self.assertFalse((self.repair / "textures/a/hair.dds").exists())

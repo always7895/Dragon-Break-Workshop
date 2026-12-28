@@ -1,4 +1,3 @@
-"""SSE v12 compressed .ess reader regression tests. No owner file writes."""
 import json, os, subprocess, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,19 +61,19 @@ class SaveRefsSmoke(unittest.TestCase):
             with mock.patch.object(sr, "save_details", wraps=sr.save_details) as rd:
                 sr.collect_save_plugins(c2)
                 rd.assert_called_once()
-            data = json.loads(cache.read_text(encoding="utf-8"))
+            data = json.loads(cache.read_text("utf-8"))
             next(iter(data["entries"].values()))["ctime_ns"] -= 1
-            cache.write_text(json.dumps(data), encoding="utf-8")
+            cache.write_text(json.dumps(data), "utf-8")
             with mock.patch.object(sr, "save_details", wraps=sr.save_details) as rd:
                 sr.collect_save_plugins(c2)
                 rd.assert_called_once()
-            cache.write_text("{bad json", encoding="utf-8")
+            cache.write_text("{bad json", "utf-8")
             with mock.patch.object(sr, "save_details", wraps=sr.save_details) as rd:
                 self.assertEqual([], sr.collect_save_plugins(c2)[1])
                 rd.assert_called_once()
-            data = json.loads(cache.read_text(encoding="utf-8"))
+            data = json.loads(cache.read_text("utf-8"))
             next(iter(data["entries"].values()))["full"] = ["Poisoned.esp"]
-            cache.write_text(json.dumps(data), encoding="utf-8")
+            cache.write_text(json.dumps(data), "utf-8")
             with mock.patch.object(sr, "save_details", wraps=sr.save_details) as rd:
                 self.assertNotIn("poisoned.esp", sr.collect_save_plugins(c2)[0])
                 rd.assert_called_once()
@@ -104,7 +103,7 @@ class SaveRefsSmoke(unittest.TestCase):
                 self.assertEqual((cur[0], sh[0]), (sr.collect_save_plugins(ctx, all_profiles=False)[0], sr.collect_save_plugins(ctx, all_profiles=True)[0]))
             extra.unlink()
             sr.collect_save_plugins(ctx, all_profiles=False)
-            self.assertEqual(2, len(json.loads((ctx.profile_dir / "modops-save-cache.json").read_text(encoding="utf-8"))["entries"]))
+            self.assertEqual(2, len(json.loads((ctx.profile_dir / "modops-save-cache.json").read_text("utf-8"))["entries"]))
             c_p = SimpleNamespace(ini=root / "s2/ini", profile_dir=root / "s2/profile")
             prot = c_p.ini / "Saves/Unreadable"
             prot.mkdir(parents=True)

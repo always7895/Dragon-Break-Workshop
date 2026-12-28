@@ -1,4 +1,3 @@
-"""Offline save/load verification: no MO2, Skyrim, Windows input or real game files."""
 import argparse, base64, hashlib, json, os, statistics, tempfile, time, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -552,11 +551,11 @@ class WorldReportCopyOffline(unittest.TestCase):  # Run-scoped report snapshots 
    self.assertEqual("FIRST_RUN_REASON", json.loads(orig)["reason"])
    wq.world_qa(self.ctx)
   second = self.profile / "modops-worldqa" / "20261116-061942" / "modops-world.json"
-  self.assertTrue((orig, second.read_bytes(), "SECOND_RUN_REASON") == (first.read_bytes(), (self.profile / "modops-world.json").read_bytes(), json.loads(second.read_text(encoding="utf-8"))["reason"]) and orig != second.read_bytes())
+  self.assertTrue((orig, second.read_bytes(), "SECOND_RUN_REASON") == (first.read_bytes(), (self.profile / "modops-world.json").read_bytes(), json.loads(second.read_text("utf-8"))["reason"]) and orig != second.read_bytes())
   failure = self._result("20261116-062042", "BEFORE_ABORT")
   with mock.patch.object(wq, "prune_runs", return_value=[]), mock.patch.object(modops, "game_save_backup"), mock.patch.object(wq, "live_world_probe", side_effect=lambda _c, *, holder, **_k: (holder.__setitem__("res", failure), (_ for _ in ()).throw(RuntimeError("simulated offline abort")))), self.assertRaisesRegex(RuntimeError, "simulated offline abort"): wq.world_qa(self.ctx)
   snap = self.profile / "modops-worldqa" / "20261116-062042" / "modops-world.json"
-  data = json.loads(snap.read_text(encoding="utf-8"))
+  data = json.loads(snap.read_text("utf-8"))
   self.assertTrue((self.profile / "modops-world.json").read_bytes() == snap.read_bytes() and data["status"] == "UNVERIFIED" and data["reason"] == "BEFORE_ABORT" and "RuntimeError: simulated offline abort" in data["aborted"])
 class VerifyGateOffline(FakeMO2, unittest.TestCase):
  def setUp(self):
@@ -588,7 +587,7 @@ class VerifyGateOffline(FakeMO2, unittest.TestCase):
 class GoSaveCheckSettingOffline(FakeMO2, unittest.TestCase):  # Exercise the real go CLI in read-only dry-run mode, never a game launch.
  ABSENT = object()
  def dry_go(self, setting=ABSENT, *, flags=()):
-  if setting is not self.ABSENT: (self.base / "absent.json").write_text(json.dumps({"save_check": setting}), encoding="utf-8")
+  if setting is not self.ABSENT: (self.base / "absent.json").write_text(json.dumps({"save_check": setting}), "utf-8")
   else: (self.base / "absent.json").unlink(missing_ok=True)
   seen, resolve, out, err = [], modops._go_save_check_enabled, StringIO(), StringIO()
   argv = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--catalog", str(self.base / "catalog.json"), "--dry-run", *flags]

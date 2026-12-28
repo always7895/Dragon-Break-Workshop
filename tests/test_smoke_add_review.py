@@ -1,4 +1,3 @@
-"""Review-owned add-by-URL fixes: no network, no launcher or game."""
 import copy, unittest
 from pathlib import Path
 from unittest import mock
@@ -142,7 +141,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         page.parent.mkdir(parents=True, exist_ok=True)
         click_page([{"name": n, "modid": m, "fileid": 666} for n, m in (("Earlier pending", 777), ("No longer wanted", 778))], page)
         cat = self.catalog([self.entry("Earlier pending", kind="nexus", modid=777, fileid=666), self.entry("No longer wanted", kind="nexus", modid=778, fileid=666, enabled=False)]) or modops.load_json(self.ctx.catalogue)
-        ptxt = Path(add.apply_selected(self.ctx, cat, [self.screen()])["manual_page"]).read_text(encoding="utf-8")
+        ptxt = Path(add.apply_selected(self.ctx, cat, [self.screen()])["manual_page"]).read_text("utf-8")
         self.assertEqual((True, True, False), tuple(n in ptxt for n in ("Earlier pending", "Base Asset", "No longer wanted")))  # the catalogue decides what is still wanted
         orig = modops.load_json(Path(__file__).resolve().parents[1] / "config/modlist-catalog.json")
         self.assertGreaterEqual(sum(e.get("enabled", True) and e.get("tier", 1000) == 1000 for e in orig["entries"]), 1000)

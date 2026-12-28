@@ -1,4 +1,3 @@
-"""Offline texture QA and exclude_files regression tests; synthetic MO2 only."""
 import json, os, struct, tempfile, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,7 +61,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         hi = self.add("Higher", raw=b"textures\\clutter\\Source.dds\0")
         low = self.entry("Lower")
         self._put("Lower", "textures/clutter/SOURCE.dds", b"texture")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Higher\n+Lower\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Higher\n+Lower\n", "utf-8")
         self.assertEqual(0, texture_qa(self.ctx, [hi, low])["missing_count"])
         (self.game / "Data" / "Skyrim - Textures.bsa").write_bytes(fake_bsa("textures/clutter", ["bucket02.dds"]))
         rep = texture_qa(self.ctx, [self.add("Shader", raw=b"textures\\clutter\\bucket02.dds\0")])
@@ -71,7 +70,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         r_act["plugins"] = ["Shader.esp"]
         (self.mo2 / "mods" / "Shader2" / "Shader.bsa").write_bytes(fake_bsa("textures/clutter", ["shiny.dds"]))
         for ptxt, exp in (("Shader.esp\n", 1), ("*Shader.esp\n", 0)):
-            (self.ctx.profile_dir / "plugins.txt").write_text(ptxt, encoding="utf-8")
+            (self.ctx.profile_dir / "plugins.txt").write_text(ptxt, "utf-8")
             self.assertEqual(exp, texture_qa(self.ctx, [r_act])["missing_count"])
         row2 = self.add("Shader3", raw=b"textures\\clutter\\unknown.dds\0")
         alien = self.mo2 / "mods" / "Shader3" / "Alien.ba2"
@@ -91,7 +90,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         high = self.add("High", raw=b"textures\\clutter\\missing.dds")
         mid = self.add("Mid", mesh="meshes/clutter/mid.nif", raw=b"textures\\clutter\\fine.dds")
         low = self.add("Low", mesh="meshes/clutter/low.nif", raw=b"textures\\clutter\\other.dds")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Mid\n+Low\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Mid\n+Low\n", "utf-8")
         clock = {"value": 0.0}
         orig = tx.texture_slots
         with mock.patch.object(tx, "texture_slots", side_effect=lambda raw: (res := orig(raw), clock.__setitem__("value", 11.0), res)[0]), mock.patch("builtins.print") as pr:
@@ -102,7 +101,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         lower = self.add("Low", raw=b"textures\\clutter\\low_missing.dds\0")
         upper = self.add("High", raw=b"textures\\clutter\\high_missing.dds\0")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+High\n+Low\n", "utf-8")
         r = texture_qa(self.ctx, [lower, upper])
         self.assertEqual((1, 1, 1, ["High"], ["textures/clutter/high_missing.dds"]), (r["winner_count"], r["loser_count"], r["scanned_meshes"], [x["mod"] for x in r["rows"]], r["rows"][0]["textures"]))
         ov = self.mo2 / "overwrite" / "meshes" / "clutter" / "bucket02b.nif"
@@ -127,12 +126,12 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 res = texture_qa(self.ctx, [self.add(f"Resource{i}", mesh=mesh, raw=b"textures\\clutter\\missing.dds")])
                 self.assertEqual(("UNREACHABLE", reason, False), (res["rows"][0]["severity"], res["rows"][0]["unreachable_reason"], "suggestion" in res["rows"][0]))
         cc = self.add("ActiveCC", mesh="meshes/creationclub/Asvsse001/refit.nif", raw=b"textures\\clutter\\missing.dds")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*ccAsvsse001.esm\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*ccAsvsse001.esm\n", "utf-8")
         self.assertEqual("PURPLE", texture_qa(self.ctx, [cc])["rows"][0]["severity"])
     def test_pgpatcher_source_provenance_and_allowlist(self):
         base = self.add("Original", raw=b"textures\\clutter\\one.dds")
         gen = self.add("PGPatcher Output", raw=b"textures\\clutter\\two.dds")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Original\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Original\n", "utf-8")
         r = texture_qa(self.ctx, [base, gen])
         self.assertEqual(("PGPatcher Output", "Original", False), (r["rows"][0]["mod"], r["rows"][0]["source_mod"], "suggestion" in r["rows"][0]))
         self.setUp()
@@ -141,10 +140,10 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         photo = "Photo Mode 3.0.4 1.7.99+"
         gen2 = self.add("PGPatcher Output", mesh=mesh, raw=raw)
         src = self.entry(photo, plugins=["PhotoMode.esp"])
-        (self.ctx.profile_dir / "modlist.txt").write_text(f"+PGPatcher Output\n+{photo}\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(f"+PGPatcher Output\n+{photo}\n", "utf-8")
         folder = self.mo2 / "mods" / photo
         self._put(photo, "PhotoMode.bsa", fake_bsa("meshes/photomode", ["fullscreen01.nif"]))
-        (self.ctx.profile_dir / "plugins.txt").write_text("*PhotoMode.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*PhotoMode.esp\n", "utf-8")
         bsa = texture_qa(self.ctx, [gen2, src])
         self.assertEqual((1, 0, photo), (bsa["allowed_count"], bsa["purple_count"], bsa["rows"][0]["source_mod"]))
         (folder / "PhotoMode.bsa").unlink()
@@ -158,13 +157,13 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         gen3 = self.add("PGPatcher Output", mesh="meshes/zz/one.nif", raw=b"textures\\clutter\\missing.dds")
         for n in ("Alpha", "Zed"): self._put(n, f"{n}.bsa", fake_bsa("meshes/zz", ["one.nif"]))
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Zed\n+Alpha\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Alpha.esp\n*Zed.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Zed\n+Alpha\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Alpha.esp\n*Zed.esp\n", "utf-8")
         self.assertEqual("Zed", texture_qa(self.ctx, [gen3, self.entry("Alpha", plugins=["Alpha.esp"]), self.entry("Zed", plugins=["Zed.esp"])])["rows"][0]["source_mod"])
         self.setUp()
-        row = next(r for r in json.loads((Path(__file__).resolve().parents[1] / "config" / "texture-qa-allowlist.json").read_text(encoding="utf-8"))["entries"] if r["mod"].startswith("Shirley"))
+        row = next(r for r in json.loads((Path(__file__).resolve().parents[1] / "config" / "texture-qa-allowlist.json").read_text("utf-8"))["entries"] if r["mod"].startswith("Shirley"))
         raw_s = row["texture"].replace("/", "\\").encode()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Unrelated Mod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+Unrelated Mod\n", "utf-8")
         res_s = texture_qa(self.ctx, [self.add("PGPatcher Output", mesh=row["mesh"], raw=raw_s), self.add("Unrelated Mod", mesh=row["mesh"], raw=raw_s)])
         self.assertEqual((0, 1), (res_s["allowed_count"], res_s["purple_count"]))
     def test_go_advisory_and_exclusions_lifecycle(self):
@@ -176,7 +175,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 (self.ctx.profile_dir / "plugins.txt").unlink(missing_ok=True)
                 prep()
                 with mock.patch.object(tx, "bsa_inventory", **({"side_effect": RuntimeError("synthetic BSA failure")} if label == "bsa-throws" else {})), mock.patch("builtins.print") as pr: rep = modops.run_texture_qa(self.ctx, [base])
-                self.assertTrue((rep["status"], rep["error_type"], json.loads((self.ctx.profile_dir / "modops-textures.json").read_text(encoding="utf-8"))["status"]) == ("ERROR", etype, "ERROR") and any("[textures] QA skipped:" in str(c) for c in pr.call_args_list))
+                self.assertTrue((rep["status"], rep["error_type"], json.loads((self.ctx.profile_dir / "modops-textures.json").read_text("utf-8"))["status"]) == ("ERROR", etype, "ERROR") and any("[textures] QA skipped:" in str(c) for c in pr.call_args_list))
         self.ctx.game = self.game
         (self.game / "Data" / "Broken.bsa").unlink(missing_ok=True)
         (self.ctx.profile_dir / "plugins.txt").unlink(missing_ok=True)
@@ -309,7 +308,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
             cache = Path(d) / "modops-textures-cache.json"
             with mock.patch.object(tx, "texture_slots", wraps=tx.texture_slots) as wrapped:
                 first = texture_qa(self.ctx, [row], cache_path=cache)
-                saved = json.loads(cache.read_text(encoding="utf-8"))
+                saved = json.loads(cache.read_text("utf-8"))
                 self.assertEqual((0, 1, 1, tx.CACHE_SCHEMA, tx.PARSER_VERSION, 1), (first["cache_hits"], first["cache_misses"], wrapped.call_count, saved["schema"], saved["parser_version"], len(saved["items"])))
                 second = texture_qa(self.ctx, [row], cache_path=cache)
                 self.assertEqual((1, 0, 1, first["rows"]), (second["cache_hits"], second["cache_misses"], wrapped.call_count, second["rows"]))
@@ -318,10 +317,10 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 os.utime(mesh, ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
                 third = texture_qa(self.ctx, [row], cache_path=cache)
                 self.assertEqual((1, 2, ["textures/objects/changed.dds"]), (third["cache_misses"], wrapped.call_count, third["rows"][0]["textures"]))
-                cache.write_text("{broken json", encoding="utf-8")
+                cache.write_text("{broken json", "utf-8")
                 self.assertEqual((1, 3), (texture_qa(self.ctx, [row], cache_path=cache)["cache_misses"], wrapped.call_count))
                 saved["parser_version"] = -1
-                cache.write_text(json.dumps(saved), encoding="utf-8")
+                cache.write_text(json.dumps(saved), "utf-8")
                 self.assertEqual((1, 4), (texture_qa(self.ctx, [row], cache_path=cache)["cache_misses"], wrapped.call_count))
         ro = self.add("ReadOnlyProbe")
         target = self.ctx.profile_dir / "modops-textures-cache.json"
@@ -341,7 +340,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("UNREACHABLE", "GENERATED_REFIT_ORPHAN", False), (rep_o["rows"][0]["severity"], rep_o["rows"][0]["unreachable_reason"], "suggestion" in rep_o["rows"][0]))
         parent = self.add("Installed Armour", mesh=m_ref, raw=b"textures\\armor\\knightsofthenine\\provided.dds")
         self._put("Installed Armour", "textures/armor/knightsofthenine/provided.dds", b"installed parent texture")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide Output\n+Installed Armour\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide Output\n+Installed Armour\n", "utf-8")
         self.assertEqual("PURPLE", texture_qa(self.ctx, [r_bs, parent])["rows"][0]["severity"])
         r_src = self.add("A Source Mod With Refits", mesh=m_ref, raw=b"textures\\armor\\missing.dds")
         for val, exp in ((False, "PURPLE"), (True, "UNREACHABLE")):

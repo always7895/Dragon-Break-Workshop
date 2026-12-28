@@ -1,4 +1,3 @@
-"""Models stay an optional enhancement: bounded probes, typed failures, no verdict authority."""
 from __future__ import annotations
 import ast, http.server, inspect, json, os, pathlib, socket, tempfile, threading, time, unittest
 from types import SimpleNamespace
@@ -83,7 +82,7 @@ class ZeroDependencyBase(unittest.TestCase):
         self.bin.mkdir()
         (self.root / "Local").mkdir()
         self.settings = self.root / "settings.json"
-        self.settings.write_text('{"models":{}}', encoding="utf-8")
+        self.settings.write_text('{"models":{}}', "utf-8")
         ports = closed_ports(6)
         for p in (mock.patch.dict(os.environ, {"PATH": str(self.bin), **dict.fromkeys(("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "PROGRAMFILES"), str(self.root / "Local")), "OPENAI_API_KEY": "sk-zero-dependency-secret"}), mock.patch.object(models, "LOCAL_ENGINES", tuple((p, f"e{p}", "openai", f"http://127.0.0.1:{p}/v1") for p in ports[:3])), mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{ports[3]}"), mock.patch.object(models, "NEMOTRON_DECISION_URL", f"http://127.0.0.1:{ports[4]}"), mock.patch.object(models, "PICCOLO_VL_URL", f"http://127.0.0.1:{ports[5]}"), mock.patch.object(models, "LOCAL_SETTINGS", self.settings)):
             p.start()
@@ -113,7 +112,7 @@ class NothingInstalledSmoke(ZeroDependencyBase):
         self.assertEqual(("OFF", "NO_SAFE_BACKEND", 0), (tres["status"], tres["reason"], tres["calls"]))
         for name in ("claude.exe", "omp.exe", "agy.exe", "codex.exe"):
             (self.bin / name).write_bytes(b"MZ")
-        (profile / "modops-agy-isolation.json").write_text("{}", encoding="utf-8")
+        (profile / "modops-agy-isolation.json").write_text("{}", "utf-8")
         with LocalStub("ok") as stub, mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{stub.port}"),  mock.patch.object(models, "_process", side_effect=AssertionError("spawned")), mock.patch.object(models.subprocess, "run", side_effect=AssertionError("spawned")),  mock.patch.object(models, "_http_json", side_effect=AssertionError("http")), mock.patch.object(models, "_ensure_omp_profile", side_effect=AssertionError("profile write")):
             line2 = models.go_status_line(profile)
         self.assertTrue(("available: claude-cli, codex-cli;" in line2 and "checked on use: omp, systemone;" in line2 and "agy" in line2.split("unavailable:")[1]) and ("print(modops_models.go_status_line(ctx.profile_dir))") in (inspect.getsource(modops.go_plan)))
@@ -227,7 +226,7 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
         self.assertTrue(all(k not in learned for k in self.FLIP) and "PASS" not in learned.values())
         answers = {"screen": {"choice": "in_world", "probabilities": {"in_world": 0.9, "main_menu": 0.1}}, "action": {"choice": "wait", "probabilities": {"wait": 0.8, wq.ENTER_ACTION: 0.2}}, "render_defect": {"noul": 0.1}, "error_text": {"noul": 0.2}, **{k: {"choice": "PASS", "probabilities": {"PASS": 1.0}} for k in self.FLIP}}
         self.assertEqual(({"screen", "action", "render_defect", "error_text"}, False), (set(wq._parse_answers(answers)[0]), wq._parse_answers(answers)[1]))
-        importers = {path.name for path in sorted(TOOLS.glob("*.py")) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if any(n in ("modops_models", "modops_model_translate") for n in ([a.name for a in node.names] if isinstance(node, ast.Import) else ([node.module] if isinstance(node, ast.ImportFrom) else [])))}
+        importers = {path.name for path in sorted(TOOLS.glob("*.py")) for node in ast.walk(ast.parse(path.read_text("utf-8"))) if any(n in ("modops_models", "modops_model_translate") for n in ([a.name for a in node.names] if isinstance(node, ast.Import) else ([node.module] if isinstance(node, ast.ImportFrom) else [])))}
         self.assertEqual({"modops.py", "modops_add.py", "modops_closure.py", "modops_model_translate.py", "modops_ready.py", "modops_sort.py", "modops_systemone.py", "modops_tour.py", "modops_vision.py", "modops_worldqa.py"}, importers)
         prov = {"real.dll": "RealMod", "a.dll": "ModA", "b.dll": "ModB"}
         with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(ad, "_active_plugin_names", return_value=[]):
@@ -238,12 +237,12 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
                         ad.select_evidence_culprit(None, {'faulting_module': 'a.dll'}, dialog_dlls=['b.dll'])))
         prof = self.root / "Profile"
         prof.mkdir()
-        (prof / "modops-capacity.json").write_text('{"over_capacity": true}', encoding="utf-8")
+        (prof / "modops-capacity.json").write_text('{"over_capacity": true}', "utf-8")
         ctx = SimpleNamespace(profile_dir=prof, profile="P", mo2=self.root / "mo2", ini=self.root, game=None, catalogue=None)
         with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}):
             play = modops_audit.run_doctor(ctx)["ready_to_play"]
         self.assertTrue(play["ready"] is False and "INSTALL_HEALTH" in play["blockers"], play)
-        modops_src = (TOOLS / "modops.py").read_text(encoding="utf-8")
+        modops_src = (TOOLS / "modops.py").read_text("utf-8")
         tree = ast.parse(modops_src)
         steps = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name.startswith("go_")]
         calls = [n for f in steps for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "go_model_translation"]
@@ -259,6 +258,6 @@ class RemoteEndpointSmoke(unittest.TestCase):
             models.local_url("http://localhost:8080/v1")
         with tempfile.TemporaryDirectory() as folder:
             yml = pathlib.Path(folder) / "models.yml"
-            yml.write_text('providers:\n  remote-local:\n    baseUrl: "http://evil.example:80/v1"\n  ok-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n', encoding="utf-8")
+            yml.write_text('providers:\n  remote-local:\n    baseUrl: "http://evil.example:80/v1"\n  ok-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n', "utf-8")
             urls = models._omp_provider_urls(yml)
         self.assertTrue(urls == {"ok-local": "http://127.0.0.1:8095/v1"} and not models._allowed_provider("remote-local", {}, urls))

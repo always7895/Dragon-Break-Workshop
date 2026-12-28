@@ -1,4 +1,3 @@
-"""W3-LANG: one switch for everything a person reads; fewer MO2 separators without another winner for any file."""
 import contextlib, io, json, random, re, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,8 +5,8 @@ from unittest import mock
 from fixture import FakeMO2, ROOT, put
 import modops, modops_done, modops_owner_click as page, modops_sort as ms
 CJK = re.compile("[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]")
-LABELS = json.loads((ROOT / "config/mo2-labels.json").read_text(encoding="utf-8"))
-MESSAGES = json.loads((ROOT / "config/ready-messages.json").read_text(encoding="utf-8"))
+LABELS = json.loads((ROOT / "config/mo2-labels.json").read_text("utf-8"))
+MESSAGES = json.loads((ROOT / "config/ready-messages.json").read_text("utf-8"))
 def runs(names, place): return 1 + sum(place[a][0] != place[b][0] for a, b in zip(names, names[1:]))
 def broken(high, got, off, keys, rules):
     def wins(order, hidden): return {k: n for n in reversed(order) if n not in off and not (hidden and n.startswith("ModOps - ")) for k in keys[n]}
@@ -63,8 +62,8 @@ class LanguageDataTests(unittest.TestCase):
         walk(MESSAGES["page"]["zh"], MESSAGES["page"]["en"], "page")
     def test_the_first_installation_speaks_the_chosen_language(self):
         import modops_bootstrap as boot, modops_hardware as hw, modops_shared, test_w20_boot as pcs
-        self.assertIsNone(CJK.search((ROOT / "tools/modops_bootstrap.py").read_text(encoding="utf-8")))  # every text has one place, config/ready-messages.json
-        used = {m for n in ("bootstrap", "hardware") for m in re.findall(r'say\("(\w+)", "(\w+)"', (ROOT / f"tools/modops_{n}.py").read_text(encoding="utf-8"))}
+        self.assertIsNone(CJK.search((ROOT / "tools/modops_bootstrap.py").read_text("utf-8")))  # every text has one place, config/ready-messages.json
+        used = {m for n in ("bootstrap", "hardware") for m in re.findall(r'say\("(\w+)", "(\w+)"', (ROOT / f"tools/modops_{n}.py").read_text("utf-8"))}
         self.assertEqual([], [m for m in sorted(used) if not any(k == m[1] or m[1].endswith("_") and k.startswith(m[1]) for k in MESSAGES[m[0]])])
         cases = [pcs.pc(on_battery=True), pcs.pc(ram=16), pcs.pc(ram=6), pcs.pc(arm64=True), pcs.pc(build=17000), pcs.pc(drives=(("C:", 20, False),))]
         for lang, want in (("en", False), ("zh", True)):

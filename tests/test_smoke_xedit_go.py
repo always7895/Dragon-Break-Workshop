@@ -1,4 +1,3 @@
-"""A generator that times out takes its whole process tree with it."""
 import ctypes
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
     def test_timeout_terminates_owned_parent_and_grandchild(self):
         parent = self.base / "authored_parent.py"
         marker = self.base / "child.pid"
-        parent.write_text("from pathlib import Path\nimport subprocess, sys, time\n" "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(400)'])\n" "ready = Path(sys.argv[1]).with_suffix('.tmp')\nready.write_text(str(child.pid), encoding='ascii')\n" "ready.replace(sys.argv[1])\ntime.sleep(400)\n", encoding="utf-8")
+        parent.write_text("from pathlib import Path\nimport subprocess, sys, time\n" "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(400)'])\n" "ready = Path(sys.argv[1]).with_suffix('.tmp')\nready.write_text(str(child.pid), encoding='ascii')\n" "ready.replace(sys.argv[1])\ntime.sleep(400)\n", "utf-8")
         real_popen, owned, kernel, child_handle = subprocess.Popen, set(), ctypes.WinDLL("kernel32", use_last_error=True), None
         kernel.OpenProcess.restype = ctypes.c_void_p
         self.addCleanup(lambda: [real_popen(["taskkill", "/PID", str(p), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=CHILD_LIMIT) for p in owned])

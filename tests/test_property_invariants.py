@@ -160,7 +160,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def test_prop_model_isolation_denial_proof_and_url_guard(self):
         unsafe = self.base / "unsafe-ctx"
         (unsafe / "Local").mkdir(parents=True)
-        (unsafe / "AGENTS.md").write_text("private instructions", encoding="utf-8")
+        (unsafe / "AGENTS.md").write_text("private instructions", "utf-8")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as exc: models._safe_prompt_root()
             self.assertEqual("CONTEXT_FILES_IN_TEMP_ANCESTRY", exc.exception.reason)
@@ -190,7 +190,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                     d = bdir / name
                     if d.exists(): continue
                     d.mkdir()
-                    (d / "manifest.json").write_text("{}", encoding="utf-8")
+                    (d / "manifest.json").write_text("{}", "utf-8")
                     t = 1700000000.0 + idx * 10.0
                     os.utime(d, (t, t))
                     os.utime(d / "manifest.json", (t, t))
@@ -203,20 +203,20 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def test_prop_bodyslide_cold_guard_and_case_preservation(self):
         out_mod = self.mo2 / "mods" / "BodySlide Output"
         self.assertFalse(bp._merge_current(out_mod, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "fp", "files": {}}, "fp"))
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide\n+Src\n+BodySlide Output\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide\n+Src\n+BodySlide Output\n", "utf-8")
         tool = self.mo2 / "mods" / "BodySlide" / "CalienteTools" / "BodySlide"
         tool.mkdir(parents=True)
         (tool / "BodySlide.exe").write_bytes(b"exe")
-        (tool / "Config.xml").write_text("<Config/>", encoding="utf-8")
+        (tool / "Config.xml").write_text("<Config/>", "utf-8")
         src = self.mo2 / "mods" / "Src" / "CalienteTools" / "BodySlide"
         (src / "SliderPresets").mkdir(parents=True)
         (src / "SliderGroups").mkdir(parents=True)
-        (src / "SliderPresets" / "p.xml").write_text("<SliderPresets><Preset name=\"P1\"/></SliderPresets>", encoding="utf-8")
-        (src / "SliderGroups" / "g.xml").write_text("<SliderGroups><Group name=\"G1\"/></SliderGroups>", encoding="utf-8")
+        (src / "SliderPresets" / "p.xml").write_text("<SliderPresets><Preset name=\"P1\"/></SliderPresets>", "utf-8")
+        (src / "SliderGroups" / "g.xml").write_text("<SliderGroups><Group name=\"G1\"/></SliderGroups>", "utf-8")
         (out_mod / "meshes").mkdir(parents=True)
         old_nif = out_mod / "meshes" / "body.nif"
         old_nif.write_bytes(b"old-nif")
-        (out_mod / bp.BODY_ADDITIONS).write_text(json.dumps({"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "old", "files": {"meshes/body.nif": sh.hash_file(old_nif)}, "source_fingerprints": {"Src": "old"}}), encoding="utf-8")
+        (out_mod / bp.BODY_ADDITIONS).write_text(json.dumps({"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "old", "files": {"meshes/body.nif": sh.hash_file(old_nif)}, "source_fingerprints": {"Src": "old"}}), "utf-8")
         cfg = {"enabled": True, "merge_missing": True, "tool_mod": "BodySlide", "source_mods": ["Src"], "preset": "P1", "groups": ["G1"], "output_mod": "BodySlide Output", "tool_sha256": sh.hash_file(tool / "BodySlide.exe")}
         def fake_runner(argv, **_kw):
             td = Path(argv[argv.index("--targetdir") + 1])
@@ -277,7 +277,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             self.assertIn(sym, txt)
     def test_prop_lod_lock_preserves_rows_and_syncs_loadorder(self):
         is_m = lambda n: n.lower().endswith(".esm")
-        write = lambda path, text: path.write_text(text, encoding="utf-8")
+        write = lambda path, text: path.write_text(text, "utf-8")
         pool = ["X.esm", "Y.esm", "A.esp", "B.esp", "C.esp", "DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp", "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp", "ModOps - Face Forward.esp"]
         for trial in range(150):
             prof = self.base / "lock" / str(trial)
@@ -289,15 +289,15 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                 rows.append(self.rng.choice(rows).lstrip("*"))
             lo_pool = [n for idx, n in enumerate(ns) if trial % 7 != 0 or idx % 2 == 0]
             lo = ["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm", *lo_pool] + (["Dawnguard.esm"] if trial % 3 == 0 else [])
-            (prof / "plugins.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
-            (prof / "loadorder.txt").write_text("\n".join(lo) + "\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("\n".join(rows) + "\n", "utf-8")
+            (prof / "loadorder.txt").write_text("\n".join(lo) + "\n", "utf-8")
             lod.lock_lod_order(prof, is_m, write)
-            out = [r.strip() for r in (prof / "plugins.txt").read_text(encoding="utf-8").splitlines() if r.strip()]
+            out = [r.strip() for r in (prof / "plugins.txt").read_text("utf-8").splitlines() if r.strip()]
             names = [r.lstrip("*") for r in out]
             self.assertEqual(len(names), len({n.casefold() for n in names}), trial)
             self.assertEqual(act, {r.lstrip("*").casefold(): r.startswith("*") for r in out}, trial)
             keys = {n.casefold() for n in names}
-            lo_out = [r.strip() for r in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if r.strip()]
+            lo_out = [r.strip() for r in (prof / "loadorder.txt").read_text("utf-8").splitlines() if r.strip()]
             self.assertEqual([n.casefold() for n in names], [n.casefold() for n in lo_out if n.casefold() in keys], trial)
             unlisted = [r.casefold() for r in lo if r.casefold() not in keys]
             self.assertEqual(unlisted, [r.casefold() for r in lo_out if r.casefold() not in keys], trial)
@@ -372,5 +372,5 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         ctx = SimpleNamespace(mo2=mo2, profile_dir=prof)
         disabled = ag.disable_partial_lod_chain(ctx)
         self.assertEqual(["DynDOLOD Output"], disabled)
-        self.assertEqual(["*Base.esp"], (prof / "plugins.txt").read_text(encoding="utf-8").splitlines())
-        self.assertEqual(["Base.esp"], (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["*Base.esp"], (prof / "plugins.txt").read_text("utf-8").splitlines())
+        self.assertEqual(["Base.esp"], (prof / "loadorder.txt").read_text("utf-8").splitlines())

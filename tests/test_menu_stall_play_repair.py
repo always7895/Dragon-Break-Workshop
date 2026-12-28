@@ -1,4 +1,3 @@
-"""Offline menu-stall and PLAY crash-safety regressions; no real launch."""
 import base64, contextlib, datetime as dt, io, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -280,10 +279,10 @@ class PlayCrashSafety(unittest.TestCase):
         with mock.patch.object(modops, "snapshot", return_value=snapshot) as snap, mock.patch.object(wq, "ensure_qa_mod", side_effect=AssertionError("forbidden")):
             res = wq.prepare_plain_launch_qa(self.ctx)
         snap.assert_called_once_with(self.ctx)
-        text = modlist.read_text(encoding="utf-8-sig")
+        text = modlist.read_text("utf-8-sig")
         self.assertTrue(modlist.read_bytes().startswith(b"\xef\xbb\xbf") and str(snapshot) in res["restore_command"] and all(s in text for s in ("+NormalMod", "-" + wq.COC_MOD, "-" + wq.LEGACY_COC_MOD)))
         self.assertCountEqual([wq.COC_MOD, wq.LEGACY_COC_MOD], res["disabled"])
-        modlist.write_text("+NormalMod\n+" + wq.COC_MOD + "\n", encoding="utf-8")
+        modlist.write_text("+NormalMod\n+" + wq.COC_MOD + "\n", "utf-8")
         payload = self.ctx.mo2 / "overwrite" / wq.COC_DLL
         payload.parent.mkdir(parents=True)
         payload.write_bytes(b"not a real dll")

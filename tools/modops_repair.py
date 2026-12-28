@@ -1,4 +1,3 @@
-"""EasyNPC Missing Asset Repair: keep only files no other enabled mod or BSA provides."""
 from modops_vfs_engine import REPAIR_MOD, _active_plugin_stems, _files, _ini_archives, _loaded, _same, fingerprint, prune
 def _bsa_paths(path):
     from modops_easynpc_check import bsa_paths

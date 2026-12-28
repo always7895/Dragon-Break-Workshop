@@ -1,4 +1,3 @@
-"""Windows UI Automation seam for unattended GUI generators."""
 import json, subprocess, tempfile
 from pathlib import Path
 from modops_tool_engine import ROOT
@@ -38,7 +37,7 @@ class UiaPowerShell:
         validate_spec(spec)
         with tempfile.TemporaryDirectory(prefix="modops-uia-") as folder:
             path = Path(folder) / "spec.json"
-            path.write_text(json.dumps(spec), encoding="utf-8")
+            path.write_text(json.dumps(spec), "utf-8")
             cmd = [self.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(self.script), "-SpecPath", str(path)]
             default = int(spec.get("timeout", 60))
             timeout = sum(int(step.get("timeout", default)) for step in spec["steps"]) + 30

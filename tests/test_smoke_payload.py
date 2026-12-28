@@ -41,10 +41,10 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
         row = self.row()
         folder = self.mo2 / "mods" / row["name"]
         folder.mkdir()
-        (folder / "old.txt").write_text("old", encoding="utf-8")
+        (folder / "old.txt").write_text("old", "utf-8")
         with mock.patch.object(modops, "nexus_hash_batch", return_value={}), self.assertRaises(modops.ModopsError):
             modops.acquire(self.ctx, [row], wait_seconds=0)
-        self.assertIn("mods/117052?tab=files&amp;file_id=808124", (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"))
+        self.assertIn("mods/117052?tab=files&amp;file_id=808124", (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8"))
         archive = self.archive("main.ESP", "skse/plugins/engine.DLL", "scripts/start.PEX")
         with mock.patch.object(modops, "nexus_hash_batch", return_value={modops.md5(archive): [{"modId": 117052, "fileId": 808124}]}):
             incoming = modops.acquire(self.ctx, [row], wait_seconds=0)
@@ -55,7 +55,7 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual([], modops.missing_payload(folder, row))
         self.assertFalse((folder / "old.txt").exists())
         modops.restore(snap)
-        self.assertEqual("old", (folder / "old.txt").read_text(encoding="utf-8"))
+        self.assertEqual("old", (folder / "old.txt").read_text("utf-8"))
 
     def test_reinstall_token_and_split_layout(self):
         row = self.row(reinstall="repair-1")

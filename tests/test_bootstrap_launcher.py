@@ -1,9 +1,8 @@
-"""Execute the real C# Python bootstrap with fake downloads and probes only."""
 import hashlib, io, json, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 from fixture import CHILD_LIMIT, ROOT
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
-HARNESS = (Path(__file__).parent / "fixtures" / "bootstrap_harness.cs").read_text(encoding="utf-8")
+HARNESS = (Path(__file__).parent / "fixtures" / "bootstrap_harness.cs").read_text("utf-8")
 
 @unittest.skipUnless(CSC.is_file(), "Framework64 C# compiler unavailable")
 class LauncherBootstrapOffline(unittest.TestCase):
@@ -14,8 +13,8 @@ class LauncherBootstrapOffline(unittest.TestCase):
         d = Path(cls.compiled.name)
         src = d / "Harness.cs"
         msrc = d / "Marker.cs"
-        src.write_text(HARNESS, encoding="utf-8")
-        msrc.write_text('using System; using System.IO; using System.Reflection;\ninternal static class Marker { private static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("DRAGONBREAK_TEST_MARKER"), "unverified marker ran"); Console.WriteLine(Assembly.GetExecutingAssembly().Location); } }\n', encoding="utf-8")
+        src.write_text(HARNESS, "utf-8")
+        msrc.write_text('using System; using System.IO; using System.Reflection;\ninternal static class Marker { private static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("DRAGONBREAK_TEST_MARKER"), "unverified marker ran"); Console.WriteLine(Assembly.GetExecutingAssembly().Location); } }\n', "utf-8")
         cls.harness, cls.marker = d / "BootstrapHarness.exe", d / "Marker.exe"
         for cmd in ([str(CSC), "/nologo", "/codepage:65001", "/target:exe", f"/out:{cls.harness}", "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll", "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll", str(ROOT / "tools/launcher/Bootstrap.cs"), str(src)],
                     [str(CSC), "/nologo", "/codepage:65001", f"/out:{cls.marker}", str(msrc)]):
@@ -46,7 +45,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.lock = self.project / "config" / "bootstrap-lock.json"
         self.pins = {"schema": "dragonbreak.bootstrap-lock.v1", "artifacts": {"python": {"url": "https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip",
                      "filename": "python-3.13.15-embed-amd64.zip", "version": "3.13.15", "sha256": hashlib.sha256(payload).hexdigest()}}}
-        self.lock.write_text(json.dumps(self.pins), encoding="utf-8")
+        self.lock.write_text(json.dumps(self.pins), "utf-8")
 
     def run_bootstrap(self, mode="normal"):
         r = subprocess.run([str(self.harness), str(self.project), str(self.archive), mode, str(self.marker)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
@@ -61,7 +60,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.assertEqual((False, 1), (lambda r: (r["ok"], r["downloads"]))(self.run_bootstrap("cable-pulled-alone")))  # the automatic check asks again later
         self.setUp()
         self.assertEqual((True, 3), (lambda r: (r["ok"], r["downloads"]))(self.run_bootstrap("cable-pulled")))  # goes on when the network is back
-        self.assertIn("Command = (folder, arguments) => PythonRun.Command(folder, arguments, true);", (ROOT / "tools/launcher/Service.cs").read_text(encoding="utf-8-sig"))  # a newly pinned Python needs nobody
+        self.assertIn("Command = (folder, arguments) => PythonRun.Command(folder, arguments, true);", (ROOT / "tools/launcher/Service.cs").read_text("utf-8-sig"))  # a newly pinned Python needs nobody
         r2 = self.run_bootstrap()
         self.assertEqual((True, 0, 1), (r2["ok"], r2["downloads"], r2["probes"]))
         (self.runtime / "python.exe").write_bytes(b"tampered")
@@ -89,7 +88,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
 
     def test_rejection_and_installed_cases(self):
         self.pins["artifacts"]["python"]["sha256"] = "0" * 64
-        self.lock.write_text(json.dumps(self.pins), encoding="utf-8")
+        self.lock.write_text(json.dumps(self.pins), "utf-8")
         r_h = self.run_bootstrap()
         self.assertTrue(not r_h["ok"] and "SHA-256 mismatch" in r_h["error"] and r_h["probes"] == 0 and not self.runtime.exists())
         for extra in (("../escape.exe", 0o100644), ("linked.exe", 0o120777)):

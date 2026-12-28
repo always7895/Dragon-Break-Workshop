@@ -1,4 +1,3 @@
-"""v1.4.0 final-scan gates: SWF/TTF font glyphs, mojibake and Taiwan unification (synthetic TEMP fixtures)."""
 import contextlib, io, json, lzma, struct, tempfile, types, unittest, zlib
 from pathlib import Path
 from unittest import mock
@@ -129,7 +128,7 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         sc = types.SimpleNamespace(gaps=[], parsed=[plugin], fill_record_winners={}, winners={}, providers={}, strings=None)
         with tempfile.TemporaryDirectory() as tmp:
             allow = Path(tmp) / "allow.json"
-            allow.write_text(json.dumps({"entries": [{"plugin": "X.esp", "text": "台灣", "reason": "place name"}]}), encoding="utf-8")
+            allow.write_text(json.dumps({"entries": [{"plugin": "X.esp", "text": "台灣", "reason": "place name"}]}), "utf-8")
             stack, _ = patched()
             with stack:
                 got = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc, allowlist_path=Path(tmp) / "missing.json")
@@ -166,7 +165,7 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         sc = types.SimpleNamespace(gaps=[], parsed=[q_plug], fill_record_winners={}, winners={}, providers={}, strings=None)
         with tempfile.TemporaryDirectory() as tmp:
             allow = Path(tmp) / "allow.json"
-            allow.write_text(json.dumps({"entries": [{"surface": "vmad", "record": "QUST", "subrecord": "VMAD", "text": "台灣", "reason": "ok"}]}), encoding="utf-8")
+            allow.write_text(json.dumps({"entries": [{"surface": "vmad", "record": "QUST", "subrecord": "VMAD", "text": "台灣", "reason": "ok"}]}), "utf-8")
             with mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True, **_: unify(t), create=True), \
                  mock.patch.object(tr, "is_mojibake_text", lambda t: False, create=True):
                 rep = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc, allowlist_path=allow, glyphs=None)
@@ -194,7 +193,7 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
             "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "One"}, {"text": "???"}]}]}).encode("utf-8"),
         })
         self.profile(["DemoMod"], ["Demo.esp"])
-        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": {"One": "一", "Activate": "啟動"}}, ensure_ascii=False), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": {"One": "一", "Activate": "啟動"}}, ensure_ascii=False), "utf-8")
         res = tr.build_cht_fill(self.ctx, {"One": "一", "Activate": "啟動"}, self.base / "src_attr_fill" / tr.FILL_NAME)
         self.mod(tr.FILL_MOD, {Path(f["path"]).name: Path(f["path"]).read_bytes() for f in res["files"]}
                  | {r["relative"]: Path(r["path"]).read_bytes() for r in res["resource_files"]})
@@ -222,7 +221,7 @@ class ClosureAndReportTests(unittest.TestCase):
                 (r.problem({'en': 'Iron'}, 'Ã©'), r.problem({'en': 'Isle', 'surface': 'mcm_config'}, '台島島')))
             self.assertIsNone(r.problem({"en": "Taiwan", "class": "EN"}, "台"))  # authoritative exact value wins
         self.assertEqual(([('台島島', 'vmad', False)], ('裂谷',)), (calls, closure.ALT_FORMS['The Rift']))
-        overrides = json.loads((ROOT / "config" / "cht-glossary-overrides.json").read_text(encoding="utf-8"))["overrides"]
+        overrides = json.loads((ROOT / "config" / "cht-glossary-overrides.json").read_text("utf-8"))["overrides"]
         self.assertEqual("高麗菜", next(r["choose"] for r in overrides if r["english"] == "Cabbage"))
     def test_closure_accepts_unified_protected_compounds_and_rejects_mainland_terms(self):
         cl_rules = closure.Rules()
@@ -242,16 +241,16 @@ class ClosureAndReportTests(unittest.TestCase):
             cp = Path(tmp) / "official.json"
             off_ent = {"Map Marker": "地圖標記", "Add Map Marker": "新增地圖標記", "Show Map Marker": "顯示地圖標記", "Hide Map Marker": "隱藏地圖標記",
                        "Sour Cream": "酸奶油", "Fresh Sour Cream": "新鮮酸奶油", "Add Sour Cream": "加入酸奶油", "Eat Sour Cream": "食用酸奶油"}
-            cp.write_text(json.dumps({"entries": off_ent, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}, ensure_ascii=False), encoding="utf-8")
+            cp.write_text(json.dumps({"entries": off_ent, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}, ensure_ascii=False), "utf-8")
             cl_off = closure.Rules(official_cache=cp)
             self.assertTrue("map marker" in cl_off.index and "sour cream" in cl_off.index)
             self.assertEqual("glossary term not preserved: Map Marker", cl_off.problem({"en": "Find Map Marker", "class": "EN", "surface": "plugin_text"}, "尋找地圖位置"))
             self.assertIsNone(cl_off.problem({"en": "Find Map Marker", "class": "EN", "surface": "plugin_text"}, "尋找地圖標記"))
             base_dig = mt._rules_digest({}, {}, {}, {}, (), ())
             unify_copy = Path(tmp) / "unify.json"
-            doc = json.loads(tr.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))
+            doc = json.loads(tr.TAIWAN_UNIFY_PATH.read_text("utf-8"))
             doc["protect"].append("臨時測試詞")
-            unify_copy.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            unify_copy.write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
             with mock.patch.object(tr, "TAIWAN_UNIFY_PATH", unify_copy): self.assertNotEqual(base_dig, mt._rules_digest({}, {}, {}, {}, (), ()))
         idx_off = tr.glossary_index({"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Soul Gem": "高級靈魂石", "Greater Fear": "高級威懼術"}, mainland_terms=cl_rules.taiwan)
         self.assertEqual({"greater ward": ("Greater Ward", "高級結界術"), "greater healing": ("Greater Healing", "高級治癒術"), "greater soul gem": ("Greater Soul Gem", "高級靈魂石")}, dict(idx_off))
@@ -267,7 +266,7 @@ class ClosureAndReportTests(unittest.TestCase):
             off_cab = {"Cabbage": "捲心菜", "Cabbage Soup": "捲心菜湯", "Hot Cabbage Soup": "熱捲心菜湯", "Eat Cabbage Soup": "吃捲心菜湯", "Buy Cabbage Soup": "買捲心菜湯"}
             ov_cab = {"Cabbage": "高麗菜"}
             cp_cab = Path(tmp2) / "off_cab.json"
-            cp_cab.write_text(json.dumps({"entries": off_cab, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}, ensure_ascii=False), encoding="utf-8")
+            cp_cab.write_text(json.dumps({"entries": off_cab, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}, ensure_ascii=False), "utf-8")
             self.assertEqual(('高麗菜', '高麗菜湯'),
                 (mt._authority_tables(off_cab, {}, ov_cab, {})['Cabbage'], mt._authority_tables(off_cab, {}, ov_cab, {})['Cabbage Soup']))
             self.assertIsNone(mt.check_answer({"en": "Cabbage", "terms": []}, "高麗菜", exact="高麗菜"))
@@ -296,7 +295,7 @@ class ClosureAndReportTests(unittest.TestCase):
             ctx3 = types.SimpleNamespace(mo2=gp3, game=gp3, profile="P", profile_dir=gp3)
             with mock.patch.object(mt, "_overrides", return_value={}), mock.patch.object(tr, "load_dictionary", return_value={"Snowdrift City": "雪漫城"}), mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}):
                 pl3 = mt._queue_plan(ctx3, gp3, scan=types.SimpleNamespace(gaps=[], refill_gaps=[], japanese_gaps=[], heal_gaps=[], parsed=[], cache={}),
-                                     official_loader=lambda *_: json.loads(cp3.read_text(encoding="utf-8")))
+                                     official_loader=lambda *_: json.loads(cp3.read_text("utf-8")))
             self.assertEqual(('白漫城', '白漫堡'), (pl3['fixed']['Snowdrift City'], pl3['fixed'].get('Frost Hold')))
             self.assertTrue("snowdrift city" not in pl3["ambiguous_keys"] and "frost hold" not in pl3["ambiguous_keys"] and "Frost Hold" not in {r["en"] for r in pl3["todo"]}
                             and "Whiterun" not in pl3["ambiguous"] and "Frost Hold" not in pl3["ambiguous"]
@@ -306,7 +305,7 @@ class ClosureAndReportTests(unittest.TestCase):
                 txt4 = p4 / "M_english.txt"
                 txt4.write_bytes(b"\xff\xfe" + "$KR\t한글 테스트\r\n".encode("utf-16-le"))
                 cfg4 = p4 / "config.json"
-                cfg4.write_text('{"pages":[{"content":[{"text":"한국어"}]}]}', encoding="utf-8")
+                cfg4.write_text('{"pages":[{"content":[{"text":"한국어"}]}]}', "utf-8")
                 sc4 = types.SimpleNamespace(gaps=[], parsed=[], fill_record_winners={}, providers={}, strings=None,
                                           winners={"interface/translations/m_english.txt": ("M", txt4), "mcm/config/demo/config.json": ("M", cfg4)})
                 r4 = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc4, allowlist_path=p4 / "none.json", glyphs=None)
@@ -393,15 +392,15 @@ class ClosureAndReportTests(unittest.TestCase):
                 "interface/bsa_ui.swf": swf(b"CWS", define_font("龍劍")),
             }))
             (ctx.mo2 / "mods/SkseBad/SKSE/Plugins/CommunityShaders/Translations").mkdir(parents=True)
-            (ctx.mo2 / "mods/SkseBad/SKSE/Plugins/CommunityShaders/Translations/zh-tw.json").write_text('{"k": "这是简体"}', encoding="utf-8")
+            (ctx.mo2 / "mods/SkseBad/SKSE/Plugins/CommunityShaders/Translations/zh-tw.json").write_text('{"k": "这是简体"}', "utf-8")
             (ctx.mo2 / "mods/SkseBad/Interface/tweenoptions").mkdir(parents=True)
-            (ctx.mo2 / "mods/SkseBad/Interface/tweenoptions/menu.json").write_text('{"menuName": "設置"}', encoding="utf-8")
+            (ctx.mo2 / "mods/SkseBad/Interface/tweenoptions/menu.json").write_text('{"menuName": "設置"}', "utf-8")
             (ctx.mo2 / "mods/SkseBad/LocGMST.esp").write_bytes(_t.plugin_bytes([_t.group("GMST", _t.record("GMST", 0x900, [_t.sub("EDID", _t.z("sLocalizedIcon")), _t.sub("DATA", _t.U32(1))]))], localized=True))
             (ctx.mo2 / "mods/SkseBad/Strings").mkdir(parents=True)
             (ctx.mo2 / "mods/SkseBad/Strings/LocGMST_english.strings").write_bytes(_t.strings_file([(1, "$asset.dds")]))
             ctx.profile_dir.mkdir(parents=True)
-            (ctx.profile_dir / "modlist.txt").write_text("+SkseBad\n+BsaFont\n", encoding="utf-8")
-            (ctx.profile_dir / "plugins.txt").write_text("*LocGMST.esp\n", encoding="utf-8")
+            (ctx.profile_dir / "modlist.txt").write_text("+SkseBad\n+BsaFont\n", "utf-8")
+            (ctx.profile_dir / "plugins.txt").write_text("*LocGMST.esp\n", "utf-8")
             (ctx.game / "Data").mkdir(parents=True)
             sc = tr.scan_profile(ctx)
             fonts = fs.extract_profile_font_glyphs(sc)
@@ -413,7 +412,7 @@ class ClosureAndReportTests(unittest.TestCase):
             p = Path(tmp)
             ctx = types.SimpleNamespace(mo2=p / "mo2", game=p / "game", profile="P", profile_dir=p / "mo2/profiles/P")
             (ctx.mo2 / "mods/UIFonts/Interface").mkdir(parents=True)
-            (ctx.mo2 / "mods/UIFonts/Interface/fontconfig.txt").write_text('fontlib "Interface\\ui.swf"\n', encoding="utf-8")
+            (ctx.mo2 / "mods/UIFonts/Interface/fontconfig.txt").write_text('fontlib "Interface\\ui.swf"\n', "utf-8")
             (ctx.mo2 / "mods/UIFonts/Interface/ui.swf").write_bytes(swf(b"FWS", define_font("龍啓用中文字型模組")))
             (ctx.game / "Data").mkdir(parents=True)
             (ctx.game / "Data/Skyrim - Interface.bsa").write_bytes(_t.bsa_file({
@@ -422,41 +421,41 @@ class ClosureAndReportTests(unittest.TestCase):
             }))
             (ctx.mo2 / "mods/SMF/SKSE/Plugins/fonts").mkdir(parents=True)
             (ctx.mo2 / "mods/SMF/SKSE/Plugins/fonts/fa.ttf").write_bytes(ttf(include_f12=False, starts=(0xF0D7, 0xFFFF), ends=(0xF0D7, 0xFFFF)))
-            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (EN)\nEnableChinese = false\n", encoding="utf-8")
-            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFrameworkStrings.json").write_text('{"k": "模組 \uf0d7"}', encoding="utf-8")
+            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (EN)\nEnableChinese = false\n", "utf-8")
+            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFrameworkStrings.json").write_text('{"k": "模組 \uf0d7"}', "utf-8")
             (ctx.mo2 / "mods/CS/Interface/CommunityShaders/Fonts").mkdir(parents=True)
             (ctx.mo2 / "mods/CS/Interface/CommunityShaders/Fonts/latin.ttf").write_bytes(ttf(include_f12=False))
             (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations").mkdir(parents=True)
-            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/en.json").write_text('{"a": "漢字"}', encoding="utf-8")
-            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "en"}}', encoding="utf-8")
+            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/en.json").write_text('{"a": "漢字"}', "utf-8")
+            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "en"}}', "utf-8")
             ctx.profile_dir.mkdir(parents=True)
-            (ctx.profile_dir / "modlist.txt").write_text("+SMF\n+CS\n+UIFonts\n", encoding="utf-8")
-            (ctx.profile_dir / "plugins.txt").write_text("", encoding="utf-8")
+            (ctx.profile_dir / "modlist.txt").write_text("+SMF\n+CS\n+UIFonts\n", "utf-8")
+            (ctx.profile_dir / "plugins.txt").write_text("", "utf-8")
             bad = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
             self.assertEqual((False, 4), (bad["ok"], bad["counts"]["missing_glyphs"]))
-            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/en.json").write_text('{"_meta": {"language": "English", "locale": "en"}, "a": "Active"}', encoding="utf-8")
-            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/zh_TW.json").write_text('{"_meta": {"language": "繁體中文", "locale": "zh_TW"}, "a": "啟用"}', encoding="utf-8")
+            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/en.json").write_text('{"_meta": {"language": "English", "locale": "en"}, "a": "Active"}', "utf-8")
+            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/Translations/zh_TW.json").write_text('{"_meta": {"language": "繁體中文", "locale": "zh_TW"}, "a": "啟用"}', "utf-8")
             bad_cs = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
             self.assertEqual((False, 4), (bad_cs["ok"], bad_cs["counts"]["missing_glyphs"]))
-            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (CN) ; cn\nEnableChinese = true ; yes\n", encoding="utf-8")
-            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_TW"}}', encoding="utf-8")
+            (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (CN) ; cn\nEnableChinese = true ; yes\n", "utf-8")
+            (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_TW"}}', "utf-8")
             wf = p / "win"
             (wf / "Fonts").mkdir(parents=True)
             (wf / "Fonts/msjh.ttc").write_bytes(b"ttcf" + struct.pack(">HHI", 1, 0, 1) + struct.pack(">I", 16) + ttf(include_f12=False, starts=(ord("啟"), ord("用")), ends=(ord("啟"), ord("用")), base=16))
             with mock.patch.dict("os.environ", {"WINDIR": str(wf)}):
                 bad_cmt = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
                 self.assertEqual((False, 2), (bad_cmt["ok"], bad_cmt["counts"]["missing_glyphs"]))
-                (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (CN)\nEnableChinese = true\n", encoding="utf-8")
-                (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_CN"}}', encoding="utf-8")
+                (ctx.mo2 / "mods/SMF/SKSE/Plugins/SKSEMenuFramework.ini").write_text("[Fonts]\nPrimaryFont = Futura Condensed (CN)\nEnableChinese = true\n", "utf-8")
+                (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_CN"}}', "utf-8")
                 bad_lang = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
                 self.assertEqual((False, 2), (bad_lang["ok"], bad_lang["counts"]["missing_glyphs"]))
-                (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_TW"}}', encoding="utf-8")
+                (ctx.mo2 / "mods/CS/SKSE/Plugins/CommunityShaders/SettingsUser.json").write_text('{"General": {"Language": "zh_TW"}}', "utf-8")
                 (ctx.mo2 / "mods/SMF/SKSE/Plugins/FollowerEquipControl/Localization").mkdir(parents=True)
                 fec = ctx.mo2 / "mods/SMF/SKSE/Plugins/FollowerEquipControl/Localization/en.ini"
-                fec.write_text("[S]\nk = 模組\n", encoding="utf-8")
+                fec.write_text("[S]\nk = 模組\n", "utf-8")
                 ok_rep = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
                 self.assertEqual((True, 0, 0), (ok_rep["ok"], ok_rep["counts"]["missing_glyphs"], ok_rep["counts"]["english_left"]))
-                fec.write_text("[S]\nk = 龍\n", encoding="utf-8")
+                fec.write_text("[S]\nk = 龍\n", "utf-8")
                 fec_miss = fs.verify_final_winners(ctx, allowlist_path=p / "none.json")
                 self.assertEqual((False, 1), (fec_miss["ok"], fec_miss["counts"]["missing_glyphs"]))
             (bad_ttc := p / "bad.ttc").write_bytes(b"ttcf" + struct.pack(">HHI", 1, 0, 0xFFFFFFFF) + struct.pack(">I", 16))

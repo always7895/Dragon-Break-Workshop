@@ -8,7 +8,7 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir(exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+A\n+BodySlide Output\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+A\n+BodySlide Output\n", "utf-8")
         self.exe = self.base / "PGPatcher.exe"
         self.exe.write_bytes(b"pg")
         self.entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
@@ -21,7 +21,7 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
         self.log.append("bodyslide")
         (self.out / "meshes").mkdir(parents=True, exist_ok=True)
         modops.write_json(self.out / ".modops-bodyslide.json", {"input_fingerprint": self.version})
-        if self.built != self.version: (self.out / "meshes/body.nif").write_text(self.version, encoding="utf-8")
+        if self.built != self.version: (self.out / "meshes/body.nif").write_text(self.version, "utf-8")
         self.built = self.version
         return {"status": "CURRENT", "mesh_count": 1}
 
@@ -34,7 +34,7 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
     def fake_pg(self, ctx, exe, args, label, done_file=None):
         self.log.append("pgpatcher")
         self.pg.mkdir(parents=True, exist_ok=True)
-        (self.pg / "body.nif").write_text("pg:" + (self.out / "meshes/body.nif").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.pg / "body.nif").write_text("pg:" + (self.out / "meshes/body.nif").read_text("utf-8"), "utf-8")
         done_file.write_bytes(b"TES4")
 
     def run_generate(self):
@@ -48,13 +48,13 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
 
     def test_order_rerun_and_priority(self):
         self.run_generate()
-        self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v1"), (self.log, (self.pg / "body.nif").read_text(encoding="utf-8")))
+        self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v1"), (self.log, (self.pg / "body.nif").read_text("utf-8")))
         self.run_generate()
         self.assertNotIn("pgpatcher", self.log)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+BodySlide Output\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+BodySlide Output\n", "utf-8")
         self.version = "v2"
         self.run_generate()
-        self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v2"), (self.log, (self.pg / "body.nif").read_text(encoding="utf-8")))
+        self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v2"), (self.log, (self.pg / "body.nif").read_text("utf-8")))
         self.himbo_version = "h2"
         self.run_generate()
         self.assertNotIn("pgpatcher", self.log)  # rebuilt sliders gave the same meshes: only the receipt follows

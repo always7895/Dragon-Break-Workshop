@@ -1,4 +1,3 @@
-"""P8 V1: vision routing (agy Gemini Flash hidden, then claude-cli), quota-out UNVERIFIED."""
 from __future__ import annotations
 
 import os

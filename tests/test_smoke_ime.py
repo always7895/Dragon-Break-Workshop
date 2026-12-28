@@ -1,4 +1,3 @@
-"""T1 window-local IME only: all Win32 calls are fake and no game launches."""
 import unittest
 import fixture  # noqa: F401  a quiet PC
 import modops_ime as ime

@@ -1,4 +1,3 @@
-"""H1: the end-to-end hooks wired into go (E1, E3, E4, E5, E6a, E12), all with fakes."""
 import contextlib, json, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ def make_ctx(root, mode="VERIFY", catalogue=None):
     profile = root / "profile"
     profile.mkdir(parents=True, exist_ok=True)
     cat = root / "catalogue.json"
-    cat.write_text(json.dumps(catalogue or {}), encoding="utf-8")
+    cat.write_text(json.dumps(catalogue or {}), "utf-8")
     return SimpleNamespace(dry=False, catalogue=cat, profile_dir=profile, mo2=root / "mo2", ini=root / "ini", game=root / "game", _go_report={"mode": mode}, _go_launch_budget=modops.GameLaunchBudget())
 class TempCase(unittest.TestCase):
     def setUp(self):
@@ -33,22 +32,22 @@ class E1FinalVerify(TempCase):
                 for mod, files in (("SomeMod", ("A.esp", "B.esp")), ("Later", ()), ("ModOps - Conflict Patch", ("ModOps - Conflict Patch.esp",)), ("DynDOLOD Output", ("DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"))):
                     (ctx.mo2 / "mods" / mod).mkdir(parents=True)
                     for f in files: (ctx.mo2 / "mods" / mod / f).write_bytes(b"TES4" + mod.encode())
-                (ctx.profile_dir / "modlist.txt").write_text("# header\n" + rows, encoding="utf-8")
-                (ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
-                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
+                (ctx.profile_dir / "modlist.txt").write_text("# header\n" + rows, "utf-8")
+                (ctx.profile_dir / "plugins.txt").write_text(plugins, "utf-8")
+                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), "utf-8")
                 before = autogen.lod_fingerprint(ctx, {})
                 self.assertTrue(modops.enable_lod_outputs(ctx, ["DynDOLOD Output"], entries))
                 modops.lock_lod_order(ctx)
-                mods = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+                mods = (ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
                 active = modops.active_plugins_list(ctx.profile_dir)
-                order = (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines()
+                order = (ctx.profile_dir / "loadorder.txt").read_text("utf-8").splitlines()
                 self.assertEqual((["# header", "+ModOps - Conflict Patch", "+SomeMod", "+DynDOLOD Output", "+Later"], before), (mods, autogen.lod_fingerprint(ctx, {})))
                 self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) & set(order) and "B.esp" not in active and "B.esp" in order)
                 self.assertEqual((["A.esp", "B.esp"], "ModOps - Conflict Patch.esp"), ([p for p in order if p in ("A.esp", "B.esp")], active[-1]))
         self.assertFalse(modops.enable_lod_outputs(ctx, ["DynDOLOD Output"], entries))  # every row and plugin already on: nothing written, no re-lock
     def test_lod_outputs_rank_by_real_catalogue_below_pinned_layers(self):  # Neon R2 P1-2: suffix-less first builds ranked -1 and went above the Conflict Patch
         import modops_autogen as autogen
-        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text("utf-8"))["entries"]
         order = modops.sort_mods(entries)
         dyn, tex, xlod = (order.index(n) for n in ("DynDOLOD Output - E115", "TexGen Output - E114", "xLODGen Terrain Output - E113"))
         self.assertTrue(dyn < tex < xlod < order.index("ModOps - CHT Fill") < order.index("ModOps - Conflict Patch"))  # the pinned layers rank last, so a plain rank scan stops on them
@@ -61,17 +60,17 @@ class E1FinalVerify(TempCase):
                 for mod, files in ((low, ("A.esp", "B.esp")), (high, ()), ("ModOps - CHT Fill", ("ModOps - CHT Fill.esp",)), ("ModOps - Conflict Patch", ("ModOps - Conflict Patch.esp",)), (pend[2], ("DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp")), (pend[0], ()), (pend[1], ())):
                     (ctx.mo2 / "mods" / mod).mkdir(parents=True)
                     for f in files: (ctx.mo2 / "mods" / mod / f).write_bytes(b"TES4" + mod.encode())
-                (ctx.profile_dir / "modlist.txt").write_text(f"# header\n+ModOps - Conflict Patch\n+ModOps - CHT Fill\n+{low}\n{rows}+{high}\n", encoding="utf-8")
+                (ctx.profile_dir / "modlist.txt").write_text(f"# header\n+ModOps - Conflict Patch\n+ModOps - CHT Fill\n+{low}\n{rows}+{high}\n", "utf-8")
                 plugins = "*A.esp\nB.esp\n*ModOps - CHT Fill.esp\n*ModOps - Conflict Patch.esp\n"
-                (ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
-                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
+                (ctx.profile_dir / "plugins.txt").write_text(plugins, "utf-8")
+                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), "utf-8")
                 before = autogen.lod_fingerprint(ctx, {})
                 self.assertTrue(modops.enable_lod_outputs(ctx, pend, entries))
                 modops.lock_lod_order(ctx)
-                mods = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+                mods = (ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
                 active = modops.active_plugins_list(ctx.profile_dir)
                 self.assertEqual((["# header", "+ModOps - Conflict Patch", "+ModOps - CHT Fill", "+" + low, "+" + pend[2], "+" + pend[0], "+" + pend[1], "+" + high], before), (mods, autogen.lod_fingerprint(ctx, {})))
-                self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) and "B.esp" not in active and "B.esp" in (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines())
+                self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) and "B.esp" not in active and "B.esp" in (ctx.profile_dir / "loadorder.txt").read_text("utf-8").splitlines())
     def test_lod_gate_writes_its_verdict_and_stops_a_drifted_order(self):
         ctx, verdict = make_ctx(self.root), {"status": "PASS", "problems": []}
         with _stack([mock.patch.object(modops, "_lod_order_inputs", lambda c: (lambda n: False, [], lambda n: [])), mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {})), mock.patch.object(modops, "implicit_game_plugins", lambda c: []),
@@ -85,13 +84,13 @@ class E3LastStep(TempCase):
     SPEC = {"new_game": {"enabled": True}}
     def run_step(self, mode="VERIFY", catalogue=None, outcome=0, status="PASS"):
         ctx = make_ctx(self.root, mode, self.SPEC if catalogue is None else catalogue)
-        (ctx.profile_dir / "SkyrimPrefs.ini").write_text("[MAIN]\nbSaveOnPause=1\n", encoding="utf-8")
+        (ctx.profile_dir / "SkyrimPrefs.ini").write_text("[MAIN]\nbSaveOnPause=1\n", "utf-8")
         (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)  # an earlier PASS on the same inputs would be reused
         seen = {}
         ap = self.root / "AlternatePerspective.esp"
         ap.write_bytes(b"")
         def cycle(spec, **kw):
-            seen.update(ini=(ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"), kw=kw)
+            seen.update(ini=(ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8"), kw=kw)
             return {"status": status}
         with mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: n == "Light.esp", {"alternateperspective.esp": (ap, "AP")})),  mock.patch("modops_newgame.resolve_ap_refs", lambda p, order, is_light=False: seen.update(light=is_light(order[-1]) if order else None) or {"menu": ["1"], "trigger": ["2"], "start_cells": []}):
             return modops.e3_last_step(ctx, outcome, cycle=cycle), seen, ctx
@@ -101,8 +100,8 @@ class E3LastStep(TempCase):
             self.assertEqual((0, {}), self.run_step(catalogue=cat)[:2])
         self.assertEqual((1, {}), self.run_step(outcome=1)[:2])
         res, seen, ctx = self.run_step()
-        self.assertTrue(((0, "PASS", "PASS")) == ((res, json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text())["status"], ctx._go_report["new_game_e3"])) and ("bSaveOnPause = 0" in seen["ini"] and "fAutosaveEveryXMins = 9999" in seen["ini"] and "bSaveOnPause=1" in (ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and "launch" in seen["kw"] and "close" in seen["kw"] and seen["kw"]["saves_dir"] == ctx.ini / "Saves"))
-        (ctx.profile_dir / "settings.ini").write_text("[General]\nLocalSaves=true\n", encoding="utf-8")
+        self.assertTrue(((0, "PASS", "PASS")) == ((res, json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text())["status"], ctx._go_report["new_game_e3"])) and ("bSaveOnPause = 0" in seen["ini"] and "fAutosaveEveryXMins = 9999" in seen["ini"] and "bSaveOnPause=1" in (ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8") and "launch" in seen["kw"] and "close" in seen["kw"] and seen["kw"]["saves_dir"] == ctx.ini / "Saves"))
+        (ctx.profile_dir / "settings.ini").write_text("[General]\nLocalSaves=true\n", "utf-8")
         seen_local = {}
         with mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {"alternateperspective.esp": (self.root / "AlternatePerspective.esp", "AP")})), mock.patch("modops_newgame.resolve_ap_refs", lambda p, order, is_light=False: {"menu": ["1"], "trigger": ["2"], "start_cells": []}):
             modops.go_ap_cycle(ctx, cycle=lambda spec, **kw: seen_local.update(kw) or {"status": "PASS"})
@@ -117,7 +116,7 @@ class E3LastStep(TempCase):
         ctx2.game.mkdir(parents=True)
         mod = ctx2.mo2 / "mods" / "M"
         mod.mkdir(parents=True)
-        (ctx2.profile_dir / "modlist.txt").write_text("+M\n", encoding="utf-8")
+        (ctx2.profile_dir / "modlist.txt").write_text("+M\n", "utf-8")
         for name, flags in (("Flagged.esp", 0x200), ("Plain.esp", 0), ("Real.esl", 0)):
             (mod / name).write_bytes(b"TES4" + struct.pack("<IIII", 0, flags, 0, 0) + b"\0\0\0\0")
         is_light, _ = modops._esl_lookup(ctx2)
@@ -148,7 +147,7 @@ class E4Mapping(unittest.TestCase):
         with mock.patch.object(modops_loggates, "evaluate_run", lambda c, a: {"status": "PASS", "reason": "LOG_GATES_CLEAN", "blockers": []}),  mock.patch.object(modops_loggates, "evaluate_e4", side_effect=RuntimeError("x")):
             modops_worldqa._apply_log_gates(SimpleNamespace(), res_err, 123.0, lambda *a, **k: None)
         self.assertTrue(res_err["log_gates"]["e4_unverified"] == ["E4_ERROR"] and "RuntimeError" in res_err["log_gates"]["e4_error"])
-        src = Path(modops_worldqa.__file__).read_text(encoding="utf-8")
+        src = Path(modops_worldqa.__file__).read_text("utf-8")
         self.assertLess(src.index('state["launched"] = time.time()'), src.index("mo2 = subprocess.Popen(command, cwd=ctx.mo2"))
 class E5E6aE12Hooks(TempCase):
     CAT = {"build_pipeline": {"bodyslide": {"enabled": True}, "himbo": {"enabled": True}}}
@@ -168,7 +167,7 @@ class E5E6aE12Hooks(TempCase):
         self.assertTrue(modops.go_e5_report(c_smoke) is None and not (c_smoke.profile_dir / "modops-e5.json").exists())
         with mock.patch("modops_build_pipeline.e5_report", side_effect=OSError("x")):
             self.assertEqual("UNVERIFIED", modops.go_e5_report(ctx)["status"])
-        src = Path(modops.__file__).read_text(encoding="utf-8")
+        src = Path(modops.__file__).read_text("utf-8")
         self.assertLess(src.index("generate(ctx, go.entries)"), src.index("go_e5_report(ctx)  # E5"))
         self.assertLess(src.index("require_mcm_presets(report)"), src.index("go_mcm_verify(ctx, presets, report)  # E6a"))
         c6 = make_ctx(self.root)
@@ -196,7 +195,7 @@ class E13PandoraInPlaceHook(unittest.TestCase):
         self.host.setUp()
         self.addCleanup(self.host.doCleanups)
         self.host.ctx.profile_dir.mkdir(exist_ok=True)
-        (self.host.ctx.profile_dir / "modlist.txt").write_text("+First\n", encoding="utf-8")
+        (self.host.ctx.profile_dir / "modlist.txt").write_text("+First\n", "utf-8")
         exe = self.host.base / "Pandora.exe"
         exe.write_bytes(b"x")
         self.host.ctx.pandora, self.entries, self.calls = exe, [self.host.entry("Pandora Engine")], []

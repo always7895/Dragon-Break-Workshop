@@ -1,4 +1,3 @@
-"""W20 X1: prune ownership, durable profile files, FOMOD conditions, archive recognition and payload checks."""
 import contextlib, io, itertools, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
@@ -25,7 +24,7 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         self.profile_files(modlist="".join(f"+{e['name']}\n" for e in on))
         asked = owner_click.load_state(self.ctx.downloads)
         page = self.mo2 / "downloads/modops-nexus-click.html"
-        return [("required" if int(f) in {r["fileid"] for r in asked.get("required") or ()} else "4k", int(f)) for f in re.findall(r"file_id=(\d+)", page.read_text(encoding="utf-8") if page.is_file() else "")]
+        return [("required" if int(f) in {r["fileid"] for r in asked.get("required") or ()} else "4k", int(f)) for f in re.findall(r"file_id=(\d+)", page.read_text("utf-8") if page.is_file() else "")]
     def test_only_what_nothing_waits_for_goes(self):
         gone = {"installed": True, "disabled": True, "no row": True, "superseded": True, "github": True, "not installed": False, "renewal": False, "newer, asked for": False, "unknown": False}
         for (what, goes), where in zip(gone.items(), itertools.cycle(("MO2/downloads", "BrowserDownloads", "DBW-Cache", "MO2/downloads"))):
@@ -34,13 +33,13 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
             arc, twin = (put(self.base / where / n, what.encode()) for n in ("Mod-50-1-0.zip", "Mod-50-1-0 (1).zip"))
             row = self.nexus("Mod", enabled=what not in ("disabled", "no row"), fileid=61 if what in ("superseded", "newer, asked for") else 60)
             sha = modops.sha256(arc)
-            if what not in ("not installed", "renewal"): put(self.mo2 / "mods/Mod/Mod.esp"), modops.write_json(self.mo2 / "mods/Mod/.modops-install.json", {**row, "sha256": sha})
+            if what not in ("not installed", "renewal", "unknown"): put(self.mo2 / "mods/Mod/Mod.esp"), modops.write_json(self.mo2 / "mods/Mod/.modops-install.json", {**row, "sha256": sha})
             if what == "renewal": row = self.nexus("Old", fileid=1), owner_click.save_optional(self.ctx.downloads, "renewals", [{"modid": 50, "fileid": 60, "name": "Mod"}])
             self.catalog([row] if isinstance(row, dict) and what != "no row" else [])
             if what != "unknown": modops.record_provenance(modops.prov_path(self.ctx), "queued" if "asked" in what else "installed", {"name": "Mod", "sha256": sha, "size_bytes": arc.stat().st_size, "archive": arc.name, **({"kind": "github", "repo": "a/b"} if what == "github" else {"kind": "nexus", "modid": 50, "fileid": 60})})
             [os.utime(a, (1, 1)) for a in (arc, twin)]
             quiet(clean, self.ctx, modops.read_catalogue(self.ctx))
-            with self.subTest(what=what, where=where): self.assertEqual((0 if goes else 2 if what == "unknown" else 1), arc.is_file() + twin.is_file())
+            with self.subTest(what=what, where=where): self.assertEqual((0 if goes else 1), arc.is_file() + twin.is_file())
     def test_a_mod_folder_the_owner_made_is_never_cleaned_away(self):
         ours, made, hand = (put(self.mo2 / "mods" / n / f).parent for n, f in (("Old mod", ".modops-install.json"), ("ModOps - Old output", "a.txt"), ("My own mod", "mine.esp")))
         with mock.patch.object(modops, "_prune_plan", return_value=("keep", {"mods": [ours, made, hand], "snapshots": []})):
@@ -166,7 +165,7 @@ class PowerCut(FakeMO2, unittest.TestCase):
         put(self.ctx.profile_dir / "plugins.txt", "# MO2\r\n*龍裔.esp\r\nOff.esp\r\n".encode("cp950"))
         self.assertEqual(["龍裔.esp"], shared.active_plugins_list(self.ctx.profile_dir))
         shared.enable_plugin_lines(self.ctx.profile_dir, ["新.esp"])
-        self.assertEqual((["# MO2", "*龍裔.esp", "Off.esp", "*新.esp"], ["新.esp"]), ((self.ctx.profile_dir / "plugins.txt").read_bytes().decode("cp950").splitlines(), (self.ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines()))
+        self.assertEqual((["# MO2", "*龍裔.esp", "Off.esp", "*新.esp"], ["新.esp"]), ((self.ctx.profile_dir / "plugins.txt").read_bytes().decode("cp950").splitlines(), (self.ctx.profile_dir / "loadorder.txt").read_text("utf-8").splitlines()))
 
 class FomodSeesTheModsOfThisRun(FakeMO2, unittest.TestCase):
     def go(self, rows, steps):  # install every row in this order, the way a go does; returns the rows a second go would redo
@@ -250,7 +249,7 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
         quiet(modops.install_one, self.ctx, row, archive, replace=True)
         files = {p.relative_to(mod).as_posix() for p in mod.rglob("*") if p.is_file() and p.name != ".modops-install.json"}
         self.assertEqual(({'meta.ini', 'textures/a.dds.mohidden', 'textures/b.dds'}, '[General]\ncomments=my own note\n'),
-            (files, (mod / 'meta.ini').read_text(encoding='utf-8')))
+            (files, (mod / 'meta.ini').read_text('utf-8')))
     def test_moving_a_folder_never_overwrites_a_hidden_file(self):
         root = self.base / "m"
         for rel, data in (("actors/x.hkx", b"1"), ("meshes/actors/x.hkx", b"2"), ("meshes/actors/x.hkx.mohidden", b"3")): put(root / rel, data)

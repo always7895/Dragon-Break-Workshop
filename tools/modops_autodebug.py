@@ -1,8 +1,7 @@
-"""Offline Windows crash triage from minidumps, event logs, SKSE/Papyrus evidence."""
 from contextlib import suppress
 import bisect, collections, datetime as dt, json, mmap, os, re, struct, subprocess
 from pathlib import Path
-from modops_shared import load_consts, _err, active_plugins_list, read_json_or, write_json
+from modops_shared import _err, active_plugins_list, is_dict, load_consts, read_json_or, rtext, write_json
 load_consts(globals(), "autodebug_rx")
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
@@ -123,7 +122,7 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
             names.append(num("", num("<H")).decode("latin-1"))
             for _ in range(num("<xH")):
                 num("", num("<H"))
-                if (kind := num("<Bx")) in (2, 12): [num("", num("<H")) for _ in range(num("<I") if kind == 12 else 1)]
+                if (kind := num("<Bx")) in _QT100: [num("", num("<H")) for _ in range(num("<I") if kind == 12 else 1)]
                 elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
                 else: return names
     return names
@@ -132,14 +131,14 @@ def _cs_incompat_dlls(ctx, since):
     path = Path(ctx.ini) / "SKSE" / "CommunityShaders.log"
     with suppress(OSError):
         if path.is_file() and path.stat().st_mtime >= since:
-            return list(dict.fromkeys(d.casefold() for d in _CS_INCOMPAT.findall(path.read_text(encoding="utf-8", errors="replace"))))
+            return list(dict.fromkeys(d.casefold() for d in _CS_INCOMPAT.findall(rtext(path))))
     return []
 def _crashlog_probable_dlls(ctx, since):
     if not getattr(ctx, "ini", None): return []
     with suppress(OSError):
         logs = [p for p in (Path(ctx.ini) / "SKSE").glob("crash-*.log") if p.is_file() and p.stat().st_mtime >= since]
         if not logs: return []
-        text = max(logs, key=lambda p: p.stat().st_mtime).read_text(encoding="utf-8", errors="replace")
+        text = rtext(max(logs, key=lambda p: p.stat().st_mtime))
         in_stack = False
         out = []
         for line in text.splitlines():
@@ -163,7 +162,7 @@ def _skyline_busy_dll(ctx, since):
     path = Path(ctx.ini) / "SKSE" / "SkyLine.log"
     with suppress(OSError):
         if path.is_file() and path.stat().st_mtime >= since:
-            hits = _SKYLINE_BUSY.findall(path.read_text(encoding="utf-8", errors="replace"))
+            hits = _SKYLINE_BUSY.findall(rtext(path))
             if hits: return hits[-1].casefold()
     return None
 def _provider_index(ctx):
@@ -200,7 +199,7 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     for mod in dict.fromkeys(absorbed):
         if ("DLL_DIALOG_MODULE", mod) not in reasons: reasons.append(("DLL_DIALOG_MODULE", mod))
     if not absorbed:
-        for d in (*dict.fromkeys(dialog_dlls or ()), *re.findall(r"[A-Za-z0-9_.-]+\.dll", dtext, re.I)):
+        for d in (*dict.fromkeys(dialog_dlls or ()), *_QR101.findall(dtext)):
             if (mod := _match_provider(d, providers, by_stem, by_mod)) and ("DLL_DIALOG_MODULE", mod) not in reasons:
                 reasons.append(("DLL_DIALOG_MODULE", mod))
     if not reasons and (busy := _skyline_busy_dll(ctx, float(triage.get("after") or 0))) and (mod := _match_provider(busy, providers, by_stem, by_mod)):
@@ -235,7 +234,7 @@ def protected_framework(name):
 def _active_plugin_names(ctx): return active_plugins_list(ctx.profile_dir)
 def _regenerable_overlay(plugin, item):
     if str(plugin).casefold().startswith("modops - "): return True
-    if isinstance(item, dict):
+    if is_dict(item):
         if str(item.get("provider") or "").casefold().startswith("modops - "): return True
         if (p := item.get("path")) and Path(p).parent.name.casefold().startswith("modops - "): return True
     return False
@@ -245,18 +244,18 @@ def _active_plugin_masters(ctx, rows):
     own = {str(n).casefold() for e in rows for n in e.get("plugins") or ()}
     for folder in (Path(ctx.mo2) / "mods" / e["name"] for e in rows):
         if folder.is_dir(): own.update(f.name.casefold() for f in folder.glob("*") if f.suffix.casefold() in _QT0)
-    if not own: return False, "NO_PLUGIN_MASTERS"
+    if not own: return _QT103
     active, visible = profile_winners(ctx)
     for plugin in active:
         if plugin.casefold() in own: continue
         item = visible.get(plugin.casefold())
         if _regenerable_overlay(plugin, item): continue
-        if item is None: return True, "DEPENDENCY_UNVERIFIED"
+        if item is None: return _QT104
         try:
             with (path := Path(item["path"])).open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
-        except (OSError, ValueError): return True, "DEPENDENCY_UNVERIFIED"
-        if any(m.casefold() in own for m in hdr.get("masters", ())): return True, "MASTER_OF_ACTIVE_PLUGIN"
-    return False, "NO_ACTIVE_PLUGIN_DEPENDENT"
+        except (OSError, ValueError): return _QT104
+        if any(m.casefold() in own for m in hdr.get("masters", ())): return _QT105
+    return _QT106
 def catalogue_for_quarantine(ctx):
     import modops
     try: return modops.read_catalogue(ctx)
@@ -269,19 +268,19 @@ def add_ons(culprit, entries):
         if len(found) > 5 or any(protected_framework(e["name"]) or e.get("framework") is True or e.get("kind") == "generated" for e in more): return None
     return found
 def can_quarantine(ctx, culprit, entries):
-    if not culprit or culprit == "unknown": return False, "NO_EVIDENCE"
-    if (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file(): return True, "AUTOGEN_OUTPUT"
-    if protected_framework(culprit) or culprit.startswith("ModOps - "): return False, "PROTECTED_FRAMEWORK"
+    if not culprit or culprit == "unknown": return _QT108
+    if (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file(): return _QT109
+    if protected_framework(culprit) or culprit.startswith("ModOps - "): return _QT110
     raw_cat = (read_json_or(cat, {}) or {}) if (cat := getattr(ctx, "catalogue", None)) else {}
-    if culprit.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if x}: return False, "PROTECTED_FRAMEWORK"
-    if entries is None: return False, "CATALOGUE_REQUIRES_UNVERIFIED"
+    if culprit.casefold() in {str(x.get("name") if is_dict(x) else x).casefold() for x in (raw_cat.get("stability_baseline") or ()) if x}: return _QT110
+    if entries is None: return _QT111
     entries = list(entries)
     match = next((r for r in entries if r.get("name", "").casefold() == culprit.casefold()), None)
-    if match is None: return False, "NOT_A_CATALOGUE_MOD"
-    if match.get("framework") is True: return False, "PROTECTED_FRAMEWORK"
-    if (extra := add_ons(culprit, entries)) is None: return False, "REQUIRED_BY_ENABLED_MOD"
+    if match is None: return _QT112
+    if match.get("framework") is True: return _QT110
+    if (extra := add_ons(culprit, entries)) is None: return _QT113
     depends, detail = _active_plugin_masters(ctx, [match, *extra])
-    return (False, detail) if depends else (True, "EVIDENCE_SINGLE_MOD")
+    return (False, detail) if depends else _QT114
 def restore_command(snapshot): return f'python -B "{Path(__file__).with_name("modops.py")}" restore --snapshot "{snapshot}"' if snapshot else None
 def quarantine(ctx, culprit, entries):
     import modops, modops_stability as st
@@ -303,18 +302,22 @@ def quarantine(ctx, culprit, entries):
     print(f"[triage] auto-disabled {', '.join(off)}; snapshot: {snap}; restore: {cmd}")
     return {"status": "QUARANTINED", "mod": culprit, "mods": off, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
 def auto_quarantine_crash_dll(ctx, dx, entries=()):
-    if not isinstance(dx, dict) or dx.get("stale") or getattr(ctx, "dry", False): return None
-    import modops
+    if not is_dict(dx) or dx.get("stale") or getattr(ctx, "dry", False): return None
+    import modops, modops_loggates as lg
     from modops_autogen import quarantine_digest, update_quarantine_file
-    dlls = {d for n in (dx.get("faulting"), dx.get("module"), *(dx.get("stack_dlls") or ())) if (d := str(n or "").split("+", 1)[0].replace("/", "\\").rsplit("\\", 1)[-1].strip().casefold()).endswith(".dll") and d not in SYSTEM_DLLS}
+    skip = SYSTEM_DLLS | lg.CORE_HOOK_DLLS
+    raw_names = (dx.get("faulting"), dx.get("module"), *(dx.get("top_frames") or ()), *(dx.get("stack_dlls") or ()))
+    dlls = {d for n in raw_names
+            if (d := str(n or "").split("+", 1)[0].replace("/", "\\").rsplit("\\", 1)[-1].strip().casefold()).endswith(".dll")
+            and d not in skip}
     if len(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}) != 1: return None
-    culprit, rows, profile = next(iter(mods)), [e for e in entries or () if isinstance(e, dict)], Path(ctx.profile_dir)
-    base = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in modops.load_json(ctx.catalogue).get("stability_baseline", [])}
+    culprit, rows, profile = next(iter(mods)), [e for e in entries or () if is_dict(e)], Path(ctx.profile_dir)
+    base = {str(x.get("name") if is_dict(x) else x).casefold() for x in modops.load_json(ctx.catalogue).get("stability_baseline", [])}
     own = next((e for e in rows if str(e.get("name", "")).casefold() == (low := culprit.casefold())), {})
     if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or own.get("kind") in ("generated", "translation") or (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file() or not can_quarantine(ctx, culprit, rows)[0]: return None
     if (extra := add_ons(culprit, rows)) is None: return None
     digest = quarantine_digest(Path(ctx.mo2) / "mods" / culprit)
-    strikes = data if isinstance(data := read_json_or(strikes_path := profile / "modops-crash-strikes.json", {}), dict) else {}
+    strikes = data if is_dict(data := read_json_or(strikes_path := profile / "modops-crash-strikes.json", {})) else {}
     skey = f"{culprit}:{digest}"
     write_json(strikes_path, {**strikes, skey: (count := int(strikes.get(skey) or 0) + 1)})
     if count < 2: return None

@@ -1,4 +1,3 @@
-"""100x Airtight Mod/ESP Ordering and Exact Zero-Redundancy Tool-Triggering tests."""
 import json, os, random, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,11 +210,11 @@ class RightPaneLodAndChtSafetyTests(FakeMO2, unittest.TestCase):
 
         # Verify lock_lod_order achieves 100% plugins.txt == loadorder.txt parity
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in raw), encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(f"{n}\n" for n in raw), encoding="utf-8")
-        lod.lock_lod_order(self.ctx.profile_dir, is_m, lambda p, t: Path(p).write_text(t, encoding="utf-8"), masters_of=m_fn)
-        plugs = [l.lstrip("*") for l in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-        lo = [l.strip() for l in (self.ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in raw), "utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(f"{n}\n" for n in raw), "utf-8")
+        lod.lock_lod_order(self.ctx.profile_dir, is_m, lambda p, t: Path(p).write_text(t, "utf-8"), masters_of=m_fn)
+        plugs = [l.lstrip("*") for l in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines() if l.strip()]
+        lo = [l.strip() for l in (self.ctx.profile_dir / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
         self.assertEqual((plugs, placed), (lo, plugs))
 
     def test_cht_damage_localized_gmst_and_partial_facegen_and_repair_lowest(self):
@@ -300,7 +299,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "mods/ReplMod/ReplMod.esp", plugin_bytes(kw_rec([0x900, 0x902]), masters=["Skyrim.esm"]))
         put(self.mo2 / "mods/WinMod/WinMod.esp", plugin_bytes(kw_rec([0x900, 0x903]), masters=["Skyrim.esm"]))
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+WinMod\n+ReplMod\n+AddMod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+WinMod\n+ReplMod\n+AddMod\n", "utf-8")
         order = ["Skyrim.esm", "AddMod.esp", "ReplMod.esp", "WinMod.esp"]
         vis_m = modops.plugin_paths(self.mo2, self.game, ["AddMod", "ReplMod", "WinMod"])
         analysis = cp.analyse(order, vis_m, set(), lambda _p: set())
@@ -398,7 +397,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual("+Grass Cache\n# Owner order\n", st._grass_insert_modlist(b"# Owner order\n"))
 
         # 3. C1 stale: catches display change & removed DLL without st_ctime false positive
-        ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text(encoding="utf-8"))["presets"] if p["name"] == "ultra")
+        ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text("utf-8"))["presets"] if p["name"] == "ultra")
         dll = put(self.mo2 / "mods/M1/SKSE/Plugins/CommunityShaders.dll", b"cs-v1")
         hw_doc = {"gpu": {"vendor_id": 1, "device_id": 2, "vram_bytes": 32}, "display": {"width": 3840, "height": 2160, "refresh_hz": 120}}
         hw_path = put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps(hw_doc))
@@ -451,7 +450,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual(pg_before, rules.inputs(self.ctx, "pgpatcher"))
         # Once Orphan.esp is active, Orphan.bsa IS loaded and tracked
         put(self.mo2 / "mods/M1/Orphan.esp", plugin_bytes([], masters=["Skyrim.esm"]))
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Skyrim.esm\n*ActiveA.esp\n*ActiveB.esp\n*Orphan.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Skyrim.esm\n*ActiveA.esp\n*ActiveB.esp\n*Orphan.esp\n", "utf-8")
         self.assertIn("orphan.bsa", rules.inputs(self.ctx, "pgpatcher"))
 
         # pending() catches ~fact lang change AND avoids spurious rerun when tool-inputs/final_scan.json is absent
@@ -516,7 +515,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
             "*Skyrim.esm\n*DynDOLOD.esm\n*018Auri.esp\n*DynDOLOD.esp\n*Occlusion.esp\n*ModOps - CHT Fill - 018Auri.esp\n",
         )
         modops.write_profile(self.ctx, entries, keep_plugin_order=True)
-        masters_rep = json.loads((self.ctx.profile_dir / "modops-masters.json").read_text(encoding="utf-8"))
+        masters_rep = json.loads((self.ctx.profile_dir / "modops-masters.json").read_text("utf-8"))
         self.assertEqual(([], []), (masters_rep['deactivated'], masters_rep['missing_masters']))
         active = modops.active_plugins_list(self.ctx.profile_dir)
         self.assertTrue(
@@ -588,10 +587,10 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertEqual({"$solo_key": "Iron Sword"}, tr._parse_translation_txt_data(got2))
 
         # 3. Allowlist integrity: 8 Warden of the Coast obgate entries + 22 Glenmoril placeholder entries
-        tq = json.loads((modops.ROOT / "config/texture-qa-allowlist.json").read_text(encoding="utf-8"))
+        tq = json.loads((modops.ROOT / "config/texture-qa-allowlist.json").read_text("utf-8"))
         warden = [e for e in tq["entries"] if e.get("mod") == "Warden of the Coast 1.7.5"]
         self.assertEqual(8, len(warden))
-        fe = json.loads((modops.ROOT / "config/final-english-allowlist.json").read_text(encoding="utf-8"))
+        fe = json.loads((modops.ROOT / "config/final-english-allowlist.json").read_text("utf-8"))
         glen = [e for e in fe["entries"] if str(e.get("formid", "")).startswith("glenmoril.esm:")]
         self.assertEqual(22, len(glen))
 
@@ -682,11 +681,11 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         # 2. CE-LIVE-1B: lock_lod_order drops orphan non-master .esp from loadorder.txt while keeping implicit .esm intact
         prof = self.base / "ce1b-prof"
         prof.mkdir()
-        (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
-        (prof / "loadorder.txt").write_text("Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n", encoding="utf-8")
-        lod.lock_lod_order(prof, lambda n: n.lower().endswith(".esm"), lambda p, t: Path(p).write_text(t, encoding="utf-8"))
-        pl = [l.lstrip("*") for l in (prof / "plugins.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-        lo = [l.strip() for l in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", "utf-8")
+        (prof / "loadorder.txt").write_text("Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n", "utf-8")
+        lod.lock_lod_order(prof, lambda n: n.lower().endswith(".esm"), lambda p, t: Path(p).write_text(t, "utf-8"))
+        pl = [l.lstrip("*") for l in (prof / "plugins.txt").read_text("utf-8").splitlines() if l.strip()]
+        lo = [l.strip() for l in (prof / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
         self.assertEqual(pl, lo)
         self.assertNotIn("GhostOrphan.esp", lo)
 
@@ -730,7 +729,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         r1, _ = st.loot_reuse(self.ctx)
         self.assertIsNotNone(r1)
         self.assertEqual("PASS", r1["status"])
-        self.assertIn("*ModOps - CHT Fill - ArmorA.esp", (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertIn("*ModOps - CHT Fill - ArmorA.esp", (self.ctx.profile_dir / "plugins.txt").read_text("utf-8"))
 
         # 5. F-09: Grass Cache ALREADY_DONE fast-stat skips _grass_files on settled unchanged cache and invalidates on drift
         gc_root = self.mo2 / "mods/Grass Cache"
@@ -803,13 +802,13 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         self.assertTrue(any(p.startswith("LOD_MASTER_HOIST:") for p in hoist_probs), hoist_probs)
         prof2 = self.base / "ce2b-prof"
         prof2.mkdir()
-        (prof2 / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", encoding="utf-8")
+        (prof2 / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", "utf-8")
         (prof2 / "loadorder.txt").write_text(
             "Skyrim.esm\nUpdate.esm\nccBGSSSE001-Fish.esm\nGhostOrphan.esl\nGhostOrphan.esm\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n",
             encoding="utf-8",
         )
-        lod.lock_lod_order(prof2, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, t: Path(p).write_text(t, encoding="utf-8"))
-        lo2 = [l.strip() for l in (prof2 / "loadorder.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        lod.lock_lod_order(prof2, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, t: Path(p).write_text(t, "utf-8"))
+        lo2 = [l.strip() for l in (prof2 / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
         self.assertTrue(('GhostOrphan.esl' not in lo2) and ('GhostOrphan.esm' not in lo2) and ('Update.esm' in lo2) and ('ccBGSSSE001-Fish.esm' in lo2))
 
         # 9. R2-HIGH-04: LOOT ignores SKSE DLLs not referenced by masterlist.yaml; RACE layout & spells family; ESL overflow shard
@@ -833,7 +832,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+CS\n+Eng\n")
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Vigilant.esm\n")
         st.tune(self.ctx, hardware={"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True})
-        self.assertIs(True, json.loads(cs_p.read_text(encoding="utf-8"))["Disable at Boot"]["UnifiedWater"])
+        self.assertIs(True, json.loads(cs_p.read_text("utf-8"))["Disable at Boot"]["UnifiedWater"])
         # #168.1: second tune() must emit zero bogus True->False / False->True round-trip diffs on UnifiedWater
         t2 = st.tune(self.ctx, hardware={"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True})
         cs_row = next(f for f in t2["files"] if f["path"] == str(cs_p))
@@ -917,7 +916,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n+ACC\n+DMNI\n+H2H\n+BadHUD\n")
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*HandtoHand.esp\n")
         audit = mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
-        dmni_out = (self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini").read_text(encoding="utf-8")
+        dmni_out = (self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini").read_text("utf-8")
         self.assertTrue(('iPosY=430' in dmni_out.replace(' ', '')) and ('bHandToHand=true' in dmni_out.replace(' ', '')))
         self.assertTrue(any("TrueHUD.ini" in w for w in audit["hud_coord_warnings"]), audit["hud_coord_warnings"])
         self.assertFalse(any("DialogueMoreNPCInfo.ini" in w for w in audit["hud_coord_warnings"]))
@@ -961,7 +960,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         hw5090 = {"gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32768, "refresh_hz": 240, "vrr": True}
         put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps({"gpu": {"vram_bytes": 32 << 30}}))
         st.tune(self.ctx, hardware=hw5090)
-        cs_d = json.loads(cs_p.read_text(encoding="utf-8"))
+        cs_d = json.loads(cs_p.read_text("utf-8"))
         self.assertIs(True, cs_d["Light Limit Fix"]["EnableLocalShadows"])
         self.assertEqual((4, (8, 10, 0), (0, 1.35), 1.25),
             (cs_d['Screen Space Shadows']['SampleCount'],
@@ -992,7 +991,7 @@ class ConflictPatchAndExactTriggerTests(FakeMO2, unittest.TestCase):
         mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         cr_out = self.mo2 / "mods/ModOps - MCM Presets/Convenient Reading.ini"
         self.assertTrue(cr_out.is_file())
-        cr_txt = cr_out.read_text(encoding="utf-8").replace(" ", "")
+        cr_txt = cr_out.read_text("utf-8").replace(" ", "")
         self.assertTrue(('fBookDistance=110.0000' in cr_txt) and ('fNoteDistance=77.0000' in cr_txt) and ('bHideBookBG=true' in cr_txt))
         self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"])
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n")

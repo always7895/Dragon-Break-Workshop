@@ -1,4 +1,3 @@
-"""T8b log-gate and UI-language tests."""
 import contextlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -63,9 +62,9 @@ class LogGatesAndVisionTests(unittest.TestCase):
     def test_oar_bdi_pandora_tdm_and_catalogue_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             d, launched, fresh = Path(tmp), time.time() - 100, time.time() - 10
-            put = lambda nm, txt, mt=None: (p := d / nm, p.write_text(txt, encoding="utf-8"), os.utime(p, (fresh if mt is None else mt, fresh if mt is None else mt)))
+            put = lambda nm, txt, mt=None: (p := d / nm, p.write_text(txt, "utf-8"), os.utime(p, (fresh if mt is None else mt, fresh if mt is None else mt)))
             run_all = lambda **kw: gates.evaluate(d, launched, allow=ALLOW, pandora_log=(d / "Engine.log") if (d / "Engine.log").exists() else None, **kw)
-            good_logs = lambda: (put("OpenAnimationReplacer.log", OAR_OK), put("BehaviorDataInjector.log", BDI_OK), put("TrueDirectionalMovement.log", TDM_LOG), (d / "Engine.log").write_text(PANDORA_OK, encoding="utf-8"))
+            good_logs = lambda: (put("OpenAnimationReplacer.log", OAR_OK), put("BehaviorDataInjector.log", BDI_OK), put("TrueDirectionalMovement.log", TDM_LOG), (d / "Engine.log").write_text(PANDORA_OK, "utf-8"))
             na = run_all(oar=False, bdi=False, tdm=False)
             self.assertEqual(("PASS", "N/A", "N/A"), (na["status"], na["oar"]["status"], na["pandora"]["status"]))
             good_logs()
@@ -92,11 +91,11 @@ class LogGatesAndVisionTests(unittest.TestCase):
             put("BehaviorDataInjector.log", BDI_OK + BDI_OK.lower())
             self.assertEqual(("PASS", 2), (run_all()["status"], run_all()["bdi"]["failures_seen"]))
             good_logs()
-            (d / "Engine.log").write_text(PANDORA_OK + "WARN : Something odd happened > SKIPPED\n", encoding="utf-8")
+            (d / "Engine.log").write_text(PANDORA_OK + "WARN : Something odd happened > SKIPPED\n", "utf-8")
             pw = run_all()
             self.assertEqual(("PASS", "PANDORA_WARN_UNLISTED", ["WARN : Something odd happened > SKIPPED"]), (pw["status"], pw["pandora"]["reason"], pw["pandora"]["unlisted"]))
             for pbad, kw in ((PANDORA_OK + 'WARN : Dispatcher > Mod "TK Dodge RE" > PackFile "x~y" > Apply > FAILED > Replace Text\n', {}), (PANDORA_OK + "ERROR : Export failed for defaultmale\n", {}), (PANDORA_OK + "WARN : tkuc could not be applied, FAILED\n", {"patch_codes": ["tkuc"]})):
-                (d / "Engine.log").write_text(pbad, encoding="utf-8")
+                (d / "Engine.log").write_text(pbad, "utf-8")
                 self.assertEqual("PANDORA_LOG_GATE", run_all(**kw)["reason"])
             good_logs()
             put("TrueDirectionalMovement.log", TDM_LOG + "[1] [1] [E] Failed to obtain TrueHUD API\n")
@@ -106,7 +105,7 @@ class LogGatesAndVisionTests(unittest.TestCase):
             live = gates.gate_pandora("\n".join([ 'WARN : Dispatcher > Mod "Assorted Behavior Fixes 3.4" > PackFile "firstperson~0_master" > Apply > FAILED > Replace Text at #0096/quadVariableValues', "WARN : Validator > defaultfemale~1hm_behavior > Duplicate Event > Voice_SpellFire_Event > Index > 574 > SKIPPED", "WARN : Validator > defaultfemale~1hm_behavior > Duplicate Event > Collision_AttackEnd > Index > 589 > SKIPPED", "WARN : FNIS Parser > Scan FNIS Animations > TKDodge in defaultfemale > FAILED", "WARN : FNIS Parser > ProcessFNISAnimationsCreature > draugr/dlc01 in draugrproject > FAILED", "WARN : FNISAA to OAR Builder > Missing animation file > meshes/actors/character/animations/XPMSE/xpe0_mt_sprintforward.hkx> SKIPPED"]) + "\n", ALLOW)
             pairs = gates.bdi_baseline_pairs(ALLOW)
             self.assertTrue((live["allowlisted"], live["unlisted_count"], len(pairs)) == (6, 0, 132) and all(pairs.values()) and all(i.get("reason") for i in ALLOW["pandora_warn_allowlist"]))
-            spec = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["pandora_patches"]
+            spec = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["pandora_patches"]
             codes = ["abeef", "bseaf", "colisc", "gpma", "slwspr", "tpbgfx"]
             self.assertTrue(all(spec["verify"][c].get("graphs") or spec["verify"][c].get("key_strings") or spec["verify"][c].get("no_check") for c in codes))
             out = d / "out"
@@ -122,9 +121,9 @@ class LogGatesAndVisionTests(unittest.TestCase):
             for code, files in layouts.items():
                 rt = mods / ("Mod " + code) / "Nemesis_Engine/mod" / code
                 rt.mkdir(parents=True)
-                (rt / "info.ini").write_text(f"name={code}\nauto=null\n", encoding="utf-8")
+                (rt / "info.ini").write_text(f"name={code}\nauto=null\n", "utf-8")
                 for rel in files:
                     (rt / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (rt / rel).write_text("x", encoding="utf-8")
+                    (rt / rel).write_text("x", "utf-8")
             patches = pandora.discover_patches(mods, [m.name for m in mods.iterdir()])
             self.assertEqual((([], []), ([], []), 1), ((patches["abeef"]["graphs"], patches["tpbgfx"]["graphs"]), pandora.check_spec({"active": sorted(layouts), "patches": patches}, spec), len(pandora.check_spec({"active": ["abeef"], "patches": patches}, {"verify": {"abeef": {"graphs": ["0_master"]}}})[0])))

@@ -1,4 +1,3 @@
-"""C2: fixes for the Carbon review of d3ab5a9e..b05efed7 (findings 2, 3, 4.2, 5, 6 and 7)."""
 import json, os, tempfile, types, unittest
 from pathlib import Path
 import fixture  # noqa: F401
@@ -20,7 +19,7 @@ class FinalScanJapanese(_fs.FinalScanTests):
         self.profile([tr.CONFLICT_PATCH_MOD], ["ModOps - Conflict Patch.esp"])
         rep_cp = self.run_scan()
         self.assertEqual(("CHT", [SHIP], False, True), (tr.classify(SHIP), [e["text"] for e in rep_cp["conflict_patch"]["english"]], rep_cp["ok"],
-                                                         '"english_left", "japanese_left", "raw_keys"' in Path(modops_done.__file__).read_text(encoding="utf-8")))
+                                                         '"english_left", "japanese_left", "raw_keys"' in Path(modops_done.__file__).read_text("utf-8")))
 
 class JapaneseOriginClass(_ja.JapaneseSourceSmoke):
     def test_copy_with_kanji_only_records_in_a_mostly_chinese_plugin(self):
@@ -37,7 +36,7 @@ class JapaneseOriginClass(_ja.JapaneseSourceSmoke):
 class FingerprintAndOfficialCache(_smoke.FakeMO2, unittest.TestCase):
     def test_pipeline_fingerprint_inputs_and_official_cache_invalidation(self):
         names = {Path(p).name for p in tr.cht_pipeline_inputs(self.ctx, self.base / "none.json")["files"]}
-        src = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
+        src = (ROOT / "tools/modops.py").read_text("utf-8")
         self.assertTrue({"cht-japanese-source.json", "modops_closure.py", "modops_s2twp.py", "cht-glossary-overrides.json", "cht-taiwan-terms.json",
                          "cht-s2t-ambiguous.json", "cht-owner-terms.json", "modops_owner_terms.py"} <= names
                         and all(n in src for n in ("modops_closure", "config/cht-japanese-source.json", "model_translate.OFFICIAL_FILE", "view.official_cache = ctx.profile_dir / model_translate.OFFICIAL_FILE")))
@@ -47,7 +46,7 @@ class FingerprintAndOfficialCache(_smoke.FakeMO2, unittest.TestCase):
         cache = self.base / "official.json"
         gap = {"text": "Stop casting Greater Fear.", "class": "EN", "record": "INFO", "subrecord": "NAM1", "plugin": "A.esp"}
         cht = "別再施放高級威懼術了。"
-        cache.write_text(json.dumps({"entries": {"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Fear": "高級威懼術"}, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
+        cache.write_text(json.dumps({"entries": {"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Fear": "高級威懼術"}, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), "utf-8")
         self.assertIn("mainland vocabulary", tr._t6a_problem(types.SimpleNamespace(profile_dir=self.base / "view"), gap, cht))
         tr._T6A.clear()
         ctx = types.SimpleNamespace(profile_dir=self.base / "view", official_cache=cache)
@@ -60,7 +59,7 @@ class FingerprintAndOfficialCache(_smoke.FakeMO2, unittest.TestCase):
 class OwnerTermsAndKanaRules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.rules, cls.entries = cl.Rules(), json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
+        cls.rules, cls.entries = cl.Rules(), json.loads((ROOT / "config/cht-dictionary.json").read_text("utf-8"))["entries"]
 
     why = lambda self, en, cht, rules=None: (rules or self.rules).problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
 
@@ -80,8 +79,8 @@ class OwnerTermsAndKanaRules(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="c2-") as tmp:
             cache = Path(tmp) / "official.json"
             gl = Path(tmp) / "glossary.md"
-            cache.write_text(json.dumps({"entries": {"Aedra and Daedra": "創世神與外來神", "Skyrim": "天際"}, "ambiguous": {"Daedra": {"魔族": 5, "外來神": 3}, "Aedra": {"創世神": 4}}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
-            gl.write_text("| English | CHT |\n|---|---|\n| Aedra | 創世神 |\n| Daedra | 魔族 |\n", encoding="utf-8")
+            cache.write_text(json.dumps({"entries": {"Aedra and Daedra": "創世神與外來神", "Skyrim": "天際"}, "ambiguous": {"Daedra": {"魔族": 5, "外來神": 3}, "Aedra": {"創世神": 4}}, "lowercase_words": [], "case_counts": {}}), "utf-8")
+            gl.write_text("| English | CHT |\n|---|---|\n| Aedra | 創世神 |\n| Daedra | 魔族 |\n", "utf-8")
             rl = cl.Rules(official_cache=cache, glossary_md=gl)
             self.assertTrue({"魔神", "迪德拉", "魔族", "魔侯"} <= set(rl.terms["Daedra"]) and {"聖靈", "伊德拉", "創世神"} <= set(rl.terms["Aedra"]))
             for en, cht in (("Aedra, what a day...", "伊德拉啊，真是一天……"), ("Aedra, what a day...", "聖靈啊，真是一天……"), ("Aedra, what a day...", "創世神啊，真是一天……"),
@@ -92,7 +91,7 @@ class OwnerTermsAndKanaRules(unittest.TestCase):
         self.assertTrue(bool(ot.missing_forms("Aedra rise", "艾迪拉升起")) and ot.missing_forms("Aedra rise", "聖靈升起") == [] and ot.missing_forms("Aedra rise", "伊德拉升起") == [] and ot.missing_forms("Nothing here", "沒有") == [])
         val = self.entries[next(k for k in self.entries if "The Light and the Dark" in k)]
         rules = ot.load_rules()
-        src_ot = Path(_o.__file__).read_text(encoding="utf-8")
+        src_ot = Path(_o.__file__).read_text("utf-8")
         self.assertTrue(all(s in val for s in ("魔神敵人", "惡魔和巨魔是從黑暗中來的嗎", "居住在湮滅領域的惡魔"))
                         and all(not [k for k, v in self.entries.items() if form in v] for form in ("艾迪拉", "艾德拉", "戴德拉"))
                         and not [k for k, v in self.entries.items() for r in rules if r.matches(k) and not any(f in v for f in r.forms())]
@@ -100,7 +99,7 @@ class OwnerTermsAndKanaRules(unittest.TestCase):
         from unittest import mock as _m
         with tempfile.TemporaryDirectory(prefix="c2-ot-") as tmp2:
             p2 = Path(tmp2) / "terms.json"
-            p2.write_text(json.dumps({"schema": ot.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), encoding="utf-8")
+            p2.write_text(json.dumps({"schema": ot.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), "utf-8")
             with _m.patch.object(ot, "DEFAULT_PATH", p2):
                 self.assertTrue(tr._owner_fold("驅逐魔族") == tr._owner_fold("驅逐魔神")
                                 and (tr._verified_owner_pair("驱逐魔族", "驅逐魔神", {}), tr._verified_owner_pair("驱逐魔族", "驅逐惡魔", {}), tr._verified_target_pair("驱逐魔族", "驅逐魔神", {})) == (True, False, False))

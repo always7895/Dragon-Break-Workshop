@@ -1,11 +1,10 @@
-"""W20 track X3: what the live QA can see, prove and survive. Everything runs offline against fakes."""
 import contextlib, inspect, json, random, re, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import ROOT, FakeMO2
 import modops, modops_actions_extra as extra, modops_audit, modops_stability as stability, modops_combat_qa as cq, modops_uiqa as ui, modops_worldqa as wq
 import test_action_qa as _aq, test_smoke_worldqa as _sw, test_t20_qa as _flow, test_t43_camera_los_texgen_complete as _t43, test_t8a_combat_qa as _t8
-CPP = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+CPP = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
 said = lambda choice, ok=False, conf=0.9, **kw: {"status": "PASS" if ok else "FAIL", "reason": "VISION_EXPECTED" if ok else "VISION_WRONG_CHOICE", "answer": {"choice": choice, "confidence": conf, "reason": "r", **kw}}
 class Frames(unittest.TestCase):
     def test_every_pixel_counts_when_a_frame_shrinks(self):
@@ -199,7 +198,7 @@ class Menus(unittest.TestCase):
                 res = self.flow(judge=lambda path, exp: said("some_english", english_text=["Enable"]) if exp == "all_zh" and "mcm_page" in path and len(rows) + 1 in bad else None, sender=sender, phase="mcm", profile_dir=tmp)
                 rows.append(next(n["row"] for n in res["navigation"] if n["step"] == "mcm-row"))
                 self.assertEqual(rows[-1] + 6, sender.keys.count("Down"))  # five more reach the MCM entry, one looks for a next page
-                (Path(tmp) / "modops-world.json").write_text(json.dumps({"ui_qa": res}), encoding="utf-8")
+                (Path(tmp) / "modops-world.json").write_text(json.dumps({"ui_qa": res}), "utf-8")
             self.assertEqual([1, 2, 2, *range(3, ui.MCM_ROW_LIMIT + 1), 1, 2], rows)
 class Launch(_sw.ProbeFlowSmoke):
     def test_mo2_opened_at_any_moment_before_the_start_stops_the_launch(self):
@@ -218,7 +217,7 @@ class Launch(_sw.ProbeFlowSmoke):
         self.assertTrue(res["state_hash"])
         load = CPP[CPP.index("SKSEPluginLoad("):]
         self.assertTrue(load.index('GetEnvironmentVariableA("DBW_QA"') < load.index("return true;") < load.index("RegisterListener(OnMessage)"))
-        self.assertFalse([p.name for p in (ROOT / "tools").glob("*.py") if p.name != "modops_worldqa.py" and "DBW_QA" in p.read_text(encoding="utf-8")])
+        self.assertFalse([p.name for p in (ROOT / "tools").glob("*.py") if p.name != "modops_worldqa.py" and "DBW_QA" in p.read_text("utf-8")])
     def test_verdicts_wait_for_the_closed_game_and_keep_their_rank(self):
         bad_view = lambda g, **kw: {"status": "FAIL", "reason": "VISION_WRONG_CHOICE"}
         for visit_reason, status, want, second in ((None, None, ("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"), None), ("VISIT_DUNGEON_PITCH_BLACK", "UNVERIFIED", ("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"), ["VISIT_DUNGEON_PITCH_BLACK"]), ("PROCESS_EXIT", None, ("CRASH", "PROCESS_EXIT"), ["VISUAL_OR_ACTION_QA_UNVERIFIED"])):
@@ -306,7 +305,7 @@ class Relaunch(FakeMO2, unittest.TestCase):
             self.assertEqual(((old or b"") + b"player.additem f 5\r\n", []), (path.read_bytes(), [p.name for p in path.parent.glob("SkyrimConsoleHistory.txt.*")]))
     def test_replies_of_killed_runs_are_removed(self):
         (folder := Path(self.ctx.ini) / "SKSE").mkdir(parents=True, exist_ok=True)
-        for name in ("ModOpsQACoc-1.reply." + "a" * 32, "ModOpsQACoc-1.request", "ModOpsQACoc.log", "Other-1.reply"): (folder / name).write_text("{}", encoding="utf-8")
+        for name in ("ModOpsQACoc-1.reply." + "a" * 32, "ModOpsQACoc-1.request", "ModOpsQACoc.log", "Other-1.reply"): (folder / name).write_text("{}", "utf-8")
         self.assertEqual(([], ['ModOpsQACoc.log', 'Other-1.reply']),
             (wq.NativeQAControl(self.ctx, 77).cleanup(), sorted((p.name for p in folder.iterdir()))))
     def test_every_native_command_of_the_toolkit_is_known_to_the_plugin(self):

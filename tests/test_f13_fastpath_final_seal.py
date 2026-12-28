@@ -1,4 +1,3 @@
-"""F13: the fastpath seal is written only after every gate and the final VERIFY passed."""
 import json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,20 +13,20 @@ class FinalSealTests(unittest.TestCase):
         self.profile, game = base / "profile", base / "game"
         for p in (self.profile, game, base / "MO2" / "mods" / "TestMod"):
             p.mkdir(parents=True)
-        (base / "MO2" / "mods" / "TestMod" / ".modops-install.json").write_text("{}", encoding="utf-8")
+        (base / "MO2" / "mods" / "TestMod" / ".modops-install.json").write_text("{}", "utf-8")
         (game / "SkyrimSE.exe").write_bytes(b"exe")
         (self.profile / "modlist.txt").write_text("+TestMod\n")
         self.report("modops-deleted-records.json", "PASS")
         self.report("modops-lod-gates.json", "PASS")
-        (self.profile / "modops-lod-auto.json").write_text('{"input_fingerprint":"a"}', encoding="utf-8")
+        (self.profile / "modops-lod-auto.json").write_text('{"input_fingerprint":"a"}', "utf-8")
         self.ctx = SimpleNamespace(mo2=base / "MO2", profile_dir=self.profile, game=game, _go_report={"result": "VERIFY_PASS"})
         self.entries, self.receipt = [{"name": "TestMod"}], self.profile / fp.RECEIPT
     def report(self, name, status):
-        (self.profile / name).write_text(json.dumps({"status": status}), encoding="utf-8")
+        (self.profile / name).write_text(json.dumps({"status": status}), "utf-8")
     def final(self, outcome=0, done=DONE_OK):
         return fp.final_seal(self.ctx, self.entries, outcome, done)
     def assertNoSeal(self, args):
-        self.receipt.write_text("stale", encoding="utf-8")
+        self.receipt.write_text("stale", "utf-8")
         self.assertIsNone(self.final(**args))
         self.assertFalse(self.receipt.exists())
     def test_healthy_and_warn_seals(self):
@@ -51,7 +50,7 @@ class FinalSealTests(unittest.TestCase):
             with self.subTest(name):
                 self.final()
                 self.assertFalse(miss())
-                (self.profile / name).write_text('{"status":"PASS","changed":1}', encoding="utf-8")
+                (self.profile / name).write_text('{"status":"PASS","changed":1}', "utf-8")
                 self.assertTrue(miss())
         self.final()
         self.assertFalse(miss())

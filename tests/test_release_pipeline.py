@@ -1,4 +1,3 @@
-"""Offline contract checks for tagged, source-allowlisted Dragon Break releases."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap, unittest, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from fixture import CHILD_LIMIT, ROOT as REPO
@@ -9,7 +8,7 @@ PROGRAM = REPO / "tools" / "launcher" / "Program.cs"
 class ReleasePipelineContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.release, cls.ci, cls.build = RELEASE.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8"), BUILD.read_text(encoding="utf-8-sig")
+        cls.release, cls.ci, cls.build = RELEASE.read_text("utf-8"), CI.read_text("utf-8"), BUILD.read_text("utf-8-sig")
         cls.steps = {}
         for block in re.split(r"(?m)^      - name: ", cls.release)[1:]:
             name, body = block.split("\n", 1)
@@ -55,7 +54,7 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertIsNotNone(manifest, "Missing archive required-content gate")
         required = re.findall(r"'([^']+)'", manifest.group(1))
         self.assertTrue(len(required) == len(set(required)) and native in required and "tools/qa_coc/dist/ModOpsQACoc.dll" in required)
-        pinned = json.loads((REPO / "config/first-run-policy.json").read_text(encoding="utf-8"))["dll_sha256"]
+        pinned = json.loads((REPO / "config/first-run-policy.json").read_text("utf-8"))["dll_sha256"]
         binary = (REPO / native).read_bytes()
         self.assertEqual(hashlib.sha256(binary).hexdigest(), pinned)
         with tempfile.TemporaryDirectory(prefix="dragonbreak-first-run-zip-") as folder:
@@ -122,7 +121,7 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertIsNotNone(param)
         self.assertRegex(param.group(1), r"\[string\]\$CommitSha")
         self.assertTrue(all(tok in self.build for tok in ("DRAGONBREAK_COMMIT_SHA", "git -C $repo rev-parse HEAD", "BuildCommit.g.cs", "AssemblyInformationalVersion", "$inputs + @($buildCommit)")))
-        program = PROGRAM.read_text(encoding="utf-8")
+        program = PROGRAM.read_text("utf-8")
         self.assertTrue(
             ('if (only == "--version") { Console.WriteLine(BuildInfo.CommitSha); return 0; }' in program)
             and (program.index('only == "--version"') < program.index('has("--service")'))
@@ -134,7 +133,7 @@ class ReleasePipelineContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ps-parse-") as td:
             spec = pathlib.Path(td) / "items.json"
             ps1 = pathlib.Path(td) / "check.ps1"
-            spec.write_text(json.dumps(items), encoding="utf-8")
+            spec.write_text(json.dumps(items), "utf-8")
             ps1.write_text("\n".join([
                 "$items = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8 | ConvertFrom-Json",
                 "$rows = foreach ($it in $items) {",

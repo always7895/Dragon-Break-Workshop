@@ -1,4 +1,3 @@
-"""W20 X4: rejected translations, official menu text, script menus, conversions, model refill."""
 import json, random, unittest
 from pathlib import Path
 from unittest import mock
@@ -36,7 +35,7 @@ class RejectedPairTests(unittest.TestCase):
         for count, bad in ((50, True), (49, False)):
             self.assertEqual({"就是那個！幹得好。"} if bad else set(), tr.batch_texts([*["就是那個！幹得好。"] * count, *["啊！"] * 90]))
     def test_conversions_and_names(self):
-        rules = json.loads(tr.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))
+        rules = json.loads(tr.TAIWAN_UNIFY_PATH.read_text("utf-8"))
         for old, new in rules["common_pairs"].items():
             for text in (old, f"他說{old}。"): self.assertEqual(text.replace(old, new), tr.taiwan_unify(text), old)
         for text in ("船隻有三艘", "那隻會飛的龍", "控制作用", "關係列在書上", "無法莫名其妙", "一隻有翼的怪物"): self.assertEqual(text, tr.taiwan_unify(text))
@@ -70,8 +69,8 @@ class RefillTests(FakeMO2, unittest.TestCase):
         path.write_bytes(_t.plugin_bytes([_t.group("WEAP", b"".join(rec))]))
     def profile(self, *mods):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m in mods), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text(f"*{self.PLUGIN}\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m in mods), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(f"*{self.PLUGIN}\n", "utf-8")
     def shown(self, summary):
         final = {p["name"]: p for p in summary["scan_after"].parsed}
         texts = {}
@@ -79,21 +78,21 @@ class RefillTests(FakeMO2, unittest.TestCase):
         return [texts[k] for k in sorted(texts)]
     def fill(self, learned):
         path = self.ctx.profile_dir / mt.LEARNED_FILE
-        if learned is not None: path.write_text(json.dumps({"entries": learned}, ensure_ascii=False), encoding="utf-8")
+        if learned is not None: path.write_text(json.dumps({"entries": learned}, ensure_ascii=False), "utf-8")
         return tr.cht_pipeline(self.ctx, self.ctx.profile_dir / "modops-translate", path)
     def test_a_rejected_text_stays_until_the_model_run_replaces_it(self):
         english = ["May I help you?", "What is it?", "Blade of the frozen road", "A quiet lantern"]
         self.install("Base", english)
         self.install("Overlay", [english[0], "我需要一點錢。", "沒有什麼比燒紅的刀刃更美麗的了，不是嗎？而且我知道他們去了哪裡。", english[3]])
         self.profile("Overlay", "Base")
-        (self.mo2 / "mods/Base/Same_DESC.ini").write_text("0x800~Same.esp|A road that nobody walks\n", encoding="utf-8")
+        (self.mo2 / "mods/Base/Same_DESC.ini").write_text("0x800~Same.esp|A road that nobody walks\n", "utf-8")
         report = self.ctx.profile_dir / "modops-translate/cht-todo.json"
         self.fill({})
-        self.assertIn("A road that nobody walks", [r["text"] for r in json.loads(report.read_text(encoding="utf-8"))["rejected"]])
+        self.assertIn("A road that nobody walks", [r["text"] for r in json.loads(report.read_text("utf-8"))["rejected"]])
         (self.mo2 / "mods/Base/Same_DESC.ini").unlink()
         first = self.fill({english[0]: REJECTED[english[0]], english[2]: "冰封之路的刀刃", english[3]: "寂靜的提燈"})
         self.assertEqual([REJECTED[english[0]], "我需要一點錢。", "冰封之路的刀刃", "寂靜的提燈"], self.shown(first))  # the overlay line with a good entry heals at once
-        todo = json.loads(report.read_text(encoding="utf-8"))
+        todo = json.loads(report.read_text("utf-8"))
         self.assertEqual(({english[0], english[1]}, 2, 0), ({r["text"] for r in todo["rejected"]}, first["todo"]["rejected"], first["todo"]["unique"]))
         answers = {english[0]: "需要我幫忙嗎？", english[1]: "什麼事？"}
         asked = []
@@ -122,8 +121,8 @@ class RefillTests(FakeMO2, unittest.TestCase):
     def test_an_unchanged_name_overlay_is_not_rewritten(self):
         source = self.mo2 / "mods/A/SKSE/Plugins/SkyPatcher/armor/a.ini"
         source.parent.mkdir(parents=True)
-        source.write_text("filterByArmors=A.esp|800:fullName=~Iron Hat~:weight=2\n", encoding="utf-8")
+        source.write_text("filterByArmors=A.esp|800:fullName=~Iron Hat~:weight=2\n", "utf-8")
         run = lambda: tr.strip_skypatcher_english_names(self.mo2 / "mods", ["A"], self.mo2 / "mods/Out")
         rows = run()
         out = next((self.mo2 / "mods/Out").rglob("a.ini"))
-        with mock.patch.object(tr, "atomic_replace_bytes", side_effect=AssertionError("rewritten")): self.assertEqual((1, rows, "filterByArmors=A.esp|800:weight=2\n"), (len(rows), run(), out.read_text(encoding="utf-8")))
+        with mock.patch.object(tr, "atomic_replace_bytes", side_effect=AssertionError("rewritten")): self.assertEqual((1, rows, "filterByArmors=A.esp|800:weight=2\n"), (len(rows), run(), out.read_text("utf-8")))

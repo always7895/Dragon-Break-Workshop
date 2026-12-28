@@ -1,15 +1,15 @@
-"""config/tool-rules.json says what each tool, generator and expensive pass reads; this module decides when one must start."""
 import contextlib, fnmatch, io, json, marshal, os, re, struct, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import (
-    _err, atomic_replace_bytes, active_plugins_list, hash_cache, hash_file, read_json,
-    read_json_dict, read_json_or, sha256_bytes, sha256_json, write_json,
+    _err, active_plugins_list, atomic_replace_bytes, hash_cache, hash_file, is_dict, load_consts, read_json, read_json_dict, read_json_or,
+    sha256_bytes, sha256_json, write_json,
 )
+load_consts(globals(), "rules_c")
 from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, PluginError, bsa_inventory, iter_subrecords, ordered_mods, read_tes4
 ROOT, SCHEMA, HASH_MAX, MARKS = Path(__file__).resolve().parents[1], "modops.tool-inputs.v2", 1 << 20, "modops-tool-marks.json"
 TABLE = read_json(ROOT / "config" / "tool-rules.json")
-RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in ("never", "runtime", "blames_inputs"))
+RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in _QT100)
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
 _LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
 _PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
@@ -20,7 +20,7 @@ def _disk_load(ctx):
     _DISK_LOADED.add(str(p))
     if not p.is_file(): return
     with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
-        if isinstance(raw := marshal.loads(p.read_bytes()), dict): _PARSED.update(raw)
+        if is_dict(raw := marshal.loads(p.read_bytes())): _PARSED.update(raw)
 def _disk_save(ctx):
     if not (p := _disk_path(ctx)) or not _DISK_DIRTY.pop(str(p), False) or getattr(ctx, "dry", False): return
     with contextlib.suppress(OSError, ValueError, TypeError): atomic_replace_bytes(p, marshal.dumps(_PARSED), make_parents=True)
@@ -31,7 +31,7 @@ def _once(kind, path, size, mtime, parse, ctx=None, ino=0):
         _PARSED[key] = parse(path)
         if ctx is not None and (p := _disk_path(ctx)): _DISK_DIRTY[str(p)] = True
     return _PARSED[key]
-_NEVER_END = (".log", ".dmp", ".tmp", ".mohidden", "/meta.ini")
+_NEVER_END = _QT101
 def _tree(root, overwrite):
     rows = []
     todo = [(str(root), "")]
@@ -86,7 +86,7 @@ def _overrides(data, pos, end, names, *, want_land=False):
     while pos < end:
         tag, size, flags, what = struct.unpack_from("<4sIII", data, pos)  # what: the group's kind or the record's form
         if tag == b"GRUP":
-            skip = what in (7, 8, 9, 10) if want_land else what in (6, 7)
+            skip = what in _QT102 if want_land else what in _QT103
             pos += size if skip and size >= 24 else 24
         else:
             if what >> 24 < own:
@@ -132,8 +132,8 @@ def code_files(names):
     todo = list(names)
     for name in todo:
         if name in seen or not (path := ROOT / "tools" / (name + ".py")).is_file(): continue
-        seen[name], text = hash_file(path), path.read_text(encoding="utf-8")
-        todo += re.findall(r"(?m)^from (modops\w*)", text) + [m for line in re.findall(r"(?m)^import (.*)", text) for m in re.findall(r"modops\w*", line)]
+        seen[name], text = hash_file(path), path.read_text("utf-8")
+        todo += _QR104.findall(text) + [m for line in _QR105.findall(text) for m in _QR106.findall(line)]
     return {f"~tools/{n}.py": seen[n] for n in sorted(seen)}
 def program(): return sha256_json([hash_file(p) for p in sorted((ROOT / "tools").glob("*.py"))])
 def _ini_loaded_bsas(ctx, trees, active_stems):
@@ -142,10 +142,10 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
     if (game := getattr(ctx, "game", None)):
         ini_paths.append(Path(game) / "Skyrim_Default.ini")
     if (prof := getattr(ctx, "profile_dir", None)):
-        for fn in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini"):
+        for fn in _QT107:
             ini_paths.append(Path(prof) / fn)
     if (ini_d := getattr(ctx, "ini", None)):
-        for fn in ("Skyrim.ini", "SkyrimCustom.ini"):
+        for fn in _QT108:
             ini_paths.append(Path(ini_d) / fn)
     for _, rows in trees:
         for rel, path, *_ in rows:
@@ -157,11 +157,11 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
             sec = ""
             for ln in p.read_bytes().decode("utf-8-sig", "replace").splitlines():
                 s = ln.strip()
-                if not s or s.startswith((";", "#")): continue
+                if not s or s.startswith(_QT109): continue
                 if s.startswith("[") and "]" in s: sec = s[1:s.index("]")].strip().casefold()
                 elif sec == "archive" and "=" in s:
                     k, v = s.split("=", 1)
-                    if (kl := k.strip().casefold()) in ("sresourcearchivelist", "sresourcearchivelist2"):
+                    if (kl := k.strip().casefold()) in _QT110:
                         vals[kl] = [x.strip().casefold() for x in v.split(",") if x.strip()]
     return {a for items in vals.values() for a in items}, bool(vals)
 _LOOT_DLL_CACHE, _LOOT_DLL_RE = {}, re.compile(r"skse/plugins/([^/'\"\s)]+\.dll)", re.I)
@@ -179,7 +179,7 @@ def _loot_masterlist_dlls(ctx):
         return _LOOT_DLL_CACHE[key]
     return None
 def inputs(ctx, tool, trees=None, **facts):
-    rule = tool if isinstance(tool, dict) else RULES[tool]
+    rule = tool if is_dict(tool) else RULES[tool]
     rows = {}
     if rule.get("types") or rule.get("files"):
         found = winners(rule, trees := trees or scan(ctx))
@@ -232,7 +232,7 @@ def inputs(ctx, tool, trees=None, **facts):
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
         for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
             rows[name] = sha256_bytes(b"\n".join(l for l in Path(found[name][0]).read_bytes().splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
-        for name in (n for n in read if n in ("skse/plugins/ssedisplaytweaks.ini", "skse/plugins/ssedisplaytweaks_custom.ini")):
+        for name in (n for n in read if n in _QT111):
             rows[name] = sha256_bytes(Path(found[name][0]).read_bytes().removeprefix(b"\xef\xbb\xbf"))
     for key, folder in (("root", getattr(ctx, "game", None)), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := rule.get(key)): continue
@@ -242,7 +242,7 @@ def inputs(ctx, tool, trees=None, **facts):
     if pins := rule.get("pins"): rows.update({f"~pin {n}": sha256_json(__import__("modops_toolpins").TOOL_PINS[n]) for n in pins})
     for name, (file, *keys) in rule.get("facts", {}).items():  # one value from a receipt in the profile folder
         value = read_json_or(Path(ctx.profile_dir) / file, {})
-        for k in keys: value = value.get(k) if isinstance(value, dict) else None
+        for k in keys: value = value.get(k) if is_dict(value) else None
         rows[f"~{name}"] = sha256_json(value)
     if keys := rule.get("catalogue"): rows.update({f"~catalogue {k}": sha256_json((read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) else {}).get(k)) for k in keys})
     if _DISK_DIRTY and not getattr(ctx, "dry", False): _disk_save(ctx)
@@ -252,7 +252,7 @@ def changed(was, now):
     keys = sorted(k for k in {**was, **now} if was.get(k) != now.get(k))
     return f"{len(keys)} input(s) changed, first: {keys[0].lstrip('~')}" if keys else ""
 def damaged(folder, files, *, ctx=None):
-    if not isinstance(files, dict) or not files: return "its receipt lists no files"
+    if not is_dict(files) or not files: return "its receipt lists no files"
     root = Path(folder)
     mo2 = Path(ctx.mo2) if ctx is not None and getattr(ctx, "mo2", None) else (
         root.parent.parent if root.parent.name.casefold() == "mods" else None
@@ -266,15 +266,15 @@ def damaged(folder, files, *, ctx=None):
     hit_rel = next((f"output file missing or changed: {rel}" for rel, hit in zip(files, _POOL.map(bad, files)) if hit), "")
     if cp is not None and not getattr(ctx, "dry", False): hash_cache(cp, save=True)
     return hit_rel
-def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (re.sub(r"\W+", "-", tool).casefold() + ".json")
-def listed(ctx, tool): return k if isinstance(k := read_json_or(_lists(ctx, tool), {}), dict) else {}
+def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (_QR112.sub("-", tool).casefold() + ".json")
+def listed(ctx, tool): return k if is_dict(k := read_json_or(_lists(ctx, tool), {})) else {}
 def keep_list(ctx, tool, known, stored, rows):  # the list only explains the next start, so a failed write is no failure
     with contextlib.suppress(OSError):
         if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if stored in (None, k)}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
 def why_changed(known, stored, rows, drop="~none"):
     if not stored: return "no receipt"
     if stored == digest(rows): return ""
-    if not isinstance(old := known.get(stored), dict): return "receipt from another rule set or toolkit version"
+    if not is_dict(old := known.get(stored)): return "receipt from another rule set or toolkit version"
     kept_old = {k: v for k, v in old.items() if not (k.startswith(drop) and k not in rows)}
     kept_new = {k: v for k, v in rows.items() if not (k.startswith(drop) and k not in old)}
     return changed(kept_old, kept_new)
@@ -300,7 +300,7 @@ def mark(ctx):
         keep_list(ctx, tool + "-mark", listed(ctx, tool + "-mark"), None, rows)
     write_json(path, marks)
 def _at(value, keys):
-    for key in keys: value = value.get(key) if isinstance(value, dict) else None
+    for key in keys: value = value.get(key) if is_dict(value) else None
     return value
 def pending(ctx):
     out, trees, catalogue, enabled = {}, scan(ctx), read_json(ctx.catalogue), ordered_mods(ctx.profile_dir)
@@ -313,7 +313,7 @@ def pending(ctx):
         extra_facts = (
             {"lang": getattr(ctx, "lang", "zh")} if tool == "final_scan"
             else {"generator": catalogue["grass_generator"]}
-            if tool == "grass" and isinstance(catalogue.get("grass_generator"), dict) else {}
+            if tool == "grass" and is_dict(catalogue.get("grass_generator")) else {}
         )
         rows, (tried, *keys) = inputs(ctx, tool, trees, **extra_facts), at.get("failed", [""])
         failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None

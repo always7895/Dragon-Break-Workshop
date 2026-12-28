@@ -1,4 +1,3 @@
-"""Offline tests of shared I/O and owned-process helpers (no real process is killed)."""
 import contextlib, hashlib, io, json, os, stat, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -30,7 +29,7 @@ class SharedPrimitivesSmoke(unittest.TestCase):
                     self.assertEqual((1, (stage,), {}), (len(matches), matches[0].args, matches[0].kwargs))
                     pkg = stage / "package"
                     pkg.mkdir()
-                    (pkg / "file.txt").write_text("public", encoding="utf-8")
+                    (pkg / "file.txt").write_text("public", "utf-8")
                     os.replace(pkg, parent / "Published")
                     ro = stage / "readonly.txt"
                     ro.write_bytes(b"readonly")

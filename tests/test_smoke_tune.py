@@ -15,11 +15,11 @@ class _TuneSmokeMix(FakeMO2):
         self.cs = self.mo2 / "mods" / "Shaders" / "SKSE" / "Plugins" / "CommunityShaders" / "SettingsUser.json"
         for p in (self.engine, self.base_display, self.custom, self.lower_custom, self.cs):
             p.parent.mkdir(parents=True, exist_ok=True)
-        self.engine.write_text("[Patches]\nbMaxStdIO = false\n", encoding="utf-8")
-        self.base_display.write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
-        self.custom.write_text("[Render]\nFramerateLimit=237\nEnableVSync=false\n", encoding="utf-8")
-        self.lower_custom.write_text("[Render]\nFramerateLimit=55\n", encoding="utf-8")
-        self.cs.write_text(json.dumps({"Upscaling": { "upscaleMethod": 2, "qualityMode": 1, "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True, "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False}, "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1}, "Screen Space Shadows": {"SampleCount": 3}, "other": {"untouched": True}}, indent=2), encoding="utf-8")
+        self.engine.write_text("[Patches]\nbMaxStdIO = false\n", "utf-8")
+        self.base_display.write_text("[Render]\nFramerateLimit=60\n", "utf-8")
+        self.custom.write_text("[Render]\nFramerateLimit=237\nEnableVSync=false\n", "utf-8")
+        self.lower_custom.write_text("[Render]\nFramerateLimit=55\n", "utf-8")
+        self.cs.write_text(json.dumps({"Upscaling": { "upscaleMethod": 2, "qualityMode": 1, "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True, "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False}, "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1}, "Screen Space Shadows": {"SampleCount": 3}, "other": {"untouched": True}}, indent=2), "utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+High\n+Low\n+Engine\n+Display\n+Shaders\n")
         modops.write_json(self.ctx.profile_dir / "modops-c1.json", {"winner": {"preset": {"cs": {"Upscaling": {"frameGenerationMode": 1}}}}})  # a measured winner: ultra defaults, FG on
         self.hardware = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607, "cpu_cores": 8, "ram_bytes": 192 * 2**30}
@@ -31,7 +31,7 @@ class _TuneSmokeMix(FakeMO2):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
         ml = self.ctx.profile_dir / "modlist.txt"
-        ml.write_text(f"+{name}\n" + ml.read_text(encoding="utf-8"), encoding="utf-8")
+        ml.write_text(f"+{name}\n" + ml.read_text("utf-8"), "utf-8")
         return base
     def add_ngio(self):
         return self.add_mod("NGIO", {"NGIO-NG.dll": b"fixture NGIO"}) / "GrassControl.ini"
@@ -62,9 +62,9 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertEqual((False, "probe", 60), (r["policy"]["vrr"], r["policy"]["vrr_source"], r["framerate_limit"]))
     def test_older_cs_without_markers_and_144hz_preset_fg(self):
         up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
-        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data = json.loads(self.cs.read_text("utf-8"))
         del data["Upscaling"]["reflexUseMarkersToOptimize"]
-        self.cs.write_text(json.dumps(data), encoding="utf-8")
+        self.cs.write_text(json.dumps(data), "utf-8")
         for gpu in ("NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX"):  # an older CS build without the markers key still tunes
             r = up(tune(self.ctx, dry_run=True, hardware=dict(self.hardware, gpu=gpu)))
             self.assertEqual((False, "NVIDIA" in gpu), ("reflexUseMarkersToOptimize" in r, r["reflexLowLatencyMode"]), gpu)
@@ -107,12 +107,12 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertTrue(upd3.startswith(b"\xef\xbb\xbf") and b"; owner comment\r\n" in upd3 and b"Ray-cast-error-message = false\r\n" in upd3 and b"Asked-Enable-Raycast-Warning = true\r\n" in upd3)
         modops.restore(Path(r3["snapshot"]))
         self.assertEqual(raw_bom, target.read_bytes())
-        target.write_text("[Debug]\n", encoding="utf-8")
+        target.write_text("[Debug]\n", "utf-8")
         ow.parent.mkdir(parents=True, exist_ok=True)
         raw_ow = b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"
         ow.write_bytes(raw_ow)
         r4 = tune(self.ctx, hardware=self.hardware)
-        self.assertEqual(("[Debug]\n", True), (target.read_text(encoding="utf-8"), b"Asked-Enable-Raycast-Warning = true\n" in ow.read_bytes()))
+        self.assertEqual(("[Debug]\n", True), (target.read_text("utf-8"), b"Asked-Enable-Raycast-Warning = true\n" in ow.read_bytes()))
         modops.restore(Path(r4["snapshot"]))
         self.assertEqual(raw_ow, ow.read_bytes())
         self.setUp()
@@ -131,7 +131,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertFalse(ow_ied.exists())
         oar = self.add_mod("OAR", {"OpenAnimationReplacer.dll": b"fixture", "OpenAnimationReplacer.ini": "[UI]\nbShowWelcomeBanner=true\n"})
         tune(self.ctx, hardware=self.hardware)
-        self.assertIn("bShowWelcomeBanner = false", (oar / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        self.assertIn("bShowWelcomeBanner = false", (oar / "OpenAnimationReplacer.ini").read_text("utf-8"))
         self.setUp()
         raw_ql = b'{\n\t// comment\n\t"logLevel": "trace",\n\t"logFlush": "trace",\n\t"logEvents": false\n}\n'
         src = self.add_mod("QuickLoot", {"QuickLootIE.json": raw_ql}) / "QuickLootIE.json"
@@ -147,29 +147,29 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
     def test_ultra_ini_readback_plugin_quality_and_vrr(self):
         tune(self.ctx, hardware=self.hardware)
         prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
-        ptxt = prefs.read_text(encoding="utf-8")
+        ptxt = prefs.read_text("utf-8")
         for key in ("bUsePrecipitationOcclusion", "bEnableImprovedSnow", "bEnableProjecteUVDiffuseNormals", "bToggleSparkles"):
             self.assertIn(key + " = 1", ptxt)
-        self.assertEqual(("PASS", True), (modops_stability.readback(self.ctx, hardware=self.hardware)["status"], "LogLevel = message" in self.base_display.read_text(encoding="utf-8")))
+        self.assertEqual(("PASS", True), (modops_stability.readback(self.ctx, hardware=self.hardware)["status"], "LogLevel = message" in self.base_display.read_text("utf-8")))
         shadow = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "SSEDisplayTweaks_Custom.ini"
         shadow.parent.mkdir(parents=True)
-        shadow.write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
+        shadow.write_text("[Render]\nFramerateLimit=60\n", "utf-8")
         res = modops_stability.readback(self.ctx, hardware=self.hardware)
         self.assertTrue(res["status"] == "FAIL" and any(str(shadow) in d and "FramerateLimit" in d and "'60'" in d for d in res["differences"]), res["differences"])
         shadow.unlink()
-        prefs.write_text(ptxt.replace("bToggleSparkles = 1", "bToggleSparkles = 0"), encoding="utf-8")
+        prefs.write_text(ptxt.replace("bToggleSparkles = 1", "bToggleSparkles = 0"), "utf-8")
         self.assertTrue(any("bToggleSparkles" in d and "expected '1'" in d for d in modops_stability.readback(self.ctx, hardware=self.hardware)["differences"]))
-        prefs.write_text(ptxt.replace("bToggleSparkles = 1", "BTOGGLESPARKLES = true").replace("fShadowDistance = 10000", "fShadowDistance = 10000.000000"), encoding="utf-8")
+        prefs.write_text(ptxt.replace("bToggleSparkles = 1", "BTOGGLESPARKLES = true").replace("fShadowDistance = 10000", "fShadowDistance = 10000.000000"), "utf-8")
         self.assertEqual([], modops_stability.readback(self.ctx, hardware=self.hardware)["differences"])
         self.setUp()
         plugins = self.add_mod("Plugins", { "CBPCSystem.ini": "SkipFrames = 0 #keep\nSkipFramesPelvis = 1       #decrease for smoother\nActorBounceDistance = 2048 #I suggest 4096\n", "ImmersiveEquipmentDisplays.ini": "[General]\nLogLevel=debug\n", "AnimationMotionRevolution.ini": "[Debug]\nuLogLevel=1\n"})
         tune(self.ctx, hardware=self.hardware)
-        txt = (plugins / "CBPCSystem.ini").read_text(encoding="utf-8")
-        self.assertTrue(("SkipFramesPelvis = 0       #decrease" in txt and "ActorBounceDistance = 4096 #I suggest" in txt and "[]" not in txt) and ("LogLevel = message" in (plugins / "ImmersiveEquipmentDisplays.ini").read_text(encoding="utf-8") and "uLogLevel = 2" in (plugins / "AnimationMotionRevolution.ini").read_text(encoding="utf-8")))
+        txt = (plugins / "CBPCSystem.ini").read_text("utf-8")
+        self.assertTrue(("SkipFramesPelvis = 0       #decrease" in txt and "ActorBounceDistance = 4096 #I suggest" in txt and "[]" not in txt) and ("LogLevel = message" in (plugins / "ImmersiveEquipmentDisplays.ini").read_text("utf-8") and "uLogLevel = 2" in (plugins / "AnimationMotionRevolution.ini").read_text("utf-8")))
         self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
-        (plugins / "CBPCSystem.ini").write_text("SkipFrames = 0\n", encoding="utf-8")
+        (plugins / "CBPCSystem.ini").write_text("SkipFrames = 0\n", "utf-8")
         tune(self.ctx, hardware=self.hardware)
-        self.assertEqual("SkipFrames = 0\n", (plugins / "CBPCSystem.ini").read_text(encoding="utf-8"))
+        self.assertEqual("SkipFrames = 0\n", (plugins / "CBPCSystem.ini").read_text("utf-8"))
         self.setUp()
         for vrr in (True, False, None):
             with self.subTest(vrr=vrr):
@@ -198,16 +198,16 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         rep3 = json.loads(out.getvalue())
         self.assertEqual((0, False, "cli", 120), (status, rep3["policy"]["vrr"], rep3["policy"]["vrr_source"], rep3["framerate_limit"]))
     def test_cs_edge_cases_bom_rollback_and_go_failure(self):
-        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data = json.loads(self.cs.read_text("utf-8"))
         data["Disable at Boot"] = {"Upscaling": False, "Other": "繁體"}
-        self.cs.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        self.cs.write_text(json.dumps(data, indent=1, ensure_ascii=False), "utf-8")
         tune(self.ctx, hardware=self.hardware)
-        upd = json.loads(self.cs.read_text(encoding="utf-8"))
-        self.assertTrue((({"Upscaling": False, "Other": "繁體", "Effects11": True}, 3, 0, 1)) == ((upd["Disable at Boot"], upd["Upscaling"]["upscaleMethod"], upd["Upscaling"]["qualityMode"], upd["Upscaling"]["frameGenerationMode"])) and ("繁體") in (self.cs.read_text(encoding="utf-8")))
+        upd = json.loads(self.cs.read_text("utf-8"))
+        self.assertTrue((({"Upscaling": False, "Other": "繁體", "Effects11": True}, 3, 0, 1)) == ((upd["Disable at Boot"], upd["Upscaling"]["upscaleMethod"], upd["Upscaling"]["qualityMode"], upd["Upscaling"]["frameGenerationMode"])) and ("繁體") in (self.cs.read_text("utf-8")))
         self.setUp()
-        d2 = json.loads(self.cs.read_text(encoding="utf-8"))
+        d2 = json.loads(self.cs.read_text("utf-8"))
         d2["Disable at Boot"] = {"UnifiedWater": True, "Effects11": False}
-        self.cs.write_text(json.dumps(d2, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(d2, indent=1), "utf-8")
         res = tune(self.ctx, hardware=self.hardware)
         self.assertTrue(({"UnifiedWater": True, "Effects11": True}) == (json.loads(self.cs.read_text())["Disable at Boot"]) and (("Disable at Boot", "Effects11", False, True)) in ([(c["section"], c["key"], c["old"], c["new"]) for c in res["changes"] if c["key"] == "Effects11"]) and ([]) == ([c for c in tune(self.ctx, hardware=self.hardware)["changes"] if c["key"] == "Effects11"]))
         self.setUp()
@@ -216,7 +216,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertEqual({"Effects11": True}, json.loads(self.cs.read_text())["Disable at Boot"])
         d3 = json.loads(self.cs.read_text())
         d3["Disable at Boot"] = ["not", "an", "object"]
-        self.cs.write_text(json.dumps(d3), encoding="utf-8")
+        self.cs.write_text(json.dumps(d3), "utf-8")
         before = self.cs.read_bytes()
         self.assertRaisesRegex(ValueError, "Disable at Boot' is not an object", lambda: tune(self.ctx, hardware=self.hardware))
         self.assertEqual(before, self.cs.read_bytes())
@@ -225,18 +225,18 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         feats = {k: orig[k] for k in ("Image Based Lighting", "Extended Materials", "Screen Space Shadows")}
         for data in ({"Disable at Boot": {"Upscaling": False}, **feats}, {"Upscaling": {}, **feats}):
             with self.subTest(data=data):
-                self.cs.write_text(json.dumps(data), encoding="utf-8")
+                self.cs.write_text(json.dumps(data), "utf-8")
                 old = self.cs.read_bytes()
                 rep = tune(self.ctx, hardware=self.hardware, dry_run=True)
                 self.assertTrue(any("missing or empty" in n for n in rep["notes"]) and not rep["frame_generation"] and old == self.cs.read_bytes())
-        self.cs.write_text(json.dumps(orig), encoding="utf-8")
+        self.cs.write_text(json.dumps(orig), "utf-8")
         rep_unk = tune(self.ctx, hardware=dict(self.hardware, refresh_hz=None), fps=90)
         self.assertTrue((rep_unk["framerate_limit"], rep_unk["frame_generation"]) == (None, None) and any("refresh unknown" in n for n in rep_unk["notes"]))
         after = json.loads(self.cs.read_text())
         self.assertTrue(after["Upscaling"] == orig["Upscaling"] and after["Disable at Boot"]["Effects11"] is True and b"FramerateLimit=237" in self.custom.read_bytes())
         d60 = json.loads(self.cs.read_text())
         d60["Upscaling"]["frameGenerationMode"] = 1
-        self.cs.write_text(json.dumps(d60), encoding="utf-8")
+        self.cs.write_text(json.dumps(d60), "utf-8")
         r60 = tune(self.ctx, hardware=dict(self.hardware, refresh_hz=60))
         self.assertEqual((60, 0), (r60["framerate_limit"], json.loads(self.cs.read_text())["Upscaling"]["frameGenerationMode"]))
         self.cs.unlink()
@@ -289,10 +289,10 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         import modops_mcm
         data = json.loads(self.cs.read_text())
         data.update({"Image Based Lighting": {"EnableIBL": 0}, "Extended Materials": {"EnableTerrain": 0}, "Screen Space Shadows": {"SampleCount": 1}, "HDR Display": {"enableHDR": False}, "Disable at Boot": {"UnifiedWater": True}, "Exponential Height Fog": {"enabled": 0}})
-        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(data, indent=1), "utf-8")
         prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
-        prefs.write_text("[Display]\nbFXAAEnabled=1\nfShadowDistance=8000\n[Particles]\niMaxDesired=750\n[Decals]\nuMaxDecals=1000\n", encoding="utf-8")
-        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nuGridsToLoad=5\n[Decals]\nuMaxSkinDecalPerActor=60\n", encoding="utf-8")
+        prefs.write_text("[Display]\nbFXAAEnabled=1\nfShadowDistance=8000\n[Particles]\niMaxDesired=750\n[Decals]\nuMaxDecals=1000\n", "utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nuGridsToLoad=5\n[Decals]\nuMaxSkinDecalPerActor=60\n", "utf-8")
         tune(self.ctx, hardware=self.hardware)
         cs = json.loads(self.cs.read_text())
         self.assertEqual((1, 1, 3, False, True, 0, False, 1), (cs["Image Based Lighting"]["EnableIBL"], cs["Extended Materials"]["EnableTerrain"], cs["Screen Space Shadows"]["SampleCount"], cs["HDR Display"]["enableHDR"], cs["Disable at Boot"]["UnifiedWater"], cs["Exponential Height Fog"]["enabled"], cs["Upscaling"]["frameGenerationAllowInMenus"], cs["Upscaling"]["frameGenerationMode"]))
@@ -308,7 +308,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertTrue("uTargetLockKey" not in presets["TrueDirectionalMovement"]["Keys"] and presets["Precision"]["Hitstop"]["bEnableHitstop"] == 1)
         d2 = json.loads(self.cs.read_text())
         d2.update({"Image Based Lighting": {"EnableIBL": False}, "Extended Materials": {"EnableTerrain": False}})
-        self.cs.write_text(json.dumps(d2, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(d2, indent=1), "utf-8")
         snapped = []
         tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda ps: snapped.extend(ps) or self.base)
         cs2 = json.loads(self.cs.read_text())
@@ -321,7 +321,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
                 self.setUp()
                 data = json.loads(self.cs.read_text())
                 del data[path[0]][path[1]]
-                self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+                self.cs.write_text(json.dumps(data, indent=1), "utf-8")
                 before = {p: p.read_bytes() for p in (self.cs, self.custom, self.base_display, self.engine)}
                 self.assertRaisesRegex(ValueError, msg, lambda: tune(self.ctx, hardware=self.hardware))
                 self.assertTrue((before) == ({p: p.read_bytes() for p in before}) and not ((self.ctx.profile_dir / "modops-tune.json").exists()))
@@ -331,7 +331,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertEqual((3, 0), (s["upscaleMethod"], s["qualityMode"]))
         d = json.loads(self.cs.read_text())
         d["Upscaling"].update(upscaleMethod=2, qualityMode=1)
-        self.cs.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(d, indent=1), "utf-8")
         tune(self.ctx, hardware=dict(self.hardware, gpu="AMD Radeon RX 7900 XTX"))
         s2 = json.loads(self.cs.read_text())["Upscaling"]
         self.assertEqual((2, 1), (s2["upscaleMethod"], s2["qualityMode"]))
@@ -350,7 +350,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
                 (root / "d3d11.dll").write_bytes(b"fake proxy")
                 if owner == "ReShade":
                     ml = self.ctx.profile_dir / "modlist.txt"
-                    ml.write_text("+ReShade\n" + ml.read_text(encoding="utf-8"), encoding="utf-8")
+                    ml.write_text("+ReShade\n" + ml.read_text("utf-8"), "utf-8")
                 r_ok = modops_stability.dxgi_proxy_report(self.ctx)
                 self.assertEqual(("PASS", [owner]), (r_ok["status"], [r["owner"] for r in r_ok["found"]]))
                 tune(self.ctx, hardware=self.hardware)
@@ -377,44 +377,44 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertEqual(("PASS", [], []), (r_sl["status"], r_sl["found"], r_sl["unknown"]))
         preset = {"name": "t", "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 2048}}}, "cs": {"Screen Space Shadows": {"SampleCount": 1}, "Upscaling": {"qualityMode": 2, "frameGenerationMode": 0}}}
         tune(self.ctx, hardware=self.hardware, preset=preset)
-        self.assertIn("iShadowMapResolution = 2048", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))
-        cs = json.loads(self.cs.read_text(encoding="utf-8"))
+        self.assertIn("iShadowMapResolution = 2048", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8"))
+        cs = json.loads(self.cs.read_text("utf-8"))
         self.assertEqual((1, 2, 0, "FAIL"), (cs["Screen Space Shadows"]["SampleCount"], cs["Upscaling"]["qualityMode"], cs["Upscaling"]["frameGenerationMode"], modops_stability.readback(self.ctx, hardware=self.hardware)["status"]))
-        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "t", "preset": preset}}), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "t", "preset": preset}}), "utf-8")
         self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
-        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": None}), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": None}), "utf-8")
         tune(self.ctx, hardware=self.hardware, preset={})
-        self.assertTrue("iShadowMapResolution = 4096" in (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and json.loads(self.cs.read_text(encoding="utf-8"))["Upscaling"]["frameGenerationMode"] == 1)
+        self.assertTrue("iShadowMapResolution = 4096" in (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8") and json.loads(self.cs.read_text("utf-8"))["Upscaling"]["frameGenerationMode"] == 1)
     def cs206(self, display, plugins="*Skyrim.esm\n*Azurite Weathers III.esp\n", trp=True):
-        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data = json.loads(self.cs.read_text("utf-8"))
         data["Version"] = "2-0-6-0"
-        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        (self.ctx.profile_dir / "modops-hardware-report.json").write_text(json.dumps({"display": display}), encoding="utf-8")
+        self.cs.write_text(json.dumps(data, indent=1), "utf-8")
+        (self.ctx.profile_dir / "modops-hardware-report.json").write_text(json.dumps({"display": display}), "utf-8")
         modops.write_text(self.ctx.profile_dir / "plugins.txt", plugins)
         if trp: self.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n"})
     def test_cs206_native_hdr10_weather_and_trp_deconflict(self):
         self.cs206({"hdr_active": True, "peak_nits": 1037.5, "sdr_white_nits": 480.0})
         with mock.patch("modops_hardware.read_autohdr", return_value=False), mock.patch("modops_hardware.apply_os_optimization") as heal:
             tune(self.ctx, hardware=self.hardware)
-            cs = json.loads(self.cs.read_text(encoding="utf-8"))
+            cs = json.loads(self.cs.read_text("utf-8"))
             self.assertEqual({"dontShowHDRWarning": True, "enableHDR": True, "hdrAutoDetected": True, "hdrPaperWhite": 480, "hdrPeakNits": 1038, "hdrUIBrightness": 1.0}, cs["HDR Display"])
             self.assertEqual((True, True, True), tuple(cs["Disable at Boot"][k] for k in ("Effects11", "PhysicalSky", "PostProcessing")))
             self.assertEqual({"activePackId": "", "baselinePackIds": ["Theos Render Pipeline"], "defaultPacksSeen": ["Default Physical Sky", "Default Post Processing"]}, cs["Presets"])
-            self.assertIn("bUse64bitsHDRRenderTarget = 1", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))
+            self.assertIn("bUse64bitsHDRRenderTarget = 1", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8"))
             self.assertEqual({"status": "PASS", "differences": []}, modops_stability.readback(self.ctx, hardware=self.hardware))
             self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
             heal.assert_not_called()
     def test_cs206_sdr_monitor_without_weather_or_trp(self):
         self.cs206({"hdr_active": False, "peak_nits": 80.0}, plugins="*Skyrim.esm\nAzurite Weathers III.esp\n", trp=False)  # inactive weather row
         tune(self.ctx, hardware=self.hardware)
-        cs = json.loads(self.cs.read_text(encoding="utf-8"))
+        cs = json.loads(self.cs.read_text("utf-8"))
         self.assertEqual(({"enableHDR": False}, False, True), (cs["HDR Display"], "Presets" in cs, cs["Disable at Boot"]["Effects11"]))
         self.assertFalse({"PhysicalSky", "PostProcessing"} & set(cs["Disable at Boot"]))
         self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
-        self.cs.write_text(json.dumps(dict(cs, Presets={"baselinePackIds": ["My Pack"]})), encoding="utf-8")
+        self.cs.write_text(json.dumps(dict(cs, Presets={"baselinePackIds": ["My Pack"]})), "utf-8")
         self.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture"})
         self.assertEqual([["My Pack", "Theos Render Pipeline"]], [c["new"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["key"] == "baselinePackIds"])
-        self.cs.write_text(json.dumps(dict(cs, Version="1-9-1-0")), encoding="utf-8")  # CS v1: no HDR Display write
+        self.cs.write_text(json.dumps(dict(cs, Version="1-9-1-0")), "utf-8")  # CS v1: no HDR Display write
         self.assertFalse([c for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["section"] == "HDR Display"])
     def test_cs206_autohdr_self_heal_only_on_apply(self):
         import modops_hardware as hw
@@ -432,10 +432,10 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
             run.assert_not_called()  # no fsutil / powercfg
             audit.assert_not_called()  # no host-wide GameDVR or power steps
             backups = list(self.ctx.profile_dir.glob("os-optimize-backup-*.json"))
-            self.assertEqual(["auto_hdr"], [st["name"] for st in json.loads(backups[0].read_text(encoding="utf-8"))["steps"]])
+            self.assertEqual(["auto_hdr"], [st["name"] for st in json.loads(backups[0].read_text("utf-8"))["steps"]])
             self.assertEqual(["RESTORED"], [st["status"] for st in hw.restore_os_optimization(backups[0], reg_writer=write)["steps"]])
             self.assertEqual("SwapEffectUpgradeEnable=1;AutoHDREnable=1;", reg[exe.casefold()])  # restore-compatible snapshot
-            self.assertEqual([], json.loads(self.cs.read_text(encoding="utf-8"))["Presets"]["baselinePackIds"])  # weather overhaul, no TRP
+            self.assertEqual([], json.loads(self.cs.read_text("utf-8"))["Presets"]["baselinePackIds"])  # weather overhaul, no TRP
         for disp, drop_cs in (({"hdr_active": False}, False), ({"hdr_active": True}, True)):
             self.cs206(disp, trp=False)
             if drop_cs: self.cs.unlink()
@@ -447,24 +447,24 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.cs206({"hdr_active": True, "peak_nits": 1000.0})
         with mock.patch("modops_hardware.disable_skyrim_autohdr"):
             tune(self.ctx, hardware=self.hardware)
-        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data = json.loads(self.cs.read_text("utf-8"))
         data["Presets"]["defaultPacksSeen"].append("Theos Render Pipeline")  # CS 2.0.6 at runtime
-        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(data, indent=1), "utf-8")
         self.assertEqual({"status": "PASS", "differences": []}, modops_stability.readback(self.ctx, hardware=self.hardware))
         data["Presets"]["baselinePackIds"] = ["My Pack", "Default Physical Sky", "Theos Render Pipeline"]
-        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        self.cs.write_text(json.dumps(data, indent=1), "utf-8")
         self.assertEqual([["My Pack", "Theos Render Pipeline"]], [c["new"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["key"] == "baselinePackIds"])
     def test_hw_preset_vram_sets_shader_ceiling_on_any_display(self):
         rep = self.ctx.profile_dir / "modops-hardware-report.json"
         fallback = lambda: (lambda p: (p.get("name"), p.get("fallback")))(modops_stability._hw_preset(self.ctx))
         self.assertEqual(("medium", True), fallback())  # no report
         for gib, want in ((24, "ultra"), (16, "ultra"), (12, "ultra-gi"), (8, "high"), (6, "medium"), (4, "low")):
-            rep.write_text(json.dumps({"display": {"width": 1920, "height": 1080}, "gpu": {"vram_bytes": gib * 2**30}, "recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
+            rep.write_text(json.dumps({"display": {"width": 1920, "height": 1080}, "gpu": {"vram_bytes": gib * 2**30}, "recommendations": {"texture_tier": "1K"}}), "utf-8")
             self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), gib)
         for tex, want in (("4K", "ultra"), ("2K", "high"), ("1K", "low")):  # no VRAM figure: texture tier fallback
-            rep.write_text(json.dumps({"gpu": {"vram_bytes": None}, "recommendations": {"texture_tier": tex}}), encoding="utf-8")
+            rep.write_text(json.dumps({"gpu": {"vram_bytes": None}, "recommendations": {"texture_tier": tex}}), "utf-8")
             self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), tex)
-        rep.write_text(json.dumps({"gpu": {"vram_bytes": True}, "recommendations": {}}), encoding="utf-8")
+        rep.write_text(json.dumps({"gpu": {"vram_bytes": True}, "recommendations": {}}), "utf-8")
         self.assertEqual(("medium", True), fallback())
     def test_weather_overhaul_match_is_anchored(self):
         for plugin, hit in (("alexander_wander.esp", False), ("my_gnat.esp", False), ("Azurite Weathers III.esp", True), ("NAT-ENB.esp", True)):
@@ -494,8 +494,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         stale = {"name": "ultra", "cs": {"Upscaling": {"qualityMode": 0, "frameGenerationMode": 1}}, "cs2": {"Grass Optimizations": {"FullDetailPixelSize": 16.0}}, "extra": 7}
         c1 = self.ctx.profile_dir / "modops-c1.json"
         for fgm, want in ((0, 0), (1, 1), (2, 0)):
-            c1.write_text(json.dumps({"winner": {"preset": dict(stale, cs={"Upscaling": {"frameGenerationMode": fgm}})}}), encoding="utf-8")
+            c1.write_text(json.dumps({"winner": {"preset": dict(stale, cs={"Upscaling": {"frameGenerationMode": fgm}})}}), "utf-8")
             got = modops_stability.c1_winner_preset(self.ctx)
             self.assertEqual((4.0, 1, want, 7), (got["cs2"]["Grass Optimizations"]["FullDetailPixelSize"], got["cs2"]["Hair Specular"]["EnableSelfShadow"], got["cs"]["Upscaling"]["frameGenerationMode"], got["extra"]), fgm)
-        c1.write_text(json.dumps({"winner": {"preset": dict(stale, name="gone")}}), encoding="utf-8")
+        c1.write_text(json.dumps({"winner": {"preset": dict(stale, name="gone")}}), "utf-8")
         self.assertEqual(dict(stale, name="gone"), modops_stability.c1_winner_preset(self.ctx))

@@ -1,4 +1,3 @@
-"""T22: fixed QA spot, combat quiet before the save, DynDOLOD notification."""
 import hashlib, json, struct, unittest
 from unittest import mock
 
@@ -29,14 +28,14 @@ class SpotPredicateAndWiringTests(unittest.TestCase):
                         and wq.qa_at_spot(at_spot(yaw=0.0), check_yaw=False) and wq.qa_at_spot(at_spot(yaw=wq.QA_SPOT["yaw"] + 6.283185307)))
         self.assertFalse(any(wq.qa_at_spot(b) for b in (at_spot(pos_x=wq.QA_SPOT["x"] + 200), at_spot(pos_z=200.0), at_spot(yaw=0.0), {}, None,
                                                         *(at_spot(pos_y=x) for x in (None, "1", True, float("nan"), float("inf"))))))
-        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
         self.assertTrue(all(s in cpp for s in (f"kSpotX = {wq.QA_SPOT['x']:.1f}f", f"kSpotY = {wq.QA_SPOT['y']:.1f}f", f"kSpotZ = {wq.QA_SPOT['z']:.1f}f", "kSpotYaw = 1.5707964f"))
                         and "spot" in wq.NativeQAControl.COMMANDS)
-        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
+        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))
         blk = cat["modops_qa_coc"] if "modops_qa_coc" in cat else next(v for v in cat.values() if isinstance(v, dict) and "modops_qa_coc" in v)["modops_qa_coc"]
         self.assertEqual((blk["source_sha256"], blk["dll_sha256"]),
                          (hashlib.sha256((ROOT / blk["source"]).read_bytes()).hexdigest(), hashlib.sha256((ROOT / blk["dll"]).read_bytes()).hexdigest()))
-        w_src = (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
+        w_src = (ROOT / "tools/modops_worldqa.py").read_text("utf-8")
         body = w_src[w_src.index("def read_pre_save_state"):w_src.index("checks = (evidence.get(")]
         tail_idx = w_src.index("# Full native restore after the save-check")
         self.assertTrue("pre_save_state=read_pre_save_state, pre_save_restored=False" in w_src
@@ -44,7 +43,7 @@ class SpotPredicateAndWiringTests(unittest.TestCase):
                         and w_src.index('state["phase"] = "walk"') < tail_idx and w_src.index('state["phase"] = "mcm_ui"') < tail_idx)
         enc = lambda t: struct.pack(">H", len(r := t.encode("utf-8"))) + r
         pex = lambda *ss: bytes((0xFA, 0x57, 0xC0, 0xDE)) + b"\x03\x01\x00\x01" + b"\x00" * 8 + b"".join(enc(x) for x in ("a.psc", "u", "c")) + struct.pack(">H", len(ss)) + b"".join(enc(x) for x in ss) + b"tail"
-        dic = json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
+        dic = json.loads((ROOT / "config/cht-dictionary.json").read_text("utf-8"))["entries"]
         for script in ("SHESON_DynDOLOD_Quest", "SHESON_DynDOLOD_Master"):
             out, chg = tr.fill_pex_notifications(pex("x", "DynDOLOD successfully initialized", "DynDOLOD error"), script, dic)
             self.assertTrue(chg == {"DynDOLOD successfully initialized": "DynDOLOD 已成功初始化"} and b"successfully" not in out and b"DynDOLOD error" in out)

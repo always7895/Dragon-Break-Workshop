@@ -1,4 +1,3 @@
-"""Who may win a file: translated copies of plugins and patches (the owner's old Chinese overlay had broken navmeshes, clouds and dialogue branches)."""
 import contextlib, io, struct, unittest
 from unittest import mock
 from _helpers import U32, group, plugin_bytes, record, sub, z

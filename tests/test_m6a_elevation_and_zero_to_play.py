@@ -1,4 +1,3 @@
-"""M6-A: elevated OS optimize handoff, can_elevate gates, restore validation before UAC, Auto HDR audit row, bootstrap CLI."""
 import json, os, shlex, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +15,7 @@ class Launcher:
     def __call__(self, exe, params):
         argv = split(params)
         self.calls.append((Path(exe), argv))
-        if self.data is not None: Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(self.data), encoding="utf-8")
+        if self.data is not None: Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(self.data), "utf-8")
         return self.code
 
 @unittest.skipUnless(os.name == "nt", "drive-letter paths and UAC are Windows only")
@@ -38,7 +37,7 @@ class ElevateOsOptimize(unittest.TestCase):
         run = Launcher(0, {"schema": "modops.os-optimize.v1", "checks": {}})
         self.assertTrue(el.elevate_os_optimize("audit", profile="Main", launcher=run)[1]["elevated"])
         self.assertEqual(["--profile", "Main", "--audit"], run.calls[0][1][8:])
-        (snap := self.tmp / "backup.json").write_text("{}", encoding="utf-8")
+        (snap := self.tmp / "backup.json").write_text("{}", "utf-8")
         run = Launcher(0, {"schema": "modops.os-optimize-restore.v1", "steps": []})
         self.assertTrue(el.elevate_os_optimize("restore", profile="Main", include_mpo=True, restore_path=snap, launcher=run)[1]["elevated"])
         self.assertEqual(["--profile", "Main", "--restore-os", str(snap.resolve())], run.calls[0][1][8:])
@@ -84,7 +83,7 @@ class ElevateOsOptimize(unittest.TestCase):
         with self.assertRaisesRegex(el.ElevationError, "UNSAFE_PATH"): el.elevate_os_optimize("audit", profile="Main", game_root="C:\\Games%TEMP%", launcher=run)
         self.assertEqual(1, len(run.calls))
     def test_verify_safe_result_path(self):
-        (ok := self.tmp / RESULT).write_text("{}", encoding="utf-8")
+        (ok := self.tmp / RESULT).write_text("{}", "utf-8")
         self.assertTrue(
             (el.verify_safe_result_path(ok) and el.verify_safe_result_path(self.tmp / 'missing.json'))
             and (not (el.verify_safe_result_path('\\\\server\\share\\r.json')))
@@ -129,7 +128,7 @@ class CanElevate(unittest.TestCase):
             self.assertFalse(el.can_elevate())
 
 def backup(tmp, steps, schema="modops.os-optimize-backup.v1"):
-    (p := Path(tmp) / "os-optimize-backup.json").write_text(json.dumps({"schema": schema, "steps": steps}), encoding="utf-8")
+    (p := Path(tmp) / "os-optimize-backup.json").write_text(json.dumps({"schema": schema, "steps": steps}), "utf-8")
     return p
 GAME_MODE = {"name": "game_mode", "kind": "reg", "hive": "HKCU", "key": hw.OS_REGISTRY["game_mode"][1], "value": "AutoGameModeEnabled", "set": 1, "previous": 0}
 
@@ -188,7 +187,7 @@ class AutoHdrAudit(unittest.TestCase):
         if isinstance(v := self.values.get(name), BaseException): raise v
         return v if key == hw.AUTOHDR_KEY else None
     def audit(self, hdr=True, **ctx):
-        if hdr is not None: (self.tmp / "modops-hardware-report.json").write_text(json.dumps({"display": {"hdr_active": hdr}}), encoding="utf-8")
+        if hdr is not None: (self.tmp / "modops-hardware-report.json").write_text(json.dumps({"display": {"hdr_active": hdr}}), "utf-8")
         return hw.audit_os_optimization(SimpleNamespace(profile_dir=self.tmp, **ctx), runner=runner, reg_reader=self.reg, cache_dirs=[])["checks"]
     def test_conflict_is_a_change_row(self):
         self.values[EXE] = "AppStatus=1;AutoHDREnable=2097;"

@@ -1,4 +1,3 @@
-"""W20 SAVE: no update breaks the save being played, no safe one waits, and what happens after a session or a failed update."""
 import contextlib, io, json, os, random, struct, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace

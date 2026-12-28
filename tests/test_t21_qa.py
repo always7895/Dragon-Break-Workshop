@@ -1,4 +1,3 @@
-"""T21 offline QA: healing proof, combat recovery, CHT fill swap, refocus, console windows, vision split and native timeouts."""
 import ast, ctypes, hashlib, inspect, json, os, pathlib, re, struct, subprocess, tempfile, unittest
 from ctypes import wintypes
 from pathlib import Path
@@ -63,7 +62,7 @@ class SteeringAndFinalMenu(unittest.TestCase):
         self.assertIsNone(ui.steering(None))
         fin = ui.ui_verdict({"path": "x.png"}, "skills", judge=lambda p, pr, ch, ex, profile_dir=None: {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "english", "confidence": .95}})
         self.assertEqual(("FAIL", "VISION_WRONG_CHOICE"), (fin["status"], fin["reason"]))
-        src = Path(ui.__file__).read_text(encoding="utf-8")
+        src = Path(ui.__file__).read_text("utf-8")
         body = src[src.index("def run_ui_checks"):]
         self.assertEqual((1, 1, 0), (len(re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)), body.count("steering(bounded_judge("), body.count("steering(judge(")))
         self.assertTrue(all(f"steering({f}" not in src for f in ("ui_verdict", "camera_verdict", "world_closed_verdict")) and 'row["status"] = steering' not in body)
@@ -82,7 +81,7 @@ class TweenAndCompareIni(unittest.TestCase):
         self.assertTrue(bom.startswith(b"\xef\xbb\xbf") and tr.fill_tween_json(bom, usable) == (bom, {}))
         unk = TWEEN_SKILLS.replace("SKILLS", "WHATEVER LABEL").encode()
         self.assertEqual((unk, {}), tr.fill_tween_json(unk, usable))
-        src = (Path(__file__).resolve().parents[1] / "tools/modops_translate.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "tools/modops_translate.py").read_text("utf-8")
         self.assertTrue("interface/tweenoptions/" in src and 'surface = "tween_json"' in src and "interface/tweenoptions/categories/" in src and '"categories/"' in src)
         d_cat, c_cat = tr.fill_tween_json(CATEGORIES.encode(), usable)
         doc_c = json.loads(d_cat.decode("utf-8"))
@@ -91,11 +90,11 @@ class TweenAndCompareIni(unittest.TestCase):
             mo2 = Path(tmp)
             base = mo2 / "mods" / "Tween Menu Overhaul 1.2.1" / "interface" / "tweenoptions"
             (base / "categories").mkdir(parents=True)
-            (base / "skills.json").write_text(TWEEN_SKILLS, encoding="utf-8")
-            (base / "categories" / "categories.json").write_text("{}", encoding="utf-8")
+            (base / "skills.json").write_text(TWEEN_SKILLS, "utf-8")
+            (base / "categories" / "categories.json").write_text("{}", "utf-8")
             fill = mo2 / "mods" / "ModOps - CHT Fill" / "Interface" / "tweenoptions"
             fill.mkdir(parents=True)
-            (fill / "skills.json").write_text(TWEEN_SKILLS.replace("SKILLS", "技能"), encoding="utf-8")
+            (fill / "skills.json").write_text(TWEEN_SKILLS.replace("SKILLS", "技能"), "utf-8")
             found = tr.resource_providers(mo2, ["Tween Menu Overhaul 1.2.1", "ModOps - CHT Fill"])
         self.assertTrue(["Tween Menu Overhaul 1.2.1", "ModOps - CHT Fill"] == [m for m, _ in found["interface/tweenoptions/skills.json"]] and "interface/tweenoptions/categories/categories.json" in found)
     def test_compare_equipment_ini(self):
@@ -110,8 +109,8 @@ class TweenAndCompareIni(unittest.TestCase):
             tgt.parent.mkdir(parents=True)
             tgt.write_bytes(CE_INI.encode("utf-8"))
             self.assertEqual((3, CE_INI.encode("utf-8"), 0, []), (tr.localize_compare_equipment_ini(mo2, bak), (bak / (tgt.name + ".orig")).read_bytes(), tr.localize_compare_equipment_ini(mo2, bak), list(tgt.parent.glob("*.modops-tmp"))))
-            self.assertTrue("比較" in tgt.read_text(encoding="utf-8") and tr.localize_compare_equipment_ini(Path(tmp) / "absent") == 0)
-        self.assertIn("localize_compare_equipment(ctx)", (Path(__file__).resolve().parents[1] / "tools/modops.py").read_text(encoding="utf-8").split("def go_cht_fill(ctx, lstring=True):", 1)[1].split("def ", 1)[0])
+            self.assertTrue("比較" in tgt.read_text("utf-8") and tr.localize_compare_equipment_ini(Path(tmp) / "absent") == 0)
+        self.assertIn("localize_compare_equipment(ctx)", (Path(__file__).resolve().parents[1] / "tools/modops.py").read_text("utf-8").split("def go_cht_fill(ctx, lstring=True):", 1)[1].split("def ", 1)[0])
 class TabMenuAndCameraJudge(unittest.TestCase):
     def run_case(self, judge, *, tween_native=True):
         sender, native = _t20_qa.FakeSender(), _t20_qa.FakeNative()
@@ -184,7 +183,7 @@ class StartupCombatRecovery(unittest.TestCase):
             with self.subTest(**kw):
                 o, c, _ = self.run_case(**kw)
                 self.assertEqual((exp_st, exp_rs, exp_c), (o["status"], o["reason"], len(c)))
-        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
         for needle in ('command == "combat_quiet"', "original.captured && !original.restoreRequested", "player->StopCombat();", "actor->IsCombatTarget(player)", "QA_COMBAT_TARGET_LIMIT", "highActorHandles", "middleHighActorHandles", "middleLowActorHandles", "lowActorHandles", "QA_COMBAT_CANDIDATE", '"quiet_affected":{}', "quiet_player_still_in_combat", '"restore_failed_terms":{}', "QA_EQUIPMENT_RESTORE_FAILED_TERMS", "QA_COMBAT_MOUNT_REFUSED_STATE", "IsWeaponDrawn() != original.drawn) player->DrawWeaponMagicHands(original.drawn)"):
             self.assertIn(needle, cpp)
         quiet = cpp[cpp.index('command == "combat_quiet"'):cpp.index("QA_COMBAT_ALREADY_QUIET")]
@@ -331,7 +330,7 @@ class SetupLoss(unittest.TestCase):
         proxy, raw, _, events = wrapped(_t20_qa.FakeStability(accept_on=1), {"front": "other"})
         self.assertEqual((99, []), (proxy._foreground_pid(), events))
         self.assertIs(raw._last_injected_tick, proxy._last_injected_tick)
-        src = (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8")
+        src = (ROOT / "tools" / "modops_worldqa.py").read_text("utf-8")
         self.assertTrue(('sender = ui_sender = modops_refocus.RefocusSender(' in src) and (' sender = InputSender(state["pid"])' not in src))
 class SaveCheckLoss(unittest.TestCase):
     def test_save_check_console_regain_and_refuse(self):
@@ -356,7 +355,7 @@ class ImeTimeout(unittest.TestCase):
         guard = ime.GameImeGuard(7, backend=self.Backend(), main_hwnd=lambda pid: 1)
         for _ in range(4): out = guard.ensure(hwnd=1, retry=True)
         self.assertEqual("IME_UNVERIFIED", out["status"])
-        self.assertIn("IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto", (ROOT / "tools" / "modops.py").read_text(encoding="utf-8"))
+        self.assertIn("IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto", (ROOT / "tools" / "modops.py").read_text("utf-8"))
 SPAWN = {"run", "Popen", "check_output", "check_call", "call"}
 PRE_GAME_ONLY = {"modops_bootstrap.py", "modops_build_pipeline.py"}
 SUBPROCESS_KWARGS = {"capture_output", "text", "check", "stdout", "stderr", "stdin"}
@@ -372,7 +371,7 @@ class NoConsoleWindowScan(unittest.TestCase):
         seen = 0
         for path in sorted((ROOT / "tools").glob("modops*.py")):
             if path.name in PRE_GAME_ONLY: continue
-            src = path.read_text(encoding="utf-8")
+            src = path.read_text("utf-8")
             tree = ast.parse(src)
             owner = {id(inner): fn for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) for inner in ast.walk(fn)}
             for node in ast.walk(tree):
@@ -388,14 +387,14 @@ class NoConsoleWindowScan(unittest.TestCase):
         calls = []
         shared.terminate_tree(5, runner=lambda args, **kw: calls.append(kw))
         self.assertEqual(getattr(shared.subprocess, "CREATE_NO_WINDOW", 0), calls[0]["creationflags"])
-        svc = (ROOT / "tools/launcher/Service.cs").read_text(encoding="utf-8")
+        svc = (ROOT / "tools/launcher/Service.cs").read_text("utf-8")
         starts = [m.start() for m in re.finditer(r"new ProcessStartInfo\(", svc)]
         self.assertGreaterEqual(len(starts), 3)
         for st in starts:
             txt = svc[st:st + 900]
             if not (txt.startswith('new ProcessStartInfo("explorer.exe"') or "service-fake-child" in txt or "go --profile" in txt[:200]):
                 self.assertIn("CreateNoWindow", txt)
-        self.assertIn("psi.UseShellExecute = false; psi.CreateNoWindow = true;", (ROOT / "tools/launcher/Bootstrap.cs").read_text(encoding="utf-8"))
+        self.assertIn("psi.UseShellExecute = false; psi.CreateNoWindow = true;", (ROOT / "tools/launcher/Bootstrap.cs").read_text("utf-8"))
 class ThiefOwnerAndFocusRerun(unittest.TestCase):
     TABLE = {4: (0, "system"), 100: (4, "svchost.exe"), 200: (100, "windowsterminal.exe"), 201: (200, "openconsole.exe"), 202: (201, "python.exe"), 203: (202, "tasklist.exe"), 300: (4, "unrelated.exe")}
     def test_thief_ancestry_and_refocus_events(self):
@@ -538,7 +537,7 @@ class PexNotifications(unittest.TestCase):
             found = tr.resource_providers(Path(d), ["ModA"])
         self.assertTrue(
             ('scripts/pdgaxp_playerscript.pex' in found and 'scripts/unlisted.pex' not in found)
-            and ('"pex_notifications"' in Path(tr.__file__).read_text(encoding='utf-8'))
+            and ('"pex_notifications"' in Path(tr.__file__).read_text('utf-8'))
         )
         real = tr.load_dictionary(HERE.parent / "config/cht-dictionary.json")
         self.assertTrue(all(k in real for k in ("PDGAXP Initialised!", "MCM: Registered", "new menu(s).")))
@@ -573,7 +572,7 @@ def make_fill(root, files, receipt_files=None):
         (out / rel).write_bytes(data)
         outputs[rel] = hashlib.sha256(data).hexdigest()
     outputs.update(receipt_files or {})
-    (out / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": outputs}), encoding="utf-8")
+    (out / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": outputs}), "utf-8")
     return out
 class Round10And11Tests(unittest.TestCase):
     def run_with(self, fail_flames, fail_resync=False):
@@ -632,14 +631,14 @@ class Round10And11Tests(unittest.TestCase):
             o2 = make_fill(root / "inv", {"a.txt": b"x"})
             (o2 / ".modops-cht-fill.json").unlink()
             inv(o2)
-            (o2 / ".modops-cht-fill.json").write_text("{not json", encoding="utf-8")
+            (o2 / ".modops-cht-fill.json").write_text("{not json", "utf-8")
             inv(o2)
             inv(make_fill(root / "empty", {}))
-            (o2 / ".modops-cht-fill.json").write_text(json.dumps({"schema": "other", "mod": "Someone Else", "outputs": {"a.txt": good}}), encoding="utf-8")
+            (o2 / ".modops-cht-fill.json").write_text(json.dumps({"schema": "other", "mod": "Someone Else", "outputs": {"a.txt": good}}), "utf-8")
             inv(o2)
             (o2 / "sub").mkdir()
             for outputs in ({"../outside.txt": good}, {"/abs.txt": good}, {"C:/abs.txt": good}, {"a/../b.txt": good}, {"a.txt": None}, {"a.txt": good[:10]}, {"a.txt": good.upper()}, {"a\\b.txt": good}, {"NUL": good}, {"nul.txt": good}, {"sub/COM1.log": good}, {"lpt9 .": good}, {"a:stream": good}, {"sub": "0" * 64}, {"a\x00b.txt": good}, {"a\x1fb.txt": good}, {"a\nb.txt": good}):
-                (o2 / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": outputs}), encoding="utf-8")
+                (o2 / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": outputs}), "utf-8")
                 inv(o2)
             with mock.patch.object(modops, "_fill_output_unsafe", side_effect=ValueError("embedded null")):
                 inv(make_fill(root / "ve", {"a.txt": b"x"}))
@@ -651,7 +650,7 @@ class Round10And11Tests(unittest.TestCase):
             ml = root / "ml"
             ml.mkdir()
             self.assertFalse(modops.cht_fill_enabled(ml))
-            (ml / "modlist.txt").write_text("+ModOps - CHT Fill\n", encoding="utf-8")
+            (ml / "modlist.txt").write_text("+ModOps - CHT Fill\n", "utf-8")
             self.assertTrue(modops.cht_fill_enabled(ml))
             with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")), self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"):
                 modops.cht_fill_enabled(ml)
@@ -672,7 +671,7 @@ class Round10And11Tests(unittest.TestCase):
                     pass
             if ok:
                 try:
-                    (out_j / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": {"linked/payload.txt": hashlib.sha256(b"EXTERNAL").hexdigest()}}), encoding="utf-8")
+                    (out_j / ".modops-cht-fill.json").write_text(json.dumps({"schema": "modops.cht-fill-receipt.v1", "mod": "ModOps - CHT Fill", "outputs": {"linked/payload.txt": hashlib.sha256(b"EXTERNAL").hexdigest()}}), "utf-8")
                     inv(out_j)
                 finally:
                     try:

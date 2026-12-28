@@ -315,7 +315,7 @@ class VisionOffline(unittest.TestCase):
             self.assertIsNone(v._stable_native_executable("claude"))
         v._VERIFIED_DIRECT.clear(); agy_exe = Path(self.temp.name) / "agy.exe"
         agy_exe.write_bytes(b"fake agy binary"); cfg = Path(self.temp.name) / "local-settings.json"
-        cfg.write_text(json.dumps({"models": {"executables": {"agy": str(agy_exe)}}}), encoding="utf-8")
+        cfg.write_text(json.dumps({"models": {"executables": {"agy": str(agy_exe)}}}), "utf-8")
         with mock.patch.object(models, "LOCAL_SETTINGS", cfg), mock.patch.object(models.shutil, "which", return_value=None):
             self.assertEqual(str(agy_exe), v._stable_native_executable("agy", backend="agy"))
         v._VERIFIED_DIRECT.clear()
@@ -358,7 +358,7 @@ class T20HashFastpath(unittest.TestCase):
         base = Path(self.tmp.name)
         self.mod, self.profile, self.game = base / "MO2", base / "profile", base / "game"
         for p in (self.profile, self.game, self.mod / "mods" / "TestMod"): p.mkdir(parents=True)
-        (self.mod / "mods" / "TestMod" / ".modops-install.json").write_text('{"sha256":"a"}', encoding="utf-8")
+        (self.mod / "mods" / "TestMod" / ".modops-install.json").write_text('{"sha256":"a"}', "utf-8")
         (self.game / "SkyrimSE.exe").write_bytes(b"test exe")
         (self.profile / "modlist.txt").write_text("+TestMod\n")
         self.ctx = SimpleNamespace(mo2=self.mod, profile_dir=self.profile, game=self.game)
@@ -631,8 +631,8 @@ class MainMenuSignalAndNativeSurface(unittest.TestCase):
         self.assertEqual(([], []), (slept, shots))
         frame = wq.main_menu_frame_when_rendered(["a", "[info] event=QA_MAIN_MENU_READY tid=2"], lambda: order.append("shot") or {"path": "menu.png"}, settle_s=1.0, sleep=lambda s: order.append(("sleep", s)))
         self.assertEqual(({"path": "menu.png"}, [("sleep", 1.0), "shot"]), (frame, order))
-        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
-        src = (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
+        src = (ROOT / "tools/modops_worldqa.py").read_text("utf-8")
         hold = int(re.search(r"kMenuSettle = std::chrono::milliseconds\((\d+)\)", cpp).group(1))
         self.assertTrue("Clock::now() - menuReadyAt < kMenuSettle" in cpp and hold / 1000.0 > wq.MAIN_MENU_SETTLE_S + 0.8 and "time.sleep(3.0)" not in src and "MAIN_MENU_SIGNAL_MISSING" in src)
         unlock = cpp[cpp.index('command == "shout"'):cpp.index('command == "equip"')]  # a shout with no unlocked word equips but never fires
@@ -642,7 +642,7 @@ class MainMenuSignalAndNativeSurface(unittest.TestCase):
                        "QAItemCount(player, QAShield()) == original.shieldCount", "player->HasShout(QAShout()) == original.knowsShout", "QA_BOOK_WORLD_PLACED", "QA_BOOK_WORLD_NOT_READY",
                        "placed->Is3DLoaded()", "placed->Disable()", "placed->SetDelete(true)", "base->actorEffects->AddShout(shout)", "SelectedPower(player) = shout;", "QA_SHOUT_DIAG"):
             self.assertIn(needle, cpp)
-        pin = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["qa_tools"]["modops_qa_coc"]
+        pin = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["qa_tools"]["modops_qa_coc"]
         for rel, key in (("tools/qa_coc/ModOpsQACoc.cpp", "source_sha256"), ("tools/qa_coc/dist/ModOpsQACoc.dll", "dll_sha256")): self.assertEqual(pin[key], hashlib.sha256((ROOT / rel).read_bytes()).hexdigest(), rel)
 sub = lambda tag, payload: tag.encode() + struct.pack("<H", len(payload)) + payload
 z = lambda text: text.encode("utf-8") + b"\0"
@@ -732,8 +732,8 @@ class Round4Tests(unittest.TestCase):
         self.assertEqual(2, len(calls))
         with self.assertRaises(ValueError):
             st.await_helpers_exit(timeout_s=1, runner=lambda c, **kw: Done('"FasterNGIO.exe","41","Console","1","1 K"'), windows=True, clock=lambda: now.__setitem__(0, now[0] + 1) or now[0], sleep=lambda s: None)
-        stab = (ROOT / "tools" / "modops_stability.py").read_text(encoding="utf-8")
-        cpp = (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        stab = (ROOT / "tools" / "modops_stability.py").read_text("utf-8")
+        cpp = (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text("utf-8")
         self.assertIn("await_helpers_exit(timeout_s=30.0)", stab)
         self.assertTrue("RE::BookMenu::OpenMenuFromBaseForm(book)" in cpp and "QA_BOOK_BASEFORM_REQUESTED" in cpp and cpp.index("book->Read(player)") < cpp.index("OpenMenuFromBaseForm(book)") < cpp.index("PlaceObjectAtMe(book"))
         _, prompt, choices, _ = ui.question_parts("mcm_page")[0]

@@ -1,4 +1,3 @@
-"""v1.8.0 offline tests: launchers, System One nodes and vision budgets."""
 from __future__ import annotations
 import functools, json, os, tempfile, time, unittest
 from pathlib import Path
@@ -20,7 +19,7 @@ class CliTemp(unittest.TestCase):
     def put(self, *parts):
         path = self.root.joinpath(*parts)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("@echo off\n", encoding="utf-8")
+        path.write_text("@echo off\n", "utf-8")
         return path
 
 
@@ -143,9 +142,9 @@ class BasaltResumeTests(unittest.TestCase):
         marker = self.h.basalt_resume_path()
         self.assertEqual(self.root / "resume-basalt.json", marker)
         self.assertEqual(([4242], [4242]), self.stop('"basalt.exe","4242"\r\n"llama-server.exe","77"\r\n', cpu=[77]))
-        self.assertEqual([4242], json.loads(marker.read_text(encoding="utf-8"))["pids"])
+        self.assertEqual([4242], json.loads(marker.read_text("utf-8"))["pids"])
         self.assertEqual(([], []), self.stop('"llama-server.exe","77"\r\n', cpu=[77]))  # no Basalt now: the pending marker stays
-        self.assertEqual([4242], json.loads(marker.read_text(encoding="utf-8"))["pids"])
+        self.assertEqual([4242], json.loads(marker.read_text("utf-8"))["pids"])
         calls, starter = [], lambda: calls.append(1) or {"ok": True, "started": True}
         for env in ({"MODOPS_AUTO_RESUME_BASALT": "0"}, {"MODOPS_NO_MODEL_CONFIG": "1"}):
             self.assertEqual({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env=env, starter=starter))
@@ -157,7 +156,7 @@ class BasaltResumeTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual({"ok": False, "reason": "NO_MARKER"}, self.h.resume_llm_servers(env={}, starter=starter))
         self.assertEqual([1], calls)
-        marker.write_text(json.dumps({"stopped_at": time.time() - 7 * 3600, "pids": [1]}), encoding="utf-8")
+        marker.write_text(json.dumps({"stopped_at": time.time() - 7 * 3600, "pids": [1]}), "utf-8")
         self.assertEqual({"ok": False, "reason": "NO_MARKER"}, self.h.resume_llm_servers(env={}, starter=starter))
         self.assertFalse(marker.exists())
         self.assertEqual({"ok": True, "started": True}, self.h.resume_llm_servers(env={}, starter=starter, force=True))
@@ -171,7 +170,7 @@ class BasaltResumeTests(unittest.TestCase):
         import sys
         with mock.patch.object(self.h, "resume_llm_servers", side_effect=OSError("no launcher")) as resume, mock.patch.dict(sys.modules):
             for marked, unittest_loaded, want in ((True, True, 0), (True, False, 1), (False, False, 1)):
-                self.h.basalt_resume_path().write_text("{}", encoding="utf-8") if marked else self.h.basalt_resume_path().unlink()
+                self.h.basalt_resume_path().write_text("{}", "utf-8") if marked else self.h.basalt_resume_path().unlink()
                 if not unittest_loaded: sys.modules.pop("unittest", None)
                 with self.h.held("modops go"): pass  # a failing resume never breaks the release
                 self.assertEqual((want, False), (resume.call_count, (self.root / "host.lock").exists()))
@@ -182,7 +181,6 @@ class MultiSystemOneTests(CliTemp):
     ACT = {"action": {"type": "choice", "instructions": "Next?", "criteria": {"none": "N", "wait": "W"}}, "render_defect": {"type": "noul", "instructions": "Defect?"}}
 
     def fake(self, live, answers, sent):
-        """port_probe and http_post for nodes on the given ports; answers maps port -> answers dict."""
         def post(url, *, payload, timeout):
             port = int(url.split(":")[2].split("/")[0])
             sent.append((port, payload))
@@ -333,8 +331,8 @@ class SecurityRegressionTests(unittest.TestCase):
             slots_p = base / "slots.json"
             cdir = base / "cache"
             page = base / "click.html"
-            cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"Base{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), encoding="utf-8")
-            slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), encoding="utf-8")
+            cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"Base{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), "utf-8")
+            slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), "utf-8")
             from types import SimpleNamespace
             ctx = SimpleNamespace(catalogue=cat_p, mo2=base / "mo2", profile_dir=base / "prof", downloads=base / "dl", download_cache=base / "dlc", game=None, rules={})
             calls_seen = [0]
@@ -348,4 +346,4 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertFalse(rep["all_grow_ok"])
             shared = cdir / "curate-auto-shared.cache.json"
             self.assertTrue(shared.is_file())
-            self.assertIn("5001", json.loads(shared.read_text(encoding="utf-8"))["mods"])
+            self.assertIn("5001", json.loads(shared.read_text("utf-8"))["mods"])

@@ -1,4 +1,3 @@
-"""M3 crash-log sections, FG evaluator, FOMOD solver, CHT codec leaf and gates."""
 import ast, contextlib, hashlib, io, re, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,13 +210,13 @@ class FomodSolverTests(unittest.TestCase):
 MODEL_MODULES = ("modops_models", "modops_model_translate")
 
 def imported(path):
-    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(path).read_text("utf-8"))
     return {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
         (n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
 
 class RunAndReplayTests(unittest.TestCase):
     def test_decision_engine_has_no_model_or_network_imports(self):
-        tree = ast.parse(Path(pr.__file__).read_text(encoding="utf-8"))
+        tree = ast.parse(Path(pr.__file__).read_text("utf-8"))
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in ("eval", "exec", "__import__")])
         self.assertEqual({"struct", "modops_conflicts", "modops_lstring"}, imported(pr.__file__))
         self.assertFalse(imported(pr.__file__) & {*MODEL_MODULES, "urllib", "http", "modops_translate"})

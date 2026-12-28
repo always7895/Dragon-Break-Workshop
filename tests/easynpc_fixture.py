@@ -1,4 +1,3 @@
-"""Synthetic plugin and BSA writers for the EasyNPC completeness tests (standard library only)."""
 from pathlib import Path
 import struct
 
@@ -6,7 +5,6 @@ def _record(tag, form_id, data=b""):
     return tag + struct.pack("<IIIIHH", len(data), 0, form_id, 0, 44, 0) + data
 
 def make_plugin(path, masters=(), npc_forms=()):
-    """Write a minimal Skyrim SE plugin: TES4 header with masters and one NPC_ group."""
     body = b"HEDR" + struct.pack("<H", 12) + struct.pack("<fII", 1.7, len(npc_forms), 0x800)
     for name in masters:
         raw = name.encode("latin-1") + b"\0"
@@ -19,7 +17,6 @@ def make_plugin(path, masters=(), npc_forms=()):
     return Path(path)
 
 def make_bsa(path, files):
-    """Write a v105 BSA index (no payload) naming each 'folder\\file' in files."""
     folders = {}
     for rel in files:
         folder, _, name = rel.replace("/", "\\").rpartition("\\")

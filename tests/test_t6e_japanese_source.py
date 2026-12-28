@@ -44,7 +44,7 @@ class JapaneseSourceSmoke(_smoke.FakeMO2, unittest.TestCase):
         return tr.scan_profile(self.ctx)
     def source_file(self, rows, name="ja.json"):
         path = self.base / name
-        path.write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": rows}, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": rows}, ensure_ascii=False), "utf-8")
         return path
     @staticmethod
     def row(oid, ja, cht, plugin=JA_PLUGIN):
@@ -78,7 +78,7 @@ class JapaneseSourceSmoke(_smoke.FakeMO2, unittest.TestCase):
         self.assertEqual(({(JA_PLUGIN.casefold(), 0x800, "FULL", 0): {SHIP: "索利圖德的長船"}},
                           {"target still has kana": 1, "source is not Japanese": 1, "malformed row": 1}), (hits, r_src))
         wrong = self.base / "wrong.json"
-        wrong.write_text("{}", encoding="utf-8")
+        wrong.write_text("{}", "utf-8")
         self.assertEqual(({}, {"schema": 1}), tr.read_japanese_source(wrong))
 
     def test_japanese_fill_application_copies_and_legacy_rejection(self):
@@ -96,7 +96,7 @@ class JapaneseSourceSmoke(_smoke.FakeMO2, unittest.TestCase):
         left = {g["text"] for g in after.japanese_gaps}
         self.assertTrue(GUARD in left and not (left & {SHIP, BOX}) and len(after.japanese_gaps) == len(scan.japanese_gaps) - 2 and after.report["overall"]["CHT"] == 2)
         b_one = self.build(scan, self.source_file([self.row(0x800, SHIP, "索利圖德的長船")], name="one.json"))
-        self.assertEqual((1, [[]]), (b_one["records"], [r["entries"] for r in json.loads((Path(b_one["files"][0]["path"]).parent / tr.SOURCE_RECEIPT_NAME).read_text(encoding="utf-8"))["fills"].values()]))
+        self.assertEqual((1, [[]]), (b_one["records"], [r["entries"] for r in json.loads((Path(b_one["files"][0]["path"]).parent / tr.SOURCE_RECEIPT_NAME).read_text("utf-8"))["fills"].values()]))
         b_mis = self.build(scan, self.source_file([self.row(0x800, "別の文章", "索利圖德的長船"), self.row(0x8F0, GUARD, "風盔衛兵")], name="mis.json"))
         self.assertEqual(0, b_mis["records"])
         self.assertTrue({"japanese source text changed", "no japanese-source translation at this field"} <= {r["reason"] for r in b_mis["skipped"]["japanese_source"]["gaps"]})
@@ -121,7 +121,7 @@ class VigilantSourceSelection(FakeMO2, unittest.TestCase):
         self.assertTrue(modops.install_one(self.ctx, row, path))
         return (self.mo2 / "mods" / row["name"] / "Vigilant.esm").read_bytes()
     def test_fomod_language_pin_and_catalogue(self):
-        rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))
+        rules = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))
         self.assertEqual(["Please select a language. / English"], rules["fomod_choices"]["11849:764410"])
         with self.assertRaisesRegex(modops.FomodEscalation, "Please select a language"):  # M3: two equal options escalate, never the first
             self.install_with({})

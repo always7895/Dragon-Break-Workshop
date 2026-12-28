@@ -1,4 +1,3 @@
-"""W13: tool registry security invariants, zero-to-play bootstrap and QA resilience."""
 import json, subprocess, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -17,7 +16,7 @@ def pinned(sha): return entry(pin={**entry()["pin"], "sha256": sha})
 class RegistrySecurity(unittest.TestCase):
     def load(self, tools, **top):
         with tempfile.TemporaryDirectory() as d:
-            (p := Path(d) / "reg.json").write_text(json.dumps({"schema": "modops.tool-registry.v1", "tools": tools, **top}), encoding="utf-8")
+            (p := Path(d) / "reg.json").write_text(json.dumps({"schema": "modops.tool-registry.v1", "tools": tools, **top}), "utf-8")
             return te.load_tool_registry(p)
     def rejects(self, bad, tid="demo"):
         with self.subTest(tid=tid, bad=bad), self.assertRaises(ValueError): self.load({tid: bad})
@@ -76,7 +75,7 @@ class RegistrySecurity(unittest.TestCase):
         self.assertEqual({}, te.registry_supersedes({"demo": entry(enabled=False, supersedes=[1])}))
 class ZeroToPlay(FakeMO2, unittest.TestCase):
     def test_dotnet_pin_and_strict_probe(self):
-        pin = json.loads(boot.PIN_FILE.read_text(encoding="utf-8"))["artifacts"]["dotnet"]
+        pin = json.loads(boot.PIN_FILE.read_text("utf-8"))["artifacts"]["dotnet"]
         self.assertEqual("10.0.16", pin["version"])
         self.assertRegex(pin["sha256"], r"\A[0-9a-f]{64}\Z")
         self.assertTrue(pin["url"].startswith("https://builds.dotnet.microsoft.com/") and pin["url"].endswith(pin["filename"]) and "10.0.16" in pin["filename"])

@@ -1,4 +1,3 @@
-"""E5 offline checks: SliderSets coverage, BodySlide source-change rebuild, skeleton and behaviour winners."""
 from pathlib import Path
 import subprocess
 import unittest
@@ -62,7 +61,7 @@ class E5Coverage(FakeBodySlide, unittest.TestCase):
         mg = build.sliderset_coverage(self.ctx, dict(self.body, groups=["Not Defined Group"]))
         self.assertEqual(("UNVERIFIED", ["Not Defined Group"]), (mg["status"], mg["missing_groups"]))
         _write(self.mods / "Stray Body" / "CalienteTools" / "BodySlide" / "SliderSets" / "s.osp")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Stray Body\n+3BA\n+CBBE\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Stray Body\n+3BA\n+CBBE\n", "utf-8")
         unc = build.sliderset_coverage(self.ctx, self.body)
         self.assertEqual(("UNVERIFIED", ["Stray Body"]), (unc["status"], unc["uncovered"]))
 class E5MergeRebuild(FakeBodySlide, unittest.TestCase):

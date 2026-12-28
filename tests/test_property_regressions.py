@@ -102,7 +102,7 @@ class PropertyRegressionTests(unittest.TestCase):
             for i, m in enumerate(all_names):
                 p = mods_dir / m / f"unique_{i}.txt"
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(m, encoding="utf-8")
+                p.write_text(m, "utf-8")
             num_themes = len(msort.LABELS["themes"]) - 1
 
             def gen(rng):
@@ -419,11 +419,11 @@ class PropertyRegressionTests(unittest.TestCase):
                 (mo2 / "mods/ModB/B.esp").write_bytes(_tes4())
                 _write_bsa_v105(mo2 / "mods/ModA" / ("A" + suffix), {"meshes/shared.nif": b"NIF_A"})
                 _write_bsa_v105(mo2 / "mods/ModB" / ("B" + suffix), {"meshes/shared.nif": b"NIF_B"})
-                (prof / "modlist.txt").write_text("+ModB\n+ModA\n", encoding="utf-8")
+                (prof / "modlist.txt").write_text("+ModB\n+ModA\n", "utf-8")
                 ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=game, catalogue=None, dry=True)
-                (prof / "plugins.txt").write_text("*A.esp\n*B.esp\n", encoding="utf-8")
+                (prof / "plugins.txt").write_text("*A.esp\n*B.esp\n", "utf-8")
                 d1 = mrules.digest(mrules.inputs(ctx, "pgpatcher"))
-                (prof / "plugins.txt").write_text("*B.esp\n*A.esp\n", encoding="utf-8")
+                (prof / "plugins.txt").write_text("*B.esp\n*A.esp\n", "utf-8")
                 d2 = mrules.digest(mrules.inputs(ctx, "pgpatcher"))
                 self.assertNotEqual(d1, d2, f"~archive order missed flip for {suffix}")
 
@@ -435,7 +435,7 @@ class PropertyRegressionTests(unittest.TestCase):
             gd = root / "game/Data"
             prof.mkdir(parents=True)
             gd.mkdir(parents=True)
-            (root / "game/Skyrim.ccc").write_text("ccFish.esm\n", encoding="utf-8")
+            (root / "game/Skyrim.ccc").write_text("ccFish.esm\n", "utf-8")
             (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
             (gd / "ccFish.esm").write_bytes(_tes4(flags=1, masters=["Skyrim.esm"]))
             (mo2 / "mods/Pack").mkdir(parents=True)
@@ -443,7 +443,7 @@ class PropertyRegressionTests(unittest.TestCase):
             (mo2 / "mods/Pack/Later.esm").write_bytes(_tes4(flags=1, masters=["Skyrim.esm", "Hoisted.esp"]))
             (mo2 / "mods/Pack/UserA.esp").write_bytes(_tes4(masters=["Skyrim.esm", "Hoisted.esp"]))
             (mo2 / "mods/Pack/UserFish.esp").write_bytes(_tes4(masters=["Skyrim.esm", "ccFish.esm"]))
-            (prof / "modlist.txt").write_text("+Pack\n", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+Pack\n", "utf-8")
             (prof / "plugins.txt").write_text(
                 "*Skyrim.esm\nccFish.esm\n*UserA.esp\n*Hoisted.esp\n*Later.esm\n*UserFish.esp\n",
                 encoding="utf-8",
@@ -465,7 +465,7 @@ class PropertyRegressionTests(unittest.TestCase):
             vals, perm = sample
             with tempfile.TemporaryDirectory() as td:
                 prof = Path(td)
-                (prof / "modlist.txt").write_text("+ModA\n", encoding="utf-8")
+                (prof / "modlist.txt").write_text("+ModA\n", "utf-8")
                 ctx = SimpleNamespace(profile_dir=prof)
                 orig = mrules.inputs
                 try:
@@ -490,7 +490,7 @@ class PropertyRegressionTests(unittest.TestCase):
             done_ok = {"rows": [{"id": r, "status": "DONE"} for r in all_ids]}
             # Missing deleted-records report must block
             self.assertTrue(fp.final_blockers(ctx, done_ok))
-            (prof / fp.DELETED_RECORDS_REPORT).write_text(json.dumps({"status": "PASS"}), encoding="utf-8")
+            (prof / fp.DELETED_RECORDS_REPORT).write_text(json.dumps({"status": "PASS"}), "utf-8")
             self.assertEqual([], fp.final_blockers(ctx, done_ok))
             for bad_id in all_ids:
                 done_bad = {"rows": [{"id": r, "status": ("FAILED" if r == bad_id else "DONE")} for r in all_ids]}
@@ -538,7 +538,7 @@ class PropertyRegressionTests(unittest.TestCase):
             root = Path(td)
             # 1. DTD forbidden
             dtd_xml = root / "dtd.xml"
-            dtd_xml.write_text("<!DOCTYPE config [<!ENTITY x 'y'>]><config/>", encoding="utf-8")
+            dtd_xml.write_text("<!DOCTYPE config [<!ENTITY x 'y'>]><config/>", "utf-8")
             with self.assertRaises(modops.ModopsError):
                 modops.read_fomod_xml(dtd_xml)
 
@@ -549,8 +549,8 @@ class PropertyRegressionTests(unittest.TestCase):
                 (src / "fomod").mkdir(parents=True)
                 (src / "a").mkdir()
                 (src / "b").mkdir()
-                (src / "a/shared.txt").write_text("FROM_A", encoding="utf-8")
-                (src / "b/shared.txt").write_text("FROM_B", encoding="utf-8")
+                (src / "a/shared.txt").write_text("FROM_A", "utf-8")
+                (src / "b/shared.txt").write_text("FROM_B", "utf-8")
                 (src / "fomod/ModuleConfig.xml").write_text(
                     "<config><requiredInstallFiles>"
                     f"<file source='a/shared.txt' destination='shared.txt' priority='{p_a}'/>"
@@ -561,7 +561,7 @@ class PropertyRegressionTests(unittest.TestCase):
                 dst.mkdir()
                 modops.assemble_fomod(src, dst, {}, {"name": "TestMod"})
                 expected = "FROM_B" if p_b >= p_a else "FROM_A"
-                self.assertEqual(expected, (dst / "shared.txt").read_text(encoding="utf-8"))
+                self.assertEqual(expected, (dst / "shared.txt").read_text("utf-8"))
 
             # 3. Stale fomod_locks candidate hash fails closed with PRESET_STALE
             src2 = root / "src_lock"
@@ -569,8 +569,8 @@ class PropertyRegressionTests(unittest.TestCase):
             (src2 / "fomod").mkdir(parents=True)
             (src2 / "opt1").mkdir()
             (src2 / "opt2").mkdir()
-            (src2 / "opt1/a.txt").write_text("1", encoding="utf-8")
-            (src2 / "opt2/a.txt").write_text("2", encoding="utf-8")
+            (src2 / "opt1/a.txt").write_text("1", "utf-8")
+            (src2 / "opt2/a.txt").write_text("2", "utf-8")
             (src2 / "fomod/ModuleConfig.xml").write_text(
                 "<config><installSteps order='Explicit'><installStep name='Step1'>"
                 "<optionalFileGroups order='Explicit'><group name='Grp1' type='SelectExactlyOne'>"
@@ -893,8 +893,8 @@ class PropertyRegressionTests(unittest.TestCase):
                     mods.insert(0, "ConsumerMod")
                     plugs.append("*Consumer.esp")
                     entries.append({"name": "ConsumerMod", "plugins": ["Consumer.esp"], "enabled": True})
-                (prof / "modlist.txt").write_text("\n".join("+" + m for m in mods) + "\n", encoding="utf-8")
-                (prof / "plugins.txt").write_text("\n".join(plugs) + "\n", encoding="utf-8")
+                (prof / "modlist.txt").write_text("\n".join("+" + m for m in mods) + "\n", "utf-8")
+                (prof / "plugins.txt").write_text("\n".join(plugs) + "\n", "utf-8")
                 ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, catalogue=None)
                 ok, reason = mad.can_quarantine(ctx, "TargetMod", entries)
                 if has_reg and (ok or "MASTER_OF_ACTIVE_PLUGIN" not in reason):
@@ -1160,7 +1160,7 @@ class PropertyRegressionTests(unittest.TestCase):
                 modops.write_json(cat_path, cat_doc)
                 ml = prof / "modlist.txt"
                 orig_ml = "\n".join(ml_lines) + "\n"
-                ml.write_text(orig_ml, encoding="utf-8")
+                ml.write_text(orig_ml, "utf-8")
                 ctx = SimpleNamespace(
                     mo2=mo2,
                     profile_dir=prof,
@@ -1220,7 +1220,7 @@ class PropertyRegressionTests(unittest.TestCase):
                     return False, "R2-CE-1A: plan.allow_replace=False + allow_replace=None did not raise"
                 except modops.ModopsError:
                     pass
-                if not (mo2 / "mods" / old_name).is_dir() or ml.read_text(encoding="utf-8") != orig_ml:
+                if not (mo2 / "mods" / old_name).is_dir() or ml.read_text("utf-8") != orig_ml:
                     return False, "R2-CE-1A mutated state"
 
                 # 1b. Explicit allow_replace=False MUST refuse even when plan["allow_replace"]=True
@@ -1230,12 +1230,12 @@ class PropertyRegressionTests(unittest.TestCase):
                     return False, "allow_replace=False did not raise"
                 except modops.ModopsError:
                     pass
-                if not (mo2 / "mods" / old_name).is_dir() or ml.read_text(encoding="utf-8") != orig_ml:
+                if not (mo2 / "mods" / old_name).is_dir() or ml.read_text("utf-8") != orig_ml:
                     return False, "allow_replace=False mutated state"
 
                 # 2. R2-CE-1B: plan["allow_replace"]=True + allow_replace=None (or True) succeeds and prunes mixed-case refs
                 madd.accept(ctx, tok, allow_replace=(None if n_sole % 2 else True))
-                after_ml = ml.read_text(encoding="utf-8").splitlines()
+                after_ml = ml.read_text("utf-8").splitlines()
                 active_ml = {ln[1:].strip().casefold() for ln in after_ml if ln.startswith("+")}
                 if old_name.casefold() in active_ml:
                     return False, f"mixed-case {old_name} stayed active in modlist.txt: {after_ml}"
@@ -1253,8 +1253,8 @@ class PropertyRegressionTests(unittest.TestCase):
                 madd.settle(ctx, 1, "NewQuest.esp crashed")
                 if not (mo2 / "mods" / old_name).is_dir():
                     return False, "settle failed to restore replaced mod folder"
-                if ml.read_text(encoding="utf-8") != orig_ml:
-                    return False, f"settle did not restore modlist.txt: {ml.read_text(encoding='utf-8')!r}"
+                if ml.read_text("utf-8") != orig_ml:
+                    return False, f"settle did not restore modlist.txt: {ml.read_text('utf-8')!r}"
                 norm = lambda es: {e["name"]: {k: v for k, v in e.items() if k != "priority"} for e in es}
                 if norm(modops.load_json(cat_path)["entries"]) != norm(cat_doc["entries"]):
                     return False, "settle did not restore catalogue entries"
@@ -1438,18 +1438,18 @@ class PropertyRegressionTests(unittest.TestCase):
             for nm, plg, lb in [("Land1", "Land1.esp", b"\x01"), ("Land2", "Land2.esp", b"\x02")]:
                 (mo2 / "mods" / nm).mkdir(parents=True)
                 (mo2 / "mods" / nm / plg).write_bytes(_make_esl(edid, 0, 0x00000900, 0x01000901, land_fid=0x00000902, land_b=lb))
-            (prof / "modlist.txt").write_text("\n".join(f"+{m}" for m in ("Land2", "Land1", "Comp", "Xxxx", "Mhdt", "Plain")) + "\n", encoding="utf-8")
+            (prof / "modlist.txt").write_text("\n".join(f"+{m}" for m in ("Land2", "Land1", "Comp", "Xxxx", "Mhdt", "Plain")) + "\n", "utf-8")
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", catalogue=None, dry=True)
             base_names = [plg for _, plg, _ in esls]
-            (prof / "plugins.txt").write_text("\n".join(f"*{n}" for n in base_names) + "\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("\n".join(f"*{n}" for n in base_names) + "\n", "utf-8")
             ref_digest = mrules.digest(mrules.inputs(ctx, "xlodgen"))
             rng = random.Random(36062)
             for _ in range(10):
                 perm = rng.sample(base_names, len(base_names))
-                (prof / "plugins.txt").write_text("\n".join(f"*{n}" for n in perm) + "\n", encoding="utf-8")
+                (prof / "plugins.txt").write_text("\n".join(f"*{n}" for n in perm) + "\n", "utf-8")
                 self.assertEqual(ref_digest, mrules.digest(mrules.inputs(ctx, "xlodgen")), f"xlodgen digest drifted on {perm}")
-            (prof / "plugins.txt").write_text("*Land1.esp\n*Land2.esp\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*Land1.esp\n*Land2.esp\n", "utf-8")
             dl1 = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            (prof / "plugins.txt").write_text("*Land2.esp\n*Land1.esp\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*Land2.esp\n*Land1.esp\n", "utf-8")
             dl2 = mrules.digest(mrules.inputs(ctx, "xlodgen"))
             self.assertNotEqual(dl1, dl2)

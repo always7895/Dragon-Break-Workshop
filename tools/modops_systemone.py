@@ -1,8 +1,7 @@
-"""System One: local CPU decision models answer the questions code cannot settle (config/decisions.json)."""
 import atexit, contextlib, functools, json, os, re, subprocess, threading, time
 from pathlib import Path
 import modops_models as mm
-from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, try_or, write_json
+from modops_shared import is_dict, is_seq, read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, try_or, write_json
 from modops_shared import load_consts
 _S1C = load_consts(globals(), "systemone_c")
 DECISIONS, IDLE_S, CACHE_ROWS = mm.ROOT / "config" / "decisions.json", 600, 5000
@@ -58,14 +57,14 @@ def _model_is_vision(model_id):
     leaf = Path(str(model_id or "").strip().replace("\\", "/")).name
     return bool(leaf and mm._VISION_MODEL_RX.search(leaf) and not mm._TEXT_ONLY_MODEL_RX.search(leaf))
 def _vision_from_health(base, h, get):
-    if not isinstance(h, dict): return False
+    if not is_dict(h): return False
     if h.get("ocr") or h.get("vision"): return True
     if h.get("vision") is False: return False
     if h.get("model"): return _model_is_vision(h["model"])
     if h.get("status") not in _QT5: return False
     mres = try_or(lambda: get(base + "/v1/models"), {}, Exception)
-    rows = (mres.get("data") or mres.get("models") or ()) if isinstance(mres, dict) else ()
-    return any(_model_is_vision((r.get("id") or r.get("model") or r.get("name")) if isinstance(r, dict) else r) for r in rows)
+    rows = (mres.get("data") or mres.get("models") or ()) if is_dict(mres) else ()
+    return any(_model_is_vision((r.get("id") or r.get("model") or r.get("name")) if is_dict(r) else r) for r in rows)
 def _probe_vision(url, *, http_get=None, cache=None):
     base = url.rstrip("/")
     if cache is not None and base in cache: return cache[base]
@@ -107,12 +106,12 @@ def _votes(state, question, image, order):
 def ask(topic, state, *, image=None, choices=None, question=None):
     row = read_json(DECISIONS)["topics"][topic]
     if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" or image and not row["on"]: return None
-    names = {f"c{i}": str(n) for i, n in enumerate(choices)} if isinstance(choices, (list, tuple)) else {}
+    names = {f"c{i}": str(n) for i, n in enumerate(choices)} if is_seq(choices) else {}
     if not 2 <= len(crit := names or choices or row["choices"]) <= 12: return None
     room = max(24, (8000 if image else 840) // len(crit))  # a full question stays under Nemotron's 1600 UTF-8 bytes
     crit = {k: mm.scrub_text(v).encode("utf-8")[:room].decode("utf-8", "ignore") for k, v in crit.items()}
     question = {"type": "choice", "instructions": question or row["question"], "criteria": crit}
-    order = ("piccolo-vl",) if image else ("nemotron-decision", "piccolo-vl")
+    order = ("piccolo-vl",) if image else _QT100
     picture = sha256_bytes(Path(image).read_bytes()) if image else ""
     seen = json.dumps([question, state, picture], ensure_ascii=False, sort_keys=True)
     prev_topic = getattr(_CUR_TOPIC, "name", "default")
@@ -131,7 +130,7 @@ def ask(topic, state, *, image=None, choices=None, question=None):
             )
             def claude():
                 got = (res := mm.run("triage", prompt, listing=_listing(), timeout=90)).get("answer")
-                if isinstance(got, dict) and got.get("choice") in crit and mm._unit(got.get("confidence")):
+                if is_dict(got) and got.get("choice") in crit and mm._unit(got.get("confidence")):
                     return [got["choice"], got["confidence"], res["backend"]]
             got = _memo(sha256_bytes(("claude" + seen).encode("utf-8")), claude)
             if not got or got[1] < row["threshold"]: return None
@@ -215,7 +214,7 @@ def _start(argv, timeout):  # below normal: the game and the owner go first
     no = subprocess.DEVNULL
     subprocess.run(argv, timeout=timeout, env=mm._safe_environment(), stdin=no, stdout=no, stderr=no, creationflags=flags)  # no pipes: the server it leaves behind would hold them, and this call would wait for ever
 def _valid_answer(q, a, strict=True):
-    if not isinstance(a, dict) or a.get("type") != q.get("type"): return False
+    if not is_dict(a) or a.get("type") != q.get("type"): return False
     pr = a.get("probabilities")
     keys = set(q.get("criteria") or ())
     if q["type"] == "noul": return mm._unit(a.get("noul"))
@@ -226,14 +225,14 @@ def ensure_decision_server(target="nemotron-decision", *, settings=None, env=Non
     def up(started):
         try:
             get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
-            ok = (port_probe or mm._port_open)(mm._port(url)) and isinstance(h := get(url + "/health"), dict) and h.get("status") in _QT5
+            ok = (port_probe or mm._port_open)(mm._port(url)) and is_dict(h := get(url + "/health")) and h.get("status") in _QT5
         except Exception: ok = False
         return {"ok": True, "url": url, "model": mid, "started": started} if ok else None
     if (r := up(False)):
         _OFF.discard(target)
         _START_FAILED.discard(target)
         return r
-    if isinstance(argv := mm._launch_argv(target, mm._port(url), env, launcher_roots), dict): return argv
+    if is_dict(argv := mm._launch_argv(target, mm._port(url), env, launcher_roots)): return argv
     try: (starter or _start)(argv, timeout)
     except Exception: pass  # the launcher waits for /health itself
     if (r := up(True)):
@@ -248,7 +247,7 @@ def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_g
     for i, u, m, hinted_vis in nodes:
         base, p, ok = u.rstrip("/"), mm._port(u), up[u]
         h = try_or(lambda b=base: get(b + "/health"), {}, Exception) if ok else {}
-        h = h if isinstance(h, dict) else {}
+        h = h if is_dict(h) else {}
         cpu = h.get("device", "cpu") == "cpu"
         vis = bool(hinted_vis) or (hinted_vis is not False and _vision_from_health(base, h, get))
         out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": ok,
@@ -260,11 +259,11 @@ def _fuse(a, b):  # mean of two nodes' choice probabilities
 def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=False, settings=None, timeout=None, http_post=mm._http_json, port_probe=None,
           http_get=None, env=None, launcher_roots=None, starter=None):
     fail = lambda why: {"ok": False, "reason": why, "answers": {}}
-    if not isinstance(questions, dict) or not questions: return fail("NO_QUESTIONS")
+    if not is_dict(questions) or not questions: return fail("NO_QUESTIONS")
     try:
         media = [str(m) for m in media or ()]
         eff_to = (75.0 if media else 15.0) if timeout is None else timeout
-        st = {str(k)[:40]: v if v is None or type(v) in (bool, int, float) else mm.scrub_text(v)[:400] for k, v in (state.items() if isinstance(state, dict) else ())}
+        st = {str(k)[:40]: v if v is None or type(v) in (bool, int, float) else mm.scrub_text(v)[:400] for k, v in (state.items() if is_dict(state) else ())}
         all_n = _all_s1_nodes(settings, env, launcher_roots)
         disc_kw = dict(settings=settings, env=env, port_probe=port_probe, http_get=http_get, launcher_roots=launcher_roots)
         extra_nodes = (
@@ -298,10 +297,10 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
             if size() > lim: return fail("PAYLOAD_TOO_LARGE")
             data = http_post(node[1] + "/v1/systemone", payload={**payload, "media": media} if media else payload,
                 timeout=eff_to)
-            got = data.get("answers") if isinstance(data, dict) else None
+            got = data.get("answers") if is_dict(data) else None
             answers = {}
             for qid, q in questions.items():
-                if not _valid_answer(q, a := got.get(qid) if isinstance(got, dict) else None): return fail("INVALID_ANSWER")
+                if not _valid_answer(q, a := got.get(qid) if is_dict(got) else None): return fail("INVALID_ANSWER")
                 answers[qid] = a
             return {"ok": True, "model": data.get("model"), "answers": answers}
         why = "LOCAL_CPU_SERVICE_DOWN"
@@ -324,10 +323,10 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             return "ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down"
         def evaluate(self, state, questions, media=None, timeout=timeout):
             ask = lambda q, auto=auto_start: decide(state, q, media=media, auto_start=auto, prefer=preferred, timeout=timeout, **kw)["answers"]
-            if media and isinstance(questions, dict) and _QT4 <= set(questions):  # CPU: one screen pass first
+            if media and is_dict(questions) and _QT4 <= set(questions):  # CPU: one screen pass first
                 if "screen" not in (ans := ask({"screen": questions["screen"]})): return {}
                 sc = ans["screen"]
-                sig = state.get("controller_signal") if isinstance(state, dict) else None
+                sig = state.get("controller_signal") if is_dict(state) else None
                 if sc.get("choice") not in _QT3 and sc.get("confidence", 0.0) >= 0.80 and sig != "world_signal" and len(questions) == 4:
                     crit = list(questions["action"]["criteria"])
                     ak = "wait" if sc.get("choice") == "loading_screen" and "wait" in crit else "none" if "none" in crit else crit[0]
@@ -346,7 +345,7 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
     return Client()
 _ISA_PAT = tuple((k, re.compile(p)) for k, p in _S1C["isa_pat"])
 def _by_isa(names, cpu_isa=None):
-    left = [n for n in names if not re.search(r"\bVR\b", n)] or names
+    left = [n for n in names if not _QR101.search(n)] or names
     isa_hits = {tag: next((n for n in left if pat.search(n)), None) for tag, pat in _ISA_PAT}
     if sum(v is not None for v in isa_hits.values()) < 2: return None
     cur = cpu_isa or __import__("modops_hardware").cpu_isa()
@@ -355,8 +354,8 @@ def _by_isa(names, cpu_isa=None):
 _FOMOD_DROP = tuple((re.compile(b), re.compile(o)) for b, o in _S1C["fomod_drop"])
 _FOMOD_PREFS = tuple(re.compile(p) for p in _S1C["fomod_prefs"])
 def _res_val(name):
-    ks = [int(m[1] or m[2]) for m in re.finditer(r"(?i)(?<![\d.])(1|2|4|8|16)\s?k\b|^\s*(1|2|4|8|16)x\s*$", name)]
-    px = [int(m[1]) / 1024 for m in re.finditer(r"(?i)(?<![\d.])(512|1024|2048|4096|8192)(?![\d.])", name)]
+    ks = [int(m[1] or m[2]) for m in _QR102.finditer(name)]
+    px = [int(m[1]) / 1024 for m in _QR103.finditer(name)]
     return max(ks + px) if (ks or px) else None
 def _narrow_tier(opts, tier, opt=False):
     ns = [n for n in opts if not _SKIP_OPT.match(n)]
@@ -365,12 +364,12 @@ def _narrow_tier(opts, tier, opt=False):
     best = max((r for r in sz.values() if r <= tier), default=min(sz.values()))
     return [n for n in opts if (opt and _SKIP_OPT.match(n)) or sz.get(n) == best]
 def _active_hits(opts, active_mods):
-    mods = [w for m in active_mods if (w := tuple(re.findall(r"[a-z0-9]+", str(m).casefold())))]
+    mods = [w for m in active_mods if (w := tuple(_QR104.findall(str(m).casefold())))]
     if not mods: return []
     sub = lambda t, m: t == m or (len(t) > 1 and any(m[i:i + len(t)] == t for i in range(len(m) - len(t) + 1)))
     return [
         n for n in opts if not _SKIP_OPT.match(n)
-        and (t := tuple(w for w in re.findall(r"[a-z0-9]+", n.casefold()) if w not in _OPT_NOISE))
+        and (t := tuple(w for w in _QR104.findall(n.casefold()) if w not in _OPT_NOISE))
         and any(sub(t, m) for m in mods)
     ]
 def _filter_setup(names, tier, active_mods=(), *, optional_group=False):
@@ -378,7 +377,7 @@ def _filter_setup(names, tier, active_mods=(), *, optional_group=False):
     for bad, ok in _FOMOD_DROP: left = [n for n in left if not (bad.search(n) and not ok.search(n))] or left
     if len(left) == 1: return left
     if len(left := _narrow_tier(left, tier, optional_group)) == 1: return left
-    if any(_RT_ANY_RX.search(n) for n in left) and any(re.search(r"\bAE\b", n) for n in left):
+    if any(_RT_ANY_RX.search(n) for n in left) and any(_QR105.search(n) for n in left):
         left = [n for n in left if _RT_KEEP_RX.search(n)] or left
     for pat in _FOMOD_PREFS:
         if 0 < len(kept := [n for n in left if pat.search(n)]) < len(left):
@@ -393,7 +392,7 @@ def _by_setup(names, tier, active_mods=()):
     left = _filter_setup(names, tier, active_mods=active_mods)
     return left[0] if len(left) == 1 else None
 def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_mods=()):
-    names = [c["name"] for c in payload.get("candidates", ()) if isinstance(c, dict) and c.get("name")]
+    names = [c["name"] for c in payload.get("candidates", ()) if is_dict(c) and c.get("name")]
     if not names or payload.get("group_type") not in _QT0: return None
     opt_grp = bool(payload.get("optional_group"))
     act = active_mods or payload.get("active_mods") or ()

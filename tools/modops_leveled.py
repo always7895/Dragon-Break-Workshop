@@ -1,4 +1,3 @@
-"""Leveled-list merge: a Bashed Patch style "ModOps - Leveled List Merge.esp"."""
 from collections import Counter
 from pathlib import Path
 from modops_decision_engine import read_record

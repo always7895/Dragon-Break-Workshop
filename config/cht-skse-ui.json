@@ -80,6 +80,38 @@
   "skse/plugins/po3_simpleactivateskse.ini": "^sCustomLockedTag$",
   "skse/plugins/heliosphansettings.json": "^notification$",
   "skse/plugins/predictablepersuasion.ini": "(?-i:^s(?:Persuade|Intimidate|Bribe)(?:TopicFormat|TagPlaceholder|TagRegex)$|^s(?:Success|Failure|NoCheck)Text$)",
-  "skse/plugins/prismauisettingsmenu/*.json": "^(?:modName|tab|label|description|title|what|when|where|example)$"
+  "skse/plugins/prismauisettingsmenu/*.json": "^(?:modName|tab|label|description|title|what|when|where|example)$",
+  "skse/plugins/dmenu/customsettings/*.json": "^(?:name|desc|section|title|label|tooltip)$",
+  "skse/plugins/dynamicstringdistributor/*/*.json": "^string$",
+  "skse/plugins/detailedminimap/translations/en.txt": "^[^;#=]+$",
+  "skse/plugins/facelighting/languages/en.ini": "^[^;#=]+$",
+  "skse/plugins/ied/localization/english.json": "^\\d+$",
+  "skse/plugins/hdtskinnedmeshconfigs/localization/zh_tw.json": "."
+ },
+ "extra_surfaces": {
+  "interface/ingredientdescriptions.txt": {
+   "mode": "line",
+   "rx": "^(\\s*\\d+\\s*:\\s*)(.+?)([ \\t]*)$"
+  },
+  "interface/creatures/**/*.json": {
+   "mode": "json",
+   "key_rx": "^(?:name|description|weakness|location|title|category|text)$",
+   "exclude": [
+    "*_loot.json",
+    "*_resist.json"
+   ]
+  },
+  "skse/plugins/completionistdata/translations/*.txt": {
+   "mode": "line",
+   "rx": "^((?!\\s*[;#])[^|\\r\\n]+\\|[ \\t]*)(.+?)([ \\t]*)$"
+  },
+  "skse/plugins/fightwithme/translations/*_english.txt": {
+   "mode": "line",
+   "rx": "^((?!\\s*[;#])[^\\t\\r\\n]+\\t)(.+?)([ \\t]*)$"
+  },
+  "dragonborns bestiary.ini": {
+   "mode": "ini",
+   "key_rx": "^sTutorialMessage$"
+  }
  }
 }

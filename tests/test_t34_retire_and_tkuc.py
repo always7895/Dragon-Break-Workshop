@@ -1,4 +1,3 @@
-"""T34: stale receipt-owned mods are retired after the snapshot; tkuc is active exactly once."""
 import json
 import tempfile
 import unittest
@@ -19,7 +18,7 @@ class RetireStaleOwned(FakeMO2, unittest.TestCase):
             if rec:
                 put(self.mods / name / ".modops-install.json", b"{}")
         self.modlist = self.ctx.profile_dir / "modlist.txt"
-        self.modlist.write_text("-AVG 2.3.6.0\n+Kept Mod\n-PEPE 2.3.7.0\n-Hand Installed\n", encoding="utf-8")
+        self.modlist.write_text("-AVG 2.3.6.0\n+Kept Mod\n-PEPE 2.3.7.0\n-Hand Installed\n", "utf-8")
         self.entries = [{"name": "Kept Mod", "kind": "nexus"}]
 
     def test_stale_owned_selection_dry_run_retire_and_go_order(self):
@@ -27,12 +26,12 @@ class RetireStaleOwned(FakeMO2, unittest.TestCase):
         self.assertEqual(["AVG 2.3.6.0", "PEPE 2.3.7.0"], sorted(p.name for p in victims))
         self.ctx.dry = True
         self.assertEqual([], modops.retire_stale_owned_mods(self.ctx, victims))
-        self.assertTrue((self.mods / "AVG 2.3.6.0").exists() and "-AVG 2.3.6.0" in self.modlist.read_text(encoding="utf-8"))
+        self.assertTrue((self.mods / "AVG 2.3.6.0").exists() and "-AVG 2.3.6.0" in self.modlist.read_text("utf-8"))
         self.ctx.dry = False
         modops.retire_stale_owned_mods(self.ctx, victims)
         self.assertTrue(not (self.mods / "AVG 2.3.6.0").exists() and not (self.mods / "PEPE 2.3.7.0").exists()
                         and (self.mods / "Kept Mod").exists() and (self.mods / "Hand Installed/plugin.dll").exists())
-        self.assertEqual(["+Kept Mod", "-Hand Installed"], self.modlist.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["+Kept Mod", "-Hand Installed"], self.modlist.read_text("utf-8").splitlines())
         go = __import__("inspect").getsource(modops.go_snapshot)
         self.assertTrue(go.index("go.touched += [p.name for p in stale]") < go.index("= snapshot(ctx, mods=go.touched") < go.index("retire_stale_owned_mods(ctx, stale)"))
 
@@ -55,9 +54,9 @@ class TkucOnce(unittest.TestCase):
             mods, order = self.build(Path(root) / "mods", True)
             out = Path(root) / "out"
             plan = pandora.prepare_active_mods(out, mods, order, [], {})
-            rows = json.loads((out / pandora.ACTIVE_FILE).read_text(encoding="utf-8"))
+            rows = json.loads((out / pandora.ACTIVE_FILE).read_text("utf-8"))
             self.assertEqual((["tkuc"], 1), (plan["active"], [r["code"] for r in rows].count("tkuc")))
-            spec = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["pandora_patches"]
+            spec = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["pandora_patches"]
             self.assertIn("TKDodge", spec["verify"]["tkuc"]["key_strings"])
             vout = Path(root) / "vout"
             put(vout / "meshes/actors/character/behaviors/1hm_behavior.hkx", b"vanilla DodgeBack only")

@@ -1,4 +1,3 @@
-"""F3: after a completed go, a second go reinstalls nothing and deactivates no fill plugin."""
 import contextlib, io, json, unittest, zipfile
 from pathlib import Path
 from unittest import mock
@@ -9,9 +8,9 @@ FOMOD = ("<config><installSteps><installStep name='Language'><optionalFileGroups
 class SecondGoStaging(FakeMO2, unittest.TestCase):
     def fill_profile(self, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Patch\n+Base\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in plugins), encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(p + "\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Patch\n+Base\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in plugins), "utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(p + "\n" for p in plugins), "utf-8")
     def write_plug(self, mod, name, text, masters=()):
         folder = self.mo2 / "mods" / mod
         folder.mkdir(parents=True, exist_ok=True)
@@ -42,13 +41,13 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
             ([f['source'] for f in result['files']], {r['reason'] for r in result['skipped']['records'] if r.get('plugin') == 'Patch.esp'}))
         self.assertIn("fill master inactive or absent: Gone.esp", result["skipped"]["by_reason"])
         self.fill_profile(["Base.esp", *[Path(f["path"]).name for f in result["files"]]])
-        (self.ctx.profile_dir / "modlist.txt").write_text("+" + tr.FILL_MOD + "\n+Patch\n+Base\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+" + tr.FILL_MOD + "\n+Patch\n+Base\n", "utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual([], modops.repair_active_masters(self.ctx))
         self.setUp()
         root = self.base / "root"
         (root / "config").mkdir(parents=True)
-        (root / "config" / "cht-dictionary.json").write_text( json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}, ensure_ascii=False), encoding="utf-8")
+        (root / "config" / "cht-dictionary.json").write_text( json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}, ensure_ascii=False), "utf-8")
         with mock.patch.object(modops, "ROOT", root):
             self.write_plug("Base", "Base.esp", "Iron Sword")
             self.write_plug("Patch", "Patch.esp", "Steel Sword")
@@ -57,15 +56,15 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
             self.assertEqual(2, len(first["plugins"]))
             self.write_plug("Patch", "Patch.esp", "Steel Sword", ["Gone.esp"])
             fills = first["plugins"]
-            (self.ctx.profile_dir / "plugins.txt").write_text( "\n".join(["*Base.esp", "*" + fills[0], "*" + fills[1], "Patch.esp"]) + "\n", encoding="utf-8")
-            (self.ctx.profile_dir / "loadorder.txt").write_text( "\n".join(["Base.esp", fills[0], fills[1], "Patch.esp"]) + "\n", encoding="utf-8")
+            (self.ctx.profile_dir / "plugins.txt").write_text( "\n".join(["*Base.esp", "*" + fills[0], "*" + fills[1], "Patch.esp"]) + "\n", "utf-8")
+            (self.ctx.profile_dir / "loadorder.txt").write_text( "\n".join(["Base.esp", fills[0], fills[1], "Patch.esp"]) + "\n", "utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
                 second = modops.generate_cht_fill(self.ctx)
         self.assertFalse(second["cached"])
         self.assertEqual(1, len(second["plugins"]))
         stale = set(first["plugins"]) - set(second["plugins"])
         self.assertTrue((stale) and (not (any(((self.mo2 / 'mods' / tr.FILL_MOD / n).exists() for n in stale)))))
-        active = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
+        active = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")
         self.assertFalse(any(n in active for n in stale))
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual([], modops.repair_active_masters(self.ctx))
@@ -75,7 +74,7 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
         for r in (row, other):
             folder = self.mo2 / "mods" / r["name"]
             folder.mkdir(parents=True)
-            (folder / ".modops-install.json").write_text(json.dumps({"install_rule_inputs": {"stale": True}}), encoding="utf-8")
+            (folder / ".modops-install.json").write_text(json.dumps({"install_rule_inputs": {"stale": True}}), "utf-8")
         (self.mo2 / "downloads" / row["archive"]).write_bytes(b"PK")
         log = io.StringIO()
         with contextlib.redirect_stdout(log):

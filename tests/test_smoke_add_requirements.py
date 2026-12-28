@@ -1,4 +1,3 @@
-"""Offline checks for the current Nexus GraphQL schema in add screening."""
 import unittest
 from unittest import mock
 

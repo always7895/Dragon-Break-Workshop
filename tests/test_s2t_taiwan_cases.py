@@ -1,11 +1,10 @@
-"""Audit S2T conversion and Taiwan validation through temporary MO2 fixtures only."""
 import json, struct, unittest
 from pathlib import Path
 from fixture import ROOT as REPO
 from fixture import FakeMO2  # noqa: E402
 import modops_model_translate as model_translate, modops_s2twp as s2twp, modops_translate as translate  # noqa: E402
 
-S2T_CASES, TAIWAN_CASES = (tuple(map(tuple, rows)) for rows in json.loads((REPO / "tests" / "fixtures" / "s2t_taiwan_cases.json").read_text(encoding="utf-8")).values())
+S2T_CASES, TAIWAN_CASES = (tuple(map(tuple, rows)) for rows in json.loads((REPO / "tests" / "fixtures" / "s2t_taiwan_cases.json").read_text("utf-8")).values())
 HAND_ENGLISH_CASES = (
     ("en-001", "Close Menu", "關閉選單"), ("en-002", "Blur Menu", "模糊選單"), ("en-003", "Blur menu background", "模糊選單背景"), ("en-004", "Alchemy Mastery", "鍊金術精通"),
     ("en-005", "Advanced Smithing", "進階鍛造"), ("en-006", "Basic Smithing", "基礎鍛造"), ("en-007", "Enchanting Mastery", "附魔精通"), ("en-008", "Vampire Lord", "吸血鬼領主"),
@@ -42,8 +41,8 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
 
     def _profile(self, mods, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m in mods), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m in mods), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{p}\n" for p in plugins), "utf-8")
 
     def test_122_audit_sources_through_profile_scan_and_production_fill(self):
         all_cases = _production_cases()
@@ -106,5 +105,5 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
                 self.assertEqual((good, good), (translate.taiwan_unify(bad, surface=surface), translate.taiwan_unify(good, surface=surface)))
         for text in ("在國王後面", "國王後代", "先王後裔", "女皇後裔", "吃麵對身體好", "湯麵前", "舌頭發乾", "回頭發現"):
             for surface in ("plugin", "translation_txt"): self.assertEqual(text, translate.taiwan_unify(text, surface=surface))
-        pairs = json.loads(translate.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))["common_pairs"]
+        pairs = json.loads(translate.TAIWAN_UNIFY_PATH.read_text("utf-8"))["common_pairs"]
         self.assertFalse({"皇後", "王後", "麵對", "麵前", "頭發"} & set(pairs))

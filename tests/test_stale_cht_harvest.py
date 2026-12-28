@@ -1,4 +1,3 @@
-"""A3: positional harvest of old CHT text and the stale-plugin English counter."""
 import json, unittest
 from pathlib import Path
 from fixture import FakeMO2, modops  # noqa: F401
@@ -13,8 +12,8 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
             path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
     def profile(self, mods_high_first, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), "utf-8")
     @staticmethod
     def weap(form_id, **texts):
         return _t.record("WEAP", form_id, [_t.sub("EDID", _t.z("Id" + format(form_id, "X")))] + [_t.sub(k, _t.z(v)) for k, v in texts.items()] + [_t.sub("DNAM", b"\x01\x02\x03\x04")])
@@ -29,7 +28,7 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         self.profile(["Base", "Base (CHT)"], [PLUGIN])
     def dictionary(self, entries=None):
         p = self.base / "hand.json"
-        p.write_text(json.dumps({"entries": entries or {}}), encoding="utf-8")
+        p.write_text(json.dumps({"entries": entries or {}}), "utf-8")
         return p
     def test_positional_harvest_mismatches_fill_and_counters(self):
         self.assertEqual(("高階封印", "CHS"), (tr._s2twp_output("高级封印"), tr.classify_source("高级封印")))
@@ -61,10 +60,10 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         self.stale_profile()
         receipt = self.ctx.profile_dir / tr.STALE_RECEIPT
         for text in ("{not json", '{"mods": []}', '{"mods": {"m": 5}}'):
-            receipt.write_text(text, encoding="utf-8")
+            receipt.write_text(text, "utf-8")
             self.assertEqual([], tr.stale_plugins(self.ctx.profile_dir))
         self.assertTrue(tr.STALE_ERRORS)
-        receipt.write_text(json.dumps({"schema": "modops.cht-stale.v1", "mods": {"Base (CHT)": {"action": "below Base", "plugins": [{"plugin": PLUGIN, "fit": "UNKNOWN", "reasons": []}]}}}), encoding="utf-8")
+        receipt.write_text(json.dumps({"schema": "modops.cht-stale.v1", "mods": {"Base (CHT)": {"action": "below Base", "plugins": [{"plugin": PLUGIN, "fit": "UNKNOWN", "reasons": []}]}}}), "utf-8")
         self.assertEqual(([PLUGIN], []), (tr.stale_plugins(self.ctx.profile_dir), tr.stale_plugins(self.base / "no-profile")))
         hand = self.dictionary()
         before = {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}

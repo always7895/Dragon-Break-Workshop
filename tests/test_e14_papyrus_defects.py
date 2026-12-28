@@ -1,4 +1,3 @@
-"""E14: Completionist is allowlisted per script, the SKI alias per quest; Pilgrim and SOS stay unlisted."""
 import unittest
 
 import fixture  # noqa: F401  a quiet PC

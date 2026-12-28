@@ -1,8 +1,7 @@
-"""LOOT masterlist reader: Bash Tags, patch messages, conditions and TES4 {{BASH:...}} tags."""
 import contextlib, os, re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
-from modops_shared import read_json, sha256_bytes
+from modops_shared import is_dict, is_text, read_json, sha256_bytes
 from modops_shared import load_consts
 load_consts(globals(), "bashtags_c")
 class Unknown:
@@ -38,7 +37,7 @@ def _plain(text):
     if t in _QT12: return None
     if t in _QT11: return True
     if t in _QT10: return False
-    return int(t) if re.fullmatch(r"-?\d+", t) else t
+    return int(t) if _QR100.fullmatch(t) else t
 def _quoted(text, pos):
     quote = text[pos]
     out = []
@@ -104,7 +103,7 @@ def _find_key(text):
         rest = text[pos:].lstrip()
         return (key, rest[1:].strip()) if rest.startswith(":") and (len(rest) == 1 or rest[1] == " ") else None
     if text[0] in "[{*&": return None
-    m = re.match(r"([^:]+?)\s*:(?:\s+(.*))?$", text)
+    m = _QR101.match(text)
     return (m.group(1).strip(), (m.group(2) or "").strip()) if m and not text.startswith("- ") else None
 def parse_yaml(text):
     lines = []
@@ -129,7 +128,7 @@ def parse_yaml(text):
 def _is_open_flow(body):
     t = body
     while t.startswith("- "): t = t[2:].lstrip()
-    val = re.sub(r"^&\S+\s*", "", found[1] if (found := _find_key(t)) is not None else t)
+    val = _QR102.sub("", found[1] if (found := _find_key(t)) is not None else t)
     return val[:1] in _QT8 and not _flow_complete(val)
 def _block(lines, pos, indent, anchors):
     if pos >= len(lines): return None, pos
@@ -139,7 +138,7 @@ def _block(lines, pos, indent, anchors):
     return _inline(body, anchors), pos + 1
 def _inline(rest, anchors):
     anchor = None
-    if (m := re.match(r"&(\S+)\s*(.*)$", rest)): anchor, rest = m.group(1), m.group(2)
+    if (m := _QR103.match(rest)): anchor, rest = m.group(1), m.group(2)
     if rest.startswith("*"): val = anchors[rest[1:].strip()]
     elif rest[:1] in _QT8: val = _Flow(rest, anchors).value()
     elif rest[:1] in _QT7:
@@ -154,7 +153,7 @@ def _sequence(lines, pos, indent, anchors):
     while pos < len(lines) and lines[pos][0] == indent and (lines[pos][1].startswith("- ") or lines[pos][1] == "-"):
         body = lines[pos][1]
         rest = lines[pos][1][1:].lstrip(" ")
-        if not rest or re.match(r"&(\S+)$", rest):
+        if not rest or _QR104.match(rest):
             anchor = rest[1:] if rest else None
             nxt = pos + 1
             val, pos = _block(lines, nxt, lines[nxt][0], anchors) if nxt < len(lines) and lines[nxt][0] > indent else (None, nxt)
@@ -171,28 +170,28 @@ def _mapping(lines, pos, indent, anchors):
     while pos < len(lines) and lines[pos][0] == indent and (found := _find_key(lines[pos][1])) is not None:
         key, rest = found
         pos, anchor = pos + 1, None
-        if (m := re.match(r"&(\S+)\s*(.*)$", rest)): anchor, rest = m.group(1), m.group(2)
+        if (m := _QR103.match(rest)): anchor, rest = m.group(1), m.group(2)
         if rest: val = _inline(rest, anchors)
         elif pos < len(lines) and (lines[pos][0] > indent or (lines[pos][0] == indent and (lines[pos][1].startswith("- ") or lines[pos][1] == "-"))): val, pos = _block(lines, pos, lines[pos][0], anchors)
         else: val = None
         if anchor is not None: anchors[anchor] = val
         merges.append(val) if key == "<<" else out.__setitem__(key, val)
-    merged = {k: v for src in merges for item in (src if isinstance(src, list) else [src]) if isinstance(item, dict) for k, v in item.items()}
+    merged = {k: v for src in merges for item in (src if isinstance(src, list) else [src]) if is_dict(item) for k, v in item.items()}
     return {**merged, **out}, pos
 def is_regex_name(name): return any(c in REGEX_CHARS for c in str(name))
 def _list(value): return [] if value is None else (value if isinstance(value, list) else [value])
 def _text(content):
-    if isinstance(content, str): return content
+    if is_text(content): return content
     if isinstance(content, list):
         for r in content:
-            if isinstance(r, dict) and str(r.get("lang", "")).lower().startswith("en"): return str(r.get("text", ""))
+            if is_dict(r) and str(r.get("lang", "")).lower().startswith("en"): return str(r.get("text", ""))
         for r in content:
-            if isinstance(r, dict) and "text" in r: return str(r["text"])
-            if isinstance(r, str): return r
+            if is_dict(r) and "text" in r: return str(r["text"])
+            if is_text(r): return r
     return ""
 def format_message(content, subs):
     text, parts = _text(content), [str(s) for s in _list(subs)]
-    return re.sub(r"\{(\d+)\}", lambda m: parts[int(m.group(1))] if int(m.group(1)) < len(parts) else m.group(0), text)
+    return _QR105.sub(lambda m: parts[int(m.group(1))] if int(m.group(1)) < len(parts) else m.group(0), text)
 def message_urls(text):
     seen = set()
     rows = []
@@ -222,8 +221,8 @@ class PluginEntry:
         self.inc, self.req, self.after = [self._file(x) for x in _list(raw.get("inc"))], [self._file(x) for x in _list(raw.get("req"))], [self._file(x) for x in _list(raw.get("after"))]
     @staticmethod
     def _tag(item):
-        if isinstance(item, str): return Tag(item[1:], True) if item.startswith("-") else Tag(item)
-        if isinstance(item, dict) and "name" in item: return Tag((n := str(item["name"])).removeprefix("-"), n.startswith("-"), item.get("condition"))
+        if is_text(item): return Tag(item[1:], True) if item.startswith("-") else Tag(item)
+        if is_dict(item) and "name" in item: return Tag((n := str(item["name"])).removeprefix("-"), n.startswith("-"), item.get("condition"))
         return None
     @staticmethod
     def _file(item): return {"name": str(item.get("name", "")), "display": item.get("display"), "condition": item.get("condition")} if isinstance(item, dict) else {"name": str(item), "display": None, "condition": None}
@@ -236,7 +235,7 @@ class PluginEntry:
     def __repr__(self): return f"PluginEntry({self.name!r})"
 class Masterlist:
     def __init__(self, data, sha256=None):
-        if not isinstance(data, dict): raise MasterlistError("masterlist root is not a mapping")
+        if not is_dict(data): raise MasterlistError("masterlist root is not a mapping")
         self.sha256, self.bash_tags, self.plugins, self._exact, self.regexes = sha256, [str(t) for t in _list(data.get("bash_tags"))], [PluginEntry(p) for p in _list(data.get("plugins")) if isinstance(p, dict)], {}, []
         for pos, entry in enumerate(self.plugins):
             entry.position = pos
@@ -259,7 +258,7 @@ def _kleene_and(a, b): return False if (a is False or b is False) else (UNKNOWN 
 def _kleene_or(a, b): return True if (a is True or b is True) else (UNKNOWN if (a is UNKNOWN or b is UNKNOWN) else False)
 def _kleene_not(a): return UNKNOWN if a is UNKNOWN else (not a)
 def compare_versions(left, right):
-    parts = lambda v: [int(p) if p.isdigit() else p.casefold() for p in re.findall(r"\d+|[A-Za-z]+", str(v))]
+    parts = lambda v: [int(p) if p.isdigit() else p.casefold() for p in _QR106.findall(str(v))]
     a = parts(left)
     b = parts(right)
     for i in range(max(len(a), len(b))):
@@ -295,7 +294,7 @@ class ConditionContext:
         return UNKNOWN if names is None or rx is None else sum(1 for n in names if rx.fullmatch(n))
 class _Parser:
     def __init__(self, tokens, ctx): self.t, self.i, self.ctx = tokens, 0, ctx
-    def peek(self): return self.t[self.i] if self.i < len(self.t) else (None, None)
+    def peek(self): return self.t[self.i] if self.i < len(self.t) else _QT107
     def take(self, kind=None, word=None):
         tok = self.peek()
         if kind and tok[0] != kind or word and tok[1] != word: raise ValueError(f"expected {kind or word}, got {tok}")

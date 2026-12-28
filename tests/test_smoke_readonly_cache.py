@@ -1,4 +1,3 @@
-"""Offline archive cache (immutable payloads, updateable verified index) and regressions."""
 import contextlib, os, shutil, unittest, zipfile
 from unittest import mock
 from xml.etree import ElementTree as ET

@@ -1,4 +1,3 @@
-"""SSE BSA v105 archive reference checks, and Oldrim v104 fallback."""
 import struct
 import tempfile
 import unittest

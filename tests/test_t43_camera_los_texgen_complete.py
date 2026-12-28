@@ -1,4 +1,3 @@
-"""T43: camera yaw restored with a native line-of-sight guard; TexGen/DynDOLOD completion prompts."""
 import hashlib, json, math, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -7,7 +6,7 @@ from fixture import ROOT  # noqa: E402
 import test_action_qa as _aq, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_uia as uia, modops_worldqa as wq  # noqa: E402
 
-ROWS = json.loads((Path(__file__).resolve().parent / "fixtures/t43-texgen-complete-ui-tree.json").read_text(encoding="utf-8"))
+ROWS = json.loads((Path(__file__).resolve().parent / "fixtures/t43-texgen-complete-ui-tree.json").read_text("utf-8"))
 PROBE = "tool dialog: " + uia.task_dialog_text(ROWS)
 CPP = ROOT / "tools/qa_coc/ModOpsQACoc.cpp"
 
@@ -37,8 +36,8 @@ class CameraYawAndGuardTests(unittest.TestCase):
     def test_spot_yaw_native_raycast_and_los_outcomes(self):
         self.assertAlmostEqual(math.pi / 2, wq.QA_SPOT["yaw"], places=5)
         self.assertEqual(set(wq.CAMERA_JUDGED_GROUPS), set(wq.CAMERA_RECHECK_GROUPS))
-        src = CPP.read_text(encoding="utf-8")
-        pins = json.dumps(json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8")))
+        src = CPP.read_text("utf-8")
+        pins = json.dumps(json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8")))
         self.assertTrue("kSpotYaw = 1.5707964f;" in src and "4.712389f" not in src and hashlib.sha256(CPP.read_bytes()).hexdigest() in pins
                         and hashlib.sha256((ROOT / "tools/qa_coc/dist/ModOpsQACoc.dll").read_bytes()).hexdigest() in pins
                         and all(n in src for n in ('command == "camera_los"', 'command == "yaw_step"', "RE::bhkPickData", "->PickObject(pick)", "RE::bhkWorld::GetWorldScale()",
@@ -90,7 +89,7 @@ class CompletionDialogTests(unittest.TestCase):
                          (gr.completion_button(self.tool(), PROBE), gr.completion_button(self.tool(), PROBE.replace("[buttons: Exit TexGen, ", "[buttons: ")),
                           gr.completion_button(self.tool(), run29), gr.completion_button(self.tool(), run29.split(" [buttons: ")[0]),
                           gr.completion_button(self.tool("dyndolod"), run29.replace("TexGen", "DynDOLOD", 3).replace("Zip and Exit, ", ""))))
-        ps1 = (ROOT / "tools/uia/Drive-Window.ps1").read_text(encoding="utf-8-sig")
+        ps1 = (ROOT / "tools/uia/Drive-Window.ps1").read_text("utf-8-sig")
         self.assertTrue('" [buttons: "' in ps1[ps1.index("function Get-ErrorPaneText"):ps1.index("function Use-Pattern")] and "if ($label -ne [string]$spec.error_pane)" in ps1)
         found = "tool dialog: TexGen: Found stitched object LOD textures from earlier TexGen generation installed in game folder. [buttons: Ignore, Exit TexGen]"
         self.assertTrue(all(gr.completion_button(t, p) == "" for t, p in ((self.tool(), found), (self.tool(), ""), ({"label": "x"}, PROBE))))

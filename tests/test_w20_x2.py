@@ -1,4 +1,3 @@
-"""W20 X2: config/tool-rules.json starts a tool exactly when an input it reads changed."""
 import contextlib, io, json, os, random, struct, subprocess, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -217,7 +216,7 @@ class Settings(FakeMO2, unittest.TestCase):
             got = {(r["section"], r["key"]): r["new"] for f in tune(preset)["files"] for r in f["settings"]}
             self.assertEqual((on, want), (tune(preset)["frame_generation"], got[("FrameGeneration", "Enabled")]))
             self.assertFalse({k for _, k in got} & {"iShadowMapResolutionPrimary", "iMaxAnisotropy", "bUseCombinedObjects", "fInteriorShadowDistance", "EnabledCreator"})
-        ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text(encoding="utf-8"))["presets"] if p["name"] == "ultra")
+        ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text("utf-8"))["presets"] if p["name"] == "ultra")
         c1 = put(self.ctx.profile_dir / "modops-c1.json", json.dumps({"status": "PASS", "winner": {"preset": ultra}}))
         os.utime(c1, (c1.stat().st_mtime + 60,) * 2)
         self.assertEqual("", st.c1_stale(self.ctx))

@@ -41,7 +41,6 @@ class Base(unittest.TestCase):
     assess = lambda self, names=None: chk.assess_output(self.out, "", context={"mods_dir": self.mods, "mods_lowest_first": self.order, "game_data": self.game, "plugin_names": list(names if names is not None else self.names), "output_mod": "EasyNPC Output"})
 class FaceModelTests(Base):
     def test_a_merged_copy_of_a_part_is_that_part_and_an_odd_npc_leaves_the_plugin(self):
-        """2026-12-24: EasyNPC copies a head part to a new form with the same editor ID; 464 NPCs counted as broken for that, and 13 really odd ones cost the other 2,670 their faces."""
         part = lambda name: [(b"EDID", name + b"\0"), (b"MODL", b"hair.nif\0"), (b"PNAM", u32(3))]
         ours = lambda *forms: tuple(0x01000000 | f for f in forms)
         self.skyrim = {NPC: npc(), NPC + 1: npc(edid="Odd")}; self.write_game()
@@ -112,8 +111,8 @@ class FaceForwardTests(Base):
         write_plugin(self.mods / "Fill" / "Fill.esp", ["Skyrim.esm", "Gone.esp", "Patch.esp"], {b"NPC_": {NPC: self.subs([0x01000800], [(b"SPLO", u32(0x03000800)), (b"FULL", "吸血鬼".encode("utf-8") + b"\x00")])}})
         self.order, self.names, self.state = ["Patch", "Fill"], ["Skyrim.esm", "Patch.esp", "Fill.esp"], self.base / "state.json"
     def load_order(self):
-        (self.base / "modlist.txt").write_text("".join(f"+{m}\n" for m in reversed(self.order)), encoding="utf-8")
-        (self.base / "plugins.txt").write_text("".join(f"*{n}\n" for n in self.names), encoding="utf-8")
+        (self.base / "modlist.txt").write_text("".join(f"+{m}\n" for m in reversed(self.order)), "utf-8")
+        (self.base / "plugins.txt").write_text("".join(f"*{n}\n" for n in self.names), "utf-8")
         return {"mods_dir": self.mods, "mods_lowest_first": self.order, "game_data": self.game, "plugin_names": self.names}
     def test_detect_copy_rerun_and_canonical_order(self):
         self.assertEqual([(("skyrim.esm", "00000800"), "fill.esp", "skyrim.esm")], [(k, w, s) for k, w, s, _ in ff.detect(ff._load_order(self.load_order()))])
@@ -125,7 +124,7 @@ class FaceForwardTests(Base):
         theirs = ff._raw_npcs(self.mods / "Fill" / "Fill.esp", {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
         keep = lambda subs: [(t, p) for t, p in subs if t not in ff.FACE_TAGS]
         self.assertTrue(keep(theirs) == keep(mine) and (b"FULL", "吸血鬼".encode("utf-8") + b"\x00") in mine and [p for t, p in chk.npc_records(plugin)[("skyrim.esm", "00000800")]["face"] if t == b"PNAM"] == [b"skyrim.esm:%06x" % HEAD_HAIR]
-                        and hashlib.sha256(data).hexdigest() == json.loads((folder / ff.RECEIPT).read_text(encoding="utf-8"))["files"][ff.PLUGIN])
+                        and hashlib.sha256(data).hexdigest() == json.loads((folder / ff.RECEIPT).read_text("utf-8"))["files"][ff.PLUGIN])
         self.assertEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
         (self.mods / "Patch" / "Patch.esp").write_bytes((self.mods / "Patch" / "Patch.esp").read_bytes() + b"\x00")
         self.assertNotEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
@@ -154,7 +153,7 @@ class FaceForwardTests(Base):
         r_loc = ff.run(self.load_order(), self.base, self.state)
         self.assertEqual(("UNFIXABLE", [("skyrim.esm:00000800", "LOCALIZED_WINNER")], False), (r_loc["status"], [tuple(r) for r in r_loc["unfixed"]], (self.mods / ff.MOD).exists()))
         (self.mods / ff.MOD).mkdir(parents=True)
-        (self.mods / ff.MOD / "owner.txt").write_text("mine", encoding="utf-8")
+        (self.mods / ff.MOD / "owner.txt").write_text("mine", "utf-8")
         self.assertEqual(("FOREIGN_FOLDER", True), (ff.run(self.load_order(), self.base, self.state)["status"], (self.mods / ff.MOD / "owner.txt").is_file()))
 class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -168,20 +167,20 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
         self.rows("modlist.txt", ["+" + tr.FILL_MOD, "+Provider"])
         self.rows("plugins.txt", ["*ZZ-Base.esp", "*AA-Fill.esp"])
         self.rows("loadorder.txt", ["ZZ-Base.esp", "AA-Fill.esp"])
-    rows = lambda self, name, lines: (self.ctx.profile_dir / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rows = lambda self, name, lines: (self.ctx.profile_dir / name).write_text("\n".join(lines) + "\n", "utf-8")
     def test_profile_ordering_disabled_and_failed_run(self):
         modops.write_profile(self.ctx, self.entries)
-        mods = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
-        active = [r[1:] for r in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines() if r.startswith("*")]
+        mods = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
+        active = [r[1:] for r in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines() if r.startswith("*")]
         self.assertTrue("+" + ff.MOD in mods and active == ["ZZ-Base.esp", "AA-Fill.esp", "AA-Forward.esp"])
         self.rows("modlist.txt", ["-" + ff.MOD, "+" + tr.FILL_MOD, "+Provider"])
         modops.write_profile(self.ctx, self.entries)
-        self.assertTrue("-" + ff.MOD in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines() and "*AA-Forward.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines())
+        self.assertTrue("-" + ff.MOD in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines() and "*AA-Forward.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines())
         self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*AA-Fill.esp"]); orig = ff.run
         ff.run = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("simulated"))
         try: self.assertIsNone(modops.go_face_forward(self.ctx, self.entries))
         finally: ff.run = orig
-        self.assertEqual(["*ZZ-Base.esp", ff.PLUGIN, "*AA-Fill.esp"], (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["*ZZ-Base.esp", ff.PLUGIN, "*AA-Fill.esp"], (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines())
     def test_current_status_repairs_only_out_of_order_profile(self):
         folder = self.mo2 / "mods" / ff.MOD
         current = {"status": "CURRENT", "changed": False, "npcs": ["skyrim.esm:00000800"]}
@@ -198,10 +197,10 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
             res = modops.go_face_forward(self.ctx, self.entries)
             self.assertEqual("CURRENT", res["status"]); self.assertEqual(1, wp.call_count)
             self.assertTrue(wp.call_args.kwargs.get("keep_plugin_order"))
-            mods = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+            mods = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
             self.assertLess(mods.index("+" + ff.MOD), mods.index("+" + tr.FILL_MOD))
             for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
-                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+                rows = (self.ctx.profile_dir / fn).read_text("utf-8").splitlines()
                 self.assertLess(rows.index(star + "AA-Fill.esp"), rows.index(star + ff.PLUGIN))
             wp.reset_mock(); modops.go_face_forward(self.ctx, self.entries)
             self.assertEqual(0, wp.call_count)
@@ -223,7 +222,7 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
             self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "ZZ-Extra.esp"])
             modops.go_face_forward(self.ctx, entries_extra); self.assertEqual(1, wp.call_count)
             for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
-                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+                rows = (self.ctx.profile_dir / fn).read_text("utf-8").splitlines()
                 self.assertEqual([star + "ZZ-Base.esp", star + "ZZ-Extra.esp", star + ff.PLUGIN], rows[-3:])
             wp.reset_mock(); modops.go_face_forward(self.ctx, entries_extra)
             self.assertEqual(0, wp.call_count); (folder / ff.PLUGIN).write_bytes(tes4(["AA-Fill.esp"]))
@@ -231,7 +230,7 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
             self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*AA-Fill.esp"])
             self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "AA-Fill.esp"])
             modops.go_face_forward(self.ctx, self.entries); self.assertEqual(1, wp.call_count)
-            self.assertEqual(["*ZZ-Base.esp", "*AA-Fill.esp", "*" + ff.PLUGIN], (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()[-3:])
+            self.assertEqual(["*ZZ-Base.esp", "*AA-Fill.esp", "*" + ff.PLUGIN], (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines()[-3:])
 class FillViewTests(_fill.ChtFillGoSmoke):
     def test_fill_then_face_forward_then_fill_keeps_the_fill(self):
         first = modops.generate_cht_fill(self.ctx); folder = self.mo2 / "mods" / ff.MOD; folder.mkdir()
@@ -239,17 +238,17 @@ class FillViewTests(_fill.ChtFillGoSmoke):
         modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": [ff.PLUGIN]})
         profile = self.ctx.profile_dir
         for fn, line, prepend in (("modlist.txt", "+" + ff.MOD, True), ("plugins.txt", "*" + ff.PLUGIN, False), ("loadorder.txt", ff.PLUGIN, False)):
-            txt = (profile / fn).read_text(encoding="utf-8-sig")
-            (profile / fn).write_text((line + "\n" + txt) if prepend else (txt.rstrip("\n") + "\n" + line + "\n"), encoding="utf-8")
+            txt = (profile / fn).read_text("utf-8-sig")
+            (profile / fn).write_text((line + "\n" + txt) if prepend else (txt.rstrip("\n") + "\n" + line + "\n"), "utf-8")
         self.set_dictionary({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍", "Extra": "額外"})
         (self.mo2 / "mods" / "A" / "A.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [tsub("FULL", z("Iron Sword"))]) + record("WEAP", 0x801, [tsub("FULL", z("Extra"))]))]))
         second = modops.generate_cht_fill(self.ctx); third = modops.generate_cht_fill(self.ctx)
-        mods = (profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        mods = (profile / "modlist.txt").read_text("utf-8").splitlines()
         for fn in ("plugins.txt", "loadorder.txt"):
-            rows = [r.lstrip("*") for r in (profile / fn).read_text(encoding="utf-8").splitlines()]
+            rows = [r.lstrip("*") for r in (profile / fn).read_text("utf-8").splitlines()]
             self.assertTrue(all(rows.index(pl) < rows.index(ff.PLUGIN) for pl in second["plugins"]), fn)
         self.assertTrue(not second.get("cached") and third["cached"] and mods.index("+" + ff.MOD) < mods.index("+" + tr.FILL_MOD)
-                        and "*" + ff.PLUGIN in (profile / "plugins.txt").read_text(encoding="utf-8")
+                        and "*" + ff.PLUGIN in (profile / "plugins.txt").read_text("utf-8")
                         and ff.PLUGIN not in self.receipt()["inputs"]["active_plugins"] and modops.repair_active_masters(self.ctx) == [])
     def test_fill_tail_order_with_header_face_forward_and_synthesis(self):
         first = modops.generate_cht_fill(self.ctx)
@@ -261,13 +260,13 @@ class FillViewTests(_fill.ChtFillGoSmoke):
         def scramble(fill_plugins):
             self.profile(f"\n# Generated by Dragon Break Workshop\n+{tr.FILL_MOD}\n+{ff.MOD}\n+{ff.MOD}\n-{sep}\n+B\n+A\n",
                          "\n".join(["*A.esp", "*B.esp", "*" + ff.PLUGIN, *("*" + p for p in fill_plugins)]) + "\n")
-            (profile / "loadorder.txt").write_text("\n".join(["A.esp", "B.esp", ff.PLUGIN, *fill_plugins]) + "\n", encoding="utf-8")
+            (profile / "loadorder.txt").write_text("\n".join(["A.esp", "B.esp", ff.PLUGIN, *fill_plugins]) + "\n", "utf-8")
         def assert_order(fill_plugins):
-            mods = (profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+            mods = (profile / "modlist.txt").read_text("utf-8").splitlines()
             self.assertEqual(["", "# Generated by Dragon Break Workshop", "+" + ff.MOD, "+" + tr.FILL_MOD], mods[:4])
             self.assertEqual(1, mods.count("+" + ff.MOD))
             for fn in ("plugins.txt", "loadorder.txt"):
-                rows = [r.lstrip("*") for r in (profile / fn).read_text(encoding="utf-8").splitlines() if r.strip()]
+                rows = [r.lstrip("*") for r in (profile / fn).read_text("utf-8").splitlines() if r.strip()]
                 ff_pos = rows.index(ff.PLUGIN)
                 self.assertTrue(all(rows.index(pl) < ff_pos for pl in fill_plugins), fn)
             self.assertEqual([], modops.repair_active_masters(self.ctx))
@@ -287,8 +286,8 @@ class ContextAndTextureTests(unittest.TestCase):
             base = Path(raw)
             class Ctx: profile_dir, mo2, game = base / "profile", base / "MO2", base / "Game"
             self.assertIsNone(ag._face_context(Ctx, "EasyNPC Output")); Ctx.profile_dir.mkdir()
-            (Ctx.profile_dir / "modlist.txt").write_text("+High\n+Low\n-Off\n", encoding="utf-8")
-            (Ctx.profile_dir / "plugins.txt").write_text("*Skyrim.esm\nOff.esp\n*Mod.esp\n", encoding="utf-8")
+            (Ctx.profile_dir / "modlist.txt").write_text("+High\n+Low\n-Off\n", "utf-8")
+            (Ctx.profile_dir / "plugins.txt").write_text("*Skyrim.esm\nOff.esp\n*Mod.esp\n", "utf-8")
             ctx = ag._face_context(Ctx, "EasyNPC Output")
             self.assertEqual((["Low", "High"], ["Skyrim.esm", "Mod.esp"], Ctx.game / "Data", "EasyNPC Output"), (ctx["mods_lowest_first"], ctx["plugin_names"], ctx["game_data"], ctx["output_mod"]))
         with tempfile.TemporaryDirectory(prefix="t4t_") as raw:
@@ -312,9 +311,9 @@ class Env(FakeMO2):
             p.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
     def profile(self, mods_high_first, plugins, active=True):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"{'*' if active else ''}{p}\n" for p in plugins), encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(f"{p}\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"{'*' if active else ''}{p}\n" for p in plugins), "utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(f"{p}\n" for p in plugins), "utf-8")
     visible = lambda self: conflicts.plugin_paths(self.mo2, self.game, conflicts.ordered_mods(self.ctx.profile_dir))
 class EffectiveOrder(Env, unittest.TestCase):
     def test_effective_order_fallback_and_sort_plugins(self):
@@ -337,7 +336,7 @@ class WinnerResolution(Env, unittest.TestCase):
         sc = tr.scan_profile(self.ctx)
         self.assertEqual((["unofficial skyrim special edition patch.esp", "Adamant.esp"], ["Destruction"], "Adamant.esp"), ([p["name"] for p in sc.parsed if p["name"] != "Skyrim.esm"], [g["text"] for g in sc.gaps], sc.parsed[sc.gaps[0]["parsed"]]["name"]))
         hand = self.base / "hand.json"
-        hand.write_text(json.dumps({"entries": {"Destruction": "毀滅系法術"}}), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": {"Destruction": "毀滅系法術"}}), "utf-8")
         res = tr.cht_pipeline(self.ctx, self.base / "o2", hand)
         self.assertEqual((1, 1, 0), (res["coverage"]["before"]["EN"], res["fill"]["records"], res["coverage"]["after"]["EN"]))
         self.mod("Adamant", {"Adamant.esp": plugin([avif(0x45A, "Zzzz Unlisted Skill")], ["Skyrim.esm"])})
@@ -359,7 +358,7 @@ class LoadOrderValidator(Env, unittest.TestCase):
         self.assertEqual([], conflicts.load_order_problems(self.ctx.profile_dir, self.visible()))
         self.profile(["M", "B", "A"], ["B.esp", "M.esp", "A.esp"])
         with self.assertRaises(modops.ModopsError) as caught: modops.require_valid_load_order(self.ctx)
-        self.assertTrue("invalid load order" in str(caught.exception) and not json.loads((self.ctx.profile_dir / "modops-load-order.json").read_text(encoding="utf-8"))["valid"])
+        self.assertTrue("invalid load order" in str(caught.exception) and not json.loads((self.ctx.profile_dir / "modops-load-order.json").read_text("utf-8"))["valid"])
         self.profile(["M", "B", "A"], ["M.esp", "B.esp", "A.esp"])
         modops.require_valid_load_order(self.ctx)
 class LstringHeaderFlags(Env, unittest.TestCase):
@@ -385,7 +384,7 @@ class GeneratorOwnership(Env, unittest.TestCase):
         self.mod("zz - Stale CHT Overlay", {self.NAME: bad, "Other.esp": bad})
         self.assertEqual(["Other.esp"], [r["plugin"] for r in ls.find_defects(self.mo2, ["EasyNPC Output", "zz - Stale CHT Overlay"])])
         self.stale(); hand = self.base / "hand.json"
-        hand.write_text(json.dumps({"entries": {"Fresh": "新鮮", "Old": "舊的"}}), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": {"Fresh": "新鮮", "Old": "舊的"}}), "utf-8")
         self.profile(["zz - Stale CHT Overlay", "EasyNPC Output"], [self.NAME])
         sr = tr.cht_pipeline(self.ctx, self.base / "o1", hand)
         self.assertEqual((0, {"generator_output_not_owned": 1}), (sr["fill"]["records"], sr["fill"]["skipped"]["by_reason"]))
@@ -444,7 +443,7 @@ class HoistingFirstGoAndDynDolod(Env, unittest.TestCase):
         self.profile(["zz - FastLean", "DynDOLOD Output - E115"], ["DynDOLOD.esp"])
         self.assertEqual([("zz - FastLean", "DynDOLOD.esp")], [(r["mod"], r["plugin"]) for r in modops.hide_stale_generator_copies(self.ctx)])
         modops.require_generator_ownership(self.ctx); hand = self.base / "hand.json"
-        hand.write_text(json.dumps({"entries": {"Fresh": "新鮮"}}), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": {"Fresh": "新鮮"}}), "utf-8")
         self.profile(["DynDOLOD Output - E115"], ["DynDOLOD.esp"])
         self.assertEqual(1, tr.cht_pipeline(self.ctx, self.base / "o", hand)["fill"]["records"])
         self.setUp(); self.mod("My Generated", {"PGPatcher.esp": plugin(), "Plain.esp": plugin()})
@@ -456,7 +455,7 @@ purple = lambda mod, mesh="meshes/a.nif": {"severity": "PURPLE", "mod": mod, "me
 class AllowlistData(unittest.TestCase):
     def test_allowlist_entries_rows_and_triaged_mods(self):
         allowed = tx._allowed_texture_references()
-        data = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
+        data = json.loads(ALLOWLIST.read_text("utf-8"))
         self.assertEqual((len(data["entries"]), 6), (len(allowed), sum(1 for k in allowed if k[0] == "emissive gemstones 1.0 - subtle")))
         self.assertTrue(len(allowed) > 150 and all(len(r) > 20 for r in allowed.values()) and ("photo mode 3.0.4 1.7.99+", "meshes/photomode/fullscreen01.nif", "textures/screenshots/screenshot_0.dds") in allowed)
         mods = {k[0] for k in allowed}
@@ -487,7 +486,7 @@ class RunTextureQa(FakeMO2, unittest.TestCase):
         with mock.patch("modops_textures.texture_qa", return_value=value), redirect_stdout(out): return modops.run_texture_qa(self.ctx, []), out.getvalue()
     def test_go_prints_gate_persists_and_handles_errors(self):
         _, text = self.run_with({"schema": "modops.textures.v2", "status": "COMPLETE", "purple_count": 1, "degraded_count": 0, "unreachable_count": 0, "scanned_meshes": 1, "rows": [purple("PGPatcher Output")]})
-        saved = json.loads((self.ctx.profile_dir / "modops-textures.json").read_text(encoding="utf-8"))
+        saved = json.loads((self.ctx.profile_dir / "modops-textures.json").read_text("utf-8"))
         res, text2 = self.run_with({"schema": "modops.textures.v2", "status": "COMPLETE", "purple_count": 0, "degraded_count": 3, "unreachable_count": 9, "scanned_meshes": 1, "rows": []})
         self.assertTrue("GATE purple outside allowlist 1 FAIL" in text and "GATE purple outside allowlist 0 PASS" in text2)
         self.assertEqual(("FAIL", 1, 1, "PASS"), (saved["purple_gate"], saved["purple_outside_allowlist"], saved["purple_pgpatcher"], res["purple_gate"]))
@@ -496,7 +495,7 @@ class RunTextureQa(FakeMO2, unittest.TestCase):
 class CatalogueAndOrder(unittest.TestCase):
     def test_catalogue_exclusions_and_pgpatcher_priority(self):
         from modops_sort import pgpatcher_priority
-        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text("utf-8"))["entries"]
         allowed = tx._allowed_texture_references()
         mods = {k[0] for k in allowed}
         cozy, kagouti, mead, v68, key = next(e for e in entries if e["name"] == "Cozy Campfires 1.0"), next(e for e in entries if e["name"].startswith("Kagoutis and Guars- Mihail")), next(e for e in entries if e["name"].startswith("Xocco3's Mead")), next(e for e in entries if e["name"].startswith("V68 T0 - Torch Permanent")), next(k for k in allowed if k[0].startswith("get on with it"))
@@ -528,7 +527,7 @@ class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
             (self.mo2 / "mods" / n).mkdir(parents=True)
             entries.append(self.entry(n, priority=i, kind="generated" if "Output" in n else "local"))
         modops.write_profile(self.ctx, entries)
-        rows = [l[1:].strip() for l in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if l[:1] in "+-"]
+        rows = [l[1:].strip() for l in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8-sig").splitlines() if l[:1] in "+-"]
         self.assertLess(rows.index("DynDOLOD Output - E115"), rows.index("PGPatcher Output"))
         for other in ("Alpha", "Beta", "Gamma"): self.assertLess(rows.index("PGPatcher Output"), rows.index(other))
 class LocalHidden(FakeMO2, unittest.TestCase):
@@ -555,7 +554,7 @@ class PgpatcherRerunAndLean(_lean.LeanBase, unittest.TestCase):
         files = [mods / "Has Mesh" / "meshes" / "a.nif", mods / "Has Mesh" / "textures" / "a.dds", mods / "Unlisted Mod" / "textures" / "b.dds", mods / "Unlisted Mod" / "textures" / "b_n.dds"]
         for f in files: _lean.touch(f, age=400 * _lean.DAY)
         self.lean()
-        data = json.loads((self.ctx.profile_dir / "modops-lean.json").read_text(encoding="utf-8"))
+        data = json.loads((self.ctx.profile_dir / "modops-lean.json").read_text("utf-8"))
         self.assertTrue(all(f.is_file() for f in files) and not any("mods" in i["path"].replace("\\", "/").split("/") for i in data["removed"]))
 # go picks texture variants from detected hardware, in memory only.
 GIB = 2**30
@@ -574,13 +573,13 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         return rows, out.getvalue()
     def installed(self, fileid):
         f = self.mo2 / "mods" / "Tex Mod"; f.mkdir(parents=True, exist_ok=True)
-        (f / ".modops-install.json").write_text(json.dumps({"fileid": fileid}), encoding="utf-8")
+        (f / ".modops-install.json").write_text(json.dumps({"fileid": fileid}), "utf-8")
     def marked(self):
         self.entries[0]["reinstall"] = "2026-11-25-4k-unpin"; self.catalog(self.entries)
     def bare_folder(self, meta_fileid=None):
         f = self.mo2 / "mods" / "Tex Mod"; f.mkdir(parents=True, exist_ok=True)
         (f / "textures.dds").write_bytes(b"x")
-        if meta_fileid is not None: (f / "meta.ini").write_text(f"[General]\nmodid=7\nfileid={meta_fileid}\n", encoding="utf-8")
+        if meta_fileid is not None: (f / "meta.ini").write_text(f"[General]\nmodid=7\nfileid={meta_fileid}\n", "utf-8")
     def test_tier_selection_unknown_error_and_stale(self):
         for vram, h, fid, arch, needle in ((32, 2160, 300, None, "texture tier 4K"), (12, 2160, 200, "two.7z", "texture tier 2K"), (32, 1080, 200, "two.7z", "texture tier 2K")):
             self.setUp(); rows, out = self.run_tier(self.facts(vram, h))
@@ -601,11 +600,11 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         tex = next(r for r in modops.read_catalogue(self.ctx) if r["name"] == "Tex Mod")
         self.assertEqual(200, tex["fileid"]); folder = self.mo2 / "mods" / "Tex Mod"
         folder.mkdir(parents=True)
-        (folder / ".modops-install.json").write_text(json.dumps({"fileid": 300, "install_rule_inputs": modops.install_rule_inputs(self.ctx.rules, tex)}), encoding="utf-8")
+        (folder / ".modops-install.json").write_text(json.dumps({"fileid": 300, "install_rule_inputs": modops.install_rule_inputs(self.ctx.rules, tex)}), "utf-8")
         with mock.patch.object(modops, "missing_payload", return_value=False), mock.patch.object(modops, "_install_transform_wrong", return_value=False), \
              mock.patch.object(modops, "_excluded_payload_reappeared", return_value=False), mock.patch.object(modops, "flattened_install", return_value=False):
             self.assertTrue(modops.requires_install(self.ctx, tex)); tex["fileid"] = 300
-            (folder / ".modops-install.json").write_text(json.dumps({"fileid": 300, "install_rule_inputs": modops.install_rule_inputs(self.ctx.rules, tex)}), encoding="utf-8")
+            (folder / ".modops-install.json").write_text(json.dumps({"fileid": 300, "install_rule_inputs": modops.install_rule_inputs(self.ctx.rules, tex)}), "utf-8")
             self.assertFalse(modops.requires_install(self.ctx, tex))
         self.setUp(); self.installed(200)
         with mock.patch.object(modops, "resolve_nexus", return_value={}) as probe:
@@ -615,7 +614,7 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
                          (t_keep["fileid"], t_keep["archive"], probe.call_args.kwargs["wait_seconds"], probe.call_args.kwargs["inventory_only"], [(o["name"], o["fileid"]) for o in self.ctx._texture_optional]))
         page = self.base / "click.html"
         fixture.click_page([t_keep], page, optional=self.ctx._texture_optional)
-        pt = page.read_text(encoding="utf-8")
+        pt = page.read_text("utf-8")
         self.assertTrue("<h3>畫質升級" in pt and "file_id=300" in pt); self.setUp()
         self.installed(200)
         with mock.patch.object(modops, "resolve_nexus", return_value={"Tex Mod": self.base / "a.7z"}):

@@ -1,4 +1,3 @@
-"""The pinned xEdit is installed once and never trusted after a change."""
 import hashlib, unittest, zipfile
 from pathlib import Path
 from unittest import mock

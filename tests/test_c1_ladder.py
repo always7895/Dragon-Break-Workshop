@@ -1,4 +1,3 @@
-"""Offline tests for the C1 quality ladder (modops_c1 driven with a fake launcher)."""
 import unittest, tempfile, pathlib  # noqa: E401
 import fixture  # noqa: F401
 import modops_c1 as c1
@@ -79,8 +78,8 @@ class LadderTests(unittest.TestCase):
         self.addCleanup(t.doCleanups)
         ini = t.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n", "TheosRenderPipeline/Lang/zh-TW.ini": ""}) / "TheosRenderPipeline.ini"
         stability.tune(t.ctx, hardware=t.hardware)
-        cs = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]
-        text = ini.read_text(encoding="utf-8")
+        cs = json.loads(t.cs.read_text("utf-8"))["Upscaling"]
+        text = ini.read_text("utf-8")
         self.assertEqual((0, False, False, 3), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "upscaleMethod")))
         self.assertTrue(all(f"{k} = {v}" in text for k, v in (("Enabled", "true"), ("NeuralRenderingEnabled", "true"), ("ReflexMode", 2), ("ToggleOverlay", "0x79"), ("Language", "zh-TW"), ("UpscaleType", 3), ("Sharpening", "false"), ("Sharpness", "0.0"))), text)
         self.assertEqual("PASS", stability.readback(t.ctx, hardware=t.hardware)["status"])

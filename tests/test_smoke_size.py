@@ -1,4 +1,3 @@
-"""Tiered ModOps size-unit contracts. All fixtures are temp-only."""
 import contextlib, inspect, io, json, subprocess, sys, unittest
 from pathlib import Path
 from unittest import mock
@@ -101,7 +100,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(["Future"], [e["name"] for e in future_size_entries(self.ctx, val)])
         selected = modops.read_catalogue(self.ctx)
         modops.write_profile(self.ctx, selected)
-        lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        lines = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         seps = [i for i, l in enumerate(lines) if "_separator" in l]
         self.assertTrue("+Current" in lines and "-Future" in lines and seps and lines.index("+Current") < lines.index("-Future") < seps[0])
         modops.prune(self.ctx, selected, archives=False)
@@ -125,7 +124,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.command, self.ctx.size = "go", 1000
         self.assertEqual((1000, 1500), (selected_size(self.ctx, cat), modops.load_json(state)["size"]))
         selected = modops.read_catalogue(self.ctx)
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Some.esp\n*Future.esp\n", encoding="utf-8")  # the set the save was made with
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Some.esp\n*Future.esp\n", "utf-8")  # the set the save was made with
         for folder in (self.ctx.profile_dir / "saves",):  # tune keeps LocalSaves on
             with self.subTest(folder=str(folder)):
                 folder.mkdir(parents=True, exist_ok=True)

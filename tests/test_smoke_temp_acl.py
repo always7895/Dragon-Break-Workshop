@@ -1,4 +1,3 @@
-"""Offline Windows ACL-repair decisions; no real icacls or game invocation."""
 import contextlib, inspect, io, subprocess, unittest
 from unittest import mock
 from fixture import FakeMO2, modops

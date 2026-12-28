@@ -1,4 +1,3 @@
-"""T35: unattended LOD, EasyNPC, HIMBO, grass, new game, classic MCM and patch-hub rules."""
 import json, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -128,7 +127,7 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
         h2 = self.hooks_for_success()
         self.assertEqual(("CURRENT", []), (self.run_lod(h2)["status"], h2.started))
         self.add_mod("Newmod", plugin="New.esp")
-        (self.profile / "modlist.txt").write_text("+Newmod\n+Lux\n+DynDOLOD Output\n", encoding="utf-8"), (self.profile / "plugins.txt").write_text("*New.esp\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+Newmod\n+Lux\n+DynDOLOD Output\n", "utf-8"), (self.profile / "plugins.txt").write_text("*New.esp\n", "utf-8")
         self.assertNotEqual(before, ag.lod_fingerprint(self.ctx))
         h3 = self.hooks_for_success()
         self.assertEqual(("CURRENT", 3), (self.run_lod(h3)["status"], len(h3.started)))
@@ -163,7 +162,7 @@ class EasyNpcTests(LodAutomationTests):
                           (self.mo2 / "mods/NPC Merge 2026-11-24").exists(),
                           (ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)["status"], len(started))))
         self.add_mod("NewNpcMod", plugin="Npc.esp")
-        (self.profile / "modlist.txt").write_text("+NewNpcMod\n+Lux\n", encoding="utf-8"), (self.profile / "plugins.txt").write_text("*Npc.esp\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+NewNpcMod\n+Lux\n", "utf-8"), (self.profile / "plugins.txt").write_text("*Npc.esp\n", "utf-8")
         ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual(2, len(started))
 
@@ -174,8 +173,8 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         himbo = self.mo2 / "mods/HIMBO/CalienteTools/BodySlide"
         (himbo / "SliderPresets").mkdir(parents=True)
         (himbo / "SliderGroups").mkdir(parents=True)
-        (himbo / "SliderPresets/HIMBO.xml").write_text("<SliderPresets><Preset name='HIMBO Default'/><Preset name='HIMBO Muscular'/></SliderPresets>", encoding="utf-8")
-        (himbo / "SliderGroups/HIMBO.xml").write_text("<SliderGroups><Group name='HIMBO - KSA Male Sets'/><Group name='Other'/></SliderGroups>", encoding="utf-8")
+        (himbo / "SliderPresets/HIMBO.xml").write_text("<SliderPresets><Preset name='HIMBO Default'/><Preset name='HIMBO Muscular'/></SliderPresets>", "utf-8")
+        (himbo / "SliderGroups/HIMBO.xml").write_text("<SliderGroups><Group name='HIMBO - KSA Male Sets'/><Group name='Other'/></SliderGroups>", "utf-8")
         tool = self.mo2 / "mods/BodySlide Tool/CalienteTools/BodySlide"
         tool.mkdir(parents=True)
         picked = ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})
@@ -184,7 +183,7 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         out = self.mo2 / "mods/BodySlide Output"
         put(out / ".modops-bodyslide-additions.json", json.dumps({"preset": "HIMBO Muscular"}))
         self.assertEqual(("HIMBO Muscular", "output-metadata"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
-        (tool / "Config.xml").write_text("<Config><LastPreset>HIMBO Muscular</LastPreset></Config>", encoding="utf-8")
+        (tool / "Config.xml").write_text("<Config><LastPreset>HIMBO Muscular</LastPreset></Config>", "utf-8")
         self.assertEqual(("HIMBO Muscular", "config"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
         (tool / "Config.xml").unlink()
         (out / ".modops-bodyslide-additions.json").unlink()
@@ -251,8 +250,8 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
             self.assertEqual("CURRENT", ag.grass_after_verify(self.ctx, {"grass_precache": True}, ag.default_hooks(self.ctx), grass_precache=lambda ctx, execute=False, timeout_seconds=None: {"status": "PASS"}, fingerprint="")["status"])
 class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
     def test_catalogue_invariants_and_subset_assembly(self):
-        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
-        rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))
+        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))
+        rules = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))
         entries = {e["name"]: e for e in cat["entries"]}
         expected = {(114169, 695720): 11, (113002, 810478): 1, (82410, 532991): 1, (72981, 592438): 2,
                     (78477, 528102): 2, (88024, 478165): 1, (83457, 530410): 2, (85141, 502275): 2, (76261, 364142): 1}
@@ -268,14 +267,14 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         self.assertTrue(all(modops_size.selected_entry(r, cat, 1000) for r in rows[-2:]))  # the generators' tools; a patch comes with its target
         page = self.base / "click.html"
         click_page(rows, page)
-        html = page.read_text(encoding="utf-8")
+        html = page.read_text("utf-8")
         self.assertTrue(all(f"{m}" in html and f"{f}" in html for m, f in ((114169, 695720), (113002, 810478), (68518, 841042), (52897, 840833), (82410, 532991), (76261, 364142))))
         blk = cat["lod_generation"]
         self.assertTrue(blk["mode"] == "automated" and blk["automation"]["enabled"] and "Nexus-only" in blk["automation"]["acquisition"]
                         and cat["easynpc_generation"]["enabled"] and cat["build_pipeline"]["himbo"]["enabled"] and cat["new_game"]["enabled"]
                         and entries["EasyNPC Output"]["generation_policy"]["mode"] == "automated")
         for fn in ("modops_autogen.py", "modops_gui_run.py", "modops_newgame.py", "modops_uia.py"):
-            txt = (ROOT / "tools" / fn).read_text(encoding="utf-8")
+            txt = (ROOT / "tools" / fn).read_text("utf-8")
             self.assertTrue("nexusmods.com" not in txt and "nexus_link" not in txt)
         src = self.base / "fomod-src"
         target = self.base / "out"

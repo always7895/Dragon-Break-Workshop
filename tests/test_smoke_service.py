@@ -1,4 +1,3 @@
-"""Offline verification service contract: fake child, TEMP queue, no go or schtasks."""
 from copy import copy
 import json, os, pathlib, subprocess, sys, tempfile, time, unittest
 from unittest import mock
@@ -19,10 +18,10 @@ class VerificationServiceSmoke(unittest.TestCase):
             self.assertEqual((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)
 
     def test_settings_example_and_source_gates(self):
-        settings = json.loads((REPO / "config" / "local-settings.example.json").read_text(encoding="utf-8"))
+        settings = json.loads((REPO / "config" / "local-settings.example.json").read_text("utf-8"))
         self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])
-        source = (REPO / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
-        program = (REPO / "tools" / "launcher" / "Program.cs").read_text(encoding="utf-8")
+        source = (REPO / "tools" / "launcher" / "Service.cs").read_text("utf-8")
+        program = (REPO / "tools" / "launcher" / "Program.cs").read_text("utf-8")
         # Behaviour runs in --service-self-test; these need Windows itself.
         for s in ("new OwnedJob(process)", "message.Msg == 0x0011", "message.WParam != IntPtr.Zero", "Environment.SpecialFolder.Startup", "TestRunner(temp)"):
             self.assertIn(s, source)
@@ -42,7 +41,7 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
         child = self.base / "fake-go-lock-holder.py"
         child.write_text("import sys, time\nfrom pathlib import Path\nfrom types import SimpleNamespace\nsys.path.insert(0, sys.argv[1])\nimport modops\n"
                          "modops.Context = lambda a: a\nctx = SimpleNamespace(mo2=Path(sys.argv[2]), profile=sys.argv[3], dry=False)\n"
-                         "def fake_go(args):\n    Path(sys.argv[4]).write_text('HELD', encoding='utf-8')\n    time.sleep(90)\nmodops._exclusive_go_profile(fake_go)(ctx)\n",
+                         "def fake_go(args):\n    Path(sys.argv[4]).write_text('HELD', 'utf-8')\n    time.sleep(90)\nmodops._exclusive_go_profile(fake_go)(ctx)\n",
                          encoding="utf-8", newline="\n")
         proc = subprocess.Popen([sys.executable, "-B", str(child), str(REPO / "tools"), str(self.ctx.mo2), self.ctx.profile, str(ready)], cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
@@ -72,14 +71,14 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
             guarded_own(self.args)
         self.assertEqual((True, []), (lock.exists(), list(self.ctx.profile_dir.iterdir())))
         foreign = self.ctx.profile_dir / "foreign-owner.txt"
-        foreign.write_text("not owned by modops", encoding="utf-8")
+        foreign.write_text("not owned by modops", "utf-8")
         orig = foreign.read_bytes()
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
         self.assertEqual((orig, False, True), (foreign.read_bytes(), (self.ctx.profile_dir / ".modops-go.lock").exists(), lock.exists()))
         lock.write_bytes(b"")
-        info.write_text("{malformed", encoding="utf-8")
+        info.write_text("{malformed", "utf-8")
         guarded = self.modops._exclusive_go_profile(lambda args: 11)
         self.assertEqual((11, True), (guarded(self.args), lock.exists()))
-        info.write_text(json.dumps({"pid": 99999999, "process_start": "unknown"}), encoding="utf-8")
+        info.write_text(json.dumps({"pid": 99999999, "process_start": "unknown"}), "utf-8")
         self.assertEqual((11, True, False), (guarded(self.args), lock.exists(), (self.ctx.profile_dir / ".modops-go.lock").exists()))

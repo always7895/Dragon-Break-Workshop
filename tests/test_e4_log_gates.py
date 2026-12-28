@@ -1,4 +1,3 @@
-"""E4: Papyrus stack, d3dx9_42 preload, CommunityShaders, CS zh_TW, NGIO grass cache and SKSE co-save log gates."""
 import datetime as dt, os, shutil, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ import modops_loggates as gates
 FIX, ALLOW = ROOT / "tests" / "fixtures" / "loggates_e4", gates.load_allowlists()
 FILE_PROBE = r'File "[^"]*" does not exist or is not currently loaded'
 ACF_SCRIPTS = "ACFRiftenModCompatibility|ACFFalkreathModCompatibility|ACFModCompatibility"
-fixture = lambda name: (FIX / name).read_text(encoding="utf-8")
+fixture = lambda name: (FIX / name).read_text("utf-8")
 
 class Papyrus(unittest.TestCase):
     def test_live_clean_and_allowlist_scoping(self):
@@ -91,9 +90,9 @@ class CommunityShaders(unittest.TestCase):
             (Path(tmp) / "SKSE").mkdir()
             log = Path(tmp) / "SKSE" / "CommunityShaders.log"
             self.assertFalse(gates.frame_generation_enabled(ctx, None))
-            log.write_text(fixture("cs_unconfirmed_trim.log"), encoding="utf-8")
+            log.write_text(fixture("cs_unconfirmed_trim.log"), "utf-8")
             self.assertFalse(gates.frame_generation_enabled(ctx, None))
-            log.write_text(clean, encoding="utf-8")
+            log.write_text(clean, "utf-8")
             self.assertTrue(gates.frame_generation_enabled(ctx, None) and not gates.frame_generation_enabled(ctx, time.time() + 60))
 
 CS_CHT = ("[10:45:55.793] [26868] [I] [I18n] Initialized. Locale: en  |  11 available locale(s)  |  2282 fallback keys\n"  # live 1.7.104 CommunityShaders 1.9.1 lines
@@ -143,8 +142,8 @@ class EvaluateE4(unittest.TestCase):
     def test_evaluate_e4_cht_and_grass_rows(self):
         rows = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)
         self.assertEqual((("UNVERIFIED", "GRASS_LOG_MISSING", "UNVERIFIED"), "UNVERIFIED"), ((rows["grass_cache"]["status"], rows["grass_cache"]["reason"], rows["grass_cache"]["runtime_evidence"]), rows["cs_cht"]["status"]))
-        (log := self.ini / "SKSE" / "NGIO-NG.log").write_text(NGIO, encoding="utf-8")
-        (self.ini / "SKSE" / "CommunityShaders.log").write_text(CS_CHT, encoding="utf-8")
+        (log := self.ini / "SKSE" / "NGIO-NG.log").write_text(NGIO, "utf-8")
+        (self.ini / "SKSE" / "CommunityShaders.log").write_text(CS_CHT, "utf-8")
         rows = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)
         self.assertEqual(("PASS", "VERIFIED", "PASS"), (rows["grass_cache"]["status"], rows["grass_cache"]["runtime_evidence"], rows["cs_cht"]["status"]))
         os.utime(log, (old := self.launched - 10 * 86400, old))

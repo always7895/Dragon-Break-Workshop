@@ -1,4 +1,3 @@
-"""W21, texts and game test: each mistake as a pair (the right case passes, the wrong one is caught), and what must hold for every letter case, encoding, line end, order, length and second run."""
 import contextlib, io, itertools, json, random, threading, unittest
 from pathlib import Path
 from types import SimpleNamespace

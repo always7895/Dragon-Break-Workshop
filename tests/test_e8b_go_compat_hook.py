@@ -1,4 +1,3 @@
-"""E8b: the compatibility patch flow inside go."""
 import json, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -57,7 +56,7 @@ class _Fixtures(FakeMO2):
 
     def page(self):
         p = self.ctx.downloads / "modops-nexus-click.html"
-        return p.read_text(encoding="utf-8") if p.is_file() else ""
+        return p.read_text("utf-8") if p.is_file() else ""
 
 class GoCompatHook(_Fixtures, unittest.TestCase):
     def test_end_to_end_and_caching(self):
@@ -66,7 +65,7 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
         patch = next(e for e in modops.load_json(self.ctx.catalogue)["entries"] if e.get("fileid") == 12)
         self.assertEqual((777, ["Other Mod 1.0"], ["Target - Other Patch.esp"]), (patch["modid"], patch["patch_for"], patch["plugins"]))
         self.assertTrue("mods/777?tab=files&amp;file_id=12" in self.page() and "還要下載 <b>1</b> 個檔案" in self.page())
-        self.assertEqual("PENDING_OWNER_CLICK", json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text(encoding="utf-8"))["candidates"][0]["status"])
+        self.assertEqual("PENDING_OWNER_CLICK", json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text("utf-8"))["candidates"][0]["status"])
         self.api_calls.clear()
         again = self.run_stage()
         self.assertEqual(([], [], 1), (self.api_calls, again["applied"], sum(1 for e in modops.load_json(self.ctx.catalogue)["entries"] if e.get("fileid") == 12)))
@@ -81,12 +80,12 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
 
     def test_name_only_unconfirmed(self):
         s_name = self.run_stage(resolve=lambda r: cpp.resolve_files(r, files=self.files, contents=lambda m, f: None), screen=lambda *a, **k: [])
-        self.assertEqual(("OK", "NAME_ONLY"), (s_name["status"], json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text(encoding="utf-8"))["candidates"][0]["file_check"]))
+        self.assertEqual(("OK", "NAME_ONLY"), (s_name["status"], json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text("utf-8"))["candidates"][0]["file_check"]))
         self.assertTrue("還找不到確定的檔案" in self.page() and 'file_id=12"' not in self.page())
 
     def test_refused_by_add_gate(self):
         s_ref = self.run_stage(apply_fn=mock.Mock(side_effect=modops.ModopsError("selected mods require size 2000; current size 1500")))
-        self.assertEqual(("UNVERIFIED", "REFUSED_BY_GATE"), (s_ref["status"], json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text(encoding="utf-8"))["candidates"][0]["status"]))
+        self.assertEqual(("UNVERIFIED", "REFUSED_BY_GATE"), (s_ref["status"], json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text("utf-8"))["candidates"][0]["status"]))
         self.assertTrue("refused by the add gate" in s_ref["reason"] and 'file_id=12"' not in self.page() and len(modops.load_json(self.ctx.catalogue)["entries"]) == 2)
 
     def test_per_row_fallback_switches_and_go_wiring(self):

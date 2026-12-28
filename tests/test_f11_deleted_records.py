@@ -1,4 +1,3 @@
-"""F11: deleted navmeshes and references across the load order, its caches and QuickAutoClean."""
 import datetime, json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +21,7 @@ class DeletedRecordsBase(unittest.TestCase):
         self.mo2, self.profile, self.mod = self.base / "MO2", self.base / "MO2" / "profiles" / "Main", self.base / "MO2" / "mods" / "Pack"
         self.profile.mkdir(parents=True)
         self.mod.mkdir(parents=True)
-        (self.profile / "modlist.txt").write_text("+Pack\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+Pack\n", "utf-8")
         self.ctx = SimpleNamespace(mo2=self.mo2, profile_dir=self.profile, game=None, catalogue=None, dry=False)
         self.write("Base.esm", plugin(esm=True, navm=record(b"NAVM", 0x000800) + record(b"NAVM", 0x000801), refs=record(b"REFR", 0x000900) + record(b"REFR", 0x000901)))
 
@@ -34,7 +33,7 @@ class DeletedRecordsBase(unittest.TestCase):
         if st.st_mtime_ns <= old:
             os.utime(p, ns=(st.st_atime_ns, old + 1_000_000))
 
-    order = lambda self, *names: (self.profile / "plugins.txt").write_text("".join(f"*{n}\n" for n in names), encoding="utf-8")
+    order = lambda self, *names: (self.profile / "plugins.txt").write_text("".join(f"*{n}\n" for n in names), "utf-8")
 
 class WinnerAndCacheTests(DeletedRecordsBase):
     def test_winners_overrides_udr_esl_and_fastpath_seal(self):
@@ -107,7 +106,7 @@ class WinnerAndCacheTests(DeletedRecordsBase):
         self.assertTrue(r3["load_order_hash"] != r4["load_order_hash"] and (r4["cache"]["load_order"], s4) == ("MISS", 0))
         self.write("A.esp", plugin(["Base.esm"]))
         counted()
-        self.assertEqual(3, len(json.loads((self.profile / dr.CACHE).read_text(encoding="utf-8"))["plugins"]))
+        self.assertEqual(3, len(json.loads((self.profile / dr.CACHE).read_text("utf-8"))["plugins"]))
         own = plugin(["Base.esm"], navm=record(b"NAVM", 0x01000805, DELETED))
         self.write("Own.esp", own)
         self.order("Base.esm", "Own.esp")
@@ -122,10 +121,10 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
     def test_qac_allowlist_receipts_overwrite_and_official_masters(self):
         self.assertTrue({"update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"} <= dr.qac_allowlist())
         cfg = self.base / "qac.json"
-        cfg.write_text(json.dumps({"plugins": [{"plugin": "Vetted.esp", "reason": "known ITMs"}]}), encoding="utf-8")
+        cfg.write_text(json.dumps({"plugins": [{"plugin": "Vetted.esp", "reason": "known ITMs"}]}), "utf-8")
         allowed = dr.qac_allowlist(cfg)
         self.assertTrue("update.esm" in allowed and "vetted.esp" in allowed and "skyrim.esm" not in allowed)
-        cfg.write_text(json.dumps({"plugins": [{"plugin": "NoReason.esp"}]}), encoding="utf-8")
+        cfg.write_text(json.dumps({"plugins": [{"plugin": "NoReason.esp"}]}), "utf-8")
         with self.assertRaisesRegex(ValueError, "reason"):
             dr.qac_allowlist(cfg)
         owner = self.mo2 / "mods" / "Owner"
@@ -140,15 +139,15 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         (folder / "Other.esp").write_bytes(b"TES4" + bytes(24))
         rec_p = folder / ".modops-install.json"
         exe = self.base / "SSEEdit.exe"
-        rec_p.write_text(json.dumps({"name": "Dirty", "sha256": "a" * 64}), encoding="utf-8")
-        (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
+        rec_p.write_text(json.dumps({"name": "Dirty", "sha256": "a" * 64}), "utf-8")
+        (self.ini / "Skyrim.ini").write_text("[General]\n", "utf-8")
         exe.write_bytes(b"fake")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen") as ex:
             ex.return_value.wait.return_value = 0
             first = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp", "Other.esp"], ["Dirty"], allowlist=["Dirty.esp"])
             second = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])
             self.assertEqual(1, ex.call_count)
-        stored = json.loads(rec_p.read_text(encoding="utf-8"))
+        stored = json.loads(rec_p.read_text("utf-8"))
         self.assertEqual((["RAN", "SKIP"], "NOT_ALLOWLISTED", "CURRENT", "a" * 64, modops.sha256(folder / "Dirty.esp")),
                          ([r["status"] for r in first], first[1]["reason"], second[0]["status"], stored["sha256"], stored["quick_auto_clean"]["dirty.esp"]["after_sha256"]))
         (folder / "Dirty.esp").write_bytes(b"TES4" + bytes(25))
@@ -156,13 +155,13 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             ex.return_value.wait.return_value = 0
             third = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])
         self.assertEqual(("RAN", 1), (third[0]["status"], ex.call_count))
-        rec_p.write_text(json.dumps({"name": "Dirty"}), encoding="utf-8")
+        rec_p.write_text(json.dumps({"name": "Dirty"}), "utf-8")
         ov = self.mo2 / "overwrite" / "Dirty.esp"
         into_ov = lambda *a, **k: (ov.parent.mkdir(parents=True, exist_ok=True), ov.write_bytes(b"TES4" + bytes(20)), mock.MagicMock(wait=mock.Mock(return_value=0)))[-1]
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen", side_effect=into_ov) as ex:
             f_ov = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])
             s_ov = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])
-        st_ov = json.loads(rec_p.read_text(encoding="utf-8"))["quick_auto_clean"]["dirty.esp"]
+        st_ov = json.loads(rec_p.read_text("utf-8"))["quick_auto_clean"]["dirty.esp"]
         self.assertEqual((1, ("UNVERIFIED", "OUTPUT_IN_OVERWRITE"), ("SKIP", "OUTPUT_IN_OVERWRITE"), (modops.sha256(folder / "Dirty.esp"), modops.sha256(ov), "OUTPUT_IN_OVERWRITE")),
                          (ex.call_count, (f_ov[0]["status"], f_ov[0]["reason"]), (s_ov[0]["status"], s_ov[0]["reason"]), (st_ov["before_sha256"], st_ov["overwrite_sha256"], st_ov["output"])))
         ov.unlink()
@@ -172,7 +171,7 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             (data / n).write_bytes(b"TES4" + n.encode())
         sources = {n: modops.sha256(data / n) for n in ("Update.esm", "Dawnguard.esm", "Skyrim.esm")}
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("# Generated\n+Other\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("# Generated\n+Other\n", "utf-8")
         def xedit_clean(cmd, **kw):
             pl = cmd[-2].split()[-1]
             calls.append(pl)
@@ -185,7 +184,7 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             c2 = modops.clean_official_masters(self.ctx)
         cmod = self.mo2 / "mods" / modops.CLEAN_MASTERS_MOD
         self.assertEqual((["RAN", "RAN", "SKIP", "SKIP"], ["CURRENT", "CURRENT", "SKIP", "SKIP"], 2, b"CLEANEDUpdate.esm", False, sources, False, ["# Generated", "+" + modops.CLEAN_MASTERS_MOD, "+Other"]),
-                         ([r["status"] for r in c1], [r["status"] for r in c2], len(calls), (cmod / "Update.esm").read_bytes(), (cmod / "Skyrim.esm").exists(), {n: modops.sha256(data / n) for n in sources}, (self.mo2 / "overwrite" / "Update.esm").exists(), (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()))
+                         ([r["status"] for r in c1], [r["status"] for r in c2], len(calls), (cmod / "Update.esm").read_bytes(), (cmod / "Skyrim.esm").exists(), {n: modops.sha256(data / n) for n in sources}, (self.mo2 / "overwrite" / "Update.esm").exists(), (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()))
         (data / "Update.esm").write_bytes(b"TES4 patched")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen", side_effect=xedit_clean):
             c3 = modops.clean_official_masters(self.ctx)
@@ -198,8 +197,8 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         answers = {"init": {"firststart": "1", "first64start": "0"}, "options": {"showtip": "0", "nogithubcheck": "1", "nonexusmodscheck": "1"},
                    "developermessage": {"version": "99999999", "lastshownon": "46356"}}
         for before, kept in (("", {}), ("\ufeff[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=0\n\n[Init]\nFirst64Start=1\n", {"frmmain": {"left": "1"}})):
-            if before: view.write_text(before, encoding="utf-8")
+            if before: view.write_text(before, "utf-8")
             for _ in range(2): prepare_xedit(view, day)
             parser = configparser.ConfigParser()
-            parser.read_string(view.read_text(encoding="utf-8-sig"))
+            parser.read_string(view.read_text("utf-8-sig"))
             self.assertEqual({**kept, **answers}, {s.casefold(): dict(parser[s]) for s in parser.sections()})

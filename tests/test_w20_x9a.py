@@ -1,4 +1,3 @@
-"""W20 X9a: rules any shipped catalogue and its rules file must keep."""
 import hashlib
 import json
 import re
@@ -6,8 +5,8 @@ import unittest
 from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
 import modops
-ROWS = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
-RULES = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))
+ROWS = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["entries"]
+RULES = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))
 ON = [e for e in ROWS if e.get("enabled", True)]
 SIZES = ("512", "1K", "2K", "4K", "8K")
 

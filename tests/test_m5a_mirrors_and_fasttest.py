@@ -1,4 +1,3 @@
-"""M5-A: non-Nexus mirror router, live fingerprint caches, --changed test selection and R3 P3 renewal fixes."""
 import contextlib
 import io
 import json
@@ -25,13 +24,13 @@ REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": 
 
 class DirectMirrors(unittest.TestCase):
     def test_config_schema_slugs_hosts_and_catalogue_coverage(self):
-        doc = json.loads((ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8"))
+        doc = json.loads((ROOT / "config" / "direct-mirrors.json").read_text("utf-8"))
         mirrors = src.load_direct_mirrors()
-        closure = json.loads((ROOT / "config" / "network-closure.json").read_text(encoding="utf-8"))
+        closure = json.loads((ROOT / "config" / "network-closure.json").read_text("utf-8"))
         self.assertEqual(("modops.direct-mirrors.v1", len(doc["mirrors"])), (doc["schema"], len(mirrors)))  # no row is dropped as invalid
         self.assertGreaterEqual(len(mirrors), 10)
         self.assertEqual(len({m["repo"].casefold() for m in mirrors}), len(mirrors))
-        cat = [e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8-sig"))["entries"] if isinstance(e, dict)]
+        cat = [e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8-sig"))["entries"] if isinstance(e, dict)]
         for m in mirrors:
             self.assertTrue(src._valid_gh_repo(m["repo"]), m)
             self.assertEqual("auto_direct", src.classify_community_url(f"https://github.com/{m['repo']}", closure)[0], m)
@@ -137,7 +136,7 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.profile_files(modlist="+ModA\n", plugins="*ModA.esp\n")
-        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n", encoding="utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n", "utf-8")
         (mod := self.mo2 / "mods" / "ModA").mkdir(parents=True)
         (mod / "ModA.esp").write_bytes(b"TES4-a")
         (self.mo2 / "overwrite").mkdir(exist_ok=True)
@@ -161,7 +160,7 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
         with mock.patch("modops_finalscan.verify_final_winners", scan), contextlib.redirect_stdout(io.StringIO()) as out:
             modops.final_english_report(self.ctx)
             modops.final_english_report(self.ctx)
-            self.assertEqual((1, True), (len(calls), json.loads((self.ctx.profile_dir / "modops-finalscan.json").read_text(encoding="utf-8"))["cached"]))
+            self.assertEqual((1, True), (len(calls), json.loads((self.ctx.profile_dir / "modops-finalscan.json").read_text("utf-8"))["cached"]))
             self.assertIn("CURRENT (input fingerprint unchanged)", out.getvalue())
             for n, (name, change) in enumerate(self.changes().items(), start=2):
                 change()
@@ -185,13 +184,13 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual("PASS", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
             self.assertTrue(
-                ('[newgame] E3 CURRENT (input fingerprint unchanged)' in out.getvalue()) and (json.loads(ev.read_text(encoding='utf-8'))['cached'])
+                ('[newgame] E3 CURRENT (input fingerprint unchanged)' in out.getvalue()) and (json.loads(ev.read_text('utf-8'))['cached'])
             )
             self.ctx.force_e3 = True  # forced: the cycle runs again (and here stops at the missing Alternate Perspective)
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
             self.ctx.force_e3 = False
             modops.write_json(ev, {"status": "PASS", "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
-            (self.ctx.profile_dir / "plugins.txt").write_text("*ModA.esp\n*Other.esp\n", encoding="utf-8"), put(self.mo2 / "mods/ModA/Other.esp", b"TES4")
+            (self.ctx.profile_dir / "plugins.txt").write_text("*ModA.esp\n*Other.esp\n", "utf-8"), put(self.mo2 / "mods/ModA/Other.esp", b"TES4")
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
             modops.write_json(ev, {"status": "FAIL", "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
@@ -220,7 +219,7 @@ class ChangedSelection(unittest.TestCase):
     def test_targeted_selection_and_full_fallbacks(self):
         self.assertEqual(([], "0 changed file(s) against HEAD: 0 impacted test module(s)"), self.pick())
         self.assertEqual(["test_a", "test_b"], self.pick("tools/modops_a.py")[0])  # module-level importers follow; test_c's lazy import does not
-        (self.root / "tests" / "test_new.py").write_text("import modops_c\n", encoding="utf-8")
+        (self.root / "tests" / "test_new.py").write_text("import modops_c\n", "utf-8")
         self.assertEqual(["test_a", "test_b", "test_c", "test_new"], self.pick("tools/modops_c.py")[0])  # untracked tests and mock.patch strings count
         for rel, why in (("config/orphan.json", "no direct reader"), ("tools/modops_shared.py", "modops_shared.py changed"), ("tests/fixture.py", "fixture.py changed")):
             mods, reason = self.pick(rel)
@@ -231,12 +230,12 @@ class ChangedSelection(unittest.TestCase):
         self.assertEqual(["test_a", "test_b"], self.pick("config/mirror-x.json")[0])
 
     def test_deleted_renamed_odd_and_broken_files_select_full_suite(self):
-        (self.root / "tests" / "test_\u00fcn\u00ef.py").write_text("import modops_a\n", encoding="utf-8")  # a non-ASCII path decodes as UTF-8
+        (self.root / "tests" / "test_\u00fcn\u00ef.py").write_text("import modops_a\n", "utf-8")  # a non-ASCII path decodes as UTF-8
         self.assertEqual(["test_a", "test_b", "test_\u00fcn\u00ef"], self.pick("tools/modops_a.py")[0])
         acts = ((lambda: (self.root / "tools" / "modops_c.py").unlink(), "deleted"), (lambda: self.git("mv", "tools/modops_c.py", "tools/modops_z.py"), "modops_c.py deleted"),
-                (lambda: (self.root / "config" / "notes.txt").write_text("x", encoding="utf-8"), "not selectable"),
-                (lambda: (self.root / "tools" / "sub").mkdir() or (self.root / "tools" / "sub" / "x.py").write_text("", encoding="utf-8"), "not selectable"),
-                (lambda: (self.root / "tools" / "modops_a.py").write_text("def (:\n", encoding="utf-8"), "SyntaxError"))
+                (lambda: (self.root / "config" / "notes.txt").write_text("x", "utf-8"), "not selectable"),
+                (lambda: (self.root / "tools" / "sub").mkdir() or (self.root / "tools" / "sub" / "x.py").write_text("", "utf-8"), "not selectable"),
+                (lambda: (self.root / "tools" / "modops_a.py").write_text("def (:\n", "utf-8"), "SyntaxError"))
         for act, why in acts:
             act()
             self.assertEqual((None, True), (lambda r: (r[0], why in r[1]))(run_parallel.changed_modules(self.root / "tests")), why)
@@ -256,9 +255,9 @@ class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
 
     def test_unpinned_mirror_keeps_cached_nexus_archive(self):
         self.catalog([self.entry("Crash Logger", kind="nexus", category="Core", modid=59596, fileid=1, plugins=[], priority=1)])
-        (self.prof / "modlist.txt").write_text("+Crash Logger\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Crash Logger\n", "utf-8")
         (arc := self.mo2 / "downloads" / "CrashLogger-Nexus.7z").write_bytes(b"x")
-        arc.with_name(arc.name + ".meta").write_text("[General]\nmodID=59818\nfileID=77\n", encoding="utf-8")
+        arc.with_name(arc.name + ".meta").write_text("[General]\nmodID=59818\nfileID=77\n", "utf-8")
         asset = {"name": "CrashLogger_1.29.2.7z", "browser_download_url": "https://github.com/alandtse/CrashLoggerSSE/releases/download/v1.29.2/CrashLogger_1.29.2.7z"}
         def cand(digest):
             spec = src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", query_fn=lambda *_a, **_k: {"mods": {"nodes": []}},
@@ -270,7 +269,7 @@ class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
 
     def test_r5_need_is_case_insensitive(self):
         (self.mo2 / "mods" / "OldMod" / "FNIS.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*fnis.ESP\n", encoding="utf-8")
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*fnis.ESP\n", "utf-8")
         rep = self.renew(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"]))  # declared in another case
         self.assertIn("RENEWAL_PLUGIN_MISSING: ['fnis.ESP']", rep["results"][0]["reason"])
-        self.assertIn("*fnis.ESP", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back
+        self.assertIn("*fnis.ESP", (self.prof / "plugins.txt").read_text("utf-8"))  # rolled back

@@ -1,7 +1,6 @@
-"""VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check."""
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import _unverified, load_consts, read_json_or
+from modops_shared import _unverified, is_dict, is_seq, load_consts, read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
 globals().update({"_" + k.upper(): tuple(v) if isinstance(v, list) else v for k, v in _CT["meta"].items()})
@@ -31,7 +30,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def ask(cmd, *, must_ok=True):
         checked()
         r = req(cmd)
-        _must_rt(isinstance(r, dict) and _T(r, "ready"), "NATIVE_STATE_UNVERIFIED")
+        _must_rt(is_dict(r) and _T(r, "ready"), "NATIVE_STATE_UNVERIFIED")
         _must_rt(_T(r, "protected"), "QA_PROTECTION_LOST")
         _must_rt(not must_ok or _T(r, "ok"), f"NATIVE_{cmd.upper()}_REFUSED")
         if calmed := r.get("ambient_aggressors"): result["ambient_aggressors"] = calmed
@@ -108,7 +107,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def frame(label, name=None):
         checked()
         shot = capture("combat-" + (name or label))
-        if path := shot.get("path") if isinstance(shot, dict) else None: result["frames"].append({"label": label, "path": path})
+        if path := shot.get("path") if is_dict(shot) else None: result["frames"].append({"label": label, "path": path})
         return path
     def at_spot():
         with pause():
@@ -122,7 +121,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         if at_spot()["status"] != "PASS": at_spot()
         ask0("camera_frame")
     def engage(tries, act, pred, timeout, far=DUMMY_REACH[1]):
-        res = (None, False)
+        res = _QT100
         for _ in range(tries):
             hold_dummy(far)
             settle_input()
@@ -134,7 +133,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             r, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
             ctx["dummy"] = ok
             return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY",
-                           **_pick(r, ("dummy_distance", "dummy_health")), factions_isolated=r.get("dummy_factions_ok"))
+                           **_pick(r, _QT101), factions_isolated=r.get("dummy_factions_ok"))
     def shout_arm():
         with pause():
             for _ in range(3):
@@ -201,7 +200,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                        health_before=h0, health_after=r.get("dummy_health"), attack_states=samples, dummy_distance=r.get("dummy_distance"))
     def power_attack():
         recenter_spot()
-        for retry in (0, 1):
+        for retry in _QT102:
             if retry:
                 recenter_spot()
                 hold_dummy(DUMMY_MELEE_REACH)
@@ -292,7 +291,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             after, ev = until(lambda s: _N(s, "attack_events") > ev0, 1.5)
             if swung := any(type(v) is int and v > 0 for v in cur) or _N(after, "attack_events") - ev0 >= 2: break
         return verdict(swung, ok_code, bad_code, weapon_type=r.get("right_weapon_type"), attack_states=samples,
-                       **_pick(after, ("right_empty", "weapon_drawn")), attack_event_seen=bool(ev), attack_events=(ev0, _N(after, "attack_events")))
+                       **_pick(after, _QT103), attack_event_seen=bool(ev), attack_events=(ev0, _N(after, "attack_events")))
     def kill():
         equip("combat_weapon_1h", flag("right_is_sword"))
         ensure_drawn()
@@ -305,7 +304,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             age = s.get("killmove_age_ms")
             if (rem := max(0.0, KILLMOVE_CAPTURE_DELAY_S - (age / 1000.0 if _num(age) and age >= 0 else 0.0))) > 0: sleep(rem)
             km_shot[0] = frame("killmove")
-        ksw = lambda i: swing(*(300, 120) if i % 2 == 0 else (1400, 500), on_tick=check_km)
+        ksw = lambda i: swing(*_QT104 if i % 2 == 0 else _QT105, on_tick=check_km)
         after_km = lambda s, cond: (check_km(s), cond and not _T(s, "player_in_killmove"))[1]
         killed = lambda s: after_km(s, _T(s, "dummy_dead"))
         engage_dead = lambda: (ask0("combat_engage"), until(killed, 4.0))[1]
@@ -398,7 +397,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             sleep(0.8)
             tpose_path = frame("mounted")
             if callable(getattr(sender, "mouse", None)):
-                for n in (2, 3):
+                for n in _QT106:
                     sender.mouse(900, 0)
                     sleep(0.25)
                     frame("mounted", f"mounted-{n}")
@@ -446,7 +445,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     fatal = True
                     break
                 except Exception as exc:
-                    if attempt == 0 and str(exc) == "NATIVE_REPLY_TIMEOUT" and _try_or(lambda: isinstance(req("state", timeout=10.0), dict), False, Exception):
+                    if attempt == 0 and str(exc) == "NATIVE_REPLY_TIMEOUT" and _try_or(lambda: is_dict(req("state", timeout=10.0)), False, Exception):
                         continue
                     row.update(_unverified(f"{type(exc).__name__}:{str(exc)[:90]}"))
                     fatal = str(exc) in FATAL_REASONS
@@ -460,11 +459,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         cleanup = {}
         def send(c):
             r = req(c)
-            if c == "combat_remove" and isinstance(r, dict) and _T(r, "mounted"):
+            if c == "combat_remove" and is_dict(r) and _T(r, "mounted"):
                 sender.key(COMBAT_KEYS["activate"]["key"], 360)
                 cleanup["dismount"] = any((sleep(0.3), _F(req("state"), "mounted"))[1] for _ in range(12))
                 r = req(c)
-            return isinstance(r, dict) and _T(r, "ok")
+            return is_dict(r) and _T(r, "ok")
         def do_cleanup():
             for c in _CLEANUP_CMDS:
                 if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: send(cmd), None, Exception, lambda exc: type(exc).__name__)
@@ -480,8 +479,8 @@ def _frame_verdict(path, question, choices, expected, judge, profile_dir):
         lambda: judge(path, question, choices, expected, profile_dir=profile_dir),
         None, Exception, lambda exc: _unverified("JUDGE_" + type(exc).__name__),
     )
-    return out if isinstance(out, dict) else _unverified("JUDGE_BAD_RESULT")
-def _shots(path): return path if isinstance(path, (list, tuple)) else [path]
+    return out if is_dict(out) else _unverified("JUDGE_BAD_RESULT")
+def _shots(path): return path if is_seq(path) else [path]
 def _clear_verdict(*args):
     out = _frame_verdict(*args)
     return dict(out, status="UNVERIFIED", reason="NOT_IN_VIEW") if (out.get("answer") or {}).get("choice") == "unclear" else out
@@ -499,20 +498,20 @@ def judge_tpose(path, judge, profile_dir=None, label=""):
     for one in _shots(path) or [None]:
         outs.append(_clear_verdict(one, *ask))
         if label != "mounted" and outs[-1].get("status") != "UNVERIFIED": break
-    return min(outs, key=lambda o: ("FAIL", "PASS").index(o["status"]) if o.get("status") in _QT0 else 2)
+    return min(outs, key=lambda o: _QT0.index(o["status"]) if o.get("status") in _QT0 else 2)
 def tpose_frames(frames):
     groups = {}
     for i in frames or ():
         if i.get("label") in _TPOSE_LABELS: groups.setdefault(i["label"], []).append(i["path"])
     return {k: v if len(v) > 1 else v[0] for k, v in groups.items()}
 def face_fix_check(profile_dir):
-    if not isinstance(scan := read_json_or(Path(profile_dir) / "modops-skse-scan.json", encoding="utf-8"), dict):
+    if not is_dict(scan := read_json_or(Path(profile_dir) / "modops-skse-scan.json", encoding="utf-8")):
         return _unverified("SKSE_SCAN_MISSING", dll=FACE_FIX_DLL)
     for item in scan.get("dlls") or ():
-        if isinstance(item, dict) and str(item.get("dll", "")).lower() == FACE_FIX_DLL:
+        if is_dict(item) and str(item.get("dll", "")).lower() == FACE_FIX_DLL:
             eff = _T(item, "effective")
             return {"status": "PASS" if eff else "FAIL", "reason": "FACE_FIX_DLL_EFFECTIVE" if eff else "FACE_FIX_DLL_NOT_EFFECTIVE",
-                    **_pick(item, ("dll", "mod")), "effective": eff, "log_status": (item.get("log_evidence") or {}).get("status")}
+                    **_pick(item, _QT107), "effective": eff, "log_status": (item.get("log_evidence") or {}).get("status")}
     return {"status": "FAIL", "reason": "FACE_FIX_DLL_MISSING", "dll": FACE_FIX_DLL}
 def nvidia_smi_used_mib(run=subprocess.run):
     def _q():
@@ -559,7 +558,7 @@ class VramMonitor:
             self._thread = None
             self.sample()
 def native_perf(reply):
-    return {k[5:]: reply[k] for k in _PERF_KEYS} if isinstance(reply, dict) and _T(reply, "ok") and all(_num(reply.get(k)) for k in _PERF_KEYS) else None
+    return {k[5:]: reply[k] for k in _PERF_KEYS} if is_dict(reply) and _T(reply, "ok") and all(_num(reply.get(k)) for k in _PERF_KEYS) else None
 def perf_floors(fg): return (PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN) if fg is True else (PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN)
 def _frame_failure(frames, median, fg, *, avg=None):
     mmin, lmin = perf_floors(fg)
@@ -585,7 +584,7 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
     if frames.get("seconds", 0) < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
     median = frames["median_fps"]
     avg = frames.get("avg_fps")
-    if isinstance(active, dict) and active.get("frames"):
+    if is_dict(active) and active.get("frames"):
         if _num(a := active.get("avg_fps")): avg = min(avg, a) if _num(avg) else a
         if _num(m := active.get("median_fps")):
             out["median_fps_active"] = m
@@ -601,7 +600,7 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
     return out
 def evaluate_vista_perf(frames, locked, frame_generation=None):
     out = _unverified("PERF_VISTA_NOT_RUN", frame_generation=frame_generation)
-    if not isinstance(locked, dict) or not _T(locked, "ok", "vista_locked"): return dict(out, reason="PERF_VISTA_LOCK_UNCONFIRMED")
+    if not is_dict(locked) or not _T(locked, "ok", "vista_locked"): return dict(out, reason="PERF_VISTA_LOCK_UNCONFIRMED")
     out.update(weather=locked.get("vista_weather"), game_hour=locked.get("vista_hour"))
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_VISTA_SAMPLE_UNAVAILABLE")
     out["frame_time"] = dict(frames)
@@ -625,11 +624,11 @@ def add_up(result):
         result.update(status="PASS", reason=reason)
 def world_gate(res, *, combat_vision=None):
     reasons, combat, perf, fix = [], res.get("combat_qa"), res.get("perf"), res.get("face_discoloration_fix")
-    if not isinstance(combat, dict) or combat.get("status") != "PASS": reasons.append("COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING"))
-    if not isinstance(perf, dict): reasons.append("PERF_MISSING")
+    if not is_dict(combat) or combat.get("status") != "PASS": reasons.append("COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING"))
+    if not is_dict(perf): reasons.append("PERF_MISSING")
     elif perf.get("status") != "PASS": reasons.append(str(perf.get("reason") or "PERF_MISSING"))
-    if not isinstance(fix, dict) or fix.get("status") != "PASS": reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
-    vision = combat_vision if isinstance(combat_vision, dict) else res.get("combat_vision") or {}
+    if not is_dict(fix) or fix.get("status") != "PASS": reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
+    vision = combat_vision if is_dict(combat_vision) else res.get("combat_vision") or {}
     reasons += [
         f"COMBAT_{((v.get('answer') or {}).get('choice') or 't_pose').upper()}_DETECTED_{k[6:].upper()}"
         for k, v in vision.items() if k.startswith("tpose-") and (v or {}).get("status") == "FAIL"

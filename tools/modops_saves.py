@@ -1,12 +1,15 @@
-"""Updates never break the game the owner is playing: which changes wait for a new game, and what happens after a session."""
 import json, os, re, shutil, struct, time
 from functools import cached_property, lru_cache
 from pathlib import Path
 import modops_vfs_engine as vfs
 from modops_ready import words
-from modops_shared import active_plugins_list, atomic_replace_bytes, enabled_mods, file_mtime, hash_file, read_json_dict, read_json_or, write_json
-STATE, KEEP_LAST, KEEP_DAYS = "modops-saves.json", 20, 31
-RECEIPT_KEYS = ("kind", "modid", "fileid", "version", "archive", "sha256", "reinstall")
+from modops_shared import (
+    active_plugins_list, atomic_replace_bytes, enabled_mods, file_mtime, hash_file, is_dict, load_consts, mkdirs, read_json_dict, read_json_or,
+    rtext, unlink_ok, write_json,
+)
+load_consts(globals(), "saves_c")
+STATE, KEEP_LAST, KEEP_DAYS = _QT100
+RECEIPT_KEYS = _QT101
 def _mtime(path): return file_mtime(path) or 0.0
 def _doc(ctx, name): return read_json_dict(Path(ctx.profile_dir) / name)
 def _say(ctx, key, *args): return words(ctx)["saves"][key].format(*args)
@@ -49,7 +52,7 @@ def pex_variables(data):
     out = {("", text(struct.unpack(">HIHHIH", cur.take(16))[2]))}
     for _ in range(cur.number(">H")):
         name, kind, _, tag = struct.unpack(">HHIB", cur.take(9))
-        cur.take((0, 2, 2, 4, 4, 1)[tag])
+        cur.take(_QT102[tag])
         out.add((text(name), text(kind)))
     return out
 class Files:
@@ -65,10 +68,10 @@ class Files:
     def loose(self): return self._table(lambda f: [(p.stem.casefold(), p) for p in (f / "scripts").glob("*.pex")])
     @cached_property
     def packed(self):
-        rows = lambda bsa: ((m[1], (bsa, r)) for r in vfs.bsa_inventory(bsa) if (m := re.fullmatch(r"scripts[\\/]([^\\/]+)\.pex", r["name"].casefold())))
+        rows = lambda bsa: ((m[1], (bsa, r)) for r in vfs.bsa_inventory(bsa) if (m := _QR103.fullmatch(r["name"].casefold())))
         return self._table(lambda f: [row for bsa in sorted(f.glob("*.bsa")) for row in rows(bsa)])
     def winner(self, key, leaving=()):
-        for table in ("plugins",) if key.endswith(vfs.PLUGIN_EXTS) else ("loose", "packed"):
+        for table in ("plugins",) if key.endswith(vfs.PLUGIN_EXTS) else _QT104:
             for folder, item in reversed(getattr(self, table).get(key, ())):
                 if folder.name.casefold() not in leaving: return item
 def _bytes(item):
@@ -175,7 +178,7 @@ def hold(ctx, rows, entries):
                 if has_held and not by[key].get("save_held") or (waiting and absent(by[key])):
                     leave_out(key, ["exclusive"])
     if save: state["playing"] = save["key"]
-    if getattr(ctx, "command", "go") in ("go", "update") and (state or waiting): _store(ctx, {**state, "waiting": waiting})
+    if getattr(ctx, "command", "go") in _QT105 and (state or waiting): _store(ctx, {**state, "waiting": waiting})
     return list(by.values())
 def guard(ctx, entry, staged):
     name = entry["name"]
@@ -220,7 +223,7 @@ def _own(ctx, entries, keep_added):
     files = [*folder.glob("Skyrim*.ini"), *([folder / "modops-add.json"] if names else [])]
     return {"names": sorted(names), "rows": [e for e in entries if e["name"] in names], "files": {p.name: p.read_bytes().decode("latin-1") for p in files}}
 def fall_back(ctx):
-    if not isinstance(state := read_json_or(_plan_file(ctx)), dict): return False
+    if not is_dict(state := read_json_or(_plan_file(ctx))): return False
     import modops
     if "own" not in state: write_json(_plan_file(ctx), state := {**state, "own": _own(ctx, modops.load_json(ctx.catalogue)["entries"], state["own_kept"])}, durable=True)
     own = state.pop("own")
@@ -263,7 +266,7 @@ def backup(ctx):
     keep = {*both[:KEEP_LAST], *days.values()}
     new = 0
     for name in sorted(keep & wanted.keys() - index.keys()):
-        root.mkdir(parents=True, exist_ok=True)
+        mkdirs(root)
         sources = [p for p in (wanted[name], wanted[name].with_suffix(".skse")) if p.is_file()]
         staged = []
         hashes = {}
@@ -277,12 +280,12 @@ def backup(ctx):
                 hashes[source.suffix] = digest
             for part, dest in staged: os.replace(part, dest)
         except BaseException:
-            for source in sources: (root / (name + source.suffix + ".part")).unlink(missing_ok=True)
+            for source in sources: unlink_ok(root / (name + source.suffix + ".part"))
             raise
         index[name], new = hashes, new + 1
         write_json(root / "index.json", index, durable=True)
     for name in index.keys() - keep:
-        for suffix in index[name]: (root / (name + suffix)).unlink(missing_ok=True)
+        for suffix in index[name]: unlink_ok(root / (name + suffix))
     if index.keys() - keep: write_json(root / "index.json", {k: v for k, v in index.items() if k in keep}, durable=True)
     return new
 def _session_end(ctx, state, since):
@@ -291,9 +294,9 @@ def _session_end(ctx, state, since):
     from modops_worldqa import map_crash_to_mods
     if (found := latest_crash(ctx, after=since)) is None:
         event = debug.event_evidence(since)
-        return ("GAME_HUNG" if re.search(r"AppHang|Application Hang", json.dumps(event)) else "CRASH_UNCLEAR") if event else "PLAYED", None
+        return ("GAME_HUNG" if _QR106.search(json.dumps(event)) else "CRASH_UNCLEAR") if event else "PLAYED", None
     log = Path(found["log"])
-    crash = map_crash_to_mods(ctx, log.read_text(encoding="utf-8", errors="replace"))
+    crash = map_crash_to_mods(ctx, rtext(log))
     name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
     mods = {m for m in (*crash["modules"].values(), *crash["plugins"].values()) if m and m != "overwrite" and not m.startswith("ModOps")}
     mods = {m for m in mods if not debug.protected_framework(m)}
@@ -301,7 +304,7 @@ def _session_end(ctx, state, since):
         name = next((min(both) for old in state.get("crashes") or () if len(both := mods & set(old)) == 1), "unknown")
     if name != "unknown": return "CRASH_FOUND", name
     state["crashes"] = [*(state.get("crashes") or [])[-4:], sorted(mods)]
-    return "CRASH_UNCLEAR", None
+    return _QT107
 def catch_up(ctx):
     saves = own_saves(ctx)
     return after_play(ctx)["zh"] if saves and _mtime(saves[0]) > (load(ctx).get("played_until") or 0) else ""
@@ -310,7 +313,7 @@ def after_play(ctx):
     now = time.time()
     try: said = _say(ctx, "backed_up", new) if (new := backup(ctx)) else ""
     except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", type(exc).__name__)}
-    for told in ("repaired", "fell_back"): state.pop(told, None)
+    for told in _QT108: state.pop(told, None)
     reason, mod = _session_end(ctx, state, max(state.get("played_until") or 0, _mtime(Path(ctx.profile_dir) / "modops-verify.json")))
     if mod: state["repair"] = mod
     _store(ctx, {**state, "played_until": now})
@@ -318,7 +321,7 @@ def after_play(ctx):
 def repair(ctx, entries):
     if not (name := (state := load(ctx)).pop("repair", None)) or getattr(ctx, "dry", False): return None
     raw = read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() else {}
-    if name.casefold() in {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in (raw.get("stability_baseline") or ()) if x}:
+    if name.casefold() in {str(x.get("name") if is_dict(x) else x).casefold() for x in (raw.get("stability_baseline") or ()) if x}:
         _store(ctx, {**state, "repaired": {"mod": name, "in_save": False, "kept": "stability_baseline"}})
         return None
     from modops_autodebug import quarantine

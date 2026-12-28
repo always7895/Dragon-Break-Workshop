@@ -1,4 +1,3 @@
-"""Real-layout synthetic SSE v12 save writer (no game launch / no owner data)."""
 from __future__ import annotations
 import struct
 import zlib
@@ -8,7 +7,6 @@ def _wstring(text):
     return struct.pack("<H", len(encoded)) + encoded
 
 def lz4_literal_block(data):
-    """Valid LZ4 block containing exactly one literal-only sequence."""
     n = len(data)
     start = bytes((min(15, n) << 4,))
     if n <= 15:

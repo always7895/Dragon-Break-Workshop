@@ -1,6 +1,5 @@
-"""Pinned HTTPS/loopback network gateway with proxy-free redirects."""
 import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
-from modops_shared import load_consts
+from modops_shared import is_text, load_consts
 load_consts(globals(), "net_c")
 MAX_REDIRECTS, TIMEOUT, MAX_BYTES, MAX_JSON, CHUNK = 5, 60, 4 << 30, 25 << 20, 1 << 20
 class NetRefused(RuntimeError):
@@ -24,10 +23,10 @@ def check_url(url, hosts, *, loopback=False, host_suffixes=()):
     if _is_ip(host): raise NetRefused("RAW_IP_REFUSED", host)
     suffixes = tuple(s.casefold() for s in host_suffixes if s.startswith("."))
     if host not in {h.casefold() for h in hosts} and not (suffixes and host.endswith(suffixes)): raise NetRefused("HOST_NOT_ALLOWED", host)
-    if port not in (None, 443): raise NetRefused("PORT_REFUSED", f"{host}:{port}")
+    if port not in _QT100: raise NetRefused("PORT_REFUSED", f"{host}:{port}")
     return u
 def require_pin(sha256):
-    value = sha256 if isinstance(sha256, str) else ""
+    value = sha256 if is_text(sha256) else ""
     if not HEX64.fullmatch(value.lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
     return value.lower()
 class Redirects(urllib.request.HTTPRedirectHandler):

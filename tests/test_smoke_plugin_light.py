@@ -1,4 +1,3 @@
-"""Offline cold-capacity plugin classification, inventory and mismatch regressions."""
 import contextlib, hashlib, io, json, os, struct, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -95,7 +94,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         bm = len(modops.BASE_MASTERS)
         entry = self.row()
         self.assertEqual({}, stability.load_plugin_light_table())
-        self.table.write_text("{broken", encoding="utf-8")
+        self.table.write_text("{broken", "utf-8")
         self.assertEqual({}, stability.load_plugin_light_table())
         for inv in ([], {}, {"plugins": []}, {"plugins": "not an object"}):
             modops.write_json(self.table, inv)
@@ -172,7 +171,7 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(0, modops.main(self.argv(write=True)))
         after = self.snapshot()
         doc = modops.load_json(self.table)
-        raw = self.table.read_text(encoding="utf-8")
+        raw = self.table.read_text("utf-8")
         self.assertTrue(set(after) - set(before) == {"plugin-light-only-on-write.json"} and all(after[k] == v for k, v in before.items()) and "[plugin-light] wrote " in out2.getvalue())
         self.assertEqual(("modops.py plugin-light", "Smoke", True, ["ActiveLight.esp", "InactiveFull.esp"], True, False, ["2:22"], stability.plugin_light_rules_hash({}, [self.entries[1]])),
                          (doc["__policy__"]["generated_by"], doc["__policy__"]["profile"], bool(doc["__policy__"]["commit"]), sorted(doc["plugins"]),

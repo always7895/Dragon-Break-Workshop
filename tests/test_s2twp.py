@@ -1,4 +1,3 @@
-"""Offline tests for the pinned Simplified-to-Taiwan conversion baseline."""
 import hashlib
 import json
 import struct
@@ -17,7 +16,7 @@ import modops_translate as translate  # noqa: E402
 class S2TwpTests(unittest.TestCase):
     def test_vendored_assets_and_conversions(self):
         root = REPO / "config" / "opencc"
-        lock = json.loads((root / "opencc-s2twp-lock.json").read_text(encoding="utf-8"))
+        lock = json.loads((root / "opencc-s2twp-lock.json").read_text("utf-8"))
         self.assertEqual(("ver.1.2.0", "907bfcbbd3aae86ff04bc8eaca67c8af03108ddf"), (lock["tag"], lock["commit"]))
         for entry in lock["files"]:
             self.assertEqual(entry["sha256"], hashlib.sha256((root / entry["path"]).read_bytes()).hexdigest(), entry["path"])

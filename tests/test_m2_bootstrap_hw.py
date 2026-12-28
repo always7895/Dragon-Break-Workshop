@@ -39,7 +39,6 @@ def defender_pick_cases(case, pick):
     case.assertEqual([str(fallback)], pick()); case.fallback = case.root / "missing.exe"
     case.assertEqual([], pick())
 class PsSession:
-    """One Windows PowerShell for every script here: on a busy PC its start alone takes up to a minute. Requests are files: a native child such as fsutil would hang on a shared stdin."""
     LOOP = r"""$n = 0
 while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PARENT -ErrorAction SilentlyContinue)) {
     $f = "$env:DBW_PS\$n.ps1"
@@ -54,7 +53,6 @@ while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PAREN
     calls = 0
     @classmethod
     def run(cls, text, **env):
-        """(exit code, output lines) of `text`, run with these environment variables."""
         if cls.folder is None:
             cls.folder, cls.calls = Path(tempfile.mkdtemp(prefix="dbw-ps-")), 0
             unittest.addModuleCleanup(cls.close)
@@ -67,7 +65,7 @@ while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PAREN
         os.replace(new, script)
         while not (out := Path(f"{script}.out")).is_file() and cls.proc.poll() is None and time.monotonic() < end: time.sleep(0.02)
         while True:
-            try: lines = [line.strip() for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+            try: lines = [line.strip() for line in out.read_text("utf-8").splitlines() if line.strip()]
             except PermissionError:  # the virus scanner holds a new file for a moment
                 if time.monotonic() >= end: raise
                 time.sleep(0.05)
@@ -87,10 +85,10 @@ class ScratchCase(unittest.TestCase):
         for d in ("proj/config", "game", "mo2", "backup", "proj/.bootstrap/downloads"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
         r = {k: str(self.root / v) for k, v in (("game_root", "game"), ("mo2_root", "mo2"), ("backup_dir", "backup"))}
-        (self.root / "proj/config/local-settings.json").write_text(json.dumps(r), encoding="utf-8")
+        (self.root / "proj/config/local-settings.json").write_text(json.dumps(r), "utf-8")
         self.b = SimpleNamespace(project_root=str(self.root / "proj"), cache_root=None, installers={}, **r)
     def receipt(self):
-        return json.loads((self.root / "proj/.bootstrap/elevation-receipt.json").read_text(encoding="utf-8"))
+        return json.loads((self.root / "proj/.bootstrap/elevation-receipt.json").read_text("utf-8"))
 class PlanProperties(unittest.TestCase):
     def test_single_prompt_and_idempotence(self):
         rng = random.Random(20261204)
@@ -172,9 +170,9 @@ class RunFlow(ScratchCase):
     def launch_with(self, host, steps, code=0, run_id=None, after=None):
         def launcher(ps1, task_path, sha):
             self.assertEqual(hashlib.sha256(Path(task_path).read_bytes()).hexdigest(), sha)
-            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            task = json.loads(Path(task_path).read_text("utf-8"))
             res = {"schema": el.RESULT_SCHEMA, "run_id": run_id or task["run_id"], "steps": steps, "reboot_reasons": []}
-            Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
+            Path(task_path).with_name("result.json").write_text(json.dumps(res), "utf-8")
             host.states.update(after or {}); return code
         return el.run(self.b, host=host, launcher=launcher)
     def test_spoofed_applied_without_postcondition_is_downgraded(self):
@@ -201,10 +199,10 @@ class RunFlow(ScratchCase):
     def test_unpinned_installers_are_skipped_not_fatal(self):
         seen = []; host = FakeHost(directx="MISSING", long_paths="MISSING")
         def launcher(ps1, task_path, sha):
-            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            task = json.loads(Path(task_path).read_text("utf-8"))
             seen.append((task["actions"], task["installers"]))
             res = {"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {"long_paths": {"status": "APPLIED"}}}
-            Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
+            Path(task_path).with_name("result.json").write_text(json.dumps(res), "utf-8")
             host.states["long_paths"] = "COMPLIANT"; return 0
         rec = el.run(self.b, host=host, launcher=launcher)
         self.assertEqual([(["long_paths"], [])], seen)
@@ -218,9 +216,9 @@ class RunFlow(ScratchCase):
         def defender(stdout):
             return mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout, ""))
         def launcher(ps1, task_path, sha):
-            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            task = json.loads(Path(task_path).read_text("utf-8"))
             res = {"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {c: {"status": "APPLIED"} for c in task["actions"]}}
-            Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
+            Path(task_path).with_name("result.json").write_text(json.dumps(res), "utf-8")
             host.extra.update({c: "COMPLIANT" for c in task["actions"] if c != "defender_exclusions"})
             return 0
         host = Win11Host(self.b)
@@ -238,12 +236,12 @@ class RunFlow(ScratchCase):
     def test_win11_defender_and_rollback_survive_early_returns_and_partial_followup(self):
         extra, prompts, outcome = {"directx": "MISSING"}, [], [0]; host = Win11Host(self.b, extra)
         def launcher(ps1, task_path, sha):
-            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            task = json.loads(Path(task_path).read_text("utf-8"))
             prompts.append(task["actions"]); code = outcome[0]
             if code in (0, 10, 21, 23, 24):  # Step 0 writes non-empty rollback.json before Step 1 (Install-Runtimes) runs
-                Path(task_path).with_name("rollback.json").write_text('{"schema":"dragonbreak.elevation-rollback.v1"}', encoding="utf-8")
+                Path(task_path).with_name("rollback.json").write_text('{"schema":"dragonbreak.elevation-rollback.v1"}', "utf-8")
             steps = {c: {"status": "APPLIED"} for c in task["actions"]} if code in (0, 10) else {}
-            Path(task_path).with_name("result.json").write_text(json.dumps({"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": steps}), encoding="utf-8")
+            Path(task_path).with_name("result.json").write_text(json.dumps({"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": steps}), "utf-8")
             if code in (0, 10):
                 extra.update({c: "COMPLIANT" for c in task["actions"] if c != "defender_exclusions"})
             return code
@@ -314,11 +312,11 @@ class StaticScope(unittest.TestCase):
         self.assertLess(max(n for n, l in enumerate(lines) if "$ValidateOnly" in l and "exit" in l), first)
         files = sorted(TOOLS.glob("*.py")) + [PS1]
         strip = lambda p, l: self.EXEMPT[p.name].sub("", l) if p.name in self.EXEMPT else l
-        hits = [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1) if self.GLOBAL.search(strip(p, l))]
+        hits = [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text("utf-8-sig").splitlines(), 1) if self.GLOBAL.search(strip(p, l))]
         self.assertEqual([], hits)
-        self.assertEqual(["modops_elevate.py"], [p.name for p in sorted(TOOLS.glob("*.py")) if '"runas"' in p.read_text(encoding="utf-8")])
-        self.assertNotRegex((TOOLS / "modops_bootstrap.py").read_text(encoding="utf-8"), r"winreg\.(Create|Set|Delete)")
-        hw_tree = ast.parse((TOOLS / "modops_hardware.py").read_text(encoding="utf-8"))
+        self.assertEqual(["modops_elevate.py"], [p.name for p in sorted(TOOLS.glob("*.py")) if '"runas"' in p.read_text("utf-8")])
+        self.assertNotRegex((TOOLS / "modops_bootstrap.py").read_text("utf-8"), r"winreg\.(Create|Set|Delete)")
+        hw_tree = ast.parse((TOOLS / "modops_hardware.py").read_text("utf-8"))
         is_w = lambda c: isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name) and c.func.value.id == "winreg" and c.func.attr in ("CreateKeyEx", "SetValueEx", "DeleteValue")
         inside = {id(c) for f in ast.walk(hw_tree) if isinstance(f, ast.FunctionDef) and f.name == "_reg_write" for c in ast.walk(f)}
         self.assertTrue(inside)
@@ -331,7 +329,7 @@ class Ps1ValidateOnly(ScratchCase):
         run_dir.mkdir(parents=True, exist_ok=True); data = json.dumps(task).encode()
         (run_dir / "task.json").write_bytes(data); (run_dir / "result.json").write_bytes(b"")
         code, _ = PsSession.run("& $env:PS1 -TaskFile $env:T -TaskSha256 $env:H -ValidateOnly\nexit $LASTEXITCODE", PS1=str(PS1), T=str(run_dir / "task.json"), H=sha or hashlib.sha256(data).hexdigest())
-        res = json.loads((run_dir / "result.json").read_text(encoding="utf-8-sig") or "{}")
+        res = json.loads((run_dir / "result.json").read_text("utf-8-sig") or "{}")
         return code, res.get("reason")
     def test_validation_vectors_exit_20_before_mutation(self):
         task = el.build_task(self.b, ["long_paths", "wer"], FakeHost())
@@ -346,11 +344,11 @@ class Ps1ValidateOnly(ScratchCase):
         self.assertEqual((20, "UNSAFE_ROOT"), self.ps1({**task, "game_root": os.environ["ProgramFiles"] + r"\Skyrim"}))
         self.assertEqual((20, "TASK_KEYS"), self.ps1({**task, "stage_dir": str(self.root)}))
     def test_cache_check_survives_strict_mode_without_download_cache_dir(self):
-        lines = [l for l in PS1.read_text(encoding="utf-8-sig").splitlines() if l.lstrip().startswith(("$CfgCache =", "$CacheOk ="))]
+        lines = [l for l in PS1.read_text("utf-8-sig").splitlines() if l.lstrip().startswith(("$CfgCache =", "$CacheOk ="))]
         self.assertEqual(2, len(lines))
         for name in ("DBW-Cache", "other"):
             (self.root / name).mkdir()
-            (self.root / name / "dbw-cache-index.json").write_text("{}", encoding="utf-8")
+            (self.root / name / "dbw-cache-index.json").write_text("{}", "utf-8")
         body = ["Set-StrictMode -Version 2.0", "$ErrorActionPreference = 'Stop'", "$Settings = $env:S | ConvertFrom-Json", "$Task = [pscustomobject]@{ cache_root = $env:C }"] + lines + ["[string][bool]$CacheOk"]
         def ok(settings, cache):
             code, out = PsSession.run("\n".join(body), S=json.dumps(settings), C=str(self.root / cache))
@@ -503,9 +501,9 @@ class Ps1Functions(ScratchCase):
         self.assertFalse([k for k in seen["env"] if k.upper() == "PSMODULEPATH"])
 class SealedScope(unittest.TestCase):
     def test_no_pre_uac_staging_and_sealed_execution_order(self):
-        src = (TOOLS / "modops_elevate.py").read_text(encoding="utf-8")
+        src = (TOOLS / "modops_elevate.py").read_text("utf-8")
         self.assertEqual([], [w for w in ("DragonBreakWorkshop", "bootstrap_stage", "STAGE_ROOT", "stage_dir", '-File "') if w in src])
-        text = PS1.read_text(encoding="utf-8-sig")
+        text = PS1.read_text("utf-8-sig")
         self.assertNotRegex(text, r"(?i)ProgramData.DragonBreak|icacls|stage_dir|Lock-Dir")
         lines = text.splitlines(); seal = next(n for n, l in enumerate(lines) if "UNSEALED_SCRIPT" in l)
         self.assertIn("if (-not (Test-SealedDir $SealedDir) -or (Split-Path -Parent $PSCommandPath) -cne $SealedDir)", lines[seal])
@@ -570,17 +568,17 @@ class DisplayAndTiers(unittest.TestCase):
         with self.assertRaises(KeyError):
             tier(32, 2160, {})
     def test_repo_catalogue_shape(self):
-        scale = json.loads((Path(hw.__file__).parents[1] / "config/modlist-catalog.json").read_text(encoding="utf-8"))["scale"]
+        scale = json.loads((Path(hw.__file__).parents[1] / "config/modlist-catalog.json").read_text("utf-8"))["scale"]
         self.assertEqual("2K", hw.recommend_tiers({"vram_bytes": 16 * GIB}, {"height": 2160}, 0, scale_cfg=scale)["texture_tier"])
 class ReportAndLive(unittest.TestCase):
     def test_report_written_atomically(self):
         with tempfile.TemporaryDirectory() as tmp:
             cat = Path(tmp, "catalog.json")
-            cat.write_text(json.dumps({"scale": SCALE}), encoding="utf-8")
+            cat.write_text(json.dumps({"scale": SCALE}), "utf-8")
             b = FakeBackend([BASIC, IGPU, adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090")], {"width": 3440, "height": 1440, "refresh_hz": 175, "color_space": 0, "max_luminance": 450.0, "sdr_white_raw": 0})
             with mock.patch.object(hw.shutil, "disk_usage", return_value=SimpleNamespace(free=500 * hw.GIB)):
                 rep = hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir=tmp, game=None), backend=b)
-            self.assertEqual(rep, json.loads(Path(tmp, "modops-hardware-report.json").read_text(encoding="utf-8")))
+            self.assertEqual(rep, json.loads(Path(tmp, "modops-hardware-report.json").read_text("utf-8")))
             self.assertEqual(("21:9", "4K"), (rep["display"]["aspect"], rep["recommendations"]["texture_tier"]))
             self.assertEqual(["modops-hardware-report.json", "catalog.json"][::-1], sorted(os.listdir(tmp)))
     @unittest.skipUnless(os.name == "nt", "DXGI is Windows-only")
@@ -689,7 +687,7 @@ class UltrawideCapsAndHdr(unittest.TestCase):
     def test_report_carries_storage_and_auto_hdr(self):
         with tempfile.TemporaryDirectory() as tmp:
             cat = Path(tmp, "catalog.json")
-            cat.write_text(json.dumps({"scale": SCALE}), encoding="utf-8")
+            cat.write_text(json.dumps({"scale": SCALE}), "utf-8")
             b = FakeBackend([adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090")], {"width": 3440, "height": 1440, "refresh_hz": 175, "color_space": 12})
             b.storage_is_hdd, b.autohdr_enabled = (lambda p: True), (lambda exe: True)
             rep = hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir=tmp, game=None, cs_hdr=True), backend=b, write=False)
@@ -708,7 +706,7 @@ class M3HardwareFixes(unittest.TestCase):
     def test_disk_and_storage_probe_the_mo2_drive_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             cat = Path(tmp, "catalog.json")
-            cat.write_text(json.dumps({"scale": SCALE}), encoding="utf-8")
+            cat.write_text(json.dumps({"scale": SCALE}), "utf-8")
             b, seen = FakeBackend([adapter(0x10DE, 0x2684, 24, "NVIDIA GeForce RTX 4090")], {"width": 2560, "height": 1440}), []
             b.storage_is_hdd = lambda p: seen.append(("hdd", p)) or False
             usage = lambda p: seen.append(("free", p)) or SimpleNamespace(free=500 * GIB)  # noqa: E731

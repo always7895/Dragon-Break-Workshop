@@ -1,4 +1,3 @@
-"""W2-GO: the whole go with fake tools and the real rule table: what runs, in which order, how often, and what is skipped."""
 import contextlib, functools, io, json, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -80,7 +79,7 @@ class _GoFlowMix(FakeMO2):
             except (Exception, KeyboardInterrupt) as exc: code = exc
         return code, self.events, out.getvalue()
     ran = lambda self, events: {e for e in events if e in TOOLS}
-    def seal(self): return json.loads((self.ctx.profile_dir / fastpath.RECEIPT).read_text(encoding="utf-8"))
+    def seal(self): return json.loads((self.ctx.profile_dir / fastpath.RECEIPT).read_text("utf-8"))
     @contextlib.contextmanager
     def spied(self, calls):
         with contextlib.ExitStack() as s:
@@ -103,7 +102,7 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
         put(self.ctx.profile_dir / "modops-report.txt", "a report of ours is no input")
         for name in ("modlist.txt", "plugins.txt"):  # MO2 rewrites its lists with its own header
             path = self.ctx.profile_dir / name
-            path.write_text("# rewritten by Mod Organizer\n" + "\n".join(l for l in path.read_text(encoding="utf-8").splitlines() if not l.startswith("#")) + "\n", encoding="utf-8")
+            path.write_text("# rewritten by Mod Organizer\n" + "\n".join(l for l in path.read_text("utf-8").splitlines() if not l.startswith("#")) + "\n", "utf-8")
         self.assertEqual((0, []), self.go()[:2])
         self.gate_ready = False  # say a test save is left: the go repairs it with a run
         self.assertIn("GAME", self.go()[1])
@@ -144,7 +143,7 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
             data = self.seal()
             self.assertIn(name, data["manifest"][part])
             data["manifest"][part][name] = "0" * 64
-            receipt.write_text(json.dumps(data), encoding="utf-8")
+            receipt.write_text(json.dumps(data), "utf-8")
         forget("qa", "tools/modops_worldqa.py")
         self.assertEqual((0, ["GAME"]), self.go()[:2])
         forget("files", "tools/modops_mcm.py")

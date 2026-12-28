@@ -94,8 +94,15 @@ def _newest_save(ctx, s):
     if text := modops_saves.notice(ctx): s["advice"]["newest_save"] = text
     if not (new := max((_at(ctx, "saves")).glob("*.ess"), key=_mtime, default=None)): return ""
     if new.name.casefold().startswith("modops"): return _say(ctx, "test_save", new.name)
+    bad = ""
     try: _ess_header(new)
-    except ValueError: s["advice"]["newest_save"] = _say(ctx, "bad_save", new.name)  # the owner's file: nothing repairs it
+    except ValueError: bad = new.name
+    if not bad and (sk := new.with_suffix(".skse")).exists() and not sk.stat().st_size: bad = sk.name
+    if bad:
+        idx = _dict(Path(ctx.backup) / "played/index.json") if getattr(ctx, "backup", None) else {}
+        ent = (idx.get(new.name) or next(iter(idx.values()), None)) if isinstance(idx, dict) else None
+        bp = ent.get("path") if isinstance(ent, dict) else str(ent or "")
+        s["advice"]["newest_save"] = _say(ctx, "bad_save", bad) + (f" ({bp})" if bp else "")
     return ""
 def _install_health(ctx, s):
     s["advice"]["install_health"] = low_disk(ctx) + ai_note(ctx)

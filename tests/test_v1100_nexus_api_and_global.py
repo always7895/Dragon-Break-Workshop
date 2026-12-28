@@ -1,4 +1,3 @@
-"""v1.10.0: Nexus website downloads stay clicks (ToS 11), Premium uses the official API, global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
 import contextlib, hashlib, io, json, re, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +43,7 @@ class NexusApiCache(unittest.TestCase):
         self.assertEqual(("OPEN_QUOTA", 21600.0), (br.state, br.until))  # max(future): daily floor never bypassed by short hourly reset
         (self.root / "modops").mkdir(exist_ok=True)
         for raw_meta in ('{"rows": null}', "null", "[]", "123"):
-            (self.root / "modops" / "nexus-meta.json").write_text(raw_meta, encoding="utf-8")
+            (self.root / "modops" / "nexus-meta.json").write_text(raw_meta, "utf-8")
             self.assertEqual({}, nx.MetaCache(self.root / "modops" / "nexus-meta.json", clock=lambda: 100.0).rows)
         c = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0)
         c.put("mod:5", 3600, {"name": "X"})
@@ -164,7 +163,7 @@ class GlobalConfig(unittest.TestCase):
             path = Path(tmp, "g.json")
             row = {"name": "Mirror Mod", "modid": 424242, "kind": "github", "platform": "github", "repo": "o/mirror-mod", "category": "2 UI, HUD, QoL",
                    "plugins": [], "tag": "v1", "url": "https://github.com/o/mirror-mod/releases/download/v1/m.7z", "sha256": SHA}
-            path.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [row, {**row, "repo": "o/again", "name": "Again"}]}), encoding="utf-8")
+            path.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [row, {**row, "repo": "o/again", "name": "Again"}]}), "utf-8")
             used = set()
             out, _ = src._curate_global_first(None, {"entries": []}, {}, [], 2000, 5, global_sources_path=path, excl_pats=[], used_ids=used,
                                               used_names=set(), used_plugs=set(), calls=[0], cap=0)

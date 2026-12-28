@@ -1,4 +1,3 @@
-"""Offline go --acquire-only inventory: no installs, no game or profile writes."""
 import contextlib, io, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -51,7 +50,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         archive = self.archive(self.ctx.downloads / "found.zip")
         before_game = self.file_snapshot(self.game)
         code, output, arguments = self.execute([present, absent], {modops.md5(archive): [{"modId": 101, "fileId": 202}]})
-        page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
+        page = (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
         self.assertEqual((3, 0, before_game, [], True), (code, arguments["wait_seconds"], self.file_snapshot(self.game), list((self.mo2 / "mods").iterdir()), (self.ctx.profile_dir / ".modops-minimal-profile.json").is_file()))
         for s in ("[acquire-only] FOUND entry=Found Nexus archive=found.zip source=downloads", "path=" + str(archive), "[acquire-only] MISSING 303:404 file=missing.zip", "entry=Missing Nexus", "[acquire-only] found 1, missing 1; exit 3"):
             self.assertIn(s, output)
@@ -66,7 +65,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         before_cache = self.file_snapshot(cache)
         code, output, _ = self.execute([self.row("Cached Nexus", 111, 222, "cached.zip"), self.row("Downloaded Nexus", 333, 444, "local.zip")],
                                        {modops.md5(cached): [{"modId": 111, "fileId": 222}], modops.md5(downloaded): [{"modId": 333, "fileId": 444}]}, cli_extra=("--download-cache", str(cache)))
-        page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
+        page = (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
         self.assertEqual((0, before_cache, False, True), (code, self.file_snapshot(cache), (self.ctx.downloads / "cached.zip").exists(), (self.ctx.profile_dir / ".modops-minimal-profile.json").is_file()))
         self.assertTrue(all(s in output for s in ("source=cache path=" + str(cached), "source=downloads path=" + str(downloaded), "[acquire-only] found 2, missing 0; exit 0")))
         self.assertTrue("目前沒有需要你下載的檔案。" in page and "<li" not in page)

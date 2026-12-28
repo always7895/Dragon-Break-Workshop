@@ -1,4 +1,3 @@
-"""W4-RELEASE: the program finds a home, renews itself or goes back, removes only itself; Defender and the privacy gate stop what must not pass."""
 import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock

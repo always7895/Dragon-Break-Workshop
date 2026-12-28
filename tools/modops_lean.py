@@ -1,4 +1,3 @@
-"""Start-of-run redundancy check: bounded retention of toolkit-owned leftovers."""
 import shutil
 from modops_vfs_engine import (
     KEEP_QA_RUNS, KEEP_SAVE_BACKUPS, KEEP_SNAPSHOTS, LAST_GOOD, LEAN_SCHEMA as SCHEMA, _Run, backup_victims,

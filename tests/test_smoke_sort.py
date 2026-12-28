@@ -31,27 +31,27 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.make_mod("Child", "B.esp", tes4(["A.esm"]))
         self.assertEqual((modops.sort_mods([r1, r2]), ["A.esm", "B.esp"]), (modops.sort_mods([r1, r2]), modops.sort_plugins(self.ctx, [r1, r2])))
         modops.write_profile(self.ctx, [r1, r2])
-        txt = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
+        txt = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")
         self.assertLess(txt.index("A.esm"), txt.index("B.esp"))
         for n, m in (("A", ["Lost.esm"]), ("B", ["A.esp"]), ("C", [])):
             self.make_mod(n, n + ".esp", tes4(m))
         modops.write_profile(self.ctx, [self.entry(n) for n in ("A", "B", "C")])
-        out = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
+        out = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")
         self.assertTrue("A.esp\n" in out and "*A.esp" not in out and "*B.esp" not in out and "*C.esp" in out
                         and {r["plugin"] for r in modops.load_json(self.ctx.profile_dir / "modops-masters.json")["deactivated"]} == {"A.esp", "B.esp"})
         (self.mo2 / "mods/SKSE Scripts").mkdir()
         modops.write_profile(self.ctx, [])
-        self.assertIn("+SKSE Scripts", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8"))
+        self.assertIn("+SKSE Scripts", (self.ctx.profile_dir / "modlist.txt").read_text("utf-8"))
         shutil.rmtree(self.mo2 / "mods/SKSE Scripts")  # it has a note for Mod Organizer by now
         for n, m in (("A", []), ("B", []), ("C", []), ("D", ["A.esp"])):
             self.make_mod(n, n + ".esp", tes4(m))
         ents, pfile = [self.entry(n) for n in ("A", "B", "C", "D")], self.ctx.profile_dir / "plugins.txt"
         modops.write_profile(self.ctx, ents)
-        order = lambda: [l.lstrip("*") for l in pfile.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+        order = lambda: [l.lstrip("*") for l in pfile.read_text("utf-8").splitlines() if l and not l.startswith("#")]
         comp = order()
         loot = ["C.esp", "D.esp", "B.esp", "A.esp"]
         self.assertNotEqual(comp, loot)
-        pfile.write_text("".join(f"*{p}\n" for p in loot), encoding="utf-8")
+        pfile.write_text("".join(f"*{p}\n" for p in loot), "utf-8")
         modops.write_profile(self.ctx, ents, keep_plugin_order=True)
         self.assertEqual(["C.esp", "B.esp", "A.esp", "D.esp"], order())
         modops.write_profile(self.ctx, ents)
@@ -75,7 +75,7 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((1, "Override.esp", ["Source.esm"], "source.esm", "001234", 1, []),
                          (len(rep["record_conflicts"]), rc["winner"], rc["losers"], rc["origin"], rc["formid"], rep["record_counts"]["Override.esp"]["compressed_records_skipped"], rep["issues"]))
         self.make_mod("Broken", "Broken.esp", real_tes4(masters=["Lost.esm"]))
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Broken.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Broken.esp\n", "utf-8")
         self.assertTrue(any(x["issue"] == "MISSING_MASTER" for x in scan_plugins(self.mo2, self.game, self.ctx.profile_dir, ["Broken"])["issues"]))
         a = self.entry("Patch", priority=0, after=["Base"])
         b = self.entry("Base", priority=1)
@@ -89,12 +89,12 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((("Patch", ["Base"], True), (["Base", "Patch"], []), c_rep["schema"]),
                          ((r_dds["winner"], r_dds["losers"], r_dds["unexpected"]), priority_order(["Patch", "Base"], [a, b]), modops.load_json(self.ctx.profile_dir / "modops-conflicts.json")["schema"]))
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "# synthetic unsorted\n+Base\n+Patch\n")
-        orig = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        orig = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
         self.assertLess(orig.index("+Base"), orig.index("+Patch"))
         _, f_rep = modops.run_conflicts(self.ctx, [a, b], fix=True)
-        upd = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        upd = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
         self.assertTrue(upd.index("+Patch") < upd.index("+Base") and f_rep["generators"]["priority_reordered"] and f_rep["file_overrides"][0]["winner"] == "Patch")
-        self.assertEqual(((False, []), upd), (modops.reapply_priority(self.ctx, [a, b], True), (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")))
+        self.assertEqual(((False, []), upd), (modops.reapply_priority(self.ctx, [a, b], True), (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")))
 
     def test_scale_capacity_esl_boundaries_and_3000_mod_sort(self):
         info = scan_formids(self.make_mod("Good", "Good.esp", real_tes4(records=[(0x800, 0), (0xfff, 0)], grouped=True)))

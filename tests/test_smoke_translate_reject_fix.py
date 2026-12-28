@@ -1,4 +1,3 @@
-"""Source-only kept text and source-scoped glossary senses; no live game or import."""
 import json
 import tempfile
 import unittest
@@ -70,7 +69,7 @@ class KeptSourceQueueSmoke(unittest.TestCase):
         self.profile = self.root / "profile"
         self.profile.mkdir()
         self.catalog = self.root / "catalog.json"
-        self.catalog.write_text('{"scale": {}}', encoding="utf-8")
+        self.catalog.write_text('{"scale": {}}', "utf-8")
         self.ctx = SimpleNamespace(profile_dir=self.profile, game=self.root, catalogue=self.catalog, profile="Fixture")
         self.official = {"schema": mt.SCHEMA, "entries": {}, "ambiguous": {}, "sources": []}
     def scan(self, *sources):
@@ -96,13 +95,13 @@ class KeptSourceQueueSmoke(unittest.TestCase):
         with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}), mock.patch.object(tr, "keep_source_text", return_value=False):
             exp = mt.export_translation_queue(self.ctx, queue, scan=sc3, official_loader=lambda *_: self.official, report=lambda _m: None)
         self.assertEqual(1, exp["strings"])
-        rec = json.loads((queue / "manifest.json").read_text(encoding="utf-8"))["batches"][0]
-        (queue / "out" / rec["file"]).write_text('{"BFCO": "BFCO"}', encoding="utf-8")
+        rec = json.loads((queue / "manifest.json").read_text("utf-8"))["batches"][0]
+        (queue / "out" / rec["file"]).write_text('{"BFCO": "BFCO"}', "utf-8")
         sp = self.profile / mt.STATE_FILE
-        st = json.loads(sp.read_text(encoding="utf-8"))
+        st = json.loads(sp.read_text("utf-8"))
         st["rejected_runs"] = {mt._digest("BFCO"): {"source_sha256": exp["rules_id"], "runs": 2, "reason": "value is not Traditional Chinese"}}
         mt._save(sp, st)
         with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}):
             res = mt.import_translation_answers(self.ctx, queue, scan=sc3, official_loader=lambda *_: self.official, report=lambda _m: None)
-        saved = json.loads(sp.read_text(encoding="utf-8"))
+        saved = json.loads(sp.read_text("utf-8"))
         self.assertEqual(((1, 1, 0), "BFCO", False, ["BFCO"]), ((res["accepted"], res["kept_source"], res["rejected"]), tr.load_dictionary(self.profile / mt.LEARNED_FILE)["BFCO"], mt._digest("BFCO") in saved["rejected_runs"], saved["imported_batches"][rec["batch_id"]]["kept_source_keys"]))

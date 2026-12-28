@@ -1,4 +1,3 @@
-"""B2: owner-facing pages open in the configured browser, never a real one in tests."""
 import contextlib, io, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -11,8 +10,8 @@ class OpenClickPageTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.page, self.exe = Path(self.tmp.name) / "page.html", Path(self.tmp.name) / "browser.exe"
-        self.page.write_text("x", encoding="utf-8")
-        self.exe.write_text("x", encoding="utf-8")
+        self.page.write_text("x", "utf-8")
+        self.exe.write_text("x", "utf-8")
         p = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "DBW_NO_OPEN_PAGES"}, clear=True)
         p.start()
         self.addCleanup(p.stop)
@@ -32,7 +31,7 @@ class OpenClickPageTests(unittest.TestCase):
         self.assertEqual((True, 0, 1), (res, popen.call_count, len([ln for ln in out.splitlines() if "WARNING" in ln])))
         sf.assert_called_once_with(str(self.page))
         cmd = Path(self.tmp.name) / "b.cmd"
-        cmd.write_text("x", encoding="utf-8")
+        cmd.write_text("x", "utf-8")
         old = os.getcwd()
         os.chdir(self.tmp.name)
         self.addCleanup(os.chdir, old)
@@ -42,7 +41,7 @@ class OpenClickPageTests(unittest.TestCase):
             s.assert_called_once_with(str(self.page))
         odd = Path(self.tmp.name) / "dir é 中" / "page one.html"
         odd.parent.mkdir()
-        odd.write_text("x", encoding="utf-8")
+        odd.write_text("x", "utf-8")
         self.page = odd
         _, popen, _, _ = self.run_open(str(self.exe))
         argv = popen.call_args[0][0]

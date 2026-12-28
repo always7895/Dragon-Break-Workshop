@@ -1,16 +1,18 @@
-"""Modlist sizes: 1,000 baseline, 500-mod increments, at most 5,000: near there the plugin slots of the engine and the disk of most PCs end."""
 import datetime as dt, hashlib, html, io, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, load_consts, read_json, read_json_dict, read_json_or, write_json
+from modops_shared import (
+    as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, is_dict, is_text, load_consts, mkdirs, read_json, read_json_dict, read_json_or,
+    unlink_ok, write_json,
+)
 load_consts(globals(), "size_c")
 SMOKE = 0
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
 def _cf(names): return {n.casefold() for n in names}
 def _linked(p): return p.is_symlink() or p.is_junction()
-def _enabled_rows(catalogue): return [r for r in catalogue.get("entries", []) if isinstance(r, dict) and r.get("enabled", True)]
+def _enabled_rows(catalogue): return [r for r in catalogue.get("entries", []) if is_dict(r) and r.get("enabled", True)]
 @lru_cache(maxsize=4)
 def _smoke_file(path, mtime_ns, size):
     names = read_json(path)["entries"]
@@ -37,8 +39,8 @@ def _error(message):
     raise ModopsError(message)
 def size_policy(catalogue):
     scale = as_dict(catalogue).get("scale", {})
-    if not isinstance(scale, dict): _error("catalogue scale must be an object")
-    policy = {k: scale.get(k, d) for k, d in (("size_unit", 500), ("size_base", 1000), ("size_max", SIZE_MAX), ("size", 1000))}
+    if not is_dict(scale): _error("catalogue scale must be an object")
+    policy = {k: scale.get(k, d) for k, d in (_QT100, _QT101, ("size_max", SIZE_MAX), _QT102)}
     for f, v in policy.items():
         if type(v) is not int: _error(f"scale.{f} must be an integer")
     unit, base, maximum, size = policy.values()
@@ -54,7 +56,7 @@ def profile_size(ctx, policy=None):
     if directory is None or not (path := Path(directory) / "modops-size.json").is_file(): return None
     try: data = read_json(path)
     except (OSError, ValueError) as exc: _error(f"invalid profile size state {path}: {type(exc).__name__}")
-    if not isinstance(data, dict) or data.get("schema") != "modops.size.v1": _error(f"invalid profile size state {path}: schema")
+    if not is_dict(data) or data.get("schema") != "modops.size.v1": _error(f"invalid profile size state {path}: schema")
     return SMOKE if data.get("size") == "smoke" else validate_tier(data.get("size"), policy or size_policy({}), label="saved profile size")
 def _override(value, policy): return SMOKE if type(value) is int and value == SMOKE else validate_tier(value, policy, label="--size")
 def selected_size(ctx_or_args, catalogue):
@@ -122,11 +124,11 @@ def sizes_json(catalogue, override=None):
 def tier_status(catalogue):
     scale = as_dict(catalogue).get("scale", {})
     raw = as_dict(scale).get("tier_status", {})
-    if not isinstance(raw, dict): _error("scale.tier_status must be an object")
+    if not is_dict(raw): _error("scale.tier_status must be an object")
     policy = size_policy(catalogue)
     res = {}
     for key, val in raw.items():
-        if not (isinstance(key, str) and key.isdecimal()) or val not in TIER_STATES: _error(f"scale.tier_status.{key} must be VERIFIED or UNVERIFIED")
+        if not (is_text(key) and key.isdecimal()) or val not in TIER_STATES: _error(f"scale.tier_status.{key} must be VERIFIED or UNVERIFIED")
         validate_tier(int(key), policy, label=f"scale.tier_status.{key}")
         res[str(int(key))] = val
     return dict(sorted(res.items(), key=lambda i: int(i[0])))
@@ -139,16 +141,16 @@ def assign_tier(existing, additions, row, batch, policy):
 def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
     rows, base = batch.get("entries", ()), policy["size_base"]
     refs = lambda row: [str(ref).casefold() for k in _QT21 for ref in row.get(k, ())]
-    names = {r["name"].casefold(): i for i, r in enumerate(rows) if isinstance(r, dict) and isinstance(r.get("name"), str)}
-    existing_by_name = {r["name"].casefold(): r for r in existing if isinstance(r, dict) and isinstance(r.get("name"), str)}
-    pinned = {ref for e in existing if isinstance(e, dict) and tier_of(e, policy) == base for ref in refs(e)}
-    pinned |= _cf(str(i.get("name", "")) if isinstance(i, dict) else str(i) for i in baseline)
+    names = {r["name"].casefold(): i for i, r in enumerate(rows) if is_dict(r) and is_text(r.get("name"))}
+    existing_by_name = {r["name"].casefold(): r for r in existing if is_dict(r) and is_text(r.get("name"))}
+    pinned = {ref for e in existing if is_dict(e) and tier_of(e, policy) == base for ref in refs(e)}
+    pinned |= _cf(str(i.get("name", "")) if is_dict(i) else str(i) for i in baseline)
     order, states = [], {}
     def visit(i):
         if states.get(i) == 2: return
         if states.get(i) == 1: _error("cyclic batch dependencies prevent safe tier assignment")
         states[i] = 1
-        for ref in refs(rows[i]) if isinstance(rows[i], dict) else ():
+        for ref in refs(rows[i]) if is_dict(rows[i]) else ():
             if (ch := names.get(ref)) is not None and ch != i: visit(ch)
         states[i] = 2
         order.append(i)
@@ -158,7 +160,7 @@ def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
     explicit_high = base
     for i in order:
         row = rows[i]
-        if not isinstance(row, dict) or not isinstance(row.get("name"), str): continue
+        if not is_dict(row) or not is_text(row.get("name")): continue
         name = row["name"]
         direct = row.get("tier", batch.get("tier"))
         natural = assign_tier(existing, virtual, row, batch, policy)
@@ -179,9 +181,9 @@ def future_size_entries(ctx, catalogue):
     for row in _enabled_rows(catalogue):
         if selected_entry(row, catalogue, chosen): continue
         name = row.get("name")
-        if not isinstance(name, str) or (row.get("supported_runtimes") is not None and modops.RUNTIME not in row["supported_runtimes"]): continue
+        if not is_text(name) or (row.get("supported_runtimes") is not None and modops.RUNTIME not in row["supported_runtimes"]): continue
         if (row.get("min_runtime") and rt < modops.runtime_tuple(row["min_runtime"])) or (row.get("max_runtime") and rt > modops.runtime_tuple(row["max_runtime"])): continue
-        if any(isinstance(x, dict) and "mod_glob" in x and fnmatch.fnmatch(name.casefold(), x["mod_glob"].casefold()) for x in kd): continue
+        if any(is_dict(x) and "mod_glob" in x and fnmatch.fnmatch(name.casefold(), x["mod_glob"].casefold()) for x in kd): continue
         out.append(row)
     return out
 def cumulative_rows(catalogue, size):
@@ -198,7 +200,7 @@ def _tier_memo(saved=None):
     for (mod, name, fn), key in zip(saved, keys):
         def once(*a, _fn=fn, _key=key, _memo={}, **kw):
             if (k := (_key(*a, **kw), tuple(sorted((x, str(y)) for x, y in kw.items())))) not in _memo: _memo[k] = _fn(*a, **kw)
-            return dict(_memo[k]) if isinstance(_memo[k], dict) else _memo[k]  # plugin_paths callers mutate the dict they get
+            return dict(_memo[k]) if is_dict(_memo[k]) else _memo[k]  # plugin_paths callers mutate the dict they get
         setattr(mod, name, once)
     return saved
 def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prepare=None):
@@ -225,7 +227,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
     validate_tier(target_tier, policy, label="target_tier")
     path = Path(policy_path or TIER_EXPANSION_FILE)
     try:
-        if not isinstance(cfg := read_json(path), dict): raise ValueError("policy must be an object")
+        if not is_dict(cfg := read_json(path)): raise ValueError("policy must be an object")
         step, raw_ver, raw_st, raw_gates = cfg["max_tier_step"], cfg["verified_tiers"], cfg["staged_targets"], cfg["required_live_gates"]
         full_cap, light_cap, ref_cap, raw_esl = cfg["max_full_plugins"], cfg["max_light_plugins"], cfg["max_ref_handles"], cfg["esl_bias_min_pct"]
         if (cfg["schema"] != "modops.tier-expansion.v1" or any(type(v) is not int or v < 1 for v in (step, full_cap, light_cap, ref_cap))
@@ -235,7 +237,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
             raise ValueError("schema, types or limits")
         verified, gates = set(raw_ver), list(raw_gates)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: _error(f"invalid tier expansion policy {path}: {exc}")
-    if not isinstance(ev := {} if evidence is None else evidence, dict): _error("tier expansion evidence must be an object")
+    if not is_dict(ev := {} if evidence is None else evidence): _error("tier expansion evidence must be an object")
     rows = cumulative_rows(catalogue, target_tier)
     delta = [r for r in rows if tier_of(r, policy) == target_tier]
     names = _cf(str(r.get("name", "")) for r in rows)
@@ -254,15 +256,15 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
 # Renewal: waves R0..R8, promotion receipts, scoring (constants loaded from qa-tables.json size_c).
 def _journal(path, obj): atomic_replace_bytes(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"), make_parents=True, durable=True)
 def validate_unit(u):
-    if not isinstance(u, dict): return ["SCHEMA_INVALID:unit"]
-    names = lambda v: isinstance(v, list) and all(isinstance(x, str) and x for x in v)
-    ok = {"schema": u.get("schema") == RENEWAL_SCHEMA, "unit_id": isinstance(u.get("unit_id"), str) and bool(_UNIT_ID.fullmatch(u["unit_id"])),
+    if not is_dict(u): return ["SCHEMA_INVALID:unit"]
+    names = lambda v: isinstance(v, list) and all(is_text(x) and x for x in v)
+    ok = {"schema": u.get("schema") == RENEWAL_SCHEMA, "unit_id": is_text(u.get("unit_id")) and bool(_UNIT_ID.fullmatch(u["unit_id"])),
           "tier": type(u.get("tier")) is int and u["tier"] >= 1000 and u["tier"] % TIER_STEP == 0, "wave_index": type(u.get("wave_index")) is int and 1 <= u["wave_index"] <= MAX_WAVES_PER_TIER,
           "replaces_mods": names(u.get("replaces_mods")), "adds_entries": isinstance(u.get("adds_entries"), list), "save_safe": type(u.get("save_safe")) is bool,
           "rollback_snapshot_required": u.get("rollback_snapshot_required") is True}
     return [f"SCHEMA_INVALID:{k}" for k in UNIT_KEYS if not ok[k]] + [f"SCHEMA_UNKNOWN_KEY:{k}" for k in sorted(set(u) - set(UNIT_KEYS))]
 def validate_waves(units):
-    errors = [f"{u.get('unit_id', '?') if isinstance(u, dict) else '?'}:{e}" for u in units for e in validate_unit(u)]
+    errors = [f"{u.get('unit_id', '?') if is_dict(u) else '?'}:{e}" for u in units for e in validate_unit(u)]
     good = [u for u in units if not validate_unit(u)]
     ids = Counter(u["unit_id"] for u in good)
     waves = Counter((u["tier"], u["wave_index"]) for u in good)
@@ -285,9 +287,9 @@ def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_AR
                 parts = [x for x in info.filename.replace("\\", "/").split("/") if x not in _QT20]
                 out = root.joinpath(*parts).resolve()
                 if info.filename[:1] in "/\\" or any(":" in x for x in parts) or not parts or stat.S_ISLNK(info.external_attr >> 16) or not out.is_relative_to(root): raise ValueError(f"ARCHIVE_MEMBER_REFUSED: {info.filename!r}")
-                if info.is_dir(): out.mkdir(parents=True, exist_ok=True)
+                if info.is_dir(): mkdirs(out)
                 else:
-                    out.parent.mkdir(parents=True, exist_ok=True)
+                    mkdirs(out.parent)
                     with zf.open(info) as src, open(out, "xb") as dst: shutil.copyfileobj(src, dst)  # "x": a duplicate member never overwrites
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
@@ -341,7 +343,7 @@ def snapshot_profile(profile_dir, overwrite_dir, snap_root, unit_id):
     return str(final)
 def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
     snap = Path(snapshot)
-    files = doc.get("files") if isinstance(doc := read_json_or(snap / "manifest.json"), dict) else None
+    files = doc.get("files") if is_dict(doc := read_json_or(snap / "manifest.json")) else None
     real = {n: hash_file(snap / n) if (snap / n).is_file() else None for n in SNAPSHOT_FILES}
     real["overwrite"] = tree_digest(snap / "overwrite") if (snap / "overwrite").is_dir() else None
     if files != real: raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")  # a missing key must never read as "delete it"
@@ -355,13 +357,13 @@ def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
         if real[name]:
             shutil.copy2(snap / name, tmp)
             os.replace(tmp, dest)
-        else: dest.unlink(missing_ok=True)
+        else: unlink_ok(dest)
     if stage: _rmtree(overwrite_dir)
     if stage and real["overwrite"]: os.replace(stage, overwrite_dir)
 def _quarantine(state_dir, rec, reason):
     path = Path(state_dir) / QUARANTINE_FILE
     doc = read_json_or(path) if path.exists() else {"schema": QUARANTINE_SCHEMA, "units": []}
-    if not isinstance(doc, dict) or doc.get("schema") != QUARANTINE_SCHEMA: raise RuntimeError(f"QUARANTINE_FILE_CORRUPT: {path}")
+    if not is_dict(doc) or doc.get("schema") != QUARANTINE_SCHEMA: raise RuntimeError(f"QUARANTINE_FILE_CORRUPT: {path}")
     doc["units"].append({k: rec.get(k) for k in _QT19} | {"reason": reason})
     _journal(path, doc)
     return {"status": "QUARANTINED", "reason": reason, "unit_id": rec.get("unit_id")}
@@ -394,7 +396,7 @@ def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snap
 def reconcile_renewal_journals(state_dir, rollback):
     out = []
     for journal in sorted(Path(state_dir).glob("renewal-*.journal.json")):
-        if not isinstance(rec := read_json_or(journal), dict) or rec.get("schema") != JOURNAL_SCHEMA: raise RuntimeError(f"RENEWAL_JOURNAL_CORRUPT: {journal}")
+        if not is_dict(rec := read_json_or(journal)) or rec.get("schema") != JOURNAL_SCHEMA: raise RuntimeError(f"RENEWAL_JOURNAL_CORRUPT: {journal}")
         if "R7" in rec.get("done", ()):  # promoted: only its working files were left
             for p in (*Path(state_dir).glob(f"renew-{rec['unit_id']}-*"), *(Path(state_dir) / f".{k}-{rec['unit_id']}.json" for k in ("catalog", "rollback"))): _rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
             out.append({"status": "PROMOTED", "unit_id": rec["unit_id"]})
@@ -432,11 +434,11 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
     ("P-4", "modops-world.json", lambda r, rd: _world_ok(r)))
 def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, catalogue_sha256):
     failed = [] if type(target_tier) is int and type(verified_max) is int and target_tier > verified_max and (target_tier - verified_max) % TIER_STEP == 0 else ["TIER_STEP"]  # receipts at size == target_tier: one cycle at the real size promotes directly
-    failed += [] if isinstance(catalogue_sha256, str) and _HEX64.fullmatch(catalogue_sha256) else ["CATALOGUE_SHA256"]
+    failed += [] if is_text(catalogue_sha256) and _HEX64.fullmatch(catalogue_sha256) else ["CATALOGUE_SHA256"]
     def rd(name): return read_json_dict(Path(profile_dir) / name)
     for pid, name, ok in RECEIPT_GATES:
         r = read_json_or(Path(profile_dir) / name)
-        try: good = (isinstance(r, dict) and (r["size"] if "size" in r else rd("modops-size.json").get("size")) == target_tier
+        try: good = (is_dict(r) and (r["size"] if "size" in r else rd("modops-size.json").get("size")) == target_tier
                      and r.get("catalogue_sha256", catalogue_sha256) == catalogue_sha256 and ok(r, rd) is True)
         except (AttributeError, KeyError, TypeError): good = False
         failed += [] if good else [f"{pid}:{name}"]
@@ -452,12 +454,12 @@ def score(cand, current_id=None):
             + W_DEFECT * int(cand.get("known_defects", 0)) + W_SLOT * int(cand.get("full_slots", 0)))
 def rank(cand, current_id=None): return score(cand, current_id), max(3, int(cand.get("quality_tier") or 0))  # tiers above the score cap break ties
 @lru_cache(maxsize=4096)
-def _stems(text): return frozenset(w.rstrip("s") for w in re.findall(r"[a-z]{3,}", str(text or "").casefold()))
+def _stems(text): return frozenset(w.rstrip("s") for w in _QR105.findall(str(text or "").casefold()))
 @lru_cache(maxsize=4096)
 def subject(name): return (toks := _stems(name)) - _GENERIC or toks - {"old", "new"}  # an all-generic name keeps its own words
 def content_class(name): return {w.casefold().rstrip("s") for w in _CLASS.findall(str(name or ""))}  # sex, race and body
 def same_subject(old, name, summary=""):  # bidirectional subject overlap; an add-on succeeds nothing
-    addon = re.search(r"\b(patch(?:es)?|add-?on|compat\w*|fix(?:es)? for)\b", f"{old} {name} {summary}", re.I)
+    addon = _QR106.search(f"{old} {name} {summary}")
     o = subject(old)
     n = _stems(name)
     ns = subject(name)
@@ -476,11 +478,11 @@ def repick(entries, files, contents, tier):
     single = {m for m, n in Counter(e.get("modid") for e in entries).items() if n == 1}
     def parse(f):  # (resolution, words with SE/AE and part)
         name = html.unescape(str(f.get("name") or ""))
-        words = re.findall(r"[^\W_]+", re.sub(r"(?i)\bv?\d+(?:[._]\d+)+\w*", " ", _RES.sub(" ", name)).casefold())
+        words = _QR107.findall(re.sub(r"(?i)\bv?\d+(?:[._]\d+)+\w*", " ", _RES.sub(" ", name)).casefold())
         return max((int(k or int(px) // 1024) for k, px in _RES.findall(name)), default=0), {*words} - _EDITION
     plain = lambda f: {w for w in parse(f)[1] if not FOREIGN.fullmatch(w)}
     is_main = lambda f: str(f.get("category")).upper() in MAIN
-    is_part = lambda f: re.search(r"(?i)\bpart\s*\d", str(f.get("name")))
+    is_part = lambda f: _QR108.search(str(f.get("name")))
     def add(e, f, code, purpose, gain):
         new = {"fileid": f["fileId"], "file_name": f["name"], "file_version": f.get("version"), "size_bytes": f.get("sizeInBytes")}
         picks.setdefault((e["modid"], f["fileId"]), {"name": e["name"], "modid": e["modid"], "old_fileid": e["fileid"], **new, "code": code, "kind": "repick" if code == "LOWRES" else "fix", "purpose": purpose, "gain": gain})
@@ -491,7 +493,7 @@ def repick(entries, files, contents, tier):
         mains = [f for f in files[e["modid"]] if is_main(f) and (e["modid"], f["fileId"]) not in taken and foreign(f.get("name")) <= foreign(name) and wrong_build(f) <= wrong_build(cur)]  # what every file says tells nothing
         cur_sz = int(cur.get("sizeInBytes") or e.get("size_bytes") or 0)
         eff_r = lambda f, r: (
-            3 if tier == "4K" and res in (1, 2) and r == 0
+            3 if tier == "4K" and res in _QT109 and r == 0
             and cur_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * cur_sz else r
         )
         same = [(er, int(f.get("date") or 0), f) for f in mains for r, w in [parse(f)] for er in [eff_r(f, r)] if w == words and res <= er <= max(cap, res)]
@@ -504,7 +506,7 @@ def repick(entries, files, contents, tier):
             elif not e.get("variants"):
                 top_k = 4 if top[0][0] == 3 else top[0][0]
                 add(e, top[0][2], "LOWRES", f"提高材質解析度：{res}K → {top_k}K", top_k / res)
-        elif e["modid"] in single and _ADDON_MAIN.search(name) and not re.search(r"(?i)\bno\b", name) and not _ADDON_MAIN.search(e["name"]):
+        elif e["modid"] in single and _ADDON_MAIN.search(name) and not _QR110.search(name) and not _ADDON_MAIN.search(e["name"]):
             whole = [f for f in mains if is_part(f)] if is_part(cur) else [f for f in mains if not _ADDON_MAIN.search(str(f.get("name")))]
             for f in whole if is_part(cur) or len(whole) == 1 else (): add(e, f, "ADDON_ONLY", f"目前只裝了附加檔「{name}」，缺少這個主檔", 90)
     known = contents([(p["modid"], fid) for p in picks.values() for fid in dict.fromkeys((p["old_fileid"], p["fileid"]))]) if picks else {}
@@ -517,11 +519,11 @@ def repick(entries, files, contents, tier):
         p.update(plugins=new if p["code"] == "ADDON_ONLY" or old is not None else None, added=[n for n in new or () if n.casefold() not in _cf(new if old is None else old)])
     return out
 def classify_unavailable(entry):
-    keys = {str(k): v.get("fileid") if isinstance(v, dict) else v for k, v in (entry.get("variants") or {}).items()}
+    keys = {str(k): v.get("fileid") if is_dict(v) else v for k, v in (entry.get("variants") or {}).items()}
     tags = [tuple(_RES.findall(k)) for k in keys]
     if len(set(keys.values())) < 2: return "SINGLE_FILE"
     if any(tags): return "CONTENT_CHOICE" if len(set(tags)) < len(tags) else "UNKNOWN_RESOLUTION"
-    return "UNKNOWN_RESOLUTION" if re.search(r"(?i)resolution|quality|sized|performance|\b\d{3,4}\b", " ".join(keys)) else "CONTENT_CHOICE"
+    return "UNKNOWN_RESOLUTION" if _QR111.search(" ".join(keys)) else "CONTENT_CHOICE"
 def dir_matches_cand(d, c):  # an nx-* peer reuses a folder only with the same Nexus id
     if not d.is_dir(): return False
     if not str(c.get("id") or "").startswith("nx-") or type(mid := c.get("modid")) is not int: return True
@@ -600,7 +602,7 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     pol = size_policy(cat)
     tp = _tier_policy(policy_path)
     pos = lambda v: v if type(v) is int and v > 0 else None
-    as_dict = lambda v: v if isinstance(v, dict) else {}
+    as_dict = lambda v: v if is_dict(v) else {}
     rd = lambda name: as_dict(read_json_or(Path(prof) / name)) if prof else {}
     unit = pol["size_unit"]
     base = pol["size_base"]
@@ -643,12 +645,12 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
             "hardware_recommended_max_tier": hcap, "hardware_ceiling": hw_ceil, "steps_left": steps, "binding_limit": binding, "safe_auto_max_tier": safe}
 def _taxonomy_rules(cfg=None):
     from modops_sources import _slots_cfg
-    doc = cfg if isinstance(cfg, dict) and cfg.get("subcategory_taxonomy") else _slots_cfg()
+    doc = cfg if is_dict(cfg) and cfg.get("subcategory_taxonomy") else _slots_cfg()
     return doc.get("subcategory_taxonomy") or (), doc.get("category_quotas") or {}
 def classify_subcategory(entry, cfg=None):
     from modops_sort import entry_category
     subs, _ = _taxonomy_rules(cfg)
-    if not subs: return None, None
+    if not subs: return _QT112
     try: raw_cat = entry_category(entry)
     except ValueError: raw_cat = "Core"
     text = f"{entry.get('name') or ''} {entry.get('file_name') or ''} {entry.get('why') or ''} {entry.get('summary') or ''}"
@@ -656,13 +658,13 @@ def classify_subcategory(entry, cfg=None):
     for s in in_cat:
         if re.search(s["pattern"], text, re.I): return raw_cat, s["id"]
     if in_cat: return raw_cat, in_cat[0]["id"]
-    if raw_cat in _QT9: return "1 Fixes, engine and SKSE frameworks", "1.3"
+    if raw_cat in _QT9: return _QT113
     for s in subs:
         if re.search(s["pattern"], text, re.I): return s["category"], s["id"]
-    return "1 Fixes, engine and SKSE frameworks", "1.1"
+    return _QT114
 def audit_taxonomy_balance(entries, cfg=None):
     subs, quotas = _taxonomy_rules(cfg)
-    on = [e for e in entries if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
+    on = [e for e in entries if is_dict(e) and e.get("enabled", True) and not e.get("profile_disabled")]
     cats = dict.fromkeys(quotas, 0)
     sc = {s["id"]: 0 for s in subs}
     for e in on:
@@ -726,7 +728,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     since = sp.stat().st_mtime_ns if (sp := Path(prof) / "modops-size.json").is_file() else 0
     cat_sha, stale = hash_file(ctx.catalogue) if Path(getattr(ctx, "catalogue", "") or "").is_file() else None, []
     def rd(n):
-        if not isinstance(r := read_json_or(p := Path(prof) / n), dict): return {}
+        if not is_dict(r := read_json_or(p := Path(prof) / n)): return {}
         # C1 is a per-host tune receipt that a same-size go does not redo; this run's world perf gate covers it
         if ((n != "modops-c1.json" and p.stat().st_mtime_ns < since) or r.get("catalogue_sha256", cat_sha) != cat_sha
                 or (n != "modops-size.json" and r.get("size", target_tier) != target_tier)): return stale.append(n) or {}
@@ -807,9 +809,9 @@ def _renew_rollback(state_dir, prof, ow_dir, cat_path, rec):
     meta = read_json_or(meta_path) or {}
     if (bak := meta.get("cat_backup")) and cat_path and Path(bak).is_file():
         atomic_replace_bytes(Path(cat_path), Path(bak).read_bytes())
-        Path(bak).unlink(missing_ok=True)
+        unlink_ok(Path(bak))
     for d in list(meta.get("staged_dirs", ())) + [str(p) for p in Path(state_dir).glob(f"renew-{rec['unit_id']}-*")]: _rmtree(d)
-    meta_path.unlink(missing_ok=True)
+    unlink_ok(meta_path)
 def reconcile_renewal(ctx, sdir=None):  # first step of a run: no stage writes overwrite, so what the player put there since stays
     sdir = sdir or Path(ctx.mo2) / "modops" / "renewal-state"
     return reconcile_renewal_journals(sdir, lambda rec: _renew_rollback(sdir, ctx.profile_dir, None, getattr(ctx, "catalogue", None), rec))
@@ -823,7 +825,7 @@ def _esl_header(path):
     return len(h) == 12 and h[:4] == b"TES4" and bool(struct.unpack_from("<I", h, 8)[0] & ESL_FLAG)
 def _bare(name):
     s = str(name or "")
-    return bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', s)) and s.strip(" .") == s and not re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", s, re.I)
+    return bool(_QR115.fullmatch(s)) and s.strip(" .") == s and not _QR116.fullmatch(s)
 def _locate_archive(cand, ctx):
     from modops_sources import _dl_index
     if (ap := cand.get("archive_path")) and Path(ap).is_file(): return Path(ap)
@@ -862,14 +864,14 @@ def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     ml = Path(prof) / "modlist.txt"
     key = lambda ln: ln[1:].strip().casefold()
     old_k, new_k = _cf(old_mods) - _cf(new_mods), _cf(new_mods)  # a reused folder stays enabled
-    raw_ml = ml.read_text(encoding="utf-8-sig").splitlines() if ml.is_file() else []
+    raw_ml = ml.read_text("utf-8-sig").splitlines() if ml.is_file() else []
     out = [f"-{ln[1:]}" if ln[:1] == "+" and key(ln) in old_k else "+" + ln[1:] if ln[:1] == "-" and key(ln) in new_k else ln for ln in raw_ml]
     seen = {key(ln) for ln in out if ln[:1] in _QT4}
     pos = next((i for i, ln in enumerate(out) if key(ln) in old_k), 0)
     out[pos:pos] = [f"+{m}" for m in new_mods if m.casefold() not in seen]
     atomic_replace_bytes(ml, ("\n".join(out) + "\n").encode("utf-8"), make_parents=True)
     for path, pfx in ((ml.with_name("plugins.txt"), "*"), (ml.with_name("loadorder.txt"), "")):  # new masters go before the first .esp
-        rows = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        rows = path.read_text("utf-8-sig").splitlines() if path.is_file() else []
         at = next((i for i, ln in enumerate(rows) if ln.strip().casefold().endswith(".esp")), len(rows))
         have = _cf(ln.lstrip("*").strip() for ln in rows)
         atomic_replace_bytes(path, "".join(f"{ln}\n" for ln in rows[:at] + [pfx + n for n in new_plugs if n.casefold().endswith((".esm", ".esl")) and n.casefold() not in have] + rows[at:]).encode("utf-8"))
@@ -894,7 +896,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     rb_fn = lambda rec: _renew_rollback(sdir, prof, mo2 / "overwrite", cat_path, rec)
     pending = sorted(p.name for p in sdir.glob("renewal-*.journal.json"))
     if execute and stage_hooks is None: require_idle("cross-mod renewal")
-    if execute: sdir.mkdir(parents=True, exist_ok=True)
+    if execute: mkdirs(sdir)
     reconciled = reconcile_renewal(ctx, sdir) if execute else []  # a dry run only lists pending journals
     slots = {k: {**v, "save_locked": save_mode == "active_save"} for k, v in (spec.get("slots") or {}).items()}
     plan = plan_slot_renewals(slots, soft_refs=spec.get("soft_refs"))
@@ -905,7 +907,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     plugs_of = lambda sl, cid: list(cands[sl].get(cid, {}).get("plugins", ()))
     waves = []
     for i, g in enumerate(groups, 1):
-        uid_pfx = "-".join(re.sub(r"[^A-Za-z0-9_.-]+", "-", sl) for sl, _ in g)[:48]
+        uid_pfx = "-".join(_QR119.sub("-", sl) for sl, _ in g)[:48]
         picks = [(sl, rw.get("current"), cands[sl][rw["id"]]) for sl, rw in g]
         waves.append({"schema": RENEWAL_SCHEMA, "unit_id": f"{uid_pfx}-w{i}", "tier": tier, "wave_index": i, "rollback_snapshot_required": True,
             "replaces_mods": [cands[sl].get(cur, {}).get("name") or cur or sl for sl, cur, _ in picks],
@@ -942,7 +944,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             ctx_run["work"] = tmp = Path(tempfile.mkdtemp(prefix=f"renew-{uid}-", dir=sdir))
             for e in new_ents:
                 if not dir_matches_cand(ex := mo2 / "mods" / (nm := _mod_name(e)), e):
-                    _unpack_candidate(e, ex := tmp / re.sub(r"[^A-Za-z0-9_-]+", "-", e["id"]), ctx)  # no dots: never . or ..
+                    _unpack_candidate(e, ex := tmp / _QR120.sub("-", e["id"]), ctx)  # no dots: never . or ..
                 ctx_run["staged"][nm] = (ex, ex.parent == tmp)  # a reused mod dir still feeds R2 its deltas
                 ctx_run["deltas"][nm] = [{"path": p.relative_to(ex).as_posix(), "hash": hash_file(p)} for p in sorted(ex.rglob("*")) if p.is_file()]
                 have = _cf(wave_plugs)  # undeclared unpacked plugins still face R5 caps and R7 activation
@@ -984,11 +986,11 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
                 old_k = _cf((*old_mods, *cat_old)) - new_k
                 id_of = lambda r: (r["modid"], r["fileid"]) if type(r.get("modid")) is int and type(r.get("fileid")) is int else None
                 new_ids = {k for e in new_ents if (k := id_of(e))}
-                row_key = lambda r: str(r.get("name", "")).casefold() if isinstance(r, dict) else None
+                row_key = lambda r: str(r.get("name", "")).casefold() if is_dict(r) else None
                 kept = [{**r, "enabled": False, "superseded_by": list(rep_map)} if row_key(r) in old_k
                         else {**r, "enabled": True} if row_key(r) in new_k or id_of(r) in new_ids else r for r in cat_obj.get("entries", ())]
                 seen_rows = set(map(row_key, kept))
-                seen_ids = {k for r in kept if isinstance(r, dict) and (k := id_of(r))}
+                seen_ids = {k for r in kept if is_dict(r) and (k := id_of(r))}
                 for nm, ent in rep_map.items():
                     if not (_cf((nm, ent.get("catalogue_name") or nm)) & seen_rows) and id_of(ent) not in seen_ids:
                         extra = {k: ent[k] for k in _QT2 if k in ent}
@@ -1001,8 +1003,8 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             return True
         def r8():
             if (wk := ctx_run.get("work")) and Path(wk).is_dir(): _rmtree(wk)
-            (sdir / f".catalog-{uid}.json").unlink(missing_ok=True)
-            meta_file.unlink(missing_ok=True)
+            unlink_ok(sdir / f".catalog-{uid}.json")
+            unlink_ok(meta_file)
             return True
         stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8, "rollback": rb_fn, **as_dict(stage_hooks)}
         def _snap():
@@ -1028,15 +1030,15 @@ def _nested_reparse(root):
     return False
 def _meta_archive(d):  # MO2 meta.ini installationFile or .modops-install.json archive basename
     if (q := d / "meta.ini").is_file() and not _reparse(q):
-        if m := re.search(r"^installationFile=(.+)$", q.read_text(encoding="utf-8-sig", errors="replace"), re.M):
+        if m := _QR121.search(q.read_text("utf-8-sig", "replace")):
             if nm := Path(m.group(1).strip().strip('"').replace("\\", "/")).name: return nm
     if (j := d / ".modops-install.json").is_file() and not _reparse(j):
-        if isinstance(doc := read_json_or(j, {}), dict) and isinstance(arc := doc.get("archive"), str) and arc:
+        if is_dict(doc := read_json_or(j, {})) and is_text(arc := doc.get("archive")) and arc:
             return Path(arc.replace("\\", "/")).name
     return ""
 def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} without a Skyrim SE mod id
     if not (q := d / "meta.ini").is_file() or _reparse(q): return {}
-    found = re.findall(r'(?im)^(?:1\\)?(gamename|modid|fileid|version)[ \t]*=[ \t]*"?([^"\r\n]*)', q.read_text(encoding="utf-8-sig", errors="replace"))
+    found = _QR122.findall(q.read_text("utf-8-sig", "replace"))
     ids = {k: v.strip() for k, v in ((k.lower(), v) for k, v in reversed(found))}  # the first line wins
     if ids.pop("gamename", "").casefold() not in _QT1: return {}
     ids = {k: v if k == "version" else int(v) for k, v in ids.items() if v and (k == "version" or v.isdecimal() and int(v))}
@@ -1044,9 +1046,9 @@ def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} w
 def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
     mods = (Path(ctx.mo2) / "mods").resolve()
     lists = [q for q in (Path(ctx.profile_dir) / "modlist.txt", *(Path(ctx.mo2) / "profiles").glob("*/modlist.txt")) if q.is_file()]
-    on = {ln[1:].strip().casefold() for q in lists for ln in q.read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")}
+    on = {ln[1:].strip().casefold() for q in lists for ln in q.read_text("utf-8-sig").splitlines() if ln.startswith("+")}
     cat = [e for e in read_json(ctx.catalogue).get("entries", ())
-           if isinstance(e, dict) and (e.get("enabled", True) or not e.get("superseded_by"))]  # retired rows alone are fair game
+           if is_dict(e) and (e.get("enabled", True) or not e.get("superseded_by"))]  # retired rows alone are fair game
     ref_names = _cf(str(e.get("name", "")) for e in cat)
     ref_arcs = _cf(str(e.get(k) or "") for e in cat for k in _QT0)
     dl, rows, refused, arcs = Path(getattr(ctx, "downloads", None) or Path(ctx.mo2) / "downloads"), [], [], set()
@@ -1076,7 +1078,7 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
         rep["reclaimed_mods"].append(r["mod"])
         rep["freed_bytes"] += r["bytes"]
         if r["archive"]:
-            for q in (Path(r["archive"]), Path(r["archive"] + ".meta")): q.unlink(missing_ok=True)
+            for q in (Path(r["archive"]), Path(r["archive"] + ".meta")): unlink_ok(q)
             rep["reclaimed_archives"].append(Path(r["archive"]).name)
             rep["freed_bytes"] += r["archive_bytes"]
     return rep

@@ -1,12 +1,11 @@
-"""Nexus REST metadata gateway with in-memory credentials."""
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-from modops_shared import load_consts, read_json
+from modops_shared import is_dict, load_consts, mkdirs, read_json, unlink_ok
 load_consts(globals(), "nexus_api_c")
 REDACTED = f"<REDACTED:{TARGET}>"
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
 class SecretBuffer:
-    __slots__ = ("_buf", "last_written")
+    __slots__ = _QT100
     def __init__(self, buf, last_written=0): self._buf, self.last_written = buf, last_written
     def __repr__(self): return REDACTED
     __str__, __format__ = __repr__, lambda self, spec: REDACTED
@@ -48,7 +47,7 @@ def gateway_transport(net):
 def default_transport():
     import modops_net  # lazy: the gateway is only needed once a keyed call is sent
     return gateway_transport(modops_net)
-def _num(v): return int(v) if re.fullmatch(r"\s*\d+\s*", str(v)) else None
+def _num(v): return int(v) if _QR101.fullmatch(str(v)) else None
 def _epoch(v):
     try: return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
     except ValueError: return None
@@ -72,7 +71,7 @@ class Breaker:
         for k, conv in (("daily-remaining", _num), ("hourly-remaining", _num), ("daily-reset", _epoch), ("hourly-reset", _epoch)):
             if (v := conv(h.get(f"x-rl-{k}"))) is not None: self.limits[k] = v
         low = [p for p, floor in (("daily", DAILY_FLOOR), ("hourly", HOURLY_FLOOR)) if self.limits.get(f"{p}-remaining", floor + 1) <= floor]
-        if status in (401, 403): self.state, _ = "OPEN_AUTH", print("Nexus rejected the MO2 key: re-link it in MO2 Settings > Nexus.", file=sys.stderr)
+        if status in _QT102: self.state, _ = "OPEN_AUTH", print("Nexus rejected the MO2 key: re-link it in MO2 Settings > Nexus.", file=sys.stderr)
         elif status == 429 or low:
             future = [t for p in low if (t := self.limits.get(f"{p}-reset")) and t > now]
             ra = _retry_after(h.get("retry-after"), now)
@@ -82,7 +81,7 @@ class Breaker:
         elif status == 0 or status >= 500:
             self.faults += 1
             if self.faults >= FAULT_LIMIT: self.state, self.until = "OPEN_FAULT", now + FAULT_COOLDOWN
-        else: self.state, self.faults = "CLOSED", 0
+        else: self.state, self.faults = _QT103
 def _get(path, secret, *, breaker, transport=None):
     u = urllib.parse.urlsplit(f"https://{API_HOST}/v1/{path}")
     if u.hostname != API_HOST or u.port or not u.path.startswith("/v1/"): raise NexusApiError("URL_REFUSED")
@@ -91,7 +90,7 @@ def _get(path, secret, *, breaker, transport=None):
     send = transport or default_transport()
     try:
         req.add_unredirected_header("apikey", bytes(secret))
-        for attempt in (0, 1):
+        for attempt in _QT104:
             breaker.wait_quota()
             if not breaker.allow(): raise NexusApiError(breaker.state if breaker.state != "CLOSED" else "CALL_CAP", endpoint)
             breaker.calls += 1
@@ -106,17 +105,17 @@ def _get(path, secret, *, breaker, transport=None):
     try: return json.loads(body) if status == 200 else None
     except ValueError: raise NexusApiError("BAD_JSON", endpoint) from None
 def _write_json(path, obj):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdirs(path.parent)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try: tmp.write_text(json.dumps(obj, sort_keys=True), encoding="utf-8"), os.replace(tmp, path)
+    try: tmp.write_text(json.dumps(obj, sort_keys=True), "utf-8"), os.replace(tmp, path)
     except OSError:
-        with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError): unlink_ok(tmp)
         raise
 class MetaCache:
     def __init__(self, path, clock=time.time, cap=5000):
         self.path, self.clock, self.rows, self.cap = Path(path) if path else None, clock, {}, cap
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            if self.path and self.path.is_file() and isinstance(raw := read_json(self.path).get("rows"), dict):
+            if self.path and self.path.is_file() and is_dict(raw := read_json(self.path).get("rows")):
                 self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
     def save(self):
         with contextlib.suppress(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
@@ -140,7 +139,7 @@ def github_fetch(url, headers, fetch):  # the user's token (never logged) and a 
         opener = modops_net.build_opener(("api.github.com",), redirects=0)
         kw["opener"] = types.SimpleNamespace(open=lambda *a, **k: seen.append(opener.open(*a, **k)) or seen[-1])
         if row := cache.get(key): headers = {**headers, "If-None-Match": row[0]}
-    for auth in ({"Authorization": f"Bearer {token}"}, {}) if re.fullmatch(r"[!-~]+", token) else ({},):
+    for auth in ({"Authorization": f"Bearer {token}"}, {}) if _QR105.fullmatch(token) else ({},):
         try: value = fetch({**headers, **auth}, **kw)
         except urllib.error.HTTPError as e:
             if e.code == 304 and cache and row: return row[1]
@@ -162,22 +161,22 @@ def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's 
 def newer_files(entry, files, installed, own, *, texture_tier=None):  # same title first, then prefix, never downgrade resolution
     import html, modops, modops_add, modops_sources as src
     cur_row = next((f for f in files if str(f.get("fileId")) == str(own)), None)
-    raw_title = (cur_row.get("name") if isinstance(cur_row, dict) and cur_row.get("name") else entry.get("file_name")) or ""
+    raw_title = (cur_row.get("name") if is_dict(cur_row) and cur_row.get("name") else entry.get("file_name")) or ""
     title, name, epoch = html.unescape(str(raw_title)).casefold(), lambda f: html.unescape(str(f.get("name") or "")).casefold(), modops._upload_epoch
     clean_title = _ARC_TAIL.sub("", title)
     patch = bool(title and entry.get("patch_for"))
     def bare(s):
         s = _RES_TIER.sub(lambda m: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()), _ARC_TAIL.sub("", s))
         rts = _RUNTIME_VER.findall(s)
-        out = re.sub(r"(?i)[\s_-]*(?<![a-z0-9])\(?v?\d+(?:[._]\d+)+\w*\)?|[\s_-]+v\d+\b", "", s).strip()
+        out = _QR106.sub("", s).strip()
         return f"{out} {' '.join(rts)}".strip() if rts else out
-    stem = lambda s: re.sub(r"\s+", " ", _RES_TIER.sub(" ", bare(s))).strip()
+    stem = lambda s: _QR107.sub(" ", _RES_TIER.sub(" ", bare(s))).strip()
     cat = lambda f: str(f.get("category", "")).upper()
     cur_addon = bool(title and src._ADDON_MAIN.search(title))
     rows = [f for f in files if (cat(f) not in _QT3 if patch else cat(f) in _QT2)
             and not src.wrong_build(f) and not modops_add.foreign(name(f)) and (patch or cur_addon or not src._ADDON_MAIN.search(name(f)))]
     named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(clean_title)])
-    since = (epoch(cur_row) if isinstance(cur_row, dict) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
+    since = (epoch(cur_row) if is_dict(cur_row) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
     listed = any(str(f.get("fileId")) == str(own) for f in rows)
     res_of = lambda s: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
     cur_res, tier_l = res_of(title), str(texture_tier or "").casefold()
@@ -209,7 +208,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     cands = [f for f in pool if ok_ver(f) and not variant(f)]
     has_ft = bool(tier_l) and any(res_of(name(x)) in ("", tier_l) for x in cands)
     has_4k = can_up and any(res_of(name(x)) == "4k" for x in cands)
-    bad_r = {"4k": ("2k", "1k"), "2k": ("4k", "1k"), "1k": ("4k", "2k")}.get(tier_l, ())
+    bad_r = {"4k": _QT108, "2k": _QT109, "1k": _QT110}.get(tier_l, ())
     def wrong_res(f):
         cand = res_of(name(f))
         if not cur_res: return bool(has_ft and cand in bad_r)
@@ -233,8 +232,8 @@ def update_lookups(ctx, modids, repos, *, files, latest, query=None):
         try: rows = call() if call else files(mid)
         except Exception as e:
             s = str(e)
-            if re.search(r"(?i)rate limited|quota exhausted|unavailable|retries exhausted", s): down.append(e)
-            if query and re.search(r"(?i)rate limited|quota exhausted", s):
+            if _QR111.search(s): down.append(e)
+            if query and _QR112.search(s):
                 cache.put("cooldown_until", wait := max(1, min(int(m[1]), 86400)) if (m := re.search(r"Retry-After (\d+)s", s)) else (3600 if "quota" in s.lower() else 180), cache.clock() + wait)
             raise
         if query and not call: cache.put(f"update:{mid}", 86400, rows)
@@ -252,7 +251,7 @@ def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     value = shape(_get(path, secret, breaker=breaker, transport=transport))
     return cache.put(key, ttl(value) if callable(ttl) else ttl, value) or value
 def md5_search(md5, **kw):
-    if not re.fullmatch(r"[0-9a-f]{32}", md5): raise ValueError("md5 must be 32 lowercase hex characters")
+    if not _QR114.fullmatch(md5): raise ValueError("md5 must be 32 lowercase hex characters")
     return _cached(f"md5:{md5}", lambda v: 604800 if v else 3600, f"games/{GAME}/mods/md5_search/{md5}.json", lambda b: [{"modId": r["mod"]["mod_id"], "fileId": r["file_details"]["file_id"]} for r in b or []], **kw)
 def _premium_file(ctx, key, row, opener, suffixes, **kw):
     import modops, modops_net
@@ -273,7 +272,7 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
         found = digest.hexdigest()
         if row.get("md5") != found and {"modId": key[0], "fileId": key[1]} not in md5_search(found, **kw): raise NexusApiError("HASH_MISMATCH")
         os.replace(part, path)
-    finally: part.unlink(missing_ok=True)
+    finally: unlink_ok(part)
     return path, found
 def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
     import modops, modops_net

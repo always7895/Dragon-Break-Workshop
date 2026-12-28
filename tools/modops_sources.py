@@ -1,4 +1,3 @@
-"""Mod sources: community policy, mirrors, tier curation and renewal discovery."""
 import json, os, re, time
 from collections import Counter
 from functools import lru_cache
@@ -6,7 +5,7 @@ from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 import modops_add as add
-from modops_shared import load_consts, qa_table, read_json, read_json_or, try_or, write_json
+from modops_shared import is_dict, is_text, load_consts, qa_table, read_json, read_json_or, rtext, try_or, write_json
 load_consts(globals(), "sources_rx")
 COMMUNITY_SOURCES = Path(__file__).resolve().parents[1] / "config" / "community-sources.json"
 class SourceRefused(RuntimeError): code = property(lambda self: self.args[0])
@@ -29,18 +28,18 @@ def classify_community_url(url, closure=None, *, policy=None):
 def _auto(url): return classify_community_url(url)[0] == "auto_direct"
 class RequirementsSchemaError(RuntimeError): pass
 class BatchItemError(RuntimeError): pass
-_SCHEMA_ERR_TERMS = ("undefinedfield", "cannot query field", "syntax error", "validation", "unknown argument", "unknown type")
+_SCHEMA_ERR_TERMS = _QT100
 def _is_gql_schema_err(errs):
     txt = " ".join(
         f"{e.get('message', '')} {(e.get('extensions') or {}).get('code', '')}"
-        for e in (errs if isinstance(errs, list) else ()) if isinstance(e, dict)
+        for e in (errs if isinstance(errs, list) else ()) if is_dict(e)
     ).casefold()
     return any(t in txt for t in _SCHEMA_ERR_TERMS)
 def requirement_modid(requirement):
-    if not isinstance(requirement, dict): return None
+    if not is_dict(requirement): return None
     val = requirement.get("modId", requirement.get("modid"))
     if type(val) is int: return val if val > 0 else None
-    if isinstance(val, str) and val.isascii() and val.isdecimal():
+    if is_text(val) and val.isascii() and val.isdecimal():
         parsed = int(val)
         return parsed if parsed > 0 else None
     return None
@@ -64,17 +63,17 @@ class NexusGithubAdapter:
             if "batch item error" in low: raise BatchItemError(str(exc)) from exc
             if "never downloading from website" in low: raise RequirementsSchemaError("Nexus GraphQL validation errors") from exc
             raise
-        if not isinstance(res, dict): raise RequirementsSchemaError("Nexus GraphQL validation errors")
+        if not is_dict(res): raise RequirementsSchemaError("Nexus GraphQL validation errors")
         if errs := res.get("errors"):
             if _is_gql_schema_err(errs): raise RequirementsSchemaError("Nexus GraphQL validation errors")
             raise BatchItemError("Nexus GraphQL batch item error")
         mapped = {}
         for i, mid in enumerate(modids):
             info = res.get(f"r{i}")
-            data = info.get("modRequirements") if isinstance(info, dict) else None
-            nexus = data.get("nexusRequirements") if isinstance(data, dict) else None
-            dlc = data.get("dlcRequirements") if isinstance(data, dict) else None
-            nodes = nexus.get("nodes") if isinstance(nexus, dict) else None
+            data = info.get("modRequirements") if is_dict(info) else None
+            nexus = data.get("nexusRequirements") if is_dict(data) else None
+            dlc = data.get("dlcRequirements") if is_dict(data) else None
+            nodes = nexus.get("nodes") if is_dict(nexus) else None
             dlc_list = dlc if isinstance(dlc, list) else None
             if not isinstance(nodes, list) or dlc_list is None: mapped[mid] = {"requirements_unverified": True, "requirements": []}
             else:
@@ -100,7 +99,7 @@ class NexusGithubAdapter:
                 "files": files, "name": f"Nexus {mid}", "author": "", "version": "", "updated": None,
                 "adult": None, "description": "", "requirements": [], "contents": None, "metadata_complete": False,
             }
-            if isinstance(data, dict) and data.get("name"):
+            if is_dict(data) and data.get("name"):
                 info.update(
                     name=data["name"], author=data.get("author") or "", version=data.get("version") or "",
                     updated=data.get("updatedAt"), adult=data.get("adultContent"),
@@ -108,8 +107,8 @@ class NexusGithubAdapter:
                     tags=data.get("tags") or [], nexus_category=(data.get("modCategory") or {}).get("name") or "",
                     metadata_complete=True,
                 )
-            item = data.get("modRequirements") if isinstance(data, dict) else None
-            if not isinstance(item, dict): return {**info, "requirements_unverified": True}
+            item = data.get("modRequirements") if is_dict(data) else None
+            if not is_dict(item): return {**info, "requirements_unverified": True}
             reqs = ((item.get("nexusRequirements") or {}).get("nodes") or []) + add.dlc_rows(item.get("dlcRequirements"))
             return {**info, "requirements": reqs}
         out = {}
@@ -127,20 +126,20 @@ class NexusGithubAdapter:
         kind = item.get("kind")
         if kind == "nexus":
             info = (self._nexus or add.nexus_metadata)(item["modid"])
-            if not isinstance(info, dict): raise ValueError("Nexus metadata must be an object")
+            if not is_dict(info): raise ValueError("Nexus metadata must be an object")
             info = dict(info)
             if info.get("contents") is None and type(item.get("fileid")) is int and item["fileid"] > 0:
                 if (idx := self.file_contents(item["modid"], item["fileid"])) is not None: info["contents"] = idx
             return info
         if kind == "github":
             info = (self._github or add.github_metadata)(item["repo"], item.get("tag"))
-            if not isinstance(info, dict): raise ValueError("GitHub metadata must be an object")
+            if not is_dict(info): raise ValueError("GitHub metadata must be an object")
             return info
         return None
     def resolve(self, requirement):
-        if not isinstance(requirement, dict): return None
+        if not is_dict(requirement): return None
         url = requirement.get("url") or requirement.get("source_url")
-        if isinstance(url, str) and url: return self.identify(url)
+        if is_text(url) and url: return self.identify(url)
         mid = requirement_modid(requirement)
         return self.identify(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}") if mid is not None and not requirement.get("externalRequirement") else None
 RENEWAL_SLOTS_FILE, TIER_1_CALL_CAP = COMMUNITY_SOURCES.with_name("renewal-slots.json"), 60
@@ -149,25 +148,25 @@ def _has_ok17_dll(txt):
     return any(not _NEG_17_DLL.search(s[max(0, m.start() - 50):m.start()])
                and not _POST_NEG_17_DLL.search(s[m.end():m.end() + 40]) for m in _OK17_DLL.finditer(s))
 def _hard_bad_dll(modid, dll_paths, text):
-    return modid in _BAD_DLL_IDS or any(Path(p).name.casefold() in _BAD_DLL_NAMES for p in dll_paths) or bool(re.search(r"(?i)\bsevr\b", text))
+    return modid in _BAD_DLL_IDS or any(Path(p).name.casefold() in _BAD_DLL_NAMES for p in dll_paths) or bool(_QR101.search(text))
 def _bad_rt(txt, name=None): return bool(add.BAD_RUNTIME.search(txt) and not add.OK_RUNTIME.search(txt if name is None else name))
 def wrong_build(f):
     name = f"{f.get('name')} {f.get('version')}"
     text = _TAG_HTML_RX.sub(" ", f"{f.get('name')} {f.get('description') or ''}")
     if _bad_rt(name, str(f.get("name") or "")) or _bad_rt(text): return True
     builds = _BUILD.findall(text)
-    onward = re.search(r"(?i)(?:1\.(?:5|6|7)\.\d+\W*(?:and|or) (?:above|higher|newer|later|up)\b|>=\s*1\.(?:5|6|7)\.\d+)", text)
+    onward = _QR102.search(text)
     if any(b.startswith("7.") for b, _ in builds) or onward or any(plus for _, plus in builds): return False
-    return bool(builds or re.search(r"(?i)\d\W*(?:and|or) (?:below|lower|older|earlier)\b", text))
+    return bool(builds or _QR103.search(text))
 def _nx_files(mid, fid=None): return f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files" + (f"&file_id={fid}" if fid else "")
-def _norm_title(val): return re.sub(r"[^a-z0-9]+", " ", str(val or "").casefold()).strip()
+def _norm_title(val): return _QR104.sub(" ", str(val or "").casefold()).strip()
 _nk = lambda v: _norm_title(v).replace(" ", "")
-_spaced = lambda v: re.sub(r"(?<=[a-z])(?=[A-Z])|[_.-]+", " ", v)  # OneClickPowerAttack -> One Click Power Attack
+_spaced = lambda v: _QR105.sub(" ", v)  # OneClickPowerAttack -> One Click Power Attack
 def _idents(e):  # version-free keys: name with and without its acronym, repo slug, release archive
     nm = _VER.sub("", str(e.get("name") or ""))
     repo = str(e.get("repo") or "")
     out = [nm, repo.split("/")[-1], _VER.sub("", str(e.get("archive") or "")) if repo else ""]
-    m = re.fullmatch(r"([A-Z]{2,6}) - (.+)|(.+?) \(([A-Z]{2,6})\)", nm)  # FSMP - Faster HDT-SMP
+    m = _QR106.fullmatch(nm)  # FSMP - Faster HDT-SMP
     if m and re.match(".*".join(m[1] or m[4]), m[2] or m[3], re.I): out.append(m[2] or m[3])
     return {k for v in out if (k := _nk(v))}
 def _is_light(r):  # an unmarked .esp stays Full; install measures the real header
@@ -176,7 +175,7 @@ def _is_light(r):  # an unmarked .esp stays Full; install measures the real head
     return (all(p.casefold().endswith(".esl") for p in pl) or True in (r.get("esl"), r.get("light"))
             or bool(_LIGHT.search(r.get("file_name") or "") or len(pl) == 1 and _LIGHT_SUM.search(txt)))
 def _safe_name(raw, mid, seen):
-    plain = lambda s: re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
+    plain = lambda s: _QR107.sub(" ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
     mid, n = plain(mid), 1
     clean = out = plain(raw or "")[:155].strip(" .") or f"Nexus {mid}"
     if _WIN_DEV_RX.fullmatch(clean): clean = out = f"Mod {clean} {mid}"
@@ -200,16 +199,16 @@ def _dl_index(ctx, want=(), *, online=True):
         for p in sorted(Path(root).iterdir(), key=lambda q: (q.stat().st_mtime_ns, q.name), reverse=True):
             if not p.is_file() or p.suffix.lower() not in _QT9: continue
             idx["by_name"].setdefault(p.name.casefold(), p)
-            mt = meta.read_text(encoding="utf-8-sig", errors="replace") if (meta := p.with_name(p.name + ".meta")).is_file() else ""
+            mt = rtext(meta, "utf-8-sig") if (meta := p.with_name(p.name + ".meta")).is_file() else ""
             mid, fid = (int(m.group(1)) if (m := re.search(rf"^{k}=(\d+)", mt, re.M)) else 0 for k in _QT24)
-            if not (mid and fid) and isinstance(row := rows.get(p.name), dict) and row.get("size", size := p.stat().st_size) == size:
+            if not (mid and fid) and is_dict(row := rows.get(p.name)) and row.get("size", size := p.stat().st_size) == size:
                 mid, fid = (v if type(v := row.get(k)) is int else old for k, old in (("modid", mid), ("fileid", fid)))
             if mid > 0:
                 idx["by_mod"].setdefault(mid, p)
                 if fid > 0: idx["by_id"].setdefault((mid, fid), p)
     return idx
 def _published(nodes, *, allow_adult=False):
-    return [n for n in nodes if isinstance(n, dict) and (allow_adult or n.get("adultContent") is not True)
+    return [n for n in nodes if is_dict(n) and (allow_adult or n.get("adultContent") is not True)
             and str(n.get("status", "published")).casefold() == "published" and not add.foreign_page(n)]
 def _mods_frag(category, term=None, count=40, offset=0, *, include_adult=False):
     flt = ['gameId: [{ value: "1704", op: EQUALS }]'] + ([] if include_adult else ['adultContent: [{ value: false, op: EQUALS }]']) + (
@@ -280,7 +279,7 @@ _BASE_BLOCKED = blocked_fn(_BASE_SLOTS)
 _BASE_EXCL = tuple(_rc(p, re.I) for p in _BASE_SLOTS.get("exclude_patterns", ()))
 def _is_vr_only(nm, fn="", summ="", nxcat="", tags=()):
     if str(nxcat or "").casefold() == "vr": return True
-    if any(str(t.get("name") if isinstance(t, dict) else t).casefold() == "skyrim vr required" for t in (tags or ())): return True
+    if any(str(t.get("name") if is_dict(t) else t).casefold() == "skyrim vr required" for t in (tags or ())): return True
     if fn and (_VR_ONLY_RX.search(fn) or _VR_TOK.search(fn)) and not _SE_AE_TOK.search(fn) and not _VR_MULTI_RX.search(fn): return True
     full = f"{nm} {fn} {summ}"
     return not _VR_MULTI_RX.search(full) and bool((_VR_ONLY_RX.search(full) or _VR_TOK.search(nm)) and not _SE_AE_TOK.search(full))
@@ -298,7 +297,7 @@ _SRC_T = qa_table("sources")
 _FW_RULES = tuple(tuple(r) for r in _SRC_T["fw_rules"])
 _CAT_ANCHORS = {k: tuple(v) for k, v in _SRC_T["cat_anchors"].items()}
 def _pick_main(files, texture_tier=None, mod_name=""):
-    norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if isinstance(f, dict) and not _STALE.search(str(f.get("name") or ""))]
+    norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if is_dict(f) and not _STALE.search(str(f.get("name") or ""))]
     is_main = lambda f: str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN
     if any(is_main(f) and not add.foreign(f.get("name")) for f in norm): norm = [f for f in norm if not add.foreign(f.get("name"))]
     mains = [f for f in norm if is_main(f) and type(f.get("fileId")) is int and f["fileId"] > 0]
@@ -325,7 +324,7 @@ def _patch_base_info(en):
     if not (" " in head and len(head) >= 8 and len(size._stems(head) - size._GENERIC) >= 1): head = ""
     sb = size.subject(base)
     return base.casefold() if len(base) >= 5 else "", head.casefold(), sb if len(sb) >= 2 else None
-def _on_rows(existing): return [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
+def _on_rows(existing): return [e for e in existing if is_dict(e) and e.get("enabled", True) and not e.get("profile_disabled")]
 def _active_tuple(existing): return tuple(str(e.get("name") or "") for e in _on_rows(existing))
 @lru_cache(maxsize=32)
 def _patch_base_rows(names):
@@ -365,8 +364,8 @@ def _overhaul_dep_state(nm, existing, fn="", summ=""):
     act = None
     for idx, (mrx, brx) in enumerate(_OVERHAUL_DEPS):
         m = mrx.search(probe)
-        if not m or re.match(r"(?i)\s+friendly\b", probe[m.end():]): continue
-        if fn and re.search(r"(?i)\bvanilla\b", fn) and not mrx.search(fn): continue
+        if not m or _QR108.match(probe[m.end():]): continue
+        if fn and _QR109.search(fn) and not mrx.search(fn): continue
         if cn is None: cn = _clean_base(nm)
         if brx.fullmatch(cn): continue
         if act is None: act = _active_tuple(existing)
@@ -406,7 +405,7 @@ def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
     fn = str(cand.get("file_name") or "")
     summ = str(cand.get("summary") or cand.get("description") or cand.get("why") or "")
     raw_p = (*(cand.get("file_paths") or ()), *(cand.get("dll_paths") or ()))
-    paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in raw_p] if raw_p else ()
+    paths = [str(p.get("filePath") if is_dict(p) else p).replace("\\", "/") for p in raw_p] if raw_p else ()
     both = f"{nm} {fn}" if fn else nm
     if fn and _MCO_TOK.search(fn) and not (_BFCO_RX.search(fn) or _OAR_TOK.search(fn) or _NEG_FNIS.search(fn)):
         if any(_BFCO_RX.search(n) for n in _active_tuple(existing)): return True
@@ -417,7 +416,7 @@ def _is_legacy_anim(cand, existing, has_modern_anim_stack=None):
     if summ and ("requir" in (sl := summ.casefold()) or "only" in sl):
         if _LEGACY_SUMM_RX.search(summ) and not _BFCO_RX.search(summ) and not _NEG_FNIS.search(summ):
             modern = has_modern_anim_stack if has_modern_anim_stack is not None else any(
-                _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if isinstance(e, dict) and e.get("enabled", True))
+                _MODERN_ANIM_RX.search(str(e.get("name") or "")) for e in existing if is_dict(e) and e.get("enabled", True))
             if modern: return True
     return False
 def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
@@ -429,7 +428,7 @@ def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
           if m for w in [(m[1] or m[2] or "").casefold()] if w and w not in _VANILLA_WS}
     hits = []
     for slot in (cfg or _slots_cfg()).get("quest_overhaul_conflicts") or ():
-        if not isinstance(slot, dict): continue
+        if not is_dict(slot): continue
         sids = {x for x in slot.get("modids") or () if type(x) is int}
         splugs = {str(p).casefold() for p in slot.get("plugins") or ()}
         sws = {str(w).casefold() for w in slot.get("worldspaces") or ()}
@@ -462,7 +461,7 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
             return "INCOMPATIBLE_DLL_RUNTIME"
     if _is_vr_only(nm, fn, summ, nxcat, cand.get("tags") or ()): return "VR_ONLY"
     if _BASE_BLOCKED(cand): return "BLOCKED_MOD"
-    file_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (cand.get("file_paths") or ())]
+    file_paths = [str(p.get("filePath") if is_dict(p) else p).replace("\\", "/") for p in (cand.get("file_paths") or ())]
     if _is_foreign_translation(cand, nm, fn, summ, file_paths): return "FOREIGN_TRANSLATION"
     if _is_legacy_anim(cand, existing, has_modern_anim_stack=has_modern_anim_stack): return "INCOMPATIBLE_ANIMATION"
     body_txt = f"{nm} {fn}" if fn else nm
@@ -527,8 +526,8 @@ def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, 
     txt = f"{nm} {fn} {cand.get('summary') or cand.get('why') or ''}"
     pts = 0.0
     if _PBR_RX.search(txt): pts += 35.0
-    if texture_tier == "4K" and re.search(r"(?i)(?<![a-z0-9])4k(?![a-z0-9])", txt): pts += 20.0
-    elif texture_tier == "2K" and re.search(r"(?i)(?<![a-z0-9])2k(?![a-z0-9])", txt): pts += 15.0
+    if texture_tier == "4K" and _QR110.search(txt): pts += 20.0
+    elif texture_tier == "2K" and _QR111.search(txt): pts += 15.0
     if _has_ok17_dll(txt): pts += 15.0
     if _MODERN_TAG_RX.search(txt): pts += 15.0
     plugs = cand.get("plugins") or ()
@@ -543,7 +542,7 @@ def score_candidate_quality(cand, existing, *, texture_tier=None, balance=None, 
 def auto_wire_edges(entry, existing, *, paths=None, manifest=None, wire_requires=True):
     nm = str(entry.get("name") or "")
     etier = entry.get("tier") or 1000
-    avail = [e for e in existing if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")
+    avail = [e for e in existing if is_dict(e) and e.get("enabled", True) and not e.get("profile_disabled")
              and e.get("name") and e["name"].casefold() != nm.casefold() and (e.get("tier") or 1000) <= etier]
     if not avail: return entry
     add_uniq = lambda dst, vals: dst.extend(v for v in vals if v and v.casefold() not in {x.casefold() for x in dst})
@@ -552,9 +551,9 @@ def auto_wire_edges(entry, existing, *, paths=None, manifest=None, wire_requires
     after = list(entry.get("after") or ())
     over = list(entry.get("overwrites") or ())
     txt = f"{nm} {entry.get('file_name') or ''} {entry.get('why') or ''}"
-    pstr = " ".join(str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/") for p in (paths or ()))
+    pstr = " ".join(str(p.get("filePath") if is_dict(p) else p).replace("\\", "/") for p in (paths or ()))
     both = f"{txt} {pstr}"
-    _is_sub = lambda n: bool(_PATCH_TITLE.search(n) or add.ADDON.search(n) or re.search(r"(?i)\b(?:for npcs|plugin|settings|config|fix)\b", n))
+    _is_sub = lambda n: bool(_PATCH_TITLE.search(n) or add.ADDON.search(n) or _QR112.search(n))
     def anchor(rx):
         hits = [e["name"] for e in avail if re.search(rx, e["name"], re.I)]
         return min(hits, key=lambda n: (_is_sub(n), len(n), n.casefold()), default=None)
@@ -588,7 +587,7 @@ def auto_wire_edges(entry, existing, *, paths=None, manifest=None, wire_requires
 def _hw_recs(ctx):
     try: rec = read_json(Path(ctx.profile_dir) / "modops-hardware-report.json").get("recommendations")
     except (OSError, ValueError, TypeError, AttributeError): return {}
-    return rec if isinstance(rec, dict) else {}
+    return rec if is_dict(rec) else {}
 def _resolve_texture_tier(ctx, override=None):
     if override is not None: return override if override in TEX_TIERS else None
     return t if (t := _hw_recs(ctx).get("texture_tier")) in TEX_TIERS else None
@@ -622,14 +621,14 @@ def _excl(cfg, existing):
         re.compile(c["legacy"], re.I) for c in cfg.get("upgrade_chains", ()) if re.search(c["successor"], names, re.I | re.M)]
 def _cache_row_ok(r):  # a resumed row needs every field, typed
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
-    return (isinstance(r, dict) and num(r.get("rank"))
-            and all(isinstance(r.get(k), str) for k in _QT18)
-            and (r.get("fileid") is None or type(r["fileid"]) is int and r["fileid"] > 0 and isinstance(r.get("file_name"), str))
+    return (is_dict(r) and num(r.get("rank"))
+            and all(is_text(r.get(k)) for k in _QT18)
+            and (r.get("fileid") is None or type(r["fileid"]) is int and r["fileid"] > 0 and is_text(r.get("file_name")))
             and (not r.get("has_contents") or isinstance(r.get("plugins"), list)
-                 and all(isinstance(x, str) for x in r["plugins"])))
+                 and all(is_text(x) for x in r["plugins"])))
 def _src(p, *more): return {k: p[k] for k in ("repo", "tag", "archive", "url", "sha256", *more) if p.get(k) is not None}
 def _pin_ok(p):  # only a hashed auto_direct asset installs unattended
-    if not (isinstance(p, dict) and all(isinstance(p.get(k), str) and p[k] for k in _QT17)): return False
+    if not (is_dict(p) and all(is_text(p.get(k)) and p[k] for k in _QT17)): return False
     if not (_SHA.fullmatch(p["sha256"]) and _auto(p["url"])): return False
     if not _safe_arc(p["archive"]): return False
     if p.get("kind", "github") == "github":
@@ -644,18 +643,18 @@ def _gh_author_repos(author):  # "topic:<t>": community pulse, >= 25 stars and p
     import modops
     since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 185 * 86400))
     path = f"search/repositories?q=topic:{author[6:]}+stars:>=25+pushed:>{since}&sort=updated&" if author.startswith("topic:") else f"users/{author}/repos?sort=updated&"
-    try: return (r := modops.request_json(f"{modops.GITHUB_API}/{path}per_page=50")) and (r.get("items") if isinstance(r, dict) else r)
+    try: return (r := modops.request_json(f"{modops.GITHUB_API}/{path}per_page=50")) and (r.get("items") if is_dict(r) else r)
     except modops.ModopsError: return None  # transient (offline, 403): not cached, retried next run
 def _author_rows(gcfg, gm, g_excl, calls, cap, author_repos_fn):
     for author in (*gcfg.get("trusted_github_authors", ()), *("topic:" + t for t in gcfg.get("github_topics", {}))):
-        if not re.fullmatch(r"(?:topic:)?[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}", str(author)): continue
+        if not _QR113.fullmatch(str(author)): continue
         if not isinstance(names := gm.get(key := f"author:{author.casefold()}:{time.strftime('%G-%V')}"), list):
             if calls[0] >= cap: return
             calls[0] += 1
             if not isinstance(raw := (author_repos_fn or _gh_author_repos)(author), list): continue
             names = gm[key] = [
                 fn for r in raw
-                if isinstance(r, dict) and not r.get("fork") and not r.get("archived") and r.get("language") not in _TOOL_LANGS
+                if is_dict(r) and not r.get("fork") and not r.get("archived") and r.get("language") not in _TOOL_LANGS
                 and _valid_gh_repo(fn := str(r.get("full_name") or ""))
                 and (author.startswith("topic:") or fn.split("/")[0].casefold() == author.casefold())
                 and not _bad_rt(t := f"{fn} {r.get('description') or ''}")
@@ -684,7 +683,7 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
     def gh(repo):
         if not (got := (github_fn or _gh_latest)(repo)) and github_fn is None: down.append(repo)
         return got
-    rows = sorted((r for r in gcfg.get("curated_entries", ()) if isinstance(r, dict)), key=lambda r: have[r.get("category")])
+    rows = sorted((r for r in gcfg.get("curated_entries", ()) if is_dict(r)), key=lambda r: have[r.get("category")])
     for row in chain(rows, _author_rows(gcfg, gm, g_excl, calls, cap, author_repos_fn)):
         if len(out) >= target_count: break
         repo, raw_nm = str(row.get("repo") or ""), str(row.get("name") or "")
@@ -708,8 +707,8 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
         if not _pin_ok(pref) or _bad_rt(f"{pref['tag']} {pref['archive']}"): continue
         got = inspect_plugins_fn(row, pref) if inspect_plugins_fn else None
         scanned = isinstance(got, list) or row.get("plugins_verified") is True
-        plugs = [p for p in (got if isinstance(got, list) else row.get("plugins") or ()) if isinstance(p, str)]
-        known = {p.casefold() for p in (row.get("plugins") or ()) if isinstance(p, str)}
+        plugs = [p for p in (got if isinstance(got, list) else row.get("plugins") or ()) if is_text(p)]
+        known = {p.casefold() for p in (row.get("plugins") or ()) if is_text(p)}
         esl = (all(p.casefold().endswith(".esl") for p in plugs)
                or (True in (row.get("esl"), row.get("light")) and row.get("plugins_verified") is True
                    and bool(plugs) and {p.casefold() for p in plugs} <= known))
@@ -759,10 +758,10 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     texture_tier = _resolve_texture_tier(ctx, texture_tier)
     if community_policy().get("allow_nsfw") is True: raise SourceRefused("NSFW_POLICY_NOT_ALLOWED")
     cfg, rules = _slots_cfg(slots_path), getattr(ctx, "rules", None) or {}
-    existing = [e for e in catalogue.get("entries", ()) if isinstance(e, dict)]
+    existing = [e for e in catalogue.get("entries", ()) if is_dict(e)]
     used_ids = {e["modid"] for e in existing if type(e.get("modid")) is int}
     used_names = {str(e.get("name", "")).casefold() for e in existing}
-    used_plugs = {str(p).casefold() for e in existing for p in e.get("plugins", ()) if isinstance(p, str)}
+    used_plugs = {str(p).casefold() for e in existing for p in e.get("plugins", ()) if is_text(p)}
     qfn = query_fn or modops.nexus_query
     calls = [0]
     mirrors = all_direct_mirrors()
@@ -778,17 +777,17 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     out_file = Path(output_path) if output_path else (Path(mo2) / "modops" / f"tier-{target_tier}-batch.json" if mo2 and apply else None)
     cache_file = Path(cache_path) if cache_path else out_file and out_file.with_name(out_file.stem + ".cache.json")
     old = read_json_or(cache_file) if cache_file else None
-    if not (isinstance(old, dict) and old.get("schema") == CURATE_CACHE
-            and isinstance(old.get("mods"), dict) and isinstance(old.get("offsets"), dict)):
+    if not (is_dict(old) and old.get("schema") == CURATE_CACHE
+            and is_dict(old.get("mods")) and is_dict(old.get("offsets"))):
         old = {}
     cache = {"schema": CURATE_CACHE, "texture_tier": old.get("texture_tier"),
              "mods": {k: r for k, r in (old.get("mods") or {}).items()
-                      if re.fullmatch(r"[1-9][0-9]{0,9}", k) and _cache_row_ok(r)},
+                      if _QR114.fullmatch(k) and _cache_row_ok(r)},
              "offsets": {k: v for k, v in (old.get("offsets") or {}).items() if type(v) is int and v >= 0},
-             "exhausted": [k for k in old["exhausted"] if isinstance(k, str)]
+             "exhausted": [k for k in old["exhausted"] if is_text(k)]
              if isinstance(old.get("exhausted"), list) else [],
-             "global_mods": {k: v for k, v in gmo.items() if isinstance(k, str) and _gm_ok(k, v)}
-             if isinstance(gmo := old.get("global_mods"), dict) else {}}
+             "global_mods": {k: v for k, v in gmo.items() if is_text(k) and _gm_ok(k, v)}
+             if is_dict(gmo := old.get("global_mods")) else {}}
     pool, now_ts = cache["mods"], int(time.time())
     for r in pool.values():
         if r.get("rejected_reason") == "CONTENTS_UNAVAILABLE" and (r.get("contents_unavailable_fid") != r.get("fileid") or now_ts - int(r.get("contents_unavailable_at") or 0) > 7 * 86400):
@@ -864,7 +863,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             except modops.ModopsError as exc: rate_limited = _rate_limited(exc)
             for m in (m for m in f_need if m in fm):
                 cn = str((ch := _pick_main(fm[m], texture_tier, pool[str(m)]["name"]) or {}).get("name") or "")
-                if not ch or _NON_MOD.search(cn) or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
+                if not ch or _NON_MOD.search(cn) or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not _QR115.search(cn):
                     pool[str(m)].update(fileid=None, rejected_reason="NON_MOD" if ch and _NON_MOD.search(cn) else ("LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE"))
                 else:
                     pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"),
@@ -1027,7 +1026,7 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             if rate_limited or not ok: break  # failed wave never leaks into click page or totals
         if include_4k_upgrades or include_tier_upgrades:
             up = eff_tier or "2K"
-            rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
+            rows = {e["name"]: e for e in load()["entries"] if is_dict(e) and e.get("enabled", True)
                     and e.get("tier", 1000) <= target_tier and e.get("variants") and type(e.get("modid")) is int}
             got = _dl_index(ctx, want=tuple(e["modid"] for e in rows.values()), online=(discover and batch_kw.get("query_fn") is None))["by_id"]
             for ch in modops.texture_variants(list(rows.values()), up)[0]:
@@ -1050,13 +1049,13 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             "click_count": len(clicks), "click_rows": clicks, "click_page": {"path": page, "count": len(clicks)},
             "applied": applied, "all_grow_ok": all_ok, "rate_limited": rate_limited, "texture_tier": eff_tier, "hardware_advisory": advisory}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
-    plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
+    plugs = [p for p in e.get("plugins", ()) if is_text(p)]
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)
     dll = bool(e.get("dlls") or e.get("dll"))
     rts = list(e.get("supported_runtimes") or e.get("runtimes") or (["1.7.104"] if dll else []))
     extras = {k: e[k] for k in _QT13
               if e.get(k) is not None}
-    if isinstance(e.get("md5"), str) and e["md5"]: extras["md5"] = e["md5"]
+    if is_text(e.get("md5")) and e["md5"]: extras["md5"] = e["md5"]
     if e.get("folder") and e.get("name") and e["folder"] != e["name"]: extras["catalogue_name"] = e["name"]
     return {"id": cid, "name": e.get("folder") or e.get("name", cid), **extras, "quality_tier": quality_tier,
             "cht_coverage": 1.0 if e.get("cht") else 0.0, "esl": esl, "supersedes": list(supersedes),
@@ -1082,11 +1081,11 @@ def _mirror_ok(m):
     url = m.get("url") or ""
     return k in ("direct", *_FORGES) and _auto(url) and _forge_ok(k, url)
 def load_direct_mirrors(path=None):
-    return [m for m in _typed(path or DIRECT_MIRRORS, "direct-mirrors").get("mirrors", ()) if isinstance(m, dict) and _mirror_ok(m)]
+    return [m for m in _typed(path or DIRECT_MIRRORS, "direct-mirrors").get("mirrors", ()) if is_dict(m) and _mirror_ok(m)]
 def global_direct_mirrors(path=None):  # global-sources rows naming a Nexus modid
     keep = _QT12
     return [{k: e[k] for k in keep if e.get(k) is not None} for e in load_global_sources(path).get("curated_entries", ())
-            if isinstance(e, dict) and type(e.get("modid")) is int and e["modid"] > 0 and _mirror_ok(e)]
+            if is_dict(e) and type(e.get("modid")) is int and e["modid"] > 0 and _mirror_ok(e)]
 def all_direct_mirrors(direct_path=None, global_path=None):
     seen = set()
     out = []
@@ -1110,7 +1109,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
     repo = entry.get("repo") if ek != "nexus" and _valid_gh_repo(entry.get("repo")) else None
     rel_url = lambda u, r: bool(r and u.casefold().startswith(f"https://github.com/{r}/releases/download/".casefold()))
     gh_ok = lambda u, r: (h := urlsplit(u).hostname or "") not in _GH_HOSTS or h == "github.com" and rel_url(u, r)  # no branch/raw/codeload
-    if not prefer_fresh and isinstance(url, str) and _SHA.fullmatch(sha) and _auto(url) and gh_ok(url, repo):
+    if not prefer_fresh and is_text(url) and _SHA.fullmatch(sha) and _auto(url) and gh_ok(url, repo):
         arc, tag = str(entry.get("archive") or Path(urlsplit(url).path).name), str(entry.get("tag") or entry.get("version") or "1.0")
         if _forge_ok(ek, url) and _safe_arc(arc) and not _bad_rt(f"{tag} {arc}"):
             plat = entry.get("platform") or classify_community_url(url)[2]
@@ -1118,7 +1117,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
     if ek in _FORGES: return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
     mir = _mirror_for(entry, all_direct_mirrors() if mirrors is None else mirrors) or {}
     mk = mir.get("kind") or (ek if ek in _QT10 else None)
-    if mk in ("direct", *_FORGES) and isinstance(murl := mir.get("url"), str):
+    if mk in ("direct", *_FORGES) and is_text(murl := mir.get("url")):
         msha = str(mir.get("sha256") or "").lower()
         marc = str(mir.get("archive") or Path(urlsplit(murl).path).name)
         mtag = str(mir.get("tag") or mir.get("version") or "1.0")
@@ -1129,27 +1128,27 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
     if (rx := _rx(mir.get("asset_regex") or entry.get("asset_regex"))) is None: return {**fb, "repo": repo, "reason": "BAD_ASSET_REGEX"}
     rel_dl = f"https://github.com/{repo}/releases/download/".casefold()
     pin_fb = None
-    if not prefer_fresh and isinstance(murl := mir.get("url"), str) and _SHA.fullmatch(msha := str(mir.get("sha256") or "").lower()):
+    if not prefer_fresh and is_text(murl := mir.get("url")) and _SHA.fullmatch(msha := str(mir.get("sha256") or "").lower()):
         marc = str(mir.get("archive") or Path(urlsplit(murl).path).name)
         mtag = str(mir.get("tag") or "1.0")
         if _safe_arc(marc) and not _bad_rt(f"{mtag} {marc}") and murl.casefold().startswith(rel_dl) and _auto(murl):
             pin_fb = pin("github", "github", mtag, marc, murl, msha, repo=repo)
     if pin_fb and not __import__("modops").version_newer(str(entry.get("version") or ""), pin_fb["tag"]): return pin_fb  # updates look for a newer one
     rel = (github_fn or _gh_latest)(repo)
-    rel = rel if isinstance(rel, dict) else {}
+    rel = rel if is_dict(rel) else {}
     arc = lambda n: n.casefold().endswith(_QT9) and rx.fullmatch(n)
     assets = [a for a in rel.get("assets") or () if arc(str(a.get("name", "")))]
     if len(assets) != 1: return pin_fb or {**fb, "repo": repo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
     name, tag = str(assets[0]["name"]), str(rel.get("tag_name") or "")
     dl, dig = str(assets[0].get("browser_download_url") or ""), str(assets[0].get("digest") or "")
     if not _safe_arc(name) or _bad_rt(f"{tag} {name}"): return {**fb, "repo": repo, "reason": "UNSAFE_RELEASE_ASSET"}
-    if not (re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.casefold().startswith(rel_dl) and _auto(dl)):
+    if not (_QR116.fullmatch(dig) and dl.casefold().startswith(rel_dl) and _auto(dl)):
         return pin_fb if pin_fb and (not tag or tag == pin_fb["tag"]) else {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}
     return pin("github", "github", tag, name, dl, dig[7:].lower(), repo=repo)
 def check_mirror_updates(entries, *, mirrors=None, github_fn=None, ctx=None):
     import modops, modops_nexus_api as nx
     mirrors, out = all_direct_mirrors() if mirrors is None else mirrors, []
-    rows = [e for e in entries if isinstance(e, dict) and e.get("kind") in _QT8
+    rows = [e for e in entries if is_dict(e) and e.get("kind") in _QT8
         and _mirror_for(e, mirrors)]
     look = lambda e: resolve_preferred_source(e, mirrors=mirrors, github_fn=github_fn, prefer_fresh=True)
     for e, f in zip(rows, nx.pooled(look, rows, ctx and nx.update_cache(ctx))):
@@ -1185,11 +1184,11 @@ def _safe_mod_dir(mo2, name, folder=None):
     if not mo2 or (mods_root := try_or(lambda: (Path(mo2) / "mods").resolve(), None, OSError)) is None: return None
     seen = set()
     for is_f, raw in ((True, folder), (False, name)):
-        if not isinstance(raw, str) or not raw: continue
+        if not is_text(raw) or not raw: continue
         raw_ok = ".." not in raw and "/" not in raw and "\\" not in raw and ":" not in raw and raw != "." and not Path(raw).is_absolute()
         if is_f and not raw_ok: continue
-        clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", raw).strip(" .")
-        for c in (raw if raw_ok else "", clean, re.sub(r"\s+", " ", clean)):
+        clean = _QR117.sub("", raw).strip(" .")
+        for c in (raw if raw_ok else "", clean, _QR107.sub(" ", clean)):
             if not c or c in _QT7 or ".." in Path(c).parts or c in seen: continue
             seen.add(c)
             cand = try_or(lambda r=c: (mods_root / r).resolve(), None, OSError)
@@ -1233,7 +1232,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     rules = getattr(ctx, "rules", None) or {}
     prof = getattr(ctx, "profile_dir", None)
     on = {m.casefold() for m in ordered_mods(prof)} if prof and (Path(prof) / "modlist.txt").is_file() else None
-    mo2, rows = getattr(ctx, "mo2", None) and Path(ctx.mo2), [e for e in catalogue.get("entries", ()) if isinstance(e, dict)]
+    mo2, rows = getattr(ctx, "mo2", None) and Path(ctx.mo2), [e for e in catalogue.get("entries", ()) if is_dict(e)]
     reg = [r for r in rq.build_installed_registry(mo2, prof, rows, write=write)["mods"] if r["enabled"] is not False] if mo2 and prof else []
     fids = {e.get("name"): e.get("fileid") for e in rows}
     real = {r["catalogue_name"]: r["folder"] for r in sorted(
@@ -1375,7 +1374,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             raw_paths = cmap.get(fid := ch["fileId"])
             man = add.manifest_paths(raw_paths)
             known = raw_paths is not None
-            norm_paths = [str(p.get("filePath") if isinstance(p, dict) else p).replace("\\", "/").casefold() for p in (raw_paths or ())]
+            norm_paths = [str(p.get("filePath") if is_dict(p) else p).replace("\\", "/").casefold() for p in (raw_paths or ())]
             has_data = bool(man["plugins"] or any(_SKSE_DLL.search(p) for p in man["dlls"]) or any(add.DATA_PATH.search(p) or p.endswith(".bsa") for p in norm_paths) or not norm_paths)
             has_exe = any(p.endswith(".exe") for p in norm_paths)
             if _NON_MOD.search(str(ch.get("name") or "")) or (known and (has_exe and not has_data or not has_data)): continue

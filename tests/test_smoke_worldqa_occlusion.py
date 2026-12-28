@@ -1,4 +1,3 @@
-"""Offline walk occlusion recovery: real InputSender guards, synthetic frame evidence."""
 import copy, tempfile, unittest
 from pathlib import Path
 

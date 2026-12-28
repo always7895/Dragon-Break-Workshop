@@ -1,4 +1,3 @@
-"""Offline state/transport/action regressions; never launch or inject into Skyrim."""
 import contextlib, io, json, os, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -648,7 +647,7 @@ class _ChannelBridge(Bridge):
             new_req = ident not in self.seen
             first = self.seen.setdefault(ident, clock.monotonic())
             if (on_respond and on_respond(self, ident, cmd, first, new_req) is False) or clock.monotonic() - first < .1: return
-            self.channel.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **self.state)), encoding="utf-8")
+            self.channel.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **self.state)), "utf-8")
             self.published.add(ident)
         clock.on_advance = respond
     @property
@@ -670,11 +669,11 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.client.request_path.parent.mkdir(parents=True, exist_ok=True)
     def reply(self, **changes):
         ident, cmd = self.client.request_path.read_text().split()
-        self.client.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **ready(**changes))), encoding="utf-8")
+        self.client.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **ready(**changes))), "utf-8")
     def _setup_oar(self, enabled=True, installed=True, skse_log="SKSE64 runtime: initialize\n", coc_log="event=QA_PREPARE_VERIFIED\n"):
         skse = Path(self.ctx.ini) / "SKSE"
-        if skse_log is not None: (skse / "skse64.log").write_text(skse_log, encoding="utf-8")
-        if coc_log is not None: (skse / wq.COC_LOG).write_text(coc_log, encoding="utf-8")
+        if skse_log is not None: (skse / "skse64.log").write_text(skse_log, "utf-8")
+        if coc_log is not None: (skse / wq.COC_LOG).write_text(coc_log, "utf-8")
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("+OAR\n" if enabled else "-OAR\n")
         if installed:
@@ -755,7 +754,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 flags = {"triggered": False, "focus": True, "alive": True, "crash": False, "hung": False, "sender": None, "states": 0}
                 def on_resp(b, ident, cmd, first, _new_req, flags=flags, stage=stage, fault=fault):
                     if b.clock.monotonic() - first < .1 or ident in b.published: return False
-                    b.channel.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **b.state)), encoding="utf-8")
+                    b.channel.reply_for(ident).write_text(json.dumps(dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **b.state)), "utf-8")
                     b.published.add(ident)
                     if cmd == "state" and flags["sender"] and flags["sender"].sent == 1: flags["states"] += 1
                     if not flags["triggered"] and ((stage == "restore" and cmd == "equipment_restore") or (stage == "group" and cmd == "state" and flags["states"] == 2)):
@@ -796,11 +795,11 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertTrue(len(t_attempts) == 1 and self.clock.monotonic() <= 4.6)
         if os.name == "nt":
             path, rep = self.client.reply_path, self.client.reply_path.with_suffix(".replacement")
-            path.write_text("old", encoding="utf-8")
-            rep.write_text("new", encoding="utf-8")
+            path.write_text("old", "utf-8")
+            rep.write_text("new", "utf-8")
             fdopen, next_reply = os.fdopen, self.client.reply_for("a" * 32)
             with mock.patch.object(os, "fdopen", side_effect=lambda *a, **k: (os.replace(rep, next_reply), fdopen(*a, **k))[1]): self.assertEqual("old", wq._read_native_reply(path))
-            self.assertEqual("new", next_reply.read_text(encoding="utf-8"))
+            self.assertEqual("new", next_reply.read_text("utf-8"))
         for change in ({"pid": 999}, {"request_id": "a" * 32}, {"ok": 1}):
             self.client.cleanup()
             self.clock.on_advance = lambda ch=change: self.reply(**ch)
@@ -825,7 +824,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertEqual(("SENT", 2, ["message-box-1", "message-box-2"], [mock.call("Enter")] * 2), (got["status"], got["message_boxes"], shots, snd.key.call_args_list))  # 2026-12-24: a mod's message box ended the whole test
         self.setUp()
         skse = Path(self.ctx.ini) / "SKSE"
-        for f in ("skse64.log", wq.COC_LOG): (skse / f).write_text("old ERROR\n", encoding="utf-8")
+        for f in ("skse64.log", wq.COC_LOG): (skse / f).write_text("old ERROR\n", "utf-8")
         baseline = wq.action_log_baseline(self.ctx)
         since = time.time() - 1
         with (skse / "skse64.log").open("a") as s: s.write("SKSE64 runtime: initialize\nloaded correctly\n")
@@ -839,7 +838,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.setUp()
         skse = Path(self.ctx.ini) / "SKSE"
         oar = skse / "OpenAnimationReplacer.log"
-        oar.write_text("old FATAL\n", encoding="utf-8")
+        oar.write_text("old FATAL\n", "utf-8")
         os.utime(oar, (1, 1))
         read_bytes = Path.read_bytes
         since = time.time() - 1  # one start for every case: a busy PC needs more than a second per case
@@ -855,7 +854,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         filenames = {"SKSE": "skse64.log", "ModOpsQACoc": wq.COC_LOG, "OpenAnimationReplacer": "OpenAnimationReplacer.log"}
         for component, filename in filenames.items():
             for stays in (False, True):
-                for name in filenames.values(): (skse / name).write_text("SKSE64 runtime: initialize\ncurrent launch ready\n", encoding="utf-8")
+                for name in filenames.values(): (skse / name).write_text("SKSE64 runtime: initialize\ncurrent launch ready\n", "utf-8")
                 blocked = [True]
                 with mock.patch.object(Path, "read_bytes", lambda path, fn=filename, blk=blocked: (_ for _ in ()).throw(PermissionError("required log denied")) if path == skse / fn and blk[0] else read_bytes(path)):
                     bl = wq.action_log_baseline(self.ctx)
@@ -879,7 +878,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         oar.write_text("[E] rewritten after baseline\n")
         self.assertEqual(("UNVERIFIED", "ACTION_LOG_CHANGED_SINCE_BASELINE"), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["error"]))(wq.action_runtime_logs(self.ctx, since, bl)))
         for hdr_line, tail1, tail2, exp_st, exp_val in (("[E] old complete error\n[12:00:00.001] [E]", " animation state corrupted\n", None, "FAIL", ["[12:00:00.001] [E] animation state corrupted"]), ("[E] old complete error\n[03:24:08.037] [W]", " Failed to dispatch message to MergeMapper", "\n", "PASS", [warning]),):
-            oar.write_text(hdr_line, encoding="utf-8")
+            oar.write_text(hdr_line, "utf-8")
             bl = wq.action_log_baseline(self.ctx)
             if tail2 is None: self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, since, bl)["status"])
             with oar.open("a", encoding="utf-8") as s: s.write(tail1)

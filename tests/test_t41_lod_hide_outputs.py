@@ -1,4 +1,3 @@
-"""T41: previous LOD outputs hidden from the VFS while generating; tool dialogs never answered."""
 import contextlib, io, re, struct, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -82,7 +81,7 @@ class HideTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(gr.AutogenError, "UI_STEP_FAILED: texgen start: tool dialog: .*Found X"):
             gr.run_gui_tool(hooks, tool, evidence_path=Path(folder) / "e.json")
         self.assertEqual(("Exit DynDOLOD", [4242]), (specs[0]["error_pane"], hooks.terminated))
-        self.assertIn("Get-ErrorPaneText", uia.SCRIPT.read_text(encoding="utf-8-sig"))
+        self.assertIn("Get-ErrorPaneText", uia.SCRIPT.read_text("utf-8-sig"))
         bad = re.compile(ag.DEFAULT_TOOLS["dyndolod"]["failure_regex"])
         self.assertTrue(bad.search("[00:05] Error: Found X.esp. It contains DynDOLOD.esp as a master.") and bad.search("Error: Found X.esp. Remove it."))
         self.assertFalse(bad.search("[01:03] <Error: File not found textures/a.dds. Used by b.nif>") or bad.search("Error: File not found textures/a.dds"))
@@ -90,7 +89,7 @@ class HideTests(unittest.TestCase):
 def _lod_case():
     case = type("Case", (_t35.LodAutomationTests,), {"runTest": lambda self: None})()
     case.setUp()
-    (case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n+TexGen Output\n+xLODGen Terrain Output\n", encoding="utf-8")
+    (case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n+TexGen Output\n+xLODGen Terrain Output\n", "utf-8")
     for name in ("DynDOLOD Output", "TexGen Output", "xLODGen Terrain Output"): case.add_mod(name, files=["old.bin"])
     case.tools_installed()
     return case
@@ -149,7 +148,7 @@ class DialogTests(unittest.TestCase):
         self.assertTrue(res["status"] == "FAILED" and "TOOL_DIALOG" in res["error"])
     def test_uia_dialog_script_and_powershell_probe(self):
         uia.validate_spec({"process": "TexGen64", "steps": [{"op": "dialog"}]})
-        text = uia.SCRIPT.read_text(encoding="utf-8-sig")
+        text = uia.SCRIPT.read_text("utf-8-sig")
         self.assertTrue('"dialog"' in text and 'name = "Ignore"' not in text)
         runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout='{"ok":false,"steps":[{"op":"dialog","ok":false,"error":"tool dialog: ' + DIALOG + '"}]}', stderr="")
         self.assertIn("Found stitched", uia.UiaPowerShell(runner=runner).dialog({"process": "TexGen64"}))
@@ -170,7 +169,7 @@ class FixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(gr.AutogenError, "GENERATION_TIMEOUT"):
             gr.run_gui_tool(_t35.make_hooks(_t35.FakeClock(), logs={"log.txt": "working"}, uia_driver=Boom()), tool, evidence_path=Path(folder) / "e.json")
         self.assertEqual(["My TexGen"], ag.hidden_outputs([{"key": "texgen", "output_mod": "My TexGen"}]))
-        text = uia.SCRIPT.read_text(encoding="utf-8-sig")
+        text = uia.SCRIPT.read_text("utf-8-sig")
         self.assertTrue(
             ('IsModal' in text and 'TMessageForm' in text) and ('(@($buttons | Where-Object { $_ -match "^&?(Ignore' not in text.split('$modal -and')[0])
         )

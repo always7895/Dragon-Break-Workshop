@@ -1,4 +1,3 @@
-"""Offline LOOT pinning, timeout safety and catalogue inactive-plugin regression."""
 import hashlib, subprocess, tomllib, unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -24,11 +23,11 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         folder.mkdir()
         (folder / plug).write_bytes(b"TES4" + bytes(20))
         self.ctx.profile_dir.mkdir(parents=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text(f"+{name}\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text(f"*{plug}\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(f"+{name}\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(f"*{plug}\n", "utf-8")
         modops.write_profile(self.ctx, [entry])
-        txt = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8-sig")
-        plines = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8-sig").splitlines()
+        txt = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8-sig")
+        plines = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8-sig").splitlines()
         self.assertTrue(f"-{name}" in txt and f"+{name}" not in txt and plug not in plines and f"*{plug}" not in plines
                         and plug.casefold() not in plugin_paths(self.mo2, self.game, ordered_mods(self.ctx.profile_dir))
                         and (folder / plug).read_bytes() == b"TES4" + bytes(20))
@@ -56,7 +55,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                              (rewrites.call_count, data, s["enableDebugLogging"], s["updateMasterlist"], s["enableLootUpdateCheck"], s["useNoSortingChangesDialog"],
                               s["lastVersion"], s["games"][0]["path"], s["games"][0]["masterlistSource"], s["preludeSource"], dl.call_count,
                               (stability.ensure_loot_data(self.ctx), (data / "settings.toml").read_bytes(), rewrites.call_count)))
-            self.assertEqual(stability.LOOT_USERLIST, (data / "games/Skyrim Special Edition/userlist.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(stability.LOOT_USERLIST, (data / "games/Skyrim Special Edition/userlist.yaml").read_text("utf-8"))
             (data / "games/Skyrim Special Edition/masterlist.yaml").write_bytes(b"tampered pin")
             stability.ensure_loot_data(self.ctx)  # a list of an earlier pin, or a damaged one, is fetched again
             self.assertEqual(payloads[master_pin["url"]], (data / master_pin["path"]).read_bytes())
@@ -72,7 +71,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         data.mkdir(parents=True)
         proc = mock.Mock(pid=4108, wait=mock.Mock(return_value=0))
         proc.poll.side_effect = [None, 0]
-        proc.communicate.side_effect = lambda timeout=None: (data / "LOOTDebugLog.txt").write_text("[info] beginning auto-sort\n[error] fake masterlist problem\n", encoding="utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2-LOOT", timeout))
+        proc.communicate.side_effect = lambda timeout=None: (data / "LOOTDebugLog.txt").write_text("[info] beginning auto-sort\n[error] fake masterlist problem\n", "utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2-LOOT", timeout))
         modal = [{"pid": 4109, "class": "Qt", "title": "LOOT loading", "modal": False, "visible": True}]
         with mock.patch.object(stability, "ensure_loot_data", return_value=data), mock.patch.object(stability, "_loot_windows", return_value=modal), \
              mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)) as killed:
@@ -100,7 +99,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         out_file = self.ctx.tools / "loot-view/appdata/plugins.txt"
         def run(code, marker=True, drop=False):
             def communicate(timeout=None):
-                (data / "LOOTDebugLog.txt").write_text("[info] Checking that the current install is valid\n" + ("[info] Sorting operation complete.\n" if marker else ""), encoding="utf-8")
+                (data / "LOOTDebugLog.txt").write_text("[info] Checking that the current install is valid\n" + ("[info] Sorting operation complete.\n" if marker else ""), "utf-8")
                 if drop: out_file.unlink()
                 return "", ""
             with mock.patch.object(stability, "ensure_loot_data", return_value=data):
@@ -120,7 +119,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         def communicate(timeout=None):
             polls.append(timeout)
             if len(polls) == 1:
-                log.write_text("[info] Checking that the current install is valid\n[info]: Beginning sorting operation.\n", encoding="utf-8")
+                log.write_text("[info] Checking that the current install is valid\n[info]: Beginning sorting operation.\n", "utf-8")
                 raise subprocess.TimeoutExpired("LOOT", timeout)
             with log.open("a", encoding="utf-8") as h: h.write("[info] Sorting operation complete.\n")
             out_file.write_bytes(out_file.read_bytes())  # LOOT applies the sorted order and quits
@@ -138,7 +137,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         d2.mkdir()
         p_can = mock.Mock(pid=4217, wait=mock.Mock(return_value=0))
         p_can.poll.side_effect = [None, 0]
-        p_can.communicate.side_effect = lambda timeout=None: (d2 / "LOOTDebugLog.txt").write_text("[info] AuTo-SoRt HaS BeEn CaNcElLeD as there is an error\n", encoding="utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2", timeout))
+        p_can.communicate.side_effect = lambda timeout=None: (d2 / "LOOTDebugLog.txt").write_text("[info] AuTo-SoRt HaS BeEn CaNcElLeD as there is an error\n", "utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2", timeout))
         with mock.patch.object(stability, "ensure_loot_data", return_value=d2), mock.patch.object(stability, "_loot_windows", return_value=[]), \
              mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)) as k1:
             r1 = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: p_can, clock=iter((0, 0, 1801)).__next__))
@@ -161,18 +160,18 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                           stability._loot_stop_signal(d2, [main, dict(tips, visible=False)]), stability._loot_stop_signal(d2, [main, dict(tips, exe="ModOrganizer.exe")]),
                           stability._loot_stop_signal(d2, [{"pid": 4300, "exe": "LOOT.exe", "title": "Warning", "class": "#32770", "modal": True, "visible": True}])["source"]))
         log = d2 / "LOOTDebugLog.txt"
-        log.write_text("Auto-sort has been cancelled in an earlier run\n", encoding="utf-8")
+        log.write_text("Auto-sort has been cancelled in an earlier run\n", "utf-8")
         with mock.patch.object(stability, "ensure_loot_data", return_value=d2):
             rs = stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: SimpleNamespace(returncode=0, communicate=lambda timeout=None: ("", "")), order_digest=lambda _: "unchanged")
         self.assertTrue(rs["status"] == "FALLBACK" and rs["reason_code"] == "UNCHANGED_UNVERIFIED" and "stop_signal" not in rs and log.read_bytes() == b"")
         h2 = iter(("before", "after"))
         with mock.patch.object(stability, "ensure_loot_data", return_value=d2):
             rc = stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe",
-                runner=lambda *a, **k: SimpleNamespace(returncode=0, communicate=lambda timeout=None: log.write_text("[error] Auto-sort has been cancelled as error displayed.\n", encoding="utf-8") and ("", "")),
+                runner=lambda *a, **k: SimpleNamespace(returncode=0, communicate=lambda timeout=None: log.write_text("[error] Auto-sort has been cancelled as error displayed.\n", "utf-8") and ("", "")),
                 order_digest=lambda _: next(h2))
         self.assertTrue((rc["status"], rc["stop_signal"]["source"]) == ("FALLBACK", "log") and "cancelled" in rc["reason"].casefold())
         pk = mock.Mock(pid=4220, poll=mock.Mock(return_value=None))
-        pk.communicate.side_effect = lambda timeout=None: log.write_text("Auto-sort has been cancelled\n", encoding="utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2", timeout))
+        pk.communicate.side_effect = lambda timeout=None: log.write_text("Auto-sort has been cancelled\n", "utf-8") and (_ for _ in ()).throw(subprocess.TimeoutExpired("MO2", timeout))
         with mock.patch.object(stability, "ensure_loot_data", return_value=d2), mock.patch.object(stability, "_loot_windows", return_value=[]), \
              mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=1)), self.assertRaisesRegex(stability.LootCleanupError, "tree kill failed"):
             modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: pk, clock=iter((0, 0, 1801)).__next__))

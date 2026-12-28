@@ -1,4 +1,3 @@
-"""T40: localized-flag plugins with inline lstrings (and the reverse) are detected and repaired."""
 import struct, tempfile, unittest, zlib
 from pathlib import Path
 
@@ -54,7 +53,7 @@ class ModLevel(FakeMO2, unittest.TestCase):
         self.profile.mkdir(parents=True, exist_ok=True)
         modops.write_text(self.profile / "modlist.txt", "# generated\n+zz - Fake CHT Overlay\n+Plain Mod\n")
 
-    lines = lambda self: (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+    lines = lambda self: (self.profile / "modlist.txt").read_text("utf-8").splitlines()
 
     def test_defect_scope_overlay_lifecycle_and_foreign_folder_guard(self):
         enabled = conflicts.ordered_mods(self.profile)

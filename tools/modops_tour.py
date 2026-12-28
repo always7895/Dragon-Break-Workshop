@@ -1,13 +1,16 @@
-"""World tour: a slow second test of the idle PC. Looks at about 60 places, states and menus, names each defect and what repairs it."""
 import mmap, re, struct, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import modops_combat_qa as cq, modops_rules as rules, modops_vfs_engine as v, modops_vision as vision, modops_visits as visits, modops_worldqa as wq
-from modops_shared import _unverified, active_plugins_list, enabled_mods, profile_text, read_json, read_json_or, sha256_bytes, sha256_json, write_json
+from modops_shared import (
+    _unverified, active_plugins_list, enabled_mods, is_text, load_consts, profile_text, read_json, read_json_or, sha256_bytes, sha256_json,
+    unlink_ok, write_json,
+)
+load_consts(globals(), "tour_c")
 CFG, RECEIPT = read_json(rules.ROOT / "config" / "tour.json"), "modops-tour.json"
-LIMITS, DEFECTS, KINDS = CFG["limits"], CFG["defects"], ("place", "state", "menu")
-OPEN, TRIES = ("AGAIN", "SEEN", "REPAIRING"), 2  # rows that still need a visit or a verdict
+LIMITS, DEFECTS, KINDS = CFG["limits"], CFG["defects"], _QT100
+OPEN, TRIES = _QN101  # rows that still need a visit or a verdict
 def _low(fid): return fid & (0xFFF if fid >> 24 == 0xFE else 0xFFFFFF)
 def _key(cell):
     a, b = cell.rsplit(":", 1)
@@ -39,7 +42,7 @@ class Install:
         self.files, self.plugins, self.archives, self.index, self.packed, self.sums = {}, {}, [], {}, None, {}
         for owner, rows in rules.scan(ctx):
             for name, path, size, mtime, *_ in rows:
-                if name.startswith(("meshes/", "textures/")): self.files[name] = owner, f"{owner}|{size}:{mtime}", path, None
+                if name.startswith(_QT102): self.files[name] = owner, f"{owner}|{size}:{mtime}", path, None
                 elif "/" not in name and name.endswith(v.PLUGIN_EXTS): self.plugins[name] = owner, path
                 elif "/" not in name and name.endswith(".bsa"): self.archives.append((owner, path, size, mtime))
         borders = ((read_json_or(Path(ctx.profile_dir) / "modops-conflict-patch.json", {}).get("world") or {}).get("navmesh") or ())
@@ -56,7 +59,7 @@ class Install:
             for owner, path, size, mtime in self.archives:
                 try: rows = v.bsa_inventory(path)
                 except (OSError, ValueError, struct.error): continue
-                self.packed.update((k, (owner, f"{owner}|{size}:{mtime}", path, r)) for r in rows if (k := r["name"].casefold()).startswith(("meshes/", "textures/")))
+                self.packed.update((k, (owner, f"{owner}|{size}:{mtime}", path, r)) for r in rows if (k := r["name"].casefold()).startswith(_QT102))
         return self.packed.get(name)
     def textures(self, model):
         if not (hit := self.file(model)): return []
@@ -77,7 +80,7 @@ class Install:
     def owner(self, plugin): return None if (o := self.plugins.get(str(plugin).casefold(), (None,))[0]) == "<game>" else o
     def added(self):
         best = {}
-        home = ("skyrim.esm", 0x3C)
+        home = _QT103
         for (plugin, fid), rows in self.index.items() if self.borders else ():
             if plugin == home[0] and rows[0][1] == home and rows[0][2] > 0 and (at := self.edid(plugin, rows[0][2])[1]) in self.borders:
                 yield {"id": f"border {at[0]} {at[1]}", "zh": f"路網接縫 {at[0]}, {at[1]}", "en": f"Road edge {at[0]}, {at[1]}", "cell": f"{plugin}:{fid:06X}", "go": f"cow tamriel {at[0]} {at[1]}", "out": True}
@@ -88,7 +91,7 @@ class Install:
         for (plugin, world), (size, fid, pos) in sorted(best.items(), key=lambda b: -b[1][0]):
             edid, at = self.edid(plugin, pos)
             if world: edid = next((self.edid(plugin, -p)[0] for n, _, p, _ in self.index.get(world, ()) if n == plugin and p < 0), "")
-            if world and not at or not world and size < LIMITS["min_interior_bytes"] or not re.fullmatch(r"\w{1,60}", edid): continue
+            if world and not at or not world and size < LIMITS["min_interior_bytes"] or not _QR104.fullmatch(edid): continue
             yield {"id": f"{plugin}:{fid:06x}", "zh": f"{self.owner(plugin)}：{edid}", "en": f"{self.owner(plugin)}: {edid}", "cell": f"{plugin}:{fid:06X}",
                 "go": f"cow {edid} {at[0]} {at[1]}" if world else f"coc {edid}", "out": bool(world), "sky": False}
 def fingerprint(stop, row, install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in row.get("files", ())], list(install.records(_key(stop["cell"])))])
@@ -127,7 +130,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         send = lambda _before: ask("tour " + stop["go"]) and {"status": "SENT"}
         return visits.run_visit(spec, send=send, sample=here, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock, sleep_s=0.5, arrival_timeout=60.0, stable_s=2.0)
     def look(stop, shoot):
-        kind, label, frames, seen = stop["kind"], "tour-" + re.sub(r"\W+", "_", stop["id"]), [], []
+        kind, label, frames, seen = stop["kind"], "tour-" + _QR107.sub("_", stop["id"]), [], []
         ask("camera_first" if kind == "place" else "camera_third")
         sky = f"fw {CFG['weathers'][stop['weather']]}" if stop.get("weather") else "releaseweatheroverride"
         if any(do(line) for line in (sky, f"set gamehour to {stop['hour']}", "!perf_reset", "!perf_start", *(stop.get("do", ()) if shoot else ()), "wait 2")): return None
@@ -145,9 +148,9 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         if stop["id"] == "m-race": native.request("equipment_restore")  # undo race-menu edits before endurance laps & final restore
         images = [f["image"] for f in frames if f.get("image")]
         want = stop.get("want") or {}
-        reached = want in (last.get("open_menus") or ()) if isinstance(want, str) else all({**last, **s}.get(k) == x for k, x in want.items())
+        reached = want in (last.get("open_menus") or ()) if is_text(want) else all({**last, **s}.get(k) == x for k, x in want.items())
         why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(not f.get("path") for f in frames) else ""
-        facts = {k: s.get(k) for k in ("refs", "actors", "unloaded", "floating", "memory_mb", "stacks", "overstressed", "cell_winner", "female")}
+        facts = {k: s.get(k) for k in _QT108}
         tour.setdefault("settings", s.get("settings"))
         facts.update(fps=perf.get("median_fps"), p1=perf.get("p1_low_fps"), vram_mb=vram(),
             purple=max((i.get("purple_share", 0) for i in images), default=0), luma=max((i["mean_luma"] for i in images), default=None),
@@ -158,7 +161,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         try:
             ask("menus_close")  # of a stop that broke off
             arrived, stopped = go(stop)
-            if stopped or arrived["reason"] in ("NEW_CRASH_LOG", "PROCESS_EXIT"): return None
+            if stopped or arrived["reason"] in _QT109: return None
             if arrived["status"] != "PASS" and arrived["reason"] != "ALREADY_AT_TARGET": return {"status": "UNREACHED", "why": arrived["reason"]}
             return (row := look(stop, shoot)) and dict(row, arrival_s=arrived["arrival_s"])
         except Exception as exc:  # a refused key or a lost reply spoils one stop, never the tour
@@ -203,17 +206,26 @@ def judge(row, stop, look, lang="zh"):
     if any(str(a.get("reason")).startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row, status="SEEN" if (n := row.get("unjudged", 0) + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
     facts = row["facts"]
     votes = Counter((a.get("answer") or {}).get("choice") for a in asked if a.get("status") == "FAIL")
-    hints = {"missing_or_purple": facts["purple"] > LIMITS["purple_share"] or row.get("untextured"), "floating_or_buried": facts["floating"], "bad_light": facts["luma"] is not None and facts["luma"] < visits.PITCH_BLACK_LUMA}
-    sure = [c for c, n in votes.items() if n >= 2 or hints.get(c)] + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and facts["fps"] < LIMITS["min_fps"])) if hit]
+    crushed = (stop.get("kind") == "place" and not stop.get("out")
+               and any(__import__("modops_uiqa").interior_shadow_crush(p) for p in row["frames"]))
+    hints = {
+        "missing_or_purple": facts["purple"] > LIMITS["purple_share"] or row.get("untextured"),
+        "floating_or_buried": facts["floating"],
+        "bad_light": (facts["luma"] is not None and facts["luma"] < visits.PITCH_BLACK_LUMA) or crushed,
+    }
+    sure = list(dict.fromkeys(
+        [c for c, n in votes.items() if n >= 2 or hints.get(c)]
+        + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and facts["fps"] < LIMITS["min_fps"]), ("bad_light", crushed)) if hit]
+    ))
     text = list(dict.fromkeys(t for a in asked for t in (a.get("answer") or {}).get("english_text") or ()))
     flicker = ["flicker"] * ((facts["flicker"] or 0) > LIMITS["flicker_luma"])  # lightning does it too, so never more than a doubt
     unsure = sorted({*flicker, *((a.get("answer") or {}).get("choice") or "?" for a in asked if a.get("status") != "PASS")} - set(sure))
     return {**row, "status": "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "why": "", "defects": sure, "doubts": unsure, "text": text}
 def attribute(row, defect, install, stop=None):
     if "{}" not in DEFECTS[defect]["fix"]: return []  # what stands nearby says nothing about words, layout or movement
-    internal = ("ModOps - ", "DynDOLOD Output", "TexGen Output", "xLODGen")
+    internal = _QT110
     if defect == "missing_file": votes = [install.owner(by) for _, by in row["missing"]]
-    elif defect in ("ground_hole", "floating_or_buried", "flicker", "bad_light"):
+    elif defect in _QT111:
         cell_owner = install.owner(row["facts"]["cell_winner"])
         if stop and ":" in str(stop.get("cell") or "") and (not cell_owner or cell_owner.startswith(internal)):
             cell_owner = next((o for row in reversed(install.index.get(_key(stop["cell"]), ())) if (o := install.owner(row[0] if isinstance(row, tuple) else row)) and not o.startswith(internal)), None)
@@ -250,7 +262,7 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
             for t in again: receipt["redo"], receipt["tried"][t] = sorted({*receipt["redo"], t}), [*receipt["tried"].get(t, ()), stop["id"]]
             row.update(print=fingerprint(stop, row, install), mods={d: attribute(row, d, install, stop) for d in row.get("defects", ())})
             if row["status"] == "CLEAN":
-                for p in row.pop("frames"): Path(p).unlink(missing_ok=True)
+                for p in row.pop("frames"): unlink_ok(Path(p))
                 row.pop("crashes", None)
                 receipt["tried"] = {t: [i for i in ids if i != stop["id"]] for t, ids in receipt["tried"].items()}
             receipt["stops"][stop["id"]] = row
@@ -258,10 +270,10 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
 def unjudged(receipt): return sum(r.get("why") == "NO_JUDGE" for r in receipt["stops"].values())
 def state(ctx):
     n = unjudged(receipt := load(ctx))
-    seen = sum(r.get("status") not in ("AGAIN", "UNREACHED") for r in receipt["stops"].values())
+    seen = sum(r.get("status") not in _QT112 for r in receipt["stops"].values())
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
-    text = "\n".join(profile_text(p) for n in ("Skyrim.ini", "SkyrimPrefs.ini") if (p := Path(ctx.profile_dir) / n).is_file())
+    text = "\n".join(profile_text(p) for n in _QT113 if (p := Path(ctx.profile_dir) / n).is_file())
     want = lambda name, fixed: fixed if fixed is not None else next((float(x) for x in re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:]), None)
     return [[name, want(name, fixed), (got or {}).get(name)] for name, fixed in CFG["settings"].items()]
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
@@ -281,10 +293,10 @@ def report(receipt, lang="zh"):
         for name in row.get("defects") or ():
             mods = say["join"].join((row.get("mods") or {}).get(name) or ()) or say["who"]
             d = DEFECTS[name]
-            out.append(say["defect"].format(where, d[lang], words if name in ("error_notice", "english_text") else "") + (say["once"] if row["status"] == "AGAIN"
+            out.append(say["defect"].format(where, d[lang], words if name in _QT114 else "") + (say["once"] if row["status"] == "AGAIN"
                 else say["redo"].format(rules.RULES[d["tool"]]["label"]) if row["status"] == "REPAIRING" and d["tool"] else say["advice"].format(d["fix_en" if lang == "en" else "fix"].format(mods))))
     end = receipt.get("endurance") or {}
-    return out + ([say["long"].format(say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if end.get("status") in ("PASS", "FAIL") else [])
+    return out + ([say["long"].format(say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if end.get("status") in _QT115 else [])
 def blockers(ctx):
     lang = _lang(ctx)
     return [CFG["words"][lang]["blocker"].format(_where(i, r, lang), DEFECTS[d][lang]) for i, r in load(ctx)["stops"].items() if r["status"] in ("DEFECT", "REPAIRING", "CRASH") for d in r.get("defects") or () if DEFECTS[d].get("serious")]
@@ -339,7 +351,7 @@ def run(ctx, *, probe=None, look=None, install=None):
     receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))
     _save(ctx, receipt)
     path = Path(ctx.profile_dir) / "modops-report.txt"  # what the window opens: Settings -> Report
-    old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), path.read_text(encoding="utf-8-sig"))[0].rstrip() if path.is_file() else ""
+    old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), path.read_text("utf-8-sig"))[0].rstrip() if path.is_file() else ""
     path.write_text("\n\n".join(filter(None, (old, "\n".join(lines) + "\n"))), encoding="utf-8-sig")
     print("\n".join("[tour] " + line for line in lines))
     return receipt

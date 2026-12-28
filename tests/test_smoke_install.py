@@ -193,10 +193,10 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         sentinel = put(self.ctx.profile_dir / "modlist.txt", "+DO NOT TOUCH\\n")
         with mock.patch.object(modops, "repair_mod_acls"), self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"): modops.run_go(self.args)
-        self.assertEqual("+DO NOT TOUCH\\n", sentinel.read_text(encoding="utf-8"))
+        self.assertEqual("+DO NOT TOUCH\\n", sentinel.read_text("utf-8"))
         entry = self.entry("Pandora Engine")
         (self.mo2 / "mods" / entry["name"]).mkdir()
-        sentinel.write_text("+Pandora Engine\\n", encoding="utf-8")
+        sentinel.write_text("+Pandora Engine\\n", "utf-8")
         exe = put(self.base / "Pandora.exe", b"synthetic")
         self.ctx.pandora = exe
         with mock.patch.object(modops.subprocess, "Popen") as proc:
@@ -217,7 +217,7 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         exe2 = put(self.mo2 / "mods" / "PGPatcher 2.4.0" / "PGPatcher" / "PGPatcher.exe", b"synthetic")
         self.assertEqual(exe2, modops.find_pgpatcher(self.ctx))
         modops.carry_pgpatcher_settings(self.ctx, exe2)
-        self.assertEqual(('{"params": {}}', True), ((exe2.parent / "cfg" / "settings.json").read_text(encoding="utf-8"), (self.mo2 / "modops" / "pgpatcher-settings.json").is_file()))
+        self.assertEqual(('{"params": {}}', True), ((exe2.parent / "cfg" / "settings.json").read_text("utf-8"), (self.mo2 / "modops" / "pgpatcher-settings.json").is_file()))
         out = self.mo2 / "mods" / "PGPatcher Output"
         put(out / "meshes" / "armor" / "original.nif", b"\\x00kept-original\\xff")
         (out / "meta.ini").write_bytes(b"[General]\\nname=original\\n")
@@ -228,9 +228,9 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         folder = self.mo2 / "mods" / "Dirty"
         put(folder / "Dirty.esp", b"TES4" + bytes(24))
-        (folder / ".modops-install.json").write_text('{"name": "Dirty"}', encoding="utf-8")
+        (folder / ".modops-install.json").write_text('{"name": "Dirty"}', "utf-8")
         self.assertEqual("SKIP", modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])[0]["status"])
-        (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
+        (self.ini / "Skyrim.ini").write_text("[General]\n", "utf-8")
         xe = put(self.base / "SSEEdit.exe", b"fake")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(xe)}), mock.patch.object(modops.subprocess, "Popen") as ex:
             ex.return_value.wait.return_value = 0
@@ -260,7 +260,7 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((rep["duplicates"], rep["would_disable"], rep["disabled"], next(x["status"] for x in rep["dlls"] if x["mod"] == "Unknown")) == ([], [], [], "UNKNOWN") and any(x["mod"] == "Old" for x in rep["incompatible"]))
         (self.mo2 / "mods" / "Old" / "SKSE" / "Plugins" / "good.dll").write_bytes(wrong)
         rep2 = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
-        self.assertEqual((1, ["Good"], [], [], modlist), (len(rep2["duplicates"]), [x["mod"] for x in rep2["dlls"] if x["dll"] == "good.dll" and x["effective"]], rep2["disabled"], rep2["would_disable"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")))
+        self.assertEqual((1, ["Good"], [], [], modlist), (len(rep2["duplicates"]), [x["mod"] for x in rep2["dlls"] if x["dll"] == "good.dll" and x["effective"]], rep2["disabled"], rep2["would_disable"], (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")))
         snap.assert_not_called()
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Rejected\n+Shadow\n")
         for n in ("Rejected", "Shadow"):
@@ -271,7 +271,7 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         os.utime(log, (20, 20))
         snap2 = mock.Mock(return_value=self.base / "snapshot")
         rep3 = skse_scan(self.ctx, fix=True, snapshot_fn=snap2, exempt_mods=("Rejected",))
-        c = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        c = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
         self.assertTrue((rep3["would_disable"], rep3["disabled"], [x["mod"] for x in rep3["incompatible"]], rep3["snapshot"]) == (["Rejected"], ["Rejected"], ["Rejected"], str(self.base / "snapshot")) and "-Rejected" in c and "+Shadow" in c)
         snap2.assert_called_once_with()
         self.setUp()
@@ -286,8 +286,8 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         os.utime(dll, (20, 20))
         log.parent.mkdir(parents=True)
         loaded = "plugin cbp.dll (00000001 CBPC 00010702) loaded correctly (handle 1)\n"
-        log.write_text("SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n" + loaded, encoding="utf-8")
-        receipt.write_text("{}", encoding="utf-8")
+        log.write_text("SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n" + loaded, "utf-8")
+        receipt.write_text("{}", "utf-8")
         os.utime(receipt, (1, 1))
         os.utime(log, (10, 10))
         rep1 = skse_scan(self.ctx)
@@ -295,7 +295,7 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         rep2 = skse_scan(self.ctx)
         os.utime(dll, (40, 40))
         s3 = skse_scan(self.ctx)["dlls"][0]["status"]
-        log.write_text("SKSE64 runtime: initialize (version = 2.2.6 01064920 01DC0000)\n" + loaded, encoding="utf-8")
+        log.write_text("SKSE64 runtime: initialize (version = 2.2.6 01064920 01DC0000)\n" + loaded, "utf-8")
         os.utime(log, (50, 50))
         self.assertEqual(("HEADER_BAD", [], "LOADED", [], "HEADER_BAD", "HEADER_BAD", False), (rep1["dlls"][0]["status"], rep1["would_disable"], rep2["dlls"][0]["status"], rep2["incompatible"], s3, skse_scan(self.ctx)["dlls"][0]["status"], (self.ctx.profile_dir / "modops-skse-proven.json").exists()))
 
@@ -306,19 +306,19 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
         disp = self.mo2 / "mods" / "Display" / "SKSE" / "Plugins" / "SSEDisplayTweaks.ini"
         eng.parent.mkdir(parents=True)
         disp.parent.mkdir(parents=True)
-        eng.write_text("[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n[MemoryManager]\nbOverrideMemoryManager = false\n", encoding="utf-8")
-        disp.write_text("[Render]\nFramerateLimit=240\nCustomSetting=true\n", encoding="utf-8")
+        eng.write_text("[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n[MemoryManager]\nbOverrideMemoryManager = false\n", "utf-8")
+        disp.write_text("[Render]\nFramerateLimit=240\nCustomSetting=true\n", "utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Engine\n+Display\n")
-        (self.ini / "Skyrim.ini").write_text("[Papyrus]\nfUpdateBudgetMS=100\n", encoding="utf-8")
-        (self.ini / "SkyrimPrefs.ini").write_text("[Display]\nbFull Screen=1\n", encoding="utf-8")
+        (self.ini / "Skyrim.ini").write_text("[Papyrus]\nfUpdateBudgetMS=100\n", "utf-8")
+        (self.ini / "SkyrimPrefs.ini").write_text("[Display]\nbFull Screen=1\n", "utf-8")
         old_eng = eng.read_bytes()
         res = tune(self.ctx, fps=60, hardware={"refresh_hz": 60})
-        self.assertTrue(all(tok in eng.read_text(encoding="utf-8") for tok in ("bMaxStdIO = true", "iSaveGameMaxSize = 128", "bOverrideMemoryManager = true", "bCustomDefault = true"))
-                        and "FramerateLimit = 60" in disp.read_text(encoding="utf-8") and "Borderless = true" in disp.read_text(encoding="utf-8")
-                        and "LocalSettings = true" in (self.ctx.profile_dir / "settings.ini").read_text(encoding="utf-8")
-                        and "bAlwaysActive = 1" in (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8"))
+        self.assertTrue(all(tok in eng.read_text("utf-8") for tok in ("bMaxStdIO = true", "iSaveGameMaxSize = 128", "bOverrideMemoryManager = true", "bCustomDefault = true"))
+                        and "FramerateLimit = 60" in disp.read_text("utf-8") and "Borderless = true" in disp.read_text("utf-8")
+                        and "LocalSettings = true" in (self.ctx.profile_dir / "settings.ini").read_text("utf-8")
+                        and "bAlwaysActive = 1" in (self.ctx.profile_dir / "Skyrim.ini").read_text("utf-8"))
         tune(self.ctx, fps=60, hardware={"refresh_hz": 60})
-        self.assertEqual(1, (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8").count("bFull Screen"))
+        self.assertEqual(1, (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8").count("bFull Screen"))
         modops.restore(Path(res["snapshot"]))
         self.assertEqual(old_eng, eng.read_bytes())
         for name, files, exp in (("SKSE Only", {"SKSE/Plugins/Logger.dll": b"fixture"}, "SKSE/Plugins/Logger.dll"), ("Wrapped", {"Wrapper 1.0/SKSE/Plugins/Logger.dll": b"fixture"}, "SKSE/Plugins/Logger.dll")):
@@ -362,7 +362,7 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((False, "MISSING"), (baseline_status(self.ctx, [one])["ready"], baseline_status(self.ctx, [one])["blockers"][0]["status"]))
         (self.mo2 / "mods" / "BaseEng").mkdir()
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+BaseEng\n")
-        (self.mo2 / "mods" / "BaseEng" / "meta.ini").write_text("[General]\nversion=1\n", encoding="utf-8")
+        (self.mo2 / "mods" / "BaseEng" / "meta.ini").write_text("[General]\nversion=1\n", "utf-8")
         self.assertEqual((True, ["BaseEng"]), (baseline_status(self.ctx, [one])["ready"], baseline_status(self.ctx, [one])["unverified"]))
         lexe, obs, hashes = self.base / "LOOT.exe", [], iter(("old-sha", "new-sha"))
         lexe.write_bytes(b"fake")
@@ -460,8 +460,8 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         modops.write_json(states / "b.json", {"name": "Old 1.0"})
         (self.mo2 / "downloads" / "x.7z").write_bytes(b"a")
         os.utime(self.mo2 / "downloads" / "x.7z", (1, 1))
-        (self.mo2 / "downloads" / "x.7z.meta").write_text("m", encoding="utf-8")
-        (self.mo2 / "downloads" / "modops-nexus-click.html").write_text("p", encoding="utf-8")
+        (self.mo2 / "downloads" / "x.7z.meta").write_text("m", "utf-8")
+        (self.mo2 / "downloads" / "modops-nexus-click.html").write_text("p", "utf-8")
         (mods / "Nexus Mod").mkdir()
         modops.write_json(mods / "Nexus Mod" / ".modops-install.json", {"archive": "nx.7z"})
         (self.mo2 / "downloads" / "nx.7z").write_bytes(b"n")
@@ -482,7 +482,7 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
             for folder, files in folders.items():
                 (src / folder).mkdir(parents=True, exist_ok=True)
                 for name, data in files.items(): (src / folder / name).write_bytes(data)
-            (src / "fomod" / "ModuleConfig.xml").write_text(xml, encoding="utf-8")
+            (src / "fomod" / "ModuleConfig.xml").write_text(xml, "utf-8")
             try: return modops.assemble_fomod(src, tgt, rules, entry, **kw), {p.relative_to(tgt).as_posix(): p.read_bytes() for p in tgt.rglob("*") if p.is_file()}
             finally:
                 shutil.rmtree(src, ignore_errors=True)

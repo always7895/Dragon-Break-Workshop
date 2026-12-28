@@ -1,4 +1,3 @@
-"""V171: universal hardware texture tiers, all-genre sources, zero-Full-slot scaling, interactive click page. Offline."""
 import json
 import re
 import tempfile
@@ -34,7 +33,7 @@ class Config(unittest.TestCase):
             r = rows[repo]
             self.assertEqual(("github", "github", plugs, True, bool(plugs) or None),
                              (r["kind"], r["platform"], r["plugins"], r["plugins_verified"], r.get("esl")), repo)
-        others = (ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8")
+        others = (ROOT / "config" / "direct-mirrors.json").read_text("utf-8")
         self.assertEqual(([], len(rows)), ([r for r in NEW if r.casefold() in others.casefold()], len({r['name'].casefold() for r in rows.values()})))
 
     def test_renewal_slots_cover_all_categories_and_drop_presets(self):
@@ -74,10 +73,10 @@ class PickMain(unittest.TestCase):
         ctx = SimpleNamespace(profile_dir=tmp)
         rep = tmp / "modops-hardware-report.json"
         self.assertEqual(("2K", None), (src._resolve_texture_tier(ctx, "2K"), src._resolve_texture_tier(ctx, "8K")))
-        rep.write_text(json.dumps({"recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
+        rep.write_text(json.dumps({"recommendations": {"texture_tier": "1K"}}), "utf-8")
         self.assertEqual(("1K", "4K"), (src._resolve_texture_tier(ctx), src._resolve_texture_tier(ctx, "4K")))
         for bad in ("{bad", "[]", json.dumps({"recommendations": {"texture_tier": "8K"}})):
-            rep.write_text(bad, encoding="utf-8")
+            rep.write_text(bad, "utf-8")
             self.assertIsNone(src._resolve_texture_tier(ctx), bad)
         self.assertIsNone(src._resolve_texture_tier(SimpleNamespace()))
 
@@ -105,7 +104,7 @@ class Curation(FakeCuration, unittest.TestCase):
         cache = self.base / "c.json"
         for run in (1, 2):
             self.batch(target_count=300, max_calls=10, cache_path=cache)
-            self.assertEqual((run, 50 * run), (len(self.queries), json.loads(cache.read_text(encoding='utf-8'))['offsets']['Alpha']))
+            self.assertEqual((run, 50 * run), (len(self.queries), json.loads(cache.read_text('utf-8'))['offsets']['Alpha']))
         self.assertEqual(["50", "50"], [n for q in self.queries for n in re.findall(r"count: (\d+)", q)])
 
     def test_tier_upgrades_follow_hardware_and_advisory(self):

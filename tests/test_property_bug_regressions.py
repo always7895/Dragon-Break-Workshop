@@ -65,12 +65,12 @@ class C02PandoraActiveMods(unittest.TestCase):
                 fresh = [row["priority"] for row in rows[len([e for e in existing if isinstance(e, dict) and e.get("code")]):]]
                 self.assertEqual(len(fresh), len(set(fresh)))
                 self.assertTrue(all(p > top for p in fresh))
-        self.assertIn("- ENGINE_CODES", Path(pd.__file__).read_text(encoding="utf-8"))  # engine codes are never switched off
+        self.assertIn("- ENGINE_CODES", Path(pd.__file__).read_text("utf-8"))  # engine codes are never switched off
         self.assertEqual(1, next(r for r in pd.merge_active_mods([{"code": "a", "priority": True}], ["b"]) if r["code"] == "b")["priority"])  # bool is no priority
 
 class C03PandoraAllowlist(unittest.TestCase):
     def test_allowlist_anchors_and_error_fatal_always_block(self):
-        allow = json.loads((ROOT / "config" / "log-gate-allowlists.json").read_text(encoding="utf-8"))
+        allow = json.loads((ROOT / "config" / "log-gate-allowlists.json").read_text("utf-8"))
         for item in allow["pandora_warn_allowlist"]:
             self.assertTrue(item["pattern"].startswith("^WARN"), item["pattern"])
             re.compile(item["pattern"])
@@ -201,7 +201,7 @@ class C22IniRoundTrip(unittest.TestCase):
                 self.assertTrue(all(vals.get(key, [None])[0] == v for key, v in orig.items() if key not in wanted))
                 self.assertEqual(out, st._section_values(out, want))
                 if "\r\n" in text: self.assertNotRegex(out, r"(?<!\r)\n")
-        self.assertIn("int(want) <= 65534", Path(st.__file__).with_name("modops_mcm.py").read_text(encoding="utf-8"))
+        self.assertIn("int(want) <= 65534", Path(st.__file__).with_name("modops_mcm.py").read_text("utf-8"))
 
 class C24FullSlotsAndMd5(unittest.TestCase):
     def test_full_slots_follow_plugins_and_md5_passes_through(self):
@@ -225,7 +225,7 @@ class C26ClickPageEscaping(unittest.TestCase):
                 rows = [{"modid": r.randint(1, 9999), "fileid": r.randint(1, 9999), "name": r.choice(evil) + word(r), "url": r.choice(evil + ["https://ok.example/a"]),
                          "reason": r.choice(evil), "category": r.choice(evil)} for _ in range(r.randint(1, 6))]
                 oc.write_owner_page(Path(d) / "p.html", required=rows[:2], optional_4k=[{**x, "purpose": r.choice(evil), "replaces": r.choice(evil)} for x in rows])
-                page = (Path(d) / "p.html").read_text(encoding="utf-8")
+                page = (Path(d) / "p.html").read_text("utf-8")
                 with self.subTest(seed=SEED, i=i):
                     self.assertTrue((all((h.startswith('https://') for h in re.findall('href="([^"]*)"', page)))) and ('<b data-x' not in page))
                     self.assertEqual(html.escape(evil[0], quote=True), oc._esc(evil[0]))
@@ -322,7 +322,7 @@ def put_mods(root, mods):
     for mod, files in mods.items():
         for rel, text in files.items():
             (p := Path(root, mod, rel)).parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+            p.write_text(text if isinstance(text, str) else json.dumps(text), "utf-8")
 
 OAR = "meshes/actors/character/animations/OpenAnimationReplacer/Mal/"
 SP = "SKSE/Plugins/SkyPatcher/weapon/w.ini"
@@ -364,7 +364,7 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
         for age, extra, want in ((19, {}, True), (17, {}, False), (19, {"dlls": ["x.dll"]}, False), (None, {}, False)):
             e = {"name": "m", **({"file_date_epoch": int(now - age * month)} if age else {}), **extra}
             with self.subTest(age=age, extra=extra): self.assertIs(src.is_stale_mod(e, now=now, months=18), want)
-        pol = json.loads((ROOT / "config" / "renewal-slots.json").read_text(encoding="utf-8"))["policy"]
+        pol = json.loads((ROOT / "config" / "renewal-slots.json").read_text("utf-8"))["policy"]
         self.assertEqual((pol["staleness_months"], pol["auto_replace_stale_same_category"], pol["hardware_ceiling_maximize"]), (18, True, True))
 
     def test_strip_keeps_every_other_directive_and_clears_ce_l3(self):
@@ -374,7 +374,7 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
             put_mods(d, {"waccf": {SP: src_ini}})
             rows = tr.strip_skypatcher_english_names(d, ["waccf", "ovl"], Path(d, "ovl"))
             self.assertEqual(rows, [{"rel": SP.casefold(), "lines": 2}])
-            self.assertEqual(Path(d, "ovl", SP).read_text(encoding="utf-8").split("\n"),
+            self.assertEqual(Path(d, "ovl", SP).read_text("utf-8").split("\n"),
                              ["; head", "filterByWeapons=Skyrim.esm|0x2:damage=7", "filterByArmors=Skyrim.esm|0x3:fullName=~鐵甲~", ""])
             self.assertEqual(vfs.audit_live_counterexamples(d, ["waccf", "ovl"]), [])
             put_mods(d, {"waccf": {SP: "filterByWeapons=Skyrim.esm|0x1:damage=5\n"}})
@@ -388,7 +388,7 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
             put_mods(d, {"waccf": {SP: body}, "Ovl": {"SKSE/Plugins/SkyPatcher/weapon/old.ini": "x\n"}})
             self.assertEqual(vfs.audit_live_counterexamples(d, ["waccf"]), [{"id": "CE-L3", "problem": f"{SP.casefold()}: 1 English fullName= token(s)"}])
             self.assertEqual(tr.strip_skypatcher_english_names(d, ["waccf", "ovl"], Path(d, "Ovl")), [{"rel": SP.casefold(), "lines": 1}])
-            self.assertEqual(Path(d, "Ovl", SP).read_text(encoding="utf-8").split("\n")[:2], body.split("\n")[:2])  # comments untouched
+            self.assertEqual(Path(d, "Ovl", SP).read_text("utf-8").split("\n")[:2], body.split("\n")[:2])  # comments untouched
             self.assertFalse(Path(d, "Ovl", "SKSE/Plugins/SkyPatcher/weapon/old.ini").exists())  # stale overlay dropped
             self.assertEqual(tr.strip_skypatcher_english_names(d, ["ovl"], Path(d, "Ovl")), [])  # source mod disabled
             self.assertFalse(Path(d, "Ovl", SP).exists())
@@ -412,13 +412,13 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
             if k != "missing":
                 (mo2 / "mods" / m / "SKSE/Plugins").mkdir(parents=True)
                 (mo2 / "mods" / m / "SKSE/Plugins" / f"dll{i}.dll").write_bytes(b"MZ")
-            if k == "generated" and r.random() < 0.5: (mo2 / "mods" / m / ".modops-autogen.json").write_text("{}", encoding="utf-8")
+            if k == "generated" and r.random() < 0.5: (mo2 / "mods" / m / ".modops-autogen.json").write_text("{}", "utf-8")
             entries.append({"name": m, "kind": "generated" if k == "generated" else "mod"})
             if k == "baseline": base.append(r.choice((m, {"name": m.upper()})))
             if k in ("has_dependent", "has_add_on"): entries += [{"name": f"Dep{i}-{n}", r.choice(("requires", "patch_for")): [m.casefold()]} for n in range(6 if k == "has_dependent" else r.randint(1, 5))]
             if k == "safe_addon" and r.random() < 0.5: entries.append({"name": f"Off{i}", "enabled": False, "requires": [m]})  # disabled dependents never pin
-        (prof / "modlist.txt").write_text("# h\n" + "".join(f"+{m}\n" for m in mods), encoding="utf-8")
-        (cat := Path(d) / "cat.json").write_text(json.dumps({"stability_baseline": base}), encoding="utf-8")
+        (prof / "modlist.txt").write_text("# h\n" + "".join(f"+{m}\n" for m in mods), "utf-8")
+        (cat := Path(d) / "cat.json").write_text(json.dumps({"stability_baseline": base}), "utf-8")
         return SimpleNamespace(dry=False, catalogue=cat, mo2=mo2, profile_dir=prof), mods, entries
     def test_purple_quarantine_only_safe_culprits_then_rescan(self):
         r = rng("C40p")
@@ -430,10 +430,11 @@ class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
                 rep = {"purple_gate": gate, "rows": [{"severity": "PURPLE", "mod": m} for m in culprits] + [{"severity": "DEGRADED", "mod": "Other"}]}
                 with mock.patch.object(modops, "write_profile") as wp, mock.patch.object(modops, "run_texture_qa", return_value={"rescan": i}) as rq, contextlib.redirect_stdout(io.StringIO()):
                     got = modops._auto_quarantine_purple(ctx, entries, rep, ["T"])
-                safe = gate == "FAIL" and all(mods[m][0] == "safe_addon" for m in culprits)
-                q = json.loads((ctx.profile_dir / "modops-quarantine.json").read_text(encoding="utf-8")) if safe else {}
+                safe_set = {m for m in culprits if mods[m][0] == "safe_addon"}
+                safe = gate == "FAIL" and bool(safe_set)
+                q = json.loads((ctx.profile_dir / "modops-quarantine.json").read_text("utf-8")) if safe else {}
                 self.assertEqual((got, wp.call_count, rq.call_count, getattr(ctx, "_go_disable", set()), set(q)),
-                                 ({"rescan": i}, 1, 1, set(culprits), set(culprits)) if safe else (rep, 0, 0, set(), set()))
+                                 ({"rescan": i}, 1, 1, safe_set, safe_set) if safe else (rep, 0, 0, set(), set()))
     def test_crash_dll_needs_two_fresh_strikes_on_a_safe_unique_culprit(self):
         r = rng("C40c")
         for i in range(40):
@@ -480,8 +481,8 @@ class C41DisplayStandbyWakeAndC1RelaunchPolarity(unittest.TestCase):
 class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
     REL = "skse/plugins/swiftpotionng_translation.json"
     def test_swiftpotion_json_registered_and_placeholders_survive(self):
-        self.assertIn(self.REL, json.loads((ROOT / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["files"])
-        entries = json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
+        self.assertIn(self.REL, json.loads((ROOT / "config/cht-skse-ui.json").read_text("utf-8"))["files"])
+        entries = json.loads((ROOT / "config/cht-dictionary.json").read_text("utf-8"))["entries"]
         en = {f"k{i}": s for i, s in enumerate(("You have no {} potions", "You have no {} poisons", "You have no {} effect potions"))}
         data, changed = tr.fill_skse_ui(json.dumps(en).encode("utf-8"), self.REL, entries)
         out = json.loads(data.decode("utf-8-sig"))
@@ -550,14 +551,14 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                           **({"TheosRenderPipeline/Lang/zh-TW.ini": ""} if lang else {})})
         hw = dict(t.hardware, gpu=gpu, refresh_hz=hz)
         modops.write_json(t.ctx.profile_dir / "modops-hardware-report.json", {"gpu": {"vram_bytes": 32607 << 20}})  # no report means the medium fallback
-        t.cs.write_text(json.dumps({"Version": "2-0-6-0", **json.loads(t.cs.read_text(encoding="utf-8"))}), encoding="utf-8")  # the ultra preset needs CS 2 keys
+        t.cs.write_text(json.dumps({"Version": "2-0-6-0", **json.loads(t.cs.read_text("utf-8"))}), "utf-8")  # the ultra preset needs CS 2 keys
         res = st.tune(t.ctx, dry_run=dry, hardware=hw)
         got = lambda suffix: {(s["section"], s["key"]): s["new"] for f in res["files"] if f["path"].endswith(suffix) for s in f["settings"]}
         return t, hw, res, got("TheosRenderPipeline.ini"), got("TheosRenderPipeline.User.ini"), got("SettingsUser.json")
 
     def test_trp_dlss5_neural_rendering_positive_and_counterexamples(self):
         t, hw, res, ini, user, _ = self.trp(dry=False)
-        cs = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]
+        cs = json.loads(t.cs.read_text("utf-8"))["Upscaling"]
         self.assertEqual((0, False, False, False, 3, 0), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "upscaleMethod", "qualityMode")))
         want = {
             ("FrameGeneration", "Enabled"): "true", ("SourceDLSSG", "NeuralRenderingEnabled"): "true",
@@ -583,18 +584,18 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         (t := _tune.TuneSmoke("test_ngio_ied_oar_and_quickloot_files")).setUp()  # no TRP: CS keeps Reflex markers on NVIDIA
         self.addCleanup(t.doCleanups)
         st.tune(t.ctx, dry_run=False, hardware=dict(t.hardware, gpu="NVIDIA GeForce RTX 5090", refresh_hz=240))
-        self.assertIs(True, json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]["reflexUseMarkersToOptimize"])
+        self.assertIs(True, json.loads(t.cs.read_text("utf-8"))["Upscaling"]["reflexUseMarkersToOptimize"])
 
     def test_owner_click_html_positive_and_counterexamples(self):
         rows = lambda names: [{"name": n, "kind": "nexus", "modid": 100 + i, "fileid": 200 + i, "archive": n + ".7z"} for i, n in enumerate(names)]
         with tempfile.TemporaryDirectory() as d:
             page = Path(d) / oc.OWNER_CLICK_PAGE
             oc.write_owner_page(page, required=rows(["Alpha", "Beta"]))
-            text = page.read_text(encoding="utf-8")
+            text = page.read_text("utf-8")
             for needle in (".cards a:link,.cards a:visited{", "dbw-owner-click-v2", "Array.isArray", "S[a.href]===1", 'S["#hide"]'): self.assertIn(needle, text)
             self.assertEqual({(100, 200), (101, 201)}, {(e["modid"], e["fileid"]) for e in add.pending_nexus_click_entries(page)})
             oc.write_owner_page(page, required=())
-            self.assertTrue("<script" not in (empty := page.read_text(encoding="utf-8")).lower() and 'id="dbw-bar"' not in empty)  # the style names #dbw-bar
+            self.assertTrue("<script" not in (empty := page.read_text("utf-8")).lower() and 'id="dbw-bar"' not in empty)  # the style names #dbw-bar
         evil = ['<script>alert(1)</script>', '"><a href="javascript:x">', "</script><script src=//e>", "<img src=x onerror=alert(1)>"]
         def render(names, caveats):
             plan = oc.owner_click_plan(required=rows(names))
@@ -626,7 +627,7 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         unsafe = [sha, modops.ModopsError("MD5 mismatch"), modops.ModopsError("7-Zip: There is not enough space on the disk"), modops.ModopsError("Access is denied")]
         for exc in single + unsafe + [modops.DesktopLeaseError("lost")]:
             with self.subTest(exc=str(exc)): self.assertIs(exc in single, modops.deferrable_install_error(exc))
-        rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        rules = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))["fomod_locks"]
         new = ["153681:731914", "73348:533426", "40257:159813", "86990:369994", "51346:544240", "4752:9860",
                "23026:80502", "38760:152629", "87955:406311", "42033:169701", "68069:285646", "132984:615039"]
         for key in new:
@@ -634,10 +635,10 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 with self.subTest(key=key, step=step):
                     self.assertRegex(lock["candidates_sha256"], r"^[0-9a-f]{64}$")
                     self.assertTrue(lock["choice"] and len(set(lock["choice"])) == len(lock["choice"]))
-        slots = json.loads((ROOT / "config/renewal-slots.json").read_text(encoding="utf-8"))
+        slots = json.loads((ROOT / "config/renewal-slots.json").read_text("utf-8"))
         self.assertTrue(('\\bMantella\\b' in slots['exclude_patterns']) and ({'98631', '113445'} <= set(slots['blocked_modids'])))
         pat = re.compile(r"\bMantella\b", re.I)
-        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        cat = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["entries"]
         self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and pat.search(e["name"])])
         self.assertTrue(pat.search("Mantella - Bring NPCs to Life") and not pat.search("Mantellan Crux") and not pat.search("Amantella"))
 
@@ -649,8 +650,8 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 for n in names: ((p := Path(d) / "mods" / n / "Scripts/rdo_mcmconfig.pex").parent.mkdir(parents=True, exist_ok=True), p.write_bytes(b"x"))
                 return sort.vfs_ui_map_guard(d, names)[1]
         self.assertEqual(({loader: "ORPHAN_SETTINGS_LOADER"}, {}), (guard([loader, "RDO Final"]), guard([loader, update, "RDO Final"])))
-        self.assertIn("57212", json.loads((ROOT / "config/renewal-slots.json").read_text(encoding="utf-8"))["blocked_modids"])
-        locks = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        self.assertIn("57212", json.loads((ROOT / "config/renewal-slots.json").read_text("utf-8"))["blocked_modids"])
+        locks = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))["fomod_locks"]
         self.assertEqual((["Dark"], ["INSTALL EVERYTHING"], 4), (locks["8429:21072"]["Rock Color/Rock Color"]["choice"], locks["58801:246028"]["well?/WELL?"]["choice"], len(locks["84607:714287"])))
 
     def test_vfs_guard_standalone_tools_and_obsolete_downscale_positive_and_counterexamples(self):
@@ -707,7 +708,7 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             for m in state:
                 put(mods / m / "meshes/shared.nif", NIF(f"textures\\x\\{m}.dds"))
                 put(mods / m / f"meshes/{m}.nif", NIF(f"textures\\x\\{m}.dds"))
-            (prof / "modlist.txt").write_text("".join(f"{s}{m}\n" for m, s in state.items()), encoding="utf-8")
+            (prof / "modlist.txt").write_text("".join(f"{s}{m}\n" for m, s in state.items()), "utf-8")
             rep = vfs.texture_qa(self.ctx, [self.entry(m) for m in state], cache_path=self.base / "c.json")
             with self.subTest(seed=SEED, i=i, state=state):
                 self.assertEqual({m for m, s in state.items() if s == "+"}, {x["mod"] for x in rep["rows"]})
@@ -717,7 +718,7 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             put(mods / m / f"meshes/{m}.nif", NIF(f"textures\\x\\{m}.dds"))
             if m != names[1]: put(mods / m / f"textures/x/{m}.dds", b"DDS ")
         self.catalog(entries := [self.entry(m) for m in names])
-        (prof / "modlist.txt").write_text("".join(f"+{m}\n" for m in names), encoding="utf-8")
+        (prof / "modlist.txt").write_text("".join(f"+{m}\n" for m in names), "utf-8")
         rq = mock.patch.object(modops, "run_texture_qa", wraps=modops.run_texture_qa)
         with contextlib.redirect_stdout(io.StringIO()), rq as rq:
             first = modops.run_texture_qa(self.ctx, entries)
@@ -725,8 +726,8 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
         rescan = rq.call_args.kwargs["changed_mods"]  # the culprit's cached winners are re-read
         self.assertEqual(("FAIL", "PASS", ["T", names[1]]), (first["purple_gate"], got["purple_gate"], rescan))
         self.assertTrue(
-            (f'-{names[1]}' in (prof / 'modlist.txt').read_text(encoding='utf-8').splitlines())
-            and (names[1] in json.loads((prof / 'modops-quarantine.json').read_text(encoding='utf-8')))
+            (f'-{names[1]}' in (prof / 'modlist.txt').read_text('utf-8').splitlines())
+            and (names[1] in json.loads((prof / 'modops-quarantine.json').read_text('utf-8')))
         )
     def test_prop_requirements_memoized_index_and_scan_files_scandir_oracle(self):
         import modops_conflicts as cf, modops_requirements as rq
@@ -784,7 +785,7 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
             try: self.assertEqual([0x1000], st.scan_formids(p)["new_ids"])
             finally: sz._tier_memo(saved)
     def test_prop_step_indexed_duplicate_group_fomod_locks_and_decider_retry(self):
-        locks = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        locks = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))["fomod_locks"]
         for key in ("109619:467705", "17083:61173"):
             picks = [c for v in locks[key].values() for c in v["choice"]]
             shas = [v["candidates_sha256"] for v in locks[key].values()]
@@ -909,7 +910,7 @@ class AblationFailureModeRegressions(unittest.TestCase):
         dl.mkdir(), br.mkdir()
         ctx = SimpleNamespace(downloads=dl, download_cache=None, mo2=tmp / "mo2")
         row = lambda mid, fid, arc: {"name": f"M{mid}-{fid}", "kind": "nexus", "modid": mid, "fileid": fid, "archive": arc}
-        cache = lambda: json.loads((dl / ".modops-nexus-cache.json").read_text(encoding="utf-8"))
+        cache = lambda: json.loads((dl / ".modops-nexus-cache.json").read_text("utf-8"))
         limited = mock.patch.object(modops, "nexus_hash_batch", side_effect=modops.ModopsError("Nexus metadata API rate limited after bounded retries"))
         env = mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(br)})
         (a := br / "a.7z").write_bytes(b"7z\xbc\xaf\x27\x1c alpha")
@@ -1129,13 +1130,13 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
             (mods / mod / fn).write_bytes(raw)
         modops.write_text(prof / "modlist.txt", "+Smart NPC Potions\n+Clean Mod\n+DynDOLOD Output\n+Broken Mod\n")
         lod = {"status": "ROLLED_BACK", "reason": "VERIFY_CRASH:NEW_CRASH_LOG", "tools": {"dyndolod": {"mod": "DynDOLOD Output"}, "texgen": {"mod": "TexGen Output"}}}
-        (prof / "modops-lod-auto.json").write_text(json.dumps(lod), encoding="utf-8")
-        (prof / "modops-quarantine.json").write_text(json.dumps({"DynDOLOD Output": "a", "TexGen Output": "b", "Other": "c"}), encoding="utf-8")
+        (prof / "modops-lod-auto.json").write_text(json.dumps(lod), "utf-8")
+        (prof / "modops-quarantine.json").write_text(json.dumps({"DynDOLOD Output": "a", "TexGen Output": "b", "Other": "c"}), "utf-8")
         with contextlib.redirect_stdout(io.StringIO()): rep = modops.repair_lstring_defects(self.ctx)
         overlay = mods / ls.OVERLAY_MOD
         self.assertEqual(([{"plugin": "Smart_NPC_Potions.esp", "mod": "Smart NPC Potions", "aliases_guarded": 3}], ["Smart_NPC_Potions.esp"], 0, smart),
                          (rep["qust_actor_guards"], sorted(p.name for p in overlay.glob("*.es*")), ls.guard_qust_alias_ctdas((overlay / "Smart_NPC_Potions.esp").read_bytes())[1], (mods / "Smart NPC Potions/Smart_NPC_Potions.esp").read_bytes()))
-        self.assertEqual(("RECHECK", {"Other"}), (json.loads((prof / "modops-lod-auto.json").read_text(encoding="utf-8"))["status"], set(json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))))
+        self.assertEqual(("RECHECK", {"Other"}), (json.loads((prof / "modops-lod-auto.json").read_text("utf-8"))["status"], set(json.loads((prof / "modops-quarantine.json").read_text("utf-8")))))
         stamp = (overlay / "Smart_NPC_Potions.esp").stat().st_mtime_ns
         with contextlib.redirect_stdout(io.StringIO()): modops.repair_lstring_defects(self.ctx)
         self.assertEqual(stamp, (overlay / "Smart_NPC_Potions.esp").stat().st_mtime_ns)
@@ -1803,7 +1804,7 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
         res = call(app, "--render", out, "192", "run")
         self.assertEqual((0, (2360, 1440)), (res.returncode, struct.unpack(">II", (out / "run-zh-192.png").read_bytes()[16:24])), res.stderr)
-        code = re.search(r"class PreviewCapture.*", (ROOT / "tools/launcher/Runtime.cs").read_text(encoding="utf-8"), re.S)[0]  # a large desktop hides the clamp, so pin its cause too
+        code = re.search(r"class PreviewCapture.*", (ROOT / "tools/launcher/Runtime.cs").read_text("utf-8"), re.S)[0]  # a large desktop hides the clamp, so pin its cause too
         self.assertTrue(0 < code.find("TopLevel = false") < code.find("SetWindowPos(form.Handle"))
     def test_prop_a857a1c4_flames_cast_waits_for_a_late_sheathe(self):
         import test_action_qa as _aq
@@ -1861,7 +1862,7 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
             row = _t8.rows(res)["tk_dodge"]
             with self.subTest(seed=SEED, i=i, refusals=refusals):
                 self.assertEqual((refusals < 3, refusals >= 3, min(refusals + 1, 3)), (row["status"] == "PASS", row["reason"] == "TK_DODGE_EVENT_REFUSED", world.calls.count("combat_dodge")))
-        pins = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_choices"]["80285:338780"]
+        pins = json.loads((ROOT / "config/modops-rules.json").read_text("utf-8"))["fomod_choices"]["80285:338780"]
         steps = [("Choose Your Installation", "Install Base Textures?", opts := r.sample(["Yes", "No", "Later"], 3))]
         self.assertEqual([(["Install Base Textures? / Yes"], [f"0-{opts.index('Yes')}.txt"]), ("FomodEscalation", [])], [pinned_install(steps, p) for p in ({"1:2": pins}, {})])  # unpinned, the install stops
     def test_prop_inv46_a_kill_inside_archive_receipt_never_blocks_the_next_compact(self):

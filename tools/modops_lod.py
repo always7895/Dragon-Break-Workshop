@@ -1,4 +1,3 @@
-"""LOD output status and the post-LOD gates (F5)."""
 import contextlib, re
 from pathlib import Path
 from modops_shared import active_plugins_list, read_json_dict as _read_json, try_or
@@ -21,7 +20,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         mods_dir = Path(ctx.mo2) / "mods"
         prof = getattr(ctx, "profile_dir", None)
         if prof and (ml := Path(prof) / "modlist.txt").is_file():
-            for ln in ml.read_text(encoding="utf-8-sig").splitlines():
+            for ln in ml.read_text("utf-8-sig").splitlines():
                 if ln.startswith("+") and ln[1:].strip(): roots.append(mods_dir / ln[1:].strip())
         elif mods_dir.is_dir():
             roots.extend(d for d in mods_dir.iterdir() if d.is_dir() and not d.name.casefold().endswith("_separator"))
@@ -172,7 +171,7 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None,
     keep_imp = lambda n: _is_implicit_master(n, imp_keys)
     for path in (Path(profile_dir) / "plugins.txt", Path(profile_dir) / "loadorder.txt"):
         if not path.is_file(): continue
-        kept, slots, names, active = _dedupe_rows(orig := path.read_text(encoding="utf-8-sig").splitlines())
+        kept, slots, names, active = _dedupe_rows(orig := path.read_text("utf-8-sig").splitlines())
         if placed is None: placed = place_lod_plugins(names, is_master, tail, masters_of)
         if path.name == "loadorder.txt": kept = _follow_order(kept, slots, names, placed, keep_unlisted=keep_imp)
         else:

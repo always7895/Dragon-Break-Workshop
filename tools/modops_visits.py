@@ -1,26 +1,25 @@
-"""In-world visits for the done report: Whiterun (exterior) and Bleak Falls Barrow (dungeon interior)."""
 import datetime as _dt
-from modops_shared import load_consts
+from modops_shared import is_dict, is_text, load_consts
 load_consts(globals(), "visits_c")
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
     {"key": "dungeon", "command": "coc bleakfallsbarrow01", "editor_id": "BleakFallsBarrow01", "form_id": 0x000371DE, "kind": "interior"},)
 VISIT_COMMANDS = tuple(spec["command"] for spec in VISITS)
 def _hex_id(value):
     try:
-        return int(value, 16) if isinstance(value, str) and len(value) == 8 else None
+        return int(value, 16) if is_text(value) and len(value) == 8 else None
     except ValueError: return None
 def observe(sample):
-    if not isinstance(sample, dict) or sample.get("loaded") is not True or not isinstance(sample.get("cell"), dict):
-        return {"loaded": False, "reason": str((sample if isinstance(sample, dict) else {}).get("reason") or "WORLD_STATE_UNAVAILABLE")[:200]}
+    if not is_dict(sample) or sample.get("loaded") is not True or not is_dict(sample.get("cell")):
+        return {"loaded": False, "reason": str((sample if is_dict(sample) else {}).get("reason") or "WORLD_STATE_UNAVAILABLE")[:200]}
     cell = sample["cell"]
     return {"loaded": True, "cell_form_id": _hex_id(cell.get("formId")), "cell_name": cell.get("name"), "exterior": cell.get("isExterior") is True, "worldspace": cell.get("worldspace"), "worldspace_form_id": _hex_id(cell.get("worldspaceFormId")),
-            "position": sample.get("position") if isinstance(sample.get("position"), dict) else None}
+            "position": sample.get("position") if is_dict(sample.get("position")) else None}
 def cell_matches(spec, obs):
-    if not isinstance(obs, dict) or obs.get("loaded") is not True or obs.get("cell_form_id") is None: return False
+    if not is_dict(obs) or obs.get("loaded") is not True or obs.get("cell_form_id") is None: return False
     if spec["kind"] == "interior": return obs["exterior"] is False and obs["cell_form_id"] == spec["form_id"]
     return (obs["exterior"] is True and obs.get("worldspace_form_id") == spec["worldspace_form_id"] and (not spec.get("exact") or obs["cell_form_id"] == spec["form_id"]))
 def _cell_view(obs):
-    if not isinstance(obs, dict) or obs.get("loaded") is not True: return {"loaded": False, "reason": (obs or {}).get("reason")}
+    if not is_dict(obs) or obs.get("loaded") is not True: return {"loaded": False, "reason": (obs or {}).get("reason")}
     fid = obs.get("cell_form_id")
     wid = obs.get("worldspace_form_id")
     return {"loaded": True, "cell_form_id": None if fid is None else f"{fid:08X}", "cell_name": obs.get("cell_name"), "exterior": obs.get("exterior"), "worldspace": obs.get("worldspace"),
@@ -29,10 +28,10 @@ def build_record(spec, status, reason, *, before=None, arrived=None, observation
     when = when or _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
     record = {"status": status, "reason": reason, "command": spec["command"], "editor_id": spec["editor_id"], "expected_form_id": f"{spec['form_id']:08X}", "kind": spec["kind"], "cell": _cell_view(arrived),
               "before": _cell_view(before), "time": when, "arrival_s": arrival_s, "stable_s": stable_s, "samples": len(observations), "crash_log": (str(crash_log) if crash_log is not None else "") or None}
-    if console is not None: record["console"] = {k: console[k] for k in _QT0 if isinstance(console, dict) and k in console}
+    if console is not None: record["console"] = {k: console[k] for k in _QT0 if is_dict(console) and k in console}
     return record
 def evaluate_visit(spec, before, observations, *, alive, crash=None, console=None, stable_s=STABLE_S, when=None):
-    obs_list = [o for o in observations if isinstance(o, dict)]
+    obs_list = [o for o in observations if is_dict(o)]
     fail = lambda reason, arrived=None, **extra: build_record(
         spec, "FAIL", reason, before=before, arrived=arrived, observations=obs_list, console=console, crash_log=crash, when=when, **extra)
     if crash or not alive: return fail("NEW_CRASH_LOG" if crash else "PROCESS_EXIT", obs_list[-1] if obs_list else None)
@@ -54,8 +53,8 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
     refused = lambda reason, console=None: (build_record(spec, "FAIL", "NEW_CRASH_LOG" if (crash := crash_probe()) else reason if alive() else "PROCESS_EXIT", before=before, console=console, crash_log=crash, when=when), False)  # a dead game outranks the step
     if before.get("loaded") is not True: return refused("PRE_STATE_UNVERIFIED")
     console, submitted = send(before), clock()
-    if not isinstance(console, dict) or console.get("status") != "SENT":
-        return refused("CONSOLE_" + str((console.get("reason") if isinstance(console, dict) else None) or "NOT_SENT"), console)
+    if not is_dict(console) or console.get("status") != "SENT":
+        return refused("CONSOLE_" + str((console.get("reason") if is_dict(console) else None) or "NOT_SENT"), console)
     observations = []
     arrived_at = None
     aborted = False
@@ -84,9 +83,9 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
             if record["status"] != "PASS": failure = (spec["key"], record["reason"])
     return visits, failure, aborted
 def lighting_report(frames):
-    frames = [f for f in frames if isinstance(f, dict)]
+    frames = [f for f in frames if is_dict(f)]
     lumas = [0.0 if f.get("error") == "SCREENSHOT_BLANK" else m for f in frames if f.get("error") == "SCREENSHOT_BLANK" or type(m := (f.get("image") or {}).get("mean_luma")) in (int, float)]
     clipped = any("SKY_WHITE_CLIPPED" in (((f.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ()) for f in frames)
-    status, reason = ("UNVERIFIED", "ARRIVAL_LUMA_MISSING") if not lumas else ("FAIL", "PITCH_BLACK") if max(lumas) < PITCH_BLACK_LUMA else ("UNVERIFIED", "HDR_CAPTURE_UNVERIFIED") if clipped or max(lumas) > OVEREXPOSED_LUMA else ("PASS", "LIGHTING_OK")
+    status, reason = _QT100 if not lumas else _QT101 if max(lumas) < PITCH_BLACK_LUMA else _QT102 if clipped or max(lumas) > OVEREXPOSED_LUMA else _QT103
     return {"status": status, "reason": reason, "mean_luma": lumas, "screenshots": [f["path"] for f in frames if f.get("path")]}
 def failure_reason(failure): return f"VISIT_{failure[0].upper()}_{str(failure[1]).upper()}"

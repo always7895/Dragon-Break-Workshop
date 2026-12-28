@@ -11,19 +11,24 @@ TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]
 PAGEBREAK = re.compile(r"\[pagebreak\]", re.I)
 KANA = re.compile(r"[ぁ-ゖゝ-ゟァ-ヺー-ヿ\u31f0-\u31ff\uff66-\uff9d]")  # + phonetic extensions, half-width katakana
 HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\ud7b0-\ud7ff]")  # syllables, jamo, compat jamo, extended A/B
+CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 COUNT_KEYS = {"KR": "korean_left", "JA": "japanese_left", "CHS": "simplified_left"}
 def body(text):
     return PAGEBREAK.sub(" ", TAG.sub(" ", text))
 def has_hangul(text): return isinstance(text, str) and HANGUL.search(TAG.sub(" ", text)) is not None
+def has_cyrillic(text): return isinstance(text, str) and CYRILLIC.search(TAG.sub(" ", text)) is not None
 def script_class(text, simplified_only=frozenset()):
     visible = TAG.sub(" ", text)
     if HANGUL.search(visible): return "KR"
     if KANA.search(visible): return "JA"
+    if CYRILLIC.search(visible): return "RU"
     return "CHS" if any(ch in simplified_only for ch in visible) else None
 def leak_counts(strings, simplified_only=frozenset()):
     counts = dict.fromkeys(COUNT_KEYS.values(), 0)
     for s in strings:
-        if (kind := script_class(s, simplified_only)): counts[COUNT_KEYS[kind]] += 1
+        if (kind := script_class(s, simplified_only)):
+            k = "cyrillic_left" if kind == "RU" else COUNT_KEYS[kind]
+            counts[k] = counts.get(k, 0) + 1
     return counts
 def missing_glyphs(text, glyphs):
     return sorted({ch for ch in body(text) if ord(ch) > 0x7F and ch not in glyphs})

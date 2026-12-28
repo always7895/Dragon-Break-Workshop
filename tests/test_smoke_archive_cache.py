@@ -1,4 +1,3 @@
-"""Offline cache-first Nexus acquisition: cache hits, one grouped click page, quarantine."""
 import os, re, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
@@ -21,7 +20,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         return path
 
     row = lambda self, name, modid, fileid, archive: self.entry(name, kind="nexus", modid=modid, fileid=fileid, archive=archive)
-    page = lambda self: (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
+    page = lambda self: (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
     click_items = lambda self: re.findall(r"<li .*?</li>", self.page())
     index = lambda self, rows: modops._write_cache_index(self.store, {(self.store / r["archive"]).name: {"name": r["name"], "kind": "nexus", "size": (self.store / r["archive"]).stat().st_size, "sha256": modops.sha256(self.store / r["archive"]), "md5": modops.md5(self.store / r["archive"]), "modid": r["modid"], "fileid": r["fileid"]} for r in rows})
 
@@ -137,7 +136,7 @@ class DefaultCacheAndPolicySmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(Path(drive + "\\") / "DBW-Cache", modops.default_download_cache(self.mo2))
         tools = sorted((ROOT / "tools").glob("*.py"))
         for path in tools:
-            txt = path.read_text(encoding="utf-8")
+            txt = path.read_text("utf-8")
             self.assertNotRegex(txt.replace(r"|nxm://([a-z0-9]+)/(mods)/(\d+)", "", path.name == "modops_add.py"), r"nxm://|files/\d+/download")  # a pasted link is only read for its mod number
             if path.name != "modops_nexus_api.py": self.assertNotIn("download_link", txt)  # only the gateway may ask, and only for a Premium account
         self.assertGreater(len(tools), 50)  # the exact limit is in ce10

@@ -1,4 +1,3 @@
-"""Offline checks for the single owner download page (E8): merge, dedupe, cache removal,"""
 import hashlib, json, os, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -24,9 +23,9 @@ class OwnerDownloadPageTests(unittest.TestCase):
         p = self.cache / name
         ip = self.cache / modops.CACHE_INDEX
         p.write_bytes(data)
-        rows = json.loads(ip.read_text(encoding="utf-8"))["archives"] if ip.is_file() else {}
+        rows = json.loads(ip.read_text("utf-8"))["archives"] if ip.is_file() else {}
         rows[name] = {"kind": "nexus", "modid": modid, "fileid": fileid, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "md5": hashlib.md5(data).hexdigest()}
-        ip.write_text(json.dumps({"schema": "dbw.archive-cache.v1", "archives": rows}), encoding="utf-8")
+        ip.write_text(json.dumps({"schema": "dbw.archive-cache.v1", "archives": rows}), "utf-8")
         return p
 
     def test_merge_cache_arrived_url_only_pin_and_non_nexus(self):
@@ -63,7 +62,7 @@ class OwnerDownloadPageTests(unittest.TestCase):
         opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
         plan = owner.write_owner_page(self.downloads / owner.OWNER_CLICK_PAGE, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, cache_roots=[self.cache])
         page = self.downloads / "modops-nexus-click.html"
-        text = page.read_text(encoding="utf-8")
+        text = page.read_text("utf-8")
         self.assertEqual((str(page), [], {(50, 70)}),
                          (plan["page"], [p for p in self.downloads.iterdir() if p.name.endswith(".modops-tmp")], {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)}))
         self.assertTrue("還要下載 <b>1</b> 個檔案" in text and "<h3>畫質升級" in text and "相容補丁" not in text and '<li data-group="4k">' in text)
@@ -99,7 +98,7 @@ class OwnerDownloadPageTests(unittest.TestCase):
         direct = self.downloads / "direct.html"
         click_page([_nexus("Alpha", 50, 70, "a.7z")], direct, optional=opt)
         built = owner.write_owner_page(self.downloads / owner.OWNER_CLICK_PAGE, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt)
-        self.assertEqual((direct.read_text(encoding="utf-8"), "modops-nexus-click.html"), ((self.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"), Path(built["page"]).name))
+        self.assertEqual((direct.read_text("utf-8"), "modops-nexus-click.html"), ((self.downloads / "modops-nexus-click.html").read_text("utf-8"), Path(built["page"]).name))
         class Ctx:
             downloads = self.downloads
             download_cache = None
@@ -109,11 +108,11 @@ class OwnerDownloadPageTests(unittest.TestCase):
         pending = modops_add.pending_nexus_click_entries(page)
         self.assertEqual([(50, 70)], [(e["modid"], e["fileid"]) for e in pending])
         owner.write_page_with_state(ctx, pending + [_nexus("Gamma", 51, 71, "g.7z")])
-        txt = page.read_text(encoding="utf-8")
+        txt = page.read_text("utf-8")
         self.assertTrue("還要下載 <b>2</b> 個檔案" in txt and '<li data-group="4k"><a href=' in txt)
         self.assertEqual({(50, 70), (51, 71)}, {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)})
         owner.write_page_with_state(ctx, [], optional=[])
-        self.assertNotIn("選用：", page.read_text(encoding="utf-8"))
+        self.assertNotIn("選用：", page.read_text("utf-8"))
 
     def test_extensionless_browser_archive_magic_bytes_moved_with_type(self):
         browser = self.root / "browser"
@@ -145,5 +144,5 @@ class OwnerDownloadPageTests(unittest.TestCase):
 
     def _write(self, text):
         p = self.downloads / "probe-page.html"
-        p.write_text(text, encoding="utf-8")
+        p.write_text(text, "utf-8")
         return p

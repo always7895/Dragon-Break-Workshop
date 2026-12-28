@@ -73,10 +73,10 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
     def test_write_profile_records_the_guard(self):
         self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
         with contextlib.redirect_stdout(out := io.StringIO()): modops.write_profile(self.ctx, [self.entry("Paper"), self.entry("Keep")])
-        rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
-        guard = json.loads((self.ctx.profile_dir / "modops-vfs-guard.json").read_text(encoding="utf-8"))
+        rows = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
+        guard = json.loads((self.ctx.profile_dir / "modops-vfs-guard.json").read_text("utf-8"))
         self.assertEqual({"schema": "modops.vfs-guard.v1", "disabled": {"Paper": "ORPHAN_PAPER_MAP"}, "reordered": []}, guard)
-        self.assertTrue("-Paper\n" in rows and "+Keep\n" in rows and "auto-disabled 1 incompatible" in out.getvalue() and "Paper.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertTrue("-Paper\n" in rows and "+Keep\n" in rows and "auto-disabled 1 incompatible" in out.getvalue() and "Paper.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8"))
     def test_cht_gate_sees_guard_disabled_mods(self):
         self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
         seen = []
@@ -97,13 +97,13 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.pair()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         prof = self.ctx.profile_dir / "modlist.txt"
-        prof.write_text("+Translation\n+Base\n", encoding="utf-8")
+        prof.write_text("+Translation\n+Base\n", "utf-8")
         order = ["Base", "Translation"]
         entries = [self.entry("Base"), self.entry("Translation", requires=["base"])]
         orig_ent = copy.deepcopy(entries)
         res, rows = cht_safe_priority(self.ctx, order, entries)
         self.assertEqual((["Translation", "Base"], ["Base", "Translation"], orig_ent, "+Translation\n+Base\n", 1),
-                         (res, order, entries, prof.read_text(encoding="utf-8"), len(rows)))
+                         (res, order, entries, prof.read_text("utf-8"), len(rows)))
         r0 = rows[0]
         self.assertEqual(("Shared.esp", "Base", "Translation", "MATCH", False, 0, 1, "promoted", []),
                          (r0["plugin"], r0["base_mod"], r0["translation_mod"], r0["fit"], r0["wins"], r0["base_cht"], r0["translation_cht"], r0["status"], r0["changed_paths"]))
@@ -167,13 +167,13 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(ro == ["Base", "Translation"] and rws[0]["fit"] == "STALE" and rws[0]["status"] == "stale" and rws[0]["reasons"])
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         prof = self.ctx.profile_dir / "modlist.txt"
-        prof.write_text("+Base\n+Translation\n", encoding="utf-8")
+        prof.write_text("+Base\n+Translation\n", "utf-8")
         _, r_prop = cht_safe_priority(self.ctx, ["Translation", "Base"], [])
         unsafe = cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop)
         self.assertEqual((1, ("Shared.esp", "Base", "Translation", "STALE"), r_prop[0]["reasons"], []),
                          (len(unsafe), tuple(unsafe[0][k] for k in ("plugin", "old_provider", "new_provider", "fit")), unsafe[0]["reasons"],
                           cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], ("Translation",), r_prop)))
-        prof.write_text("+Translation\n+Base\n", encoding="utf-8")
+        prof.write_text("+Translation\n+Base\n", "utf-8")
         self.assertEqual([], cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop))
         prof.unlink()
         unres = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]) + record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))]))])
@@ -234,8 +234,8 @@ class PlayerBaseRecordFill(FakeMO2, unittest.TestCase):
         (path := self.mo2 / "mods/Skip/AAASkipTheOpeningVideo.esp").parent.mkdir(parents=True)
         path.write_bytes(plugin_bytes([group("NPC_", record("NPC_", 0x7, [sub("EDID", z("Player")), sub("FULL", z("Prisoner"))])), group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Iron Sword"))]))], masters=["Skyrim.esm"]))
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Skip\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*AAASkipTheOpeningVideo.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Skip\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*AAASkipTheOpeningVideo.esp\n", "utf-8")
         scan = tr.scan_profile(self.ctx)
         res = tr.build_cht_fill(self.ctx, {"Prisoner": "囚犯", "Iron Sword": "鐵劍"}, self.base / "out" / "Fill.esp", scan=scan)
         self.assertEqual((["Iron Sword"], 1), ([g["text"] for g in scan.gaps], res["records"]))

@@ -1,10 +1,9 @@
-"""DXGI 1.6 hardware probe: GPU, HDR output, texture tier and upscaler plan."""
 import ctypes, datetime, hashlib, itertools, json, os, re, shutil, subprocess, sys, time, uuid
 from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import load_consts, read_json, read_json_or, run_hidden, say, try_or, write_json
+from modops_shared import is_dict, is_text, load_consts, read_json, read_json_or, run_hidden, say, try_or, write_json
 _HW = load_consts(globals(), "hardware")
 VENDORS = {int(k): v for k, v in _HW["vendors"].items()}
 UPSCALE = {k: tuple(v) for k, v in _HW["upscale"].items()}
@@ -77,7 +76,7 @@ def dxgi_vrr_fallback(*, backend=None, reg_reader=None):
         reader = reg_reader or (getattr(backend, "reg_read", None) if backend is not None else _reg_read)
         if hz > 60 and tearing is True and reader is not None:
             val = try_or(lambda: reader("HKCU", AUTOHDR_KEY, AUTOHDR_GLOBAL), "", Exception)
-            if isinstance(val, str) and re.search(r"(?i)(?:^|\x3b)\s*VRROptimizeEnable=1(?:\s*\x3b|\s*\Z)", val):
+            if is_text(val) and _QR100.search(val):
                 return True
         return None
     except (AttributeError, OSError, TypeError, ValueError, HardwareError): return None
@@ -143,7 +142,7 @@ class DxgiDisplayBackend:
         row = ccd_row(_ccd(), luid, d.name)
         hz = row[0]
         white = row[1]
-        pw, ph = row[2:4] if len(row) >= 4 else (0, 0)
+        pw, ph = row[2:4] if len(row) >= 4 else _QT101
         return {"width": pw or (d.rect.right - d.rect.left), "height": ph or (d.rect.bottom - d.rect.top), "refresh_hz": hz, "color_space": d.color_space,
                 "max_luminance": round(d.max_lum, 1), "sdr_white_raw": white, "device": d.name}
     def supports_tearing(self):
@@ -199,7 +198,7 @@ def auto_hdr_policy(display, *, cs_hdr, autohdr):
     return {"status": "CS_HDR" if cs_hdr else "AUTOHDR" if autohdr else "HDR_PASSTHROUGH", "action": None}
 def pick_output(outs, adapter_luid):
     mine = [o for o in outs if adapter_luid is not None and o[0] == tuple(adapter_luid)]
-    return min(mine or outs, key=lambda o: (o[1].rect.left, o[1].rect.top) != (0, 0))
+    return min(mine or outs, key=lambda o: (o[1].rect.left, o[1].rect.top) != _QT101)
 def ccd_row(ccd, luid, name):
     if luid is not None and (tuple(luid), name) in ccd: return ccd[(tuple(luid), name)]
     return next((row for (_, n), row in ccd.items() if n == name), _QT9)
@@ -268,7 +267,7 @@ def query_dxgi_vram_usage(*, backend=None):
 def has_rt_cores(a):
     if a.get("rt_tier") is not None: return a["rt_tier"] >= D3D12_RAYTRACING_TIER_1_0
     dev = a["device_id"]
-    return dev >= RTX_MIN_DEVICE and not any(lo <= dev <= hi for lo, hi in NON_RT_RANGES) and not re.search(r"\bGTX\b", a.get("description", ""))
+    return dev >= RTX_MIN_DEVICE and not any(lo <= dev <= hi for lo, hi in NON_RT_RANGES) and not _QR102.search(a.get("description", ""))
 def select_primary_gpu(adapters, *, proxy_report=None):
     hw = [a for a in adapters if a["vendor_id"] != SOFTWARE_VENDOR and not a.get("flags", 0) & FLAG3_SOFTWARE]
     if not hw: raise HardwareError("DXGI_NO_HARDWARE_ADAPTER")
@@ -390,10 +389,10 @@ def _reg_read(hive, key, name):
             return (b"" if v is None else v) if t == winreg.REG_BINARY else v if t in (winreg.REG_DWORD, winreg.REG_SZ) else {"regtype": t}
     except FileNotFoundError: return None
 def _autohdr_writable(hive, key, name):
-    return (hive == "HKCU" and key == AUTOHDR_KEY and isinstance(name, str) and len(name) <= 512
+    return (hive == "HKCU" and key == AUTOHDR_KEY and is_text(name) and len(name) <= 512
             and _AUTOHDR_EXE_RE.fullmatch(name) is not None
             and not any(seg in _QT4 for seg in name.split("\\")))
-def _sz_ok(v): return v is None or isinstance(v, str) and len(v) <= 512 and "\x00" not in v
+def _sz_ok(v): return v is None or is_text(v) and len(v) <= 512 and "\x00" not in v
 def _merge_tokens(prev, new):
     keep = [t for t in (prev or "").split(";") if t.strip() and t.partition("=")[0].strip().casefold() not in map(str.casefold, new)]
     return ";".join([*keep, *(f"{k}={v}" for k, v in new.items()), ""])
@@ -435,7 +434,7 @@ def _nvidia_row(run, cache_dirs):
     rc, text = _out(run, NV_QUERY)
     cells = [c.strip() for c in text.splitlines()[0].split(",")] if rc == 0 and text.strip() else []
     if len(cells) < 6: return {"status": "ABSENT", "detail": text.strip()[:200]}
-    num = lambda s: float(s) if re.fullmatch(r"\d+(?:\.\d+)?", s) else None
+    num = lambda s: float(s) if _QR103.fullmatch(s) else None
     cache = _dir_bytes(cache_dirs)
     return {"status": "ADVISORY", "gpu": cells[0], "driver": cells[1], "pstate": cells[2], "power_limit_w": num(cells[3]), "vram_total_mib": num(cells[4]),
             "vram_used_mib": num(cells[5]), "shader_cache_bytes": cache, "advice": [f"NVIDIA app: Shader Cache Size {SHADER_CACHE_GIB} GB or Unlimited (2000+ mods, CS 2.0.6)",
@@ -455,7 +454,7 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     checks = {}
     rc, text = _out(run, ["fsutil", "behavior", "query", "disablelastaccess"])
     cur = _num(r"DisableLastAccess\s*=\s*(\d)", text) if rc == 0 else None
-    checks["ntfs_last_access"] = _row(cur, 1, cur in (1, 3), **({} if cur is not None else {"detail": text.strip()[:200]}))
+    checks["ntfs_last_access"] = _row(cur, 1, cur in _QT104, **({} if cur is not None else {"detail": text.strip()[:200]}))
     if (drive := _mo2_drive(ctx)):
         rc, text = _out(run, ["fsutil", "8dot3name", "query", drive])
         cur = _num(r"([01])\s*[（(]", (text.splitlines() or [""])[0]) if rc == 0 else None  # line 1: volume state, any UI language
@@ -483,9 +482,9 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
             checks["gpu_preference"] = _row(cur := _num(r"(?i)(?:^|;)\s*GpuPreference=(\d+)", checks["auto_hdr"]["value"]) or 0, 2, cur == 2)
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
-def _saved_report(ctx): return rep if isinstance(rep := read_json_or(Path(getattr(ctx, "profile_dir", None) or ".") / "modops-hardware-report.json", {}), dict) else {}
+def _saved_report(ctx): return rep if is_dict(rep := read_json_or(Path(getattr(ctx, "profile_dir", None) or ".") / "modops-hardware-report.json", {})) else {}
 def _auto_hdr_row(ctx, exe, reg, *, display=None, read=None):
-    try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
+    try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if is_text(v := reg("HKCU", AUTOHDR_KEY, n))}
     except OSError: values = {}
     display = display or _saved_report(ctx).get("display")
     on = read(exe) if read else read_autohdr(exe, values=values)
@@ -493,7 +492,7 @@ def _auto_hdr_row(ctx, exe, reg, *, display=None, read=None):
     if (cs_hdr := getattr(ctx, "cs_hdr", None)) is None:  # what tune() wrote to SettingsUser.json; unknown means CS HDR
         try: cs_hdr = read_json(__import__("modops_stability")._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json"))["HDR Display"]["enableHDR"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError): cs_hdr = True
-    pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=on)
+    pol = auto_hdr_policy(display if is_dict(display) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=on)
     status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
     return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "exe": str(exe), "value": values.get(str(exe).casefold(), ""), "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
 def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):
@@ -505,7 +504,7 @@ def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):
     if (pw := c["power_plan"]).get("status") == "CHANGE":
         made = not pw["modops_scheme_present"]
         steps.append({"name": "power_plan", "kind": "cmd", "previous": pw["current"], "made": made, "apply": [["powercfg", "/duplicatescheme", ULTIMATE_PLAN, MODOPS_ULTIMATE]] * made + [["powercfg", "/setactive", MODOPS_ULTIMATE]]})
-    for name, want in (("game_mode", 1), ("game_dvr", 0), *((("mpo", MPO_OFF),) if include_mpo else ())):
+    for name, want in (_QT105, _QT106, *((("mpo", MPO_OFF),) if include_mpo else ())):
         hive, key, value, _ = OS_REGISTRY[name]
         if c[name]["status"] != "UNKNOWN" and c[name]["current"] != want: steps.append({"name": name, "kind": "reg", "hive": hive, "key": key, "value": value, "set": want, "previous": c[name]["current"]})
     change = lambda n: c.get(n, {}).get("status") == "CHANGE"
@@ -551,7 +550,7 @@ def _revert_step(s, run):
     prev = s.get("previous")
     if name == "ntfs_last_access" and type(prev) is int and prev in _QT3: cmds = [["fsutil", "behavior", "set", "disablelastaccess", str(prev)]]
     elif name == "ntfs_8dot3" and type(prev) is int and prev in (0, 1) and isinstance(d := s.get("drive"), str) and re.fullmatch(r"[A-Za-z]:", d): cmds = [["fsutil", "8dot3name", "set", d, str(prev)]]
-    elif name == "power_plan" and isinstance(prev, str) and re.fullmatch(_GUID, prev) and type(made := s.get("made")) is bool:
+    elif name == "power_plan" and is_text(prev) and re.fullmatch(_GUID, prev) and type(made := s.get("made")) is bool:
         active = (_out(run, ["powercfg", "/getactivescheme"])[1] or "").lower()  # an owner-chosen plan stays
         cmds = [["powercfg", "/setactive", prev]] * (MODOPS_ULTIMATE in active) + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made
     elif name in _QT2 and (s.get("hive"), s.get("key"), s.get("value")) == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):

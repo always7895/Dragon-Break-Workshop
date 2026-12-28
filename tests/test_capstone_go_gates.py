@@ -25,7 +25,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             if deleted: raise modops.ModopsError(deleted)
         def stop(go):
             self.calls.append("generate")
-            self.size_doc = json.loads((go.ctx.profile_dir / "modops-size.json").read_text(encoding="utf-8"))  # the failed go's rollback removes it
+            self.size_doc = json.loads((go.ctx.profile_dir / "modops-size.json").read_text("utf-8"))  # the failed go's rollback removes it
             raise Stop()
         build = (*(s for s in modops.GO_BUILD if s[0] in ("profile", "texture_qa")), ("generate", stop))
         with contextlib.ExitStack() as st:
@@ -98,17 +98,17 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertEqual({"Old Mod"}, self.ctx._go_disable)
         for n in ("Old Mod", "Keep"): (self.mo2 / "mods" / n).mkdir()
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Old Mod"), self.entry("Keep", priority=1)])
-        lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        lines = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue("-Old Mod" in lines and "+Keep" in lines)
         (self.mo2 / "mods" / "Orphan").mkdir()  # installed folder with no catalogue row
         self.ctx._go_disable.add("Orphan")
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Keep", priority=1)])
-        self.assertIn("-Orphan", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertIn("-Orphan", (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines())
     def test_case_mismatched_report_mod_still_disables_the_entry(self):
         self.compat([{"plugin": "Old.esp", "mod": "vAnIlLa sCrIpT fIx", "class": "OBSOLETE", "kind": "error", "state": "TRUE"}])
         (self.mo2 / "mods" / "Vanilla Script Fix").mkdir()
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Vanilla Script Fix")])
-        self.assertIn("-Vanilla Script Fix", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertIn("-Vanilla Script Fix", (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines())
     def test_warn_or_false_obsolete_rows_disable_nothing(self):
         self.compat([{'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'OBSOLETE', 'kind': 'warn', 'state': 'TRUE'}, {'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'OBSOLETE', 'kind': 'error', 'state': 'FALSE'}, {'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'INCOMPATIBLE', 'kind': 'warn', 'state': 'TRUE'}])
         self.assertFalse(getattr(self.ctx, "_go_disable", None))
@@ -269,12 +269,12 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         appdata.mkdir(parents=True)
         clock = FakeClock()
         for run in range(2):
-            (prof / "modlist.txt").write_text(f"+Lux\n{'-' if run else '+'}EasyNPC Output\n", encoding="utf-8")
+            (prof / "modlist.txt").write_text(f"+Lux\n{'-' if run else '+'}EasyNPC Output\n", "utf-8")
             if run:
                 _ag.quarantine_outputs(self.ctx, ["EasyNPC Output"])
-                modops.write_json(prof / "modops-quarantine.json", {**json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")), "Other Quarantined Mod": "abc"})
+                modops.write_json(prof / "modops-quarantine.json", {**json.loads((prof / "modops-quarantine.json").read_text("utf-8")), "Other Quarantined Mod": "abc"})
                 (prof / "modops-easynpc-auto.json").unlink()
             hooks = make_hooks(clock)
             hooks.launch = easynpc_launch(mods, appdata, hooks, clock, "2026-12-15 [INF] All tasks completed\n", forms=(0x100,))
             self.assertEqual("CURRENT", _ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)}, hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)["status"])
-        self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
+        self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text("utf-8")))

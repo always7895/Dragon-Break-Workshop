@@ -1,4 +1,3 @@
-"""Offline normal GO/PLAY first-run deployment. No game or MO2 is started."""
 import hashlib
 import inspect, json
 import shutil
@@ -21,9 +20,9 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         first_run.install(self.ctx)
         (self.folder / first_run.REL).write_bytes(raw)
         rec = self.folder / first_run.RECEIPT
-        saved = json.loads(rec.read_text(encoding="utf-8"))
+        saved = json.loads(rec.read_text("utf-8"))
         saved["dll_sha256"] = hashlib.sha256(raw).hexdigest()
-        rec.write_text(json.dumps(saved), encoding="utf-8")
+        rec.write_text(json.dumps(saved), "utf-8")
 
     def test_pin_install_ownership_tamper_and_upgrades(self):
         pol = first_run.verify_pin()
@@ -32,10 +31,10 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
                           hashlib.sha256(first_run.DLL.read_bytes()).hexdigest(), "HEADER_OK", True),
                          (pol["plugin"], pol["source_sha256"], pol["dll_sha256"], hdr["status"], hdr["compatible"]))
         self.folder.mkdir()
-        (self.folder / "owner.ini").write_text("retain", encoding="utf-8")
+        (self.folder / "owner.ini").write_text("retain", "utf-8")
         with self.assertRaisesRegex(first_run.FirstRunError, "owned receipt"):
             first_run.install(self.ctx)
-        self.assertTrue((self.folder / "owner.ini").read_text(encoding="utf-8") == "retain" and not (self.folder / first_run.REL).exists())
+        self.assertTrue((self.folder / "owner.ini").read_text("utf-8") == "retain" and not (self.folder / first_run.REL).exists())
         shutil.rmtree(self.folder)
         with mock.patch.object(first_run, "sha256", return_value="0" * 64), self.assertRaisesRegex(first_run.FirstRunError, "pin mismatch"):
             first_run.install(self.ctx)
@@ -48,7 +47,7 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("EXACT", b_dll, b_rec, pol["dll_sha256"]),
                          (first_run.install(self.ctx)["status"], dll.read_bytes(), rec_p.read_bytes(), first_run.sha256(dll)))
         modops.write_profile(self.ctx, [self.entry("Other")])
-        self.assertIn("+" + first_run.MOD_NAME, (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8-sig").splitlines())
+        self.assertIn("+" + first_run.MOD_NAME, (self.ctx.profile_dir / "modlist.txt").read_text("utf-8-sig").splitlines())
         dll.write_bytes(b"unexpected")
         with self.assertRaisesRegex(first_run.FirstRunError, "modified"):
             first_run.install(self.ctx)
@@ -56,7 +55,7 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         self._older()
         self.assertEqual("UPGRADED", first_run.install(self.ctx)["status"])
         self.assertEqual((first_run.DLL.read_bytes(), pol["dll_sha256"], "EXACT"),
-                         (dll.read_bytes(), json.loads(rec_p.read_text(encoding="utf-8"))["dll_sha256"], first_run.install(self.ctx)["status"]))
+                         (dll.read_bytes(), json.loads(rec_p.read_text("utf-8"))["dll_sha256"], first_run.install(self.ctx)["status"]))
         self._older()
         dll.write_bytes(b"user edited")
         with self.assertRaisesRegex(first_run.FirstRunError, "modified"):
@@ -64,12 +63,12 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(b"user edited", dll.read_bytes())
 
     def test_native_source_safety_and_go_wiring(self):
-        src = first_run.SOURCE.read_text(encoding="utf-8")
+        src = first_run.SOURCE.read_text("utf-8")
         for tok in ("kNewGame", "kDataLoaded", "kPostLoadGame", "ccQDRSSE001-SurvivalMode.esl", "0x8DF", "0x826",
                     "0x828", "prompted->value = 1.0f", "enabled->value != 0.0f", "toggle->value != 0.0f",
                     "AddTask(", "FIRST_RUN_PLUGIN_INITIALIZED_NORMAL_GO_PLAY"):
             self.assertIn(tok, src)
         self.assertTrue(all(u not in src for u in ("SendInput(", "MessageBox(", "ShowMenu(", "WinExec(")))
-        msrc = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
+        msrc = (ROOT / "tools/modops.py").read_text("utf-8")
         self.assertIn('"ModOps - First Run"]', inspect.getsource(modops.go_snapshot))  # backed up before it is replaced
         self.assertIn("ModOps - First Run", msrc.split("def write_profile(", 1)[1])

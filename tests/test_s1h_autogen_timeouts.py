@@ -1,4 +1,3 @@
-"""S1-H1 (T4): a hung EasyNPC or HIMBO generator returns inside its time budget with FAILED evidence."""
 import hashlib
 import json
 import subprocess
@@ -26,10 +25,10 @@ class EasyNpcHangTests(FakeEasyNpc, unittest.TestCase):
     def test_hang_timeouts_and_run_autogen_safety(self):
         h1 = self.hooks("")
         r1 = self.autogen(h1)
-        ev = lambda: json.loads((self.mo2 / "modops/autogen/easynpc/evidence.json").read_text(encoding="utf-8"))
+        ev = lambda: json.loads((self.mo2 / "modops/autogen/easynpc/evidence.json").read_text("utf-8"))
         self.assertEqual(("FAILED", [4242], "FAILED", "FAILED", False),
                          (r1["status"], h1.terminated, ev()["status"],
-                          json.loads((self.profile / "modops-easynpc-auto.json").read_text(encoding="utf-8"))["status"],
+                          json.loads((self.profile / "modops-easynpc-auto.json").read_text("utf-8"))["status"],
                           (self.mo2 / "mods/EasyNPC Output").exists()))
         self.assertTrue(r1["error"].startswith("GENERATION_TIMEOUT") and self.clock.t <= self.SPEC["timeout_seconds"] + 5)
         self.clock = FakeClock()
@@ -38,10 +37,10 @@ class EasyNpcHangTests(FakeEasyNpc, unittest.TestCase):
         self.assertTrue(r2["status"] == "FAILED" and r2["error"].startswith("EXIT_TIMEOUT") and 4242 in h2.terminated
                         and ev()["status"] == "FAILED" and not (self.mo2 / "mods/EasyNPC Output").exists())
         self.clock = FakeClock()
-        self.ctx.catalogue.write_text(json.dumps({"easynpc_generation": self.SPEC}), encoding="utf-8")
+        self.ctx.catalogue.write_text(json.dumps({"easynpc_generation": self.SPEC}), "utf-8")
         with mock.patch.object(ag, "default_hooks", return_value=self.hooks("")), mock.patch("builtins.print"):
             self.assertFalse(modops.run_autogen(self.ctx, []))
-        rep = json.loads((self.profile / "modops-autogen.json").read_text(encoding="utf-8"))
+        rep = json.loads((self.profile / "modops-autogen.json").read_text("utf-8"))
         self.assertTrue(rep["easynpc"]["status"] == "FAILED" and rep["easynpc"]["error"].startswith("GENERATION_TIMEOUT")
                         and "error" not in rep and self.clock.t <= self.SPEC["timeout_seconds"] + 5)
 
@@ -57,12 +56,12 @@ class HimboHangTests(FakeMO2, unittest.TestCase):
         put(self.mo2 / "mods/HIMBO/CalienteTools/BodySlide/SliderPresets" / "HIMBO.xml", "<SliderPresets><Preset name='HIMBO Default'/></SliderPresets>")
         tool = self.mo2 / "mods/BodySlide Tool/CalienteTools/BodySlide"
         put(tool / "BodySlide.exe", b"BodySlide fake")
-        (tool / "Config.xml").write_text("<Config></Config>", encoding="utf-8")
+        (tool / "Config.xml").write_text("<Config></Config>", "utf-8")
         seen = []
         with mock.patch.object(bp, "_idle", return_value=None):
             res = ag.run_himbo(self.ctx, self.BODY, {"enabled": True, "preset_preferences": ["HIMBO Default"]}, run_bodyslide=bp.run_bodyslide,
                                runner=lambda args, **opt: seen.append(opt) or (_ for _ in ()).throw(subprocess.TimeoutExpired(args, opt["timeout"])))
-        ev = json.loads((self.mo2 / "modops/bodyslide-merge-failed.json").read_text(encoding="utf-8"))
+        ev = json.loads((self.mo2 / "modops/bodyslide-merge-failed.json").read_text("utf-8"))
         self.assertEqual((1, self.TIMEOUT, "FAILED", False, ["FAILED", "SUBPROCESS_TIMEOUT"], self.TIMEOUT),
                          (len(seen), seen[0]["timeout"], res["status"], (self.mo2 / "mods/BodySlide Output").exists(),
                           [ev["status"], ev["reason"]], ev["timeout_seconds"]))

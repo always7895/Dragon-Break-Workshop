@@ -1,4 +1,3 @@
-"""P3 T12c compatibility patches, additional-file click pages and alternate-start exclusive group."""
 import json, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -23,7 +22,7 @@ class Facts:
         return (Path(self.game_root) / norm[3:]).exists() if norm.startswith("../") else norm.casefold() in self.index
     def list_dir(self, directory): return [n for n in self.index if "/" not in n] if not directory else []
     def checksums(self, path): return 0xDEADBEEF
-YAML = (Path(__file__).parent / "fixtures" / "alt_start_masterlist.yaml").read_text(encoding="utf-8")
+YAML = (Path(__file__).parent / "fixtures" / "alt_start_masterlist.yaml").read_text("utf-8")
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -188,7 +187,7 @@ class CompatPatchesTests(Base):
         a = self.report(["Target.esp", "Other.esp"])
         b = self.report(["Target.esp", "Other.esp"])
         path = cpp.write_report(self.base / "profile", a)
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text("utf-8"))
         self.assertEqual((json.dumps(b, sort_keys=True), "modops-compat-patches.json", a["counts"], 1, []),
                          (json.dumps(a, sort_keys=True), path.name, loaded["counts"], loaded["schema"], [p.name for p in path.parent.iterdir() if p.name != path.name]))
 # P3-T12c-1: a patch file on the page of an installed mod is its own catalogue entry.
@@ -224,7 +223,7 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         self.assertEqual((1, [(52130, 100), (52130, 200)], ["Apothecary 1.3.9"], len(entries), True),
                          (len(res["applied"]), sorted((x["modid"], x["fileid"]) for x in entries if x["modid"] == 52130),
                           next(x for x in entries if x.get("fileid") == 200)["patch_for"], len({x["name"].casefold() for x in entries}),
-                          "file_id=200" in (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")))
+                          "file_id=200" in (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")))
         with self.assertRaisesRegex(modops.ModopsError, "duplicate Nexus modid/fileid"):  # another file of the page is welcome, the same one is not
             add.apply_selected(self.ctx, modops.load_json(self.ctx.catalogue), [row], selected_keys=[add.selection_key(row)])
     def test_two_patch_files_and_update_isolation(self):
@@ -237,7 +236,7 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
             rows.append(r)
         keys = [add.selection_key(r) for r in rows]
         res = add.apply_selected(self.ctx, self.catalogue, rows, selected_keys=keys)
-        page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
+        page = (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
         self.assertEqual((2, 2, True, True), (len(set(keys)), len(res["applied"]), "file_id=200" in page, "file_id=300" in page))
         main = self.entry("Apothecary 1.3.9", kind="nexus", modid=52130, fileid=100, file_name="Apothecary", version="1.3.9")
         patch = self.entry("Apothecary - Rare Curios Patch 1.0", kind="nexus", modid=52130, fileid=200, file_name="Apothecary - Rare Curios Patch", version="1.0", patch_for=["Apothecary 1.3.9"])
@@ -257,7 +256,7 @@ AP = "Alternate Perspective - Alternate Start"
 EBQO = "Even Better Quest Objectives SE - EBQO SE 1.11.1"
 LAL_PLUGINS = ("alternate start - live another life.esp", "alternate start -- new beginnings.esp")
 
-def load(name): return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
+def load(name): return json.loads((ROOT / "config" / name).read_text("utf-8"))
 
 class RealCatalogue(unittest.TestCase):
     @classmethod
@@ -319,18 +318,18 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.plugin_file("Base", "Base.esp")
         lal = self.plugin_file(LAL, LAL_PLUGINS[0])
         receipt = lal.parent / ".modops-install.json"
-        receipt.write_text("{}", encoding="utf-8")
+        receipt.write_text("{}", "utf-8")
         self.plugin_file("ModOps - CHT Fill", "ModOps - CHT Fill - alternate start - live another life.esp", masters=(LAL_PLUGINS[0],))
         self.plugin_file("Base", "Needs LAL.esp", masters=(LAL_PLUGINS[0],))
-        (self.ctx.profile_dir / "modlist.txt").write_text(f"+Base\n+{LAL}\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text(f"*Base.esp\n*{LAL_PLUGINS[0]}\n*Needs LAL.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(f"+Base\n+{LAL}\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(f"*Base.esp\n*{LAL_PLUGINS[0]}\n*Needs LAL.esp\n", "utf-8")
         sel = modops.read_catalogue(self.ctx)
         self.assertEqual(["Base"], [e["name"] for e in sel])
         self.assertNotIn(LAL, [p.name for p in modops._prune_plan(self.ctx, sel, False)[1]["mods"]])
         self.assertEqual([], [p for p in modops.stale_owned_mods(self.ctx, sel) if p.name == LAL])
         modops.write_profile(self.ctx, sel)
-        ml = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
-        pl = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
+        ml = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
+        pl = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines()
         self.assertTrue("-" + LAL in ml and "+" + LAL not in ml and "*" + LAL_PLUGINS[0] not in pl and "*Needs LAL.esp" not in pl and lal.is_file() and receipt.is_file())
         import shutil
         shutil.rmtree(self.mo2 / "mods" / LAL)
@@ -340,8 +339,8 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.plugin_file("Active Mod", "Active.esp", text="Iron Sword")
         self.plugin_file("Disabled Start", LAL_PLUGINS[0], text="Start Sword")
         self.plugin_file("Other Mod", "Other.esp", text="Steel Sword")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Other Mod\n+Active Mod\n-Disabled Start\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Active.esp\n*Other.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Other Mod\n+Active Mod\n-Disabled Start\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Active.esp\n*Other.esp\n", "utf-8")
         res = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Start Sword": "起始劍", "Steel Sword": "鋼劍"},
                                 self.base / "scratch" / tr.FILL_NAME, scan=tr.scan_profile(self.ctx))
         fnames = sorted(Path(f["path"]).name.casefold() for f in res["files"])
@@ -374,6 +373,6 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.ctx.catalogue = ROOT / "config/modlist-catalog.json"
         for name in (NB, LAL):
             (self.mo2 / "mods" / name).mkdir(parents=True, exist_ok=True)
-            (self.mo2 / "mods" / name / ".modops-install.json").write_text("{}", encoding="utf-8")
+            (self.mo2 / "mods" / name / ".modops-install.json").write_text("{}", "utf-8")
         self.assertEqual(([], []), ([p.name for p in modops._prune_plan(self.ctx, [], False)[1]["mods"] if p.name in (NB, LAL)],
                                     [p.name for p in modops.stale_owned_mods(self.ctx, []) if p.name in (NB, LAL)]))

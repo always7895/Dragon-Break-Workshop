@@ -13,7 +13,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         self.archive.write_bytes(bsa_file({'interface/fontconfig_cn.txt': self.config, 'interface/fonts_cn.swf': self.font}, compressed=True, embedded=True))
         self.output = self.mo2 / 'mods' / FONT_MOD
         self.modlist = self.ctx.profile_dir / 'modlist.txt'
-        self.modlist.write_text('# owner profile\n', encoding='utf-8')
+        self.modlist.write_text('# owner profile\n', 'utf-8')
     def assert_no_publish(self, before, *, snap=None):
         if snap is not None:
             snap.assert_not_called()
@@ -23,7 +23,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         modops.localize(self.ctx, [])
         self.assertEqual((self.config, self.font),
             ((self.output / 'Interface/fontconfig.txt').read_bytes(), (self.output / 'Interface/fonts_cn.swf').read_bytes()))
-        self.assertTrue((owned_fonts(self.output)) and ('+' + FONT_MOD in self.modlist.read_text(encoding='utf-8')))
+        self.assertTrue((owned_fonts(self.output)) and ('+' + FONT_MOD in self.modlist.read_text('utf-8')))
         self.assertEqual(modops.sha256(self.archive), modops.load_json(self.output / RECEIPT)['source_sha256'])
         snapshots = list(self.ctx.backup.glob('snapshot-*/manifest.json'))
         self.assertEqual(1, len(snapshots))
@@ -38,13 +38,13 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
             modops.write_profile(self.ctx, [])
         snap.assert_not_called()
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.output.rglob('*') if p.is_file()})
-        self.assertIn('+' + FONT_MOD, self.modlist.read_text(encoding='utf-8'))
+        self.assertIn('+' + FONT_MOD, self.modlist.read_text('utf-8'))
         report = modops.prune(self.ctx, [], archives=False)
         self.assertTrue((FONT_MOD not in report['mods']) and (owned_fonts(self.output)))
-        self.modlist.write_text('-' + FONT_MOD + '\n', encoding='utf-8')
+        self.modlist.write_text('-' + FONT_MOD + '\n', 'utf-8')
         modops.localize(self.ctx, [])
         modops.write_profile(self.ctx, [])
-        text = self.modlist.read_text(encoding='utf-8')
+        text = self.modlist.read_text('utf-8')
         self.assertTrue(('-' + FONT_MOD in text) and ('+' + FONT_MOD not in text))
     def test_owner_configs_preserved_and_fallback_order(self):
         self.archive.unlink()
@@ -54,7 +54,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
                 path = root / 'Interface/fontconfig.txt'
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'owner custom fonts')
-                self.modlist.write_text('+owner\n', encoding='utf-8')
+                self.modlist.write_text('+owner\n', 'utf-8')
                 modops.localize(self.ctx, [])
                 self.assertEqual(b'owner custom fonts', path.read_bytes())
                 self.assertFalse(self.output.exists())
@@ -63,7 +63,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         owner_dir.mkdir(exist_ok=True)
         arc = owner_dir / 'owner.bsa'
         arc.write_bytes(bsa_file({'interface/fontconfig.txt': b'custom'}))
-        self.modlist.write_text('+owner\n', encoding='utf-8')
+        self.modlist.write_text('+owner\n', 'utf-8')
         before = arc.read_bytes()
         modops.localize(self.ctx, [])
         self.assertEqual(before, arc.read_bytes())
@@ -73,7 +73,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         (self.mo2 / 'mods' / 'owner' / 'Interface').mkdir(parents=True)
         (self.mo2 / 'mods' / 'owner' / 'Interface/fontconfig.txt').write_bytes(b'custom')
         modops.write_profile(self.ctx, [self.entry('owner')])
-        rows = self.modlist.read_text(encoding='utf-8').splitlines()
+        rows = self.modlist.read_text('utf-8').splitlines()
         self.assertLess(rows.index('+owner'), rows.index('+' + FONT_MOD))
     def test_error_and_collision_paths(self):
         modops.localize(self.ctx, [])

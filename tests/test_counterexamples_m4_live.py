@@ -84,9 +84,9 @@ class CounterexamplesM4Live(unittest.TestCase):
         self.replay(_cp, "ConflictPatchFinalWinnerTests.test_patch_won_parent_borrowed_not_reasserted")
 
     def test_ce19_no_translation_row_of_one_pc_is_shipped_and_compass_preset(self):
-        entries = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        entries = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))["entries"]
         self.assertEqual([], [e["name"] for e in entries if e.get("kind") == "translation"])  # every PC makes its own
-        presets = json.loads((ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
+        presets = json.loads((ROOT / "config" / "mcm-presets.json").read_text("utf-8"))
         self.assertIn("Display", presets["CompassNavigationOverhaul"])
 
     def test_ce20_rtx5090_c1_fg_rollback_vrr_and_reflex(self):
@@ -116,7 +116,7 @@ class CounterexamplesM4Live(unittest.TestCase):
         low_conf = lambda *a, **k: {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "unknown_spam", "confidence": 0.25}}
         for v in (uiqa.mod_health_verdict(None, judge=None), uiqa.mod_health_verdict({"path": "f.png"}, judge=unknown), uiqa.mod_health_verdict({"path": "f.png"}, judge=low_conf), uiqa.mod_health_verdict({"path": "f.png"}, judge=lambda *a, **k: None)):
             self.assertEqual(("UNVERIFIED", None), (v["status"], v.get("diagnosis")))
-        run_src = (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8")
+        run_src = (ROOT / "tools" / "modops_worldqa.py").read_text("utf-8")
         self.assertEqual((1, 1), (run_src.count('res.setdefault("mod_health", {})'), run_src.count('res.get("mod_health")')))  # one writer; the error-notice gate reads it
 
     def test_ce22b_classify_community_url(self):
@@ -156,16 +156,16 @@ class CounterexamplesM4Live(unittest.TestCase):
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini, game=game, profile="ModOps-Main", backups=root / "bak", catalogue=root / "cat.json")
             for rel, txt in (("mods/ef/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n"),
                              ("mods/dt/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFullscreen = false\n")):
-                p = ctx.mo2 / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(txt, encoding="utf-8")
-            (ctx.profile_dir / "modlist.txt").write_text("+ef\n+dt\n+cs\n", encoding="utf-8")
+                p = ctx.mo2 / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(txt, "utf-8")
+            (ctx.profile_dir / "modlist.txt").write_text("+ef\n+dt\n+cs\n", "utf-8")
             cs_p = ctx.mo2 / "mods" / "cs" / "SKSE" / "Plugins" / "CommunityShaders" / "SettingsUser.json"
             cs_p.parent.mkdir(parents=True, exist_ok=True)
             hw = {"gpu": "NVIDIA GeForce RTX 5090", "refresh_hz": 240, "width": 3840, "height": 2160, "vrr": True}
-            cs_p.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
+            cs_p.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {"frameLimitMode": 0}}), "utf-8")
             res = stab.tune(ctx, dry_run=True, hardware=hw, preset={})
             self.assertTrue(res["frame_generation"])
             self.assertEqual(117, res["framerate_limit"])
-            cs_p.write_text(json.dumps({"Version": "1-9-1-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
+            cs_p.write_text(json.dumps({"Version": "1-9-1-0", "Upscaling": {"frameLimitMode": 0}}), "utf-8")
             with self.assertRaises(ValueError):
                 stab.tune(ctx, dry_run=True, hardware=hw, preset={})
 
@@ -187,9 +187,9 @@ class CounterexamplesM4Live(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td)
             ml = prof / "modlist.txt"
-            ml.write_text("+A\n-TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", encoding="utf-8")
+            ml.write_text("+A\n-TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", "utf-8")
             self.assertTrue(ag._enable_lod_mod(prof, "TexGen Output - E114"))
-            self.assertEqual("+A\n+TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", ml.read_text(encoding="utf-8"))
+            self.assertEqual("+A\n+TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", ml.read_text("utf-8"))
             self.assertFalse(ag._enable_lod_mod(prof, "TexGen Output - E114"))
 
     def test_ce27_cs206_auto_exposure_paused_console_proof(self):

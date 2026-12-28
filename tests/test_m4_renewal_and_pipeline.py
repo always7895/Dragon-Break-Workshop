@@ -1,4 +1,3 @@
-"""M4: renewal quarantine and best-in-slot scoring (modops_size), impact graph (modops_build_pipeline)."""
 import json, os, shutil, struct, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
@@ -99,12 +98,12 @@ class Temp(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
     def mkdir(self, name, payload):
         (d := self.tmp / name).mkdir(parents=True)
-        (d / "f.txt").write_text(payload, encoding="utf-8")
+        (d / "f.txt").write_text(payload, "utf-8")
         return d
     def run_unit(self, stages, u=None, masters=None, plugins=None, snapshot=None, invariance=None):
         return R.run_renewal_unit(u or unit(), stages, self.tmp / "state", save_masters=masters or (lambda: list(self.SAVE)), new_plugins=plugins or ["Skyrim.esm", "Old.esp", "New.esp"],
                                   snapshot=snapshot or (lambda: "snap-1"), invariance=invariance or (lambda: {"status": "PASS"}))
-    def quarantine(self): return json.loads((self.tmp / "state" / R.QUARANTINE_FILE).read_text(encoding="utf-8"))["units"]
+    def quarantine(self): return json.loads((self.tmp / "state" / R.QUARANTINE_FILE).read_text("utf-8"))["units"]
     def journals(self): return list((self.tmp / "state").glob("*.journal.json"))
     def zip(self, members):
         with zipfile.ZipFile(path := self.tmp / f"a{len(list(self.tmp.glob('*.zip')))}.zip", "w") as zf:
@@ -223,11 +222,11 @@ class RenewalQuarantineTests(Temp):
         rolled = []
         out = R.reconcile_renewal_journals(self.tmp / "state", lambda rec: rolled.append((rec["stage"], rec["done"])))
         self.assertEqual(([("R3", ["R0", "R1", "R2"])], "INTERRUPTED_AT_R3", []), (rolled, out[0]["reason"], self.journals()))
-        (self.tmp / "state" / "renewal-x.journal.json").write_text("[]", encoding="utf-8")
+        (self.tmp / "state" / "renewal-x.journal.json").write_text("[]", "utf-8")
         with self.assertRaisesRegex(RuntimeError, "RENEWAL_JOURNAL_CORRUPT"): R.reconcile_renewal_journals(self.tmp / "state",
                 rolled.append)
         (self.tmp / "state" / "renewal-x.journal.json").unlink()
-        (self.tmp / "state" / R.QUARANTINE_FILE).write_text("[]", encoding="utf-8")
+        (self.tmp / "state" / R.QUARANTINE_FILE).write_text("[]", "utf-8")
         with self.assertRaisesRegex(RuntimeError, "QUARANTINE_FILE_CORRUPT"): self.run_unit(make_stages([]), plugins=["Skyrim.esm"])
     def test_profile_snapshot_roundtrip(self):
         prof = self.tmp / "profile"
@@ -235,16 +234,16 @@ class RenewalQuarantineTests(Temp):
         snaps = self.tmp / "snaps"
         prof.mkdir()
         (ow / "SKSE").mkdir(parents=True)
-        for n in ("modlist.txt", "plugins.txt"): (prof / n).write_text(n, encoding="utf-8")
-        (ow / "SKSE" / "gen.ini").write_text("gen", encoding="utf-8")
+        for n in ("modlist.txt", "plugins.txt"): (prof / n).write_text(n, "utf-8")
+        (ow / "SKSE" / "gen.ini").write_text("gen", "utf-8")
         snap = R.snapshot_profile(prof, ow, snaps, "u1")
-        (prof / "modlist.txt").write_text("changed", encoding="utf-8")
-        (prof / "loadorder.txt").write_text("new", encoding="utf-8")
+        (prof / "modlist.txt").write_text("changed", "utf-8")
+        (prof / "loadorder.txt").write_text("new", "utf-8")
         shutil.rmtree(ow)
         (ow / "x").mkdir(parents=True)
         R.restore_profile_snapshot(snap, prof, ow)
         self.assertEqual((["u1"], "modlist.txt", False, ["SKSE", "SKSE/gen.ini"]),
-                         ([p.name for p in snaps.iterdir()], (prof / "modlist.txt").read_text(encoding="utf-8"),
+                         ([p.name for p in snaps.iterdir()], (prof / "modlist.txt").read_text("utf-8"),
                           (prof / "loadorder.txt").exists(), sorted(p.relative_to(ow).as_posix() for p in ow.rglob("*"))))
         with self.assertRaisesRegex(FileExistsError, "SNAPSHOT_EXISTS"): R.snapshot_profile(prof, ow, snaps, "u1")
         for victim in (Path(snap) / "plugins.txt", Path(snap) / "overwrite" / "SKSE" / "gen.ini"):
@@ -279,7 +278,7 @@ class PromotionReceiptTests(Temp):
         shutil.rmtree(d := self.tmp / "profile", ignore_errors=True)
         d.mkdir()
         for name, doc in docs.items():
-            if doc is not None: (d / name).write_text(json.dumps(dict(doc, **stamp)), encoding="utf-8")
+            if doc is not None: (d / name).write_text(json.dumps(dict(doc, **stamp)), "utf-8")
         return R.verify_tier_promotion_receipts(d, target, verified_max=current, catalogue_sha256=sha)
     def failed(self, change):
         change(docs := receipts())

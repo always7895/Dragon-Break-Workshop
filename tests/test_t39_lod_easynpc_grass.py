@@ -1,4 +1,3 @@
-"""T39: QA grass off, staged DynDOLOD/TexGen, persisted UI tree, tree-wide UIA, EasyNPC cause."""
 import json, struct, tempfile, unittest, zlib
 from pathlib import Path
 
@@ -32,13 +31,13 @@ class T39Tests(unittest.TestCase):
     def test_qa_grass_and_staged_tools(self):
         overrides = wq.ini_overrides()
         prefs = overrides["SkyrimPrefs.ini"]
-        self.assertEqual((False, 1), (any(k[0] == "Grass" for ini in overrides.values() for k in ini), (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8").count("ini_overrides().items()")))
+        self.assertEqual((False, 1), (any(k[0] == "Grass" for ini in overrides.values() for k in ini), (ROOT / "tools" / "modops_worldqa.py").read_text("utf-8").count("ini_overrides().items()")))
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "SkyrimPrefs.ini"
             orig = b"[Grass]\r\nbAllowCreateGrass=1\r\n"
             p.write_bytes(orig)
             with wq.ProfileIni(p, {**prefs, ("Grass", "bAllowCreateGrass"): "0"}):
-                self.assertIn("bAllowCreateGrass = 0", p.read_text(encoding="utf-8"))
+                self.assertIn("bAllowCreateGrass = 0", p.read_text("utf-8"))
             self.assertEqual(orig, p.read_bytes())
             src = Path(tmp) / "mods" / "DynDOLOD Standalone" / "DynDOLOD"
             (src / "Edit Scripts").mkdir(parents=True)
@@ -73,7 +72,7 @@ class T39Tests(unittest.TestCase):
             hooks = case.hooks_for_success()
             hooks.uia = type("Uia", (), {"run": lambda s, sp: {"ok": False, "steps": [{"op": "click", "ok": False, "error": "x"}], "tree": tree}})()
             self.assertEqual(('FAILED', tree),
-                (case.run_lod(hooks)['status'], json.loads((case.profile / 'modops-lod-auto.json').read_text(encoding='utf-8'))['ui_tree']))
+                (case.run_lod(hooks)['status'], json.loads((case.profile / 'modops-lod-auto.json').read_text('utf-8'))['ui_tree']))
         finally:
             case.doCleanups()
         clock = _t35.FakeClock()
@@ -93,6 +92,6 @@ class T39Tests(unittest.TestCase):
             _plugin(p / "Clean" / "Patch.esp", True, [struct.pack("<I", 1)])
             self.assertEqual({"patch.esp": [("Overlay", 1)]}, chk.malformed_sources(p, ["Patch.esp", "Absent.esp"]))
         self.assertTrue(driver.specs and all(s.get("root_pid") == 777 for s in driver.specs))
-        ps = (ROOT / "tools" / "uia" / "Drive-Window.ps1").read_text(encoding="utf-8-sig")
+        ps = (ROOT / "tools" / "uia" / "Drive-Window.ps1").read_text("utf-8-sig")
         for needle in ("Win32_Process", "root_pid", "MainInstruction", "tool dialog:", '$have.StartsWith($w + " (")'):
             self.assertIn(needle, ps)

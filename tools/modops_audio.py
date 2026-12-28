@@ -1,4 +1,3 @@
-"""WASAPI default render endpoint classifier (W-M2-4 WN-13). Read-only."""
 import ctypes, uuid
 from ctypes import wintypes as w
 from modops_shared import load_consts
@@ -37,5 +36,5 @@ def probe_default_audio_format(*, backend=None, live_launch=False):
     rate = info.get("rate")
     name = str(info.get("name") or "").casefold()
     state = ("FAIL_NO_RENDER_ENDPOINT" if live_launch else "WARN_VIRTUAL_OR_RDP") if not rate else "FAIL_UNSAFE_SAMPLE_RATE" if rate > 48000 else \
-        "WARN_VIRTUAL_OR_RDP" if info.get("remote") or rate not in (44100, 48000) or any(v in name for v in VIRTUAL) else "PASS"
+        "WARN_VIRTUAL_OR_RDP" if info.get("remote") or rate not in _QT100 or any(v in name for v in VIRTUAL) else "PASS"
     return {**info, "state": state, "code": CODES.get(state), "reason": info.get("endpoint") or (ENDPOINT_ERRORS.get(info.get("hr")) if not rate else None)}

@@ -14,7 +14,7 @@ class SmokeArrivalTests(FakeMO2, unittest.TestCase):
         lines = [f"[{dt.datetime.fromtimestamp(self.command_at + off):%m/%d/%Y - %I:%M:%S%p}] a script initialized" for off, cnt in sorted(counts.items()) for _ in range(cnt)]
         log = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log.write_text("\n".join(lines) + "\n", "utf-8")
 
     @staticmethod
     def native_state(pid=4321):

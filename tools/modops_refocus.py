@@ -1,4 +1,3 @@
-"""Bounded foreground recovery for VERIFY UI and action QA."""
 import time
 from modops_stability import _unsafe_fg
 MAX_TRIES, MAX_EVENTS, OWNER_INPUT_WINDOW_MS, SETTLE_S, POLL_S = 3, 20, 1500, 1.5, 0.1

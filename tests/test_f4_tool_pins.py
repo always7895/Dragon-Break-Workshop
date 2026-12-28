@@ -1,4 +1,3 @@
-"""F4: every executable tool go runs is SHA-256 pinned; overrides and .NET are checked."""
 import argparse, hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -126,7 +125,7 @@ class MissingDotnetAndTable(Base):
         with self.assertRaises(toolpins.ToolPinError): toolpins.check_dotnet("pandora", self.pandora(version="10.0.0"), environ=self.dotnet("10.0.1-rc.1.25451.107"))
         self.assertEqual("11.0.0-preview.10.1", toolpins.check_dotnet("pandora", self.pandora(version="11.0.0-preview.2"), environ=self.dotnet("11.0.0-preview.10.1", "11.0.0-preview.1"))["frameworks"][0]["found"])
         self.assertTrue(toolpins._version_key("10.0.0-rc.2") < toolpins._version_key("10.0.0-rc.10") < toolpins._version_key("10.0.0"))
-        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
+        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
         for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
         for tool, name in (("pgpatcher", "PGPatcher 2.4.0"),):  # entry names stay; only the pins move
             src, e = toolpins.load_tool_registry()[tool]["source"], next(e for e in cat["entries"] if e["name"] == name)

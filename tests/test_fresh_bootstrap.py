@@ -1,4 +1,3 @@
-"""Offline first-run provisioning contracts; no real registry/network/install/launch."""
 import configparser, hashlib, io, json, shutil, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
@@ -51,10 +50,10 @@ class FreshBootstrapOffline(unittest.TestCase):
         (self.game / "Data").mkdir(parents=True)
         for fn, body in (("SkyrimSE.exe", b"synthetic game resource fixture"), ("Skyrim_Default.ini", b"[General]\nSyntheticDefault=1\n"), ("Medium.ini", b"[Display]\nSyntheticPreset=1\n")):
             (self.game / fn).write_bytes(body)
-        (self.steam / "steamapps" / "libraryfolders.vdf").write_text( f'"libraryfolders" {{ "0" {{ "path" {json.dumps(str(self.steam))} }} "1" {{ "path" {json.dumps(str(self.library))} "apps" {{ "489830" "1" }} }} }}', encoding="utf-8")
+        (self.steam / "steamapps" / "libraryfolders.vdf").write_text( f'"libraryfolders" {{ "0" {{ "path" {json.dumps(str(self.steam))} }} "1" {{ "path" {json.dumps(str(self.library))} "apps" {{ "489830" "1" }} }} }}', "utf-8")
         for master in (*boot.REQUIRED_MASTERS, boot.VOICES):
             (self.game / "Data" / master).write_bytes(b"TES4 synthetic master")
-        (self.library / "steamapps" / "appmanifest_489830.acf").write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }', encoding="utf-8")
+        (self.library / "steamapps" / "appmanifest_489830.acf").write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }', "utf-8")
         (self.game / "Data" / boot.TEXTS).write_bytes(b"BSA strings\0skyrim_chinese.strings")
         self.owner_downloads = self.base / "Owner Downloads"
         self.owner_downloads.mkdir()
@@ -92,7 +91,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         for rel, exp in (("skse64_loader.exe", b"synthetic loader"), ("skse64_1_7_104.dll", b"synthetic SKSE DLL"), ("Data/Scripts/BootstrapFake.pex", b"synthetic script"), ("d3dx9_42.dll", b"preloader")):
             self.assertEqual(exp, (self.game / rel).read_bytes())
         docs = Path(settings["ini_dir"])
-        seeded = [(docs / n).read_text(encoding="utf-8") for n in ("Skyrim.ini", "SkyrimPrefs.ini")]
+        seeded = [(docs / n).read_text("utf-8") for n in ("Skyrim.ini", "SkyrimPrefs.ini")]
         self.assertTrue(all(s in seeded[0] for s in ("SyntheticDefault=1", "sLanguage=ENGLISH")) and all(s in seeded[1] for s in ("SyntheticPreset=1", "iSize W=2560", "iSize H=1440", "bBorderless=1")))
         self.assertTrue((self.game / "tbb.dll").is_file() and (self.game / "tbbmalloc.dll").is_file() and owner.read_bytes() == b"owner save")
         actions = [e[0] for e in self.ops.events]
@@ -132,7 +131,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         with self.assertRaisesRegex(boot.BootstrapError, "再按「再試一次」，會從這一步接續"):
             boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, profile="Smoke", clock=lambda: next(clock), sleep=lambda s: None, wait_seconds=3).prepare()
         page = next(e[1] for e in self.ops.events if e[0] == "open_page")
-        txt = Path(page).read_text(encoding="utf-8")
+        txt = Path(page).read_text("utf-8")
         self.assertTrue("nexusmods.com" in txt and self.pins["artifacts"]["skse"]["sha256"] in txt and not any(e[0] == "download" and "nexusmods.com" in e[1] for e in self.ops.events))
         self.setUp()
         inst = self.bootstrap()

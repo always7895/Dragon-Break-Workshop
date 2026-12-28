@@ -1,4 +1,3 @@
-"""W14: safe same-category renewal, hardware-ceiling textures and the same-count update --renew flow."""
 from pathlib import Path
 from unittest import mock
 import contextlib, hashlib, io, json, re, unittest, zipfile
@@ -29,13 +28,13 @@ class Renewal(FakeMO2, unittest.TestCase):
     def install(self, *rows):
         ents = [self.entry(n, kind="nexus", modid=m, fileid=m * 10, category=TEX, file_date_epoch=ts, priority=i) for i, (n, m, ts) in enumerate(rows)]
         for e in ents: (self.mods / e["name"] / "textures").mkdir(parents=True)
-        (self.prof / "modlist.txt").write_text("".join(f"+{e['name']}\n" for e in ents), encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("".join(f"+{e['name']}\n" for e in ents), "utf-8")
         self.catalog(ents)
     def offer(self, mid, name, owned=True):  # a loose-texture Nexus mod; owned: the owner already downloaded its archive
         self.files[mid], self.contents[mid * 10] = [{"fileId": mid * 10, "name": name, "version": "1", "category": "MAIN", "date": NEW}], True
         if owned:
             with zipfile.ZipFile(arc := self.mo2 / f"downloads/{mid}.zip", "w") as z: z.writestr("textures/a.dds", f"new {mid}")
-            Path(f"{arc}.meta").write_text(f"[General]\nmodID={mid}\nfileID={mid * 10}\n", encoding="utf-8")
+            Path(f"{arc}.meta").write_text(f"[General]\nmodID={mid}\nfileID={mid * 10}\n", "utf-8")
             self.hashes[hashlib.md5(arc.read_bytes()).hexdigest()] = [(mid, mid * 10)]
         return {"modId": mid, "name": name, "endorsements": 90_000, "updatedAt": "2099-01-01", "summary": ""}
     def bears(self):
@@ -148,7 +147,7 @@ class Renewal(FakeMO2, unittest.TestCase):
         hijack.mkdir()
         cand = {"id": "nx-9003", "name": "HD Bears 4K", "modid": 9003, "fileid": 90030}
         self.assertFalse(size.dir_matches_cand(hijack, cand))
-        (hijack / "meta.ini").write_text("[General]\nmodID=9003\nfileID=90030\n", encoding="utf-8")
+        (hijack / "meta.ini").write_text("[General]\nmodID=9003\nfileID=90030\n", "utf-8")
         self.assertTrue(size.dir_matches_cand(hijack, cand))
         with mock.patch.object(modops, "nexus_query", side_effect=modops.ModopsError("rate limited")), mock.patch.object(modops, "github_latest", side_effect=modops.ModopsError("rate limited")):
             modops.write_json(tp := self.mo2 / "modops/tool-updates.json", {"updates": [{"name": "PGPatcher"}]})
@@ -161,7 +160,7 @@ class Renewal(FakeMO2, unittest.TestCase):
             for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")): put(self.prof / fn, "".join(f"{pfx}{n}\n" for n in ("A.esm", old, "Z.esp")))
             put(self.prof / "modlist.txt", "+Top\n+Old\n+Base\n")
             size._promote_profile_files(self.prof, ["Old"], ["New"], [old], [new])
-            read = lambda fn: (self.prof / fn).read_text(encoding="utf-8").split()
+            read = lambda fn: (self.prof / fn).read_text("utf-8").split()
             with self.subTest(old=old, new=new): self.assertEqual((["*" + n for n in want.split()], want.split(), "+Top +New -Old +Base".split()), tuple(map(read, ("plugins.txt", "loadorder.txt", "modlist.txt"))))
     def test_plugin_masters_decode_utf8_then_cp1252(self):
         body = b"".join(b"MAST" + (len(r) + 1).to_bytes(2, "little") + r + b"\0" for r in ("\u5929\u969b.esm".encode(), "Caf\u00e9.esm".encode("cp1252"), b"Skyrim.esm"))

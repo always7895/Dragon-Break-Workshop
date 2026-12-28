@@ -1,4 +1,3 @@
-"""P3-T12b-0: pure rules that decide how one conflict group is resolved."""
 import collections, operator
 import modops_bashtags as bashtags
 from modops_shared import load_consts
@@ -6,7 +5,7 @@ load_consts(globals(), "conflict_rules_c")
 RECORD_CLASS_ORDER = (NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT)
 WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if bashtags.TAG_FACTS.get(real, {}).get("phase1") in _QT0}))
 PARTIAL_TAG_WHOLE_SUBRECORDS = {"C.Climate": frozenset({"XCCM"})}
-NEVER_WHOLE = frozenset({("CELL", "DATA")})
+NEVER_WHOLE = frozenset({_QT100})
 def whitelisted(record_type, subrecord, tag_names=None):
     rtype = record_type.decode() if isinstance(record_type, bytes) else str(record_type)
     sub = subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord)

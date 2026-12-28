@@ -1,4 +1,3 @@
-"""Who may win a script or a face tint: each rule with an order that is right and one that is wrong."""
 import contextlib, io, unittest
 from unittest import mock
 from _helpers import bsa_file, plugin_bytes

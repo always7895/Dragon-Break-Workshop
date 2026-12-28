@@ -1,4 +1,3 @@
-"""Offline winning-parent CHT fill tests with synthetic Skyrim plugin records."""
 import struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,8 +16,8 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         return dest
     def profile(self, enabled_low_first, plugin_names):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("# synthetic\n" + "".join(f"+{n}\n" for n in reversed(enabled_low_first)), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("# synthetic\n" + "".join(f"*{n}\n" for n in plugin_names), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("# synthetic\n" + "".join(f"+{n}\n" for n in reversed(enabled_low_first)), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("# synthetic\n" + "".join(f"*{n}\n" for n in plugin_names), "utf-8")
     def fill(self, dictionary):
         scan = tr.scan_profile(self.ctx)
         return scan, tr.build_cht_fill(self.ctx, dictionary, self.base / "scratch-output" / "Fill.esp", scan=scan)

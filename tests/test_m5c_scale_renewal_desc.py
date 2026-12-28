@@ -1,4 +1,3 @@
-"""M5-C: 20+ renewal slots, retired-mod reclaim, resumable multi-category curation, read-only compact-esl audit, *_DESC.ini CHT, M5-B P3."""
 from pathlib import Path
 from unittest import mock
 import contextlib, io, json, os, re, struct, unittest
@@ -11,7 +10,10 @@ LIVE_NEXUS_SE = set(map(int, (
     "45147 63979 72347 12604 68518 42161 1988 74484 191684 117052 56956 105799 77779 36869 55728 60805 173 645 701 2154 "
     "2347 2424 11278 21654 25395 29885 32444 43158 50961 57976 63604 78992 80343 97536 106441 106659 141990 145439 192113 "
     "2182 2296 3479 6289 6824 9074 9121 11052 12125 20272 21954 22069 24791 26293 27839 29842 30191 33788 37061 37792 "
-    "40102 41028 42731 44899 46000 47541 56235 56520 65274 65402 77947 84735 89775 100985 121336 122291 125349 139375 143767"
+    "40102 41028 42731 44899 46000 47541 56235 56520 65274 65402 77947 84735 89775 100985 121336 122291 125349 139375 143767 "
+    "198 266 659 1429 2017 2650 4703 5063 5870 8834 9519 12029 14365 15257 16185 19116 20517 22671 26686 29407 30174 32117 "
+    "33261 33411 34549 37085 37737 39359 41252 43532 45249 46311 46546 49490 51073 52130 52313 54099 56361 57138 70478 76567 "
+    "77530 83330 83340 87085 93212 93962 96876 97345 119571 135489 141818 152196 167380 193447 194402"
 ).split()))
 SHA = "ab" * 32
 REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": "sha256:" + SHA,
@@ -30,7 +32,7 @@ class RenewalSlots(unittest.TestCase):
         acyclic = lambda n, p=(): n not in p and all(acyclic(t, p + (n,)) for t in edges.get(n, ()))
         self.assertTrue(all(acyclic(n) for n in edges))
         self.assertEqual(set(), set(mids) - LIVE_NEXUS_SE)
-        cat = {e["modid"]: e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8-sig"))["entries"] if e.get("modid")}
+        cat = {e["modid"]: e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8-sig"))["entries"] if e.get("modid")}
         self.assertGreaterEqual(sum(c.get("modid") in cat for c in cands), 20)  # installed generations are pinned in the catalogue
         chains = {c["id"]: c.get("supersedes") for c in cands}
         self.assertEqual((["quickloot-re-21085", "quickloot-ee-69980"], ["consoleutil-24858"], None),
@@ -55,19 +57,19 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (prof := self.ctx.profile_dir).mkdir(parents=True)
-        (prof / "modlist.txt").write_text("+Keep\n-Old\n+Enabled\n+Sub\n", encoding="utf-8")
+        (prof / "modlist.txt").write_text("+Keep\n-Old\n+Enabled\n+Sub\n", "utf-8")
         (other := self.mo2 / "profiles" / "Backup").mkdir()
-        (other / "modlist.txt").write_text("+OtherProf\n", encoding="utf-8")
+        (other / "modlist.txt").write_text("+OtherProf\n", "utf-8")
         mods, self.dl = self.mo2 / "mods", self.mo2 / "downloads"
         for name, arc in (("Old", "Old Shared, v1.7z"), ("Old2", "Keep.7z"), ("Old3", "Pinned.7z"), ("Old4", "Fomod.7z"), ("Keep", "Keep.7z"), ("Sub", "Fomod.7z"),
                           ("Enabled", ""), ("Referenced", ""), ("Staged", ""), ("OtherProf", "")):
             (mods / name / "textures").mkdir(parents=True)
             (mods / name / "textures" / "a.dds").write_bytes(b"x" * 1000)
             val = f'"{self.dl / arc}"' if "," in arc else str(self.dl / arc) if arc else ""  # Qt quotes a value with a space or comma
-            (mods / name / "meta.ini").write_text(f"[General]\ninstallationFile={val}\n", encoding="utf-8")
+            (mods / name / "meta.ini").write_text(f"[General]\ninstallationFile={val}\n", "utf-8")
         for arc in ("Old Shared, v1.7z", "Keep.7z", "Pinned.7z", "Fomod.7z"):
             (self.dl / arc).write_bytes(b"a" * 500)
-            (self.dl / (arc + ".meta")).write_text("[General]\n", encoding="utf-8")
+            (self.dl / (arc + ".meta")).write_text("[General]\n", "utf-8")
         self.catalog([self.entry("Keep", archive="Keep.7z"), self.entry("Referenced"), self.entry("Fresh", file_name="Pinned.7z"), self.entry("Staged", enabled=False),
                       self.entry("Old", enabled=False, superseded_by=["Keep"], archive="Old Shared, v1.7z")])
         self.names = ["Old", "Old2", "Old3", "Old4", "Enabled", "OtherProf", "Referenced", "Staged", "..\\Keep", "Missing"]
@@ -95,7 +97,7 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
     def test_junction_is_never_followed_even_nested(self):
         import _winapi
         (outside := self.base / "outside").mkdir()
-        (outside / "keep.txt").write_text("x", encoding="utf-8")
+        (outside / "keep.txt").write_text("x", "utf-8")
         _winapi.CreateJunction(str(outside), str(self.mo2 / "mods" / "Junction"))
         (deep := self.mo2 / "mods" / "Nested" / "a" / "b").mkdir(parents=True)
         _winapi.CreateJunction(str(outside), str(deep / "link"))
@@ -106,16 +108,16 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
 class RenewPrune(FakeMO2, unittest.TestCase):
     def test_execute_prune_reclaims_only_rows_whose_replacement_is_enabled_and_keeps_the_receipt(self):
         (prof := self.ctx.profile_dir).mkdir(parents=True)
-        (prof / "modlist.txt").write_text("+Keep\n-Old\n", encoding="utf-8")
+        (prof / "modlist.txt").write_text("+Keep\n-Old\n", "utf-8")
         self.catalog([self.entry("Keep"), self.entry("Old", enabled=False, superseded_by=["Keep"]), self.entry("Gone", enabled=False, superseded_by=["NotInstalled"])])
-        (spec := self.base / "spec.json").write_text("{}", encoding="utf-8")
+        (spec := self.base / "spec.json").write_text("{}", "utf-8")
         argv = ["renew", "--spec", str(spec), "--execute", "--prune-retired", "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json")]
         for executed, results, dry in ((False, [], False), (True, [{"status": "QUARANTINED"}], True)):
             reclaim = mock.Mock(return_value={"dry_run": dry, "snapshot": "SNAP"})
             with self.subTest(results), mock.patch.object(size, "execute_renewal", return_value={"executed": executed, "results": results}), \
                     mock.patch.object(size, "reclaim_retired_mods", reclaim), contextlib.redirect_stdout(io.StringIO()): rc = modops.main(argv)
             self.assertEqual((int(dry), ["Old"], dry), (rc, reclaim.call_args.args[1], reclaim.call_args.kwargs["dry_run"]))  # nothing to promote is not a failure
-            self.assertEqual({"dry_run": dry, "snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text(encoding="utf-8"))["reclaim"])
+            self.assertEqual({"dry_run": dry, "snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text("utf-8"))["reclaim"])
 
 class CurateScale(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -144,7 +146,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
         cache = self.base / "cur.cache.json"
         first = self.run_curate(cache_path=cache)
         self.assertEqual(({'Alpha': 5, 'Beta': 2, 'Gamma': 1}, {'Alpha': 10, 'Beta': 3, 'Gamma': 3}),
-            (first['by_category'], json.loads(cache.read_text(encoding='utf-8'))['offsets']))
+            (first['by_category'], json.loads(cache.read_text('utf-8'))['offsets']))
         self.files_calls.clear()
         again = self.run_curate(cache_path=cache)  # every cached modid is reused: no listing, file or contents call
         self.assertEqual((0, [], [e["modid"] for e in first["entries"]]), (again["api_calls"], self.files_calls, [e["modid"] for e in again["entries"]]))
@@ -169,7 +171,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
         self.run_curate(cache_path=cache)
         rep = self.run_curate(cache_path=cache, target_count=20, query_fn=gamma_end)  # the pool is short: every category pages on
         self.assertEqual({"Alpha": 10, "Beta": 3, "Gamma": 3}, {cat(q): int(re.search(r"offset: (\d+)", q)[1]) for q in self.queries[3:]})
-        doc = json.loads(cache.read_text(encoding="utf-8"))
+        doc = json.loads(cache.read_text("utf-8"))
         self.assertEqual((["Gamma"], 3), (doc["exhausted"], doc["offsets"]["Gamma"]))  # an empty page ends paging without moving the offset
         self.assertGreater(doc["offsets"]["Alpha"], 10)
         self.queries.clear()
@@ -180,11 +182,11 @@ class CurateScale(FakeMO2, unittest.TestCase):
         row = {"name": "X", "summary": "SE", "category": "Core", "nexus_category": "Alpha", "rank": 0.0}
         for bad in ({"schema": src.CURATE_CACHE, "mods": [], "offsets": {}}, {"schema": src.CURATE_CACHE, "mods": {"abc": row, "-5": row, "7": {**row, "name": 3}, "8": {**row, "fileid": 1}},
                     "offsets": {"Alpha": -5, "Beta": "x"}, "exhausted": "Gamma"}):
-            cache.write_text(json.dumps(bad), encoding="utf-8")
+            cache.write_text(json.dumps(bad), "utf-8")
             self.queries.clear()
             rep = self.run_curate(cache_path=cache)
             self.assertEqual(({"Alpha": 5, "Beta": 2, "Gamma": 1}, []), (rep["by_category"], [q for q in self.queries if "offset:" in q and "categoryName" in q]))
-            self.assertFalse({"abc", "-5", "7", "8"} & set(json.loads(cache.read_text(encoding="utf-8"))["mods"]))
+            self.assertFalse({"abc", "-5", "7", "8"} & set(json.loads(cache.read_text("utf-8"))["mods"]))
     def test_poisoned_cached_pin_never_auto_downloads(self):
         cache = self.base / "cur.cache.json"
         mid = 555
@@ -193,7 +195,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
                          "rank": 0.0, "fileid": 5550, "file_name": "P.7z", "has_contents": True, "plugins": ["P.esl"], "dlls": False, "preferred_source": poison}}}), encoding="utf-8")
         rep = self.run_curate(cache_path=cache, target_count=1)
         self.assertEqual((mid, "nexus", None), (rep["entries"][0]["modid"], rep["entries"][0]["kind"], rep["entries"][0].get("auto_download")))
-        self.assertNotIn("preferred_source", json.loads(cache.read_text(encoding="utf-8"))["mods"][str(mid)])
+        self.assertNotIn("preferred_source", json.loads(cache.read_text("utf-8"))["mods"][str(mid)])
     def test_max_calls_bounds_and_short_budget(self):
         for bad in (0, -1, src.CURATE_CALL_MAX + 1):
             with self.assertRaisesRegex(ValueError, "max_calls"): self.run_curate(max_calls=bad)
@@ -214,8 +216,8 @@ LIVE_DESC = Path(os.environ.get("MODOPS_LIVE_MO2", "")) if os.environ.get("MODOP
 
 class DescIniDictionary(unittest.TestCase):
     def test_every_new_desc_entry_is_clean_taiwan_cht(self):
-        entries = json.loads((ROOT / "config" / "cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
-        keys = json.loads((ROOT / "tests" / "fixtures" / "m5c-desc-keys.json").read_text(encoding="utf-8"))  # every M5-C *_DESC.ini key
+        entries = json.loads((ROOT / "config" / "cht-dictionary.json").read_text("utf-8"))["entries"]
+        keys = json.loads((ROOT / "tests" / "fixtures" / "m5c-desc-keys.json").read_text("utf-8"))  # every M5-C *_DESC.ini key
         rows = {k: entries[k] for k in keys}
         self.assertEqual(193, len(rows))  # 194 less the |<font> duplicate of a clean key
         usable, rejected = tr.usable_dictionary(rows)
@@ -231,7 +233,7 @@ class DescIniDictionary(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("MODOPS_LIVE_TESTS") == "1" and (LIVE_DESC / "profiles" / "ModOps-Main" / "modlist.txt").is_file(), "live ModOps-Main (MODOPS_LIVE_TESTS=1)")
     def test_live_desc_files_leave_no_english(self):  # read-only: the winning files translate in memory
         from modops_vfs_engine import ordered_mods
-        usable, _ = tr.usable_dictionary(json.loads((ROOT / "config" / "cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
+        usable, _ = tr.usable_dictionary(json.loads((ROOT / "config" / "cht-dictionary.json").read_text("utf-8"))["entries"])
         roots = [LIVE_DESC / "mods" / m for m in ordered_mods(LIVE_DESC / "profiles" / "ModOps-Main")] + [LIVE_DESC / "overwrite"]
         win = {p.name.casefold(): p for r in roots for p in r.glob("*_DESC.ini")}
         left = {n: [r["text"] for r in tr.parse_desc_ini(tr.translate_desc_ini(tr._decode_data(p.read_bytes()), usable)[0]) if r.get("text") and tr.classify_source(r["text"]) == "EN"] for n, p in win.items()}

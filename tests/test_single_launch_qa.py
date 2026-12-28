@@ -1,4 +1,3 @@
-"""Offline tests for Single-Launch Unified Live QA, in-process Main Menu transitions, and 8-domain Auto-Repair."""
 import json, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
@@ -191,7 +190,7 @@ class UnifiedSessionStateMachineTests(unittest.TestCase):
         prof = root / "mo2" / "profiles" / "P"
         prof.mkdir(parents=True)
         cat = root / "cat.json"
-        cat.write_text(json.dumps({"entries": []}), encoding="utf-8")
+        cat.write_text(json.dumps({"entries": []}), "utf-8")
         return types.SimpleNamespace(mo2=root / "mo2", profile_dir=prof, catalogue=cat, ini=root / "ini", game=root / "game")
 
     def test_world_first_and_new_game_first_single_launch_transitions(self):
@@ -347,7 +346,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
             "mcm_ini_drift", "animation_spell_papyrus", "render_display_config", "tour_visual_defect",
         }, set(rep["diagnosis"]["failure_classes"]))
         # C-2 check: conflict_patch & face_forward marks created/staled even when modops-tool-marks.json was absent!
-        marks = json.loads((self.ctx.profile_dir / "modops-tool-marks.json").read_text(encoding="utf-8"))
+        marks = json.loads((self.ctx.profile_dir / "modops-tool-marks.json").read_text("utf-8"))
         self.assertTrue(('conflict_patch' in marks) and (marks['conflict_patch'] is None) and (marks['face_forward'] is None))
         # BadCrashMod quarantined while Crash Logger 1.27.0 stays protected
         self.assertTrue(any(a["culprit"] == "BadCrashMod" and a["outcome"] == "QUARANTINED" for a in rep["actions"]))
@@ -404,7 +403,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
         entry = rep["presets"]["Synth"]
         self.assertEqual(("APPLIED", True, [], ["General.bOn"]),
             (entry["outcome"], entry["effective_verified"], rep["blockers"], entry["owner_kept"]))
-        self.assertTrue(('bOn=9' in target.read_text(encoding='utf-8')) and ('sCap=y' in target.read_text(encoding='utf-8')))
+        self.assertTrue(('bOn=9' in target.read_text('utf-8')) and ('sCap=y' in target.read_text('utf-8')))
 
     def test_runtime_tour_dict_with_list_stops_and_local_saves_resolution(self):
         put(self.ctx.profile_dir / "SkyrimPrefs.ini", "[Particles]\niMaxDesired=14000\n")
@@ -433,7 +432,7 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
         put(self.ctx.profile_dir / "modlist.txt", "+Alternate Perspective\n")
         put(self.ctx.profile_dir / "plugins.txt", f"*{ng.AP_PLUGIN}\n")
         cat_path = self.base / "catalog.json"
-        cat_path.write_text(json.dumps({"schema": "modops.modlist-catalog.v1", "entries": [], "new_game": {"enabled": True, "timeout_seconds": 60}}), encoding="utf-8")
+        cat_path.write_text(json.dumps({"schema": "modops.modlist-catalog.v1", "entries": [], "new_game": {"enabled": True, "timeout_seconds": 60}}), "utf-8")
         self.ctx.catalogue = cat_path
         self.ctx._go_report = {"mode": "VERIFY", "startup": {"status": "PASS"}, "ime": {}, "prune": {}}
         self.ctx._go_launch_budget = types.SimpleNamespace(launch_attempts=1, game_pids={4242}, wer_clones=[])
@@ -449,13 +448,13 @@ class AutoDiagnosisAndRepairTests(FakeMO2, unittest.TestCase):
             rc = modops.run_one_game_stage(self.ctx, args, [])
         self.assertEqual((0, {'menu': ['01000800'], 'trigger': ['01000801']}), (rc, seen_ng['arg']['refs']))
         self.assertIn(ng.AP_PLUGIN, seen_ng["arg"]["active"])
-        rec = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+        rec = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text("utf-8"))
         self.assertEqual("PASS", rec["status"])
         self.assertTrue(rec.get("input_fingerprint"))
         # Subsequent go_ap_cycle hits E3 CURRENT without calling run_ap_cycle.
         with mock.patch.object(ng, "run_ap_cycle", side_effect=AssertionError("must be cached E3 CURRENT")):
             ev2 = modops.go_ap_cycle(self.ctx)
-        rec2 = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+        rec2 = json.loads((self.ctx.profile_dir / "modops-newgame-e3.json").read_text("utf-8"))
         self.assertEqual((True, "PASS"), (rec2.get("cached"), ev2.get("status")))
         # R2-CRIT-02: deterministic pre-menu stalls excluded from relaunch_reason; KDATALOADED_STALL triggers name_crash in run_one_game_stage.
         self.assertIsNone(wq.relaunch_reason({"status": "UNVERIFIED", "reason": "KDATALOADED_STALL", "keys_sent": 0, "game_closed": True,

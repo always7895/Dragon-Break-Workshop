@@ -1,9 +1,10 @@
-"""The seal of the last complete go: what its offline steps read, and whether the game QA passed on that install."""
 import json, os, re
 from pathlib import Path
 import modops_rules
-from modops_shared import (active_plugins_list, atomic_replace_bytes, enabled_mods, hash_cache, hash_file,
-    hash_files_many, is_link, read_json_or, scan_tree, sha256_bytes)
+from modops_shared import (
+    active_plugins_list, atomic_replace_bytes, enabled_mods, hash_cache, hash_file, hash_files_many, is_dict, is_link, read_json_or, scan_tree,
+    sha256_bytes, unlink_ok,
+)
 from modops_vfs_engine import watched
 from modops_shared import load_consts
 load_consts(globals(), "fastpath_c")
@@ -64,8 +65,8 @@ def manifest(ctx, entries):
 def _receipt(ctx): return Path(ctx.profile_dir) / RECEIPT
 def proof(ctx):
     d = read_json_or(_receipt(ctx))
-    return (d if isinstance(d, dict) and d.get("schema") == SCHEMA and d.get("prelaunch_complete") is True
-            and isinstance(m := d.get("manifest"), dict) and m.get("files") else {})
+    return (d if is_dict(d) and d.get("schema") == SCHEMA and d.get("prelaunch_complete") is True
+            and is_dict(m := d.get("manifest")) and m.get("files") else {})
 def current(ctx, entries, *, requires_install):
     ctx._fastpath_install = ctx._fastpath_meta = None
     try:
@@ -90,12 +91,12 @@ def untested(ctx, *, install_files=None):
         pref = lambda d, p: {n: v for n, v in d.items() if n.startswith(p)}
         now_qa = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa}
         now_w = {n: digest(p) for n, p in _watch_configs().items()}
-        now_i = pref(install_files, "install/") if isinstance(install_files, dict) else install_digests(ctx)
+        now_i = pref(install_files, "install/") if is_dict(install_files) else install_digests(ctx)
         if why := (modops_rules.changed(was_qa, now_qa)
                    or modops_rules.changed(pref(was_f, "watch/config/"), now_w)
                    or modops_rules.changed(pref(was_f, "install/"), now_i)):
             return why
-        cm = getattr(ctx, "_fastpath_meta", None) if isinstance(install_files, dict) else None
+        cm = getattr(ctx, "_fastpath_meta", None) if is_dict(install_files) else None
         if bad := _diff_choices(man.get("choices"), cm[1] if cm else __import__("modops_audit").choices(ctx)):
             return "choices changed: " + ", ".join(bad)
         was_m, md = man.get("metadata") or {}, Path(ctx.mo2) / "mods"
@@ -113,11 +114,11 @@ def seal(ctx, entries, *, tested=False, pipeline_started=None):
     st = pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx)
     data = {"schema": SCHEMA, "prelaunch_complete": True, "tested": tested, "manifest": manifest(ctx, entries),
             **({} if st is None else {"pipeline_started": float(st)})}
-    atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8"), suffix=".new")
+    atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode("utf-8"), suffix=".new")
     return _receipt(ctx)
 def final_blockers(ctx, done):
     from modops_done import CRITICAL_ROWS
-    rows = {r.get("id"): r.get("status") for r in (done.get("rows") if isinstance(done, dict) else None) or ()}
+    rows = {r.get("id"): r.get("status") for r in (done.get("rows") if is_dict(done) else None) or ()}
     if not rows: return ["done report missing"]
     st = (read_json_or(Path(ctx.profile_dir) / DELETED_RECORDS_REPORT) or {}).get("status")
     return ([f"row {n} {rows[n]}" for n in (*CRITICAL_ROWS, *OFFLINE_ROWS) if rows.get(n, "DONE") != "DONE"]
@@ -125,7 +126,7 @@ def final_blockers(ctx, done):
             + [f"{DELETED_RECORDS_REPORT} {st or 'missing'}"] * (st not in _QT0))
 def final_seal(ctx, entries, outcome, done, **kwargs):
     if why := final_blockers(ctx, done):
-        _receipt(ctx).unlink(missing_ok=True)
+        unlink_ok(_receipt(ctx))
         return print("[fastpath] no seal: " + "; ".join(why))
     tested = outcome == 0 and (getattr(ctx, "_go_report", None) or {}).get("result") == "VERIFY_PASS" and done.get("status") == "DONE"
     return seal(ctx, entries, tested=tested, **kwargs)

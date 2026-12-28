@@ -1,4 +1,3 @@
-"""S7: WER dump clone is crash evidence, not a second launch; diagnostic-only knobs."""
 import contextlib, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace

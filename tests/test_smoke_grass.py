@@ -24,7 +24,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
     save_config = lambda self: modops.write_json(self.ctx.catalogue, {'entries': [], 'grass_generator': self.config})
-    mode = lambda self, value: (self.game / 'Data' / 'fake-grass-mode.txt').write_text(value, encoding='utf-8')
+    mode = lambda self, value: (self.game / 'Data' / 'fake-grass-mode.txt').write_text(value, 'utf-8')
     generate = lambda self, **kwargs: stability.grass_precache(self.ctx, execute=True, **kwargs)
     accepted_bytes = lambda self: {p.relative_to(self.output).as_posix(): p.read_bytes() for p in self.output.rglob('*') if p.is_file()}
     def fake_mo2(self, command, **kwargs):

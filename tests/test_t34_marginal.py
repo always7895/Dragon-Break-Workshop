@@ -1,4 +1,3 @@
-"""T34: marginal (0.80-0.85) PASS verdicts are re-judged on the extra frame; closes poll natively."""
 import unittest
 from pathlib import Path
 

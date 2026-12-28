@@ -1,4 +1,3 @@
-"""P3-T12g: the generated "ModOps - Conflict Patch.esp" (a Bashed Patch style plugin)."""
 import collections, datetime, hashlib, json, os, struct, zlib
 from pathlib import Path
 import modops_bashtags as B
@@ -7,7 +6,7 @@ import modops_leveled as lv, modops_worldfit as worldfit
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import pmap, qa_table, read_json, try_or, write_json
+from modops_shared import is_dict, is_text, pmap, qa_table, read_json, try_or, write_json
 from modops_shared import load_consts
 load_consts(globals(), "conflict_patch_c")
 MOD_NAME = "ModOps - Conflict Patch"
@@ -22,7 +21,7 @@ class Skip(Exception):
         super().__init__(reason)
         self.reason = reason
 def _decode_spec(v):
-    if isinstance(v, str): return {"raw": ("raw", None), "fid": _QT22, "arr": _QT21}.get(v, (v,))
+    if is_text(v): return {"raw": _QT100, "fid": _QT22, "arr": _QT21}.get(v, (v,))
     if v[0] == "raw": return ("raw", v[1])
     if v[0] in _QT20: return (v[0], v[1], tuple(v[2]))
     return ("sized", tuple((s, tuple(o)) for s, o in v[1]))
@@ -38,12 +37,12 @@ class F:
     def __hash__(self): return hash(self.key)
     def __repr__(self): return f"F({self.key})"
 def resolve(form_id, masters, own):
-    if form_id in (0x07, 0x14) and (not masters or masters[0].casefold() != "skyrim.esm"): return ("skyrim.esm", form_id)  # Player / PlayerRef engine constants
+    if form_id in _QT101 and (not masters or masters[0].casefold() != "skyrim.esm"): return ("skyrim.esm", form_id)  # Player / PlayerRef engine constants
     try: return resolve_formid(form_id, masters, own)
     except PluginError: raise Skip(f"FORMID_MASTER_INDEX_{(form_id >> 24) & 0xff}")
 CTDA_FUNCTIONS = {k: v for v, ks in _RULES["ctda"].items() for k in ks}
 def _ctda_offsets(payload, rtype, tag):
-    if len(payload) not in (28, 32): raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if len(payload) not in _QT102: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
     kind = payload[0]
     function = struct.unpack_from("<H", payload, 8)[0]
     if (codes := CTDA_FUNCTIONS.get(function)) is None: raise Skip(f"CTDA_FUNCTION_UNKNOWN {function}")
@@ -51,7 +50,7 @@ def _ctda_offsets(payload, rtype, tag):
     param1 = struct.unpack_from("<i", payload, 12)[0]
     for at, code in ((12, codes[0]), (16, codes[1])):
         if (code == "r" and not kind & 0x0a) or code == "f" or (code == "v" and param1 in VATS_FORMID_PARAMS): offsets.append(at)
-    if struct.unpack_from("<I", payload, 20)[0] in (2, 4): offsets.append(24)
+    if struct.unpack_from("<I", payload, 20)[0] in _QT103: offsets.append(24)
     return tuple(sorted(offsets))
 def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
     pos, end, offsets = 0, len(raw), []
@@ -63,7 +62,7 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
     num = lambda fmt: struct.unpack_from(fmt, raw, take(struct.calcsize(fmt)))[0]
     s = lambda: raw[take(num("<H")):pos].decode("latin-1")
     num("<h")
-    if (fmt := num("<h")) not in (1, 2): raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if (fmt := num("<h")) not in _QT104: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
     scripts = []
     for _ in range(num("<H")):
         name, _fl, count_at, count, props = s(), take(1), pos, num("<H"), {}
@@ -320,7 +319,7 @@ class RecordingFacts(FileFacts):
         self.probes[f"c:{str(path).replace(chr(92), '/').strip('/').casefold()}"] = res
         return res
 def probes_match(probes, data_roots, game_root=None):
-    if not isinstance(probes, dict): return False
+    if not is_dict(probes): return False
     if not probes: return True
     roots = [Path(r) for r in reversed(data_roots)]
     groot, facts = (Path(game_root) if game_root else None), None
@@ -505,7 +504,7 @@ def _items(name, dsubs):
     return [tuple(i) if isinstance(i, list) else i for i in items]
 def _validate_effects(rtype, dsubs):
     if not any(t == "OBND" and len(p) == 1 and isinstance(p[0], bytes) and len(p[0]) == 12 for t, p in dsubs): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:OBND")
-    state, count = 0, 0  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
+    state, count = _QT105  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
     for t, _ in dsubs:
         if t == "EFID":
             if state == 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFID")
@@ -514,7 +513,7 @@ def _validate_effects(rtype, dsubs):
             if state != 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFIT")
             state = 2
         elif t == "CTDA":
-            if state not in (2, 3): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:CTDA")
+            if state not in _QT106: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:CTDA")
             state = 3
         elif t in _QT7:
             if state != 3: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:{t}")
@@ -582,7 +581,7 @@ def world_cells(path, own):
             gt = struct.unpack_from("<I", head, 12)[0]
             if world is None and gt == 0 and head[8:12] == b"WRLD": return None
             if gt == 1: return resolve(struct.unpack_from("<I", head, 8)[0], masters, own)
-            return world if (gt in (4, 5) and world is not None) else False
+            return world if (gt in _QT108 and world is not None) else False
         def on_rec(_f, _p, head, _c, world):
             if head[:4] == b"CELL" and world is not None: out[resolve(struct.unpack_from("<I", head, 12)[0], masters, own)] = world
         _grup_walk(f, tes4["start"], size, on_rec, on_grup)
@@ -630,7 +629,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
             world = {"key": wkey, "built": worlds.world(wkey)}
     dsubs = _decode_all(wrec, owner_type)
     original, by_family, by_single, notes, applied, changed = [(t, list(p)) for t, p in dsubs], {}, {}, [], [], set()
-    wgroups, ggroups = (groups_of(reader.record(winner, rk)), groups_of(wrec)) if gens else (None, None)
+    wgroups, ggroups = (groups_of(reader.record(winner, rk)), groups_of(wrec)) if gens else _QT109
     gen_changed = lambda subs: bool(gens) and any(not same(wgroups.get(s), ggroups.get(s)) for s in subs)
     for fw in plan["forwards"]:
         if fw["loser"] in meta[winner]["masters_set"]: raise Skip("WINNER_MASTERS_LOSER")
@@ -693,7 +692,7 @@ def add_landscape(taken, items, reader, meta, owner_type, positions, generated, 
             item["applied"].append({"group": "LAND", "loser": pk, "class": R.FORWARD_A, "tags": []})
         except Skip as exc: skipped.append({"record": f"LAND {key[0]}:{key[1]:06X}", "winner": meta[pk]["name"], "reason": exc.reason})
 def _lvl_lists(cache, meta, pk): return cache.setdefault(pk, lv.read_lists(meta[pk]["path"]))
-LVL_HEAD, LVL_FORWARD_A = _QT3, frozenset({"EDID", "OBND", "LVLD", "LVLF", "LVLG", "LVLO", "MODL", "MODT", "MODC"})
+LVL_HEAD, LVL_FORWARD_A = _QT3, _QF110
 def _lvl_err(rec): return "LEVELED_" + rec["problems"][0].replace(" ", "_").upper()[:40]
 def _lvl_check(rec):
     if rec["problems"]: raise Skip(_lvl_err(rec))
@@ -908,21 +907,21 @@ def type_lookup(meta):
 VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / "config" / "vmad-fixes.json"
 VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
 def _int_field(value, what):
-    try: n = int(value, 16) if isinstance(value, str) else int(value)
+    try: n = int(value, 16) if is_text(value) else int(value)
     except (TypeError, ValueError): raise ValueError(f"vmad-fixes: {what} is not a number: {value!r}")
     if not 0 < n <= 0xffffff: raise ValueError(f"vmad-fixes: {what} is out of range: {value!r}")
     return n
 def _text_field(row, key, what):
-    if not isinstance(val := row.get(key), str) or not val or not val.isascii(): raise ValueError(f"vmad-fixes: {what}.{key} must be a non-empty ASCII string")
+    if not is_text(val := row.get(key)) or not val or not val.isascii(): raise ValueError(f"vmad-fixes: {what}.{key} must be a non-empty ASCII string")
     return val
 def load_vmad_fixes(path=None):
     if not (path := Path(path) if path else VMAD_FIXES_FILE).is_file(): return []
     data = read_json(path)
-    if not isinstance(data, dict) or data.get("schema") != VMAD_FIXES_SCHEMA or not isinstance(data.get("fixes"), list): raise ValueError("vmad-fixes: wrong schema")
+    if not is_dict(data) or data.get("schema") != VMAD_FIXES_SCHEMA or not isinstance(data.get("fixes"), list): raise ValueError("vmad-fixes: wrong schema")
     out = []
     seen = set()
     for row in data["fixes"]:
-        if not isinstance(row, dict): raise ValueError("vmad-fixes: a fix is not an object")
+        if not is_dict(row): raise ValueError("vmad-fixes: a fix is not an object")
         if (fid := _text_field(row, "id", "fix")) in seen: raise ValueError(f"vmad-fixes: duplicate id {fid}")
         seen.add(fid)
         what = f"fix {fid}"
@@ -952,7 +951,7 @@ def vmad_add_object_properties(parts, script, props, rtype="?"):
             if have[0] == 1 and have[2] == -1 and marks.get(have[1]) == key: present.append(name)
             else: raise Skip(f"VMAD_PROPERTY_EXISTS_DIFFERENT {name}")
             continue
-        new += struct.pack("<H", len(data := name.encode("latin-1"))) + data + bytes((1, 1)) + (b"" if fmt == 1 else struct.pack("<Hh", 0, -1))
+        new += struct.pack("<H", len(data := name.encode("latin-1"))) + data + bytes(_QT111) + (b"" if fmt == 1 else struct.pack("<Hh", 0, -1))
         new_marks[len(new)] = key
         new += b"\0\0\0\0" + (struct.pack("<hH", -1, 0) if fmt == 1 else b"")
         added.append(name)

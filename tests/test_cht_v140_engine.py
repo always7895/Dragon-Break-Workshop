@@ -54,7 +54,7 @@ class PureEngine(unittest.TestCase):
             (u('這只是設置常規'), u('這只是設置常規', surface='vmad'), u('界麵地圖示記與非常規律')),
             (u('高級配置'), u('高級配置', surface='mcm_config'), u('高級配置', surface='vmad'), u('高級配置', surface='skse_ui')),
             (u('Plain ・ text'), u(None), u('[pagebreak]魔族<b 魔族> %s'), u('這只在裏面'))))
-        rules = json.loads(tr.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))
+        rules = json.loads(tr.TAIWAN_UNIFY_PATH.read_text("utf-8"))
         self.assertEqual("modops.cht-taiwan-unify.v1", rules["schema"])
         for val in (*rules["owner_pairs"].values(), *rules["common_pairs"].values(), *rules["ui_only_pairs"].values(), *rules["protect"]):
             for surf in ("plugin", "mcm_config"): self.assertEqual(u(val, surface=surf), u(u(val, surface=surf), surface=surf), val)
@@ -146,9 +146,9 @@ class PureEngine(unittest.TestCase):
             target.parent.mkdir(parents=True)
             raw = json.dumps({"X::A Matter of Time": {"Disabled": False, "Name": "A Matter of Time", "Position": 5}, "Y::$KEY": {"Name": "$KEY"}}, indent=4).encode()
             target.write_bytes(raw)
-            (target.parent / "CompareEquipmentNG_translation.ini").write_text("HeavyArmor = Heavy\n", encoding="utf-8")
+            (target.parent / "CompareEquipmentNG_translation.ini").write_text("HeavyArmor = Heavy\n", "utf-8")
             self.assertEqual(2, tr.localize_overwrite_ui_files(mo2, bak, dictionary={"A Matter of Time": "時間問題"}))
-            doc = json.loads(target.read_text(encoding="utf-8"))
+            doc = json.loads(target.read_text("utf-8"))
             self.assertEqual(("時間問題", "$KEY", raw, 0), (doc["X::A Matter of Time"]["Name"], doc["Y::$KEY"]["Name"], (bak / (target.name + ".orig")).read_bytes(),
                                                              tr.localize_overwrite_ui_files(mo2, bak, dictionary={"A Matter of Time": "時間問題"})))
             self.assertEqual(0, tr.localize_overwrite_ui_files(mo2 / "absent"))
@@ -188,10 +188,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def solo(self, name, files, plugins):
         self.mod(name, files)
         self.profile([name], plugins)
-    def learn(self, entries): (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+    def learn(self, entries): (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(json.dumps({"entries": entries}, ensure_ascii=False), "utf-8")
     def receipt(self, fills):
         doc = {"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": fills}
-        (self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        (self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
     def final(self, mods=None, plugins=()):
         if mods is not None: self.profile(mods, plugins)
         return fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
@@ -204,7 +204,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod(f"Tiny{n}", files)
         self.tiny_profile(n, esp)
         self.learn({"Iron Sword": "鐵劍"} if esp else {"Dark Theme": "深色主題"})
-        (cat := self.base / f"cat{n}.json").write_text('{"entries": []}', encoding="utf-8")
+        (cat := self.base / f"cat{n}.json").write_text('{"entries": []}', "utf-8")
         self.ctx.catalogue, self.ctx.backup = cat, self.base / f"bak{n}"
         out = self.mo2 / "mods" / tr.FILL_MOD
         park = self.ctx.backup / modops.CHT_FILL_PARK
@@ -212,7 +212,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         return out, park
     def tiny_profile(self, n, esp=True):
         self.profile([f"Tiny{n}"], [f"TinyEsp{n}.esp"] if esp else [])
-        (self.ctx.profile_dir / "loadorder.txt").write_text(f"TinyEsp{n}.esp\n" if esp else "", encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text(f"TinyEsp{n}.esp\n" if esp else "", "utf-8")
     def park_fill(self, out, park):
         shutil.copytree(out, park / "output")
         (park / "reports").mkdir()
@@ -286,7 +286,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.solo("Fonts", {"Interface/fontconfig.txt": config, "Interface/UI.swf": swf(b"CWS", define_font("龍", name="wqy-microhei\0"))}, [])
         self.fill({}, "font", ["Fonts"])
         self.assertEqual((config.replace('WQY-MicroHei', 'wqy-microhei'), [('wqy-microhei', {'龍'})]),
-            ((self.mo2 / 'mods' / tr.FILL_MOD / 'Interface/fontconfig.txt').read_text(encoding='utf-8'),
+            ((self.mo2 / 'mods' / tr.FILL_MOD / 'Interface/fontconfig.txt').read_text('utf-8'),
             fs._swf_fonts((self.mo2 / 'mods/Fonts/Interface/UI.swf').read_bytes())))
         self.assert_clean()
         self.solo("Fonts", {"Interface/fontconfig.txt": config.replace("WQY-MicroHei", "wqy-microhei")}, [])
@@ -367,10 +367,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(["我的進階模組"], [tr.decode_text(t[5]) for t in fill["texts"] if t[3] == "VMAD"])
         body = tr._open_plugin(Path(res["files"][0]["path"]), lambda mm, size: [p for t, p in tr.iter_subrecords(tr._record_body(mm, *next((r[0], r[4], r[2]) for r, _ in tr._record_paths(mm, size, tr.read_tes4(mm, size)["start"])))) if t == b"VMAD"])
         self.assertTrue(body[0].endswith(b"\x02\x00FRAGMENT-TAIL\x00\x01"))
-        skse = {r["relative"]: Path(r["path"]).read_text(encoding="utf-8") for r in res["resource_files"] if r["surface"] == "skse_ui"}
+        skse = {r["relative"]: Path(r["path"]).read_text("utf-8") for r in res["resource_files"] if r["surface"] == "skse_ui"}
         self.assertEqual({"SKSE/Plugins/journeyman.ini": "sTravelPackRemoveMessage=旅行包已移除。\n", "SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "深色主題", "Version": "1.0"}'}, skse)
         hand = self.base / "dict.json"
-        hand.write_text(json.dumps({"entries": dictionary}, ensure_ascii=False), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": dictionary}, ensure_ascii=False), "utf-8")
         summary = tr.cht_pipeline(self.ctx, self.base / "pipe", hand)
         self.assertTrue({str(tr.TAIWAN_UNIFY_PATH), str(tr.PEX_NOTIFICATIONS_PATH), str(tr.SKSE_UI_CONFIG_PATH)} <= set(summary["inputs"]["files"])
                         and "skse/plugins/journeyman.ini" in summary["inputs"]["resources"] and summary["fill"]["surface_strings"].get("skse_ui") == 2)
@@ -388,7 +388,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("LocMod", {"LocBPTD.esp": plugin_bytes([group("BPTD", bptd)], localized=True)})
         (self.game / "Data" / "ccA.esm").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C1"), _fu("Iron Sword")]))]))
         (self.game / "Data" / "ccDisabled.esm").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C2"), _fu("Iron Sword")]))]))
-        (self.game / "Skyrim.ccc").write_text("ccA.esm\nccDisabled.esm\n", encoding="utf-8")
+        (self.game / "Skyrim.ccc").write_text("ccA.esm\nccDisabled.esm\n", "utf-8")
         self.mod("EngBase", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("Iron Blade")]) + record("WEAP", 0x803, [_ed("B3"), _fu("Atlas Map Markers")]))])})
         self.mod("OldCht", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("耐力之劍")]) + record("WEAP", 0x803, [_ed("B3"), _fu("阿特拉斯 地圖示記")]))])})
         self.mod("EngWin", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("Iron Blade")]) + record("WEAP", 0x803, [_ed("B3"), _fu("Atlas Map Markers")]))])})
@@ -399,15 +399,15 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue("ccA.esm" in names and "ccDisabled.esm" not in names and b"BPTD" in tr._LOCALIZED_TEXT_LAYOUTS)
         inp0 = tr.cht_pipeline_inputs(self.ctx)
         self.assertEqual((sc.load_order, inp0), (inp0["load_order"], tr.cht_pipeline_inputs(self.ctx)))
-        (self.game / "Skyrim.ccc").write_text("ccDisabled.esm\n", encoding="utf-8")
+        (self.game / "Skyrim.ccc").write_text("ccDisabled.esm\n", "utf-8")
         inp1 = tr.cht_pipeline_inputs(self.ctx)
         self.assertTrue("ccA.esm" not in inp1["load_order"] and inp1 != inp0)
-        (self.game / "Skyrim.ccc").write_text("ccA.esm\nccDisabled.esm\n", encoding="utf-8")
+        (self.game / "Skyrim.ccc").write_text("ccA.esm\nccDisabled.esm\n", "utf-8")
         ptxt = self.ctx.profile_dir / "plugins.txt"
-        orig_ptxt = ptxt.read_text(encoding="utf-8")
-        ptxt.write_text(orig_ptxt + "ccA.esm\n", encoding="utf-8")
+        orig_ptxt = ptxt.read_text("utf-8")
+        ptxt.write_text(orig_ptxt + "ccA.esm\n", "utf-8")
         self.assertNotEqual(inp0, tr.cht_pipeline_inputs(self.ctx))
-        ptxt.write_text(orig_ptxt, encoding="utf-8")
+        ptxt.write_text(orig_ptxt, "utf-8")
         res = tr.build_cht_fill(self.ctx, {"Torso": "軀幹", "Iron Sword": "鐵劍"}, self.base / "bptd" / tr.FILL_NAME, scan=sc)
         got = {Path(f["path"]).name: texts(Path(f["path"])) for f in res["files"]}
         self.assertEqual(('軀幹', '精力之劍', '阿特拉斯 地圖標記', '鐵劍'),
@@ -466,7 +466,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn(("GMST", 0x803, "DATA", 0), got["ModOps - CHT Fill - Gmst.esp"])
         self.assertEqual({("MESG", 0x807, "DESC", 0): "你會這麼想，朋友。"}, {k: v for k, v in got["ModOps - CHT Fill - Gmst.esp"].items() if k[0] == "MESG"})  # a byte lost inside a word stays a doubt
         self.assertIn("Dragonborn\ufffd Sword", [sc.gaps[i]["text"] for i in res["filled"]])
-        mcm_out = json.loads(Path(next(r["path"] for r in res["resource_files"] if r["surface"] == "mcm_config")).read_text(encoding="utf-8"))
+        mcm_out = json.loads(Path(next(r["path"] for r in res["resource_files"] if r["surface"] == "mcm_config")).read_text("utf-8"))
         self.assertEqual(["ID_KANA", "ID_PH_{0}", "丙{0}"], [x["text"] for x in mcm_out["pages"][0]["content"]])
         repaired, _ = tr.repair_corrupted_strings(ts.strings_file([(1, "???")]), "strings", {}, {1: "雪漫城".encode("utf-8")}, {1: b"Whiterun"})
         self.assertEqual("白漫城", tr.decode_text(tr.parse_strings(repaired, "strings")[1]))
@@ -520,7 +520,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             "Interface/Translations/Hint_english.txt": b"\xff\xfe" + "$HINT\tBoethiah抯 Pillow Book\r\n".encode("utf-16-le"),
             "MCM/Config/Hint/config.json": json.dumps({"pages": [{"content": [{"text": "Boethiah抯 Pillow Book"}]}]}).encode("utf-8")}, ["Hint.esp"])
         hint_dict = self.base / "hint_dict.json"
-        hint_dict.write_text(json.dumps({"entries": {"Boethiah's Pillow Book": "波伊西亞之万卷書"}}, ensure_ascii=False), encoding="utf-8")
+        hint_dict.write_text(json.dumps({"entries": {"Boethiah's Pillow Book": "波伊西亞之万卷書"}}, ensure_ascii=False), "utf-8")
         p_hint = tr.cht_pipeline(self.ctx, self.base / "hint_pipe", hint_dict)
         self.assertEqual((3, 0, 100.0), (p_hint["coverage"]["after"]["CHT"], p_hint["coverage"]["after"]["CHS"], p_hint["coverage"]["after"]["percent_cht"]))
         self.assertEqual((True, 0), (fs.verify_final_winners(self.ctx, scan=p_hint["scan_after"], glyphs=None)["ok"], fs.verify_final_winners(self.ctx, scan=p_hint["scan_after"], glyphs=None)["counts"]["english_left"]))
@@ -550,7 +550,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual("万象島", texts(Path(f_par["files"][0]["path"]))[("WRLD", 0x800, "FULL", 0)])
         self.mod("LocWin", {"Strings/LocWin_english.strings": ts.strings_file([(1, "Tsukuba Island")])})
         pd = self.base / "pdict.json"
-        pd.write_text(json.dumps({"entries": {"Tsukuba Island": "筑波島", "Child cell": "子區域"}}, ensure_ascii=False), encoding="utf-8")
+        pd.write_text(json.dumps({"entries": {"Tsukuba Island": "筑波島", "Child cell": "子區域"}}, ensure_ascii=False), "utf-8")
         p_par = tr.cht_pipeline(self.ctx, self.base / "par_pipe", pd)
         self.assertEqual((2, 0, 100.0, True), (p_par["coverage"]["after"]["CHT"], p_par["coverage"]["after"]["CHS"], p_par["coverage"]["after"]["percent_cht"],
                                                 fs.verify_final_winners(self.ctx, scan=p_par["scan_after"], glyphs=None)["ok"]))
@@ -563,7 +563,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         (self.game / "Data/Skyrim - Interface.bsa").write_bytes(bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "筑波咖啡")])}))
         self.profile(["IdRaw"], ["Skyrim.esm"])
         id_dict = self.base / "id_dict.json"
-        id_dict.write_text(json.dumps({"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False), encoding="utf-8")
+        id_dict.write_text(json.dumps({"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False), "utf-8")
         p_id = tr.cht_pipeline(self.ctx, self.base / "id_pipe", id_dict)
         self.assertEqual((0, 0, True), (p_id["coverage"]["after"]["CHS"], p_id["coverage"]["after"]["untranslated"], fs.verify_final_winners(self.ctx, scan=p_id["scan_after"], glyphs=None)["ok"]))
         self.mod("Utf8Moji", {
@@ -597,7 +597,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         d1 = {"Myriad Island": "万象島", "Camp": "營地", "Inline Alembic": "內嵌蒸餾器", "Inline Class": "內嵌職業", "Myriad tool": "万象工具", "Old desc": "舊敘述"}
         res1 = self.fill(d1, "r12_run1", mods=mods, plugins=plugins)
         d2 = {**d1, "Camp": "營地2", "Inline Alembic": "新蒸餾器", "Inline Class": "新職業", "Old desc": "新敘述"}
-        (d2p := self.base / "d2.json").write_text(json.dumps({"entries": d2}, ensure_ascii=False), encoding="utf-8")
+        (d2p := self.base / "d2.json").write_text(json.dumps({"entries": d2}, ensure_ascii=False), "utf-8")
         sc2, *_ = tr._scan_with_prior_fill(self.ctx, d2p)
         res2 = tr.build_cht_fill(self.ctx, d2, self.base / "r12_run2" / tr.FILL_NAME, scan=sc2)
         by_f = {Path(f["path"]).name: texts(Path(f["path"])) for f in res2["files"]}
@@ -647,15 +647,15 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         by_bsa = {Path(f["path"]).name: texts(Path(f["path"])) for f in res_bsa["files"]}
         self.assertEqual(("實驗結果", "万象工具"), (by_bsa["ModOps - CHT Fill - Child.esp"][("WRLD", 0x800, "FULL", 0)], by_bsa["ModOps - CHT Fill - Dragonborn.esp"][("APPA", 0x802, "DESC", 0)]))
         self.install(res_bsa, mods, plugins)
-        (dp_bsa := self.base / "d_bsa.json").write_text(json.dumps({"entries": d_bsa}, ensure_ascii=False), encoding="utf-8")
+        (dp_bsa := self.base / "d_bsa.json").write_text(json.dumps({"entries": d_bsa}, ensure_ascii=False), "utf-8")
         sc_bsa, *_ = tr._scan_with_prior_fill(self.ctx, dp_bsa)
         rep_bsa = fs.verify_final_winners(self.ctx, scan=sc_bsa, glyphs=None)
         self.assertEqual((0, 0, True, 0), (sc_bsa.report["overall"]["untranslated"], sc_bsa.report["overall"]["CHS"], rep_bsa["ok"], rep_bsa["counts"]["mojibake_left"]))
         ov_mcm = self.mo2 / "overwrite/SKSE/Plugins/MCM-Unlocked_UserData.json"
         ov_mcm.parent.mkdir(parents=True, exist_ok=True)
-        ov_mcm.write_text('{"T::TrueHUD":{"Name":"TrueHUD"},"Y::OnlyLearnedSpaced":{"Name":"Only Learned Mod"}}', encoding="utf-8")
+        ov_mcm.write_text('{"T::TrueHUD":{"Name":"TrueHUD"},"Y::OnlyLearnedSpaced":{"Name":"Only Learned Mod"}}', "utf-8")
         self.learn({"TrueHUD": "真實HUD", "Only Learned Mod": "僅學得模組"})
-        self.assertEqual((2, "真實HUD", "僅學得模組"), (modops.localize_compare_equipment(self.ctx), (got_ov := json.loads(ov_mcm.read_text(encoding="utf-8")))["T::TrueHUD"]["Name"], got_ov["Y::OnlyLearnedSpaced"]["Name"]))
+        self.assertEqual((2, "真實HUD", "僅學得模組"), (modops.localize_compare_equipment(self.ctx), (got_ov := json.loads(ov_mcm.read_text("utf-8")))["T::TrueHUD"]["Name"], got_ov["Y::OnlyLearnedSpaced"]["Name"]))
         self.assertEqual({"TrueHUD": "真實HUD"}, tr.fill_skse_ui(b'{"T::TrueHUD":{"Name":"TrueHUD"},"K::ID_KANA":{"Name":"ID_KANA"},"M::ID_MOJI":{"Name":"ID_MOJI"},"P::ID_PH":{"Name":"ID_PH"}}', tr.MCM_UNLOCKED_JSON, {"TrueHUD": "真實HUD", "ID_KANA": "テスト", "ID_MOJI": "鐵\ufffd", "ID_PH": "遺失{0}"})[1])
     def test_round14_cp1252_known_han_other_repair_and_finalscan(self):
         cp_samples = ((b"You\xb4re finally awake.", "You're finally awake."), (b"I\xb4ve seen worse.", "I've seen worse."),
@@ -705,7 +705,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for _i, b in non_prose[:6]: ld_b = ld_b.replace(("X" * len(b)).encode("ascii"), b, 1)
         ld_s.write_bytes(ld_b)
         self.profile(["LocDead"], ["LocDead.esp"])
-        (al_p := self.base / "allow.json").write_text(json.dumps({"schema": "modops.final-english-allowlist.v1", "entries": [{"mod": "LocDead", "text": "Skyrim™", "reason": "brand"}]}), encoding="utf-8")
+        (al_p := self.base / "allow.json").write_text(json.dumps({"schema": "modops.final-english-allowlist.v1", "entries": [{"mod": "LocDead", "text": "Skyrim™", "reason": "brand"}]}), "utf-8")
         res_ld = self.fill({}, "r15_ld", mods=["LocDead"], plugins=["LocDead.esp"])
         fs_ld = fs.verify_final_winners(self.ctx, allowlist_path=al_p, glyphs=None)
         self.assertEqual((True, 0), (fs_ld["ok"], fs_ld["counts"]["mojibake_left"]))
@@ -732,7 +732,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         res_pos = self.fill({"cafés": "筑波咖啡"}, "r15_en_pos")
         self.assertEqual("波伊西亞的枕邊書", texts(Path(res_pos["files"][0]["path"]))[("WEAP", 0x810, "FULL", 0)])
         self.install(res_pos, ["InlineRawEn", "InlineRawEnCht"], ["InlineRawEn.esp"])
-        (emp_p := self.base / "emp.json").write_text(json.dumps({"entries": {"cafés": "筑波咖啡"}}, ensure_ascii=False), encoding="utf-8")
+        (emp_p := self.base / "emp.json").write_text(json.dumps({"entries": {"cafés": "筑波咖啡"}}, ensure_ascii=False), "utf-8")
         sc_r2, *_ = tr._scan_with_prior_fill(self.ctx, emp_p)
         fs_r2 = fs.verify_final_winners(self.ctx, scan=sc_r2, glyphs=None)
         self.assertEqual((0, 0, True, 0), (sc_r2.report["overall"]["CHS"], sc_r2.report["overall"]["untranslated"], fs_r2["ok"], fs_r2["counts"]["mojibake_left"]))
@@ -741,7 +741,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             ((tr.repair_mojibake_text('serve cr鋗e'), tr.repair_mojibake_text('pi鎙ta')), tr.fill_mcm_config(b'{"text":"caf\\u00e9s"}', {'cafés': 'テスト'})[1]
             ))
         with mock.patch.object(tr, "SKSE_UI_CONFIG_PATH", p := self.base / "skse.json"):
-            p.write_text(json.dumps({"files": {}, "values": {}, "compare_equipment": {"buttoncomparetext": "動態比對"}}), encoding="utf-8")
+            p.write_text(json.dumps({"files": {}, "values": {}, "compare_equipment": {"buttoncomparetext": "動態比對"}}), "utf-8")
             self.assertEqual("buttoncomparetext=動態比對\n", tr.fill_compare_translation_ini(b"buttoncomparetext=Compare\n")[0].decode("utf-8"))
         for gbk_s in ("铁剑", "雪漫城", "耐力药水", "恢复生命", "默认配置", "龍霄宮", "任务", "武器", "杂项", "兽人", "猎人", "狼人", "高手", "治疗", "我们走", "是我",
                       "尸鬼", "建筑", "确认", "价值", "剧毒", "衣柜", "广场", "丝绸", "告别", "特别", "毒蝎", "愿望", "昆虫", "战马", "根据", "胜利", "种族", "万象", "其余", "苹果", "叶子", "黑暗兄弟会", "你好，欢迎来到天际"):
@@ -807,7 +807,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue({"modops_lstring.py", "modops_vfs_engine.py"} <= {Path(p).name for p in inp_before["files"]})
         ov_smf = self.mo2 / "overwrite" / tr._SMF_FONT_INI
         ov_smf.parent.mkdir(parents=True, exist_ok=True)
-        ov_smf.write_text(smf_ini, encoding="utf-8")
+        ov_smf.write_text(smf_ini, "utf-8")
         self.assertNotEqual(inp_before, tr.cht_pipeline_inputs(self.ctx))
         ov_smf.unlink()
         self.assertEqual(inp_before, tr.cht_pipeline_inputs(self.ctx))
@@ -831,7 +831,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn("po3_NameThoseAshpiles.ini", ",".join(by_rel))
         sync_tgt = self.base / "sync_tgt"
         (sync_tgt / "SKSE/Plugins/communityshaders/themes").mkdir(parents=True)
-        (sync_tgt / "SKSE/Plugins/communityshaders/themes/Dark.json").write_text("old", encoding="utf-8")
+        (sync_tgt / "SKSE/Plugins/communityshaders/themes/Dark.json").write_text("old", "utf-8")
         modops._sync_fill_dir(self.base / "r18_fill", sync_tgt)
         self.assertEqual(json.loads(by_rel["SKSE/Plugins/CommunityShaders/Themes/Dark.json"].read_text("utf-8")), json.loads((sync_tgt / "SKSE/Plugins/communityshaders/themes/Dark.json").read_text("utf-8")))
         self.install(r18, ["SmfCsMod"], [])
@@ -841,8 +841,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual((False, 1), (rep19["ok"], rep19["counts"]["english_left"]))
         self._drop_fill()
         self.solo("HintUiMod", {"SKSE/Plugins/CommunityShaders/Translations/en.json": '{"k": "Build"}\n', "Interface/tweenoptions/demo.json": '{"menuName": "Myriad"}\n'}, [])
-        (h20 := self.base / "dict20.json").write_text(json.dumps({"entries": {"Build": "筑城之劍", "Myriad": "万象之書"}}, ensure_ascii=False), encoding="utf-8")
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(h20.read_text(encoding="utf-8"), encoding="utf-8")
+        (h20 := self.base / "dict20.json").write_text(json.dumps({"entries": {"Build": "筑城之劍", "Myriad": "万象之書"}}, ensure_ascii=False), "utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(h20.read_text("utf-8"), "utf-8")
         p20 = tr.cht_pipeline(self.ctx, self.base / "r20_pipe", h20)
         self.assertEqual((0, 2), (p20["coverage"]["after"]["CHS"], p20["coverage"]["after"]["CHT"]))
         f20 = tr.build_cht_fill(self.ctx, tr.load_dictionary(h20), self.base / "r20_fill" / tr.FILL_NAME)
@@ -857,8 +857,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("ProvTop", {"ProvTop.esp": plugin_bytes([group("MGEF", record("MGEF", 0x800, [_ed("PB"), sub("DNAM", U32(1))]))], masters=["ProvBase.esm"], localized=True),
                              "Strings/ProvTop_english.strings": ts.strings_file([(1, "Drain Health")])})
         self.profile(["ProvBase", "ProvMid", "ProvTop"], ["ProvBase.esm", "ProvMid.esp", "ProvTop.esp"])
-        (d21 := self.base / "dict21.json").write_text(json.dumps({"entries": {"Drain Health": "吸取生命"}}, ensure_ascii=False), encoding="utf-8")
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(d21.read_text(encoding="utf-8"), encoding="utf-8")
+        (d21 := self.base / "dict21.json").write_text(json.dumps({"entries": {"Drain Health": "吸取生命"}}, ensure_ascii=False), "utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(d21.read_text("utf-8"), "utf-8")
         p21_r1 = tr.cht_pipeline(self.ctx, self.base / "r21_p1", d21)
         self.assertEqual((100.0, 0), (p21_r1["coverage"]["after"]["percent_cht"], p21_r1["coverage"]["after"]["EN"]))
         self.install(tr.build_cht_fill(self.ctx, {"Drain Health": "吸取生命"}, self.base / "r21_f1" / tr.FILL_NAME), ["ProvBase", "ProvMid", "ProvTop"], ["ProvBase.esm", "ProvMid.esp", "ProvTop.esp"])
@@ -869,22 +869,22 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self._drop_fill()
         self.solo("McmIdMod", {"SKSE/Plugins/MCM-Unlocked_UserData.json": '{"T::TrueHUD": {"Name": "TrueHUD"}}\n',
             "SKSE/Plugins/po3_NameThoseAshpiles.ini": "[Strings]\nname = [npc]'s [ashpile]\n"}, [])
-        (d21_ui := self.base / "dict21_ui.json").write_text(json.dumps({"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False), encoding="utf-8")
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(d21_ui.read_text(encoding="utf-8"), encoding="utf-8")
+        (d21_ui := self.base / "dict21_ui.json").write_text(json.dumps({"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False), "utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text(d21_ui.read_text("utf-8"), "utf-8")
         self.assertTrue(tr._verified_target_pair("[npc]'s [ashpile]", "[npc]的[ashpile]", {}, surface="skse_ui"))
         p21_ui = tr.cht_pipeline(self.ctx, self.base / "r21_ui", d21_ui)
         self.install(tr.build_cht_fill(self.ctx, tr.load_dictionary(d21_ui), self.base / "r21_uif" / tr.FILL_NAME), ["McmIdMod"], [])
         r21_uiv = fs.verify_final_winners(self.ctx, allowlist_path=self.base / "none.json", glyphs=None)
         self.assertEqual((0, 2, True, 0, 0), (p21_ui["coverage"]["after"]["CHS"], p21_ui["coverage"]["after"]["CHT"], r21_uiv["ok"], r21_uiv["counts"]["english_left"], r21_uiv["counts"]["simplified_left"]))
         self.solo("CsThemeOnly", {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}, [])
-        (self.ctx.profile_dir / "loadorder.txt").write_text("", encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("", "utf-8")
         self.learn({"Dark Theme": "深色主題"})
         out_fill = self.mo2 / "mods" / tr.FILL_MOD
         stale_p = out_fill / "SKSE/Plugins/communityshaders/themes/Dark.json"
         stale_p.parent.mkdir(parents=True, exist_ok=True)
-        stale_p.write_text("stale", encoding="utf-8")
+        stale_p.write_text("stale", "utf-8")
         modops.write_json(out_fill / modops.CHT_FILL_RECEIPT, {"schema": "modops.cht-fill-receipt.v1", "mod": tr.FILL_MOD, "outputs": {"SKSE/Plugins/communityshaders/themes/Dark.json": modops.sha256(stale_p)}, "plugins": []})
-        (cat_f := self.base / "empty_cat.json").write_text('{"entries": []}', encoding="utf-8")
+        (cat_f := self.base / "empty_cat.json").write_text('{"entries": []}', "utf-8")
         self.ctx.catalogue, real_sync = cat_f, modops._sync_fill_dir
         with mock.patch.object(modops, "_swap_fill_dir", side_effect=lambda o, p, _pv: (real_sync(p, o), "inplace")[1]), mock.patch.object(mt, "sync_hand_dictionary"):
             g1 = self._gen()
@@ -1000,15 +1000,15 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                 "schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {fw.name: {"sha256": modops.sha256(fw), "entries": bad_entries}}}), encoding="utf-8")
             self.assertEqual({}, tr._read_source_receipts(self._scan())[0])
         for bad_ja in (None, [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": ["FULL"], "n": 0, "ja": "あ", "cht": "甲"}], [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": "FULL", "n": True, "ja": "あ", "cht": "甲"}]):
-            ja_bad.write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": bad_ja}, ensure_ascii=False), encoding="utf-8")
+            ja_bad.write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": bad_ja}, ensure_ascii=False), "utf-8")
             self.assertEqual(({}, {"malformed row": 1}), tr.read_japanese_source(ja_bad))
         out23, park_d = self.cache_sandbox(23, esp=False)
         with mock.patch.object(modops, "_swap_fill_dir", side_effect=lambda o, p, _pv: (shutil.copytree(p, o, dirs_exist_ok=True), "inplace")[1]), mock.patch.object(mt, "sync_hand_dictionary"):
             g_ok = self._gen()
             rec_p = out23 / modops.CHT_FILL_RECEIPT
-            rec_d = json.loads(rec_p.read_text(encoding="utf-8"))
+            rec_d = json.loads(rec_p.read_text("utf-8"))
             rec_d["plugins"] = [123]
-            rec_p.write_text(json.dumps(rec_d), encoding="utf-8")
+            rec_p.write_text(json.dumps(rec_d), "utf-8")
             g_nonstr = self._gen()
             self.park_fill(out23, park_d)
             shutil.rmtree(out23)
@@ -1089,15 +1089,15 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                 self._gen()
             stage_park()
             pr_p = park24 / "output" / modops.CHT_FILL_RECEIPT
-            pr_d = json.loads(pr_p.read_text(encoding="utf-8"))
+            pr_d = json.loads(pr_p.read_text("utf-8"))
             pr_d["plugins"] = ["Missing.esp"]
-            pr_p.write_text(json.dumps(pr_d), encoding="utf-8")
+            pr_p.write_text(json.dumps(pr_d), "utf-8")
             shutil.rmtree(out24, ignore_errors=True)
             self.assertFalse(self._gen()["cached"])
             stage_park()
             pr_d["plugins"] = []
             pr_p.unlink()
-            (park24 / "output" / modops.CHT_FILL_RECEIPT.upper()).write_text(json.dumps(pr_d), encoding="utf-8")
+            (park24 / "output" / modops.CHT_FILL_RECEIPT.upper()).write_text(json.dumps(pr_d), "utf-8")
             shutil.rmtree(out24, ignore_errors=True)
             g_up = self._gen()
             self.assertFalse(g_up["cached"])
@@ -1132,9 +1132,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         b_ch2 = tr.build_cht_fill(self.ctx, {}, self.base / "r25_ch2" / tr.FILL_NAME)
         self.assertEqual([], b_ch2["files"])
         rp25 = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        rd25 = json.loads(rp25.read_text(encoding="utf-8"))
+        rd25 = json.loads(rp25.read_text("utf-8"))
         rd25["fills"][tr.FILL_NAME]["entries"] = [["WinPar25.esp", "child25.esp", 0x801, "FULL", 0, "Tsukuba Camp", "筑波營地"]]
-        rp25.write_text(json.dumps(rd25, ensure_ascii=False), encoding="utf-8")
+        rp25.write_text(json.dumps(rd25, ensure_ascii=False), "utf-8")
         self.profile([tr.FILL_MOD, "ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp", tr.FILL_NAME])
         self.assertEqual(({}, 1), (self._src_recs()[0],
                                   self._src_recs()[1]["rejected"]["receipt plugin does not match fill"]))
@@ -1177,14 +1177,14 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         with mock.patch.object(modops, "_swap_fill_dir", side_effect=lambda o, p, _pv: (shutil.copytree(p, o, dirs_exist_ok=True), "inplace")[1]), mock.patch.object(mt, "sync_hand_dictionary"):
             self._gen()
             rp_live = out25 / modops.CHT_FILL_RECEIPT
-            rec25 = json.loads(rp_live.read_text(encoding="utf-8"))
+            rec25 = json.loads(rp_live.read_text("utf-8"))
             rec25["plugins"] = ["SKSE/Plugins/CommunityShaders/Themes/Dark.json"]
-            rp_live.write_text(json.dumps(rec25), encoding="utf-8")
+            rp_live.write_text(json.dumps(rec25), "utf-8")
             self.assertFalse(self._gen()["cached"])
             self.park_fill(out25, park25)
             shutil.rmtree(out25)
             pr25_p = park25 / "output" / modops.CHT_FILL_RECEIPT
-            pr25_p.write_text(json.dumps(rec25), encoding="utf-8")
+            pr25_p.write_text(json.dumps(rec25), "utf-8")
             self.assertFalse(self._gen()["cached"])
     def test_round26_r25_adversarial_regressions(self):
         for s in ("佳績", "例證", "享騎", "佩館", "依斷NPC私點", "實例", "絕佳", "壞bug保", "壞bug富", "壞bug聚", "壞bug鎧"): self._ok_enc(s, "cp950")
@@ -1217,10 +1217,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         f_srcd = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SrcD26.esp"
         self.mod(tr.FILL_MOD, {f_srcd.name: plugin_bytes([group("WEAP", record("WEAP", 0x805, [_ed("D5"), _fu("鋼鐵")]))], masters=["Child26.esp", "SrcD26.esp"])})
         rp26 = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        rd26 = json.loads(rp26.read_text(encoding="utf-8"))
+        rd26 = json.loads(rp26.read_text("utf-8"))
         rd26["fills"][tr.FILL_NAME]["entries"].append(["WinPar26.esp", "child26.esp", 0x801, "FULL", 0, "Camp", "營地"])
         rd26["fills"][f_srcd.name] = {"sha256": modops.sha256(f_srcd), "entries": [["SrcD26.esp", "child26.esp", 0x805, "FULL", 0, "Iron", "鋼鐵"]]}
-        rp26.write_text(json.dumps(rd26, ensure_ascii=False), encoding="utf-8")
+        rp26.write_text(json.dumps(rd26, ensure_ascii=False), "utf-8")
         self.profile([tr.FILL_MOD, "ChildEn26", "WinPar26", "LatePar26", "SrcD26", tr.CONFLICT_PATCH_MOD],
                      ["Child26.esp", "WinPar26.esp", "SrcD26.esp", "LatePar26.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", f_srcd.name, f_child.name])
         sc_late = self._scan()
@@ -1286,7 +1286,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         out26, park26 = self.cache_sandbox(26)
         with mock.patch.object(modops, "_swap_fill_dir", side_effect=lambda o, p, _pv: (shutil.rmtree(o, ignore_errors=True), shutil.copytree(p, o))[1]), mock.patch.object(mt, "sync_hand_dictionary"), mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipe_spy:
             self._gen()
-            self.assertEqual([tr.FILL_NAME], json.loads((out26 / modops.CHT_FILL_RECEIPT).read_text(encoding="utf-8"))["plugins"])
+            self.assertEqual([tr.FILL_NAME], json.loads((out26 / modops.CHT_FILL_RECEIPT).read_text("utf-8"))["plugins"])
             self.park_fill(out26, park26)
             shutil.rmtree(out26)
             self.tiny_profile(26)
@@ -1294,12 +1294,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual(1, pipe_spy.call_count)  # positive control: clean park reused without rebuild
             def check_bad_cache(bad_plugins, add_file=None):
                 def poison(root, _reports):
-                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text(encoding="utf-8"))
+                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text("utf-8"))
                     if add_file:
                         (root / add_file).write_bytes(b"rogue")
                         rec["outputs"][add_file] = modops.sha256(root / add_file)
                     rec["plugins"] = list(bad_plugins)
-                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), encoding="utf-8")
+                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), "utf-8")
                 self.assert_poison_rebuilt(26, pipe_spy, out26, park26, poison, (bad_plugins, add_file), relist=False)
             check_bad_cache([])
             check_bad_cache([tr.FILL_NAME, "Rogue.esp"], "Rogue.esp")
@@ -1393,9 +1393,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertTrue(self._gen()["cached"])
             def check_bad27(bad_plugins, add_file=None, rename_fill=None):
                 def poison(root, rep_root):
-                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text(encoding="utf-8"))
+                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text("utf-8"))
                     sf_p = rep_root / "cht-fill-summary.json"
-                    sf = json.loads(sf_p.read_text(encoding="utf-8"))
+                    sf = json.loads(sf_p.read_text("utf-8"))
                     if rename_fill:
                         src = root / tr.FILL_NAME
                         src.rename(root / rename_fill)
@@ -1407,9 +1407,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                         rec["outputs"][add_file] = modops.sha256(p_add)
                         if not add_file.endswith((".esp", ".esm", ".esl")): sf["fill"]["resource_files"].append({"relative": add_file, "sha256": modops.sha256(p_add)})
                     rec["plugins"] = list(bad_plugins)
-                    sf_p.write_text(json.dumps(sf), encoding="utf-8")
+                    sf_p.write_text(json.dumps(sf), "utf-8")
                     rec["report_outputs"]["cht-fill-summary.json"] = modops.sha256(sf_p)
-                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), encoding="utf-8")
+                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), "utf-8")
                 self.assert_poison_rebuilt(27, spy27, out27, park27, poison, (bad_plugins, add_file, rename_fill))
             check_bad27(["ModOps - CHT Fill - Rogue.esp"], rename_fill="ModOps - CHT Fill - Rogue.esp")
             check_bad27([tr.FILL_NAME], add_file="sub/Rogue.esp")
@@ -1451,13 +1451,13 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self._gen()
             def assert_cache_rejected(mutator):
                 def apply_mut(root, rep_root):
-                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text(encoding="utf-8"))
+                    rec = json.loads((root / modops.CHT_FILL_RECEIPT).read_text("utf-8"))
                     sf_p = rep_root / "cht-fill-summary.json"
-                    sf = json.loads(sf_p.read_text(encoding="utf-8"))
+                    sf = json.loads(sf_p.read_text("utf-8"))
                     mutator(root, rec, sf)
-                    sf_p.write_text(json.dumps(sf), encoding="utf-8")
+                    sf_p.write_text(json.dumps(sf), "utf-8")
                     rec["report_outputs"]["cht-fill-summary.json"] = modops.sha256(sf_p)
-                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), encoding="utf-8")
+                    (root / modops.CHT_FILL_RECEIPT).write_text(json.dumps(rec), "utf-8")
                 self.assert_poison_rebuilt(28, spy28, out28, park28, apply_mut, mutator.__name__)
             def mut_empty(root, rec, sf):
                 (root / tr.FILL_NAME).unlink()
@@ -1474,7 +1474,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             assert_cache_rejected(mut_empty)
             assert_cache_rejected(mut_cross_ext)
             assert_cache_rejected(mut_stale_sr)
-        (lnk_rec := self.base / "lnk.json").write_text('{"schema":"s","mod":"m"}', encoding="utf-8")
+        (lnk_rec := self.base / "lnk.json").write_text('{"schema":"s","mod":"m"}', "utf-8")
         with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p) == lnk_rec):
             self.assertEqual({}, modops._owned_receipt(self.base, "lnk.json", "s", "m", strict=False))
         self._drop_fill()
@@ -1482,7 +1482,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("Misty Vale")]))], masters=["BaseW28.esp"])})
         cp_fill = f"{Path(tr.FILL_NAME).stem} - {tr.CONFLICT_PATCH_MOD}{Path(tr.FILL_NAME).suffix}"
         self.mod(tr.FILL_MOD, {cp_fill: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("迷霧谷")]))], masters=["BaseW28.esp", f"{tr.CONFLICT_PATCH_MOD}.esp"])})
-        (self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps({"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {cp_fill: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / cp_fill), "entries": [["BaseW28.esp", "basew28.esp", 0x800, "FULL", 0, "Misty Vale", "迷霧谷"]]}}}), encoding="utf-8")
+        (self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps({"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {cp_fill: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / cp_fill), "entries": [["BaseW28.esp", "basew28.esp", 0x800, "FULL", 0, "Misty Vale", "迷霧谷"]]}}}), "utf-8")
         self.assert_refused(self.final([tr.FILL_MOD, "BaseW28", tr.CONFLICT_PATCH_MOD], ["BaseW28.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", cp_fill]), "UNVERIFIED_FILL_OVERRIDE")
         self.mod("KrMod28", {"KrMod28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("K0"), sub("FULL", "한글검".encode("utf-8") + b"\0")]))])})
         self.mod("OtherKr28", {"OtherKr28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("O1"), _fu("鐵盾")]))])})
@@ -1537,7 +1537,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         from test_finalscan_v140 import define_font, swf
         self._drop_fill()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', "utf-8")
         self.mod("ModA29", {"ModA29.esp": plugin_bytes([weaps((0x800, "A0", b"Dovahkiin\x92s Sword\0"), (0x801, "A1", "铁剑".encode("gbk") + b"\0"), (0x802, "A2", "Don抯 touch".encode("utf-8") + b"\0"), (0x803, "A3", "筑波劍".encode("gbk") + b"\0"))]),
             "LocA29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("L0"), _fu(1)]))], localized=True),
             "Strings/LocA29_english.strings": ts.strings_file([(1, "X" * 18)]).replace(b"X" * 18, b"Dovahkiin\x92s Shield")})
@@ -1569,7 +1569,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(({}, False), (sc_rt29.fill_source_positions, next(p["record"]["bad_groups"] for p in sc_rt29.parsed if tr._is_generated_fill(p))))
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json")["gate_problems"]))
         self._drop_fill()
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', "utf-8")
         self.mod("ResSrc29", {"MCM/Config/Demo29/config.json": '{"pages": [{"content": [{"text": "Untranslated MCM"}]}]}',
             "MCM/Config/Bad29/config.json": '{"pages": [{"content": [{"text": "Untranslated 2"}]}]}',
             "SKSE/Plugins/CommunityShaders/Themes/Dark29.json": '{"name": "Untranslated Theme", "description": "한글설명"}',
@@ -1623,7 +1623,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         (rc_d := self.base / "rc29").mkdir(exist_ok=True)
         fp29 = rc_d / tr.FILL_NAME
         fp29.write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W"), _fu("鐵劍")]))], masters=["A.esp"]))
-        (rc_d / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps({"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {tr.FILL_NAME.lower(): {"sha256": tr.hash_file(fp29), "entries": [["A.esp", "a.esp", 0x800, "FULL", 0, "Iron Sword", "鐵劍"]]}}}), encoding="utf-8")
+        (rc_d / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps({"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {tr.FILL_NAME.lower(): {"sha256": tr.hash_file(fp29), "entries": [["A.esp", "a.esp", 0x800, "FULL", 0, "Iron Sword", "鐵劍"]]}}}), "utf-8")
         sc_rc29 = SimpleNamespace(parsed=[{"name": "A.esp", "mod": "A", "path": rc_d / "A.esp", "record": {"masters": [], "records": {("a.esp", 0x800)}, "rtypes": {}, "parents": {}}},
                                           {"name": tr.FILL_NAME, "mod": tr.FILL_MOD, "path": fp29, "record": tr.read_plugin_text(fp29, all_groups=True)}])
         self.assertIn(("a.esp", "a.esp", 0x800, "FULL", 0), tr._read_source_receipts(sc_rc29)[0])
@@ -1704,7 +1704,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self._drop_fill()
         self.solo("Hint30", {"Hint30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("H0"), sub("FULL", "筑波劍".encode("gbk") + b"\0")]))]),
             "Interface/Translations/Hint30_chinese.txt": b"\xff\xfe" + "$K1\tあいう\r\n".encode("utf-16-le")}, ["Hint30.esp"])
-        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
+        (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', "utf-8")
         self.install(self.fill({}, "r30_h"), ["Hint30"], ["Hint30.esp"])
         fin_h30 = fs.verify_final_winners(self.ctx, scan=self._scan(), allowlist_path=self.base / "none.json", glyphs=None)
         self.assertTrue(fin_h30["ok"])
@@ -1875,7 +1875,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue((tr._CE_VALUE.fullmatch('</x>' * 10000 + '<') is None) and (time.process_time() - t1 < 0.2))
         self.reset(overwrite=False)
         self.solo("FillHdr31", {"FillHdr31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("FH0"), _fu("Iron Sword")]))])}, ["FillHdr31.esp"])
-        (self.ctx.profile_dir / "loadorder.txt").write_text("FillHdr31.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("FillHdr31.esp\n", "utf-8")
         self.learn({"Iron Sword": "鐵劍"})
         orig_hdr = tr.plugin_header
         def bad_loc_hdr(path):
@@ -1997,12 +1997,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("BsaBase32", {"BsaBase32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BB"), _fu("鐵劍")]))])})
         self.mod(tr.FILL_MOD, {"ModOps - CHT Fill.bsa": bsa_file({"scripts/evil.pex": mk_pex(["evil", "한글 해킹"]), "scripts/sub/evil.pex": mk_pex(["subevil", "한글"])})})
         self.profile([tr.FILL_MOD, "BsaBase32"], ["BsaBase32.esp"])
-        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=ModOps - CHT Fill.bsa\n", encoding="utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=ModOps - CHT Fill.bsa\n", "utf-8")
         self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE", korean_left=2)
         self.mod(tr.FILL_MOD, {"ModOps - CHT Fill.bsa": bsa_file({"meshes/dummy.nif": b"NIF"})})
         self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
         self.reset(overwrite=False)
-        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n", encoding="utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n", "utf-8")
         self.mod(tr.FILL_MOD, {"Scripts/evil.pex": mk_pex(["evil", "한글 해킹"])})
         self.profile([tr.FILL_MOD, "BsaBase32"], ["BsaBase32.esp"])
         self.assert_refused(run_fs(scan=self._scan()), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
@@ -2271,21 +2271,21 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self._drop_ow()
         self.mod("Cs34", {"SKSE/Plugins/CommunityShaders/translations/en.json": '{"common.a": "Active"}\n'})
         (ow_cs := self.mo2 / "overwrite/SKSE/Plugins/CommunityShaders/translations").mkdir(parents=True, exist_ok=True)
-        (ow_cs / "zh_TW.json").write_text('{"common.a": "Untranslated", "common.b": "한글", "common.c": "简体"}\n', encoding="utf-8")
+        (ow_cs / "zh_TW.json").write_text('{"common.a": "Untranslated", "common.b": "한글", "common.c": "简体"}\n', "utf-8")
         fin_ow = self.final(["Cs34"], [])
         self.assertEqual((False, 2, 1, 1), (fin_ow["ok"], fin_ow["counts"]["english_left"], fin_ow["counts"]["korean_left"], fin_ow["counts"]["simplified_left"]))
         (ow_cs / "zh_TW.json").unlink()
         self.profile([], [])
         (ce_p := self.mo2 / "overwrite" / tr.CE_TRANSLATION_INI).parent.mkdir(parents=True, exist_ok=True)
-        ce_p.write_text("HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n", encoding="utf-8")
+        ce_p.write_text("HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n", "utf-8")
         fin_ce = self.final()
         self.assertEqual((False, 2, 1, 1), (fin_ce["ok"], fin_ce["counts"]["english_left"], fin_ce["counts"]["korean_left"], fin_ce["counts"]["simplified_left"]))
         ce_p.unlink()
         (mu_p := self.mo2 / "overwrite" / tr.MCM_UNLOCKED_JSON).parent.mkdir(parents=True, exist_ok=True)
-        mu_p.write_text('{"Mod::Key": {"Name": "Item List"}}\n', encoding="utf-8")
+        mu_p.write_text('{"Mod::Key": {"Name": "Item List"}}\n', "utf-8")
         fin_mu = self.final()
         self.assertEqual((False, 1), (fin_mu["ok"], fin_mu["counts"]["english_left"]))
-        ce_p.write_text("HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n", encoding="utf-8")
+        ce_p.write_text("HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n", "utf-8")
         self.profile(["Space34"], [])
         res_ow = self.fill(d_sp, "r34_ow")
         self.assertEqual([], [r["relative"] for r in res_ow["resource_files"] if "compareequipment" in r["relative"].lower() or "mcm-unlocked" in r["relative"].lower()])
@@ -2428,7 +2428,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_refused(self.final([tr.FILL_MOD, "Cs35"], []), "UNVERIFIED_FILL_OVERRIDE")
         self.reset()
         (ow_cs2 := self.mo2 / "overwrite/SKSE/Plugins/CommunityShaders/translations").mkdir(parents=True, exist_ok=True)
-        (ow_cs2 / "en.json").write_text('{"language":"English","locale":"en_US","cs.k":"Active"}\n', encoding="utf-8")
+        (ow_cs2 / "en.json").write_text('{"language":"English","locale":"en_US","cs.k":"Active"}\n', "utf-8")
         self.learn({"Active": "啟用"})
         self.solo(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Translations/zh_TW.json": '{"language":"繁體中文","locale":"zh_TW","cs.k":"啟用"}\n'}, [])
         self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
@@ -2448,9 +2448,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         self.mod("OwBase36", {"OwBase36.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Iron Sword")]))])})
         (ow_ce := self.mo2 / "overwrite" / tr.CE_TRANSLATION_INI).parent.mkdir(parents=True, exist_ok=True)
-        ow_ce.write_text("HeavyArmor = 重甲\n", encoding="utf-8")
+        ow_ce.write_text("HeavyArmor = 重甲\n", "utf-8")
         self.profile(["OwBase36"], ["OwBase36.esp"])
-        (self.ctx.profile_dir / "loadorder.txt").write_text("OwBase36.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("OwBase36.esp\n", "utf-8")
         self.learn({"Iron Sword": "鐵劍"})
         gen36 = self._gen()
         self.assertTrue(not gen36["cached"] and len(gen36["plugins"]) == 1)
@@ -2522,7 +2522,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual((bad_dial, None), tr._translate_parent_full(bad_dial, {}))
         self.solo("Ce36", {"SKSE/Plugins/CompareEquipmentNG_translation.ini": b"HeavyArmor = <font color='#fff'>Heavy</font>\r\nnotApplicable = N/A\r\n"}, [])
         self.install(res_ce := self.fill({}, "r36_ce"), ["Ce36"], [])
-        ce_txt = Path(res_ce["resource_files"][0]["path"]).read_text(encoding="utf-8")
+        ce_txt = Path(res_ce["resource_files"][0]["path"]).read_text("utf-8")
         fin_ce36 = self.final()
         self.assertTrue("<font color='#fff'>重甲</font>" in ce_txt and fin_ce36["ok"] and fin_ce36["gate_problems"] == [])
         self.reset()

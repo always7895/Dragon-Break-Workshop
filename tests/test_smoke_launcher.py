@@ -1,4 +1,3 @@
-"""Offline launcher contract: one window, real pictures of every page; no MO2, game or go is started."""
 import os, pathlib, re, struct, subprocess, tempfile, unittest
 from fixture import CHILD_LIMIT, ROOT as REPO
 
@@ -67,7 +66,7 @@ class LauncherSmoke(unittest.TestCase):
         self.assertEqual([16, 20, 24, 32, 40, 48, 64, 128, 256], [raw[6 + 16 * i] or 256 for i in range(struct.unpack("<HHH", raw[:6])[2])])
 
     def test_manifest_and_build_script(self):
-        manifest = (LAUNCHER / "app.manifest").read_text(encoding="utf-8")
+        manifest = (LAUNCHER / "app.manifest").read_text("utf-8")
         raw = BUILD.read_bytes()
         build = raw.decode("utf-8-sig")
         for s in ('level="asInvoker"', "PerMonitorV2"): self.assertIn(s, manifest)
@@ -79,7 +78,7 @@ class LauncherSmoke(unittest.TestCase):
         )
 
     def test_one_window_that_never_blocks(self):
-        code = {p.name: p.read_text(encoding="utf-8") for p in LAUNCHER.glob("*.cs")}
+        code = {p.name: p.read_text("utf-8") for p in LAUNCHER.glob("*.cs")}
         self.assertLessEqual(sum(len(t.splitlines()) for t in code.values()), 2400)
         for name, text in code.items():
             self.assertNotIn("\r", text, name)

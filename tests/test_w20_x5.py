@@ -1,4 +1,3 @@
-"""W20 X5: what the owner is asked to download, which file a page gives this PC, and mods that do nothing."""
 import html, itertools, json, random, re, time, unittest
 from unittest import mock
 from fixture import FakeCuration, FakeMO2, modops, put, searches, zip_file
@@ -90,7 +89,7 @@ class Page(FakeMO2, unittest.TestCase):
         for old in ("downloads/modops-nexus-click-4k.html", "downloads/modops-nexus-click-4000.json", "modops/modops-nexus-click-tier2000.html"): put(self.mo2 / old, "old")
         oc.save_optional(self.ctx.downloads, "repicks", [{"name": f"T{m}", "modid": m, "fileid": m * 10, "file_name": "T 4K", "kind": k, "gain": g, "purpose": "提高材質解析度：2K → 4K"} for m, g, k in ((60, 9, "fix"), (61, 9, "fix"), (62, 2, "repick"), (63, 4, "fix"))])
         page = oc.write_page_with_state(self.ctx, rows, compat=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 30885, "trigger_plugin": "C.esp", "patch_for": []}], pins=[{"modid": 30885, "fileid": 1, "name": "Collection"}])
-        text = page.read_text(encoding="utf-8")
+        text = page.read_text("utf-8")
         cards = re.findall(r"<li data-group.*?</li>", text)
         self.assertEqual([1, 2, 4, 5, 63, 62], [int(re.search(r"mods/(\d+)", c)[1]) for c in cards])  # disabled, installed and downloaded files are gone; the biggest gain is first
         self.assertTrue(all("用途：" in c and "不下載：" in c and "版本：" in c and ("大小：" in c or "大小未知" in c) for c in cards))
@@ -101,7 +100,7 @@ class Page(FakeMO2, unittest.TestCase):
         self.assertIn('h&&on&&li.getAttribute("data-group")==="4k"', text)  # a clicked file that is still missing never hides
         self.assertEqual([page.name], sorted(p.name for d in (self.ctx.downloads, self.mo2 / "modops") for p in d.glob("modops-nexus*")))
         self.assertTrue(cache.is_file())
-        page.write_text("<html></html>", encoding="utf-8")  # the page is only a view
+        page.write_text("<html></html>", "utf-8")  # the page is only a view
         self.assertEqual([1, 2, 4, 5], [e["modid"] for e in add.pending_nexus_click_entries(page)])
         rows[3]["fileid"], rows[4]["variants"] = 41, {"4K": 50}
         rows[4]["fileid"] = 49
@@ -179,7 +178,7 @@ class Plan(FakeMO2, unittest.TestCase):
         with mock.patch.multiple(src, _batch_mod_files=lambda mids, **kw: files(mids, **kw) if 1 in mids else asked.append(list(mids)), _resolve_texture_tier=lambda _c: "1K"), mock.patch.object(src, "discover_renewal_spec", side_effect=modops.ModopsError("offline")):
             cpp.plan_review(self.ctx, self.rows), cpp.plan_review(self.ctx, self.rows)
         self.assertEqual([[1, 2, 3, 4], [3, 4]], asked[2:])
-        self.assertIn("大小：1.0 MB", oc.write_page_with_state(self.ctx, self.rows[:1]).read_text(encoding="utf-8"))
+        self.assertIn("大小：1.0 MB", oc.write_page_with_state(self.ctx, self.rows[:1]).read_text("utf-8"))
     def test_a_cut_off_renewal_asks_the_unfinished_again_and_keeps_the_page(self):
         self.catalog([{**r, "file_date_epoch": 1} for r in self.rows]), oc.save_optional(self.ctx.downloads, "renewals", [{"modid": 9, "fileid": 9, "name": "Kept"}])
         hit = searches(lambda text, _v: {"mods": {"nodes": [{"modId": 90, "name": "Better Rug", "endorsements": 9 * 10**5}] if '"rug"' in text else []}})

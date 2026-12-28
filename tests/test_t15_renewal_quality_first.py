@@ -1,4 +1,3 @@
-"""T15: quality-first renewal policy, upgrade_chains supersession and hardened ReDoS-safe exclude patterns."""
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -101,10 +100,10 @@ class QualityFirst(FakeMO2, unittest.TestCase):
             {"name": "ultra", "status": "FAIL", "vistas": vis(29.3, 60.8)}, {"name": "high", "status": "PASS", "vistas": vis(83.5, 86.7)},
             {"name": "high", "status": "PASS", "vistas": vis(95.5)}]}), encoding="utf-8")
         self.assertEqual(83.5, src._c1_fps(self.ctx))
-        (self.ctx.profile_dir / "modops-c1.json").write_text("[1]", encoding="utf-8")
+        (self.ctx.profile_dir / "modops-c1.json").write_text("[1]", "utf-8")
         self.assertIsNone(src._c1_fps(self.ctx))
         for body in ({"winner": {}, "presets": [{"status": "PASS", "vistas": vis(70.0)}]}, {"winner": {"name": "high"}, "presets": [{"name": "high", "status": "PASS", "vistas": vis(True)}]}):
-            (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps(body), encoding="utf-8")
+            (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps(body), "utf-8")
             self.assertIsNone(src._c1_fps(self.ctx))  # an unnamed winner matches nothing; a bool is not an fps
 
 class AllCategoryRenewal(FakeMO2, unittest.TestCase):
@@ -254,10 +253,10 @@ class LuxHdrGate(FakeMO2, unittest.TestCase):
         ents = [self.entry("Lux", plugins=["Lux.esp", "Lux - HDR.esp"])]
         self.catalog(ents)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        rows = lambda: (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
+        rows = lambda: (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines()
         for hdr, want in ((False, "Lux - HDR.esp"), (True, "*Lux - HDR.esp"), (None, "*Lux - HDR.esp")):
             rep = self.ctx.profile_dir / "modops-hardware-report.json"
-            rep.write_text(json.dumps({"display": {"hdr_active": hdr}} if hdr is not None else {}), encoding="utf-8")
+            rep.write_text(json.dumps({"display": {"hdr_active": hdr}} if hdr is not None else {}), "utf-8")
             modops.write_profile(self.ctx, ents)
             self.assertIn(want, rows(), hdr)
             self.assertIn("*Lux.esp", rows())
@@ -343,7 +342,7 @@ class KnownCtdDll(unittest.TestCase):
                 (p := Path(d) / "mods" / mod / "SKSE" / "Plugins" / dll).parent.mkdir(parents=True)
                 p.write_bytes(b"MZ")
                 (prof := Path(d) / "p").mkdir()
-                (prof / "modlist.txt").write_text(row + "\n", encoding="utf-8")
+                (prof / "modlist.txt").write_text(row + "\n", "utf-8")
                 patches = audit.holistic_qa(SimpleNamespace(profile_dir=prof, mo2=Path(d), game=None))["dimensions"]["patches"]
                 self.assertEqual((['KNOWN_CTD_DLL_WHEREABOUTS'] if bad else [], 'WARN' if bad else 'UNKNOWN'),
                     (patches.get('warnings', []), patches['status']))

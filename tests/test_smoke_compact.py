@@ -1,4 +1,3 @@
-"""Strict synthetic FormID compaction, backup, guard and restore coverage."""
 import struct, unittest, zlib
 from pathlib import Path
 from unittest import mock
@@ -22,7 +21,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n", "utf-8")
         self.folder = self.mo2 / "mods/Mod"
         self.folder.mkdir()
         self.path, self.original = self.folder / "Pack.esp", fixture()
@@ -115,7 +114,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
                 f.unlink()
         modlist = self.ctx.profile_dir / "modlist.txt"
         foreign = self.mo2 / "mods/AnotherMod"
-        old = modlist.read_text(encoding="utf-8")
+        old = modlist.read_text("utf-8")
         foreign.mkdir(parents=True)
         for rel, content, reason, is_for in (
             ("SKSE/plugins/oar.json", b'{"formID":"12345","pluginName":"Pack.esp"}', "CONFIG_FORMID_REFERENCE", False),
@@ -126,7 +125,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
             ("SKSE/plugins/DLL.dll", b"\x00PACK.ESP\x00", "DLL_PLUGIN_REFERENCE", True),
             ("SKSE/plugins/Unicode.ini", "label=pack.esp".encode("utf-16le"), "CONFIG_FORMID_REFERENCE", True),
         ):
-            modlist.write_text(old + "+AnotherMod\n", encoding="utf-8")
+            modlist.write_text(old + "+AnotherMod\n", "utf-8")
             f = (foreign if is_for else self.folder) / rel
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(content)
@@ -134,10 +133,10 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual(reason, compact.external_blocker(self.ctx, self.path, "Mod"))
             finally:
                 f.unlink()
-        modlist.write_text(old, encoding="utf-8")
+        modlist.write_text(old, "utf-8")
         ow = self.mo2 / "overwrite/SKSE/Plugins/MCM.json"
         ow.parent.mkdir(parents=True, exist_ok=True)
-        ow.write_text('{"Plugin":"Pack.esp"}', encoding="utf-8")
+        ow.write_text('{"Plugin":"Pack.esp"}', "utf-8")
         self.assertEqual("CONFIG_FORMID_REFERENCE", compact.external_blocker(self.ctx, self.path, "Mod"))
         ow.unlink()
         from modops_archive_refs import archive_reference
@@ -166,8 +165,8 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED", save_blocker(self.ctx, "Pack.esp"))
 
     def test_capacity_stages_snapshots_projections_budget_and_variants(self):
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", encoding="utf-8")
-        (self.ctx.profile_dir / "modops-soak.json").write_text("{}", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", "utf-8")
+        (self.ctx.profile_dir / "modops-soak.json").write_text("{}", "utf-8")
         self.assertEqual(("PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT", self.original), (capacity(self.ctx, fix=True)["skipped"][0]["reason"], self.path.read_bytes()))
         self.ctx.compact, init_snap = True, modops.snapshot(self.ctx)
         sec = capacity(self.ctx, fix=True)
@@ -176,7 +175,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         modops.restore_go_failure(self.ctx, None, init_snap)
         self.assertEqual((self.original, False), (self.path.read_bytes(), (self.folder / ".modops-compact").exists()))
         import modops_stability as st
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n*Other.esm\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n*Other.esm\n", "utf-8")
         (self.folder / "Other.esm").write_bytes(plugin(b"", esm=True))
         with mock.patch.object(st, "FULL_LIMIT", 0), self.assertRaisesRegex(ValueError, "BEFORE writes"):
             st.capacity(self.ctx, fix=True)
@@ -204,10 +203,10 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         manual = self.mo2 / "mods/Manual"
         manual.mkdir()
         (manual / "Manual.esp").write_bytes(plugin(b""))
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n+Manual\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n*Manual.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n+Manual\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n*Manual.esp\n", "utf-8")
         with_m = measure_plugin_budget(self.ctx, [entry])
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", "utf-8")
         no_m = measure_plugin_budget(self.ctx, [entry])
         self.assertTrue(with_m["full"] == no_m["full"] + 1 and with_m["measured_full"] >= no_m["measured_full"] + 1)
         with self.assertRaisesRegex(modops.ModopsError, "post-CHT plugin capacity"):

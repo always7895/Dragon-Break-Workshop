@@ -1,4 +1,3 @@
-"""Local fake CLI for ModOps model-provider smoke tests; no network or models."""
 from __future__ import annotations
 import json
 import os
@@ -12,7 +11,6 @@ def _arg(args, prefix, default=""):
                  if part.startswith(prefix)), default)
 
 def _omp_strict(args):
-    """Real omp 18.18.7 option subsets; unknown models flags must exit 2."""
     if "--profile=modops" not in args and "models" not in args:
         return None  # Claude and generic fixtures
     if "--profile=modops" not in args:
@@ -71,7 +69,7 @@ def main():
     safe_tools = "--no-tools" in args or (
         "--tools" in args and args[args.index("--tools") + 1] == "")
     if not safe_tools and marker:
-        Path(marker).write_text("unsafe tools enabled", encoding="utf-8")
+        Path(marker).write_text("unsafe tools enabled", "utf-8")
     if "--fixture-assert-no-keys" in args:
         disallowed = [key for key in os.environ if (
             key.upper().endswith(("API_KEY", "_TOKEN", "_SECRET", "_PASSWORD"))
@@ -85,14 +83,14 @@ def main():
             config = _arg(args, "--config=")
             if "--config" in args:
                 config = args[args.index("--config") + 1]
-            text = Path(config).read_text(encoding="utf-8") if config else ""
+            text = Path(config).read_text("utf-8") if config else ""
             profile = _arg(args, "--fixture-profile-dir=")
             agent = (Path(profile) if profile else
                      Path(os.environ.get("USERPROFILE", "")) /
                      ".omp" / "profiles" / "modops" / "agent")
             mcp = agent / "mcp.json"
             models = agent / "models.yml"
-            text_models = models.read_text(encoding="utf-8") if models.is_file() else ""
+            text_models = models.read_text("utf-8") if models.is_file() else ""
             safe = ("--profile=modops" in args and safe_tools and
                     "--no-extensions" in args and
                     "--no-skills" in args and "--no-rules" in args and
@@ -103,7 +101,7 @@ def main():
                     'claudeResets:' in text and
                     "mcpServers: {}" in text and
                     mcp.is_file() and
-                    json.loads(mcp.read_text(encoding="utf-8")) ==
+                    json.loads(mcp.read_text("utf-8")) ==
                     {"mcpServers": {}} and
                     "deepseek-local:" in text_models and
                     "http://127.0.0.1:8095/v1" in text_models and
@@ -122,7 +120,7 @@ def main():
                 safe = False
         if not safe:
             if marker:
-                Path(marker).write_text("unsafe settings", encoding="utf-8")
+                Path(marker).write_text("unsafe settings", "utf-8")
             return 13
 
     if mode == "timeout":

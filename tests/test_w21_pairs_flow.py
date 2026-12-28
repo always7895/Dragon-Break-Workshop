@@ -79,7 +79,7 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
             self.assertEqual(proof, seen())
     def test_a_freeze_switches_off_the_mod_it_names_for_good_and_without_a_name_nobody(self):
         self.go()
-        enabled = lambda: {l[1:] for l in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines() if l[:1] == "+"}
+        enabled = lambda: {l[1:] for l in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines() if l[:1] == "+"}
         for world, off in (({"status": "UNVERIFIED", "reason": "GAME_FROZEN"}, None), ({"status": "CRASH", "reason": "GAME_FROZEN", "probable_mod": "Armour"}, ["Armour"])):
             self.assertIn("Armour", enabled())
             with mock.patch.multiple(modops, verify_crash_diagnosis=mock.DEFAULT, first_unnamed_crash=lambda *a: False, rollback_fresh_autogen=lambda *a: []), contextlib.redirect_stdout(io.StringIO()): modops.name_crash(self.ctx, report := {}, world, 0)
@@ -140,7 +140,7 @@ class Inputs(FakeMO2, unittest.TestCase):
         self.assertTrue(seen[0] == seen[2] != seen[1])
     def test_the_error_rule_of_each_tool_knows_a_note_from_a_failure(self):
         def rule(tool, node=None):
-            node = json.loads((modops.ROOT / "config/tools" / f"{tool}.json").read_text(encoding="utf-8")) if node is None else node
+            node = json.loads((modops.ROOT / "config/tools" / f"{tool}.json").read_text("utf-8")) if node is None else node
             return next(filter(None, [node.get("failure_regex"), *(rule(tool, v) for v in node.values() if isinstance(v, dict))]), None)
         pairs = {"xlodgen": ("[00:10] Background Loader: [REFR:1] \\ NAME - Name -> [1] <Error: Could not be resolved>", ("[00:10] <Error: Could not be resolved>", "LODGen process error, exit code 2", "Error creating textures for Tamriel")),
                  "texgen": ("[00:01] Error: File not found textures\\x.dds", ("[00:01] Error: Access violation", "Fatal: x")), "dyndolod": ("Error: File not found meshes\\x.nif", ("Error: Unresolved Form ID", "A fatal error")),

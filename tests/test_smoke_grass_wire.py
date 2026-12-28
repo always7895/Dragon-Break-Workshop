@@ -1,4 +1,3 @@
-"""Grass controller integration tests using only synthetic TEMP installations."""
 import contextlib, io, subprocess, unittest
 from unittest import mock
 from fixture import FakeClock, FakeMO2, go_stubs, make_hooks, modops, put
@@ -36,18 +35,18 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
         put(unrel / ".modops-install.json", "{}")
         modops.write_text(self.profile / "modlist.txt", "-Grass Cache\n+Other Cache\n")
         modops.write_profile(self.ctx, [])
-        rows = (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        rows = (self.profile / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue("-Grass Cache" in rows and "+Grass Cache" not in rows and "+Other Cache" not in rows and "-自動產生（請勿刪除）_separator" in rows)
         modops.prune(self.ctx, [], archives=False)
         self.assertEqual((b"keep", False, "NEEDS_PRECACHE"), ((self.output / "owner.dat").read_bytes(), unrel.exists(), stability.grass_precache(self.ctx)["status"]))
         modops.write_text(self.profile / "modlist.txt", "+Grass Cache\n")
         modops.write_profile(self.ctx, [])
-        self.assertIn("+Grass Cache", (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertIn("+Grass Cache", (self.profile / "modlist.txt").read_text("utf-8").splitlines())
         modops.prune(self.ctx, [], archives=False)
         self.assertTrue(self.output.is_dir())
         self.catalog([])
         modops.write_profile(self.ctx, [])
-        self.assertNotIn("+Grass Cache", (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertNotIn("+Grass Cache", (self.profile / "modlist.txt").read_text("utf-8").splitlines())
         modops.prune(self.ctx, [], archives=False)
         self.assertFalse(self.output.exists())
         self.configure()
@@ -56,7 +55,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
             (folder / "Grass/tamrielx0y0.cgid").write_bytes(raw)
         modops.write_text(self.profile / "modlist.txt", "+Grass Cache\n+Other\n")
         modops.write_profile(self.ctx, [self.entry("Other")])
-        en = [l[1:] for l in (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines() if l.startswith("+")]
+        en = [l[1:] for l in (self.profile / "modlist.txt").read_text("utf-8").splitlines() if l.startswith("+")]
         self.assertEqual("Grass Cache", next(r for r in scan_files(self.mo2 / "mods", list(reversed(en))) if r["file"].casefold() == "grass/tamrielx0y0.cgid")["winner"])
         argv = ["grass", *self.cli_args(), "--execute"]
         for cfg_t, exp_t in ((None, 10800), (237, 237)):
@@ -73,9 +72,9 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
         calls = []
         built = lambda: any(ex for _, ex, _ in calls)
         def grass(ctx, *, execute=False, timeout_seconds=None):
-            calls.append((plugins.read_text(encoding="utf-8"), execute, timeout_seconds))
+            calls.append((plugins.read_text("utf-8"), execute, timeout_seconds))
             return {"status": "PASS" if execute else "ALREADY_DONE" if built() else "NEEDS_PRECACHE"}
-        self.assertEqual(0, self.run_go_mocked(grass, generate=lambda *_: plugins.write_text(plugins.read_text(encoding="utf-8") + "*PG_1.esp\n", encoding="utf-8")))
+        self.assertEqual(0, self.run_go_mocked(grass, generate=lambda *_: plugins.write_text(plugins.read_text("utf-8") + "*PG_1.esp\n", "utf-8")))
         self.assertEqual([(True, 251)], [("PG_1.esp" in text, t) for text, ex, t in calls if ex])
         self.assertEqual(("ALREADY_DONE", "UNVERIFIED", "DONE"), (self.status()["status"], self.status()["runtime_evidence"], self.status()["build"]["status"]))
         enabled = []

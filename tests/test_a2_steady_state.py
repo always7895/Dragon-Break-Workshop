@@ -1,4 +1,3 @@
-"""A2: an unchanged go must not install, retire or prune the same mods every run."""
 import json
 import tempfile
 import unittest
@@ -38,8 +37,8 @@ class FirstRunSteadyState(FakeMO2, unittest.TestCase):
 class EnvironsPatchSteadyState(FakeMO2, unittest.TestCase):
     def test_patch_rules_selection_masters_and_prune(self):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        self.ctx.catalogue, self.ctx.rules = CATALOGUE, json.loads(RULES.read_text(encoding="utf-8"))
-        cat = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+        self.ctx.catalogue, self.ctx.rules = CATALOGUE, json.loads(RULES.read_text("utf-8"))
+        cat = json.loads(CATALOGUE.read_text("utf-8"))
         self.assertNotIn("Patch Collection", json.dumps(self.ctx.rules.get("keep_disabled", [])))
         row = next(e for e in cat["entries"] if e["name"] == PATCH)
         self.assertEqual(([LUX_ORBIS, LUX], [LUX_ORBIS, LUX]), (self.ctx.rules["fomod_plugins"][PATCH], row["plugins"]))
@@ -57,9 +56,9 @@ class EnvironsStrayRootPlugin(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        self.ctx.catalogue, self.rules = CATALOGUE, json.loads(RULES.read_text(encoding="utf-8"))
+        self.ctx.catalogue, self.rules = CATALOGUE, json.loads(RULES.read_text("utf-8"))
         self.ctx.rules = self.rules
-        self.row = next(e for e in json.loads(CATALOGUE.read_text(encoding="utf-8"))["entries"] if e["name"] == PATCH)
+        self.row = next(e for e in json.loads(CATALOGUE.read_text("utf-8"))["entries"] if e["name"] == PATCH)
         self.src = Path(tempfile.mkdtemp(prefix="a4-archive-", dir=self.base))
         put(self.src / "fomod" / "ModuleConfig.xml", ARCHIVE_CONFIG.replace("DENIZENS_FOLDER", DENIZENS_FOLDER).replace("DENIZENS", DENIZENS).replace("LUX_ORBIS", LUX_ORBIS).replace("LUX", LUX).encode("utf-8"))
         for name in (LUX, LUX_ORBIS, DENIZENS):

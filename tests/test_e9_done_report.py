@@ -1,4 +1,3 @@
-"""E9: the done report, with fake report files only (no game, no live profile writes)."""
 import json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,21 +51,21 @@ class DoneReportTests(unittest.TestCase):
   self.profile, self.mo2, self.catalogue, self.allow_root = self.root / "profile", self.root / "mo2", self.root / "catalogue.json", self.root / "repo"
   self.profile.mkdir()
   for d in ("PGPatcher Output", "ModOps - Conflict Patch"): (self.mo2 / "mods" / d).mkdir(parents=True)
-  self.catalogue.write_text("{}", encoding="utf-8")
+  self.catalogue.write_text("{}", "utf-8")
   self.ctx = SimpleNamespace(profile_dir=self.profile, mo2=self.mo2, catalogue=self.catalogue, ini=self.root / "ini", game=self.root / "game")
   self.reports = good_reports()
   for rel, data in ALLOWLISTS.items():
    p = self.allow_root / rel
    p.parent.mkdir(parents=True, exist_ok=True)
-   p.write_text(json.dumps(data), encoding="utf-8")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), encoding="utf-8")
+   p.write_text(json.dumps(data), "utf-8")
+  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), "utf-8")
   self.write_conflict_receipt(conflict_summary())
  def tearDown(self): self._tmp.cleanup()
- def write_conflict_receipt(self, summary): (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":summary}), encoding="utf-8")
+ def write_conflict_receipt(self, summary): (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":summary}), "utf-8")
  def write_profile(self, overrides=None):
   for name, data in {**self.reports,**(overrides or {})}.items():
    p = self.profile / name
-   p.unlink(missing_ok=True) if data is None else p.write_text(json.dumps(data), encoding="utf-8")
+   p.unlink(missing_ok=True) if data is None else p.write_text(json.dumps(data), "utf-8")
  def run_report(self, overrides=None, *, lod_fp="lodfp", body=PG_BODY, write_reports=True, go_report="good",
   go_started=None, pipeline_started=None, from_go=False, cs=CS_OK, grass_fp="grassfp", grass_cache="ALREADY_DONE", write=False, pending=(), grass_off=False, gate=lambda ctx, **kw: {"ready":True,"blockers":[],"checks":[]}):
   if write_reports: self.write_profile(overrides)
@@ -93,7 +92,7 @@ class DoneReportTests(unittest.TestCase):
   rep = self.run_report(write=True)
   self.assertEqual(rep["status"], "DONE", [r for r in rep["rows"] if r["status"] != "DONE"])
   self.assertTrue(all(s in rep["summary_zh"] for s in ("全部完成", "關鍵項目", "GB", "可以從 MO2 直接玩")) and all(r["criterion"] not in rep["summary_zh"] for r in rep["rows"]))
-  written = json.loads((self.profile / "modops-done.json").read_text(encoding="utf-8"))
+  written = json.loads((self.profile / "modops-done.json").read_text("utf-8"))
   self.assertEqual((rep["status"], "modops.done.v1", 96.0), (written["status"], written["schema"], rep["shown"]["pagefile"]["commit_limit_gb"]))
   with mock.patch.object(modops_done, "_catalogue", return_value={"scale":{"tier_status":{"1500":"VERIFIED"}}}):
    self.assertEqual("VERIFIED", self.run_report()["shown"]["tier_status"]["1500"])
@@ -133,7 +132,7 @@ class DoneReportTests(unittest.TestCase):
   for state in ({"status":"ROLLED_BACK","input_fingerprint":"lodfp"}, {"status":"CURRENT","input_fingerprint":"older"}):
    self.assertIn("LOD 產生流程", self.assert_row(self.run_report({"modops-lod-auto.json":state}), "lod", "NOT_DONE")["reason"])
   self.write_profile()
-  (self.profile / "modops-autogen-fresh.json").write_text("{}", encoding="utf-8")
+  (self.profile / "modops-autogen-fresh.json").write_text("{}", "utf-8")
   self.assertIn("pending", self.assert_row(self.run_report(write_reports=False), "lod", "NOT_DONE")["reason"])
   (self.profile / "modops-autogen-fresh.json").unlink()
   for off, want in ((False, "NOT_DONE"), (True, "DONE")): self.assert_row(self.run_report(grass_fp="newer", grass_cache="NEEDS_PRECACHE", grass_off=off), "grass", want)  # off: a list without a grass cache
@@ -181,9 +180,9 @@ class DoneReportTests(unittest.TestCase):
   self.assert_row(self.run_report(write_reports=False), "conflict_patch", "DONE")
   (self.profile / "modops-conflict-report.json").unlink()
   self.assert_row(self.run_report(body={"BodySlide.receipt":"fp2"}), "bodyslide", "NOT_DONE")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":{}}), encoding="utf-8")
+  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":{}}), "utf-8")
   self.assert_row(self.run_report(body={}), "bodyslide", "NOT_DONE")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), encoding="utf-8")
+  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), "utf-8")
   self.assert_row(self.run_report({"modops-e5.json":{"merge_status":"UNVERIFIED","winners":{"status":"PASS","skeleton":[{"winner":"XPMSSE"}]}}}), "bodyslide", "NOT_DONE")
   self.assert_row(self.run_report({"modops-e5.json":{"merge_status":"CURRENT","winners":{"status":"FAIL","skeleton":[{"winner":"Other"}]}}}), "xpmsse", "NOT_DONE")
   self.assert_row(self.run_report({"modops-mcm-verify.json":{"status":"FAIL"}}), "mcm", "NOT_DONE")
@@ -194,11 +193,11 @@ class DoneReportTests(unittest.TestCase):
   self.assertIn("LOD", self.assert_row(self.run_report(pending={"LOD":"1 input(s) changed"}), "second_go", "NOT_DONE")["reason"])
   self.assert_row(self.run_report(pending=None), "second_go", "MISSING")
   al_path = self.allow_root / "config/texture-qa-allowlist.json"
-  orig_al = al_path.read_text(encoding="utf-8")
+  orig_al = al_path.read_text("utf-8")
   for bad_al in ([{"mod":"m","reason":""}], ["just a string"]):
-   al_path.write_text(json.dumps({"schema":"s","entries":bad_al}), encoding="utf-8")
+   al_path.write_text(json.dumps({"schema":"s","entries":bad_al}), "utf-8")
    self.assert_row(self.run_report(), "allowlists", "NOT_DONE")
-  al_path.write_text(orig_al, encoding="utf-8")
+  al_path.write_text(orig_al, "utf-8")
   tot_only = self.run_report({"modops-refcount.json":{"status":"REPORT","total":900000,"spec_count":99,"missing":[],"unreadable":[]}})
   self.assertTrue((tot_only["status"], tot_only["shown"]["tier_status"]["1500"]) == ("DONE", "UNVERIFIED") and "reference_count" not in tot_only["shown"] and not any(r["id"] == "tier_status" for r in tot_only["rows"]))
   for spec, st in ((799_999, "DONE"), (800_000, "NOT_DONE")):
@@ -227,8 +226,8 @@ class DoneReportTests(unittest.TestCase):
   self.assertTrue(all(modops_done.critical_open(self.run_report({fn:None})) for fn in ("modops-generator-ownership.json", "modops-autogen.json", "modops-skse-scan.json", "modops-refcount.json", "modops-masters.json")))
 class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
  def write_receipt(self, **extra):
-  (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":conflict_summary(),"plugins":["Patch1.esp"],"fingerprint":"fp1",**extra}), encoding="utf-8")
- def write_plugins(self, lines): (self.profile / "plugins.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+  (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":conflict_summary(),"plugins":["Patch1.esp"],"fingerprint":"fp1",**extra}), "utf-8")
+ def write_plugins(self, lines): (self.profile / "plugins.txt").write_text("\n".join(lines) + "\n", "utf-8")
  def test_two_time_base_fastpath_and_stale_rules(self):
   self.assert_row(self.run_report(from_go=True), "freshness", "NOT_DONE")
   self.assertTrue(self.run_report(from_go=True, go_started=time.time() - 60)["status"] == "DONE" and not [r for r in self.run_report()["rows"] if r["id"] == "freshness"])
@@ -264,7 +263,7 @@ class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
   mo2 = self.root / "mo2b"
   out = mo2 / "mods" / cp.MOD_NAME
   out.mkdir(parents=True)
-  (out / cp.RECEIPT_NAME).write_text(json.dumps({"fingerprint":"fpX"}), encoding="utf-8")
+  (out / cp.RECEIPT_NAME).write_text(json.dumps({"fingerprint":"fpX"}), "utf-8")
   ctx = SimpleNamespace(mo2=mo2, _go_report={"mode":"VERIFY"})
   with mock.patch.object(modops, "generate_conflict_patch", return_value={"status":"GENERATED"}): modops.go_conflict_patch(ctx)
   self.assertEqual({"status":"GENERATED","fingerprint":"fpX"}, ctx._go_report["conflict_patch"])
@@ -326,22 +325,22 @@ class GoHookAndContractTests(unittest.TestCase):
   with mock.patch.object(modops_done, "done_report") as c_dry: self.assertIsNone(self.modops.go_done_report(self.ctx))
   c_dry.assert_not_called()
  def test_writer_source_contracts(self):
-  src = (TOOLS / "modops.py").read_text(encoding="utf-8")
+  src = (TOOLS / "modops.py").read_text("utf-8")
   s = conflict_summary()
   world = e4_wrap()
-  lg = (TOOLS / "modops_loggates.py").read_text(encoding="utf-8")
+  lg = (TOOLS / "modops_loggates.py").read_text("utf-8")
   self.assertTrue(all(k in s for k in ("invariant_ok", "errors", "classes_sum", "conflict_records"))
    and set(world["e4"]) == {"skse_inactive","papyrus","engine_fixes_preload","community_shaders","skse_cosave"}
    and all(n in lg for n in (*world["e4"], "signatures"))
    and all(n in src for n in ('report["new_game_e3"]', '"game_pids": []',
    '"modops.verify.v1"', "post_verify_failure", "modops-lod-run.json", "modops-e5.json", "modops-mcm-verify.json",
    "modops-newgame-e3.json", "modops-textures.json", "modops-loot.json", "purple_gate")))
-  cp_txt = (TOOLS / "modops_conflict_patch.py").read_text(encoding="utf-8")
-  self.assertTrue('"merge_status"' in (TOOLS / "modops_build_pipeline.py").read_text(encoding="utf-8")
-   and '"cosave_log"' in (TOOLS / "modops_newgame.py").read_text(encoding="utf-8")
-   and "GRASS_READY" in (TOOLS / "modops_autogen.py").read_text(encoding="utf-8")
+  cp_txt = (TOOLS / "modops_conflict_patch.py").read_text("utf-8")
+  self.assertTrue('"merge_status"' in (TOOLS / "modops_build_pipeline.py").read_text("utf-8")
+   and '"cosave_log"' in (TOOLS / "modops_newgame.py").read_text("utf-8")
+   and "GRASS_READY" in (TOOLS / "modops_autogen.py").read_text("utf-8")
    and 'RECEIPT_NAME = ".modops-generate.json"' in cp_txt and 'MOD_NAME = "ModOps - Conflict Patch"' in cp_txt)
   fs_path = TOOLS / "modops_finalscan.py"
   if fs_path.is_file():
-   fs_txt = fs_path.read_text(encoding="utf-8")
+   fs_txt = fs_path.read_text("utf-8")
    self.assertTrue(all(n in fs_txt for n in ("modops.finalscan.v1", "english_left", "raw_keys", "translation_file_problems", "allowlist_problems", '"ok"')))

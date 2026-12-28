@@ -1,4 +1,3 @@
-"""v1103 Positive & Negative Regression Matrix (PN-1A..PN-3F + P0/P1/P2 speedup invariants)."""
 from __future__ import annotations
 
 import json, marshal, os, struct, sys, tempfile, time, unittest, zipfile, zlib
@@ -347,8 +346,8 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
             read = modops.read_catalogue(self.ctx)
             self.assertEqual({"DAc0da", "DAC0DA - English Translation"}, {e["name"] for e in read})
             modops.write_profile(self.ctx, read)
-            ptxt = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
-            self.assertEqual((1, 1), (ptxt.count("*DAc0da.esm"), (self.ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").count("DAc0da.esm")))
+            ptxt = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")
+            self.assertEqual((1, 1), (ptxt.count("*DAc0da.esm"), (self.ctx.profile_dir / "loadorder.txt").read_text("utf-8").count("DAc0da.esm")))
 
     def test_pn2c_retire_superseded_exact_name_and_tier_monotonicity(self):
         # Save-hold guard: REAL active .ess save WITHOUT mocking saves.playthrough or saves.unsafe
@@ -595,7 +594,7 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         ddir.mkdir()
         dpath = ddir / "modops-translate-dictionary.json"
         entries = {f"key_{i:05d}": f"val_{i:05d}_" + ("x" * 40) for i in range(18000)}
-        dpath.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        dpath.write_text(json.dumps({"entries": entries}), "utf-8")
         self.assertGreaterEqual(dpath.stat().st_size, 1 << 20)
         tr._DICTIONARY_CACHE.clear()
         loaded = tr.load_dictionary(dpath)
@@ -640,7 +639,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+ModOps - MCM Presets\n+ConvRead\n")
         mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         cr_out = self.mo2 / "mods/ModOps - MCM Presets/Convenient Reading.ini"
-        cr_out.write_text("[Interface]\nfBookDistance = 87.0000\n", encoding="utf-8")
+        cr_out.write_text("[Interface]\nfBookDistance = 87.0000\n", "utf-8")
         ver = mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         self.assertEqual("FAIL", ver["status"])
         self.assertTrue(any("Convenient Reading.ini" in str(d) and "fBookDistance" in str(d) for d in ver["differences"]), ver)
@@ -667,7 +666,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
         mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
         ov = self.mo2 / "mods/ModOps - MCM Presets/SKSE/Plugins/DialogueMoreNPCInfo.ini"
         if ov.is_file():
-            txt = ov.read_text(encoding="utf-8").replace(" ", "")
+            txt = ov.read_text("utf-8").replace(" ", "")
             self.assertTrue(('iPosY=430' not in txt) and ('bHandToHand=true' not in txt))
 
     def test_pn3d_unified_qa_rejects_pid_change_without_fallback(self):
@@ -716,7 +715,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
             self.ctx, [],
             compat=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 30885, "trigger_plugin": "C.esp", "patch_for": []}],
         )
-        self.assertNotIn("還找不到確定的檔案", page.read_text(encoding="utf-8"))
+        self.assertNotIn("還找不到確定的檔案", page.read_text("utf-8"))
 
     def test_pn3f_patch_edges_facegen_whole_head_vs_tint_only(self):
         import modops_sort as msort
@@ -758,7 +757,7 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
                                  query_dxgi_vram_usage=lambda: (512 << 20, 32768 << 20)), \
              mock.patch.object(hl, "terminate_tree") as term:
             stopped = hl.stop_llm_servers()
-            marker = json.loads(hl.basalt_resume_path().read_text(encoding="utf-8"))
+            marker = json.loads(hl.basalt_resume_path().read_text("utf-8"))
         self.assertEqual(([101, 202, 404], [101, 202, 404], {("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}),
                          (stopped, [c.args[0] for c in term.call_args_list], {(e["id"], e.get("port")) for e in marker["engines"]}))
         for bad_cmd, stem in (("cmd.exe /c basalt.exe", "cmd"), ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
@@ -789,7 +788,7 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
              mock.patch.object(hl.time, "sleep"):
             res = hl.resume_llm_servers(env={}, timeout=10)
             marker_gone = not hl.basalt_resume_path().exists()
-            events = json.loads(hl.vram_handoff_log_path().read_text(encoding="utf-8"))["events"]
+            events = json.loads(hl.vram_handoff_log_path().read_text("utf-8"))["events"]
         ens.assert_called_once()
         self.assertEqual((True, 2, True, ["YIELD_TO_GAME", "RESUME_AFTER_GAME"], 30000 - 512),
                          (res["ok"], len(spawned), marker_gone, [e["event"] for e in events], events[0]["reclaimed_vram_mib"]))

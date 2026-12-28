@@ -40,18 +40,18 @@ class ProfileIniSmoke(WorldQaSmoke):
   original = b"[General]\r\nsLanguage=ENGLISH\r\n\r\n[Papyrus]\r\nbEnableLogging=0\r\n"
   ini.write_bytes(original)
   with self.assertRaises(RuntimeError), wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]):
-   text = ini.read_text(encoding="utf-8")
+   text = ini.read_text("utf-8")
    self.assertTrue("sStartingConsoleCommand" not in text and "bEnableLogging = 1" in text and "sLanguage=ENGLISH" in text)
    raise RuntimeError("probe crashed")
   self.assertEqual((original, []), (ini.read_bytes(), sidecars()))
   raw = b"[Papyrus]\nbEnableLogging=0\n"
   ini.write_bytes(raw)
   for name, settings in wq.ini_overrides().items(): wq.ProfileIni(self.ctx.profile_dir / name, settings).__enter__()
-  self.assertTrue("bEnableLogging = 1" in ini.read_text(encoding="utf-8") and prefs.is_file())
+  self.assertTrue("bEnableLogging = 1" in ini.read_text("utf-8") and prefs.is_file())
   self.assertEqual((['Skyrim.ini', 'SkyrimPrefs.ini'], (raw, False, [])),
       (wq.restore_stale_overrides(self.ctx.profile_dir), (ini.read_bytes(), prefs.exists(), wq.restore_stale_overrides(self.ctx.profile_dir))))
   wq.ProfileIni(ini, {("Papyrus", "bEnableLogging"): "1"}).__enter__()
-  with wq.ProfileIni(ini, {("General", "sLanguage"): "FRENCH"}): self.assertIn("bEnableLogging=0", ini.read_text(encoding="utf-8"))
+  with wq.ProfileIni(ini, {("General", "sLanguage"): "FRENCH"}): self.assertIn("bEnableLogging=0", ini.read_text("utf-8"))
   self.assertEqual(raw, ini.read_bytes())
  def test_write_and_rollback_failures(self):
   ini = self.ctx.profile_dir / "Skyrim.ini"
@@ -135,12 +135,12 @@ class QaModSmoke(WorldQaSmoke):
   self.assertEqual((originals, []), ({n: (profile / n).read_bytes() for n in originals}, [p.name for p in profile.glob("*.modops-worldqa*")]))
   wq.ProfileFile(profile / "plugins.txt").__enter__()
   wq.QaModList(modlist).__enter__()
-  self.assertTrue(qa in modlist.read_text(encoding="utf-8") and wq.restore_stale_overrides(profile) == ["modlist.txt", "plugins.txt"])
+  self.assertTrue(qa in modlist.read_text("utf-8") and wq.restore_stale_overrides(profile) == ["modlist.txt", "plugins.txt"])
   self.assertEqual((originals, []), ({n: (profile / n).read_bytes() for n in originals}, wq.restore_stale_overrides(profile)))
   wq.ensure_qa_mod(self.ctx)
   for name in ("Base", "Keep", "Stray"): put(self.mo2 / "mods" / name / ".modops-install.json", b"{}")
   available, _ = modops.write_profile(self.ctx, [self.entry("Base")])
-  self.assertTrue(available == ["Base"] and wq.QA_MOD_PREFIX not in modlist.read_text(encoding="utf-8"))
+  self.assertTrue(available == ["Base"] and wq.QA_MOD_PREFIX not in modlist.read_text("utf-8"))
   with mock.patch("builtins.print"): report = modops.prune(self.ctx, [self.entry("Base"), self.entry("Keep")], archives=False)
   self.assertEqual((["Stray"], True), (report["mods"], (self.mod / wq.COC_DLL).is_file()))
  def test_skse_log_evidence(self):
@@ -153,12 +153,12 @@ class QaModSmoke(WorldQaSmoke):
   log.parent.mkdir(parents=True, exist_ok=True)
   for label, text, exp in (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\ModOpsQACoc.dll\n" + loaded + "\n", True), ("absent", init + other, False), ("rejected", init + rejected + "\n", False), ("prev_only", init + loaded + "\n" + init + other, False)):
    with self.subTest(label):
-    log.write_text(text, encoding="utf-8")
+    log.write_text(text, "utf-8")
     res = wq.coc_plugin_evidence(self.ctx, since)
     self.assertEqual((exp, loaded if exp else None), (res["loaded"], res["line"]))
-  log.write_text(init + rejected + "\n", encoding="utf-8")
+  log.write_text(init + rejected + "\n", "utf-8")
   self.assertEqual([rejected], wq.coc_plugin_evidence(self.ctx, since)["rejected_lines"])
-  log.write_text(init + loaded + "\n", encoding="utf-8")
+  log.write_text(init + loaded + "\n", "utf-8")
   os.utime(log, (since - 50, since - 50))
   self.assertFalse(wq.coc_plugin_evidence(self.ctx, since)["loaded"])
   log.unlink()
@@ -284,15 +284,15 @@ class WorldSignalSmoke(WorldQaSmoke):
   watch = new_watch()
   self.append(self.STAMP + "VM is freezing...\n")
   self.assertFalse(watch.poll())
-  log.write_text("x\n", encoding="utf-8")
+  log.write_text("x\n", "utf-8")
   self.assertFalse(watch.poll())
   self.append(self.STAMP + "VM is thawing...\n")
   self.assertFalse(watch.poll())
-  log.write_text("VM is freezing...\nVM is thawing...\n", encoding="utf-8")
+  log.write_text("VM is freezing...\nVM is thawing...\n", "utf-8")
   os.utime(log, (1000, 1000))
   self.assertEqual((False, True), (wq.SignalWatch(self.ctx, 2000).poll(), wq.SignalWatch(self.ctx, 500).poll()))
   launched = dt.datetime(2026, 11, 9, 13, 0, 0).timestamp() - 5
-  log.write_text("[11/09/2026 - 01:00:00PM] VM is freezing...\n[11/09/2026 - 01:00:42PM] VM is thawing...\nVM is freezing...\n", encoding="utf-8")
+  log.write_text("[11/09/2026 - 01:00:00PM] VM is freezing...\n[11/09/2026 - 01:00:42PM] VM is thawing...\nVM is freezing...\n", "utf-8")
   os.utime(log, (launched + 100, launched + 100))
   watch = wq.SignalWatch(self.ctx, launched)
   self.assertEqual((True, [5.0, 47.0, None]), (watch.poll(), [e["line_t"] for e in watch.events]))
@@ -377,8 +377,8 @@ class LiveAdvisorSmoke(unittest.TestCase):
     [wq.sys.modules.pop(name, None) for name in ("studio", "studio.systemone")]
     if state != "missing":
      (pkg := Path(tmp, "studio")).mkdir()
-     (pkg / "__init__.py").write_text("", encoding="utf-8")
-     (pkg / "systemone.py").write_text("class SystemOneClient:\n    def state(self):\n        " + ("raise RuntimeError('boom')" if state == "raise" else f"return {state!r}") + "\n", encoding="utf-8")
+     (pkg / "__init__.py").write_text("", "utf-8")
+     (pkg / "systemone.py").write_text("class SystemOneClient:\n    def state(self):\n        " + ("raise RuntimeError('boom')" if state == "raise" else f"return {state!r}") + "\n", "utf-8")
     client = wq._studio_client()
     if state == "ready": self.assertEqual(("SystemOneClient", 0), (type(client).__name__, fallback.call_count))
     else: self.assertEqual("fallback", client), fallback.assert_called_once_with(require_vision=True, auto_start=True)
@@ -605,7 +605,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
  def test_protection_actions_restore_and_oar_baseline(self):
   oar = self.ini / "SKSE/OpenAnimationReplacer.log"
   oar.parent.mkdir(parents=True, exist_ok=True)
-  oar.write_text("old FATAL\n", encoding="utf-8")
+  oar.write_text("old FATAL\n", "utf-8")
   os.utime(oar, (1, 1))
   rb = Path.read_bytes
   with mock.patch.object(Path, "read_bytes", lambda p: (_ for _ in ()).throw(PermissionError("stale absent OAR log denied")) if p == oar else rb(p)): res, _ = self.check_probe(pids=lambda: {4242}, calibrated=True)
@@ -676,7 +676,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.make_mods()
   log = self.ini / "SKSE" / "crash-2026-11-09.log"
   log.parent.mkdir(parents=True, exist_ok=True)
-  log.write_text(CRASH_LOG, encoding="utf-8")
+  log.write_text(CRASH_LOG, "utf-8")
   seen = iter([{4242}])
   res, _ = self.check_probe(("CRASH", "PROCESS_EXIT"), pids=lambda: next(seen, set()), crash={"log": str(log), "mtime": 1.0, "suspects": {}})
   self.assertEqual((True, "ModE"), (res["crashed"], res["crash"]["mapping"]["probable_mod"]))
@@ -700,7 +700,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   def files(_ctx):
    seen.append(1)
    if len(seen) == 1: return set()
-   dump.write_text("dump", encoding="utf-8")
+   dump.write_text("dump", "utf-8")
    os.utime(dump, (9e9, 9e9))
    return {dump}
   res, _ = self.run_probe(pids=lambda: {4242}, loaded=False, dump_files=files)
@@ -729,7 +729,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   plugin.parent.mkdir(parents=True, exist_ok=True)
   plugin.write_bytes(b"x")
   clog.parent.mkdir(parents=True, exist_ok=True)
-  clog.write_text(crash_log("CALL STACK ([P]robable / [S]tack scan):\n" + frames([("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "ModOpsQACoc.dll", "+0001234")])), encoding="utf-8")
+  clog.write_text(crash_log("CALL STACK ([P]robable / [S]tack scan):\n" + frames([("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "ModOpsQACoc.dll", "+0001234")])), "utf-8")
   seen = iter([{4242}])
   res, _ = self.check_probe(("CRASH", "PROCESS_EXIT"), pids=lambda: next(seen, set()), crash={"log": str(clog), "mtime": 1.0, "suspects": {}})
   self.assertEqual(wq.COC_MOD, res["crash"]["mapping"]["probable_mod"])
@@ -751,10 +751,10 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.assertEqual("WORLD_UNCALIBRATED", self.run_probe(pids=lambda: {4242}, signal=True, coc_failure="empty command")[0]["reason"])
   coc_log = self.ini / "SKSE" / wq.COC_LOG
   coc_log.parent.mkdir(parents=True, exist_ok=True)
-  coc_log.write_text("[info] started\n[error] event=QA_CONSOLE_NOT_READY\n", encoding="utf-8")
+  coc_log.write_text("[info] started\n[error] event=QA_CONSOLE_NOT_READY\n", "utf-8")
   mt = coc_log.stat().st_mtime
   self.assertEqual(("[error] event=QA_CONSOLE_NOT_READY", None), (wq.coc_command_failure(self.ctx, mt - 1), wq.coc_command_failure(self.ctx, mt + 5)))
-  coc_log.write_text("[info] command sent\n", encoding="utf-8")
+  coc_log.write_text("[info] command sent\n", "utf-8")
   self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
   coc_log.unlink()
   self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
@@ -796,12 +796,12 @@ class ProbeFlowSmoke(WorldQaSmoke):
   with mock.patch.object(wq.LiveAdvisor, "stop", lambda adv: order.append("advisor.stop") or real_stop(adv)): res, calls = self.advisor_probe(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION), settle=0.3, stop=mock.Mock(side_effect=lambda *_a: order.append("game.stop")))
   self.assertEqual((["advisor.stop", "game.stop"], len(self.enter_taps(calls))), (order, res["advisor"]["summary"]["actions_taken"]))
   with mock.patch.object(modops, "backup_saves"), self.assertRaises(KeyboardInterrupt): self.advisor_probe(FakeSystemOne(), report=True, walk_hook=lambda: (_ for _ in ()).throw(KeyboardInterrupt("walk interrupted")))
-  saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+  saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text("utf-8"))
   self.assertEqual(("KeyboardInterrupt: walk interrupted", True), (saved["aborted"], saved["advisor"]["summary"]["available"]))
  def skse_log(self, *lines):
   log = self.ini / "SKSE" / "skse64.log"
   log.parent.mkdir(parents=True, exist_ok=True)
-  log.write_text("SKSE64 runtime: initialize\n" + "\n".join(lines) + "\n", encoding="utf-8")
+  log.write_text("SKSE64 runtime: initialize\n" + "\n".join(lines) + "\n", "utf-8")
  def test_a_plugin_counts_as_loaded_only_when_the_log_never_rejects_it(self):
   loaded = r"plugin SKSE\Plugins\ModOpsQACoc.dll (01000000 ModOpsQACoc 01000000) loaded correctly (handle 9)"
   self.skse_log(loaded)
@@ -848,7 +848,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
  def test_s7_wer_cycles_and_skip_ui(self):
   backup = self.ctx.backup / "s7-budget"
   backup.mkdir(parents=True, exist_ok=True)
-  (backup / "manifest.json").write_text("{}", encoding="utf-8")
+  (backup / "manifest.json").write_text("{}", "utf-8")
   budget, flag = modops.GameLaunchBudget(), {"clone": False}
   budget.backup, budget.details_fn = backup, lambda pids: [{"ProcessId": p, "ParentProcessId": 4242 if p == 5555 else 1, "CreationDate": None, "ExecutablePath": None if p == 5555 else "C:/s.exe", "CommandLine": None if p == 5555 else "s"} for p in pids]
   res, _ = self.run_probe(pids=lambda: {4242, 5555} if flag["clone"] else {4242}, calibrated=True, budget=budget, before_walk_hook=lambda: flag.update(clone=True))
@@ -942,7 +942,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
  def test_the_plugin_whose_log_ends_with_an_error_froze_the_game(self):
   put = lambda mod, dll: ((p := self.ctx.mo2 / "mods" / mod / "SKSE/Plugins" / dll).parent.mkdir(parents=True, exist_ok=True), p.write_bytes(b"x"))
   put("ModA", "Render.dll"), put("ModA", "Quiet.dll"), put("ModC", "Off.dll")
-  (self.ctx.profile_dir / "modlist.txt").write_text("+ModA\n-ModC\n", encoding="utf-8")
+  (self.ctx.profile_dir / "modlist.txt").write_text("+ModA\n-ModC\n", "utf-8")
   log = lambda name, line: {"name": name + ".log", "last_line": line}
   bad = log("Render", "[13:20:22.385] [24672] [E] [Host] Present failed")
   ok = log("Quiet", "[I] fine, 0 errors")
@@ -985,7 +985,7 @@ class WorldQaSmokeRun(WorldQaSmoke):
  def test_world_qa_wrapper_reports_retention_and_aborts(self):
   events = []
   with mock.patch.object(wq, "live_world_probe", lambda _c, **_k: events.append("launch") or {"reason": "WORLD_UNCALIBRATED", "status": "UNVERIFIED", "evidence": {"x": 1}}), mock.patch.object(modops, "backup_saves", side_effect=lambda _c: events.append("backup")): res = wq.world_qa(self.ctx, review=False)
-  saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+  saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text("utf-8"))
   self.assertEqual((["backup", "launch"], "modops_qa_coc: WORLD_UNCALIBRATED", "WORLD_UNCALIBRATED", {"x": 1}, ["modops-world.json"]), (events, wq.attempt_chain(res), saved["reason"], saved["attempts"][0]["evidence"], [p.name for p in self.ctx.profile_dir.glob("modops-world*.json")]))
   for reason, status in (("WORLD_TIMEOUT", "UNVERIFIED"), ("COC_PLUGIN_NOT_LOADED", "UNVERIFIED"), ("NOT_FOREGROUND", "UNVERIFIED"), ("NEW_CRASH_LOG", "CRASH")):
    launches = []
@@ -1006,7 +1006,7 @@ class WorldQaSmokeRun(WorldQaSmoke):
    with contextlib.ExitStack() as st:
     for p in patch_ctx: st.enter_context(p)
     with self.assertRaises(exc): wq.world_qa(self.ctx, review=False)
-   saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+   saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text("utf-8"))
    if exp_aborted: self.assertEqual(exp_aborted, saved["aborted"])
    if exp_extra[0] == "dir": self.assertEqual(exp_extra[1], str(Path(saved["evidence_dir"]).parent))
    elif exp_extra[0] == "att": self.assertEqual(exp_extra[1], saved["attempts"])
@@ -1128,7 +1128,7 @@ class WorldCalibrationSmoke(WorldQaSmoke):
    r = self.eval_cal(lambda d, dl=delta: d["screenshots"][1]["image"].__setitem__("grid", [v + dl for v in d["screenshots"][0]["image"]["grid"]]))
    self.assertEqual(("UNVERIFIED", False), (r["status"], r["checks"]["walk_grid_changed"]["passed"]))
  def test_idle_foreground_crash_and_coc_provenance_gates(self):
-  src = Path(wq.__file__).read_text(encoding="utf-8")
+  src = Path(wq.__file__).read_text("utf-8")
   body = src[src.index("walk = walk_phase(sender, walk_seconds"):src.index("res[\"walk\"] = {k: walk[k]")]
   self.assertTrue(body.index('mark("walk_end")') < body.index('perf_request("perf_sample")') and src.count('mark("walk_end")') == 1 and '"FULL_QA_ROWS_NOT_RUN"' in src)
   for variant, failed in (("identical", "idle_frame_changed"), ("hung", "idle_window_responsive"), ("missing_hung", "idle_window_responsive")):
@@ -1168,8 +1168,8 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   self.assertEqual(("UNVERIFIED", False), (lambda r: (r["status"], r["checks"]["coc_after_data_loaded"]["passed"]))(wq.evaluate_world_calibration(d)))
   log = self.ctx.ini / "SKSE" / wq.COC_LOG
   log.parent.mkdir(parents=True, exist_ok=True)
-  log.write_text(f"[{dt.datetime.fromtimestamp(epoch - 110):%Y-%m-%d %H:%M:%S}.0] [tid=99] event=COC_SUBMITTED command[coc riverwood] execute[true]\n", encoding="utf-8")
-  log.with_name("skse64.log").write_text(f"[{dt.datetime.fromtimestamp(epoch + 17):%Y-%m-%d %H:%M:%S}.0] event=COC_SUBMITTED command[coc riverwood]\n", encoding="utf-8")
+  log.write_text(f"[{dt.datetime.fromtimestamp(epoch - 110):%Y-%m-%d %H:%M:%S}.0] [tid=99] event=COC_SUBMITTED command[coc riverwood] execute[true]\n", "utf-8")
+  log.with_name("skse64.log").write_text(f"[{dt.datetime.fromtimestamp(epoch + 17):%Y-%m-%d %H:%M:%S}.0] event=COC_SUBMITTED command[coc riverwood]\n", "utf-8")
   cmd_t = wq.coc_command_time(self.ctx, epoch)
   self.assertEqual(epoch - 110, cmd_t)
   d["evidence"]["coc_on_load"]["command_at"] = cmd_t
@@ -1180,12 +1180,12 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   pap = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
   pap.parent.mkdir(parents=True, exist_ok=True)
   since = time.time() - 5
-  pap.write_text(f"[{dt.datetime.fromtimestamp(since - 30):%m/%d/%Y - %I:%M:%S%p}] main menu script initialized\n", encoding="utf-8")
+  pap.write_text(f"[{dt.datetime.fromtimestamp(since - 30):%m/%d/%Y - %I:%M:%S%p}] main menu script initialized\n", "utf-8")
   self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since, coc_at=since + 1))
   since = float(int(time.time()) - 100)
   cmd_at = since + 17
   burst_at = since + 21
-  pap.write_text(f"[{dt.datetime.fromtimestamp(burst_at):%m/%d/%Y - %I:%M:%S%p}] a script initialized\n" * 25, encoding="utf-8")
+  pap.write_text(f"[{dt.datetime.fromtimestamp(burst_at):%m/%d/%Y - %I:%M:%S%p}] a script initialized\n" * 25, "utf-8")
   self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since, coc_at=cmd_at))
   reply = self._quiet_smoke_native_state()
   command = self._quiet_smoke_coc(cmd_at)

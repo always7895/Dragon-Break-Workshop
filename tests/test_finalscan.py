@@ -1,4 +1,3 @@
-"""E7: final-winner English scan, translation-file check and raw `$` keys (synthetic TEMP fixtures)."""
 import json, unittest
 
 from fixture import FakeMO2, modops  # noqa: F401
@@ -19,7 +18,7 @@ class FinalScanTests(FakeMO2, unittest.TestCase):
 
     def allowlist(self, entries):
         p = self.base / "allow.json"
-        p.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        p.write_text(json.dumps({"entries": entries}), "utf-8")
         return p
 
     def run_scan(self, allow=None):

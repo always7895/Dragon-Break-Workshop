@@ -1,4 +1,3 @@
-"""T8a: combat group, face close-ups, perf gate and Face Discoloration Fix check, all with a faked native reply."""
 import ast, contextlib, inspect, json, tempfile, textwrap, unittest
 from pathlib import Path
 from unittest import mock
@@ -337,12 +336,12 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         ):
             sent.clear()
             self.assertTrue(check_fn(r_call()))
-        src, values = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8"), iter([1000, 5000, 3000])
+        src, values = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8"), iter([1000, 5000, 3000])
         for needle in ("sky->ForceWeather(weather, true)", "ReleaseWeatherOverride()", "float hour = 12.0f", "calendar->gameHour->value = hour", '"vista_locked":{}', "Vista(false);"): self.assertIn(needle, src)
         vm = cq.VramMonitor(query=lambda: next(values))
         self.assertEqual((1000, 5000, 3000), (vm.take_baseline(), vm.sample(), vm.sample()))
         self.assertTrue((vm.baseline_mib, vm.peak_mib, cq.nvidia_smi_used_mib(run=lambda *a, **k: type("O", (), {"returncode": 0, "stdout": "1200\n31000\n"})())) == (1000, 5000, 31000) and cq.nvidia_smi_used_mib(run=lambda *a, **k: (_ for _ in ()).throw(OSError("no nvidia-smi"))) is None)
-        scan = lambda dlls: (d := Path(tempfile.mkdtemp()), (d / "modops-skse-scan.json").write_text(json.dumps({"dlls": dlls}), encoding="utf-8"), d)[2]
+        scan = lambda dlls: (d := Path(tempfile.mkdtemp()), (d / "modops-skse-scan.json").write_text(json.dumps({"dlls": dlls}), "utf-8"), d)[2]
         good = lambda: {"combat_qa": {"status": "PASS"}, "perf": {"status": "PASS"}, "face_discoloration_fix": {"status": "PASS"}, "combat_vision": {"face-dummy": {"status": "PASS"}, "face-alvor": {"status": "PASS"}, "face-sigrid": {"status": "PASS"}, "tpose-mounted": {"status": "PASS"}}}
         ok = scan([{"dll": "FaceGenFixes.dll", "effective": True, "mod": "Face Discoloration Fix SE 1.0.4", "log_evidence": {"status": "LOADED"}}])
         self.assertEqual(("PASS", "LOADED", "FACE_FIX_DLL_NOT_EFFECTIVE", "FACE_FIX_DLL_MISSING", "SKSE_SCAN_MISSING", None),
@@ -480,7 +479,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         for who in ("alvor", "sigrid"): self.assertEqual(("UNVERIFIED", "FACE_SKIPPED_MOUNTED", True), (rows(res)["face_" + who]["status"], rows(res)["face_" + who]["reason"], rows(res)["face_" + who]["elapsed_s"] < 1.0))
         self.assertTrue(not {"face_alvor", "face_sigrid"} & set(world.calls) and res["groups"][-1]["name"] == "mount_dismount")
     def test_native_dummy_and_face_contracts(self):
-        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
         cut = lambda a, b: cpp[cpp.index(a):cpp.index(b, cpp.index(a))]
         engage, face, end, quiet, spot = cut("bool EngageDummy(", "bool HealDummy("), cut("bool FrameFace(", "void EndFaceCamera("), cut("void EndFaceCamera(", "std::mutex perfMutex;"), cut('command == "combat_quiet"', "QA_COMBAT_ALREADY_QUIET"), cut('command == "spot"', 'command == "camera_frame"')
         for needle in ("dummy->RemoveFromFaction(bandits);", "dummy->AddToFaction(enemy, 0);", "kBanditFaction = 0x1BCC0, kPlayerEnemyFaction = 0x1DD0F", "aggressive ? 1.0f : 0.0f", "kAssistance, 0.0f", "kSpeedMult, 0.0f", "dummy->VisitFactions("): self.assertIn(needle, cpp)
@@ -515,7 +514,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
                 with pause(): self.assertFalse(now())
             self.assertEqual((exp, running), (sent, now()))
         self.assertEqual([], drains)  # the native sampler drops the first 0.4 s after a resume
-        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
         self.assertTrue("kPerfResumeSettleMs = 400;" in cpp and "SteadyMs() >= perfDiscardUntilMs.load()" in cpp and cpp.index("perfDiscardUntilMs.store(") < cpp.index("perfActive.store(true);"))
         pause_stop_err, now_stop = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("stop_err")), True)
         with self.assertRaisesRegex(RuntimeError, "stop_err"):

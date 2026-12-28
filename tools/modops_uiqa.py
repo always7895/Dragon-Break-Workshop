@@ -1,8 +1,7 @@
-"""Skyrim VERIFY UI/camera proof with no screenshots promoted without model judgment."""
 import concurrent.futures, struct, time, zlib
 from pathlib import Path
 import modops_vision
-from modops_shared import _unverified, as_dict as _dict, load_consts, read_json, read_json_or, sha256_bytes
+from modops_shared import _unverified, as_dict as _dict, is_dict, is_text, load_consts, read_json, read_json_or, sha256_bytes
 from modops_worldqa import _must, _try_or
 _CFG = Path(__file__).resolve().parents[1] / "config"
 _PROMPTS, _QT = read_json(_CFG / "uiqa-prompts.json"), load_consts(globals(), "uiqa")
@@ -10,11 +9,11 @@ globals().update({"_" + k.upper(): v for k, v in _QT["prompts"].items()})
 globals().update({k: _PROMPTS[k] for k in _PROMPT_KEYS})
 CAMERA_PARTS, CAMERA_PRESENCE_PARTS = (tuple(map(tuple, _PROMPTS[k])) for k in _QT12)
 def _get(d, *ks):
-    for k in ks: d = d.get(k) if isinstance(d, dict) else None
+    for k in ks: d = d.get(k) if is_dict(d) else None
     return d
 def _is_num(v): return type(v) in (int, float)
 def _pick(row, *keys): return {k: row.get(k) for k in keys}
-def _fpath(f): return f.get("path") if isinstance(f, dict) else None
+def _fpath(f): return f.get("path") if is_dict(f) else None
 def _grid(frame): return g if isinstance(g := _get(frame, "image", "grid"), list) and len(g) == 144 else None
 def _required(phase, mcm_gating):
     return (MENU_PHASE_REQUIRED if phase in _QT2 else set()) | (MCM_PHASE_REQUIRED if mcm_gating and phase != "menus" else set())
@@ -37,7 +36,7 @@ def question_parts(kind):
 def english_strings(verdict):
     ans = _dict(_get(verdict, "answer"))
     if ans.get("choice") not in _QT11: return []
-    return [t for t in (ans.get("english_text") or ()) if isinstance(t, str) and t.strip()]
+    return [t for t in (ans.get("english_text") or ()) if is_text(t) and t.strip()]
 def log_english_text(name, verdict):
     if strings := _dict(verdict).get("english_text"):
         print(f"[ui] English text on screen {name}{' (report-only)' if verdict.get('status') == 'PASS' else ''}: " + " | ".join(strings))
@@ -48,7 +47,7 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
         key, prompt, choices, expected = part
         t0 = time.monotonic()
         v = judge(path, prompt, choices, expected, profile_dir=profile_dir)
-        v = dict(v) if isinstance(v, dict) else _unverified("VISION_BAD_VERDICT")
+        v = dict(v) if is_dict(v) else _unverified("VISION_BAD_VERDICT")
         v.setdefault("elapsed_s", round(time.monotonic() - t0, 3))
         if v.get("status") == "FAIL" and (note := NOT_A_DEFECT.get(_get(v, "answer", "choice"))):
             print(f"[ui] {note}: {Path(path).stem}")
@@ -59,8 +58,8 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
     verdicts = [v for k, v in done if k not in report_only]
     fails = [v for v in verdicts if v.get("status") == "FAIL"]
     bad = [v for v in verdicts if v.get("status") != "PASS"]
-    if not verdicts: status, reason = "UNVERIFIED", "VISION_ALL_PARTS_REPORT_ONLY"
-    elif not bad: status, reason = "PASS", "VISION_EXPECTED"
+    if not verdicts: status, reason = _QT100
+    elif not bad: status, reason = _QT101
     elif fails: status, reason = "FAIL", fails[0].get("reason", "VISION_WRONG_CHOICE")
     else: status, reason = "UNVERIFIED", next((v["reason"] for v in bad if v.get("reason") in UNSURE), bad[0].get("reason", "VISION_NOT_VERIFIED"))
     results = dict(done)
@@ -88,7 +87,7 @@ def _decode_png_luma(path):
         pos += 12 + ln
         if tp == b"IHDR" and len(dt) >= 10: w, h, bit, ctype = struct.unpack(">IIBB", dt[:10])
         elif tp == b"IDAT": idat.extend(dt)
-    if bit != 8 or ctype not in (2, 6) or w < 320 or h < 200: return 0, 0, []
+    if bit != 8 or ctype not in _QT102 or w < 320 or h < 200: return 0, 0, []
     bpp = 3 if ctype == 2 else 4
     try: dec = zlib.decompress(bytes(idat))
     except zlib.error: return 0, 0, []
@@ -145,12 +144,28 @@ def _letterbox_widget_clip(frame):
             if max(pos_n, neg_n) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
         if len(edges) >= 3: return True
     return False
+def _corner_edge_widget_clip(frame):
+    w, h, rows = _decode_png_luma(path) if (path := _fpath(frame)) else _QT103
+    if not rows or min(w, h) < 64 or (span := min(40, h // 4, w // 4)) < 28: return False
+    need = int(span * 0.9)
+    for grid, n_edges in ((rows, 3), (list(zip(*rows)), 2)):
+        gh, gw = len(grid), len(grid[0])
+        for y0, ey in (_QT104, (gh - span, gh - 1)):
+            if sum(er := grid[ey]) / gw < 10.0 or max(er) - min(er) < 35: continue
+            edges = []
+            for x in range(4, gw - 4):
+                ds = [grid[y][x] - grid[y][x - 1] for y in range(y0, y0 + span)]
+                if max(sum(d >= 24 for d in ds), sum(d <= -24 for d in ds)) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
+            if len(edges) >= n_edges: return True
+    return False
 def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, report_only=()):
     if not (path := _fpath(frame)): return _unverified("UI_SCREENSHOT_MISSING", backend=None, model=None, screenshot=None)
     if kind == "map" and _map_viewport_blank(frame):
         return {"status": "FAIL", "reason": "MAP_VIEWPORT_BLANK_OR_HAZE", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
     if kind == "dialogue" and _letterbox_widget_clip(frame):
         return {"status": "FAIL", "reason": "WIDGET_CLIPPED_BY_LETTERBOX", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
+    if kind in _QT105 and _corner_edge_widget_clip(frame):
+        return {"status": "FAIL", "reason": "WIDGET_CLIPPED_AT_EDGE", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
 def interior_shadow_crush(frame):
     if not (path := _fpath(frame)): return None
@@ -178,7 +193,7 @@ def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge,
         return dict(crush, context=context, choice="interior_too_dark")
     ask = (question_parts("play")[1][1:] if context == "play_text"
            else (_MOD_HEALTH_PROMPT.format(ctx=context.replace("_", " "), notice=_PROMPTS["NOTICE_NOTE"]), MOD_HEALTH_CHOICES, "mod_healthy"))
-    if not isinstance(v := judge(path, *ask, profile_dir=profile_dir), dict): return _unverified("VISION_INVALID_RESULT", context=context)
+    if not is_dict(v := judge(path, *ask, profile_dir=profile_dir)): return _unverified("VISION_INVALID_RESULT", context=context)
     choice = PLAY_TEXT_CODES.get(c := _get(v, "answer", "choice"), c)
     out = dict(v, context=context, choice=choice, **({"english_text": text} if (text := english_strings(v)) else {}))
     if v.get("status") == "FAIL" and choice in MOD_HEALTH_DIAGNOSIS: out["diagnosis"] = MOD_HEALTH_DIAGNOSIS[choice]
@@ -250,11 +265,11 @@ def camera_gate(camera_qa):
 def _native_state(sender, native, *, blocked=None, timeout=None):
     sender.guard()
     val = native.request("state", guard=sender.guard, **({} if timeout is None else {"timeout": timeout}))
-    _must(isinstance(val, dict) and val.get("ok") is True and val.get("ready") is True, "NATIVE_MENU_STATE_UNVERIFIED", RuntimeError)
+    _must(is_dict(val) and val.get("ok") is True and val.get("ready") is True, "NATIVE_MENU_STATE_UNVERIFIED", RuntimeError)
     _must(blocked is None or val.get("menu_blocked") is blocked, "NATIVE_MENU_BLOCKING_UNEXPECTED", RuntimeError)
     return val
 def steering(verdict):
-    if isinstance(verdict, dict) and verdict.get("status") == "FAIL" and verdict.get("reason") == "VISION_WRONG_CHOICE":
+    if is_dict(verdict) and verdict.get("status") == "FAIL" and verdict.get("reason") == "VISION_WRONG_CHOICE":
         return dict(verdict, raw_status=verdict["status"], raw_reason=verdict["reason"], status="STEER", reason="NAVIGATION_STEP_NOT_FINAL")
     return verdict
 def model_navigation_choice(verdict, choices):
@@ -306,7 +321,7 @@ def _mcm_right_panel_blank(frame):
 def _mcm_page_list_moved(before, after):
     a = _grid(before)
     b = _grid(after)
-    return bool(a and b) and any(abs(a[r * 16 + c] - b[r * 16 + c]) > 1.0 for r in range(1, 7) for c in (2, 3))
+    return bool(a and b) and any(abs(a[r * 16 + c] - b[r * 16 + c]) > 1.0 for r in range(1, 7) for c in _QT106)
 def apply_ui_verdict(row, verdict):
     row["verdict"], row["status"] = verdict, verdict["status"]
     if english := log_english_text(row.get("name"), verdict): row["english_text"] = english
@@ -429,7 +444,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     fav_tap = lambda w: (tap("Down", wait_s=w), tap("F", wait_s=w))
     def open_direct(name):
         state(blocked=False)
-        for polls in (20, 14):
+        for polls in _QT107:
             tap(DIRECT[name])
             if poll_flag(MENU_FLAG[name], polls) or is_open(): break
         sleep(0.45 if name == "map" else 0.15)
@@ -553,7 +568,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             verdict = steering(bounded_judge(path, _NAV_PROMPT, NAV_CHOICES, "mcm_selected")) if path else _unverified("SCREENSHOT_MISSING")
             selected = model_navigation_choice(verdict, NAV_CHOICES)
             navigation.append({"step": index, "choice": selected, "verdict": verdict, "screenshot": path})
-            if selected is None or selected in _NAV_STOP: return None, "MCM_NAVIGATION_UNVERIFIED"
+            if selected is None or selected in _NAV_STOP: return _QT108
             if selected == "mcm_open": return frame, None
             if selected == "mcm_selected":
                 _must(is_open("journal_menu_open"), "NATIVE_MCM_CONTEXT_UNVERIFIED", RuntimeError)
@@ -565,7 +580,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 tap("Down", wait_s=0.08, n=5)
             else: tap("Up" if selected == "mcm_above" else "Down")
             sleep(0.14)
-        return None, None
+        return _QT109
     def route_mcm():
         state(blocked=False)
         tap("Escape", wait_s=0.20)

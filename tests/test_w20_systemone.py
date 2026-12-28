@@ -1,4 +1,3 @@
-"""System One: two local models answer what code cannot settle; a real HTTP server stands in for both."""
 import ast, copy, http.server, itertools, json, os, subprocess, tempfile, threading, unittest
 from pathlib import Path
 from unittest import mock
@@ -6,7 +5,7 @@ from unittest import mock
 from fixture import ROOT
 import modops_model_translate as mt, modops_models as models, modops_sources as src, modops_systemone as s1, modops_vision as vision
 
-ROWS = json.loads((ROOT / "config" / "decisions.json").read_text(encoding="utf-8"))["topics"]
+ROWS = json.loads((ROOT / "config" / "decisions.json").read_text("utf-8"))["topics"]
 
 
 class SystemOneTests(unittest.TestCase):
@@ -96,7 +95,7 @@ class SystemOneTests(unittest.TestCase):
         self.assertEqual((set(texts), {}, 2), (set(ok), bad, calls))
 
     def test_every_topic_has_a_row_and_every_row_a_caller(self):
-        calls = {n.args[0].value for p in (ROOT / "tools").glob("*.py") for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+        calls = {n.args[0].value for p in (ROOT / "tools").glob("*.py") for n in ast.walk(ast.parse(p.read_text("utf-8")))
                  if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("ask", "_says") and n.args and isinstance(n.args[0], ast.Constant) and "_" in str(n.args[0].value)}
         self.assertEqual(set(ROWS), calls & set(ROWS))
         for topic, row in ROWS.items():

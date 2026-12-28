@@ -1,4 +1,3 @@
-"""M2 crash-log parsing, Steam files and net gateway."""
 import hashlib, os, shutil, sys, tempfile, unittest
 import urllib.request
 from pathlib import Path
@@ -15,9 +14,9 @@ class TempCase(unittest.TestCase):
     def mkdir(self, name, payload):
         d = self.tmp / name
         d.mkdir(parents=True)
-        (d / "f.txt").write_text(payload, encoding="utf-8")
+        (d / "f.txt").write_text(payload, "utf-8")
         return d
-LOG = (Path(__file__).parent / "fixtures" / "swap_preflight_crash.log").read_text(encoding="utf-8")
+LOG = (Path(__file__).parent / "fixtures" / "swap_preflight_crash.log").read_text("utf-8")
 def log(fault="SkyrimSE.exe+012B3A9", extra="", plugin="Skyrim.esm"):
     return LOG.format(fault=fault, extra=extra, plugin=plugin)
 class CrashTriageTests(unittest.TestCase):
@@ -29,7 +28,7 @@ class CrashTriageTests(unittest.TestCase):
     def test_parse_from_path(self):
         d = Path(tempfile.mkdtemp(prefix="dbw-m2w2-"))
         self.addCleanup(shutil.rmtree, d, True)
-        (d / "crash.log").write_text(log() + "DXGI_ERROR_DEVICE_REMOVED\n", encoding="utf-8")
+        (d / "crash.log").write_text(log() + "DXGI_ERROR_DEVICE_REMOVED\n", "utf-8")
         self.assertTrue(lg.parse_crashlogger_log(d / "crash.log")["device_removed"])
 class C1HardeningTests(TempCase):
     def test_real_process_snapshot_sees_this_python(self):

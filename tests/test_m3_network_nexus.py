@@ -23,7 +23,7 @@ class NetworkClosureTests(unittest.TestCase):
         self.assertIn("SkyrimGuild", text); self.assertIn("Ed25519", text)
     def test_load_closure_rejects_schema(self):
         with tmpdir() as d:
-            p = Path(d) / "c.json"; p.write_text('{"schema": "x"}', encoding="utf-8")
+            p = Path(d) / "c.json"; p.write_text('{"schema": "x"}', "utf-8")
             with self.assertRaises(ValueError):
                 nc.load_closure(p)
     def test_host_status(self):
@@ -83,8 +83,8 @@ key=lambda r: r[0] != "www.nexusmods.com"))
         with tmpdir() as d:
             tools, config = Path(d, "tools"), Path(d, "config"); tools.mkdir()
             (config / "tools").mkdir(parents=True)
-            (tools / "a.py").write_text('urlopen("https://github.com/x")\n', encoding="utf-8")
-            (config / "p.json").write_text(json.dumps({"sha256": "cd" * 32}), encoding="utf-8")
+            (tools / "a.py").write_text('urlopen("https://github.com/x")\n', "utf-8")
+            (config / "p.json").write_text(json.dumps({"sha256": "cd" * 32}), "utf-8")
             rep = nc.verify(tools, config, CLOSURE)
             self.assertEqual(("CLOSED", ["github.com"]), (rep["verdict"], rep["hosts_seen"]))
             (config / "tools" / "q.json").write_text(
@@ -94,7 +94,7 @@ key=lambda r: r[0] != "www.nexusmods.com"))
             with self.assertRaises(FileNotFoundError):
                 nc.verify(Path(d, "nope"), config, CLOSURE)
     def test_verifier_source_has_no_exec(self):
-        src = (ROOT / "tools" / "modops_audit.py").read_text(encoding="utf-8")
+        src = (ROOT / "tools" / "modops_audit.py").read_text("utf-8")
         names = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)}
         self.assertFalse(names & {"exec", "eval", "compile", "__import__"})
         self.assertNotIn("importlib", src)
@@ -117,8 +117,8 @@ class NetImportGateTests(unittest.TestCase):
     def test_every_open_row_needs_documented_remediation(self):
         with tmpdir() as d:
             tools, config = Path(d, "tools"), Path(d, "config"); tools.mkdir(); config.mkdir()
-            (tools / "a.py").write_text("def f(u):\n    return urlopen(u)\n", encoding="utf-8")
-            (config / "p.json").write_text('{"sha256": null}', encoding="utf-8")
+            (tools / "a.py").write_text("def f(u):\n    return urlopen(u)\n", "utf-8")
+            (config / "p.json").write_text('{"sha256": null}', "utf-8")
             bare = {**CLOSURE, "remediation": {"MISSING_PIN": "x", "DYNAMIC_UNGUARDED": "y"}}
             self.assertEqual(1, nc.verify(tools, config, bare)["undocumented_open"])
             plan = {**CLOSURE, "remediation": {"tools/a.py#urlopen": "route via modops_net",
@@ -126,7 +126,7 @@ class NetImportGateTests(unittest.TestCase):
             rep = nc.verify(tools, config, plan)
             self.assertEqual((('OPEN', 0), 'route via modops_net'), ((rep['verdict'], rep['undocumented_open']), rep['call_sites'][0]['remediation']))
     def test_m3_nexus_api_is_a_documented_gateway_client(self):
-        src = (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8")
+        src = (ROOT / "tools" / "modops_nexus_api.py").read_text("utf-8")
         rows = [r for part in nc.scan_source("tools/modops_nexus_api.py", src, CLOSURE) for r in part if r["status"] in nc.OPEN]
         self.assertEqual({("Request", "DYNAMIC_UNGUARDED"), ("urllib.request", "NET_IMPORT_OUTSIDE_GATEWAY")},
                          {(r.get("call") or r["module"], r["status"]) for r in rows})
@@ -152,7 +152,7 @@ class RepoClosure(unittest.TestCase):
         self.assertFalse([r for r in rep["open_pins"] if r["file"] == "config/network-closure.json"])
         self.assertEqual([], [r["file"] for r in rep["open_pins"] if r["status"] == "PENDING_OWNER_PIN"])
     def test_audit_source_never_matches_its_own_shell_pattern(self):
-        text = (ROOT / "tools" / "modops_audit.py").read_text(encoding="utf-8")
+        text = (ROOT / "tools" / "modops_audit.py").read_text("utf-8")
         self.assertEqual([], nc.net_imports("tools/modops_audit.py", ast.parse(text)))
         for hit in ("curl -L u", "curl.exe", "Invoke-WebRequest -Uri u", "invoke-restmethod", "iwr u"):
             self.assertTrue(nc.SHELL_RE.search(hit), hit)
@@ -290,7 +290,7 @@ class LeakAndStatic(unittest.TestCase):
                 text = buf.getvalue() + "".join(traceback.format_exception(cm.exception)) + repr(secret) + str(secret)
                 self.assertFalse(any(f in text for f in forms), code)
     def test_archive_cache_m3_rules(self):
-        txt = (TOOLS / "modops_nexus_api.py").read_text(encoding="utf-8")
+        txt = (TOOLS / "modops_nexus_api.py").read_text("utf-8")
         self.assertNotRegex(txt, r"CredWriteW|CredDeleteW|os\.environ\[[^]]*\]\s*=")
         self.assertNotRegex(txt, r"nxm://|files/\d+/download")
 class FakeClock:
@@ -514,9 +514,9 @@ class ModelCallTests(unittest.TestCase):
         self.blocked("LOCAL_PROVIDER_YAML_UNSAFE", models.yaml_subset_guard, ok + ["  ollama-local:"])
         with tempfile.TemporaryDirectory() as tmp:
             yml = Path(tmp, "models.yml")
-            yml.write_text("providers:\n  ollama-local:\n    baseUrl: http://127.0.0.1:11434/v1\n    models: {a: 1}\n", encoding="utf-8")
+            yml.write_text("providers:\n  ollama-local:\n    baseUrl: http://127.0.0.1:11434/v1\n    models: {a: 1}\n", "utf-8")
             self.blocked("LOCAL_PROVIDER_YAML_UNSAFE", models._local_provider_seed, yml)
-            yml.write_text(models._local_provider_seed(Path(tmp, "missing.yml")), encoding="utf-8")
+            yml.write_text(models._local_provider_seed(Path(tmp, "missing.yml")), "utf-8")
             self.assertEqual("providers:\n  {}\n", models._local_provider_seed(yml))
 class _Handler(http.server.BaseHTTPRequestHandler):
     routes = {"/api/tags": {"models": [{"name": "qwen3:8b"}, {"name": "bad name;rm"}]}, "/api/ps": {"models": [{"name": "qwen3:8b", "size_vram": 0}]}}
@@ -606,7 +606,7 @@ class HandoffTests(unittest.TestCase):
 class NexusHandoffLinkTests(unittest.TestCase):
     def test_no_page_hands_the_click_to_mo2(self):  # an MO2 the browser started sits in the browser's job and cannot start SKSE
         with tempfile.TemporaryDirectory() as tmp:
-            page = Path(modops.write_owner_click_page(SimpleNamespace(downloads=Path(tmp)), [{"name": "A", "kind": "nexus", "modid": 52, "fileid": 72, "archive": "a.7z"}])).read_text(encoding="utf-8")
+            page = Path(modops.write_owner_click_page(SimpleNamespace(downloads=Path(tmp)), [{"name": "A", "kind": "nexus", "modid": 52, "fileid": 72, "archive": "a.7z"}])).read_text("utf-8")
         self.assertTrue("mods/52?tab=files&amp;file_id=72" in page and "nmm" not in page)
 class FastpathRuntimeCacheTests(unittest.TestCase):
     def test_run29c_skse_runtime_caches_skip_fastpath_and_run_fingerprint(self):
@@ -618,19 +618,19 @@ class FastpathRuntimeCacheTests(unittest.TestCase):
             ctx = SimpleNamespace(profile_dir=base / "profile", game=base / "game", mo2=base / "mo2")
             plugins = ctx.mo2 / "overwrite" / "SKSE" / "Plugins"
             for d in (ctx.profile_dir, ctx.game / "Data", plugins): d.mkdir(parents=True)
-            (ctx.profile_dir / "modlist.txt").write_text("", encoding="utf-8")
-            for rel in runtime + kept: (plugins / rel).parent.mkdir(parents=True, exist_ok=True) or (plugins / rel).write_text("{}", encoding="utf-8")
+            (ctx.profile_dir / "modlist.txt").write_text("", "utf-8")
+            for rel in runtime + kept: (plugins / rel).parent.mkdir(parents=True, exist_ok=True) or (plugins / rel).write_text("{}", "utf-8")
             fp = modops_fastpath.install_digests(ctx)
-            for rel in runtime: (plugins / rel).write_text('{"rewritten in game": true}', encoding="utf-8")
+            for rel in runtime: (plugins / rel).write_text('{"rewritten in game": true}', "utf-8")
             (plugins / "FasterFileCopy_cache/Skyrim - Meshes0.bsa.decomp").write_bytes(b"new cache")
             self.assertEqual(fp, modops_fastpath.install_digests(ctx))
             for rel in kept:
                 with self.subTest(rel):
-                    (plugins / rel).write_text('{"changed": ' + str(len(rel)) + "}", encoding="utf-8")
+                    (plugins / rel).write_text('{"changed": ' + str(len(rel)) + "}", "utf-8")
                     self.assertNotEqual(fp, (fp := modops_fastpath.install_digests(ctx)))
 class HostChecksTests(unittest.TestCase):
     def test_cache_root_excluded_only_with_its_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(el._cache_excluded(tmp))
-            Path(tmp, "dbw-cache-index.json").write_text("{}", encoding="utf-8")
+            Path(tmp, "dbw-cache-index.json").write_text("{}", "utf-8")
             self.assertEqual(tmp, el._cache_excluded(tmp)); self.assertIsNone(el._cache_excluded(None))

@@ -1,4 +1,3 @@
-"""T25 offline start-of-run redundancy check: retention, protection, fallback, ownership."""
 import datetime, json, os, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -21,7 +20,7 @@ class LeanBase(FakeMO2):
         self.temp_dir.mkdir()
         self.runner.mkdir()
         self.ctx.backup.mkdir(parents=True, exist_ok=True)
-        (self.base / "catalog.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+        (self.base / "catalog.json").write_text(json.dumps({"entries": []}), "utf-8")
     lean = lambda self, **kwargs: modops_lean.run(self.ctx, **({"runner_dir": self.runner, "temp_dir": self.temp_dir, "entries": []} | kwargs))
     names = lambda self, folder: sorted(p.name for p in folder.iterdir())
 
@@ -31,7 +30,7 @@ class QaEvidenceTests(LeanBase, unittest.TestCase):
         for i in range(count):
             name = f"20261101-0000{i:02d}"
             touch(root / name / "shot.png")
-            (root / name / "modops-world.json").write_text(json.dumps({"status": "PASS" if i == pass_at else "UNVERIFIED"}), encoding="utf-8")
+            (root / name / "modops-world.json").write_text(json.dumps({"status": "PASS" if i == pass_at else "UNVERIFIED"}), "utf-8")
         return root
     def test_qa_evidence_retention_and_worldqa_prune(self):
         root = self.runs(8, pass_at=1)
@@ -124,7 +123,7 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
             for status in ("RUNNING", "FAILED", "CURRENT"):
                 for p in (*gone, *kept): touch(p, age=20 * DAY)
                 os.utime(gone[-1].parent, (time.time() - 20 * DAY,) * 2)
-                for s in states: s.write_text(json.dumps({"status": status}), encoding="utf-8")
+                for s in states: s.write_text(json.dumps({"status": status}), "utf-8")
                 self.lean(dry=True)
                 self.assertTrue(all(p.exists() for p in (*gone, *kept)), status)
                 self.lean()
@@ -179,7 +178,7 @@ class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
         touch(self.ctx.backup / "saves-20261101T000006Z-aaaaaa" / "m.json", b"y" * 10)
         with mock.patch("builtins.print") as pr: self.lean()
         line = [c.args[0] for c in pr.call_args_list if c.args][0]
-        data = json.loads((self.ctx.profile_dir / "modops-lean.json").read_text(encoding="utf-8"))
+        data = json.loads((self.ctx.profile_dir / "modops-lean.json").read_text("utf-8"))
         self.assertTrue(line.startswith("[lean] 已釋放空間：") and "6 個檔案" in line and data["schema"] == modops_lean.SCHEMA and data["removed_files"] == 6)
         mods = self.mo2 / "mods"
         for n in ("Empty Orphan", "Catalogued Empty", "Has File", "Block_separator"): (mods / n).mkdir()
@@ -189,7 +188,7 @@ class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
         self.setUp()
         mods = self.mo2 / "mods"
         for n in ("Listed Empty", "Unlisted Empty"): (mods / n).mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Listed Empty\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Listed Empty\n", "utf-8")
         self.lean()
         self.assertEqual(["Listed Empty"], self.names(mods))
 
@@ -223,7 +222,7 @@ class OverwriteDeletionTests(LeanBase, unittest.TestCase):
         now = time.time()
         old = touch(folder / "Data/SKSE/Plugins/a.ini", b"o")
         fresh = touch(folder / "Data/SKSE/Plugins/b.ini", b"n")
-        (folder / "meta.ini").write_text("[General]\n", encoding="utf-8")
+        (folder / "meta.ini").write_text("[General]\n", "utf-8")
         modops_overwrite._write_receipt(folder / modops_overwrite.RECEIPT, {"schema": modops_overwrite.SCHEMA, "files": [{"path": "a", "stored_as": "Data/SKSE/Plugins/a.ini", "at": now - 40 * DAY}, {"path": "b", "stored_as": "Data/SKSE/Plugins/b.ini", "at": now - 1 * DAY}]})
         r5 = self.lean()
         self.assertEqual((False, True, 1), (old.exists(), fresh.exists(), r5["overwrite_quarantine"]["files"]))
@@ -232,7 +231,7 @@ class OverwriteDeletionTests(LeanBase, unittest.TestCase):
         kept = touch(folder / "x.ini")
         modops_overwrite._write_receipt(folder / modops_overwrite.RECEIPT, {"schema": modops_overwrite.SCHEMA, "files": [{"path": "x.ini", "stored_as": "x.ini"}]})
         self.lean()
-        self.assertTrue(kept.exists() and "at" in json.loads((folder / modops_overwrite.RECEIPT).read_text(encoding="utf-8"))["files"][0])
+        self.assertTrue(kept.exists() and "at" in json.loads((folder / modops_overwrite.RECEIPT).read_text("utf-8"))["files"][0])
 
 class WiringTests(LeanBase, unittest.TestCase):
     def test_orphans_and_go_update_wiring(self):
@@ -240,7 +239,7 @@ class WiringTests(LeanBase, unittest.TestCase):
         touch(self.mo2 / "mods" / "Unknown Mod" / "a.esp")
         rep = self.lean()
         self.assertTrue(arch.exists() and (self.mo2 / "mods" / "Unknown Mod" / "a.esp").exists() and rep["orphans_reported"]["archives"] == [{"name": "Old Mod-1.0.zip", "bytes": 2048}] and "Unknown Mod" in rep["orphans_reported"]["mods"])
-        text = (Path(modops_lean.__file__).parent / "modops.py").read_text(encoding="utf-8")
+        text = (Path(modops_lean.__file__).parent / "modops.py").read_text("utf-8")
         go = text[text.index("def go_plan("):]
         upd = text[text.index("def run_update("):]
         self.assertTrue(go.index("modops_lean.run(") < go.index("go_texture_tier(") and upd.index("modops_lean.run(") < upd.index("detect_updates(ctx"))

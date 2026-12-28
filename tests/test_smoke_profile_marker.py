@@ -1,4 +1,3 @@
-"""Profile ownership markers must predate go audit writes, without adopting foreign profiles."""
 import contextlib, io, unittest
 from unittest import mock
 from fixture import FakeMO2, modops

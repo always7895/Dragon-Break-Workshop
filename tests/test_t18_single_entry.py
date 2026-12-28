@@ -1,4 +1,3 @@
-"""T18: the Nexus click page opens once on the owner desktop wherever clicks are needed."""
 import os
 import unittest
 from pathlib import Path
@@ -32,9 +31,9 @@ class ClickPageOpens(FakeMO2, unittest.TestCase):
 
 class SingleEntryDocs(unittest.TestCase):
     def test_docs_and_service_contract(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text("utf-8")
         self.assertIn("DragonBreak.exe --service", readme)
         self.assertNotIn("--console", readme)
-        service = (ROOT / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
+        service = (ROOT / "tools" / "launcher" / "Service.cs").read_text("utf-8")
         for name in ('"request"', '"stop"', '"service.lock"', '"runner.log"'):
             self.assertIn(name, service)

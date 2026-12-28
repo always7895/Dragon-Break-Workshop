@@ -1,4 +1,3 @@
-"""W16: active downloads, update version/date guards, Nexus cooldown, CLI refusals, Basalt resume and PEX font markup."""
 import contextlib, io, json, os, sys, time, unittest, urllib.error
 from unittest import mock
 from fixture import FakeMO2, modops, put

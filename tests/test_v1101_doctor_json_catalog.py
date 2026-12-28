@@ -1,4 +1,3 @@
-"""v1.10.1: doctor --json keeps stdout pure JSON; local-settings.json may name the catalogue."""
 import argparse
 import contextlib
 import io
@@ -27,7 +26,7 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
         self.assertIn("rule change pending archive", err.getvalue())
 
     def resolve(self, settings, catalog=None):
-        (path := self.base / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        (path := self.base / "settings.json").write_text(json.dumps(settings), "utf-8")
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}):
             return modops.Context(argparse.Namespace(**{**vars(self.args), "catalog": catalog})).catalogue
 
@@ -39,7 +38,7 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
 
     def test_cli_default_reads_settings_catalog(self):
         custom = str(self.base / "cat-4000.json")
-        (path := self.base / "settings.json").write_text(json.dumps({"catalog": custom}), encoding="utf-8")
+        (path := self.base / "settings.json").write_text(json.dumps({"catalog": custom}), "utf-8")
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}), mock.patch.object(modops, "run_health_command", return_value=0) as run:
             modops.main(["doctor", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
             modops.main(["doctor", "--catalog", "cli.json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
@@ -53,7 +52,7 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
             self.assertEqual(str(DEFAULT), modops.settings_catalog(bad))
 
     def test_corrupt_settings_do_not_break_parser(self):
-        (path := self.base / "settings.json").write_text("{corrupt", encoding="utf-8")
+        (path := self.base / "settings.json").write_text("{corrupt", "utf-8")
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 modops.main(["--help"])

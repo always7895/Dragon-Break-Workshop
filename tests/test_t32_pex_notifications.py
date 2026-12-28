@@ -1,4 +1,3 @@
-"""T32: Completionist and other player-visible Papyrus notification literals are localised."""
 import json, struct, unittest
 
 from fixture import ROOT

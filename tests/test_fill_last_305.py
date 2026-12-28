@@ -1,4 +1,3 @@
-"""Offline regression: last CHT gaps, localized inline text, and explicit skip accounting."""
 import struct
 import unittest
 from pathlib import Path
@@ -15,8 +14,8 @@ class Last305Smoke(FakeMO2, unittest.TestCase):
     def profile(self, mods, plugins):
         t = self.ctx.profile_dir
         t.mkdir(parents=True, exist_ok=True)
-        (t / "modlist.txt").write_text("# synthetic\n" + "".join(f"+{m}\n" for m in reversed(mods)), encoding="utf-8")
-        (t / "plugins.txt").write_text("# synthetic\n" + "".join(f"*{n}\n" for n in plugins), encoding="utf-8")
+        (t / "modlist.txt").write_text("# synthetic\n" + "".join(f"+{m}\n" for m in reversed(mods)), "utf-8")
+        (t / "plugins.txt").write_text("# synthetic\n" + "".join(f"*{n}\n" for n in plugins), "utf-8")
     def fill(self, dictionary):
         before = tr.scan_profile(self.ctx)
         res = tr.build_cht_fill(self.ctx, dictionary, self.base / "scratch" / tr.FILL_NAME, scan=before)

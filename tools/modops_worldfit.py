@@ -1,4 +1,3 @@
-"""Exterior cells where two mods do not fit together: ground, furniture overlaps, broken navmesh borders."""
 import itertools, mmap, struct
 from collections import Counter, defaultdict
 from modops_conflict_rules import base_plugin

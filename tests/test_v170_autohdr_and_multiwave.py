@@ -40,7 +40,7 @@ class AutoHdr(unittest.TestCase):
         fake.reg[KEY] = {"regtype": 4}
         res = self.apply(fake, fix_autohdr=True)
         self.assertNotIn("auto_hdr", [s["name"] for s in res["steps"]])
-        (self.tmp / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Main"}), encoding="utf-8")
+        (self.tmp / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Main"}), "utf-8")
         args = SimpleNamespace(audit=False, apply=True, restore_os=None, elevate=True, no_elevate=False, include_mpo=False, os_only=True, fix_autohdr=True, json=False, result_file=None)
         ctx = SimpleNamespace(profile="Main", mo2=self.tmp, game=self.tmp, catalogue=self.tmp / "c.json", profile_dir=self.tmp, dry=True)
         with mock.patch("modops_elevate.is_admin", return_value=False), mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
@@ -69,7 +69,7 @@ class AutoHdr(unittest.TestCase):
         self.assertEqual((('AppStatus=1;GpuPreference=2;AutoHDREnable=0;', prev, 'APPLIED'), step['set']),
             ((step['set'], step['previous'], step['result']['status']), fake.reg[KEY]))
         self.assertFalse(hw.read_autohdr(EXE, values={EXE.casefold(): fake.reg[KEY]}))
-        (one := self.tmp / "one.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), encoding="utf-8")
+        (one := self.tmp / "one.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), "utf-8")
         self.assertFalse(hw.restore_needs_elevation(one))  # HKCU: no UAC prompt
         out = hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertIn({"name": "auto_hdr", "status": "RESTORED"}, out["steps"])
@@ -99,7 +99,7 @@ class AutoHdr(unittest.TestCase):
         fake = m5b.FakeOS()
         for bad in ({"value": r"C:\Evil\other.exe"}, {"hive": "HKLM"}, {"previous": 5}):
             step = {"name": "auto_hdr", "kind": "reg", "hive": "HKCU", "key": hw.AUTOHDR_KEY, "value": EXE, "previous": "AutoHDREnable=1;", **bad}
-            (snap := self.tmp / "crafted.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), encoding="utf-8")
+            (snap := self.tmp / "crafted.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), "utf-8")
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hw.restore_os_optimization(snap, runner=fake.run, reg_writer=fake.write)
 class MultiWave(FakeCuration, unittest.TestCase):
@@ -114,17 +114,17 @@ class MultiWave(FakeCuration, unittest.TestCase):
             ([w['tier'] for w in rep['waves']], ([w['global_auto_direct'] for w in rep['waves']], [w['count'] for w in rep['waves']])))
         self.assertEqual((9, 4, 4, 5, False, True), (rep["total_curated"], rep["total_auto_direct"], rep["global_auto_direct"],
                                                      rep["click_count"], rep["applied"], rep["all_grow_ok"]))
-        self.assertEqual((5, 5), (len({(r["modid"], r["fileid"]) for r in rep["click_rows"]}), page.read_text(encoding="utf-8").count("Slow download") and page.read_text(encoding="utf-8").count('data-kind="expansion"')))
+        self.assertEqual((5, 5), (len({(r["modid"], r["fileid"]) for r in rep["click_rows"]}), page.read_text("utf-8").count("Slow download") and page.read_text("utf-8").count('data-kind="expansion"')))
         self.assertEqual(({'path': str(page), 'count': 5}, before), (rep['click_page'], self.ctx.catalogue.read_bytes()))
         self.assertEqual([], list(self.ctx.mo2.rglob("modops-nexus-click-*")))
     def test_apply_writes_catalogue_once_and_default_page(self):
         rep = self.run_waves(target=2500, apply=True)
         self.assertTrue(rep["applied"])
-        names = [e["name"] for e in json.loads(self.ctx.catalogue.read_text(encoding="utf-8"))["entries"]]
+        names = [e["name"] for e in json.loads(self.ctx.catalogue.read_text("utf-8"))["entries"]]
         self.assertEqual(7, len(names))
         self.assertEqual(1, len(list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))))
         self.assertEqual(str(self.ctx.downloads / "modops-nexus-click.html"), rep["click_page"]["path"])  # the one owner page
-        self.assertEqual(2, len(json.loads((self.ctx.downloads / ".modops-owner-click-state.json").read_text(encoding="utf-8"))["expansions"]))
+        self.assertEqual(2, len(json.loads((self.ctx.downloads / ".modops-owner-click-state.json").read_text("utf-8"))["expansions"]))
     def test_invalid_target_tiers(self):
         for bad in (1500, 2250, 10500, "3000", None):
             with self.subTest(tier=bad), self.assertRaises(ValueError):
@@ -147,7 +147,7 @@ class MultiWave(FakeCuration, unittest.TestCase):
     def test_failed_wave_does_not_leak_clicks_totals_or_batch_files(self):
         page = self.base / "fail_wave.html"
         def fake_batch(ctx, tier, *, output_path, click_output, **_kw):
-            Path(output_path).write_text(json.dumps({"tier": tier}), encoding="utf-8")
+            Path(output_path).write_text(json.dumps({"tier": tier}), "utf-8")
             return {**(tier_batch(500, 20, 1, 15) if tier == 2000 else tier_batch(120, 10, 1, 5, "CAP")), "click_rows": [{"modid": tier, "fileid": 1, "name": f"M{tier}"}]}
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             rep = src.curate_to_tier(self.ctx, 2500, click_output=page, apply=True)
@@ -164,7 +164,7 @@ class MultiWave(FakeCuration, unittest.TestCase):
         with mock.patch.object(src, "curate_tier_batch", fail_first):
             rep0 = src.curate_to_tier(self.ctx, 2500, apply=True)
         self.assertEqual(((False, False, None), 'KEEP_ME'),
-            ((rep0['applied'], rep0['all_grow_ok'], rep0['click_page']['path']), existing_page.read_text(encoding='utf-8')))
+            ((rep0['applied'], rep0['all_grow_ok'], rep0['click_page']['path']), existing_page.read_text('utf-8')))
     def test_partial_tier_subtracts_existing_count_and_cli_gates(self):
         self.catalog([self.entry(f"M{i}", modid=100 + i, fileid=1, tier=2000 if i >= 1500 else 1000) for i in range(1800)])
         seen = []

@@ -1,4 +1,3 @@
-"""A4c: a failed go leaves EasyNPC Output consistent with its receipt; the face check ignores the"""
 import contextlib, hashlib, io, json, shutil, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +24,7 @@ class GoFailureRestoreTests(unittest.TestCase):
         self.pre_install = _quiet(modops.snapshot, self.ctx)
         self.ctx._extra_snapshots.append(str(_quiet(modops.snapshot, self.ctx, mod_files=[self.out / ESP])))
         (self.out / ESP).write_bytes(b"new build")
-        (self.out / ".modops-autogen.json").write_text(json.dumps({"files": {ESP: sha(b"new build")}}), encoding="utf-8")
+        (self.out / ".modops-autogen.json").write_text(json.dumps({"files": {ESP: sha(b"new build")}}), "utf-8")
     def problems(self):
         return conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.ctx.profile_dir))
     def test_failed_go_keeps_rewritten_and_catches_foreign_edit(self):
@@ -42,14 +41,14 @@ class StaleOutputTests(FakeEasyNpc, unittest.TestCase):
         self.output = self.mo2 / "mods" / "EasyNPC Output"
     def installed(self, esp_bytes, receipt_esp_bytes):
         put(self.output / ESP, esp_bytes)
-        (self.output / ".modops-autogen.json").write_text(json.dumps({ "assessment": {"complete": True}, "files": {ESP: sha(receipt_esp_bytes)}, "input_fingerprint": "older inputs", "schema": "modops.easynpc-auto.v1"}), encoding="utf-8")
+        (self.output / ".modops-autogen.json").write_text(json.dumps({ "assessment": {"complete": True}, "files": {ESP: sha(receipt_esp_bytes)}, "input_fingerprint": "older inputs", "schema": "modops.easynpc-auto.v1"}), "utf-8")
     def test_stale_missing_dry_current_and_foreign_edit(self):
         for esp, rec, log, exp_st, exp_dis in ((b"older plugin", b"newer plugin", FAIL_LOG, "FAILED", True), (b"plugin", b"plugin", FAIL_LOG, "FAILED", False), (b"older plugin", b"newer plugin", "2026-11-27 [FTL] EasyNPC crashed\n", "FAILED", True)):
             with self.subTest(log=log[:20], exp_dis=exp_dis):
                 self.setUp()
                 self.installed(esp, rec)
                 res = self.run_easynpc(log, masters=MASTERS, forms=(0x100,))
-                self.assertEqual((exp_st, exp_dis, "-EasyNPC Output\n+Lux\n" if exp_dis else "+EasyNPC Output\n+Lux\n"), (res["status"], res["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")), res)
+                self.assertEqual((exp_st, exp_dis, "-EasyNPC Output\n+Lux\n" if exp_dis else "+EasyNPC Output\n+Lux\n"), (res["status"], res["disabled"], (self.profile / "modlist.txt").read_text("utf-8")), res)
                 if "[FTL]" in log:
                     self.assertFalse(res["error"].startswith("OUTPUT_INCOMPLETE"), res)
                 if exp_dis and log == FAIL_LOG:
@@ -58,17 +57,17 @@ class StaleOutputTests(FakeEasyNpc, unittest.TestCase):
         shutil.rmtree(self.mo2 / "tools")
         self.installed(b"older plugin", b"newer plugin")
         r_miss = self.run_easynpc("", masters=MASTERS, forms=(0x100,))
-        self.assertEqual(("TOOL_MISSING", True, "-EasyNPC Output\n+Lux\n", []), (r_miss["status"], r_miss["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8"), conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
+        self.assertEqual(("TOOL_MISSING", True, "-EasyNPC Output\n+Lux\n", []), (r_miss["status"], r_miss["disabled"], (self.profile / "modlist.txt").read_text("utf-8"), conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
         self.setUp()
         self.installed(b"plugin", b"plugin")
         run = lambda: ag.autogen_easynpc(self.ctx, dict(self.SPEC), make_hooks(FakeClock()), snapshot=None, restore=None, execute=False)
-        self.assertEqual(("NEEDS_GENERATION", False, "+EasyNPC Output\n+Lux\n"), (run()["status"], run()["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")))
+        self.assertEqual(("NEEDS_GENERATION", False, "+EasyNPC Output\n+Lux\n"), (run()["status"], run()["disabled"], (self.profile / "modlist.txt").read_text("utf-8")))
         (self.output / ESP).write_bytes(b"restored older plugin")
-        self.assertEqual((True, "-EasyNPC Output\n+Lux\n"), (run()["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")))
+        self.assertEqual((True, "-EasyNPC Output\n+Lux\n"), (run()["disabled"], (self.profile / "modlist.txt").read_text("utf-8")))
         self.setUp()
         self.assertEqual("CURRENT", self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))["status"])
         rp = self.output / ".modops-autogen.json"
-        put(rp, json.dumps(dict(json.loads(rp.read_text(encoding="utf-8")), input_fingerprint="older inputs")))
+        put(rp, json.dumps(dict(json.loads(rp.read_text("utf-8")), input_fingerprint="older inputs")))
         self.assertEqual(("CURRENT", 2), (self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))["status"], self.starts))
         self.setUp()
         self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))
@@ -108,13 +107,13 @@ class FaceCheckTests(Base):
         self.assertTrue(((1, 2, True, [("Lady", "lady.esp:00000800", "match")])) == ((cov["on"]["mismatch"], cov["off"]["mismatch"], cov["regression"], [(m["edid"], m["form"], m["without"]) for m in cov["new_mismatches"]])) and ("PNAM" in cov["new_mismatches"][0]["fields"] and "Lady lady.esp:00000800" in v["problems"][0] and v["problems"][0].startswith("FACE_COVERAGE_REGRESSION")))
         self.setUp()
         gr = self.game.parent
-        (gr / "Skyrim.ccc").write_text("ccTest.esm\n", encoding="utf-8")
+        (gr / "Skyrim.ccc").write_text("ccTest.esm\n", "utf-8")
         write_plugin(self.game / "ccTest.esm", ["Skyrim.esm"], {b"NPC_": {0x01000800: npc(edid="Creation")}}, flags=1)
         make_bsa(self.game / "ccTest.bsa", [facegeom("cctest.esm", NPC), tint("cctest.esm", NPC)])
         write_plugin(self.out / OUT, ["Skyrim.esm", "ccTest.esm"], {b"NPC_": {0x01000800: npc(face_ftst=0x777, edid="Creation")}})
         prof = self.base / "profile"
         put(prof / "modlist.txt", "")
-        (prof / "plugins.txt").write_text(f"*{OUT}\n", encoding="utf-8")
+        (prof / "plugins.txt").write_text(f"*{OUT}\n", "utf-8")
         ctx = SimpleNamespace(profile_dir=prof, mo2=self.base, game=gr)
         context = ag._face_context(ctx, "EasyNPC Output")
         self.assertEqual(list(modops.BASE_MASTERS) + ["ccTest.esm"], context["implicit_plugins"])
@@ -158,9 +157,9 @@ class FaceForwardLeftoverTests(unittest.TestCase):
     def test_unrepaired_and_all_repaired(self):
         with tempfile.TemporaryDirectory(prefix="a4e-") as tmp:
             ctx = SimpleNamespace(profile_dir=Path(tmp))
-            (ctx.profile_dir / "modops-easynpc-auto.json").write_text(json.dumps({ "status": "CURRENT", "assessment": {"face_coverage": {"left_to_face_forward": [ {"form": "dawnguard.esm:00003360"}, {"form": "dawnguard.esm:00003ba7"}]}}}), encoding="utf-8")
+            (ctx.profile_dir / "modops-easynpc-auto.json").write_text(json.dumps({ "status": "CURRENT", "assessment": {"face_coverage": {"left_to_face_forward": [ {"form": "dawnguard.esm:00003360"}, {"form": "dawnguard.esm:00003ba7"}]}}}), "utf-8")
             state = put(ctx.profile_dir / "modops-face-forward.json", json.dumps({"npcs": ["dawnguard.esm:00003360"]}))
             missing = _quiet(modops._report_face_forward_leftovers, ctx, {"status": "GENERATED", "npcs": ["dawnguard.esm:00003360"]})
-            self.assertEqual((["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]), (missing, json.loads(state.read_text(encoding="utf-8"))["easynpc_face_regression"], _quiet(modops._report_face_forward_leftovers, ctx, None)))
-            state.write_text(json.dumps({"easynpc_face_regression": ["dawnguard.esm:00003ba7"]}), encoding="utf-8")
-            self.assertEqual(([], []), (_quiet(modops._report_face_forward_leftovers, ctx, {"npcs": ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]}), json.loads(state.read_text(encoding="utf-8"))["easynpc_face_regression"]))
+            self.assertEqual((["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]), (missing, json.loads(state.read_text("utf-8"))["easynpc_face_regression"], _quiet(modops._report_face_forward_leftovers, ctx, None)))
+            state.write_text(json.dumps({"easynpc_face_regression": ["dawnguard.esm:00003ba7"]}), "utf-8")
+            self.assertEqual(([], []), (_quiet(modops._report_face_forward_leftovers, ctx, {"npcs": ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]}), json.loads(state.read_text("utf-8"))["easynpc_face_regression"]))

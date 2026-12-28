@@ -1,4 +1,3 @@
-"""W20: every AI on the PC is found by itself, used through its harness, and never costs money while something free can answer."""
 import contextlib, io, itertools, json, os, random, re, unittest
 from pathlib import Path
 from unittest import mock

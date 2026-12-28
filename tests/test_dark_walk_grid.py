@@ -1,4 +1,3 @@
-"""Offline regression of night-walk grid calibration; no MO2 or game access."""
 import statistics, unittest
 from unittest import mock
 import fixture

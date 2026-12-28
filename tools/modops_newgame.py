@@ -1,13 +1,13 @@
-"""Fully automatic new game for the new-game test, plus first-load defaults and classic MCM steps."""
 import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
-from modops_shared import _err, _unverified, qa_table, read_json_or, sha256_bytes
+from modops_shared import _err, _unverified, is_dict, load_consts, mkdirs, qa_table, read_json_or, rtext, sha256_bytes, unlink_ok
+load_consts(globals(), "newgame_c")
 _NG = qa_table("newgame")
-DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
-SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = "modopsng", "AlternatePerspective.esp", "APOpenStartMenu", "APEnterGameTrigger"
+DEFAULTS_MOD, RECEIPT, SCHEMA = _QT100
+SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = _QT101
 START_MARKERS = tuple(_NG["start_markers"])
 SCANCODES = {k: tuple(v) for k, v in _NG["scancodes"].items()}
-for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
+for _row, _start in _QN102:
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {(s, k): v for s, k, v in _NG["ap_autosave_off"]}  # waiting stays on: prove_autosave needs one real autosave
 MENU_STEPS = _NG["menu_steps"]
@@ -53,12 +53,12 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     digest = {rel: sha256_bytes(data) for rel, data in sorted(resolved["files"].items())}
     receipt_path = target / RECEIPT
     previous = read_json_or(receipt_path, {}, encoding="utf-8")
-    if isinstance(previous, dict) and previous.get("files") == digest and all((target / rel).is_file() for rel in digest): return result
+    if is_dict(previous) and previous.get("files") == digest and all((target / rel).is_file() for rel in digest): return result
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in resolved["files"].items():
             path = target.joinpath(*rel.split("/"))
-            path.parent.mkdir(parents=True, exist_ok=True)
+            mkdirs(path.parent)
             path.write_bytes(data)
         receipt_path.write_text(json.dumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     except BaseException:
@@ -68,7 +68,7 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
 def resolve_saves_dir(ctx):
     profile = getattr(ctx, "profile_dir", None)
     if profile is not None and (settings := Path(profile) / "settings.ini").is_file():
-        if any(re.match(r"^\s*local_?saves\s*=\s*(?:true|1)\s*(?:[#;].*)?$", ln, re.I) for ln in settings.read_text(encoding="utf-8-sig", errors="replace").splitlines()):
+        if any(_QR104.match(ln) for ln in rtext(settings, "utf-8-sig").splitlines()):
             return Path(profile) / "saves"
     return Path(ctx.ini) / "Saves"
 def saves_exist(saves_dir):
@@ -88,7 +88,7 @@ class KeySender:
             time.sleep(0.2)
         if hwnd: user32.SetForegroundWindow(hwnd)
         INPUT, KEYBDINPUT, _ = _input_types()
-        for up in (False, True):
+        for up in _QT105:
             flags = 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0)
             event = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, flags, 0, 0))
             _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
@@ -111,7 +111,7 @@ def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
     if type(sender) is KeySender and getattr(sender.send, "__func__", None) is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep, lease=False)  # CapsLock shifts digits too
     for char in text.lower():
         key = "space" if char == " " else "period" if char == "." else char
-        _must_ng((len(key) == 1 or key in ("space", "period")) and key in SCANCODES, "cannot type: " + repr(char))
+        _must_ng((len(key) == 1 or key in _QT106) and key in SCANCODES, "cannot type: " + repr(char))
         sender.send(pid, key)
         sleep(0.05)
 def _in_console(sender, pid, sleep, *cmds, hold_s=0.0):
@@ -128,7 +128,7 @@ def _in_console(sender, pid, sleep, *cmds, hold_s=0.0):
     if hold_s: sleep(hold_s)
     sender.send(pid, "grave")
 def _console_slot(sender, pid, verb, slot, sleep, post_s=0.0):
-    _must_ng(bool(re.fullmatch(r"[a-z0-9]+", slot)), "unsafe save slot: " + slot)
+    _must_ng(bool(_QR107.fullmatch(slot)), "unsafe save slot: " + slot)
     _in_console(sender, pid, sleep, f"{verb} {slot}", hold_s=post_s)
 def console_save(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "save", slot, sleep, 2.0)
 def console_load(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "load", slot, sleep)
@@ -237,10 +237,10 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
         sleep(2.0)
         if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
             result = landing_from_ess(ess, active, markers=markers, exact=exact)
-            if result["status"] in ("PASS", "FAIL"): return result
+            if result["status"] in _QT108: return result
         if now() >= deadline: return result
         sleep(interval)
-def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
+def drive_ap(sender, pid, refs, *, choice_keys=_QT109, judge=None, sleep=time.sleep, on_hook=None):
     _hook(on_hook, "before_ap_menu", pid)
     _in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player")
     sleep(3.5)
@@ -255,7 +255,7 @@ def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sl
     sleep(5.0)
 def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, polls=20):
     start = previous = snapshot_saves(saves_dir)
-    for key in ("t", "enter"):  # wait menu, wait one hour
+    for key in _QT110:  # wait menu, wait one hour
         sender.send(pid, key)
         sleep(2.0)
     for _ in range(polls):
@@ -266,7 +266,7 @@ def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, 
         previous = now
     return _unverified("NO_AUTOSAVE_WRITTEN")
 def _unlink_save_pair(saves, stem):
-    for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
+    for suffix in _QT111: unlink_ok(saves / (stem + suffix))
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple(spec.get("start_location_markers") or START_MARKERS)

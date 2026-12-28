@@ -1,4 +1,3 @@
-"""W18 regressions: pi isolation, agy canary records, live-game GPU guard, offline speedups and the R1-5 gaps."""
 import contextlib, json, os, types, unittest
 from pathlib import Path
 from unittest import mock

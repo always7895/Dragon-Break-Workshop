@@ -1,4 +1,3 @@
-"""Clean machine: a toolkit copy with only the example settings plans inside its own tree."""
 import json
 import os
 import shutil
@@ -63,7 +62,7 @@ class CleanProfilePlan(unittest.TestCase):
             self.assertEqual(1, len(reported), result.stdout[-2000:])
             self.assertEqual(os.path.normcase(os.path.realpath(report)),
                              os.path.normcase(os.path.realpath(reported[0])))
-            self.assertEqual("modops.plan.v1", json.loads(report.read_text(encoding="utf-8"))["schema"])
+            self.assertEqual("modops.plan.v1", json.loads(report.read_text("utf-8"))["schema"])
             for path in watched:
                 with self.subTest(outside=str(path)):
                     self.assertEqual(before[str(path)], listing(path))

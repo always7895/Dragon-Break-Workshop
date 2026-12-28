@@ -177,7 +177,7 @@ class ClassifyBatchAndIdSmoke(unittest.TestCase):
                          (dct, res["added"], [p["reason"] for p in res["problems"]]))
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "d.json"
-            p.write_text(json.dumps({"notes": "keep", "entries": {}}), encoding="utf-8")
+            p.write_text(json.dumps({"notes": "keep", "entries": {}}), "utf-8")
             tr.save_dictionary(p, {"b": "乙", "a": "甲"})
             raw = p.read_bytes()
             data = json.loads(p.read_bytes())
@@ -190,8 +190,8 @@ class _ProfileBase(FakeMO2):
             path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
     def profile(self, mods_high_first, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), "utf-8")
 class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
     def test_bsa_names_padding_and_encodings(self):
         raw = bsa_file({"interface/translations/abc_english.txt": b"legacy text"})
@@ -238,42 +238,42 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         self.assertTrue("strings/reader_english.strings" not in found and [r["reason"] for r in settings["ini_ignored"]] == ["UnicodeDecodeError"])
         main = self.ctx.profile_dir / "Skyrim.ini"
         custom = self.ctx.profile_dir / "SkyrimCustom.ini"
-        main.write_text("junk\n[General]\nsLanguage=CHINESE\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", encoding="utf-8")
+        main.write_text("junk\n[General]\nsLanguage=CHINESE\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", "utf-8")
         with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"): tr._runtime_settings(self.ctx)
-        main.write_text("junk\n[General]\nsLanguage=ENGLISH\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", encoding="utf-8")
+        main.write_text("junk\n[General]\nsLanguage=ENGLISH\njunk\n[Archive]\nsResourceArchiveList=Skyrim - Textures.bsa\n", "utf-8")
         rt = tr._runtime_settings(self.ctx)
         self.assertEqual(("english", ["Skyrim - Textures.bsa"], []), (rt["language"], rt["configured_archives"], rt["ini_ignored"]))
-        custom.write_text("garbage\n[Archive]\nstray\nsResourceArchiveList2=Addon.bsa\n", encoding="utf-8")
+        custom.write_text("garbage\n[Archive]\nstray\nsResourceArchiveList2=Addon.bsa\n", "utf-8")
         self.assertEqual(["Skyrim - Textures.bsa", "Addon.bsa"], tr._runtime_settings(self.ctx)["configured_archives"])
         custom.unlink()
         body = "[Archive] ; lists\nsResourceArchiveList=First.bsa\nsResourceArchiveList=Last.bsa\n[Archive]\nsResourceArchiveList=Again.bsa\nsResourceArchiveList2=Second.bsa\n"
-        main.write_text("[General]\nsLanguage=CHINESE\nsLanguage=ENGLISH\n" + body, encoding="utf-8")
+        main.write_text("[General]\nsLanguage=CHINESE\nsLanguage=ENGLISH\n" + body, "utf-8")
         with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"): tr._runtime_settings(self.ctx)
-        main.write_text("[General]\nsLanguage=ENGLISH\nsLanguage=CHINESE\n" + body, encoding="utf-8")
+        main.write_text("[General]\nsLanguage=ENGLISH\nsLanguage=CHINESE\n" + body, "utf-8")
         self.assertEqual(("english", ["First.bsa", "Second.bsa"]), (tr._runtime_settings(self.ctx)["language"], tr._runtime_settings(self.ctx)["configured_archives"]))
-        custom.write_text("[Archive]\nsResourceArchiveList=Override.bsa\nsResourceArchiveList=Ignored.bsa\n", encoding="utf-8")
+        custom.write_text("[Archive]\nsResourceArchiveList=Override.bsa\nsResourceArchiveList=Ignored.bsa\n", "utf-8")
         self.assertEqual(["Override.bsa", "Second.bsa"], tr._runtime_settings(self.ctx)["configured_archives"])
         custom.unlink()
-        main.write_text("[general]\nsLanguage=CHINESE\n", encoding="utf-8")
+        main.write_text("[general]\nsLanguage=CHINESE\n", "utf-8")
         with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"): tr._runtime_settings(self.ctx)
-        main.write_text("[General]\nsLanguage=CHINESE\n[ARCHIVE]\nsResourceArchiveList=A.bsa\n", encoding="utf-8")
-        custom.write_text("[GENERAL]\nsLanguage=ENGLISH\n", encoding="utf-8")
+        main.write_text("[General]\nsLanguage=CHINESE\n[ARCHIVE]\nsResourceArchiveList=A.bsa\n", "utf-8")
+        custom.write_text("[GENERAL]\nsLanguage=ENGLISH\n", "utf-8")
         self.assertEqual(("english", ["A.bsa"]), (tr._runtime_settings(self.ctx)["language"], tr._runtime_settings(self.ctx)["configured_archives"]))
         custom.unlink()
         tmpl = self.game / "Skyrim_Default.ini"
-        tmpl.write_text("[General]\nsLanguage=CHINESE\n[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n", encoding="utf-8")
-        main.write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=Active.bsa\n", encoding="utf-8")
+        tmpl.write_text("[General]\nsLanguage=CHINESE\n[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n", "utf-8")
+        main.write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=Active.bsa\n", "utf-8")
         res = tr._runtime_settings(self.ctx)
         self.assertTrue(res["configured_archives"] == ["Active.bsa"] and str(tmpl) not in res["ini_inputs"])
         main.unlink()
         with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"): tr._runtime_settings(self.ctx)
-        tmpl.write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n", encoding="utf-8")
+        tmpl.write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n", "utf-8")
         res = tr._runtime_settings(self.ctx)
         self.assertTrue(res["configured_archives"] == ["TemplateOnly.bsa"] and str(tmpl) in res["ini_inputs"])
         alt = self.base / "ini-source"
         old_ini = self.ctx.ini
         alt.mkdir()
-        (alt / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=Alternate.bsa\n", encoding="utf-8")
+        (alt / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=Alternate.bsa\n", "utf-8")
         self.ctx.ini = alt
         res = tr._runtime_settings(self.ctx)
         self.assertTrue(res["configured_archives"] == ["Alternate.bsa"] and str(tmpl) not in res["ini_inputs"])
@@ -299,7 +299,7 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         full = tr.add_missing_translation_keys(qraw, "QuickLootIE_english.txt")
         self.assertTrue(key + "\tEnchanted Items\r\n" in full[2:].decode("utf-16-le") and full == tr.add_missing_translation_keys(full, "quicklootie_ENGLISH.txt")
                         and qraw == tr.add_missing_translation_keys(qraw, "Other_english.txt") and "Gold\r\n" + key in tr.add_missing_translation_keys(qraw[:-4], "QuickLootIE_english.txt")[2:].decode("utf-16-le"))
-        qdata, qchg = tr.fill_translation_txt(full, json.loads((Path(__file__).resolve().parents[1] / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
+        qdata, qchg = tr.fill_translation_txt(full, json.loads((Path(__file__).resolve().parents[1] / "config/cht-dictionary.json").read_text("utf-8"))["entries"])
         self.assertTrue(qchg[key.casefold()] == "附魔物品" and key + "\t附魔物品" in qdata[2:].decode("utf-16-le"))
         for kind in ("strings", "dlstrings", "ilstrings"):
             sraw = strings_file([(9, EN), (2, "untouched"), (18, CHS_TEXT)], kind)
@@ -355,7 +355,7 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
                        "Interface/Translations/UI_english.txt": "\ufeff$Name\t铁剑\r\n$Keep\t已完成\r\n".encode("utf-16-le"),
                        "Interface/Translations/UI_chinese.txt": "\ufeff$Name\t不是目前文字\r\n".encode("utf-16-le")})
         self.profile(["L"], ["L.esm"])
-        hpath.write_text(json.dumps({"entries": {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT}}), encoding="utf-8")
+        hpath.write_text(json.dumps({"entries": {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT}}), "utf-8")
         snap = lambda: {str(p): p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()}
         before = snap()
         pipe = tr.cht_pipeline(self.ctx, self.base / "pipeline", hpath)
@@ -429,15 +429,15 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.profile(["Done", "Few", "Many"], ["Few.esp", "Many.esp", "Done.esp"])
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}
         jp, mp = tr.write_report(tr.build_report(self.ctx), self.base / "report")
-        saved = json.loads(jp.read_text(encoding="utf-8"))
-        md = mp.read_text(encoding="utf-8")
+        saved = json.loads(jp.read_text("utf-8"))
+        md = mp.read_text("utf-8")
         self.assertEqual((["Many", "Few", "Done"], [2, 1, 0], 25.0, before, False),
                          ([m["mod"] for m in saved["mods"]], [m["untranslated"] for m in saved["mods"]], saved["overall"]["percent_cht"],
                           {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}, (self.ctx.profile_dir / "modops-translate.json").exists()))
         self.assertTrue(md.index("| Many |") < md.index("| Few |") and "\r" not in md)
         self.mod("A", {"A.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(EN))]))])})
         self.profile(["A"], ["A.esp"])
-        self.assertTrue(tr.run(self.args) == 0 and json.loads((self.ctx.profile_dir / "modops-translate.json").read_text(encoding="utf-8"))["overall"]["EN"] == 1 and (self.ctx.profile_dir / "modops-translate.md").is_file())
+        self.assertTrue(tr.run(self.args) == 0 and json.loads((self.ctx.profile_dir / "modops-translate.json").read_text("utf-8"))["overall"]["EN"] == 1 and (self.ctx.profile_dir / "modops-translate.md").is_file())
         good = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]))])
         self.mod("Bad", {"Bad.esp": good[:-7]})
         self.mod("Good", {"Good.esp": good})
@@ -474,13 +474,13 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         rep2 = tr.build_cht_fill(self.ctx, {}, out_dir / "ModOps - CHT Fill.esp", scan=tr.scan_profile(self.ctx))
         dest = out_dir / "Interface/ImGuiIcons/Fonts"
         self.assertEqual((source.replace("Jost-Medium.ttf", "JunkItOverlay-CJK.ttf").replace("Jost-Regular.ttf", "JunkItOverlay-CJK.ttf"), (4, 5, 0, 0), b"synthetic-full-cjk"),
-                         ((out_dir / a).read_text(encoding="utf-8"), (rep2["surface_strings"]["font_ini"], len(rep2["resource_files"]), rep2["surface_strings"]["font_asset"], rep2["surface_strings"]["font_license"]), (dest / "JunkItOverlay-CJK.ttf").read_bytes()))
+                         ((out_dir / a).read_text("utf-8"), (rep2["surface_strings"]["font_ini"], len(rep2["resource_files"]), rep2["surface_strings"]["font_asset"], rep2["surface_strings"]["font_license"]), (dest / "JunkItOverlay-CJK.ttf").read_bytes()))
         for orig, name in (("LICENSE.md", "JunkItOverlay-CJK-LICENSE.md"), ("OFL.txt", "JunkItOverlay-CJK-Quicksand-OFL.txt"), ("ResourceHanRounded-OFL.txt", "JunkItOverlay-CJK-ResourceHanRounded-OFL.txt")):
             self.assertEqual(upstream[orig], (dest / name).read_bytes())
             (self.mo2 / "mods" / j_mod / "Interface/JunkIt" / orig).unlink()
         out_fb = self.base / "b2-fallback"
         rep3 = tr.build_cht_fill(self.ctx, {}, out_fb / "ModOps - CHT Fill.esp", scan=tr.scan_profile(self.ctx))
-        fb_txt = (out_fb / a).read_text(encoding="utf-8")
+        fb_txt = (out_fb / a).read_text("utf-8")
         self.assertTrue(len(rep3["resource_files"]) == 1 and "JunkItOverlay-CJK" not in fb_txt and "NotoSansJP-Medium.ttf" in fb_txt)
         self.profile([d_mod], [])
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
@@ -490,13 +490,13 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
         ow = self.mo2 / "overwrite" / a
         ow.parent.mkdir(parents=True, exist_ok=True)
-        ow.write_text("[ButtonFont]\nsFont = Jost.ttf\n", encoding="utf-8")
+        ow.write_text("[ButtonFont]\nsFont = Jost.ttf\n", "utf-8")
         self.mod(d_mod, {a: source})
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
     def test_hud_translate_keys_and_various_book_tags_ini(self):
         raw = b"\xff\xfe" + "$SKILLS\tSkills\r\n".encode("utf-16-le")
         full = tr.add_missing_translation_keys(raw, "Translate_ENGLISH.txt")
-        data, chg = tr.fill_translation_txt(full, json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
+        data, chg = tr.fill_translation_txt(full, json.loads((ROOT / "config/cht-dictionary.json").read_text("utf-8"))["entries"])
         self.assertEqual((full, "自訂技能", "自訂技能", "上一頁", "下一頁", "RDO：正在初始化對話大修……"), (tr.add_missing_translation_keys(full, "translate_english.txt"), *(chg[k] for k in ("$cskills", "$hint_cskill", "$leftbumper_hint", "$rightbumper_hint", "$rdostartingupmsg"))))
         self.assertTrue("$RDOStartingUpMsg\tRDO：" in data[2:].decode("utf-16-le") and raw == tr.add_missing_translation_keys(raw, "Other_english.txt"))
         rel = "SKSE/Plugins/VariousBookTags_UserConfig.ini"
@@ -508,7 +508,7 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.assertTrue(b"SkillTags = false ; skill names\nModNameTags = false\nOtherTags = true" in fills[0][2])
         ow = self.mo2 / "overwrite" / rel  # an owner-edited overwrite copy is never replaced
         ow.parent.mkdir(parents=True, exist_ok=True)
-        ow.write_text("[General]\nSkillTags = true\nModNameTags = true\n", encoding="utf-8")
+        ow.write_text("[General]\nSkillTags = true\nModNameTags = true\n", "utf-8")
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
     def test_mcm_config_scanning_and_rewriting(self):
         cfg = {"modName": "Demo", "pages": [{"pageDisplayName": "$Page", "content": [{"id": "x", "type": "text", "text": "Enable the thing", "help": "選項說明"},
@@ -643,9 +643,9 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual(({"Iron Sword": "鐵劍"}, {"Keep <mag>": "placeholders differ", "Simp": "value is not Traditional Chinese", "Plain": "value is not Traditional Chinese", "EGD_Hello": "key is not plain English or Simplified Chinese text"},
                           {"双手武器剑": "雙手武器劍"}, ["铁剑", "拮据"]), (usable, {r["en"]: r["reason"] for r in rej}, u2, [r["en"] for r in r2]))
         p = self.base / "dict.json"
-        p.write_text(json.dumps({"entries": {"a": "甲"}}), encoding="utf-8")
+        p.write_text(json.dumps({"entries": {"a": "甲"}}), "utf-8")
         self.assertEqual(({"a": "甲"}, {}), (tr.load_dictionary(p), tr.load_dictionary(self.base / "absent.json")))
-        p.write_text(json.dumps({"entries": {"a": 1}}), encoding="utf-8")
+        p.write_text(json.dumps({"entries": {"a": 1}}), "utf-8")
         with self.assertRaises(ValueError): tr.load_dictionary(p)
         self.assertEqual([], tr.usable_dictionary(tr.load_dictionary(Path(tr.__file__).resolve().parents[1] / "config/cht-dictionary.json"))[1])
     def test_fill_round_trip_determinism_masters_and_dialogue(self):
@@ -732,7 +732,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         mt._save_profile_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE, {qf: qfz})
         live = tr.scan_profile(self.ctx)
         self.assertEqual(([(qd, q_mod)], [qd]), ([(g["text"], g["mod"]) for g in live.gaps], [r["en"] for r in mt._queue_plan(self.ctx, self.ctx.profile_dir, scan=live, official_loader=loader)["todo"]]))
-        (queue / "out/00001.json").write_text(json.dumps({qf: "不應覆寫已存在譯文。", qd: qdz}, ensure_ascii=False), encoding="utf-8")
+        (queue / "out/00001.json").write_text(json.dumps({qf: "不應覆寫已存在譯文。", qd: qdz}, ensure_ascii=False), "utf-8")
         imp = mt.import_translation_answers(self.ctx, queue, scan=live, official_loader=loader, report=lambda _: None)
         lrn = tr.load_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE)
         ref = self.fill(lrn, live)
@@ -951,9 +951,9 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.mod("L", {"L.esp": loc, "Strings/L_english.STRINGS": strings_file([(1, "Old Inn")])})
         self.profile(["L", "A"], ["A.esp", "L.esp"])
         hand = self.base / "hand.json"
-        hand.write_text('{"entries":{}}', encoding="utf-8")
+        hand.write_text('{"entries":{}}', "utf-8")
         p_res = tr.cht_pipeline(self.ctx, self.base / "pipeline", hand, excluded_texts={"Debug room"})
-        p_todo = json.loads((self.base / "pipeline/cht-todo.json").read_text(encoding="utf-8"))
+        p_todo = json.loads((self.base / "pipeline/cht-todo.json").read_text("utf-8"))
         self.assertEqual(({"strings": 2, "unique": 1}, {"localized_strings": 1, "plugin_text": 1, "translation_txt": 1}, (3, 2), {"Old Inn"}, 1, ["Debug room"], False),
                          (p_todo["excluded"], p_todo["surfaces"], (p_todo["strings"], p_todo["unique"]), {e["text"] for m in p_todo["mods"] for e in m["entries"]},
                           p_res["coverage"]["after"]["ID"], p_res["inputs"]["excluded_texts"], p_res["inputs"] == tr.cht_pipeline_inputs(self.ctx, hand)))
@@ -962,7 +962,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.mod("Patch", {"Patch.esp": plugin_bytes([group("DIAL", record("DIAL", 0x800, [sub("FULL", U32(8))]))], masters=["A.esp"], localized=True), "Strings/Patch_english.STRINGS": strings_file([(9, "主題")])})
         self.profile(["Base", "Patch"], ["A.esp", "Patch.esp"])
         lp_res = tr.cht_pipeline(self.ctx, self.base / "lp-pipe", hand)
-        lp_todo = json.loads((self.base / "lp-pipe/cht-todo.json").read_text(encoding="utf-8"))
+        lp_todo = json.loads((self.base / "lp-pipe/cht-todo.json").read_text("utf-8"))
         self.assertEqual((1, 1, 1, {"winning parent localized FULL ID 8 is unavailable": 1}, [("干部门", "CHS")], d_src),
                          (lp_res["coverage"]["before"]["CHS"], lp_res["coverage"]["after"]["CHS"], lp_res["todo"]["strings"], lp_res["fill"]["skipped"]["by_reason"],
                           [(e["text"], e["class"]) for m in lp_todo["mods"] for e in m["entries"]], (self.mo2 / "mods/Base/A.esp").read_bytes()))
@@ -976,7 +976,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.profile(["NPC Data"], [npc_plug])
         npc_hand = self.base / "npc-hand.json"
         src_path = self.mo2 / "mods/NPC Data" / npc_plug
-        npc_hand.write_text(json.dumps({"entries": {s: t for _, s, t, _, _ in targets}}), encoding="utf-8")
+        npc_hand.write_text(json.dumps({"entries": {s: t for _, s, t, _, _ in targets}}), "utf-8")
         def check_npc(sc, path):
             parsed = tr.read_plugin_text(path)
             self.assertEqual([], parsed["errors"])
@@ -1005,7 +1005,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         wh = self.base / "wh.json"
         self.mod("Weapons", {"Localized Weapon.esp": w_src})
         self.profile(["Weapons"], ["Localized Weapon.esp"])
-        wh.write_text(json.dumps({"entries": {"铁剑": "鐵劍"}}), encoding="utf-8")
+        wh.write_text(json.dumps({"entries": {"铁剑": "鐵劍"}}), "utf-8")
         rw = tr.cht_pipeline(self.ctx, self.base / "unsup-loc", wh)
         self.assertEqual((1, 1, 1, [], {"localized inline record type not audited": 1}, w_src),
                          (rw["coverage"]["before"]["CHS"], rw["coverage"]["after"]["CHS"], rw["todo"]["strings"], rw["fill"]["files"], rw["fill"]["skipped"]["by_reason"], (self.mo2 / "mods/Weapons/Localized Weapon.esp").read_bytes()))
@@ -1019,7 +1019,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual(("CHT", "CHT"), (tr.classify_source(ttxt), tr.classify(ttxt)))
         self.mod("Base", {"Base.esp": self.plugin(self.weap(0x800, FULL=stxt))})
         self.profile(["Base"], ["Base.esp"])
-        hand.write_text(json.dumps({"entries": {stxt: ttxt}}), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": {stxt: ttxt}}), "utf-8")
         p1 = tr.cht_pipeline(self.ctx, self.base / "p1", hand)
         p1_plugs, p1_res = self._install_fill(p1["fill"], ["Base"], ["Base.esp"])
         p2 = tr.cht_pipeline(self.ctx, self.base / "p2", hand)
@@ -1031,14 +1031,14 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.mod("T", {"Same.esp": self.plugin(self.weap(0x800, FULL="鐵劍"))})
         self.mod("Only", {"Only.esp": self.plugin(self.weap(0x900, FULL="Iron Sword"))})
         self.profile(["Base", "Only", "T"], ["Same.esp", "Only.esp"])
-        hand.write_text(json.dumps({"entries": {"Todo me": "待辦"}}), encoding="utf-8")
+        hand.write_text(json.dumps({"entries": {"Todo me": "待辦"}}), "utf-8")
         out_p = self.base / "final-pipe"
         summ = tr.cht_pipeline(self.ctx, out_p, hand)
         self.assertTrue(all((out_p / fn).is_file() for fn in ("cht-fit.json", "cht-dictionary-harvested.json", "cht-fill-summary.json", "cht-todo.json")))
         self.assertEqual(((1, 1, 2), (0.0, 100.0), 0, 2, summ["coverage"]),
                          ((summ["dictionary"]["hand"], summ["dictionary"]["harvested"], summ["dictionary"]["merged"]),
                           (summ["coverage"]["before"]["percent_cht"], summ["coverage"]["after"]["percent_cht"]),
-                          summ["todo"]["strings"], len(summ["fill"]["files"]), json.loads((out_p / "cht-fill-summary.json").read_text(encoding="utf-8"))["coverage"]))
+                          summ["todo"]["strings"], len(summ["fill"]["files"]), json.loads((out_p / "cht-fill-summary.json").read_text("utf-8"))["coverage"]))
     def test_corrupted_strings_repair_and_vanilla_preservation(self):
         raw_table = lambda rows, kind="strings": tr._build_strings_table([(sid, tr._encode_strings_entry(kind, b)) for sid, b in rows])
         for bad in (b"??????????!", b"???", "??\ufffd?".encode("utf-8"), b"???\x85\x85??????"): self.assertTrue(tr._is_corrupted_string(bad), bad)
@@ -1108,7 +1108,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
             tr._official_bsa_strings(self.game, "skyrim", "strings", cache)
             self.assertEqual((({}, {}), 1, (c1, e1)), (tr._official_bsa_strings(self.game, "alternateperspective", "strings", cache), inv_spy.call_count, (c2, e2)))
         empty_hand = self.base / "empty-hand.json"
-        empty_hand.write_text('{"entries": {}}', encoding="utf-8")
+        empty_hand.write_text('{"entries": {}}', "utf-8")
         p1 = tr.cht_pipeline(self.ctx, self.base / "repair-pipe", empty_hand)
         emitted = {r["relative"]: Path(r["path"]).read_bytes() for r in p1["fill"]["resource_files"]}
         self.assertEqual({"Strings/skyrim_english.ilstrings", "Strings/skyrim_english.strings", "Strings/dawnguard_english.strings"}, set(emitted))

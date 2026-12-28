@@ -17,7 +17,7 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
 
     def profile(self, lines):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("\n".join(lines) + "\n", "utf-8")
 
     def assert_budget(self, r, *, full, light, measured, assumed, unreadable, safe, recorded=0):
         self.assertEqual((full, light, measured, recorded, assumed, unreadable, recorded, full + light, safe, full - safe, light + safe),
@@ -93,7 +93,7 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
         for fn, raw in (("CreationFull.esm", real_tes4()), ("CreationLight.esl", real_tes4()), ("CreationFlagged.esm", _light_tes4()),
                         ("CreationBroken.esl", b"broken"), ("CreationWinner.esm", real_tes4()), (modops.BASE_MASTERS[0], real_tes4())):
             (data / fn).write_bytes(raw)
-        (self.game / "Skyrim.ccc").write_text("\n".join(["CreationFull.esm", "creationfull.ESM", "CreationLight.esl", "CreationFlagged.esm", "CreationBroken.esl", "CreationWinner.esm", "Missing.esl", modops.BASE_MASTERS[0].upper()]) + "\n", encoding="utf-8")
+        (self.game / "Skyrim.ccc").write_text("\n".join(["CreationFull.esm", "creationfull.ESM", "CreationLight.esl", "CreationFlagged.esm", "CreationBroken.esl", "CreationWinner.esm", "Missing.esl", modops.BASE_MASTERS[0].upper()]) + "\n", "utf-8")
         self.put_plugin("Winner", "CreationWinner.esm", _light_tes4())
         self.profile(["+Winner"])
         rc = measure_plugin_budget(self.ctx, [self.entry("Duplicate", plugins=["creationfull.ESM", "creationlight.ESL"], light=True)])
@@ -102,7 +102,7 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
         for p in data.glob("*"):
             p.unlink()
         (data / "Creation.esl").write_bytes(real_tes4())
-        (self.game / "Skyrim.ccc").write_text("Creation.esl\n", encoding="utf-8")
+        (self.game / "Skyrim.ccc").write_text("Creation.esl\n", "utf-8")
         names = [f"Baseline{i:03d}.esp" for i in range(184)]
         for n in names:
             self.put_plugin("Baseline", n, _light_tes4())

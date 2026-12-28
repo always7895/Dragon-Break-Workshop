@@ -1,4 +1,3 @@
-"""T3: crash-capture preflight (WER LocalDumps + CrashLogger load line) is report-only WARN, with fakes."""
 import tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +14,7 @@ class CrashCapturePreflight(unittest.TestCase):
                 wer = dict(wer, DumpFolder=str(folder))
             if log_text is not None:
                 (Path(tmp) / "SKSE").mkdir()
-                (Path(tmp) / "SKSE" / "skse64.log").write_text(log_text, encoding="utf-8")
+                (Path(tmp) / "SKSE" / "skse64.log").write_text(log_text, "utf-8")
             return st.crash_capture_preflight(SimpleNamespace(ini=Path(tmp)), wer_reader=lambda: wer)
     def test_crash_capture_preflight_cases_and_real_reader(self):
         self.assertEqual({"status": "PASS", "problems": []}, self.check(OK_WER, LOADED))

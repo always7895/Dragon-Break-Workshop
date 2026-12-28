@@ -1,4 +1,3 @@
-"""M6-C: stale crash logs, benign E4+ notices, save plugin limits, doctor play verdict."""
 import json
 import os
 import unittest
@@ -18,14 +17,14 @@ class CrashStaleness(FakeMO2, unittest.TestCase):
         self.ctx.ini = self.base / "ini"
         (self.ctx.ini / "SKSE").mkdir(parents=True)
         self.log = self.ctx.ini / "SKSE" / "crash-2026-12-06.log"
-        self.log.write_text(_m5b.CRASH_NIF, encoding="utf-8")
+        self.log.write_text(_m5b.CRASH_NIF, "utf-8")
         os.utime(self.log, (1_000_000, 1_000_000))
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("MODOPS_CRASH_DIR", None)
     def report(self, name, data, mtime):
-        (p := self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), encoding="utf-8")
+        (p := self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), "utf-8")
         os.utime(p, (mtime, mtime))
     def test_since_marks_stale_but_keeps_evidence(self):
         fresh = lg.diagnose_crash_log(self.log)

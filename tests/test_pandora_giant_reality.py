@@ -6,7 +6,7 @@ CATALOGUE = Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.js
 LIVE_ACTIVE = ["bfco", "colis", "evfmgo", "giant", "nemesis", "patckf", "tdmh", "tdmlen", "tdmv", "xpmse"]
 class PandoraGiantReality(unittest.TestCase):
     def spec(self):
-        return json.loads(CATALOGUE.read_text(encoding="utf-8"))["pandora_patches"]
+        return json.loads(CATALOGUE.read_text("utf-8"))["pandora_patches"]
     def test_vfs_outputs_adopted_and_missing_giant_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

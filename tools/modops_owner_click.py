@@ -1,12 +1,11 @@
-"""The one page of Nexus files the owner still has to click."""
 import collections, html, json, re, time
 from pathlib import Path
 import modops
-from modops_shared import atomic_replace_bytes, hash_file, load_consts, read_json, read_json_or
+from modops_shared import atomic_replace_bytes, hash_file, is_dict, is_text, load_consts, read_json, read_json_or, rtext
 load_consts(globals(), "owner_click_c")
 PAGE = read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")["page"]
 CARDS, _VERIFIED = PAGE["zh"]["cards"], {}
-_CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text(encoding="utf-8")
+_CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text("utf-8")
 def _exact_id(value): return type(value) is int and value > 0
 def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid": fileid})
 def _esc(value): return html.escape(str(value), quote=True)
@@ -20,7 +19,7 @@ def _cache_index_map(roots):
     for root in map(Path, roots):
         if not root.is_dir(): continue
         for fn, row in modops.cache_index(root).items():
-            if isinstance(fn, str) and isinstance(row, dict) and row.get("kind") == "nexus":
+            if is_text(fn) and is_dict(row) and row.get("kind") == "nexus":
                 try: found[(int(row["modid"]), int(row["fileid"]))].append((root / Path(fn).name, row))
                 except (KeyError, TypeError, ValueError): continue
     return found
@@ -42,7 +41,7 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
     for pin in needs_fomod_pin:
         if not (_exact_id(pin.get("modid")) and _exact_id(pin.get("fileid"))): raise ValueError("needs_fomod_pin row lacks exact modid/fileid")
         pins[pin["modid"], pin["fileid"]] = {"modid": pin["modid"], "name": str(pin.get("name") or "")}
-    def wanted(rows): return [e for e in rows or () if isinstance(e, dict) and e.get("enabled") is not False and e.get("profile_disabled") is not True]
+    def wanted(rows): return [e for e in rows or () if is_dict(e) and e.get("enabled") is not False and e.get("profile_disabled") is not True]
     def take(group, e, mid, fid, name, patch_for):
         if not _exact_id(mid): raise ValueError(f"{group} download lacks modid: {name}")
         if not _exact_id(fid): return url_only.update({(mid, name): {"name": name, "modid": mid}})
@@ -101,7 +100,7 @@ def render_owner_download_html(plan, lang="zh"):
     if wait: out += [f"<h2>{t['wait']}</h2>", "<ul>", *(f"<li>{w}</li>" for w in wait), "</ul>"]
     out.append((f'<script id="dbw-click">{_CLICK_JS}</script>\n' if todo or optional else "") + '</html>')
     return "\n".join(filter(None, out)) + "\n"
-def write_owner_page(page, *, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=("required", "compat", "4k"), lang="zh"):
+def write_owner_page(page, *, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=_QT3, lang="zh"):
     page = Path(page)
     plan = owner_click_plan(required=required, optional_4k=optional_4k, compat_candidates=compat_candidates, needs_fomod_pin=needs_fomod_pin, cache_roots=cache_roots, arrived=arrived, cache_groups=cache_groups)
     atomic_replace_bytes(page, render_owner_download_html(plan, lang).encode("utf-8"), make_parents=True)
@@ -112,7 +111,7 @@ def write_owner_page(page, *, required=(), optional_4k=(), compat_candidates=(),
 def load_state(downloads):  # a locked file is not an empty one
     try: data = modops._retry_locked(lambda: read_json(Path(downloads) / OWNER_CLICK_STATE))
     except (FileNotFoundError, ValueError): return {}
-    return data if isinstance(data, dict) else {}
+    return data if is_dict(data) else {}
 def save_state(downloads, **changes):
     changes = {k: [{ck: i.get(ck) for ck in _COMPAT_KEYS} for i in v if isinstance(i, dict) and i.get("enabled") is not False and i.get("profile_disabled") is not True] if k == "compat_candidates" else v for k, v in changes.items() if v is not None}
     try:
@@ -129,13 +128,13 @@ def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini fi
     found = set()
     mods = Path(ctx.mo2) / "mods"
     for name in ordered_mods(ctx.profile_dir):
-        try: ini = (mods / name / "meta.ini").read_text(encoding="utf-8-sig", errors="replace")
+        try: ini = rtext(mods / name / "meta.ini", "utf-8-sig")
         except OSError: ini = ""
-        ids = {**(read_json_or(mods / name / ".modops-install.json", {}) or {}), **{k.lower(): int(v) for k, v in re.findall(r'(?im)^(?:1\\)?(modid|fileid)[ \t]*=[ \t]*"?(\d+)', ini)[::-1] if int(v)}}
+        ids = {**(read_json_or(mods / name / ".modops-install.json", {}) or {}), **{k.lower(): int(v) for k, v in _QR102.findall(ini)[::-1] if int(v)}}
         if type(mid := ids.get("modid")) is int and mid > 0 and type(fid := ids.get("fileid")) is int and fid > 0: found.add((mid, fid))
     return found
 def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big it is and who needs it
-    cat = [e for e in (read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}).get("entries", ()) if isinstance(e, dict)]
+    cat = [e for e in (read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}).get("entries", ()) if is_dict(e)]
     on = [e for e in cat if e.get("enabled", True) and not e.get("keep_disabled") and not e.get("profile_disabled")]
     users = collections.defaultdict(list)
     for e in on:
@@ -148,10 +147,10 @@ def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big i
 def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=None, pins=None):
     state = save_state(downloads := Path(ctx.downloads), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
     roots = [p for p in (getattr(ctx, "download_cache", None), downloads) if p]
-    extra = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if isinstance(e, dict)]
+    extra = [e for k in OPTIONAL_LISTS for e in state.get(k) or () if is_dict(e)]
     patches = list(state.get("compat_candidates") or ())
     cat_doc = read_json_or(getattr(ctx, "catalogue", None) or "", {}) or {}
-    cat_rows = [e for e in cat_doc.get("entries", ()) if isinstance(e, dict)]
+    cat_rows = [e for e in cat_doc.get("entries", ()) if is_dict(e)]
     if cat_rows:
         cur_size = getattr(ctx, "size", None)
         if not isinstance(cur_size, int):
@@ -208,7 +207,7 @@ def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted 
         try:
             if not (f.is_file() and modops._archive_ext(f)): continue
             if (meta := f.with_name(f.name + ".meta")).is_file():
-                mt = meta.read_text(encoding="utf-8-sig", errors="replace")
+                mt = rtext(meta, "utf-8-sig")
                 mid, fid = (int(m[1]) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in _QT0)
                 if mid and fid:
                     if mid in want: meta_hits[(mid, fid)] = f

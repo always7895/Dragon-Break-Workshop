@@ -1,8 +1,10 @@
-"""First run: from a new Windows to a provisioned Mod Organizer 2, before the launcher's normal go command."""
 import configparser, ctypes, datetime, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import _err, atomic_replace_bytes, hash_file, load_consts, process_start, read_json, read_json_or, owner_texts, say, write_json
+from modops_shared import (
+    _err, atomic_replace_bytes, hash_file, is_dict, is_text, load_consts, mkdirs, owner_texts, process_start, read_json, read_json_or, rtext, say,
+    unlink_ok, write_json,
+)
 from modops_tool_engine import need
 _BS = load_consts(globals(), "bootstrap")
 PIN_FILE, GAME_DIR = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", Path("steamapps", "common", "Skyrim Special Edition")
@@ -15,15 +17,15 @@ def is_onedrive_path(path): return bool(path) and any((c := p.strip().casefold()
 def under_any(path, roots):
     target = _folded(path)
     return next((r for r in roots if (b := _folded(r) if r else "") and (target == b or target.startswith(b + os.sep))), None)
-def _unsafe_name(name): return name in _QT15 or bool(re.search(r"[/\\:]", name))
-def _read_text(path): return Path(path).read_text(encoding="utf-8-sig", errors="replace") if os.path.isfile(path) else None
+def _unsafe_name(name): return name in _QT15 or bool(_QR101.search(name))
+def _read_text(path): return rtext(Path(path), "utf-8-sig") if os.path.isfile(path) else None
 def _owner_click(pin): return pin.get("owner_click") or (urllib.parse.urlparse(pin["url"]).hostname or "").endswith("nexusmods.com")
 def deepest_mod_path_length(mo2_root): return len(str(Path(mo2_root) / "mods")) + 1 + max(DEEPEST_INSTALLED_MOD_PATH, INSTALL_STAGING_PREFIX + DEEPEST_MOD_RELATIVE_PATH)
 def require_short_install_root(mo2_root):
     deepest = deepest_mod_path_length(mo2_root)
     limit = WINDOWS_MAX_PATH - 1
     _need(deepest <= limit, say("first_run", "path_long", mo2_root, deepest, limit, len(str(Path(mo2_root))) - (deepest - limit)))
-def version_tuple(value): return tuple(int(n) for n in re.findall(r"\d+", str(value)))
+def version_tuple(value): return tuple(int(n) for n in _QR102.findall(str(value)))
 def _kinds(exc): return {c.__name__ for e in (exc, getattr(exc, "reason", None)) for c in type(e).__mro__}
 def offline_reason(exc):
     names = _kinds(exc)
@@ -38,7 +40,7 @@ def _tokens(text):
         if (m := _TOKEN.match(text, pos)) is None: raise VdfError("unterminated string")
         pos = m.end()
         if m[1]: yield m[1], m[1]
-        elif m[2] is not None: yield "s", re.sub(r"\\(.)", lambda e: _ESCAPES.get(e[1], e[0]), m[2], flags=re.S)
+        elif m[2] is not None: yield "s", _QR103.sub(lambda e: _ESCAPES.get(e[1], e[0]), m[2])
         elif m[3]: yield "s", m[3]
 def _object(it, nested):
     out = {}
@@ -47,14 +49,14 @@ def _object(it, nested):
             if nested: return out
             raise VdfError("unbalanced '}'")
         if kind != "s": raise VdfError("expected a key")
-        kind, value = next(it, ("eof", None))
+        kind, value = next(it, _QT104)
         if kind not in _QT13: raise VdfError(f"missing value for {key!r}")
         out[key] = _object(it, True) if kind == "{" else value
     if nested: raise VdfError("unclosed '{'")
     return out
 def parse_kv(text): return _object(iter(list(_tokens(text.lstrip("\ufeff")))), False)
 def kv_get(node, key):
-    if not isinstance(node, dict): return None
+    if not is_dict(node): return None
     return next((v for k, v in node.items() if k.casefold() == key.casefold()), None)
 def _vdf(path):  # Steam rewrites these files while it runs: a half-written one counts as absent until the next look
     try: return parse_kv(_read_text(path) or "")
@@ -147,7 +149,7 @@ class NativeOps:
     def smart_app_control(self): return _hklm(r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState") == 1  # 1: on, 2: still evaluating
     def writable(self, folder):
         try:
-            Path(folder).mkdir(parents=True, exist_ok=True)
+            mkdirs(Path(folder))
             with tempfile.TemporaryFile(dir=folder): return True
         except OSError: return False
     def steam_user(self):
@@ -240,14 +242,14 @@ def _regular(path, *, allow_cloud_leaf=False):
     return path.is_file()
 def _steam_has_login(steam_dir):
     users = kv_get(_vdf(Path(steam_dir) / "config" / "loginusers.vdf"), "users")
-    return isinstance(users, dict) and any(isinstance(v, dict) and v for v in users.values())
+    return is_dict(users) and any(is_dict(v) and v for v in users.values())
 def _ini_general(text):
     sec = None
     out = {}
     for raw in text.splitlines():
         s = raw.strip()
         if s.startswith("[") and s.endswith("]"): sec = s[1:-1].strip().casefold()
-        elif sec == "general" and "=" in s and not s.startswith((";", "#")):
+        elif sec == "general" and "=" in s and not s.startswith(_QT108):
             k, _, v = s.partition("=")
             out[k.strip().casefold()] = re.split(r"\s*[;#]", v, maxsplit=1)[0].strip().casefold()
     return out
@@ -255,7 +257,7 @@ def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and export
     root, pin = Path(ctx.mo2) / "tools" / "dotnet", pin or read_json(PIN_FILE)["artifacts"]["dotnet"]
     if (found := __import__("modops_elevate").dotnet10_root(root, Path(__file__).with_name("dotnet"))) is None:
         _need(not (_regular(root) or root.exists()), f"{root} exists without a .NET 10 runtime; delete it, then start again")
-        root.parent.mkdir(parents=True, exist_ok=True)
+        mkdirs(root.parent)
         with tempfile.TemporaryDirectory(prefix=".dotnet-", dir=root.parent) as tmp:
             archive = Path(tmp) / pin["filename"]
             stage = Path(tmp) / "dotnet"
@@ -292,7 +294,7 @@ class Bootstrap:
     def _verified(self, path, pin): return _regular(path, allow_cloud_leaf=True) and hash_file(path) == pin["sha256"]
     def find_archive(self, name):
         pin, seen = self._pin(name), set()
-        modid = (m.group(1) if (m := re.search(r"/mods/([1-9]\d*)", pin.get("url", ""))) else None)
+        modid = (m.group(1) if (m := _QR111.search(pin.get("url", ""))) else None)
         partials = _QT7
         def _ok(cand, skip):
             try: return self._verified(cand, pin)
@@ -340,13 +342,13 @@ class Bootstrap:
             host = urllib.parse.urlparse(pin["url"]).hostname or ""
             _need(host in DOWNLOAD_HOSTS, f"Unapproved official download host: {host}")
             _regular(self.cache)
-            self.cache.mkdir(parents=True, exist_ok=True)
+            mkdirs(self.cache)
             tmp = self.cache / f"{pin['filename']}.{uuid.uuid4().hex}.download"
             try:
                 self.download(pin["url"], tmp, sha256=pin["sha256"])
                 _need(self._verified(tmp, pin), f"SHA-256 mismatch for {pin['filename']}")
                 os.replace(tmp, found := self.cache / pin["filename"])
-            finally: tmp.unlink(missing_ok=True)
+            finally: unlink_ok(tmp)
         self.receipt["artifacts"].append({"name": name, "url": pin["url"], "sha256": pin["sha256"], "path": str(found)})
         return found
     def owner_page(self, names):
@@ -372,10 +374,10 @@ class Bootstrap:
     def load_settings(self):
         path = self.project / "config" / "local-settings.json"
         _need(not path.exists() or _regular(path), "Unsafe local-settings.json")
-        _need(isinstance(settings := (read_json(path) if path.exists() else {}), dict), "local-settings.json must contain an object")
+        _need(is_dict(settings := (read_json(path) if path.exists() else {})), "local-settings.json must contain an object")
         return path, settings
     def await_drives(self):
-        saved = [Path(v) for k, v in self.load_settings()[1].items() if k in ("mo2_root", "game_root", "game_data", *KEPT_SETTINGS) and isinstance(v, str)]
+        saved = [Path(v) for k, v in self.load_settings()[1].items() if k in ("mo2_root", "game_root", "game_data", *KEPT_SETTINGS) and is_text(v)]
         gone = lambda: sorted({p.drive for p in saved if p.drive and not os.path.exists(p.anchor)})
         self.wait(lambda: say("first_run", "drive_gone", ", ".join(d)) if (d := gone()) else None)
     def take_over(self):
@@ -385,7 +387,7 @@ class Bootstrap:
         if games and not discover_game(self.ops.steam_roots()): settings.update(game_root=str(game := max(games, key=lambda g: version_tuple(self.ops.runtime_version(g / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME)), game_data=str(game / "Data"))
         if profiles:
             mo2 = (best := max(profiles, key=tested_at)).parents[1]
-            lists = [p for p in (mo2 / "modops").glob("modlist-catalog*.json") if re.fullmatch(r"modlist-catalog(-\d+)?\.json", p.name)]
+            lists = [p for p in (mo2 / "modops").glob("modlist-catalog*.json") if _QR112.fullmatch(p.name)]
             snap = (read_json_or(best / "modops-tune.json", {}) or {}).get("snapshot")  # installations older than this record
             known = {"catalog": str(max(lists, key=lambda p: p.stat().st_mtime))} if lists else {}
             known |= ({"backup_dir": str(Path(snap).parent)} if snap else {}) | ((read_json_or(mo2 / "modops" / "bootstrap.json", {}) or {}).get("settings") or {})
@@ -473,7 +475,7 @@ class Bootstrap:
                 if steam:
                     try: self.add_library(exe, library)
                     except PermissionError: pass
-                try: (library / "steamapps").mkdir(parents=True, exist_ok=True)
+                try: mkdirs(library / "steamapps")
                 except PermissionError: pass
                 if _steam_has_login(exe) and not (acf := _manifest(library)).exists():
                     acf_body = (
@@ -525,8 +527,8 @@ class Bootstrap:
             for p in files:
                 if p.parent == ready: aside(p.name)
             for p in files:
-                (dest := game / p.relative_to(ready)).parent.mkdir(parents=True, exist_ok=True)
-                dest.unlink(missing_ok=True)
+                mkdirs((dest := game / p.relative_to(ready)).parent)
+                unlink_ok(dest)
                 shutil.move(p, dest)
             shutil.rmtree(ready)
             self.save_state(depots=(done := [*done, depot]))
@@ -534,7 +536,7 @@ class Bootstrap:
         _need(version_tuple(now := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME, say("first_run", "wrong_version", now, say("steps", "runtime")))
     def stop_updates(self):
         text = _read_text(path := _manifest(self.game.parents[2])) if len(self.game.parents) > 2 else None
-        if not text or (new := re.sub(r'("AutoUpdateBehavior"\s+)"[02]"', r'\1"1"', text)) == text: return
+        if not text or (new := _QR114.sub(r'\1"1"', text)) == text: return
         if self.ops.steam_user() is None: atomic_replace_bytes(path, new.encode("utf-8"))
         else: print(f"[preflight] WARN auto_update: {say('steps', 'auto_update')}", flush=True)
     def _present(self, files): return all(_regular(self.game / n) for n in files)
@@ -556,7 +558,7 @@ class Bootstrap:
         _need(state, say("first_run", "masters", game / "Data", ", ".join(gone)))
         foreign, hint = str(kv_get(kv_get(state, "UserConfig"), "language") or "english").casefold() != "english", ""
         if foreign and self.ops.steam_user() is None:
-            atomic_replace_bytes(acf := _manifest(library), re.sub(r'(?is)("UserConfig"\s*\{[^}]*?"language"\s+)"[^"]*"', r'\1"english"', _read_text(acf)).encode("utf-8"))
+            atomic_replace_bytes(acf := _manifest(library), _QR115.sub(r'\1"english"', _read_text(acf)).encode("utf-8"))
         elif foreign:
             self.ops.open_uri(f"steam://gameproperties/{STEAM_APP_ID}")
             hint = say("first_run", "voices_hint")
@@ -566,7 +568,7 @@ class Bootstrap:
         if not self.state_path.exists(): return {}
         _need(_regular(self.state_path), "Unsafe bootstrap state file")
         state = read_json_or(self.state_path, {}, encoding="utf-8")
-        return state if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA else {}
+        return state if is_dict(state) and state.get("schema") == STATE_SCHEMA else {}
     def save_state(self, **changes):
         state = {**self.load_state(), **changes, "schema": STATE_SCHEMA}
         _regular(self.state_path)
@@ -579,7 +581,7 @@ class Bootstrap:
     def _stage(self, name):
         archive = self.acquire(name)
         _regular(self.staging)
-        self.staging.mkdir(parents=True, exist_ok=True)
+        mkdirs(self.staging)
         stage = Path(tempfile.mkdtemp(prefix=name + "-", dir=self.staging))
         try:
             self.ops.extract(archive, stage, None if archive.suffix.lower() == ".zip" else self.extractor())
@@ -657,10 +659,10 @@ class Bootstrap:
         _need(not actual or actual.casefold() == self.game.as_posix().rstrip("/").casefold(), say("first_run", "other_game"))
         _need(general.get("gameName") in _QT2, "Existing MO2 instance manages a different game")
         _need(general.get("game_edition", "") in ("", "Steam"), "Existing MO2 instance uses a conflicting game edition; expected Steam")
-        setup = {k: v for k, v in (("game_edition", "Steam"), ("first_start", "false"), ("version", self.pins["artifacts"]["mo2"]["version"])) if not general.get(k, "")}
+        setup = {k: v for k, v in (_QT117, _QT118, ("version", self.pins["artifacts"]["mo2"]["version"])) if not general.get(k, "")}
         general.update(setup)
         already_bound = bool(actual) and general.get("gameName") == "Skyrim Special Edition"
-        for k, v in (("gameName", "Skyrim Special Edition"), ("gamePath", self.game.as_posix()), ("selected_profile", self.profile)):
+        for k, v in (_QT119, ("gamePath", self.game.as_posix()), ("selected_profile", self.profile)):
             if not qt_text(general.get(k, "")): general[k] = v
         config["Settings"].setdefault("base_directory", self.context.mo2.as_posix())
         exes = config["customExecutables"]
@@ -671,7 +673,7 @@ class Bootstrap:
             _need(binary and Path(binary).resolve().as_posix().casefold() == loader.casefold(), "Existing SKSE executable points to a different loader")
         else:
             exes["size"] = str(i := size + 1)
-            for k, v in (("title", "SKSE"), ("binary", loader), ("workingDirectory", self.game.as_posix()), ("arguments", ""), ("hide", "false"), ("steamAppID", "")): exes[f"{i}\\{k}"] = v
+            for k, v in (_QT120, ("binary", loader), ("workingDirectory", self.game.as_posix()), _QT121, _QT122, _QT123): exes[f"{i}\\{k}"] = v
         # MO2 spawn.cpp confirmStartSteam: "steamQuery/<program>", 16384 = QMessageBox::Yes. With Steam closed it starts Steam instead of asking.
         steam_answered = (steam := "steamQuery\\" + SKSE_FILES[0]) in config["DialogChoices"]
         config["DialogChoices"].setdefault(steam, "16384")
@@ -703,7 +705,7 @@ class Bootstrap:
     def resume_from_state(self):
         state = self.load_state()
         if state.get("status") != "WAITING_OWNER_DOWNLOADS": return
-        prev = state.get("receipt") if isinstance(state.get("receipt"), dict) else {}
+        prev = state.get("receipt") if is_dict(state.get("receipt")) else {}
         self.receipt.update({k: prev[k] for k in _QT1 if isinstance(prev.get(k), list)})
         print("[bootstrap] " + say("first_run", "resume", ", ".join(state.get("missing", [])), ", ".join(state.get("completed", [])) or say("first_run", "none")), flush=True)
     def prepare(self):
@@ -733,7 +735,7 @@ class Bootstrap:
         saved = (read_json_or(self.context.profile_dir / "modops-size.json", {}) or {}).get("size")
         if saved is None: self.save_state(grow_to=self.plan["size"])
         grow = self.load_state().get("grow_to")
-        return ["smoke"] * (saved is None) + [str(grow)] * bool(grow) if saved in (None, "smoke") and grow is not None else [None]
+        return ["smoke"] * (saved is None) + [str(grow)] * bool(grow) if saved in _QT124 and grow is not None else [None]
 def repair_game_version(ctx, *, project=PIN_FILE.parents[1], **kw):
     old_lang = os.environ.get("MODOPS_LANG")
     if lang := getattr(ctx, "lang", None): os.environ["MODOPS_LANG"] = str(lang)

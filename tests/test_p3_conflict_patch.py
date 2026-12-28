@@ -121,20 +121,20 @@ class LeveledListTests(Env, unittest.TestCase):
   with self.assertRaises(modops.ModopsError): rm()
   (folder / 'other.esp').unlink()
   folder.rmdir()
-  self.assertEqual(('GENERATED', True, '*' + cp.OUTPUT_NAME, cp.OUTPUT_NAME, '+' + cp.MOD_NAME, []), (rm()['status'], target.is_file(), (self.ctx.profile_dir / 'plugins.txt').read_text(encoding='utf-8').splitlines()[-1], (self.ctx.profile_dir / 'loadorder.txt').read_text(encoding='utf-8').splitlines()[-1], (self.ctx.profile_dir / 'modlist.txt').read_text(encoding='utf-8').splitlines()[1], conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.ctx.profile_dir))))
+  self.assertEqual(('GENERATED', True, '*' + cp.OUTPUT_NAME, cp.OUTPUT_NAME, '+' + cp.MOD_NAME, []), (rm()['status'], target.is_file(), (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8').splitlines()[-1], (self.ctx.profile_dir / 'loadorder.txt').read_text('utf-8').splitlines()[-1], (self.ctx.profile_dir / 'modlist.txt').read_text('utf-8').splitlines()[1], conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.ctx.profile_dir))))
   self.assertIn(cp.MOD_NAME, conflicts.generator_owners(self.mo2 / 'mods')[cp.OUTPUT_NAME.casefold()])
   before = target.read_bytes()
   with mock.patch.object(cp, 'run', side_effect=AssertionError('must not rerun')): self.assertEqual(('CURRENT', before), (rm()['status'], target.read_bytes()))
   names = ('ModOps - CHT Fill.esp', 'ModOps - Face Forward.esp', 'ModOps - CHT Lstring Repair.esp')
   for n in names: self.mod(n[:-4], {n: plugin([])})
-  (self.ctx.profile_dir / 'plugins.txt').write_text((self.ctx.profile_dir / 'plugins.txt').read_text() + ''.join((f'*{n}\n' for n in names)), encoding='utf-8')
-  (self.ctx.profile_dir / 'modlist.txt').write_text((self.ctx.profile_dir / 'modlist.txt').read_text() + ''.join((f'+{n[:-4]}\n' for n in names)), encoding='utf-8')
+  (self.ctx.profile_dir / 'plugins.txt').write_text((self.ctx.profile_dir / 'plugins.txt').read_text() + ''.join((f'*{n}\n' for n in names)), 'utf-8')
+  (self.ctx.profile_dir / 'modlist.txt').write_text((self.ctx.profile_dir / 'modlist.txt').read_text() + ''.join((f'+{n[:-4]}\n' for n in names)), 'utf-8')
   with mock.patch.object(cp, 'run', side_effect=AssertionError('must not rerun')): self.assertEqual('CURRENT', rm()['status'])
   self.mod('ModC', {'C.esp': plugin([lvli(BASE_FORM, [(1, 2304, 1), (5, 2307, 1)])], [SKY])})
   self.profile(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])
   self.assertEqual(('GENERATED', {2304, 2305, 2306, 2307}), (rm()['status'], {e[0][1] for e in lv.read_lists(target)['lists']['skyrim.esm', BASE_FORM]['entries']}))
-  self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}', encoding='utf-8')
-  self.assertEqual(('DISABLED', False, False), (rm()['status'], folder.exists(), cp.OUTPUT_NAME in (self.ctx.profile_dir / 'plugins.txt').read_text(encoding='utf-8')))
+  self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}', 'utf-8')
+  self.assertEqual(('DISABLED', False, False), (rm()['status'], folder.exists(), cp.OUTPUT_NAME in (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8')))
   with mock.patch.object(modops, 'generate_conflict_patch', side_effect=ValueError('boom')): self.assertEqual('FAILED', modops.go_conflict_patch(self.ctx)['status'])
 EXTRA = 'Extra.esp'
 u32 = lambda *values: struct.pack('<%dI' % len(values), *values)
@@ -359,9 +359,9 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   prof = self.ctx.profile_dir
   folder.mkdir(parents=True)
   (folder / lv.OUTPUT_NAME).write_bytes(b'old')
-  if owned: (folder / lv.RECEIPT_NAME).write_text(json.dumps({'schema': lv.RECEIPT_SCHEMA, 'mod': lv.MOD_NAME, 'fingerprint': 'x', 'plugins': [lv.OUTPUT_NAME], 'files': {}}), encoding='utf-8')
-  for n, row in (('modlist.txt', '+' + lv.MOD_NAME), ('plugins.txt', '*' + lv.OUTPUT_NAME), ('loadorder.txt', lv.OUTPUT_NAME)): (prof / n).write_text((prof / n).read_text(encoding='utf-8') + row + '\n', encoding='utf-8')
-  (prof / 'modops-leveled-hashes.json').write_text('{}', encoding='utf-8')
+  if owned: (folder / lv.RECEIPT_NAME).write_text(json.dumps({'schema': lv.RECEIPT_SCHEMA, 'mod': lv.MOD_NAME, 'fingerprint': 'x', 'plugins': [lv.OUTPUT_NAME], 'files': {}}), 'utf-8')
+  for n, row in (('modlist.txt', '+' + lv.MOD_NAME), ('plugins.txt', '*' + lv.OUTPUT_NAME), ('loadorder.txt', lv.OUTPUT_NAME)): (prof / n).write_text((prof / n).read_text('utf-8') + row + '\n', 'utf-8')
+  (prof / 'modops-leveled-hashes.json').write_text('{}', 'utf-8')
   return folder
  def test_migration_fingerprint_partition_and_tags(self):
   sky = [(1, 2304, 1)]
@@ -372,11 +372,11 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   run_patch = lambda: mock.patch.object(modops, 'BASE_MASTERS', (SKY,))
   with run_patch(): self.assertEqual(('GENERATED', False), (modops.generate_conflict_patch(self.ctx)['status'], folder.exists()))
   snaps = [p for p in self.ctx.backup.iterdir() if p.name.startswith('snapshot-')]
-  self.assertTrue(all(('Leveled List Merge' not in (prof / n).read_text(encoding='utf-8') and 'Conflict Patch' in (prof / n).read_text(encoding='utf-8') for n in ('modlist.txt', 'plugins.txt', 'loadorder.txt'))) and (not (prof / 'modops-leveled-hashes.json').exists()) and (len(snaps) == 1) and any((r['root'] == 'mods' and r['rel'] == lv.MOD_NAME for r in json.loads((snaps[0] / 'manifest.json').read_text(encoding='utf-8'))['records'])) and (self.mo2 / 'mods' / cp.MOD_NAME / cp.OUTPUT_NAME).is_file())
+  self.assertTrue(all(('Leveled List Merge' not in (prof / n).read_text('utf-8') and 'Conflict Patch' in (prof / n).read_text('utf-8') for n in ('modlist.txt', 'plugins.txt', 'loadorder.txt'))) and (not (prof / 'modops-leveled-hashes.json').exists()) and (len(snaps) == 1) and any((r['root'] == 'mods' and r['rel'] == lv.MOD_NAME for r in json.loads((snaps[0] / 'manifest.json').read_text('utf-8'))['records'])) and (self.mo2 / 'mods' / cp.MOD_NAME / cp.OUTPUT_NAME).is_file())
   with run_patch(): self.assertEqual('CURRENT', modops.generate_conflict_patch(self.ctx)['status'])
   self.assertTrue(cp.MOD_NAME in conflicts.generator_owners(self.mo2 / 'mods')[cp.OUTPUT_NAME.casefold()] and all((cp.part_name(n).casefold() in conflicts.GENERATOR_PLUGIN_NAMES for n in (2, 9, 32))) and (conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(prof)) == []))
   with mock.patch.object(modops, 'generate_conflict_patch', side_effect=ValueError('boom')): self.assertEqual('FAILED', modops.go_conflict_patch(self.ctx)['status'])
-  pt = (prof / 'plugins.txt').read_text(encoding='utf-8')
+  pt = (prof / 'plugins.txt').read_text('utf-8')
   self.assertTrue(cp.OUTPUT_NAME in pt and '*' + cp.OUTPUT_NAME not in pt)
   self.setUp()
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 1)])
@@ -437,7 +437,7 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   self.profile(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   mp = self.ctx.tools / 'loot-data' / 'games' / 'Skyrim Special Edition' / 'masterlist.yaml'
   mp.parent.mkdir(parents=True, exist_ok=True)
-  mp.write_text(text[0], encoding='utf-8')
+  mp.write_text(text[0], 'utf-8')
   output = self.mo2 / 'mods' / cp.MOD_NAME
   def assertRebuilds(expected=True):
    with mock.patch.object(modops, 'BASE_MASTERS', (SKY,)), mock.patch.object(bt, 'load_masterlist', side_effect=lambda _p, _s: bt.Masterlist(bt.parse_yaml(text[0]), sha[0])), mock.patch.object(cp, 'run', wraps=cp.run) as run: res = modops.generate_conflict_patch(self.ctx)
@@ -445,7 +445,7 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
    return res
   self.assertEqual('GENERATED', assertRebuilds()['status'])
   again = assertRebuilds(False)
-  receipt = json.loads((output / cp.RECEIPT_NAME).read_text(encoding='utf-8'))
+  receipt = json.loads((output / cp.RECEIPT_NAME).read_text('utf-8'))
   self.assertTrue('age_days' in receipt['masterlist'] and 'age_days' in receipt['summary']['masterlist'] and ((again['status'], again['masterlist']) == ('CURRENT', receipt['masterlist'])))
   self.mod('ModC', {'C.esp': t12_conflict_patch_plugin(ag(armo(2049, 'Other', [2304])))})
   for mods, pls in ((['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp']), (['ModB', 'ModA'], ['A.esp', 'B.esp']), (['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])): (self.profile(mods, pls), assertRebuilds(), assertRebuilds(False))
@@ -459,7 +459,7 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   st = path.stat()
   os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5000000000))
   assertRebuilds(False)
-  self.assertEqual(st.st_mtime_ns + 5000000000, json.loads((self.ctx.profile_dir / 'modops-conflict-patch-hashes.json').read_text(encoding='utf-8'))[str(path)][1])
+  self.assertEqual(st.st_mtime_ns + 5000000000, json.loads((self.ctx.profile_dir / 'modops-conflict-patch-hashes.json').read_text('utf-8'))[str(path)][1])
   with mock.patch.object(cp, 'VERSION', cp.VERSION + 1000): assertRebuilds()
   (assertRebuilds(), assertRebuilds(False))
   with mock.patch.object(cp, 'load_vmad_fixes', return_value=[{'id': 't', 'plugin': 'Nope.esp', 'type': 'NPC_', 'object_id': 1, 'script': 'S', 'properties': [{'name': 'P', 'type': 'Object', 'target': {'plugin': 'Nope.esp', 'object_id': 2, 'type': 'ARMO', 'edid': 'E'}}]}]): assertRebuilds()
@@ -487,7 +487,7 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   assertRebuilds()
   self.assertFalse((output / cp.part_name(2)).exists())
   self.mod('ModA', {'A.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304])))})
-  self.assertTrue(assertRebuilds()['status'] == 'EMPTY' and (not (output / cp.OUTPUT_NAME).exists()) and (cp.OUTPUT_NAME not in (self.ctx.profile_dir / 'plugins.txt').read_text(encoding='utf-8')))
+  self.assertTrue(assertRebuilds()['status'] == 'EMPTY' and (not (output / cp.OUTPUT_NAME).exists()) and (cp.OUTPUT_NAME not in (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8')))
   assertRebuilds(False)
   info = cp.masterlist_pin_info({'commit': 'c', 'sha256': 's', 'pinned': '2026-01-01'}, today=datetime.date(2026, 11, 12))
   self.assertEqual(((315, True), None), ((info['age_days'], info['stale']), cp.masterlist_pin_info({})['age_days']))
@@ -677,7 +677,7 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   super().setUp()
   self.root = self.base / 'root'
   (self.root / 'config').mkdir(parents=True)
-  (self.root / 'config/cht-dictionary.json').write_text(json.dumps({'entries': {'Iron Sword': '鐵劍', 'Steel Sword': '鋼劍'}}, ensure_ascii=False), encoding='utf-8')
+  (self.root / 'config/cht-dictionary.json').write_text(json.dumps({'entries': {'Iron Sword': '鐵劍', 'Steel Sword': '鋼劍'}}, ensure_ascii=False), 'utf-8')
   p = mock.patch.object(modops, 'ROOT', self.root)
   p.start()
   self.addCleanup(p.stop)
@@ -689,9 +689,9 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   modops.write_json(self.mo2 / 'mods' / PATCH_MOD / '.modops-generate.json', {'schema': 'modops.conflict-patch-receipt.v1', 'mod': PATCH_MOD})
   self.profile(f'+{PATCH_MOD}\n+B\n+A\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n')
  def profile(self, mods, plugins):
-  (self.ctx.profile_dir / 'modlist.txt').write_text(mods, encoding='utf-8')
-  (self.ctx.profile_dir / 'plugins.txt').write_text(plugins, encoding='utf-8')
-  (self.ctx.profile_dir / 'loadorder.txt').write_text(plugins.replace('*', ''), encoding='utf-8')
+  (self.ctx.profile_dir / 'modlist.txt').write_text(mods, 'utf-8')
+  (self.ctx.profile_dir / 'plugins.txt').write_text(plugins, 'utf-8')
+  (self.ctx.profile_dir / 'loadorder.txt').write_text(plugins.replace('*', ''), 'utf-8')
  def write(self, mod, name, data):
   (self.mo2 / 'mods' / mod).mkdir(exist_ok=True)
   (self.mo2 / 'mods' / mod / name).write_bytes(data)
@@ -781,8 +781,8 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   self.write('X', 'X.esp', t12_final_winner_plugin(weap(2304, 'Marker')))
   self.assertEqual(['X.esp'], [r['source'] for r in self.fills(dictionary={'Marker': '標記'})['files']])
  def test_conflict_patch_rows_preserves_modlist_position_and_state(self):
-  mods = lambda: (self.ctx.profile_dir / 'modlist.txt').read_text(encoding='utf-8').splitlines()
-  plugs = lambda fn: (self.ctx.profile_dir / fn).read_text(encoding='utf-8').splitlines()
+  mods = lambda: (self.ctx.profile_dir / 'modlist.txt').read_text('utf-8').splitlines()
+  plugs = lambda fn: (self.ctx.profile_dir / fn).read_text('utf-8').splitlines()
   for initial, expected, plugins in ((['# header', '+A', f'+{PATCH_MOD}', '+B'], ['# header', '+A', f'+{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'-{PATCH_MOD}', '+B'], ['# header', '+A', f'-{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'+{PATCH_MOD}', '+B', f'-{PATCH_MOD}'], ['# header', '+A', f'+{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# comment', '+A', '+B'], ['# comment', f'+{PATCH_MOD}', '+A', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'+{PATCH_MOD}', '+B'], ['# header', '+A', '+B'], [])):
    self.profile('\n'.join(initial) + '\n', f'*A.esp\n*{PATCH_PLUGIN}\n')
    modops._conflict_patch_rows(self.ctx, plugins)

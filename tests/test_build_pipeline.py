@@ -1,4 +1,3 @@
-"""T11 offline build pipeline: synthetic fixture never launches MO2 or Skyrim."""
 import json, subprocess, unittest
 from pathlib import Path
 from unittest import mock
@@ -11,7 +10,7 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
         for name in ("run_mo2_generator", "launch"):
             self.enterContext(mock.patch.object(modops, name, side_effect=AssertionError("forbidden " + name)))
     def runner(self, args, **kw):
-        self.assertTrue(all(t in args for t in ("--quiet", "--groupbuild", "CBBE Bodies", "--preset", "CBBE Curvy")) and args[0].endswith("BodySlide.exe") and "OutfitStudio.exe" not in " ".join(args) and kw["stdin"] == subprocess.DEVNULL and "<TargetGame>4</TargetGame>" in (Path(kw["cwd"]) / "Config.xml").read_text(encoding="utf-8"))
+        self.assertTrue(all(t in args for t in ("--quiet", "--groupbuild", "CBBE Bodies", "--preset", "CBBE Curvy")) and args[0].endswith("BodySlide.exe") and "OutfitStudio.exe" not in " ".join(args) and kw["stdin"] == subprocess.DEVNULL and "<TargetGame>4</TargetGame>" in (Path(kw["cwd"]) / "Config.xml").read_text("utf-8"))
         put(Path(args[args.index("--targetdir") + 1]) / "meshes" / "actors" / "character" / "femalebody_0.nif", b"synthetic valid nonempty mesh")
         self.runs.append(tuple(args))
         return subprocess.CompletedProcess(args, 0, "All command-line build sets processed successfully!")
@@ -19,9 +18,9 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
         first = build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)
         self.assertTrue((("GENERATED", 0, 1, 1, True)) == ((first["status"], first["exit_code"], first["mesh_count"], len(self.runs), (self.target / build.BODY_RECEIPT).is_file())) and (("CURRENT", 1)) == ((build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs))))
         ml = self.ctx.profile_dir / "modlist.txt"
-        put(ml, "+BodySlide Output\n" + ml.read_text(encoding="utf-8"))
+        put(ml, "+BodySlide Output\n" + ml.read_text("utf-8"))
         self.assertEqual(("CURRENT", 1), (build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs)))
-        ml.write_text("+3BA\n+CBBE\n+BodySlide and Outfit Studio 6.1.0\n", encoding="utf-8")
+        ml.write_text("+3BA\n+CBBE\n+BodySlide and Outfit Studio 6.1.0\n", "utf-8")
         self.assertEqual(("GENERATED", 2, "CURRENT"), (build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs), build.run_bodyslide(self.ctx, self.config)["status"]))
         (self.ba / "ShapeData" / "shape.nif").write_bytes(b"shape changed")
         self.assertEqual("NEEDS_BUILD", build.run_bodyslide(self.ctx, self.config)["status"])
@@ -53,7 +52,7 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
         ml = put(self.ctx.profile_dir / "modlist.txt", "+Base\n# comment\n-Something\n")
         orig_h = generator_modlist_sha256(ml, "BodySlide Output")
         for line, same in (("+BodySlide Output\n+Base\n# comment\n-Something\n", True), ("-BodySlide Output\n+Base\n# comment\n-Something\n", True), ("+BodySlide Output\n+Other\n+Base\n# comment\n-Something\n", False), ("+BodySlide Output\n-Something\n# comment\n+Base\n", False)):
-            ml.write_text(line, encoding="utf-8")
+            ml.write_text(line, "utf-8")
             (self.assertEqual if same else self.assertNotEqual)(orig_h, generator_modlist_sha256(ml, "BodySlide Output"))
         records = {"schema": "modops.modlist-catalog.v1", "entries": []}
         modops.write_json(self.ctx.catalogue, records)
@@ -98,15 +97,15 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
         self.assertEqual({build.BODY_ADDITIONS: rec1["input_fingerprint"]}, fps)
         for p in list(self.target.rglob("*.nif")):
             p.unlink()
-        (self.target / "meta.ini").write_text("[General]\n", encoding="utf-8")
+        (self.target / "meta.ini").write_text("[General]\n", "utf-8")
         modops.write_json(self.target / build.BODY_ADDITIONS, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": rec1["input_fingerprint"], "files": {}, "owner_stale": []})
         self.assertFalse(build._merge_current(self.target, modops.load_json(self.target / build.BODY_ADDITIONS), rec1["input_fingerprint"]))
         extra = self.mo2 / "mods" / "DisabledMod" / "CalienteTools" / "BodySlide"
         for sub in ("SliderGroups", "SliderSets"):
             (extra / sub).mkdir(parents=True)
         (extra / "SliderSets" / "d.osp").write_bytes(b"<SliderSet/>")
-        (extra / "SliderGroups" / "d.xml").write_text('<SliderGroups><Group name="Disabled Group"/></SliderGroups>', encoding="utf-8")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide and Outfit Studio 6.1.0\n+CBBE\n+3BA\n-DisabledMod\n", encoding="utf-8")
+        (extra / "SliderGroups" / "d.xml").write_text('<SliderGroups><Group name="Disabled Group"/></SliderGroups>', "utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide and Outfit Studio 6.1.0\n+CBBE\n+3BA\n-DisabledMod\n", "utf-8")
         seen_groups.clear()
         acfg = {**self.config, "merge_missing": True, "source_mods": ["CBBE", "3BA", "DisabledMod"], "cold_install_all_groups": True}
         r_all = build.run_bodyslide(self.ctx, acfg, execute=True, runner=merge_runner)

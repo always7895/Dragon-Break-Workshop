@@ -1,4 +1,3 @@
-"""Offline tests for RC20 in-process desktop lease and pre-prune preservation guards."""
 from __future__ import annotations
 import hashlib, hmac, json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 from contextlib import ExitStack, contextmanager
@@ -27,7 +26,7 @@ class _LiveLoopbackLease:
         self._thread = threading.Thread(target=self._serve, daemon=True)
     def write_state(self, state, fence):
         self.state = state
-        for p, d in ((self.state_path, state), (self.fence_path, fence)): p.write_text(json.dumps(d), encoding="utf-8")
+        for p, d in ((self.state_path, state), (self.fence_path, fence)): p.write_text(json.dumps(d), "utf-8")
     env = lambda self: {"DBW_LEASE_STATE_PATH": str(self.state_path), "DBW_LEASE_RUN_ID": self.run_id, "DBW_LEASE_ATTEMPT_ID": self.attempt_id,
                         "DBW_LEASE_SESSION_ID": str(self.session_id), "DBW_LEASE_FENCE_PATH": str(self.fence_path),
                         "DBW_LEASE_HOLDER_PID": str(os.getpid()), "DBW_LEASE_START_FILETIME": str(self.start_filetime)}
@@ -94,9 +93,9 @@ class LeaseGuardTests(unittest.TestCase):
             lease.bad_mac = True
             with self.assertRaises(modops_shared.DesktopLeaseError): modops_shared.require_desktop_lease("bad_mac")
             lease.bad_mac = False
-            lease.fence_path.write_text(json.dumps(dict(lease.state, attempt_id="other")), encoding="utf-8")
+            lease.fence_path.write_text(json.dumps(dict(lease.state, attempt_id="other")), "utf-8")
             with self.assertRaises(modops_shared.DesktopLeaseError): modops_shared.require_desktop_lease("fence_mismatch")
-            lease.fence_path.write_text(json.dumps(lease.state), encoding="utf-8")
+            lease.fence_path.write_text(json.dumps(lease.state), "utf-8")
             false_fence = Path(tmp) / "other-fence.json"
             false_fence.write_bytes(lease.fence_path.read_bytes())
             for env_over, ctx_name, pat in (({"DBW_LEASE_FENCE_PATH": str(false_fence)}, "foreign_fence", "authoritative session fence"), ({"DBW_LEASE_START_FILETIME": "1"}, "wrong_generation", "env identity mismatch")):
@@ -136,23 +135,23 @@ class PrePruneBarrierTests(unittest.TestCase):
         mo2 = root / "mo2"
         profile_dir, mods, states, downloads, backup = mo2 / "profiles" / "ModOps-Main", mo2 / "mods", mo2 / "modops" / "states", mo2 / "downloads", root / "backups"
         for d in (profile_dir, mods, states, downloads, backup, mods / "KeepMod", mods / "ExtraMod"): d.mkdir(parents=True, exist_ok=True)
-        (states / "keep.json").write_text(json.dumps({"name": "KeepMod"}), encoding="utf-8")
-        (states / "extra.json").write_text(json.dumps({"name": "ExtraMod"}), encoding="utf-8")
-        (mods / "ExtraMod" / ".modops-install.json").write_text("{}", encoding="utf-8")
+        (states / "keep.json").write_text(json.dumps({"name": "KeepMod"}), "utf-8")
+        (states / "extra.json").write_text(json.dumps({"name": "ExtraMod"}), "utf-8")
+        (mods / "ExtraMod" / ".modops-install.json").write_text("{}", "utf-8")
         (downloads / "extra.zip").write_bytes(b"zipdata")
         modops.record_provenance(mo2 / "modops" / "modops-provenance.json", "installed", {"name": "Extra", "kind": "github", "repo": "a/b", "archive": "extra.zip", "sha256": hashlib.sha256(b"zipdata").hexdigest()})
         os.utime(downloads / "extra.zip", (time.time() - 100,) * 2)
-        (downloads / "extra.zip.meta").write_text("meta", encoding="utf-8")
+        (downloads / "extra.zip.meta").write_text("meta", "utf-8")
         for i in range(1, 6):
             for prefix in ("snapshot-", "saves-"):
                 d = backup / f"{prefix}2026111{i}T000000Z-a{i}"
                 d.mkdir()
                 (d / "payload.bin").write_bytes(f"{prefix}-{i}".encode("utf-8"))
-                (d / "manifest.json").write_text(json.dumps({"root": d.name, "seq": i}), encoding="utf-8")
+                (d / "manifest.json").write_text(json.dumps({"root": d.name, "seq": i}), "utf-8")
         ctx = SimpleNamespace(mo2=mo2, profile_dir=profile_dir, downloads=downloads, backup=backup, catalogue=root / "catalogue.json", download_cache=None, tools=root / "tools", game=root / "game", ini=root / "ini")
         entries = [{"name": "KeepMod", "kind": "github"}]
-        ctx.catalogue.write_text(json.dumps({"entries": entries}), encoding="utf-8")
-        (profile_dir / "modops-size.json").write_text(json.dumps({"schema": "modops.size.v1", "size": 1000}), encoding="utf-8")
+        ctx.catalogue.write_text(json.dumps({"entries": entries}), "utf-8")
+        (profile_dir / "modops-size.json").write_text(json.dumps({"schema": "modops.size.v1", "size": 1000}), "utf-8")
         return ctx, entries
     def _barrier_script(self, path, body):
         path.write_text(body, encoding="utf-8", newline="\n")
@@ -178,18 +177,18 @@ class PrePruneBarrierTests(unittest.TestCase):
             preserved.mkdir()
             script = root / "barrier_ok.py"
             sha = self._barrier_script(script,
-                "import hashlib, json, os, sys\nfrom pathlib import Path\nreq = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+                "import hashlib, json, os, sys\nfrom pathlib import Path\nreq = json.loads(Path(sys.argv[1]).read_text('utf-8'))\n"
                 "assert len(req['direct_backups']) == 10 and sorted(req['victims']['backups']) == ['snapshot-20261111T000000Z-a1', 'snapshot-20261112T000000Z-a2']\n"
                 f"dest, src_root = Path(sys.argv[1]).parent.parent / {str(preserved)!r}, Path(req['backup_root'])\n"
                 "for name in req['direct_backups']:\n    s, t = src_root / name, dest / name\n    t.mkdir(parents=True)\n    for f in s.iterdir():\n        os.link(f, t / f.name)\n"
-                "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), encoding='utf-8')\n")
+                "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), 'utf-8')\n")
             with _LiveLoopbackLease(root) as lease, mock.patch.dict(os.environ, _clear_dbw_env() | lease.env() | {"DBW_PRUNE_BARRIER_SCRIPT": str(script), "DBW_PRUNE_BARRIER_SHA256": sha, "DBW_PRUNE_BARRIER_REQUIRED": "1"}, clear=True):
                 report = modops.prune(ctx, entries, archives=True)
             self.assertEqual((["ExtraMod"], ["extra.json"], ["extra.zip"], 2, 10), (report["mods"], report["states"], report["archives"], len(report["backups"]), len(list(preserved.iterdir()))))
             for name in report["backups"]: self.assertTrue(not (ctx.backup / name).exists() and (preserved / name / "payload.bin").is_file())
     def test_barrier_failure_and_drift_leave_zero_deletions(self):
-        hdr = "import hashlib, json, sys\nfrom pathlib import Path\nreq = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
-        ftr = "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), encoding='utf-8')\n"
+        hdr = "import hashlib, json, sys\nfrom pathlib import Path\nreq = json.loads(Path(sys.argv[1]).read_text('utf-8'))\n"
+        ftr = "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), 'utf-8')\n"
         for kind in ("fail_exit", "mutate_backup", "revoke_lease", "wrong_sha", "missing_script", "changed_state", "replaced_archive", "changed_catalogue", "nested_victim_changed"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -197,17 +196,17 @@ class PrePruneBarrierTests(unittest.TestCase):
                 if kind == "nested_victim_changed":
                     (ctx.mo2 / "mods" / "ExtraMod" / "nested").mkdir()
                     (ctx.mo2 / "mods" / "ExtraMod" / "nested" / "owner.txt").write_bytes(b"original")
-                if kind == "changed_catalogue": ctx.catalogue.write_text(json.dumps({"entries": entries + [{"name": "ExtraMod", "kind": "nexus", "enabled": 0}]}), encoding="utf-8")
+                if kind == "changed_catalogue": ctx.catalogue.write_text(json.dumps({"entries": entries + [{"name": "ExtraMod", "kind": "nexus", "enabled": 0}]}), "utf-8")
                 with _LiveLoopbackLease(root) as lease:
                     script = root / f"barrier_{kind}.py"
                     env = {"DBW_PRUNE_BARRIER_REQUIRED": "1"}
                     mutations = {
                         "mutate_backup": "(Path(req['backup_root']) / 'snapshot-20261111T000000Z-a1' / 'manifest.json').write_bytes(b'{}')\n",
-                        "changed_state": "Path(req['prune_context']['states_dir'], 'extra.json').write_text(json.dumps({'name': 'KeepMod'}), encoding='utf-8')\n",
+                        "changed_state": "Path(req['prune_context']['states_dir'], 'extra.json').write_text(json.dumps({'name': 'KeepMod'}), 'utf-8')\n",
                         "replaced_archive": "a = Path(req['prune_context']['downloads_dir']) / 'extra.zip'\na.rename(a.with_suffix('.old'))\na.write_bytes(b'new zip')\n",
                         "nested_victim_changed": "import os\nt = Path(req['prune_context']['mods_dir']) / 'ExtraMod/nested/owner.txt'\ns = t.stat()\nt.write_bytes(b'revised!')\nos.utime(t, ns=(s.st_atime_ns, s.st_mtime_ns))\n",
                         "changed_catalogue": f"import os\nc = Path({str(ctx.catalogue)!r})\ns = c.stat()\nr = c.read_bytes()\nch = r.replace(b'\"enabled\": 0', b'\"enabled\": 1')\nassert ch != r and len(ch) == len(r)\nc.write_bytes(ch)\nos.utime(c, ns=(s.st_atime_ns, s.st_mtime_ns))\n",
-                        "revoke_lease": "import os\nPath(os.environ['DBW_LEASE_FENCE_PATH']).write_text('{\"revoked\":true}', encoding='utf-8')\n",
+                        "revoke_lease": "import os\nPath(os.environ['DBW_LEASE_FENCE_PATH']).write_text('{\"revoked\":true}', 'utf-8')\n",
                     }
                     if kind == "fail_exit": env |= {"DBW_PRUNE_BARRIER_SCRIPT": str(script), "DBW_PRUNE_BARRIER_SHA256": self._barrier_script(script, "import sys\nprint('blocked', file=sys.stderr)\nsys.exit(1)\n")}
                     elif kind in mutations: env |= {"DBW_PRUNE_BARRIER_SCRIPT": str(script), "DBW_PRUNE_BARRIER_SHA256": self._barrier_script(script, hdr + mutations[kind] + ftr)}
@@ -309,7 +308,7 @@ class PrePruneBarrierTests(unittest.TestCase):
     def test_revocation_during_pinned_control_hash_refuses_deletion(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            ctx.catalogue.write_text('{"entries":[]}', encoding="utf-8")
+            ctx.catalogue.write_text('{"entries":[]}', "utf-8")
             pin = modops._pin_prune_controls
             identity = modops._prune_optional_identity
             controls_pinned = False
@@ -324,13 +323,13 @@ class PrePruneBarrierTests(unittest.TestCase):
                 nonlocal revoked
                 value = identity(path)
                 if controls_pinned and path == ctx.catalogue:
-                    with self.assertRaises(PermissionError): path.write_text("owner edit", encoding="utf-8")
+                    with self.assertRaises(PermissionError): path.write_text("owner edit", "utf-8")
                     revoked = True
                 return value
             with mock.patch.object(modops, "_pin_prune_controls", side_effect=pin_controls), mock.patch.object(modops, "_prune_optional_identity", side_effect=hash_control), mock.patch.object(modops, "require_desktop_lease", side_effect=lambda w: (_ for _ in ()).throw(modops_shared.DesktopLeaseError(f"{w}: revoked")) if revoked else {}), mock.patch.object(modops, "run_pre_prune_barrier", return_value={}), mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test"), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "prune_pinned_delete: revoked"):
                 modops.prune(ctx, entries)
             self._assert_nothing_deleted(ctx)
-            self.assertEqual('{"entries":[]}', ctx.catalogue.read_text(encoding="utf-8"))
+            self.assertEqual('{"entries":[]}', ctx.catalogue.read_text("utf-8"))
 
 class LaunchInputAndFocusLeaseTests(unittest.TestCase):
     _revoked_env = lambda self: _clear_dbw_env() | {"DBW_LEASE_RUN_ID": "revoked"}

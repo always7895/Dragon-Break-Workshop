@@ -1,4 +1,3 @@
-"""Grass FasterNGIO stall watchdog: a hung run is stopped and resumed into the same --out."""
 import contextlib, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock

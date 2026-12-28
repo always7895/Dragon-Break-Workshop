@@ -1,4 +1,3 @@
-"""F2: a critical gate that is open stops go before the game stage (ModopsError, exit 1)."""
 import contextlib, io, unittest
 from unittest import mock
 

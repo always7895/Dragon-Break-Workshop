@@ -1,4 +1,3 @@
-"""Regression guard for the documented VERIFY stage order."""
 import ast
 import unittest
 import fixture  # noqa: F401  a quiet PC
@@ -9,7 +8,7 @@ _name = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n
 
 class SaveCheckStageOrder(unittest.TestCase):
     def test_current_stage_order(self):
-        run = next(n for n in ast.parse(SOURCE.read_text(encoding="utf-8-sig")).body if isinstance(n, ast.FunctionDef) and n.name == "_run")
+        run = next(n for n in ast.parse(SOURCE.read_text("utf-8-sig")).body if isinstance(n, ast.FunctionDef) and n.name == "_run")
         action = [n for n in ast.walk(run) if _name(n) == "run_action_qa"]
         save = [n for n in ast.walk(run) if _name(n) == "run_save_load_check"]
         self.assertEqual((1, 1), (len(action), len(save)), "Expected one action-QA and one save-check invocation")

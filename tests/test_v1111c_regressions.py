@@ -1,4 +1,3 @@
-"""Focused v1111c (Track B) regression tests: requirements 25x, generators, 5000-mod O(N^2) fixes, SmoothCam/hotkeys/MCM audit."""
 import contextlib, datetime as dt, io, json, os, time, unittest
 from pathlib import Path
 from unittest import mock

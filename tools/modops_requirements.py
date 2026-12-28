@@ -1,8 +1,7 @@
-"""Fail-closed pre-acquire requirement closure for Dragon Break Workshop."""
 import collections, copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
 import modops, modops_add as add
-from modops_shared import hash_file, load_consts, qa_table, read_json_or, read_modlist_lines, write_json
+from modops_shared import hash_file, is_dict, is_text, load_consts, mkdirs, qa_table, read_json_or, read_modlist_lines, rtext, write_json
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import BatchItemError, NexusGithubAdapter, RequirementsSchemaError, requirement_modid
@@ -25,13 +24,13 @@ def _time(value=None):
     return value.astimezone(dt.timezone.utc)
 def _load_cache_doc(path):
     val = read_json_or(path, {})
-    return val if isinstance(val, dict) and val.get("schema") == CACHE_SCHEMA else {}
-def _loaded_cache(path): return items if isinstance((items := _load_cache_doc(path).get("items")), dict) else {}
+    return val if is_dict(val) and val.get("schema") == CACHE_SCHEMA else {}
+def _loaded_cache(path): return items if is_dict(items := _load_cache_doc(path).get("items")) else {}
 def _loaded_cursor(path, field="cursor"): return c if type((c := _load_cache_doc(path).get(field, 0))) is int and c >= 0 else 0
-def _cache_key(modid, fileid=None, version=""): return json.dumps([modid], ensure_ascii=False, separators=(",", ":"))
-def _legacy_cache_key(modid, fileid, version): return json.dumps([modid, fileid, version], ensure_ascii=False, separators=(",", ":"))
+def _cache_key(modid, fileid=None, version=""): return json.dumps([modid], ensure_ascii=False, separators=_QT100)
+def _legacy_cache_key(modid, fileid, version): return json.dumps([modid, fileid, version], ensure_ascii=False, separators=_QT100)
 def _meta_cache_key(modid, fileid=None):
-    return json.dumps([modid, fileid], ensure_ascii=False, separators=(",", ":")) if fileid is not None else _cache_key(modid)
+    return json.dumps([modid, fileid], ensure_ascii=False, separators=_QT100) if fileid is not None else _cache_key(modid)
 def _transport_failure(exc):
     if isinstance(exc, BatchItemError): return False
     if isinstance(exc, RequirementsSchemaError): return True
@@ -41,7 +40,7 @@ def _transport_failure(exc):
     return "never downloading from website" in msg or "undefinedfield" in msg or any(t in msg for t in _TRANSPORT_TERMS)
 def _budgets(ctx):
     s = read_json_or(Path(os.environ.get("MODOPS_LOCAL_SETTINGS", modops.ROOT / "config" / "local-settings.json")), {})
-    s = s if isinstance(s, dict) else {}
+    s = s if is_dict(s) else {}
     out = []
     for attr, default, lo, hi in (("requirements_call_budget", DEFAULT_CALL_BUDGET, 0, 400), ("requirements_time_budget_seconds", DEFAULT_TIME_BUDGET, 0, 600)):
         val = getattr(ctx, attr, s.get(attr, default))
@@ -50,7 +49,7 @@ def _budgets(ctx):
     return tuple(out)
 def _backup_catalogue(ctx, catalogue):
     folder = Path(ctx.backup) / "requirements"
-    folder.mkdir(parents=True, exist_ok=True)
+    mkdirs(folder)
     if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)(): raise modops.ModopsError("requirements backup folder is linked")
     dest = folder / f"modlist-catalog-{modops.now()}-{os.urandom(4).hex()}.json"
     shutil.copy2(ctx.catalogue, dest)
@@ -66,7 +65,7 @@ def curated_only(ctx, entries):
     chosen = [e for e in entries if getattr(ctx, "lang", "zh") != "en" or __import__("modops_sort").entry_category(e) != "Translation"]  # en: no CHT rows
     while True:
         active = {e["name"].casefold() for e in chosen}
-        keep = [e for e in chosen if all(str(d).casefold() in active for f in _QT6 for v in (e.get(f) or (),) for d in ((v,) if isinstance(v, str) else v))]
+        keep = [e for e in chosen if all(str(d).casefold() in active for f in _QT6 for v in (e.get(f) or (),) for d in ((v,) if is_text(v) else v))]
         if len(keep) == len(chosen): return keep
         chosen = keep
 def _eligible(entry, selected, ctx, *, _memo=None):  # _memo: one audit's quarantine inventory, install-receipt hashes and keep_disabled globs
@@ -75,7 +74,7 @@ def _eligible(entry, selected, ctx, *, _memo=None):  # _memo: one audit's quaran
         try: m["q"] = modops.load_json(qp) if (qp := Path(ctx.profile_dir) / "modops-quarantine.json").is_file() else {}
         except (OSError, ValueError, TypeError): m["q"] = None
         m["hashes"], m["globs"] = {}, tuple(str(r.get("mod_glob", "")).casefold() for r in ctx.rules.get("keep_disabled", ()) if isinstance(r, dict) and r.get("mod_glob"))
-    if not isinstance(q := m["q"], dict): return "quarantine inventory unverified"
+    if not is_dict(q := m["q"]): return "quarantine inventory unverified"
     if (name := str(entry.get("name") or "")) in q:
         try:
             if name not in m["hashes"]: m["hashes"][name] = __import__("modops_autogen").quarantine_digest(Path(ctx.mo2) / "mods" / name)
@@ -118,7 +117,7 @@ def _verified_masters(path):
     return masters
 def _disabled_plugin_names(entry):
     vals = entry.get("disabled_plugins") or ()
-    return {str(v).casefold() for v in ((vals,) if isinstance(vals, str) else vals)}
+    return {str(v).casefold() for v in ((vals,) if is_text(vals) else vals)}
 def _installed_master_index(ctx, entries, selected, *, _memo=None):
     index = {}
     for entry in entries:
@@ -146,10 +145,10 @@ def _master_providers(entries, plugin, selected, ctx, *, consumer=None, installe
 def _alias_name_matches(value, canonical):
     v = str(value or "").casefold().strip()
     c = str(canonical or "").casefold().strip()
-    return bool(v and c) and (v == c or (v.startswith(c + " ") and bool(re.match(r"v?\d", v[len(c) + 1:]))))
+    return bool(v and c) and (v == c or (v.startswith(c + " ") and bool(_QR101.match(v[len(c) + 1:]))))
 def _declared_group_member(entry, group):
-    mids = {str(m) for m in group.get("modids", ()) if type(m) is int or (isinstance(m, str) and m.isascii() and m.isdecimal())}
-    return str(entry.get("modid")) in mids or any(_alias_name_matches(entry.get("name"), n) for n in group.get("mod_names", ()) if isinstance(n, str))
+    mids = {str(m) for m in group.get("modids", ()) if type(m) is int or (is_text(m) and m.isascii() and m.isdecimal())}
+    return str(entry.get("modid")) in mids or any(_alias_name_matches(entry.get("name"), n) for n in group.get("mod_names", ()) if is_text(n))
 def _requirement_in_group(modid, label, group):
     return (modid is not None and any(str(modid) == str(m) for m in group.get("modids", ()))) or any(_alias_name_matches(label, n) for n in group.get("mod_names", ()) if isinstance(n, str))
 def _different_runtime(label): return bool(_VR_LE_RE.search(str(label or "")))
@@ -160,14 +159,14 @@ def _warning_reasons(rows):
     return dict(sorted(collections.Counter(str(req.get("reason") or "unknown") for req in reqs).items()))
 def _new_report_row(name): return {"name": name, "state": "SATISFIED", "requirements": [], "evidence": [], "action": "KEEP"}
 def _set_review(row, master, reason, *, evidence="GENERATED_TES4", action="REGENERATE"):
-    if row["state"] == "SATISFIED": row["state"], row["action"] = "REVIEW", "WARN"
+    if row["state"] == "SATISFIED": row["state"], row["action"] = _QT102
     _reason(row["requirements"], "REVIEW", evidence=evidence, action=action, name=str(master), reason=str(reason))
 def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_only=False, full=False):
     adapter, instant, original = adapter or NexusGithubAdapter(), _time(now), modops.load_json(ctx.catalogue)
-    if not isinstance(original, dict) or not isinstance(original.get("entries"), list): raise modops.ModopsError("invalid requirement audit catalogue")
+    if not is_dict(original) or not isinstance(original.get("entries"), list): raise modops.ModopsError("invalid requirement audit catalogue")
     working, migration = copy.deepcopy(original), []
     for item in working["entries"]:
-        if isinstance(item, dict) and item.get("requirement_blocked"):
+        if is_dict(item) and item.get("requirement_blocked"):
             if item.get("enabled") is False and not item.get("keep_disabled"):
                 item["enabled"] = True
                 migration.append(item["name"])
@@ -183,7 +182,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     auto_added, reenables, blocked_names, deferred_names = [], [], set(), set()
     fetched = cache_hits = failed_calls = total_satisfied = 0
     evidence_pending, parent_requirements, fetch_failures = [], {}, {}
-    call_budget, time_budget = (1_000_000, 86_400) if full else _budgets(ctx)
+    call_budget, time_budget = _QT103 if full else _budgets(ctx)
     started, exhausted = time.monotonic(), False
     def entry_key(e): return _cache_key(e["modid"])
     def enough_budget(cost):
@@ -201,8 +200,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         keys = ([_meta_cache_key(mid, fid)] if meta and fid is not None else []) + [
             _cache_key(mid), _legacy_cache_key(mid, fid, str(entry.get("version") or "")),
         ]
-        item = next((v for k in keys if isinstance((v := cache.get(k)), dict) and isinstance(v.get("data"), dict)), None)
-        if item is None: return None, False
+        item = next((v for k in keys if is_dict(v := cache.get(k)) and is_dict(v.get("data"))), None)
+        if item is None: return _QT104
         data = item["data"]
         try:
             obs = dt.datetime.fromisoformat(item["checked_utc"].replace("Z", "+00:00"))
@@ -217,7 +216,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         seen_wait = set()
         mods_root = Path(ctx.mo2) / "mods"
         for e in working["entries"]:
-            if (not isinstance(e, dict) or e.get("kind") != "nexus" or type(e.get("modid")) is not int
+            if (not is_dict(e) or e.get("kind") != "nexus" or type(e.get("modid")) is not int
                     or not e.get("enabled", True) or not selected_entry(e, working, chosen)): continue
             data, fresh = cached_value(e)
             if fresh or offline:
@@ -237,7 +236,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             refresh = refresh[rot:] + refresh[:rot]
         waiting, stopped, processed, failed_before = priority + refresh, False, 0, failed_calls
         def save(e, val):
-            val, k = val if isinstance(val, dict) else {"requirements_unverified": True, "requirements": []}, entry_key(e)
+            val, k = val if is_dict(val) else {"requirements_unverified": True, "requirements": []}, entry_key(e)
             parent_requirements[k], cache[k] = val, {"checked_utc": instant.isoformat(), "data": val}
         def fetch_batch(batch):
             nonlocal fetched, failed_calls, stopped, processed
@@ -254,7 +253,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                     if callable(getattr(adapter, "requirements_batch", None))
                     else {m: adapter.metadata({"kind": "nexus", "modid": m}) for m in unique}
                 )
-                if not isinstance(res, dict): raise ValueError("requirements batch returned no mapping")
+                if not is_dict(res): raise ValueError("requirements batch returned no mapping")
             except Exception as exc:
                 failed_calls += 1
                 if _transport_failure(exc):
@@ -281,14 +280,14 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     installed_masters = _installed_master_index(ctx, working["entries"], chosen, _memo=qm)
     by_name, by_mid = {}, {}  # first matching entry wins, as the linear scans did
     def index_name(rows):
-        for e in (e for e in rows if isinstance(e, dict)):
+        for e in (e for e in rows if is_dict(e)):
             by_name.setdefault(str(e.get("name", "")).casefold(), e)
             if type(e.get("modid")) is int: by_mid.setdefault(e["modid"], e)
     index_name(working["entries"])
     lookup_name, lookup_mid = lambda nm: by_name.get(nm.casefold()), lambda m: by_mid.get(m) if type(m) is int else None
     soft_entries, soft_ids, soft_names, soft_alias_ids = [], {}, {}, {}
     def index_soft(e):
-        if not isinstance(e, dict) or _eligible(e, chosen, ctx, _memo=qm) is not None or e in soft_entries: return
+        if not is_dict(e) or _eligible(e, chosen, ctx, _memo=qm) is not None or e in soft_entries: return
         soft_entries.append(e)
         soft_names.setdefault(str(e.get("name") or "").casefold().strip(), e)
         if type(mid := e.get("modid")) is int and mid > 0: soft_ids.setdefault(mid, e)
@@ -297,7 +296,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         declared = e.get("aliases") or ()
         for alias in ([declared] if isinstance(declared, (str, int)) else declared):
             if (k := requirement_modid({"modId": alias})) is not None: soft_alias_ids.setdefault(k, e)
-            elif isinstance(alias, str): soft_names.setdefault(alias.casefold().strip(), e)
+            elif is_text(alias): soft_names.setdefault(alias.casefold().strip(), e)
         for alias in e.get("nexus_alias_modids", ()) or ():
             if type(alias) is int and alias > 0: soft_alias_ids.setdefault(alias, e)
     for initial in working["entries"]: index_soft(initial)
@@ -305,11 +304,11 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         if req_id is not None and req_id in soft_ids: return soft_ids[req_id], "CATALOGUE_MODID"
         if (e := soft_names.get(str(label).casefold().strip())) is not None: return e, "CATALOGUE_NAME"
         if req_id is not None and req_id in soft_alias_ids: return soft_alias_ids[req_id], "CATALOGUE_ALIAS"
-        for g in list(_KNOWN_ALTERNATIVES) + [r for r in ctx.rules.get("exclusive_groups", ()) if isinstance(r, dict)]:
+        for g in list(_KNOWN_ALTERNATIVES) + [r for r in ctx.rules.get("exclusive_groups", ()) if is_dict(r)]:
             if _requirement_in_group(req_id, label, g):
                 for item in soft_entries:
                     if _declared_group_member(item, g): return item, "ACTIVE_ALTERNATIVE"
-        return None, None
+        return _QT105
     def metadata(item):
         nonlocal fetched, cache_hits, failed_calls
         kind = item.get("kind")
@@ -328,7 +327,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         stale_ok = data if data is not None and isinstance(data.get("files"), list) else None
         if not enough_budget(cost): return stale_ok
         try:
-            if not isinstance((info := adapter.metadata(item)), dict): raise ValueError("metadata response not an object")
+            if not is_dict(info := adapter.metadata(item)): raise ValueError("metadata response not an object")
         except Exception as exc:
             failed_calls += 1
             fetch_failures[str(key)] = type(exc).__name__
@@ -363,16 +362,16 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         cand_mids = []
         seen_c = set()
         for e in working["entries"]:
-            if (not isinstance(e, dict) or e.get("kind") != "nexus" or type(e.get("modid")) is not int
+            if (not is_dict(e) or e.get("kind") != "nexus" or type(e.get("modid")) is not int
                     or not e.get("enabled", True) or not selected_entry(e, working, chosen)): continue
             nm = str(e.get("name") or "")
             if (mods_root / nm).is_dir() or e.get("patch_for") or "patch hub" in nm.casefold() or "patch page" in nm.casefold(): continue
             info = parent_requirements.get(entry_key(e)) or cached_value(e)[0]
-            if not isinstance(info, dict) or info.get("requirements_unverified") or not isinstance(reqs := info.get("requirements"), list): continue
-            soft_cnt = sum(isinstance(r, dict) and not (r.get("externalRequirement") and _dlc_master(ctx, r)) for r in reqs)
+            if not is_dict(info) or info.get("requirements_unverified") or not isinstance(reqs := info.get("requirements"), list): continue
+            soft_cnt = sum(is_dict(r) and not (r.get("externalRequirement") and _dlc_master(ctx, r)) for r in reqs)
             if soft_cnt > 5: continue
             for req in reqs:
-                if not isinstance(req, dict) or (req.get("externalRequirement") and _dlc_master(ctx, req)): continue
+                if not is_dict(req) or (req.get("externalRequirement") and _dlc_master(ctx, req)): continue
                 rid = requirement_modid(req)
                 lbl = str(req.get("modName") or req.get("name") or req.get("dlcName") or req.get("url") or "")
                 if rid is None or rid == 30379 or rid in seen_c or _different_runtime(lbl): continue
@@ -400,13 +399,13 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     report = lambda e: report_rows.setdefault(str(e["name"]).casefold(), _new_report_row(str(e["name"])))
     def block(entry, reason):
         rec = report(entry)
-        rec["state"], rec["action"] = "BLOCKED", "SKIP_THIS_RUN"
+        rec["state"], rec["action"] = _QT106
         if reason not in rec.setdefault("blocking", []): rec["blocking"].append(reason)
         blocked_names.add(str(entry["name"]).casefold())
         return False
     def hold(entry, reason):
         rec = report(entry)
-        if rec["state"] != "BLOCKED": rec["state"], rec["action"] = "REQUIREMENTS_UNVERIFIED_THIS_RUN", "SKIP_THIS_RUN"
+        if rec["state"] != "BLOCKED": rec["state"], rec["action"] = _QT107
         rec.setdefault("evidence", []).append("METADATA_FAILURE: " + reason)
         deferred_names.add(str(entry["name"]).casefold())
         return False
@@ -416,7 +415,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         return True
     def reenable(entry, parent):
         if entry.get("enabled", True): return True
-        if entry.get("keep_installed") is True or _eligible(entry, chosen, ctx, _memo=qm) not in ("disabled", None): return False
+        if entry.get("keep_installed") is True or _eligible(entry, chosen, ctx, _memo=qm) not in _QT108: return False
         if type(entry.get("modid")) is int and entry["modid"] > 0:
             _, present = add._exclusive(working, ctx.rules, entry["modid"], name=str(entry.get("name") or ""), category=entry.get("category") or "")
             if present or add.exclusive_conflicts(ctx.rules, [*(r for r in working["entries"] if r is not entry), {**entry, "enabled": True}]): return False
@@ -428,17 +427,17 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         return True
     def candidate(parsed, parent, depth):
         key = ("staged", parsed["kind"], parsed.get("modid") if parsed["kind"] == "nexus" else parsed["repo"].casefold())
-        if key in stack: return None, "requirement cycle"
-        if depth > MAX_DEPTH: return None, "requirement recursion beyond 3 levels"
-        if parsed["kind"] == "github" and not parsed.get("tag"): return None, "GitHub requirement release tag is not pinned"
+        if key in stack: return _QT109
+        if depth > MAX_DEPTH: return _QT110
+        if parsed["kind"] == "github" and not parsed.get("tag"): return _QT111
         try:
-            if (first := metadata(parsed)) is None: return None, "METADATA_FAILURE: requirements metadata unavailable"
+            if (first := metadata(parsed)) is None: return _QT112
             if parsed["kind"] == "nexus":
                 cf, msg = add.choose_file(first.get("files", ()), parsed.get("fileid"))
                 if cf is None: return None, "Nexus requirement file ambiguous: " + ", ".join(msg)
                 identity = dict(parsed, fileid=cf["fileId"], version=str(cf.get("version") or first.get("version") or ""))
                 info = _attach_contents(first, parsed, identity)
-                if info is None: return None, "METADATA_FAILURE: requirements metadata unavailable"
+                if info is None: return _QT112
                 name, version = str(info.get("name") or f"Nexus {parsed['modid']}"), str(cf.get("version") or info.get("version") or "")
             else:
                 info, identity = first, dict(parsed, version=str(first.get("version") or ""))
@@ -451,14 +450,14 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             row = add.screen_one(url, working, ctx=ctx, rules=ctx.rules, file_id=identity["fileid"], nexus=lambda _id: info) if parsed["kind"] == "nexus" else add.screen_one(url, working, ctx=ctx, rules=ctx.rules, github=lambda *_: info)
             if row["verdict"] != "ACCEPT": return None, f"screened {row['verdict']}: " + "; ".join(row.get("blocking") or row.get("reasons") or [])
             accepted = add._selected_entry(row)
-            if accepted["name"] != name: return None, "screened requirement identity drift"
+            if accepted["name"] != name: return _QT113
             accepted["requires"] = [r for r in accepted.get("requires", []) if r in stub.get("requires", [])]
-            if chosen == SMOKE: return None, "requirement is outside the fixed smoke tier"
+            if chosen == SMOKE: return _QT114
             accepted.update({"tier": chosen, "enabled": True, "why": "auto-added requirement of " + parent, "auto_requirement_of": [parent]})
             proposal, _, _, _ = modops.grow_plan(working, {"entries": [accepted]}, ctx=ctx)
-            if lookup_name(name) is not None: return None, "candidate identity already exists"
+            if lookup_name(name) is not None: return _QT115
             inserted = next((e for e in proposal["entries"] if e["name"].casefold() == name.casefold()), None)
-            if inserted is None or inserted.get("tier", chosen) > chosen: return None, "candidate exceeds selected size"
+            if inserted is None or inserted.get("tier", chosen) > chosen: return _QT116
             working["entries"].append(inserted)
             index_name([inserted])
             index_soft(inserted)
@@ -531,16 +530,16 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if entry.get("kind") == "nexus" and type(entry.get("modid")) is int:
                 try: info = supplied_info if supplied_info is not None else parent_requirements.get(entry_key(entry)) or cached_value(entry)[0]
                 except Exception as exc: info, fetch_failures[entry["modid"]] = None, type(exc).__name__
-                if not isinstance(info, dict) or info.get("requirements_unverified") or not isinstance(info.get("requirements"), list):
+                if not is_dict(info) or info.get("requirements_unverified") or not isinstance(info.get("requirements"), list):
                     detail["evidence"].append("METADATA_FAILURE")
                     if curated: detail["evidence"].append("curated requires fallback")
-                    elif parent_inst: detail["state"], detail["action"] = "METADATA_FAILURE", "KEEP_LAST_GOOD"
+                    elif parent_inst: detail["state"], detail["action"] = _QT117
                     else: fail_req("METADATA_FAILURE", "NEXUS_API", "SKIP_THIS_RUN", name, None, "requirements metadata unavailable")
                 else:
                     detail["evidence"].append("NEXUS_API")
-                    soft_cnt = sum(isinstance(r, dict) and not (r.get("externalRequirement") and _dlc_master(ctx, r)) for r in info["requirements"])
+                    soft_cnt = sum(is_dict(r) and not (r.get("externalRequirement") and _dlc_master(ctx, r)) for r in info["requirements"])
                     for req in info["requirements"]:
-                        if not isinstance(req, dict):
+                        if not is_dict(req):
                             warn(entry, "malformed requirement row", None, "malformed author-declared Nexus requirement")
                             continue
                         label = str(req.get("modName") or req.get("name") or req.get("dlcName") or req.get("url") or "unknown")
@@ -565,7 +564,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                     elif (provs := _master_providers(working["entries"], master, chosen, ctx, consumer=name, installed=installed_masters, _memo=qm)): sat("TES4_HEADER", "INSTALLED_OWNER", provs[0]["name"])
                     elif _generated_output(entry): warn(entry, str(master), None, f"regenerate: missing generated-output master {master}", evidence="GENERATED_TES4", action="REGENERATE")
                     else: fail_req("UNRESOLVABLE", "TES4_HEADER", "BLOCK", master, None, "missing master with no enabled eligible provider")
-            for req in ((pf,) if isinstance(pf := entry.get("patch_for") or (), str) else pf):
+            for req in ((pf,) if is_text(pf := entry.get("patch_for") or ()) else pf):
                 if (prov := lookup_name(str(req))) is None or _eligible(prov, chosen, ctx, _memo=qm) is not None: fail_req("UNRESOLVABLE", "CATALOGUE_PATCH", "BLOCK", str(req), None, "patch parent not enabled at selected size")
             if not accepted:
                 states = {r["state"] for r in detail["requirements"]}
@@ -576,7 +575,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     from modops_size import _tier_memo
     saved_tm = _tier_memo()
     try:
-        for row in [e for e in list(working["entries"]) if isinstance(e, dict) and e.get("enabled", True) and selected_entry(e, working, chosen)]: walk(row, 0)
+        for row in [e for e in list(working["entries"]) if is_dict(e) and e.get("enabled", True) and selected_entry(e, working, chosen)]: walk(row, 0)
     finally: _tier_memo(saved_tm)
     while True:
         active = {e["name"].casefold() for e in working["entries"] if isinstance(e, dict) and e.get("enabled", True) and selected_entry(e, working, chosen) and e["name"].casefold() not in blocked_names | deferred_names}
@@ -588,17 +587,17 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     for item in reversed(list(auto_added)):
         key = item["name"].casefold()
         if is_needed(key, {str(p).casefold() for p in (lookup_name(item["name"]) or {}).get("auto_requirement_of", ())}): continue
-        working["entries"] = [r for r in working["entries"] if not (isinstance(r, dict) and r["name"].casefold() == key)]
+        working["entries"] = [r for r in working["entries"] if not (is_dict(r) and r["name"].casefold() == key)]
         by_name.clear(), by_mid.clear(), index_name(working["entries"])
         auto_added.remove(item)
-        if key in report_rows: report_rows[key]["state"], report_rows[key]["action"] = "DISCARDED", "ORPHAN_NOT_ADDED"
+        if key in report_rows: report_rows[key]["state"], report_rows[key]["action"] = _QT118
     for item in list(reenables):
         if not is_needed(item["name"].casefold()):
             if (restored := lookup_name(item["name"])) is not None: restored["enabled"] = False
             reenables.remove(item)
-    orig_by_name = {i["name"].casefold(): i for i in original["entries"] if isinstance(i, dict) and isinstance(i.get("name"), str)}
+    orig_by_name = {i["name"].casefold(): i for i in original["entries"] if is_dict(i) and is_text(i.get("name"))}
     for row in working["entries"]:
-        if isinstance(row, dict) and row["name"].casefold() in blocked_names | deferred_names and (old := orig_by_name.get(row["name"].casefold())) is not None:
+        if is_dict(row) and row["name"].casefold() in blocked_names | deferred_names and (old := orig_by_name.get(row["name"].casefold())) is not None:
             row["requires"] = copy.deepcopy(old["requires"]) if "requires" in old else row.pop("requires", None) or []
             if "requires" not in old: row.pop("requires", None)
     vals = report_rows.values()
@@ -607,12 +606,12 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     cache_doc = {"schema": CACHE_SCHEMA, "items": cache, "cursor": go_cursor if full else next_cursor, "full_cursor": next_cursor if full else full_cursor}
     cache_dirty = cache != previous or next_cursor != cache_cursor
     if persist and not offline:
-        Path(ctx.profile_dir).mkdir(parents=True, exist_ok=True)
+        mkdirs(Path(ctx.profile_dir))
         if working != original: output["catalogue_backup"] = _backup_catalogue(ctx, working)
         if cache_dirty: modops.write_json(cache_path, cache_doc)
         modops.write_json(Path(ctx.profile_dir) / "modops-requirements.json", output)
     elif cache_only and not offline and cache_dirty:
-        Path(ctx.profile_dir).mkdir(parents=True, exist_ok=True)
+        mkdirs(Path(ctx.profile_dir))
         modops.write_json(cache_path, cache_doc)
     selected = modops.read_catalogue(ctx) if persist and not offline else [dict(r) for r in working["entries"] if isinstance(r, dict) and r.get("enabled", True) and selected_entry(r, working, chosen)]
     return curated_only(ctx, [r for r in selected if r["name"].casefold() not in blocked_names | deferred_names]), output
@@ -675,13 +674,13 @@ def audit_installed_masters(ctx, entries, report):
         if nm in disabled: continue
         for master, provs in pairs:
             if not (provs & final_active): _set_review(rows[nm], master, f"regenerate: generated-output master blocked ({master})")
-    for nm in disabled: rows[nm]["state"], rows[nm]["action"] = "BLOCKED", "SKIP_THIS_RUN"
+    for nm in disabled: rows[nm]["state"], rows[nm]["action"] = _QT106
     report["summary"]["blocked"] = sum(r["state"] == "BLOCKED" for r in rows.values())
     report["summary"]["warned"] = sum(r["state"] == "REVIEW" for r in rows.values())
     report["warning_reasons"], report["parents"], report["installed_master_checked"] = _warning_reasons(rows), [rows[k] for k in sorted(rows)], True
     modops.write_json(Path(ctx.profile_dir) / "modops-requirements.json", report)
     return curated_only(ctx, [r for r in entries if r["name"].casefold() not in disabled])
-def _version_identity(name): return re.sub(r"(?:[\s_-]+v?\d+\.\d+(?:[._-]\d+)*)$", "", str(name).casefold().strip())
+def _version_identity(name): return _QR119.sub("", str(name).casefold().strip())
 def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
     root, folders, receipt_by_modid = Path(ctx.mo2) / "mods", {}, {}
     if root.is_dir():
@@ -694,7 +693,7 @@ def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
     modlist = Path(ctx.profile_dir) / "modlist.txt"
     active = {l[1:].strip().casefold() for l in modlist.read_text(encoding="utf-8-sig").splitlines() if l.startswith("+") and l[1:].strip()} if modlist.is_file() else set()
     by_name = {e["name"].casefold(): e for e in entries}
-    full = [i for i in read_json_or(ctx.catalogue, {}).get("entries", []) if isinstance(i, dict) and isinstance(i.get("name"), str)]
+    full = [i for i in read_json_or(ctx.catalogue, {}).get("entries", []) if is_dict(i) and is_text(i.get("name"))]
     full.extend(e for e in entries if e not in full)
     def available(req):
         key = str(req).casefold()
@@ -748,7 +747,7 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
     modified = {}
     for fname in _QT5:
         if not (path := Path(ctx.profile_dir) / fname).is_file(): continue
-        original[fname] = content = path.read_text(encoding="utf-8-sig")
+        original[fname] = content = path.read_text("utf-8-sig")
         lines = content.splitlines(keepends=True)
         for i, line in enumerate(lines):
             cl = line.lstrip("\ufeff")
@@ -790,15 +789,15 @@ def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
     mods = []
     on = {key(ln[1:].strip()): ln[0] == "+" for ln in read_modlist_lines(profile_dir)}
     dirs = {key(d.name): d for d in (sorted(root.iterdir()) if root.is_dir() else ()) if _is_real_dir(d) and not key(d.name).endswith("_separator")}
-    named = {key(e["name"]): e for e in entries if isinstance(e, dict) and e.get("name")}
+    named = {key(e["name"]): e for e in entries if is_dict(e) and e.get("name")}
     pair = lambda r: (str(r.get("modid")), str(r.get("fileid")))
     exact = {pair(e): e for e in reversed(named.values()) if e.get("modid") and e.get("fileid")}
     lost = {"mods": [{**e, "folder": e["name"], "repo": _repo_key(e.get("repo") or e.get("url")), "archive_sha256": e.get("sha256"),
                       **{k: _file_names(e.get(k)) for k in _QT4}} for n, e in named.items() if n not in dirs]}
     for n, d in dirs.items():
-        ini = q.read_text(encoding="utf-8-sig", errors="replace") if (q := d / "meta.ini").is_file() and not q.is_symlink() else ""
-        meta = {k.lower(): v.strip(' \t"') for k, v in re.findall(r"^(?:1\\)?(\w+)[ \t]*=(.*)$", ini, re.M)[::-1]}
-        rec = next((r for f in _QT3 if isinstance(r := read_json_or(d / f), dict)), {})
+        ini = rtext(q, "utf-8-sig") if (q := d / "meta.ini").is_file() and not q.is_symlink() else ""
+        meta = {k.lower(): v.strip(' \t"') for k, v in _QR121.findall(ini)[::-1]}
+        rec = next((r for f in _QT3 if is_dict(r := read_json_or(d / f))), {})
         files = lambda p, *ext: _file_names(q.name for q in p.iterdir() if q.suffix.casefold() in ext and q.is_file())
         row = {"plugins": files(d, ".esp", ".esm", ".esl"), "dlls": files(s, ".dll") if _is_real_dir(d / "SKSE") and _is_real_dir(s := d / "SKSE" / "Plugins") else []}
         first = lambda k, *src: next((v for s in src if (v := s.get(k)) and str(v) not in _QT2), None)

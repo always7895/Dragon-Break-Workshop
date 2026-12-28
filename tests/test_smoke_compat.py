@@ -236,8 +236,8 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         recs2 = {r["mod"]: r for r in modops_compat.inspect_dlls(self.ctx)["dlls"]}
         self.assertEqual(("HEADER_BAD", False), (recs2["First Winner"]["status"], recs2["Second Loser"]["effective"]))
         snap = mock.Mock()
-        self.assertEqual([], self.report([self.entry("First Winner"), self.entry("Second Loser")], fix=True, snapshot_fn=snap)["disabled"])
-        snap.assert_not_called()
+        self.assertEqual(["First Winner"], self.report([self.entry("First Winner"), self.entry("Second Loser")], fix=True, snapshot_fn=snap)["disabled"])
+        snap.assert_called_once_with()
         self.setUp()
         name = "ImmersiveEquipmentDisplays.dll"
         winner = self.dll("IED Update", name, file_version=(1, 7, 4, 1))
@@ -422,8 +422,8 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         s.assert_not_called()
         jp = self.ctx.profile_dir / "modops-compat.json"
         mp = self.ctx.profile_dir / "modops-compat.md"
-        self.assertEqual(rep, json.loads(jp.read_text(encoding="utf-8")))
-        md = mp.read_text(encoding="utf-8")
+        self.assertEqual(rep, json.loads(jp.read_text("utf-8")))
+        md = mp.read_text("utf-8")
         self.assertTrue("Unverified" in md and "FITS_UNVERIFIED" in md and "1.7.104" in md and "FITS_UNVERIFIED" in modops_compat.summary(rep))
         after = self.tree()
         for p in (jp, mp): after.pop(p.relative_to(self.base).as_posix())
@@ -460,11 +460,11 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         snap = mock.Mock(side_effect=save_snap)
         rep = self.report(fix=True, snapshot_fn=snap)
         snap.assert_called_once_with()
-        self.assertEqual(({"Rejected", "Missing Master"}, str(snap_path), before), (set(rep["disabled"]), rep["snapshot"], (snap_path / "modlist.txt").read_bytes()))
-        lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(({"Rejected", "Missing Master", "Header Bad"}, str(snap_path), before), (set(rep["disabled"]), rep["snapshot"], (snap_path / "modlist.txt").read_bytes()))
+        lines = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         for n in names: self.assertIn(("-" if n in rep["disabled"] else "+") + n, lines)
-        plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
-        self.assertTrue(("Rejected.esp" in plugins and "Missing.esp" in plugins and "*Late.esp" in plugins and "*Rejected.esp" not in plugins and "*Missing.esp" not in plugins) and ({"Rejected", "Missing Master"}) == (set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))) and (payloads) == ({p: p.read_bytes() for p in payloads}) and not ((self.ctx.profile_dir / "modops-skse-proven.json").exists()))
+        plugins = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines()
+        self.assertTrue(("Rejected.esp" in plugins and "Missing.esp" in plugins and "*Late.esp" in plugins and "*Rejected.esp" not in plugins and "*Missing.esp" not in plugins) and ({"Rejected", "Missing Master", "Header Bad"}) == (set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))) and (payloads) == ({p: p.read_bytes() for p in payloads}) and not ((self.ctx.profile_dir / "modops-skse-proven.json").exists()))
         again_snap = mock.Mock()
         self.assertEqual([], self.report(fix=True, snapshot_fn=again_snap)["disabled"])
         again_snap.assert_not_called()
@@ -479,7 +479,7 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         rep = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         self.assertTrue(((["Rejected"], ["Rejected"])) == ((rep["disabled"], rep["would_disable"])) and (rep["duplicates"]))
         snap.assert_called_once_with()
-        lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        lines = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue("-Rejected" in lines and all("+" + n in lines for n in ("Header Bad", "Winner", "Loser")) and not (self.ctx.profile_dir / "modops-skse-proven.json").exists())
 class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
     def test_unreadable_providers_never_isolate(self):
@@ -533,7 +533,7 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
         self.log([(rejected.name, "REJECTED")])
         with mock.patch("os.scandir", side_effect=scan_fn):
             rep2 = self.report([self.entry("Rejected"), self.entry("Denied")], fix=True, snapshot_fn=lambda: self.base / "snapshot")
-        self.assertTrue(((["Rejected"], {"Rejected"})) == ((rep2["disabled"], set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json")))) and ("+Denied" in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") and "*Hidden.esp" in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")))
+        self.assertTrue(((["Rejected"], {"Rejected"})) == ((rep2["disabled"], set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json")))) and ("+Denied" in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8") and "*Hidden.esp" in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")))
         self.setUp()
         dll, plugin = self.dll("Denied", "denied.dll"), self.plugin("Denied", "Denied.esp", masters=("Missing.esm",))
         self.profile(["+Denied"], active=("Denied.esp",))

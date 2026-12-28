@@ -1,4 +1,3 @@
-"""W20 LOD: real xLODGen terrain LOD: its options file, its window, its result and when it runs again."""
 import contextlib, ctypes, json, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -12,7 +11,7 @@ class Options(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = put(Path(tmp) / "s", "[Options]\nSimpleRecords=1\n\n[SSE LOD Options]\nTerrainGammaLOD4=9\n\n[Init]\nFirstStart=1\n")
             for _ in range(2): ag.write_terrain_options(path)
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text("utf-8")
             row = load_tool_registry()["xlodgen"]
             with self.assertRaisesRegex(pins.ToolPinError, "not a pinned build"): pins.require("xlodgen", put(Path(tmp) / row["exe"], b"other build"))
         self.assertTrue(text.count("[SSE LOD Options]") == 1 and all(s in text for s in ("SimpleRecords=1", "FirstStart=1", "First64Start = 0")))
@@ -92,7 +91,7 @@ class Window(unittest.TestCase):
 class Tiles(unittest.TestCase):
     def check(self, pixel, drop=None):
         def texconv(argv, **_):
-            for path in Path(argv[-1]).read_text(encoding="utf-8").splitlines(): put(Path(argv[argv.index("-o") + 1]) / Path(path).name, b"DDS " + pixel(Path(path).name))
+            for path in Path(argv[-1]).read_text("utf-8").splitlines(): put(Path(argv[argv.index("-o") + 1]) / Path(path).name, b"DDS " + pixel(Path(path).name))
             return mock.Mock(stdout="")
         with tempfile.TemporaryDirectory() as tmp:
             for n in LEVELS:

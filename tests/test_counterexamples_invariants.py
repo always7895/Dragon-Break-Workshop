@@ -1,4 +1,3 @@
-"""Executable counterexample and invariant suite (CE-1..CE-10 / INV-1..INV-9)."""
 from __future__ import annotations
 
 import argparse, ast, configparser, contextlib, errno, functools, hashlib, importlib, inspect, io, json, os, re
@@ -24,7 +23,6 @@ _OK_ANS = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "
 _QUOTA_ANS = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
 
 def audit_markdown_hygiene(text):
-    """Violation codes for stale context-rot claims in agent/doc markdown."""
     checks = (("STALE_COMMIT_SHA", re.search(r"\be5b1817f[0-9a-f]*\b", text, re.I)), ("STALE_WORKTREE_PATH", "wt-P8-R22" in text),
               ("STALE_M1_LOC_CAP", re.search(r"\b(?:32,500|32,497|38,913|71,410)\b", text)),
               ("STALE_VERIFIED_TIER_1000", re.search(r"tiers above 1,?000 remain unverified", text, re.I)), ("CR_LINE_ENDING", "\r" in text),
@@ -36,7 +34,6 @@ _PRIVATE_PATH = re.compile(r"(?i)[a-z]:[\\/]{1,2}users[\\/]{1,2}(?!public\b|<|%|
 _PRIVATE_PATH_BASELINE = {"tests/test_cht_v140_engine.py": 1, "tests/test_fresh_bootstrap.py": 6, "tests/test_m2_swap_preflight.py": 6, "tests/test_m3_network_nexus.py": 1, "tests/test_property_invariants.py": 6}
 
 def stale_doc_commands(text):
-    """Documented modops.py commands the real parser rejects, plus any --promote without --size (it would silently promote 2000)."""
     class Parsed(BaseException): pass
     real, bad = argparse.ArgumentParser.parse_known_args, []
     def parse_only(parser, *a, **kw):  # stop before dispatch: at the top parser, or at the one run_models_command builds
@@ -60,7 +57,6 @@ def _write_lf(path, text):
     path.write_text(text, encoding="utf-8", newline="\n")
 
 class VisionAndCaptureCounterexamples(unittest.TestCase):
-    """CE-1 and CE-2: vision budget/clock/semaphore/circuit invariants and perf/capture order."""
 
     def setUp(self):
         vision.reset_tripped_backends()
@@ -157,10 +153,9 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         self.assertTrue(out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
 class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
-    """CE-3..CE-6: combat QA, runtime settings, translation caches, and temp/fsync durability."""
 
     def test_ce3_combat_qa_native_contracts_killmove_delay_and_finally_restore(self):
-        cpp = (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cpp = (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text("utf-8")
         self.assertEqual(0.45, combat_qa.KILLMOVE_CAPTURE_DELAY_S)
         for snippet in ("owner->SetActorValue(RE::ActorValue::kConfidence, 4.0f);", "owner->SetActorValue(RE::ActorValue::kAttackDamageMult, 0.0f);",
                         "owner->SetActorValue(RE::ActorValue::kUnarmedDamage, 0.0f);", "combatNoTgm = true;", "SetVerifiedGodMode(player, false);", "dummy->EnableAI(true);",
@@ -223,13 +218,13 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         _write_lf(self.mo2 / "mods" / "Precision" / "MCM" / "Config" / "Precision" / "settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=1\nbEnableJumpIframes=1\nbNoPlayerTeammateAttackCollision=1\n[Debug]\nbDebug=0\n[Trails]\nbDisplayTrails=1\n[Hitstop]\nbEnableHitstop=1\nbApplyHitstopToTarget=1\n[Recoil]\nbRecoilPlayer=1\nbRecoilNPC=1\nbRecoilPowerAttack=1\n")
         (self.mo2 / "mods" / mcm.MOD_NAME).mkdir(parents=True, exist_ok=True)
         with contextlib.redirect_stdout(io.StringIO()):
-            mcm.apply(self.mo2, self.ctx.profile_dir, json.loads(mcm.PRESETS_FILE.read_text(encoding="utf-8")))
+            mcm.apply(self.mo2, self.ctx.profile_dir, json.loads(mcm.PRESETS_FILE.read_text("utf-8")))
         return cs_file
 
     def test_ce4_runtime_settings_oar_gate_bom_havok_mcm_and_readback(self):
-        presets = json.loads(mcm.PRESETS_FILE.read_text(encoding="utf-8"))
+        presets = json.loads(mcm.PRESETS_FILE.read_text("utf-8"))
         self.assertEqual((21, 21), (len(set(presets) - {"__policy__"}), len(presets["__policy__"]["defaults_ok"])))
-        hk = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text(encoding="utf-8"))
+        hk = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text("utf-8"))
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
         self.assertEqual((9, 9, set()), (len(hk["assignments"]), len(set(diks)), set(diks) & reserved))
@@ -237,7 +232,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             blk = mcm.apply_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)
         self.assertEqual(("APPLIED_WITH_BLOCKS", "BLOCKED", 2), (blk["status"], blk["oar"]["status"], blk["hardware"]["compiler_threads"]))
-        self.assertIn("uAnimationLimit = 32767", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        self.assertIn("uAnimationLimit = 32767", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text("utf-8"))
         self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
         self.setUp()
         cs_file = self._seed_runtime_stack(signed_crash="true", dyn_havok="true", cs_bom=b"\xef\xbb\xbf")
@@ -250,12 +245,12 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
             rep["hardware"]["compiler_threads"], rep["ini"]["havok_dynamic_scaling"], rep["ini"]["static_fmaxtime_written"],
         ))
         self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
-        oar_ini = (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8")
+        oar_ini = (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text("utf-8")
         self.assertTrue((cs_raw := cs_file.read_bytes()).startswith(b"\xef\xbb\xbf") and json.loads(cs_raw.decode("utf-8-sig"))["Advanced"]["Compiler Threads"] == 12 and "uAnimationLimit = 65534" in oar_ini and "bIncreaseAnimationLimit = true" in oar_ini)
-        (bad_rt := self.base / "bad-rt.json").write_text(mcm.RUNTIME_PRESETS_FILE.read_text(encoding="utf-8").replace("65534", "65536"), encoding="utf-8")
+        (bad_rt := self.base / "bad-rt.json").write_text(mcm.RUNTIME_PRESETS_FILE.read_text("utf-8").replace("65534", "65536"), "utf-8")
         with mock.patch.object(mcm, "RUNTIME_PRESETS_FILE", bad_rt), self.assertRaises(mcm.MCMPresetError): mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)
-        sky_ini = (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8")
-        prefs_ini = (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8")
+        sky_ini = (self.ctx.profile_dir / "Skyrim.ini").read_text("utf-8")
+        prefs_ini = (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8")
         self.assertNotIn("fmaxtime", sky_ini.lower())
         cp, cp_p = configparser.ConfigParser(interpolation=None, strict=False), configparser.ConfigParser(interpolation=None, strict=False)
         for parser_obj, ini_txt in ((cp, sky_ini), (cp_p, prefs_ini)): parser_obj.read_string(ini_txt)
@@ -265,7 +260,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 
     def test_ce5_translate_cache_isolation_unicode_hangul_and_atomic_write(self):
         dict_path = self.base / "dict.json"
-        dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), encoding="utf-8")
+        dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), "utf-8")
         saved_fill, saved_dict = dict(tr._USABLE_FILL_CACHE), dict(tr._DICTIONARY_CACHE)
         self.addCleanup(lambda: (tr._USABLE_FILL_CACHE.clear(), tr._USABLE_FILL_CACHE.update(saved_fill), tr._DICTIONARY_CACHE.clear(), tr._DICTIONARY_CACHE.update(saved_dict)))
         d1, d2 = tr.load_dictionary(dict_path), tr.load_dictionary(dict_path)
@@ -337,13 +332,12 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 
 @functools.lru_cache(maxsize=512)
 def _parsed(path):
-    txt = path.read_text(encoding="utf-8-sig")
+    txt = path.read_text("utf-8-sig")
     return txt, ast.parse(txt)
 
 SIZE_CAPS = {"tools": (800480, 2995), "tests": (1116860, 5405)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
-    """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""
 
     def test_ce6_real_unmocked_os_fsync(self):
         self.assertFalse(isinstance(os.fsync, mock.NonCallableMock))
@@ -450,7 +444,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertEqual([], list((ROOT / "tools").rglob("__pycache__")) + list(td.rglob("__pycache__")))
 
     def test_ce9_qa_coc_pin_match_and_1_byte_tamper_fails_closed(self):
-        catalog = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
+        catalog = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
         qa = catalog["qa_tools"]["modops_qa_coc"]
         src_path, dll_path = ROOT / qa["source"], ROOT / qa["dll"]
         self.assertEqual((qa["source_sha256"], qa["dll_sha256"]),
@@ -458,7 +452,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ce-coc-tamper-") as tmp:
             base = Path(tmp)
             cat_file = base / "catalog.json"
-            cat_file.write_text(json.dumps({"schema": "modops.modlist-catalog.v1", "entries": [], "qa_tools": {"modops_qa_coc": qa}}), encoding="utf-8")
+            cat_file.write_text(json.dumps({"schema": "modops.modlist-catalog.v1", "entries": [], "qa_tools": {"modops_qa_coc": qa}}), "utf-8")
             ctx = type("Ctx", (), {"catalogue": cat_file, "mo2": base / "mo2"})()
             (base / "mo2" / "mods").mkdir(parents=True)
             self.assertEqual(qa["dll_sha256"], wq.ensure_qa_mod(ctx)["sha256"])
@@ -534,7 +528,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             self.assertEqual((True, []), (raw.startswith(b"\xef\xbb\xbf"), iex.findall(uncommented(raw.decode("utf-8-sig")))), p.name)
         uses, pinned = re.compile(r"^\s*-?\s*uses:\s*(\S+)"), re.compile(r"@[0-9a-f]{40}\b")
         self.assertEqual([True, False, False], [bool(pinned.search(s)) for s in ("actions/checkout@" + "3d3c42e5" * 5, "actions/checkout@v4", "actions/checkout@main")])
-        refs = [(p.name, m.group(1)) for p in sorted((ROOT / ".github" / "workflows").glob("*.yml")) for line in p.read_text(encoding="utf-8").splitlines()
+        refs = [(p.name, m.group(1)) for p in sorted((ROOT / ".github" / "workflows").glob("*.yml")) for line in p.read_text("utf-8").splitlines()
                 if (m := uses.match(line.split("#", 1)[0])) and not m.group(1).startswith("./")]
         self.assertTrue(refs)
         self.assertEqual([], [r for r in refs if not pinned.search(r[1])])
@@ -570,7 +564,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertEqual(wrong, stale_doc_commands("\n".join([good, "`modops.py models --help`", *(f"modops.py {w}" for w in wrong)])))
         self.assertEqual(["tools/gone.py"], stale_doc_paths("`tools/gone.py`, `tools/modops.py` and `config/local-settings.json`."))
         self.assertEqual({}, {t: bad for t, s in docs.items() if (bad := stale_doc_commands(s) + stale_doc_paths(s))})
-        load, readme = (lambda name: json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))), docs["README.md"]
+        load, readme = (lambda name: json.loads((ROOT / "config" / name).read_text("utf-8"))), docs["README.md"]
         self.assertTrue(buttons := re.findall(r"click \*\*([^*]+)\*\*", readme))
         self.assertEqual([], [b for b in buttons if f'"{b}"' not in texts["tools/launcher/UI.cs"]])
         presets, rows = load("mcm-presets.json"), re.findall(r"(?m)^\| (.+?) \| (.+?) \| (\d+) \|$", readme.split("## Controls", 1)[1].split("\n## ", 1)[0])

@@ -80,7 +80,7 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((5, "2.0", "Nexus 4K", "2.0", ""),
                          tuple(saved[k] for k in ("fileid", "version", "file_name", "file_version", "archive")))
         self.assertEqual(json.dumps(modops.load_json(self.ctx.catalogue), indent=1, ensure_ascii=False) + "\n",
-                         self.ctx.catalogue.read_text(encoding="utf-8"))
+                         self.ctx.catalogue.read_text("utf-8"))
         backups = list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))
         self.assertEqual((1, original), (len(backups), backups[0].read_bytes()))
 
@@ -114,13 +114,13 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         with zipfile.ZipFile(archive, "w") as z: z.writestr("bin/Tool.exe", b"tool")
         main = self.entry("Main")
         (mesh := self.mo2 / "mods" / "Main" / "meshes" / "a.nif").parent.mkdir(parents=True)
-        mesh.write_text("1", encoding="utf-8")
+        mesh.write_text("1", "utf-8")
         self.catalog([main])
         def run(ctx, exe, argv, label, timeout):
             self.assertEqual([], list(out.glob("*")))  # the old output is never an input
             runs.append(argv)
-            if text: Path(argv[1], "a.txt").write_text(text, encoding="utf-8")
-        go = lambda version="1": (version == "1" or mesh.write_text("version " + version, encoding="utf-8"), modops.run_registry_tools(self.ctx, [main]))[1]
+            if text: Path(argv[1], "a.txt").write_text(text, "utf-8")
+        go = lambda version="1": (version == "1" or mesh.write_text("version " + version, "utf-8"), modops.run_registry_tools(self.ctx, [main]))[1]
         with mock.patch.object(modops.tool_engine, "load_tool_registry", return_value={"tool": tool}), mock.patch.dict(modops.toolpins.TOOL_PINS, {"tool": {"label": "Tool", "version": "1", "source": "x", "sha256": {}}}), \
                 mock.patch.object(modops, "download_verified", return_value=archive) as fetch, mock.patch.object(modops, "run_mo2_generator", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             modops.write_profile(self.ctx, [main])
@@ -128,11 +128,11 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((True, False, 1, 1), (go(), go(), len(runs), fetch.call_count))
             self.assertIn("+Tool Output", modops.read_modlist_lines(self.ctx.profile_dir))
             self.assertIn("tool output", modops._prune_plan(self.ctx, [main], False)[0])
-            (out / "a.txt").write_text("edited", encoding="utf-8")
-            self.assertEqual((True, "one"), (go(), (out / "a.txt").read_text(encoding="utf-8")))
+            (out / "a.txt").write_text("edited", "utf-8")
+            self.assertEqual((True, "one"), (go(), (out / "a.txt").read_text("utf-8")))
             text = ""
             self.assertRaisesRegex(modops.ModopsError, "output files", go, "2")
-            self.assertEqual(("one", ["Main", "Tool Output"]), ((out / "a.txt").read_text(encoding="utf-8"), sorted(p.name for p in out.parent.iterdir() if not p.name.endswith("_separator"))))
+            self.assertEqual(("one", ["Main", "Tool Output"]), ((out / "a.txt").read_text("utf-8"), sorted(p.name for p in out.parent.iterdir() if not p.name.endswith("_separator"))))
             (out / ".modops-generate.json").unlink()
             self.assertRaisesRegex(modops.ModopsError, "non-owned", go)
             tool["source"] = {"kind": "nexus", "modid": 1}

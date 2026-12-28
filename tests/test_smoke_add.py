@@ -1,4 +1,3 @@
-"""Add-by-URL is fully offline in this suite: metadata is recorded fixture data."""
 import unittest
 from pathlib import Path
 from fixture import FakeMO2, modops
@@ -72,7 +71,7 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
         out = addon.apply_selected(self.ctx, cat, [acc, rev, rej])
         saved = modops.load_json(self.ctx.catalogue)
         self.assertEqual((1, [888], True, True), (len(out["applied"]), [e["modid"] for e in saved["entries"]], Path(out["backup"]).is_file(), Path(out["manual_page"]).is_file()))
-        self.assertIn('"entries": [', self.ctx.catalogue.read_text(encoding="utf-8"))
+        self.assertIn('"entries": [', self.ctx.catalogue.read_text("utf-8"))
         gh = {"name": "Tool", "author": "a", "version": "v1", "updated": "", "adult": False, "metadata_complete": True,
               "description": "General assets", "contents": ["Textures/tool.dds"],
               "files": [{"name": "tool.zip", "digest": "sha256:" + "a" * 64, "browser_download_url": "https://github.com/a/tool/releases/download/v1/tool.zip"}]}

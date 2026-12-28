@@ -1,16 +1,16 @@
-"""One SHA-256 pin table for every executable tool go runs, plus the .NET each one needs."""
 import base64, contextlib, copy, datetime, hashlib, os, re, shutil, subprocess, tempfile
 from pathlib import Path
-from modops_shared import hash_file, read_json, read_json_or, run_hidden, write_json
+from modops_shared import hash_file, is_dict, is_text, load_consts, read_json, read_json_or, run_hidden, unlink_ok, write_json
+load_consts(globals(), "toolpins_c")
 from modops_tool_engine import load_tool_registry, manifest
 class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
-TOOL_PINS = {k: manifest(k)["pin"] for k in ("7zip", "pandora", "loot", "xlodgen", "texgen", "dyndolod", "pgpatcher", "easynpc", "bodyslide", "fasterngio")} | {"xedit": manifest("xedit_check")["pin"]}
+TOOL_PINS = {k: manifest(k)["pin"] for k in _QT100} | {"xedit": manifest("xedit_check")["pin"]}
 _INLINE = {tid: {"dotnet": None, **e["pin"]} for tid, e in load_tool_registry().items() if e["enabled"] and "pin" in e}
 if (clash := set(_INLINE) & set(TOOL_PINS)): raise ToolPinError(f"tool registry redefines pinned tools: {sorted(clash)}")
 TOOL_PINS.update(_INLINE)
 _DOTNET_WINGET = {"Microsoft.NETCore.App": "Microsoft.DotNet.Runtime", "Microsoft.WindowsDesktop.App": "Microsoft.DotNet.DesktopRuntime", "Microsoft.AspNetCore.App": "Microsoft.DotNet.AspNetCore"}
 _DOTNET_PRODUCT = {"Microsoft.NETCore.App": ".NET Runtime", "Microsoft.WindowsDesktop.App": ".NET Desktop Runtime", "Microsoft.AspNetCore.App": "ASP.NET Core Runtime"}
-ROLL_FORWARD = ("Disable", "LatestPatch", "Minor", "LatestMinor", "Major", "LatestMajor")
+ROLL_FORWARD = _QT101
 def _pin(name):
     if name not in TOOL_PINS: raise ToolPinError(f"no tool pin named {name!r}")
     return TOOL_PINS[name]
@@ -27,7 +27,7 @@ def env_override(name, environ=None):
     return require(name, Path(val), origin=f"{var} override") if (val := (os.environ if environ is None else environ).get(var)) else None
 def _version_key(text):
     core, _, pre = str(text).partition("-")
-    parts = ([int(p) for p in re.findall(r"\d+", core)[:3]] + [0, 0, 0])[:3]
+    parts = ([int(p) for p in _QR102.findall(core)[:3]] + [0, 0, 0])[:3]
     labels = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split(".")) if pre else ()
     return (*parts, 0 if pre else 1, labels)
 def _prerelease(text): return "-" in str(text)
@@ -44,7 +44,7 @@ def registered_install_location():
     for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
         try:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\dotnet\Setup\InstalledVersions\x64", 0, winreg.KEY_READ | view) as key: val, kind = winreg.QueryValueEx(key, "InstallLocation")
-            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(val, str) and val.strip(): return os.path.expandvars(val.strip())
+            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and is_text(val) and val.strip(): return os.path.expandvars(val.strip())
         except OSError: continue
     return None
 def dotnet_roots(environ=None):
@@ -66,14 +66,14 @@ def _download_step(framework, version):
 def required_frameworks(runtimeconfig):
     try: opts = read_json(runtimeconfig)["runtimeOptions"]
     except (OSError, ValueError, KeyError, TypeError) as exc: raise ToolPinError(f"{runtimeconfig}: unreadable runtimeconfig.json ({type(exc).__name__})") from None
-    rows = list(opts.get("frameworks") or []) + ([opts["framework"]] if isinstance(opts.get("framework"), dict) else [])
+    rows = list(opts.get("frameworks") or []) + ([opts["framework"]] if is_dict(opts.get("framework")) else [])
     default = opts.get("rollForward", "Minor")
     valid_rf = {p.casefold() for p in ROLL_FORWARD}
     out = []
     for row in rows:
-        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("version"), str)): raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
+        if not (is_dict(row) and is_text(row.get("name")) and is_text(row.get("version"))): raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
         policy = row.get("rollForward", default)
-        if not isinstance(policy, str) or policy.casefold() not in valid_rf: raise ToolPinError(f"{runtimeconfig}: unknown rollForward {policy!r}")
+        if not is_text(policy) or policy.casefold() not in valid_rf: raise ToolPinError(f"{runtimeconfig}: unknown rollForward {policy!r}")
         out.append((row["name"], row["version"], policy))
     return out
 def _later(policy, version):
@@ -103,7 +103,7 @@ def check_dotnet(name, exe, *, environ=None):
 REGISTRY, LISTS, STATE = load_tool_registry(), manifest("loot")["lists"], "tool-pins.json"
 SOURCES = {t: e["source"] for t, e in REGISTRY.items() if e["enabled"] and "asset" in e["source"]} | LISTS  # renewed without a person
 _SHIPPED, _raised = copy.deepcopy((SOURCES, TOOL_PINS)), False
-def _state(tools): return {"raised": {}, "refused": {}, **(d if isinstance(d := read_json_or(Path(tools) / STATE, {}), dict) else {})}
+def _state(tools): return {"raised": {}, "refused": {}, **(d if is_dict(d := read_json_or(Path(tools) / STATE, {})) else {})}
 def _save(ctx, state): write_json(Path(ctx.tools) / STATE, state), apply(ctx.tools)
 def pin_id(tid): return tid if tid in TOOL_PINS else REGISTRY[tid]["manifest"] if tid in REGISTRY else "loot"
 def _name(tid): return REGISTRY[tid]["label"] if tid in REGISTRY else f"LOOT {tid}"
@@ -155,7 +155,7 @@ def renew(ctx):
             if not (new := (_newest_list if tid in LISTS else _newest)(src)) or _tag(new) in state["refused"].get(tid, ()): continue
             row = {"source": new, "before": state["raised"].get(tid), "on_trial": bool(_rule(tid))}
             if tid not in LISTS: row["pin"] = _try_out(ctx, tid, modops.fetch_tool(ctx, pin_id(tid), new), new["tag"], f"https://github.com/{new['repo']}/releases/tag/{new['tag']}")
-            else: (path := Path(ctx.tools) / "loot-data" / new["path"]).unlink(missing_ok=True), modops.download_verified(new["url"], path, new["sha256"])
+            else: unlink_ok(path := Path(ctx.tools) / "loot-data" / new["path"]), modops.download_verified(new["url"], path, new["sha256"])
         except (ToolPinError, subprocess.SubprocessError) as exc:
             state["refused"].setdefault(tid, []).append(_tag(new)), shutil.rmtree(Path(ctx.tools) / pin_id(tid) / new["sha256"][:12], ignore_errors=True)
             print(f"[tools] {_name(tid)} {_tag(new)} 試跑沒有通過，繼續用 {_tag(src)}：{exc}")
@@ -180,7 +180,7 @@ def settle(ctx):
         for tid, rule in trial.items():
             row = state["raised"].pop(tid)
             folder = Path(ctx.tools) / pin_id(tid)
-            if good := "no PASS" not in ran["LOOT"] if rule == "loot" else rule not in due: state["raised"][tid] = {k: row[k] for k in ("source", "pin") if k in row}
+            if good := "no PASS" not in ran["LOOT"] if rule == "loot" else rule not in due: state["raised"][tid] = {k: row[k] for k in _QT104 if k in row}
             else:
                 state["refused"].setdefault(tid, []).append(_tag(row["source"])), shutil.rmtree(folder / row["source"]["sha256"][:12], ignore_errors=True)
                 if row["before"]: state["raised"][tid] = row["before"]

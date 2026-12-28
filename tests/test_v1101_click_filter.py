@@ -14,7 +14,7 @@ class ClickFilterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / oc.OWNER_CLICK_PAGE
             plan = oc.write_owner_page(page, required=req, optional_4k=opt)
-            html = page.read_text(encoding="utf-8")
+            html = page.read_text("utf-8")
         names = [r["mod_name"] for g in plan["groups"].values() for r in g] + [r["name"] for r in plan["url_only"]]
         self.assertEqual(sorted(names), ["Active 4K", "Active Mod"])
         self.assertTrue(('mods/11?' in html) and ('mods/12?' in html))
@@ -30,7 +30,7 @@ class ClickFilterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / oc.OWNER_CLICK_PAGE
             plan = oc.write_owner_page(page, required=[_e("Active Mod", 11)], optional_4k=None, compat_candidates=compat)
-            html = page.read_text(encoding="utf-8")
+            html = page.read_text("utf-8")
         names = [r["mod_name"] for g in plan["groups"].values() for r in g] + [r["name"] for r in plan["url_only"]]
         self.assertEqual(sorted(names), ["Active Mod", "P700.esp"])
         self.assertIn("mods/700?", html)
@@ -160,10 +160,10 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             t = Path(tmp)
             (t / "prof").mkdir()
             (t / "dl").mkdir()
-            (t / "cat.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+            (t / "cat.json").write_text(json.dumps({"entries": []}), "utf-8")
             c_item = self._cand(66666, "COW_RS_Patch.esp", trigger="College Of Winterhold - Quest Expansion.esp")
             cache_file = t / "prof" / cpp.FILE_CACHE
-            cache_file.write_text(json.dumps({cpp._cache_key(c_item): {"check": "API_UNAVAILABLE", "at": 999.0}}), encoding="utf-8")
+            cache_file.write_text(json.dumps({cpp._cache_key(c_item): {"check": "API_UNAVAILABLE", "at": 999.0}}), "utf-8")
             ctx = types.SimpleNamespace(profile_dir=t / "prof", downloads=t / "dl", download_cache=None, mo2=t,
                                         catalogue=t / "cat.json", rules={}, lang="zh")
             def fake_resolve(r):
@@ -175,9 +175,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 cpp.go_stage(ctx, [{"name": "Owner"}], report_fn=lambda _c: {"candidates": [c_item], "counts": {}},
                              resolve=fake_resolve, screen=lambda *a, **k: [], clock=lambda: 1000.0)
             self.assertEqual(events, ["resolve", "plan_review"])
-            saved = json.loads(cache_file.read_text(encoding="utf-8"))
+            saved = json.loads(cache_file.read_text("utf-8"))
             self.assertEqual(saved[cpp._cache_key(c_item)]["check"], "MATCH")
-            self.assertNotIn("還找不到確定的檔案", (t / "dl" / oc.OWNER_CLICK_PAGE).read_text(encoding="utf-8"))
+            self.assertNotIn("還找不到確定的檔案", (t / "dl" / oc.OWNER_CLICK_PAGE).read_text("utf-8"))
         # Property: clean resolved/advisory/checked mixes NEVER emit 還找不到確定的檔案.
         rng = random.Random(62)
         for _ in range(50):
@@ -260,8 +260,8 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             # A real user dependent plugin must still block quarantine.
             (mo2 / "mods" / "UserDep").mkdir(parents=True)
             (mo2 / "mods" / "UserDep" / "UserDep.esp").write_bytes(_esp(("BrokenDll.esp",)))
-            (prof / "modlist.txt").write_text("+UserDep\n" + (prof / "modlist.txt").read_text(encoding="utf-8"), encoding="utf-8")
-            (prof / "plugins.txt").write_text((prof / "plugins.txt").read_text(encoding="utf-8") + "*UserDep.esp\n", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+UserDep\n" + (prof / "modlist.txt").read_text("utf-8"), "utf-8")
+            (prof / "plugins.txt").write_text((prof / "plugins.txt").read_text("utf-8") + "*UserDep.esp\n", "utf-8")
             self.assertEqual((False, "MASTER_OF_ACTIVE_PLUGIN"), ad.can_quarantine(ctx, "BrokenDll", rows))
         # Fast agy translate order: prefers gemini-4-neon-medium when available, falls back cleanly when absent.
         agy_order = [e["model"] for e in models.DEFAULT_ORDERS["translate"] if isinstance(e, dict) and e.get("backend") == "agy"]
@@ -346,8 +346,8 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 d = mo2 / "mods" / mod / "SKSE" / "Plugins"
                 d.mkdir(parents=True)
                 (d / dll).write_bytes(b"MZ")
-            (prof / "modlist.txt").write_text("+Baked Goods - Skyrim Engine Fixes 1.9.4\n+Lingering Subtitle - Engine Fix\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+Baked Goods - Skyrim Engine Fixes 1.9.4\n+Lingering Subtitle - Engine Fix\n", "utf-8")
+            (prof / "plugins.txt").write_text("", "utf-8")
             ctx = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini)
             # Absorbed standalone DLL in dialog_text takes priority over the bundle title.
             t1 = {"stack_hits": [], "after": 0}
@@ -360,7 +360,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             t2 = {"stack_hits": [], "after": 0}
             self.assertEqual("Baked Goods - Skyrim Engine Fixes 1.9.4", ad.select_evidence_culprit(ctx, t2, dialog_dlls=["Baked Goods"]))
             # SkyLine.log main thread busy fallback.
-            (ini / "SKSE" / "SkyLine.log").write_text("[warn] main thread busy in: BakedGoods.dll\n", encoding="utf-8")
+            (ini / "SKSE" / "SkyLine.log").write_text("[warn] main thread busy in: BakedGoods.dll\n", "utf-8")
             t3 = {"stack_hits": [], "after": 0}
             self.assertEqual("Baked Goods - Skyrim Engine Fixes 1.9.4", ad.select_evidence_culprit(ctx, t3))
             # Z2P-CRIT-02A: go_first_start raises ModopsError when CRASH has no switched_off culprit.
@@ -426,7 +426,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 {"name": "HighTier", "modid": 20, "fileid": 201, "file_name": "High 4K"},
             ])
             ctx_sz = types.SimpleNamespace(downloads=dl, download_cache=None, mo2=t, profile_dir=prof, catalogue=cat, lang="zh", size=1000)
-            html = oc.write_page_with_state(ctx_sz, []).read_text(encoding="utf-8")
+            html = oc.write_page_with_state(ctx_sz, []).read_text("utf-8")
             self.assertTrue(('mods/10?' in html) and ('mods/20?' not in html))
         # #138 live fixes: CrashLoggerSSE v1.29 [ 1][P] frame without 0x address + CommunityShaders.log Incompatible DLL.
         import modops_worldqa as wq
@@ -445,11 +445,11 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 d = mo2 / "mods" / mod / "SKSE" / "Plugins"
                 d.mkdir(parents=True)
                 (d / dll).write_bytes(b"MZ")
-            (prof / "modlist.txt").write_text("+Item Based Tempering\n+Dynamic Terrain Deformation skse\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+Item Based Tempering\n+Dynamic Terrain Deformation skse\n", "utf-8")
+            (prof / "plugins.txt").write_text("", "utf-8")
             ctx_c = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini)
-            (ini / "SKSE" / "crash-2026-12-27-02-09-23.log").write_text(cl_text, encoding="utf-8")
-            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", encoding="utf-8")
+            (ini / "SKSE" / "crash-2026-12-27-02-09-23.log").write_text(cl_text, "utf-8")
+            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", "utf-8")
             # R3-S-HIGH-01: dual-fault (fatal CrashLoggerSSE v1.29 + non-fatal CS Incompatible DLL) attributes fatal crash culprit.
             self.assertEqual("Item Based Tempering", ad.select_evidence_culprit(ctx_c, {"stack_hits": [], "after": 0}))
             (ini / "SKSE" / "crash-2026-12-27-02-09-23.log").unlink()
@@ -491,10 +491,10 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             prof = t / "mo2" / "profiles" / "P"
             prof.mkdir(parents=True)
             (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
-            (prof / "modlist.txt").write_text("+DynDOLOD Output\n+Item Based Tempering\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+DynDOLOD Output\n+Item Based Tempering\n", "utf-8")
+            (prof / "plugins.txt").write_text("", "utf-8")
             st_p = prof / "modops-lod-auto.json"
-            st_p.write_text('{"status": "CURRENT"}', encoding="utf-8")
+            st_p.write_text('{"status": "CURRENT"}', "utf-8")
             fresh_rb = [{"mod": "DynDOLOD Output", "kind": "lod", "state_path": str(st_p), "fingerprint": "f1"}]
             ctx_rb = types.SimpleNamespace(mo2=mo2, profile_dir=prof, _autogen_fresh=fresh_rb)
             w_rb = {"status": "CRASH", "reason": "NEW_CRASH_LOG", "probable_mod": "Item Based Tempering"}
@@ -510,12 +510,12 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             d = mo2 / "mods" / "Dynamic Terrain Deformation skse" / "SKSE" / "Plugins"
             d.mkdir(parents=True)
             (d / "NMN_DeformableTerrain.dll").write_bytes(b"MZ")
-            (prof / "modlist.txt").write_text("+Dynamic Terrain Deformation skse\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("", encoding="utf-8")
-            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", encoding="utf-8")
+            (prof / "modlist.txt").write_text("+Dynamic Terrain Deformation skse\n", "utf-8")
+            (prof / "plugins.txt").write_text("", "utf-8")
+            (ini / "SKSE" / "CommunityShaders.log").write_text("[E] Incompatible DLL Data/SKSE/Plugins/NMN_DeformableTerrain.dll detected\n", "utf-8")
             cat_p = t / "cat.json"
             cat_doc = {"schema": "modops.modlist-catalog.v1", "entries": [{"name": "Dynamic Terrain Deformation skse", "enabled": True}]}
-            cat_p.write_text(json.dumps(cat_doc), encoding="utf-8")
+            cat_p.write_text(json.dumps(cat_doc), "utf-8")
             ctx_cs = types.SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini, catalogue=cat_p, game=t / "game")
             cs_res = {"log_gates": {"e4": {"community_shaders": {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR"}}}}
             rep_cs = wq.dispatch_auto_repairs(ctx_cs, cs_res, apply=False)
@@ -528,7 +528,7 @@ class PeriodicUltraLeanTests(unittest.TestCase):
         for d in (prof, bak, dl, cache, tools_d, mo2 / "mods", mo2 / "modops", t / "ini/Saves", t / "game/Data"):
             d.mkdir(parents=True, exist_ok=True)
         cat = t / "cat.json"
-        cat.write_text(json.dumps({"entries": []}), encoding="utf-8")
+        cat.write_text(json.dumps({"entries": []}), "utf-8")
         return types.SimpleNamespace(
             mo2=mo2, profile_dir=prof, profile="P", backup=bak, downloads=dl, download_cache=cache,
             tools=tools_d, ini=t / "ini", game=t / "game", catalogue=cat, dry=False, local_settings={}, rules={},
@@ -542,26 +542,26 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             ctx = self._mk_ctx(td)
             now = time.time()
             # 1) 10 whole snapshots since last-good + 1 older snapshot referenced by active recovery journal.
-            (ctx.mo2 / "modops" / lean.LAST_GOOD).write_text(json.dumps({"at": now - 5000}), encoding="utf-8")
+            (ctx.mo2 / "modops" / lean.LAST_GOOD).write_text(json.dumps({"at": now - 5000}), "utf-8")
             snaps = []
             for i in range(10):
                 s = ctx.backup / f"snapshot-2026120{i // 2}T0000{i:02d}Z-aaaa{i:02d}"
                 s.mkdir(parents=True)
                 mf = s / "manifest.json"
-                mf.write_text(json.dumps({"records": [{"root": "profile"}]}), encoding="utf-8")
+                mf.write_text(json.dumps({"records": [{"root": "profile"}]}), "utf-8")
                 ts = now - 4000 + i * 100
                 os.utime(s, (ts, ts))
                 os.utime(mf, (ts, ts))
                 snaps.append(s)
             # Protect snaps[2] via an active recovery journal; non-active retention stays capped at KEEP_SNAPSHOTS (3).
-            (ctx.mo2 / "modops" / "modops-restore-journal.json").write_text(json.dumps({"snapshot": str(snaps[2])}), encoding="utf-8")
+            (ctx.mo2 / "modops" / "modops-restore-journal.json").write_text(json.dumps({"snapshot": str(snaps[2])}), "utf-8")
             # 2) Save-backup retention <= KEEP_SAVE_BACKUPS (5) across 10 weekly/recent saves.
             saves = []
             for i in range(10):
                 dstr = (dt.date.today() - dt.timedelta(days=i * 3)).strftime("%Y%m%d")
                 sv = ctx.backup / f"saves-{dstr}T0000{i:02d}Z-bbbb{i:02d}"
                 sv.mkdir(parents=True)
-                (sv / "manifest.json").write_text(json.dumps({"files": ["Save1.ess"]}), encoding="utf-8")
+                (sv / "manifest.json").write_text(json.dumps({"files": ["Save1.ess"]}), "utf-8")
                 saves.append(sv)
             # 3) QA-run retention <= KEEP_QA_RUNS (3) across modops-worldqa, modops-qa, and backup/qa-runs.
             qa_roots = [ctx.profile_dir / "modops-worldqa", ctx.profile_dir / "modops-qa", ctx.backup / "qa-runs"]
@@ -569,16 +569,16 @@ class PeriodicUltraLeanTests(unittest.TestCase):
                 for i in range(6):
                     rd = qr / f"20261201-0000{i:02d}"
                     rd.mkdir(parents=True)
-                    (rd / "modops-world.json").write_text(json.dumps({"status": "FAIL"}), encoding="utf-8")
+                    (rd / "modops-world.json").write_text(json.dumps({"status": "FAIL"}), "utf-8")
             # 4) modops-replace-snapshots: active unsettled kept (even >24h), settled pruned, orphaned >24h pruned.
             rep_root = ctx.profile_dir / "modops-replace-snapshots"
             active_rep = rep_root / "active111111"
             settled_rep = rep_root / "settled22222"
             for d in (active_rep, settled_rep):
                 d.mkdir(parents=True)
-                (d / "modlist.txt.bak").write_text("+A\n", encoding="utf-8")
+                (d / "modlist.txt.bak").write_text("+A\n", "utf-8")
                 os.utime(d, (now - 3 * 86400, now - 3 * 86400))
-            (ctx.profile_dir / "modops-add.json").write_text(json.dumps({"pending": [{"names": ["X"], "snapshot_dir": str(active_rep)}]}), encoding="utf-8")
+            (ctx.profile_dir / "modops-add.json").write_text(json.dumps({"pending": [{"names": ["X"], "snapshot_dir": str(active_rep)}]}), "utf-8")
             # 5) Stale .tmp / .part (>24h) + __pycache__ pruned; fresh (<24h) kept.
             stale_files = [ctx.profile_dir / "old.tmp", ctx.mo2 / "modops" / "old.dbw-tmp", ctx.backup / "old.part",
                            ctx.downloads / "old.part", ctx.download_cache / "old.tmp"]
@@ -613,7 +613,7 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             fresh_orph = rep_root / "neworph44444"
             for d in (old_orph, fresh_orph):
                 d.mkdir(parents=True)
-                (d / "x.txt").write_text("x", encoding="utf-8")
+                (d / "x.txt").write_text("x", "utf-8")
             os.utime(old_orph, (now - 2 * 86400, now - 2 * 86400))
             lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=[])
             self.assertTrue((not (old_orph.exists())) and (fresh_orph.is_dir()))
@@ -643,7 +643,7 @@ class PeriodicUltraLeanTests(unittest.TestCase):
                 {"name": "SpentMod", "kind": "nexus", "modid": 101, "fileid": 1001, "sha256": s_sha, "enabled": True},
                 {"name": "NeedMod", "kind": "nexus", "modid": 102, "fileid": 1002, "sha256": n_sha, "enabled": True},
             ]
-            ctx.catalogue.write_text(json.dumps({"entries": arc_entries}), encoding="utf-8")
+            ctx.catalogue.write_text(json.dumps({"entries": arc_entries}), "utf-8")
             lean.run(ctx, now=now, runner_dir=None, temp_dir=Path(td) / "tmp", entries=arc_entries)
             self.assertTrue((not (spent_arc.exists())) and (need_arc.is_file()))
             # 8) CLI modops.py lean --dry-run and _skip_hostlock contract.
@@ -705,9 +705,9 @@ class PeriodicUltraLeanTests(unittest.TestCase):
             self.assertEqual(1, len(seen_kwargs))
             self.assertTrue(seen_kwargs[0].get("unified") and seen_kwargs[0].get("c1") and seen_kwargs[0].get("new_game"))
             self.assertEqual(1, m_prep.call_count)
-            saved_c1 = json.loads((ctx.profile_dir / "modops-c1.json").read_text(encoding="utf-8"))
+            saved_c1 = json.loads((ctx.profile_dir / "modops-c1.json").read_text("utf-8"))
             self.assertEqual(("PASS", "C1_PASS_FG_OFF", True, {"CommunityShaders": "h1", "TheosRenderPipeline": "h2"}),
                              (saved_c1["status"], saved_c1["reason"], saved_c1["in_session"], saved_c1["render_dlls"]))
             self.assertEqual("", modops._c1_due(ctx))
-            saved_ng = json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text(encoding="utf-8"))
+            saved_ng = json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text("utf-8"))
             self.assertEqual(("PASS", "new-fp"), (saved_ng["status"], saved_ng["input_fingerprint"]))

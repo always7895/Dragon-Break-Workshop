@@ -26,11 +26,11 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
         out = self.base / "report.json"
         args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str(out)]
         with mock.patch.object(modops_stability, "planning_hardware", return_value=self.facts()), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual((0, before, 102), (modops.main(args), cat.read_bytes(), json.loads(out.read_text(encoding="utf-8"))["changes"][0]["planned_fileid"]))
+            self.assertEqual((0, before, 102), (modops.main(args), cat.read_bytes(), json.loads(out.read_text("utf-8"))["changes"][0]["planned_fileid"]))
             with mock.patch.object(modops.os, "replace", wraps=modops.os.replace) as replace:
                 self.assertEqual(0, modops.main(args + ["--apply"]))
         row = modops.load_json(cat)["entries"][0]
-        self.assertEqual((102, "new", "", "", "", modops.load_json(cat), json.dumps(modops.load_json(cat), indent=1, ensure_ascii=False) + "\n"), (row["fileid"], row["file_name"], row["file_version"], row["version"], row["archive"], json.loads(cat.read_text()), cat.read_text(encoding="utf-8")))
+        self.assertEqual((102, "new", "", "", "", modops.load_json(cat), json.dumps(modops.load_json(cat), indent=1, ensure_ascii=False) + "\n"), (row["fileid"], row["file_name"], row["file_version"], row["version"], row["archive"], json.loads(cat.read_text()), cat.read_text("utf-8")))
         backups = list(self.base.glob("catalog.json.backup-*"))
         self.assertEqual((1, before, False), (len(backups), backups[0].read_bytes(), cat.with_name(cat.name + ".modops-tmp").exists()))
         self.assertTrue(any(Path(c.args[1]) == cat for c in replace.call_args_list))
@@ -40,7 +40,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops_stability, "planning_hardware", return_value=self.facts()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, modops.main(["plan", "--profile", "Smoke", "--catalog", str(self.ctx.catalogue), "--mo2", str(self.mo2), "--tier", "4K", "--output", str(self.base / "report.json"), "--apply"]))
         saved = modops.load_json(self.ctx.catalogue)["entries"][0]
-        self.assertEqual((102, 101, ("New 4K", "2.0", "2.0", "new-4k.7z"), json.dumps(modops.load_json(self.ctx.catalogue), indent=1, ensure_ascii=False) + "\n"), (saved["fileid"], saved["fomod_choice_fileid"], tuple(saved[k] for k in ("file_name", "file_version", "version", "archive")), self.ctx.catalogue.read_text(encoding="utf-8")))
+        self.assertEqual((102, 101, ("New 4K", "2.0", "2.0", "new-4k.7z"), json.dumps(modops.load_json(self.ctx.catalogue), indent=1, ensure_ascii=False) + "\n"), (saved["fileid"], saved["fomod_choice_fileid"], tuple(saved[k] for k in ("file_name", "file_version", "version", "archive")), self.ctx.catalogue.read_text("utf-8")))
     def test_changed_receipt_fileid_triggers_acquisition_despite_complete_state(self):
         row = self.entry("Texture", kind="nexus", modid=1, fileid=102)
         folder = self.mo2 / "mods" / row["name"]
@@ -62,18 +62,18 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                 defaults = self.mo2 / "mods" / "Source MCM" / "MCM" / "Config" / "BetterThirdPersonSelection" / "settings.ini"
                 defaults.parent.mkdir(parents=True, exist_ok=True)
                 real_presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
-                defaults.write_text("\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k, v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()), encoding="utf-8")
+                defaults.write_text("\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k, v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()), "utf-8")
                 self.args.no_world_review = True
                 real_apply = modops_mcm.apply
                 observed = {}
                 def apply(mo2, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
-                    lines = (profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+                    lines = (profile_dir / "modlist.txt").read_text("utf-8").splitlines()
                     self.assertTrue(lines.index("+ModOps - MCM Presets") < lines.index("+Source MCM") and not dry_run and snapshot_dir is not None)
                     if fail:
                         raise ValueError("preset failure for test")
                     self.assertEqual(real_presets, presets)
                     rep = real_apply(mo2, profile_dir, presets, dry_run=dry_run, snapshot_dir=snapshot_dir)
-                    observed["written"] = (mo2 / "mods" / "ModOps - MCM Presets" / "MCM" / "Settings" / "BetterThirdPersonSelection.ini").read_text(encoding="utf-8")
+                    observed["written"] = (mo2 / "mods" / "ModOps - MCM Presets" / "MCM" / "Settings" / "BetterThirdPersonSelection.ini").read_text("utf-8")
                     self.assertEqual(("ok", "APPLIED", []), (rep["presets"]["BetterThirdPersonSelection"]["status"], rep["presets"]["BetterThirdPersonSelection"]["outcome"], rep["blockers"]))
                     self.assertTrue(all(rep["presets"][p]["outcome"] == "NOT_APPLICABLE" for p in set(real_presets) - {"BetterThirdPersonSelection", "__policy__"}))
                     return rep

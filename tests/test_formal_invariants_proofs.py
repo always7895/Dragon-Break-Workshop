@@ -1,4 +1,3 @@
-"""Pillar 4: executable proofs of the project invariants (INV1-INV66)."""
 from __future__ import annotations
 import ast, contextlib, datetime, functools, hashlib, io, inspect, itertools, json, os, random, shutil, struct, subprocess, sys, tempfile, threading, time, tracemalloc, unittest, zipfile, zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +16,7 @@ from _helpers import group, plugin_bytes, record, sub, z
 
 SEED = _p.SEED
 @functools.lru_cache(maxsize=None)
-def tree(name): return ast.parse((TOOLS / name).read_text(encoding="utf-8"))
+def tree(name): return ast.parse((TOOLS / name).read_text("utf-8"))
 def all_trees(): return [(p.name, tree(p.name)) for p in sorted(TOOLS.glob("*.py"))]
 def func(name, fn): return next(n for n in ast.walk(tree(name)) if isinstance(n, ast.FunctionDef) and n.name == fn)
 @functools.lru_cache(maxsize=None)
@@ -29,7 +28,7 @@ class INV1SaveBackupBeforeLaunch(unittest.TestCase):
     def test_every_launch_site_is_enumerated_and_guarded(self):
         sites = set()
         for name, t in all_trees():
-            if "moshortcut://:SKSE" not in (TOOLS / name).read_text(encoding="utf-8"): continue
+            if "moshortcut://:SKSE" not in (TOOLS / name).read_text("utf-8"): continue
             for fn in (n for n in ast.walk(t) if isinstance(n, ast.FunctionDef)):
                 inner = [g for g in ast.walk(fn) if isinstance(g, ast.FunctionDef) and g is not fn]
                 if any(isinstance(c, ast.Constant) and c.value == "moshortcut://:SKSE" for c in ast.walk(fn)) and not any(
@@ -49,7 +48,7 @@ class INV1SaveBackupBeforeLaunch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(modops, "backup_saves", return_value=d):
             ctx = SimpleNamespace(_go_launch_budget=modops.GameLaunchBudget())
             self.assertRaisesRegex(modops.ModopsError, "manifest missing", modops.game_save_backup, ctx)
-            (Path(d) / "manifest.json").write_text("{}", encoding="utf-8")
+            (Path(d) / "manifest.json").write_text("{}", "utf-8")
             self.assertEqual(Path(d), modops.game_save_backup(ctx))
 
 class INV2AtomicGameRoot(unittest.TestCase):
@@ -91,7 +90,7 @@ class INV3HashBeforeInstall(unittest.TestCase):
 
 class INV4NoAutomatedNexusDownload(unittest.TestCase):
     def test_no_tool_downloads_from_the_nexus_website(self):
-        texts = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "tools").glob("*.py")}
+        texts = {p.name: p.read_text("utf-8") for p in (ROOT / "tools").glob("*.py")}
         self.assertEqual(["modops_nexus_api.py"], [n for n, s in texts.items() if "download_link" in s])  # the official API, Premium accounts only (test_w20_cat)
         self.assertEqual([], [n for n, s in texts.items() if "Core/Libs/Common/" in s])  # never the website's own download calls
 
@@ -161,12 +160,12 @@ class INV8HostLock(unittest.TestCase):
             os.utime(self.lock, (time.time() - 60, time.time() - 60))
             t = time.monotonic()
             with self.subTest(body=body), hl.held("proof", timeout=2, poll=0.01) as token:
-                self.assertEqual(token, json.loads(self.lock.read_text(encoding="utf-8"))["token"])
+                self.assertEqual(token, json.loads(self.lock.read_text("utf-8"))["token"])
             self.assertLess(time.monotonic() - t, 2)
             self.assertEqual([], list(self.lock.parent.glob("*.stale")))
-        self.lock.write_text(json.dumps({**hl.owner_record(), "token": "live"}), encoding="utf-8")
+        self.lock.write_text(json.dumps({**hl.owner_record(), "token": "live"}), "utf-8")
         with self.assertRaises(hl.HostLockError), hl.held("proof", timeout=0.05, poll=0.01): pass
-        self.assertEqual("live", json.loads(self.lock.read_text(encoding="utf-8"))["token"])
+        self.assertEqual("live", json.loads(self.lock.read_text("utf-8"))["token"])
 
     def test_takeover_renames_before_it_deletes(self):
         held = func("modops_hostlock.py", "held")
@@ -185,7 +184,7 @@ def walk(o, k):
     elif isinstance(o, list): [walk(v, k) for v in o]
     elif isinstance(o, str) and key.search(k): found.add(o)
 for p in Path(sys.argv[1]).rglob("*.json"):
-    if p.stat().st_size < 4_000_000: walk(json.loads(p.read_text(encoding="utf-8-sig")), "")
+    if p.stat().st_size < 4_000_000: walk(json.loads(p.read_text("utf-8-sig")), "")
 rx = []
 for s in sorted(found):
     try: rx.append(re.compile(s, re.I))
@@ -271,7 +270,7 @@ class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
         self.mod("Skyrim", {"Skyrim.esm": plugin_bytes([])})
         self.mod("A", {"A.esp": plugin_bytes([group("ARMO", record("ARMO", 0x01000800, [sub("EDID", z("AR")), sub("FULL", z("Iron Helmet")), sub("MODL", struct.pack("<I", 0x02000A2D))]))], masters=["Skyrim.esm"])})
         self.profile(["Skyrim", "A"], ["Skyrim.esm", "A.esp"])
-        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": (d := {"Iron Helmet": "鐵頭盔"})}, ensure_ascii=False), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": (d := {"Iron Helmet": "鐵頭盔"})}, ensure_ascii=False), "utf-8")
         res = tr.build_cht_fill(self.ctx, d, self.base / "out" / tr.FILL_NAME)
         fill = Path(res["files"][0]["path"])
         self.mod(tr.FILL_MOD, {tr.SOURCE_RECEIPT_NAME: (fill.parent / tr.SOURCE_RECEIPT_NAME).read_bytes()})
@@ -314,7 +313,7 @@ class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
                 want.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in self.LEAK if state.get(n) == "on"})
                 if state[self.DROP] == state[self.KEEP] == "on": want[self.DROP] = "DUPLICATE_EXCLUSIVE_MOD"
                 for n, rels in files.items():
-                    for rel, text in rels.items(): (p := Path(d) / "mods" / n / "meshes/actors/character/animations" / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, encoding="utf-8")
+                    for rel, text in rels.items(): (p := Path(d) / "mods" / n / "meshes/actors/character/animations" / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, "utf-8")
                 avail = [n for n, s in state.items() if s != "absent"]
                 off_list = [n for n, s in state.items() if s == "off"]
                 r.shuffle(avail)
@@ -378,7 +377,7 @@ class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
                 for m in mods:
                     for rel, raw in ((f"meshes/{m}.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("meshes/shared.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("textures/x/shared.dds", b"DDS ")):
                         (f := Path(d) / "mods" / m / rel).parent.mkdir(parents=True, exist_ok=True), f.write_bytes(raw)
-                (ctx.profile_dir / "modlist.txt").write_text("".join(f"{'+' if s == 'on' else '-'}{m}\n" for m, s in zip(mods, states) if s != "absent"), encoding="utf-8")
+                (ctx.profile_dir / "modlist.txt").write_text("".join(f"{'+' if s == 'on' else '-'}{m}\n" for m, s in zip(mods, states) if s != "absent"), "utf-8")
                 rep = vfs.texture_qa(ctx, [{"name": m, "enabled": True} for m in mods], cache_path=Path(d) / "c.json")
                 active = [m for m, s in zip(mods, states) if s == "on"] + [m for m, s in zip(mods, states) if s == "absent"]
                 with self.subTest(states=states):
@@ -518,7 +517,7 @@ class INV24DisabledDllSelfHealAndBosBatchPayloadConservation(unittest.TestCase):
         for i in range(25):
             c = sm.RuntimeSettingsAuditSmoke("test_bos4_root_swap_ini_migration_is_snapshot_backed")
             c.setUp(); self.addCleanup(c.doCleanups); c._seed_stack()
-            prof = c.ctx.profile_dir; sm._w(prof / "modlist.txt", (prof / "modlist.txt").read_text(encoding="utf-8") + "+Swaps\n+BOS\n")
+            prof = c.ctx.profile_dir; sm._w(prof / "modlist.txt", (prof / "modlist.txt").read_text("utf-8") + "+Swaps\n+BOS\n")
             sm._w(c.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", b"dll")
             roots = [c.mo2 / "overwrite", c.mo2 / "mods/Swaps"]; rels = ["overwrite/ov_SWAP.ini", "mods/Swaps/a_SWAP.ini", "mods/Swaps/a__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/a_SWAP.ini"]
             rels += [r.choice(("mods/Swaps/b_SWAP.ini", "mods/Swaps/b__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/b_SWAP.ini", "overwrite/extra_SWAP.ini")) for _ in range(r.randint(0, 4))]
@@ -637,12 +636,12 @@ class INV29RenewalConservationCrossSlotUniquenessAndForeignDirGuard(_RenewalProo
                 with self.subTest(seed=SEED, i=i, slot=name): self.assertEqual(set(), ident(by[row["id"]]) & others)
         self.assertGreater(ups, 100)
     def test_enabled_count_is_conserved_and_a_foreign_folder_is_refused(self):
-        enabled = lambda: ((self.prof / "modlist.txt").read_text(encoding="utf-8").count("+"), sum(e["enabled"] for e in modops.load_json(self.ctx.catalogue)["entries"]))
+        enabled = lambda: ((self.prof / "modlist.txt").read_text("utf-8").count("+"), sum(e["enabled"] for e in modops.load_json(self.ctx.catalogue)["entries"]))
         foreign, before, world, res = put(self.mo2 / "mods/NewMod/mine.txt", b"owner"), enabled(), self.world(), self.run_renewal()
         self.assertEqual(("QUARANTINED", True, world), (res["status"], "FOREIGN_MOD_DIR_COLLISION" in res["reason"], self.world()))
         foreign.unlink(), foreign.parent.rmdir()
         self.assertEqual((('PROMOTED', before), {'+NewMod', '-OldMod'}),
-            ((self.run_renewal()['status'], enabled()), set((self.prof / 'modlist.txt').read_text(encoding='utf-8').split())))
+            ((self.run_renewal()['status'], enabled()), set((self.prof / 'modlist.txt').read_text('utf-8').split())))
 class INV30HardwareResolutionMonotonicityAndSeparatorInvariance(unittest.TestCase):
     def test_every_separator_ceiling_and_incumbent(self):
         name = lambda k, a, b: f"Rocks{a}{k}K{b}Parallax" if k else "Rocks Parallax"
@@ -1056,7 +1055,7 @@ class INV53SnapshotManifestMustBeComplete(_ProfileSnapshot):
     def test_a_wrong_key_set_touches_nothing(self):
         self.fill("old")
         old, manifest = self.state(), (snap := self.snap("u")) / "manifest.json"
-        doc = json.loads(manifest.read_text(encoding="utf-8"))
+        doc = json.loads(manifest.read_text("utf-8"))
         shutil.rmtree(self.ow), self.fill("new")
         new = self.state()
         files = doc["files"]
@@ -1111,7 +1110,7 @@ class INV59ReportOnlyNeverPassesAndPluginLinesDedupe(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             put(Path(d) / "plugins.txt", "# note\n*A.esp\na.ESP\nB.esp\n"), put(Path(d) / "loadorder.txt", "A.esp\nb.esp\nB.ESP\n")
             self.assertEqual(["b.ESP", "New.esp"], modops_shared.enable_plugin_lines(d, ["b.ESP", "New.esp", "NEW.esp", "a.esp"]))
-            self.assertEqual((["# note", "*A.esp", "*B.esp", "*New.esp"], ["A.esp", "b.esp", "New.esp"]), tuple((Path(d) / n).read_text(encoding="utf-8").splitlines() for n in ("plugins.txt", "loadorder.txt")))
+            self.assertEqual((["# note", "*A.esp", "*B.esp", "*New.esp"], ["A.esp", "b.esp", "New.esp"]), tuple((Path(d) / n).read_text("utf-8").splitlines() for n in ("plugins.txt", "loadorder.txt")))
             self.assertEqual([], modops_shared.enable_plugin_lines(d, ["NEW.ESP"]))
 class INV60NoLaunchWithoutASaveBackup(FakeMO2, unittest.TestCase):
     def test_a_failed_backup_never_starts_mo2(self):
@@ -1183,14 +1182,14 @@ class INV64PromotedMastersPrecedePlugins(unittest.TestCase):
             with self.subTest(i=i, new=new), tempfile.TemporaryDirectory() as d:
                 put(Path(d) / "modlist.txt", "+Old\n+Keep\n"), put(Path(d) / "plugins.txt", "".join(f"*{p}\n" for p in old)), put(Path(d) / "loadorder.txt", "".join(f"{p}\n" for p in old))
                 size._promote_profile_files(d, ["Old"], ["New"], [], new)
-                self.assertEqual("+New\n-Old\n+Keep\n", (Path(d) / "modlist.txt").read_text(encoding="utf-8"))
+                self.assertEqual("+New\n-Old\n+Keep\n", (Path(d) / "modlist.txt").read_text("utf-8"))
                 for name in ("plugins.txt", "loadorder.txt"):
-                    rows = [ln.lstrip("*") for ln in (Path(d) / name).read_text(encoding="utf-8").splitlines()]
+                    rows = [ln.lstrip("*") for ln in (Path(d) / name).read_text("utf-8").splitlines()]
                     esp = [p.casefold().endswith(".esp") for p in rows]
                     self.assertEqual((sorted(esp), old, set(old + new)), (esp, [p for p in rows if p in old], set(rows)))
         with tempfile.TemporaryDirectory() as d:  # counterexample: a plain append breaks the order
             put(Path(d) / "loadorder.txt", "a.esm\nb.esp\n"), modops_shared.enable_plugin_lines(d, ["n.esm"])
-            self.assertEqual("a.esm\nb.esp\nn.esm\n", (Path(d) / "loadorder.txt").read_text(encoding="utf-8"))
+            self.assertEqual("a.esm\nb.esp\nn.esm\n", (Path(d) / "loadorder.txt").read_text("utf-8"))
 class INV65NetworkIsClosedByDefault(unittest.TestCase):
     def test_gateway_redirects_and_providers(self):
         hosts, good = ("api.nexusmods.com",), "https://api.nexusmods.com/v1"

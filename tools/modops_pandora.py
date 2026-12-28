@@ -1,18 +1,18 @@
-"""Pandora patch activation and post-generation verification."""
 from modops_stability import _try
 import configparser, os, shutil
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, hash_file, read_json_or, write_json
+from modops_shared import atomic_replace_bytes, hash_file, is_dict, load_consts, mkdirs, read_json_or, rtext, write_json
+load_consts(globals(), "pandora_c")
 PANDORA_BASE_PREFIX, ACTIVE_FILE = "pandora behaviour engine", Path("Pandora_Engine") / "ActiveMods.json"
-NON_GRAPH_DIRS, ENGINE_DIRS = {"animationdatasinglefile", "defaultfemale", "defaultmale", "_1stperson"}, ("Nemesis_Engine", "Pandora_Engine")
+NON_GRAPH_DIRS, ENGINE_DIRS = {"animationdatasinglefile", "defaultfemale", "defaultmale", "_1stperson"}, _QT100
 ENGINE_CODES = {"pandora", "nemesis", "snusnu", "tkds"}  # shipped by Pandora 5.0.0-beta, never stale
-WATCH_ROOT, WATCH_SUFFIXES, OUTPUT_MOD = Path("meshes") / "actors", (".hkx", ".hkt"), "pandora output"
+WATCH_ROOT, WATCH_SUFFIXES, OUTPUT_MOD = Path("meshes") / "actors", _QT101, "pandora output"
 _sha = hash_file
 class PandoraPatchMissing(RuntimeError): pass
 class PandoraInPlaceError(RuntimeError): pass
 def _read_info(path):
     parser = configparser.ConfigParser(interpolation=None, strict=False)
-    try: parser.read_string("[i]\n" + path.read_text(encoding="utf-8-sig", errors="replace"))
+    try: parser.read_string("[i]\n" + rtext(path, "utf-8-sig"))
     except configparser.Error: return {}
     return {k.casefold(): v.strip() for k, v in parser["i"].items()}
 def discover_patches(mods_dir, enabled_mods):
@@ -30,7 +30,7 @@ def discover_patches(mods_dir, enabled_mods):
     return patches
 def _auto_satisfied(auto, plugins, file_exists):
     if not (val := (auto or "").strip()) or val.casefold() == "null": return False
-    return val.casefold() in plugins if val.casefold().endswith((".esp", ".esm", ".esl")) else bool(file_exists(val.replace("\\", "/")))
+    return val.casefold() in plugins if val.casefold().endswith(_QT102) else bool(file_exists(val.replace("\\", "/")))
 def desired_active(patches, spec, plugins, file_exists):
     spec = spec or {}
     activate = {str(c).casefold() for c in spec.get("activate", [])}
@@ -47,7 +47,7 @@ def check_spec(plan, spec):
     errors = []
     unchecked = []
     for code in plan["active"]:
-        if not isinstance(rule := rules.get(code), dict):
+        if not is_dict(rule := rules.get(code)):
             unchecked.append(code)
             continue
         wanted = [str(g).casefold() for g in rule.get("graphs", [])]
@@ -60,13 +60,13 @@ def adopt_overwrite_outputs(overwrite, output):
     if not root.is_dir(): return moved
     for path in sorted(root.rglob("*.hkx")):
         if not path.is_symlink() and path.is_file():
-            (target := output / (rel := path.relative_to(overwrite))).parent.mkdir(parents=True, exist_ok=True)
+            mkdirs((target := output / (rel := path.relative_to(overwrite))).parent)
             os.replace(path, target)
             moved.append(rel.as_posix())
     for d in sorted([p for p in root.rglob("*") if p.is_dir()] + [root], key=lambda p: len(p.parts), reverse=True): _try(lambda: d.rmdir(), None, OSError)
     return moved
 def merge_active_mods(existing, codes, off=()):
-    rows = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")]
+    rows = [dict(r) for r in existing if is_dict(r) and r.get("code")]
     seen = {}
     for r in rows: seen.setdefault(str(r["code"]).casefold(), []).append(r)  # every case variant follows its code
     top = max([p for r in rows if isinstance(p := r.get("priority"), int) and not isinstance(p, bool)] + [0])  # a malformed priority is skipped, not fatal
@@ -79,7 +79,7 @@ def merge_active_mods(existing, codes, off=()):
     for code in {str(c).casefold() for c in off} & seen.keys():
         for row in seen[code]: row["active"] = False
     return rows
-def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if isinstance(r, dict) and r.get("code") and r.get("active"))
+def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if is_dict(r) and r.get("code") and r.get("active"))
 def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False):
     patches = discover_patches(mods_dir, enabled_mods)
     chosen, off = desired_active(patches, spec, plugins, lambda rel: any((mods_dir / m / rel).is_file() for m in enabled_mods))
@@ -91,7 +91,7 @@ def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False
 def verify_output(output, plan, spec):
     spec, meshes, graphs = spec or {}, output / "meshes", {}
     if meshes.is_dir():
-        for p in (x for x in meshes.rglob("*") if x.is_file() and x.suffix.casefold() in (".hkx", ".xml")): graphs.setdefault(p.stem.casefold(), []).append(p)
+        for p in (x for x in meshes.rglob("*") if x.is_file() and x.suffix.casefold() in _QT103): graphs.setdefault(p.stem.casefold(), []).append(p)
     rules, missing, blobs = {str(c).casefold(): v for c, v in (spec.get("verify") or {}).items()}, [], {}
     if isinstance(saved := read_json_or(output / ACTIVE_FILE), list):
         now = set(active_set(saved))
@@ -103,7 +103,7 @@ def verify_output(output, plan, spec):
         missing.extend(f'{code}: key string {text} not in any output graph' for text in rule.get('key_strings', []) if not any((str(text).encode('utf-8') in blob(p) for files in graphs.values() for p in files)))
     if missing: raise PandoraPatchMissing("PANDORA_PATCH_MISSING " + "; ".join(missing))
     return sorted(c for c in plan["active"] if c in rules)
-_SKIP_ANIM_DIRS = frozenset(("openanimationreplacer", "dynamicanimationreplacer"))
+_SKIP_ANIM_DIRS = _QF104
 def keep_originals(mods_dir, enabled_mods, store):
     for mod in (m for m in enabled_mods if m.casefold() != OUTPUT_MOD):
         if not (root := mods_dir / mod / WATCH_ROOT).is_dir(): continue
@@ -113,7 +113,7 @@ def keep_originals(mods_dir, enabled_mods, store):
                 if not fn.casefold().endswith(WATCH_SUFFIXES): continue
                 p = Path(dirpath) / fn
                 if not p.is_symlink() and p.is_file():
-                    (dst := store / p.relative_to(mods_dir)).parent.mkdir(parents=True, exist_ok=True)
+                    mkdirs((dst := store / p.relative_to(mods_dir)).parent)
                     shutil.copy2(p, dst)
 def _copy_atomic(src, dst): atomic_replace_bytes(dst, Path(src).read_bytes(), make_parents=True, suffix=".tmp")
 def put_originals_back(mods_dir, output, store):

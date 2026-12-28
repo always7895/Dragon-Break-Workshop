@@ -12,7 +12,7 @@ import modops_mcm as mcm
 import modops_owner_terms as owner_terms
 import modops_translate as tr
 def _read_cfg(name):
-    return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
+    return json.loads((ROOT / "config" / name).read_text("utf-8"))
 class RequiredCoreModsPrecisionTests(unittest.TestCase):
     def test_stability_baseline_root_and_mod_entries(self):
         catalog = _read_cfg("modlist-catalog.json")
@@ -114,7 +114,7 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
             (rep['blockers'], (rep['presets']['Precision']['outcome'], rep['presets']['Precision']['effective_verified']),
             (rep['presets']['TrueHUD']['outcome'], mcm.verify_applied(self.ctx, subset)['status'])))
         overlay_ini = mods / mcm.MOD_NAME / "MCM" / "Settings" / "Precision.ini"
-        overlay_ini.write_text("[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=1\n", encoding="utf-8")
+        overlay_ini.write_text("[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=1\n", "utf-8")
         fail_ver = mcm.verify_applied(self.ctx, subset)
         self.assertEqual("FAIL", fail_ver["status"])
         self.assertTrue(any("Precision" in msg for msg in fail_ver["differences"]))
@@ -125,7 +125,7 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         ow_file.write_bytes(ow_orig)
         snap = self.base / "snap"
         snap.mkdir(parents=True, exist_ok=True)
-        (snap / "manifest.json").write_text("{}\n", encoding="utf-8")
+        (snap / "manifest.json").write_text("{}\n", "utf-8")
         adopted = mcm.apply(self.mo2, self.ctx.profile_dir, subset, snapshot_dir=snap)
         self.assertEqual([], adopted["blockers"])
         self.assertTrue(('bCustomExtra' in adopted['presets']['Precision']['owner_kept'][0]) and (not (ow_file.exists())))
@@ -134,7 +134,7 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         self.assertEqual(([str(ow_file)], ow_orig), (restored, ow_file.read_bytes()))
     def test_translate_cached_dict_and_usable_fill_cache_invalidation(self):
         dict_path = self.base / "dict.json"
-        dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), encoding="utf-8")
+        dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), "utf-8")
         saved_cache = dict(tr._USABLE_FILL_CACHE)
         self.addCleanup(lambda: (tr._USABLE_FILL_CACHE.clear(), tr._USABLE_FILL_CACHE.update(saved_cache)))
         d1 = tr.load_dictionary(dict_path)

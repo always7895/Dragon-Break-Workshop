@@ -1,4 +1,3 @@
-"""Unit tests for 100x planner intelligence, MECE 55-subcategory balance, auto-edge wiring, hardware ceilings, and 5000-mod blueprint."""
 import json
 import unittest
 from pathlib import Path
@@ -432,7 +431,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
             (restored['Destroy The Dark Brotherhood - Quest Expansion 1.03']['enabled'])
             and (restored['Destroy The Dark Brotherhood QE - USSEP Patch']['enabled'])
             and ((self.mo2 / 'mods' / 'Destroy The Dark Brotherhood - Quest Expansion 1.03').is_dir())
-            and ('+Destroy The Dark Brotherhood - Quest Expansion 1.03' in ml.read_text(encoding='utf-8'))
+            and ('+Destroy The Dark Brotherhood - Quest Expansion 1.03' in ml.read_text('utf-8'))
         )
 
     def test_replace_via_loot_inc_and_worldspace_overlap_and_accept_clean_mod(self):
@@ -510,7 +509,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
             acc = add.accept(self.ctx, c_rep["token"], allow_replace=True)
         self.assertTrue(acc["deferred_for_save"])
         self.assertEqual([], acc["reclaimed"])
-        self.assertTrue(((self.mo2 / 'mods' / old_q['name']).is_dir()) and (f"+{old_q['name']}" in ml.read_text(encoding='utf-8')))
+        self.assertTrue(((self.mo2 / 'mods' / old_q['name']).is_dir()) and (f"+{old_q['name']}" in ml.read_text('utf-8')))
 
     def test_ce_live_7abc_allow_replace_gate_and_case_insensitive_cascade_modlist_pruning(self):
         old_q = self.installed(
@@ -565,14 +564,14 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         # Step-1 --replace token accepted cleanly (allow_replace=None): flips mixed-case +oldquest 1.0 & prunes mixed-case hub requires
         acc = add.accept(self.ctx, card["token"])
         self.assertEqual((['OldQuest 1.0'], ['SurvivingAddon']), (acc['replaced'], acc['cascade_disabled']))
-        ml_lines = ml.read_text(encoding="utf-8").splitlines()
+        ml_lines = ml.read_text("utf-8").splitlines()
         self.assertTrue(('-oldquest 1.0' in ml_lines) and ('-SurvivingAddon' in ml_lines))
         rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
         self.assertFalse((rows['OldQuest 1.0']['enabled']) or (rows['SurvivingAddon']['enabled']))
         self.assertEqual((['OtherBase'], ['OtherBase', 'Third']), (rows['Multi Patch Hub']['requires'], rows['Multi Patch Hub']['patch_for']))
 
         # Surviving edit to modlist.txt between accept() and settle() is preserved on rollback
-        put(ml, ml.read_text(encoding="utf-8") + "+UserAddedLater\n")
+        put(ml, ml.read_text("utf-8") + "+UserAddedLater\n")
         add.settle(self.ctx, 1, "NewQuest.esp crashed")
-        restored_ml = ml.read_text(encoding="utf-8").splitlines()
+        restored_ml = ml.read_text("utf-8").splitlines()
         self.assertTrue(('+oldquest 1.0' in restored_ml) and ('+SurvivingAddon' in restored_ml) and ('+UserAddedLater' in restored_ml))

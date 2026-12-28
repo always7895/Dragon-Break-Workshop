@@ -19,10 +19,10 @@ class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
             paths[name] = root / name
             paths[name].write_bytes(plugin())
             if marker:
-                modops.write_json(root / marker, receipt) if receipt else (root / marker).write_text("{broken", encoding="utf-8")
+                modops.write_json(root / marker, receipt) if receipt else (root / marker).write_text("{broken", "utf-8")
         self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m, *_ in rows), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for _, n, *_ in rows), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m, *_ in rows), "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for _, n, *_ in rows), "utf-8")
         before, snaps = {n: p.read_bytes() for n, p in paths.items()}, []
         res = capacity(self.ctx, fix=True, snapshot_fn=lambda files: snaps.extend(files) or self.base / "snapshot")
         self.assertEqual((["Synthesis.esp"], [paths["Synthesis.esp"]], {"full": 4, "light": 1}), (res["flagged"], snaps, res["counts"]))
@@ -39,8 +39,8 @@ class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
             paths[name] = self.mo2 / "mods" / mod / name
             paths[name].write_bytes(data)
         self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Odd\n+Plain\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Odd.esp\n*Plain.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Odd\n+Plain\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Odd.esp\n*Plain.esp\n", "utf-8")
         res = capacity(self.ctx, fix=True, snapshot_fn=lambda _: self.base / "snapshot")
         self.assertEqual((["Plain.esp"], odd, {"full": 1, "light": 1}, [], ["Odd.esp"]),
                          (res["flagged"], paths["Odd.esp"].read_bytes(), res["counts"], res["issues"], [r["plugin"] for r in res["not_flaggable"]]))

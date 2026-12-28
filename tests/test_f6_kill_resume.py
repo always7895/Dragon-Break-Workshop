@@ -1,4 +1,3 @@
-"""F6: a failed or killed go costs no rebuild of finished stages and never ships a partial output."""
 import contextlib, hashlib, io, json, os, subprocess, sys, tempfile, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,14 +6,14 @@ from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops, modops_shared, modops_translate as tr
 from fixture import CHILD_LIMIT, FakeMO2, quiet
-CHILD = (Path(__file__).parent / "fixtures" / "kill_resume_child.py").read_text(encoding="utf-8")
+CHILD = (Path(__file__).parent / "fixtures" / "kill_resume_child.py").read_text("utf-8")
 files_of = lambda folder: {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 def write_output(folder, files, receipt=".modops-autogen.json"):
     folder.mkdir(parents=True, exist_ok=True)
     for rel, data in files.items():
         (folder / rel).parent.mkdir(parents=True, exist_ok=True)
         (folder / rel).write_bytes(data)
-    if receipt: (folder / receipt).write_text(json.dumps({"files": {rel: hashlib.sha256(d).hexdigest() for rel, d in files.items()}}), encoding="utf-8")
+    if receipt: (folder / receipt).write_text(json.dumps({"files": {rel: hashlib.sha256(d).hexdigest() for rel, d in files.items()}}), "utf-8")
 class KilledGo(FakeMO2, unittest.TestCase):
     def kill(self, kill, **spec):
         spec.update(kill=kill, tools=str(ROOT / "tools"), args=dict(vars(self.args)))
@@ -85,7 +84,7 @@ class KilledGo(FakeMO2, unittest.TestCase):
     def pgpatcher(self):
         entry = self.entry("PGPatcher Output", kind="generated")
         self.ctx.profile_dir.mkdir(exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n", "utf-8")
         out = self.mo2 / "mods" / "PGPatcher Output"
         exe = self.base / "PGPatcher.exe"
         write_output(out, {"PGPatcher.esp": b"TES4 previous", ".modops-generate.json": b'{"generator": "PGPatcher"}'}, receipt=None)
@@ -110,7 +109,7 @@ class KilledGo(FakeMO2, unittest.TestCase):
         p_out = self.mo2 / "mods" / "Pandora Output"
         p_exe = self.base / "Pandora.exe"
         (self.mo2 / "mods" / p_entry["name"]).mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Pandora Engine\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Pandora Engine\n", "utf-8")
         write_output(p_out, {".modops-generate.json": b'{"pandora_tag": "old"}'}, receipt=None)
         p_exe.write_bytes(b"synthetic")
         self.kill("pandora", entries=[p_entry], exe=str(p_exe), partial=str(p_out))
@@ -123,7 +122,7 @@ class CleanFailureKeepsOutputs(unittest.TestCase):
             mods = base / "MO2" / "mods"
             pdir = base / "MO2" / "profiles" / "Main"
             for d in (pdir, base / "ini", mods, mo2 / "modops" / "states", base / "b"): d.mkdir(parents=True)
-            (pdir / "modlist.txt").write_text("+Rebuilt\n", encoding="utf-8")
+            (pdir / "modlist.txt").write_text("+Rebuilt\n", "utf-8")
             write_output(mods / "Rebuilt", {"R.esp": b"old"})
             write_output(mods / "Edited", {"E.esp": b"old"})
             fill = mods / tr.FILL_MOD
@@ -133,7 +132,7 @@ class CleanFailureKeepsOutputs(unittest.TestCase):
                 reports.mkdir(exist_ok=True)
                 (fill / "F.esp").write_bytes(data)
                 for n in modops.CHT_FILL_REPORTS: (reports / n).write_bytes(data + n.encode())
-                (fill / modops.CHT_FILL_RECEIPT).write_text(json.dumps({"fingerprint": hashlib.sha256(data).hexdigest(), "outputs": {"F.esp": hashlib.sha256(data).hexdigest()}, "report_outputs": {n: modops.sha256(reports / n) for n in modops.CHT_FILL_REPORTS}}), encoding="utf-8")
+                (fill / modops.CHT_FILL_RECEIPT).write_text(json.dumps({"fingerprint": hashlib.sha256(data).hexdigest(), "outputs": {"F.esp": hashlib.sha256(data).hexdigest()}, "report_outputs": {n: modops.sha256(reports / n) for n in modops.CHT_FILL_REPORTS}}), "utf-8")
             write_fill(b"old fill")
             ctx = SimpleNamespace(mo2=mo2, ini=base / "ini", game=None, backup=base / "b", profile="Main", profile_dir=pdir, _extra_snapshots=[])
             snap = quiet(modops.snapshot, ctx, mods=["Rebuilt", "Edited", "New", "Partial", tr.FILL_MOD])
@@ -144,10 +143,10 @@ class CleanFailureKeepsOutputs(unittest.TestCase):
             write_output(mods / "Partial", {"P.esp": b"x", "Q.esp": b"y"})
             (mods / "Partial" / "Q.esp").unlink()
             write_fill(b"new fill")
-            (pdir / "modlist.txt").write_text("+Rebuilt\n+New\n", encoding="utf-8")
+            (pdir / "modlist.txt").write_text("+Rebuilt\n+New\n", "utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out): modops.restore_go_failure(ctx, None, snap)
-            self.assertEqual((b"new", b"old", b"old fill", b"old", False, "+Rebuilt\n", True), ((mods / "New" / "N.esp").read_bytes(), (mods / "Rebuilt" / "R.esp").read_bytes(), (fill / "F.esp").read_bytes(), (mods / "Edited" / "E.esp").read_bytes(), (mods / "Partial").exists(), (pdir / "modlist.txt").read_text(encoding="utf-8"), all(modops._generator_output_current(mods / n) for n in ("New", "Rebuilt", "Edited", tr.FILL_MOD))))
+            self.assertEqual((b"new", b"old", b"old fill", b"old", False, "+Rebuilt\n", True), ((mods / "New" / "N.esp").read_bytes(), (mods / "Rebuilt" / "R.esp").read_bytes(), (fill / "F.esp").read_bytes(), (mods / "Edited" / "E.esp").read_bytes(), (mods / "Partial").exists(), (pdir / "modlist.txt").read_text("utf-8"), all(modops._generator_output_current(mods / n) for n in ("New", "Rebuilt", "Edited", tr.FILL_MOD))))
             self.assertIn("[restore] kept 1 generator outputs that match their receipts: New", out.getvalue())
             park = ctx.backup / modops.CHT_FILL_PARK
             self.assertEqual((b"new fill", b"new fillcht-todo.json", b"old fillcht-todo.json"), ((park / "output" / "F.esp").read_bytes(), (park / "reports" / "cht-todo.json").read_bytes(), (reports / "cht-todo.json").read_bytes()))
@@ -157,12 +156,12 @@ class ParkedFillReuse(FakeMO2, unittest.TestCase):
         from _helpers import group, plugin_bytes, record, sub, z
         root = self.base / "root"
         (root / "config").mkdir(parents=True)
-        (root / "config" / "cht-dictionary.json").write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}, ensure_ascii=False), encoding="utf-8")
+        (root / "config" / "cht-dictionary.json").write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}, ensure_ascii=False), "utf-8")
         p = mock.patch.object(modops, "ROOT", root)
         p.start()
         self.addCleanup(p.stop)
         self.ctx.profile_dir.mkdir()
-        for n, t in (("modlist.txt", "+B\n+A\n"), ("plugins.txt", "*A.esp\n*B.esp\n"), ("loadorder.txt", "A.esp\nB.esp\n")): (self.ctx.profile_dir / n).write_text(t, encoding="utf-8")
+        for n, t in (("modlist.txt", "+B\n+A\n"), ("plugins.txt", "*A.esp\n*B.esp\n"), ("loadorder.txt", "A.esp\nB.esp\n")): (self.ctx.profile_dir / n).write_text(t, "utf-8")
         self.mod = lambda name, text: ((f := self.mo2 / "mods" / name).mkdir(exist_ok=True), (f / f"{name}.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))]))])))
         self.mod("A", "Iron Sword")
         self.mod("B", "Steel Sword")

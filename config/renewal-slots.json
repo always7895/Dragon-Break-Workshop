@@ -2738,6 +2738,991 @@
           "save_safe": false
         }
       ]
+    },
+    {
+      "slot_id": "female-body",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": [
+        "CBBE 3BA",
+        "Caliente Beautiful Bodies Enhancer"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "unp-vanilla-20517",
+          "modid": 20517,
+          "name": "Vanilla Body with UNP Textures",
+          "quality_tier": 1,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "cbbe-198",
+          "modid": 198,
+          "name": "Caliente's Beautiful Bodies Enhancer -CBBE-",
+          "quality_tier": 2,
+          "supersedes": [
+            "unp-vanilla-20517"
+          ],
+          "dll": false,
+          "plugins": [
+            "CBBE.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "cbbe-3ba-30174",
+          "modid": 30174,
+          "name": "CBBE 3BA",
+          "quality_tier": 3,
+          "supersedes": [
+            "unp-vanilla-20517",
+            "cbbe-198"
+          ],
+          "dll": false,
+          "plugins": [
+            "3BBB.esp",
+            "RaceMenuMorphsCBBE.esp"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "male-body",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": [
+        "HIMBO",
+        "Highly Improved Male Body Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "himbo-46311",
+          "modid": 46311,
+          "name": "HIMBO",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "HIMBO.esp",
+            "RaceMenuMorphsHIMBO.esp"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "npc-face-merger",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "NPC",
+      "search_terms": [
+        "EasyNPC"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "ebd-15257",
+          "modid": 15257,
+          "name": "EBD SSE - EveryBodys Different Redone for SSE",
+          "quality_tier": 1,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "easynpc-52313",
+          "modid": 52313,
+          "name": "EasyNPC",
+          "quality_tier": 3,
+          "supersedes": [
+            "ebd-15257"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "eye-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": [
+        "BnP Eye Pack",
+        "The Eyes of Beauty SSE"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "eyes-of-beauty-elves-16185",
+          "modid": 16185,
+          "name": "The Eyes of Beauty SSE - Elves",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "The Eyes Of Beauty - Elves Edition.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "bnp-eye-pack-76567",
+          "modid": 76567,
+          "name": "BnP - Eye Pack 2K",
+          "quality_tier": 3,
+          "supersedes": [
+            "eyes-of-beauty-elves-16185"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "child-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "NPC",
+      "search_terms": [
+        "RS Children Overhaul",
+        "Realistic RS Children Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "rs-children-2650",
+          "modid": 2650,
+          "name": "RS Children Overhaul",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "RSkyrimChildren.esm",
+            "RSChildren.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "realistic-rs-children-39359",
+          "modid": 39359,
+          "name": "Realistic RS Children Overhaul",
+          "quality_tier": 3,
+          "supersedes": [
+            "rs-children-2650"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "beast-race-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": [
+        "Argonians Enhanced Remade",
+        "Argonian Hair Plus"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "argonian-hair-plus-29407",
+          "modid": 29407,
+          "name": "Argonian Hair Plus",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "ArgonianHairPlus.esl"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "argonians-enhanced-93212",
+          "modid": 93212,
+          "name": "Argonians Enhanced Remade",
+          "quality_tier": 3,
+          "supersedes": [
+            "argonian-hair-plus-29407"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "guard-armor-overhaul",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Armour",
+      "search_terms": [
+        "Sons of Skyrim",
+        "Guards Armor Replacer"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "guards-armor-replacer-22671",
+          "modid": 22671,
+          "name": "Guards Armor Replacer SSE",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "sons-of-skyrim-spid-83340",
+          "modid": 83340,
+          "name": "RMB SPIDified - Sons of Skyrim",
+          "quality_tier": 3,
+          "supersedes": [
+            "guards-armor-replacer-22671"
+          ],
+          "dll": false,
+          "plugins": [
+            "NW_Sons_of_Skyrim.esp"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "weapon-remodel",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Weapons",
+      "search_terms": [
+        "Believable weapons",
+        "LeanWolf Better-Shaped Weapons"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "leanwolf-bsw-2017",
+          "modid": 2017,
+          "name": "LeanWolf's Better-Shaped Weapons SE",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "believable-weapons-37737",
+          "modid": 37737,
+          "name": "Believable weapons",
+          "quality_tier": 3,
+          "supersedes": [
+            "leanwolf-bsw-2017"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "clothing-jewelry-overhaul",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Clothing and Accessories",
+      "search_terms": [
+        "RUSTIC Clothing",
+        "Common Clothes"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "common-clothes-5063",
+          "modid": 5063,
+          "name": "Common Clothes (by FranklinZunge for SSE)",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "rustic-clothing-4703",
+          "modid": 4703,
+          "name": "RUSTIC Clothing SE",
+          "quality_tier": 3,
+          "supersedes": [
+            "common-clothes-5063"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "fire-embers-fx",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": [
+        "Embers XD",
+        "Embers FX"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "embers-fx-141818",
+          "modid": 141818,
+          "name": "Embers FX",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "embers-xd-37085",
+          "modid": 37085,
+          "name": "Embers XD",
+          "quality_tier": 3,
+          "supersedes": [
+            "embers-fx-141818"
+          ],
+          "dll": false,
+          "plugins": [
+            "Embers XD.esm"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "mesh-improvement-base",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": [
+        "Static Mesh Improvement Mod",
+        "Assorted Mesh Fixes"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "smim-659",
+          "modid": 659,
+          "name": "SMIM SE 2-08",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "SMIM-SE-Merged-All.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "assorted-mesh-fixes-32117",
+          "modid": 32117,
+          "name": "Assorted Mesh Fixes",
+          "quality_tier": 3,
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "road-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Landscape Changes",
+      "search_terms": [
+        "Northern Roads",
+        "Blended Roads"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "blended-roads-8834",
+          "modid": 8834,
+          "name": "Blended Roads",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "BlendedRoads.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "northern-roads-77530",
+          "modid": 77530,
+          "name": "Northern Roads",
+          "quality_tier": 3,
+          "supersedes": [
+            "blended-roads-8834"
+          ],
+          "dll": false,
+          "plugins": [
+            "Northern Roads.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "clutter-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": [
+        "Ruins Clutter Improved PBR",
+        "High Poly Project"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "ruins-clutter-5870",
+          "modid": 5870,
+          "name": "Ruins Clutter Improved SE",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "high-poly-project-12029",
+          "modid": 12029,
+          "name": "High Poly Project",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "ruins-clutter-pbr-152196",
+          "modid": 152196,
+          "name": "Ruins Clutter Improved PBR",
+          "quality_tier": 3,
+          "supersedes": [
+            "ruins-clutter-5870"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "dungeon-ruins-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": [
+        "Underground 4K-8K",
+        "Skyland Nordic Ruins"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "skyland-nordic-ruins-19116",
+          "modid": 19116,
+          "name": "Skyland Nordic Ruins",
+          "quality_tier": 1,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "underground-14365",
+          "modid": 14365,
+          "name": "Underground - a dungeon texture overhaul",
+          "quality_tier": 2,
+          "supersedes": [
+            "skyland-nordic-ruins-19116"
+          ],
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "underground-4k8k-83330",
+          "modid": 83330,
+          "name": "Underground 4K-8K - A High-Res Dungeon Texture Overhaul",
+          "quality_tier": 3,
+          "supersedes": [
+            "skyland-nordic-ruins-19116",
+            "underground-14365"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "combat-overhaul",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": [
+        "Blade and Blunt",
+        "Chocolate Poise"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "chocolate-poise-70478",
+          "modid": 70478,
+          "name": "Chocolate Poise",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "blade-and-blunt-34549",
+          "modid": 34549,
+          "name": "Blade and Blunt - A Combat Overhaul",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "BladeAndBlunt.esp"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "alchemy-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Alchemy",
+      "search_terms": [
+        "Apothecary - An Alchemy Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "apothecary-52130",
+          "modid": 52130,
+          "name": "Apothecary",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Apothecary.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "enchanting-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": [
+        "Thaumaturgy - An Enchanting Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "thaumaturgy-57138",
+          "modid": 57138,
+          "name": "Thaumaturgy",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Thaumaturgy.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "food-cooking-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "search_terms": [
+        "Gourmet - A Cooking Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "gourmet-96876",
+          "modid": 96876,
+          "name": "Gourmet - A Cooking Overhaul",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Gourmet.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "religion-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "search_terms": [
+        "Pilgrim - A Religion Overhaul"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "pilgrim-54099",
+          "modid": 54099,
+          "name": "Pilgrim",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Pilgrim.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "race-standing-stones",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": [
+        "Aetherius",
+        "Mundus"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "aetherius-26686",
+          "modid": 26686,
+          "name": "Aetherius",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Aetherius.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "mundus-33411",
+          "modid": 33411,
+          "name": "Mundus",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Mundus.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "camera-overhaul",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": [
+        "SmoothCam",
+        "Improved Camera SE"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "improved-camera-93962",
+          "modid": 93962,
+          "name": "Improved Camera SE",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "smoothcam-41252",
+          "modid": 41252,
+          "repo": "mwilsnd/SkyrimSE-SmoothCam",
+          "name": "SmoothCam",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "plugins": [
+            "SmoothCam.esl"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "quick-wheel-menu",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": [
+        "Wheeler",
+        "WHEELER - Refined"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "wheeler-97345",
+          "modid": 97345,
+          "name": "Wheeler - Quick Action Wheel Of Skyrim",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "wheeler-refined-167380",
+          "modid": 167380,
+          "name": "WHEELER - Refined",
+          "quality_tier": 3,
+          "supersedes": [
+            "wheeler-97345"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "dialogue-interface",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": [
+        "Dialogue Interface ReShaped",
+        "Better Dialogue Controls"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "better-dialogue-controls-1429",
+          "modid": 1429,
+          "name": "Better Dialogue Controls",
+          "quality_tier": 2,
+          "dll": false,
+          "save_safe": true
+        },
+        {
+          "id": "dialogue-interface-reshaped-46546",
+          "modid": 46546,
+          "name": "Dialogue Interface ReShaped",
+          "quality_tier": 3,
+          "supersedes": [
+            "better-dialogue-controls-1429"
+          ],
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "minimap-overhaul",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": [
+        "Detailed MiniMap",
+        "Dragon Eye Minimap"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "minimap-49490",
+          "modid": 49490,
+          "name": "MiniMap",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "dragons-eye-minimap-135489",
+          "modid": 135489,
+          "name": "Dragon's Eye Minimap",
+          "quality_tier": 2,
+          "supersedes": [
+            "minimap-49490"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "detailed-minimap-194402",
+          "modid": 194402,
+          "name": "Detailed MiniMap (3D Minimap) (No FPS cost)",
+          "quality_tier": 3,
+          "supersedes": [
+            "minimap-49490",
+            "dragons-eye-minimap-135489"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "bugfix-foundation",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": [
+        "USSEP",
+        "Scrambled Bugs",
+        "Bug Fixes SSE"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "ussep-266",
+          "modid": 266,
+          "name": "Unofficial Skyrim Special Edition Patch - USSEP",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "unofficial skyrim special edition patch.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "bug-fixes-sse-33261",
+          "modid": 33261,
+          "name": "Bug Fixes SSE",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "scrambled-bugs-43532",
+          "modid": 43532,
+          "name": "Scrambled Bugs",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "po3-tweaks-51073",
+          "modid": 51073,
+          "repo": "powerof3/po3-Tweaks",
+          "name": "powerofthree's Tweaks",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "dragons-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Creatures and Mounts",
+      "search_terms": [
+        "Dragons Use Thu'um"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "dragons-use-thuum-87085",
+          "modid": 87085,
+          "name": "Dragons Use Thu'um - Dragon AI Enhancements and New Fully Voiced Shouts",
+          "quality_tier": 3,
+          "dll": false,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "horses-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Creatures and Mounts",
+      "search_terms": [
+        "Convenient Horses",
+        "Simple Horse Immersion Tweaks"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "simple-horse-tweaks-45249",
+          "modid": 45249,
+          "name": "Simple Horse Immersion Tweaks",
+          "quality_tier": 2,
+          "dll": false,
+          "plugins": [
+            "Horse.esp"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "convenient-horses-9519",
+          "modid": 9519,
+          "name": "Convenient Horses",
+          "quality_tier": 3,
+          "supersedes": [
+            "simple-horse-tweaks-45249"
+          ],
+          "dll": false,
+          "plugins": [
+            "Convenient Horses.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "creature-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Creatures and Mounts",
+      "search_terms": [
+        "Fluffworks"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "fluffworks-56361",
+          "modid": 56361,
+          "name": "Fluffworks (Fluffy Animals) Quality",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Fluffworks.esp"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "music-distributor",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": [
+        "Music Type Distributor NG",
+        "Music Type Distributor"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "music-type-distributor-119571",
+          "modid": 119571,
+          "name": "Music Type Distributor",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "music-type-distributor-ng-193447",
+          "modid": 193447,
+          "name": "Music Type Distributor NG",
+          "quality_tier": 3,
+          "supersedes": [
+            "music-type-distributor-119571"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "save_safe": true
+        }
+      ]
     }
   ],
   "tier_expansion_categories": [

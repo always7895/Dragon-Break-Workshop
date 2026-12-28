@@ -49,8 +49,8 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
     def test_partial_report_and_no_writes_on_invalid_run(self):
         catalog = self.ctx.catalogue
         batch = self.base / "batch.json"
-        catalog.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}}), encoding="utf-8")
-        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]}), encoding="utf-8")
+        catalog.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}}), "utf-8")
+        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]}), "utf-8")
         before = catalog.read_bytes()
         out = io.StringIO()
         with mock.patch.object(modops, "Context", return_value=self.ctx), contextlib.redirect_stdout(out):
@@ -60,8 +60,8 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(((7, 6, 0, 2), {'UnknownA.esp', 'UnknownB.esp'}, before),
             (tuple(map(int, re.search('\\bfull\\s+(\\d+)/(\\d+),\\s+light\\s+(\\d+)/(\\d+)', rep).groups())),
             {l.partition('PROVISIONAL:')[2].strip() for l in rep.splitlines() if 'PROVISIONAL:' in l}, catalog.read_bytes()))
-        catalog.write_text(json.dumps({"entries": []}), encoding="utf-8")
-        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), encoding="utf-8")
+        catalog.write_text(json.dumps({"entries": []}), "utf-8")
+        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), "utf-8")
         b_raw = catalog.read_bytes()
         for dry in (True, False):
             with mock.patch.object(modops, "Context", return_value=self.ctx), \

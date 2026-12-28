@@ -1,4 +1,3 @@
-"""S1-H1 (T5): a second go on a current install changes nothing, and a missing or"""
 import contextlib, io, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -65,7 +64,7 @@ class MissingArchiveTests(FakeMO2, unittest.TestCase):
         code, output = self.run_inventory(row, {})
         self.assertEqual(3, code)
         self.assertIn("MISSING 303:404", output)
-        page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
+        page = (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
         self.assertIn("mods/303?tab=files&amp;file_id=404", page)
         self.assertEqual([], list((self.mo2 / "mods").iterdir()))
         archive = self.ctx.downloads / "gated.zip"

@@ -1,4 +1,3 @@
-"""W4-TOOLS: newer tool versions are taken, tried and given back without a person. Publishers, programs and folders are fakes."""
 import base64, contextlib, copy, hashlib, io, itertools, shutil, subprocess, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace

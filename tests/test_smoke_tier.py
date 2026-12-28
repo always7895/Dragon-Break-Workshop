@@ -1,4 +1,3 @@
-"""Smoke selection uses the same safety gates as ordinary sizes."""
 import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +18,7 @@ class SmokeTierTests(unittest.TestCase):
     def test_smoke_catalogue_budget_save_check_and_resize(self):
         rows = modops.read_catalogue(self.ctx)
         names = {r["name"] for r in rows}
-        self.assertEqual(set(json.loads(modops_size.SMOKE_FILE.read_text(encoding="utf-8"))["entries"]), names)
+        self.assertEqual(set(json.loads(modops_size.SMOKE_FILE.read_text("utf-8"))["entries"]), names)
         self.assertTrue({x["name"] for x in self.catalogue["stability_baseline"] if x["install_kind"] == "mod"} <= names)
         for r in rows:
             with self.subTest(name=r["name"]):
@@ -61,7 +60,7 @@ class SmokeTierTests(unittest.TestCase):
         (self.profile / "modops-size.json").unlink()
         with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)):
             self.assertEqual({"previous": 0, "new": 0, "enabled": [], "disabled": []}, modops_size.describe_go_resize(self.ctx, self.catalogue, rows))
-        (self.profile / "modlist.txt").write_text("+SomeMod\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+SomeMod\n", "utf-8")
         with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(modops.ModopsError, "disable save plugins"):
             modops_size.describe_go_resize(self.ctx, self.catalogue, rows)
 

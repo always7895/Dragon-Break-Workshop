@@ -1,4 +1,3 @@
-"""Wave U1 (master audit 2026-12-14): positive and counterexample tests for GAP-1..GAP-12."""
 import inspect, json, struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +49,7 @@ class McmUnlockedLanguageTests(FakeMO2, unittest.TestCase):  # GAP-2
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+MCMU\n+Engine\n+Display\n")
         st.tune(self.ctx, hardware=HW)
         text = ini.read_bytes().decode("utf-8")
-        cht = json.loads((Path(st._modops().ROOT) / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["mcm_unlocked"]
+        cht = json.loads((Path(st._modops().ROOT) / "config/cht-skse-ui.json").read_text("utf-8"))["mcm_unlocked"]
         self.assertEqual(9, len(cht))
         for k, v in cht.items():
             self.assertIn(f"{k} = {v}\r\n", text)
@@ -99,7 +98,7 @@ class StartupModalGateTests(FakeMO2, unittest.TestCase):  # GAP-3 CE-L9
         (self.mo2 / "mods/Modal/ModOps - CHT Fill - Modal.esp").rename(self.mo2 / "mods/Modal/Modal.esp")
         with mock.patch.object(vfs, "read_json_or", allow): self.assertEqual([], self.run_gate(pex))
     def test_live_allowlist_entries_carry_reasons(self):
-        rows = json.loads((Path(st._modops().ROOT) / "config/log-gate-allowlists.json").read_text(encoding="utf-8"))["startup_modal_allowlist"]
+        rows = json.loads((Path(st._modops().ROOT) / "config/log-gate-allowlists.json").read_text("utf-8"))["startup_modal_allowlist"]
         self.assertTrue(rows and all(r.get("plugin") and r.get("script") and r.get("reason") for r in rows))
 OAR = "meshes/actors/character/animations/OpenAnimationReplacer/Pack/{}/config.json"
 
@@ -121,7 +120,7 @@ class RuntimeBlocklistTests(FakeMO2, unittest.TestCase):  # GAP-4a, GAP-10
                          ("GOG and Steam", False), ("Not for GOG", False), ("For personal use only", False), ("SE only", True)):
             with self.subTest(txt): self.assertEqual(bad, src._bad_rt(txt))
     def test_blocked_modids_and_names_never_curate_or_enable(self):
-        cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text(encoding="utf-8"))
+        cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text("utf-8"))
         self.assertTrue({"166751", "97221", "175514", "71123", "63725", "145164", "152794", "52963", "44010", "86467", "21703", "34148", "39412", "34620", "47377", "135771"} <= set(cfg["blocked_modids"]) and all(cfg["blocked_modids"].values()))
         blocked = src.blocked_fn()
         for e, want in (({"modid": 166751}, True), ({"modid": 12604}, False), ({"name": "steel oath", "modid": None}, True),
@@ -129,10 +128,10 @@ class RuntimeBlocklistTests(FakeMO2, unittest.TestCase):  # GAP-4a, GAP-10
             with self.subTest(e): self.assertEqual(want, blocked(e))
         for n in ("dMenu NG", "Keep Me"): (self.mo2 / "mods" / n).mkdir(parents=True)
         modops.write_profile(self.ctx, [self.entry("dMenu NG", modid=166751), self.entry("Keep Me", modid=12604)])
-        rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        rows = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue("-dMenu NG" in rows and "+Keep Me" in rows, rows)
     def test_run29c_input_hijack_orphan_and_superseded_mods_are_excluded(self):
-        cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text(encoding="utf-8"))
+        cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text("utf-8"))
         self.assertTrue(
             ({'60878', '168593', '86467'} <= set(cfg['blocked_modids'])) and ('One Click Power Attack NG active' not in cfg['blocked_modids']['86467'])
         )
@@ -150,15 +149,15 @@ class SkyPatcherWiringTests(FakeMO2, unittest.TestCase):  # GAP-5
         modops.write_text(ml := self.ctx.profile_dir / "modlist.txt", "# header\n+WACCF\n")
         self.assertEqual(["CE-L3"], [r["id"] for r in vfs.live_counterexamples(self.ctx)])
         self.assertEqual(1, len(modops.go_skypatcher_names(self.ctx)))
-        self.assertEqual(["# header", "+" + modops.SP_NAMES_MOD, "+WACCF"], ml.read_text(encoding="utf-8").splitlines())
-        out = (self.mo2 / "mods" / modops.SP_NAMES_MOD / SP).read_text(encoding="utf-8")
+        self.assertEqual(["# header", "+" + modops.SP_NAMES_MOD, "+WACCF"], ml.read_text("utf-8").splitlines())
+        out = (self.mo2 / "mods" / modops.SP_NAMES_MOD / SP).read_text("utf-8")
         self.assertEqual(('; filterByWeapons=x:fullName=~Comment~\nfilterByWeapons=Skyrim.esm|0x1:fullName=~鐵劍~\n', []),
             (out, vfs.live_counterexamples(self.ctx)))
         modops.go_skypatcher_names(self.ctx)
-        self.assertEqual(2, ml.read_text(encoding="utf-8").count("+"))  # idempotent
+        self.assertEqual(2, ml.read_text("utf-8").count("+"))  # idempotent
         modops.write_text(ml, "# header\n+" + modops.SP_NAMES_MOD + "\n-WACCF\n")
         self.assertEqual([], modops.go_skypatcher_names(self.ctx))
-        self.assertEqual(["# header", "-WACCF"], ml.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["# header", "-WACCF"], ml.read_text("utf-8").splitlines())
         self.assertEqual([], list((self.mo2 / "mods" / modops.SP_NAMES_MOD).rglob("*.ini")))
         self.assertIn("go_skypatcher_names(ctx)", inspect.getsource(modops.go_cht_fill))
 HEAD = "plugin OpenAnimationReplacer.dll (00000001 OpenAnimationReplacer 03020010) loaded correctly (handle 2)\nplugin Ahzaab's Plugin.dll (00000001 x 01) loaded correctly (handle 1)\n"
@@ -357,7 +356,7 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
 
 def _budget(base):
     (b := modops.GameLaunchBudget()).backup = base
-    (base / "manifest.json").write_text("{}", encoding="utf-8")
+    (base / "manifest.json").write_text("{}", "utf-8")
     return b
 
 class LaunchRetryTests(FakeMO2, unittest.TestCase):  # GAP-6c, INV12
@@ -397,7 +396,7 @@ class LaunchRetryTests(FakeMO2, unittest.TestCase):  # GAP-6c, INV12
 class TierPromotionTests(_m4.Temp):  # GAP-7
     def check(self, size, target, current):
         (d := self.tmp / f"p{size}-{target}-{current}").mkdir()
-        for name, doc in _m4.receipts().items(): (d / name).write_text(json.dumps({**doc, **({"size": size} if name == "modops-size.json" else {})}), encoding="utf-8")
+        for name, doc in _m4.receipts().items(): (d / name).write_text(json.dumps({**doc, **({"size": size} if name == "modops-size.json" else {})}), "utf-8")
         return R.verify_tier_promotion_receipts(d, target, verified_max=current, catalogue_sha256=_m4.SHA)
     def test_receipts_at_the_target_size_promote_in_whole_steps(self):
         self.assertEqual([("PASS", 4000), ("PASS", 2000)], [(r["status"], r["verified_max"]) for r in (self.check(4000, 4000, 1500), self.check(2000, 2000, 1500))])

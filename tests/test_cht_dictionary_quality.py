@@ -1,4 +1,3 @@
-"""Offline quality checks for the shipped hand dictionary (canon names, glossary leaks, harvest filter)."""
 import hashlib
 import json
 import re
@@ -38,8 +37,8 @@ SKIP_PREFIX = ("Scroll of", "Spell Tome", "Staff of", "Wearable Lanterns Warning
 
 class DictionaryQualityTests(unittest.TestCase):
     def test_shipped_dictionary_glossary_tokens_and_harvest_guards(self):
-        entries = json.loads((REPO / "config" / "cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
-        overrides = json.loads((REPO / "config" / "cht-glossary-overrides.json").read_text(encoding="utf-8"))["overrides"]
+        entries = json.loads((REPO / "config" / "cht-dictionary.json").read_text("utf-8"))["entries"]
+        overrides = json.loads((REPO / "config" / "cht-glossary-overrides.json").read_text("utf-8"))["overrides"]
         official = {r["english"]: r["choose"] for r in overrides}
         for term, exp in (("Cyrodiil", "賽瑞迪爾"), ("Skeever", "惡鼠"), ("Draugr", "諾德亡靈"), ("Forsworn", "棄誓者"),
                           ("Falkreath", "佛克瑞斯"), ("Morthal", "墨索爾"), ("Winterhold", "冬堡"), ("Miraak", "秘拉克"),

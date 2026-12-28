@@ -1,4 +1,3 @@
-"""W2-X10: the test suite itself, the rollback and gate lines A13 found untested, and the hidden probes of T1 (restore) and T2 (verdicts)."""
 import ast, contextlib, io, json, os, random, re, shutil, subprocess, sys, tempfile, threading, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +43,7 @@ class SuiteItself(unittest.TestCase):
             with self.subTest(name), self.assertRaises(HostProbe): act()
         self.assertEqual([False] * 2, [Path(os.environ[k]).exists() for k in ("MODOPS_LOCAL_SETTINGS", "MODOPS_BROWSER_DOWNLOADS")])  # what every child process gets
     def test_every_module_uses_the_quiet_pc_and_the_shared_child_limit(self):
-        trees = {p.stem: ast.parse(p.read_text(encoding="utf-8-sig")) for p in TESTS}
+        trees = {p.stem: ast.parse(p.read_text("utf-8-sig")) for p in TESTS}
         uses = {m: {a.name for n in ast.walk(t) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom)} for m, t in trees.items()}
         reached = {"fixture"}
         grown = True
@@ -64,7 +63,7 @@ class SuiteItself(unittest.TestCase):
         empty = lambda text: not re.search(r"(?m)^[ ]+def test\w*\(", text)  # it would pass in silence: one wrong replacement cut 18 tests away
         self.assertEqual(((True, False), []),
             ((empty('import os\nFOREIGN = 1\n'), empty('class A:\n    def test_a(self): pass\n')),
-            [p.name for p in Path(__file__).parent.glob('test_*.py') if empty(p.read_text(encoding='utf-8'))]))
+            [p.name for p in Path(__file__).parent.glob('test_*.py') if empty(p.read_text('utf-8'))]))
     def test_a_second_suite_in_one_tree_says_that_it_waits(self):
         code = "import sys, pathlib, run_parallel as r; r._tree_lock(pathlib.Path(sys.argv[1])); print('IN', flush=True); sys.stdin.read()"
         start = lambda tree: self.enterContext(subprocess.Popen([sys.executable, "-B", "-c", code, tree], cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))

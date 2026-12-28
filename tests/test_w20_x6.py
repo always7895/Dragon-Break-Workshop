@@ -1,4 +1,3 @@
-"""W20 X6: conflicts between mods. A generated patch never reverts a newer edit, never drops a one-sided one, and every sort rule follows the files."""
 import itertools, json, os, random, struct, tempfile, unittest, zlib
 from collections import Counter
 from pathlib import Path
@@ -91,7 +90,7 @@ class DeletedAndDirty(F.DeletedRecordsBase):
             rep = dr.run(self.ctx)
             self.assertEqual((status, ["A.esp"] * (status == "FAIL")), (rep["status"], [r["plugin"] for r in rep["blocking"]]))
         self.write("A.esp", F.plugin(["Base.esm"], navm=F.record(b"NAVM", 0x800, F.DELETED)))
-        (allow := self.base / "allow.json").write_text(json.dumps({"plugins": [], "vetted_deleted_navmeshes": [{"plugin": "a.esp", "record": "base.esm:000800"}]}), encoding="utf-8")
+        (allow := self.base / "allow.json").write_text(json.dumps({"plugins": [], "vetted_deleted_navmeshes": [{"plugin": "a.esp", "record": "base.esm:000800"}]}), "utf-8")
         self.assertEqual("FAIL", dr.run(self.ctx)["status"])
         with mock.patch.object(v, "QAC_ALLOWLIST", allow): self.assertEqual(("WARN", []), ((rep := dr.run(self.ctx))["status"], rep["blocking"]))  # also from the cache
     def test_dirty_by_checksum_and_vetted_list(self):
@@ -104,11 +103,11 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         self.ctx.tools = self.base
         with mock.patch.object(bt, "load_masterlist", return_value=listed), mock.patch.object(v, "qac_allowlist", return_value={"good.esp", "changed.esp"}):
             self.assertEqual({"clean": ["Good.esp"], "left": ["Other.esp"]}, v.dirty_plugins(self.ctx))
-        data = json.loads(v.QAC_ALLOWLIST.read_text(encoding="utf-8"))
+        data = json.loads(v.QAC_ALLOWLIST.read_text("utf-8"))
         vetted, refused = ({r["plugin"].casefold() for r in data[k]} for k in ("plugins", "refused"))
         self.assertTrue(vetted and refused and not vetted & refused and vetted <= v.qac_allowlist() and not any(n.startswith("cc") for n in vetted))
     def test_overwrite_menu_settings_that_beat_ours_are_moved_out(self):
-        put = lambda rel, text: ((p := self.mo2 / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, encoding="utf-8"))
+        put = lambda rel, text: ((p := self.mo2 / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, "utf-8"))
         presets = {"__policy__": {"required": ["Need"], "intentional_owners": {}, "defaults_ok": {"Vetted": "why"}}, "Need": {}, "Ours": {}}
         for menu in ("Need", "Ours", "Vetted", "Free"): put(f"mods/Pack/MCM/Config/{menu}/settings.ini", "[A]\nb=1\nc=2.0\n")
         put("mods/Pack/MCM/Settings/Ours.ini", "[A]\nb=5\n")
@@ -195,8 +194,8 @@ class Face(O.Base):
             for rel in rels:
                 (p := self.mods / "Faces" / rel).parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(mesh)
-            (self.base / "modlist.txt").write_text("+Faces\n+Winner\n", encoding="utf-8")
-            (self.base / "plugins.txt").write_text("*Skyrim.esm\n*Winner.esp\n", encoding="utf-8")
+            (self.base / "modlist.txt").write_text("+Faces\n+Winner\n", "utf-8")
+            (self.base / "plugins.txt").write_text("*Skyrim.esm\n*Winner.esp\n", "utf-8")
             like = {"mods_dir": self.mods, "mods_lowest_first": ["Winner", "Faces"], "game_data": self.game, "plugin_names": self.names}
             return len(ff.detect(ff._load_order(like))), ff.fingerprint(like, self.base, self.base)
         old = flagged(b"..OldHair..")
@@ -281,7 +280,7 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
             run = lambda: modops.generate_conflict_patch(self.ctx)["status"]
             self.assertEqual(("EMPTY", "CURRENT"), (run(), run()))
             text = ini.read_bytes()
-            for damage in (ini.unlink, lambda: ini.write_text("mine", encoding="utf-8")):
+            for damage in (ini.unlink, lambda: ini.write_text("mine", "utf-8")):
                 damage()
                 self.assertEqual(("EMPTY", text), (run(), ini.read_bytes()))
         for lang, word in (("zh", "擺設重疊 1 組"), ("en", "objects 1,")):
@@ -299,7 +298,7 @@ class AnimationOrder(unittest.TestCase):
         off = {"condition": "IsMale", "disabled": True}
         for conditions, free in (([], True), ([off], True), ([off, off], True), ([on], False), ([off, on], False), (None, True)):
             with tempfile.TemporaryDirectory() as d:
-                (p := Path(d) / "config.json").write_text(json.dumps({"name": "s", "priority": 5, "conditions": conditions}), encoding="utf-8")
+                (p := Path(d) / "config.json").write_text(json.dumps({"name": "s", "priority": 5, "conditions": conditions}), "utf-8")
                 folder = "meshes/actors/character/animations/openanimationreplacer/m/s/"
                 self.assertEqual([free], [r["open"] for r in oar.submods([("Mod", [(folder + "config.json", str(p), 1, 1), (folder + "idle.hkx", "", 1, 1)])])], conditions)
     def test_no_silent_submods_and_no_foreign_file_touched(self):
@@ -315,7 +314,7 @@ class AnimationOrder(unittest.TestCase):
                         folder = f"{base}openanimationreplacer/m{n}/s{i}/"
                         doc = {"name": "s", "priority": rnd.choice((3, 100, 100, 500, 900, 68000)), "conditions": rnd.choice(([], [], [{"condition": "IsFemale"}], [{"condition": "IsFemale", "disabled": True}]))}
                         (p := Path(d) / "mods" / mod / folder / "config.json").parent.mkdir(parents=True)
-                        p.write_text(json.dumps(doc), encoding="utf-8")
+                        p.write_text(json.dumps(doc), "utf-8")
                         rows += [(folder + "config.json", str(p), 1, 1)] + [(folder + clip, "", 1, 1) for clip in ("idle.hkx", "run.hkx", "_variants_walk/1.hkx") if rnd.random() < .7]
                     trees.append((mod, rows))
                 before = {p: p.read_bytes() for p in Path(d).rglob("*.json")}
@@ -331,7 +330,7 @@ class AnimationOrder(unittest.TestCase):
                 self.assertTrue(all(r["open"] for r in rows if r["folder"] in moved) and before == {p: p.read_bytes() for p in before} and result["changed"] == len(moved) and oar.apply(ctx, trees)["changed"] == 0)
                 made = Path(d) / "mods" / oar.MOD_NAME
                 self.assertEqual(moved, {p.parent.relative_to(made).as_posix(): json.loads(p.read_bytes())["priority"] for p in made.rglob("user.json")})
-                for p in (yours := list(made.rglob("user.json"))[:1]): p.write_text('{"priority": 5}', encoding="utf-8")  # the player saved in game
+                for p in (yours := list(made.rglob("user.json"))[:1]): p.write_text('{"priority": 5}', "utf-8")  # the player saved in game
                 self.assertEqual(0, oar.apply(ctx, trees)["changed"])
                 oar.apply(ctx, [])
                 self.assertEqual({p: b'{"priority": 5}' for p in yours}, {p: p.read_bytes() for p in made.rglob("user.json")})

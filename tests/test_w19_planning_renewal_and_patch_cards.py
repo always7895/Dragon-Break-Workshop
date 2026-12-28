@@ -1,4 +1,3 @@
-"""W19 1H: hub patches, same-page upgrades, renewal and expansion cards on the one owner-click page."""
 import json, unittest
 from unittest import mock
 from fixture import modops
@@ -86,8 +85,8 @@ class Page(e8b._Fixtures, unittest.TestCase):
         oc.save_optional(self.ctx.downloads, "renewals", [card(60), {"name": "gh", "modid": None, "url": "https://github.com/a/b"}])
         oc.save_optional(self.ctx.downloads, "expansions", [card(61), card(62)])
         (mod := self.ctx.mo2 / "mods" / "Done").mkdir(parents=True)
-        (mod / "meta.ini").write_text("[General]\nmodid=62\n[installedFiles]\n1\\modid=62\n1\\fileid=620\n", encoding="utf-8")
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Done\n", encoding="utf-8")
+        (mod / "meta.ini").write_text("[General]\nmodid=62\n[installedFiles]\n1\\modid=62\n1\\fileid=620\n", "utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Done\n", "utf-8")
         page = self.ctx.downloads / oc.OWNER_CLICK_PAGE
         with mock.patch.object(modops, "nexus_query", side_effect=AssertionError("polling used Nexus")):
             for required in ([self.target], []):
@@ -98,14 +97,14 @@ class Page(e8b._Fixtures, unittest.TestCase):
         for part in ('<li data-group="4k"><a', '<li data-group="4k" data-kind="renewal"><a', '<li data-group="4k" data-kind="expansion"><a', '<li data-group="compat"><a', "CC's Patch", "用途：〈Gamma〉的補丁", "版本：1.2 ｜ 大小：2.0 MB", "用途：取代〈Old〉", "還要下載 <b>1</b> 個檔案", "<h3>畫質升級", "<h3>更新", "<h3>新增"): self.assertIn(part, text)
         self.assertEqual([], [s for s in ("mods/62?", "github.com", "&amp;#39;", 'data-group="stalled"') if s in text])
     def test_renewal_and_expansion_state(self):
-        (slots := self.base / "slots.json").write_text(json.dumps({**src._slots_cfg(), "slots": [{"slot_id": "s", "category": "Core", "known_candidates": [{"id": "a", "modid": 4000}, {"id": "b", "modid": 9100, "fileid": 5, "size_bytes": 7, "quality_tier": 3, "supersedes": ["a"], "save_safe": True}]}]}), encoding="utf-8")
+        (slots := self.base / "slots.json").write_text(json.dumps({**src._slots_cfg(), "slots": [{"slot_id": "s", "category": "Core", "known_candidates": [{"id": "a", "modid": 4000}, {"id": "b", "modid": 9100, "fileid": 5, "size_bytes": 7, "quality_tier": 3, "supersedes": ["a"], "save_safe": True}]}]}), "utf-8")
         state = lambda group: [(r["modid"], r["fileid"], r["size_bytes"], r["kind"]) for r in oc.load_state(self.ctx.downloads).get(group, ())]
         for write, want in ((False, []), (True, [(9100, 5, 7, "renewal")])): self.assertEqual((1, want), (len(src.discover_renewal_spec(self.ctx, slots_path=slots, write=write)["owner_click_needed"]), state("renewals")))
         def wave(_ctx, tier, *, output_path, click_output, **_kw):
-            output_path.write_text("{}", encoding="utf-8")
+            output_path.write_text("{}", "utf-8")
             return {"click_rows": [{"modid": 8, "fileid": 9, "size_bytes": 1, "name": "N", "url": "https://x"}, {"modid": None, "name": "gh", "url": "https://github.com/a/b"}], "count": 1, "auto_direct": 0, "grow_ok": True, "grow_error": None, "source_breakdown": {"global_auto_direct": 0}}
         with mock.patch.object(src, "curate_tier_batch", wave):
             for apply, want in ((False, []), (True, [(8, 9, 1, "expansion")])): self.assertEqual((2, want), (src.curate_to_tier(self.ctx, 2000, step_budget=1, apply=apply)["click_count"], state("expansions")))
     def test_go_stage_caches_the_hub(self):
         self.assertEqual("OK", self.run_stage()["status"])
-        self.assertIn("777|target.esp|target - other patch.esp", json.loads((self.ctx.profile_dir / cpp.FILE_CACHE).read_text(encoding="utf-8")))
+        self.assertIn("777|target.esp|target - other patch.esp", json.loads((self.ctx.profile_dir / cpp.FILE_CACHE).read_text("utf-8")))

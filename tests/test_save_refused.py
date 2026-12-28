@@ -1,10 +1,9 @@
-"""Run-24 screenshot regression and bounded refusal recovery; no game/input/network."""
 import copy, hashlib, json, struct, unittest, zlib
 from pathlib import Path
 from unittest import mock
 import test_save_load_check as helpers, modops_worldqa as wq
 FIXTURE = Path(__file__).parent / "fixtures/save_refused/run24-after-enter.json"
-refused_frame = lambda: json.loads(FIXTURE.read_text(encoding="utf-8"))
+refused_frame = lambda: json.loads(FIXTURE.read_text("utf-8"))
 def clear_frame(label, **kwargs):
     frame = helpers.sample_frame(label, **kwargs)
     frame["image"]["qa_menu_regions"] = {"modal": [60] * 384, "notification": [60] * 240, "modal_dark_fraction": 0, "modal_light_fraction": 1, "modal_contrast": 0}

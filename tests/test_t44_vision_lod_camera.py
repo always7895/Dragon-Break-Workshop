@@ -1,4 +1,3 @@
-"""T44: Vision backend resilience, MCM low-conf step, pine fringe camera, and LOD autogen."""
 from __future__ import annotations
 import json, math, tempfile, unittest
 from pathlib import Path
@@ -108,7 +107,7 @@ class VisionResilienceTests(unittest.TestCase):
                  "save check failed": (edit(("save_check", "status"), "UNVERIFIED"), bare), "combat smoke": (edit(("combat_qa", "status"), "SKIPPED_SMOKE"), bare)}
         self.assertEqual({}, {name: got for name, (r, lst) in cases.items() if (got := wq.deterministic_vision_fallback(r, lst)) is not None})
         self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
-        src = Path(wq.__file__).read_text(encoding="utf-8")
+        src = Path(wq.__file__).read_text("utf-8")
         self.assertTrue(
             ('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)' in src)
             and (src.index('res.update(vision_mode=vision_mode)') < src.index('if visits_due(visual_checks, smoke, screenshots, gated):'))
@@ -152,10 +151,10 @@ class LodAutogenT44Tests(unittest.TestCase):
 
     def test_terrain_is_kept_when_xlodgen_cannot_be_fetched(self):
         self.case.tools_installed()
-        (self.case.profile / "modlist.txt").write_text("+Lux\n+xLODGen Terrain Output - E113\n+DynDOLOD Output\n", encoding="utf-8")
+        (self.case.profile / "modlist.txt").write_text("+Lux\n+xLODGen Terrain Output - E113\n+DynDOLOD Output\n", "utf-8")
         prebuilt, hooks, seen = self.case.add_mod("xLODGen Terrain Output - E113", files=["terrain/tamriel.btr"]), self.case.hooks_for_success(), {}
         inner = hooks.launch
-        hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()) or inner(exe, args)
+        hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text("utf-8").splitlines()) or inner(exe, args)
         res = self.run_lod(hooks)
         self.assertEqual(("CURRENT", ["TexGen.exe", "DynDOLOD.exe"], ("KEPT", "xLODGen Terrain Output - E113")),
                          (res["status"], hooks.started, tuple(res["tools"]["xlodgen"][k] for k in ("status", "mod"))))
@@ -166,7 +165,7 @@ class LodAutogenT44Tests(unittest.TestCase):
 
     def test_no_xlodgen_and_no_old_terrain_keeps_texgen_and_dyndolod(self):
         self.case.tools_installed()
-        (self.case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", encoding="utf-8")
+        (self.case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", "utf-8")
         for _ in range(2):
             r = self.run_lod(self.case.hooks_for_success())
             self.assertEqual(("CURRENT", False), (r["status"], "rolled_back" in r))
@@ -176,13 +175,13 @@ class LodAutogenT44Tests(unittest.TestCase):
 
     def test_per_tool_reuse_ui_steps_and_dialogs(self):
         self.case.tools_installed()
-        (self.case.profile / "modlist.txt").write_text("+Lux\n+TexGen Output - E114\n+DynDOLOD Output\n", encoding="utf-8")
+        (self.case.profile / "modlist.txt").write_text("+Lux\n+TexGen Output - E114\n+DynDOLOD Output\n", "utf-8")
         own = ag.modops_rules.decide(self.case.ctx, "texgen", None)[0]
         tex_mod = self.case.add_mod("TexGen Output - E114", files=["textures/lod.dds"])
-        (tex_mod / ".modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "older chain", "tool_inputs": own, "tool": "texgen", "preset": "High", "files": {"textures/lod.dds": ag.hash_file(tex_mod / "textures/lod.dds")}}), encoding="utf-8")
+        (tex_mod / ".modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "older chain", "tool_inputs": own, "tool": "texgen", "preset": "High", "files": {"textures/lod.dds": ag.hash_file(tex_mod / "textures/lod.dds")}}), "utf-8")
         hooks, seen = self.case.hooks_for_success(), {}
         inner = hooks.launch
-        hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()) or inner(exe, args)
+        hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text("utf-8").splitlines()) or inner(exe, args)
         res = self.case.run_lod(hooks, free_ram_gb=64)
         self.assertTrue((res["status"], hooks.started, res["tools"]["texgen"]) == ("CURRENT", ["xLODGenx64.exe", "DynDOLOD.exe"], {"evidence": "REUSED_CURRENT", "mod": "TexGen Output - E114", "reused": True})
                         and "+TexGen Output - E114" in seen["dyndolod"])
@@ -201,6 +200,6 @@ class LodAutogenT44Tests(unittest.TestCase):
             ini_rel = Path("Edit Scripts/DynDOLOD/DynDOLOD_SSE.ini")
             (tp / "src" / ini_rel).parent.mkdir(parents=True)
             (tp / "src/DynDOLODx64.exe").write_bytes(b"exe")
-            (tp / "src" / ini_rel).write_text("[DynDOLOD]\nWizard=0\nExpert=1\n", encoding="utf-8")
-            s_ini = (ag.stage_standalone_tool(type("C", (), {"tools": tp / "tools"})(), tp / "src/DynDOLODx64.exe").parent / ini_rel).read_text(encoding="utf-8")
+            (tp / "src" / ini_rel).write_text("[DynDOLOD]\nWizard=0\nExpert=1\n", "utf-8")
+            s_ini = (ag.stage_standalone_tool(type("C", (), {"tools": tp / "tools"})(), tp / "src/DynDOLODx64.exe").parent / ini_rel).read_text("utf-8")
             self.assertTrue("Wizard=1" in s_ini and "Expert=0" in s_ini)

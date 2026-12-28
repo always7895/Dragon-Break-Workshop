@@ -1,11 +1,10 @@
-"""Shared engine for unattended GUI generators (DynDOLOD, TexGen, xLODGen, EasyNPC)."""
 from modops_stability import _process_image_path, _try, _windows_process_api, mo2_dialog_guard
 from modops_tool_engine import manifest
 import contextlib, ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
 from pathlib import Path
 from modops_shared import (
-    as_dict, aside_owner, hash_files_many, read_json_dict,
-    require_desktop_lease, run_hidden, sha256_json, terminate_tree, wapi, write_json,
+    as_dict, aside_owner, hash_files_many, is_dict, is_seq, mkdirs, read_json_dict, require_desktop_lease, rtext, run_hidden, sha256_json,
+    terminate_tree, unlink_ok, wapi, write_json,
 )
 from modops_shared import load_consts
 load_consts(globals(), "gui_run_c")
@@ -15,23 +14,23 @@ def default_fetch_json(url, timeout=3):
     import modops_net  # S-1: loopback only, no proxy, no redirect
     return json.loads(modops_net.loopback_get(url, timeout=timeout).decode("utf-8"))
 def _re_m(pattern): return re.compile(pattern, re.M) if pattern else None
-def _default_read_text(path): return _try(lambda: Path(path).read_text(encoding='utf-8', errors='replace'), '', OSError)
+def _default_read_text(path): return _try(lambda: rtext(Path(path)), '', OSError)
 class Hooks:
     def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None,
                  launch=None, uia=None, terminate=None, read_text=None, pick=None, finish=None):
         self.now, self.sleep, self.fetch_json = now, sleep, fetch_json
         self.finish = finish or (lambda exe: close_finished(exe))
         self.lease, self.launch, self.uia = lease or require_desktop_lease, launch, uia
-        self.pick = pick or (lambda exe, what, timeout: (set_grass_lod if isinstance(what, dict) else pick_worldspaces)(exe, what, timeout))
+        self.pick = pick or (lambda exe, what, timeout: (set_grass_lod if is_dict(what) else pick_worldspaces)(exe, what, timeout))
         self.terminate = terminate or (lambda pid: terminate_tree(pid, runner=subprocess.run))
         self.read_text = read_text or _default_read_text
 def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
     try: queue = fetch_json(url)
-    except (OSError, ValueError): return True, "ComfyUI not reachable"
-    if not isinstance(queue, dict): return False, "ComfyUI queue unreadable"
+    except (OSError, ValueError): return _QT100
+    if not is_dict(queue): return _QT101
     running = queue.get("queue_running") or []
     pending = queue.get("queue_pending") or []
-    return (False, f"ComfyUI busy: {len(running)} running, {len(pending)} pending") if (running or pending) else (True, "ComfyUI queue empty")
+    return (False, f"ComfyUI busy: {len(running)} running, {len(pending)} pending") if (running or pending) else _QT102
 def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
     hooks.lease(label)
     deadline = hooks.now() + max(0, idle_wait_seconds)
@@ -43,7 +42,7 @@ def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
         hooks.lease(label)
 def _read_log_candidate(hooks, log_path):
     target = log_path() if callable(log_path) else log_path
-    return '' if not target else '\n'.join(hooks.read_text(p) for p in target if p) if isinstance(target, (list, tuple)) else hooks.read_text(target)
+    return '' if not target else '\n'.join(hooks.read_text(p) for p in target if p) if is_seq(target) else hooks.read_text(target)
 def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None, dialog=None):
     ok = _re_m(success)
     bad = _re_m(failure)
@@ -79,7 +78,7 @@ def log_confirms_completion(hooks, tool, *, attempts=3, pause=2, prompt=""):
     return False
 def run_ui(hooks, spec, label):
     result = hooks.uia.run(spec)
-    if not isinstance(result, dict) or not result.get("ok"):
+    if not is_dict(result) or not result.get("ok"):
         failed = [s for s in (result or {}).get("steps", []) if not s.get("ok")]
         err = AutogenError(f"UI_STEP_FAILED: {label}: {failed[0].get('error') if failed else 'no result'}")
         err.ui_tree = normalize_ui_tree((result or {}).get("tree"))
@@ -89,8 +88,8 @@ def normalize_ui_tree(tree, limit=500):
     rows = []
     stack = [tree]
     while stack and len(rows) < limit:
-        if isinstance(item := stack.pop(0), (list, tuple)): stack = list(item) + stack
-        elif isinstance(item, dict): rows.append({str(k): v for k, v in item.items()})
+        if is_seq(item := stack.pop(0)): stack = list(item) + stack
+        elif is_dict(item): rows.append({str(k): v for k, v in item.items()})
     return rows
 def _wait_process_exit(proc, timeout_seconds):
     if proc is None or proc.poll() is not None: return True
@@ -278,7 +277,7 @@ def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=Non
             if not (path.is_file() and (was := Path(old) / (rel := path.relative_to(new).as_posix())).is_file()): continue
             wst = was.stat()
             rst = os_map.get(rel)
-            trusted = rel in oh and rel in nh and isinstance(rst, (list, tuple)) and list(rst) == [wst.st_size, wst.st_mtime_ns]
+            trusted = rel in oh and rel in nh and is_seq(rst) and list(rst) == [wst.st_size, wst.st_mtime_ns]
             same = (oh[rel] == nh[rel] and wst.st_size == path.stat().st_size) if trusted else filecmp.cmp(path, was, shallow=False)
             if same: os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
 def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, fingerprint,
@@ -322,22 +321,22 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
         except BaseException:
             keep_stage = False
             if moved and not swapped and stage.exists() and not produced.exists():
-                with contextlib.suppress(OSError): (stage / receipt_name).unlink(missing_ok=True)
+                with contextlib.suppress(OSError): unlink_ok(stage / receipt_name)
                 keep_stage = not _retry_replace(stage, produced)
             elif moved and swapped and target.exists() and not produced.exists():
                 if _retry_replace(target, produced):
-                    with contextlib.suppress(OSError): (produced / receipt_name).unlink(missing_ok=True)
+                    with contextlib.suppress(OSError): unlink_ok(produced / receipt_name)
             if not keep_stage: shutil.rmtree(stage, ignore_errors=True)
             restore(snap)
             raise
         if moved:
-            with contextlib.suppress(OSError): produced.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError): mkdirs(produced)
     return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
 def read_state(path): return read_json_dict(path, encoding="utf-8")
 def write_state(path, value): write_json(path, value, indent=1)
 def tile_colours(files, texconv, *, size=16, runner=run_hidden):
     with tempfile.TemporaryDirectory(prefix="modops-tiles-") as tmp:
-        (listing := Path(tmp) / "list.txt").write_text("\n".join(map(str, files)), encoding="utf-8")
+        (listing := Path(tmp) / "list.txt").write_text("\n".join(map(str, files)), "utf-8")
         done = runner([str(texconv), "-nologo", "-y", "-m", "1", "-w", str(size), "-h", str(size), "-f", "R8G8B8A8_UNORM", "-o", tmp, "-flist", str(listing)], timeout=1800)
         out = []
         for path in files:
@@ -354,7 +353,7 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     tiles = {}
     have = set()
     for path in [*base.glob("[Tt]extures/[Tt]errain/*/*.dds"), *base.glob("[Mm]eshes/[Tt]errain/*/*.btr")]:
-        if not (m := re.fullmatch(r"(?i)(.+)\.(4|8|16|32)\.-?\d+\.-?\d+(_n)?\.(dds|btr)", path.name)): continue
+        if not (m := _QR103.fullmatch(path.name)): continue
         have.add((m[1].casefold(), int(m[2]), kind := (m[3] or "").casefold() + "." + m[4].casefold()))
         if kind == ".dds": tiles.setdefault(m[1].casefold(), []).append(path)
     if gaps := [f"{w} LOD{n} {k}" for w in worlds for n in (4, 8, 16, 32) for k in (".btr", ".dds", "_n.dds") if (w.casefold(), n, k) not in have]: raise AutogenError(f"TERRAIN_INCOMPLETE: {len(gaps)} missing, first: {gaps[0]}")

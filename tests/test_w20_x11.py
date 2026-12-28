@@ -1,4 +1,3 @@
-"""W2-X11: what must still hold after the unused half of the toolkit is gone."""
 import ast, contextlib, io, json, re, unittest
 from unittest import mock
 
@@ -8,19 +7,19 @@ TOOLS = sorted((ROOT / "tools").glob("*.py"))
 
 class NothingPointsAtDeletedCode(unittest.TestCase):
     def test_every_name_taken_from_another_module_exists(self):
-        trees = {p.stem: ast.parse(p.read_text(encoding="utf-8")) for p in TOOLS}
+        trees = {p.stem: ast.parse(p.read_text("utf-8")) for p in TOOLS}
         for name, tree in trees.items():
             for node in (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module in trees):
                 module = __import__(node.module)
                 with self.subTest(user=name, module=node.module): self.assertEqual([], [a.name for a in node.names if not hasattr(module, a.name)])
     def test_every_config_file_and_registry_pin_has_a_reader(self):
-        text = "".join(p.read_text(encoding="utf-8") for p in TOOLS) + (ROOT / "config/tool-registry.json").read_text(encoding="utf-8")
+        text = "".join(p.read_text("utf-8") for p in TOOLS) + (ROOT / "config/tool-registry.json").read_text("utf-8")
         self.assertEqual([], [p.name for p in (ROOT / "config/tools").glob("*.json") if not re.search(rf'"{p.stem}"', text)])
     def test_every_command_the_window_and_the_guides_name_is_known(self):
         with contextlib.redirect_stdout(out := io.StringIO()), self.assertRaises(SystemExit): modops.main(["--help"])
         known = set(re.search(r"\{([\w,-]+)\}", out.getvalue())[1].split(","))
         files = [*(ROOT / "tools/launcher").glob("*.cs"), *(ROOT / "docs").glob("*.md"), ROOT / "README.md", ROOT / "AGENTS.md"]
-        self.assertEqual(set(), {m for f in files for m in re.findall(r"modops\.py ([a-z][\w-]+)", f.read_text(encoding="utf-8-sig"))} - known)
+        self.assertEqual(set(), {m for f in files for m in re.findall(r"modops\.py ([a-z][\w-]+)", f.read_text("utf-8-sig"))} - known)
         self.assertFalse(known & {"soak", "xedit-check", "owner-click-list", "pin-cache", "build-pipeline", "pack-bsa", "save-health", "diagnose-crash", "compact-esl"})
 
 class RealProgramsAreSafe(unittest.TestCase):

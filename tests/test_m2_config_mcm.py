@@ -1,4 +1,3 @@
-"""M2 classic MCM globals, ESPFE, owned-mod swap and McmRecorder config watch."""
 import json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,19 +89,19 @@ class GoClassicMcmTests(unittest.TestCase):
             (src := mo2 / "mods" / "moreHUD").mkdir(parents=True)
             (prof := mo2 / "profiles" / "P").mkdir(parents=True)
             src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "AHZShowIngredientWidget", "s", 1.0), (0x10FDA, "AHZIngredientsWidgetStyle", "s", 0.0)], ["Skyrim.esm"]))
-            for fn, text in (("modlist.txt", "# h\n+moreHUD\n"), ("plugins.txt", "*AHZmoreHUD.esp\n"), ("loadorder.txt", "AHZmoreHUD.esp\n")): (prof / fn).write_text(text, encoding="utf-8")
+            for fn, text in (("modlist.txt", "# h\n+moreHUD\n"), ("plugins.txt", "*AHZmoreHUD.esp\n"), ("loadorder.txt", "AHZmoreHUD.esp\n")): (prof / fn).write_text(text, "utf-8")
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, dry=False)
             esp = mo2 / "mods" / mcm.CLASSIC_MOD_NAME / mcm.CLASSIC_ESP_NAME
             status = modops.go_classic_mcm(ctx)["status"]
             self.assertEqual(("GENERATED", (0x200, ["AHZmoreHUD.esp"], {0x22ED: ("AHZShowIngredientWidget", "s", 0.0)})), (status, mcm.read_plugin(esp.read_bytes())))
             stamp = esp.stat().st_mtime_ns
-            rows = lambda: [(prof / fn).read_text(encoding="utf-8").splitlines() for fn in ("modlist.txt", "plugins.txt", "loadorder.txt")]
+            rows = lambda: [(prof / fn).read_text("utf-8").splitlines() for fn in ("modlist.txt", "plugins.txt", "loadorder.txt")]
             self.assertEqual(("CURRENT", stamp), (modops.go_classic_mcm(ctx)["status"], esp.stat().st_mtime_ns))  # unchanged input: no rewrite
             self.assertEqual([["# h", "+moreHUD", "+" + mcm.CLASSIC_MOD_NAME], ["*AHZmoreHUD.esp", "*" + mcm.CLASSIC_ESP_NAME], ["AHZmoreHUD.esp", mcm.CLASSIC_ESP_NAME]], rows())
-            (prof / "plugins.txt").write_text("AHZmoreHUD.esp\n*" + mcm.CLASSIC_ESP_NAME + "\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("AHZmoreHUD.esp\n*" + mcm.CLASSIC_ESP_NAME + "\n", "utf-8")
             self.assertEqual(({"status": "OFF", "globals": 0}, False, True), (modops.go_classic_mcm(ctx), esp.exists(), esp.parent.is_dir()))
             self.assertEqual([["# h", "+moreHUD"], ["AHZmoreHUD.esp"], ["AHZmoreHUD.esp"]], rows())
-            (prof / "plugins.txt").write_text("*AHZmoreHUD.esp\n", encoding="utf-8")
+            (prof / "plugins.txt").write_text("*AHZmoreHUD.esp\n", "utf-8")
             src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "WrongEdid", "s", 1.0)], ["Skyrim.esm"]))
             self.assertEqual(({"status": "OFF", "globals": 0}, False, True), (modops.go_classic_mcm(ctx), esp.exists(), esp.parent.is_dir()))
     def test_off_creates_the_empty_mod_folder_only_for_a_catalogued_row(self):

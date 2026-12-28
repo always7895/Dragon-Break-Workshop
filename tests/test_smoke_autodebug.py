@@ -1,4 +1,3 @@
-"""Synthetic-only regression coverage: never launches MO2, Skyrim or a debugger."""
 import contextlib, datetime as dt, io, struct, sys, unittest, zlib
 from types import SimpleNamespace
 from unittest import mock
@@ -39,9 +38,9 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Provider\n+Other\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Provider\n+Other\n", "utf-8")
     def fake_gate(self, scanned, *, active=("Bad.esp",), fix=True, sleeper=None):
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in active), encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in active), "utf-8")
         seen = {k.casefold(): {"path": self.base / k, "provider": "Provider" if k == "Bad.esp" else "Other"} for k in active if k in scanned}
         with mock.patch.object(pc, "profile_winners", return_value=(list(active), seen)):
             return pc.gate(self.ctx, fix=fix, scan_one=lambda p: dict(scanned[p.name]), sleeper=sleeper or (lambda s: None))
@@ -127,7 +126,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         dll.parent.mkdir(parents=True)
         dll.write_bytes(b"header")
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+NiceMod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+NiceMod\n", "utf-8")
         (self.ini / "SKSE").mkdir(parents=True)
         (self.ini / "SKSE/skse64.log").write_bytes(b"last event\n")
         pap = self.ini / "Logs/Script/Papyrus.0.log"
@@ -148,34 +147,34 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                          (ad.can_quarantine(self.ctx, "SkyUI 5", rows)[1], ad.can_quarantine(self.ctx, "BaseMod", rows)[1], ad.can_quarantine(self.ctx, "unknown", rows)[1],
                           ad.can_quarantine(self.ctx, "Dependent", rows)[0], ad.catalogue_for_quarantine(self.ctx), ad.can_quarantine(self.ctx, "NiceMod", None), ad.can_quarantine(self.ctx, "SkyUI", None)))
         plugs = self.ctx.profile_dir / "plugins.txt"
-        plugs.write_text("*Good.esp\nBroken.esp\n", encoding="utf-8")
+        plugs.write_text("*Good.esp\nBroken.esp\n", "utf-8")
         gate = {"scanned": [{"plugin": "Broken.esp", "status": "MALFORMED", "provider": "BrokenMod"}], "disabled": ["Broken.esp"]}
         triage = {"stack_hits": [], "faulting_module": "ucrtbase.dll+0x42"}
         self.assertEqual(("unknown", []), (ad.select_evidence_culprit(self.ctx, triage, gate_report=gate), triage["probable_reasons"]))
-        plugs.write_text("*Good.esp\n*Broken.esp\n", encoding="utf-8")
+        plugs.write_text("*Good.esp\n*Broken.esp\n", "utf-8")
         gate["disabled"] = []
         self.assertEqual("BrokenMod", ad.select_evidence_culprit(self.ctx, {"stack_hits": [], "faulting_module": "ucrtbase.dll+0x42"}, gate_report=gate))
         mrows = [self.entry("Culprit", plugins=["Culprit.esp"]), self.entry("Dependent", plugins=["Dependent.esp"])]
         for n, p, m in (("Culprit", "Culprit.esp", ()), ("Dependent", "Dependent.esp", ("Culprit.esp",))):
             (self.mo2 / "mods" / n).mkdir(parents=True, exist_ok=True)
             (self.mo2 / "mods" / n / p).write_bytes(plugin_bytes(sub(b"VMAD", script()), masters=m))
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Culprit\n+Dependent\n", encoding="utf-8")
-        plugs.write_text("*Culprit.esp\n*Dependent.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Culprit\n+Dependent\n", "utf-8")
+        plugs.write_text("*Culprit.esp\n*Dependent.esp\n", "utf-8")
         self.assertEqual("MASTER_OF_ACTIVE_PLUGIN", ad.can_quarantine(self.ctx, "Culprit", mrows)[1])
-        plugs.write_text("*Culprit.esp\n", encoding="utf-8")
+        plugs.write_text("*Culprit.esp\n", "utf-8")
         self.assertEqual((True, True, "PROTECTED_FRAMEWORK", "PROTECTED_FRAMEWORK"),
                          (ad.can_quarantine(self.ctx, "Culprit", mrows)[0], ad.can_quarantine(self.ctx, "SkyUI - Survival Mode Integration", mrows + [self.entry("SkyUI - Survival Mode Integration")])[0],
                           ad.can_quarantine(self.ctx, "SkyUI", mrows + [self.entry("SkyUI")])[1], ad.can_quarantine(self.ctx, "Framework", mrows + [self.entry("Framework", framework=True)])[1]))
-        plugs.write_text("*Other.esp\n*Orphan.esp\n", encoding="utf-8")
+        plugs.write_text("*Other.esp\n*Orphan.esp\n", "utf-8")
         with mock.patch.object(st, "_enabled_mod_names", return_value=["Culprit", "Other"]), mock.patch.object(ad, "_active_plugin_masters", return_value=(False, "NO_ACTIVE_PLUGIN_DEPENDENT")), \
              mock.patch.object(st, "_quarantine") as quar, mock.patch.object(st, "_set_mods") as smods, mock.patch.object(st, "_sync_active_plugins_after_isolation"), \
-             mock.patch.object(modops, "repair_active_masters", side_effect=lambda c: plugs.write_text("*Other.esp\nOrphan.esp\n", encoding="utf-8")), contextlib.redirect_stdout(out := io.StringIO()):
+             mock.patch.object(modops, "repair_active_masters", side_effect=lambda c: plugs.write_text("*Other.esp\nOrphan.esp\n", "utf-8")), contextlib.redirect_stdout(out := io.StringIO()):
             qres = ad.quarantine(self.ctx, "Culprit", [self.entry("Culprit"), self.entry("Other")])
             made_for_it = [self.entry("Culprit"), self.entry("Other"), self.entry("Filter", requires=["Culprit"]), self.entry("Skin", patch_for=["culprit"]), self.entry("Skin fix", requires=["Skin"])]
             self.assertEqual(["Culprit", "Filter", "Skin", "Skin fix"], ad.quarantine(self.ctx, "Culprit", made_for_it)["mods"])  # 2026-12-24: two add-ons kept a mod on that crashed every start
             self.assertEqual((False, "REQUIRED_BY_ENABLED_MOD"), ad.can_quarantine(self.ctx, "Culprit", [*made_for_it, self.entry("SkyUI", requires=["Culprit"])]))
             self.assertEqual([mock.call(self.ctx, ["Culprit"]), mock.call(self.ctx, ["Culprit", "Filter", "Skin", "Skin fix"])], quar.call_args_list)
-            quar.reset_mock(), smods.reset_mock(), plugs.write_text("*Other.esp\n*Orphan.esp\n", encoding="utf-8")
+            quar.reset_mock(), smods.reset_mock(), plugs.write_text("*Other.esp\n*Orphan.esp\n", "utf-8")
             qres = ad.quarantine(self.ctx, "Culprit", [self.entry("Culprit"), self.entry("Other")])
         quar.assert_called_once_with(self.ctx, ["Culprit"])
         smods.assert_called_once_with(self.ctx, ["Other"])
@@ -197,21 +196,21 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         burst = "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568
         early = "[11/20/2026 - 01:34:16AM] Premature log line\n"
         followup = "[11/20/2026 - 01:34:27AM] Follow-up script event\n"
-        pap.write_text(burst + early, encoding="utf-8")
+        pap.write_text(burst + early, "utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True))
-        pap.write_text(burst + early + followup, encoding="utf-8")
+        pap.write_text(burst + early + followup, "utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc))
         sig = world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True)
         self.assertEqual((coc, 568, 30), (sig["burst_at"], sig["burst_lines"], sig["followup_delay"]))
         coc2 = dt.datetime(2026, 11, 10, 20, 38, 4).timestamp()
         row = lambda s, m: f"[11/10/2026 - 08:38:{s:02d}PM] {m}\n"
-        pap.write_text("".join(row(9, f"new game {i}") for i in range(26)) + row(39, "FollowerStats OnMenuOpen"), encoding="utf-8")
+        pap.write_text("".join(row(9, f"new game {i}") for i in range(26)) + row(39, "FollowerStats OnMenuOpen"), "utf-8")
         self.assertEqual(("papyrus_activity", None), (world.papyrus_activity_signal(self.ctx, 0, coc_at=coc2)["signal"], world.papyrus_activity_signal(self.ctx, 0, coc_at=coc2 + 40)))
-        (self.ini / "SKSE/skse64.log").write_text("[2026-11-10 20:37:50.0] plugin ModOpsQACoc.dll loaded\n", encoding="utf-8")
+        (self.ini / "SKSE/skse64.log").write_text("[2026-11-10 20:37:50.0] plugin ModOpsQACoc.dll loaded\n", "utf-8")
         self.assertIsNone(world.coc_command_time(self.ctx, 0))
-        (self.ini / "SKSE" / world.COC_LOG).write_text("[2026-11-10 20:38:03.220] [tid=10] event=QA_COMMAND_SET\n[2026-11-10 20:38:04.220] [tid=10] event=COC_SUBMITTED command[coc riverwood] execute[true]\n", encoding="utf-8")
+        (self.ini / "SKSE" / world.COC_LOG).write_text("[2026-11-10 20:38:03.220] [tid=10] event=QA_COMMAND_SET\n[2026-11-10 20:38:04.220] [tid=10] event=COC_SUBMITTED command[coc riverwood] execute[true]\n", "utf-8")
         self.assertEqual((coc2, "papyrus_activity"), (world.coc_command_time(self.ctx, 0), world.papyrus_activity_signal(self.ctx, 0)["signal"]))
-        pap.write_text("".join(row(9, f"new game {i}") for i in range(26)), encoding="utf-8")
+        pap.write_text("".join(row(9, f"new game {i}") for i in range(26)), "utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc2))
         class Clock:
             value = 0.0
@@ -255,7 +254,7 @@ class DialogDllAttributionSmoke(FakeMO2, unittest.TestCase):
             (self.mo2 / "mods" / mod / "SKSE" / "Plugins").mkdir(parents=True)
             (self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll).write_bytes(b"x")
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+SCAR AE Support\n+Other Mod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+SCAR AE Support\n+Other Mod\n", "utf-8")
         one = [{"type": "DLL_DIALOG_MODULE", "mod": "SCAR AE Support"}]
         triage = {"stack_hits": []}
         self.assertEqual(("SCAR AE Support", one), (ad.select_evidence_culprit(self.ctx, triage, dialog_dlls=["SCAR", "scar.dll"]), triage["probable_reasons"]))
@@ -284,11 +283,11 @@ class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
         ag.unquarantine_outputs(self.ctx, ["a"])
         self.assertEqual({}, modops.load_json(self.q))
     def test_rollback_disables_every_output_before_a_failing_quarantine(self):
-        (ml := self.ctx.profile_dir / "modlist.txt").write_text("+Out A\n+Out B\n+Keep\n", encoding="utf-8")
-        self.q.write_text("{broken", encoding="utf-8")
+        (ml := self.ctx.profile_dir / "modlist.txt").write_text("+Out A\n+Out B\n+Keep\n", "utf-8")
+        self.q.write_text("{broken", "utf-8")
         self.ctx._autogen_fresh = [{"mod": m, "kind": "lod", "state_path": str(self.base / "s.json"), "fingerprint": "f"} for m in ("Out A", "Out B")]
         with self.assertRaises(ValueError): ag.rollback_fresh_outputs(self.ctx, "x")
-        self.assertEqual("-Out A\n-Out B\n+Keep\n", ml.read_text(encoding="utf-8"))
+        self.assertEqual("-Out A\n-Out B\n+Keep\n", ml.read_text("utf-8"))
     def test_bsod_preflight_states(self):
         def event(eid, at, value):
             return (f"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>{eid}</EventID>"

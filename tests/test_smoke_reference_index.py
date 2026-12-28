@@ -1,4 +1,3 @@
-"""F3-F5 reference indexing and save preflight are entirely synthetic."""
 import contextlib, io, os, unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +19,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Provider\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Provider\n", "utf-8")
         self.folder = self.mo2 / "mods" / "Provider"
         self.folder.mkdir(parents=True)
         for n in ("Pack.esp", "Other.esp"):
@@ -29,7 +28,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
     candidates = lambda self: [{"plugin": "Pack.esp", "mod": "Provider"}, {"plugin": "Other.esp", "mod": "Provider"}]
 
     def test_one_index_paths_symlinks_and_archives(self):
-        (self.folder / "Config.ini").write_text("plugin = Other.esp", encoding="utf-8")
+        (self.folder / "Config.ini").write_text("plugin = Other.esp", "utf-8")
         (self.folder / "Indexed.bsa").write_bytes(bsa105([("test.pex", b"GetFormFromFile Pack.esp")]))
         with mock.patch("modops_reference_index.bsa_inventory", wraps=__import__("modops_reference_index").bsa_inventory) as inv:
             idx = build_reference_index(self.ctx, self.candidates())
@@ -38,7 +37,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         (self.folder / "Indexed.bsa").unlink()
         f = self.folder / "SKSE" / "Plugins" / "Pack.esp.notes.txt"
         f.parent.mkdir(parents=True)
-        f.write_text("file contents contain no target identifier", encoding="utf-8")
+        f.write_text("file contents contain no target identifier", "utf-8")
         idx = build_reference_index(self.ctx, self.candidates())
         self.assertEqual(("PATH_FILENAME_REFERENCE", True, "PATH_FILENAME_REFERENCE"), (idx["hits"]["pack.esp"], bool(idx["path_name_blocks"]), compact.external_blocker(self.ctx, self.folder / "Pack.esp", "Provider")))
         f.unlink()
@@ -55,14 +54,14 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
             bad.unlink()
         path = self.folder / "linked.ini"
         target = self.folder / "actual.ini"
-        target.write_text("no content", encoding="utf-8")
+        target.write_text("no content", "utf-8")
         try: path.symlink_to(target)
         except OSError: self.skipTest("Windows symlink creation disabled for this account")
         idx2 = build_reference_index(self.ctx, self.candidates())
         self.assertEqual((True, "EXTERNAL_LINK_UNVERIFIED"), (bool(idx2["symlink_blocks"]), idx2["hits"]["pack.esp"]))
 
     def test_capacity_json_archive_and_unreadable_blocks(self):
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Pack.esp\n", "utf-8")
         self.ctx.compact = True
         original = (self.folder / "Pack.esp").read_bytes()
         ba2 = self.folder / "Alien.ba2"
@@ -129,7 +128,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((None, []), (cleared["hits"]["pack.esp"], cleared["unreadable_blocks"]))
         blob.unlink()
         unr = self.folder / "Unreadable.txt"
-        unr.write_text("no reference", encoding="utf-8")
+        unr.write_text("no reference", "utf-8")
         orig_open = Path.open
         with mock.patch.object(Path, "open", new=lambda t, *a, **kw: (_ for _ in ()).throw(PermissionError("synthetic sharing violation")) if t == unr else orig_open(t, *a, **kw)):
             idx_u = build_reference_index(self.ctx, self.candidates()[:1])

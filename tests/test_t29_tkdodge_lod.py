@@ -1,8 +1,7 @@
-"""T29: runtime-incompatible DLL guard and LOD output advisory."""
 import json, types, unittest
 from fixture import FakeMO2, modops, ROOT
 from test_smoke_compat import CompatFixture
-CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
+CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
 class TkDodgeCatalogueTests(unittest.TestCase):
     def test_old_dll_excluded_and_marker_required(self):
         entry = next(e for e in CATALOG["entries"] if e["name"] == "TK Dodge SE 3.18")
@@ -52,14 +51,14 @@ class LodAdvisoryTests(FakeMO2, unittest.TestCase):
         profile = self.mo2 / "profiles" / "T29"
         profile.mkdir(parents=True)
         text = "+Mod A\n+DynDOLOD Output - E115\n+TexGen Output - E114\n"
-        (profile / "modlist.txt").write_text(text, encoding="utf-8")
-        (profile / "plugins.txt").write_text("*DynDOLOD.esm\n", encoding="utf-8")
+        (profile / "modlist.txt").write_text(text, "utf-8")
+        (profile / "plugins.txt").write_text("*DynDOLOD.esm\n", "utf-8")
         ctx = types.SimpleNamespace(profile_dir=profile, mo2=self.mo2)
         with modops.lod_outputs_disabled(ctx):
             self.assertIn("-DynDOLOD Output - E115", (profile / "modlist.txt").read_text())
         self.assertEqual((text, '*DynDOLOD.esm\n'),
-            ((profile / 'modlist.txt').read_text(encoding='utf-8'), (profile / 'plugins.txt').read_text(encoding='utf-8')))
+            ((profile / 'modlist.txt').read_text('utf-8'), (profile / 'plugins.txt').read_text('utf-8')))
         with self.assertRaises(RuntimeError):
             with modops.lod_outputs_disabled(ctx):
                 raise RuntimeError("boom")
-        self.assertEqual(text, (profile / "modlist.txt").read_text(encoding="utf-8"))
+        self.assertEqual(text, (profile / "modlist.txt").read_text("utf-8"))

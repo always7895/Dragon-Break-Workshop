@@ -1,9 +1,8 @@
-"""T30: Actor Value Generator dialog (missing LexiconSKSE.dll) and dialog body capture."""
 import json, unittest
 from fixture import ROOT, modops
 import modops_stability
 
-CATALOG = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
+CATALOG = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))
 BY = {e["name"]: e for e in CATALOG["entries"]}
 AVG = "Actor Value Generator 2.3.6.0"
 PEPE = "Perk Entry Point Extender 2.3.7.0"

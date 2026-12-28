@@ -1,4 +1,3 @@
-"""Offline unit tests for universal cloud/local/harness model connector and Track 2 fixes."""
 from __future__ import annotations
 import json, os, tempfile, unittest
 from pathlib import Path
@@ -18,7 +17,7 @@ class UniversalModelsTests(unittest.TestCase):
         self.settings, self.img = self.root / "local-settings.json", self.root / "frame.png"
         self.img.write_bytes(_TINY_PNG)
 
-    _write_cfg = lambda self, models_cfg: (self.settings.write_text(json.dumps({"models": models_cfg}), encoding="utf-8"), self.settings)[-1]
+    _write_cfg = lambda self, models_cfg: (self.settings.write_text(json.dumps({"models": models_cfg}), "utf-8"), self.settings)[-1]
 
     def test_local_protocols_and_vision(self):
         calls, ans = [], json.dumps({"choice": "ok", "confidence": 0.98, "reason": "menu sharp"})
@@ -48,11 +47,11 @@ class UniversalModelsTests(unittest.TestCase):
         vis = vision.judge(self.img, "Menu?", {"ok": "Yes", "bad": "No"}, "ok", settings=cfg, listing={**listing, "jobs": {"vision": [{"backend": "harness:my-safe", "model": "m1"}]}})
         self.assertEqual(("UNSAFE_TOOLS", "AVAILABLE", True, {"ok": True}, "UNVERIFIED", True), (by_name["harness:my-unsafe"]["status"], by_name["harness:my-safe"]["status"], res["ok"], res["answer"], vis["status"], "VISION_ATTACHMENT_UNSUPPORTED" in vis["reason"]))
         dic = self.root / "cht-dictionary.json"
-        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍"}}), encoding="utf-8")
+        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍"}}), "utf-8")
         first = tr.load_dictionary(dic)
         self.assertEqual({"Iron Sword": "鐵劍"}, first)
         first["Iron Sword"] = "MUTATED"
         with mock.patch.object(Path, "read_text", side_effect=AssertionError("should hit cache")):
             self.assertEqual({"Iron Sword": "鐵劍"}, tr.load_dictionary(dic))
-        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}), encoding="utf-8")
+        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}), "utf-8")
         self.assertEqual({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, tr.load_dictionary(dic))

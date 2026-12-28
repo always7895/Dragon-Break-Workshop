@@ -1,20 +1,20 @@
-"""The program renews itself while nothing runs, and Windows Defender sees every program file before it is installed."""
 import os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
-from modops_shared import read_json_or, run_hidden, say
+from modops_shared import load_consts, mkdirs, read_json_or, run_hidden, say, unlink_ok
+load_consts(globals(), "selfupdate_c")
 VERSION, REPO, ROOT = "2.0.0", "always7895/Dragon-Break-Workshop", Path(__file__).resolve().parents[1]
-PARTS = ("go.cmd", "uninstall.cmd", "README.md", "LICENSE", "LICENSE-THIRD-PARTY.md", "tools", "config", "docs", "DragonBreak.exe")
+PARTS = _QT100
 SCANNER = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "Windows Defender" / "MpCmdRun.exe"
 class Refused(OSError): pass  # this version is broken here: not tried again
 def defender_hit(folder, label, *, run=run_hidden):
-    files = [p for p in Path(folder).rglob("*") if p.suffix.lower() in (".dll", ".exe") and p.is_file()]
+    files = [p for p in Path(folder).rglob("*") if p.suffix.lower() in _QT101 and p.is_file()]
     if not files or not SCANNER.is_file() or run is run_hidden and "unittest" in sys.modules: return None
     with tempfile.TemporaryDirectory(prefix="modops-scan-", ignore_cleanup_errors=True) as temp:  # one call per archive, without its textures
         copies = [Path(temp) / f"{i}-{p.name}" for i, p in enumerate(files)]
         try:
             for pair in zip(files, copies): shutil.copyfile(*pair)
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in (225, 226): raise  # the live protection already found a virus
+            if getattr(exc, "winerror", None) not in _QT102: raise  # the live protection already found a virus
         # DisableRemediation only reports, and also looks into folders the owner excluded
         try: out = run([str(SCANNER), "-Scan", "-ScanType", "3", "-File", temp, "-DisableRemediation"], text=False, timeout=600).stdout
         except (OSError, subprocess.TimeoutExpired): out = b""
@@ -23,13 +23,13 @@ def defender_hit(folder, label, *, run=run_hidden):
         bad |= {files[int(i)].name for i in re.findall(rb"[\\/](\d+)-", out) if int(i) < len(files)} or {"?"}
     if not bad and b"found no threats" not in out: print(f"[defender] not checked, Windows Defender is off or busy: {label}")
     if not bad: return None
-    for path in files: path.unlink(missing_ok=True)  # a tool folder without its program counts as not installed
+    for path in files: unlink_ok(path)  # a tool folder without its program counts as not installed
     return say("go", "threat", label, ", ".join(sorted(bad)))
 def newest():
     import modops
     try:
         tag = str(modops.request_json(f"{modops.GITHUB_API}/repos/{REPO}/releases/latest").get("tag_name"))
-        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]: return None
+        if not _QR103.fullmatch(tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]: return None
         return tag, modops.github_asset(REPO, tag, f"DragonBreak-Workshop-{tag}.zip")
     except (modops.ModopsError, OSError): return None
 SYSTEM = {"ntfs_last_access", "ntfs_8dot3", "mpo"}
@@ -42,7 +42,7 @@ def undo_windows(root=ROOT, system=False):
         except (OSError, ValueError): left.append(snap.name)
     def undone(step):
         if hw._os_step(step, hw._run, hw._reg_write, revert=True)["status"] == "RESTORED": return True
-        code, plans = hw._out(hw._run, ["powercfg", "/list"]) if step["name"] == "power_plan" else (1, "")
+        code, plans = hw._out(hw._run, ["powercfg", "/list"]) if step["name"] == "power_plan" else _QT104
         return code == 0 and hw.MODOPS_ULTIMATE not in plans.lower()  # already gone
     left += [step["name"] for step in steps if (step["name"] in SYSTEM) == system and not undone(step)]
     for run in runs if system else ():
@@ -56,7 +56,7 @@ def undo_windows(root=ROOT, system=False):
         code = el._shell_execute(sys.executable, subprocess.list2cmdline(["-B", str(Path(__file__).resolve()), "--undo-windows", "system"]))
         if code == 22: return 22
         left += note.read_text("utf-8").splitlines() if code == 0 and note.is_file() else ["windows"]
-        note.unlink(missing_ok=True)
+        unlink_ok(note)
     for snap in tuned if not left else (): snap.replace(snap.with_suffix(".undone"))  # a later removal must not bring these values back
     return print("\n".join(dict.fromkeys(left))) or int(bool(left))
 def undo(done, mark):
@@ -86,19 +86,19 @@ def comes_up(before, *, wait=240, steady=20, clock=time.monotonic, sleep=time.sl
         sleep(2)
     return False
 def starts(new):
-    if not re.fullmatch(r"[0-9a-f]{40}", run_hidden([str(new / "DragonBreak.exe"), "--version"], timeout=60).stdout.strip()): return False
+    if not _QR105.fullmatch(run_hidden([str(new / "DragonBreak.exe"), "--version"], timeout=60).stdout.strip()): return False
     # -c, because the embedded Python looks for modules in the installed tools folder and not beside the script
     trial = "import runpy, sys; sys.path.insert(0, sys.argv[1]); script = sys.argv[1] + '/modops.py'; sys.argv = [script, '--help']; runpy.run_path(script, run_name='__main__')"
     return not run_hidden([sys.executable, "-B", "-c", trial, str(new / "tools")], timeout=600).returncode
 def main(root=ROOT, source=None):
     import modops
     from modops_hostlock import HostLockError, held, skyrim_live
-    new, old, refused = ((work := root / ".update") / n for n in ("new", "old", "refused"))
+    new, old, refused = ((work := root / ".update") / n for n in _QT106)
     if any((root / n).exists() for n in (".git", ".update/swapping")) or not (root / "DragonBreak.exe").is_file(): return 0  # renewed with git; repaired at the next start
-    tag, asset = (str(source), None) if source else newest() or (None, None)
+    tag, asset = (str(source), None) if source else newest() or _QT108
     if not tag or not source and refused.is_file() and refused.read_text("utf-8") == tag: return 0
     try:
-        for folder in (new, old): shutil.rmtree(folder, ignore_errors=True) or folder.mkdir(parents=True, exist_ok=True)
+        for folder in (new, old): shutil.rmtree(folder, ignore_errors=True) or mkdirs(folder)
         if source: shutil.copytree(source, new, dirs_exist_ok=True, ignore=shutil.ignore_patterns("local-settings.json*", ".*"))
         else:
             modops.extract(archive := modops.download_verified(asset["url"], work / asset["name"], asset["sha256"]), new)

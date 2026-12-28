@@ -45,6 +45,12 @@ def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, so
 _HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
 _SHARED_POOL, _IN_PMAP = ThreadPoolExecutor(12), threading.local()
 def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
+def mkdirs(p): p.mkdir(parents=True, exist_ok=True)
+def unlink_ok(p): p.unlink(missing_ok=True)
+def rtext(p, enc="utf-8", err="replace"): return p.read_text(enc, err)
+def is_dict(x): return isinstance(x, dict)
+def is_text(x): return isinstance(x, str)
+def is_seq(x): return isinstance(x, (list, tuple))
 def pmap(fn, items, threshold=16):
     items = list(items)
     if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]

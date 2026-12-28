@@ -1,4 +1,3 @@
-"""F14: A2r3 tier-1500 VERIFY ended QA_PLAYER_RESTORE_UNVERIFIED (run 20261127-033305)."""
 import concurrent.futures, os, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,12 +78,12 @@ class ExpiryAndRestoreTests(unittest.TestCase):
         self.assertEqual((lines[-3:], None, None, lines[-3:], None),
                          (wq.native_session_expiry_restore(lines), wq.native_session_expiry_restore(QA_LOG.replace("QA_NATIVE_STATE_RESTORED_VERIFIED", "QA_NATIVE_STATE_RESTORE_UNVERIFIED").splitlines()),
                           wq.native_session_expiry_restore(lines[:5] + older + [lines[5], lines[8]]), wq.native_session_expiry_restore(lines[:7] + [other] + lines[7:]), wq.native_session_expiry_restore(lines[:-1])))
-        self.log.write_text(QA_LOG, encoding="utf-8")
+        self.log.write_text(QA_LOG, "utf-8")
         out = self.control().restore(alive=lambda: True)
         self.assertTrue((out["status"], out["source"]) == ("VERIFIED", "NATIVE_SESSION_EXPIRY_RESTORE") and "QA_NATIVE_SESSION_EXPIRED" in out["evidence"][-1])
-        self.log.write_text("\n".join(lines[:-1]), encoding="utf-8")
+        self.log.write_text("\n".join(lines[:-1]), "utf-8")
         self.assertEqual({"status": "UNVERIFIED", "error": "NATIVE_REPLY_TIMEOUT"}, self.control().restore(alive=lambda: True))
-        self.log.write_text(QA_LOG, encoding="utf-8")
+        self.log.write_text(QA_LOG, "utf-8")
         os.utime(self.log, (self.launched - 1000, self.launched - 1000))
         self.assertEqual("UNVERIFIED", self.control().restore(alive=lambda: True)["status"])
 
@@ -267,7 +266,7 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
             root = Path(tmp)
             prof = Path(tmp) / "profiles/P"
             prof.mkdir(parents=True)
-            (prof / "modlist.txt").write_text("", encoding="utf-8")
+            (prof / "modlist.txt").write_text("", "utf-8")
             (root / "overwrite/SKSE/Plugins").mkdir(parents=True)
             (root / "overwrite/SKSE/Plugins/DodgeFramework.dll").write_bytes(b"")
             self.assertIn("dodgeframework.dll", gates.enabled_plugin_dlls(SimpleNamespace(profile_dir=prof, mo2=root, game=root / "game")))

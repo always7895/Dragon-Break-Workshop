@@ -1,4 +1,3 @@
-"""Host lock: a live holder blocks a second one, a dead holder's lock is cleared, children inherit"""
 import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock

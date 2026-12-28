@@ -67,6 +67,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
  def healing():
   if await_native('healing', ('healing_left',)).get('healing_left')is not True:return verdict(False,'','NATIVE_HEALING_EQUIPMENT_UNVERIFIED')
   sleep(0.5)
+  mp0 = state().get('magicka_current')
   observations,cast= ([],False)
   for attempt in range(HEALING_ATTEMPTS):
    if attempt:
@@ -78,8 +79,10 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
      reading=state()
      observations.append(reading)
      if reading.get('casting_healing')is True:
-      cast=True
-      return
+      mp1 = reading.get('magicka_current')
+      if not (isinstance(mp0, (int, float)) and isinstance(mp1, (int, float))) or mp1 < mp0 or (reading.get('spell_cast_events') or 0) > 0:
+       cast=True
+       return
      sleep(0.08)
    sender.button('right',1400,during=sample,first_ms=120)
    if cast:break

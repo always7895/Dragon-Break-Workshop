@@ -1,4 +1,3 @@
-"""T37: camera framing readback, TexGen/DynDOLOD control names and the EasyNPC log verdict."""
 import re, unittest
 from pathlib import Path
 from unittest import mock
@@ -14,7 +13,7 @@ class CameraFramingPredicateTests(unittest.TestCase):
         for bad in (framed(zoom_current=0.8), framed(zoom_target=0.5, zoom_current=0.5), framed(zoom_framed_by_qa=False), framed(zoom_valid=False),
                     framed(pitch=-0.4), framed(pitch=0.9), framed(pitch=None), framed(zoom_target=float("nan")), framed(zoom_current="1"), framed(third_person=False), {}, None):
             with self.subTest(bad=bad): self.assertFalse(wq.qa_camera_framed(bad))
-        src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
         for needle in ('command == "camera_frame"', 'command == "camera_unframe"', '"zoom_target":{}', '"zoom_current":{}', "targetZoomOffset", "currentZoomOffset", 'command != "camera_frame" && command != "camera_unframe"'):
             self.assertIn(needle, src)
         self.assertTrue("camera_frame" in wq.NativeQAControl.COMMANDS and "camera_unframe" in wq.NativeQAControl.COMMANDS)
@@ -57,7 +56,7 @@ class CameraFramingActionTests(unittest.TestCase):
         self.assertTrue("-recheck" in row["camera_extra_screenshot"]["path"] and bridge.calls.count("spot") == len(res["groups"]) + len(rechecked) and bridge.calls.count("camera_frame") >= len(wq.CAMERA_JUDGED_GROUPS) + len(rechecked))
         r_ref, _, _ = self.run_zoom(refuse_frame=True)
         self.assertEqual(("UNVERIFIED", "CAMERA_FRAME_UNVERIFIED"), (r_ref["status"], r_ref["reason"]))
-        src = (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
+        src = (ROOT / "tools/modops_worldqa.py").read_text("utf-8")
         import modops_vision
         self.assertTrue("place_spot=True, pin_camera=True)" in src and src.index('criterion="camera_framed_at_shot"') < src.index("get_capture(pending or start_capture(name))") and modops_vision.THRESHOLD == 0.80)
 
@@ -77,7 +76,7 @@ class TexGenDynDolodControlTests(unittest.TestCase):
         seen = {}
         uia.UiaPowerShell(runner=lambda cmd, **kw: (seen.__setitem__("timeout", kw["timeout"]), mock.Mock(stdout='{"ok": true, "steps": []}'))[1]).run(
             {"process": "P", "timeout": 600, "steps": [{"op": "wait_window"}, {"op": "click", "name": "A", "timeout": 1800}]})
-        self.assertTrue(seen["timeout"] >= 2400 and "$step.window" in uia.SCRIPT.read_text(encoding="utf-8-sig"))
+        self.assertTrue(seen["timeout"] >= 2400 and "$step.window" in uia.SCRIPT.read_text("utf-8-sig"))
 
 REAL_ANALYSIS_ERRORS = ("2026-11-24 12:05:13.031 +08:00 [10] [ERR] Analysis failed for Unofficial Skyrim Modders Patch.esp\n"
                         "System.ArgumentException: String in Strings File format had unexpected length: 13 != 4\n"

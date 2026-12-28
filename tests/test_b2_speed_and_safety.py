@@ -27,7 +27,7 @@ class GeneratorScopeTests(FakeMO2, unittest.TestCase):
         done_file.write_bytes(b"TES4")
 
     def generate(self, modlist):
-        (self.ctx.profile_dir / "modlist.txt").write_text(modlist, encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(modlist, "utf-8")
         with mock.patch.object(modops, "find_pgpatcher", return_value=self.exe), mock.patch.object(modops, "run_mo2_generator", side_effect=self.run_generator), \
              mock.patch.object(modops, "body_receipt_fingerprints", return_value={}), mock.patch.object(modops, "write_profile"):
             return modops.generate(self.ctx, self.entries)
@@ -84,7 +84,7 @@ class SettingsAndNamesTests(FakeMO2, unittest.TestCase):
     def test_c12_corrupt_local_settings_is_modops_error(self):
         path = self.base / "local-settings.json"
         for text in ("{bad", "", "[]", "null"):
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, "utf-8")
             with self.subTest(text=text), mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}):
                 with self.assertRaises(modops.ModopsError): modops.Context(SimpleNamespace())
 
@@ -170,5 +170,5 @@ class McmUnlockedScriptOverwriteTests(FakeMO2, unittest.TestCase):
         self.assertEqual(["CE-L8"], [r["id"] for r in vfs.live_counterexamples(self.ctx)])
         tune(self.ctx, hardware={"width": 1920, "height": 1080, "refresh_hz": 60, "vrr": None, "gpu": "AMD", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30})
         ini = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "MCM-Unlocked.ini"
-        self.assertRegex(ini.read_text(encoding="utf-8"), r"bOverwriteInvalidScripts\s*=\s*0")
+        self.assertRegex(ini.read_text("utf-8"), r"bOverwriteInvalidScripts\s*=\s*0")
         self.assertEqual([], [r["id"] for r in vfs.live_counterexamples(self.ctx)])

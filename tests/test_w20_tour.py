@@ -1,4 +1,3 @@
-"""W20 track W4-TOUR: the world tour against a fake game and a synthetic install. Nothing is launched, no key is sent."""
 import json, random, re, struct, types, unittest
 from pathlib import Path
 from unittest import mock
@@ -6,7 +5,7 @@ from fixture import ROOT, FakeMO2
 import modops, modops_ready, modops_rules as rules, modops_tour as t, modops_vfs_engine as v, modops_worldqa as wq
 import test_smoke_worldqa as _sw
 ALL = sum(len(t.CFG[k]) for k in ("places", "states", "menus")) + 2  # with the two places of the test mod
-CPP = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+CPP = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text("utf-8")
 def rec(tag, fid, *subs): return (body := b"".join(v.pack_subrecord(k, d) for k, d in subs)) and tag + struct.pack("<IIIIHH", len(body), 0, fid, 0, 0, 0) + body
 def kids(kind, fid, inner): return v.pack_grup(struct.pack("<I", fid).decode("latin-1"), inner, kind)
 def cell(fid, name, refs, at=None): return rec(b"CELL", fid, ("EDID", name.encode() + b"\0"), *([("XCLC", struct.pack("<iiI", *at, 0))] if at else [])) + kids(6, fid, rec(b"REFR", fid + 0x500, ("DATA", refs)))
@@ -63,7 +62,7 @@ class Tour(FakeMO2, unittest.TestCase):
         self.mod("Ground", {"ground.esp": plugin(inside(cell(0x01A27F, "x", b"moved" * 8)), masters=("Skyrim.esm",)), "meshes/tower.nif": b"nif-1"})
         self.mod("Island", {"island.esp": self.island(b"i" * 90)})
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        for name, text in (("modlist.txt", "+Ground\n+Island\n"), ("plugins.txt", "*ground.esp\n*island.esp\n")): (self.ctx.profile_dir / name).write_text(text, encoding="utf-8")
+        for name, text in (("modlist.txt", "+Ground\n+Island\n"), ("plugins.txt", "*ground.esp\n*island.esp\n")): (self.ctx.profile_dir / name).write_text(text, "utf-8")
         for name in ("game_save_backup", "verify_crash_diagnosis"): self.enterContext(mock.patch.object(modops, name))
         self.enterContext(mock.patch.object(modops, "implicit_game_plugins", return_value=[*masters]))
         self.culprit = self.enterContext(mock.patch.object(modops, "crash_culprit", return_value=[]))
@@ -111,13 +110,13 @@ class Tour(FakeMO2, unittest.TestCase):
         receipt, _ = self.tour(crash_at="riften")
         self.assertEqual(("CRASH", ["裂谷城：遊戲當機"]), (receipt["stops"]["riften"]["status"], t.blockers(self.ctx)))
         self.assertIn("・裂谷城：遊戲當機。建議：可能的來源：Bad Mod。", receipt["report"])
-        self.assertEqual("\n".join(receipt["report"]) + "\n", (self.ctx.profile_dir / "modops-report.txt").read_text(encoding="utf-8-sig"))  # the tray sends the owner there
+        self.assertEqual("\n".join(receipt["report"]) + "\n", (self.ctx.profile_dir / "modops-report.txt").read_text("utf-8-sig"))  # the tray sends the owner there
         self.assertEqual(2, self.culprit.call_count)
         receipt, _ = self.tour(crash_at="m-training")  # the tour opened that menu in its own way: no mod is switched off for it
         self.assertEqual(("CRASH", "DOUBT", 2, 1), (receipt["stops"]["riften"]["status"], receipt["stops"]["m-training"]["status"], self.culprit.call_count, len(t.blockers(self.ctx))))
         self.assertNotIn("riften", self.tour()[1].visited)
         for _ in range(2):  # a message box ends the run: tried twice, then left alone
-            (p := self.ctx.profile_dir / t.RECEIPT).write_text(json.dumps({**(d := json.loads(p.read_text("utf-8"))), "stops": {k: x for k, x in d["stops"].items() if k != "ride" or x["status"] == "AGAIN"}}), encoding="utf-8")
+            (p := self.ctx.profile_dir / t.RECEIPT).write_text(json.dumps({**(d := json.loads(p.read_text("utf-8"))), "stops": {k: x for k, x in d["stops"].items() if k != "ride" or x["status"] == "AGAIN"}}), "utf-8")
             receipt, _ = self.tour(box_at="ride")
         self.assertEqual(("UNREACHED", "IN_GAME_MESSAGE_BOX"), (receipt["stops"]["ride"]["status"], receipt["stops"]["ride"]["why"]))
     def test_a_defect_needs_two_frames_or_a_fact_and_is_repaired_once(self):
@@ -178,7 +177,7 @@ class Tour(FakeMO2, unittest.TestCase):
         text = "\n".join(receipt["report"])
         self.assertTrue(('Ground' not in text) and ('裂谷城：畫面出現錯誤訊息「找不到設定檔」' in text and '佛克瑞斯：畫面上可能有錯誤訊息「找不到設定檔」' in text and ('騎姿錯誤' in text)))
     def test_the_game_is_asked_for_three_settings_and_broken_borders_are_visited(self):
-        (self.ctx.profile_dir / "SkyrimPrefs.ini").write_text("[General]\nuLargeRefLODGridSize=11\n[Particles]\niMaxDesired=14000\n", encoding="utf-8")
+        (self.ctx.profile_dir / "SkyrimPrefs.ini").write_text("[General]\nuLargeRefLODGridSize=11\n[Particles]\niMaxDesired=14000\n", "utf-8")
         held = {"uLargeRefLODGridSize:General": 11, "iMaxDesired:Particles": 14000}
         receipt, _ = self.tour(held=held)
         self.assertEqual(([[0, 0], [11, 11], [14000, 14000]], False), ([r[1:] for r in receipt["settings"]], any("遊戲裡的設定" in line for line in receipt["report"])))

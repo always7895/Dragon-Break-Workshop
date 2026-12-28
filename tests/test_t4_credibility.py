@@ -1,4 +1,3 @@
-"""Offline T4 reinstall-from-zero contracts: no INIs and short roots."""
 import json, re, unittest
 from pathlib import Path
 from unittest import mock
@@ -30,7 +29,7 @@ class NoIniStart(_Case):
         self.assertEqual(("PROVISIONED", str(ini_dir.resolve()), {"Skyrim.ini", "SkyrimPrefs.ini"}, True, True,
                           {"Skyrim.ini", "SkyrimPrefs.ini"}, game_before),
                          (result["status"], json.loads(self.settings_path().read_text())["ini_dir"], {p.name for p in ini_dir.iterdir()},
-                          "SyntheticDefault=1" in (ini_dir / "Skyrim.ini").read_text(encoding="utf-8"), "SteamDefaultPrefs=1" in (ini_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"),
+                          "SyntheticDefault=1" in (ini_dir / "Skyrim.ini").read_text("utf-8"), "SteamDefaultPrefs=1" in (ini_dir / "SkyrimPrefs.ini").read_text("utf-8"),
                           {Path(r).name for r in result["inis"]}, {p.relative_to(self.game).as_posix(): p.read_bytes() for p in self.game.rglob("*.ini")}))
         self.assertTrue(result["snapshots"])
         (ini_dir / "Skyrim.ini").write_bytes(b"owner edit")
@@ -100,4 +99,4 @@ class NoSystemSettingCode(unittest.TestCase):
         files = [*ROOT.glob("tools/*.py"), *ROOT.glob("tools/*.ps1"), *ROOT.glob("tools/launcher/*.cs"), *ROOT.glob("tools/launcher/*.ps1"), ROOT / "go.cmd"]
         self.assertGreater(len(files), 30)
         strip = lambda p, l: self.EXEMPT[p.name].sub("", l) if p.name in self.EXEMPT else l
-        self.assertEqual([], [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1) if self.PATTERN.search(strip(p, l))])
+        self.assertEqual([], [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text("utf-8-sig", "replace").splitlines(), 1) if self.PATTERN.search(strip(p, l))])

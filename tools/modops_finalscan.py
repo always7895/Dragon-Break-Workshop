@@ -1,4 +1,3 @@
-"""Final-winner CHT localisation gate (E7): leftover text, font glyphs, translation files, raw $ keys."""
 from contextlib import suppress
 import configparser, json, lzma, os, re, struct, zlib
 from collections import Counter
@@ -6,7 +5,7 @@ from pathlib import Path
 import modops_contracts_leaf as cc
 from modops_size import load_order_master_digest
 import modops_translate as tr
-from modops_shared import _err, read_json
+from modops_shared import _err, is_dict, is_text, read_json
 from modops_shared import load_consts
 load_consts(globals(), "finalscan_c")
 SCHEMA = "modops.finalscan.v1"
@@ -38,7 +37,7 @@ def _swf_fonts(data):
             length, pos = struct.unpack_from("<I", data, pos)[0], pos + 4
         tag_end = pos + length
         _whole_swf(tag_end <= len(data))
-        if code in (48, 75):
+        if code in _QT100:
             _whole_swf(length >= 5 and (at := pos + 5 + data[pos + 4]) + 2 <= tag_end)
             if (n := struct.unpack_from("<H", data, at)[0]):
                 wide_off = data[pos + 2] & 0x08
@@ -92,7 +91,7 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
     ctx, cache = sc.ctx, ({} if cache is None else cache)
     loaded = _attr(sc, "runtime").get("loaded_archives")
     if loaded:
-        bsas = [Path(a["path"]) for a in reversed(loaded) if isinstance(a, dict) and a.get("path") and (include_game_bsa or a.get("mod") != tr.GAME_LABEL)]
+        bsas = [Path(a["path"]) for a in reversed(loaded) if is_dict(a) and a.get("path") and (include_game_bsa or a.get("mod") != tr.GAME_LABEL)]
     else:
         data_dir = ctx.game / "Data" if include_game_bsa and getattr(ctx, "game", None) else None
         seen = set()
@@ -162,14 +161,25 @@ def load_allowlist(path=None):
     except (OSError, ValueError) as exc: return [], [f"allowlist {path.name}: {type(exc).__name__}: {exc}"]
     entries = []
     problems = []
-    for i, entry in enumerate(data.get("entries", []) if isinstance(data, dict) else []):
-        if not isinstance(entry, dict) or not str(entry.get("reason", "")).strip() or not any(entry.get(f) not in (None, "") for f in _MATCH_FIELDS):
+    for i, entry in enumerate(data.get("entries", []) if is_dict(data) else []):
+        if not is_dict(entry) or not str(entry.get("reason", "")).strip() or not any(entry.get(f) not in _QT101 for f in _MATCH_FIELDS):
             problems.append(f"allowlist entry {i}: needs a reason and a matcher field")
         else: entries.append(entry)
     return entries, problems
 def _allowed(gap, entries):
     g = {f: str(gap.get(f, "")).casefold() for f in _MATCH_FIELDS[:-1]}
     return next((e["reason"] for e in entries if (e.get("text") in (None, "") or e["text"] == gap.get("text")) and all(str(e[f]).casefold() == g[f] for f in _MATCH_FIELDS[:-1] if e.get(f) not in (None, ""))), None)
+def _allowlist_matcher(entries):
+    by_t, by_p, by_s, wild = {}, {}, {}, []
+    for e in entries:
+        if e.get("text"): by_t.setdefault(e["text"], []).append(e)
+        elif e.get("plugin"): by_p.setdefault(str(e["plugin"]).casefold(), []).append(e)
+        elif e.get("surface"): by_s.setdefault(str(e["surface"]).casefold(), []).append(e)
+        else: wild.append(e)
+    return lambda g: bool(c := (
+        *by_t.get(g.get("text"), ()), *by_p.get(str(g.get("plugin", "")).casefold(), ()),
+        *by_s.get(str(g.get("surface", "")).casefold(), ()), *wild,
+    )) and _allowed(g, c) is not None
 def _winning_text(sc):
     owner = {}
     rows = {}
@@ -198,7 +208,7 @@ def _patch_checks(sc, final=None):
     out["texts"] = dict(out["texts"])
     return out
 def _original(sc, rel, fallback_rel=None):
-    return next((hit for key in (rel, fallback_rel) if key for hit in reversed(sc.providers.get(key, ())) if hit[0] != tr.FILL_MOD), (None, None))
+    return next((hit for key in (rel, fallback_rel) if key for hit in reversed(sc.providers.get(key, ())) if hit[0] != tr.FILL_MOD), _QT102)
 def _src_mod(sc, rel, mod, fallback_rel=None): return mod if mod != tr.FILL_MOD else _original(sc, rel, fallback_rel)[0] or mod
 def _orig_prov(sc, rel, fallback_rel=None): return _original(sc, rel, fallback_rel)[1]
 def _od(s, t): return isinstance(s, str) and s != t and bool(hit := [r for r in tr.owner_terms.load_rules() if r.matches(s)]) and (tr.owner_terms.apply(s, t, hit) != t or bool(tr.owner_terms.missing_forms(s, t, hit)))  # only matching rules act
@@ -243,7 +253,7 @@ def _translation_files(sc, language, vt=None):
         m = _FILE.match(rel)
         filled = mod == tr.FILL_MOD
         if not (m and m.group(2) == language):
-            if not (filled and rel.startswith("interface/") and rel.endswith(".txt")): continue
+            if not (filled and rel.startswith("interface/") and rel.endswith(".txt") and not tr.skse_ui_pattern(rel)): continue
             try: raw_t = path.read_bytes()
             except OSError: raw_t = None
             if raw_t is not None and isinstance(path, Path):
@@ -390,7 +400,7 @@ def _winning_strings(sc, vt=None, final=None):
     for rel, (mod, path) in sorted(winners.items()):
         if mod == tr.FILL_MOD and rel.startswith("strings/") and rel.endswith(_QT3):
             kind, src_mod, orig_tbl = rel.rsplit(".", 1)[-1], _src_mod(sc, rel, mod), None
-            m = re.fullmatch(r"strings/(.+)_english\.(strings|dlstrings|ilstrings)", rel)
+            m = _QR103.fullmatch(rel)
             cur_tbl = table(path, kind)
             known = m and m.group(1) in loc_stems
             if known and cur_tbl is not None and (op := _orig_prov(sc, rel)) is not None: orig_tbl = table(op, kind)
@@ -407,9 +417,9 @@ def _winning_strings(sc, vt=None, final=None):
     return out
 class _JObj(list): pass
 def _json_str_leaves(obj):
-    if isinstance(obj, str): yield obj
+    if is_text(obj): yield obj
     elif isinstance(obj, (dict, list)):
-        for v in obj.values() if isinstance(obj, dict) else (v for _, v in obj) if isinstance(obj, _JObj) else obj: yield from _json_str_leaves(v)
+        for v in obj.values() if is_dict(obj) else (v for _, v in obj) if isinstance(obj, _JObj) else obj: yield from _json_str_leaves(v)
 def _check_fill_json(cur_raw, orig_raw, allow_key, *, cs_from_en=False, allow_orig_dups=False):
     def load(raw): return (json.loads(raw, object_pairs_hook=_JObj), ()) if allow_orig_dups else tr._load_json_dups(raw)
     try: cur_doc, cur_dups = load(cur_raw)
@@ -428,7 +438,7 @@ def _check_fill_json(cur_raw, orig_raw, allow_key, *, cs_from_en=False, allow_or
         sub_f = frozen or (in_list and allow_key(pk, True))
         if type(a) is not type(b): leak(a)
         elif isinstance(a, (dict, _JObj)):
-            rows, other = (x.items() if isinstance(x, dict) else x for x in (a, b))
+            rows, other = (x.items() if is_dict(x) else x for x in (a, b))
             if [k for k, _ in rows] == [k for k, _ in other]:
                 for (k, v), (_, bv) in zip(rows, other): walk(v, bv, k, False, sub_f)
             else:
@@ -440,7 +450,7 @@ def _check_fill_json(cur_raw, orig_raw, allow_key, *, cs_from_en=False, allow_or
             if len(a) != len(b): leak(a)
             else:
                 for x, y in zip(a, b): walk(x, y, "" if in_list else pk, True, sub_f)
-        elif isinstance(a, str):
+        elif is_text(a):
             if a != cs_exp[pk] if cs_from_en and not in_list and not frozen and pk in cs_exp else a != b and (frozen or not allow_key(pk, in_list)): leak(a)
         elif a != b: bad = True
     walk(cur_doc, orig_doc)
@@ -454,6 +464,21 @@ def _check_fill_ini(cur_raw, orig_raw, allow_key):
     def allowed(a, b): return a == b or bool((ma := tr._INI_PAIR.fullmatch(a)) and (mb := tr._INI_PAIR.fullmatch(b)) and ma.group(1) == mb.group(1) and tail(ma) == tail(mb) and allow_key(ma.group(2).rstrip(" \t"), False))
     leaks = [a for a, b in zip(cl, ol) if not allowed(a, b)]
     return not leaks, leaks
+def _check_fill_line(cur_raw, orig_raw, rx):
+    cl = tr._txt_lines(cur_raw)
+    if orig_raw is None or len(cl) != len(ol := tr._txt_lines(orig_raw)):
+        return False, cl if orig_raw is None else [x for x in cl if x not in set(ol)]
+    ok = lambda a, b: (ma := rx.fullmatch(a)) and (mb := rx.fullmatch(b)) and ma[1] == mb[1] and ma.groups()[2:] == mb.groups()[2:]
+    leaks = [a for a, b in zip(cl, ol) if a != b and not ok(a, b)]
+    return not leaks, leaks
+def _desc_ini_values(sc):
+    out = []
+    for rel, (mod, path) in sorted(_attr(sc, "winners").items()):
+        if rel.endswith("_desc.ini") and "/" not in rel:
+            with suppress(OSError, ValueError):
+                for r in tr.parse_desc_ini(tr._decode_data(Path(path).read_bytes())):
+                    if r.get("text"): out.append(_row(f"{rel} {r['key']} ({mod})", r["text"], mod, "desc_ini", rel, r["key"]))
+    return out
 def _mcm_values(sc, vt=None):
     out = []
     def add(text="", **flags): out.append(_row(f"{rel} ({src_mod})", text, src_mod, "mcm_config", rel, None, **flags))
@@ -517,17 +542,17 @@ def _raw_keys(sc, runtime_keys, strings, mcm=None, skse=(), tl=()):
     found = {}
     for rows, always in ((_mcm_values(sc) if mcm is None else mcm, False), (strings, False), (skse, False), (tl, True)):
         for where, text, _ in rows:
-            if isinstance(text, str) and (m := _KEY.match(text.strip())):
+            if is_text(text) and (m := _KEY.match(text.strip())):
                 full = "$" + m.group(1).strip()
                 if always or not {full.casefold(), re.sub(r"\{[^}]*\}", "{}", full).casefold(), full.split("{")[0].casefold()} & runtime_keys: found.setdefault(full, []).append(where)
     return found
 def _book_font_parts(text):
     hw, norm, stack, pos = [], [], [], 0
-    for m in re.finditer(r"</?font\b[^>]*>", text, re.I):
+    for m in _QR105.finditer(text):
         (hw if stack and stack[-1] else norm).append(text[pos:m.start()])
         if (tok := m.group(0)).startswith("</"):
             if stack: stack.pop()
-        else: stack.append("handwritten" in tok.casefold() if re.search(r"\bface\s*=", tok, re.I) else bool(stack and stack[-1]))
+        else: stack.append("handwritten" in tok.casefold() if _QR106.search(tok) else bool(stack and stack[-1]))
         pos = m.end()
     (hw if stack and stack[-1] else norm).append(text[pos:])
     return "".join(hw), "".join(norm)
@@ -539,22 +564,23 @@ def _skse_values(sc, vt):
         except (OSError, UnicodeError): return None
     def values_of(path):
         try: return tr.iter_skse_tween_values(rel, path)
-        except (OSError, ValueError): return None, None
+        except (OSError, ValueError): return _QT102
     for rel, (mod, path) in sorted(sc.winners.items()):
         filled = mod == tr.FILL_MOD
         zhtw = rel == tr._CS_ZHTW
         if not filled and rel == tr._CS_EN and tr._CS_ZHTW in sc.winners: continue
         fb = tr._CS_EN if zhtw else None
         src_m, op = _src_mod(sc, rel, mod, fb), _orig_prov(sc, rel, fb) if filled else None
-        (orig_surf, orig_vs), (surf, vs) = values_of(op) if op else (None, None), values_of(path)
-        is_st = bool(surf or orig_surf or re.fullmatch(r"interface/tweenoptions/(?:categories/)?[^/]+\.json", rel) or (rel.startswith("skse/plugins/") and tr.skse_ui_pattern(rel) is not None))
+        (orig_surf, orig_vs), (surf, vs) = values_of(op) if op else _QT102, values_of(path)
+        spec = tr._skse_ui_spec(rel)
+        is_st = bool(surf or orig_surf or _QR107.fullmatch(rel) or spec is not None)
         if filled and rel == tr._CS_EN: add(formid="-", surface="skse_ui", unv=True)
         if surf:
             shown = len(out)
             for i, (k, v) in enumerate(vs):
                 s = orig_vs[i][1] if orig_vs is not None and len(orig_vs) == len(vs) and orig_vs[i][0] == k else None
-                tv = v if isinstance(v, str) else ""
-                vis = isinstance(v, str) and bool(v.strip())
+                tv = v if is_text(v) else ""
+                vis = is_text(v) and bool(v.strip())
                 if vis or (filled and (s is None or v != s)):
                     add(tv, k, surface=surf, tag=f" {k}", drift=filled and vis and not tr.is_translation_key(v) and _od(s, tv), unv=filled and _unv_pair(vt, surf, (rel, i), s, v))
             bare = len(out) == shown
@@ -564,7 +590,10 @@ def _skse_values(sc, vt):
                 allow_k = (lambda k, il: not il and k in ("menuName", "top", "left", "right", "bottom")) if surf == "tween_json" else (lambda k, il: not il and (p := tr.skse_ui_pattern(tr._CS_EN if cs_from_en else rel)) is not None and bool(p.search(k)))
                 cur_raw = text_of(path)
                 orig_raw = text_of(op)
-                ok_j, leaks = (False, []) if cur_raw is None else (_check_fill_json(cur_raw, orig_raw, allow_k, cs_from_en=cs_from_en, allow_orig_dups=True) if rel.endswith(".json") else _check_fill_ini(cur_raw, orig_raw, allow_k))
+                if cur_raw is None: ok_j, leaks = False, []
+                elif spec and spec[0] == "line": ok_j, leaks = _check_fill_line(cur_raw, orig_raw, spec[1])
+                elif rel.endswith(".json"): ok_j, leaks = _check_fill_json(cur_raw, orig_raw, allow_k, cs_from_en=cs_from_en, allow_orig_dups=True)
+                else: ok_j, leaks = _check_fill_ini(cur_raw, orig_raw, allow_k)
                 for s in leaks: add(s, surface=surf, unv=checked)
                 bare = bare and not leaks
                 if not ok_j or not vs or orig_vs is None or vs == orig_vs or src_m == "(overwrite)": add(formid="-", surface=surf, unv=checked)
@@ -579,7 +608,7 @@ def _skse_values(sc, vt):
             with suppress(OSError, ValueError):
                 raw_ok_ini = rel.endswith(".ini") and all(ln.lstrip().startswith((b";", b"#")) or tr._decode_utf8(ln) is not None for ln in path.read_bytes().splitlines())
                 for k, v in tr.iter_skse_tween_values(rel, path, fallback=True)[1]:
-                    if isinstance(v, str) and v.strip() and not (raw_ok_ini and tr.keep_source_reason(v)): add(v, k, surface=bad_s, tag=f" {k}", _raw_corrupt=True)
+                    if is_text(v) and v.strip() and not (raw_ok_ini and tr.keep_source_reason(v)): add(v, k, surface=bad_s, tag=f" {k}", _raw_corrupt=True)
             if len(out) == shown and not raw_ok_ini: add(surface=bad_s, _raw_corrupt=True)
     return out
 def _record_key(gap): return gap.get("origin"), gap.get("object_id")
@@ -589,9 +618,9 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     dictionary = learned if learned is not None and learned.is_file() else tr.ROOT / "config/cht-dictionary.json"
     sc = scan if scan is not None else tr._scan_with_prior_fill(ctx, dictionary)[0]
     (entries, allow_problems), ucfg = load_allowlist(allowlist_path), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules)
-    def listed(m): return _allowed(m, entries) is not None
+    listed = _allowlist_matcher(entries)
     left, kept, allowed, vt, vt_auto, parsed = [], 0, 0, getattr(sc, "validated_targets", None), False, getattr(sc, "parsed", ())
-    fill_archives = [a for a in _attr(sc, "runtime").get("loaded_archives", ()) if isinstance(a, dict) and a.get("mod") == tr.FILL_MOD]
+    fill_archives = [a for a in _attr(sc, "runtime").get("loaded_archives", ()) if is_dict(a) and a.get("mod") == tr.FILL_MOD]
     if vt is None and getattr(ctx, "mo2", None) is not None and (fill_archives or any(p.get("mod") == tr.FILL_MOD for p in parsed) or any(m == tr.FILL_MOD for m, _ in _attr(sc, "winners").values())):
         merged = tr.prior_dictionary(sc, tr.load_dictionary(dictionary))[0]
         fill_d = {**tr._id_exact_entries(merged), **tr._usable_fill_dictionary(sc, merged)[0]}
@@ -606,7 +635,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     unv_fill = [(w, t, m) for w, t, m in strings if m.get("mod") == tr.FILL_MOD and (vt is not None or not listed(m))]
     unv = [g for g in (*getattr(sc, "refill_gaps", ()), *unv_h) if _record_key(g) not in fsp] + [{**m, "class": c} for _, t, m in unv_fill if (c := tr.scan_class(t, None)) in ("EN", "CHS", "JA")]
     def pending(gaps, classes): return [*(g for g in gaps if not (vt_auto and tr._validated_pair(g["text"], _gap_vt(g, vt)))), *(g for g in unv if g["class"] in classes)]
-    for gap in pending(sc.gaps, ("EN", "CHS")):
+    for gap in pending(sc.gaps, _QT1):
         if gap["class"] not in _QT1: continue
         if tr.keep_source_reason(gap["text"]): kept += 1
         elif listed(gap): allowed += 1
@@ -617,34 +646,60 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     for p in parsed:
         if p.get("mod") == tr.FILL_MOD and (not tr._is_generated_fill(p) or not p["record"]["records"]):
             pex_vals.append(_row(p.get("name") or tr.FILL_MOD, "", tr.FILL_MOD, "plugin_text", p.get("name") or "", unv=True))
-    skse_vals = _skse_values(sc, vt)
-    raw, every = _raw_keys(sc, runtime_keys, strings, mcm, skse_vals, tl_values), strings + tl_values + [x for x in mcm if not tr.is_translation_key(x[1]) or x[2].get("_raw_corrupt")] + [x for x in skse_vals if not tr.is_translation_key(x[1]) or x[2].get("_unv_target") or x[2].get("_raw_corrupt")] + pex_vals
+    skse_vals, desc_vals = _skse_values(sc, vt), _desc_ini_values(sc)
+    raw = _raw_keys(sc, runtime_keys, strings, mcm, skse_vals, tl_values)
+    every = (strings + tl_values + [x for x in mcm if not tr.is_translation_key(x[1]) or x[2].get("_raw_corrupt")]
+             + [x for x in skse_vals if not tr.is_translation_key(x[1]) or x[2].get("_unv_target") or x[2].get("_raw_corrupt")]
+             + pex_vals + desc_vals)
     unv_n = sum(1 for _, _, m in (*strings, *tl_values, *mcm, *skse_vals, *pex_vals) if m.get("_unv_target")) + max(len(unv_fill), len(unv_rec))
     every = [x for x in every if not listed(x[2])]
     leak = cc.leak_counts([t for _, t, _ in every], simplified)
     gate_problems = [f"UNVERIFIED_FILL_OVERRIDE: {unv_n} winning fill override(s) lack a verified source or target"] if unv_n else []
     def healed(flag): return [(f"{g.get('plugin')} {g.get('formid')}", g["text"]) for g in unv_h if flag(g) and not listed(g)]
     moji = [(w, t) for w, t, m in every if tr.is_mojibake_text(t) or m.get("_raw_corrupt")] + healed(lambda g: g.get("corrupted_source"))
-    drift = [(w, t) for w, t, m in every if m.get("_owner_drift") or (tr.taiwan_unify(t, surface="vmad" if m["surface"] in ("translation_txt", "mcm_config", "skse_ui", "tween_json", "pex_notifications") or m.get("subrecord") == "VMAD" else "plugin", cfg=ucfg) != t and not cc.script_class(t, simplified))] + healed(lambda g: "unified" in g)
+    dm = {}
+    drift = [
+        (w, t) for w, t, m in every
+        if m.get("_owner_drift") or dm.setdefault(
+            (t, sf := "vmad" if m["surface"] in _QT_VMS or m.get("subrecord") == "VMAD" else "plugin"),
+            tr.taiwan_unify(t, surface=sf, cfg=ucfg) != t and not cc.script_class(t, simplified),
+        )
+    ] + healed(lambda g: "unified" in g)
     fonts, missing, glyph_rows = {**dict.fromkeys(("ui", "book", "handwritten", "smf", "cs_en", "cs"), glyphs), "declared": {"ui", "book", "handwritten"}} if glyphs is not None else extract_profile_font_glyphs(sc), set(), []
-    if fonts is not None:  # BOOK.DESC uses SkyrimBooks/Handwritten; SKSE UI checks SMF/CS/UI per plugin
-        book, declared = fonts["book"], fonts.get("declared") or set()
+    if fonts is not None:
+        book, declared, smf_ui, gm = fonts["book"], fonts.get("declared") or set(), fonts["smf"] & fonts["ui"], {}
         book_hw = fonts["handwritten"] if "handwritten" in declared else (fonts["handwritten"] or book)
         def font_for(w, m):
-            if w.endswith(" BOOK.DESC"): return book
-            if m["surface"] != "skse_ui": return fonts["ui"]
+            if w.endswith(" BOOK.DESC"): return "book", book
+            if m["surface"] != "skse_ui": return "ui", fonts["ui"]
             p = (m.get("plugin") or "").casefold()
-            return (fonts["smf"] & fonts["ui"]) if p.startswith("skse/plugins/followerequipcontrol/") else fonts["smf"] if p.startswith("skse/plugins/sksemenuframeworkstrings") else fonts["cs_en"] if p == tr._CS_EN else fonts["cs"] if p.startswith("skse/plugins/communityshaders/") else fonts["ui"]
+            return (("smf_ui", smf_ui) if p.startswith("skse/plugins/followerequipcontrol/")
+                    else ("smf", fonts["smf"]) if p.startswith("skse/plugins/sksemenuframeworkstrings")
+                    else ("cs_en", fonts["cs_en"]) if p == tr._CS_EN
+                    else ("cs", fonts["cs"]) if p.startswith("skse/plugins/communityshaders/") else ("ui", fonts["ui"]))
         for w, t, m in every:
             if w.endswith(" BOOK.DESC") and "handwritten" in t.casefold():
-                hw_txt, norm_txt = _book_font_parts(t)
-                gone = sorted(set(cc.missing_glyphs(hw_txt, book_hw)) | set(cc.missing_glyphs(norm_txt, book)))
-            else: gone = cc.missing_glyphs(t, font_for(w, m))
+                if (gone := gm.get(gk := (t, "bh"))) is None:
+                    hw, nm = _book_font_parts(t)
+                    gone = gm[gk] = sorted(set(cc.missing_glyphs(hw, book_hw)) | set(cc.missing_glyphs(nm, book)))
+            else:
+                fk, fset = font_for(w, m)
+                if (gone := gm.get(gk := (t, fk))) is None: gone = gm[gk] = cc.missing_glyphs(t, fset)
             if gone:
                 missing.update(gone)
                 glyph_rows.append({"where": w, "missing": "".join(gone)})
     d = tr.desc_ini_report(_attr(sc, "winners"))
-    counts = {"retranslate_left": sum(r["count"] for r in tr.rejected_rows(sc)) if _attr(sc, "rejected") else 0, "desc_ini_english_left": d["english_left"], "english_left": len(left), "japanese_left": max(len(japanese), leak["japanese_left"]), "korean_left": leak["korean_left"], "simplified_left": leak["simplified_left"], "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files), "translation_file_problems": len(file_problems), "raw_keys": len(raw), "raw_key_uses": sum(map(len, raw.values())), "conflict_patch_records": patch["records"], "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems), "missing_glyphs": len(missing), "mojibake_left": len(moji), "taiwan_unify_left": len(drift)}
+    counts = {
+        "retranslate_left": sum(r["count"] for r in tr.rejected_rows(sc)) if _attr(sc, "rejected") else 0,
+        "desc_ini_english_left": d["english_left"], "english_left": len(left),
+        "japanese_left": max(len(japanese), leak["japanese_left"]), "korean_left": leak["korean_left"],
+        "simplified_left": leak["simplified_left"], "cyrillic_left": leak.get("cyrillic_left", 0),
+        "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files),
+        "translation_file_problems": len(file_problems), "raw_keys": len(raw),
+        "raw_key_uses": sum(map(len, raw.values())), "conflict_patch_records": patch["records"],
+        "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems),
+        "missing_glyphs": len(missing), "mojibake_left": len(moji), "taiwan_unify_left": len(drift),
+    }
     try: script_leak_gate(counts)
     except RuntimeError as exc: gate_problems.append(str(exc))
     if missing: gate_problems.append(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(sorted(missing)[:32])}")

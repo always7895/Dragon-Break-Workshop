@@ -33,7 +33,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.profile = self.root / "Profile"
         self.profile.mkdir(parents=True)
         self.catalog = self.root / "catalog.json"
-        self.catalog.write_text('{"scale":{"translate_batches_per_run":4}}', encoding="utf-8")
+        self.catalog.write_text('{"scale":{"translate_batches_per_run":4}}', "utf-8")
         self.ctx = SimpleNamespace(profile_dir=self.profile, game=self.root, catalogue=self.catalog, profile="Synthetic")
         self.prints = []
         self.official = {"schema": trans.SCHEMA, "entries": {}, "ambiguous": {}, "sources": []}
@@ -45,7 +45,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         return mock.patch.object(tr, "load_dictionary", side_effect=lambda p: dict(hand) if Path(p).name == "cht-dictionary.json" else self._real_load_dict(p))
     def _write_out(self, queue, answers, fname="00001.json"):
         out = queue / "out" / fname
-        out.write_text(json.dumps(answers, ensure_ascii=False), encoding="utf-8")
+        out.write_text(json.dumps(answers, ensure_ascii=False), "utf-8")
         return out
     def _seed_live_strikes(self, scan, qname, strikes):
         q = self.root / qname
@@ -670,7 +670,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         for _ in range(2):
             sm5 = self.import_queue(sc5, q5)
             self.assertEqual(((0, 1, 0), frozen, 2), ((sm5["accepted"], sm5["unchanged"], sm5["rejected"]), self.state_bytes(), self.state()["rejected_runs"][trans._digest(p_src)]["runs"]))
-        out5.write_text(json.dumps({p_src: p_src}, ensure_ascii=False), encoding="utf-8")
+        out5.write_text(json.dumps({p_src: p_src}, ensure_ascii=False), "utf-8")
         self.assertEqual((1, False), (self.import_queue(sc5, q5)["accepted"], trans._digest(p_src) in self.state()["rejected_runs"]))
         self._assert_unchanged_reimport(sc5, q5)
         self._fresh("cs_6")
@@ -679,7 +679,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         sc6 = fixture_scan(s6)
         q6, rec6, _, _, out6, _ = self._seed_bound(sc6, "manual-repair-two-strikes", {s6: "軟件設置"}, reasons={s6: "mainland vocabulary: 設置"})
         self._assert_unchanged_reimport(sc6, q6)
-        out6.write_text(json.dumps({s6: ans6}, ensure_ascii=False), encoding="utf-8")
+        out6.write_text(json.dumps({s6: ans6}, ensure_ascii=False), "utf-8")
         rep6 = self.import_queue(sc6, q6)
         fx6 = self.state()
         self.assertEqual(((1, 0, 0), ans6, False, trans._digest(ans6)), ((rep6["accepted"], rep6["rejected"], rep6["malformed"]), self.learned()[s6],
@@ -691,7 +691,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         sc7 = fixture_scan(a7, b7)
         q7, rec7, _, _, out7, _ = self._seed_bound(sc7, "l4-partial-manual-repair", {a7: "軟件設置", b7: "軟件設置"},
                                                    reasons={a7: "mainland vocabulary: 設置", b7: "mainland vocabulary: 設置"}, value_hashes=True)
-        out7.write_text(json.dumps({a7: "綠色燈籠在港灣旁邊。", b7: "軟件設置"}, ensure_ascii=False), encoding="utf-8")
+        out7.write_text(json.dumps({a7: "綠色燈籠在港灣旁邊。", b7: "軟件設置"}, ensure_ascii=False), "utf-8")
         chg7 = self.import_queue(sc7, q7)
         sv7 = self.state()
         self.assertEqual(((1, 1), 2, False, "SKIPPED_TWO_REJECTED_RUNS"), ((chg7["accepted"], chg7["rejected"]), sv7["rejected_runs"][trans._digest(b7)]["runs"],
@@ -1011,7 +1011,7 @@ class ModelTranslationSmoke(unittest.TestCase):
                           trans._digest(resc) in sv7["rejected_runs"], sv7["imported_batches"][rec7["batch_id"]]["rejected"]))
         self._assert_unchanged_reimport(sc7, q7)
         tr7[bd] = "軟體設定"
-        out7.write_text(json.dumps(tr7, ensure_ascii=False), encoding="utf-8")
+        out7.write_text(json.dumps(tr7, ensure_ascii=False), "utf-8")
         self.assertEqual((1, False, "軟體設定"), (self.import_queue(sc7, q7)["accepted"], trans._digest(bd) in self.state()["rejected_runs"], self.learned()[bd]))
         self._fresh("sw_8")
         self.official["entries"] = {"his": "他的"}
@@ -1099,7 +1099,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         cap1 = []
         r_j1 = self.run_job(sc1, lambda j, p, **k: cap1.append(p) or {"ok": True, "answer": {
             it["text"]: ("合成視窗 " + it["text"].split("viewport ")[1].split()[0] + " 在花園旁發光。") if "viewport " in it["text"] else "鈷藍燈籠照亮安靜的房間。" for it in json.loads(p)["items"]}})
-        self.assertEqual(("COMPLETE", [(q1 / "in" / i["file"]).read_text(encoding="utf-8") for i in man1["batches"]]), (r_j1["status"], cap1))
+        self.assertEqual(("COMPLETE", [(q1 / "in" / i["file"]).read_text("utf-8") for i in man1["batches"]]), (r_j1["status"], cap1))
         self._fresh("qi_2")
         self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
         srcs2 = ("The azure lantern lights the hall.", "Software settings", "You have %d items", "Take Cobalt Moth Talon", "The copper lever is ready.")
@@ -1211,7 +1211,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         sc9 = fixture_scan(s9)
         q9 = self.root / "stale-queue"
         self.export_queue(sc9, q9)
-        (q9 / "out/00001.json").write_text("{ not valid JSON", encoding="utf-8")
+        (q9 / "out/00001.json").write_text("{ not valid JSON", "utf-8")
         mal9 = self.import_queue(sc9, q9)
         self.assertEqual((1, 0), (mal9["malformed"], mal9["accepted"]))
         self._write_out(q9, {s9: "合成燈籠很溫暖。"})
@@ -1236,7 +1236,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual((0, (op10, oa10, man10["rules_id"]), 1, "合成鈴聲輕柔響起。"),
                          (self.export_queue(sc10, q10)["new_prompts"], (pp10.read_bytes(), ap10.read_bytes(), trans._json(mp10)["rules_id"]),
                           self.import_queue(sc10, q10)["accepted"], self.learned()[s10]))
-        pp10.write_text("tampered", encoding="utf-8")
+        pp10.write_text("tampered", "utf-8")
         with self.assertRaisesRegex(ValueError, "existing queue"): self.export_queue(sc10, q10)
         self._fresh("qi_11")
         s11 = "A synthetic reminder appears beside the gate."
@@ -1246,12 +1246,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.export_queue(sc11, q11)
         out11 = q11 / "out/00001.json"
         for raw in (json.dumps(s11) + ":" + json.dumps(v11), f"{{{json.dumps(s11)}:{json.dumps(v11, ensure_ascii=False)},{json.dumps(s11)}:{json.dumps(v11, ensure_ascii=False)}}}"):
-            out11.write_text(raw, encoding="utf-8")
+            out11.write_text(raw, "utf-8")
             self.assertEqual(1, self.import_queue(sc11, q11)["malformed"])
         self._write_out(q11, {s11: v11})
         pr11 = q11 / "in/00001.json"
         sv11 = pr11.read_bytes()
-        pr11.write_text("{}", encoding="utf-8")
+        pr11.write_text("{}", "utf-8")
         self.assertEqual((1, False), (self.import_queue(sc11, q11)["malformed"], s11 in self.learned()))
         pr11.write_bytes(sv11)
         self._write_out(q11, {"other": "額外檔案"}, "99999.json")
@@ -1444,13 +1444,13 @@ class ModelTranslationSmoke(unittest.TestCase):
         cfg1.mkdir(parents=True)
         hd1 = cfg1 / "cht-dictionary.json"
         ov1 = cfg1 / "cht-glossary-overrides.json"
-        hd1.write_text(json.dumps({"entries": {"Synthetic Lantern": "模擬燈籠"}}), encoding="utf-8")
-        ov1.write_text(json.dumps({"overrides": [{"english": "Synthetic Compass", "choose": "模擬羅盤"}]}), encoding="utf-8")
+        hd1.write_text(json.dumps({"entries": {"Synthetic Lantern": "模擬燈籠"}}), "utf-8")
+        ov1.write_text(json.dumps({"overrides": [{"english": "Synthetic Compass", "choose": "模擬羅盤"}]}), "utf-8")
         with mock.patch.object(trans, "ROOT", rt1), mock.patch.object(tr, "scan_profile", side_effect=AssertionError("OFF never scans")):
             self.assertEqual("OFF", trans.translate_profile(self.ctx, listing=listing(available=False), report=self.prints.append)["status"])
             sv1 = self.learned()
             self.assertEqual(("模擬燈籠", "模擬羅盤"), (sv1["Synthetic Lantern"], sv1["Synthetic Compass"]))
-            hd1.write_text(json.dumps({"entries": {"Synthetic Lantern": "新的模擬燈籠"}}), encoding="utf-8")
+            hd1.write_text(json.dumps({"entries": {"Synthetic Lantern": "新的模擬燈籠"}}), "utf-8")
             sec1 = trans.translate_profile(self.ctx, listing=listing(available=False), report=self.prints.append)
         self.assertEqual(("OFF", 0, "新的模擬燈籠"), (sec1["status"], sec1["calls"], self.learned()["Synthetic Lantern"]))
         self._fresh("cl_2")
@@ -1490,7 +1490,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         bs4 = self.root / "temporary-hand-provenance"
         (bs4 / "config").mkdir(parents=True)
         hd4 = bs4 / "config/cht-dictionary.json"
-        hd4.write_text(json.dumps({"entries": {"Hand only signal": "人工專用訊號", "Shared synthetic light": "人工優先光源"}}), encoding="utf-8")
+        hd4.write_text(json.dumps({"entries": {"Hand only signal": "人工專用訊號", "Shared synthetic light": "人工優先光源"}}), "utf-8")
         trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {"Shared synthetic light": "模型舊有光源", "Learned synthetic compass": "模型保留羅盤"})
         with mock.patch.object(trans, "ROOT", bs4), mock.patch.object(tr, "scan_profile", side_effect=AssertionError("OFF")):
             self.assertEqual("OFF", trans.translate_profile(self.ctx, listing=listing(available=False), report=self.prints.append)["status"])
@@ -1498,7 +1498,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             sr4 = self.state()["hand_sources"]
             self.assertEqual(("人工專用訊號", "人工優先光源", None, "模型舊有光源"),
                              (st4["Hand only signal"], st4["Shared synthetic light"], sr4["Hand only signal"]["previous_learned"], sr4["Shared synthetic light"]["previous_learned"]))
-            hd4.write_text('{"entries": {}}', encoding="utf-8")
+            hd4.write_text('{"entries": {}}', "utf-8")
             self.assertEqual("OFF", trans.translate_profile(self.ctx, listing=listing(available=False), report=self.prints.append)["status"])
         lat4 = self.learned()
         self.assertEqual((False, "模型舊有光源", "模型保留羅盤", {}),
@@ -1632,7 +1632,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         seen = []
         exe.parent.mkdir(parents=True)
         exe.write_bytes(b"MZ")
-        cfg_path.write_text(json.dumps({"models": {"executables": {"agy": str(exe)}}}), encoding="utf-8")
+        cfg_path.write_text(json.dumps({"models": {"executables": {"agy": str(exe)}}}), "utf-8")
         cfg = models._settings(cfg_path)
         events = {"events": [{"type": "tool_call", "id": "t1", "tool": "write_file"}, {"type": "tool_result", "tool_call_id": "t1", "status": "denied"}], "result": '{"isolated":true}'}
         good = {"status": "OK", "stdout": json.dumps(events).encode(), "stderr": b"", "code": 0, "reason": "", "child_processes_observed": 0, "child_observation_method": "windows-job-total-processes"}

@@ -1,4 +1,3 @@
-"""Offline finish gates: no MO2, LOOT, xEdit, game or Nexus session is launched."""
 import subprocess
 import unittest
 from unittest import mock

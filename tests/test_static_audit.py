@@ -1,4 +1,3 @@
-"""A mod dropped at a higher tier stays installed at the lower one."""
 import unittest
 from fixture import FakeMO2, modops
 class SmootherSkiesTierTests(FakeMO2, unittest.TestCase):

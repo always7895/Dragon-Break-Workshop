@@ -1,4 +1,3 @@
-"""E3: AP console drive, landing proof from the .ess, dedicated slot, co-save gate, reload."""
 import os, struct, sys, tempfile, time, types, unittest
 from pathlib import Path
 from unittest import mock
@@ -93,9 +92,9 @@ class E3(unittest.TestCase):
         (self.saves / "prof").mkdir()
         (self.saves / "prof" / "settings.ini").write_bytes(b"\xef\xbb\xbf[General]\nname=%s@ByteArray(\\x00)\nLocalSaves=true ; enabled\n")
         self.assertEqual(self.saves / "prof" / "saves", ng.resolve_saves_dir(ctx_local))
-        (self.saves / "prof" / "settings.ini").write_text("local_saves = 1 # comment\n", encoding="utf-8")
+        (self.saves / "prof" / "settings.ini").write_text("local_saves = 1 # comment\n", "utf-8")
         self.assertEqual(self.saves / "prof" / "saves", ng.resolve_saves_dir(ctx_local))
-        (self.saves / "prof" / "settings.ini").write_text("LocalSaves=false\n", encoding="utf-8")
+        (self.saves / "prof" / "settings.ini").write_text("LocalSaves=false\n", "utf-8")
         self.assertEqual(self.saves / "docs" / "Saves", ng.resolve_saves_dir(ctx_local))
         with self.assertRaises(ng.NewGameError): ng.drive_ap(Sender(), 1, {"menu": ["1"], "trigger": ["2"]}, judge=lambda _s: False, sleep=lambda _s: None)
         s2 = Sender()
@@ -265,13 +264,13 @@ class TeardownAndRetryTests(unittest.TestCase):
         ctx = case.ctx
         b_e3 = ctx.backup / "saves-e3"
         b_e3.mkdir(parents=True, exist_ok=True)
-        (b_e3 / "manifest.json").write_text('{"schema": "modops.minimal-save-backup.v1", "count": 0}', encoding="utf-8")
+        (b_e3 / "manifest.json").write_text('{"schema": "modops.minimal-save-backup.v1", "count": 0}', "utf-8")
         verify_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget = verify_budget
         ctx._go_report = modops._go_verify_record(argparse.Namespace(play=False, no_world_qa=False))
         cat_spec = {"enabled": True, "launch_timeout": 10}
         prefs_path = ctx.profile_dir / "SkyrimPrefs.ini"
-        prefs_path.write_text("[MAIN]\nbSaveOnPause=1\n", encoding="utf-8")
+        prefs_path.write_text("[MAIN]\nbSaveOnPause=1\n", "utf-8")
         ap = case.base / "AlternatePerspective.esp"
         ap.write_bytes(b"")
         wait_calls = []

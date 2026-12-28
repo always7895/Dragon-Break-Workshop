@@ -1,4 +1,3 @@
-"""Property-based tests for W22 bug fixes, overwrite-first sorting, and formal invariants."""
 import os, random, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,7 +183,7 @@ class PropertyW22Invariants(unittest.TestCase):
             _put(ctx.profile_dir / "modlist.txt", "+PGPatcher Output\n+Winner\n+SourceForGen\n+ShadowedAsset\n+ShadowedWithEsp\n-RetiredOwned\n-UserUnowned\n")
             def vfs_snapshot():
                 out = {}
-                for ln in reversed((ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()):
+                for ln in reversed((ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()):
                     if not ln.startswith("+"): continue
                     base = ctx.mo2 / "mods" / ln[1:]
                     if not base.is_dir(): continue
@@ -324,11 +323,11 @@ class PropertyW22Invariants(unittest.TestCase):
         with self.assertRaises(cp.Skip): cp._validate_effects("SPEL", [("OBND", [b"\0" * 12])])
         # 4. Tour auto-repair wiring + expanded 11-domain crash hints + hardened asset_winner & baseline quarantine guard
         repo_root = Path(__file__).resolve().parents[1]
-        tour_cfg = json.loads((repo_root / "config/tour.json").read_text(encoding="utf-8"))
+        tour_cfg = json.loads((repo_root / "config/tour.json").read_text("utf-8"))
         for d in ("ground_hole", "floating_or_buried", "bad_light"): self.assertEqual("conflict_patch", tour_cfg["defects"][d]["tool"])
         self.assertIsNone(tour_cfg["defects"]["flicker"]["tool"])
         self.assertEqual("pandora", tour_cfg["defects"]["side_saddle"]["tool"])
-        hint_codes = {row[0] for row in json.loads((repo_root / "config/crash-hints.json").read_text(encoding="utf-8"))}
+        hint_codes = {row[0] for row in json.loads((repo_root / "config/crash-hints.json").read_text("utf-8"))}
         self.assertTrue({"SHADER_UPSCALER", "SPELL_MAGIC_EFFECT", "PAPYRUS_VM_SCRIPT", "NAVMESH_PATHING", "AUDIO_XAUDIO"} <= hint_codes)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -349,10 +348,10 @@ class PropertyW22Invariants(unittest.TestCase):
             self.assertEqual((False, "PROTECTED_FRAMEWORK"), ad.can_quarantine(ctx, "Crash Logger 1.27.0", [{"name": "Crash Logger 1.27.0", "enabled": True}]))
         # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades; newer_files guards 1.5.97 & archive filenames
         import modops_nexus_api as nx
-        cat = json.loads((repo_root / "config/modlist-catalog.json").read_text(encoding="utf-8"))
+        cat = json.loads((repo_root / "config/modlist-catalog.json").read_text("utf-8"))
         trp_row = next(e for e in cat["entries"] if e.get("modid") == 192113)
         self.assertEqual(1000, trp_row["tier"])
-        ren = json.loads((repo_root / "config/renewal-slots.json").read_text(encoding="utf-8"))
+        ren = json.loads((repo_root / "config/renewal-slots.json").read_text("utf-8"))
         self.assertIn("upscaler-to-trp", {c["id"] for c in ren["upgrade_chains"]})
         self.assertEqual([], nx.newer_files({"file_name": "CNO - 1.7.104", "fileid": 10}, [{"fileId": 11, "name": "CNO - 1.5.97", "version": "2.3.0", "category": "MAIN"}], "2.2.0", 10))
         self.assertEqual([20], [f["fileId"] for f in nx.newer_files({"file_name": "Sky Sync-153543-1-1-0-1777772776.7z", "fileid": 10}, [{"fileId": 10, "name": "Sky Sync", "version": "1.1.0", "category": "MAIN"}, {"fileId": 20, "name": "Sky Sync", "version": "1.2.0", "category": "MAIN"}], "1.1.0", 10)])
@@ -424,7 +423,7 @@ class PropertyW22Invariants(unittest.TestCase):
                 self.assertEqual(arc, add.find_source(ctx, "file://localhost/" + arc.as_posix().replace(" ", "%20"), None)[1])
         # 5. Faster HDT-SMP unlocked in fomod_locks; scaled evaluate_perf; log_trp in LABEL_ZH
         repo_root = Path(__file__).resolve().parents[1]
-        self.assertNotIn("Faster HDT-SMP", json.loads((repo_root / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"])
+        self.assertNotIn("Faster HDT-SMP", json.loads((repo_root / "config/modops-rules.json").read_text("utf-8"))["fomod_locks"])
         mon = SimpleNamespace(baseline_mib=1000, peak_mib=1000 + 8000, samples=5)
         frames = {"frames": 3600, "seconds": 60, "median_fps": 60, "p1_low_fps": 50, "avg_fps": 60, "max_frame_ms": 20}
         self.assertEqual(('FAIL', 'PASS'),

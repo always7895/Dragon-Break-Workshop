@@ -1,17 +1,16 @@
-"""T27 offline tool gaps: Pandora patch activation, hotkey registry, owner-run generators."""
 import json, unittest
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
 import modops_pandora as pandora
 
-CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
-PRESETS = json.loads((ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
-HOTKEYS = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text(encoding="utf-8"))
+CATALOG = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
+PRESETS = json.loads((ROOT / "config" / "mcm-presets.json").read_text("utf-8"))
+HOTKEYS = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text("utf-8"))
 
 def make_patch(mods, mod, engine, code, auto="", graphs=("0_master",)):
     folder = mods / mod / engine / "mod" / code
     folder.mkdir(parents=True)
-    (folder / "info.ini").write_text(f"name={code}\nauthor=x\nauto={auto}", encoding="utf-8")
+    (folder / "info.ini").write_text(f"name={code}\nauthor=x\nauto={auto}", "utf-8")
     for g in graphs: (folder / g).mkdir()
     return folder
 
@@ -25,7 +24,7 @@ class PandoraPlanTests(FakeMO2, unittest.TestCase):
             make_patch(self.mods, "Pandora Behaviour Engine v5", "Nemesis_Engine", code, auto)
         (self.output / "Pandora_Engine").mkdir(parents=True)
 
-    write_active = lambda self, rows: (self.output / "Pandora_Engine" / "ActiveMods.json").write_text(json.dumps(rows), encoding="utf-8")
+    write_active = lambda self, rows: (self.output / "Pandora_Engine" / "ActiveMods.json").write_text(json.dumps(rows), "utf-8")
 
     def test_pandora_plan_verify_and_catalogue(self):
         self.write_active([{"code": c, "active": False, "priority": i + 1} for i, c in enumerate(("bfco", "giant", "hmce", "amco", "tkuc"))])
@@ -55,8 +54,8 @@ class PandoraPlanTests(FakeMO2, unittest.TestCase):
 class GenerateWiringTests(FakeMO2, unittest.TestCase):
     def test_generate_writes_active_set_runs_and_verifies(self):
         self.ctx.profile_dir.mkdir(exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BFCO\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*BFCO.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+BFCO\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*BFCO.esp\n", "utf-8")
         mods = self.mo2 / "mods"
         out = self.mo2 / "mods" / "Pandora Output"
         seen = {}
@@ -86,7 +85,7 @@ class RegistryCatalogueAndLodTests(FakeMO2, unittest.TestCase):
         values = {}
         vanilla = {int(k) for k in HOTKEYS["vanilla_controls"]}
         modkeys = {r["dik"] for r in HOTKEYS["mod_keys"]}
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text("utf-8")
         modops_mcm._validate(PRESETS)
         self.assertIn("## Controls", readme)
         for row in HOTKEYS["assignments"]:

@@ -18,9 +18,9 @@ class TempSettings(ModelSettings, unittest.TestCase):
         folder = self.root / "bin"
         folder.mkdir(exist_ok=True)
         for name in ('pi.cmd', 'pi.ps1', 'other.cmd', 'node.exe'):
-            (folder / name).write_text('"%node%" "%~dp0pi-launcher.js" %*\n' if name == "pi.cmd" else "@echo off\n", encoding="utf-8")
+            (folder / name).write_text('"%node%" "%~dp0pi-launcher.js" %*\n' if name == "pi.cmd" else "@echo off\n", "utf-8")
         if launcher:
-            (folder / "pi-launcher.js").write_text("// launcher\n", encoding="utf-8")
+            (folder / "pi-launcher.js").write_text("// launcher\n", "utf-8")
         found = {"pi": folder / "pi.cmd", "node": folder / "node.exe"}
         return folder, lambda name: str(found[name]) if name in found else (name if Path(name).is_file() else None)
 
@@ -86,7 +86,7 @@ class ModelsCliTests(TempSettings):
 class ModopsWiringTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        (self.base / "catalog.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+        (self.base / "catalog.json").write_text(json.dumps({"entries": []}), "utf-8")
         self.cli = self.cli_args()
     def test_grow_plan_github_repo_message(self):
         with self.assertRaisesRegex(modops.ModopsError, 'GitHub repo required'):

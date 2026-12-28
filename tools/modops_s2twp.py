@@ -1,4 +1,3 @@
-"""Pure-Python Simplified Chinese to Traditional Chinese (Taiwan) conversion."""
 from functools import lru_cache
 from pathlib import Path
 _DATA = Path(__file__).resolve().parents[1] / "config" / "opencc"
@@ -10,7 +9,7 @@ def _str(text):
 def _read_dictionary(name):
     entries = {}
     path = _DATA / name
-    for num, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for num, raw in enumerate(path.read_text("utf-8").splitlines(), 1):
         if not raw or raw.startswith("#"): continue
         source, sep, rest = raw.partition("\t")
         values = tuple(rest.split()) if sep else ()
@@ -62,6 +61,12 @@ def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text
 def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def simplified_only_characters(): return _tables()["simplified_only"]
+def unmatched_polysemy_chars(text):
+    t = _tables()
+    return tuple(dict.fromkeys(s for s, _ in _st_segments(_str(text), t) if len(s) == 1 and s in t["one_to_many"]))
+def polysemy_candidates(ch):
+    t = _tables()
+    return tuple(dict.fromkeys(c for v in t["st_characters"].get(_str(ch), ()) for c in (v, _convert_taiwan(v, t))))
 def one_to_many_expectations(text):
     tables = _tables()
     out = []

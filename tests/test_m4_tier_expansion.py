@@ -1,4 +1,3 @@
-"""M4 Phase D tier-expansion readiness gate. Offline; temp files only."""
 import json
 import tempfile
 import unittest
@@ -25,12 +24,12 @@ class TierExpansionReadiness(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
     def policy(self, raw=None, **over):
         path = Path(self.tmp.name) / f"policy{len(list(Path(self.tmp.name).iterdir()))}.json"
-        path.write_text(raw if raw is not None else json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")), **over}), encoding="utf-8")
+        path.write_text(raw if raw is not None else json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text("utf-8")), **over}), "utf-8")
         return path
     def test_shipped_policy_matches_m4_phase_d(self):
         self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 5001, 500)), "max_tier_step": 500,
                           "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": GATES},
-                         json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")))
+                         json.loads(TIER_EXPANSION_FILE.read_text("utf-8")))
         self.assertEqual(1500, VERIFIED_MAX)
         self.assertNotIn(b"\r", TIER_EXPANSION_FILE.read_bytes())
     def test_ready_only_when_static_and_all_live_gates_pass(self):
@@ -81,10 +80,10 @@ class TierExpansionReadiness(unittest.TestCase):
         fake = type("F", (FakeMO2, unittest.TestCase), {})("runTest")
         fake.setUp()
         try:
-            (fake.base / "cat.json").write_text(json.dumps(cat(rows_3k)), encoding="utf-8")
+            (fake.base / "cat.json").write_text(json.dumps(cat(rows_3k)), "utf-8")
             fake.ctx.catalogue, fake.ctx.size = fake.base / "cat.json", 2500
             modops.enforce_install_budget(fake.ctx, [])  # a size nobody tested on this PC is no reason to refuse it: the run tests it
-            (fake.base / "cat.json").write_text(json.dumps(cat([*rows_3k, {**rows_3k[-1], "name": "Lonely", "tier": 1500, "requires": ["Not in the list"]}])), encoding="utf-8")
+            (fake.base / "cat.json").write_text(json.dumps(cat([*rows_3k, {**rows_3k[-1], "name": "Lonely", "tier": 1500, "requires": ["Not in the list"]}])), "utf-8")
             with self.assertRaisesRegex(modops.ModopsError, "size 2500: the list lacks what these mods need: Lonely -> Not in the list"): modops.enforce_install_budget(fake.ctx, [])
         finally:
             fake.tearDown()
@@ -94,9 +93,9 @@ class TierExpansionReadiness(unittest.TestCase):
                self.policy(max_tier_step=0), self.policy(max_full_plugins="244"), self.policy(max_ref_handles=True), self.policy(esl_bias_min_pct="x"),
                self.policy(verified_tiers="1000"), self.policy(verified_tiers=[True]), self.policy(required_live_gates=[]), self.policy(required_live_gates="PASS"),
                self.policy(required_live_gates=[""]), self.policy(esl_bias_min_pct=True), self.policy(esl_bias_min_pct=101),
-               self.policy(raw=json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")), "esl_bias_min_pct": "NaN"})),
-               self.policy(raw=TIER_EXPANSION_FILE.read_text(encoding="utf-8").replace("90.0", "NaN"))]
-        raw = json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8"))
+               self.policy(raw=json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text("utf-8")), "esl_bias_min_pct": "NaN"})),
+               self.policy(raw=TIER_EXPANSION_FILE.read_text("utf-8").replace("90.0", "NaN"))]
+        raw = json.loads(TIER_EXPANSION_FILE.read_text("utf-8"))
         del raw["required_live_gates"]
         bad.append(self.policy(raw=json.dumps(raw)))
         for path in bad:
@@ -126,7 +125,7 @@ class TierExpansionReadiness(unittest.TestCase):
         fake = type("F", (FakeMO2, unittest.TestCase), {})("runTest")
         fake.setUp()
         try:
-            (fake.base / "cat.json").write_text(json.dumps(cat(ready_rows())), encoding="utf-8")
+            (fake.base / "cat.json").write_text(json.dumps(cat(ready_rows())), "utf-8")
             fake.ctx.catalogue, fake.ctx.size, fake.ctx.compact = fake.base / "cat.json", 2000, True
             pol = self.policy(max_light_plugins=1)
             with mock.patch("modops_size.TIER_EXPANSION_FILE", pol), self.assertRaisesRegex(modops.ModopsError, r"light 2/1"):

@@ -12,7 +12,7 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
         (self.mo2 / "mods" / "Base" / "A.esp").write_bytes(tes4())
         (self.mo2 / "mods" / "Master" / "Z.esp").write_bytes(tes4())
         modops.write_profile(self.ctx, rows)
-        plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
+        plugins = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines()
         self.assertLess(plugins.index("*Z.esp"), plugins.index("*A.esp"))
     def test_profile_keeps_stale_or_changed_ref_translation_below_original(self):
         variant = lambda text, ref: plugin_bytes([group("WEAP", ( record("WEAP", 0x800, [sub("FULL", z(text))]) + record("REFR", 0x801, [sub("RNAM", struct.pack("<I", ref))])))])
@@ -26,9 +26,9 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
                 (self.mo2 / "mods" / "Translation" / "Shared.esp").write_bytes(trans_bytes)
                 (self.mo2 / "mods" / "Base" / "Shared.esp").write_bytes(base_bytes)
                 self.ctx.profile_dir.mkdir()
-                (self.ctx.profile_dir / "modlist.txt").write_text("+Base\n+Translation\n", encoding="utf-8")
+                (self.ctx.profile_dir / "modlist.txt").write_text("+Base\n+Translation\n", "utf-8")
                 modops.write_profile(self.ctx, rows)
-                enabled = [r[1:] for r in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines() if r.startswith("+")]
+                enabled = [r[1:] for r in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines() if r.startswith("+")]
                 self.assertLess(enabled.index("Base"), enabled.index("Translation"))
                 report = modops.load_json(self.ctx.profile_dir / "modops-cht-stale.json")
                 self.assertEqual(('below Base', 'Shared.esp'),

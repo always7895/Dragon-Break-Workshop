@@ -1,4 +1,3 @@
-"""Read-only/offline regression for the pinned VERIFY-only ModOpsQACoc DLL."""
 import hashlib, json, os, subprocess, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,7 +8,7 @@ import modops_stability as stability, modops_worldqa as wq
 class QACocForkOffline(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.pin = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["qa_tools"]["modops_qa_coc"]
+        self.pin = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))["qa_tools"]["modops_qa_coc"]
         modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [], "qa_tools": {wq.COC_TOOL: self.pin}})
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     def test_catalog_source_contracts_and_repro_build(self):
@@ -17,7 +16,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                          (wq.COC_TOOL, wq.COC_DLL, self.pin["upstream_commit"], self.pin["commonlib_commit"], wq.qa_tool(self.ctx)["dll_sha256"]))
         for path, digest in ((wq.QA_COC_SOURCE, self.pin["source_sha256"]), (wq.QA_COC_BUILT_DLL, self.pin["dll_sha256"])):
             self.assertTrue(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest, path)
-        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        src = wq.QA_COC_SOURCE.read_text("utf-8")
         prepare = src[src.index('command == "prepare"'):]
         self.assertIn("InstallPlayerGraphSink(player)", prepare[:prepare.index("else if")])
         for needle in ('"attack_events":{}', '"power_attack_events":{}', '"attack_event_age_ms":{}', "weaponswing", "hitframe", "kDataLoaded", "AddUITask(",
@@ -85,8 +84,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         callback = src.split("    class InputTraceSink final", 1)[1].split("    InputTraceSink inputTraceSink;", 1)[0]
         self.assertTrue("std::try_to_lock" in callback and "SKSE::log" not in callback and "Log(" not in callback)
         root = ROOT / "tools" / "qa_coc"
-        script = (root / "build.ps1").read_text(encoding="utf-8-sig")
-        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        script = (root / "build.ps1").read_text("utf-8-sig")
+        cmake = (root / "CMakeLists.txt").read_text("utf-8")
         self.assertTrue((root / "build.ps1").read_bytes().startswith(b"\xef\xbb\xbf") and "vswhere -latest" not in script)
         for tok in ("/Brepro", "/experimental:deterministic", "/pathmap", "/INCREMENTAL:NO", "/DEBUG:NONE", "/PDBALTPATH:ModOpsQACoc.pdb",
                     "-DCMAKE_CXX_FLAGS=", "-DCMAKE_SHARED_LINKER_FLAGS=", "-DCMAKE_STATIC_LINKER_FLAGS=", "$compilerVersion -cne '19.44.35228.0'",
@@ -97,7 +96,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         for tok in ('add_compile_options("/pathmap:${pair}")', "${CMAKE_SOURCE_DIR}=Q:/modops/qa_coc", "${CMAKE_BINARY_DIR}=Q:/modops/build", "${MODOPS_REPRO_ROOT}=Q:/modops/deps"):
             self.assertIn(tok, cmake)
         self.assertLess(cmake.index("add_compile_options"), cmake.index("add_subdirectory"))
-        baseline = json.loads((root / "vcpkg.json").read_text(encoding="utf-8"))["builtin-baseline"]
+        baseline = json.loads((root / "vcpkg.json").read_text("utf-8"))["builtin-baseline"]
         self.assertEqual(("ee12231b20c95013c6638d845d04c91559a1d1ff", True), (baseline, f"$vcpkgSha = '{baseline}'" in script))
 
     def test_survival_trace_queue_header_logs_and_plain_launch_disable(self):
@@ -112,14 +111,14 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertTrue(wq.qa_input_trace(self.ctx, 0)["truncated"])
         tf = Path(self.ctx.ini) / "SKSE" / "ModOpsQACoc.trace.log"
         tf.parent.mkdir(parents=True, exist_ok=True)
-        tf.write_text("event=QA_INPUT_TRACE_OVERFLOW dropped_at_least=2\n", encoding="utf-8")
+        tf.write_text("event=QA_INPUT_TRACE_OVERFLOW dropped_at_least=2\n", "utf-8")
         with mock.patch.object(wq, "_coc_log_lines", return_value=[]):
             self.assertEqual((True, []), (wq.qa_input_trace(self.ctx, 0)["truncated"], wq.qa_input_trace(self.ctx, time.time() + 3600)["lines"]))
         tf.unlink()
         with mock.patch.object(wq, "_coc_log_lines", return_value=[ev] * 521):
             trace2 = wq.qa_input_trace(self.ctx, 0)
         self.assertEqual((520, True), (len(trace2["lines"]), trace2["truncated"]))
-        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        src = wq.QA_COC_SOURCE.read_text("utf-8")
         poll = src.split("    void Poll()\n    {", 1)[1].split("    void OnMessage(", 1)[0]
         poster = src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]
         post_poll = src.split("    void PostPoll()\n    {", 1)[1].split("    class MenuSignal", 1)[0]
@@ -148,30 +147,30 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         native = folder / wq.COC_LOG
         since = time.time() - 10
-        (folder / "CocOnLoad.log").write_text("[2026-11-16 07:28:13] command[coc riverwood] execute[true]\n", encoding="utf-8")
-        native.write_text("[2026-11-16 07:28:09.000] [tid=101] [info] event=QA_DATA_LOADED_ARMED tid=101\n[2026-11-16 07:28:11.000] [tid=202] [info] event=QA_COMMAND_SET tid=202\n", encoding="utf-8")
+        (folder / "CocOnLoad.log").write_text("[2026-11-16 07:28:13] command[coc riverwood] execute[true]\n", "utf-8")
+        native.write_text("[2026-11-16 07:28:09.000] [tid=101] [info] event=QA_DATA_LOADED_ARMED tid=101\n[2026-11-16 07:28:11.000] [tid=202] [info] event=QA_COMMAND_SET tid=202\n", "utf-8")
         self.assertEqual(([], None), (wq.coc_command_rows(self.ctx, since), wq.coc_command_time(self.ctx, since)))
-        native.write_text(native.read_text(encoding="utf-8") + "[2026-11-16 07:28:12.250] [tid=202] [info] event=COC_SUBMITTED command[coc riverwood] execute[true] tid=202\n", encoding="utf-8")
+        native.write_text(native.read_text("utf-8") + "[2026-11-16 07:28:12.250] [tid=202] [info] event=COC_SUBMITTED command[coc riverwood] execute[true] tid=202\n", "utf-8")
         events = wq.qa_coc_events(self.ctx, since)
         self.assertEqual((1, True, ["QA_DATA_LOADED_ARMED", "QA_COMMAND_SET", "COC_SUBMITTED"], [101, 202, 202]),
                          (len(wq.coc_command_rows(self.ctx, since)), wq.coc_command_time(self.ctx, since) is not None, [e["event"] for e in events], [e["thread_id"] for e in events]))
-        native.write_text("[2026-11-16 07:30:00.200] [tid=99] [info] event=QA_MENU_NOT_READY tid=99 timeout_180s\n", encoding="utf-8")
+        native.write_text("[2026-11-16 07:30:00.200] [tid=99] [info] event=QA_MENU_NOT_READY tid=99 timeout_180s\n", "utf-8")
         self.assertTrue("QA_MENU_NOT_READY" in wq.coc_command_failure(self.ctx, since) and wq.coc_command_time(self.ctx, since) is None)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps QA - COC On Load\n+ModOps QA - ModOpsQACoc\n+NormalMod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps QA - COC On Load\n+ModOps QA - ModOpsQACoc\n+NormalMod\n", "utf-8")
         for name, dll in ((wq.LEGACY_COC_MOD, wq.LEGACY_COC_DLL), (wq.COC_MOD, wq.COC_DLL)):
             p = self.mo2 / "mods" / name / dll
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"fake")
         with mock.patch.object(modops, "snapshot", return_value=self.base / "test-snapshot"):
             receipt2 = wq.prepare_plain_launch_qa(self.ctx)
-        lines2 = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        lines2 = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue({wq.COC_MOD, wq.LEGACY_COC_MOD} == set(receipt2["disabled"]) and "-" + wq.COC_MOD in lines2 and "-" + wq.LEGACY_COC_MOD in lines2 and "+NormalMod" in lines2)
 
     def test_native_dispatch_and_menu_with_changing_thread_ids(self):
         vcvars = Path("C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat")
         compiler = vcvars.parents[2] / "Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe"
         if not vcvars.is_file() or not compiler.is_file(): self.skipTest("Pinned MSVC Build Tools not available for native dispatch fixture")
-        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        src = wq.QA_COC_SOURCE.read_text("utf-8")
         post = "void PostControl()" + src.split("    void PostControl()", 1)[1].split("    void Stop(", 1)[0]
         post_poll = "void PostPoll()\n    {" + src.split("    void PostPoll()\n    {", 1)[1].split("    class MenuSignal", 1)[0]
         harness = ("#include <Windows.h>\nDWORD simulatedTid = 40372;\nDWORD SimulatedThreadId() { return simulatedTid; }\n#define GetCurrentThreadId SimulatedThreadId\n"
@@ -217,19 +216,19 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         survival = "bool PrepareSurvivalPrompt()\n    {" + src.split("    bool PrepareSurvivalPrompt()\n    {", 1)[1].split("    void SubmitOnUI()", 1)[0]
         submit = "void SubmitOnUI()\n    {" + src.split("    void SubmitOnUI()\n    {", 1)[1].split("    void Poll()\n    {", 1)[0]
         poll = "void Poll()\n    {" + src.split("    void Poll()\n    {", 1)[1].split("    void OnMessage(", 1)[0]
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_menu_dispatch.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", "constexpr auto kTimeout = std::chrono::seconds(180);\n" + post_poll + survival + submit + poll),
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_menu_dispatch.cpp").read_text("utf-8").replace("// NATIVE_FUNCTIONS", "constexpr auto kTimeout = std::chrono::seconds(180);\n" + post_poll + survival + submit + poll),
                         "present", "absent", "enabled", "missing_mode", "missing_data")
         accessor = "RE::ActorState* PlayerState" + src.split("    RE::ActorState* PlayerState", 1)[1].split("    bool RestoreEquipment(", 1)[0]
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_runtime_accessors.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", accessor))
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_runtime_accessors.cpp").read_text("utf-8").replace("// NATIVE_FUNCTIONS", accessor))
         self.assertTrue("player->GetActorValue(" not in src and "player->actorState1" not in src)
         for inh in ("IsWeaponDrawn", "IsSprinting", "IsRunning", "IsWalking", "IsSneaking", "IsSwimming", "IsSitting", "IsStaggered", "GetAttackState"):
             self.assertNotIn(f"player->{inh}()", src)
         trace = "struct InputTraceRecord" + src.split("    struct InputTraceRecord", 1)[1].split("    // Player and UI game objects", 1)[0]
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_input_trace.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", trace))
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_input_trace.cpp").read_text("utf-8").replace("// NATIVE_FUNCTIONS", trace))
         isolated = trace.replace("std::ofstream out(path, std::ios::out | std::ios::trunc);", "BlockingStream out;")
         self.assertNotEqual(isolated, trace)
         poster = ("void StartClockPoster()\n    {" + src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]).replace("std::chrono::seconds(std::clamp(std::atoi(seconds), 900, 14400))", "std::chrono::milliseconds(120)")
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster))
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").read_text("utf-8").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster))
         def _run_fx(item):
             idx, (cpp_text, args_list) = item
             fx_dir = self.base / f"fx-{idx}"
@@ -237,7 +236,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             src_p = fx_dir / f"dispatch-{idx}.cpp"
             obj_p = fx_dir / f"dispatch-{idx}.obj"
             exe_p = fx_dir / f"dispatch-{idx}.exe"
-            src_p.write_text(cpp_text, encoding="utf-8")
+            src_p.write_text(cpp_text, "utf-8")
             built = subprocess.run([str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
             runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list] if built.returncode == 0 else []
             return built, runs
@@ -247,7 +246,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)
             for r in runs:
                 self.assertEqual(0, r.returncode, r.stdout + r.stderr)
-        failed = json.loads((self.base / "request.txt.body").read_text(encoding="utf-8"))
+        failed = json.loads((self.base / "request.txt.body").read_text("utf-8"))
         self.assertEqual(("modops.qa-control.v1", "d" * 32, "state", False, int), (failed["schema"], failed["request_id"], failed["command"], failed["ok"], type(failed["pid"])))
 
     def test_hold_dummy_respawns_stale_dead_dummy(self):

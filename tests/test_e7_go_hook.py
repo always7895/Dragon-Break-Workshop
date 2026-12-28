@@ -1,4 +1,3 @@
-"""E7 hook: go writes the final-winner report and never changes its outcome."""
 import json
 import tempfile
 import types
@@ -18,10 +17,10 @@ class FinalEnglishHookTests(unittest.TestCase):
             with mock.patch("modops_finalscan.verify_final_winners",
                             return_value={"ok": False, "counts": {"english_left": 3, "raw_keys": 0, "translation_file_problems": 0}}):
                 modops.final_english_report(c1)
-            self.assertEqual((3, "FAIL"), (json.loads((Path(root) / "modops-finalscan.json").read_text(encoding="utf-8"))["counts"]["english_left"], c1._go_report["final_english"]))
+            self.assertEqual((3, "FAIL"), (json.loads((Path(root) / "modops-finalscan.json").read_text("utf-8"))["counts"]["english_left"], c1._go_report["final_english"]))
             with mock.patch("modops_finalscan.verify_final_winners", side_effect=OSError("x")):
                 modops.final_english_report(mk(root))
-            d2 = json.loads((Path(root) / "modops-finalscan.json").read_text(encoding="utf-8"))
+            d2 = json.loads((Path(root) / "modops-finalscan.json").read_text("utf-8"))
             self.assertTrue(not d2["ok"] and "OSError" in d2["error"])
             d_dir = Path(root) / "dry"
             d_dir.mkdir()

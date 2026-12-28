@@ -1,4 +1,3 @@
-"""v1.10.2: SKSE log filenames are not failure keywords, stale Pandora ActiveMods codes are turned off."""
 import json
 import tempfile
 import unittest
@@ -14,7 +13,7 @@ DRIF = r"E:\mods\Disabled Reference Integrity Fix\SKSE\Plugins\DisabledReference
 def events(text):
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / "SKSE").mkdir()
-        (Path(root) / "SKSE" / "skse64.log").write_text(text, encoding="utf-8")
+        (Path(root) / "SKSE" / "skse64.log").write_text(text, "utf-8")
         return [(Path(e["plugin_path"].replace("\\", "/")).name, e["status"]) for e in vfs._read_log(SimpleNamespace(ini=Path(root)), None, [])["events"]]
 
 class SkseLogTests(unittest.TestCase):
@@ -41,12 +40,12 @@ class PandoraStaleTests(unittest.TestCase):
             out = Path(root) / "out"
             folder = mods / "BFCO" / "Nemesis_Engine" / "mod" / "bfco"
             (folder / "1hm_behavior").mkdir(parents=True)
-            (folder / "info.ini").write_text("name=bfco\nauto=\n", encoding="utf-8")
+            (folder / "info.ini").write_text("name=bfco\nauto=\n", "utf-8")
             (out / pandora.ACTIVE_FILE).parent.mkdir(parents=True)
             rows = [{"code": c, "active": True, "priority": i + 1} for i, c in enumerate(("bfco", "bfdodge", "dmac", "SkySA"))]
-            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), encoding="utf-8")
+            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), "utf-8")
             plan = pandora.prepare_active_mods(out, mods, ["BFCO"], [], {"deactivate": ["bfdodge"]})
-            saved = json.loads((out / pandora.ACTIVE_FILE).read_text(encoding="utf-8"))
+            saved = json.loads((out / pandora.ACTIVE_FILE).read_text("utf-8"))
             self.assertEqual(((['bfco'], True), {'bfco': True, 'bfdodge': False, 'dmac': False, 'SkySA': False}, ['bfco']),
                 ((plan['active'], plan['changed']), {r['code']: r['active'] for r in saved},
                 pandora.verify_output(out, plan, {'verify': {'bfco': {'graphs': []}}})))
@@ -57,9 +56,9 @@ class PandoraStaleTests(unittest.TestCase):
             out = Path(root) / "out"
             (mods_dir / "BFCO" / "Nemesis_Engine" / "mod" / "SkySA" / "1hm_behavior").mkdir(parents=True)
             (out / pandora.ACTIVE_FILE).parent.mkdir(parents=True)
-            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), encoding="utf-8")
+            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), "utf-8")
             plan = pandora.prepare_active_mods(out, mods_dir, list(mods), [], spec or {})
-            return plan, json.loads((out / pandora.ACTIVE_FILE).read_text(encoding="utf-8"))
+            return plan, json.loads((out / pandora.ACTIVE_FILE).read_text("utf-8"))
 
     def test_engine_builtins_stay_active_when_absent_from_mods(self):
         plan, saved = self.run_case([{"code": "pandora", "active": True, "priority": 1}, {"code": "nemesis", "active": True, "priority": 2}, {"code": "dmac", "active": True, "priority": 3}], mods=())

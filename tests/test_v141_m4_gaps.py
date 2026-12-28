@@ -1,4 +1,3 @@
-"""Smoke and adversarial regression tests for v1.4.1 M4 gap closures."""
 from pathlib import Path
 from unittest import mock
 import hashlib
@@ -33,7 +32,7 @@ class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
         self.policy = self.base / "tier-expansion.json"
         modops.write_json(self.policy, { "schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": [2000, 2500], "max_tier_step": 500, "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": list(GATES), })
         self.catalog([self.entry("ModA")])
-        (self.prof / "modlist.txt").write_text("".join(f"+M{i}\n" for i in range(2000)), encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("".join(f"+M{i}\n" for i in range(2000)), "utf-8")
 
     def test_collect_evidence_stale_size_and_promote_tier(self):
         _write_clean_receipts(self.prof, 1500)
@@ -48,7 +47,7 @@ class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
         self.assertEqual((ready['schema'], ready['status'], size.effective_verified_max(self.policy)), ('modops.tier-promotion.v1', 'READY', 1500))
         promoted = size.promote_tier(self.ctx, 2000, execute=True, policy_path=self.policy, evidence=ev)
         self.assertEqual((promoted['status'], size.effective_verified_max(self.policy)), ('PROMOTED', 2000))
-        cat_obj = json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))
+        cat_obj = json.loads((self.base / "catalog.json").read_text("utf-8"))
         self.assertEqual(cat_obj["scale"]["tier_status"]["2000"], "VERIFIED")
         self.assertTrue(list(self.base.glob("catalog.json.backup-*")))
 
@@ -98,12 +97,12 @@ class TestCurateTierBatch(FakeMO2, unittest.TestCase):
             (rep['esl_bias_pct'] >= 90.0) and (rep['api_calls'] <= sources.TIER_1_CALL_CAP)
             and (all(('VR' not in e['name'] for e in rep['entries'])) and out_json.is_file() and out_html.is_file())
         )
-        cat_after = json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))
+        cat_after = json.loads((self.base / "catalog.json").read_text("utf-8"))
         self.assertEqual(len(cat_after["entries"]), 6)
 
     def test_known_fileid_never_falls_back_to_another_download_of_the_mod(self):
         (arc := self.mo2 / "downloads" / "Other.7z").write_bytes(b"x")
-        arc.with_name("Other.7z.meta").write_text("[General]\nmodID=7001\nfileID=1\n", encoding="utf-8")
+        arc.with_name("Other.7z.meta").write_text("[General]\nmodID=7001\nfileID=1\n", "utf-8")
         files = [{"fileId": 70010, "name": "Clean.7z", "category": "MAIN", "version": "1", "date": 1700000000}]
         q = lambda qs, variables=None, **_k: {"files": {"files": files}} if "files:" in qs else {"mods": {"nodes": [{"modId": 7001, "name": "Clean", "summary": "SE", "endorsements": 3000}]}}
         rep = sources.curate_tier_batch(self.ctx, target_tier=2000, target_count=1, discover=True, max_calls=40, query_fn=q, files_fn=lambda *_a, **_k: files, contents_fn=lambda *_a, **_k: ["Clean.esl"], slots_path=ROOT / "config" / "renewal-slots.json")
@@ -134,7 +133,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
 
     def test_scan_profile_soft_refs_finds_ini_reference_and_respects_exclude(self):
         put(self.mo2 / "mods" / "IniUser" / "SKSE" / "Plugins" / "custom.ini", "target = OldMod.esp\n")
-        (self.prof / "modlist.txt").write_text("+IniUser\n+OldMod\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+IniUser\n+OldMod\n", "utf-8")
         soft, _ = size.scan_profile_soft_refs(self.ctx)
         self.assertIn("oldmod.esp", soft)
         soft_ex, _ = size.scan_profile_soft_refs(self.ctx, exclude_mods=("IniUser",))
@@ -142,7 +141,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
 
     def test_discover_renewal_spec_and_click_list_for_unpinned_winner(self):
         self.catalog([self.entry("Dynamic Animation Replacer", kind="nexus", category="Animation", modid=33746, fileid=111, plugins=[], priority=1)])
-        (self.prof / "modlist.txt").write_text("+Dynamic Animation Replacer\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Dynamic Animation Replacer\n", "utf-8")
         slots = ROOT / "config" / "renewal-slots.json"
         click_html = self.base / "renew-click.html"
         spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=slots, max_calls=15, click_output=click_html, query_fn=searches(lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 99001, "name": "Better Animator", "summary": "SKSE 1.7.104 plugin", "endorsements": 15000}]}}), files_fn=lambda mid, **_kw: [{"fileId": 88001, "name": "BetterAnim.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/BetterAnim.dll"], github_fn=lambda repo: {"tag_name": "v2.5.1", "assets": [{"name": "OAR.7z", "browser_download_url": "https://example.invalid/OAR.7z", "digest": "sha256:" + "a" * 64}]}, )
@@ -156,7 +155,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
 
     def test_discovered_addon_peer_never_replaces_installed_framework(self):
         self.catalog([self.entry("SkyUI", kind="nexus", category="UI", modid=12604, fileid=1, plugins=["SkyUI_SE.esp"], priority=1)])
-        (self.prof / "modlist.txt").write_text("+SkyUI\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+SkyUI\n", "utf-8")
         spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", max_calls=15, click_output=self.base / "renew-click.html", query_fn=searches(lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 106418, "name": "SkyUI SE - Difficulty Persistence Fix", "summary": "SKSE 1.7.104 plugin", "endorsements": 15000}]}}), files_fn=lambda mid, **_kw: [{"fileId": 449662, "name": "Fix.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/DifficultyFix.dll"], )
         self.assertEqual(((spec['plan']['ui-base']['decision'], spec['owner_click_needed']), [p['id'] for p in spec['peers']['ui-base']]),
             (('KEEP_CURRENT', []), ['nx-106418']))
@@ -176,9 +175,9 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         self.assertTrue(live["executed"])
         self.assertEqual(live["results"][0]["status"], "PROMOTED")
         self.assertTrue(((self.mo2 / 'mods' / 'NewMod' / 'NewMod.esp').is_file()) and ((self.prof / 'modops-renew-receipt.json').is_file()))
-        plugins_txt = (self.prof / "plugins.txt").read_text(encoding="utf-8")
+        plugins_txt = (self.prof / "plugins.txt").read_text("utf-8")
         self.assertTrue(('*NewMod.esp' in plugins_txt) and ('*OldMod.esp' not in plugins_txt))
-        cat_after = json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))
+        cat_after = json.loads((self.base / "catalog.json").read_text("utf-8"))
         by_name = {e["name"]: e for e in cat_after["entries"]}
         self.assertTrue((not (by_name['OldMod']['enabled'])) and (by_name['NewMod']['enabled']))
         aborted = self.mo2 / "mods" / "AbortedMod"
@@ -215,7 +214,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
             (('UPGRADE_REPLACE', 'QUARANTINED'), 'PLUGIN_INVARIANCE_BLOCKED_ACTIVE_SAVE'))
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
         self.assertEqual((self.old_mod / "OldMod.esp").read_bytes(), old_esp)
-        self.assertIn("*OldMod.esp", (self.prof / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertIn("*OldMod.esp", (self.prof / "plugins.txt").read_text("utf-8"))
 
 class TestCliAndReadOnlyGuards(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -267,7 +266,7 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         seen = []
         def boom(src, dst, *a, **kw):
             if Path(dst).parent == self.mo2 / "mods":
-                seen.append(json.loads(next(self.state.glob(".rollback-*.json")).read_text(encoding="utf-8"))["staged_dirs"])
+                seen.append(json.loads(next(self.state.glob(".rollback-*.json")).read_text("utf-8"))["staged_dirs"])
                 Path(dst).mkdir()
                 raise OSError("disk full")
             return real(src, dst, *a, **kw)
@@ -284,7 +283,7 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         self.catalog([self.entry("OldMod", plugins=["OldMod.esp"]), self.entry("NewMod", enabled=False, plugins=["NewMod.esp"])])
         rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         self.assertEqual(rep["results"][0]["status"], "PROMOTED")
-        by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))["entries"]}
+        by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text("utf-8"))["entries"]}
         self.assertTrue((by['NewMod']['enabled']) and (not (by['OldMod']['enabled'])))
         for n in names: (bulk / n).write_bytes(plugin_bytes([group("DIAL", b"")]))  # 245 real full plugins: over 244
         spec = _renew_spec("NewMod2", archive="NewMod-1.0.zip", sha256=self.sha)
@@ -294,10 +293,10 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
     def test_end_to_end_discover_nexus_download_meta_to_promotion(self):
         self.catalog([self.entry("Dynamic Animation Replacer", kind="nexus", category="Animation", modid=33746, fileid=111, plugins=[], priority=1)])
         (self.mo2 / "mods" / "Dynamic Animation Replacer").mkdir(parents=True)
-        (self.prof / "modlist.txt").write_text("+Dynamic Animation Replacer\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Dynamic Animation Replacer\n", "utf-8")
         arc = self.mo2 / "downloads" / "OAR-92109-2-5.zip"
         _write_archive(arc, {"SKSE/Plugins/OpenAnimationReplacer.dll": b"MZ"})
-        arc.with_name(arc.name + ".meta").write_text("[General]\nmodID=92109\nfileID=88001\n", encoding="utf-8")
+        arc.with_name(arc.name + ".meta").write_text("[General]\nmodID=92109\nfileID=88001\n", "utf-8")
         spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", max_calls=15, query_fn=lambda *_a, **_kw: {"mods": {"nodes": []}}, github_fn=lambda _r: {}, files_fn=lambda mid, **_kw: [{"fileId": 88001 if mid == 92109 else 1, "name": "OAR.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _m, _f, **_kw: ["SKSE/Plugins/OpenAnimationReplacer.dll"])
         oar = next(c for c in spec["slots"]["animation-replacer"]["candidates"] if c["id"] == "oar-92109")
         self.assertEqual(((oar['fileid'], oar['archive'], oar['pin_verified']), spec['plan']['animation-replacer']['decision']),
@@ -312,7 +311,7 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         self.assertTrue((self.mo2 / "mods" / "Open Animation Replacer" / "SKSE" / "Plugins" / "OpenAnimationReplacer.dll").is_file())
     def test_github_candidate_reaches_click_list(self):
         self.catalog([self.entry("Nemesis Unlimited Behavior Engine", kind="nexus", modid=60033, fileid=1, plugins=["FNIS.esp"], priority=1)])
-        (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", "utf-8")
         spec = sources.discover_renewal_spec(self.ctx, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json")
         self.assertIn("https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/releases/latest", [c["url"] for c in spec["owner_click_needed"]])
         with mock.patch.object(modops, "request_json", side_effect=modops.ModopsError("offline")): self.assertEqual(sources._gh_latest("Monitor221hz/Pandora-Behaviour-Engine-Plus"), {})
@@ -344,31 +343,31 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         put(outside / "cfg.ini", "target = OldMod.esp\n")
         (skse := self.mo2 / "mods" / "Linker" / "SKSE").mkdir(parents=True)
         _winapi.CreateJunction(str(outside), str(skse / "Plugins"))
-        (self.prof / "modlist.txt").write_text("+Linker\n+OldMod\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Linker\n+OldMod\n", "utf-8")
         self.assertNotIn("oldmod.esp", size.scan_profile_soft_refs(self.ctx)[0])
     def test_r5_never_reads_replaced_mod_plugin_and_scans_undeclared_plugins(self):
         (self.mo2 / "mods" / "OldMod" / "FNIS.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*FNIS.esp\n", encoding="utf-8")
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*FNIS.esp\n", "utf-8")
         spec = _renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"])
         spec["slots"]["combat-slot"]["candidates"][0]["plugins"] = ["OldMod.esp", "FNIS.esp"]
         rep = self.renew(spec)
         self.assertIn("RENEWAL_PLUGIN_MISSING: ['FNIS.esp']", rep["results"][0]["reason"])
-        self.assertIn("*FNIS.esp", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back, no ghost
+        self.assertIn("*FNIS.esp", (self.prof / "plugins.txt").read_text("utf-8"))  # rolled back, no ghost
         sha = _write_archive(self.mo2 / "downloads" / "NewMod-2.0.zip", {"NewMod.esp": plugin_bytes([]), "Extra.esp": plugin_bytes([])})
         shutil.rmtree(self.base / "snaps")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", encoding="utf-8")
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", "utf-8")
         rep = self.renew(_renew_spec(archive="NewMod-2.0.zip", sha256=sha))
-        self.assertEqual((rep['results'][0]['status'], (self.prof / 'plugins.txt').read_text(encoding='utf-8').split()),
+        self.assertEqual((rep['results'][0]['status'], (self.prof / 'plugins.txt').read_text('utf-8').split()),
             ('PROMOTED', ['*Skyrim.esm', '*NewMod.esp', '*Extra.esp']))
-        by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))["entries"]}
+        by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text("utf-8"))["entries"]}
         self.assertEqual(by["NewMod"]["plugins"], ["NewMod.esp", "Extra.esp"])
     def test_inactive_plugin_rows_are_reenabled(self):
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\nFoo.esp\n", encoding="utf-8")
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\nFoo.esp\n", "utf-8")
         size._promote_profile_files(self.prof, ["OldMod"], ["Foo"], ["OldMod.esp"], ["Foo.esp"])
-        self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split(), ["*Skyrim.esm", "*Foo.esp"])
+        self.assertEqual((self.prof / "plugins.txt").read_text("utf-8").split(), ["*Skyrim.esm", "*Foo.esp"])
     def test_github_single_asset_without_digest_hands_archive_to_r0(self):
         self.catalog([self.entry("Nemesis Unlimited Behavior Engine", kind="nexus", modid=60033, fileid=1, plugins=["FNIS.esp"], priority=1)])
-        (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", "utf-8")
         rel = {"tag_name": "v1", "assets": [{"name": "Pandora.zip", "browser_download_url": "https://github.com/x/y/Pandora.zip"}]}
         disc = lambda: sources.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", query_fn=lambda *_a, **_k: {"mods": {"nodes": []}}, files_fn=lambda *_a, **_k: [], github_fn=lambda _r: rel)
         pick = lambda sp: next(c for sl in sp["slots"].values() for c in sl["candidates"] if c.get("repo"))
@@ -380,7 +379,7 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
     def test_download_index_newest_wins_and_cand_esl_flag(self):
         for i, name in enumerate(("old.7z", "new.7z")):
             (p := self.mo2 / "downloads" / name).write_bytes(b"x")
-            p.with_name(name + ".meta").write_text(f"[General]\nmodID=5\nfileID={i + 1}\n", encoding="utf-8")
+            p.with_name(name + ".meta").write_text(f"[General]\nmodID=5\nfileID={i + 1}\n", "utf-8")
             os.utime(p, (1_700_000_000 + i, 1_700_000_000 + i))
         idx = sources._dl_index(self.ctx)
         self.assertEqual((idx["by_mod"][5].name, idx["by_id"][(5, 1)].name), ("new.7z", "old.7z"))
@@ -401,7 +400,7 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         self.policy = self.base / "tier-expansion.json"
         shutil.copy2(ROOT / "config" / "tier-expansion.json", self.policy)
         self.catalog([self.entry("ModA")])
-        (self.prof / "modlist.txt").write_text("".join(f"+M{i}\n" for i in range(2000)), encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("".join(f"+M{i}\n" for i in range(2000)), "utf-8")
     def _gates(self, ev): return {k: v for k, v in ev.items() if k not in ("ref_handles", "_sources")}
     def test_stale_tier1500_receipts_and_small_profile_never_promote_2000(self):
         _write_clean_receipts(self.prof, 1500)
@@ -417,14 +416,14 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         self.assertEqual(size.effective_verified_max(self.policy), 1500)
         _write_clean_receipts(self.prof, 2000)
         self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"PASS"})
-        (self.prof / "modlist.txt").write_text("+ModA\n", encoding="utf-8")
+        (self.prof / "modlist.txt").write_text("+ModA\n", "utf-8")
         self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000)).values()), {"BELOW_TIER_FLOOR"})
     def test_each_gate_fails_closed_on_its_own_receipt_field(self):
         cases = [("modops-c1.json", lambda r: r.pop("status"), "vram_ram_leak_check"), ("modops-c1.json", lambda r: r.update(selected_fg=True, fg_rollback=False, fg_ab={"worst": 1.0}), "crowded_city_ui_stress"), ("modops-world.json", lambda r: r["perf"].update(status="FAIL"), "vram_ram_leak_check"), ("modops-world.json", lambda r: r["log_gates"]["e4"]["papyrus"].update(status="FAIL"), "papyrus_zero_dumps"), ("modops-verify.json", lambda r: r.update(crash={"dump": "x"}), "papyrus_zero_dumps"), ("modops-skse-scan.json", lambda r: r.pop("unreadable_count"), "xedit_masters_dll_audit"), ("modops-skse-scan.json", lambda r: r["counts"].update(UNVERIFIED_UNREADABLE=2), "xedit_masters_dll_audit"), ("modops-world.json", lambda r: r["ui_qa"].update(status="FAIL"), "crowded_city_ui_stress"), ("modops-readback.json", lambda r: r.update(unexpected_overwrite=["x"]), "crowded_city_ui_stress"), ("modops-finalscan.json", lambda r: r["counts"].update(english_left=1), "cht_zero_gaps_and_mojibake"), ("modops-refcount.json", lambda r: r.update(spec_count=0), "ref_handles_lt_800k"), ("modops-world.json", lambda r: r.update(catalogue_sha256="0" * 64), "papyrus_zero_dumps")]
         for name, mutate, gate in cases:
             with self.subTest(name=name, gate=gate):
                 _write_clean_receipts(self.prof, 2000)
-                mutate(r := json.loads((self.prof / name).read_text(encoding="utf-8")))
+                mutate(r := json.loads((self.prof / name).read_text("utf-8")))
                 modops.write_json(self.prof / name, r)
                 self.assertEqual(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)[gate], "OPEN")
     def test_promote_restores_catalogue_when_policy_write_fails(self):
@@ -448,7 +447,7 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
     def test_receipt_for_another_tier_or_unsealed_go_never_passes(self):
         _write_clean_receipts(self.prof, 2000)
         self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"PASS"})
-        modops.write_json(self.prof / "modops-c1.json", {**json.loads((self.prof / "modops-c1.json").read_text(encoding="utf-8")), "size": 1500})
+        modops.write_json(self.prof / "modops-c1.json", {**json.loads((self.prof / "modops-c1.json").read_text("utf-8")), "size": 1500})
         ev = size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)
         self.assertIn("modops-c1.json", ev["_sources"]["stale"])
         _write_clean_receipts(self.prof, 2000)

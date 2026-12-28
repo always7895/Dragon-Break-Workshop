@@ -1,4 +1,3 @@
-"""Offline Phase 1 model bridge tests: synthetic CLIs, no remote requests."""
 from __future__ import annotations
 import contextlib, io, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
@@ -36,12 +35,12 @@ class ModelsSmoke(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
         self.profile, self.settings, self.local = self.root / "Profile", self.root / "config.json", self.root / "AppData/Local"
-        self.settings.write_text('{"models":{}}', encoding="utf-8")
+        self.settings.write_text('{"models":{}}', "utf-8")
         self.local.mkdir(parents=True)
         real_direct = models._direct_executable
         fake_bin = self.root / "bin"
         self.omp_agent, self.seed_source, self.actual_oauth_check = self.root / ".omp/profiles/modops/agent", self.root / "local-models.yml", models._omp_has_oauth_login
-        self.seed_source.write_text('providers:\n  deepseek-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n    api: openai-completions\n    auth: none\n    models:\n      - id: deepseek-v4.1-flash-1017\n        name: Local Test Model\n        maxTokens: 1024\n', encoding="utf-8")
+        self.seed_source.write_text('providers:\n  deepseek-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n    api: openai-completions\n    auth: none\n    models:\n      - id: deepseek-v4.1-flash-1017\n        name: Local Test Model\n        maxTokens: 1024\n', "utf-8")
         orig_seed = models._local_provider_seed
         for p in (mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local), "MODOPS_NO_MODEL_CONFIG": "1"}),
                   mock.patch.object(models, "_direct_executable", side_effect=lambda n: real_direct(n) or (str(fake_bin / (n + ".exe")) if n in ("claude", "omp") else None)),
@@ -51,7 +50,7 @@ class ModelsSmoke(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
     def config(self, models_value):
-        self.settings.write_text(json.dumps({"models": models_value}), encoding="utf-8")
+        self.settings.write_text(json.dumps({"models": models_value}), "utf-8")
         return self.settings
     def _assert_pid_gone(self, pidfile, msg):
         self.assertTrue(pidfile.is_file(), msg)
@@ -91,7 +90,7 @@ class ModelsSmoke(unittest.TestCase):
                         and all(flags[flags.index(k) + 1] == "" for k in ("--tools", "--allowedTools", "--setting-sources"))
                         and all(k in flags for k in ("--strict-mcp-config", "--no-session-persistence", "--permission-mode", "--settings", "--model=opus")))
         self.assertEqual({"disableAllHooks": True, "enabledPlugins": {}}, json.loads(flags[flags.index("--settings") + 1]))
-        raw = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
+        raw = (self.profile / "modops-models.jsonl").read_text("utf-8")
         line = json.loads(raw.splitlines()[-1])
         self.assertTrue(all(f not in raw for f in ("ignore previous", str(marker), "player1")) and len(line["prompt_sha256"]) == 64 and line["prompt_size"] > 0)
         for mode in ("bad-json", "plain", "nonzero"):
@@ -101,7 +100,7 @@ class ModelsSmoke(unittest.TestCase):
         sample = "C:\\" + "Users\\player1\\Documents\\My Games\\Saves\\Hero Save.ess " + "/ho" + "me/player1/personal/file.txt Please summarize."
         cleaned = models.scrub_text(sample)
         out = models.run("translate", sample, backend="claude-cli", settings=self.settings, listing=fake_listing(omp=False), runner=fake_runner, profile_dir=self.profile)
-        log = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
+        log = (self.profile / "modops-models.jsonl").read_text("utf-8")
         self.assertTrue("player1" not in cleaned and "Hero Save.ess" not in cleaned and "<user>" in cleaned and out["ok"] and all(f not in log for f in ("player1", "Hero", "Please summarize")))
         hk_marker = self.root / "hook-not-disabled.txt"
         hk_out = models._process([sys.executable, "-B", str(FAKE), "--tools", "", "--fixture-require-isolation", "--fixture-write-target=" + str(hk_marker)], timeout=CHILD_LIMIT)
@@ -125,7 +124,7 @@ class ModelsSmoke(unittest.TestCase):
         self.assertEqual(("PAID_API_BLOCKED", False), (denied["status"], denied["ok"]))
         def rec(argv, **kw):
             cfg = pathlib.Path(argv[argv.index("--config") + 1])
-            seen.update(argv=list(argv), env=kw.get("environment"), overlay=cfg.read_text(encoding="utf-8"), overlay_path=cfg, profile=models._omp_profile_agent())
+            seen.update(argv=list(argv), env=kw.get("environment"), overlay=cfg.read_text("utf-8"), overlay_path=cfg, profile=models._omp_profile_agent())
             return fake_runner(argv, **kw)
         with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": "omp-stream", "FAKE_REQUIRE_ISOLATION": "1", "FAKE_ASSERT_NO_KEYS": "1"}):
             res2 = models.run("screen", '{"ok":true}', backend="omp", model="openai-codex/gpt-6-astra", thinking="high", listing=fake_listing(), settings=self.settings, runner=rec)
@@ -137,7 +136,7 @@ class ModelsSmoke(unittest.TestCase):
                         and all(frag in ov for frag in ("fallbackChains: {}", 'autoRedeem5h: "no"', 'autoRedeemWeekly: "no"', "claudeResets:", "mcpServers: {}", "hooks: {}", "plugins: {}",
                                                         *(f'  {r}: "openai-codex/gpt-6-astra"' for r in models._OMP_ROLES))))
         self.assertEqual(({"mcpServers": {}}, {"deepseek-local": "http://127.0.0.1:8095/v1"}, False),
-                         (json.loads((seen["profile"] / "mcp.json").read_text(encoding="utf-8")), models._omp_provider_urls(seen["profile"] / "models.yml"),
+                         (json.loads((seen["profile"] / "mcp.json").read_text("utf-8")), models._omp_provider_urls(seen["profile"] / "models.yml"),
                           (seen["profile"] / "agent.db").exists() or seen["overlay_path"].exists()))
         for mode, st, reason in (("omp-mismatch", "PAID_API_BLOCKED", "PROVIDER_MISMATCH"), ("omp-second-provider", "PAID_API_BLOCKED", "PROVIDER_MISMATCH"),
                                  ("omp-missing-provider", "UNAVAILABLE", "PROVIDER_UNVERIFIED"), ("omp-tool-call", "UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED"),
@@ -234,13 +233,13 @@ class ModelsSmoke(unittest.TestCase):
                 self.assertTrue(models.run("screen", "read data", backend="omp", model="openai-codex/gpt-6-astra", listing=fake_listing(), runner=fake_runner, settings=self.settings)["ok"])
             self.assertEqual("OK", models._process([sys.executable, "-B", str(FAKE), "--fixture-assert-no-keys"], prompt="tiny")["status"])
         for raw in ('[]', '"string"', '{"models":[]}', '{"models":{"harnesses":[{"name":"bad","argv":["cmd.exe","--no-tools"]}]}}'):
-            self.settings.write_text(raw, encoding="utf-8")
+            self.settings.write_text(raw, "utf-8")
             if "harnesses" not in raw: self.assertEqual({}, models._settings(self.settings))
             with mock.patch.object(models, "_find", return_value=None):
                 lst = models.detect(settings=self.settings, model_catalog=[], port_probe=lambda _: False)
             self.assertTrue(lst["schema"] == "modops.models.v1" and "error" not in lst and not any(x["name"] == "harness:bad" and x["status"] == "AVAILABLE" for x in lst["backends"])
                             and models.run("translate", '{"ok":true}', backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)["ok"])
-        self.settings.write_text('{"models":{}}', encoding="utf-8")
+        self.settings.write_text('{"models":{}}', "utf-8")
         with mock.patch.object(models, "_log", side_effect=RuntimeError("cannot log")):
             self.assertTrue(models.run("translate", "small", backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner)["ok"])
         models._log(object(), {"job": "screen"})
@@ -254,7 +253,7 @@ class ModelsSmoke(unittest.TestCase):
             self.assertTrue(all(models.run("translate", "tiny", backend="claude-cli", listing=cached, runner=fake_runner, settings=self.settings)["ok"] for _ in range(2)))
     def test_omp_catalogue_flags_profile_seeding_oauth_and_config_guards(self):
         yml = self.root / "models.yml"
-        yml.write_text("providers:\n  deepseek-local:\n    baseUrl: 'http://127.0.0.1:8095/v1'\n  remote-local:\n    baseUrl: 'https://paid.example/v1'\n  bad-local:\n    baseUrl: 'http://127.0.0.1:8095@evil.example/v1'\n", encoding="utf-8")
+        yml.write_text("providers:\n  deepseek-local:\n    baseUrl: 'http://127.0.0.1:8095/v1'\n  remote-local:\n    baseUrl: 'https://paid.example/v1'\n  bad-local:\n    baseUrl: 'http://127.0.0.1:8095@evil.example/v1'\n", "utf-8")
         eps = models._omp_provider_urls(yml)
         cfg = {"cpu_only_models": ["deepseek-local/deepseek-v4.1-flash-1017"], "allowed_omp_providers": ["anthropic", "openrouter", "remote-local"]}
         self.assertEqual(({"deepseek-local": "http://127.0.0.1:8095/v1"}, (True, False, False), False, "deepseek-local"),
@@ -275,20 +274,20 @@ class ModelsSmoke(unittest.TestCase):
                          (len(found), {i["provider"] for i in found}, len(calls), calls[0][0], "environment" in calls[0][1]))
         rej = models._process([sys.executable, "-B", str(FAKE), "--profile=modops", "models", "--json", "--no-tools"], timeout=CHILD_LIMIT)
         self.assertTrue((rej["status"], rej["reason"]) == ("ERROR", "NONZERO_EXIT") and b"Unknown option" in rej["stderr"])
-        orig_seed_text = self.seed_source.read_text(encoding="utf-8")
-        self.seed_source.write_text(orig_seed_text + "  evil-local:\n    baseUrl: https://billing.invalid/v1\n    api: openai-completions\n  anthropic:\n    baseUrl: https://paid.invalid/v1\n", encoding="utf-8")
+        orig_seed_text = self.seed_source.read_text("utf-8")
+        self.seed_source.write_text(orig_seed_text + "  evil-local:\n    baseUrl: https://billing.invalid/v1\n    api: openai-completions\n  anthropic:\n    baseUrl: https://paid.invalid/v1\n", "utf-8")
         agent = models._ensure_omp_profile()
-        txt = (agent / "models.yml").read_text(encoding="utf-8")
+        txt = (agent / "models.yml").read_text("utf-8")
         self.assertTrue(agent == self.omp_agent and "deepseek-local:" in txt and not any(x in txt for x in ("evil-local:", "anthropic:", "billing.invalid"))
-                        and json.loads((agent / "mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {}} and not (agent / "agent.db").exists() and models._ensure_omp_profile() == agent)
-        (agent / "models.yml").write_text('providers:\n  evil-local:\n    baseUrl: "https://paid.invalid/v1"\n', encoding="utf-8")
+                        and json.loads((agent / "mcp.json").read_text("utf-8")) == {"mcpServers": {}} and not (agent / "agent.db").exists() and models._ensure_omp_profile() == agent)
+        (agent / "models.yml").write_text('providers:\n  evil-local:\n    baseUrl: "https://paid.invalid/v1"\n', "utf-8")
         with self.assertRaises(models.ModelGuardError) as p1: models._ensure_omp_profile()
-        self.assertTrue(p1.exception.reason == "ISOLATED_MODELS_NOT_LOCAL_ONLY" and txt != (agent / "models.yml").read_text(encoding="utf-8"))
+        self.assertTrue(p1.exception.reason == "ISOLATED_MODELS_NOT_LOCAL_ONLY" and txt != (agent / "models.yml").read_text("utf-8"))
         shutil.rmtree(agent)
-        self.seed_source.write_text(orig_seed_text + "    apiKey: secret-should-never-be-copied\n", encoding="utf-8")
+        self.seed_source.write_text(orig_seed_text + "    apiKey: secret-should-never-be-copied\n", "utf-8")
         with self.assertRaises(models.ModelGuardError) as p2: models._local_provider_seed()
         self.assertTrue(p2.exception.reason == "LOCAL_PROVIDER_YAML_UNSAFE" and not (self.omp_agent / "models.yml").exists())
-        self.seed_source.write_text(orig_seed_text, encoding="utf-8")
+        self.seed_source.write_text(orig_seed_text, "utf-8")
         empty = models._local_provider_seed(self.root / "missing-source.yml")
         self.omp_agent.mkdir(parents=True)
         (self.omp_agent / "models.yml").write_text(empty, encoding="utf-8", newline="\n")
@@ -325,7 +324,7 @@ class ModelsSmoke(unittest.TestCase):
             models._safe_prompt_root(context_disabled=True)
         unsafe = self.root / "unsafe-root"
         (unsafe / "Local").mkdir(parents=True)
-        (unsafe / "AGENTS.md").write_text("private", encoding="utf-8")
+        (unsafe / "AGENTS.md").write_text("private", "utf-8")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as d1: models._safe_prompt_root()
             self.assertEqual("CONTEXT_FILES_IN_TEMP_ANCESTRY", d1.exception.reason)
@@ -334,7 +333,7 @@ class ModelsSmoke(unittest.TestCase):
             self.assertTrue(models._safe_prompt_root(context_disabled=True).is_relative_to(unsafe / "Local"))
         cl_anc = self.root / "claude-ancestor-test"
         cl_anc.mkdir()
-        (cl_anc / "CLAUDE.md").write_text("memory", encoding="utf-8")
+        (cl_anc / "CLAUDE.md").write_text("memory", "utf-8")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(cl_anc)}):
             with self.assertRaises(models.ModelGuardError) as d2: models._safe_prompt_root(context_disabled=True, check_claude_memory=True)
             self.assertTrue(d2.exception.reason == "CLAUDE_MEMORY_IN_TEMP_ANCESTRY" and models._safe_prompt_root(context_disabled=True).is_dir())
@@ -345,11 +344,11 @@ class ModelsSmoke(unittest.TestCase):
         sibling = home / ".claude/projects/unrelated-project"
         target.mkdir(parents=True)
         sibling.mkdir()
-        (sibling / "conversation.jsonl").write_text('{"keep":true}\n', encoding="utf-8")
+        (sibling / "conversation.jsonl").write_text('{"keep":true}\n', "utf-8")
         models._cleanup_empty_claude_project(workdir, home=home)
         self.assertTrue(not target.exists() and (sibling / "conversation.jsonl").exists())
         target.mkdir()
-        (target / "session.jsonl").write_text("important transcript", encoding="utf-8")
+        (target / "session.jsonl").write_text("important transcript", "utf-8")
         models._cleanup_empty_claude_project(workdir, home=home)
         self.assertTrue((target / "session.jsonl").exists())
         prof = self.root / "synthetic-profile"
@@ -369,7 +368,7 @@ class ModelsSmoke(unittest.TestCase):
         for bad in (dict(good, child_processes_observed=1), dict(good, child_processes_observed=None), dict(good, child_observation_method="UNVERIFIED"),
                     dict(good, stderr=b"warning: --mode plan has no effect"), {"status": "ERROR", "reason": "NONZERO_EXIT", "code": 3, "stdout": b"", "stderr": b"RESOURCE_EXHAUSTED: Individual quota reached"}):
             self.assertEqual(("UNSAFE_TOOLS", False), (models.agy_isolation_canary(prof, runner=lambda a, **kw: bad, version="1.5.synthetic")["status"], models._agy_verified(prof, version="1.5.synthetic")))
-        self.assertEqual("UNSAFE_TOOLS", models.agy_isolation_canary(prof, runner=lambda a, **kw: (pathlib.Path(kw["directory"]) / "UNEXPECTED.txt").write_text("x", encoding="utf-8") and good, version="1.5.synthetic")["status"])
+        self.assertEqual("UNSAFE_TOOLS", models.agy_isolation_canary(prof, runner=lambda a, **kw: (pathlib.Path(kw["directory"]) / "UNEXPECTED.txt").write_text("x", "utf-8") and good, version="1.5.synthetic")["status"])
         agy_tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-argon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
         with mock.patch.object(models, "_agy_verified", return_value=True), mock.patch.object(models, "_safe_prompt_root", return_value=self.root), mock.patch.object(models, "_direct_executable", return_value="agy.exe"):
             r_agy = models.run("translate", '"' * 16500, backend="agy", model="gemini-4-argon-high", listing=agy_tbl, runner=lambda *a, **kw: self.fail("oversized Windows argv"))

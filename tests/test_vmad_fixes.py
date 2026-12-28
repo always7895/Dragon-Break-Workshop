@@ -1,4 +1,3 @@
-"""E15: config/vmad-fixes.json and the VMAD property encoder of the conflict patch (offline, synthetic)."""
 import json, struct, tempfile, unittest
 from pathlib import Path
 from fixture import modops  # noqa: F401
@@ -42,14 +41,14 @@ class Encoder(unittest.TestCase):
 class Rules(unittest.TestCase):
     def write(self, data):
         p = Path(tempfile.mkdtemp(dir=str(Path(tempfile.gettempdir())))) / "fixes.json"
-        p.write_text(json.dumps(data), encoding="utf-8")
+        p.write_text(json.dumps(data), "utf-8")
         return p
     fix = lambda self, **over: {"schema": cp.VMAD_FIXES_SCHEMA, "fixes": [{"id": "x", "plugin": "Mod.esp", "type": "MGEF", "object_id": "0xD71", "script": "S",
                                 "properties": [{"name": "P", "type": "Object", "target": {"plugin": "Extra.esp", "object_id": "0x801", "type": "REFR", "edid": "M"}}]} | over]}
     def test_shipped_malformed_and_digest(self):
         fixes = cp.load_vmad_fixes()
         self.assertEqual(([f["id"] for f in fixes], len(fixes[0]["properties"]), fixes[1]["properties"][0]["target"]["object_id"]), (["pilgrim-priest-faction-script", "sos-player-cell-change"], 10, 0x822))
-        for row in json.loads(cp.VMAD_FIXES_FILE.read_text(encoding="utf-8"))["fixes"]: self.assertTrue(row["evidence"]["reason"] and row["evidence"]["pex_properties"] and "REVIEW-E14" in row["evidence"]["source_review"])
+        for row in json.loads(cp.VMAD_FIXES_FILE.read_text("utf-8"))["fixes"]: self.assertTrue(row["evidence"]["reason"] and row["evidence"]["pex_properties"] and "REVIEW-E14" in row["evidence"]["source_review"])
         self.assertEqual(cp.load_vmad_fixes(self.write(self.fix()))[0]["object_id"], 0xD71)
         for bad in (self.fix(type="INFO"), self.fix(type="QUESTS"), self.fix(object_id="zz"), self.fix(properties=[]), self.fix(id=""), {"schema": "other", "fixes": []}, self.fix(properties=[{"name": "P", "type": "String", "target": {}}])):
             with self.assertRaises(ValueError): cp.load_vmad_fixes(self.write(bad))

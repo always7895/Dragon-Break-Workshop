@@ -1,4 +1,3 @@
-"""T9: each always-run tool skips (CURRENT) on unchanged inputs and outputs, else runs (RAN)."""
 import json, os, unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -21,18 +20,18 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
             (self.mo2 / "mods" / mod).mkdir()
             for n, d in files.items():
                 (self.mo2 / "mods" / mod / n).write_bytes(d)
-        (self.profile / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+High\n+Low\n", "utf-8")
         self.reset_profile()
         self.data, self.runs, self.root = self.base / "loot-data", 0, stability._loot_view_root(self.ctx)
         self.data.mkdir()
 
     def reset_profile(self):
-        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS, encoding="utf-8")
-        (self.profile / "loadorder.txt").write_text(self.SEED_ORDER, encoding="utf-8")
+        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS, "utf-8")
+        (self.profile / "loadorder.txt").write_text(self.SEED_ORDER, "utf-8")
 
     def go(self, order="*C.esl\nB.esp\n*A.esp\n"):
         def loot_sort(ctx):
-            comm = lambda timeout=None: ((self.root / "appdata" / "plugins.txt").write_text(order, encoding="utf-8") if order else None, ("", ""))[-1]
+            comm = lambda timeout=None: ((self.root / "appdata" / "plugins.txt").write_text(order, "utf-8") if order else None, ("", ""))[-1]
             with mock.patch.object(stability, "ensure_loot_data", return_value=self.data):
                 return stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda c, **k: setattr(self, "runs", self.runs + 1) or SimpleNamespace(pid=77, returncode=0, communicate=comm))
         return modops.go_loot(self.ctx, loot_sort)
@@ -43,18 +42,18 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         self.reset_profile()
         second = self.go()
         rpath = self.profile / stability.LOOT_RECEIPT
-        receipt = lambda: json.loads(rpath.read_text(encoding="utf-8"))
+        receipt = lambda: json.loads(rpath.read_text("utf-8"))
         self.assertEqual((1, ["RAN", "CURRENT"], ("PASS", "PASS"), receipt()["entries"].popitem()[0], sorted_files),
                          (self.runs, decisions(self.ctx, "LOOT"), (first["status"], second["status"]), second["reused_receipt"], [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]))
         self.reset_profile()
         (self.mo2 / "mods" / "High" / "C.esl").write_bytes(b"regenerated")
         self.go()
         self.assertEqual((2, "1 input(s) changed, first: c.esl"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
-        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS.replace("B.esp", "*B.esp"), encoding="utf-8")
+        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS.replace("B.esp", "*B.esp"), "utf-8")
         self.go()
         (self.mo2 / "mods" / "High" / "New.esp").write_bytes(b"new")
-        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS + "New.esp\n", encoding="utf-8")
-        (self.profile / "loadorder.txt").write_text(self.SEED_ORDER + "New.esp\n", encoding="utf-8")
+        (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS + "New.esp\n", "utf-8")
+        (self.profile / "loadorder.txt").write_text(self.SEED_ORDER + "New.esp\n", "utf-8")
         self.go()
         self.assertEqual(4, self.runs)
         (self.mo2 / "mods" / "High" / "New.esp").unlink()
@@ -68,13 +67,13 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         before_runs = self.runs
         for broken in ("{not json", json.dumps({"schema": "other", "entries": {}}), json.dumps({"schema": stability.LOOT_RECEIPT_SCHEMA, "entries": {"x": 1}}), None):
             self.reset_profile()
-            rpath.unlink() if broken is None else rpath.write_text(broken, encoding="utf-8")
+            rpath.unlink() if broken is None else rpath.write_text(broken, "utf-8")
             self.go()
         self.assertEqual(before_runs + 4, self.runs)
         self.reset_profile()
         data = receipt()
         next(iter(data["entries"].values()))["loadorder_sha256"] = "0" * 64
-        rpath.write_text(json.dumps(data), encoding="utf-8")
+        rpath.write_text(json.dumps(data), "utf-8")
         self.go()
         self.assertEqual("profile rows differ from the receipted output", self.ctx._go_report["tools"]["LOOT"][-1]["reason"].split(";")[0])
         rpath.unlink()
@@ -88,16 +87,16 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
     def test_runtime_logs_and_ini_mtime_vs_content(self):
         ini_p = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "CompareEquipmentNG.ini"
         ini_p.parent.mkdir(parents=True, exist_ok=True)
-        ini_p.write_text("[General]\nEnabled=true\n", encoding="utf-8")
+        ini_p.write_text("[General]\nEnabled=true\n", "utf-8")
         self.go()
         self.reset_profile()
-        (self.game / "d3dx9_42.log").write_text("runtime log", encoding="utf-8")
+        (self.game / "d3dx9_42.log").write_text("runtime log", "utf-8")
         st = ini_p.stat()
         os.utime(ini_p, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
         self.go()
         self.assertEqual((1, ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "LOOT")))
         self.reset_profile()
-        ini_p.write_text("[General]\nEnabled=false\n", encoding="utf-8")
+        ini_p.write_text("[General]\nEnabled=false\n", "utf-8")
         st2 = ini_p.stat()
         if st2.st_mtime_ns == st.st_mtime_ns + 5_000_000_000:
             os.utime(ini_p, ns=(st2.st_atime_ns, st2.st_mtime_ns + 1_000_000_000))
@@ -109,8 +108,8 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         super().setUp()
         self.ctx._go_report, self.broken, self.runs = {}, False, []
         self.ctx.profile_dir.mkdir(exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", encoding="utf-8")
-        self.ctx.catalogue.write_text("{}", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", "utf-8")
+        self.ctx.catalogue.write_text("{}", "utf-8")
         self.exe = self.base / "tool.exe"
         self.exe.write_bytes(b"tool")
         self.ctx.pandora = self.exe
@@ -173,15 +172,15 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         self.generate(both, body={"b": "1"})
         self.runs.clear()
         self.ctx._go_report = {}
-        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", "utf-8")
         modops.shutil.rmtree(self.pandora_out)
         modops.shutil.rmtree(self.pg_out)
         self.generate(both, body={"b": "1"})
-        (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n-ModOps Generated 001_separator\n+DynDOLOD Output - E115\n+TexGen Output - E114\n+xLODGen Terrain Output - E113\n+Grass Cache\n+First\n+Second\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n-ModOps Generated 001_separator\n+DynDOLOD Output - E115\n+TexGen Output - E114\n+xLODGen Terrain Output - E113\n+Grass Cache\n+First\n+Second\n", "utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual((["Pandora", "PGPatcher"], ["RAN", "CURRENT"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora"), decisions(self.ctx, "PGPatcher")))
         for rel in ("a.hkx", "a.nif"): put(self.mo2 / "mods/RealThird/meshes" / rel, b"x")  # a mod that ships generator inputs
-        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", "utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual(4, len(self.runs))
 
@@ -199,7 +198,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(b"BSShaderTextureSet\0textures\\props\\other.dds\0"))
         os.utime(folder / "a.nif", ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
         self.assertEqual(1, modops.run_texture_qa(self.ctx, ent)["cache_misses"])
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n", "utf-8")
         (self.mo2 / "mods" / "Mod").mkdir()
         modops.go_lstring_repair(self.ctx)
         self.assertEqual(["CURRENT"], decisions(self.ctx, "lstring"))

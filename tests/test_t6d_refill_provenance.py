@@ -76,7 +76,7 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         self.assertEqual(["synthetic refusal"], [r["reason"] for r in reb_ref["skipped"]["refill"] if r["text"] == "Bound Axe"])
     def test_receipt_reuse_and_invalidation_cases(self):
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
-        data = json.loads((self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).read_text(encoding="utf-8"))
+        data = json.loads((self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).read_text("utf-8"))
         self.assertEqual([["Bawbs.esp", "m.esm", 0x800, "FULL", 0, "Bound Axe", "召喚斧"]], data["fills"][self.fill_name]["entries"])
         reb = self.rebuild({"Own Sword": "自有劍"})
         self.assertTrue(((self.LOSER, "召喚斧")) in (self.texts(reb)) and ((1, {"Bawbs.esp": 1})) == ((reb["skipped"]["receipt_reuse"]["used"], reb["skipped"]["receipt_reuse"]["by_plugin"])))
@@ -99,9 +99,9 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         self.setUp()
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
         rp = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        d = json.loads(rp.read_text(encoding="utf-8"))
+        d = json.loads(rp.read_text("utf-8"))
         d["fills"][self.fill_name]["sha256"] = "0" * 64
-        rp.write_text(json.dumps(d), encoding="utf-8")
+        rp.write_text(json.dumps(d), "utf-8")
         reb_tamp = self.rebuild({"Own Sword": "自有劍"})
         self.assertTrue(reb_tamp["skipped"]["receipt_reuse"]["used"] == 0 and reb_tamp["skipped"]["receipt_reuse"]["rejected"])
     def test_dictionary_precedence_kana_and_owner_term_layer(self):
@@ -128,7 +128,7 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         from unittest import mock as _m
         ot_p = Path(tempfile.mkdtemp(prefix="ot-t6d-")) / "terms.json"
         self.addCleanup(shutil.rmtree, ot_p.parent, True)
-        ot_p.write_text(_j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), encoding="utf-8")
+        ot_p.write_text(_j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), "utf-8")
         tr._T6A.clear()
         self.addCleanup(tr._T6A.clear)
         with _m.patch.object(tr.owner_terms, "DEFAULT_PATH", ot_p):

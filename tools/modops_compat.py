@@ -1,4 +1,3 @@
-"""Runtime-fit evidence and evidence-backed quarantine."""
 from modops_vfs_engine import _inventory, _markdown, _modops, _plugin_header, _text, compat, compat_summary as summary, dll_file_version, inspect_dlls, profile_mods
 def disable_mods(ctx, mods, *, snapshot_fn=None):
     from modops_stability import _quarantine, _set_mods, _sync_active_plugins_after_isolation

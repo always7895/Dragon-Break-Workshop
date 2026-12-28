@@ -1,4 +1,3 @@
-"""Small gaps of wave 21: each rule with a right and a wrong example. Offline; temp files only."""
 import struct, sys, tempfile, unittest
 from pathlib import Path
 from fixture import put  # noqa: E402
@@ -97,7 +96,7 @@ class Small(unittest.TestCase):
         self.assertEqual("official translation of another sentence", tr.suspect_pair(inside, zh))
         for en in (centre, "Stand in the center, friend.", "Yes."): self.assertNotEqual("official translation of another sentence", tr.suspect_pair(en, zh))  # the same line, a changed one, one word that says nothing
         self.assertIsNone(tr.suspect_pair("Blade of Iron", "鋼劍"))  # short names repeat
-        listed = json.loads((Path(tr.ROOT) / "config/cht-wrong-pairs.json").read_text(encoding="utf-8"))["pairs"]
+        listed = json.loads((Path(tr.ROOT) / "config/cht-wrong-pairs.json").read_text("utf-8"))["pairs"]
         self.assertTrue(len(listed) > 500 and listed == sorted(set(listed)) and all(len(h) == 16 and int(h, 16) >= 0 for h in listed))
         from unittest import mock
         with mock.patch.object(tr, "_wrong_pairs", lambda: {hashlib.sha256("Good luck.\0是，桂羅。".encode()).hexdigest()[:16]}):

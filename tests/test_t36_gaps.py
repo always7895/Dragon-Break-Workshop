@@ -1,4 +1,3 @@
-"""T36: fixes for LOD detection/reconciliation, EasyNPC CLI/UIA, grass inputs, and HIMBO detection."""
 import functools, json, os, re, subprocess, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -23,8 +22,8 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         return ag.autogen_lod(self.ctx, self.SPEC, hooks or make_hooks(self.clock), snapshot=lambda ctx, mods=(): self.base / "snap",
                               restore=lambda s: None)
     def test_x64_detection_missing_resources_and_version_ordering(self):
-        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
-        rules = json.loads((ROOT / "config" / "modops-rules.json").read_text(encoding="utf-8"))
+        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
+        rules = json.loads((ROOT / "config" / "modops-rules.json").read_text("utf-8"))
         by_name = {e["name"]: e for e in cat["entries"]}
         self.assertTrue(not (by_name["DynDOLOD Resources SE 3 Alpha-59"]["enabled"] and not by_name["DynDOLOD Resources SE 3 Alpha-59"].get("profile_disabled")) and by_name["DynDOLOD Resources SE Alpha-60"]["enabled"]
                         and not by_name["DynDOLOD Resources SE Alpha-60"].get("profile_disabled") and cat["build_pipeline"]["himbo"]["ksa_only"])
@@ -61,7 +60,7 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         entries = [{"name": a60.name, "kind": "nexus", "modid": 52897, "enabled": True}]
         stale = ag.stale_dyndolod_resources(self.ctx, entries)
         disabled = ag.disable_extra_dyndolod_resources(self.ctx, entries)
-        lines = (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        lines = (self.profile / "modlist.txt").read_text("utf-8").splitlines()
         self.assertTrue(([x.name for x in stale], disabled, a59.is_dir()) == ([a58.name], [a59.name], True) and f"-{a59.name}" in lines and f"+{a60.name}" in lines)
         modops.shutil.rmtree(a58)
         addon = self.mo2 / "mods" / "DynDOLOD Resources - CHT Patch"
@@ -71,10 +70,10 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         self.assertEqual([], ag.stale_dyndolod_resources(self.ctx, entries2))
         self.ctx.dry = True
         self.assertEqual([], ag.disable_extra_dyndolod_resources(self.ctx, entries2))
-        self.assertIn(f"+{a59.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
+        self.assertIn(f"+{a59.name}", (self.profile / "modlist.txt").read_text("utf-8"))
         self.ctx.dry = False
         self.assertEqual([a59.name], ag.disable_extra_dyndolod_resources(self.ctx, entries2))
-        self.assertIn(f"+{addon.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
+        self.assertIn(f"+{addon.name}", (self.profile / "modlist.txt").read_text("utf-8"))
 
 class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
     def test_a_face_mod_installed_later_counts_and_a_persons_pick_stays(self):
@@ -84,8 +83,8 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
             hooks = make_hooks(self.clock)
             launch = easynpc_launch(self.mo2 / "mods", self.appdata, hooks, self.clock, "2026-11-24 [INF] All tasks completed\n")
             def started(exe, args):
-                self.assertIn("-ModOps - CHT Fill\n", (self.profile / "modlist.txt").read_text(encoding="utf-8"))  # last run's records have last run's faces
-                at_start.append(history.read_text(encoding="utf-8") if history.is_file() else "")
+                self.assertIn("-ModOps - CHT Fill\n", (self.profile / "modlist.txt").read_text("utf-8"))  # last run's records have last run's faces
+                at_start.append(history.read_text("utf-8") if history.is_file() else "")
                 with history.open("a", encoding="utf-8") as f: f.write(guesses)
                 if fail: raise KeyboardInterrupt
                 return launch(exe, args)
@@ -94,7 +93,7 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         self.profile_files(modlist="+ModOps - CHT Fill\n+Lux\n")
         put(self.profile / "modops-easynpc-auto.json", '{"status": "CURRENT"}')  # written by an older version: its history holds guesses only
         put(history, guesses)
-        self.assertEqual(("CURRENT", "CURRENT", [""], guesses), (run(), run(), at_start, (self.appdata / "Profile.before-dragonbreak.log").read_text(encoding="utf-8")))
+        self.assertEqual(("CURRENT", "CURRENT", [""], guesses), (run(), run(), at_start, (self.appdata / "Profile.before-dragonbreak.log").read_text("utf-8")))
         with history.open("a", encoding="utf-8") as f: f.write(guesses[:guesses.index("\n") + 1] + pick)
         with self.assertRaises(KeyboardInterrupt): run(fail=True)  # the power goes while EasyNPC works
         self.assertEqual((["", pick, pick], "CURRENT"), ((run(), at_start)[1], run()))
@@ -105,7 +104,7 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         at_start = []
         self.assertEqual(("CURRENT", [line("02", "Skyrim.esm", "Old.esp") + pick]), (run(), at_start))
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
-        text = uia.SCRIPT.read_text(encoding="utf-8-sig")
+        text = uia.SCRIPT.read_text("utf-8-sig")
         self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive", "$step.unless")))
         self.assertTrue(all(re.search(ag.MODULE_SELECTION["unless"], title) for title in ("TexGen Options", "DynDOLOD Options", "DynDOLOD Wizard")))  # each stood open for five minutes beside a question that never came
         self.assertIsNone(re.search(r"(?i)\$matches\b", text))

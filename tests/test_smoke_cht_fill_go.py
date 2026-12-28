@@ -20,11 +20,11 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.mod("A", "A.esp", "Iron Sword")
         self.mod("B", "B.esp", "Steel Sword")
         self.output = self.mo2 / "mods" / tr.FILL_MOD
-    def set_dictionary(self, entries): self.dictionary.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+    def set_dictionary(self, entries): self.dictionary.write_text(json.dumps({"entries": entries}, ensure_ascii=False), "utf-8")
     def profile(self, mods, plugins):
-        (self.ctx.profile_dir / "modlist.txt").write_text(mods, encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(mods, "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(plugins, "utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), "utf-8")
     def mod(self, name, filename, text):
         folder = self.mo2 / "mods" / name
         folder.mkdir(exist_ok=True)
@@ -59,7 +59,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             mod_lines = prof["modlist.txt"].decode().splitlines()
             self.assertEqual((["+" + tr.FILL_MOD, "-自動產生（請勿刪除）_separator"], True, ["*" + p for p in first["plugins"]], first["plugins"]),
                              (mod_lines[:2], modops._separator_managed(self.mo2 / "mods" / mod_lines[1][1:]), prof["plugins.txt"].decode().splitlines()[-2:], prof["loadorder.txt"].decode().splitlines()[-2:]))
-            (self.output / "meta.ini").write_text("[General]\ncomments=x\n", encoding="utf-8")  # MO2 and our notes write it: no reason to build again
+            (self.output / "meta.ini").write_text("[General]\ncomments=x\n", "utf-8")  # MO2 and our notes write it: no reason to build again
             self.assertEqual((True, 1, prof, False, False),
                              (modops.generate_cht_fill(self.ctx)["cached"], pipeline.call_count, self.read_profile(),
                               tr.FILL_MOD in self.receipt()["inputs"]["enabled_low_first"], any(tr.FILL_MOD in p for p in self.receipt()["inputs"]["files"])))
@@ -74,18 +74,18 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
         sep = self.mo2 / "mods" / "自動產生（請勿刪除）（續 2）_separator"
         sep.mkdir()
-        (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", encoding="utf-8")
-        (sep / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8")
+        (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", "utf-8")
+        (sep / "meta.ini").write_text("[General]\ncategory=0\n", "utf-8")
         self.profile("+B\n-自動產生（請勿刪除）（續 2）_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
-        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-自動產生（請勿刪除）（續 2）_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-自動產生（請勿刪除）（續 2）_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines())
         other_sep = self.mo2 / "mods" / "Other_separator"
         for s in (self.mo2 / "mods").glob("自動產生*_separator"): modops.shutil.rmtree(s)
         other_sep.mkdir()
         self.profile("+B\n-Other_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
         self.assertEqual((["+" + tr.FILL_MOD, "-自動產生（請勿刪除）_separator", "+B", "-Other_separator", "+A"], True),
-                         ((self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), other_sep.is_dir()))
+                         ((self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines(), other_sep.is_dir()))
     def test_invalidation_inputs_prune_and_snapshot(self):
         first = modops.generate_cht_fill(self.ctx)
         for path, content in ((self.mo2 / "mods" / "A" / "Interface" / "Translations" / "A_english.txt", b"$A\tApple\n"),
@@ -103,7 +103,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         plugin = self.output / res["plugins"][0]
         plugin.write_bytes(b"damaged")
         self.assertEqual((False, True), (modops.generate_cht_fill(self.ctx)["cached"], tr.plugin_header(plugin)["esl"]))
-        (self.output / "stale.txt").write_text("stale", encoding="utf-8")
+        (self.output / "stale.txt").write_text("stale", "utf-8")
         self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"] or (self.output / "stale.txt").exists())
         fit = self.ctx.profile_dir / "modops-translate" / "cht-fit.json"
         fit.unlink()
@@ -122,7 +122,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(self.output.is_dir())
     def test_failures_non_owned_capacity_and_bad_masters(self):
         self.output.mkdir()
-        (self.output / "owner.txt").write_text("user", encoding="utf-8")
+        (self.output / "owner.txt").write_text("user", "utf-8")
         self.profile("+" + tr.FILL_MOD + "\n+B\n+A\n", "*A.esp\n*B.esp\n")
         before = self.read_profile()
         self.assertEqual((None, "user", before), (modops.go_cht_fill(self.ctx), (self.output / "owner.txt").read_text(), self.read_profile()))
@@ -137,7 +137,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         b1 = self.read_profile()
         self.assertEqual((None, False, b1), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
         self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("B.esp\nA.esp\n", encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("B.esp\nA.esp\n", "utf-8")
         b2 = self.read_profile()
         self.assertEqual((None, False, b2), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
         path_b.write_bytes(orig_b)
@@ -173,19 +173,19 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         (data / "_ResourcePack.esl").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))]))]))
         (data / "ccFish.esm").write_bytes(plugin_bytes([], masters=["_ResourcePack.esl"]))
         ccc = self.game / "Skyrim.ccc"
-        ccc.write_text("# creations\n_resourcepack.esl\nccFish.esm\nMissing.esl\n", encoding="utf-8")
+        ccc.write_text("# creations\n_resourcepack.esl\nccFish.esm\nMissing.esl\n", "utf-8")
         (self.mo2 / "mods" / "B" / "B.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x03000800, [sub("FULL", z("Steel Sword"))]))], masters=["Skyrim.esm", "_ResourcePack.esl", "ccFish.esm"]))
         res = modops.generate_cht_fill(self.ctx)
         rep = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
         self.assertTrue("_ResourcePack.esl" in {r["source"] for r in rep["fill"]["files"]} and "_ResourcePack.esl" not in tr.active_plugins(self.ctx.profile_dir) and "game/Skyrim.ccc" in self.receipt()["inputs"]["files"])
         self.assertTrue(modops.repair_active_masters(self.ctx) == [] and all(p in tr.active_plugins(self.ctx.profile_dir) for p in res["plugins"]) and modops.generate_cht_fill(self.ctx)["cached"])
-        ccc.write_text("# changed\n_resourcepack.esl\nccFish.esm\n", encoding="utf-8")
+        ccc.write_text("# changed\n_resourcepack.esl\nccFish.esm\n", "utf-8")
         self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        ccc.write_text("ccFish.esm\n_resourcepack.esl\n", encoding="utf-8")
+        ccc.write_text("ccFish.esm\n_resourcepack.esl\n", "utf-8")
         before = self.read_profile()
         self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assert_disabled(before, self.receipt()["plugins"])
-        ccc.write_text("_resourcepack.esl\nccFish.esm\n", encoding="utf-8")
+        ccc.write_text("_resourcepack.esl\nccFish.esm\n", "utf-8")
         self.profile("+B\n+A\n", "_ResourcePack.esl\n*A.esp\n*B.esp\n")
         before = self.read_profile()
         self.assertEqual((None, before), (modops.go_cht_fill(self.ctx), self.read_profile()))

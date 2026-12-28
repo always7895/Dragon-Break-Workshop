@@ -1,4 +1,3 @@
-"""W3-ADD: one input, one Chinese answer, one token; offline."""
 import contextlib, io, json, random, unittest
 from pathlib import Path
 from unittest import mock
@@ -178,8 +177,8 @@ class AddCard(FakeMO2, unittest.TestCase):
         state = self.ctx.profile_dir / add.STATE
         listed = Path(self.ctx.catalogue)
         for path, change in ((listed, lambda s: s + "\n"), (state, lambda s: s.replace('"My Rocks"', '"Other Rocks"')), (state, lambda s: s.replace('"clicks": 0', '"clicks": 1'))):  # the list or the answer changed after the check
-            path.write_text(change(old := path.read_text(encoding="utf-8")), encoding="utf-8")
-            self.assertEqual((True, (2, "")), (path.read_text(encoding="utf-8") != old, run("--accept", card["token"])))
+            path.write_text(change(old := path.read_text("utf-8")), "utf-8")
+            self.assertEqual((True, (2, "")), (path.read_text("utf-8") != old, run("--accept", card["token"])))
             path.write_bytes(old.encode("utf-8"))
         self.assertEqual((2, ""), run("--accept", card["token"]))  # R2-CE-1A: REPLACE token requires explicit --replace
         code, text = run("--replace", "--accept", card["token"])

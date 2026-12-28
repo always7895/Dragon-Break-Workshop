@@ -1,4 +1,3 @@
-"""Tests for unattended display wake lock and desktop isolation probe."""
 from __future__ import annotations
 
 import unittest

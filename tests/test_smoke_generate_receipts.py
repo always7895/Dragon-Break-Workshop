@@ -23,9 +23,9 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue((modops.generate(self.ctx, entries)) and (not (modops.generate(self.ctx, entries))))
             self.assertEqual(1, run.call_count)
             if change == "reorder":
-                modlist.write_text("+Second\n+First\n-Disabled\n", encoding="utf-8")
+                modlist.write_text("+Second\n+First\n-Disabled\n", "utf-8")
             elif change == "disabled":
-                modlist.write_text("+First\n+Second\n+Disabled\n", encoding="utf-8")
+                modlist.write_text("+First\n+Second\n+Disabled\n", "utf-8")
             elif change == "old":
                 receipt = output / ".modops-generate.json"
                 data = modops.load_json(receipt)
@@ -59,9 +59,9 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             self.assertFalse(modops.generate(self.ctx, entries))
             printed.assert_any_call("[generate] retaining current PGPatcher output; executable not configured")
             self.assertEqual(1, run.call_count)
-            modlist.write_text("+Second\n+First\n", encoding="utf-8")
+            modlist.write_text("+Second\n+First\n", "utf-8")
             self.assertRaisesRegex(modops.ModopsError, "not current", lambda: modops.generate(self.ctx, entries))
-            modlist.write_text("+First\n+Second\n", encoding="utf-8")
+            modlist.write_text("+First\n+Second\n", "utf-8")
             receipt = output / ".modops-generate.json"
             old = modops.load_json(receipt)
             del old["exe_sha256"]

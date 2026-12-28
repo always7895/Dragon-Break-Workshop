@@ -1,4 +1,3 @@
-"""E12 placed-reference count: all inputs are synthetic plugins built in a temp MO2 tree."""
 import struct, tempfile, unittest
 from pathlib import Path
 
@@ -26,8 +25,8 @@ class RefCountSmoke(unittest.TestCase):
         b = self.mo2 / "mods/ModB"
         a.mkdir(parents=True)
         b.mkdir(parents=True)
-        (self.profile / "modlist.txt").write_text("+ModB\n+ModA\n", encoding="utf-8")
-        (self.profile / "plugins.txt").write_text("# synthetic\n*Base.esm\n*Pack.esp\n*Ghost.esp\n*Bad.esp\nOff.esp\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+ModB\n+ModA\n", "utf-8")
+        (self.profile / "plugins.txt").write_text("# synthetic\n*Base.esm\n*Pack.esp\n*Ghost.esp\n*Bad.esp\nOff.esp\n", "utf-8")
         (a / "Base.esm").write_bytes(build(refs(b"REFR", 0x100, 2) + record(b"STAT", 0x200, sr(b"EDID", b"S\0")), esm=True))
         (a / "Pack.esp").write_bytes(build(refs(b"REFR", 0x300, 3) + refs(b"ACHR", 0x400, 2)))
         (b / "Pack.esp").write_bytes(build(refs(b"REFR", 0x500, 1)))

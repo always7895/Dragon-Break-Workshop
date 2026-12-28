@@ -1,4 +1,3 @@
-"""R3: no jump/sprint input during a busy initialization, strict native proof kept."""
 import ast, unittest
 from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
@@ -33,7 +32,7 @@ class StartupQuietGateTests(unittest.TestCase):
         out = await_action_startup_quiet( read_log_stamp=lambda: 1, probe_state=lambda: {}, valid_state=bool, guard=lambda: (_ for _ in ()).throw(ForegroundLost()), health_check=lambda: False, clock=lambda: self.clock.t, sleep=self.clock.sleep)
         self.assertEqual(("UNVERIFIED", "HEALTH_OR_FOREGROUND_UNVERIFIED"), (out["status"], out["reason"]))
     def test_source_preflight_order_and_mandatory_sprinting_true(self):
-        tree = ast.parse((ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8-sig"))
+        tree = ast.parse((ROOT / "tools" / "modops_worldqa.py").read_text("utf-8-sig"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
         names = {n.func.id: n.lineno for n in ast.walk(main) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         self.assertLess(names["await_action_startup_quiet"], names["run_action_qa"])

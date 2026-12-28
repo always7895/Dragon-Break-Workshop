@@ -1,4 +1,3 @@
-"""M5-B: OS/GPU/audio optimizer, CS 2.x presets, *_DESC.ini CHT, crash diagnosis, rule logs, save health, doctor."""
 import contextlib, io, json, struct, sys, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,7 +82,7 @@ class OsOptimizer(unittest.TestCase):
             ({s['result']['status'] for s in res['steps']}, (fake.la, fake.d83, fake.active, fake.reg['HKLM', MPO_KEY, 'OverlayTestMode'])))
         again = hw.apply_os_optimization(self.ctx, dry_run=True, include_mpo=True, **self.kw(fake), reg_writer=fake.write)
         self.assertEqual([], again["steps"])
-        backup = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+        backup = json.loads(Path(res["backup"]).read_text("utf-8"))
         self.assertEqual("APPLIED", backup["steps"][0]["result"]["status"])
         out = hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertEqual({"RESTORED"}, {s["status"] for s in out["steps"]})
@@ -97,7 +96,7 @@ class OsOptimizer(unittest.TestCase):
         self.assertEqual(2, fake.la)
         self.assertNotIn(("HKLM", MPO_KEY, "OverlayTestMode"), fake.reg)
         with self.assertRaises(ValueError):
-            (bad := self.tmp / "bad.json").write_text("{}", encoding="utf-8")
+            (bad := self.tmp / "bad.json").write_text("{}", "utf-8")
             hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
     def test_crafted_backup_is_refused_before_any_change(self):
         gm = hw.OS_REGISTRY["game_mode"]
@@ -109,7 +108,7 @@ class OsOptimizer(unittest.TestCase):
             with self.subTest(steps=steps):
                 fake = FakeOS()
                 before = fake.state()
-                (bad := self.tmp / "crafted.json").write_text(json.dumps(steps if isinstance(steps, dict) else {"schema": "modops.os-optimize-backup.v1", "steps": steps} if steps else []), encoding="utf-8")
+                (bad := self.tmp / "crafted.json").write_text(json.dumps(steps if isinstance(steps, dict) else {"schema": "modops.os-optimize-backup.v1", "steps": steps} if steps else []), "utf-8")
                 with self.assertRaises(ValueError): hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
                 self.assertEqual((before, []), (fake.state(), [c for c in fake.calls if c[1] != "/getactivescheme"]))
         for args in (("HKLM", r"SOFTWARE\Evil", "X", 1), ("HKCR", gm[1], gm[2], 1), (*gm[:3], -1), (*gm[:3], "1")):
@@ -118,9 +117,9 @@ class OsOptimizer(unittest.TestCase):
     def test_snapshot_commands_never_run_and_owner_power_plan_stays(self):
         fake = FakeOS()
         res = hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, **self.kw(fake), reg_writer=fake.write)
-        snap = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+        snap = json.loads(Path(res["backup"]).read_text("utf-8"))
         for s in snap["steps"]: s["revert"] = [["cmd", "/c", "calc"]]
-        Path(res["backup"]).write_text(json.dumps(snap), encoding="utf-8")
+        Path(res["backup"]).write_text(json.dumps(snap), "utf-8")
         fake.active, fake.calls = hw.HIGH_PLAN, []  # the owner picked another plan after apply
         out = hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertEqual({"RESTORED"}, {s["status"] for s in out["steps"]})
@@ -134,9 +133,9 @@ class OsOptimizer(unittest.TestCase):
     def test_failed_is_not_needs_elevation(self):
         fake = FakeOS()
         res = hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, **self.kw(fake), reg_writer=fake.write)
-        snap = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+        snap = json.loads(Path(res["backup"]).read_text("utf-8"))
         snap["steps"] = [dict(s, previous="00000000-0000-0000-0000-000000000000") for s in snap["steps"] if s["name"] == "power_plan"]  # owner deleted the old plan
-        Path(res["backup"]).write_text(json.dumps(snap), encoding="utf-8")
+        Path(res["backup"]).write_text(json.dumps(snap), "utf-8")
         self.assertEqual("FAILED", hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)["steps"][0]["status"])
         def missing(cmd):
             if cmd[1] == "/setactive": raise FileNotFoundError(2, "The system cannot find the file specified")
@@ -184,14 +183,14 @@ class InGameTune(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         plug = self.mo2 / "mods" / "Core" / "SKSE" / "Plugins"
         (plug / "CommunityShaders").mkdir(parents=True)
-        (plug / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\niMaxStdIO = 2048\n", encoding="utf-8")
-        (plug / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
-        (plug / "PapyrusTweaks.ini").write_text("[Experimental]\nbSpeedUpNativeCalls = false\nbIgnoreMemoryLimit = false\n", encoding="utf-8")
-        (plug / "ScrambledBugs.json").write_text("{broken", encoding="utf-8")
+        (plug / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\niMaxStdIO = 2048\n", "utf-8")
+        (plug / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n", "utf-8")
+        (plug / "PapyrusTweaks.ini").write_text("[Experimental]\nbSpeedUpNativeCalls = false\nbIgnoreMemoryLimit = false\n", "utf-8")
+        (plug / "ScrambledBugs.json").write_text("{broken", "utf-8")
         self.cs = plug / "CommunityShaders" / "SettingsUser.json"
-        self.cs.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {}, "Disable at Boot": {"Effects11": True}}), encoding="utf-8")
+        self.cs.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {}, "Disable at Boot": {"Effects11": True}}), "utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Core\n")
-        self.preset = next(p for p in json.loads((ROOT / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"] if p["name"] == "low")
+        self.preset = next(p for p in json.loads((ROOT / "config" / "c1-presets.json").read_text("utf-8"))["presets"] if p["name"] == "low")
     def changes(self, **kw): return {(c["section"], c["key"]): c["new"] for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, **kw)["changes"]}
     def test_cs2_and_engine_keys_but_papyrus_experimental_untouched(self):
         got = self.changes(preset=self.preset)
@@ -204,13 +203,13 @@ class InGameTune(FakeMO2, unittest.TestCase):
         have = {**st.CS_FEATURE_SETTINGS, **{(s, k): v for s, keys in self.preset["cs"].items() if s != "Upscaling" for k, v in keys.items()}}
         doc = {"Upscaling": {}, "Disable at Boot": {"Effects11": True}}
         for s, k in have: doc.setdefault(s, {})[k] = 0
-        self.cs.write_text(json.dumps(doc), encoding="utf-8")  # a full CS 1.x file: no Version, every owned key present
+        self.cs.write_text(json.dumps(doc), "utf-8")  # a full CS 1.x file: no Version, every owned key present
         got = {(c["section"], c["key"]) for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, preset=self.preset)["changes"] if c["file"] == str(self.cs)}
         cs2 = {(s, k) for s, keys in self.preset["cs2"].items() for k in keys} - set(have)
         self.assertTrue((cs2 and got and (got <= set(have))) and (('Screen Space GI', 'ResolutionMode') in got))
     def test_old_c1_winner_gains_cs2_and_audit_reports_without_writing(self):
         winner = {k: v for k, v in self.preset.items() if k != "cs2"}
-        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "low", "preset": winner}}), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "low", "preset": winner}}), "utf-8")
         self.assertEqual(self.preset["cs2"], st.c1_winner_preset(self.ctx)["cs2"])
         before = self.cs.read_bytes()
         with mock.patch.object(st, "_tune_hardware", return_value=self.HW): audit = st.optimize_game_audit(self.ctx)
@@ -251,7 +250,7 @@ class DescIni(unittest.TestCase):
         mo2 = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
         (sub := (mod := mo2 / "mods" / "M") / "sub").mkdir(parents=True)
         (mod / "Dir_DESC.ini").mkdir()
-        for p in (sub / "Deep_DESC.ini", mod / "Root_DESC.ini"): p.write_text("0x1~A.esp|English text here.\n", encoding="utf-8")
+        for p in (sub / "Deep_DESC.ini", mod / "Root_DESC.ini"): p.write_text("0x1~A.esp|English text here.\n", "utf-8")
         self.assertEqual(["root_desc.ini"], [k for k in tr.resource_providers(mo2, ["M"]) if k.endswith("_desc.ini")])
         rep = tr.desc_ini_report({"root_desc.ini": ("M", mod / "Root_DESC.ini"), "sub/deep_desc.ini": ("M", sub / "Deep_DESC.ini"), "dir_desc.ini": ("M", mod / "Dir_DESC.ini")})
         self.assertEqual((1, 1), (rep["files"], rep["english_left"]))
@@ -261,14 +260,14 @@ class DescIniProfile(FakeMO2, unittest.TestCase):
         coins.mkdir(parents=True)
         (coins / "Coins_DESC.ini").write_bytes(DESC.encode("utf-8"))
         self.ctx.profile_dir.mkdir(parents=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Coins\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Coins\n", "utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("", "utf-8")
         res = tr.build_cht_fill(self.ctx, DICT, self.base / "out" / tr.FILL_NAME)
         row = next(r for r in res["resource_files"] if r["surface"] == "desc_ini")
         self.assertEqual(("Coins_DESC.ini", 2), (row["relative"], row["strings"]))
         (fill := self.mo2 / "mods" / tr.FILL_MOD).mkdir()
         (fill / "Coins_DESC.ini").write_bytes(Path(row["path"]).read_bytes())
-        (self.ctx.profile_dir / "modlist.txt").write_text(f"+{tr.FILL_MOD}\n+Coins\n", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text(f"+{tr.FILL_MOD}\n+Coins\n", "utf-8")
         (coins / "Folder_DESC.ini").mkdir()  # a folder never counts or crashes
         fin = __import__("modops_finalscan").verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
         self.assertEqual((False, 2, 2), (fin["ok"], fin["desc_ini"]["english_left"], fin["counts"]["desc_ini_english_left"]))  # GAP-1: English *_DESC.ini rows fail the final gate
@@ -297,7 +296,7 @@ POSSIBLE RELEVANT OBJECTS:
 class CrashDiagnosis(unittest.TestCase):
     def setUp(self): self.dir = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
     def diag(self, name, text):
-        (p := self.dir / name).write_text(text, encoding="utf-8")
+        (p := self.dir / name).write_text(text, "utf-8")
         return lg.diagnose_crash_log(p)
     def test_dll_nif_and_master_signatures(self):
         dll = self.diag("crash-1.log", CRASH_DLL)
@@ -330,7 +329,7 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         self.skse.mkdir(parents=True)
     def test_rule_log_triage_buckets(self):
         self.profile_files(plugins="*Active.esp\nOff.esp\n")
-        w = lambda key, *rows: (self.skse / lg.E4X_LOGS[key]).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        w = lambda key, *rows: (self.skse / lg.E4X_LOGS[key]).write_text("\n".join(rows) + "\n", "utf-8")
         w("kid", "[1] [2] [I] fine", "[1] [2] [W] \t[ANY][0xD62~Gone Mod.esp] SKIP - (form not found)", "[1] [2] [W] \t[ANY][0x1~Active.esp] SKIP - (form not found)",
           "[1] [2] [W] \t[ANY][0X826Active.esp] SKIP - (mod not found)", "[1] [2] [E] \tInvalid/missing filters, skipping distribution")
         w("bos", "[1] [E] \tfail : [0x2D847~Skyrim.esm|0x800~Off.esp] (SWAP formID not found)", "[1] [E] \tfail : [0x1~Skyrim.esm|SomeEditorId] (SWAP formID not found)")
@@ -376,14 +375,14 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         marker, now, start = self.base / "resume-basalt.json", time.time(), mock.Mock()
         with mock.patch.dict("os.environ", {hl.LOCK_ENV: str(self.base / "host.lock")}), mock.patch.object(hl, "skyrim_live", return_value=False):
             for bad in ("{broken", "[]", "{}", *(json.dumps({"stopped_at": v}) for v in (True, "1", None, [], float("nan"), float("inf"), 10**400, now - 7 * 3600, now + 600))):
-                marker.write_text(bad, encoding="utf-8")
+                marker.write_text(bad, "utf-8")
                 with self.subTest(bad=bad[:40]): self.assertEqual(("NO_MARKER", False), (hl.resume_llm_servers(env={}, starter=start)["reason"], marker.exists()))
             start.assert_not_called()
             for result, kept in (({"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, True), ({"ok": False, "reason": "LAUNCHER_NOT_FOUND"}, False), ({"ok": True}, False)):
-                marker.write_text(json.dumps({"stopped_at": now}), encoding="utf-8")
+                marker.write_text(json.dumps({"stopped_at": now}), "utf-8")
                 seen = lambda: self.assertTrue(marker.exists()) or result
                 with self.subTest(result=result): self.assertEqual((result, kept), (hl.resume_llm_servers(env={}, starter=seen), marker.exists()))
-            marker.write_text(json.dumps({"stopped_at": now}), encoding="utf-8")
+            marker.write_text(json.dumps({"stopped_at": now}), "utf-8")
             with mock.patch.dict(sys.modules), mock.patch.object(hl, "resume_llm_servers", return_value={"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}) as resume, contextlib.redirect_stderr(io.StringIO()) as err:
                 sys.modules.pop("unittest", None)
                 with hl.held("t"): pass
@@ -398,13 +397,13 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
         super().setUp()
         self.ctx.profile_dir.mkdir(parents=True)
         self.ctx.ini = self.base / "ini"
-        (self.ctx.profile_dir / "modlist.txt").write_text("", encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("", "utf-8")
         for name, data in (("capacity", {"counts": {"full": 136, "light": 953}, "limit_full": 254, "limit_light": 4096, "over_capacity": False}),
                            ("refcount", {"spec_count": 319446, "spec_threshold": 800000, "status": "REPORT"}), ("done", {"status": "DONE", "generated_at": "t"}),
                            ("finalscan", {"ok": True, "counts": {"english_left": 0}})):
-            (self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), encoding="utf-8")
+            (self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), "utf-8")
     def test_doctor_shows_the_gate_the_done_report_and_the_static_findings(self):
-        (self.ctx.profile_dir / "modops-done.json").write_text(json.dumps({"status": "NOT_DONE", "summary_zh": "第一行\n第二行\n"}), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-done.json").write_text(json.dumps({"status": "NOT_DONE", "summary_zh": "第一行\n第二行\n"}), "utf-8")
         with mock.patch.object(modops_audit, "holistic_qa", return_value={"dimensions": {"patches": {"status": "WARN", "warnings": ["KNOWN_CTD_DLL_WHEREABOUTS"]}, "quests": {"status": "PASS"}}}), \
                 mock.patch("modops_vfs_engine.live_counterexamples", return_value=[{"id": "CE-L3", "problem": "x.ini"}]), mock.patch("modops_ready.gate", return_value={"ready": True, "blockers": [], "checks": []}):
             lines = modops_audit.doctor_lines(rep := modops_audit.run_doctor(self.ctx))
@@ -446,7 +445,7 @@ class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
     def test_pre_pinned_direct_candidate_without_repo_or_tag(self):
         prof = self.mo2 / "profiles" / "Smoke"
         (prof / "saves").mkdir(parents=True, exist_ok=True)
-        (prof / "modlist.txt").write_text("+Crash Logger\n", encoding="utf-8")
+        (prof / "modlist.txt").write_text("+Crash Logger\n", "utf-8")
         self.catalog([self.entry("Crash Logger", kind="nexus", category="Core", modid=59596, fileid=1, plugins=[], priority=1)])
         pref = {"source_policy": src.PREFERRED, "kind": "direct", "url": "https://example.invalid/CrashLogger.7z", "archive": "CrashLogger.7z", "sha256": "ab" * 32, "repo": None}
         with mock.patch.object(src, "resolve_preferred_source", return_value=pref):

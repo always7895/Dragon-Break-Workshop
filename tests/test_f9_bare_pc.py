@@ -1,4 +1,3 @@
-"""F9 bare-PC preflight, refusals and resumable owner-download wait."""
 import contextlib, io, json, unittest
 import test_fresh_bootstrap as fresh, modops_bootstrap as boot
 class _Case(unittest.TestCase):
@@ -12,7 +11,7 @@ class _Case(unittest.TestCase):
     def write_settings(self, **values):
         p = self.project / "config" / "local-settings.json"
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(values), encoding="utf-8")
+        p.write_text(json.dumps(values), "utf-8")
     def actions(self): return [e[0] for e in self.ops.events]
 class Refusals(_Case):
     def test_unwritable_folders_and_missing_dlc(self):
@@ -58,6 +57,6 @@ class ResumeAfterTimeout(_Case):
         self.assertRaises(boot.BootstrapError, lambda: self.provision())
         st2 = json.loads(sp.read_text())
         st2["missing"] = ["skse"]
-        sp.write_text(json.dumps(st2), encoding="utf-8")
+        sp.write_text(json.dumps(st2), "utf-8")
         self.assertRaises(boot.BootstrapError, lambda: self.provision())
         self.assertEqual(2, self.actions().count("open_page"))

@@ -1,13 +1,13 @@
-"""Conservative, reversible ESL FormID compaction for supported TES4 layouts."""
 import os
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, read_json, read_json_or, sha256_bytes as digest, write_json
+from modops_shared import atomic_replace_bytes, is_dict, is_text, load_consts, read_json, read_json_or, sha256_bytes as digest, unlink_ok, write_json
+load_consts(globals(), "compact_c")
 from modops_stability import eligibility, scan_formids
 from modops_vfs_engine import (
     CompactSkip, READ_ERRORS, _folded, all_dependents, allocation, archive_receipt, build_reference_index,
     hedr_version, prefer_pluginless_variant, restore_compacted, transform, validate_rewrite, verify_no_high_own_formids,
 )
-_GEN_MARKERS = (".modops-cht-fill.json", ".modops-generate.json", ".modops-grass.json", ".modops-autogen.json")
+_GEN_MARKERS = _QT100
 def external_blocker(ctx, path, provider, active_mods=None):
     if not path.parent.is_dir(): return "NO_PROVIDER"
     if provider.casefold() == "generated" or any(
@@ -23,8 +23,8 @@ def has_cht_translation(ctx, provider):
     key = provider.casefold()
     return any(
         (str(e.get("name", "")).casefold() == key and e.get("cht"))
-        or (e.get("category") == "Translation" and key in _folded(str(r) for f in ("requires", "patch_for") for r in e.get(f, ())))
-        for e in rows if isinstance(e, dict)
+        or (e.get("category") == "Translation" and key in _folded(str(r) for f in _QT101 for r in e.get(f, ())))
+        for e in rows if is_dict(e)
     )
 def _esp_ok(path): return path.is_file() and not path.is_symlink() and path.suffix.casefold() == ".esp"
 def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_commit=False):
@@ -51,10 +51,10 @@ def _rewrite(ctx, path, provider, dependents, reference_index, data, *, for_comm
     return mapping, candidate, stats
 def preview_one(ctx, name, *, provider, dependents=(), reference_index=None):
     path = ctx.mo2 / "mods" / provider / name
-    if not _esp_ok(path): return False, "NOT_REGULAR_ESP"
+    if not _esp_ok(path): return _QT102
     try:
         _rewrite(ctx, path, provider, dependents, reference_index, path.read_bytes())
-        return True, "PROVEN_COMPACTABLE"
+        return _QT103
     except (CompactSkip, *READ_ERRORS) as exc:
         return False, exc.reason if isinstance(exc, CompactSkip) else "VERIFY_FAILED"
 def budget_compaction_projection(ctx, entries):
@@ -65,7 +65,7 @@ def budget_compaction_projection(ctx, entries):
     todo = []
     seen = set()
     for row in entries:
-        if not isinstance(row, dict) or not row.get("enabled", True) or not isinstance(owner := row.get("name"), str): continue
+        if not is_dict(row) or not row.get("enabled", True) or not is_text(owner := row.get("name")): continue
         try:
             if modops.requires_install(ctx, row): continue
         except (OSError, ValueError): continue
@@ -90,7 +90,7 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
     before_hash = digest(data := path.read_bytes())
     if not receipt.exists() and orig_file.is_file() and digest(orig_file.read_bytes()) == before_hash: orig_file.unlink()
     if receipt.exists() or orig_file.exists():
-        if isinstance(prev := read_json_or(receipt, {}, encoding="utf-8"), dict) and orig_file.is_file():
+        if is_dict(prev := read_json_or(receipt, {}, encoding="utf-8")) and orig_file.is_file():
             orig_hash = digest(orig_file.read_bytes())
             if prev.get("target_sha256") == before_hash and orig_hash == prev.get("source_sha256"):
                 return {"plugin": name, "mod": provider, "status": "ALREADY_COMPACTED", "source_sha256": prev["source_sha256"]}
@@ -112,10 +112,10 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
         write_json(receipt, rec, indent=2, sort_keys=False)
         os.replace(temp, path)  # last: a killed run stays restorable
     except BaseException:
-        orig_file.unlink(missing_ok=True)
-        receipt.unlink(missing_ok=True)
+        unlink_ok(orig_file)
+        unlink_ok(receipt)
         raise
-    finally: temp.unlink(missing_ok=True)
+    finally: unlink_ok(temp)
     return {
         "plugin": name, "mod": provider, "status": "COMPACTED",
         "new_records": len(mapping), "source_sha256": before_hash, "target_sha256": rec["target_sha256"],
@@ -127,7 +127,7 @@ def compact_capacity(ctx, candidates, *, allow=False, reference_index=None):
         if c.get("reason") != "NEW_FORMID_OUT_OF_RANGE": continue
         res = compact_one(ctx, c["plugin"], provider=c["mod"], dependents=c.get("dependents") or (), allow=allow, reference_index=reference_index)
         print(f"[compact] {res['plugin']}: {res['status']} {res.get('reason', '')}")
-        (compacted if res["status"] in ("COMPACTED", "ALREADY_COMPACTED") else skipped).append(res)
+        (compacted if res["status"] in _QT104 else skipped).append(res)
     return compacted, skipped
 def restore_compact_cli(ctx, plugin, *, provider=None):
     from modops import ModopsError, skyrim_running

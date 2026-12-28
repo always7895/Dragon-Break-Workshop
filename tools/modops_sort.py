@@ -1,8 +1,7 @@
-"""Deterministic topological MO2 load ordering."""
 import collections, functools, heapq, io, json, os, re, shutil, struct, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from modops_shared import load_consts, read_json, read_json_or, try_or, write_json
+from modops_shared import is_dict, is_text, load_consts, read_json, read_json_or, rtext, try_or, write_json
 load_consts(globals(), "sort_rx")
 _PLUGIN_EXTS, _SHAPE_CACHE = _QT25, {}
 def _fields(kind, flags, body, *, skip_xxxx=False):
@@ -100,16 +99,16 @@ def _promotion_proof(base, translation):
         return None
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"binary safety proof failed: {type(exc).__name__}: {exc}"
 _COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in read_json(Path(__file__).resolve().parents[1] / "config" / "sort-categories.json"))
-_CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), re.sub(r"^\d+\s+", "", cat).casefold())}
+_CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), _QR100.sub("", cat).casefold())}
 def entry_category(entry):
     if (override := entry.get("category")) is not None:
-        if not isinstance(override, str): raise ValueError("category must be a string")
-        if (cat := _CATEGORY_ALIASES.get(re.sub(r"^(\d+)[.)]\s*", r"\1 ", override.strip()).casefold())) is None: raise ValueError(f"unknown category: {override}")
+        if not is_text(override): raise ValueError("category must be a string")
+        if (cat := _CATEGORY_ALIASES.get(_QR101.sub(r"\1 ", override.strip()).casefold())) is None: raise ValueError(f"unknown category: {override}")
         return cat
     if (kind := str(entry.get("kind", "")).casefold()) in _QT22: return kind.title()
     name = str(entry.get("name", ""))
-    if re.search(r"\b(?:cht|traditional chinese|taiwan.*(?:translation|overlay|localization))\b", name, re.I): return "Translation"
-    if entry.get("patch_for") or re.search(r"\bpatch(?:es)?\b", name, re.I): return "Patches"
+    if _QR102.search(name): return "Translation"
+    if entry.get("patch_for") or _QR103.search(name): return "Patches"
     return next((cat for cat, pat in _COMPILED_CATEGORY_RULES if pat.search(name)), "Core")
 def category_counts(entries):
     counts = dict.fromkeys(CATEGORIES, 0)
@@ -222,7 +221,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
         if (target := names.get(str(entry.get("name", "")).casefold())) is None: continue
         for field in _QT17:
             refs = entry.get(field) or ()
-            for ref in ((refs,) if isinstance(refs, str) else refs):
+            for ref in ((refs,) if is_text(refs) else refs):
                 if (other := names.get(str(ref).casefold())) is not None and other != target: edges.add((other, target) if field == "before" else (target, other))
     pos_of = lambda o: {n: i for i, n in enumerate(o)}
     cur_pos = pos_of(result)
@@ -250,7 +249,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
         def block(st, rsn):
             row["status"], row["reason"] = st, rsn
             return False
-        if re.fullmatch(r"(?:dyndolod|occlusion)\.(?:esp|esm|esl)", plugin): return block("blocked", "load-order-generated plugin is not promotable")
+        if _QR104.fullmatch(plugin): return block("blocked", "load-order-generated plugin is not promotable")
         if row["fit"] != "MATCH": return block(row["fit"].lower(), ", ".join(row["reasons"]) or "translation fit is not MATCH")
         if provider is None: return block("blocked", "game Data cannot be moved")
         if winner == provider:
@@ -282,7 +281,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
         result, cur_pos = proposed, new_pos
         for p, owners in by_mod_col[provider]: cur_col[p] = min(owners, key=new_pos.__getitem__)
         for k, ch in by_mod_plug[provider]: cur_plug[k] = pwin_one(ch, new_pos)
-        row["status"], row["reason"] = "promoted", "binary-equivalent translation promoted, BSA resource winners are not checked"
+        row["status"], row["reason"] = _QT105
         return True
     while any(consider(i) for i in prio): pass
     return result, rows
@@ -333,7 +332,7 @@ def _dup_stem(s):  # keeps pbr/parallax/part: an addon never collapses onto its 
     while (t := re.sub(rf"(?:\s*[-\u2014]\s*|\s+)(?:se|sse|hq|8k|4k-2k|4k|2k-1k|2k|1k|optimized|downscale|lite|reduced|{_VER})$", "", s, flags=re.I)) != s: s = t
     return " ".join(s.split()).casefold()
 def _dup_score(s): return next((v for v, alt in _QT12 if re.search(_RES(alt), s, re.I)), 1)
-def _subject(name): return set(re.findall(r"[a-z]+", _SUPERSEDED.sub("", name).casefold())) - _QT11
+def _subject(name): return set(_QR107.findall(_SUPERSEDED.sub("", name).casefold())) - _QT11
 def _read_low(p, fold=str.casefold):
     try: return fold(p.read_bytes().decode("utf-8", "replace"))
     except OSError: return ""
@@ -341,8 +340,8 @@ def _oar_fem(p):  # an OAR config.json gating on IsFemale directly or through a 
     if not (raw := _read_low(p)): return False
     try: doc = json.loads(raw)
     except ValueError: return "isfemale" in raw
-    cj = json.dumps(doc.get("conditions")) if isinstance(doc, dict) else ""
-    return isinstance(doc, dict) and bool(doc.get("conditionpresets") or "isfemale" in cj or '"condition": "preset"' in cj)
+    cj = json.dumps(doc.get("conditions")) if is_dict(doc) else ""
+    return is_dict(doc) and bool(doc.get("conditionpresets") or "isfemale" in cj or '"condition": "preset"' in cj)
 def _hkx_leak(base):  # .hkx males can play: loose, or DAR/OAR without IsFemale
     if not base.is_dir(): return False
     for p, s in ((p, [s.casefold() for s in p.relative_to(base).parts]) for p in base.rglob("*") if p.is_file()):
@@ -404,14 +403,14 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     if not any(p.startswith("fwmf") and p.endswith(".esp") for p in plugins): off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
-    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in free() if _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
+    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in free() if _FEM.search(n) and not _QR108.search(n) and _female_leak(mods_dir / n)})
     lk = {n.casefold(): n for n in live()}
     if "relationship dialogue overhaul - update and mcm" not in lk and (rdo_l := lk.get("relationship dialogue overhaul - update and mcm - legacy settings loader")): off[rdo_l] = "ORPHAN_SETTINGS_LOADER"
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
     bare = lambda n: not guarded(n) and not any(t == "skse" or t.endswith((".bsa", *_PLUGIN_EXTS)) for t in tops[n])
     off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})
     hp = r"\b(?:patch(?:es)?|consistency)\b"
-    if not any(re.match(r"vanilla hair remake\b", o, re.I) and not re.search(hp, o, re.I) for o in live()):
+    if not any(_QR109.match(o) and not re.search(hp, o, re.I) for o in live()):
         off.update({n: "ORPHAN_HAIR_PATCH" for n in free() if re.search(r"\bvanilla hair remake\b.*" + hp, n, re.I)})
     if any(_MODERN_TEX.search(o) and not (bare(o) and _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "OBSOLETE_DOWNSCALE_PACK" for n in live() if bare(n) and _OBSOLETE_TEX.search(n)})
     stem = {n: _dup_stem(n) for n in live()}
@@ -421,7 +420,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
            and (bare(o) or _dup_score(o) >= 3) and _dup_score(o) > _dup_score(n) for o in live()): off[n] = "LOWER_RES_DUPLICATE"
     for lx, sx in _upgrade_chains():  # only a real base successor (never an addon/CHT/legacy pack) retires it
         if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in free() if lx.search(n)})
-    hph = lambda n: re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", n, re.I) and "meshes" in tops[n]
+    hph = lambda n: _QR110.search(n) and "meshes" in tops[n]
     cas = lambda n: (mods_dir / n / "meshes/actors/character/character assets").rglob("*.nif")
     big = lambda n: any(p.name.casefold() == "femalehead.nif" and p.stat().st_size > 2e5 for p in cas(n))
     if "high poly head.esm" not in plugins and not any(not hph(n) and big(n) for n in live()): off.update({n: "ORPHAN_HPH_MOD" for n in free() if hph(n)})
@@ -535,7 +534,7 @@ def _stale_scripts(mo2, high_first, plugins=()):
 def unsafe(mo2, high_first, plugins=()):
     return [*((chain[0][1], chain[0][0], why) for _, chain in sorted(_chains(mo2, high_first).items()) if len(chain) > 1 and (base := _base(chain)) and (why := damage(mo2, base, chain[0][1]))),
             *_stale_scripts(mo2, high_first, plugins)]
-def _load_order(ctx): return p.read_text(encoding="utf-8-sig", errors="replace").splitlines() if (p := Path(ctx.profile_dir) / "loadorder.txt").is_file() else []
+def _load_order(ctx): return rtext(p, "utf-8-sig").splitlines() if (p := Path(ctx.profile_dir) / "loadorder.txt").is_file() else []
 def guard(ctx, high_first, off=(), *, snapshot=None):
     folder = Path(ctx.mo2) / "mods" / SOURCES
     names = [n for n in high_first if n != SOURCES]
@@ -579,7 +578,7 @@ def patch_edges(mo2, names):
             if needs.get(other, set()) & {p for p, o in owner.items() if n in o}: continue  # they need each other
             if files(n).keys() & files(other).keys(): out.setdefault(n, []).append(other)
     xpmf = {n: {p.relative_to(root / n).as_posix().casefold() for p in (root / n / "skse/plugins/xpmf").rglob("*.json")} for n in names if not n.startswith("ModOps - ") and not TRANSLATION.search(n) and (root / n / "skse/plugins/xpmf").is_dir()}
-    for fw in (n for n, js in xpmf.items() if js and not _plugins(root / n) and re.search(r"\bxpmf\b", n, re.I) and not re.search(r"\b(?:patch|addon|fix)\b", n, re.I)):
+    for fw in (n for n, js in xpmf.items() if js and not _plugins(root / n) and _QR111.search(n) and not _QR112.search(n)):
         for consumer in (o for o, js in xpmf.items() if o != fw and js & xpmf[fw]):
             if fw not in out.get(consumer, ()): out.setdefault(consumer, []).append(fw)
     def faces(n, kind, ext): return {p.relative_to(root / n / kind).with_suffix("").as_posix().casefold() for p in (root / n / kind).rglob("*" + ext)}
@@ -700,14 +699,14 @@ def _put_ini(path, *pairs):  # keeps every other byte: a name in an unknown enco
     if (text := text if "\r\n" in old else text.replace("\r\n", "\n")) != old: path.write_bytes(text.encode("utf-8", "surrogateescape"))
 def _ini_text(raw, key):
     text = m[1] if (m := re.search(rf'(?m)^{key}="?(.*?)"?\r?$', raw)) else ""
-    return re.sub(r"\\(?:x([0-9a-f]{1,4})|(.))", lambda m: chr(int(m[1], 16)) if m[1] else m[2], text)
+    return _QR114.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], text)
 def label_mods(mo2, lang, entries):
     mo2, first, path = Path(mo2), LABELS["first_id"], Path(mo2) / "modops" / "mo2-labels.json"
     was = read_json_or(path, {}) or {}
     now = {}
     ours = {}
     ids = {(i, k): (first + i) * 100 ** bool(k) + j for i, t in enumerate(LABELS["themes"]) for j, k in enumerate(("", *t["kinds"]))}
-    for (i, k), n in ids.items(): ours[str(n)] = f"{n}|{re.sub(r'^(?:[一二三四五六七八九十之]+[、　]|[0-9.]+ )', '', label((i, k), lang))}|{first + i if k else 0}"
+    for (i, k), n in ids.items(): ours[str(n)] = f"{n}|{_QR115.sub('', label((i, k), lang))}|{first + i if k else 0}"
     cats = mo2 / "categories.dat"
     others = [r for r in _read_low(cats, str).splitlines() if "|" in r and r.split("|")[0] not in ours]
     if _read_low(cats, str) != (rows := "".join(r + "\n" for r in (*others, *ours.values()))): cats.write_text(rows, encoding="utf-8", newline="\n")
@@ -715,7 +714,7 @@ def label_mods(mo2, lang, entries):
     if (main := mo2 / "ModOrganizer.ini").is_file(): _put_ini(main, ("Settings", "language", {"zh": "zh_TW", "en": "en_US"}[lang]))
     for e in entries:
         made = next((n[1:] for n in LABELS["notes"] if not e.get("modid") and re.search(n[0], e["name"], re.I)), None)
-        texts = dict(zip(("zh", "en"), made or (e.get("purpose_zh") or "", e.get("why") or "")))
+        texts = dict(zip(_QT116, made or (e.get("purpose_zh") or "", e.get("why") or "")))
         ini, place = mo2 / "mods" / e["name"] / "meta.ini", theme(e)
         stamp = lambda: ini.stat().st_mtime_ns if ini.is_file() else 0
         number = ",".join(str(ids[p]) for p in dict.fromkeys((place, (place[0], ""))))

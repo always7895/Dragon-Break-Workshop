@@ -1,4 +1,3 @@
-"""Executable enforcement for repo docs, local-settings defaults, CI checks, and AST hygiene."""
 from __future__ import annotations
 
 import ast
@@ -20,7 +19,7 @@ AGENTS_BUDGET_BYTES = 320
 _COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 def _read(rel):
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return (ROOT / rel).read_text("utf-8")
 
 def _arg_names(args):
     names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
@@ -40,7 +39,6 @@ def _target_names(node):
     return []
 
 def _analyze_scope(body_nodes, bound_init, *, report_dead, fn_name=""):
-    """Return (free_reads, dead_locals) for a lexical scope without leaking nested bindings."""
     bound, assigned, loaded, nonlocal_or_global, dead = set(bound_init), {}, set(), set(), []
 
     def visit_target(tgt, *, record=True):
@@ -151,7 +149,6 @@ def _analyze_scope(body_nodes, bound_init, *, report_dead, fn_name=""):
     return loaded - (bound - nonlocal_or_global), dead
 
 def _unused_locals(tree):
-    """Return (func_name, var_name, lineno) for lexically dead local assignments."""
     _, dead = _analyze_scope(getattr(tree, "body", [tree]), set(), report_dead=False)
     return dead
 
@@ -270,12 +267,12 @@ class DocEnforcementTests(unittest.TestCase):
         self.assertEqual([], _unused_locals(ast.parse("def aug():\n    x = 1\n    x += 2\n    return x\n")))
         self.assertEqual([], _unused_locals(ast.parse("def sub():\n    new = {}\n    new[(h := next((idx for idx in range(3))))] = h\n    return new\n")))
         self.assertEqual([("f", "extras", 2)], _unused_locals(ast.parse("def f():\n    extras = [1, 2]\n    return 1\n")))
-        self_tree = ast.parse((ROOT / "tests/test_doc_enforcement.py").read_text(encoding="utf-8"))
+        self_tree = ast.parse((ROOT / "tests/test_doc_enforcement.py").read_text("utf-8"))
         self.assertEqual([], _unused_locals(self_tree))
         tool_dead = {
             p.name: hits
             for p in sorted((ROOT / "tools").glob("*.py"))
-            if (hits := _unused_locals(ast.parse(p.read_text(encoding="utf-8-sig"))))
+            if (hits := _unused_locals(ast.parse(p.read_text("utf-8-sig"))))
         }
         self.assertEqual({}, tool_dead)
 

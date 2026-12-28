@@ -1,4 +1,3 @@
-"""A1: one readiness wait before every action input, fresh-request retries, unverified stays a failure."""
 import unittest
 import fixture  # noqa: F401
 import modops_worldqa as wq, test_action_qa as aq

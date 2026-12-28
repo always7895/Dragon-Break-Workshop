@@ -1,4 +1,3 @@
-"""W3-BOOT: what every PC gets, and the first run from an empty Windows with each step missing once and cut once."""
 import contextlib, datetime, hashlib, io, itertools, json, os, re, ssl, unittest, urllib.error
 from pathlib import Path
 from unittest import mock
@@ -6,8 +5,8 @@ from unittest import mock
 from fixture import ROOT
 import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, modops_hostlock as hl, test_fresh_bootstrap as fresh
 GIB = 2 ** 30
-SCALE = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["scale"]
-SMALL = json.loads((ROOT / "config/smoke-tier.json").read_text(encoding="utf-8"))["entries"]
+SCALE = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["scale"]
+SMALL = json.loads((ROOT / "config/smoke-tier.json").read_text("utf-8"))["entries"]
 CARDS = [(v, d, g) for (v, d), sizes in {
     (0x10DE, 0x2B85): (8, 12, 16, 24, 32), (0x10DE, 0x1F82): (4, 6), (0x1002, 0x744C): (8, 16, 24), (0x8086, 0xE20B): (0, 6, 12)}.items() for g in sizes]
 SCREENS = [(1280, 720, 60), (1920, 1080, 60), (2560, 1440, 144), (3440, 1440, 165), (3840, 2160, 240), (5120, 1440, 240), (7680, 4320, 360)]
@@ -21,7 +20,7 @@ def plan(facts): return hw.plan_pc(facts, scale_cfg=SCALE, free_gib=hw.best_driv
 
 class EveryPc(unittest.TestCase):
     def test_every_pc_that_runs_the_game_gets_a_list_it_can_carry(self):
-        presets = {p["name"] for p in json.loads((ROOT / "config/c1-presets.json").read_text(encoding="utf-8"))["presets"]}
+        presets = {p["name"] for p in json.loads((ROOT / "config/c1-presets.json").read_text("utf-8"))["presets"]}
         for ram, card, screen, free, hdd, build, hdr in itertools.product((8, 12, 16, 32, 64, 192), CARDS, SCREENS, (60, 180, 900), (False, True), (19045, 26100), (False, True)):
             facts = pc(ram, card, screen, (("C:", free, hdd),), build, hdr=hdr)
             got, key = plan(facts), (ram, card, screen, free, hdd)
@@ -79,23 +78,23 @@ class NewPc(fresh.FakeOps):
     def set_clipboard(self, text): self.clipboard = text
     def vcredist_installed(self, minimum): return "vcredist" in self.done
     def snapshot(self, ctx, files): return (path := self.case.base / "snap", path.mkdir(exist_ok=True))[0]
-    def runtime_version(self, exe): return exe.read_text(encoding="utf-8")
+    def runtime_version(self, exe): return exe.read_text("utf-8")
     def download(self, url, target, sha256=None):
         self.net += 1
         if self.net % 2: raise urllib.error.URLError("cable pulled")
         super().download(url, target)
     def interactive(self): return True
     def elevate(self, ps1, task_path, sha):
-        task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+        task = json.loads(Path(task_path).read_text("utf-8"))
         self.prompts.append(task["actions"])
         self.said.append("UAC")
         if self.other_scanner: return 24
         if "steam" in task["actions"]: (Path(task["steam_dir"]).mkdir(exist_ok=True), (Path(task["steam_dir"]) / "steam.exe").write_bytes(b"x"))
         self.done.update(task["actions"])
-        Path(task_path).with_name("result.json").write_text(json.dumps({"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {a: {"status": "APPLIED"} for a in task["actions"]}}), encoding="utf-8")
+        Path(task_path).with_name("result.json").write_text(json.dumps({"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {a: {"status": "APPLIED"} for a in task["actions"]}}), "utf-8")
         return 0
     def manifest(self, flags, done=0, depot="old"):
-        (self.library / "steamapps" / "appmanifest_489830.acf").write_text(f'"AppState" {{ "appid" "489830" "StateFlags" "{flags}" "installdir" "Skyrim Special Edition" "AutoUpdateBehavior" "0" "BytesDownloaded" "{done}" "BytesToDownload" "100" "InstalledDepots" {{ "489833" {{ "manifest" "{depot}" }} }} }}', encoding="utf-8")
+        (self.library / "steamapps" / "appmanifest_489830.acf").write_text(f'"AppState" {{ "appid" "489830" "StateFlags" "{flags}" "installdir" "Skyrim Special Edition" "AutoUpdateBehavior" "0" "BytesDownloaded" "{done}" "BytesToDownload" "100" "InstalledDepots" {{ "489833" {{ "manifest" "{depot}" }} }} }}', "utf-8")
     def later(self, _seconds):
         self.driver, line = True, self.said[-1]
         self.blocked = self.blocked and "智慧型" not in line
@@ -105,13 +104,13 @@ class NewPc(fresh.FakeOps):
         elif "40%" in line:
             for rel, body in (("SkyrimSE.exe", self.version), ("Skyrim_Default.ini", "[General]\n"), ("Medium.ini", "[Display]\n"), *((f"Data/{m}", "x") for m in (*boot.REQUIRED_MASTERS, boot.VOICES))):
                 (path := self.library / boot.GAME_DIR / rel).parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
+                path.write_text(body, "utf-8")
             (self.library / boot.GAME_DIR / "Data" / boot.TEXTS).write_bytes(b"Skyrim_Chinese.STRINGS")
             self.manifest(4, 100)
         elif "主控台" in line:
             self.case.assertRegex(self.clipboard, r"\Adownload_depot 489830 489833 77\Z")
             (part := self.root / "steamapps/content/app_489830/depot_489833").mkdir(parents=True)
-            (part / "SkyrimSE.exe").write_text("1.7.104.0", encoding="utf-8")
+            (part / "SkyrimSE.exe").write_text("1.7.104.0", "utf-8")
         elif "等待你點擊" in line: self.case.seed_skse()
 
 class FirstRun(unittest.TestCase):
@@ -145,7 +144,7 @@ class FirstRun(unittest.TestCase):
                          (rec["status"], run.go_sizes(), self.ops.prompts))
         self.assertLessEqual({"steam", "vcredist", "directx"}, set(self.ops.prompts[0]))  # SkyrimSE.exe cannot start without the last two
         self.assertEqual((1, '1.7.104.0'),
-            (sum((e[0] == 'open_page' for e in self.ops.events)), (self.ops.root / boot.GAME_DIR / 'SkyrimSE.exe').read_text(encoding='utf-8')))
+            (sum((e[0] == 'open_page' for e in self.ops.events)), (self.ops.root / boot.GAME_DIR / 'SkyrimSE.exe').read_text('utf-8')))
         self.assertTrue((self.ops.fast / "DBW/MO2/ModOrganizer.exe").is_file())
         lines = [l for l in self.ops.said if l.startswith("[bootstrap]")]
         self.assertEqual([], [l for l in lines if not re.search("[\u4e00-\u9fff]|Owner download required", l)])
@@ -154,7 +153,7 @@ class FirstRun(unittest.TestCase):
         self.ops.user, self.ops.events[:] = None, []
         self.assertEqual("PROVISIONED", self.run_once()[0]["status"])
         self.assertFalse({"download", "extract", "open_page"} & {e[0] for e in self.ops.events})
-        self.assertIn('"AutoUpdateBehavior" "1"', (self.ops.root / "steamapps/appmanifest_489830.acf").read_text(encoding="utf-8"))
+        self.assertIn('"AutoUpdateBehavior" "1"', (self.ops.root / "steamapps/appmanifest_489830.acf").read_text("utf-8"))
         self.assertEqual(1, len(self.ops.prompts))
     def test_a_cut_at_any_moment_goes_on_with_the_next_start(self):
         self.fresh_pc()
@@ -180,10 +179,10 @@ class FirstRun(unittest.TestCase):
                               ("profiles/ModOps-Main/modops-verify.json", json.dumps({"result": result})),
                               ("ModOrganizer.ini", f"[General]\ngameName=Skyrim Special Edition\ngame_edition=Steam\ngamePath=@ByteArray(X:\\\\Gone\\\\Skyrim)\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=X:/Gone/Skyrim/skse64_loader.exe\n")):
                 (path := self.ops.fast / name / rel).parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
+                path.write_text(body, "utf-8")
             os.utime(prof / "modops-verify.json", (10 ** 9 - age, 10 ** 9 - age))
         (self.ops.fast / "backups" / "snapshot-1").mkdir(parents=True)
-        (self.ops.fast / "a/tools of mine/MO2/profiles/ModOps-Main/modops-tune.json").write_text(json.dumps({"snapshot": str(self.ops.fast / "backups" / "snapshot-1")}), encoding="utf-8")
+        (self.ops.fast / "a/tools of mine/MO2/profiles/ModOps-Main/modops-tune.json").write_text(json.dumps({"snapshot": str(self.ops.fast / "backups" / "snapshot-1")}), "utf-8")
         return self.ops.fast / "a/tools of mine/MO2", self.ops.fast / "Games of mine"
     def test_a_new_windows_or_a_moved_program_goes_on_with_the_old_installation(self):
         for settings in ({}, {"mo2_root": "gone/Program/MO2", "backup_dir": "gone/Backups", "language": "zh"}):
@@ -191,14 +190,14 @@ class FirstRun(unittest.TestCase):
                 mo2, library = self.new_windows()
                 settings = {k: v if k == "language" else str(self.base / v) for k, v in settings.items()}
                 (self.project / "config").mkdir()
-                (self.project / "config/local-settings.json").write_text(json.dumps(settings), encoding="utf-8")
+                (self.project / "config/local-settings.json").write_text(json.dumps(settings), "utf-8")
                 rec, run = self.run_once()
                 self.assertEqual(((mo2.resolve(), (library / boot.GAME_DIR).resolve(), [None]),
                     (str(mo2 / 'modops/modlist-catalog-4000.json'), str(self.ops.fast / 'backups'))),
                     ((run.context.mo2, run.game, run.go_sizes()), (run.settings['catalog'], run.settings['backup_dir'])))
                 self.assertTrue((library / "steam.exe").is_file())  # the new Steam moves in with its old games
                 self.assertFalse([e for e in self.ops.events if e[0] == "download" and "MO2" in e[1]] or [l for l in self.ops.said if "模組清單" in l or "登入" in l])
-                ini = (mo2 / "ModOrganizer.ini").read_text(encoding="utf-8")
+                ini = (mo2 / "ModOrganizer.ini").read_text("utf-8")
                 self.assertTrue(f"binary={(run.game / 'skse64_loader.exe').as_posix()}" in ini and "Gone" not in ini, ini)
                 self.assertEqual(str(self.ops.fast / "backups"), rec["settings"]["backup_dir"])
     def test_a_missing_drive_changes_nothing_and_a_search_always_ends(self):
@@ -206,11 +205,11 @@ class FirstRun(unittest.TestCase):
         for key in ("mo2_root", "backup_dir", "downloads_dir"):
             self.new_windows()
             (path := self.project / "config/local-settings.json").parent.mkdir()
-            path.write_text(kept := json.dumps({key: "Q:\\Modding\\X"}), encoding="utf-8")
+            path.write_text(kept := json.dumps({key: "Q:\\Modding\\X"}), "utf-8")
             clock = iter(range(0, 10 ** 6, 40))
             run = boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, clock=lambda: next(clock), sleep=lambda s: None, wait_seconds=90)
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(boot.BootstrapError, "磁碟 Q: 現在讀不到"): run.prepare()
-            self.assertEqual((kept, [], False), (path.read_text(encoding="utf-8"), self.ops.prompts, (self.ops.fast / "DBW").exists()))
+            self.assertEqual((kept, [], False), (path.read_text("utf-8"), self.ops.prompts, (self.ops.fast / "DBW").exists()))
         defaults = boot.scan_drives.__kwdefaults__
         with mock.patch.dict(defaults, {"clock": iter(range(0, 10 ** 6, 100)).__next__} if "clock" in defaults else {}):  # a disk so slow that every look takes minutes
             self.assertEqual((3, 1), tuple(map(len, boot.scan_drives([self.ops.fast], "ModOps-Main"))))
@@ -221,12 +220,12 @@ class FirstRun(unittest.TestCase):
             ops.driver, ops.blocked, ops.version, ops.other_scanner, ops.root, ops.library = True, False, "1.7.104.0", scanner, self.base / "small/Steam", ops.fast / "SteamLibrary"
             (ops.root / "steamapps").mkdir(parents=True)
             (ops.root / "steam.exe").write_bytes(b"x")
-            (ops.root / "steamapps/libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t{json.dumps(str(ops.root))}\n\t\t"contentid"\t\t"42"\n\t}}\n}}\n', encoding="utf-8")
+            (ops.root / "steamapps/libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t{json.dumps(str(ops.root))}\n\t\t"contentid"\t\t"42"\n\t}}\n}}\n', "utf-8")
             ops.done.add("steam")
             rec, run = self.run_once()
             self.assertEqual(("PROVISIONED", (ops.library / boot.GAME_DIR).resolve(), 1), (rec["status"], run.game, len(ops.prompts)))
             self.assertLess(ops.said.index("UAC"), next(i for i, l in enumerate(ops.said) if "正在開啟 Steam" in l))
-            self.assertIn('"42"', (ops.root / "steamapps/libraryfolders.vdf").read_text(encoding="utf-8"))
+            self.assertIn('"42"', (ops.root / "steamapps/libraryfolders.vdf").read_text("utf-8"))
             self.assertEqual(([], scanner),
                 ([l for l in ops.said if '再試一次' in l],
                 {boot.INSTALL_PAGES[n] for n in ('vcredist', 'directx')} <= {e[1] for e in ops.events if e[0] == 'uri'}))
@@ -235,34 +234,34 @@ class FirstRun(unittest.TestCase):
             self.setUp()
             acf = self.library / "steamapps/appmanifest_489830.acf"
             voices = self.game / "Data" / boot.VOICES
-            acf.write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "UserConfig" { "language" "japanese" } }', encoding="utf-8")
+            acf.write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "UserConfig" { "language" "japanese" } }', "utf-8")
             voices.unlink()
             self.ops.user = user
             with contextlib.redirect_stdout(out := io.StringIO()): self.assertTrue(boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, sleep=lambda s: voices.write_bytes(b"x")).discover())
             self.assertEqual(((uris, user is None), user is not None),
-                (([e[1] for e in self.ops.events if e[0] == 'uri'], '"language" "english"' in acf.read_text(encoding='utf-8')), 'English' in out.getvalue()
+                (([e[1] for e in self.ops.events if e[0] == 'uri'], '"language" "english"' in acf.read_text('utf-8')), 'English' in out.getvalue()
                 ))
     def test_the_first_evening_starts_small_and_grows(self):
-        catalogue = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
+        catalogue = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))
         costs = [boot.click_cost(catalogue, n) for n in (0, 1000, 1500)]
         self.assertTrue(costs == sorted(costs) and costs[0][0] <= 15 and costs[0][1] < 1, costs)  # one short sitting before the first game
         with contextlib.redirect_stdout(io.StringIO()): (run := boot.Bootstrap(self.project, ops=self.ops, pins=self.pins)).prepare()
         size = run.context.profile_dir / "modops-size.json"
         size.parent.mkdir(parents=True, exist_ok=True)
         for saved, want in ((None, ["smoke", "1500"]), ("smoke", ["1500"]), (1500, [None])):  # a cut after the base list still grows
-            size.write_text(json.dumps({"size": saved}), encoding="utf-8")
+            size.write_text(json.dumps({"size": saved}), "utf-8")
             self.assertEqual(want, run.go_sizes())
     def test_a_game_update_is_undone_without_anybody(self):
         exe = self.game / "SkyrimSE.exe"
-        self.ops.runtime_version = lambda path: path.read_text(encoding="utf-8")
+        self.ops.runtime_version = lambda path: path.read_text("utf-8")
         self.ops.attended = lambda: False
-        exe.write_text("1.7.110.0", encoding="utf-8")
+        exe.write_text("1.7.110.0", "utf-8")
         repair = lambda: boot.repair_game_version(mock.Mock(profile="ModOps-Main", game=self.game), project=self.project, ops=self.ops, pins=self.pins)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertRegex(repair(), "1.7.110.0.*1.7.104")
-            exe.write_text("1.7.104.0", encoding="utf-8")
+            exe.write_text("1.7.104.0", "utf-8")
             boot.Bootstrap(self.project, ops=self.ops, pins=self.pins).prepare()
-            exe.write_text("1.7.110.0", encoding="utf-8")
+            exe.write_text("1.7.110.0", "utf-8")
             self.assertEqual(("", ""), (repair(), repair()))
         self.assertEqual(("1.7.104.0", "1.7.110.0"),
-                         (exe.read_text(encoding="utf-8"), (self.project / ".bootstrap/game-before/1.7.110.0/SkyrimSE.exe").read_text(encoding="utf-8")))
+                         (exe.read_text("utf-8"), (self.project / ".bootstrap/game-before/1.7.110.0/SkyrimSE.exe").read_text("utf-8")))

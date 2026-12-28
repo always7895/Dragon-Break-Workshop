@@ -1,4 +1,3 @@
-"""Narrow source-token and punctuation-only book markup regression checks."""
 import json, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +14,7 @@ class KeptSourceTokenTests(unittest.TestCase):
         words = {"attack", "power", "perk", "bp", "style"}
         for s in KEPT:
             self.assertTrue(tr.keep_source_text(s) and tr.keep_source_text(s, english_words=words) and tr.batch_problems(s, s) is None, s)
-        dct = json.loads((Path(__file__).resolve().parents[1] / "config/cht-dictionary.json").read_text(encoding="utf-8-sig"))["entries"]
+        dct = json.loads((Path(__file__).resolve().parents[1] / "config/cht-dictionary.json").read_text("utf-8-sig"))["entries"]
         for s in DIRECTIONS:
             self.assertTrue(s in dct and not tr.keep_source_text(s), s)
         for s in ("[fooBar]", "[hasPowerAttack]", "[ABCD-Style2]", "[/animationCode/]",

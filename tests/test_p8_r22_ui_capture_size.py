@@ -1,4 +1,3 @@
-"""P8 R22: UI and combat vision frames keep 1280x720 detail; keycap legends are not English leaks."""
 from __future__ import annotations
 
 import inspect

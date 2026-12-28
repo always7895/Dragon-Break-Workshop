@@ -1,11 +1,10 @@
-"""A1: TexGen/DynDOLOD success lines, stale-log isolation and the post-verify LOD trigger."""
 import contextlib, io, json, re, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_autogen as ag, modops_gui_run as gr, test_t35_no_manual as _t35, test_t43_camera_los_texgen_complete as _t43  # noqa: E402
 
-TAIL = (Path(__file__).resolve().parent / "fixtures" / "a1-texgen-log-tail.txt").read_text(encoding="utf-8")
+TAIL = (Path(__file__).resolve().parent / "fixtures" / "a1-texgen-log-tail.txt").read_text("utf-8")
 
 class SuccessLineAndTriggerTests(unittest.TestCase):
     def test_regexes_and_lod_triggers(self):
@@ -16,7 +15,7 @@ class SuccessLineAndTriggerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
             out = io.StringIO()
-            (cat := profile / "cat.json").write_text(json.dumps({"lod_generation": {"automation": {"enabled": True}}}), encoding="utf-8")
+            (cat := profile / "cat.json").write_text(json.dumps({"lod_generation": {"automation": {"enabled": True}}}), "utf-8")
             ctx = types.SimpleNamespace(dry=False, catalogue=cat, profile_dir=profile)
             res = {"status": "CURRENT", "tools": {"xlodgen": {"status": "KEPT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output"}}}
             with mock.patch("modops_autogen.autogen_lod", return_value=res), mock.patch("modops_autogen.default_hooks"), \
@@ -25,7 +24,7 @@ class SuccessLineAndTriggerTests(unittest.TestCase):
                  mock.patch("modops_stability.hardware_report", return_value={}), contextlib.redirect_stdout(out):
                 modops.run_lod_chain(ctx, [])
             hide.assert_called_once_with(ctx)
-            kept = json.loads((profile / "modops-lod-run.json").read_text(encoding="utf-8"))["tools"]["xlodgen"]
+            kept = json.loads((profile / "modops-lod-run.json").read_text("utf-8"))["tools"]["xlodgen"]
         self.assertEqual(("KEPT", "XEDIT_NO_TERRAIN_LOD", "[lod] CURRENT\n"), (kept["status"], kept["reason"], out.getvalue()))  # old terrain stays: recorded with its reason, no failure
 
 class RealDialogTests(unittest.TestCase):
@@ -36,9 +35,9 @@ class RealDialogTests(unittest.TestCase):
     def run_tool(self, tool, *, write_on_launch=None):
         clock, driver = _t35.FakeClock(), type("Driver", (_t35.FakeUia,), {"dialog": lambda self, spec: _t43.PROBE})()
         hooks = _t35.make_hooks(clock, uia_driver=driver)
-        hooks.read_text = lambda p: Path(p).read_text(encoding="utf-8") if Path(p).is_file() else ""
+        hooks.read_text = lambda p: Path(p).read_text("utf-8") if Path(p).is_file() else ""
         inner = hooks.launch
-        hooks.launch = lambda exe, args: (Path(tool["log_path"]).write_text(write_on_launch, encoding="utf-8") if write_on_launch is not None else None, inner(exe, args) if inner else _t35.FakeProc(clock=clock))[-1]
+        hooks.launch = lambda exe, args: (Path(tool["log_path"]).write_text(write_on_launch, "utf-8") if write_on_launch is not None else None, inner(exe, args) if inner else _t35.FakeProc(clock=clock))[-1]
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         try: return gr.run_gui_tool(hooks, tool, evidence_path=Path(folder.name) / "e.json"), driver
@@ -52,28 +51,28 @@ class RealDialogTests(unittest.TestCase):
         self.assertEqual(("SUCCESS", ["Start", "Exit TexGen"]), (ev["status"], self.clicks(drv)))
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "TexGen_SSE_log.txt"
-            log.write_text(TAIL, encoding="utf-8")
+            log.write_text(TAIL, "utf-8")
             ev, drv = self.run_tool(self.tool(log))
             self.assertEqual((True, True, ["Start"], False, ["TexGen_SSE_log.prev.txt"]), (isinstance(ev, gr.AutogenError), "TOOL_DIALOG" in str(ev), self.clicks(drv), log.exists(), sorted(p.name for p in Path(folder).iterdir())))
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "TexGen_SSE_log.txt"
-            log.write_text(TAIL, encoding="utf-8")
+            log.write_text(TAIL, "utf-8")
             with mock.patch("modops_gui_run.os.replace", side_effect=PermissionError("locked")):
                 with self.assertRaises(gr.AutogenError) as caught: gr.set_aside_old_log(log)
                 ev2, drv2 = self.run_tool(self.tool(log))
             self.assertTrue("LOG_NOT_SET_ASIDE" in str(caught.exception) and log.exists() and "LOG_NOT_SET_ASIDE" in str(ev2) and self.clicks(drv2) == [])
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "TexGen_SSE_log.txt"
-            (Path(folder) / "TexGen_SSE_log.prev-123.txt").write_text("legacy", encoding="utf-8")
+            (Path(folder) / "TexGen_SSE_log.prev-123.txt").write_text("legacy", "utf-8")
             for text in ("first\n", "second\n"):
-                log.write_text(text, encoding="utf-8")
+                log.write_text(text, "utf-8")
                 gr.set_aside_old_log(log)
-            self.assertEqual((["TexGen_SSE_log.prev.txt"], "second\n"), (sorted(p.name for p in Path(folder).iterdir()), (Path(folder) / "TexGen_SSE_log.prev.txt").read_text(encoding="utf-8")))
+            self.assertEqual((["TexGen_SSE_log.prev.txt"], "second\n"), (sorted(p.name for p in Path(folder).iterdir()), (Path(folder) / "TexGen_SSE_log.prev.txt").read_text("utf-8")))
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "TexGen_SSE_log.txt"
             old = Path(folder) / "TexGen_SSE_log.prev-123.txt"
-            old.write_text("legacy", encoding="utf-8")
-            log.write_text("current\n", encoding="utf-8")
+            old.write_text("legacy", "utf-8")
+            log.write_text("current\n", "utf-8")
             with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")): aside = gr.set_aside_old_log(log)
-            self.assertEqual((str(Path(folder) / "TexGen_SSE_log.prev.txt"), False, "current\n", True), (aside, log.exists(), Path(aside).read_text(encoding="utf-8"), old.exists()))
+            self.assertEqual((str(Path(folder) / "TexGen_SSE_log.prev.txt"), False, "current\n", True), (aside, log.exists(), Path(aside).read_text("utf-8"), old.exists()))
         self.assertEqual(("", "", ""), (gr.set_aside_old_log("no-such-dir/none.txt"), gr.set_aside_old_log(lambda: "x"), gr.set_aside_old_log(None)))

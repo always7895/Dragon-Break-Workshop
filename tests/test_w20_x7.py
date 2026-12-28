@@ -1,4 +1,3 @@
-"""W20 X7: the gate 可以從 MO2 直接玩, the `due` contract, and log gates that no longer pass on what they forbid."""
 import contextlib, io, itertools, json, os, random, re, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +35,7 @@ class ReadyFixture(unittest.TestCase):
         self.doCleanups()
         self.setUp()
         for step in steps: step(self)
-    def put(self, path, data): path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    def put(self, path, data): path.write_text(data if isinstance(data, str) else json.dumps(data), "utf-8")
     def report(self, status="DONE"):
         self.put(self.prof / "modops-verify.json", {"state_hash": ready.state_hash(self.ctx)})
         self.put(self.prof / "modops-done.json", {"rows": [{"id": "lod", "status": status}], "inputs": {"toolkit": "t", "catalogue": "c"}, "go_started": NOW - 100})
@@ -206,11 +205,11 @@ class HonestRowTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for folder in ("mods/M", "SKSE"): (root / folder).mkdir(parents=True)
         for name, line, want in (("B", "[info] not needed, stays inactive", "DONE"), ("C", "[warning] functions work", "DONE"), ("A", "[C] X.dll is required. Parry for All will remain disabled.", "NOT_DONE")):  # from the log file to the row
-            (root / f"SKSE/{name}.log").write_text(line, encoding="utf-8")
+            (root / f"SKSE/{name}.log").write_text(line, "utf-8")
             e4 = lg.evaluate_e4(SimpleNamespace(ini=root, game=root), None, allow={})
             self.assertEqual(want, self.h.row(self.h.run_report(self.world(skse_inactive=e4["skse_inactive"])), "skse_inactive")["status"])
-        for name, text in (("modlist.txt", "+M\n"), *((f"mods/M/{ini}_DISTR.ini", "; note\nSpell = 0x1~A.esp\nPerk = 0x2~A.esp\n") for ini in ("All", "Half"))): (root / name).write_text(text, encoding="utf-8")
-        (root / lg.E4X_LOGS["spid"]).write_text("".join(f"\t[{i}_DISTR.ini] [0x{n}] (A.esp) FAIL - formID doesn't exist\n" for i, n in (("All", 1), ("All", 2), ("Half", 1))), encoding="utf-8")
+        for name, text in (("modlist.txt", "+M\n"), *((f"mods/M/{ini}_DISTR.ini", "; note\nSpell = 0x1~A.esp\nPerk = 0x2~A.esp\n") for ini in ("All", "Half"))): (root / name).write_text(text, "utf-8")
+        (root / lg.E4X_LOGS["spid"]).write_text("".join(f"\t[{i}_DISTR.ini] [0x{n}] (A.esp) FAIL - formID doesn't exist\n" for i, n in (("All", 1), ("All", 2), ("Half", 1))), "utf-8")
         self.assertTrue(len(dead := lg.triage_rule_logs(root, root, root)["dead_inis"]) == 1 and dead[0].startswith("All_DISTR.ini") and dead[0] in lg.summary_lines({"rule_triage": {"dead_inis": dead}})[0])
     def test_script_errors_in_a_loop_or_in_bulk_are_not_done_and_single_ones_are_shown(self):
         head = "[12/23/2026 - 05:00:00PM] "

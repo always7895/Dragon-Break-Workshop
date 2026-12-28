@@ -1,4 +1,3 @@
-"""One-SKSE-request go contract, all launches/PIDs/Win32 are synthetic."""
 import argparse, contextlib, io, json, subprocess, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -27,7 +26,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.popen = mock.Mock(side_effect=AssertionError("a real game must not launch"))
         self.backup = self.ctx.backup / "saves-one"
         self.backup.mkdir(parents=True, exist_ok=True)
-        (self.backup / "manifest.json").write_text(json.dumps({"schema": "modops.minimal-save-backup.v1", "count": 0}), encoding="utf-8")
+        (self.backup / "manifest.json").write_text(json.dumps({"schema": "modops.minimal-save-backup.v1", "count": 0}), "utf-8")
         self.ctx._go_launch_budget.backup = self.backup
     def world(self, *, status="PASS", startup="PASS", restored=True, closed=True):
         return {"status": status, "reason": "WORLD_PASS" if status == "PASS" else ("NEW_CRASH_LOG" if status == "CRASH" else "WORLD_UNCALIBRATED"), "startup": {"status": startup, "reason": "STARTUP_PASS" if startup == "PASS" else "MAIN_MENU_TIMEOUT"}, "profile_restored": restored, "game_closed": closed, "evidence": {"focus_incidents": [{"action": "natural"}]}, "ime": {"status": "IME_CLOSED"}, "attempts": [{"mode": "coc_on_load", "reason": status}]}

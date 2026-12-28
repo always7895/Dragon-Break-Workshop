@@ -1,10 +1,9 @@
-"""W20 X9b: every enabled menu has a settings decision, no key is used twice, managed INI copies, seeds and the C1 ladder."""
 import contextlib, io, json, unittest
 from unittest import mock
 from fixture import FakeMO2, ROOT, put
 import modops_mcm as mcm, modops_stability as st
 
-def cfg(name): return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
+def cfg(name): return json.loads((ROOT / "config" / name).read_text("utf-8"))
 
 class DataTests(unittest.TestCase):
     def test_no_gameplay_key_is_used_twice_and_the_registry_matches_the_presets(self):
@@ -65,8 +64,8 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         def run():
             with contextlib.redirect_stdout(io.StringIO()): mcm.apply_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)
             return mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"]
-        value = lambda p, k=key: st._tune_values(p.read_text(encoding="utf-8"))[k]
-        self.assertEqual(("PASS", ["515.750000"], ["530.804016"], text), (run(), value(ours), value(ours, ("default", key[1])), source.read_text(encoding="utf-8")))
+        value = lambda p, k=key: st._tune_values(p.read_text("utf-8"))[k]
+        self.assertEqual(("PASS", ["515.750000"], ["530.804016"], text), (run(), value(ours), value(ours, ("default", key[1])), source.read_text("utf-8")))
         put(source, text + "New = 1\n")  # a mod update adds a key: the copy is rebuilt
         self.assertEqual(("PASS", ["1"]), (run(), value(ours, ("default", "new"))))
         put(theirs, text)
@@ -78,21 +77,21 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         return audit, mcm.verify_runtime_settings(self.ctx, cpu_cores=8, ram_gb=32)["status"]
     def test_the_owners_own_value_survives_every_go_and_a_mod_update(self):
         self.rel, text = "SKSE/Plugins/wheeler/Controls.ini", "[InputBindings.MKB]\ntoggleWheel = %s\ntoggleEditHints = 35\n"
-        now = lambda root: [st._tune_values((root / self.rel).read_text(encoding="utf-8"))[("inputbindings.mkb", k)][0] for k in ("togglewheel", "toggleedithints")]
+        now = lambda root: [st._tune_values((root / self.rel).read_text("utf-8"))[("inputbindings.mkb", k)][0] for k in ("togglewheel", "toggleedithints")]
         for start, want in (("34", "35"), ("35", "35"), ("47", "47")):  # the author's key, ours, the owner's V
             self.put_overlay(over=text % start)
             self.assertEqual(("PASS", [want, "22"]), (self.apply()[1], now(self.mo2 / "overwrite")))
         (self.mo2 / "overwrite" / self.rel).unlink()
         self.put_overlay(mod=text % "34" + "New = 1\n", ours=text % "47")  # the owner's V sits in our copy when the mod grows a key
         self.assertEqual(("PASS", ["47", "22"]), (self.apply()[1], now(self.mods / mcm.MOD_NAME)))
-        self.assertIn("New = 1", (self.mods / mcm.MOD_NAME / self.rel).read_text(encoding="utf-8"))
+        self.assertIn("New = 1", (self.mods / mcm.MOD_NAME / self.rel).read_text("utf-8"))
     def test_a_plugin_ini_loses_only_the_skyrim_ini_keys_we_tuned(self):
         put(self.ctx.profile_dir / "plugins.txt", "*Big.esp\n")
         put(self.ctx.profile_dir / "modops-tune.json", json.dumps({"files": [{"path": "X/Skyrim.ini", "settings": [{"section": "General", "key": "uGridsToLoad", "new": "5"}]}, {"path": "X/SkyrimPrefs.ini", "settings": [{"section": "Particles", "key": "iMaxDesired", "new": "2000"}]}]}))
         self.rel, copy = "Big.ini", self.mods / mcm.MOD_NAME / "Big.ini"
         self.put_overlay(mod="[General]\nuGridsToLoad=9\n[Display]\nfOwn=1\n[Particles]\niMaxDesired=9750\n")
         self.assertEqual(('PASS', {('general', 'ugridstoload'): ['5'], ('display', 'fown'): ['1'], ('particles', 'imaxdesired'): ['9750']}),
-            (self.apply()[1], st._tune_values(copy.read_text(encoding='utf-8'))))
+            (self.apply()[1], st._tune_values(copy.read_text('utf-8'))))
         put(self.ctx.profile_dir / "plugins.txt", "Big.esp\n")  # plugin off: the copy goes too
         self.assertEqual(("PASS", False), (self.apply()[1], copy.exists()))
     def test_key_problems_finds_unlisted_and_shared_keys_in_every_format(self):

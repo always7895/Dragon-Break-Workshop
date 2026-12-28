@@ -28,7 +28,7 @@ class RuleLoading(unittest.TestCase):
         self.root = Path(temp.name)
     def write(self, rules, schema=ot.SCHEMA):
         path = self.root / "terms.json"
-        path.write_text(json.dumps({"schema": schema, "rules": rules}), encoding="utf-8")
+        path.write_text(json.dumps({"schema": schema, "rules": rules}), "utf-8")
         return path
     def test_shipped_rules(self):
         rules = {r.id: r for r in ot.load_rules(REAL)}
@@ -79,7 +79,7 @@ class ApplicationOrder(unittest.TestCase):
         td = tempfile.TemporaryDirectory(prefix="owner-terms-")
         self.addCleanup(td.cleanup)
         p = Path(td.name) / "terms.json"
-        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), "utf-8")
         return mock.patch.object(ot, "DEFAULT_PATH", p)
     def test_owner_beats_official_hand_override_and_model(self):
         official = {"Daedra": "魔族", "Aedra and Daedra": "創世神與外來神", "Daedric Prince": "魔族王子"}
@@ -106,9 +106,9 @@ class ApplicationOrder(unittest.TestCase):
         copy = Path(temp.name) / "cht-owner-terms.json"
         copy.write_bytes(REAL.read_bytes())
         self.assertEqual(ot.digest(REAL), ot.digest(copy))
-        data = json.loads(copy.read_text(encoding="utf-8"))
+        data = json.loads(copy.read_text("utf-8"))
         data["rules"][0]["replace"] = [["創世神", "聖靈們"]]
-        copy.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        copy.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
         self.assertNotEqual(ot.digest(REAL), ot.digest(copy))
         with mock.patch.object(ot, "DEFAULT_PATH", copy): self.assertNotEqual(base, mt._rules_digest({}, {}, {}, {}, (), ()))
 class Validator(unittest.TestCase):
@@ -117,7 +117,7 @@ class Validator(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         cache = self.root / "official.json"
-        cache.write_text(json.dumps({"entries": { "Daedra": "魔族", "Daedric Prince": "魔族王子", "Aedra and Daedra": "創世神與外來神", "Gold": "金幣"}}), encoding="utf-8")
+        cache.write_text(json.dumps({"entries": { "Daedra": "魔族", "Daedric Prince": "魔族王子", "Aedra and Daedra": "創世神與外來神", "Gold": "金幣"}}), "utf-8")
         self.rules = cl.Rules(official_cache=cache)
     def why(self, en, cht): return self.rules.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
     def test_owner_forms_accepted_replaced_forms_rejected(self):
@@ -126,7 +126,7 @@ class Validator(unittest.TestCase):
             self.assertIsNone(self.why(en, cht), (en, cht))
         # Synthetic rewrite rule still rejects old forms when configured
         p = self.root / "synth.json"
-        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), "utf-8")
         with mock.patch.object(ot, "DEFAULT_PATH", p):
             sr = cl.Rules(official_cache=self.root / "official.json")
             swhy = lambda en, cht: sr.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
@@ -145,7 +145,7 @@ class VanillaTables(unittest.TestCase):
         td = tempfile.TemporaryDirectory(prefix="owner-terms-vt-")
         self.addCleanup(td.cleanup)
         p = Path(td.name) / "terms.json"
-        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), "utf-8")
         patcher = mock.patch.object(ot, "DEFAULT_PATH", p)
         patcher.start()
         self.addCleanup(patcher.stop)

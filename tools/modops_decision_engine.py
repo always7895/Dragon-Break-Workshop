@@ -1,4 +1,3 @@
-"""Plugin writer helpers shared by the CHT fill, conflict patch, leveled merge and FaceForward writers."""
 import struct
 from modops_conflicts import COMPRESSED, decompress_record
 from modops_lstring import _sub_bytes

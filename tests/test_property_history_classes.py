@@ -1,4 +1,3 @@
-"""Property tests for historic bug classes that only had example tests (seeded; replay with MODOPS_PROPERTY_SEED)."""
 import collections, contextlib, json, os, struct, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace

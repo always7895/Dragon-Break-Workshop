@@ -10,7 +10,7 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         res = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--dry-run", "--catalog", str(self.base / "catalog.json"),
                               "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini)], capture_output=True, text=True, env=env, timeout=CHILD_LIMIT)
         self.assertEqual((0, before), (res.returncode, {str(p) for p in self.base.rglob("*")}), res.stderr)
-        data = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
+        data = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
         names = {e["name"] for e in data["entries"]}
         self.assertFalse({"Accurate Projectile Collision 2.0.0", "MapMarkerFramework 2.2.2 (CoMAP DLL)"} & names)
         if "Scrambled Updates 1.2.0" in names:
@@ -20,7 +20,7 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.ctx.rules = {"keep_disabled": [{"mod_glob": "Auto Input Switch*", "reason": "test"}]}
         self.assertEqual(["Regular Mod"], [e["name"] for e in modops.read_catalogue(self.ctx)])
         cmd_b = (ROOT / "go.cmd").read_bytes()
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text("utf-8")
         self.assertTrue(cmd_b.count(b"\n") == cmd_b.count(b"\r\n") <= 7 and b'build.ps1" -IfStale' in cmd_b and b'start "" "%~dp0DragonBreak.exe"' in cmd_b)
         self.assertFalse(b"--console" in cmd_b or b"modops.py" in cmd_b)
         self.assertTrue("VERIFY_PASS" in readme and "--play" not in readme)

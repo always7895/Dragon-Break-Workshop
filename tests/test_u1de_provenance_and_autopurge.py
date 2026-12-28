@@ -1,4 +1,3 @@
-"""U1d provenance ledger (INV13) and U1e auto-purge, eviction, vacancy refill, displacement and community pulse."""
 import contextlib, hashlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,7 +79,7 @@ class PruneAndAuditProof(unittest.TestCase):
         mo2 = Path(d, "mo2")
         put(mo2 / "mods" / "ModA" / "a.esp")
         arc = put(mo2 / "downloads" / "ModA-10-1-0-1700000000.7z", b"abc")
-        (mo2 / "mods" / "ModA" / ".modops-install.json").write_text(json.dumps({"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100, "archive": arc.name, "sha256": hashlib.sha256(b"abc").hexdigest()}), encoding="utf-8")
+        (mo2 / "mods" / "ModA" / ".modops-install.json").write_text(json.dumps({"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100, "archive": arc.name, "sha256": hashlib.sha256(b"abc").hexdigest()}), "utf-8")
         (cache := Path(d, "cache")).mkdir()
         put(cache / arc.name, b"abc")
         Path(d, "p").mkdir()
@@ -100,7 +99,7 @@ class PruneAndAuditProof(unittest.TestCase):
 
     def test_unrecorded_archive_is_kept(self):
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "blocker").write_text("file, not a folder", encoding="utf-8")
+            Path(d, "blocker").write_text("file, not a folder", "utf-8")
             ctx, arc = self.case(d, ledger=Path(d, "blocker", "ledger.json"))
             self.assertEqual((True, True), (arc.exists(), (ctx.download_cache / arc.name).exists()))
 
@@ -117,7 +116,7 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         gone = put(self.dl / "Orphan-777-1-0-1700000000.7z", b"orphan")
         put(self.mo2 / "mods" / "Leftover" / "l.esp"), put(self.mo2 / "mods" / "Leftover" / ".modops-install.json", b"{}")
         self.ctx.provenance = Path(self.base, "blocker", "ledger.json")
-        Path(self.base, "blocker").write_text("x", encoding="utf-8")
+        Path(self.base, "blocker").write_text("x", "utf-8")
         with quiet(), self.assertRaises(OSError): modops.prune(self.ctx, entries, archives=True)
         self.assertTrue(gone.exists() and (self.mo2 / "mods" / "Leftover").is_dir())  # a failed ledger write deletes nothing
         self.ctx.provenance = Path(self.base, "ledger.json")

@@ -25,13 +25,13 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(rep["first_module"] == "CombatFix.dll" and "RealCombat.esp" in rep["plugins"])
         log = Path(self.ctx.ini) / "SKSE/skse64.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("dispatch message (8) to plugin listeners\nsending message type 8 to plugin 1\ndispatched message.\n", encoding="utf-8")
+        log.write_text("dispatch message (8) to plugin listeners\nsending message type 8 to plugin 1\ndispatched message.\n", "utf-8")
         self.assertTrue(stability._data_loaded(self.ctx, 0) and not stability._data_loaded(self.ctx, log.stat().st_mtime + 60))
-        log.write_text("dispatch message (5) to plugin listeners\n", encoding="utf-8")
+        log.write_text("dispatch message (5) to plugin listeners\n", "utf-8")
         self.assertFalse(stability._data_loaded(self.ctx, 0))
         skse = log.parent
         stale = skse / "stale.log"
-        stale.write_text("old", encoding="utf-8")
+        stale.write_text("old", "utf-8")
         for p in skse.glob("*.log"):
             os.utime(p, (999, 999))
         for i in range(13):
@@ -49,7 +49,7 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Kept\n-Hidden\n")
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Kept.esp\n*Hidden.esp\n")
         self.assertEqual((["Kept"], 1), (ordered_mods(self.ctx.profile_dir), stability._sync_active_plugins_after_isolation(self.ctx)))
-        upd = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
+        upd = (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")
         self.assertTrue("*Kept.esp" in upd and "Hidden.esp" in upd and "*Hidden.esp" not in upd)
         tcalls = []
         stopped = stability.stop_owned_skyrim({100}, windows=True, runner=lambda args, **kw: tcalls.append(list(args)) or SimpleNamespace(
@@ -69,11 +69,11 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         with mock.patch("builtins.print") as printed:
             modops.write_profile(self.ctx, entries)
         printed.assert_any_call("[quarantine] keeping Bad disabled (an earlier start named it; a new version is tried again)")
-        ml = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        ml = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
         self.assertTrue("-Bad\n" in ml and "+Good\n" in ml)
         receipt.write_bytes(b'{"version":"updated"}')
         modops.write_profile(self.ctx, entries)
-        self.assertTrue("+Bad\n" in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") and modops.load_json(q_file) == {})
+        self.assertTrue("+Bad\n" in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8") and modops.load_json(q_file) == {})
 
 class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
     def test_final_launch_rejects_existing_and_checks_dialog_and_survival(self):
