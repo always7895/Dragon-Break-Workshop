@@ -5747,12 +5747,13 @@ def _prune_victim_identity(path, *, preserve_links=False):
 def _prune_kernel():
     w, dw, hd, bl, vp = ctypes.wintypes, ctypes.wintypes.DWORD, ctypes.wintypes.HANDLE, ctypes.wintypes.BOOL, ctypes.c_void_p
     k = wdll("kernel32")
-    wapi(k, "CreateFileW", hd, w.LPCWSTR, dw, dw, vp, dw, dw, hd)
-    wapi(k, "CloseHandle", bl, hd)
-    wapi(k, "GetCurrentProcess", hd)
-    wapi(k, "DuplicateHandle", bl, hd, hd, hd, _cptr(hd), dw, bl, dw)
-    wapi(k, "SetFileInformationByHandle", bl, hd, ctypes.c_int, vp, dw)
-    return k
+    return SimpleNamespace(
+        CreateFileW=wapi(k, "CreateFileW", hd, w.LPCWSTR, dw, dw, vp, dw, dw, hd),
+        CloseHandle=wapi(k, "CloseHandle", bl, hd),
+        GetCurrentProcess=wapi(k, "GetCurrentProcess", hd),
+        DuplicateHandle=wapi(k, "DuplicateHandle", bl, hd, hd, hd, _cptr(hd), dw, bl, dw),
+        SetFileInformationByHandle=wapi(k, "SetFileInformationByHandle", bl, hd, ctypes.c_int, vp, dw),
+    )
 class _PruneHandle:
     def __init__(self, kernel, path, *, directory=False, protect=False):
         self.kernel, name = kernel, str(path)

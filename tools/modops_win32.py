@@ -56,9 +56,9 @@ def dll(name):
 
 def api(lib, name, restype, *argtypes):
     mod = dll(lib) if isinstance(lib, str) else lib
-    if _REAL_WINDLL is not None and isinstance(mod, _REAL_WINDLL):
-        return ctypes.WINFUNCTYPE(restype, *argtypes, use_last_error=True)((name, mod))
     fn = getattr(mod, name)
+    if _REAL_WINDLL is not None and isinstance(mod, _REAL_WINDLL) and isinstance(fn, ctypes._CFuncPtr):
+        return ctypes.WINFUNCTYPE(restype, *argtypes, use_last_error=True)((name, mod))
     fn.argtypes, fn.restype = list(argtypes), restype
     return fn
 
