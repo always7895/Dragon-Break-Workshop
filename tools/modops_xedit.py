@@ -6,7 +6,7 @@ from modops_tool_engine import manifest
 from modops import ModopsError as _mod_ModopsError
 PIN = manifest("xedit_check")["release"]
 def ensure_xedit(ctx):
-    tools = Path(ctx.tools).resolve()
+    tools = pres(ctx.tools)
     exe = modops.safe_target(tools, PIN["path"])
     if not exe.resolve().is_relative_to(tools): raise _mod_ModopsError("xEdit installation escapes tools directory")
     if (archive := tools / "downloads" / modops.archive_name(PIN["asset"])).exists(): modops.check_hash(archive, PIN["sha256"])

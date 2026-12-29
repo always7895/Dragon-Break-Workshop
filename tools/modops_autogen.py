@@ -34,7 +34,7 @@ def stage_standalone_tool(ctx, exe):
         mkdirp(dst)
         shutil.copy2(src, dst)
     _ensure_dyndolod_wizard_ini(target)
-    return target / Path(exe).name
+    return target / pn_of(exe)
 def name_unresolved_formid(ctx, message):
     if not (m := _QR100.search(message)): return message
     try:
@@ -128,7 +128,7 @@ class LodOutputsHidden:
         if err is not None:
             from modops_worldqa import _sidecars
             left = [str(f.path) for f in self._files if amap(exi, _sidecars(f.path))]
-            print(('[autogen] WARNING: modlist restore failed (%s); backup sidecar left for %s; the next go restores it' % (err, jc(left or ['the profile']))))
+            print(('[autogen] WARNING: modlist restore failed ({}); backup sidecar left for {}; the next go restores it'.format(err, jc(left or ['the profile']))))
             raise err
         return False
 def _plugins(folder): return sorted(_plugin_files(folder))
@@ -234,7 +234,7 @@ def bsod_preflight_warning(days=7, *, read=_wer_events, scan=_wfp_drivers):
     except OSError: drivers = []
     if any(cf_start(d, "adgnetworkwfp") for d in drivers):
         cause = "最可能是 AdGuard 的網路驅動 adgnetworkwfpdrv 造成，請在 AdGuard 把網路驅動改成 SockFilter 或解除安裝 AdGuard，再重新開機（只關閉保護沒有用）"
-    elif drivers: cause = f"可能與網路過濾驅動 {'、'.join(drivers)} 有關，請更新或解除安裝它所屬的軟體，再重新開機"
+    elif drivers: cause = '可能與網路過濾驅動 %s 有關，請更新或解除安裝它所屬的軟體，再重新開機' % '、'.join(drivers)
     else:
         cause = ("請更新網路卡驅動和 VPN、防毒、防火牆這類網路軟體，再重新開機"
                  if cfin(top, _NETWORK_SYS) else "請更新這個驅動程式所屬的軟體或硬體驅動，再重新開機")
@@ -419,7 +419,7 @@ def _tool_due(ctx, key, trees, start="DUE", grass=None):
     made = {"options": manifest(key)["options"]} if key == "xlodgen" else {}
     if key == "dyndolod":
         made = {"textures": receipt("texgen").get("files")}
-        if ground := {n: h for n, h in (gmap(receipt("xlodgen"), "files")).items() if cf_end(n, ".btr")}: made["terrain"] = ground
+        if ground := {n: h for n, h in gmit(receipt("xlodgen"), "files") if cf_end(n, ".btr")}: made["terrain"] = ground
     if grass and key != "xlodgen": made["grass"] = [sub2(manifest("dyndolod"), "grass_lod", "files"), grass if key == "dyndolod" else {}]
     return modops_rules.decide(
         ctx, key, rec.get("tool_inputs"),
@@ -599,7 +599,7 @@ def _drop_plugins(ctx, plugin_names):
         except OSError: continue
         if (kept := [l for l in lines if scf(l.lstrip("*")) not in plugin_names]) != lines: atomic_replace_bytes(target, enc_u(jn(kept) + "\n"))
 def forgive_failures(ctx):
-    folder = Path(ctx.profile_dir)
+    folder = pf(ctx)
     now = modops_rules.program()
     if geq(read_state(folder / "modops-program.json"), "program", now): return
     for name, inputs in _QT5:
@@ -764,7 +764,7 @@ def _himbo_candidate_mods(ctx, body):
     skip = ("", gcf(body, "output_mod"))
     for name in sources + [n for n in ordered if isd(_bodyslide_dir(ctx, n))]:
         if (key := cf(name)) not in skip and nrm(OUTPUT_RE, name) and isd(mods_dir / name): cands.setdefault(key, name)
-    return list(cands.values())
+    return lvals(cands)
 def resolve_himbo(ctx, body, himbo):
     presets = []
     groups = []

@@ -32,7 +32,7 @@ def render_file(spec):
     if "text" in spec: return enc_u(vs(spec, "text"))
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
-    files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (gmap(spec, "files")).items()}
+    files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in gmit(spec, "files")}
     classic = []
     has_recorder = any(cf(n).startswith("mcm recorder") for n in mods_installed)
     for item in glist(spec, "classic_mcm"):
@@ -75,7 +75,7 @@ def resolve_saves_dir(ctx):
             return Path(profile, "saves")
     return ini_p(ctx, "Saves")
 def saves_exist(saves_dir):
-    return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
+    return bool(_try_or(lambda: any(pglob(saves_dir, "*.ess")), False))
 def resolve_steps(spec, *,
         saves_dir): return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if geq(s, "repeat",
                 "saves_exist") else dict(s) for s in (gor(spec, "steps", DEFAULT_STEPS))]
@@ -194,7 +194,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                     folded = vmad.lower()
                     for label, needle in wanted.items():
                         if vmad and len(needle).to_bytes(2, "little") + needle.lower() in folded:
-                            (direct if kind == b"REFR" else bases)[label].add(formid)
+                            vadd(direct if kind == b"REFR" else bases, label, formid)
                             if kind == b"REFR": cells[formid] = cell_name
                     if kind == b"REFR" and base is not None:
                         ap(refrs, formid, base)

@@ -192,7 +192,7 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None,
 def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fingerprint_now, count_refs, tail=(), masters_of=None):
     from modops_vfs_engine import FAIL_THRESHOLD
     from modops_stability import FULL_LIMIT, LIGHT_LIMIT
-    active = lflt(None, active_plugins_list(profile := Path(ctx.profile_dir)))
+    active = lflt(None, active_plugins_list(profile := pf(ctx)))
     capacity = capacity_result or {}
     problems = placement_problems(active, is_master, tail, masters_of)
     state = _read_json(profile / "modops-lod-auto.json")

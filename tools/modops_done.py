@@ -5,7 +5,7 @@ from pathlib import Path
 from modops_shared import use_shared, file_mtime as _mtime
 use_shared(globals(), 'done_c')
 PGPATCHER_RECEIPT = Path("PGPatcher Output", ".modops-generate.json")
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = pres(__file__).parent.parent
 _MSG = read_json(REPO_ROOT / 'config/ready-messages.json')
 WORDS_ZH, LOG_ZH, SCAN_ZH, _DONE_CFG = (_MSG[k] for k in _QT5)
 ALLOWLIST_FILES = vt(_DONE_CFG, "allowlists")
@@ -30,7 +30,7 @@ def _gate(rid, crit, ev, checks, ok_reason):
     for cond, st, msg in checks:
         if cond: return _row(rid, crit, st, ev, msg)
     return _row(rid, crit, DONE, ev, ok_reason)
-def _profile(ctx): return Path(ctx.profile_dir)
+def _profile(ctx): return pf(ctx)
 def _epoch(value):
     if value is None or is_bool(value): return
     if is_num(value): return float(value) if math.isfinite(value) else None
@@ -392,7 +392,7 @@ def _summary_zh(rows, overall, shown):
     if _k0("stopped_at"): _b0(f"這次停在「{shown['stopped_at']}」；已完成的部分都保留，下次會接著做。")
     if mine := _k0("owner_off"): _b0('你在 MO2 關閉的 {} 個模組維持關閉：{}'.format(len(mine), '、'.join(mine[:5])) + "…" * (lgt(mine, 5)) + "（在 MO2 重新勾選就會恢復）")
     if odd := _k0("static_checks"): _b0(('警告（不阻擋）：靜態檢查有 %s 項要看：' % len(odd)) + "；".join(odd[:4]) + "…" * (lgt(odd, 4)))
-    if off := [m for x in gseq(shown, "crash_relaunches") for m in x["switched_off"]]: _b0(f"警告（不阻擋）：測試時遊戲當機，已自動關閉「{'、'.join(off)}」後重測")
+    if off := [m for x in gseq(shown, "crash_relaunches") for m in x["switched_off"]]: _b0('警告（不阻擋）：測試時遊戲當機，已自動關閉「%s」後重測' % '、'.join(off))
     elif _k0("crash_relaunches"): _b0("警告（不阻擋）：測試時遊戲當機一次，看不出原因；沒有關閉任何模組，已重測")
     for r in rows:
         _b0('[{}] {}：{}'.format(STATE_ZH[r['status']], LABEL_ZH.get(r['id'], r['id']), r['reason'] or '無'))

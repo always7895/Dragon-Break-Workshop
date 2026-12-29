@@ -23,21 +23,19 @@ def parse_url(value):
     except ValueError: return _unsupported("invalid URL")
     if host in _QT24:
         if not (m := NEXUS_PATH.fullmatch(url.path)): return _unsupported("Nexus path must be /<game>/mods/<id>")
-        if m[1].lower() != "skyrimspecialedition": return {"verdict": "REJECT", "reason": "not Special Edition"}
+        if vlow(m, 1) != "skyrimspecialedition": return {"verdict": "REJECT", "reason": "not Special Edition"}
         if lgt(gl((q := urllib.parse.parse_qs(url.query, keep_blank_values=True)), "file_id"), 1): return _unsupported("repeated file_id not allowed")
         fid = (gor(q, "file_id", [None]))[0]
         return _unsupported("invalid file_id") if fid is not None and not (fid.isdecimal() and int(fid) > 0) else mk('kind modid fileid canonical',
             "nexus", vi(m, 2), int(fid) if fid is not None else None, f"https://www.nexusmods.com/skyrimspecialedition/mods/{m[2]}",
         )
+    bad_seg = lambda s: not s or s.startswith(".") or s.endswith(".") or s.lower() in _QT938
     if host == "github.com" and not url.query:
         if (m := GITHUB_PATH.fullmatch(url.path)):
-            owner = m[1]
-            repository = m[2].removesuffix(".git")
+            owner, repository = m[1], m[2].removesuffix(".git")
             repo = f"{owner}/{repository}"
             tag = _unq(m[3]) if m[3] else None
-            if (not owner or not repository
-                    or any(p.startswith(".") or p.endswith(".") or p in _QT938 for p in (owner, repository))
-                    or (tag and (tag.startswith(".") or tag.endswith(".")))):
+            if amap(bad_seg, (owner, repository)) or (tag and amap(bad_seg, sp_s(tag))):
                 return _unsupported("noncanonical GitHub owner/repository/tag")
             return _unsupported("invalid release tag") if tag and nfm(_QR104, tag) else mk('kind repo tag canonical',
                 "github", repo, tag, f"https://github.com/{repo}" + (f"/releases/tag/{tag}" if tag else ""),
@@ -47,20 +45,17 @@ def parse_url(value):
             repo = m[1].removesuffix(".git")
             parts = sp_s(repo)
             tag = _unq(m[2]) if m[2] else None
-            if llt(parts, 2) or any(not p or p.startswith(".") or p.endswith(".") or p in _QT938 for p in parts):
+            if llt(parts, 2) or amap(bad_seg, parts) or (tag and amap(bad_seg, sp_s(tag))):
                 return _unsupported("noncanonical GitLab repository")
-            if tag and nfm(_QR104, tag): return _unsupported("invalid release tag")
-            return mk('kind repo tag canonical', "gitlab", repo, tag, f"https://gitlab.com/{repo}" + (f"/-/releases/{tag}" if tag else ""))
+            return _unsupported("invalid release tag") if tag and nfm(_QR104, tag) else mk('kind repo tag canonical', "gitlab", repo, tag, f"https://gitlab.com/{repo}" + (f"/-/releases/{tag}" if tag else ""))
     if host == "codeberg.org" and not url.query:
         if m := GITHUB_PATH.fullmatch(url.path):
-            owner = m[1]
-            repository = m[2].removesuffix(".git")
-            if not owner or not repository or any(p.startswith(".") or p.endswith(".") or p in _QT938 for p in (owner, repository)):
+            owner, repository = m[1], m[2].removesuffix(".git")
+            tag = _unq(m[3]) if m[3] else None
+            if amap(bad_seg, (owner, repository)) or (tag and amap(bad_seg, sp_s(tag))):
                 return _unsupported("noncanonical Codeberg owner/repository")
             repo = f"{owner}/{repository}"
-            tag = _unq(m[3]) if m[3] else None
-            if tag and nfm(_QR104, tag): return _unsupported("invalid release tag")
-            return mk('kind repo tag canonical', "codeberg", repo, tag, f"https://codeberg.org/{repo}" + (f"/releases/tag/{tag}" if tag else ""))
+            return _unsupported("invalid release tag") if tag and nfm(_QR104, tag) else mk('kind repo tag canonical', "codeberg", repo, tag, f"https://codeberg.org/{repo}" + (f"/releases/tag/{tag}" if tag else ""))
     return _unsupported("only Skyrim SE Nexus, GitHub, GitLab and Codeberg supported")
 def choose_file(files, selected=None):
     files = [r for r in files if is_dict(r) and gt_i(r, "fileId") and vgt(r, "fileId", 0)]
@@ -88,7 +83,7 @@ def choose_file(files, selected=None):
 def manifest_paths(paths):
     if not paths: return mk('known plugins dlls bsa scripts fomod', False, [], [], [], [], False)
     found = [sl(n) for i in paths if is_text(n := (gor2(i, "filePath", "fileName") or i.get("path") if is_dict(i) else i)) and n]
-    return mk('known plugins dlls bsa scripts fomod', True, sorted({Path(p).name for p in found if cfin(Path(p).suffix, _QT939)}),
+    return mk('known plugins dlls bsa scripts fomod', True, sorted({pn_of(p) for p in found if cfin(Path(p).suffix, _QT939)}),
             sorted(p for p in found if cf_end(p, ".dll")), sorted(p for p in found if cf_end(p, ".bsa")), sorted(p for p in found
                     if cf_end(p, ".pex")), any("fomod/moduleconfig.xml" in p.casefold() for p in found))
 def dlc_rows(rows): return [{"name": n, "dlcName": n, "externalRequirement": True} for r in rows or () if is_dict(r) for n in [gor(gmap(r,
@@ -373,7 +368,7 @@ def screen_urls(urls, catalogue, **kwargs):
         row = screen_one(url, catalogue, cache=cache, **kwargs)
         if row.get("entry") and veq(row["entry"], "kind", "nexus"): row["url"] = parse_url(url)["canonical"]
         rows.setdefault(selection_key(row), row)
-    return list(rows.values())
+    return lvals(rows)
 def screened_rows(results):  # each mod once, after what it needs
     rows = {}
     def walk(row):
@@ -382,7 +377,7 @@ def screened_rows(results):  # each mod once, after what it needs
         upd_k(row, 'selection_key kind tier', selection_key(row), gor(row, "kind", "mod"), vget(row, "entry", "tier", row.get("tier")))
         rows.setdefault(row["selection_key"], row)
     for res in results: walk(res)
-    return list(rows.values())
+    return lvals(rows)
 def pending_nexus_click_entries(page):  # the state file beside the page is the record
     import modops_owner_click as owner_click
     return [{**e, "pending": True} for e in gseq(owner_click.load_state(Path(page).parent), "required") if is_dict(e)] if isf(page) else []
@@ -443,7 +438,7 @@ def apply_selected(ctx, catalogue, results, *, include_review=False, selected_ke
             'add selected size {} exceeds fixed plugin budget: full {}/{} (including {} assumed unknown-manifest full slots)'.format(target_size,
                     budget['full'] + unknown, limit, unknown))
     original = Path(ctx.catalogue)
-    page = ctx.downloads / "modops-nexus-click.html"
+    page = dl_p(ctx, "modops-nexus-click.html")
     backup = original.with_name('{}.backup-{}-{}'.format(original.name, modops.now(), os.urandom(3).hex()))
     try: pending = pending_nexus_click_entries(page)
     except _E_OV as exc: raise _error("cannot safely merge existing owner-click page") from exc
@@ -604,7 +599,7 @@ def _budget(ctx, catalogue, lights):
     rows = lflt(running, _k1)
     new = [e for e in _k1 if running(e) and nisd(ent_dir(ctx, e))]
     gone = names(e for e in _k1 if not running(e)) - names(rows)
-    lights = {**{p.casefold(): on for job in gseq(read_json_or(pf(ctx, STATE)) or {}, "pending") for p, on in (gmap(job, "lights")).items()},
+    lights = {**{p.casefold(): on for job in gseq(read_json_or(pf(ctx, STATE)) or {}, "pending") for p, on in gmit(job, "lights")},
         **{p.casefold(): on for p, on in lights.items()}}
     def table(entries):
         now = {n: False for n in lights if not n.endswith(_QT939)} | {n: r["light"] for r in gseq(cap,
@@ -643,8 +638,7 @@ def loot_says(ctx, catalogue, plugins):  # (mods it calls incompatible, patches 
     owner = cpp.catalogue_index(catalogue)[0]
     report = cpp.build_report(masters, order, {}, B.ConditionContext(active=order), catalogue)
     def about(*names): return new & smap(cf, names)
-    bad = [n for r in report["rows"] if r.get("both_active") and about(r["plugin"], r["incompatible_with"]) for n in (r["plugin"],
-            r["incompatible_with"]) if cfnin(n, new)]
+    bad = [n for r in report["rows"] if r.get("both_active") and about(r["plugin"], r["incompatible_with"]) for n in gv(r, 'plugin incompatible_with') if cfnin(n, new)]
     return uniq((g2(owner, n.casefold(),
             "name") or n for n in bad)), uniq((c["file_hint"] for c in report["candidates"] if _QR9014.fullmatch(vs(c,
                     "file_hint")) and about(c["trigger_plugin"], *c["target_plugins"])))
@@ -691,8 +685,8 @@ def _replace_cascade(active, roots):
             base = src._VER.sub("", e["name"]).strip()
             for cand in (base, vstrip(base.split(" - "), 0), _QR126.sub(" qe", base)):
                 if lge(cand, 10): dead_bases.append(cand.casefold())
-        dead_stems = {stemcf(Path(p)) for e in active if cfin(e["name"], dead_cf)
-                      for p in (gseq(e, "plugins")) if lge(Path(p).stem, 7)}
+        dead_stems = {stcf(p) for e in active if cfin(e["name"], dead_cf)
+                      for p in (gseq(e, "plugins")) if lge(pstem(p), 7)}
         for e in active:
             nm = e["name"]
             if (nm_cf := cfn(e)) in dead_cf or _is_patch_hub(e): continue
@@ -726,13 +720,13 @@ def check(ctx, catalogue, text, *, replace=False, replace_targets=None, **source
         [], [], None, "REJECT", None, [], [], bool(replace),
     )
     try: card["kind"], name = _judge(ctx, catalogue, text, card, plan, replace=replace, replace_targets=replace_targets, **sources), ""
-    except Verdict as end: card["kind"], name = end.args[0], (card["zh"].extend(end.args[2:]) or end.args[1])
+    except Verdict as end: card["kind"], name = end.args[0], (vext(card, "zh", end.args[2:]) or end.args[1])
     if vin(card, "kind", _QT9): upd_k(card, 'replaces adds clicks disk_mb vram_mb', [], [], 0, None, None)
     plan["decision"] = "REPLACE" if veq(card, "kind", "replaces") else "ACCEPT" if vin(card, "kind", _QT8) else "REJECT"
     name = jc(card["replaces"]) if veq(card, "kind", "replaces") else gs(plan, "patches") if veq(card, "kind", "patched") else name
-    card["verdict"] = SAY[card["kind"]].format(name)
+    card["verdict"] = vfmt(SAY, card["kind"], name)
     if veq(card, "kind", "busy"): card["kind"] = "no"
-    if llt(card["zh"], 2): card["zh"] = [*(card["zh"] or [SAY["no_what"].format(card["title"])]), SAY["kept"]]
+    if llt(card["zh"], 2): card["zh"] = [*(card["zh"] or [vfmt(SAY, "no_what", card["title"])]), SAY["kept"]]
     return card, plan
 def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=github_metadata, contents=file_rows,
            search=None, opinion=second_opinion, replace=False, replace_targets=None):
@@ -813,8 +807,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         with _sup(modops.ModopsError): info = nexus(parsed["modid"]) if nx else {}
         card["title"] = gnm(info) or sub2(on, 0, "name")
         newest = g0(src._pick_main(info.get("files"), tier) or {}, "fileId")
-        zh += [SAY["have_now"].format(sub2(on, 0, "name")),
-                SAY["have_new"] if all(gfid(e) for e in on) and newest > max(plki(on, "fileid")) else SAY["kept"]]
+        zh += [vfmt(SAY, "have_now", sub2(on, 0, "name")),
+                SAY["have_new"] if allm(gfid, on) and newest > max(plki(on, "fileid")) else SAY["kept"]]
         raise Verdict("have", "")
     view = {**catalogue, "entries": [e for e in entries if e not in again and (e not in held or extra)]}
     row = screen_one(parsed["canonical"], view, nexus=page, github=release, rules=ga(ctx, "rules"), file_id=gfid(parsed), ctx=ctx,
@@ -824,17 +818,17 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     reasons = [*row["blocking"], *row["reasons"]]
     name = card["title"] = entry["name"] if entry else row["name"] or card["title"]
     card["title"] += "" if not entry or vin(entry, "version", name) else " " + entry["version"]
-    zh.append(SAY["what"].format(kind if SAY["en"] else sub2(JUDGE, "categories", kind)) if (kind := j1(gs_s(info,
-            "nexus_category").split())) in JUDGE["categories"] else SAY["no_what"].format(name))
+    zh.append(vfmt(SAY, "what", kind if SAY["en"] else sub2(JUDGE, "categories", kind)) if (kind := j1(gs_s(info,
+            "nexus_category").split())) in JUDGE["categories"] else vfmt(SAY, "no_what", name))
     if foreign(row["name"]) and (any(r.startswith("duplicate plugin") for r in reasons) or _rsearch(r"(?i)translat|traduc|перевод|locali[sz]",
             f"{row['name']} {info.get('summary')}")): raise Verdict("no", reason("translation page"))
-    if twin := next((e["name"] for e in active if not (nx and gmid(e)) and src._idents(e) & src._idents({"name": row["name"]})), None): raise Verdict("have", "", SAY["have_now"].format(twin))
+    if twin := next((e["name"] for e in active if not (nx and gmid(e)) and src._idents(e) & src._idents({"name": row["name"]})), None): raise Verdict("have", "", vfmt(SAY, "have_now", twin))
     if geq(info, "nexus_category", "VR") or {"name": "Skyrim VR Required"} in (gseq(info,
         "tags")) or only_vr(f"{name} {gstr(info, 'summary')}"): raise Verdict("no", SAY["vr"])
     mine = cfs(gseq(entry or {}, "plugins"))
     twins = [e for e in view["entries"] if gnin(e, "kind", _QT942) and 2 * len(mine & smap(cf, gseq(e, "plugins"))) >= max(1,
         len(mine))]  # one shared resource plugin of many is no second copy
-    if owner := next((e["name"] for e in twins if running(e)), None): raise Verdict("have", "", SAY["same_plugin"].format(owner))
+    if owner := next((e["name"] for e in twins if running(e)), None): raise Verdict("have", "", vfmt(SAY, "same_plugin", owner))
     for old in held if not on else ():
         why = str(gor2(old, "exclude_reason", "evicted") or old.get("disabled_reason") or "")
         same_file = not nx or gin(old, "fileid", (None, row["file_id"]))
@@ -870,8 +864,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     added = [d for d in screened_rows([row]) if d.get("entry") and d is not row]
     for r in (row, *added):
         old, twin = _dlls(ctx, share, r, gor(infos, vget(r, "entry", "modid"), info), arcs.get(vget(r, "entry", "modid")), zh)
-        if twin and r is row and nv(entry, "plugins"): raise Verdict("have", "", SAY["same_dll"].format(twin))
-        if old: raise Verdict("no", SAY["bad_dll" if arcs else "old_dll"] if r is row else SAY["needs"].format(r["name"]))
+        if twin and r is row and nv(entry, "plugins"): raise Verdict("have", "", vfmt(SAY, "same_dll", twin))
+        if old: raise Verdict("no", SAY["bad_dll" if arcs else "old_dll"] if r is row else vfmt(SAY, "needs", r["name"]))
     _needs(row, added, excl(entries, again), size, zh, {m for m, _ in here},
         {str(src.requirement_modid(r)): r.get("modName") for i in infos.values() for r in gseq(i, "requirements")})
     if qcode == "ORPHAN_PATCH":
@@ -882,7 +876,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     plugins = entry["plugins"]
     bad, patches = loot_says(ctx, view, plugins) if plugins else ([], [])
     patch_rows = [] if extra or not nx else _page_patches(ctx, view, info, parsed, row, contents)
-    patches = uniq([*(sub2(r, "entry", "name") for r in patch_rows), *(Path(p).stem for p in patches)])
+    patches = uniq([*(sub2(r, "entry", "name") for r in patch_rows), *(pstem(p) for p in patches)])
     hits = share([f for f in files if "/" in f])
     info["mentioned"], no = mentions(info.get("description"), active, _k0)
     same, more = (([], []) if extra or ADDON.search(name) else _rivals(
@@ -901,14 +895,14 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     shared = sk(hits, lambda m: -vl(hits, m))
     if swap:
         dep_n = len(_dependents(active, swap))
-        casc_txt = _amsg("replace_cascade").format(len(cascade), listed(cascade[:3])) if cascade else (SAY["swap_more"].format(dep_n) if dep_n else "")
+        casc_txt = _amsg("replace_cascade").format(len(cascade), listed(cascade[:3])) if cascade else (vfmt(SAY, "swap_more", dep_n) if dep_n else "")
         others = excl(swap, no)
-        change = (SAY["forbids"].format(listed(no)) if no else "") + (SAY["swap"].format(listed(others)) if others else "") + casc_txt
+        change = (vfmt(SAY, "forbids", listed(no)) if no else "") + (vfmt(SAY, "swap", listed(others)) if others else "") + casc_txt
     else:
-        change = SAY["patch"].format(listed(patches[:3])) if patches else (
-            SAY["overlap"].format(listed(shared[:2]), len(set().union(*hits.values()))) if shared else SAY["side"])
+        change = vfmt(SAY, "patch", listed(patches[:3])) if patches else (
+            vfmt(SAY, "overlap", listed(shared[:2]), len(set().union(*hits.values()))) if shared else SAY["side"])
     zh.insert(1, change)
-    if questions: zh.insert(2, SAY["open"].format(listed(dict.fromkeys(questions))))
+    if questions: zh.insert(2, vfmt(SAY, "open", listed(dict.fromkeys(questions))))
     upd_k(plan, 'rows lights drop patches', [row, *added, *patch_rows], lights, uniq((e["name"] for e in (*held, *twins,
         *(a for a in again if vin(a, "modid", {vget(d, "entry", "modid") for d in added}))) if not running(e))), jc(patches[:3]))
     lights.update({sub2(r, "entry", "name"): False for r in plan["rows"] if not g2(r, "manifest",
@@ -938,14 +932,14 @@ def _dependents(active, names):
             and (ncf & smap(cf, gseq(e, "requires")))
             and not (ncf & smap(cf, gseq(e, "patch_for")))]
 def _needs(row, added, entries, size, zh, here, titles):
-    if (base := [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and gnin(d["entry"], "modid", here)]): raise Verdict("no", SAY["base"].format(base[0]))
-    if rival := nx((d["name"] for d in added if any(r.startswith("exclusive") for r in d["reasons"]))): raise Verdict("no", SAY["clash"].format(rival))
+    if (base := [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and gnin(d["entry"], "modid", here)]): raise Verdict("no", vfmt(SAY, "base", base[0]))
+    if rival := nx((d["name"] for d in added if any(r.startswith("exclusive") for r in d["reasons"]))): raise Verdict("no", vfmt(SAY, "clash", rival))
     off = {gs_s(e, "modid"): e["name"] for e in entries if not gt1(e, "enabled")}
     gone = [off.get(m[1], m[1]) for r in row["blocking"] if (m := _QR137.match(r))]
     gone += [gnm(d) or titles.get(vs(d, "url").rsplit("/", 1)[-1]) or d["url"] for d in row["also_needed"] if d.get("url") and (vin(d, "verdict",
             _QT943) or ng(d, "entry"))]
-    if gone: raise Verdict("no", SAY["needs"].format(gone[0]))
-    if outside := [d["name"] for d in row["also_needed"] if ng(d, "url") and gnm(d)]: zh.append(SAY["external"].format(listed(outside[:2])))
+    if gone: raise Verdict("no", vfmt(SAY, "needs", gone[0]))
+    if outside := [d["name"] for d in row["also_needed"] if ng(d, "url") and gnm(d)]: zh.append(vfmt(SAY, "external", listed(outside[:2])))
 def _page_patches(ctx, view, info, parsed, row, contents):
     import modops_compat_patches as cpp
     targets = cpp._hub_targets(active_plugins_list(ctx.profile_dir), cpp.catalogue_index(view)[0])
@@ -979,7 +973,7 @@ def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, 
         if is_int(t): explicit += plk_geq(active, "name", "modid", t)
         elif is_text(t) and t.strip(): explicit += [e["name"] for e in active if cfeq(e["name"], scf(t))]
     same = keep([*(there if sure else ()), *bad, *qconf, *wconf, *explicit], by_name)
-    job = next((rx for rx in ('(?i)(?:{}){}'.format(r, JUDGE['title_end']) for r in JUDGE["jobs"].values()) if _rm(rx, name)), "(?!)")
+    job = next((rx for rx in ('(?i)(?:{}){}'.format(r, JUDGE['title_end']) for r in vvals(JUDGE, "jobs")) if _rm(rx, name)), "(?!)")
     same += [n for n in by_name if _rm(job, n) and nrx(CHINESE, n)]
     for mod, shared in sk(hits.items(), lambda kv: -vl(kv, 1))[:3]:  # both have mostly the same files
         if lgt(assets, 2) and lge(shared,
@@ -993,16 +987,16 @@ def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, 
         "profile_dir")) or {}
     if said.get("what"): zh[0] = said["what"]
     if said.get("warn"): zh.append(said["warn"])
-    if pbr and lge(set().union(*pbr.values()), .6 * len(plain)): raise Verdict("better", top := max(pbr, key=lambda m: vl(pbr, m)), SAY["pbr"].format(top))
+    if pbr and lge(set().union(*pbr.values()), .6 * len(plain)): raise Verdict("better", top := max(pbr, key=lambda m: vl(pbr, m)), vfmt(SAY, "pbr", top))
     if not same and said.get("same"): same = [said["same"]]
     for old in (same := uniq(same)[:5]):
-        if geq(said, "better", "installed") and not (replace or old in explicit): raise Verdict("better", old, SAY["chosen"].format(old))
+        if geq(said, "better", "installed") and not (replace or old in explicit): raise Verdict("better", old, vfmt(SAY, "chosen", old))
     return same, glist(said, "forbids")
 def _yielding(active, names, *, allow_replace=False):  # raises when the list cannot do without one of them
-    if kept := nx((n for rx in JUDGE["keep"] for n in names if _rm(rx, n))): raise Verdict("better", kept, SAY["foundation"].format(kept))
+    if kept := nx((n for rx in JUDGE["keep"] for n in names if _rm(rx, n))): raise Verdict("better", kept, vfmt(SAY, "foundation", kept))
     if not allow_replace:
         for old in names:
-            if (n := len(_dependents(active, [old]))) > 4: raise Verdict("better", old, SAY["needed"].format(n, old))
+            if (n := len(_dependents(active, [old]))) > 4: raise Verdict("better", old, vfmt(SAY, "needed", n, old))
     return names
 def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     import modops_saves, modops_sources as src
@@ -1015,15 +1009,14 @@ def _cost(ctx, catalogue, card, plan, files, infos, info, here):
                 "modid") for x in rows})  # the rest is checked above or belongs to the requirement step of the run
         vapp(card, "adds",
                 {"name": e["name"],
-                        "auto": bool(vne(e, "kind", "nexus") or r is rows[0] and plan["archive"] or (e["modid"],
-                                e["fileid"]) in here or src._mirror_for(e, mirrors))})
+                        "auto": bool(vne(e, "kind", "nexus") or r is rows[0] and plan["archive"] or gv(e, 'modid fileid') in here or src._mirror_for(e, mirrors))})
     card["clicks"] = sum(nv(a, "auto") for a in card["adds"])
     mb = lambda n: -(-n // 1_000_000)
     fetch = [gi0(r["entry"], "size_bytes") for r in rows]
     unpacked = [sum(gi0(f, "fileSize") for f in row_files(gor(infos, vget(r, "entry", "modid") or vget(r, "entry", "repo"), info),
             r)) or 2 * n for r, n in zip(rows, fetch)]
     upd_k(card, 'disk_mb vram_mb', mb(sum(unpacked)) or None, mb(sum(n for f, n in files.items() if f.endswith(".dds") or f.endswith("textures.bsa"))) if files else None)
-    if (short := sum(unpacked) * 2 + sum(fetch) - shutil.disk_usage(ctx.mo2).free) > 0: raise Verdict("no", SAY["disk"].format(mb(short)))
+    if (short := sum(unpacked) * 2 + sum(fetch) - shutil.disk_usage(ctx.mo2).free) > 0: raise Verdict("no", vfmt(SAY, "disk", mb(short)))
     tools = {k for k,
         r in vit(read_json(REPO_ROOT / 'config/tool-rules.json'), "tools") if k in JUDGE["minutes"] and r.get("files") and any(_rm(r["files"],
         f) for f in files)} | ({"cht_fill"} if sub2(rows[0], "entry", "plugins") else set())
@@ -1035,7 +1028,7 @@ def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     if (_c0 := card["new_game"]): sub2(rows, 0, "entry")["new_game"] = True
     note = f"{note}{SAY['stop']}" if (note := modops_saves.add_note(ctx, _c0)) else SAY["new_game" if _c0 else "save"]
     def size(n): return '{:,} MB'.format(n) if n else SAY["size"]
-    more = SAY["with"].format(listed(plki(card["adds"][1:5], "name"))) if lgt(rows, 1) else ""
+    more = vfmt(SAY, "with", listed(plki(card["adds"][1:5], "name"))) if lgt(rows, 1) else ""
     card["zh"] = [*card["zh"][:3 - bool(more)], *filter(None, [more]), SAY["cost"].format(size(mb(sum(fetch))), size(card["disk_mb"]), SAY["click"].format(card["clicks"]) if card["clicks"] else "", card["minutes"]) + note]
 def accept(ctx, token, *, allow_replace=None):
     import modops
@@ -1076,8 +1069,7 @@ def accept(ctx, token, *, allow_replace=None):
         else:
             next_entries.append(e)
     cat = {**before, "entries": next_entries}
-    if plan["archive"] and (src := vp(plan, "archive")).parent.resolve() != Path(ctx.downloads).resolve() and nexi(dest := Path(ctx.downloads,
-        src.name)): shutil.copy2(src, dest)
+    if plan["archive"] and (src := vp(plan, "archive")).parent.resolve() != pres(ctx.downloads) and nexi(dest := dl_p(ctx, src.name)): shutil.copy2(src, dest)
     applied = apply_selected(ctx, cat, rows, include_review=True, selected_keys=lmap(selection_key, rows), budget=_budget(ctx, cat, plan["lights"]))
     done = applied["applied"]
     snap_dir = None
@@ -1114,7 +1106,7 @@ def accept(ctx, token, *, allow_replace=None):
     _c0 = card["clicks"]
     return mk('accepted replaced cascade_disabled reclaimed deferred_for_save backup clicks zh',
         done, replaces, cascade, reclaimed, save_protected, applied["backup"], _c0,
-        [SAY["accepted"].format(listed(done)), *([SAY["accepted_click"].format(_c0)] if _c0 else [])],
+        [vfmt(SAY, "accepted", listed(done)), *([vfmt(SAY, "accepted_click", _c0)] if _c0 else [])],
     )
 def settle(ctx, code, why=""):
     import modops
@@ -1133,7 +1125,7 @@ def settle(ctx, code, why=""):
             elif (sd := job.get("snapshot_dir")) and isd(sd): rm_tree(sd)
             continue
         old_cf = {gcf(e, "name"): e for e in job["before"]}
-        cat["entries"] = [old_cf.pop(gcf(e, "name"), e) for e in cat["entries"] if e not in mine] + list(old_cf.values())
+        cat["entries"] = [old_cf.pop(gcf(e, "name"), e) for e in cat["entries"] if e not in mine] + lvals(old_cf)
         if (sd := job.get("snapshot_dir")) and isd(sd):
             snap_root = Path(sd)
             mods_root = mp(ctx)
@@ -1150,7 +1142,7 @@ def settle(ctx, code, why=""):
             rm_tree(snap_root)
         why_k = "removed_test" if vin(blamed, 0, held) else "removed_run"
         _c0 = sub2(job, "names", 0)
-        ap_d(out, 'name zh en', _c0, SAY["removed"].format(_c0, SAY[why_k]), sub2(JUDGE, "en", "removed").format(_c0, sub2(JUDGE, "en", why_k)))
+        ap_d(out, 'name zh en', _c0, vfmt(SAY, "removed", _c0, SAY[why_k]), sub2(JUDGE, "en", "removed").format(_c0, sub2(JUDGE, "en", why_k)))
     if out: modops.write_catalogue(Path(ctx.catalogue), cat)
     modops.write_json(at, mku(state, 'pending removed', left, [*(gseq(state, "removed")), *out][-20:]))
     return out

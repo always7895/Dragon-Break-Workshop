@@ -20,7 +20,7 @@ def _cond_clauses(condition):
     stack = []
     flip = False
     for m in _ACTIVE.finditer(condition or ""):
-        tok = m[0].lower()
+        tok = vlow(m, 0)
         if m[1]:
             flip = not flip
         elif tok in _QT15:
@@ -231,7 +231,7 @@ def build_report(masterlist, order, visible, ctx, catalogue=None, enabled_mods=N
                 if cfnin(master,
                         active_keys): removals.append(mk('plugin mod reason master text action', name, provider(name) or og(owner, "name"),
                                 "MASTER_INACTIVE", master, 'master %s is not active' % master, "REMOVE_REVIEW"))
-    removals = list({(cfk(r, "plugin"), r["reason"]): r for r in reversed(removals + _target_gone(catalogue, enabled_mods))}.values())[::-1]
+    removals = lvals({(cfk(r, "plugin"), r["reason"]): r for r in reversed(removals + _target_gone(catalogue, enabled_mods))})[::-1]
     candidates = _candidates(rows, by_plugin, by_modid, active_keys,
         None if enabled_mods is None else catalogue_index({"entries": [e for e in gl(catalogue or {},
                 "entries") if is_dict(e) and gnf(e, "enabled") and gnis(e, "profile_disabled")]}))
@@ -253,7 +253,7 @@ def _plugin_hit(have, hints):
 def choose_patch_file(modid, hints, files, contents, *, limit=20, local=(), file_hints=(), extra_hints=(), drop_tokens=()):  # local: this page's files already on disk
     f_wanted = [h if _bas_is_regex_name(h) else slcf(h).strip("/") for h in file_hints if h]
     drop = cfs(drop_tokens)
-    score_hints = [w for s in [*hints, *(Path(h).name for h in f_wanted if not _bas_is_regex_name(h)), *extra_hints] for w in _tokens(s) if w not in drop] or list(hints)
+    score_hints = [w for s in [*hints, *(pn_of(h) for h in f_wanted if not _bas_is_regex_name(h)), *extra_hints] for w in _tokens(s) if w not in drop] or list(hints)
     rows = sk((f for f in files or [] if is_dict(f) and gt_i(f, "fileId") and gs_o(f, "category").upper() not in _OLD),
             lambda f: (vnin(f, "fileId", local), -_name_score(gs(f, "name"), score_hints), -gi0(f, "date")))
     known_any = False
@@ -456,7 +456,7 @@ def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, per_ro
     keys = [r["selection_key"] for r in modops_add.screened_rows(prepared) if r.get("selection_key") and gin(r, "verdict", ("ACCEPT",
         "REVIEW")) and is_int(g2(r, "entry", "fileid")) and gne(r, "patch_check", "MISMATCH") and ng(r, "needs_pin")]
     pins = [{"modid": sub2(r, "entry", "modid"), "fileid": gfid(r["entry"]), "name": vget(r, "entry", "name")} for r in prepared if r.get("needs_pin")]
-    pins = list({(p["modid"], p["fileid"]): p for p in [*pins, *gt(report, "needs_fomod_pin")]}.values())  # hub pins name their patches
+    pins = lvals({gv(p, 'modid fileid'): p for p in [*pins, *gt(report, "needs_fomod_pin")]})  # hub pins name their patches
     for r in prepared:
         if gmid(entry := gmap(r, "entry")):
             for item in _items_for(report, gmid(entry), gfid(entry)):
@@ -512,7 +512,7 @@ def _tier_text(catalogue, name):
     except Exception: return "tier unknown"
 def not_selected_reason(item, selected, catalogue, size):
     parts = ["{} plugin {} is owned by '{}' ({}), not selected at size {}".format('trigger' if p == item['trigger_plugin'] else 'target', p, o,
-            _tier_text(catalogue, o), size) for p, o in (gmap(item, "master_owners")).items() if o and cfnin(o, selected)]
+            _tier_text(catalogue, o), size) for p, o in gmit(item, "master_owners") if o and cfnin(o, selected)]
     if (targets := item["patch_for"]) and nany((cfin(t, selected) for t in targets)) and not parts:
         parts.append("patch target " + jc(("'{}' ({})".format(t, _tier_text(catalogue, t)) for t in targets)) + f" not selected at size {size}")
     return "; ".join(parts) or None
@@ -534,9 +534,9 @@ def adopt_repicks(ctx, cat):
     done = []
     choices = gd(ga(ctx, "rules") or {}, "fomod_choices")
     for r in gseq(oc.load_state(ctx.downloads), "repicks"):
-        path = vget(src._dl_index(ctx), "by_id", (r["modid"], r["fileid"]))
-        held = [e for e in cat["entries"] if (gmid(e), gfid(e)) == (r["modid"], r["old_fileid"]) and gt1(e, "enabled")]
-        if not path or not held or any((gmid(e), gfid(e)) == (r["modid"], r["fileid"]) for e in cat["entries"]): continue
+        path = vget(src._dl_index(ctx), "by_id", gv(r, 'modid fileid'))
+        held = [e for e in cat["entries"] if (gmid(e), gfid(e)) == gv(r, 'modid old_fileid') and gt1(e, "enabled")]
+        if not path or not held or any((gmid(e), gfid(e)) == gv(r, 'modid fileid') for e in cat["entries"]): continue
         row = held[0]
         if gno(r, "plugins"):  # Nexus had no file list yet: the archive itself tells
             try: r["plugins"] = modops_add.manifest_paths(modops_add.archive_rows(ctx, path))["plugins"]
@@ -606,7 +606,7 @@ def unused_mods(ctx, cat):
     order = {m: i for i, m in enumerate(ordered_mods(_c0))}
     ours = {n for e in cat["entries"] if gin(e, "kind", _QT8) and (n := gnm(e)) in order and nrx(modops_add.CHINESE, n)}
     active = cfs((*active_plugins_list(_c0), *(map(ag('name'), (gm(ctx, "Data") if ga(ctx, "game") else root).glob("*.es[mpl]")))))
-    inis = jn((rtext(p, "utf-8-sig").casefold() for p in Path(_c0).glob("*.ini")))
+    inis = jn((rtext(p, "utf-8-sig").casefold() for p in pglob(_c0, "*.ini")))
     keyed = _QT7
     lost = {}
     by = {}
@@ -672,10 +672,9 @@ def plan_review(ctx, entries):  # use better files that arrived, look for more, 
     sizes = gd(doc, "sizes") | {f"{m}:{f['fileId']}": f["sizeInBytes"] for m, fs in got.items() for f in fs if f.get("sizeInBytes")}
     picks = [p for p in size.repick(rows, dict(got), contents, src._resolve_texture_tier(ctx) or "2K") if vne(p, "code", "LOWRES") or vnin(p, "name",
             idle)]  # a texture nobody would see is no gain
-    current = {(e["modid"], e["fileid"]) for e in rows}
-    fresh = {(p["modid"], p["old_fileid"]) for p in picks}
-    kept = lambda r: (r["modid"],
-            r["old_fileid"]) in current - fresh and any(veq(f, "fileId", r["fileid"]) and geq(f, "category", "MAIN") for f in got.get(r["modid"],
+    current = {gv(e, 'modid fileid') for e in rows}
+    fresh = {gv(p, 'modid old_fileid') for p in picks}
+    kept = lambda r: gv(r, 'modid old_fileid') in current - fresh and any(veq(f, "fileId", r["fileid"]) and geq(f, "category", "MAIN") for f in got.get(r["modid"],
                     [{"fileId": r["fileid"], "category": "MAIN"}]))
     oc.save_optional(ctx.downloads, "repicks", lflt(kept, gseq(oc.load_state(ctx.downloads),
         "repicks")) + picks)  # a card stays until its row or its file changes
@@ -727,8 +726,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
         except (modops.ModopsError, OSError, ValueError) as exc: summary["status"], summary["reason"] = "UNVERIFIED", f"file list unavailable: {ename(exc)}"
         else: _cache_store(report, cache, now, plks(todo, "id"))
         _cache_apply(report, cache, now, stale=True)
-    try: cache == before or write_json(cache_path, cache, indent=1)
-    except OSError: pass
+    with _sup(OSError): cache == before or write_json(cache_path, cache, indent=1)
     if any(geq(c, "file_check", "API_UNAVAILABLE") for c in report["candidates"] if veq(c, "status", "NEEDS_FILE")):
         summary["status"], summary["reason"] = _QT118
     write_report(_c0, report)
@@ -786,8 +784,7 @@ def _load_masterlist(path, expected_sha256, cache_path=None):
         except (EOFError, ValueError, TypeError, OSError): pass
     parsed = B.parse_yaml(dec_s(raw))
     if cache_path:
-        try: arb_p(cache_path, marshal.dumps((key, parsed), 4))
-        except OSError: pass
+        with _sup(OSError): arb_p(cache_path, marshal.dumps((key, parsed), 4))
     return _bas_Masterlist(parsed, digest)
 def compat_patch_report(ctx, entries=None, *, masterlist_path=None):
     import modops, modops_conflict_patch as cp, modops_conflicts as conflicts, modops_translate as tr

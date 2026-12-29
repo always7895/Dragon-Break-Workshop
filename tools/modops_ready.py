@@ -26,7 +26,7 @@ def _say(ctx, key, *args): return sub2(words(ctx), "details", key).format(*args)
 def _at(ctx, name): return pf(ctx, name)
 def _receipt(ctx, name): return _dict(_at(ctx, name))
 def _mtime(path): return file_mtime(path) or 0.0
-def state_hash(ctx): return __import__("modops_audit").receipt_state_hash(Path(ctx.profile_dir).parents[1], Path(ctx.profile_dir).name)
+def state_hash(ctx): return __import__("modops_audit").receipt_state_hash(pf(ctx).parents[1], pn_of(ctx.profile_dir))
 def inputs(ctx):
     files = [*(ROOT / "tools").glob("*.py"), *(p for p in (ROOT / "config").rglob("*.json") if nsw(p.name, "local-settings") and p != Path(ctx.catalogue))]
     return {"catalogue": hash_file(ctx.catalogue), "toolkit": sha256_json({relp(p, ROOT): hash_file(p) for p in sorted(files)}),
@@ -51,7 +51,7 @@ def low_disk(ctx):
 def _game_version(ctx, s):
     import modops
     now = modops.file_version(gm(ctx, "SkyrimSE.exe"))
-    skse = [p.stem[7:].replace("_", ".") for p in Path(ctx.game).glob("skse64_*.dll")]
+    skse = [p.stem[7:].replace("_", ".") for p in pglob(ctx.game, "skse64_*.dll")]
     return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
 def _done_rows(ctx, s):
     if not (rows := vget(s, "done", "rows")): return _say(ctx, "no_report")
@@ -63,7 +63,7 @@ def _tested_set(ctx, s):
 def _qa_leftovers(ctx, s):
     import modops_worldqa as wq
     roots = [m2(ctx, "overwrite"), gm(ctx, "Data")]
-    found = sw_in(enabled_mods(ctx.profile_dir), wq.QA_MOD_PREFIX) + [p.name for p in Path(ctx.profile_dir).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
+    found = sw_in(enabled_mods(ctx.profile_dir), wq.QA_MOD_PREFIX) + [p.name for p in pf(ctx).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
     return _sep(ctx).join((found + [str(p) for r in roots for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if isf(p := r / d)])[:4])
 def _play_settings(ctx, s):
     fade = read_json(ROOT / "config/settings-surface/skyrim_ini.json")["grass_fade"]
@@ -74,7 +74,7 @@ def _play_settings(ctx, s):
     return _sep(ctx).join([_say(ctx, "autosave_off")] * off + [_say(ctx, "grass_near", near[:1] and near[0], fade)] * bool(near))
 def _mo2_entry(ctx, s):
     text = (m2(ctx, "ModOrganizer.ini")).read_text(encoding="utf-8-sig")
-    if not _rsearch(rf"(?m)^selected_profile=(?:@ByteArray\()?{re.escape(Path(ctx.profile_dir).name)}\)?\s*$", text): return _say(ctx, "mo2_profile")
+    if not _rsearch(rf"(?m)^selected_profile=(?:@ByteArray\()?{re.escape(pn_of(ctx.profile_dir))}\)?\s*$", text): return _say(ctx, "mo2_profile")
     number = _rfind(r"(?m)^(\d+)\\title=SKSE\s*$", text)
     binary, arguments = (j0(_rfind('(?m)^{}\\\\{}=(.*)$'.format(n, key), text)).strip() for n in number[:1] or ["0"] for key in ("binary", "arguments"))
     return "" if cf_end(binary, "skse64_loader.exe") and isf(binary) and not arguments else _say(ctx, "mo2_bad_skse")
@@ -138,7 +138,7 @@ def _world_tour(ctx, s):
 CHECKS = {name: globals()["_" + name] for name in TEXT["checks"]}
 import modops_stability
 def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
-    folder = Path(ctx.profile_dir)
+    folder = pf(ctx)
     rows = []
     end = sub2(words(ctx), "gate", -1)
     s = mk('done verify deep live advice ended processes',
@@ -155,7 +155,7 @@ def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
     return mk('ready blockers checks words', all(plki(rows, "ok")), [r["id"].upper() for r in rows if nv(r, "ok")], rows, words(ctx)["gate"])
 def reconfirm(ctx):
     done = _receipt(ctx, "modops-done.json")
-    kept = {k: v for k, v in (gmap(done, "inputs")).items() if k not in FILES and v is not None}
+    kept = {k: v for k, v in gmit(done, "inputs") if k not in FILES and v is not None}
     write_json(_at(ctx, "modops-done.json"), {**done, "inputs": {**inputs(ctx), **kept}, "go_started": time.time()})
     return gate(ctx)
 def gate_lines(result):
@@ -202,7 +202,7 @@ def due(ctx, *, count=True):
         error = gs_o(verify, "error")
         if missing and _rsearch(r"(?i)nexus|下載", error):
             with _sup(Exception):
-                if (pg := Path(ctx.downloads, 'modops-nexus-click.html')).is_file() and f'lang="{sub2(words(ctx), "page",
+                if (pg := dl_p(ctx, 'modops-nexus-click.html')).is_file() and f'lang="{sub2(words(ctx), "page",
                         "html")}"' not in pg.read_text(encoding="utf-8", errors="ignore")[:256]:
                     import modops_add as ma, modops_owner_click as oc
                     oc.write_page_with_state(ctx, ma.pending_nexus_click_entries(pg))

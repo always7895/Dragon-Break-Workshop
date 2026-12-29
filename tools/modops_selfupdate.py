@@ -29,8 +29,7 @@ def has_healthy_third_party_av(products):
     return
 def _third_party_av_ok(status_fn, av_products_fn, run):
     st = (status_fn or (lambda: query_defender_status(run=run)))()
-    if ndict(st) or gnf(st, "active") or cfeq(gs_o(st, "mode"), "normal"): return st, None
-    return st, has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))())
+    return (st, None) if ndict(st) or gnf(st, "active") or cfeq(gs_o(st, "mode"), "normal") else (st, has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))()))
 def _motw_sync_read(path, expected_sha):
     try:
         got = hash_file(path)
@@ -87,13 +86,13 @@ def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_f
         if av:
             rcs = {p: ("AV_THREAT_DETECTED" if nisf(p) else _motw_sync_read(p, src_shas.get(p))) for p in files}
             bad |= {p.name for p, r in rcs.items() if r == "AV_THREAT_DETECTED"}
-            if not bad and (signed_fn is None or all(signed_fn(p) for p in files)) and all(r == "OK" for r in rcs.values()):
-                print(('[defender] passive (%s); verified via %s: %s' % (st.get('mode'), av, label)))
+            if not bad and (signed_fn is None or allm(signed_fn, files)) and all(r == "OK" for r in rcs.values()):
+                print(('[defender] passive ({}); verified via {}: {}'.format(st.get('mode'), av, label)))
                 return
         elif rc == 2 and is_dict(st) and gis(st, "active"): bad |= {p.name for p in files}
         if not bad: return say("go", "threat", label, "AV_THREAT_OR_SCAN_FAILURE")
     for path in files: unlink_ok(path)
-    return say("go", "threat", label, jc(sorted(bad)))
+    return say("go", "threat", label, jcs(bad))
 def newest():
     try:
         tag = gs_s(modops.request_json('{}/repos/{}/releases/latest'.format(modops.GITHUB_API, REPO)), "tag_name")
@@ -107,7 +106,7 @@ def undo_windows(root=ROOT, system=False):
     left = []
     steps = []
     runs = sk(filter(fsz, root.glob(".bootstrap/elevate/*/rollback.json")), lambda p: fmtime(p), rev=True)
-    for snap in (tuned := sk(Path(mo2).glob("profiles/*/os-optimize-backup-*.json"), ag('name'), rev=True)):
+    for snap in (tuned := sk(pglob(mo2, "profiles/*/os-optimize-backup-*.json"), ag('name'), rev=True)):
         try: steps += hw._revert_plan(snap, hw._run)
         except _E_OV: left.append(snap.name)
     def undone(step):
@@ -123,7 +122,7 @@ def undo_windows(root=ROOT, system=False):
         else: run.replace(run.with_suffix(".undone"))
     if system: return note.write_text(jn(left), "utf-8") * 0
     if runs or any(vin(step, "name", SYSTEM) for step in steps):
-        code = el._shell_execute(sys.executable, subprocess.list2cmdline(["-B", str(Path(__file__).resolve()), "--undo-windows", "system"]))
+        code = el._shell_execute(sys.executable, subprocess.list2cmdline(["-B", str(pres(__file__)), "--undo-windows", "system"]))
         if code == 22: return 22
         left += rlines(note) if code == 0 and note.is_file() else ["windows"]
         unlink_ok(note)

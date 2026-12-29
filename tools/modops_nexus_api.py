@@ -282,7 +282,7 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
     name = gs_o(row, "archive")
     sent = urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
     if new(name.lower(), _QT0): name = sent
-    path = modops._free_path(ctx.downloads / modops.archive_name(name), "-")
+    path = modops._free_path(dl_p(ctx, modops.archive_name(name)), "-")
     part = sfx_p(path, ".part")
     digest = hashlib.md5()
     try:

@@ -313,9 +313,7 @@ def gpu_arch(a):
     if vendor == "amd":
         return (_QT4036 if _rsearch(r"(?i)\bRX\s*90\d0\b", desc) else _QT4035 if _rsearch(r"(?i)\bRX\s*7\d{3}\b", desc)
                 else _QT4034 if _rsearch(r"(?i)\bRX\s*6\d{3}\b", desc) else _QT4033)
-    if vendor == "intel":
-        return _QT4032 if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else _QT4031
-    return _QT4030
+    return (_QT4032 if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else _QT4031) if vendor == "intel" else _QT4030
 def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     rep = as_dict(report)
     proxy_rep = gmap(rep, "proxy_report") or gmap(rep, "proxy")
@@ -450,7 +448,7 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     hdr_row = _auto_hdr_row(ctx, exe, lambda *_: None, display=display, read=getattr(backend, "autohdr_enabled", lambda _: None))
     gpu = pick_g(gpu, _QT6)
     report = mk('schema fingerprint gpu display system recommendations auto_hdr',
-        HARDWARE_SCHEMA, _h256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), gpu, display,
+        HARDWARE_SCHEMA, sha256_bytes(json.dumps([gpu, display], sort_keys=True).encode()), gpu, display,
         mk('ram_bytes nvme_free_bytes storage_hdd hardware_gpus', ram, free, hdd, sum(vin(a, "vendor_id", VENDORS) for a in adapters)),
         {**recommend_tiers(gpu, display, ram, scale_cfg=read_json(ctx.catalogue)["scale"], storage_hdd=hdd),
                                   "graphics_preset": graphics_preset(vram_gib(gpu["vram_bytes"] or 0), display)},
@@ -656,7 +654,7 @@ def _revert_step(s, run):
     elif name == "power_plan" and is_text(prev) and _rfull(_GUID, prev) and is_bool(made := s.get("made")):
         active = (_out(run, ["powercfg", "/getactivescheme"])[1] or "").lower()  # an owner-chosen plan stays
         cmds = [["powercfg", "/setactive", prev]] * (MODOPS_ULTIMATE in active) + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made
-    elif name in _QT2 and (s.get("hive"), s.get("key"), s.get("value")) == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):
+    elif name in _QT2 and gg(s, 'hive key value') == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):
         return mk('name kind hive key value previous', name, "reg", s["hive"], s["key"], s["value"], prev)
     elif name in _QT1 and _autohdr_writable(s.get("hive"), s.get("key"), s.get("value")) and _sz_ok(prev):
         return mk('name kind hive key value previous', name, "reg", "HKCU", AUTOHDR_KEY, s["value"], prev)

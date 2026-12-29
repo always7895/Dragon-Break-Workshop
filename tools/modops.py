@@ -113,8 +113,7 @@ def provenance_rows(path, data=None):
 def provenance_index(src):  # repo seed + runtime overlay, indexed per exact key
     idx = {}
     by = {}
-    for r in (() if is_list(src) else (r for p in (REPO_PROVENANCE, prov_path(src)) for r in provenance_rows(p))): by[k] = {**gd(by, k := (r.get("uid"),
-            r.get("name"))), **{f: v for f, v in r.items() if v not in _QT900}}
+    for r in (() if is_list(src) else (r for p in (REPO_PROVENANCE, prov_path(src)) for r in provenance_rows(p))): by[k] = {**gd(by, k := gg(r, 'uid name')), **{f: v for f, v in r.items() if v not in _QT900}}
     for r, keys in ((r, keys) for r in (src if is_list(src) else by.values()) for keys in PROV_KEYS if all(gnin(r, k, _QT900) for k in keys)): push(idx,
             (keys, *(cf(r[k]) for k in keys)), r)
     return idx
@@ -190,7 +189,7 @@ def simple_name(value):
     _req(value.split(".")[0].rstrip(" ").upper() not in _ARCHIVE_RESERVED_NAMES, f"reserved name: {value!r}")
     return value
 def archive_name(value):
-    _req(is_text(value) and Path(value).name == value and "\\" not in value, "unsafe archive name")
+    _req(is_text(value) and pn_of(value) == value and "\\" not in value, "unsafe archive name")
     _req(extl(Path(value)) in DOWNLOAD_SUFFIXES, "archive must be .zip, .7z or .rar")
     return simple_name(value)
 def archive_member(value):
@@ -227,7 +226,7 @@ def safe_target(base, relative, *, source=False, case_cache=None):
 def runtime_tuple(s): return m_tup(int, _QR108.findall(str(s))[:4])
 def version_key(s):  # total order: 2.0 == 2.0.0, 4.1.5 < 4.1.5g, alpha < beta < rc < release
     head, tag, tail = m.groups() if (m := _QR109.match(strip_s(s))) else (strip_s(s), "~", "")
-    return (runtime_tuple(head) + (0,) * 4)[:4], (m[1].lower() if (m := _QR110.search(head)) else ""), tag.lower(), runtime_tuple(tail)
+    return (runtime_tuple(head) + (0,) * 4)[:4], (vlow(m, 1) if (m := _QR110.search(head)) else ""), tag.lower(), runtime_tuple(tail)
 def version_newer(candidate, previous):  # a date never compares with a version
     new, old = ('{}.{}.{}{}'.format(m[1], m[3], m[4], s[m.end():]) if (m := _CALENDAR.match(s)) else None for s in (str(candidate), str(previous)))
     return (not new) == (not old) and bool(runtime_tuple(candidate) and runtime_tuple(previous)) and version_key(new or candidate) > version_key(old or previous)
@@ -348,7 +347,7 @@ def read_catalogue(ctx):
         if (e := dict(original)).get("archive") and gin(e, "kind", _QT71): archive_name(e["archive"])
         rows.append(e)
     if smoke is not None: _req(not (missing := smoke - smap(cfn, rows)),
-            "smoke tier contains incompatible or disabled entries: " + jc(sorted(missing)))
+            "smoke tier contains incompatible or disabled entries: " + jcs(missing))
     if smoke is None: rows = modops_saves.hold(ctx, rows, value["entries"])
     def _prune_deps(cur):
         while True:
@@ -411,7 +410,7 @@ def github_asset(repo, tag, asset_name=None, previous=None):
     digest = gstr(asset, "digest")
     _req(url.startswith('https://github.com/{}/releases/download/{}/'.format(repo, tag)) and _QR2000.fullmatch(digest),
             '{}@{}: missing publisher SHA256; cannot download'.format(repo, tag))
-    return mkd('url sha256 name version', url, digest.split(":", 1)[1].lower(), asset["name"], data.get("tag_name", tag))
+    return mkd('url sha256 name version', url, vlow(digest.split(":", 1), 1), asset["name"], data.get("tag_name", tag))
 def download_verified(url, path, expected):
     _req(url.startswith("https://"), "downloads must be HTTPS")
     if isf(path):
@@ -420,7 +419,7 @@ def download_verified(url, path, expected):
     mkdirp(path)
     import modops_net  # S-1: streamed to a .part file, pinned, redirect hops revalidated against DOWNLOAD_HOSTS
     try: modops_net.fetch_to_file(url, str(path), sha256=expected.lower(), hosts=DOWNLOAD_HOSTS, headers={"User-Agent": "dragon-break-workshop/1"}, timeout=90)
-    except modops_net.NetRefused as exc: raise ModopsError(f"downloaded {path.name}: {'SHA256 mismatch' if exc.code == 'HASH_MISMATCH' else exc}") from None
+    except modops_net.NetRefused as exc: raise ModopsError('downloaded {}: {}'.format(path.name, 'SHA256 mismatch' if exc.code == 'HASH_MISMATCH' else exc)) from None
     return path
 _nexus_next_call = 0.0
 def nexus_query(query, variables):
@@ -607,6 +606,12 @@ def verify_archive_magic(archive):
     return True
 def _extract(archive, out, seven_zip=None):
     if extl(archive) == ".zip":
+        if isf(p_arc := Path(archive)):
+            with p_arc.open("rb") as fh:
+                head = fh.read(4)
+                if head not in _QT4003:
+                    fh.seek(max(0, fsz(p_arc) - 65558))
+                    if b"PK\x05\x06" in fh.read(): raise ModopsError(f"ARCHIVE_MAGIC_MISMATCH: {p_arc.name}")
         with zipfile.ZipFile(archive) as z:
             verify_archive_magic(archive)
             all_infos = z.infolist()
@@ -647,8 +652,8 @@ def _extract(archive, out, seven_zip=None):
                                 _req(tot_w <= (8 << 30) and ent_w <= info.file_size, "ARCHIVE_CAP_EXCEEDED")
                                 dst.write(chunk)
                 return
-    _req(seven_zip and isf(seven_zip), "7-Zip is required to extract 7z/rar archives and zips with unsupported compression")
     verify_archive_magic(archive)
+    _req(seven_zip and isf(seven_zip), "7-Zip is required to extract 7z/rar archives and zips with unsupported compression")
     _preflight_paths(out, (entries := _canonical_entries(_seven_zip_members(_run_7z(seven_zip, ["l", "-slt", "-sccUTF-8", "--", str(archive)], archive.name, "listing")))[1]))
     with tempfile.TemporaryDirectory(prefix=".modops-archive-", dir=(out.parent if isd(out.parent) else None)) as temp:
         _run_7z(seven_zip, ["x", "-y", "-sccUTF-8", f"-o{(stage := Path(temp))}", "--", str(archive)], archive.name, "extraction")
@@ -693,7 +698,7 @@ def normalize_root(extracted):
         else: break
     return cur
 def _fomod_path(value): return "/".join(filter(None, (part if part == ".." else part.rstrip(" .") for part in sp_s(sl(value or "")))))
-def _ftag(node): return node.tag.split("}", 1)[-1].lower() if is_text(node.tag) else ""
+def _ftag(node): return vlow(node.tag.split("}", 1), -1) if is_text(node.tag) else ""
 def _source_mappings(element, root, target):
     mappings = []
     for node in list(element):
@@ -754,7 +759,7 @@ def install_rule_inputs(rules, entry):
         raise ModopsError("FOMOD_PIN_INVALID", f"{_m0('name', key)}: fomod_choices must be list[str]")
     result = {"fomod_choices": list(selected)} if selected is not None else {}
     if (prefs := [{"group": p.get("group"), "option_substring": p["option_substring"]} for p in gl(rules,
-            "fomod_preferences") if _fnmatch(entry["name"].lower(),
+            "fomod_preferences") if _fnmatch(vlow(entry, "name"),
                     gs(p, "mod_glob").lower()) and p.get("option_substring")]): result["fomod_preferences"] = prefs
     for rule in (rule for rule in _QT82 if key in gd(rules, rule)): result[rule] = sub2(rules, rule, key)
     if wanted_plugins := g2(rules, "fomod_plugins", entry["name"]): result["fomod_plugins"] = list(wanted_plugins)
@@ -778,8 +783,7 @@ def install_rule_inputs_current(meta, expected):
         if nlist(raw := lock.get("choice")) or nall(map(is_text, raw)) or lne(set(raw), len(raw)): return False
         step_pfx, bare = (vi(m, 1), lk[m.end():]) if (m := _QR121.match(lk)) else (None, lk)
         cands = _ul([bare, *(bare[i + 1:] for i, ch in enumerate(bare) if ch == "/")])  # step_name may itself hold "/"
-        if raw: hits = [g for g in cands if all(f"{g} / {c}" in answers for c in raw)]
-        else: hits = [] if any(a.startswith(g + " / ") for g in cands for a in answers) else [cands[-1]]
+        hits = [g for g in cands if all(f"{g} / {c}" in answers for c in raw)] if raw else ([] if any(a.startswith(g + " / ") for g in cands for a in answers) else [cands[-1]])
         if lne(hits, 1): return False
         grp = hits[0]
         push(groups, grp, (step_pfx, tuple(sorted(raw)), Counter(f"{grp} / {c}" for c in raw), len(raw)))
@@ -796,7 +800,7 @@ def install_rule_inputs_current(meta, expected):
                 if Counter(actual_a[pos:pos + n]) != want: return False
                 pos += n
     return True
-def fomod_candidates_sha256(names): return _h256(jn(sorted(names)).encode()).hexdigest()
+def fomod_candidates_sha256(names): return sha256_bytes(jn(sorted(names)).encode())
 class FomodEscalation(ModopsError):
     def __init__(self, payload):
         super().__init__('FOMOD_CHOICE_ESCALATE {}/{}: {}'.format(payload['step'], payload['group_name'], plk(payload['candidates'], 'name')))
@@ -806,7 +810,7 @@ def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **
     memo = {}
     _k = lambda p: (
         p["step_idx"], p["step"], p["group_name"], p["candidates_sha256"],
-        tuple((c["name"], c["type"]) for c in p["candidates"]), gb(p, "optional_group"),
+        tuple(gv(c, 'name type') for c in p["candidates"]), gb(p, "optional_group"),
     )
     def _dec(e, p):
         if (k := _k(p)) not in memo:
@@ -830,7 +834,7 @@ def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **
         absent.intersection_update(lflt(matters, missing))
     return choices
 def read_fomod_xml(path):
-    _req(lle(raw := rbytes(path), 4 << 20), f"{Path(path).name}: FOMOD XML_TOO_LARGE")
+    _req(lle(raw := rbytes(path), 4 << 20), f"{pn_of(path)}: FOMOD XML_TOO_LARGE")
     if raw.startswith(b"\xef\xbb\xbf"): text = dec_r(raw[3:])
     elif raw.startswith(_QT4002): text = raw.decode("utf-16", "replace")
     elif b"\x00" in raw[:256]: text = raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", "replace")
@@ -843,10 +847,10 @@ def read_fomod_xml(path):
             try: text = raw.decode(enc or "cp1252")
             except (LookupError, UnicodeDecodeError): text = raw.decode("cp1252", "replace")
     text = text.lstrip("\ufeff")
-    _req(nany((t in text.upper() for t in _QT81)), f"{Path(path).name}: FOMOD DTD_FORBIDDEN")
+    _req(nany((t in text.upper() for t in _QT81)), f"{pn_of(path)}: FOMOD DTD_FORBIDDEN")
     if head := _XML_DECL.match(text): text = _XML_DECL_ENC.sub("", head[0]) + text[head.end():]
     try: root_el = ET.fromstring(text)
-    except ET.ParseError as exc: raise ModopsError(f"{Path(path).name}: invalid FOMOD XML: {exc}") from exc
+    except ET.ParseError as exc: raise ModopsError(f"{pn_of(path)}: invalid FOMOD XML: {exc}") from exc
     for el in root_el.iter():
         if is_text(el.tag) and "}" in el.tag: el.tag = el.tag.split("}", 1)[1]
     return root_el
@@ -942,7 +946,7 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                         base = safe_target(root, _fomod_path(gstr(node, "source")), source=True)
                         if isd(base) and any(_low(p) in plugin_wanted for p in base.rglob("*") if isf(p)): return True
         return False
-    all_sources = {archive_member(r).split("/", 1)[0].lower() for n in doc.iter() if _ftag(n) in _QT909 and (r := _fomod_path(gs(n, "source")))}
+    all_sources = {vlow(archive_member(r).split("/", 1), 0) for n in doc.iter() if _ftag(n) in _QT909 and (r := _fomod_path(gs(n, "source")))}
     for src in (src for src in root.iterdir() if src.name.lower() not in all_sources and src.name.lower() != "fomod"):
         if src.name.lower() == "data": mappings.extend((c, target / c.name) for c in src.iterdir())
         elif not skip_plugin(src): ap(mappings, src, target / src.name)
@@ -1297,7 +1301,7 @@ def repair_mod_acls(ctx):
 def apply_declared_esl_flag_clears(staged, rules, entry):
     names = gl(gmap(rules, "clear_esl_flags"), f"{entry.get('modid')}:{entry.get('fileid')}")
     _k0 = entry['name']
-    _req(is_list(names) and all(is_text(n) and n == Path(n).name and cf_end(n, ".esp") and "/" not in n and "\\" not in n for n in names),
+    _req(is_list(names) and all(is_text(n) and n == pn_of(n) and cf_end(n, ".esp") and "/" not in n and "\\" not in n for n in names),
         f"{_k0}: invalid clear_esl_flags rule")
     changed = []
     for name in names:
@@ -1471,7 +1475,7 @@ def exact_nexus_file(entry, lookup=None):
             "version"))) and want.startswith(v)]
     if lne(choices, 1) and named:
         newest = max(([r for r in named if gs_o(r, "category").upper() not in _QT74] or named), key=lambda r: gi0(r, "date"))
-        if lgt(choices, 1) and sum(1 for r in choices if gi0(r, "date") == gi0(newest, "date")) > 1: choices = []
+        if lgt(choices, 1) and sum(gi0(r, "date") == gi0(newest, "date") for r in choices) > 1: choices = []
         else:
             choices = [newest]
             pfm("[acquire] {}: using newest '{}' {} (catalogue version {})", entry['name'], newest.get('name'), newest.get('version'), expected)
@@ -1520,7 +1524,7 @@ def require_job_breakaway():
         _req(int.from_bytes(info.raw[16:20], "little") & 0x0800, "這個視窗會擋住 MO2 啟動遊戲（Windows job，error 5）；請改用 DragonBreak.exe 或一般的終端機執行 / This terminal blocks MO2 from launching the game (Windows job, error 5); use DragonBreak.exe or a normal terminal.")
 def _browser_download_dirs(ctx):
     if env := _env.get("MODOPS_BROWSER_DOWNLOADS"): return [Path(env)]
-    if Path(ctx.downloads).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()): return []  # a test in TEMP must never see, let alone clean, the host's folders
+    if pres(ctx.downloads).is_relative_to(pres(tempfile.gettempdir())): return []  # a test in TEMP must never see, let alone clean, the host's folders
     out = [Path.home() / "Downloads"]
     _b0 = out.append
     lad = Path(_env.get("LOCALAPPDATA") or Path.home() / 'AppData/Local')
@@ -1543,7 +1547,7 @@ def _browser_download_dirs(ctx):
                 fl = _QR132.findall(txt)
                 if fl and veq(fl, -1, "2") and (ms := _QR133.findall(txt)):
                     if d := _jl(f'"{ms[-1]}"'): _b0(Path(d))
-    drives = {Path(ctx.downloads).drive, *([Path(ctx.mo2).drive] if ga(ctx, "mo2") else []), "C:", "D:", "E:"}
+    drives = {dl_p(ctx).drive, *([m2(ctx).drive] if ga(ctx, "mo2") else []), "C:", "D:", "E:"}
     return [p for p in out + [Path(d + "\\", n) for d in sorted(drives - {""}) for n in _QT72] if p.is_absolute()]
 def _archive_ext(path):  # ego-browser saves an extensionless <UUID>: its magic bytes give the type
     if (s := extl(path)) or cf_end(path.name, PARTIAL_SUFFIXES) or path.name.startswith("."): return s if s in DOWNLOAD_SUFFIXES else ""
@@ -1600,7 +1604,7 @@ def scheduled_provider_names(ctx, entries):
             if (kind := e.get("kind")) == "nexus":
                 key = (vi(e, "modid"), vi(e, "fileid"))
                 if any(is_dict(r) and geq(r, "kind", "nexus") and (int(r.get("modid", -1)), int(r.get("fileid",
-                    -1))) == key and _nexus_cache_intact(cache / Path(fn).name, r) for fn, r in rows.items()): names.add(cfn(e))
+                    -1))) == key and _nexus_cache_intact(cache / pn_of(fn), r) for fn, r in rows.items()): names.add(cfn(e))
             elif kind in _QT71 and e.get("sha256") and _verified_cache_archive(ctx, e["archive"], e["sha256"]): names.add(cfn(e))
     return names
 def cache_index(cache, write=False): return dict(gad(_ledger_for_write(cache / CACHE_INDEX, "archives", dict) if write else _json_dict(cache / CACHE_INDEX), "archives"))
@@ -1627,7 +1631,7 @@ def stale_partials(ctx):
     for folder in _cleaned_folders(ctx):
         files = {_low(p): p for p in folder.iterdir() if isf(p) and nsym(p)}
         for name, p in files.items():
-            if new(name, (*PARTIAL_SUFFIXES, ".aria2")) or folder not in own and not ((("archive",), (base := Path(name).stem)) in pidx or _arc_modid(Path(base)) in mids): continue
+            if new(name, (*PARTIAL_SUFFIXES, ".aria2")) or folder not in own and not ((("archive",), (base := pstem(name))) in pidx or _arc_modid(Path(base)) in mids): continue
             pair = [p] + ([arc] if name.endswith(".aria2") and (arc := files.get(name[:-6])) else [])
             if all(fmtime(q) < limit for q in pair): out += pair
     return out
@@ -1642,7 +1646,7 @@ def open_click_page(page, browser=None, waits=True):
     if browser:
         if (exe := Path(str(browser))).is_absolute() and extl(exe) == ".exe" and isf(exe):
             with _sup(OSError):
-                subprocess.Popen([str(browser), Path(page).resolve().as_uri()], shell=False, stdin=_DEVNULL, stdout=_DEVNULL, stderr=_DEVNULL, close_fds=True, creationflags=NO_WINDOW)
+                subprocess.Popen([str(browser), pres(page).as_uri()], shell=False, stdin=_DEVNULL, stdout=_DEVNULL, stderr=_DEVNULL, close_fds=True, creationflags=NO_WINDOW)
                 return True
         else: pfm('[acquire] WARNING: configured browser is not an existing absolute .exe path: {}; using the default browser', browser)
     with _sup(OSError): opener(str(page))
@@ -1695,8 +1699,8 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
     resolved = {}
     verified = {}
     ctx.verified_nexus_md5 = {}
-    excluded = {cf(Path(x).resolve()) for x in excluded}
-    cache = _json_dict((cache_path := ctx.downloads / ".modops-nexus-cache.json"))
+    excluded = {cf(pres(x)) for x in excluded}
+    cache = _json_dict((cache_path := dl_p(ctx, ".modops-nexus-cache.json")))
     print('[acquire] %s Nexus files; manual download only' % len(entries))
     store = ga(ctx, "download_cache")
     def record_ready(key, archive, digest):
@@ -1709,7 +1713,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
         for key, path in resolved.items(): _req(nisf(path) or md5(path) == verified[key], f"{path.name}: MD5 changed during download monitoring")
         return {entry["name"]: resolved[key] for key, rows in pending.items() for entry in rows}
     for filename, row in (cache_index(store) if store is not None else {}).items():
-        if (ntext(filename) or Path(filename).name != filename or "/" in filename or "\\" in filename or ndict(row) or gne(row, "kind", "nexus")): continue
+        if (ntext(filename) or pn_of(filename) != filename or "/" in filename or "\\" in filename or ndict(row) or gne(row, "kind", "nexus")): continue
         try: key = (vi(row, "modid"), vi(row, "fileid"))
         except _E_KTV: continue
         sha_exp = raw_s.lower() if is_text(raw_s := row.get("sha256")) else ""
@@ -1772,7 +1776,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
                 if not keys: continue
                 _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                 if not inventory_only and archive.parent.resolve() != ctx.downloads.resolve() and not _in_cache(ctx, archive):
-                    target = _free_path(ctx.downloads / (archive.stem + (archive.suffix or _archive_ext(archive))), f"-{digest[:12]}-")
+                    target = _free_path(dl_p(ctx, archive.stem + (archive.suffix or _archive_ext(archive))), f"-{digest[:12]}-")
                     src_key = cf(archive.resolve())
                     archive, need_verify = _atomic_move_archive(archive, target, digest)
                     excluded.add(src_key)
@@ -1851,7 +1855,7 @@ def resolve_nexus(ctx, entries, wait_seconds=None, excluded=(), *, on_ready=None
             pfm('[acquire] identified {}/{} Nexus archives by MD5', len(resolved), _k0)
             if write_page: write_owner_click_page(ctx, entries, resolved)
             last_missing = missing
-        page = ctx.downloads / "modops-nexus-click.html"
+        page = dl_p(ctx, "modops-nexus-click.html")
         if (stalled := stalled_downloads(ctx, {gcf(e, "archive") for k in missing for e in pending[k]}, {m for m, _ in missing})) != last_stalled:
             last_stalled = _log_ret('[acquire] WARNING: {} stalled download(s): {}'.format(len(stalled), jc((map(ag('name'), stalled)))), stalled)
         if not missing: return finish_all()
@@ -1879,7 +1883,7 @@ def acquire(ctx, entries, *, wait_seconds=None, force=False, on_ready=None, inve
         if geq(row, "kind", "nexus") and is_int(m := row.get("modid")) and m > 0: inc(mid_counts, m)
     cached_nx = {(vi(r, "modid"), vi(r, "fileid")) for fn,
         r in (cache_index(store) if store is not None else {}).items() if is_dict(r) and geq(r, "kind", "nexus") and isinstance(r.get("modid"),
-        int) and gt_i(r, "fileid") and _nexus_cache_intact(store / Path(fn).name, r)}
+        int) and gt_i(r, "fileid") and _nexus_cache_intact(store / pn_of(fn), r)}
     for e in entries:
         if not force and not requires_install(ctx, e): continue
         _m0 = e.get
@@ -1896,7 +1900,7 @@ def acquire(ctx, entries, *, wait_seconds=None, force=False, on_ready=None, inve
                 if geq(pref, "source_policy",
                         src.PREFERRED) and _k0("sha256") and _k0("url") and not _mirror_quarantined(ctx, _m0("modid"), _k0("sha256")) and (not e_ver or (bool(_QR9002.search(tag)) and not version_newer(e_ver, tag))):
                     if (path := _verified_cache_archive(ctx, pref["archive"], pref["sha256"])) is None:
-                        _req(nsym(path := ctx.downloads / archive_name(pref["archive"])), f"{path.name}: refusing symlink at download path")
+                        _req(nsym(path := dl_p(ctx, archive_name(pref["archive"]))), f"{path.name}: refusing symlink at download path")
                         try: held = isf(path) and check_hash(path, pref["sha256"])
                         except ModopsError: held = quarantine_file(path, path.parent, "SHA256 mismatch") and None
                         if not held: path = download_verified(pref["url"], path, pref["sha256"])
@@ -1913,7 +1917,7 @@ def acquire(ctx, entries, *, wait_seconds=None, force=False, on_ready=None, inve
                 if kind == "nexus" and not nexus.append(exact_nexus_file(e)): continue
                 expected = _m0("sha256")
                 _k1 = e["archive"]
-                path = ctx.downloads / archive_name(_k1)
+                path = dl_p(ctx, archive_name(_k1))
                 pin_sha = _is_hex(expected, _H64, True)
                 if (cached := _verified_cache_archive(ctx, _k1, expected)) is not None:
                     acquired[e["name"]] = cached
@@ -1923,7 +1927,7 @@ def acquire(ctx, entries, *, wait_seconds=None, force=False, on_ready=None, inve
                         check_hash(path, expected)
                         acquired[e["name"]] = path
                         continue
-                    except OSError as exc: raise ModopsError(f"{path.name}: archive is locked or unreadable ({ename(exc)}); kept, retry later") from exc
+                    except OSError as exc: raise ModopsError('{}: archive is locked or unreadable ({}); kept, retry later'.format(path.name, ename(exc))) from exc
                     except ModopsError:
                         if not inventory_only: quarantine_file(path, path.parent, "SHA256 mismatch")
                 if kind == "github":
@@ -1983,7 +1987,7 @@ def record_spent(ctx, spent):
 def discard_spent(ctx, batch=1):
     if llt(spent := getattr(ctx, "_spent", ()), batch): return
     ctx._spent, folders, rows = [], {f.resolve() for f in _cleaned_folders(ctx)}, by_k(getattr(ctx, "_selected_rows", ()), "name")
-    def source(e): return (e.get("modid"), e.get("fileid")) if geq(e, "kind", "nexus") else e.get("archive")
+    def source(e): return gg(e, 'modid fileid') if geq(e, "kind", "nexus") else e.get("archive")
     require_desktop_lease("prune_delete")
     checked = __import__("modops_nexus_api").update_cache(ctx).rows
     done = [(a, [{**e, **installed_meta(ctx, e)}]) for a,
@@ -2003,7 +2007,7 @@ def _drop_archive(arc):
 def _file_ids(node):  # every (modid, fileid) a download list names
     if is_dict(node):
         if is_int(m := node.get("modid", node.get("nexus_modid"))) and is_int(f := node.get("fileid", node.get("file_id"))): yield m, f
-        node = list(node.values())
+        node = lvals(node)
     for child in node if is_list(node) else (): yield from _file_ids(child)
 def _last_copy(rows, checked):  # no source: the owner's own archive, or gone when the last update check looked at its Nexus page or repository
     page = lambda r: any(gs_s(f, "fileId") == gs_s(r, "fileid") and gs_s(f,
@@ -2013,14 +2017,14 @@ def _last_copy(rows, checked):  # no source: the owner's own archive, or gone wh
 def archive_victims(ctx, entries):
     import modops_owner_click as owner_click
     pidx = provenance_index(ctx)
-    seen = _json_dict(ctx.downloads / ".modops-nexus-cache.json")
+    seen = _json_dict(dl_p(ctx, ".modops-nexus-cache.json"))
     raw = lflt(is_dict, load_json(ctx.catalogue)["entries"]) if isf(ctx.catalogue) else []
     on = {**{e["name"]: e for e in raw if gt1(e, "enabled")}, **by_k(entries, "name")}
     have = owner_click._installed_files(ctx)
     sizes = {r.get("size_bytes") for k, rows in pidx.items() if veq(k, 0, ("sha256",)) for r in rows}
     asked = {*_file_ids(owner_click.load_state(ctx.downloads))} - have
     known = {(vi(k, 1), vi(k, 2)) for k in pidx if veq(k, 0, _QT66)} | {*_file_ids(raw)}
-    keep = {Path(p).resolve() for k in _QT65 if (p := env(k))}
+    keep = {pres(p) for k in _QT65 if (p := env(k))}
     victims, unknown, held, ctx._last_copies, checked = [], [], set(), 0, __import__("modops_nexus_api").update_cache(ctx).rows
     whole = lambda e: installed_meta(ctx,
             e).get("sha256") and any(p.is_file() and p.name not in _QT916 for p in (_mod(ctx, e["name"])).rglob("*")) and not requires_install(ctx, e)
@@ -2083,12 +2087,12 @@ def archive_victims(ctx, entries):
         if not rows or arc.resolve() in keep or now_t - st.st_mtime < 30:
             unknown += [arc] if not rows and arc.parent == ctx.downloads else []
             continue
-        ids = {(r["modid"], r["fileid"]) for r in rows if r.get("modid") and r.get("fileid")}
+        ids = {gv(r, 'modid fileid') for r in rows if r.get("modid") and r.get("fileid")}
         urls = {cf(u) for r in rows if (u := r.get("url")) not in _QT101}
         repos = {cf(p) for r in rows if (p := r.get("repo")) not in _QT101}
         digest = vget(rows, 0, "sha256") or dg or dig(arc)
         users = [e for e in on.values()
-                 if (e.get("modid"), e.get("fileid")) in ids or geq(e, "sha256", digest) or e in gseq(inst_sha, digest)
+                 if gg(e, 'modid fileid') in ids or geq(e, "sha256", digest) or e in gseq(inst_sha, digest)
                  or (u := e.get("url")) not in _QT101 and cf(u) in urls
                  or (p := e.get("repo")) not in _QT101 and cf(p) in repos
                  or gin(e, "modid", {m for m, _ in ids}) and ng(e, "fileid") and geq(e, "kind", "nexus")]
@@ -2464,7 +2468,7 @@ def ensure_skse(ctx):
                 changed += _root_copy(script, dest)
     return _log_ret("[skse] official loader and scripts copied (snapshot covers root replacements)", True) if changed else False
 def sort_mods(entries, mo2_dir=None):
-    ents = list({cf(e["name"]): e for e in reversed(entries)}.values())
+    ents = lvals({cf(e["name"]): e for e in reversed(entries)})
     by_name = by_k(ents, "name")
     # sort_mods() returns MO2 modlist.txt order: index 0 = highest VFS priority (winning late override), index -1 = base layer.
     rank = {
@@ -2481,7 +2485,7 @@ def sort_mods(entries, mo2_dir=None):
         out = {n: [] for n in mods}
         for e in ents:
             n = e["name"]
-            out[n].extend(selected[k] for key in keys for d in vals(e, key) if (k := cf(d)) in selected and vne(selected, k, n))
+            vext(out, n, (selected[k] for key in keys for d in vals(e, key) if (k := cf(d)) in selected and vne(selected, k, n)))
             for b in (vals(e, "before") if before else ()):
                 if (k := cf(b)) in selected and vne(selected, k, n): vapp(out, selected[k], n)
         return {n: sk(set(v), rank.get) for n, v in out.items()}
@@ -2493,7 +2497,7 @@ def sort_mods(entries, mo2_dir=None):
             if nisd(d := _entry_mod_dir(mo2_dir, by_name[n])): continue
             with _sup(OSError), os.scandir(d) as it:
                 for fe in it:
-                    if isf(fe) and _op_ext(fe.name)[1].lower() in _PLUGIN_EXTS: p_win[ncf(fe)] = (n, p_ent(fe))
+                    if isf(fe) and vlow(_op_ext(fe.name), 1) in _PLUGIN_EXTS: p_win[ncf(fe)] = (n, p_ent(fe))
         p_deps = {pk: [mk for m in plugin_masters(fp) if (mk := cf(m)) in p_win and mk != pk] for pk, (_, fp) in p_win.items()}
         p_st = {}
         for pk in p_deps:
@@ -2516,8 +2520,7 @@ def sort_mods(entries, mo2_dir=None):
     except ValueError as exc: raise ModopsError(f"MAST dependency cycle: {exc}") from exc
     hard_extra = deps(_QT56, False)
     soft = deps(("after",), True)
-    try: return order({n: _ul([*mast[n], *disk_mast[n], *hard_extra[n], *soft[n]]) for n in mods})
-    except ValueError: pass
+    with _sup(ValueError): return order({n: _ul([*mast[n], *disk_mast[n], *hard_extra[n], *soft[n]]) for n in mods})
     kept = {n: list(mast[n]) for n in mods}
     def needs(a, b):
         seen = {a}
@@ -2741,7 +2744,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
     from modops_sort import category_counts, cht_new_unsafe_winners, cht_safe_priority, group_mods, label_mods, pgpatcher_priority, repair_lowest_priority, theme, vfs_ui_map_guard
     old_rows = read_modlist_lines(ctx.profile_dir)
     def old_row_for(k): return nx((l for l in old_rows if _scf(l[1:]) == k.casefold()))
-    orig_keys = {cfn(e) for e in entries}
+    orig_keys = smap(cfn, entries)
     lod_extra = [n for n in _autogen.lod_chain_state(ctx)["present"]
                  if cfnin(n, orig_keys)
                  and (geq(_autogen.read_state(_mod(ctx, n) / ".modops-autogen.json"), "schema", "modops.lod-auto.v1")
@@ -2851,8 +2854,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
                     wanted = gcf(row, "translation_mod")
                     if (name := nx((n for n in available if cfeq(n, wanted) and n not in disabled))) is None: continue
                     base_key = gcf(row, "base_mod")
-                    if (base := next((n for n in available if cfeq(n, base_key) and n not in disabled),
-                            None)) and base != name and available.index(base) > available.index(name):
+                    if (base := nx((n for n in available if cfeq(n, base_key) and n not in disabled))) and base != name and available.index(base) > available.index(name):
                         available.remove(name)
                         available.insert(available.index(base) + 1, name)
                         action = "below " + base
@@ -2864,7 +2866,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
                     vapp(slot, "plugins", {"plugin": row["plugin"], "fit": row["fit"], "reasons": row["reasons"]})
                     moved = True
                 if not moved: break
-            for name, row in sitems(stale): pfm('[cht] stale translation {}: {} ({})', name, row['action'], jc(sorted(plks(row['plugins'], 'plugin'))))
+            for name, row in sitems(stale): pfm('[cht] stale translation {}: {} ({})', name, row['action'], jcs(plks(row['plugins'], 'plugin')))
             ctx._cht_stale_memo = (key, list(available), fit_rows, stale, unsafe, sorted(disabled))
         if gne(saved, "key", disk) and not unsafe and not _dry(ctx): write_json(cache, {"key": disk, "memo": ctx._cht_stale_memo[1:]})
         _wpf(ctx, "modops-cht-stale.json", {"schema": "modops.cht-stale.v1", "mods": stale})
@@ -2899,7 +2901,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
     if fill_owned and fill_name and cfin(fill_name, enabled_names):
         append_actual({"name": fill_name, "kind": "generated"})
         fill_plugins = fill_receipt["plugins"]
-        _req(all(is_text(p) and Path(p).name == p and _suf(Path(p)) in _PLUGIN_EXTS for p in fill_plugins), "invalid owned CHT fill plugin receipt")
+        _req(all(is_text(p) and pn_of(p) == p and _suf(Path(p)) in _PLUGIN_EXTS for p in fill_plugins), "invalid owned CHT fill plugin receipt")
         fill_keys = cfs(fill_plugins)
         by_mod = {cfn(e): e for e in actual_entries}
         for key, (plugin, path, _) in observed_plugins(ctx,
@@ -2944,7 +2946,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
     repair_active_masters(ctx)
     pfm('[sort] {} mods ({} active), {} plugins', len(available), len(enabled_names), len(plugins))
     return _log_ret(('[sort] %s separators; catalogue categories: ' % len(used)) + "; ".join(f"{c}: {cnt}" for c, cnt in category_counts(entries).items()), (available, plugins))
-def needs_pandora(entries): return any("pandora" in e["name"].lower() for e in entries)
+def needs_pandora(entries): return any("pandora" in vlow(e, "name") for e in entries)
 def _wait_tool_exit(exe_name, *, timeout=600.0, pids_fn=None, sleep=time.sleep, monotonic=time.monotonic):
     probe = pids_fn or (lambda: modops_stability._tasklist_pids((exe_name,)))
     end = monotonic() + timeout
@@ -3003,7 +3005,7 @@ def _done_file_sig(done_file, log_paths, started_wall, pre_logs=None, pre_done=N
     return (df[:2], tuple(sub_sig), tuple(log_sig)), log_done, has_log
 def run_mo2_generator(ctx, exe, arguments, label, done_file=None, *, timeout=None):
     timeout = (5400 if "pgpatcher" in cf(label) else 1200) if timeout is None else timeout
-    if "edit" in stemcf(Path(exe)): modops_stability.prepare_xedit()
+    if "edit" in stcf(exe): modops_stability.prepare_xedit()
     cmd = [str(m2(ctx, "ModOrganizer.exe")), "-p", ctx.profile, "run", "--arguments", _l2c(arguments), str(exe)]
     pfm('[generate] {} via MO2 run', label)
     require_desktop_lease("mo2_generator_launch")
@@ -3025,7 +3027,7 @@ def run_mo2_generator(ctx, exe, arguments, label, done_file=None, *, timeout=Non
                     proc.wait(timeout=60)
                     raise ModopsError(f"{label} timed out") from None
                 _req(not rc, f"{label} via MO2 failed: {rc}")
-                _req(not real_mo2 or _wait_tool_exit(Path(exe).name, timeout=timeout), f"{label} timed out")
+                _req(not real_mo2 or _wait_tool_exit(pn_of(exe), timeout=timeout), f"{label} timed out")
                 return
             deadline = time.monotonic() + timeout
             last = None
@@ -3197,7 +3199,7 @@ def go_mcm_verify(ctx, presets, applied=None):
     try: report = modops_mcm.verify_applied(ctx, presets)
     except Exception as exc: return _log_ret('[mcm] verify UNVERIFIED: {}: {}'.format(ename(exc), exc), {"status": "UNVERIFIED", "error": _err(exc)})
     if geq(report, "differences", ["no applicable preset to verify"]): report = {**report, 'reader_mismatch': wrote} if (wrote := [pid for pid,
-        row in (gmap(applied or {}, "presets")).items() if is_dict(row) and geq(row, "outcome", "APPLIED")]) else {**report, 'status': "UNVERIFIED"}
+        row in gmit(applied or {}, "presets") if is_dict(row) and geq(row, "outcome", "APPLIED")]) else {**report, 'status': "UNVERIFIED"}
     if _rep(ctx) is not None: ctx._go_report["mcm_verify"] = report.get("status")
     _wpf(ctx, "modops-mcm-verify.json", report)
     pfm('[mcm] verify {}: {} difference(s)', report.get('status'), len(gl(report, 'differences')))
@@ -3214,7 +3216,7 @@ def go_readback(ctx):
             if (val := modops_stability._try(lambda f=fn: f(ctx), None)) is not None: rt[k] = val
     if veq(rt, "status", "FAIL"):
         report["status"] = "FAIL"
-        report["differences"].extend(rt["differences"])
+        vext(report, "differences", rt["differences"])
     report["runtime_settings"] = rt
     _wpf(ctx, "modops-readback.json", report)
     write_json(audit_path, rt)
@@ -3225,7 +3227,7 @@ def _tune_with_runtime(ctx, **kw):
     return res
 def _optimize_lines(res):
     if "steps" in res and "os" not in res and "audit" not in res: return ['[optimize] restore {}: {}'.format(r['name'], r['status']) for r in res["steps"]]
-    osr, game = (res["os"], res["game"]) if "os" in res else (res, None)
+    osr, game = gv(res, 'os game') if "os" in res else (res, None)
     checks = (gor(osr, "audit", osr))["checks"]
     lines = [f"[optimize] OS/GPU {(gor(osr, 'audit', osr))['summary']}"] + ([f"[optimize] elevation {osr['elevation']}"] if osr.get("elevation")
             else []) + ['[optimize] change {}: {} -> {}'.format(n, c.get('current'), c.get('recommended')) for n,
@@ -3367,8 +3369,7 @@ def enable_lod_outputs(ctx, mods, entries):
         if star is not None and nisf(f): continue
         new = list(old := _lines(f) if isf(f) else [])
         for mod in (mods if star is None else ()):
-            if (at := next((i for i, r in enumerate(new) if r[:1] in "+-" and cfeq(r[1:].strip(), mod.casefold())),
-                    None)) is None: new.insert(next((i for i, r in enumerate(new) if r[:1] in "+-" and not cf_start(r[1:].strip(),
+            if (at := nx((i for i, r in enumerate(new) if r[:1] in "+-" and cfeq(r[1:].strip(), mod.casefold())))) is None: new.insert(next((i for i, r in enumerate(new) if r[:1] in "+-" and not cf_start(r[1:].strip(),
                             pinned) and rank.get(key(r[1:]), -1) > rank.get(key(mod), -1)), len(new)), "+" + mod)
             else: new[at] = "+" + new[at][1:]
         if star is not None: new = [star + keys[k] if (k := scf(l.strip().lstrip("*"))) in keys else l for l in new] + [star + n for k,
@@ -3456,7 +3457,7 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         active_mo2[:] = [info.get("mo2_pid"), info.get("mo2_start")]
         rec = ctx._go_launch_budget.record()
         launch_rec["launch_attempts"] += rec["launch_attempts"]
-        launch_rec["game_pids"].extend(p for p in rec["game_pids"] if p not in launch_rec["game_pids"])
+        vext(launch_rec, "game_pids", (p for p in rec["game_pids"] if p not in launch_rec["game_pids"]))
         if rec["wer_clones"]: launch_rec.setdefault("wer_clones", []).extend(rec["wer_clones"])
         return info
     def drain_mo2():
@@ -3864,7 +3865,7 @@ def detect_updates(ctx, entries, *, nexus_lookup=None, github_lookup=None):
                     current = versions[e["name"]] or next((gs_o(f, "version") for f in candidates if gs_s(f,
                             "fileId") == str(own_fid) and f.get("version")), "")
                     if (ts := next((_upload_epoch(f) for f in candidates if gs_s(f, "fileId") == gs_s(e, "fileid")), 0)): e["file_date_epoch"] = ts
-                    vt = nx((k for k, v in (gmap(e, "variants")).items() if _variant_fileid(v) == own_fid)) if gt_d(e, "variants") else None
+                    vt = nx((k for k, v in gmit(e, "variants") if _variant_fileid(v) == own_fid)) if gt_d(e, "variants") else None
                     probe = dict(e, _shared_modid=g0(mid_counts, vi(e, "modid")) > 1, **({"file_name": _rsub(r"(?i)\b[1248]k\b", str(vt),
                         gs_o(e, "file_name"))} if vt and e.get("file_name") else {}))
                     tex = (str(vt).upper() if vt and str(vt).upper() in _QT48 else None) or ga(ctx, "_texture_tier")
@@ -4023,8 +4024,7 @@ def clean_official_masters(ctx):
             shutil.copy2(source, copy)
             if not enabled:
                 rows = _lines(modlist := _pf(ctx, "modlist.txt"))
-                if (idx := next((i for i, r in enumerate(rows) if r[:1] in _QT925 and cfeq(r[1:].strip(), CLEAN_MASTERS_MOD.casefold())),
-                        None)) is not None: rows[idx] = "+" + rows[idx][1:]
+                if (idx := nx((i for i, r in enumerate(rows) if r[:1] in _QT925 and cfeq(r[1:].strip(), CLEAN_MASTERS_MOD.casefold())))) is not None: rows[idx] = "+" + rows[idx][1:]
                 else: rows.insert(next((i for i, r in enumerate(rows) if nsw(r, "#")), len(rows)), "+" + CLEAN_MASTERS_MOD)
                 write_text(modlist, jn(rows) + "\n")
                 enabled = True
@@ -4094,8 +4094,7 @@ def run_conflicts_command(args):
     return 0
 def ensure_engine_part2(ctx):
     if not (archive := env("MODOPS_ENGINE_PART2_ARCHIVE")):
-        if ctx.game and isf(gm(ctx, "d3dx9_42.dll")): return False
-        return _log_ret("[baseline] Engine Fixes Part 2 preloader absent; supply MODOPS_ENGINE_PART2_ARCHIVE and SHA256", False)
+        return False if ctx.game and isf(gm(ctx, "d3dx9_42.dll")) else _log_ret("[baseline] Engine Fixes Part 2 preloader absent; supply MODOPS_ENGINE_PART2_ARCHIVE and SHA256", False)
     check_hash((source := Path(archive)), gstr(_env, "MODOPS_ENGINE_PART2_SHA256"))
     with staging_dir(ctx.game, ".modops-engine-part2-") as out:
         extract(source, out, ctx.seven_zip)
@@ -4270,7 +4269,7 @@ def generate_conflict_patch(ctx, entries=None):
                            ret={"status": "CURRENT", "records": 0, "masterlist": pin_info})
     if (ml_real and not stale_mark and geq(receipt, "fast_fp", fast_fp)
             and cp.probes_match(receipt.get("tag_probes"), data_roots, ga(ctx, "game"))):
-        if sorted(Path(k).name for k in {**before, **hashes} if gne(before, k, hashes.get(k))): write_json(cache_file, hashes)
+        if sorted(pn_of(k) for k in {**before, **hashes} if gne(before, k, hashes.get(k))): write_json(cache_file, hashes)
         if (cur := _current_if_intact()) is not None: return cur
     if masterlist is None and masterlist_sha and isf(mpath):
         try: masterlist = _cmp._load_masterlist(mpath, pin["sha256"], ((m2(ctx, 'modops/tool-inputs/masterlist-parsed.marshal')) if ga(ctx, "mo2") else None))
@@ -4279,7 +4278,7 @@ def generate_conflict_patch(ctx, entries=None):
     tagger = cp.Tagger(order, visible, masterlist, facts)
     fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False,
                                  cache=hashes, exclusions=excluded, tags=tagger.tags, roots=vfs_roots)
-    if moved := sorted(Path(k).name for k in {**before, **hashes} if gne(before, k, hashes.get(k))): write_json(cache_file, hashes)
+    if moved := sorted(pn_of(k) for k in {**before, **hashes} if gne(before, k, hashes.get(k))): write_json(cache_file, hashes)
     if not stale_mark and geq(receipt, "fingerprint", fingerprint):
         if (cur := _current_if_intact(facts.probes)) is not None: return cur
     record_tool(ctx, "conflict-patch", "RAN",
@@ -4416,14 +4415,14 @@ def generate_cht_fill(ctx):
         ff_plugins = _face_forward_plugins(ctx, _ff) if ff_owned else []
         view_drop = [_ff.MOD] if ff_owned else []
         drop_keys = cfs(view_drop)
-        write_text(view.profile_dir / "modlist.txt", jn((l for l in mod_lines if _mod_key(l) not in drop_keys)) + "\n")
+        write_text(pf(view, "modlist.txt"), jn((l for l in mod_lines if _mod_key(l) not in drop_keys)) + "\n")
         synth_only = (cfs(ff_plugins) - set(conflicts.plugin_paths(_c7, _c6, conflicts.ordered_mods(view.profile_dir))) if view_drop else set())
         ff_tail_keys = cfs(ff_plugins) & synth_only
         view_plugins = [l for l in plugin_lines if _row_key(l) not in synth_only]
         view_load = [l for l in load_lines if _row_key(l) not in synth_only]
-        for fn, rows in (("plugins.txt", view_plugins), ("loadorder.txt", view_load)): write_text(view.profile_dir / fn, jn(rows) + "\n")
+        for fn, rows in (("plugins.txt", view_plugins), ("loadorder.txt", view_load)): write_text(pf(view, fn), jn(rows) + "\n")
         for fn in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini", tr.STALE_RECEIPT):
-            if isf(src := _pf(ctx, fn)): shutil.copy2(src, view.profile_dir / fn)
+            if isf(src := _pf(ctx, fn)): shutil.copy2(src, pf(view, fn))
         enabled = conflicts.ordered_mods(view.profile_dir)
         active = tr.active_plugins(view.profile_dir)
         visible = conflicts.plugin_paths(_c7, _c6, enabled)
@@ -4431,7 +4430,7 @@ def generate_cht_fill(ctx):
         listed = smap(_row_key, view_plugins)
         implicit = {p.casefold() for p in official if cfnin(p, listed) and cfin(p, visible)}
         if extras := [p for p in official if cfin(p, implicit) and cfnin(p,
-                cfs(BASE_MASTERS))]: write_text(view.profile_dir / "plugins.txt", jn([*("*" + p for p in extras), *view_plugins]) + "\n")
+                cfs(BASE_MASTERS))]: write_text(pf(view, "plugins.txt"), jn([*("*" + p for p in extras), *view_plugins]) + "\n")
         paths = {}
         pending = {}
         def add(label, p): return pending.__setitem__(label, p)
@@ -4449,20 +4448,20 @@ def generate_cht_fill(ctx):
         view.official_cache = ctx.profile_dir / model_translate.OFFICIAL_FILE
         if _c6: add("game/Skyrim.ccc", gm(ctx, "Skyrim.ccc"))
         for module in (tr, conflicts, modops_closure, modops_owner_terms, modops_lstring, modops_vfs_engine):
-            add("implementation/" + Path(module.__file__).name, Path(module.__file__))
+            add("implementation/" + pn_of(module.__file__), Path(module.__file__))
         add("config/cht-japanese-source.json", tr.JAPANESE_SOURCE_PATH)
         add("profile/" + model_translate.OFFICIAL_FILE, _pf(ctx, model_translate.OFFICIAL_FILE))
         flush()
         ini_inputs = sub2(pipeline_inputs := tr.cht_pipeline_inputs(view, dictionary_path=dictionary), "runtime", "ini_inputs")
         for fn in _QT40:
-            if (tmp_ini := str(view.profile_dir / fn)) in ini_inputs: ini_inputs[str(_pf(ctx, fn))] = ini_inputs.pop(tmp_ini)
+            if (tmp_ini := str(pf(view, fn))) in ini_inputs: ini_inputs[str(_pf(ctx, fn))] = ini_inputs.pop(tmp_ini)
         inputs = mkd('profile output_path enabled_low_first active_plugins implicit_game_plugins files pipeline conflict_patch', ctx.profile,
                 str(output.resolve()), pipeline_inputs["enabled_low_first"], suniq(active), [p for p in official if cfin(p,
                         implicit)], paths, pipeline_inputs, tr.conflict_patch_inputs(visible, active))
         fingerprint = sha256_json(inputs)
         norm = (lambda s: s.casefold()) if is_nt() else (lambda s: s)
-        valid_names = {tr.FILL_NAME.casefold()} | {'{} - {}.esp'.format(Path(tr.FILL_NAME).stem, lbl).casefold() for a in (*active,
-                *official) for lbl in (Path(a).stem, a)}
+        valid_names = {tr.FILL_NAME.casefold()} | {'{} - {}.esp'.format(pstem(tr.FILL_NAME), lbl).casefold() for a in (*active,
+                *official) for lbl in (pstem(a), a)}
         def cache_ok(rec, root, rep_root):
             expected, plgs, rep_exp = gg(rec, 'outputs plugins report_outputs')
             if not (is_dict(expected) and expected and is_list(plgs) and is_dict(rep_exp) and set(rep_exp) == set(CHT_FILL_REPORTS)
@@ -4476,7 +4475,7 @@ def generate_cht_fill(ctx):
                 (cf_end(k, tuple(e)) for p, e in _CHT_RES_EXTS if cf_start(k, p)),
                 "/" not in k and cf_end(k, "_desc.ini"),
             )
-            if not (leq(exp_n, len(expected)) and actual == exp_n and leq(ps, len(plgs)) and all(Path(p).name == p and cfin(p,
+            if not (leq(exp_n, len(expected)) and actual == exp_n and leq(ps, len(plgs)) and all(pn_of(p) == p and cfin(p,
                     valid_names) and ((cfeq(p, tr.FILL_NAME.casefold())) if leq(plgs, 1) else (cfne(p,
                             tr.FILL_NAME.casefold()))) for p in plgs) and ps == {k for k in actual if "/" not in k and cf_end(k,
                                     _QT926)} and all(k in ps or (ps and k == norm(tr.SOURCE_RECEIPT_NAME)) or res_ok(k)
@@ -4586,7 +4585,7 @@ def generate_cht_fill(ctx):
             if _suf(item["path"]) == ".esl" or header["esl"]: light += 1
             else: full += 1
         for plugin in plugins:
-            _req(Path(plugin).name == plugin and cfnin(plugin, visible), f"fill plugin collides with an existing plugin: {plugin}")
+            _req(pn_of(plugin) == plugin and cfnin(plugin, visible), f"fill plugin collides with an existing plugin: {plugin}")
             header = tr.plugin_header(candidate / plugin)
             _req(header["esl"] and nv(header, "localized") and all(cfin(m, seen) for m in header["masters"]),
                     f"fill plugin has invalid flags or inactive masters: {plugin}")
@@ -4781,7 +4780,7 @@ def deactivate_stale_cht_fill(ctx):
         tr.FILL_MOD)) or nlist(receipt.get("plugins")): return
     names = set()
     for name in receipt["plugins"]:
-        if ntext(name) or Path(name).name != name or "\\" in name or _suf(Path(name)) not in _PLUGIN_EXTS: return
+        if ntext(name) or pn_of(name) != name or "\\" in name or _suf(Path(name)) not in _PLUGIN_EXTS: return
         names.add(name.casefold())
     other = {ncf(p) for f in ([p for p in _mod(ctx).iterdir() if p.is_dir() and cfne(p.name,
             tr.FILL_MOD.casefold())] + ([gm(ctx, "Data")] if ctx.game else [])) if f.is_dir() for p in f.iterdir() if p.is_file() and cfin(p.suffix,
@@ -4942,9 +4941,14 @@ def go_face_forward(ctx, entries):
     try:
         enabled = bool(gt1(scale, "face_forward")) if is_dict(scale := _scale(ctx) if ctx.catalogue and isf(ctx.catalogue) else {}) else True
         game = ga(ctx, "game")
-        load_order = {"mods_dir": _mod(ctx), "mods_lowest_first": ordered_mods(ctx.profile_dir), "game_data": (Path(game, "Data")) if game else None,
-            "plugin_names": read_plugin_list(pf(ctx, "plugins.txt"),
-            active_only=True) or None, "implicit_plugins": implicit_game_plugins(ctx) if game else None}
+        load_order = mk('mods_dir mods_lowest_first game_data plugin_names implicit_plugins',
+            _mod(ctx),
+            ordered_mods(ctx.profile_dir),
+            (Path(game, "Data")) if game else None,
+            read_plugin_list(pf(ctx, "plugins.txt"),
+            active_only=True) or None,
+            implicit_game_plugins(ctx) if game else None,
+        )
         if _dry(ctx): return _log_ret("[face-forward] dry run: not generated", {"status": "DRY_RUN", "changed": False})
         result = faceforward.run(load_order, ctx.mo2, _pf(ctx, faceforward.STATE), enabled=enabled)
     except Exception as exc:
@@ -4955,7 +4959,7 @@ def go_face_forward(ctx, entries):
         except OSError as err: pfm('[face-forward] warning: could not deactivate the plugin: {}', err)
         _report_face_forward_leftovers(ctx, None)
         return
-    print(f"[face-forward] {result['status']}: {len(gl(result, 'npcs'))} NPC(s)" + (f"; unfixed {vl(result, 'unfixed')}" if result.get("unfixed") else ""))
+    print('[face-forward] {}: {} NPC(s)'.format(result['status'], len(gl(result, 'npcs'))) + (f"; unfixed {vl(result, 'unfixed')}" if result.get("unfixed") else ""))
     if gin(result, "status", _QT34): _fail_tool(ctx, "face_forward")
     if result.get("changed") or (geq(result, "status", "CURRENT") and result.get("npcs") and faceforward.owned(_mod(ctx,
             faceforward.MOD)) and _face_forward_needs_profile(ctx, faceforward)): write_profile(ctx, entries, keep_plugin_order=True)
@@ -5193,11 +5197,11 @@ def repair_textures(ctx, rep):
         for need in row["textures"]:
             def near(p, need=need): return (cfeq(p.parent.name, ncf(Path(need).parent))) * 2 + (cfeq(p.parent.name, ncf(vp(row, "mesh").parent)))
             found = sk(gseq(known[mod], _low(Path(need))), near, rev=True)
-            data = found[0].read_bytes() if found and (leq(found, 1) or near(found[0])) else _plain_dds(stemcf(Path(need))) if few else None
+            data = found[0].read_bytes() if found and (leq(found, 1) or near(found[0])) else _plain_dds(stcf(need)) if few else None
             if data and nexi(target := safe_target(folder, need, source=True)):  # the author's own spelling of the folders
                 arb_p(target, data)
                 made.add(mod)
-                print(f"[textures] {mod}: {need} " + (f"copied from {relp(found[0], folder)}" if found else "is in no archive of this mod: plain colour"))
+                print('[textures] {}: {} '.format(mod, need) + (f"copied from {relp(found[0], folder)}" if found else "is in no archive of this mod: plain colour"))
     return sorted(made)
 def _auto_quarantine_purple(ctx, entries, tex_rep, touched):
     if _dry(ctx) or gne(tex_rep, "purple_gate", "FAIL"): return tex_rep
@@ -5225,7 +5229,7 @@ def _auto_quarantine_purple(ctx, entries, tex_rep, touched):
     off = cfs(getattr(ctx, "_go_disable", ()))
     return run_texture_qa(ctx, [e for e in entries if ndict(e) or gcf(e, "name") not in off], changed_mods=[*touched, *safe])
 def _go_lock_paths(ctx):
-    stem = _h256(ctx.profile.casefold().encode()).hexdigest()[:20]
+    stem = sha256_bytes(ctx.profile.casefold().encode())[:20]
     return (folder := m2(ctx, 'modops/locks')) / (stem + ".lock"), folder / (stem + ".json")
 @_ctxmgr
 def _hold_profile_lock(ctx):
@@ -5361,7 +5365,7 @@ def rollback_fresh_autogen(ctx, report, world):
     for row in rows: pfm('[autogen] rolled back {} ({}): {}; quarantined until its inputs change', row['mod'], row['kind'], row['reason'])
     return rows
 def go_bsod_preflight(ctx):  # advisory: never blocks go
-    if Path(ctx.mo2).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+    if pres(ctx.mo2).is_relative_to(pres(tempfile.gettempdir())):
         return  # offline tests in TEMP never read the host's event log
     try: res = autogen.bsod_preflight_warning()
     except Exception as exc: res = _unverified(_err(exc))
@@ -5429,7 +5433,7 @@ def run_one_game_stage(ctx, args, entries):
         booted = gb(info := getattr(ctx, "_last_game_launch", {}), "booted")
         upd_k(report, 'plain_profile_boot startup game_closed profile_restored qa_safety ime focus_incidents', "PASS" if booted else "UNVERIFIED", {"status": "PASS" if booted else "STARTUP_UNVERIFIED", "reason": "PLAIN_PROFILE_BOOT" if booted else "BOOT_FAILED"}, info.get("game_closed"), True, info.get("qa_safety"), info.get("ime") or report[
                     "ime"], glist(info, "focus_incidents"))
-        if not (success and booted and info.get("game_closed") and budget.launch_attempts == 1 and len(budget.game_pids) == 1 and not budget.wer_clones):
+        if not (success and booted and info.get("game_closed") and budget.launch_attempts == 1 and leq(budget.game_pids, 1) and not budget.wer_clones):
             report["result"] = "BOOT_UNVERIFIED"
             return 1
         report["result"], report["prune"]["reason"] = _QT175
@@ -5540,7 +5544,7 @@ def _require_smoke_plan(ctx, entries):
     if ga(ctx, "_size_selected") != 0: return
     expected = smoke_names(load_json(ctx.catalogue))
     _req((actual := smap(cfn, entries)) == expected,
-            'smoke plan changed or incomplete: missing={}; unexpected={}'.format(jc(sorted(expected - actual)), jc(sorted(actual - expected))))
+            'smoke plan changed or incomplete: missing={}; unexpected={}'.format(jcs(expected - actual), jcs(actual - expected)))
 def go_compat_patches(ctx, entries):
     if ctx.dry or ctx.acquire_only: return {"status": "SKIPPED"}
     import modops_compat_patches as compat_patches
@@ -5549,7 +5553,7 @@ def go_compat_patches(ctx, entries):
     for r in (gseq(rep, "rows")) if isf(rp := pf(ctx, compat_patches.REPORT_NAME)) and fmtime(rp) >= getattr(ctx, "_go_started",
         0) and is_dict(rep := read_json_or(rp, {})) else ():
         if geq(r, "kind", "error") and geq(r, "state", "TRUE") and (geq(r, "class", "INCOMPATIBLE") or geq(r, "class", "OBSOLETE") and r.get("mod")):
-            _req(veq(r, "class", "OBSOLETE"), f"[compat-patches] incompatible error on {r.get('plugin')}: {gor(r, 'text', 'see modops-compat-patches.json')}")
+            _req(veq(r, "class", "OBSOLETE"), '[compat-patches] incompatible error on {}: {}'.format(r.get('plugin'), gor(r, 'text', 'see modops-compat-patches.json')))
             add_s(vars(ctx), "_go_disable", _log_ret('[compat-patches] auto-disabled obsolete error mod: {} ({})'.format(r['mod'], r.get('plugin')), r["mod"]))
     return _log_ret("[compat-patches] " + compat_patches.summary_line(summary), summary)
 def _timing(ctx, stage):
@@ -5626,7 +5630,7 @@ def go_plan(go):
                 if not go.rebuild:
                     go._decided = True
                     return
-    before_plan_sig = [(e.get("name"), e.get("fileid")) for e in go.entries]
+    before_plan_sig = [gg(e, 'name fileid') for e in go.entries]
     lean_rep = modops_vfs_engine.lean_run(ctx, entries=go.entries)
     if is_dict(lean_rep) and any(geq(r, "rule", "shadowed_mod") for r in gseq(lean_rep, "removed")): go.entries = read_catalogue(ctx)
     go_texture_tier(ctx, go.entries)
@@ -5635,7 +5639,7 @@ def go_plan(go):
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
     if not ctx.acquire_only and (why := __import__("modops_bootstrap").repair_game_version(ctx)): raise ModopsError(why)
-    _req((observed := file_version(gm(ctx, "SkyrimSE.exe"))) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
+    _req((observed := file_version(gm(ctx, "SkyrimSE.exe"))) == RUNTIME or observed.startswith(RUNTIME + "."), 'game runtime {} is not {}'.format(observed, RUNTIME))
     import modops_models
     print(modops_models.go_status_line(ctx.profile_dir))
     if not early_checked and not ctx.acquire_only and not weekly_due and not renew_ready:
@@ -5661,7 +5665,7 @@ def go_plan(go):
         go.entries = curated_only(ctx, read_catalogue(ctx))
     _require_smoke_plan(ctx, go.entries)
     enforce_install_budget(ctx, go.entries)
-    if early_checked and [(e.get("name"), e.get("fileid")) for e in go.entries] == before_plan_sig: go._decided = True
+    if early_checked and [gg(e, 'name fileid') for e in go.entries] == before_plan_sig: go._decided = True
     if ctx.acquire_only: return run_acquire_only_inventory(ctx, go.entries, wait_seconds=args.wait_seconds)
 def go_renewal(ctx):
     path = _pf(ctx, "modops-plan-review.json")
@@ -5796,7 +5800,7 @@ def go_snapshot(go):
     if env("MODOPS_SKSE_ARCHIVE"): go.touched.append("SKSE Scripts")
     reserved_sep = set(_separator_inputs(ctx, entries))
     if isd(_mod(ctx)): go.touched += [f.name for f in _mod(ctx).iterdir() if _low(f) not in reserved_sep and _separator_managed(f)]
-    stale = list({_low(p): p for p in (*autogen.stale_dyndolod_resources(ctx, entries), *stale_owned_mods(ctx, entries))}.values())
+    stale = lvals({_low(p): p for p in (*autogen.stale_dyndolod_resources(ctx, entries), *stale_owned_mods(ctx, entries))})
     go.touched += [p.name for p in stale]
     ctx._modops_created_separators = set()
     go.snap = ctx._go_rollback_snapshot = snapshot(ctx, mods=go.touched, game_files=root_files)
@@ -5854,11 +5858,11 @@ def go_install(go):
         waiting = _log_ret('[acquire] DEFERRED {} entry(s) pending download/FOMOD; size {} continues with {} ready mods'.format(len(unready),
                 ctx._size_selected, len(entries)), {})
     if waiting:
-        _req(refusal is not None, "downloaded parent(s) waiting for required installed mods: " + jc(sorted(waiting)))
-        print("[requirements] WARNING: downloaded mods held for dependencies: " + jc(sorted(waiting)))
+        _req(refusal is not None, "downloaded parent(s) waiting for required installed mods: " + jcs(waiting))
+        print("[requirements] WARNING: downloaded mods held for dependencies: " + jcs(waiting))
     if refusal is not None:
         pfm('[requirements] waiting for {} new requirement(s): {} (parents kept as they were)', len((missing_req := [e["name"]
-                for e in entries if e.get("auto_requirement_of") and nisd(_mod(ctx, e["name"]))])), jc(sorted(missing_req)) or 'none')
+                for e in entries if e.get("auto_requirement_of") and nisd(_mod(ctx, e["name"]))])), jcs(missing_req) or 'none')
         if missing_req: print("[requirements] WARNING: manual Nexus files outstanding; review modops-nexus-click.html")
     if audited:
         try:
@@ -6123,7 +6127,7 @@ def go_gpu_wait(go):
     _v4 = go.ctx
     if dry := modops_ready.dry_judges(_v4):
         raise ModopsError('AI quota exhausted (%s); no model can review the game screen. Testing resumes automatically when quota returns.' % jc(dry)
-                if getattr(_v4, "lang", "zh") == "en" else f"AI 額度用完（{'、'.join(dry)}），測試畫面沒有人能判讀；額度恢復後會自動接續")
+                if getattr(_v4, "lang", "zh") == "en" else 'AI 額度用完（%s），測試畫面沒有人能判讀；額度恢復後會自動接續' % '、'.join(dry))
     if not _en(_v4) or cht_fill_enabled(_v4.profile_dir):
         check_cht_fill_receipt(_mod(_v4, "ModOps - CHT Fill"), "before-launch", cht_fill_enabled(_v4.profile_dir))
     game_launch_claim(None)
@@ -6139,8 +6143,8 @@ def go_again(go):
     push(report, "crash_relaunches", mkd('switched_off auto_repaired_tools world_status crash_diagnosis',
         off, fresh_tools, report.get("world_status"), report.pop("crash_diagnosis", None),
     ))
-    msg = (f"遊戲測試時當機，已關閉「{'、'.join(off)}」" if off else
-           f"遊戲測試發現可自動重做工具（{'、'.join(fresh_tools)}）" if fresh_tools else
+    msg = ('遊戲測試時當機，已關閉「%s」' % '、'.join(off) if off else
+           '遊戲測試發現可自動重做工具（%s）' % '、'.join(fresh_tools) if fresh_tools else
            "遊戲測試沒有通過，看不出是哪個模組，先不關任何東西")
     print('[go] {}，重新整理後再測一次（第 {} 次，最多 {} 次）'.format(msg, go.relaunches, CRASH_RELAUNCHES))
     return True
@@ -6220,7 +6224,7 @@ def go_run_steps(go, steps):
         try: code = step(go)
         except BaseException as exc:
             said = __import__("modops_ready").words(go.ctx)["go"]
-            go.ctx._go_report["stopped_at"] = safe_go_failure_notice(said["stopped"].format(said[name], str(exc)[:200] or ename(exc)), said[name])
+            go.ctx._go_report["stopped_at"] = safe_go_failure_notice(vfmt(said, "stopped", said[name], str(exc)[:200] or ename(exc)), said[name])
             raise
         if code is not None: return code
 def go_build(go):
@@ -6570,7 +6574,7 @@ def prune(ctx, entries, archives=True):
     drop_modlist_entries(ctx, report["mods"])
     report["evicted"] = evict_rows(ctx, entries)
     _wpf(ctx, "modops-prune.json", report)
-    return _log_ret(f"[prune] removed {vl(report, 'mods')} mod folders, {vl(report, 'archives')} archives, {vl(report, 'backups')} old backups", report)
+    return _log_ret('[prune] removed {} mod folders, {} archives, {} old backups'.format(vl(report, 'mods'), vl(report, 'archives'), vl(report, 'backups')), report)
 def _update_renewal(ctx, args, rc):  # swap in verified successors, reclaim what they retired
     if not gaf(args, "renew"): return rc
     try: spec = modops_sources.discover_renewal_spec(ctx, discover=not gaf(args, "mirrors_only"), write=bool(args.apply))
@@ -6610,7 +6614,7 @@ def _update_groups(rows):  # one modid, or a patch and its target, commit togeth
 def _update_records(ctx, names):  # matches the snapshot records of these mods
     rels = {("mods", n) for n in names}
     rels |= {("states", _state_path(ctx, n).name) for n in names}
-    return lambda rec, *_: (rec["root"], rec["rel"]) in rels
+    return lambda rec, *_: gv(rec, 'root rel') in rels
 def _update_committer(ctx, updated, snap, ready, done):
     groups = {e["name"]: plk(g, "name") for g in _update_groups(updated) for e in g}
     def commit(entry, archive):
@@ -6671,8 +6675,8 @@ def run_update(args):
     changes = by_vin(observations, "source", _QT16)
     for m in [m for m in modops_sources.check_mirror_updates(entries, ctx=ctx) if vnin(m, "name",
             plks(changes, "name"))]:  # zero Nexus calls; Nexus ids stay the fallback
-        print(f"[update] {m['name']}: {m['installed']} -> {m['available']} via verified non-Nexus mirror {vget(m, 'mirror', 'platform') or sub2(m,
-                'mirror', 'url')}")
+        print('[update] {}: {} -> {} via verified non-Nexus mirror {}'.format(m['name'], m['installed'], m['available'], vget(m, 'mirror', 'platform') or sub2(m,
+                'mirror', 'url')))
         changes.append(m)
     for ch in (c for c in changes if veq(c, "source", "nexus") and ng(c,
             "mirror")):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
@@ -6709,7 +6713,7 @@ def run_update(args):
     require_owned_profile(ctx)
     recover_interrupted_go(ctx)
     ctx.validate_live()
-    _req((observed := file_version(gm(ctx, "SkyrimSE.exe"))) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
+    _req((observed := file_version(gm(ctx, "SkyrimSE.exe"))) == RUNTIME or observed.startswith(RUNTIME + "."), 'game runtime {} is not {}'.format(observed, RUNTIME))
     ctx.seven_zip = ensure_7zip(ctx)
     if needs_pandora(entries): ctx.pandora = with_dotnet(ctx, ensure_pandora, ctx)
     snap = snapshot(ctx, mods=plk(updated, "name"))
@@ -6956,7 +6960,7 @@ def grow_plan(catalogue, batch, *, ctx=None, measured=None):  # measured: the pl
     pending = {nm: refs & graph.keys() for nm, refs in graph.items()}
     while pending:
         if not (ready := {nm for nm, refs in pending.items() if not refs}):
-            _b0("cyclic dependencies or dependents: " + jc(sorted(pending)))
+            _b0("cyclic dependencies or dependents: " + jcs(pending))
             break
         pending = {nm: refs - ready for nm, refs in pending.items() if nm not in ready}
     budget = None
@@ -7155,7 +7159,7 @@ def apply_texture_variants(ctx, entries):
         if target == row.get("fileid"): continue
         if target == change["planned_fileid"]: meta = change["metadata"]
         else:
-            var = next(({"fileid": target, **v} if is_dict(v) else {"fileid": v} for v in row["variants"].values() if _variant_fileid(v) == target), {})
+            var = next(({"fileid": target, **v} if is_dict(v) else {"fileid": v} for v in vvals(row, "variants") if _variant_fileid(v) == target), {})
             meta = {k: var[k] for k in _QT4 if gt_s(var, k) and var[k]}
         ap_d(changes, 'name current_fileid planned_fileid', row["name"], old := row.get("fileid"), target)
         _apply_variant_row(row, target, meta, old, choices)
@@ -7390,10 +7394,20 @@ def main(argv=None):
         cmd = args.command
         if hasattr(args, "profile") and not gaf(args, "dry_run") and not _skip_hostlock(["", *(sys.argv[1:] if argv is None else argv)]):
             __import__("modops_catalog").owner_switches(watch := Context(args))
-        dispatch = {"models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow,
-                    "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update,
-                    "conflicts": run_conflicts_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command,
-                    "optimize": run_health_command, "doctor": run_health_command}
+        dispatch = mk('models translate plan grow requirements plugin-light update conflicts renew tier-expand optimize doctor',
+            run_models_command,
+            run_translate_model_command,
+            run_plan,
+            run_grow,
+            run_requirements_dry_run,
+            run_plugin_light_command,
+            run_update,
+            run_conflicts_command,
+            run_renew_command,
+            run_tier_expand_command,
+            run_health_command,
+            run_health_command,
+        )
         if cmd in dispatch: return dispatch[cmd](args)
         def jout(obj): return _log_ret(jdump(obj, default=str), 0)
         if cmd == "after-play": return jout(__import__("modops_saves").after_play(Context(args)))

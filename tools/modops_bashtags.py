@@ -230,8 +230,7 @@ class PluginEntry:
 class Masterlist:
     def __init__(self, data, sha256=None):
         if ndict(data): raise MasterlistError("masterlist root is not a mapping")
-        self.sha256, self.bash_tags, self.plugins, self._exact, self.regexes = sha256, [str(t)
-                for t in _list(data.get("bash_tags"))], [PluginEntry(p) for p in _list(data.get("plugins")) if is_dict(p)], {}, []
+        self.sha256, self.bash_tags, self.plugins, self._exact, self.regexes = sha256, lmap(str, _list(data.get("bash_tags"))), [PluginEntry(p) for p in _list(data.get("plugins")) if is_dict(p)], {}, []
         for pos, entry in enumerate(self.plugins):
             entry.position = pos
             (self.regexes if entry.regex else sdl(self._exact, ncf(entry))).append(entry)
@@ -404,7 +403,7 @@ class DataFileResolver:
             try: return [p.name for p in (self.game_root / d[3:].strip("/")).iterdir() if p.is_file()]
             except OSError: return []
         if self._index is None: self._build()
-        return list(gd(self._dirs, d.casefold()).values())
+        return lvals(gd(self._dirs, d.casefold()))
     def checksums(self, path):
         if not (found := self._resolve(path)): return
         if file_crc32 is _REAL_CRC32: return _CRC_MEMO.get_or_compute(found, file_crc32)

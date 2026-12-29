@@ -373,8 +373,7 @@ class Tagger:
             names = set()
             if (it := self.visible.get(key)) is not None:
                 if self.masterlist is not None: names |= set(B.tags_for(self.masterlist, it["name"], self._context())["add"])
-                try: names |= set(B.read_description_tags(it["path"]))
-                except _E_OVZ: pass
+                with _sup(_E_OVZ): names |= set(B.read_description_tags(it["path"]))
             self.cache[key] = frozenset(names)
         return self.cache[key]
 def scan_order(order, visible):
@@ -879,7 +878,7 @@ def leveled_rows(plans, t11, meta, positions):
                         if vgt(l_id, fid, b_id[fid]) and not (b_id[fid] and nv(r_id, fid)):
                             if (add_n := min(ln - b_cnt[k], ln - r_cnt[k], l_id[fid] - max(b_id[fid], r_id[fid]))) > 0:
                                 ex = l_ex[k]
-                                row["entries"].extend([list(ex) if is_list(ex) else ex for _ in range(add_n)])
+                                vext(row, "entries", [list(ex) if is_list(ex) else ex for _ in range(add_n)])
                                 r_id[fid] += add_n
                                 changed = True
                     for tag in _QT1:
@@ -896,7 +895,7 @@ def leveled_rows(plans, t11, meta, positions):
             tagged += bool(changed)
         except (Skip, KeyError, PluginError) as exc: ap_d(skipped, 'record winner reason', '{} {}:{:06X}'.format(rtype.decode(), key[0], key[1]),
                 sub2(meta, winner, "name"), exc.reason if isinstance(exc, Skip) else f"LEVELED_READ {ename(exc)}")
-    return list(rows.values()), skipped, tagged
+    return lvals(rows), skipped, tagged
 def part_name(number): return OUTPUT_NAME if number == 1 else '{} {}.esp'.format(MOD_NAME, number)
 def _block_labels(form_id): return (form_id & 0xffffff) % 10, ((form_id & 0xffffff) // 10) % 10
 def _grup(label, group_type, inner): return pack_grup(label if is_by(label) else _pk("<I", label), inner, group_type)
@@ -982,7 +981,7 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
     elif kind == b"LAND":
         if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or sub2(chain, 4, 1) != sub2(chain, 5,
                 1): raise ValueError('conflict patch: LAND {:08X} is not below its cell'.format(form_id))
-    else: ban(chain != [(0, kind)], f"conflict patch: {kind.decode()} record in the wrong group")
+    else: ban(chain != [(0, kind)], 'conflict patch: %s record in the wrong group' % kind.decode())
 def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=(), tables=None):
     _k0 = expected['records']
     tes4, present = lv.validate_light_header(path := Path(path), _k0, order, "conflict patch")
@@ -1010,7 +1009,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
                 skip = set(src["changed"])
                 other = _decode_all({**srec, "subs": [(t, p) for t, p in srec["subs"] if t != b"OFST"]}, owner_type)
                 if [(t, p) for t, p in parts if t not in skip] != [(t, p) for t, p in other if t not in skip]:
-                    raise ValueError(f"conflict patch record {rtype} {form_id:08X} differs from its source {src['plugin']} outside the forwarded groups")
+                    raise ValueError('conflict patch record {} {:08X} differs from its source {} outside the forwarded groups'.format(rtype, form_id, src['plugin']))
     finally:
         if reader: reader.close()
     if lne(keys, _k0) or vne(tes4, "records",
@@ -1222,7 +1221,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
             'string_tables leveled t11', analysis, items, parts, skipped, dict(reasons), [r for r in no_change if nany((veq(x, "status",
                 FIX_APPLIED) and veq(x, "record", r) for x in fix_rows))], notes, world, hidden + hide, shown, dict(applied_rows), fix_rows,
                     owner_type, str_tables, mkd('t11_records t11_entries records tag_driven_records entries', vl(t11, "plan"),
-                        sum(plki(t11["plan"], "added")), len(lvl), lvl_tagged, sum(vl(r, "entries") for r in lvl)), t11)
+                        sum_p(t11["plan"], "added"), len(lvl), lvl_tagged, sum(vl(r, "entries") for r in lvl)), t11)
     )
 def summarize(result):
     a = result["analysis"]
@@ -1248,10 +1247,10 @@ def rules_digest():
         ),
         sort_keys=True, default=lambda o: sorted(o) if isinstance(o, _T_SF) else str(o),
     )
-    return _h256(blob.encode()).hexdigest()
+    return sha256_bytes(blob.encode())
 def string_files(plugin_path):
     plugin = Path(plugin_path)
-    stem = stemcf(Path(plugin_path)) + "_"
+    stem = stcf(plugin_path) + "_"
     try: return sorted(f for folder in plugin.parent.iterdir() if cfeq(folder.name,
             "strings") and folder.is_dir() for f in folder.iterdir() if cf_start(f.stem, stem) and cfin(f.suffix, _QT965))
     except OSError: return []

@@ -129,8 +129,8 @@ class Form:
     def __init__(self, exe, cls, timeout, u=None, image=None):
         from ctypes import wintypes as W
         self.u, self.W, self.kids, self.image, end = u or wdll("user32"), W, {}, image, mono() + timeout
-        while not (form := self.call("FindWindowW", W.HWND, (W.LPCWSTR, W.LPCWSTR), cls, None)) or not self.call("IsWindowVisible", W.BOOL, (W.HWND,), form) or self.owner(form) != Path(exe).resolve():
-            if mono() >= end: raise AutogenError('UI_STEP_FAILED: {}: its window {} did not open'.format(Path(exe).stem, cls))
+        while not (form := self.call("FindWindowW", W.HWND, (W.LPCWSTR, W.LPCWSTR), cls, None)) or not self.call("IsWindowVisible", W.BOOL, (W.HWND,), form) or self.owner(form) != pres(exe):
+            if mono() >= end: raise AutogenError('UI_STEP_FAILED: {}: its window {} did not open'.format(pstem(exe), cls))
             time.sleep(1)
         def add(h, _):
             self.call("GetClassNameW", _cint, (W.HWND, W.LPWSTR, _cint), h, buf := _cub(100), 100)
@@ -351,8 +351,8 @@ def tile_colours(files, texconv, *, size=16, runner=run_hidden):
         done = runner([str(texconv), "-nologo", "-y", "-m", "1", "-w", str(size), "-h", str(size), "-f", "R8G8B8A8_UNORM", "-o", tmp, "-flist", str(listing)], timeout=1800)
         out = []
         for path in files:
-            try: raw = (Path(tmp, Path(path).name)).read_bytes()[-4 * size * size:]
-            except OSError as exc: raise AutogenError('TERRAIN_UNREADABLE: {}: {}'.format(Path(path).name, (done.stdout or '')[-200:])) from exc
+            try: raw = (Path(tmp, pn_of(path))).read_bytes()[-4 * size * size:]
+            except OSError as exc: raise AutogenError('TERRAIN_UNREADABLE: {}: {}'.format(pn_of(path), (done.stdout or '')[-200:])) from exc
             planes = [raw[c::4] for c in range(3)]
             ap(out, tuple(sum(p) / len(p) for p in planes), max(max(p) - min(p) for p in planes))
     return out

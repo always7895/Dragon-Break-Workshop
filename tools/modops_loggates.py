@@ -8,7 +8,7 @@ MAX_LOG_BYTES = 16_000_000
 MAX_LISTED = 40
 load_consts(globals(), "loggates_rx")
 def load_allowlists(path=None): return data if is_dict(data := read_json(path or ALLOWLIST_FILE)) else {}
-def _severity(line): return m[1].lower() if (m := _LEVEL.search(line)) else None
+def _severity(line): return vlow(m, 1) if (m := _LEVEL.search(line)) else None
 def _is_error(line): return (sev := _severity(line)) in _QT16 or (sev is None and rx_b(_QR100, line))
 def read_run_log(path, launched_at=None):
     path = Path(path)
@@ -180,8 +180,8 @@ def gate_papyrus(text, allow=None, since=None):
     blocks = [e for e in entries if e["stack"]]
     unlisted = [e for e in blocks if not _papyrus_listed(e, rules)]
     fatal = [e for e in unlisted if _PAPYRUS_DUMP_TEXT.search(e["message"]) or _papyrus_qa_or_unattributed(e["frames"])]
-    errors = sum(1 for e in entries if e["message"].lower().startswith("error:"))
-    kinds = Counter(_papyrus_signature(e) for e in unlisted if nsw(e["message"].lower(), "warning:"))  # a warning only follows its error
+    errors = sum(1 for e in entries if vlow(e, "message").startswith("error:"))
+    kinds = Counter(_papyrus_signature(e) for e in unlisted if nsw(vlow(e, "message"), "warning:"))  # a warning only follows its error
     evidence = ['errors={} stack_blocks={} unlisted={} blocking={}'.format(errors, len(blocks), len(unlisted), len(fatal))]
     for e in unlisted[:MAX_LISTED]:
         evidence.append('[{}] {}'.format(e['stamp'], e['message'])[:300])
@@ -288,7 +288,7 @@ def gate_skse_cosave(text):
         loaded = _QR121.search(text)
         if not loaded and _QR122.search(text): return mk('status reason blocking evidence', "N/A", "SKSE_NO_COSAVE_LOADED", False, [])
         return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND", detail="a co-save was loaded, but its plugin list cannot be read" if loaded else
-            f"no co-save was loaded in this run ({sum(1 for l in text.splitlines() if l.strip() == 'Saving plugin list:')} co-save(s) written)")
+            f"no co-save was loaded in this run ({sum(l.strip() == 'Saving plugin list:' for l in text.splitlines())} co-save(s) written)")
     if (problems := skse_cosave_problems(text)): return mk('status reason blocking evidence problems',
         "FAIL", "SKSE_COSAVE_MISSING_PLUGIN", True, problems[:MAX_LISTED], len(problems),
     )
@@ -296,7 +296,7 @@ def gate_skse_cosave(text):
         "PASS", "SKSE_PLUGIN_LIST_CLEAN", False, ["plugin list block present; no plugin maps to a missing slot (provisional)"],
     )
 def gate_skse_inactive(folder, launched_at):
-    rows = [{"log": p.name, "line": line.strip()[:300]} for p in sorted(Path(folder).glob("*.log")) for line in (read_run_log(p,
+    rows = [{"log": p.name, "line": line.strip()[:300]} for p in sorted(pglob(folder, "*.log")) for line in (read_run_log(p,
             launched_at)[0] or "").splitlines() if _SKSE_INACTIVE.search(line) and _severity(line) not in _QT980]  # info: a fix that is not needed
     return mk('status reason blocking path inactive', "REPORTED" if rows else "PASS", "SKSE_PLUGIN_INACTIVE" if rows else "SKSE_PLUGINS_ACTIVE", False,
             str(folder), rows[:MAX_LISTED])
@@ -383,8 +383,7 @@ def diagnose_crash_log(path_or_dir, *, since=None):
     where = "none" if not module else "game" if module == "skyrimse.exe" else "system" if system else "skse_plugin"
     hints = [{"code": c, "hint": h} for c, rx, h in CRASH_HINTS if _rsearch(rx, text)]
     if where == "skse_plugin": hints.insert(0, {"code": "SKSE_PLUGIN_DLL", "hint": f"crash inside {module}: run modops.py skse-scan to check it targets 1.7.104, then update or disable its mod"})
-    if where == "game" and (mods := cf_excl(plugins, _BASE_ESMS)): hints.append({"code": "PLUGIN_RECORD",
-            "hint": 'records from %s are involved: check their masters, load order and conflict patch' % jc(mods[:3])})
+    if where == "game" and (mods := cf_excl(plugins, _BASE_ESMS)): ap_d(hints, 'code hint', "PLUGIN_RECORD", 'records from %s are involved: check their masters, load order and conflict patch' % jc(mods[:3]))
     mtime = _mtime(src)
     return mk('schema status log mtime stale exception module rva faulting top_frames plugins assets formids hints',
         "modops.crash-diagnosis.v1", "DIAGNOSED", str(src), mtime, since is not None and mtime < since, parsed["exception"], parsed["module"],

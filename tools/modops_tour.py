@@ -87,7 +87,7 @@ class Install:
             if plugin == home[0] and veq(rows[0], 1, home) and vgt(rows[0], 2, 0) and (at := self.edid(plugin, sub2(rows, 0, 2))[1]) in self.borders:
                 _c0 = at[0]
                 _c1 = at[1]
-                yield mk('id zh en cell go out', f"border {_c0} {_c1}", f"路網接縫 {_c0}, {_c1}", 'Road edge {}, {}'.format(_c0, _c1), f"{plugin}:{fid:06X}",
+                yield mk('id zh en cell go out', 'border {} {}'.format(_c0, _c1), '路網接縫 {}, {}'.format(_c0, _c1), 'Road edge {}, {}'.format(_c0, _c1), '{}:{:06X}'.format(plugin, fid),
                         'cow tamriel {} {}'.format(_c0, _c1), True)
         for (plugin, fid), rows in self.index.items():
             if not self.owner(plugin) or plugin in cfs(v.BASE_PLUGINS): continue
@@ -218,7 +218,7 @@ def endurance(laps):
                 k, field)]
         return r3(sorted(b / a if ratio else b - a for a, b in pairs)[len(pairs) // 2]) if pairs else None
     out = mk('memory_mb vram_mb fps_ratio stacks laps',
-        growth("memory_mb"), growth("vram_mb"), growth("fps", True), max((gnum(f, "stacks") for f in list(laps[-1].values())[-3:]), default=0),
+        growth("memory_mb"), growth("vram_mb"), growth("fps", True), max((gnum(f, "stacks") for f in lvals(laps[-1])[-3:]), default=0),
         len(laps),
     )
     bad = [n for n, hit in (("memory", (out["memory_mb"] or 0) > LIMITS["memory_mb_per_lap"]), ("vram", (out["vram_mb"] or 0) > LIMITS["vram_mb_per_lap"]),
@@ -255,8 +255,7 @@ def attribute(row, defect, install, stop=None):
     elif defect in _QT111:
         cell_owner = install.owner(sub2(row, "facts", "cell_winner"))
         if stop and ":" in gs_o(stop, "cell") and (not cell_owner or cell_owner.startswith(internal)):
-            cell_owner = nx((o for row in reversed(gt(install.index, _key(stop["cell"]))) if (o := install.owner(row[0] if isinstance(row,
-                    tuple) else row)) and nsw(o, internal)))
+            cell_owner = nx((o for row in reversed(gt(install.index, _key(stop["cell"]))) if (o := install.owner(row[0] if is_tup(row) else row)) and nsw(o, internal)))
         votes = [m for m in ([install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and veq(defect, 0, "f")] + [cell_owner])
                  if m and nsw(m, internal)]
     else: votes = [(install.file(n) or (None,))[0] for n in row["files"]]
@@ -266,7 +265,7 @@ def _homes(ctx, tool):
     if "mod" not in at and veq(at, "file", rules.MARKS):
         p = pf(ctx, at["file"])
         return [(p, read_json_dict(p), at["field"])] if isf(p) or isd(ctx.profile_dir) else []
-    roots = [mp(ctx, m) for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [Path(ctx.profile_dir)]
+    roots = [mp(ctx, m) for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [pf(ctx)]
     return [(r / at["file"], data, at["field"]) for r in roots if (data := read_json_or(r / at["file"], {}))]
 def stale(ctx, tool):
     for path, data, field in (homes := _homes(ctx, tool)): write_json(path, {**data, field: None})
@@ -295,10 +294,10 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
                 receipt["tried"] = {t: [i for i in ids if i != stop["id"]] for t, ids in vit(receipt, "tried")}
             receipt["stops"][stop["id"]] = row
             _save(ctx, receipt)
-def unjudged(receipt): return sum(geq(r, "why", "NO_JUDGE") for r in receipt["stops"].values())
+def unjudged(receipt): return sum(geq(r, "why", "NO_JUDGE") for r in vvals(receipt, "stops"))
 def state(ctx):
     n = unjudged(receipt := load(ctx))
-    seen = sum(gnin(r, "status", _QT112) for r in receipt["stops"].values())
+    seen = sum(gnin(r, "status", _QT112) for r in vvals(receipt, "stops"))
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
     text = jn((profile_text(p) for n in _QT113 if isf(p := pf(ctx, n))))
@@ -309,24 +308,23 @@ def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
 def report(receipt, lang="zh"):
     say = sub2(CFG, "words", lang)
     rows = receipt["stops"]
-    count = Counter(plki(receipt["stops"].values(), "status"))
+    count = Counter(plki(vvals(receipt, "stops"), "status"))
     unseen = count["UNREACHED"] + count["AGAIN"]
-    out = [say["head"].format(len(rows) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"], count["DOUBT"], unseen,
-            g0(receipt, "left"))]
-    if n := unjudged(receipt): out.append(say["not_viewed"].format(n))
-    out += [say["setting"].format(name, want, got) for name, want, got in gseq(receipt, "settings") if want not in (None, got)]
+    out = [vfmt(say, "head", len(rows) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"], count["DOUBT"], unseen, g0(receipt, "left"))]
+    if n := unjudged(receipt): out.append(vfmt(say, "not_viewed", n))
+    out += [vfmt(say, "setting", name, want, got) for name, want, got in gseq(receipt, "settings") if want not in (None, got)]
     for sid, row in rows.items():
-        words = say["quote"].format(say["join"].join(row["text"][:3])) if row.get("text") else ""
+        words = vfmt(say, "quote", say["join"].join(row["text"][:3])) if row.get("text") else ""
         where = _where(sid, row, lang)
-        if "error_notice" in (gseq(row, "doubts")): out.append(say["notice"].format(where, words))
+        if "error_notice" in (gseq(row, "doubts")): out.append(vfmt(say, "notice", where, words))
         for name in gseq(row, "defects"):
             mods = say["join"].join(gseq(gmap(row, "mods"), name)) or say["who"]
             d = DEFECTS[name]
-            out.append(say["defect"].format(where, d[lang], words if name in _QT114 else "") + (say["once"] if veq(row, "status", "AGAIN")
-                else say["redo"].format(sub2(_rul_RULES, d["tool"], "label")) if veq(row, "status",
-                        "REPAIRING") and d["tool"] else say["advice"].format(d["fix_en" if lang == "en" else "fix"].format(mods))))
+            out.append(vfmt(say, "defect", where, d[lang], words if name in _QT114 else "") + (say["once"] if veq(row, "status", "AGAIN")
+                else vfmt(say, "redo", sub2(_rul_RULES, d["tool"], "label")) if veq(row, "status",
+                        "REPAIRING") and d["tool"] else vfmt(say, "advice", vfmt(d, "fix_en" if lang == "en" else "fix", mods))))
     end = gmap(receipt, "endurance")
-    return out + ([say["long"].format(say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if gin(end, "status", _QT115) else [])
+    return out + ([vfmt(say, "long", say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if gin(end, "status", _QT115) else [])
 def blockers(ctx):
     lang = _lang(ctx)
     return [sub2(CFG["words"], lang, "blocker").format(_where(i, r, lang), sub2(DEFECTS, d, lang)) for i, r in vit(load(ctx), "stops") if vin(r,
@@ -334,7 +332,7 @@ def blockers(ctx):
 def wanted(ctx):
     import modops_ready
     if (receipt := load(ctx)) and repairs_pending(ctx): return False  # the repair comes first, then the second look
-    due = gne(receipt, "state_hash", modops_ready.state_hash(ctx)) or receipt.get("left") or any(vin(r, "status", OPEN) for r in receipt["stops"].values())
+    due = gne(receipt, "state_hash", modops_ready.state_hash(ctx)) or receipt.get("left") or any(vin(r, "status", OPEN) for r in vvals(receipt, "stops"))
     return bool(due and not {*modops_ready.gate(ctx, deep=False)["blockers"]} - {"WORLD_TOUR"})  # its own finding must not stop the second look
 def run(ctx, *, probe=None, look=None, install=None):
     import functools, modops, modops_models, modops_ready
@@ -389,7 +387,7 @@ def run(ctx, *, probe=None, look=None, install=None):
     receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))
     _save(ctx, receipt)
     path = pf(ctx, "modops-report.txt")  # what the window opens: Settings -> Report
-    old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), rtext_s(path))[0].rstrip() if isf(path) else ""
+    old = re.split("|".join(w["head"].split("{", 1)[0] for w in vvals(CFG, "words")), rtext_s(path))[0].rstrip() if isf(path) else ""
     path.write_text("\n\n".join(filter(None, (old, jn(lines) + "\n"))), encoding="utf-8-sig")
     print(jn(("[tour] " + line for line in lines)))
     return receipt

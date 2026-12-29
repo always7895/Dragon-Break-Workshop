@@ -14,11 +14,11 @@ def _attempt(action, default=None, errors=OSError):
     except errors: return default
 _up = _upf
 _pk = _spk
-def _mod(ctx, *p): return Path(ctx.mo2).joinpath("mods", *p)
+def _mod(ctx, *p): return m2(ctx).joinpath("mods", *p)
 def _ow(ctx): return m2(ctx, "overwrite")
 _ul = uniq
 _low = ncf
-def _pf(ctx, *p): return Path(ctx.profile_dir).joinpath(*p)
+def _pf(ctx, *p): return pf(ctx).joinpath(*p)
 def _origin(names, form): return names[min(form >> 24, len(names) - 1)]
 def _u16(data, at=0): return _up("<H", data, at)[0]
 def _u32(data, at=0): return _up("<I", data, at)[0]
@@ -177,13 +177,13 @@ def save_details(path):
     except _E_OV: return _unverified_save()
 def save_roots(ctx, *, all_profiles=False):
     roots = [ini_p(ctx, "Saves"), _pf(ctx, "saves")]
-    if _linked(Path(ctx.profile_dir)): raise OSError("MO2 profile directory linked; save inventory unverified")
+    if _linked(pf(ctx)): raise OSError("MO2 profile directory linked; save inventory unverified")
     if all_profiles:
         if nisd(profiles := m2(ctx, "profiles")) or _linked(profiles): raise OSError("MO2 profiles inventory missing or unsafe")
         for p in sdir(profiles):
             if _linked(p): raise OSError("MO2 profile symlink inventory is unverified")
             if p.is_dir(): roots.append(p / "saves")
-    return list({cf(r.absolute()): r for r in roots}.values())
+    return lvals({cf(r.absolute()): r for r in roots})
 def _cache_digest(full, light): return sha256_json([full, light])
 def _from_profile_cache(entry, stat):
     if ndict(entry) or gnis(entry, "verified") or any(nint(entry.get(ek)) or vne(entry, ek, getattr(stat, sk)) for ek,
@@ -451,7 +451,7 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
                                     :TOP_N], missing, unreadable, SOURCE,
                         "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record "
                         "in all active plugins (context only). Neither is the runtime handle count.",
-                        {"types": sorted(dec_a(t) for t in COUNTED_TYPES),
+                        {"types": sorted(map(dec_a, COUNTED_TYPES)),
                         "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"})
 _VT = qa_table("vfs_tables")
 _COMMON = _QT103
@@ -570,7 +570,7 @@ def move_inline_to_tables(data, tables):
         if (kind, text) not in known:
             known[(kind, text)] = next_id
             vapp(tables, kind, (next_id, encode_entry(kind, text)))
-            used[kind].add(next_id)
+            vadd(used, kind, next_id)
             next_id += 1
         moved[0] += 1
         return _pk("<I", known[(kind, text)])
@@ -616,7 +616,7 @@ def malformed_sources(mods_dir, failed_names):
                     push(found, name, (folder.name, bad))
                     break
     return found
-def bsa_paths(path): return _attempt(lambda: {r["name"].lower() for r in bsa_inventory(path)}, set(), READ_ERRORS)
+def bsa_paths(path): return _attempt(lambda: {vlow(r, "name") for r in bsa_inventory(path)}, set(), READ_ERRORS)
 def facegen_keys(root):
     root = Path(root)
     return {(m[1], m[2]) for p in grglob(root) if p.is_file() and (sfx := extl(p)) in _QT1063 for rel in (bsa_paths(p) if sfx == ".bsa" else (relp(p,
@@ -702,7 +702,7 @@ def face_diff(a, b, tables):
             elif tag in _QT44 and layers: vapp(layers, -1, (tag, payload))
             elif tag not in _QT4085: push(fields, tag, payload)
         return fields, sorted(map(repr, layers))
-    near = lambda x, y: leq(x, len(y)) and not len(x) % 4 and max(abs(i - j) for i, j in zip(_upk(f"<{len(x)//4}f", x), _upk(('<%sf' % (len(x) // 4)), y))) < 0.01
+    near = lambda x, y: leq(x, len(y)) and not len(x) % 4 and max(abs(i - j) for i, j in zip(_upk('<%sf' % (len(x) // 4), x), _upk(('<%sf' % (len(x) // 4)), y))) < 0.01
     (fa, la), (fb, lb) = group(a), group(b)
     for tag in _QT43:
         if (x := gl(fa, tag)) != (y := gl(fb, tag)) and not (tag in _QT4084 and len(x) == len(y) == 1 and near(x[0], y[0])): diff.add(tag.decode())
@@ -747,7 +747,7 @@ def facegen_sources(mods_dir, mods_lowest_first, game_data, order):
     ] + ([(ow, "overwrite", len(mods_lowest_first), _QT106)] if (ow := Path(mods_dir).with_name("overwrite")).is_dir() and not is_link(ow) else [])):
         for bsa in _attempt(lambda f=folder: sorted(map(ag('path'), _entries(f, ".bsa"))), []): winning_bsas[_op_base(bsa).casefold()] = (bsa, mod)
         for kind, sub, ext in GAME_FACEGEN_DIRS: put(kind, _scan_loose(folder, sub, ext), (2, rank), src)
-    active_stems = [(n, _pext(n)[0].lower()) for n in order]
+    active_stems = [(n, vlow(_pext(n), 0)) for n in order]
     for bsa_key, (bsa, mod) in winning_bsas.items():
         if mod is None:
             for kind, vals in zip(_QT107, _scan_bsa(bsa)): put(kind, vals, _QT42, ("game",))
@@ -827,7 +827,7 @@ def _runtime(ctx, unreadable):
     except OSError as exc: observed, _ = "unknown", _unreadable(unreadable, "<profile evidence>", ctx.game or ctx.profile_dir, exc)
     return observed, _version4(observed) if _QR108.fullmatch(observed) else None
 def _unreadable(errors, mod, path, exc, scope="file"):
-    art = mkd('kind mod name path status effective scope error reason', "filesystem", mod, Path(path).name, str(path), "UNREADABLE", True, scope,
+    art = mkd('kind mod name path status effective scope error reason', "filesystem", mod, pn_of(path), str(path), "UNREADABLE", True, scope,
             _err(exc), f"{path}: {_err(exc)}")
     if nany((veq(e, "mod", mod) and veq(e, "path", str(path)) for e in errors)): errors.append(art)
     return art
@@ -842,7 +842,7 @@ def _text(path, errors, mod="<profile evidence>"):
 def _directory_files(folder, mod, scope, inventory, suffixes):
     try:
         if not stat.S_ISDIR(folder.stat().st_mode): return []
-        inventory["folders"].add(folder)
+        vadd(inventory, "folders", folder)
         with os.scandir(folder) as scan: paths = sorted(p_ent(e) for e in scan if extcf(Path(e.name)) in suffixes)
     except FileNotFoundError: return []
     except OSError as exc:
@@ -1032,7 +1032,7 @@ def _drift(row):
         while lgt(parts, 1) and veq(parts, -1, 0): parts.pop()
         return tuple(parts)
     vals = [("catalogue.version", row["catalogue_version"]),
-            *((v["source"], v["version"]) for v in row["installed_versions"] if veq(v, "source",
+            *(gv(v, 'source version') for v in row["installed_versions"] if veq(v, "source",
                     "install_receipt"))]  # DLL VS_FIXEDFILEINFO, meta.ini and file_version labels lag the author version: noise
     present = [(s, str(v)) for s, v in vals if v]
     return [] if lle({norm(v) for _, v in present}, 1) else [{"source": s, "version": v} for s, v in present]
@@ -1406,7 +1406,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     ban(ga(ctx, "game") is None, "game root unavailable for texture QA")
     live = [e for e in entries if is_dict(e) and gt1(e, "enabled")]
     selected = {cf(e["name"]): e for e in live}
-    profile = Path(ctx.profile_dir)
+    profile = pf(ctx)
     if (rows := profile_mods(profile)):
         order = [sub2(selected, n.casefold(), "name") for n, en in rows if en and cfin(n, selected)]
         seen = {n.casefold() for n, _ in rows}
@@ -1480,7 +1480,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     active_list = read_plugin_list(plugins, active_only=True) if plugins.is_file() else [p for e in live for p in gseq(e, "plugins")]
     eff_order = effective_load_order(_ul([*imp, *active_list]), {k: {"path": p} for k, p in plugin_files.items()}, implicit=imp)
     p_rank = {p.casefold(): i for i, p in enumerate(eff_order)}
-    p_stems = [(stemcf(Path(p)), i) for p, i in p_rank.items()]
+    p_stems = [(stcf(p), i) for p, i in p_rank.items()]
     archive_resources = set()
     ext_archive_resources = set()
     vanilla_archives = set()
@@ -1977,7 +1977,7 @@ def dr_scan_plugin(path):
             index = form_id >> 24
             object_id = form_id & 0xFFFFFF
             if lgt(masters, index): overrides.append(_dr_key(origin := masters[index], object_id))
-            elif leq(masters, index): origin = Path(path).name
+            elif leq(masters, index): origin = pn_of(path)
             else:
                 unresolved += 1
                 continue
@@ -2009,9 +2009,9 @@ def evaluate(scans, official=()):
     return {"navmesh": navmesh, "udr": udr, "unresolved_form_ids": unresolved}
 def _implicit(ctx): return _attempt(lambda: list(_modops().implicit_game_plugins(ctx)), list(BASE_PLUGINS), (AttributeError, ImportError, OSError, TypeError))
 def load_order(ctx):
-    profile = Path(ctx.profile_dir)
+    profile = pf(ctx)
     if (names := active_plugins(profile)) is None: raise FileNotFoundError(f"plugins.txt missing in {profile}")
-    where = (_index_locations(Path(ctx.mo2), profile, (game / "Data") if (game := Path(ctx.game) if ga(ctx,
+    where = (_index_locations(m2(ctx), profile, (game / "Data") if (game := gm(ctx) if ga(ctx,
         "game") else None) else None))
     implicit = _implicit(ctx)
     order = effective_load_order(_ul([*implicit, *names]), {k: {"path": p, "provider": v} for k, (p, v) in where.items()}, implicit=implicit)
@@ -2086,7 +2086,7 @@ def replace_snapshot_victims(ctx, now=None):
     stamp = time.time() if now is None else now
     out = []
     profiles = _attempt(lambda: list(_real_dirs(m2(ctx, "profiles"))), []) if ga(ctx, "mo2") else []
-    if ga(ctx, "profile_dir") and isd(ctx.profile_dir) and Path(ctx.profile_dir) not in profiles: profiles.append(Path(ctx.profile_dir))
+    if ga(ctx, "profile_dir") and isd(ctx.profile_dir) and pf(ctx) not in profiles: profiles.append(pf(ctx))
     for profile in profiles:
         root = profile / "modops-replace-snapshots"
         if nisd(root) or is_link(root): continue
@@ -2146,7 +2146,7 @@ def _ce_text(path): return _attempt(lambda: rtext(path), "")
 def _oar_presets(node):
     if is_dict(node):
         if gs_o(node, "condition").upper() == "PRESET": yield gnm(p) if is_dict(p := node.get("Preset")) else p
-        node = list(node.values())
+        node = lvals(node)
     for child in node if is_list(node) else (): yield from _oar_presets(child)
 def _ini_true(text, keys):
     cp = _CfgParser(strict=False, interpolation=None, inline_comment_prefixes=_QT137)
@@ -2254,9 +2254,9 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
     if has("MCM-Unlocked.dll") and not (has("MCM-Unlocked.ini") and _mcmu_overwrite_off(_ce_text(skse["mcm-unlocked.ini"]))): add("CE-L8", "MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0")
     bsas = {}
     def script(plug, name):  # shortcut: loose winner, else a BSA beside the plugin; upgrade to the full archive VFS if a modal ships in another mod's BSA
-        if (p := pex.get(f"scripts/{name.casefold()}.pex")): return p.read_bytes()
+        if (p := pex.get('scripts/%s.pex' % name.casefold())): return p.read_bytes()
         for b in plug.parent.glob("*.bsa"):
-            if (r := ((bsas[b] if b in bsas else bsas.setdefault(b, by_cfn(bsa_inventory(b))))).get(f"scripts/{name.casefold()}.pex")):
+            if (r := ((bsas[b] if b in bsas else bsas.setdefault(b, by_cfn(bsa_inventory(b))))).get('scripts/%s.pex' % name.casefold())):
                 with b.open("rb") as h: return bsa_member_data(h, r, fsz(b))
     allow = {(gcf(r, "plugin"), gcf(r, "script")) for r in gt(read_json_or(CONFIG_DIR / "log-gate-allowlists.json",
             {}), "startup_modal_allowlist")}
@@ -2290,7 +2290,7 @@ def default_runner(ctx):
 def _stale_menu_setting(ctx, path):
     import modops_mcm as mcm
     presets = mcm._load_presets(None)
-    enabled = mcm.enabled_mods(Path(ctx.profile_dir))
+    enabled = mcm.enabled_mods(pf(ctx))
     mods = _mod(ctx)
     menu = stemcf(path)
     if nany(((Path(mods, n, "MCM/Config", path.stem)).is_dir() for n in enabled)): return "SETTINGS_OF_NO_INSTALLED_MOD"
@@ -2411,7 +2411,7 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
     archive_blocks = []
     unreadable_blocks = []
     count_files = count_archives = 0
-    owners = _ul([v for v in keys.values() if v] + _attempt(lambda: ordered_mods(ctx.profile_dir), [], _E_OV))
+    owners = _ul(lflt(None, keys.values()) + _attempt(lambda: ordered_mods(ctx.profile_dir), [], _E_OV))
     folders = [_mod(ctx, n) for n in owners] + [_ow(ctx)] + ([gd] if (gd := gm_data(ctx)) else [])
     seen = set()
     stems = {k[:-4]: k for k in keys}
@@ -2547,7 +2547,7 @@ def _ini_archives(profile_dir):
     for key, _, val in (line.partition("=") for ini in _QT11 for line in _profile_lines(profile_dir, ini)):
         if key.strip().lower() in _QT10: names.update(scf(v) for v in val.split(",") if v.strip())
     return names
-def _active_plugin_stems(profile_dir): return {stemcf(Path(s[1:])) for raw in _profile_lines(profile_dir, "plugins.txt") if (s := raw.strip()).startswith("*")}
+def _active_plugin_stems(profile_dir): return {stcf(s[1:]) for raw in _profile_lines(profile_dir, "plugins.txt") if (s := raw.strip()).startswith("*")}
 def _loaded(bsa_name, stems, listed): return (name := bsa_name.casefold()) in listed or any(name == s + ".bsa" or name.startswith(s + " - ") for s in stems)
 def fingerprint(found):
     digest = _h256()
@@ -2641,11 +2641,10 @@ def all_dependents(ctx, entries=()):
     rows = lflt(is_dict, entries)
     for child in rows:
         targets = {cf(x) for f in _QT8 for x in gseq(child, f)}
-        for p in (p for parent in rows if child is not parent and gcf(parent, "name") in targets for p in parent.get("plugins",
-            ())): add_s(deps, p.casefold(), str(child.get("name", "pending entry")))
+        for p in (p for parent in rows if child is not parent and gcf(parent, "name") in targets for p in gt(parent, "plugins")): add_s(deps, p.casefold(), str(child.get("name", "pending entry")))
     return deps
 def archive_receipt(directory, name):
-    (dest := directory / f"restored-{_dt_cls.now(_tz_cls.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{os.urandom(3).hex()}").mkdir(parents=True, exist_ok=False)
+    (dest := directory / 'restored-{}-{}'.format(_dt_cls.now(_tz_cls.utc).strftime('%Y%m%dT%H%M%S%fZ'), os.urandom(3).hex())).mkdir(parents=True, exist_ok=False)
     moved = []
     for sfx in _QT7:
         if (src := directory / (name + sfx)).exists():
@@ -2924,7 +2923,7 @@ def retired_owned_mod_victims(ctx, entries):
 def shadowed_mod_victims(ctx, entries):
     if not entries or nisf(_pf(ctx, "modlist.txt")): return []
     if not ga(ctx,
-            "catalogue") or nisf(Path(ctx.catalogue)) or Path(ctx.catalogue).resolve() == (_modops().ROOT / 'config/modlist-catalog.json').resolve(): return []
+            "catalogue") or nisf(Path(ctx.catalogue)) or pres(ctx.catalogue) == (_modops().ROOT / 'config/modlist-catalog.json').resolve(): return []
     raw_cat = read_json_or(ctx.catalogue, {})
     baseline = {cf(og(x, "name", x)) for x in (gseq(raw_cat, "stability_baseline")) if x} if is_dict(raw_cat) else set()
     other_prof = _profile_modlists(ctx, exclude=ctx.profile_dir)
@@ -3043,7 +3042,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         if not dry and (gone := [p.name for p in (*retired, *shadowed) if nexi(p)]):
             with suppress(OSError): _modops().drop_modlist_entries(ctx, gone)
             if (shad_keys := {ncf(p) for p in shadowed if nexi(p)}) and ga(ctx,
-                    "catalogue") and isf(_c0) and Path(_c0).resolve() != (_modops().ROOT / 'config/modlist-catalog.json').resolve():
+                    "catalogue") and isf(_c0) and pres(_c0) != (_modops().ROOT / 'config/modlist-catalog.json').resolve():
                 with suppress(OSError, ValueError):
                     raw = read_json(_c0)
                     for row in gseq(raw, "entries"):
@@ -3077,7 +3076,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
             n in sitems(freed)) or "沒有多餘的檔案") + (f"（{state.files} 個檔案）" if state.files
                     else "") + ('；保留 {:.2f} GB 已無法再下載的壓縮檔'.format(n / 2**30) if (n := getattr(ctx, "_last_copies", 0)) else ""))
     if orphans["mods"] or orphans["archives"]: print('[lean] 只回報、不刪除：{} 個來源不明的模組資料夾、{} 個來源不明的壓縮檔（{:.2f} GB）'.format(vl(orphans, 'mods'), vl(orphans,
-            'archives'), sum(plki(orphans['archives'], 'bytes')) / 2**30))
+            'archives'), sum_p(orphans['archives'], 'bytes') / 2**30))
     return report
 def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=None, plugin_names=None, output_mod=None, implicit=None):
     esp = _named(Path(produced).rglob("*.esp"), esp_name)
@@ -3126,7 +3125,7 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
         _c0 = len(missing)
         verdict.update(facegen=len(wanted) - _c0, facegen_missing=_c0)
         if missing and not fm: vapp(verdict, "problems",
-                'FACEGEN_MISSING: {} of {} overridden NPCs while analysis failed for '.format(_c0, len(wanted)) + jc(sorted(failed)))
+                'FACEGEN_MISSING: {} of {} overridden NPCs while analysis failed for '.format(_c0, len(wanted)) + jcs(failed))
     if context:
         try:
             _c1 = context.get
@@ -3202,7 +3201,7 @@ def dr_summary(report):
         '[deleted] {}: winning deleted navmeshes {} (official {}, overridden {}); winning deleted references {}, persistent {}; blocking: '
             '{}; load-order cache {}'.format(report['status'], vl(nav, 'winning_deleted'), vl(nav, 'official_winning_deleted'), vl(nav,
                 'overridden_deleted'), sub2(report, 'udr', 'winning'), len(sub2(report, 'udr', 'winning_persistent')),
-                    jc(sorted(plks(report['blocking'], 'plugin'))) or 'none', sub2(report, 'cache', 'load_order'))
+                    jcs(plks(report['blocking'], 'plugin')) or 'none', sub2(report, 'cache', 'load_order'))
     )
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
@@ -3231,8 +3230,8 @@ def pgpatcher_purple_signature(profile_dir):
     meshes = sorted(gcf(r, "mesh") for r in rows if is_dict(r) and geq(r, "severity", "PURPLE") and "pgpatcher" in gcf(r, "mod"))
     return sha256_bytes(jn(meshes + [PGPATCHER_RERUN_TOKEN]).encode()) if meshes else None
 def profile_winners(ctx):
-    return read_plugin_list(pf(ctx, "plugins.txt"), active_only=True), plugin_paths(Path(ctx.mo2), Path(ctx.game) if ctx.game else None,
-        ordered_mods(Path(ctx.profile_dir)))
+    return read_plugin_list(pf(ctx, "plugins.txt"), active_only=True), plugin_paths(m2(ctx), gm(ctx) if ctx.game else None,
+        ordered_mods(pf(ctx)))
 def save_blocker(ctx, plugin, *, owner_override=False, inventory=None, all_profiles=False):
     plugins, unknown, _ = collect_save_plugins(ctx, all_profiles=all_profiles) if inventory is None else inventory
     return "SAVE_PLUGIN_LIST_UNVERIFIED" if unknown else "SAVE_REFERENCES_PLUGIN" if cfin(plugin, plugins) and not owner_override else None

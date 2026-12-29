@@ -19,7 +19,7 @@ def priority_order(names, rules):
             ban(is_text(declared := glist(row, key)), "after/before must be a list")
             for nb in declared:
                 if (ref := identities.get(cf(nb))) is None: ap_d(skipped, 'name reference rule', target, nb, key)
-                else: predecessors[target if key == "after" else ref].add(ref if key == "after" else target)
+                else: vadd(predecessors, target if key == "after" else ref, ref if key == "after" else target)
     indeg = {n: len(needs) for n, needs in predecessors.items()}
     succ = defaultdict(list)
     for target, needs in predecessors.items():
@@ -67,7 +67,7 @@ def generator_ownership_problems(mo2, enabled_lowest_first, generated=()):
         if key not in owners or vno(winner, "provider") or nany((cfin(m, enabled_keys) for m in owners[key])): continue
         mod = winner["provider"]
         if (match := nx((m for m in owners[key] if cfeq(m,
-                mod.casefold())))) is None: problems.append('{} is won by {}, not by its generator ({})'.format(winner['name'], mod, jc(sorted(owners[key]))))
+                mod.casefold())))) is None: problems.append('{} is won by {}, not by its generator ({})'.format(winner['name'], mod, jcs(owners[key])))
         elif sub2(owners, key, match) and cfne(hash_file(vp(winner, "path")),
                 sub2(owners, key, match).casefold()): problems.append('{} in {} differs from its receipt hash'.format(winner['name'], mod))
     return problems

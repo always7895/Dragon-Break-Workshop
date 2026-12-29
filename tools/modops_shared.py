@@ -1148,6 +1148,20 @@ def gnm(d): return d.get("name")
 def gmid(d): return d.get("modid")
 def gfid(d): return d.get("fileid")
 def grglob(p): return p.rglob("*")
+def pn_of(x): return Path(x).name
+def pstem(x): return Path(x).stem
+def pres(x): return Path(x).resolve()
+def pglob(x, p): return Path(x).glob(p)
+def gmit(d, k): return gmap(d, k).items()
+def lvals(d): return list(d.values())
+def vlow(d, k): return d[k].lower()
+def vvals(d, k): return d[k].values()
+def vadd(d, k, x): d[k].add(x)
+def vext(d, k, x): d[k].extend(x)
+def vfmt(d, k, *a): return d[k].format(*a)
+def sum_p(xs, k): return sum(plki(xs, k))
+def stcf(x): return stemcf(Path(x))
+def jcs(xs): return jc(sorted(xs))
 def _ess_wstr(buf, pos, end, enc="utf-8", err="replace", strict=False):
     chk(pos + 2 <= end and (ln := u16(buf, pos)) <= 4096 and pos + 2 + ln <= end, "invalid or truncated save wstring")
     raw = buf[pos + 2:pos + 2 + ln]

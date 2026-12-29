@@ -82,7 +82,7 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
     aborted = False
     for spec in VISITS:
         if failure: visits[spec["key"]] = build_record(spec, "NOT_RUN",
-                BUDGET_REASON if veq(failure, 1, BUDGET_REASON) else f"AFTER_{failure[0].upper()}_FAILED")
+                BUDGET_REASON if veq(failure, 1, BUDGET_REASON) else 'AFTER_%s_FAILED' % failure[0].upper())
         elif fits is not None and not fits(spec): visits[spec["key"]], failure = build_record(spec, "NOT_RUN", BUDGET_REASON), (spec["key"], BUDGET_REASON)
         else:
             record, aborted = run_visit(spec, send=lambda b, s=spec: send_for(s["command"], b), sample=sample, tick=tick, alive=alive, crash_probe=crash_probe, clock=clock, **options)

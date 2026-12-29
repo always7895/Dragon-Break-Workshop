@@ -29,7 +29,7 @@ def run_stage(specs, *, hop, vista, warmup_s, wait, fg):
 def gate(c1, count=3):
     rows = glist(c1 or {}, "vistas")
     bad = nx((r for r in rows if vne(r, "status", "PASS")))
-    return (bad["status"], bad["reason"]) if bad else (_QT4018 if lge(rows, count) else _QT4017)
+    return gv(bad, 'status reason') if bad else (_QT4018 if lge(rows, count) else _QT4017)
 def _fps(v): return type(v) in (int, float) and math.isfinite(v) and v > 0
 def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.0, refresh_hz=None, min_samples=3):
     caps = lflt(_fps, (fps_ceiling, refresh_hz))
@@ -105,7 +105,7 @@ def demote(profile_dir, world, apply, cfg=None):
     names = plk(presets, "name")
     won = g2(rep := read_json_or(path, {}, encoding="utf-8"), "winner", "name")
     if nsw(reason, _QT4014) or won not in names or _fps(a) and a > fl and (m is None or _fps(m) and m >= fl): return
-    fg_on = any((t["name"], t["variant"], t["status"]) == (won, "fg-on", "PASS") for t in gt(rep, "presets")) and g2(rep, "fg_ab", "status") == "PASS"
+    fg_on = any(gv(t, 'name variant status') == (won, "fg-on", "PASS") for t in gt(rep, "presets")) and g2(rep, "fg_ab", "status") == "PASS"
     if fg_on and ng(rep, "selected_fg"): low = _with_fg(presets[names.index(won)], 1)
     elif won != names[-1]: low = _with_fg(presets[names.index(won) + 1], 0)
     else: return

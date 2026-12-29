@@ -64,10 +64,11 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         put(p, self._small_esp(0x01000801))
         put(self.mod_a / "B.esp", _m_esp(0x01000802, "B1"))
         put(self.mod_a / "M.esm", _esp([], flags=1))
-        cands = [{"plugin": "A.esp", "mod": "ModA"}]
+        pm = lambda nm: {"plugin": nm, "mod": "ModA"}
+        cands = [pm("A.esp")]
         ef_on = {"bESLCellLoadBug": True}
         # R2 S1: dry_run + dedup + non-esp skip leaves disk untouched
-        dr = relief.apply_layer1(self.ctx, [*cands, {"plugin": "a.esp", "mod": "ModA"}, {"plugin": "M.esm", "mod": "ModA"}], engine_fixes=ef_on, dry_run=True)
+        dr = relief.apply_layer1(self.ctx, [*cands, pm("a.esp"), pm("M.esm")], engine_fixes=ef_on, dry_run=True)
         ae((1, "NOT_REGULAR_ESP", None, 0), (len(dr[0]), dr[1][0]["reason"], dr[2], st.scan_formids(p)["flags"] & st.LIGHT_FLAG))
         # Save in ANOTHER profile blocks L1 (all_profiles=True)
         put(other_save := self.mo2 / "profiles/AltProf/saves/Alt.ess", make_sse_save(full=["Skyrim.esm", "A.esp"]))
@@ -91,27 +92,36 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         put(self.mod_a / "SKSE/Plugins/cjk.dll", "中文.esp".encode("utf-16-le"))
         put(self.mod_a / "meshes/actors/character/facegendata/facegeom/jks_lux.esp/00000802.nif", b"N")
         put(sb := self.mod_a / "SeqRef.bsa", bsa_file({"seq/lux.seq": b"\x01\x00\x00\x00"}))
-        ix = vfs.build_reference_index(self.ctx, [{"plugin": "中文.esp", "mod": "ModA"}, {"plugin": "lux.esp", "mod": "ModA"}], progress_every=0)
+        ix = vfs.build_reference_index(self.ctx, [pm("中文.esp"), pm("lux.esp")], progress_every=0)
         ae(("DLL_PLUGIN_REFERENCE", "SEQ_FILE"), (ix["l1_hits"].get("中文.esp"), ix["hits"].get("lux.esp")))
         sb.unlink()
-        af(vfs.build_reference_index(self.ctx, [{"plugin": "lux.esp", "mod": "ModA"}], progress_every=0)["hits"].get("lux.esp"))
+        af(vfs.build_reference_index(self.ctx, [pm("lux.esp")], progress_every=0)["hits"].get("lux.esp"))
         # Form < 44 & interior CELL without bESLCellLoadBug block L1
         put(p, self._small_esp(0x01000801, form_ver=43))
         ae("UNSUPPORTED_FORM_VERSION", relief.apply_layer1(self.ctx, cands, engine_fixes=ef_on)[1][0]["reason"])
         put(p, self._small_esp(0x01000801, interior_cell=True))
         ae("ESL_CELL_LOAD_BUG_UNPROTECTED", relief.apply_layer1(self.ctx, cands, engine_fixes={"bESLCellLoadBug": False})[1][0]["reason"])
-        # Happy path + stacked tx forward-dep LIFO + partial sibling mark_plugin_restored + chained rev map
-        flg, skp, t1 = relief.apply_layer1(self.ctx, [*cands, {"plugin": "B.esp", "mod": "ModA"}], engine_fixes=ef_on)
+        # Happy path + stacked tx forward-dep LIFO + partial sibling mark_plugin_restored + chained/swap rev map + R3 S1 guards
+        flg, skp, t1 = relief.apply_layer1(self.ctx, [*cands, pm("B.esp")], engine_fixes=ef_on)
         at(flg == ["A.esp", "B.esp"] and not skp and t1 and (self.mod_a / ".modops-relief/A.esp.L1.orig").is_file())
         ae("modops.relief.v1", rjson(self.mod_a / ".modops-relief/A.esp.json")["schema"])
         at(bool(st.scan_formids(p)["flags"] & st.LIGHT_FLAG))
         ab = rbytes(p)
         t2 = relief.sync_l2_receipt(self.ctx, "ModA", "A.esp", ab, ab, {0x01012345: 0x01000800})
-        t2b = relief.sync_l2_receipt(self.ctx, "ModA", "A.esp", ab, ab, {0x01000800: 0x01000801})
-        ae(0x012345, relief.active_reverse_formid_map(self.ctx).get(("a.esp", 0x801)))
+        t2b = relief.sync_l2_receipt(self.ctx, "ModA", "A.esp", ab, ab, {0x01000800: 0x01000801, 0x01000801: 0x01000800})
+        rev = relief.active_reverse_formid_map(self.ctx)
+        ae((0x012345, 0x801, "NOOP"), (rev.get(("a.esp", 0x801)), rev.get(("a.esp", 0x800)), relief.restore_relief(self.ctx, plugin="NoSuch.esp", layer=2)["status"]))
+        put(cp_keep := self.mp("ModOps - Conflict Patch/.modops-generate.json"), "{}")
+        put(c_rec := self.mod_a / ".modops-compact/A.esp.json", "{}")
+        ae([t2b], relief.restore_relief(self.ctx, tx_id=t2b)["unwound_txs"])
+        at(c_rec.is_file() and cp_keep.is_file() and rjson(self.mod_a / ".modops-relief/A.esp.L2.json")["tx_id"] == t2)
         relief.mark_plugin_restored(self.ctx, "A.esp", layer=1)
-        ae("ACTIVE", next(t for t in relief.load_tx_log(self.ctx)["transactions"] if t["tx_id"] == t1)["status"])
-        ae([t2b, t2], relief.restore_relief(self.ctx, tx_id=t2)["unwound_txs"])
+        at(not (self.mod_a / ".modops-relief/A.esp.L1.orig").exists() and next(t for t in relief.load_tx_log(self.ctx)["transactions"] if t["tx_id"] == t1)["status"] == "ACTIVE")
+        ae([t2, t1], relief.restore_relief(self.ctx, tx_id=t1)["unwound_txs"])
+        t_bad = relief.record_tx(self.ctx, 2, "l2_compact", [relief._rec(2, "l2_compact", "A.esp", "ModA", SHA1)])
+        with self.assertRaisesRegex(ValueError, "RELIEF_BACKUP_MISSING"): relief.restore_relief(self.ctx, tx_id=t_bad)
+        relief.mark_plugin_restored(self.ctx, "A.esp", layer=2)
+        ae(b"\xfa\x57\xc0\xde", vfs.PEX_MAGIC)
 
     def test_l2_37_types_book_coed_ctda_mods_vmad_hedr_regen_cht_and_lz4f(self):
         ae(37, len(vfs.l2_layouts()))
@@ -142,12 +152,13 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         ):
             with self.assertRaisesRegex(compact.CompactSkip, code): vfs.transform(_esp([bad_rec], masters=("Skyrim.esm",)), mp_map, light=True)
         # R2 S3: low FormID (<0x800) under 1.70 + old==0 under 1.71 + variable-length fid bounds
-        at(all((v & 0xFFFFFF) >= 0x800 for v in vfs.allocation({"new_ids": [0x01000010, 0x01000000], "masters": ["Skyrim.esm"], "new_records": 2, "hedr_version": 1.70}).values()))
-        at((vfs.allocation({"new_ids": [0x01000000], "masters": ["Skyrim.esm"], "new_records": 1, "hedr_version": 1.71})[0x01000000] & 0xFFFFFF) >= 1)
+        mk_hi = lambda ids, v: {"new_ids": ids, "masters": ["Skyrim.esm"], "new_records": len(ids), "hedr_version": v}
+        at(all((v & 0xFFFFFF) >= 0x800 for v in vfs.allocation(mk_hi([0x01000010, 0x01000000], 1.70)).values())
+           and (vfs.allocation(mk_hi([0x01000000], 1.71))[0x01000000] & 0xFFFFFF) >= 1)
         with self.assertRaisesRegex(compact.CompactSkip, "BAD_REFERENCE_LAYOUT"): vfs._spec_offsets(b"MISC", b"DATA", b"\x00\x00", ("fid", None, (0,)), None, lambda: "w")
         # Spill-only HEDR 1.70 -> 1.71
         big_ids = list(range(0x12000, 0x12000 + 2049))
-        hinfo = {"new_ids": big_ids, "masters": [], "new_records": 2049, "hedr_version": 1.70, "all_form_version_44": True}
+        hinfo = {**mk_hi(big_ids, 1.70), "masters": [], "all_form_version_44": True}
         with self.assertRaisesRegex(compact.CompactSkip, "FORM_VERSION_TOO_OLD"): vfs.allocation(hinfo)
         hmap = vfs.allocation(hinfo, allow_hedr_upgrade=True)
         at(len(hmap) == 2049 and hinfo.get("_hedr_upgrade") and min(hmap.values()) == 1)
@@ -207,8 +218,15 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         bok, berr = relief._build_merged_esl([("Ign.esp", p_ign), ("Big.esp", p_big)], om := self.base / "m4.esp")
         at(berr is None and bok["masters"] == ["Skyrim.esm"] and bok["records"] == 2 and b"XXXX" in rbytes(om))
         at(relief._tes4_hash("abcdef", ".dds") != relief._tes4_hash("abxdef", ".dds"))
-        raw_v = relief.write_bsa_v105(bo := self.base / "v105.bsa", [("textures/z.dds", b"Z"), ("sound/voice/m/a.fuz", b"V"), ("misc/noext", b"N")])
-        at(len(vfs.bsa_inventory(bo)) == 3 and (struct.unpack_from("<I", raw_v, 32)[0] & 0x12) == 0x12)
+        raw_v = relief.write_bsa_v105(bo := self.base / "v105.bsa", [("textures/z.dds", b"Z"), ("sound/voice/m/a.fuz", b"V"), ("misc/noext", b"N"), ("misc/ß.txt", b"S")])
+        at(len(vfs.bsa_inventory(bo)) == 4 and (struct.unpack_from("<I", raw_v, 32)[0] & 0x12) == 0x12 and b"\xdf.txt\x00" in raw_v)
+        with self.assertRaisesRegex(ValueError, "BSA_NON_CP1252_PATH"): relief.write_bsa_v105(self.base / "bad_cjk.bsa", [("textures/中文.dds", b"X")])
+        # R3 S2A: unsupported VMAD ESL splits without poisoning adjacent window
+        put(self.mp("P0/P0.esp"), _esp([group("MISC", [record("MISC", 0x800, [edid("V"), sub("VMAD", b"\x05\x00\x02\x00\x00\x00")])])], masters=("Skyrim.esm",), flags=st.LIGHT_FLAG))
+        put(self.pf("modlist.txt"), "+Heavy\n+P4\n+P3\n+P2\n+P1\n+P0\n+ModA\n")
+        put(self.pf("plugins.txt"), "*Skyrim.esm\n*A.esp\n*P0.esp\n*P1.esp\n*P2.esp\n*P3.esp\n*P4.esp\n*Heavy.esp\n")
+        put(self.pf("loadorder.txt"), "Skyrim.esm\nA.esp\nP0.esp\nP1.esp\nP2.esp\nP3.esp\nP4.esp\nHeavy.esp\n")
+        ae(3, relief.estimate_layer3_savings(self.ctx, force=True))
         # L3 dormant, rollback, merge; L4 dormant, predicates, rollback, esmify
         ae("DORMANT", relief.apply_layer3(self.ctx)["status"])
         ae("ROLLED_BACK", relief.apply_layer3(self.ctx, force=True, loot_fn=lambda _c: (_ for _ in ()).throw(RuntimeError("LOOT_BOOM")))["status"])
@@ -228,18 +246,21 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         at(rb4["status"] == "ROLLED_BACK" and "ESMIFY_ROLLBACK_POST_LOOT" in rb4["reason"] and not (vfs.read_tes4(hb := rbytes(hdir / "Heavy.esp"), len(hb))["flags"] & 1))
         ok4 = relief.apply_layer4(self.ctx, force=True, spec_count=660_000)
         at(ok4["status"] == "ESMIFIED" and ok4["esmified"] == ["Heavy.esp"] and bool(vfs.read_tes4(hb2 := rbytes(hdir / "Heavy.esp"), len(hb2))["flags"] & 1))
-        # Shared batch Pack ESL BSA + exclusions + empty bins + 2nd-run numbering + stash/restore
+        # Shared batch Pack ESL BSA + exclusions + CJK/mixed-case/skip-conflict/dry_run/crash-safe retry restore
         ae("NO_ELIGIBLE_ASSETS", relief.pack_loose_asset_packs(self.ctx, force=True)["status"])
-        put(self.mod_a / "textures/a.dds", b"DDS_DATA")
+        put(self.mod_a / "Textures/MixCase.dds", b"DDS_DATA")
+        put(self.mod_a / "textures/中文.dds", b"CJK")
+        put(self.mod_a / "textures/overlap.dds", b"LOOSE")
+        put(self.mp("ModOps - Light Patch Merge/textures/overlap.dds"), b"MERGE")
         put(self.mod_a / "skse/plugins/keep.dll", b"DLL")
         put(self.mod_a / "meshes/actors/character/facegendata/x.nif", b"FACE")
-        ae("DORMANT", relief.pack_loose_asset_packs(self.ctx)["status"])
+        ae(("DORMANT", 1), (relief.pack_loose_asset_packs(self.ctx)["status"], len(relief.pack_loose_asset_packs(self.ctx, force=True, dry_run=True)["packs"])))
         pk = relief.pack_loose_asset_packs(self.ctx, force=True)
-        at(pk["status"] == "PACKED" and pk["packs"][0]["files"] == 1 and not (self.mod_a / "textures/a.dds").exists())
+        at(pk["status"] == "PACKED" and pk["packs"][0]["files"] == 1 and not (self.mod_a / "Textures/MixCase.dds").exists() and (self.mod_a / "textures/中文.dds").is_file() and (self.mod_a / "textures/overlap.dds").is_file())
         ae(1, len(vfs.bsa_inventory(self.mp("ModOps - Asset Pack/ModOps - Asset Pack 1.bsa"))))
         put(self.mod_a / "textures/b.dds", b"D2")
         ae("ModOps - Asset Pack 2.esp", relief.pack_loose_asset_packs(self.ctx, force=True)["packs"][0]["esl"])
-        # Stack L1 + unwind-floor restore (layer 2 unwinds 4->3->2 leaving L1 active; tamper fails closed; loose file restored)
+        # Stack L1 + unwind-floor restore + mid-restore unlink crash preserves stashed files for retry
         relief.apply_layer1(self.ctx, [{"plugin": "A.esp", "mod": "ModA"}], engine_fixes={"bESLCellLoadBug": True})
         dr = relief.restore_relief(self.ctx, layer=2, dry_run=True)
         at(dr["status"] == "DRY_RUN" and dr["floor_layer"] == 2 and len(dr["unwound_txs"]) == 4)
@@ -248,37 +269,43 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         put(bak4, good_b + b"X")
         with self.assertRaisesRegex(ValueError, "RELIEF_BACKUP_HASH_MISMATCH"): relief.restore_relief(self.ctx, layer=2)
         put(bak4, good_b)
+        with mock.patch("pathlib.Path.unlink", side_effect=OSError("BUSY")):
+            with self.assertRaises(OSError): relief.restore_relief(self.ctx, layer=2)
         rs = relief.restore_relief(self.ctx, layer=2)
         at(rs["status"] == "RESTORED" and not (self.mp("ModOps - Light Patch Merge/ModOps - Light Patch Merge 1.esp")).exists())
-        at((self.mod_a / "textures/a.dds").is_file() and bool(st.scan_formids(self.mod_a / "A.esp")["flags"] & st.LIGHT_FLAG))
-        # _enable_mod flip + _hoist_esms header/.esl + CLI check
+        at((self.mod_a / "Textures/MixCase.dds").is_file() and bool(st.scan_formids(self.mod_a / "A.esp")["flags"] & st.LIGHT_FLAG))
+        # R3 S5A capacity rollback note (before synthetic _hoist_esms plugins.txt)
+        self.ctx.pack_assets = True
+        with mock.patch.object(relief, "apply_layer1", side_effect=RuntimeError("BOOM")), mock.patch.object(relief, "restore_relief", side_effect=ValueError("RB_ERR")), mock.patch.object(relief, "_act_txs", side_effect=[[], [{"tx_id": "tx-x"}]]):
+            with self.assertRaises(RuntimeError) as cm_e: st.capacity(self.ctx, fix=True)
+            at(any("RB_ERR" in n for n in getattr(cm_e.exception, "__notes__", ())))
+        self.ctx.pack_assets = False
+        # _enable_mod flip + _hoist_esms mid-master comment/disabled esp + CLI check
         put(self.pf("modlist.txt"), "-ModOps - Light Patch Merge\n+ModA\n")
         relief._enable_mod(self.ctx, "ModOps - Light Patch Merge")
         ae(["+ModOps - Light Patch Merge", "+ModA"], rtxt(self.pf("modlist.txt")).splitlines())
-        put(self.pf("plugins.txt"), "# h\n*Skyrim.esm\n*L.esl\n*N.esp\n*H.esp\n")
-        relief._hoist_esms(self.ctx, ["H.esp"], {}, {})
-        ae(["# h", "*Skyrim.esm", "*L.esl", "*H.esp", "*N.esp"], rtxt(self.pf("plugins.txt")).splitlines())
+        put(self.pf("plugins.txt"), "# h\n*Skyrim.esm\n# mid\nOff.esp\n*L.esl\n*N.esp\n*H.esp\n")
+        relief._hoist_esms(self.ctx, ["H.esp"], {}, {}, active=["Skyrim.esm", "L.esl", "N.esp", "H.esp"])
+        ae(["# h", "*Skyrim.esm", "# mid", "*L.esl", "*H.esp", "Off.esp", "*N.esp"], rtxt(self.pf("plugins.txt")).splitlines())
         cmds = {r["name"] for r in json.loads((ROOT / "config/qa-tables.json").read_text("utf-8"))["cli"]["commands"]}
         at("restore-relief" in cmds and "pack-bsa" not in cmds and "compact-esl" not in cmds)
 
 class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
     def test_scale_8k_10k_and_engine_fixes_v7_v6(self):
         ae((800_000, 10000), (vfs.FAIL_THRESHOLD, sz.SIZE_MAX))
-        hw10 = {"system": {"ram_bytes": 32 << 30}, "gpu": {"vram_bytes": 32 << 30}}
-        hw16 = {"system": {"ram_bytes": 16 << 30}, "gpu": {"vram_bytes": 24 << 30}}
+        hw = lambda r, v=32: {"system": {"ram_bytes": int(r * (1 << 30))}, "gpu": {"vram_bytes": v << 30}}
+        hw10 = hw(32)
         at(sz.hardware_ceiling_check(hw10, target_mods=10000, commit_gib=64, bsas=1200, full_plugins=200, light_plugins=3000, oar_animations=20000)["ok"])
-        # R2 S6A: 1.5 GiB UEFI tolerance + intermediate 7500 floor
-        at(sz.hardware_ceiling_check({"system": {"ram_bytes": int(31.4 * (1 << 30))}, "gpu": {"vram_bytes": 32 << 30}}, target_mods=10000, commit_gib=63.2)["ok"])
+        at(sz.hardware_ceiling_check(hw(31.4), target_mods=10000, commit_gib=63.2)["ok"])
         for kw, code in (
-            ({"hardware": hw16, "target_mods": 8000, "commit_gib": 32}, "RAM_FLOOR"),
-            ({"hardware": {"system": {"ram_bytes": 20 << 30}, "gpu": {"vram_bytes": 24 << 30}}, "target_mods": 7500, "commit_gib": 40}, "COMMIT_FLOOR"),
+            ({"hardware": hw(16, 24), "target_mods": 8000, "commit_gib": 32}, "RAM_FLOOR"),
+            ({"hardware": hw(20, 24), "target_mods": 7500, "commit_gib": 40}, "COMMIT_FLOOR"),
             ({"hardware": hw10, "target_mods": 10000, "bsas": 1801}, "BSA_CAP"),
             ({"hardware": hw10, "target_mods": 10000, "bsas": 1500, "full_plugins": 200, "light_plugins": 5000}, "STDIO_HANDLES"),
             ({"hardware": hw10, "target_mods": 10000, "oar_animations": 31000}, "OAR_ANIMATIONS"),
         ):
             r = sz.hardware_ceiling_check(**kw)
             at(not r["ok"] and any(code in b for b in r["blockers"]), (code, r["blockers"]))
-        # EngineFixes v7 & v6 parsing, R2 S5 strict rejections, canonical case, inline #, sparse v7 seeding, tune()
         for bad in ("[Patches]\n; ini\niMaxStdIO = 8192\n", "[Patches]\niMaxStdIO = 1\niMaxStdIO = 2\n", "[Patches]\nbMaxStdIO = true\nMaxStdIO = 1\n"):
             at(bool(st.parse_engine_fixes_toml(bad)["errors"]))
         ae("256", st.parse_engine_fixes_toml("[Patches]\niSaveGameMaxSize = 256#MB\n")["sections"]["patches"]["isavegamemaxsize"][2])
@@ -291,17 +318,15 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         put(ef, _EF_V7)
         ae(("v7", False), (st.parse_engine_fixes_toml(_EF_V7)["schema_version"], st.check_engine_fixes(self.ctx)["bESLCellLoadBug"]))
         put(self.mp("EF/SKSE/Plugins/SSEDisplayTweaks.ini"), "[Render]\nFramerateLimit=60\n")
-        st.tune(self.ctx, fps=60, vrr="off", hardware={"width": 1920, "height": 1080, "refresh_hz": 60})
+        tune = lambda: st.tune(self.ctx, fps=60, vrr="off", hardware={"width": 1920, "height": 1080, "refresh_hz": 60})
+        tune()
         txt_v7 = rtxt(ef)
-        at("bESLCellLoadBug = true" in txt_v7 and "iSaveGameMaxSize = 256" in txt_v7 and "iMaxStdIO = 8192" in txt_v7 and "bSaveScreenshots = false" in txt_v7)
-        at(st.check_engine_fixes(self.ctx)["bESLCellLoadBug"])
-        # Sparse v7 without [Fixes] header still gets [Fixes]\nbESLCellLoadBug = true
+        at(all(s in txt_v7 for s in ("bESLCellLoadBug = true", "iSaveGameMaxSize = 256", "iMaxStdIO = 8192", "bSaveScreenshots = false")) and st.check_engine_fixes(self.ctx)["bESLCellLoadBug"])
         put(ef, "[Patches]\nbMaxStdIO = true\niSaveGameMaxSize = 128\niMaxStdIO = 4096\n[MemoryManager]\nbOverrideMemoryManager = true\n")
-        st.tune(self.ctx, fps=60, vrr="off", hardware={"width": 1920, "height": 1080, "refresh_hz": 60})
+        tune()
         ain("bESLCellLoadBug = true", rtxt(ef))
         put(ef, _EF_V6)
-        rep6 = st.tune(self.ctx, fps=60, vrr="off", hardware={"width": 1920, "height": 1080, "refresh_hz": 60})
-        at(any("ENGINE_FIXES_LEGACY_V6" in n for n in rep6["notes"]) and "bESLCellLoadBug" not in rtxt(ef) and "MaxStdIO = 8192" in rtxt(ef))
+        at(any("ENGINE_FIXES_LEGACY_V6" in n for n in tune()["notes"]) and "bESLCellLoadBug" not in rtxt(ef) and "MaxStdIO = 8192" in rtxt(ef))
 
     def test_multi_forge_scoring_curate_archive_gate_quarantine_and_pe848(self):
         ae((300, 200, 100, 50, None, None, None), (
@@ -310,18 +335,27 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
             src.score_release_asset("Mod-VR.zip"), src.score_release_asset("Mod-1.5.97.pdb"),
             src.score_release_asset("Mod-VR.zip", tag="v1.7.104"),
         ))
-        # R2 S6B: sidecar anchoring, tag-scoped URLs, safe arc names, repo-backed pin
+        # R2/R3 S6B: sidecar anchoring, tag-scoped URLs (%2F ok, numeric/port/traversal blocked), repo-backed pins, browser_download_url, score_assets=True on single bad asset
         ae(("", SHA1, ""), (src._extract_sha256_for("Mod.zip", sidecar_text=f"{SHA1}  Part2-Mod.zip\n"), src._extract_sha256_for("Mod.zip", sidecar_text=SHA1, exact_sidecar=True), src._extract_sha256_for("Mod.zip", sidecar_text=SHA1)))
-        af(src._tag_scoped_url("github", "u/r", "https://github.com/u/r/releases/download/v1/../x.zip"))
-        af(src._tag_scoped_url("gitlab", "u/r", "https://gitlab.com/api/v4/projects/1/x.zip"))
+        at(src._tag_scoped_url("gitlab", "org/mod", "https://gitlab.com/api/v4/projects/org%2Fmod/packages/generic/m/1.0/a.zip"))
+        for k, r, u in (("github", "u/r", "https://github.com/u/r/releases/download/v1/../x.zip"), ("gitlab", "u/r", "https://gitlab.com/api/v4/projects/42/packages/x.zip"), ("gitlab", "u/r", "https://x@gitlab.com:8443/api/v4/projects/u%2Fr/packages/x.zip")):
+            af(src._tag_scoped_url(k, r, u))
         at(not any(map(src._safe_arc, ("CON.zip", "NUL.7z", "bad.zip ", "x:y.zip"))))
-        af(src._pin_ok({"kind": "gitlab", "repo": "org/mod", "tag": "v1.0", "sha256": SHA1, "url": "https://gitlab.com/evil/mod/-/releases/v1.0/downloads/a.zip"}))
+        for bad_m in ({"kind": "gitlab", "repo": "org/mod", "tag": "v1.0", "sha256": SHA1, "url": "https://gitlab.com/evil/mod/-/releases/v1.0/downloads/a.zip"},
+                      {"kind": "codeberg", "repo": "a/b/c"}, {"kind": "direct", "url": "https://github.com/a/b/releases/download/v1/x.zip"}):
+            af(src._pin_ok(bad_m) or src._mirror_ok(bad_m))
+        gh_e = {"name": "GH", "kind": "github", "repo": "u/r", "url": None}
+        gh_rel = {"tag_name": "v1.0", "assets": [{"name": "M.7z", "url": "https://api.github.com/a/1", "browser_download_url": "https://github.com/u/r/releases/download/v1.0/M.7z", "digest": f"sha256:{SHA1}"}]}
+        ae("https://github.com/u/r/releases/download/v1.0/M.7z", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: gh_rel)["url"])
+        ae("NO_COMPATIBLE_RELEASE_ARCHIVE", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: {"tag_name": "v1", "assets": [{"name": "M-VR.7z", "browser_download_url": "https://github.com/u/r/releases/download/v1/M-VR.7z", "digest": f"sha256:{SHA1}"}]}, score_assets=True)["reason"])
+        ae("UNPINNED_RELEASE_ASSET", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: {"tag_name": "", "assets": gh_rel["assets"]})["reason"])
         gl_rel = {"tag_name": "v2.0", "description": f"Mod-1.7.104.zip sha256: {SHA1}", "assets": {"links": [
             {"name": "Mod-1.6.1170.zip", "direct_asset_url": "https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.6.1170.zip"},
             {"name": "Mod-1.7.104.zip", "direct_asset_url": "https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.7.104.zip"},
         ]}}
         cb_rel = {"tag_name": "v3.0", "assets": [
             {"name": "CB-NG.7z", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z"},
+            {"name": "CB-NG.7z.sig.sha256", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sig.sha256"},
             {"name": "CB-NG.7z.sha256", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sha256"},
         ]}
         gl_e = {"name": "GL", "kind": "gitlab", "repo": "org/mod", "modid": 101}
@@ -329,22 +363,28 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         got_gl = src.resolve_preferred_source(gl_e, mirrors=[gl_e], gitlab_fn=lambda _r: gl_rel, prefer_fresh=True, score_assets=True)
         ae(("gitlab", "Mod-1.7.104.zip", SHA1), (got_gl["kind"], got_gl["archive"], got_gl["sha256"]))
         cb_e = {"name": "CB", "kind": "codeberg", "repo": "u/r", "modid": 102}
-        got_cb = src.resolve_preferred_source(cb_e, mirrors=[cb_e], codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda _u: f"{SHA2}  CB-NG.7z\n", prefer_fresh=True)
+        got_cb = src.resolve_preferred_source(cb_e, mirrors=[cb_e], codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda u: SHA1 if ".sig." in u else f"{SHA2}  CB-NG.7z\n", prefer_fresh=True)
         ae(("codeberg", "CB-NG.7z", SHA2), (got_cb["kind"], got_cb["archive"], got_cb["sha256"]))
         wjson(mp_f := self.base / "mirrors.json", {"schema": "modops.direct-mirrors.v1", "mirrors": [cb_e]})
-        cm = src.curate_mirrors(self.ctx, mirrors_path=mp_f, etag_cache=(et_f := self.base / "etag.json"), apply=True, codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda _u: f"{SHA2}  CB-NG.7z\n")
+        cm = src.curate_mirrors(self.ctx, mirrors_path=mp_f, etag_cache=(et_f := self.base / "etag.json"), apply=True, codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda u: SHA1 if ".sig." in u else f"{SHA2}  CB-NG.7z\n")
         at(cm["applied"] and len(cm["updated"]) == 1 and et_f.is_file())
         ae(("gitlab", "codeberg"), (add.parse_url("https://gitlab.com/org/proj")["kind"], add.parse_url("https://codeberg.org/u/repo")["kind"]))
-        for bad_u in ("https://github.com/owner/.git", "https://codeberg.org/owner/"): ae("UNSUPPORTED_SOURCE", add.parse_url(bad_u)["verdict"])
+        for bad_u in ("https://github.com/owner/.git", "https://codeberg.org/owner/", "https://gitlab.com/org/proj/-/releases/v1%2F..%2Fv2", "https://codeberg.org/org/repo/releases/tag/%2e%2e"): ae("UNSUPPORTED_SOURCE", add.parse_url(bad_u)["verdict"])
         cb_pin = {**cb_e, "url": got_cb["url"], "sha256": SHA2, "tag": "v3.0"}
-        ae((0, 0), (lambda p: (len(p["groups"]["required"]), p["overall"]["total"]))(oc.owner_click_plan(required=[{"name": "CB", "kind": "nexus", "modid": 102, "fileid": 1}], mirrors=[cb_pin])))
-        # R2 S7: owner_click multi-file isolation + modid & modid:sha quarantine parity
-        ae(2, oc.owner_click_plan(required=[{"name": "C1", "kind": "nexus", "modid": 102, "fileid": 1}, {"name": "C2", "kind": "nexus", "modid": 102, "fileid": 2}], mirrors=[cb_pin])["overall"]["total"])
-        for q in ({102}, {f"102:{SHA2}"}):
-            ae(1, oc.owner_click_plan(required=[{"name": "CB", "kind": "nexus", "modid": 102, "fileid": 1}], mirrors=[cb_pin], quarantined=q)["overall"]["total"])
-        # Archive magic, pre-extract safety gate, R2 S7 7z members, MZ polyglot .zip, spoofed-size ZIP bomb
+        oc_req = {"name": "CB", "kind": "nexus", "modid": 102, "fileid": 1}
+        ae((0, 0), (lambda p: (len(p["groups"]["required"]), p["overall"]["total"]))(oc.owner_click_plan(required=[oc_req], mirrors=[cb_pin], quarantined={102: False})))
+        ae((2, 1, 1), (
+            oc.owner_click_plan(required=[oc_req, {**oc_req, "name": "C2", "fileid": 2}], mirrors=[cb_pin])["overall"]["total"],
+            oc.owner_click_plan(required=[{**oc_req, "file_name": "CB-4.0.7z"}], mirrors=[cb_pin])["overall"]["total"],
+            len(oc.owner_click_plan(needs_fomod_pin=[{"nexus_modid": 102, "file_id": 1, "name": "P"}])["needs_fomod_pin"]),
+        ))
+        for q in ({102}, {f"102:{SHA2}"}, {102: SHA2}, [SHA2], {"102:"}):
+            ae(1, oc.owner_click_plan(required=[oc_req], mirrors=[cb_pin], quarantined=q)["overall"]["total"])
+        # Archive magic (incl. .7z before 7z-missing & polyglot .zip before ZipFile parse), pre-extract safety gate, spoofed-size ZIP bomb
         put(bad_zip := self.base / "fake.zip", b"NOTAZIP")
+        put(bad_7z := self.base / "fake.7z", b"NOT7Z!!")
         with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops.verify_archive_magic(bad_zip)
+        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(bad_7z, self.base / "o7", seven_zip=None)
         for bad_nm in ("../escape.txt", "foo:ads.txt", "sub/CON.txt", "NUL"):
             with zipfile.ZipFile(zp := self.base / f"bad_{abs(hash(bad_nm))}.zip", "w") as zf: zf.writestr(bad_nm, b"x")
             with self.assertRaises(modops.ModopsError): modops._extract(zp, self.base / f"out_{abs(hash(bad_nm))}")
@@ -354,7 +394,8 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         buf_z = io.BytesIO()
         with zipfile.ZipFile(buf_z, "w") as zf: zf.writestr("a.txt", b"ok")
         put(zp_mz := self.base / "poly.zip", b"MZ" + b"\0" * 62 + buf_z.getvalue())
-        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(zp_mz, self.base / "po")
+        with mock.patch.object(zipfile, "ZipFile", side_effect=AssertionError("MUST_NOT_OPEN")):
+            with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(zp_mz, self.base / "po")
         with zipfile.ZipFile(zp_b := self.base / "bomb.zip", "w") as zf: zf.writestr("b.txt", b"A" * 10)
         with mock.patch.object(zipfile.ZipFile, "open", side_effect=lambda *_a, **_k: io.BytesIO(b"A" * 200)):
             with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_CAP_EXCEEDED"): modops._extract(zp_b, self.base / "bo")
@@ -374,12 +415,12 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         struct.pack_into("<I", pe_bss, 0x190, 0x1000)
         struct.pack_into("<I", pe_bss, 0x198, 0x74C)
         for name, raw, want_st in (
-            ("ok_zero_ts.dll", _pe_v5(indep=5, indep_ex=2, skse_req=0x02030010, build_time=0), "HEADER_OK"),
+            ("ok_zero_ts.dll", _pe_v5(build_time=0), "HEADER_OK"),
             ("ok_bss.dll", bytes(pe_bss[:0x94C]), "HEADER_OK"),
-            ("bad_no_v5_future_ts.dll", _pe_v5(indep=5, indep_ex=0, skse_req=0x02030010, build_time=2_000_000_000), "HEADER_BAD"),
-            ("bad_indep_ex_bit.dll", _pe_v5(indep=5, indep_ex=6, skse_req=0x02030010), "HEADER_BAD"),
-            ("bad_skse_req.dll", _pe_v5(indep=5, indep_ex=2, skse_req=0x02030011), "HEADER_BAD"),
-            ("bad_ng_exact.dll", _pe_v5(indep=5, indep_ex=2, skse_req=0x02030010, runtimes=((1, 7, 104, 0),)) + _NG_BAD, "HEADER_BAD"),
+            ("bad_no_v5_future_ts.dll", _pe_v5(indep_ex=0, build_time=2_000_000_000), "HEADER_BAD"),
+            ("bad_indep_ex_bit.dll", _pe_v5(indep_ex=6), "HEADER_BAD"),
+            ("bad_skse_req.dll", _pe_v5(skse_req=0x02030011), "HEADER_BAD"),
+            ("bad_ng_exact.dll", _pe_v5(runtimes=((1, 7, 104, 0),)) + _NG_BAD, "HEADER_BAD"),
         ):
             put(dp := self.base / name, raw)
             ae(want_st, st.parse_skse_version(dp)["status"], name)

@@ -424,7 +424,7 @@ def _winning_strings(sc, vt=None, final=None):
             unv = checked and filled and (not fill_edit or _unv_pair(vt, surf, tgt_k, src, text) or (laundered and g2(vt, surf, tgt_k) != (src, text)))
             add(rtype, sub, text, "vmad" if sub == "VMAD" else "plugin_text", tag=tag, unv=unv, drift=fill_edit and _od(src, text), _raw_corrupt=_corrupt(raw, text) or laundered)
         if checked and spos is not None and not (is_parent_rec or rec_changed or loc_any): add_record()
-    loc_stems = {stemcf(Path(p["name"])) for p in getattr(sc, "parsed", ()) if g2(p, "record", "localized")}
+    loc_stems = {stcf(p["name"]) for p in getattr(sc, "parsed", ()) if g2(p, "record", "localized")}
     def table(path, kind):
         try: return tr.parse_strings(path.read_bytes(), kind)
         except _READ_ERRORS: return
@@ -603,7 +603,7 @@ def _book_font_parts(text):
 def _skse_values(sc, vt):
     out = []
     checked = vt is not None
-    def add(text="", formid=None, *, surface, tag="", **flags): out.append(_row(('%s%s (%s)' % (rel, tag, src_m)), text, src_m, surface, rel, formid, **flags))
+    def add(text="", formid=None, *, surface, tag="", **flags): out.append(_row(('{}{} ({})'.format(rel, tag, src_m)), text, src_m, surface, rel, formid, **flags))
     def text_of(path):
         try: return dec_s(path.read_bytes()) if path is not None else None
         except _E_OU: return
@@ -657,7 +657,7 @@ def _skse_values(sc, vt):
                     if is_text(v) and v.strip() and not (raw_ok_ini and _tra_keep_source_reason(v)): add(v, k, surface=bad_s, tag=f" {k}", _raw_corrupt=True)
             if leq(out, shown) and not raw_ok_ini: add(surface=bad_s, _raw_corrupt=True)
     return out
-def _record_key(gap): return gap.get("origin"), gap.get("object_id")
+def _record_key(gap): return gg(gap, 'origin object_id')
 @_tra_owner_terms.one_stat_per_run()
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
     learned = pf(ctx, "modops-translate-dictionary.json") if ga(ctx, "profile_dir") else None
@@ -695,7 +695,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
         else: left.append(gap)
     japanese = [g for g in pending(getattr(sc, "japanese_gaps", ()), ("JA",)) if not _tra_keep_source_reason(g["text"]) and not listed(g)]
     patch, (files, file_problems, runtime_keys, tl_values), mcm, pex_vals = _patch_checks(sc, final), _translation_files(sc, language, vt), _mcm_values(sc, vt), _pex_values(sc, vt)
-    for a in fill_archives: pex_vals.append(_row(Path(gs_o(a, "path")).name or _tra_FILL_MOD, "", _tra_FILL_MOD, "pex_notifications", gs_o(a, "path"),
+    for a in fill_archives: pex_vals.append(_row(pn_of(gs_o(a, "path")) or _tra_FILL_MOD, "", _tra_FILL_MOD, "pex_notifications", gs_o(a, "path"),
             unv=True))
     for p in parsed:
         if geq(p, "mod", _FM) and (not tr._is_generated_fill(p) or not sub2(p, "record", "records")):

@@ -40,7 +40,7 @@ def _body_config(config):
     _need(is_text(_c0) and _c0 and "\n" not in _c0, "invalid BodySlide preset")
     _need(_valid_groups(groups) and (cold_groups is None or _valid_groups(cold_groups)), "BodySlide groups must be unique plain group names")
     _need(is_text(config["tool_sha256"]) and _QR100.fullmatch(config["tool_sha256"]), "BodySlide executable SHA256 pin missing")
-    _need(is_text(rname) and rname == Path(rname).name and wraps(rname, ".modops-bodyslide-additions", ".json"),
+    _need(is_text(rname) and rname == pn_of(rname) and wraps(rname, ".modops-bodyslide-additions", ".json"),
         "invalid BodySlide receipt name")
     _need(all(is_bool(gf(config, k)) for k in _QT955) and is_int(t := config.get("timeout_seconds", 1800)) and 1 <= t <= 10800,
             "Invalid BodySlide boolean or timeout")
@@ -117,7 +117,7 @@ def _run_bodyslide_stage(temp, tool, data, config, runner=None):
         shutil.copy2(source, dest)
     presets, groups = _body_xml_names(stage)
     _need(vin(config, "preset", presets), f"BodySlide preset not found: {config['preset']}")
-    _need(not (absent := set(config["groups"]) - groups), "BodySlide group missing: " + jc(sorted(absent)))
+    _need(not (absent := set(config["groups"]) - groups), "BodySlide group missing: " + jcs(absent))
     game_data.mkdir()
     output.mkdir()
     _prepare_body_config(stage, game_data, output)
@@ -171,8 +171,7 @@ def _cold_config(ctx, config, *, cold=True):
     for mod in ordered_mods(ctx.profile_dir):  # lowest priority first: later files win, as in MO2
         root = _slider_dir(ctx, mod)
         extra = cfnin(mod, base)
-        if (not cold and not extra) or (extra and cfin(mod, _cf((config["tool_mod"],
-                config["output_mod"])))) or nisd(root / "SliderSets" if extra else root): continue
+        if (not cold and not extra) or (extra and cfin(mod, _cf(gv(config, 'tool_mod output_mod')))) or nisd(root / "SliderSets" if extra else root): continue
         try: files, groups = _safe_tree(root), _body_xml_names(root)[1]
         except (ValueError, OSError, ET.ParseError) as exc:
             if not extra: raise
@@ -339,8 +338,7 @@ def plan_incremental_tools(_prev_digests, mod_deltas, **_identity):
     from modops_rules import RULES
     paths = [norm(row["path"]) for rows in (mod_deltas or {}).values() for row in rows]
     def reads(rule, path):
-        if "/" not in path and path.endswith(ARCHIVE_EXTS + PLUGIN_EXTS): return gb(rule, "bsa" if path.endswith(ARCHIVE_EXTS) else "types")
-        return gb(rule, "files") and re.match(rule["files"], path) is not None
+        return gb(rule, "bsa" if path.endswith(ARCHIVE_EXTS) else "types") if "/" not in path and path.endswith(ARCHIVE_EXTS + PLUGIN_EXTS) else gb(rule, "files") and re.match(rule["files"], path) is not None
     return {"run": [tool for tool, rule in RULES.items() if tool != "install" and any(reads(rule, p) for p in paths)]}
 # BSA packing: ESL dummy plugins for extra chunks; loose copies are deleted only after a bsa_inventory round trip.
 # A file a lower-priority mod holds loose stays loose (loose beats archived).

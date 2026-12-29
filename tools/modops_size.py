@@ -107,7 +107,7 @@ def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_sa
     lost = _cf(p for r in gone for p in gl(r, "plugins"))
     return ("QUARANTINED_SAVE_LOCK: " + jc(affected)) if (affected := sorted(lost & _cf(save_plugins))) else ("SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None)
 def load_order_master_digest(masters):
-    return _h256(enc_u(jn((map(cf, masters))))).hexdigest()
+    return sha256_bytes(enc_u(jn((map(cf, masters)))))
 def tier_of(row, policy): return validate_tier(row.get("tier", policy["size_base"]), policy, label=f"{row.get('name', 'entry')}.tier")
 def counts(catalogue):
     policy = size_policy(catalogue)
@@ -131,7 +131,7 @@ def assign_tier(existing, additions, row, batch, policy):
     if (direct := row.get("tier", batch.get("tier"))) is not None: return validate_tier(direct, policy, label=f"{row.get('name', 'entry')}.tier")
     enabled = [e for e in existing + additions if gt1(e, "enabled")]
     highest = max((tier_of(e, policy) for e in enabled), default=policy["size_base"])
-    count = sum(1 for e in enabled if tier_of(e, policy) <= highest)
+    count = sum(tier_of(e, policy) <= highest for e in enabled)
     return validate_tier(highest if count < highest else highest + policy["size_unit"], policy, label=f"{row.get('name', 'entry')}.tier")
 def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
     rows = gt(batch, "entries")
@@ -282,7 +282,7 @@ def validate_waves(units):
     errors = [f"{u.get('unit_id', '?') if is_dict(u) else '?'}:{e}" for u in units for e in validate_unit(u)]
     good = [u for u in units if not validate_unit(u)]
     ids = Counter(plki(good, "unit_id"))
-    waves = Counter((u["tier"], u["wave_index"]) for u in good)
+    waves = Counter(gv(u, 'tier wave_index') for u in good)
     return errors + [f"DUPLICATE_UNIT:{k}" for k, n in ids.items() if n > 1] + ['DUPLICATE_WAVE:{}:{}'.format(t, w) for (t, w), n in waves.items() if n > 1]
 def tree_digest(root):
     root = Path(root)
@@ -416,11 +416,11 @@ def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snap
     return {"status": "PROMOTED", "unit_id": unit["unit_id"], "attempts": rec["attempt"] + 1}
 def reconcile_renewal_journals(state_dir, rollback):
     out = []
-    for journal in sorted(Path(state_dir).glob("renewal-*.journal.json")):
+    for journal in sorted(pglob(state_dir, "renewal-*.journal.json")):
         if ndict(rec := read_json_or(journal)) or gne(rec, "schema", JOURNAL_SCHEMA): raise RuntimeError(f"RENEWAL_JOURNAL_CORRUPT: {journal}")
         if "R7" in gt(rec, "done"):  # promoted: only its working files were left
             _c0 = rec['unit_id']
-            for p in (*Path(state_dir).glob(f"renew-{_c0}-*"),
+            for p in (*pglob(state_dir, f"renew-{_c0}-*"),
                     *(Path(state_dir, '.{}-{}.json'.format(k, _c0)) for k in _QT1003)): _rmtree(p) if isd(p) else unlink_ok(p)
             ap_d(out, 'status unit_id', "PROMOTED", _c0)
         else:
@@ -474,7 +474,7 @@ def gate(cand, runtime=RUNTIME):
             "runtimes") else (None if gis(cand, "pin_verified") and gnf(cand, "contents_known") else "BLOCKED_UNVERIFIED_SOURCE")
 def score(cand, current_id=None):
     quality = min(3, max(0, gi0(cand, "quality_tier")))
-    cht = min(1.0, max(0.0, float(cand.get("cht_coverage", 0.0))))
+    cht = min(1.0, max(0.0, float(g0(cand, "cht_coverage"))))
     return (W_QUALITY * quality + round(W_CHT * cht) + W_ESL * gb(cand, "esl") + W_SUPERSEDE * (current_id in gt(cand, "supersedes"))
             + W_DEFECT * gi0(cand, "known_defects") + W_SLOT * gi0(cand, "full_slots"))
 def rank(cand, current_id=None): return score(cand, current_id), max(3, gi0(cand, "quality_tier"))  # tiers above the score cap break ties
@@ -537,7 +537,7 @@ def repick(entries, files, contents, tier):
         elif vin(e, "modid", single) and _ADDON_MAIN.search(name) and nrx(_QR110, name) and nrx(_ADDON_MAIN, e["name"]):
             whole = lflt(is_part, mains) if is_part(cur) else [f for f in mains if nrx(_ADDON_MAIN, gs_s(f, "name"))]
             for f in whole if is_part(cur) or leq(whole, 1) else (): add(e, f, "ADDON_ONLY", f"目前只裝了附加檔「{name}」，缺少這個主檔", 90)
-    known = contents([(p["modid"], fid) for p in picks.values() for fid in dict.fromkeys((p["old_fileid"], p["fileid"]))]) if picks else {}
+    known = contents([(p["modid"], fid) for p in picks.values() for fid in dict.fromkeys(gv(p, 'old_fileid fileid'))]) if picks else {}
     plugins = {fid: paths and manifest_paths(paths)["plugins"] for fid, paths in known.items()}  # []: a file without plugins
     def fits(p):  # a page not asked to the end comes back next time
         old, new = (plugins.get(p[k], "?") for k in _QT12)
@@ -550,7 +550,7 @@ def repick(entries, files, contents, tier):
                 added=cf_excl(new or (), _cf(nn(old, new))))
     return out
 def classify_unavailable(entry):
-    keys = {str(k): og(v, "fileid", v) for k, v in (gmap(entry, "variants")).items()}
+    keys = {str(k): og(v, "fileid", v) for k, v in gmit(entry, "variants")}
     tags = [tuple(_RES.findall(k)) for k in keys]
     return "SINGLE_FILE" if llt(set(keys.values()), 2) else ("CONTENT_CHOICE" if llt(set(tags), len(tags)) else "UNKNOWN_RESOLUTION") if (any(tags)) else ("UNKNOWN_RESOLUTION" if _QR111.search(j1(keys)) else "CONTENT_CHOICE")
 def dir_matches_cand(d, c):  # an nx-* peer reuses a folder only with the same Nexus id
@@ -566,8 +566,7 @@ def stale_round(rows, old, path):  # earlier finds first, then every category in
     now = int(time.time())
     scan = gd(doc, "checked")
     found = gt(doc, "found")
-    order = sorted((t for t in rows if vin(t[1], "modid", found) or now - g0(scan, str(sub2(t, 1, "modid"))) > PAGE_FRESH),
-            key=lambda t: (not old(t[1]), g0(scan, str(sub2(t, 1, "modid"))), t[0]))
+    order = sk((t for t in rows if vin(t[1], "modid", found) or now - g0(scan, str(sub2(t, 1, "modid"))) > PAGE_FRESH), lambda t: (not old(t[1]), g0(scan, str(sub2(t, 1, "modid"))), t[0]))
     return [t for _, t in sk(((vnin(t[1], "modid", found) and (seen.update([t[2]]) or seen[t[2]]), t) for t in order), ig(0))][:STALE_PER_RUN]
 def pin_nexus_md5(slots, cached, **net):  # Nexus must map the md5 to the same file: a .meta proves nothing
     from modops_sources import _batched
@@ -867,7 +866,7 @@ def _renew_rollback(state_dir, prof, ow_dir, cat_path, rec):
     if (bak := meta.get("cat_backup")) and cat_path and isf(bak):
         atomic_replace_bytes(Path(cat_path), rbytes(bak))
         unlink_ok(Path(bak))
-    for d in list(gt(meta, "staged_dirs")) + lmap(str, Path(state_dir).glob(f"renew-{rec['unit_id']}-*")): _rmtree(d)
+    for d in list(gt(meta, "staged_dirs")) + lmap(str, pglob(state_dir, f"renew-{rec['unit_id']}-*")): _rmtree(d)
     unlink_ok(meta_path)
 def reconcile_renewal(ctx, sdir=None):  # first step of a run: no stage writes overwrite, so what the player put there since stays
     sdir = sdir or m2(ctx, 'modops/renewal-state')
@@ -946,8 +945,8 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     ban((save_mode := save_mode or modops_saves.mode(ctx)) not in SAVE_MODES, f"invalid save_mode: {save_mode}")
     from modops_build_pipeline import plan_incremental_tools
     from modops_shared import active_plugins_list
-    mo2 = Path(ctx.mo2)
-    prof = Path(ctx.profile_dir)
+    mo2 = m2(ctx)
+    prof = pf(ctx)
     cat_path = ga(ctx, "catalogue")
     bak_root = Path(getattr(ctx, "backup", mo2.with_name("ModOps-Backups")))
     sdir = Path(state_dir or mo2 / 'modops/renewal-state')
@@ -957,7 +956,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     if execute and stage_hooks is None: __import__('modops_tool_engine').require_idle("cross-mod renewal")
     if execute: mkdirs(sdir)
     reconciled = reconcile_renewal(ctx, sdir) if execute else []  # a dry run only lists pending journals
-    slots = {k: {**v, "save_locked": save_mode == "active_save"} for k, v in (gmap(spec, "slots")).items()}
+    slots = {k: {**v, "save_locked": save_mode == "active_save"} for k, v in gmit(spec, "slots")}
     plan = plan_slot_renewals(slots, soft_refs=spec.get("soft_refs"))
     tier = validate_tier(spec.get("tier") or profile_size(ctx) or 1000, size_policy({}), label="renewal tier")
     ups = [(s, r) for s, r in sitems(plan) if veq(r, "decision", "UPGRADE_REPLACE")]
@@ -1028,7 +1027,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             return True
         def r5():
             old_k = _cf(old_mods)  # R7 disables these: their plugins must not stand in for the new ones
-            ctx_run["after"] = after = read_plugs(wave_plugs, [d for d, _ in ctx_run["staged"].values()] + [d for d in pre_dirs if ncf(d) not in old_k])
+            ctx_run["after"] = after = read_plugs(wave_plugs, [d for d, _ in vvals(ctx_run, "staged")] + [d for d in pre_dirs if ncf(d) not in old_k])
             need = _cf((*new_plugs, *ctx_run["before"]))  # this wave's plugins and those it could orphan, not older ghosts
             if miss := [p for p in wave_plugs if cfin(p,
                     need) and p not in after and not (gdata and (gdata / p).is_file())]: raise ValueError(f"RENEWAL_PLUGIN_MISSING: {miss[:5]}")
@@ -1046,7 +1045,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
                 cat_obj = read_json(cat_path)
                 new_k = _cf((*rep_map, *cat_new))
                 old_k = _cf((*old_mods, *cat_old)) - new_k
-                def id_of(r): return (r["modid"], r["fileid"]) if gt_i(r, "modid") and gt_i(r, "fileid") else None
+                def id_of(r): return gv(r, 'modid fileid') if gt_i(r, "modid") and gt_i(r, "fileid") else None
                 new_ids = {k for e in new_ents if (k := id_of(e))}
                 def row_key(r): return gcf(r, "name") if is_dict(r) else None
                 kept = [mku(r, 'enabled superseded_by', False, list(rep_map)) if row_key(r) in old_k
@@ -1092,10 +1091,10 @@ def _nested_reparse(root):
 def _meta_archive(d):  # MO2 meta.ini installationFile or .modops-install.json archive basename
     if isf(q := d / "meta.ini") and not _reparse(q):
         if m := _QR121.search(q.read_text("utf-8-sig", "replace")):
-            if nm := Path(sl(vstrip(m, 1).strip('"'))).name: return nm
+            if nm := pn_of(sl(vstrip(m, 1).strip('"'))): return nm
     if isf(j := d / ".modops-install.json") and not _reparse(j):
         if is_dict(doc := read_json_or(j, {})) and is_text(arc := doc.get("archive")) and arc:
-            return Path(sl(arc)).name
+            return pn_of(sl(arc))
     return ""
 def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} without a Skyrim SE mod id
     if nisf(q := d / "meta.ini") or _reparse(q): return {}
@@ -1143,7 +1142,7 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
         rep["freed_bytes"] += r["bytes"]
         if (_c0 := r["archive"]):
             for q in (Path(_c0), Path(_c0 + ".meta")): unlink_ok(q)
-            vapp(rep, "reclaimed_archives", Path(_c0).name)
+            vapp(rep, "reclaimed_archives", pn_of(_c0))
             rep["freed_bytes"] += r["archive_bytes"]
     return rep
 def parse_dds_header(path_or_bytes):
@@ -1232,7 +1231,7 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
     overlay_mod = f"DBW_VRAM_Optimized_{tier_u}"
     mdir = Path(_op_abspath(str(m2(ctx, "mods"))))
     out_root = mdir / overlay_mod
-    man_path = pf(ctx, f"modops-vram-overlay-{tier_u.lower()}.json")
+    man_path = pf(ctx, 'modops-vram-overlay-%s.json' % tier_u.lower())
     old_entries = gmap(read_json_dict(man_path), "entries")
     winners = resolve_vfs_loose_texture_winners(mdir, (list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir)))
     ban(pinned_sha256 and texconv_exe and hash_file(Path(texconv_exe)) != pinned_sha256.lower(), "TEXCONV_PIN_MISMATCH")
@@ -1311,8 +1310,7 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
                             unlink_ok(fp)
                             if (rp := relp(fp, out_root)) not in pruned: pruned.append(rp)
                     if Path(dp) != out_root:
-                        try: os.rmdir(dp)
-                        except OSError: pass
+                        with _sup(OSError): os.rmdir(dp)
                 if new_entries: ensure_meta()
                 else: rm_tree(out_root)
             write_man(new_entries)

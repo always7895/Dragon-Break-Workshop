@@ -20,7 +20,7 @@ _SPENT = _SpentDict({0: 0.0})
 _LOCK = threading.RLock()
 _CUR_TOPIC = threading.local()
 _listing = functools.lru_cache(1)(lambda: mm.detect())  # one look at the harnesses per run
-def _spent_of(topic): return _SPENT[0] if is_list(_SPENT) else (_SPENT.get(0, 0.0) + _SPENT.get(topic, 0.0))
+def _spent_of(topic): return _SPENT[0] if is_list(_SPENT) else (g0(_SPENT, 0) + g0(_SPENT, topic))
 def _spent_total(): return _SPENT[0] if is_list(_SPENT) else sum(_SPENT.values())
 def _spent_add(topic, dt):
     if is_list(_SPENT): _SPENT[0] += dt
@@ -61,7 +61,7 @@ def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
     return nodes
 def _is_local(url): return try_or(lambda: bool(_mod_local_url(url)), False, (ValueError, OSError))
 def _model_is_vision(model_id):
-    leaf = Path(sl(text_of(model_id).strip())).name
+    leaf = pn_of(sl(text_of(model_id).strip()))
     return bool(leaf and mm._VISION_MODEL_RX.search(leaf) and nrx(mm._TEXT_ONLY_MODEL_RX, leaf))
 def _vision_from_health(base, h, get):
     if ndict(h): return False
@@ -112,7 +112,7 @@ def _votes(state, question, image, order):
             if not more_up and dead_failures >= 1: break
             continue
         got = sub2(res, "answers", "q")
-        votes[res["model"]] = [got["choice"], max(got["probabilities"].values())]
+        votes[res["model"]] = [got["choice"], max(vvals(got, "probabilities"))]
     return votes
 def ask(topic, state, *, image=None, choices=None, question=None):
     row = sub2(read_json(DECISIONS), "topics", topic)
@@ -243,8 +243,7 @@ def ensure_decision_server(target="nemotron-decision", *, settings=None, env=Non
         _START_FAILED.discard(target)
         return r
     if is_dict(argv := mm._launch_argv(target, _mod__port(url), env, launcher_roots)): return argv
-    try: (starter or _start)(argv, timeout)
-    except Exception: pass  # the launcher waits for /health itself
+    with _sup(Exception): (starter or _start)(argv, timeout)  # the launcher waits for /health itself
     if (r := up(True)):
         _OFF.discard(target)
         _START_FAILED.discard(target)
@@ -282,7 +281,7 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
         all_n = _all_s1_nodes(settings, env, launcher_roots)
         disc_kw = mk('settings env port_probe http_get launcher_roots', settings, env, port_probe, http_get, launcher_roots)
         extra_nodes = (
-            [(n["id"], n["base_url"], n["model"]) for n in discover_systemone_nodes(**disc_kw)[3:]
+            [gv(n, 'id base_url model') for n in discover_systemone_nodes(**disc_kw)[3:]
              if n["ready"] and (n["supports_vision"] or not media)]
             if lgt(all_n, 3) else []
         )
@@ -343,7 +342,7 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             if media and is_dict(questions) and _QT4 <= set(questions):  # CPU: one screen pass first
                 if "screen" not in (ans := ask({"screen": questions["screen"]})): return {}
                 sc = ans["screen"]
-                if gnin(sc, "choice", _QT3) and sc.get("confidence", 0.0) >= 0.80 and og(state, "controller_signal") != "world_signal" and leq(questions, 4):
+                if gnin(sc, "choice", _QT3) and g0(sc, "confidence") >= 0.80 and og(state, "controller_signal") != "world_signal" and leq(questions, 4):
                     crit = list(sub2(questions, "action", "criteria"))
                     ak = "wait" if geq(sc, "choice", "loading_screen") and "wait" in crit else "none" if "none" in crit else crit[0]
                     return {**ans, "action": mk('type choice probabilities confidence', "choice", ak, {k: float(k == ak) for k in crit}, 1.0),

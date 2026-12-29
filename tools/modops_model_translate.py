@@ -299,7 +299,7 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(), ambiguous_k
                 base = tr.taiwan_unify(raw_base, surface="vmad" if ui_row else "plugin", include_owner=False)
                 if _has_mainland(base, taiwan): base = _vmad_unified(raw_base)
                 if not _has_mainland(base, taiwan): it["s2twp_baseline"] = base
-        if "segment" in row: it["key"], it["segment"] = row["en"], row["segment"]
+        if "segment" in row: it["key"], it["segment"] = gv(row, 'en segment')
         items.append(it)
     task = (
         "Translate Skyrim mod texts from ANY source language (English, Simplified Chinese, Japanese, Korean, Russian, "
@@ -346,7 +346,7 @@ def _book_source_hash(source): return sha256_bytes(source.encode())
 def _verified_long_book_sources(scan):
     contexts = defaultdict(set)
     for g in (*getattr(scan, "gaps", ()), *getattr(scan, "refill_gaps", ()), *getattr(scan, "heal_gaps", ())):
-        if is_dict(g) and gt_s(g, "text") and lgt(g["text"], MAX_SOURCE_CHARS): contexts[g["text"]].add(g.get("record"))
+        if is_dict(g) and gt_s(g, "text") and lgt(g["text"], MAX_SOURCE_CHARS): vadd(contexts, g["text"], g.get("record"))
     return {src for src, kinds in contexts.items() if kinds == {"BOOK"}}
 def _prompt_fits(batch):
     try: return bool(_batch_prompt(batch))
@@ -470,7 +470,7 @@ def _choices(listing):
 def _propose_recurring(sc, entries, profile_dir):
     owners = defaultdict(set)
     for r in sc.gaps:
-        if is_dict(r) and gt_s(r, "text"): owners[r["text"]].add(r.get("mod"))
+        if is_dict(r) and gt_s(r, "text"): vadd(owners, r["text"], r.get("mod"))
     prop = [{"english": en, "candidate": cht, "mods": vl(owners, en)} for en, cht in entries.items() if lge(owners[en], 3) and tr.classify(en) == "EN"]
     _save(Path(profile_dir, CANDIDATE_FILE), {"schema": SCHEMA, "proposals": sk(prop, lambda r: (-r["mods"], r["english"]))})
     return len(prop)
@@ -699,11 +699,11 @@ def _strict_json(raw):
         return out
     return _jl(dec_s(raw), object_pairs_hook=pairs)
 def _queue_key(root):
-    loc = str(Path(root).resolve())
+    loc = str(pres(root))
     return loc.casefold() if is_nt() else loc
 def export_translation_queue(ctx, directory, *, scan=None, official_loader=None, report=print):
     root = _queue_root(directory, for_export=True)
-    plan = _queue_plan(ctx, Path(ctx.profile_dir), scan=scan, official_loader=official_loader)
+    plan = _queue_plan(ctx, pf(ctx), scan=scan, official_loader=official_loader)
     entries = []
     prompts = {}
     for i, batch in enumerate(plan["batches"], 1):
@@ -734,7 +734,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     )
     plan["state"]["exported_queues"] = exports
     _save(plan["state_path"], plan["state"])
-    tot = sum(plki(entries, "count"))
+    tot = sum_p(entries, "count")
     report('[models-translate] queue exported: {} batches, {} strings; {} new prompts; no model call'.format(len(prompts), tot, created))
     return mk('status batches strings new_prompts rules_id', "EXPORTED", len(prompts), tot, created, plan["rules_id"])
 def _original_fill_txt_sources(scan):
@@ -755,11 +755,10 @@ def _original_fill_txt_sources(scan):
 def _current_scan_rows(plan):
     idx = plan["enforced_index"]
     def terms_for(txt, cls): return [t for t in _tra_glossary_hits(txt, idx) if _tra_glossary_term_occurs(txt, t[0])] if cls == "EN" else []
-    res = {(r["en"], r["mod"], r["class"]): mk('en mod class where terms', r["en"], r["mod"], r["class"], r["where"], terms_for(r["en"], r["class"]))
+    res = {gv(r, 'en mod class'): mk('en mod class where terms', r["en"], r["mod"], r["class"], r["where"], terms_for(r["en"], r["class"]))
            for r in _mod_todo(plan["scan"], known={}, index=idx, include_kept_source=True, english_words=plan["lowercase_words"])}
     for g in plan["scan"].gaps:
-        if is_dict(g) and gin(g, "subrecord", _QT985) and (ident := (g.get("text"), g.get("mod"),
-            g.get("class"))) in res: res[ident]["where"] = '{}.{} {}'.format(g.get('record'), g['subrecord'], gs(g, 'plugin'))
+        if is_dict(g) and gin(g, "subrecord", _QT985) and (ident := gg(g, 'text mod class')) in res: res[ident]["where"] = '{}.{} {}'.format(g.get('record'), g['subrecord'], gs(g, 'plugin'))
     for rel, mod, values in _original_fill_txt_sources(plan["scan"]):
         for val in set(values):
             if (kind := tr.classify_source(val)) in _QT986 and (ident := (val, mod, kind)) not in res: res[ident] = mk('en mod class where terms', val,
@@ -851,7 +850,7 @@ def _legacy_queue_records(root):
     recs = {}
     for r in val:
         if is_dict(r) and _valid_queue_row(r.get("file"), r) and r["mod"]: recs.setdefault(r["file"], pick_k(r, _QT4))
-    return "LEGACY", list(recs.values()), len(val) - len(recs)
+    return "LEGACY", lvals(recs), len(val) - len(recs)
 def _evaluate_import(batch, answers, plan, *, ignored=(), allow_revised=()):
     wanted = plks(batch, "en") | set(ignored)
     runs = plan["rejection_runs"]
@@ -941,7 +940,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
     in_dir = root / "in"
     out_dir = root / "out"
     ban(any(_is_link(p) or nisd(p) for p in (in_dir, out_dir)), "unsafe translation queue in/out directory")
-    profile = Path(ctx.profile_dir)
+    profile = pf(ctx)
     summary = mku(dict.fromkeys(_QT2, 0), 'gone_reasons status', {}, "COMPLETE")
     binding = _trusted_queue_binding(_dict(_json(profile / STATE_FILE, {})), root)
     cur_rules = _queue_current_rules(ctx, profile, official_loader=official_loader)
@@ -962,9 +961,9 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             cur_rules), "translation rules changed during import")
     src_rows = _current_scan_rows(plan)
     fill_bridge, fill_amb = _verified_fill_identity_rows(plan["scan"], src_rows)
-    todo_keys = {(it["en"], it["mod"]) for it in plan["todo"]}
+    todo_keys = {gv(it, 'en mod') for it in plan["todo"]}
     named = plks(records, "file")
-    summary["malformed"] += sum(1 for it in out_dir.iterdir() if it.name not in named)
+    summary["malformed"] += sum(it.name not in named for it in out_dir.iterdir())
     learned, completed, rej_runs = gv(plan, 'learned completed rejection_runs')
     seen_ids = set()
     receipts = {k: v for k, v in _dict(vget(plan, "state", "imported_batches")).items() if is_text(k) and is_dict(v) and geq(v, "source_sha256", cur_rules)}
@@ -1052,7 +1051,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
         if summary["accepted"]: _propose_recurring(plan["scan"], learned, ctx.profile_dir)
     return _print_import_summary(summary, report)
 def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=None, runner=None, official_loader=None, max_batches=None, wall_budget=GO_WALL_BUDGET, progress_every=25, workers=None, report=print):
-    profile = Path(state_dir) if state_dir is not None else Path(ctx.profile_dir)
+    profile = Path(state_dir) if state_dir is not None else pf(ctx)
     target = _safe_output(profile / LEARNED_FILE)
     limit = _dict(_dict(_json(ctx.catalogue, {})).get("scale")).get("translate_batches_per_run", DEFAULT_BATCH_LIMIT) if max_batches is None else max_batches
     limit = limit if is_int(limit) and 0 <= limit <= 100000 else DEFAULT_BATCH_LIMIT

@@ -7,7 +7,7 @@ from modops_stability import active_plugins_list as _sta_active_plugins_list
 from modops_stability import _section_values, _try, _tune_text, _tune_values
 from modops_tool_engine import manifest, need
 from modops_vfs_engine import _child, _folded
-CONFIG_DIR = Path(__file__).resolve().parent.with_name("config")
+CONFIG_DIR = pres(__file__).parent.with_name("config")
 globals().update(read_json(CONFIG_DIR / "mcm-runtime-rules.json")["consts"])
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (
     manifest("mcm_helper_settings", "settings-surface")[k] for k in _MANIFEST_KEYS
@@ -335,7 +335,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
         drifted = outcome == "OVERWRITE_DRIFT"
         if outcome == "FAILED" or (drifted and pid in required):
             path = _c0("provider_path") or _c0("effective_path") or str((mo2 / "overwrite" if drifted else folder) / rel)
-            remedy = f"remove or relocate overwrite file {path}; {reason or 'overwrite preset differs'}" if drifted else str(reason or "preset not effective")
+            remedy = 'remove or relocate overwrite file {}; {}'.format(path, reason or 'overwrite preset differs') if drifted else str(reason or "preset not effective")
             vapp(report, "blockers", mk('preset file outcome reason', pid, path, outcome, remedy))
         kept_s = f" owner_kept={vl(entry, 'owner_kept')}" if _c0("owner_kept") else ""
         detail = ('{} ({})'.format(entry['provider'], entry['provider_path']) if outcome == "INTENTIONAL_OWNER"
@@ -436,9 +436,9 @@ def _plugin_inis(prof, tops, overlay_root, managed):
     out = {}
     for f in gt(read_json_dict(prof / "modops-tune.json"), "files"):
         if _cf(vp(f, "path").name) in _QT107:
-            managed.update({(r["section"], r["key"]): vs(r, "new") for r in f["settings"]})
+            managed.update({gv(r, 'section key'): vs(r, "new") for r in f["settings"]})
     others = [top for owner, top in tops.items() if not _eq(owner, MOD_NAME)]
-    for e in filter(None, (nx((top[n] for top in others if n in top)) for n in (_cf(Path(p).stem) + ".ini" for p in _sta_active_plugins_list(prof)))):
+    for e in filter(None, (nx((top[n] for top in others if n in top)) for n in (_cf(pstem(p)) + ".ini" for p in _sta_active_plugins_list(prof)))):
         theirs = _ini_vals(e.path)
         copy = _ini_vals(overlay_root / e.name)
         for (s, k), v in managed.items():
@@ -446,12 +446,12 @@ def _plugin_inis(prof, tops, overlay_root, managed):
                 sdd(out.setdefault(e.name, {}), s)[k] = [v, *got, *gt(copy, sk)]
     return out
 def key_problems(ctx):
-    mo2 = Path(ctx.mo2)
+    mo2 = m2(ctx)
     reg = read_json(HOTKEYS_FILE)
     seen = set()
     found = {}
     known = reg["sources"]
-    for base, root in itertools.product(_KEY_BASES, ((mo2 / "overwrite", *(Path(mo2, "mods", n) for n in enabled_mods(Path(ctx.profile_dir)))))):
+    for base, root in itertools.product(_KEY_BASES, ((mo2 / "overwrite", *(Path(mo2, "mods", n) for n in enabled_mods(pf(ctx)))))):
         for e in (*(top := _entries(root / base)), *(x for d in top if isd(d) for x in _entries(d.path))):
             rel = _cf(relp(p_ent(e), root))
             if new(rel, _KEY_EXTS) or rel in seen or seen.add(rel) or fsz(e) > 200_000: continue
@@ -504,15 +504,15 @@ def _hud_coord_warnings(found, acc_bar_1080):
                 if sec != "main": continue
                 if (fv := _try(lambda x=v[-1]: float(x), None, ValueError)) is None: continue
                 if "scale" in k and not (0.0 < fv <= 200.0):
-                    _b0('{} [Main] {}={:g} out of (0, 200]'.format(Path(rel).name, k, fv))
+                    _b0('{} [Main] {}={:g} out of (0, 200]'.format(pn_of(rel), k, fv))
                 elif _QR120.search(k) and not (-1000.0 <= fv <= 3840.0):
-                    _b0('{} [Main] {}={:g} out of [-1000, 3840]'.format(Path(rel).name, k, fv))
+                    _b0('{} [Main] {}={:g} out of [-1000, 3840]'.format(pn_of(rel), k, fv))
     return warns
 _UNSET = object()
 def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     cfg = read_json(RUNTIME_PRESETS_FILE)
-    mo2 = Path(ctx.mo2)
-    prof = Path(ctx.profile_dir)
+    mo2 = m2(ctx)
+    prof = pf(ctx)
     mine = _cf(MOD_NAME)
     _c0 = mo2 / "overwrite"
     roots = [("overwrite", _c0)] + [(n, Path(mo2, "mods", n)) for n in enabled_mods(prof)]
@@ -637,7 +637,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         want = bom + fixed.encode(enc)
         current = target.read_bytes() if isf(target) else None
         managed = repaired > 0 or current is not None
-        if cm_drift := managed and current != want: note(f"{target}: expected {cm_owner} controlmap.txt with {repaired} repaired hotkey(s)", target, want)
+        if cm_drift := managed and current != want: note('{}: expected {} controlmap.txt with {} repaired hotkey(s)'.format(target, cm_owner, repaired), target, want)
         if managed and not (_overlay_wins(roots, [_cf(cm_owner)]) and not list(_hits(roots[:1], Path(cm_rel).parts))):
             note('{}: overlay does not win the VFS (needs {} enabled above {} and no overwrite controlmap.txt)'.format(target, MOD_NAME, cm_owner))
         cm_audit = mk('status source_owner path repaired_hotkeys', "DRIFT" if cm_drift else "OK", cm_owner, str(target), repaired)
@@ -645,7 +645,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         note(f"{target}: stale controlmap.txt overlay without a provider", target, None)
         cm_audit.update(status="DRIFT", path=str(target))
     for rel, seed in gd(cfg, "seed_files").items():
-        if found(seed["when"]) and not found(rel): note(f"{overlay_root / rel}: missing {seed['when']} profile", overlay_root / rel, seed["content"].encode())
+        if found(seed["when"]) and not found(rel): note('{}: missing {} profile'.format(overlay_root / rel, seed['when']), overlay_root / rel, seed["content"].encode())
     fs_cfg = gmap(cfg, "fsmp")
     fs_audit = st_r("NOT_APPLICABLE", "hdtsmp64.dll not installed")
     if fs_cfg and found(fs_cfg["dll_gate"]):
@@ -796,8 +796,8 @@ def undecided_menus(ctx, presets=None):
     tr = __import__("modops_translate")
     presets = _load_presets(presets)
     left = []
-    mo2 = Path(ctx.mo2)
-    prof = Path(ctx.profile_dir)
+    mo2 = m2(ctx)
+    prof = pf(ctx)
     done = _folded((*presets, *sub2(presets, "__policy__", "defaults_ok"), *(plki(read_json(RUNTIME_PRESETS_FILE)["classic_papyrus_mcms"], "script"))))
     cpath = mo2.joinpath(*_BSA_PEX_CACHE)
     disk = d if is_dict(d := _try(lambda: marshal.loads(cpath.read_bytes()), {}, (OSError, ValueError, EOFError, TypeError))) else {}
@@ -815,7 +815,7 @@ def undecided_menus(ctx, presets=None):
                 if isf(e) and _cf(e.name).endswith(".pex") and _cf(e.name) not in done:
                     done.add(_cf(e.name))
                     if _pex_classic(_try(p_ent(e).read_bytes, b"", (OSError, ValueError))): left.append(f"{mod}: {e.name}")
-    act = {_cf(Path(p).stem) for p in _sta_active_plugins_list(prof)} if isf(prof / "plugins.txt") else set()
+    act = {_cf(pstem(p)) for p in _sta_active_plugins_list(prof)} if isf(prof / "plugins.txt") else set()
     ini_b = {_cf(x.strip()) for fn in _QT983 if act and isf(ip := prof / fn)
              for (s, k), vs in _ini_vals(ip).items() if s == "archive" and k.startswith("sresourcearchivelist")
              for x in vs[-1].split(",") if x.strip()}

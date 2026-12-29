@@ -12,7 +12,7 @@ def _say(ctx, key, *args): return sub2(words(ctx), "saves", key).format(*args)
 def load(ctx): return _doc(ctx, STATE)
 def _store(ctx, state):
     if not gaf(ctx, "dry") and state != load(ctx): write_json(pf(ctx, STATE), state, durable=True)
-def _key(path): return [Path(path).name, fmns(Path(path))]
+def _key(path): return [pn_of(path), fmns(Path(path))]
 def own_saves(ctx):
     start = _doc(ctx, "modops-done.json").get("go_started") or float("inf")
     end = _mtime(pf(ctx, "modops-verify.json"))
@@ -142,7 +142,7 @@ def hold(ctx, rows, entries):
     save = playthrough(ctx)
     mods = mp(ctx)
     waiting = {}
-    old = {n: w for n, w in (gmap(state, "waiting")).items() if save}
+    old = {n: w for n, w in gmit(state, "waiting") if save}
     by = by_cfn(rows)
     raw = {gcf(e, "name"): e for e in entries}
     def absent(row): return nisd(mods / row["name"])
@@ -172,7 +172,7 @@ def hold(ctx, rows, entries):
         if by.pop(cfn(row)) and vin(row, "name", used): by[cfn(row)] = _as_installed(ctx, row["name"], row)
     for key in [k for k, row in by.items() if save and row.get("new_game") and absent(row)]: leave_out(key, ["new_game"])
     if (rules := ga(ctx, "rules")) and (waiting or any(r.get("save_held") for r in by.values())):
-        for _, _, names in exclusive_conflicts(rules, list(by.values())):
+        for _, _, names in exclusive_conflicts(rules, lvals(by)):
             keys = [n.casefold() for n in names if cfin(n, by)]
             has_held = any(vget(by, k, "save_held") for k in keys)
             for key in keys:
@@ -180,7 +180,7 @@ def hold(ctx, rows, entries):
                     leave_out(key, ["exclusive"])
     if save: state["playing"] = save["key"]
     if getattr(ctx, "command", "go") in _QT105 and (state or waiting): _store(ctx, {**state, "waiting": waiting})
-    return list(by.values())
+    return lvals(by)
 def guard(ctx, entry, staged):
     name = entry["name"]
     save = playthrough(ctx)
@@ -217,7 +217,7 @@ def switched_off(ctx): return cfs(_held(ctx)) - cfs(enabled_mods(ctx.profile_dir
 def plan_fall_back(ctx):
     write_json(_plan_file(ctx), {**(state := load(ctx)), "fell_back": _good(ctx), "own_kept": gne(state, "fell_back", _good(ctx))}, durable=True)
 def _own(ctx, entries, keep_added):
-    folder = Path(ctx.profile_dir)
+    folder = pf(ctx)
     add = _doc(ctx, "modops-add.json")
     names = {n for job in gseq(add, "pending") if keep_added for n in (*job["names"], *(plki(job["before"], "name")))}
     files = [*folder.glob("Skyrim*.ini"), *([folder / "modops-add.json"] if names else [])]
@@ -302,7 +302,7 @@ def _session_end(ctx, state, since):
     log = vp(found, "log")
     crash = map_crash_to_mods(ctx, rtext(log))
     name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
-    mods = {m for m in (*crash["modules"].values(), *crash["plugins"].values()) if m and m != "overwrite" and nsw(m, "ModOps")}
+    mods = {m for m in (*vvals(crash, "modules"), *vvals(crash, "plugins")) if m and m != "overwrite" and nsw(m, "ModOps")}
     mods = {m for m in mods if not debug.protected_framework(m)}
     if name == "unknown":  # the one mod that this crash and an earlier one both name
         name = next((min(both) for old in gseq(state, "crashes") if leq(both := mods & set(old), 1)), "unknown")

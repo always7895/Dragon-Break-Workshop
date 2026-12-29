@@ -53,7 +53,7 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
         v = dict(v) if is_dict(v) else _unverified("VISION_BAD_VERDICT")
         v.setdefault("elapsed_s", round(time.monotonic() - t0, 3))
         if geq(v, "status", "FAIL") and (note := NOT_A_DEFECT.get(_get(v, "answer", "choice"))):
-            pfm('[ui] {}: {}', note, Path(path).stem)
+            pfm('[ui] {}: {}', note, pstem(path))
             v.update(status="PASS", reason=note)
         return key, v
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="judge-part") as pool:
@@ -169,7 +169,7 @@ def interior_shadow_crush(frame):
     n = len(flat)
     p50 = flat[n // 2]
     p75 = flat[(n * 3) // 4]
-    crushed = round(sum(1 for v in flat if v < 16) * 100.0 / n, 1)
+    crushed = round(sum(v < 16 for v in flat) * 100.0 / n, 1)
     if p50 < 20 and p75 < 42 and crushed >= 45.0:
         return mk('status reason backend model p50 p75 crushed_pct screenshot diagnosis',
             "FAIL", "INTERIOR_TOO_DARK", "pixel-grid", None, p50, p75, crushed, str(path),
@@ -264,7 +264,7 @@ def model_navigation_choice(verdict, choices):
     return choice if choice in choices and _is_num(conf) and conf >= modops_vision.THRESHOLD else None
 def merge_ui_results(first, second):
     def joined(key): return list(gseq(first, key)) + list(gseq(second, key))
-    retried = {gnm(r) for r in gseq(second, "checks")}
+    retried = smap(gnm, gseq(second, "checks"))
     checks = [r for r in gseq(first, "checks") if gnin(r, "name", retried)] + list(gseq(second, "checks"))
     merged = dict(
         first, checks=checks, navigation=joined("navigation"), phase="all",

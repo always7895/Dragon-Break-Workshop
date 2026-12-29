@@ -332,7 +332,7 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
                 continue
         try:
             data = p.read_bytes()
-            sha = _h256(data).hexdigest()
+            sha = sha256_bytes(data)
             arb_p(dst := dst_root / p.name, data)
             if hash_file(dst) != sha:
                 unlink_ok(dst)
@@ -343,7 +343,7 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
         except OSError as exc: add_fail(p.name, "COPY_FAILED", str(exc), ga(exc, "winerror"))
     fail_stems = {stemcf(vp(f, "file")) for f in failed}
     for nm in list(copied):
-        if cfin(Path(nm).stem, fail_stems):
+        if cfin(pstem(nm), fail_stems):
             unlink_ok(dst_root / nm)
             copied.remove(nm)
             hashes.pop(nm, None)
@@ -427,7 +427,7 @@ def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and export
     return found
 class Bootstrap:
     def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main", clock=time.monotonic, sleep=time.sleep, wait_seconds=OWNER_WAIT_SECONDS):
-        self.project = Path(project).resolve()
+        self.project = pres(project)
         self.ops = ops or NativeOps()
         self.pins = (pins if pins is not None else read_json(PIN_FILE))
         _need(not _unsafe_name(profile or ""), "Invalid bootstrap profile")
@@ -536,7 +536,7 @@ class Bootstrap:
     def await_clicks(self, names):
         self.ask_clicks(names)
         self.wait(lambda: say("first_run", "clicks", jc(left)) if (left := [n for n in names if not self.find_archive(n)]) else None, 1)
-    def packages(self): return [("skse", SKSE_FILES)] + [(p["artifact"], p["files"]) for p in gl(self.pins, "root_packages")]
+    def packages(self): return [("skse", SKSE_FILES)] + [gv(p, 'artifact files') for p in gl(self.pins, "root_packages")]
     def clicks(self): return [n for n, files in self.packages() if _owner_click(self._pin(n)) and not self._present(files)]
     def load_settings(self):
         path = self.project / 'config/local-settings.json'
@@ -588,14 +588,14 @@ class Bootstrap:
     def discover(self, planned=None):
         path, settings = self.load_settings()
         saved = settings.get("game_root") or (str(vp(settings, "game_data").parent) if settings.get("game_data") else None)
-        kept = saved and game_ready(Path(saved).resolve())
-        if (game := Path(saved).resolve() if kept else discover_game(self.ops.steam_roots()) or planned) is None: return False
+        kept = saved and game_ready(pres(saved))
+        if (game := pres(saved) if kept else discover_game(self.ops.steam_roots()) or planned) is None: return False
         if not planned: self.ensure_files(game)
         if not planned and version_tuple(actual := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] != SUPPORTED_RUNTIME: self.fix_version(game, actual)
         if not kept: settings.update(game_root=str(game), game_data=str(game / "Data"))
         home = self.project if "mo2_root" in settings else self.home()
         defaults = mk('game_root game_data mo2_root backup_dir ini_dir', str(game), str(game / "Data"), str(home / "MO2"), str(home / "Backups"),
-                (settings["ini_dir"] if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / 'My Games/Skyrim Special Edition')))
+                (settings["ini_dir"] if "ini_dir" in settings else str(pres(self.ops.documents()) / 'My Games/Skyrim Special Edition')))
         for k, v in defaults.items(): settings.setdefault(k, v)
         mo2 = Path(_op_abspath(settings["mo2_root"]))
         settings.setdefault("downloads_dir", str(mo2 / "downloads"))
@@ -626,8 +626,7 @@ class Bootstrap:
         there = [p for p in steam_libraries([steam]) if under_any(p, [drive + "\\"])] if steam else [Path(drive + "\\Steam")]
         writable_there = [p for p in there if self.ops.writable(p / 'steamapps/common')]
         fallback = Path(drive + "\\SteamLibrary")
-        if writable_there: library = writable_there[0]
-        else: library = fallback if steam and self.ops.writable(fallback / 'steamapps/common') else (there[0] if there else fallback)
+        library = writable_there[0] if writable_there else (fallback if steam and self.ops.writable(fallback / 'steamapps/common') else (there[0] if there else fallback))
         planned = library / GAME_DIR
         self.discover(planned=planned)
         self.receipt["host"] = self.ops.provision_host(self)
@@ -644,10 +643,8 @@ class Bootstrap:
             idle += 1
             if (user := self.ops.steam_user()) is None:  # closed: Steam resumes a download that its manifest calls unfinished, without asking
                 if steam:
-                    try: self.add_library(exe, library)
-                    except PermissionError: pass
-                try: mkdirs(library / "steamapps")
-                except PermissionError: pass
+                    with _sup(PermissionError): self.add_library(exe, library)
+                with _sup(PermissionError): mkdirs(library / "steamapps")
                 if _steam_has_login(exe) and nexi(acf := _manifest(library)):
                     acf_body = (
                         f'"AppState"\n{{\n\t"appid"\t\t"{STEAM_APP_ID}"\n\t"Universe"\t\t"1"\n\t"StateFlags"\t\t"1026"\n'
@@ -823,7 +820,7 @@ class Bootstrap:
         for s in _QT3: config.has_section(s) or config.add_section(s)
         general = config["General"]
         def qt_text(v): return sl((v[11:-1] if wraps(v, "@ByteArray(", ")") else v).replace("\\\\", "\\")).rstrip("/")
-        actual = Path(t).resolve().as_posix() if (t := qt_text(gs(general, "gamePath"))) else ""
+        actual = pres(t).as_posix() if (t := qt_text(gs(general, "gamePath"))) else ""
         if actual and nisd(actual):  # a new Windows: the game now lives in another folder
             for k, v in vit(config, "customExecutables"): config["customExecutables"][k] = _rsub("(?i)^" + _resc(actual),
                     lambda _: self.game.as_posix(), v.replace("\\\\", "/"))
@@ -842,7 +839,7 @@ class Bootstrap:
         size = int(exes.get("size", "0"))
         if (registered := (skse_i := nx((i for i in range(1, size + 1) if geq(exes, f"{i}\\title", "SKSE")))) is not None):
             binary = qt_text(gs(exes, f"{skse_i}\\binary"))
-            _need(binary and cfeq(Path(binary).resolve().as_posix(), loader.casefold()), "Existing SKSE executable points to a different loader")
+            _need(binary and cfeq(pres(binary).as_posix(), loader.casefold()), "Existing SKSE executable points to a different loader")
         else:
             exes["size"] = str(i := size + 1)
             for k, v in (_QT120, ("binary", loader), ("workingDirectory", self.game.as_posix()), _QT121, _QT122, _QT123): exes[f"{i}\\{k}"] = v

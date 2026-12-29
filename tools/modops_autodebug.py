@@ -111,7 +111,7 @@ def _skse_logs(ctx, since):
 def _providers(ctx):
     from modops_conflicts import ordered_mods
     lookup = {}
-    for mod in ordered_mods(Path(ctx.profile_dir)):
+    for mod in ordered_mods(pf(ctx)):
         if isd((folder := mp(ctx, mod, 'SKSE/Plugins'))):
             for path in folder.glob("*.dll"): lookup[ncf(path)] = mod
     return lookup
@@ -228,8 +228,7 @@ def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_rep
         try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
         except (ValueError, OSError, _serr, MemoryError) as exc: out["dump_error"] = _err(exc)
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
-    out["papyrus_tail"] = (papyrus_reader or _safe_lines)(ini_p(ctx, 'Logs/Script/Papyrus.0.log'), 5)
-    out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)
+    upd_k(out, 'papyrus_tail skse_logs', (papyrus_reader or _safe_lines)(ini_p(ctx, 'Logs/Script/Papyrus.0.log'), 5), (skse_reader or _skse_logs)(ctx, launched_at))
     select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls, dialog_text=dialog_text)
     pfm('[triage] dump: {} fault {}', out.get('exception_code', 'unavailable'), gor(out, 'faulting_module', 'unknown'))
     pfm('[triage] stack modules: {}; Application event: {}', vl(out, 'stack_hits'), 'found' if out['event'] else 'unavailable')
@@ -317,7 +316,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     if lne(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}, 1): return
     culprit = next(iter(mods))
     rows = lflt(is_dict, entries or ())
-    profile = Path(ctx.profile_dir)
+    profile = pf(ctx)
     base = {cf(og(x, "name", x)) for x in gl(modops.load_json(ctx.catalogue), "stability_baseline")}
     own = next((e for e in rows if gcf(e, "name") == (low := culprit.casefold())), {})
     if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or gin(own, "kind", _QT948) or isf(Path(ctx.mo2,
@@ -328,8 +327,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     skey = f"{culprit}:{digest}"
     write_json(strikes_path, {**strikes, skey: (count := gi0(strikes, skey) + 1)})
     if count < 2: return
-    update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(Path(ctx.mo2,
-        "mods", e["name"])) for e in extra}))
+    update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(m2(ctx, "mods", e["name"])) for e in extra}))
     pfm('[crash-self-heal] auto-quarantined repeated crash DLL mod: {}', culprit)
     return culprit
 def section_header(line):

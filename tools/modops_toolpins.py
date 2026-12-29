@@ -19,7 +19,7 @@ def require(name, path, *, origin=None):
     pin = _pin(name)
     path = Path(path)
     where = f" ({origin})" if origin else ""
-    if nisf(path): raise ToolPinError(f"{pin['label']}{where}: {path} is not a file; install {pin['label']} {pin['version']} from {pin['source']}")
+    if nisf(path): raise ToolPinError('{}{}: {} is not a file; install {} {} from {}'.format(pin['label'], where, path, pin['label'], pin['version'], pin['source']))
     actual = hash_file(path)
     if not is_pinned(name,
             actual): raise ToolPinError('{}{}: {} has SHA-256 {}, which is not a pinned build; expected {} {} from {} (SHA-256 {})'.format(pin['label'],
@@ -54,7 +54,7 @@ def dotnet_roots(environ=None):
     found = {}
     for val in (environ.get("DOTNET_ROOT"), registered_install_location(), str(Path(environ.get("ProgramFiles", r"C:\Program Files"), "dotnet"))):
         if val: found.setdefault(_op_nc(os.path.realpath(val)), Path(val))
-    return list(found.values())
+    return lvals(found)
 def _subdirs(path):
     try: return lflt(isd, path.iterdir())
     except OSError: return []
@@ -148,7 +148,7 @@ def _newest_list(src):
     data = base64.b64decode(modops.request_json(f"{api}git/blobs/{stated}")["content"])
     ban(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != stated, f"{name}: hash mismatch")
     modops_bashtags.parse_yaml(dec_s(data))
-    return mku(src, 'branch commit pinned sha256 url', branch, commit, str(datetime.date.today()), _h256(data).hexdigest(),
+    return mku(src, 'branch commit pinned sha256 url', branch, commit, str(datetime.date.today()), sha256_bytes(data),
             'https://raw.githubusercontent.com/{}/{}/{}'.format(src['repo'], commit, name))
 def _try_out(ctx, tid, folder, version, page):
     import modops, modops_selfupdate
@@ -193,7 +193,7 @@ def adopt(ctx, entry):
         _save(ctx, state)
 def settle(ctx):
     from modops_rules import RULES, pending
-    ran = {k: sub2(v, -1, "reason") for k, v in (gmap(ga(ctx, "_go_report") or {}, "tools")).items() if veq(v[-1], "decision", "RAN")}
+    ran = {k: sub2(v, -1, "reason") for k, v in gmit(ga(ctx, "_go_report") or {}, "tools") if veq(v[-1], "decision", "RAN")}
     state = _state(ctx.tools)
     trial = {t: r for t, row in vit(state, "raised") if row.get("on_trial") and vin(RULES[r := _rule(t)], "label", ran)}
     with _sup(OSError, ValueError, KeyError, RuntimeError):  # unknown: it stays on trial

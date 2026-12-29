@@ -45,7 +45,7 @@ def desired_active(patches, spec, plugins, file_exists):
         elif _auto_satisfied(p["auto"], plugins, file_exists): chosen[code] = "auto condition present: " + p["auto"]
     return chosen, sorted(deactivate)
 def check_spec(plan, spec):
-    rules = {cf(c): v for c, v in (gmap(spec or {}, "verify")).items()}
+    rules = {cf(c): v for c, v in gmit(spec or {}, "verify")}
     errors = []
     unchecked = []
     for code in plan["active"]:
@@ -97,7 +97,7 @@ def verify_output(output, plan, spec):
     graphs = {}
     if isd(meshes):
         for p in (x for x in grglob(meshes) if isf(x) and extcf(x) in _QT103): push(graphs, stemcf(p), p)
-    rules = {cf(c): v for c, v in (gmap(spec, "verify")).items()}
+    rules = {cf(c): v for c, v in gmit(spec, "verify")}
     missing = []
     if is_list(saved := read_json_or(output / ACTIVE_FILE)):
         now = set(active_set(saved))

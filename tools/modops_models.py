@@ -49,7 +49,7 @@ def _find_installed(name):
 def _shared_folders(*_roots_and_minute):  # the same for every program; newest version of an editor extension first
     out = []
     for root, _, rest in (spec.partition("/") for spec in _CLI_FOLDERS if "{0}" not in spec):
-        with _sup(OSError): out += srev(map(str, Path(base).glob(rest))) if (base := env(root)) else []
+        with _sup(OSError): out += srev(map(str, pglob(base, rest))) if (base := env(root)) else []
     return out
 def _direct_executable(name):
     if not (found := _find(name)): return
@@ -197,7 +197,7 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
     try:
         with _TempDir(prefix="modops-model-", dir=directory, ignore_cleanup_errors=True) as folder:
             for name, payload in (extra_files or {}).items():
-                ban(ntext(name) or Path(name).name != name or name in _QT28, "unsafe extra workdir filename")
+                ban(ntext(name) or pn_of(name) != name or name in _QT28, "unsafe extra workdir filename")
                 (Path(folder, name)).write_bytes(payload)
             args = [str(x).replace("{workdir}", folder) for x in argv]
             proc = subprocess.Popen(args, shell=False, cwd=folder, env=_safe_environment(environment), stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, start_new_session=(not_nt()), creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if is_nt() else 0))
@@ -348,7 +348,7 @@ def _ensure_omp_profile(ext=False):
 def _omp_has_oauth_login(provider="openai-codex", kind="oauth%"):  # kind %: any credential, so a key too
     if nisf((dbfile := _omp_profile_agent() / "agent.db")): return False
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{dbfile.as_posix()}?mode=ro", uri=True, timeout=1)) as db:
+        with contextlib.closing(sqlite3.connect('file:%s?mode=ro' % dbfile.as_posix(), uri=True, timeout=1)) as db:
             return veq(db.execute(
                     "SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider=? AND lower(credential_type) LIKE ? AND "
                         "coalesce(disabled_cause,'')='' LIMIT 1)", (provider, kind)).fetchone(), 0, 1)
@@ -466,7 +466,7 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
         wtext(path, _jd(record, sort_keys=True) + "\n")
         return record
 def _cleanup_empty_claude_project(cwd, home=None):
-    slug = _QR111.sub("-", str(Path(cwd).resolve()))
+    slug = _QR111.sub("-", str(pres(cwd)))
     target = Path(Path(home) if home is not None else Path.home(), '.claude/projects', slug)
     with _sup(OSError):
         if target.is_dir() and nsym(target): target.rmdir()
@@ -633,7 +633,7 @@ def _harness_entries(config):
         _c0 = spec.get
         exe_name = _c0("executable") or (_c0("argv") or [hname])[0]
         argv_base = list(_c0("argv") or [exe_name]) if is_text(exe_name) else []
-        if (ntext(exe_name) or cfin(Path(exe_name).name, SHELLS) or any(ntext(a) or "\0" in a or any_in(DANGEROUS_FLAGS, a) for a in argv_base)):
+        if (ntext(exe_name) or cfin(pn_of(exe_name), SHELLS) or any(ntext(a) or "\0" in a or any_in(DANGEROUS_FLAGS, a) for a in argv_base)):
             ap_d(out, 'name status reason models reasoning billing', f"harness:{hname}", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE", [], [], "subscription")
             continue
         st, why = _QT116 if not _resolve_cli_executable(f"harness:{hname}", exe_name, config) else harness_tools_disabled(spec, argv_base) or _QT117
@@ -748,7 +748,7 @@ def _gpu_safe(selector, config):
 def _gpu_guard(config, *keys):  # repeated right before each launch or POST: a listing may predate the game
     keys += _PI_NAMES if set(keys) & set(_PI_NAMES) else ()
     if nany((_gpu_safe(k, config) for k in keys)) and skyrim_live(): raise ModelGuardError("UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED")
-def _is_pi(*names): return any(nis(n, tuple) and stemcf(Path(n)) == "pi" for n in names)
+def _is_pi(*names): return any(nis(n, tuple) and stcf(n) == "pi" for n in names)
 _PI_COMPAT_KEYS = frozenset(qa_table("models")["pi_compat_keys"])
 def _pi_clean_model(pid, m):
     _c0 = m['id']
@@ -820,7 +820,7 @@ def _opencode_models(exe):
     for mid, doc in _QR124.findall(dec_r(out["stdout"])):
         with _sup(ValueError, AttributeError):
             cost = gmap(_jl(doc), "cost")
-            free = (cost.get("input"), cost.get("output")) == _QT125
+            free = gg(cost, 'input output') == _QT125
             if _SAFE_SELECTOR.fullmatch(mid) and not (free and mid.startswith("opencode/")):  # those answer without any account: nobody chose that service
                 ap_d(rows, 'id billing status reason', mid, "subscription" if free else "paid", "AVAILABLE", "LISTED")
     if veq(out, "status", "OK"): _state(lambda d: d.update(opencode=[me, rows, time.time() + 86400]))
@@ -1093,7 +1093,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                                     "models": {mid: {}}}} if base else {})), ptext)
                     def fill(text): return _QR135.sub(lambda m: subs[m[0]], text)
                     args = lmap(fill, raw if model else _drop_empty_model(raw))
-                    env = {k: fill(v) for k, v in (gmap(spec, "env")).items()} or None
+                    env = {k: fill(v) for k, v in gmit(spec, "env")} or None
                     if target == "harness:pi" and thinking:
                         ban(thinking not in REASONING, "unsupported Pi thinking level")
                         drop = {i + k for i, a in enumerate(args) if a == "--thinking" for k in _QT136}
@@ -1235,7 +1235,7 @@ def discover_launchers(*, env=None, roots=None):
     for d in dict.fromkeys(dirs if roots is None else ()):  # bare Piccolo: listed, never auto-started
         with _sup(OSError):
             if "piccolo-vl" not in found and (spec := _LAUNCHERS.get("Start-Piccolo-4B-VL-CPU.ps1")) and (f := d.parent / "Engines/piccolo_vl/piccolo_vl_server.py").is_file() and _no_link_chain(f): found["piccolo-vl"] = {**spec, "server": str(f)}
-    return list(found.values())
+    return lvals(found)
 def _launch_argv(target, port, env, roots):
     if geq(nn(env, _env), "MODOPS_NO_MODEL_CONFIG", "1"): return ok_r(False, "AUTO_START_DISABLED")
     script = nx((x["script"] for x in discover_launchers(env=env, roots=roots) if veq(x, "id", target) and "script" in x))

@@ -62,7 +62,7 @@ def _image(image_path):
     _must_v(100 <= fsz(p) <= MAX_IMAGE, "VISION_IMAGE_SIZE")
     data = p.read_bytes()
     kind = "png" if extl(p) == ".png" else "jpeg"
-    _must_v((kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n")) or (kind == "jpeg" and data.startswith(b"\xff\xd8")), f"VISION_{kind.upper()}_HEADER")
+    _must_v((kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n")) or (kind == "jpeg" and data.startswith(b"\xff\xd8")), 'VISION_%s_HEADER' % kind.upper())
     return p, data, "image/" + kind
 def _apply_subs(text, subs):
     for key, val in subs: text = text.replace(key, val)

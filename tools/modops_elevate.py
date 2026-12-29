@@ -77,11 +77,11 @@ def pagefile_plan(entries, ram_mb, free_mb, drive="C:"):
     if entries is None: return _QT100
     rows, (init, top) = [strip_s(e) for e in entries if strip_s(e)], pagefile_target(ram_mb)
     sizes = [[int(v) for v in r.split()[1:3] if v.isdigit()] for r in rows]
-    if any(r.startswith("?:") or llt(z, 2) or z == [0, 0] for r, z in zip(rows, sizes)) or sum(plki(sizes, 1)) >= top: return _QT101
+    if any(r.startswith("?:") or llt(z, 2) or z == [0, 0] for r, z in zip(rows, sizes)) or sum_p(sizes, 1) >= top: return _QT101
     cur = next((z for r, z in zip(rows, sizes) if cfeq(r[:2], drive.casefold())), [0, 0])
     return (_QT102) if (free_mb + cur[1] - top < DISK_RESERVE_MB) else ("MISSING", [r for r in rows if cfne(r[:2], drive.casefold())] + ['{}\\pagefile.sys {} {}'.format(drive, max(init, cur[0]), max(top, cur[1]))])
 def pagefile_warning(state):  # SETTLED: nothing was changed, so it is never a pass
-    return f"RAM + pagefile is below {FLOOR_MB // 1024} GB and the system drive lacks the free space to raise it" if geq(state, "pagefile", "SETTLED") else None
+    return 'RAM + pagefile is below %s GB and the system drive lacks the free space to raise it' % (FLOOR_MB // 1024) if geq(state, "pagefile", "SETTLED") else None
 def under_test_runner(): return "unittest" in _smods or "pytest" in _smods or gb(_env, "PYTEST_CURRENT_TEST")
 def _env_on(name, off=_QT11): return cf(gs(_env, name)) not in off
 def is_admin():
@@ -141,7 +141,7 @@ def in_system32(*names):
     root = gor(_env, "SystemRoot", r"C:\Windows")
     return all(_op_isf(_op_join(root, "System32", n)) for n in names)
 def _is_x86_dotnet(p):
-    try: s = cf(Path(p).resolve())
+    try: s = cf(pres(p))
     except OSError: s = cf(p)
     return "(x86)" in s or "progra~2" in s
 def dotnet_root_for(major, *portable, desktop=False, allow_system=True):
@@ -290,7 +290,7 @@ def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_
 def _clean(val):
     raw = str(val).replace("/", "\\")  # mixed-slash prefixes are UNC too: refuse before resolve() can probe SMB
     if raw.startswith("\\\\") or ntpath.splitdrive(raw)[0].startswith("\\\\"): raise ElevationError(f"UNSAFE_PATH: {val!r}")
-    try: s = str(Path(val).resolve())
+    try: s = str(pres(val))
     except OSError: raise ElevationError(f"UNSAFE_PATH: {val!r}") from None
     if nrm(SAFE_RE, s): raise ElevationError(f"UNSAFE_PATH: {s!r}")
     return s
@@ -312,7 +312,7 @@ def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=No
     if launcher is None and _LATCH: return 22, {"status": "ELEVATION_ALREADY_USED", "exit_code": 22}
     if launcher is None and not can_elevate(): return 22, {"status": "ELEVATION_REQUIRED_NONINTERACTIVE", "exit_code": 22}
     host = NativeHost(None)
-    py_exe = Path(sys.executable).resolve()
+    py_exe = pres(sys.executable)
     modops_py = Path(__file__).with_name("modops.py").resolve()
     for p in (py_exe, modops_py):
         if nisf(p) or host.is_reparse(p) or nrm(SAFE_RE, str(p)): raise ElevationError(f"UNSAFE_EXECUTABLE: {p}")
@@ -381,9 +381,9 @@ def run(bootstrap, *, host=None, launcher=None):
     mkdirs(run_dir)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
     mkdirs(vp(task, "dump_folder"))
-    code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := _h256(data).hexdigest())
+    code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := sha256_bytes(data))
     res = _read_json(run_dir / "result.json") or {}
-    res = res if (res.get("schema"), res.get("run_id")) == (RESULT_SCHEMA, task["run_id"]) else {}
+    res = res if gg(res, 'schema run_id') == (RESULT_SCHEMA, task["run_id"]) else {}
     steps = gmap(res, "steps")
     reasons = list(glist(res, "reboot_reasons"))
     actions = {**skipped, **{c: dict(gor(steps, c, {"status": "NOT_RUN"})) for c in runnable}}

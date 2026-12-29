@@ -150,8 +150,7 @@ def _pbr_dir_token(root):
     if nisd((pbr := root / 'textures/pbr')): return top
     sub = top
     for dp, _, _ in os.walk(pbr):
-        try: sub = max(sub, os.stat(dp).st_mtime_ns)
-        except OSError: pass
+        with _sup(OSError): sub = max(sub, os.stat(dp).st_mtime_ns)
     return sub
 def quality_vfs_rank(name, entry=None, root=None):
     try:
@@ -295,7 +294,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
             upd_k(row, 'status reason', st, rsn)
             return False
         if _QR104.fullmatch(plugin): return block("blocked", "load-order-generated plugin is not promotable")
-        if vne(row, "fit", "MATCH"): return block(row["fit"].lower(), jc(row["reasons"]) or "translation fit is not MATCH")
+        if vne(row, "fit", "MATCH"): return block(vlow(row, "fit"), jc(row["reasons"]) or "translation fit is not MATCH")
         if provider is None: return block("blocked", "game Data cannot be moved")
         if winner == provider:
             return block(row["status"], row["reason"]) if veq(row, "status", "promoted") else block("already_wins", "matching translation already wins")
@@ -484,7 +483,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     def big(n): return any(ncf(p) == "femalehead.nif" and fsz(p) > 2e5 for p in cas(n))
     if "high poly head.esm" not in plugins and nany((not hph(n) and big(n) for n in live())): off.update({n: "ORPHAN_HPH_MOD" for n in free() if hph(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in vit(ui, n) if wraps(rel, "interface/", ".swf")} for n in live()}
-    off.update({n: "CORRUPT_SWF" for n in free() if "corrupt" in swf[n].values()})
+    off.update({n: "CORRUPT_SWF" for n in free() if "corrupt" in vvals(swf, n)})
     core = {f"interface/{n}" for n in CORE_SKYUI_SWFS}
     names = live()
     has_dll = {n: "skse" in tops[n] and any((Path(mods_dir, n, "skse/plugins")).rglob("*.dll")) for n in names if ui[n]}
@@ -579,7 +578,7 @@ def _stale_scripts(mo2, high_first, plugins=()):
         for p in (Path(mo2, "mods", n, "scripts")).glob("*.pex"): push(loose, ncf(p), (n, p))
     copies = {k: chain for k, chain in loose.items() if TRANSLATION.search(sub2(chain, 0, 0))}
     bases = {k: [b] for k, chain in copies.items() if (b := _base(chain))}
-    rank = {stemcf(Path(p)): i for i, p in enumerate(plugins)}
+    rank = {stcf(p): i for i, p in enumerate(plugins)}
     packed = {k: [] for k in copies.keys() - bases.keys()}
     for n in names if packed else ():
         if TRANSLATION.search(n): continue
@@ -822,14 +821,14 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
     with ThreadPoolExecutor(8) as pool:
         for name, keys in zip(on, pool.map(lambda n: _asset_keys(Path(mods_dir, n)), on)):
             for key in keys:
-                if (over := prev.get(key)) is not None: above[name].add(over)
+                if (over := prev.get(key)) is not None: vadd(above, name, over)
                 prev[key] = name
     made = vl(LABELS, "themes") - 1
     for g in (n for n in on if sub2(places, n, 0) == made and _UI_PINNED.match(n)):
         is_grass = cfeq(g, "grass cache")
         for n in on:
-            if vlt(at, n, at[g]): above[n].add(g)
-            elif vlt(at, g, at[n]) and (is_grass or sub2(places, n, 0) == made): above[g].add(n)
+            if vlt(at, n, at[g]): vadd(above, n, g)
+            elif vlt(at, g, at[n]) and (is_grass or sub2(places, n, 0) == made): vadd(above, g, n)
     for bottom in (n for n in on if cfin(n, (SOURCES.casefold(), REPAIR_MOD.casefold()))):
         vupd(above, bottom, (m for m in on if vlt(at, bottom, at[m])))
     pbr_spec = {n for n in on if not _pbr_kind(n, _PBR_BASE) and not _pbr_kind(n, _PBR_AIO) and (_has_pbr_name(n) or isd(Path(mods_dir, n,
@@ -841,7 +840,7 @@ def group_mods(mods_dir, high_first, off, places, rules=()):
     for aio in aio_set: vupd(above, aio, (m for m in pbr_spec if vlt(at, aio, at[m])))
     by_cf = cfm(on)
     for a, b in (sk((by_cf[cfk(p, 0)], by_cf[cfk(p, 1)]), at.__getitem__) for p in rules if is_text(p[0]) and is_text(p[1]) and cfne(p[0],
-            cfk(p, 1)) and {cfk(p, 0), cfk(p, 1)} <= by_cf.keys()): above[a].add(b)
+            cfk(p, 1)) and {cfk(p, 0), cfk(p, 1)} <= by_cf.keys()): vadd(above, a, b)
     order = {n: [*sub2(LABELS["themes"], t, "kinds")].index(k) if k else -1 for n, (t, k) in places.items()}
     for t, block in _blocks(low, above, {n: p[0] for n, p in places.items()}):
         ap(rows, (t, ""), [])

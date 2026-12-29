@@ -54,7 +54,7 @@ def scan_formids(path, *, strict=True):
             total_records += 1
             if llt(masters, index):
                 if strict:
-                    raise ValueError(f"MALFORMED_MASTER_INDEX: cannot safely flag {Path(path).name}: unresolved FormID master index {index} at offset {pos}")
+                    raise ValueError('MALFORMED_MASTER_INDEX: cannot safely flag {}: unresolved FormID master index {} at offset {}'.format(pn_of(path), index, pos))
                 bad_idx += 1
                 continue
             if leq(masters, index): formids.append(formid & 0x00ffffff)
@@ -80,7 +80,7 @@ def plugin_light_rules_hash(rules, entries):
     for owner, values in keyed.items():
         ordered = sk(values, lambda value: jdump(value, sort_keys=True, separators=_QT105))
         canonical[owner] = ordered[0] if leq(ordered, 1) else ordered
-    return _h256(jdump(canonical, sort_keys=True, separators=_QT105).encode()).hexdigest()
+    return sha256_bytes(jdump(canonical, sort_keys=True, separators=_QT105).encode())
 def plugin_light_path(): return Path(env("MODOPS_PLUGIN_LIGHT") or _modops().ROOT / 'config/plugin-light.json')
 def _plugin_light_name(name): return (is_text(name) and bool(name) and "/" not in name and chr(92) not in name and cfin(Path(name).suffix,
         PLUGIN_LIGHT_SUFFIXES))
@@ -265,11 +265,11 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         except _E_OVS as exc:
             ap_d(problems, 'plugin reason detail', name, "HEADER_INVALID", str(exc))
             continue
-        for master in info["masters"]: dependencies[master.casefold()].add(name)
+        for master in info["masters"]: vadd(dependencies, master.casefold(), name)
         details[name] = mkd('name path provider light info', name, p, item["provider"], extl(p) == ".esl" or bool(info["flags"] & LIGHT_FLAG), info)
     dep_failed = bool(_try(lambda: [vupd(dependencies, p, d) for p, d in all_dependents(ctx, gl(_modops().load_json(ctx.catalogue),
             "entries") if ctx.catalogue.is_file() else []).items()] and False, True, (CompactSkip, OSError, ValueError)))
-    totals = {"full": sum(nv(d, "light") for d in details.values()), "light": sum(plki(details.values(), "light"))}
+    totals = {"full": sum(nv(d, "light") for d in details.values()), "light": sum_p(details.values(), "light")}
     cands = []
     generated = {}
     for name, d in details.items():
@@ -284,8 +284,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     wanted = [c for c in cands if c["eligible"]]
     merge = [c["plugin"] for c in cands if nv(c, "eligible") and vnin(c, "reason", _QT31) and nv(c, "dependents") and vlt(c, "new_records", 4096)]
     _c0 = len(wanted)
-    _c1 = totals["full"]
-    _c2 = totals["light"]
+    _c1, _c2 = gv(totals, 'full light')
     result = mkd(
             'schema limit_full limit_light implicit_included counts projected_after_fix candidates merge_candidates issues not_flaggable '
                 'flagged compacted skipped snapshot archive_blocks symlink_blocks path_name_blocks unreadable_blocks', "modops.capacity.v1",
@@ -305,10 +304,20 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         allow_sl = bool(gaf(ctx, "allow_save_loss"))
         potential = by_veq(cands, "reason", "NEW_FORMID_OUT_OF_RANGE")
         need_pot = bool(gaf(ctx, "compact")) or _c1 > rel.FULL_PRESSURE
+        pack_est = len(gseq(rel.pack_loose_asset_packs(ctx, force=True, dry_run=True), "packs")) if gaf(ctx, "pack_assets") else 0
+        may_l3 = bool(gaf(ctx, "merge_patches")) or (_c2 + len(wanted) + (len(potential) if need_pot else 0) + pack_est) > rel.LIGHT_MERGE_TRIGGER
+        may_l4 = bool(gaf(ctx, "esmify"))
+        raw_idx = [
+            *wanted, *(potential if need_pot else ()),
+            *([mkd("plugin mod", n, d["provider"]) for n, d in details.items() if d["light"] and d["provider"]] if may_l3 else ()),
+            *([mkd("plugin mod", n, d["provider"]) for n, d in details.items() if d["provider"] and extl(d["path"]) == ".esp"] if may_l4 else ()),
+        ]
+        seen_idx = set()
+        idx_cands = [c for c in raw_idx if (k := cfk(c, "plugin")) not in seen_idx and not seen_idx.add(k)]
         ref_idx = None
-        if (need_pot and potential) or wanted:
+        if idx_cands:
             from modops_vfs_engine import build_reference_index
-            ref_idx = build_reference_index(ctx, wanted + (potential if need_pot else []), progress_every=0)
+            ref_idx = build_reference_index(ctx, idx_cands, progress_every=0)
             result.update(pick_k(ref_idx, _QT301), reference_index={"candidates": ref_idx["candidate_count"], "files": ref_idx["scanned_files"],
                 "archives": ref_idx["scanned_archives"]})
         l1_ok, l1_pre_skip, _ = rel.apply_layer1(ctx, wanted, reference_index=ref_idx, allow_save_loss=allow_sl, dry_run=True) if wanted else ([], [], None)
@@ -325,25 +334,32 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                 ok, reason = preview_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"),
                                          reference_index=ref_idx, allow_hedr_upgrade=pressure_l2)
                 (proven if ok else pre_skipped).append(c if ok else mkd('plugin mod status reason', c["plugin"], c["mod"], "SKIPPED", reason))
-        will_l3 = bool(gaf(ctx, "merge_patches")) or (_c2 + _c0_real + len(proven)) > rel.LIGHT_MERGE_TRIGGER
-        l3_saved = rel.estimate_layer3_savings(ctx, reference_index=ref_idx, allow_save_loss=allow_sl) if will_l3 else 0
-        forecast = {"full": _c1 - _c0_real - len(proven), "light": _c2 + _c0_real + len(proven) - l3_saved}
+        will_l3 = bool(gaf(ctx, "merge_patches")) or (_c2 + _c0_real + len(proven) + pack_est) > rel.LIGHT_MERGE_TRIGGER
+        l3_saved = (rel.estimate_layer3_savings(ctx, reference_index=ref_idx, allow_save_loss=allow_sl, force=True,
+                    assumed_light=cfs(plki(l1_ok + proven, "plugin")), assumed_compacted=cfs(plki(proven, "plugin"))) if will_l3 else 0)
+        forecast = {"full": _c1 - _c0_real - len(proven), "light": _c2 + _c0_real + len(proven) + pack_est - l3_saved}
         result["preflight"] = {"allow_compact": allow, "verified": plk(proven, "plugin"), "forecast": forecast}
         if vgt(forecast, "full", FULL_LIMIT) or vgt(forecast, "light",
                 LIGHT_LIMIT): raise ValueError(
                         'plugin capacity still over limits BEFORE writes; projected full={}, light={}; merge candidates={}'.format(forecast['full'],
                                 forecast['light'], merge[:25]))
         files = [mp(ctx, c["mod"], c["plugin"]) for c in l1_ok + proven]
+        mods_root = m2(ctx, "mods")
         for c in proven:
             files.extend((mp(ctx, c["mod"], ".modops-compact"), mp(ctx, c["mod"], ".modops-relief")))
             for pfx in ("Sound/Voice/", "Meshes/Actors/Character/FaceGenData/FaceGeom/", "Textures/Actors/Character/FaceGenData/FaceTint/"):
                 if isd(ad := mp(ctx, c["mod"], pfx + c["plugin"])): files.append(ad)
             for dep in gseq(c, "dependents"):
-                if (dv := visible.get(dep.casefold())) and (dp := dv.get("provider")):
+                if (dv := visible.get(dcf := dep.casefold())) and (dp := dv.get("provider")):
                     files.extend((dv["path"], mp(ctx, dp, ".modops-compact"), mp(ctx, dp, ".modops-relief")))
+                elif isd(mods_root):
+                    for md_d in mods_root.iterdir():
+                        if isd(md_d) and isf(dp_f := nx((q for q in md_d.iterdir() if isf(q) and ncf(q) == dcf))):
+                            files.extend((dp_f, md_d / ".modops-compact", md_d / ".modops-relief"))
         snap_files = uniq(files + ([mp(ctx, c["mod"], ".modops-relief") for c in l1_ok] if snapshot_fn is None else []))
+        need_snap = bool(snap_files or will_l3 or may_l4 or gaf(ctx, "pack_assets"))
         snap = None
-        if (snap := (snapshot_fn or (lambda paths: _modops().snapshot(ctx, mod_files=paths)))(snap_files) if snap_files else None):
+        if (snap := (snapshot_fn or (lambda paths: _modops().snapshot(ctx, mod_files=paths)))(snap_files) if need_snap else None):
             _c3 = str(snap)
             result["snapshot"] = _c3
             if proven: result["compact_snapshot"] = _c3
@@ -357,27 +373,31 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                     det["info"] = {**det["info"], "flags": g0(det["info"], "flags") | LIGHT_FLAG}
                 vapp(result, "flagged", fn)
             result["compacted"], result["skipped"] = compact_capacity(ctx, proven, allow=allow, reference_index=ref_idx, allow_hedr_upgrade=pressure_l2)
-            result["skipped"].extend(l1_pre_skip + l1_skip)
+            vext(result, "skipped", l1_pre_skip + l1_skip)
             if not allow: result["skipped"].extend(mkd('plugin mod status reason', c["plugin"], c.get("mod"), "SKIPPED",
                     "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT") for c in potential)
             seen_sk = plks(result["skipped"], "plugin")
-            result["skipped"].extend(r for r in pre_skipped if vnin(r, "plugin", seen_sk))
+            vext(result, "skipped", (r for r in pre_skipped if vnin(r, "plugin", seen_sk)))
             actual = cnt_veq(result["compacted"], "status", "COMPACTED")
             l1_cnt = len(l1_flag)
             result["counts"] = {"full": _c1 - l1_cnt - actual, "light": _c2 + l1_cnt + actual}
-            if gaf(ctx, "merge_patches") or sub2(result, "counts", "light") > rel.LIGHT_MERGE_TRIGGER:
-                l3 = result["layer3"] = rel.apply_layer3(ctx, force=bool(gaf(ctx, "merge_patches")), reference_index=ref_idx, allow_save_loss=allow_sl)
-                if geq(l3, "status", "MERGED"): result["counts"]["light"] -= vl(l3, "merged") - vl(l3, "created")
-            if gaf(ctx, "esmify"): result["layer4"] = rel.apply_layer4(ctx, force=True, reference_index=ref_idx, allow_save_loss=allow_sl)
             if gaf(ctx, "pack_assets"):
                 ap_r = result["asset_packs"] = rel.pack_loose_asset_packs(ctx, force=True)
                 if geq(ap_r, "status", "PACKED"): result["counts"]["light"] += len(gseq(ap_r, "packs"))
+            if gaf(ctx, "merge_patches") or sub2(result, "counts", "light") > rel.LIGHT_MERGE_TRIGGER:
+                l3 = result["layer3"] = rel.apply_layer3(ctx, force=bool(gaf(ctx, "merge_patches")), reference_index=ref_idx, allow_save_loss=allow_sl)
+                if geq(l3, "status", "MERGED"): result["counts"]["light"] -= vl(l3, "merged") - vl(l3, "created")
+            if may_l4: result["layer4"] = rel.apply_layer4(ctx, force=True, reference_index=ref_idx, allow_save_loss=allow_sl)
             ban(sub2(result, "counts", "full") > FULL_LIMIT or sub2(result, "counts",
                     "light") > LIGHT_LIMIT, "post-write plugin budget differs from preflight")
-        except BaseException:
+        except BaseException as exc:
+            rb_err = []
             for t in reversed([t for t in rel._act_txs(ctx) if vnin(t, "tx_id", prev_tids)]):
-                _try(lambda tid=t["tx_id"]: rel.restore_relief(ctx, tx_id=tid), None, Exception)
-            if snap is not None:
+                try: rel.restore_relief(ctx, tx_id=t["tx_id"])
+                except Exception as rexc:
+                    rb_err.append(rexc)
+                    if hasattr(exc, "add_note"): exc.add_note('relief rollback failed ({}): {}'.format(t['tx_id'], rexc))
+            if snap is not None and snapshot_fn is None and not rb_err:
                 _modops().restore(Path(snap))
                 ctx._extra_snapshots = [v for v in ctx._extra_snapshots if str(v) != str(snap)]
             raise
@@ -498,7 +518,7 @@ def parse_engine_fixes_toml(text):
             continue
         if not s: continue
         if hdr := _QR118.match(s):
-            raw_sec = hdr[1].strip()
+            raw_sec = vstrip(hdr, 1)
             sec = raw_sec.casefold()
             if sec in seen_secs: errs.append('line {}: duplicate [{}]'.format(i, raw_sec))
             seen_secs.add(sec)
@@ -513,7 +533,7 @@ def parse_engine_fixes_toml(text):
     p = gd(secs, "patches")
     t = qa_table("tune")
     v6_exp = any(nsw(k, _QT4069) for k in gd(secs, "experimental"))
-    v6_fix = any(k in _QT4068 for k in gd(secs, "fixes"))
+    v6_fix = any_in(gd(secs, "fixes"), _QT4068)
     v6 = "enginefixes" in secs or any_in(t["ef_v6_keys"], p) or v6_exp or v6_fix
     v7_core = "memorymanager" in secs or any_in(t["ef_v7_keys"], p)
     v7 = v7_core or "beslcellloadbug" in gd(secs, "fixes")
@@ -523,14 +543,13 @@ def check_engine_fixes(ctx):
     if (path := _find_config(ctx, "SKSE/Plugins/EngineFixes.toml")) is None:
         return mkd('path schema_version ok bESLCellLoadBug missing wrong', None, "missing", False, False, ["EngineFixes.toml"], [])
     doc = parse_engine_fixes_toml(_tune_text(path)[0])
-    ver = doc["schema_version"]
-    secs = doc["sections"]
+    ver, secs = gv(doc, 'schema_version sections')
     miss = []
     wrong = []
     for sec_c, key_c, want, mode in sub2(qa_table("tune"), "ef_checks", ver):
         if (row := gd(secs, sec_c.casefold()).get(key_c.casefold())) is None: miss.append(f"{sec_c}.{key_c}")
         elif vne(row, 0, sec_c) or vne(row, 1, key_c): wrong.append(f"{row[0]}.{row[1]}")
-        elif (not mode and vne(row, 2, want)) or (mode and _try(lambda g=row[2]: int(g), -1, ValueError) < want): wrong.append(f"{sec_c}.{key_c}={row[2]}")
+        elif (not mode and vne(row, 2, want)) or (mode and _try(lambda g=row[2]: int(g), -1, ValueError) < want): wrong.append('{}.{}={}'.format(sec_c, key_c, row[2]))
     esl_ok = ver == "v7" and not doc["errors"] and geq(gd(secs, "fixes"), "beslcellloadbug", _QT4067)
     return mkd('path schema_version ok bESLCellLoadBug missing wrong', str(path), ver, not (miss or wrong or doc["errors"]), esl_ok, miss, wrong)
 def _find_config(ctx, relative):
@@ -668,7 +687,7 @@ def c1_stale(ctx):
     bare = lambda p: {
         **p,
         "cs": {**gd(p, "cs"), "Upscaling": {
-            k: v for k, v in (gmap(gmap(p, "cs"), "Upscaling")).items() if k != "frameGenerationMode"
+            k: v for k, v in gmit(gmap(p, "cs"), "Upscaling") if k != "frameGenerationMode"
         }},
     }
     rec = read_json_dict(path)
@@ -828,13 +847,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: notes.append("display resolution unknown; existing resolution retained")
     ini_set = {fn: _flat(secs) for fn, secs in vit(_TT, "ini_set")}
     if width and height: vupd(ini_set, "SkyrimPrefs.ini", {_QT128: str(int(width)), _QT129: str(int(height))})
-    for fn, secs in (gmap(preset, "ini")).items():
+    for fn, secs in gmit(preset, "ini"):
         upd_d(ini_set, fn, {(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]:
         vupd(ini_set, "Skyrim.ini", _kv("Display", fDefaultWorldFOV=vs(wide, "fov_world"), fDefault1stPersonFOV=vs(wide, "fov_1st")))
     if (has_cs := bool(cs or _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"))):
         ini_set["SkyrimPrefs.ini"][_QT130] = "0"
-    preset_cs = {(s, k): v for blk in _QT1016 if blk == "cs" or cs_v2 for s, keys in (gmap(preset, blk)).items() for k,
+    preset_cs = {(s, k): v for blk in _QT1016 if blk == "cs" or cs_v2 for s, keys in gmit(preset, blk) for k,
         v in keys.items() if cs_v2 or ng(preset, "fallback") or k in (gmap(cs_data, s))}
     updates = defaultdict(dict)
     if _find_config(ctx,
@@ -954,10 +973,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if cs_v2 and hdr is True:
             pn = pn if type(pn := hdr_disp.get("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
             sw = sw if type(sw := hdr_disp.get("sdr_white_nits")) in (int, float) and sw > 0 else 203
-            hdr_vals = dict(
-                dontShowHDRWarning=True, enableHDR=True, hdrAutoDetected=True,
-                hdrPaperWhite=round(max(80, min(480, sw))), hdrPeakNits=max(400, min(10000, round(pn))), hdrUIBrightness=1.0,
-            )
+            hdr_vals = mk('dontShowHDRWarning enableHDR hdrAutoDetected hdrPaperWhite hdrPeakNits hdrUIBrightness', True, True, True, round(max(80, min(480, sw))), max(400, min(10000, round(pn))), 1.0)
             for k, v in hdr_vals.items(): cs_set("HDR Display", k, v)
         elif cs_v2 and hdr is False: cs_set("HDR Display", "enableHDR", False)
         seen = lflt(is_text, gseq(gmap(cs_data, "Presets"), "defaultPacksSeen"))
@@ -992,8 +1008,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if saved != (gmap(settings, "tune")):
         path = Path(env("MODOPS_LOCAL_SETTINGS") or _modops().ROOT / 'config/local-settings.json')
         write_json(path, {**{k: v for k, v in settings.items() if k != "tune"}, **({"tune": saved} if saved else {})}, sort_keys=False)
-    if cs and cs_v2 and g2(cs_data, "HDR Display", "enableHDR") is True and ctx.game and isf(gexe := Path(ctx.game,
-        "SkyrimSE.exe")): _try(lambda: _hw.disable_skyrim_autohdr(ctx, gexe))
+    if cs and cs_v2 and g2(cs_data, "HDR Display", "enableHDR") is True and ctx.game and isf(gexe := gm(ctx, "SkyrimSE.exe")): _try(lambda: _hw.disable_skyrim_autohdr(ctx, gexe))
     return result
 def optimize_game_audit(ctx):
     try: plan = tune(ctx, dry_run=True)
@@ -1454,7 +1469,7 @@ def loot_reuse(ctx):
         return None, state
     plug_text, order_text = _loot_order_texts(ctx, implicit, order)
     core_plug, core_order = _loot_order_texts(ctx, implicit, order, skip_tail=True)
-    def h(s): return _h256(s.encode()).hexdigest()
+    def h(s): return sha256_bytes(s.encode())
     core_ok = h(core_plug) == _c0("plugins_sha256") and h(core_order) == _c0("loadorder_sha256")
     full_ok = h(plug_text) == _c0("plugins_sha256") and h(order_text) == _c0("loadorder_sha256")
     if not (core_ok or full_ok):
@@ -1469,7 +1484,7 @@ def loot_remember(ctx, state, result):
         vis, act, imp, nms = _loot_seed(ctx)
         core_plug, core_order = _loot_order_texts(ctx, imp, order, skip_tail=True)
         rec = mkd('order plugins_sha256 loadorder_sha256 result',
-            order, _h256(core_plug.encode()).hexdigest(), _h256(core_order.encode()).hexdigest(),
+            order, sha256_bytes(core_plug.encode()), sha256_bytes(core_order.encode()),
             {k: v for k, v in result.items() if k != "reused_receipt"},
         )
         entries = _loot_receipt_entries(ctx)
@@ -1662,7 +1677,7 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
             for p in sdir(Path(root)):
                 if isf(p) and extcf(p) == ".ini": plugin_inis[stemcf(p)] = p
     for pname in _plugin_list(ctx.profile_dir):
-        if (pin := plugin_inis.get(stemcf(Path(pname)))) is not None:
+        if (pin := plugin_inis.get(stcf(pname))) is not None:
             if gv := sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(pin)[0]).items() if veq(k, 0, "grass") and vnin(k, 1, fades)):
                 engine.append([ncf(pin), gv])
     control = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
@@ -1705,7 +1720,7 @@ def _grass_files(root):
         raw = rbytes(p)
         _c0 = len(raw)
         ban(_c0 < 4 or ((raw[:4] == b"\0" * 4) != (_c0 == 4)), f"truncated or invalid empty grass cache: {nm}")
-        return nm, {"sha256": _h256(raw).hexdigest(), "size": _c0}, (p, _c0, mt, ino)
+        return nm, {"sha256": sha256_bytes(raw), "size": _c0}, (p, _c0, mt, ino)
     if llt(fresh, 256): ran = lmap(one, fresh.items())
     else:
         from concurrent.futures import ThreadPoolExecutor
@@ -1721,7 +1736,7 @@ def _grass_files(root):
     live = set(cands.values())
     dir_ok = {}
     root_drv = _op_splitdrive(pfx)[0]
-    for k in [k for k in _CGID_MEMO if is_tup(k)]:
+    for k in lflt(is_tup, _CGID_MEMO):
         if not (k and is_text(k[0])):
             del _CGID_MEMO[k]
             dirty = True
@@ -1759,14 +1774,14 @@ def _grass_completion(folder, log, config, empty=()):
     ban(not worlds or final is None, "grass output lacks world/completion evidence")
     ban(vne(final, 0, len(worlds)) or final[2] or final[4], "grass run skipped or failed files/worlds")
     ban((lne(worlds, selected)) if veq(config, "worlds",
-            ["all"]) else (plks(worlds.values(), "formid") != {i16(w) for w in config["worlds"]}), "grass run did not complete all requested worlds")
+            ["all"]) else (plks(worlds.values(), "formid") != smap(i16, config["worlds"])), "grass run did not complete all requested worlds")
     outputs = {**dict.fromkeys(empty, {"size": 4}), **_grass_files(folder)}
     cells = defaultdict(set)
     expected = 0
     for name in outputs:
         ban(not (m := _QR159.fullmatch(name)) or vnin(m, 1, worlds), f"unexpected grass cache filename: {name}")
         ban((coord := (vi(m, 2), vi(m, 3))) in cells[(key := (m[1], m[4] or "plain"))], "duplicate grass cell coordinates")
-        cells[key].add(coord)
+        vadd(cells, key, coord)
     for key, world in worlds.items():
         passes = world.pop("passes")
         ban(lne(passes, world.pop("pass_count")), "missing grass season pass")
@@ -1832,7 +1847,7 @@ def _process_start_time(kernel, handle): return _process_lifetime(kernel, handle
 def _process_image_path(kernel, handle):
     name = _cub(32768)
     if not kernel.QueryFullProcessImageNameW(handle, 0, name, _byr(DWORD(len(name)))): raise win_err()
-    return Path(name.value).resolve()
+    return pres(name.value)
 class ManagedSkyrimProcess:
     def __init__(self, mo2, game_dir):
         self.mo2 = mo2
@@ -2022,7 +2037,7 @@ def _grass_other_cgids(ctx, skip_root):
     skip_cf = cf(skip_root.resolve())
     for _, root in _grass_roots(ctx):
         if nisd(gd := Path(root, "Grass")): continue
-        if cf(Path(root).resolve()) == skip_cf: continue
+        if cf(pres(root)) == skip_cf: continue
         with os.scandir(gd) as it:
             for e in it:
                 if isd_ns(e) or cf_end(e.name, ".cgid"): return True
@@ -2144,7 +2159,7 @@ def crash_suspects(text):
     result = {"modules": [], "plugins": [], "first_module": None}
     skip = {"skyrimse.exe", "kernel32.dll", "ntdll.dll", "kernelbase.dll", "ucrtbase.dll", "vcruntime140.dll"}
     for line in lines[start:start + 180]:
-        result['modules'].extend(dll for dll in _QR163.findall(line) if cfnin(dll, skip) and dll not in result['modules'])
+        vext(result, 'modules', (dll for dll in _QR163.findall(line) if cfnin(dll, skip) and dll not in result['modules']))
         for plugin in _QR164.findall(line):
             if (p := plugin.strip()) not in result["plugins"]: vapp(result, "plugins", p)
     result["first_module"] = nx(iter(result["modules"]))
@@ -2272,7 +2287,7 @@ def _dialog_dlls(ctx, title, body=""):
     if new(title.lower(), ".dll") and text:
         want = _QR167.sub("", title.casefold())
         loaded = _QR168.findall(text)
-        if want and (hits := [d for d in dict.fromkeys(loaded) if _QR167.sub("", stemcf(Path(d))) == want]):
+        if want and (hits := [d for d in dict.fromkeys(loaded) if _QR167.sub("", stcf(d)) == want]):
             return hits
     return [title]
 def _process_cpu_seconds(pid):
@@ -2587,7 +2602,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                 if a > hi + 1: lo, hi, _ = a, b, dead.append(p + ((lo, hi, E, False),))
                 else: hi = max(hi, b)
             dead.append(p + ((lo, hi, E, False),))
-        for a in sk(dict.fromkeys(dead), lambda a: (len(a), sum(plki(a, 3)), sum(vl(x, 2) for x in a), sum(x[0] - x[1] for x in a))):
+        for a in sk(dict.fromkeys(dead), lambda a: (len(a), sum_p(a, 3), sum(vl(x, 2) for x in a), sum(x[0] - x[1] for x in a))):
             if (la := len(a)) == 1 and lle(sub2(a, 0, 2), 4):
                 lo0, hi0, ts0, se0 = a[0]
                 if any(blo <= lo0 and hi0 <= bhi for mk in _sub_masks(ts0, se0) for blo, bhi in b1.get(mk, ())): continue
@@ -2607,7 +2622,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
         if kd2: kd[2] = kd2
         one = gl(kd, 0) + [a for a in gl(kd, 1) if lle(sub2(a, 0, 2), 1)]
         if lgt(mul := [a for k, v in kd.items() for a in v if k > 1 or (k and lgt(sub2(a, 0, 2), 1))], 512):
-            mul = (ms := sk(mul, lambda a: (sum(plki(a, 3)), sum(vl(x, 2) for x in a), sum(plki(a, 0)),
+            mul = (ms := sk(mul, lambda a: (sum_p(a, 3), sum(vl(x, 2) for x in a), sum_p(a, 0),
                 tuple((x[0], x[1], _fso(x[2]), x[3]) for x in a))))[:384] + ms[-128:]
         res = tuple(sk(one + mul, lambda a: (len(a), tuple((x[0], x[1], vl(x, 2), _fso(x[2]), x[3]) for x in a))))
         if llt(norm_memo, 65536): norm_memo[it] = res
@@ -2618,8 +2633,8 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     hc = {}
     dlo_c = {}
     dhi_c = {}
-    def slo(s): return 1 if vne(s, 0, "G") else (lc[s] if s in lc else lc.setdefault(s, 0 if () in s[2] else min(sum(plki(a, 0)) for a in s[2])))
-    def shi(s): return 1 if vne(s, 0, "G") else (hc[s] if s in hc else hc.setdefault(s, max(sum(plki(a, 1)) for a in s[2])))
+    def slo(s): return 1 if vne(s, 0, "G") else (lc[s] if s in lc else lc.setdefault(s, 0 if () in s[2] else min(sum_p(a, 0) for a in s[2])))
+    def shi(s): return 1 if vne(s, 0, "G") else (hc[s] if s in hc else hc.setdefault(s, max(sum_p(a, 1) for a in s[2])))
     def dlo(sh): return dlo_c[sh] if sh in dlo_c else dlo_c.setdefault(sh, sum(map(slo, sh)))
     def dhi(sh): return dhi_c[sh] if sh in dhi_c else dhi_c.setdefault(sh, sum(map(shi, sh)))
     def has8(sh): return any(veq(s, 0, "T") or (vin(s, 0, "PB") and s[2]) for s in sh)
@@ -2659,7 +2674,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                 dt = _c0 not in _QT1 and lt.get(_c0, mx + 1) > mx
                 _c1 = s[2]
                 for a in _c1:
-                    if a and dt: a = ((sum(plki(a, 0)), sum(plki(a, 1)), E, False),)
+                    if a and dt: a = ((sum_p(a, 0), sum_p(a, 1), E, False),)
                     elif a:
                         a, cur = (), a
                         for lo, hi, ts, se in cur: a = amf(a, lo, hi, nh := frozenset(h for h in ts if lv.get((_c0, h), mx + 1) <= mx), se)
@@ -2693,8 +2708,8 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             mx = r_e - tl + slo(s)
             na = []
             for a in s[2]:
-                if sum(plki(a, 0)) > mx: continue
-                ex = sum(plki(a, 1)) - mx
+                if sum_p(a, 0) > mx: continue
+                ex = sum_p(a, 1) - mx
                 ca = list(a)
                 for k in range(len(ca) - 1, -1, -1):
                     if ex > 0 and (cut := min(ex, sub2(ca, k, 1) - sub2(ca, k, 0))): ca[k], ex = (sub2(ca, k, 0), sub2(ca, k, 1) - cut) + ca[k][2:], ex - cut
@@ -2708,7 +2723,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
         if sh in S: return
         if (sh and sub2(sh, -1, 0) == "G"):
             if (gk := ((sh[:-1], sub2(sh, -1, 1)))) in G:
-                G[gk].extend(sub2(sh, -1, 2))
+                vext(G, gk, sub2(sh, -1, 2))
                 return
             alts = list(sub2(sh, -1, 2))
             if sh[:-1] in S:
@@ -2853,7 +2868,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             grp = {}
             def c0(s):
                 if (v := c0_c.get(s)) is None:
-                    v = c0_c[s] = min((sum(plki(a, 0)), sum(plki(a, 3)), sum(vl(x, 2) for x in a)) for a in s[2] if a)
+                    v = c0_c[s] = min((sum_p(a, 0), sum_p(a, 3), sum(vl(x, 2) for x in a)) for a in s[2] if a)
                 return v
             tc = lambda sh: (dlo(sh), m_tup(sum, zip(*(_QT1031, *(c0(s) for s in sh if veq(s, 0, "G") and () not in s[2])))),
                     min((c0(s) for s in sh if veq(s, 0, "G")), default=_QT1031), dhi(sh))
@@ -2872,7 +2887,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
         best = []
         for i, sj in enumerate(sh):
             if vin(sj, 0, "TP"): return min(best + [1 + dlo(sh[i + 1:])])
-            if vne(sj, 1, "8") and (ne := [sum(plki(a, 0)) for a in sj[2] if a]): best.append(min(ne) + dlo(sh[i + 1:]))
+            if vne(sj, 1, "8") and (ne := [sum_p(a, 0) for a in sj[2] if a]): best.append(min(ne) + dlo(sh[i + 1:]))
             if () not in sj[2]: return min(best, default=None)
         return 0
     if cf := sk(((md, std < 3, l8) for (sh, d8, l8, wt, std, _) in pool if d8 and wt == 0 and (md := cfmin(sh)) is not None),

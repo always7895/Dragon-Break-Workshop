@@ -33,7 +33,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         r = req(cmd)
         _must_rt(is_dict(r) and _T(r, "ready"), "NATIVE_STATE_UNVERIFIED")
         _must_rt(_T(r, "protected"), "QA_PROTECTION_LOST")
-        _must_rt(not must_ok or _T(r, "ok"), f"NATIVE_{cmd.upper()}_REFUSED")
+        _must_rt(not must_ok or _T(r, "ok"), 'NATIVE_%s_REFUSED' % cmd.upper())
         if calmed := r.get("ambient_aggressors"): result["ambient_aggressors"] = calmed
         return r
     def ask0(c): return ask(c, must_ok=False)
@@ -241,7 +241,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             before = settle_input()
             st0 = before.get("stamina_current")
             ev0 = _N(before, "tk_dodge_events")
-            pos0 = (before.get("pos_x"), before.get("pos_y"))
+            pos0 = gg(before, 'pos_x pos_y')
             sent = ask0("combat_dodge")
             accepted = _T(sent, "ok") and geq(sent, "dodge_notify", 1)
             seen = {"dodging": False, "min_stamina": st0, "moved": 0.0}

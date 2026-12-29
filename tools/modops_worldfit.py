@@ -131,7 +131,7 @@ def furniture(w):
     sub = w.subs
     mods, near, pairs, own, kinds, hide = defaultdict(set), defaultdict(list), defaultdict(list), defaultdict(list), {}, {}
     rows = [(k, r) for k, r in w.refs.items() if not r[3] & OFF and vin(r, 4, cells)]
-    for key, row in rows: mods[row[4]].add(key[0])
+    for key, row in rows: vadd(mods, row[4], key[0])
     busy = {c for c, names in mods.items() if any(not rel(a, b) for a, b in itertools.combinations(names, 2))}
     for key, row in rows:
         if vnin(row, 4, busy) or b"NAME" not in (subs := sub(row)): continue
@@ -174,7 +174,7 @@ def furniture(w):
         )
         for ns, both in pairs.items()
     ]
-    return [{"reference": f"{nm(k[0])}:{k[1]:06X}", "hidden_by": nm(sub2(other, 0, 0)), "shown_by": nm(k[0])} for k, (_o, other) in hide.items()], report
+    return [{"reference": '{}:{:06X}'.format(nm(k[0]), k[1]), "hidden_by": nm(sub2(other, 0, 0)), "shown_by": nm(k[0])} for k, (_o, other) in hide.items()], report
 def navmesh(w):
     navs = w.navs
     known = {}

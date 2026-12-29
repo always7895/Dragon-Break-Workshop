@@ -97,7 +97,7 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
             if geq(prev, "target_sha256", before_hash) and orig_hash == prev.get("source_sha256"):
                 if (rel := _rel_mod(ctx)) and not _has_tx(ctx, rel, name, 2, exact=True):
                     rel.sync_l2_receipt(ctx, provider, name, orig_file.read_bytes(), data,
-                                        {i16(k): i16(v) for k, v in gmap(prev, "formids").items()},
+                                        {i16(k): i16(v) for k, v in gmit(prev, "formids")},
                                         hedr_upgraded=gb(prev, "hedr_upgraded"), invalidated=gseq(prev, "invalidated_generators"))
                 return mk('plugin mod status source_sha256', name, provider, "ALREADY_COMPACTED", prev["source_sha256"])
             if geq(prev, "source_sha256", before_hash) and orig_hash == before_hash: archive_receipt(rdir, name)
@@ -143,7 +143,7 @@ def restore_compact_cli(ctx, plugin, *, provider=None):
     from modops_worldqa import mo2_running
     if skyrim_running(): raise ModopsError("SKYRIM_ALREADY_RUNNING: close SkyrimSE.exe before restore-compact")
     if mo2_running(): raise ModopsError("MO2_ALREADY_RUNNING: close ModOrganizer.exe before restore-compact")
-    if Path(plugin).name != plugin or new(plugin.lower(), ".esp"):
+    if pn_of(plugin) != plugin or new(plugin.lower(), ".esp"):
         raise ModopsError("restore-compact requires an exact ESP filename")
     root = mp(ctx)
     cands = [

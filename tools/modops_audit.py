@@ -43,8 +43,7 @@ def load_closure(path):
     return data
 def host_status(host, closure):
     host = (host or "").casefold().strip("[]")
-    return "STATIC_ALLOWED" if host in closure["hosts"] or any(map(host.endswith,
-        closure["nexus_cdn_suffixes"])) else ("STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED")
+    return "STATIC_ALLOWED" if host in closure["hosts"] or amap(host.endswith, closure["nexus_cdn_suffixes"]) else ("STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED")
 def url_host(text):
     try: return urlsplit(text).hostname if URL_RE.match(text) else None
     except ValueError: return
@@ -91,7 +90,7 @@ def net_imports(rel, tree):
     return rows
 def scan_source(rel, text, closure):
     tree = ast.parse(text, filename=rel)
-    gateway = Path(rel).stem in (GATEWAY, GATEWAY + "_slice")
+    gateway = pstem(rel) in (GATEWAY, GATEWAY + "_slice")
     consts = module_consts(tree)
     parents = {}
     nodes = list(ast.walk(tree))
@@ -175,7 +174,7 @@ def _past(val):
         t = val if is_num(val) else dt.datetime.fromisoformat(val or "").timestamp()
         return t if 0 < t <= time.time() else None
 def _last_clean_run(ctx):
-    prof = Path(ctx.profile_dir)
+    prof = pf(ctx)
     out = []
     for name, key, ok in (("verify", "result", CLEAN_RESULTS), _QN101):
         doc = _read_json(f := prof / ('modops-%s.json' % name)) or {}
@@ -194,7 +193,7 @@ def _dll_removed(ctx, dx, log):
     if gne(dx, "faulting", "skse_plugin") or name in SYSTEM_DLLS or not enabled_mods(ctx.profile_dir): return False
     if name not in (rtext(Path(log)).casefold().partition("skse plugins")[2] or name): return False
     here = [p for _, r in _vfs_roots(ctx) for p in (r / "SKSE/Plugins").rglob("*.dll")]
-    return name not in _vfs__folded(map(ag('name'), (*here, *Path(ctx.game).glob("*.dll"))))
+    return name not in _vfs__folded(map(ag('name'), (*here, *pglob(ctx.game, "*.dll"))))
 def _latest_crash(ctx):
     import modops_loggates as lg
     from modops_stability import latest_crash
@@ -311,7 +310,7 @@ def vfs_pbr_clobbers(ctx, order=None):
     return {"clobbered_files": by.total(), "top_clobberers": [m for m, _ in by.most_common(5)]}
 def holistic_qa(ctx):
     import modops_sort as so, modops_stability as st_mod
-    prof = Path(ctx.profile_dir)
+    prof = pf(ctx)
     order = v.ordered_mods(ctx.profile_dir)
     mods_dir = mp(ctx)
     def st(bad, warn=False, known=True, info=False, **kw):

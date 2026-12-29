@@ -112,7 +112,7 @@ def _groups(path):
     try:
         head = read_tes4(io.BytesIO(data), len(data))
         pos = head["start"]
-        names = cfl((*head["masters"], Path(path).name))
+        names = cfl((*head["masters"], pn_of(path)))
         while lgt(data, pos):
             tag, size, label = _upf("<4sI4s", data, pos)
             ban(tag != b"GRUP" or size < 24 or llt(data, pos + size), "not a top-level group")
@@ -137,7 +137,7 @@ def _sums(ctx, files, trees):
         with _sup(OSError): arb_p(store, _jdumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"))
     return [sums.get(f[0]) or sub2(known, f[0], 3) for f in files]
 def _archive_names(path):
-    try: return jn(sorted(cfn(r) for r in bsa_inventory(path)))
+    try: return jn(sorted(map(cfn, bsa_inventory(path))))
     except _E_OVS: return
 def code_files(names):
     seen = {}
@@ -272,7 +272,7 @@ def changed(was, now):
 def damaged(folder, files, *, ctx=None):
     if ndict(files) or not files: return "its receipt lists no files"
     root = Path(folder)
-    mo2 = Path(ctx.mo2) if ctx is not None and ga(ctx, "mo2") else (
+    mo2 = m2(ctx) if ctx is not None and ga(ctx, "mo2") else (
         root.parent.parent if ncf(root.parent) == "mods" else None
     )
     if (cp := mo2 / 'modops/tool-inputs/stat-hashes.marshal' if mo2 is not None else None) is not None: hash_cache(cp)
@@ -322,7 +322,7 @@ def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", 
     status = start if why else "CURRENT"
     reason = why or "inputs and output unchanged"
     last = (g2(ga(ctx, "_go_report") or {}, "tools", label) or [{}])[-1]
-    if start and (status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason)): __import__("modops").record_tool(ctx, label, status, reason)
+    if start and (status == "RAN" or gg(last, 'decision reason') != (status, reason)): __import__("modops").record_tool(ctx, label, status, reason)
     return fp, why
 def mark(ctx):
     marks = {}
@@ -343,7 +343,7 @@ def pending(ctx):
         if not (at := rule.get("receipt")): continue
         mods = [n for n in enabled if _owned(n, [at["mod"]])] if "mod" in at else []
         if not _at(catalogue, gt(at, "enabled")) or "enabled" not in at and "mod" in at and not mods: continue
-        receipt = read_json_or((mp(ctx, mods[-1]) if mods else Path(ctx.profile_dir)) / at["file"], {}) if mods or "mod" not in at else {}
+        receipt = read_json_or((mp(ctx, mods[-1]) if mods else pf(ctx)) / at["file"], {}) if mods or "mod" not in at else {}
         stored = receipt.get(at["field"]) if all(geq(receipt, k, v) for k, v in gd(at, "ok").items()) else None
         rows, (tried, *keys) = inputs(ctx, tool, trees, **({"lang": getattr(ctx, "lang", "zh")} if tool == "final_scan"
             else {"generator": catalogue["grass_generator"]}
@@ -363,8 +363,7 @@ def terrain_lod_stale(ctx, trees=None):
     trees = trees or scan(ctx)
     rule = RULES["xlodgen"]
     if not (times := [row[3] for owner, rows in trees if _owned(owner, [rule["output"]]) for row in rows if row[0].endswith(".dds")]): return ""
-    times.extend(fmns(rec) for owner, _ in trees if _owned(owner, [rule["output"]]) and isf(rec := Path(ctx.mo2, "mods", owner,
-        ".modops-autogen.json")) and read_json_or(rec, {}).get("tool_inputs"))
+    times.extend(fmns(rec) for owner, _ in trees if _owned(owner, [rule["output"]]) and isf(rec := m2(ctx, "mods", owner, ".modops-autogen.json")) and read_json_or(rec, {}).get("tool_inputs"))
     built = max(times)
     ground = {name: max(row[2], os.stat(row[0]).st_ctime_ns) for name, row in winners(rule, trees).items() if "/" in name}  # an archive keeps old file times, so the creation time shows the install
     newer = sorted(n for n, at in ground.items() if at > built)
