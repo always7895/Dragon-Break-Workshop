@@ -106,7 +106,7 @@ def _prov_parse(p, data=None):
     return tuple(dict(zip(gl(d, "fields"), r)) for r in gl(d, "rows") if is_list(r)) if is_dict(d) else ()
 def provenance_rows(path, data=None):
     if (data is None and read_json_or is _REAL_READ_JSON_OR
-            and isinstance(path, (str, bytes, os.PathLike)) and Path(path) == REPO_PROVENANCE):
+            and isinstance(path, (str, os.PathLike)) and Path(path) == REPO_PROVENANCE):
         return [r.copy() for r in _PROV_MEMO.get_or_compute(REPO_PROVENANCE, _prov_parse)]
     return [r.copy() for r in _prov_parse(path, data)]
 def provenance_index(src):  # repo seed + runtime overlay, indexed per exact key
@@ -925,7 +925,9 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                     "SelectExactlyOne": len(pick) == 1, "SelectAtMostOne": len(pick) <= 1,
                     "SelectAtLeastOne": len(pick) >= 1, "SelectAll": len(pick) == len({c.get("name") for c in usable}),
                 }.get(kind, True)
-                count_ok = len(matched) == len(usable) if kind == "SelectAll" else len(matched) == len(pick)
+                count_ok = len(matched) == len(usable) if kind == "SelectAll" else (
+                    len(matched) == len(pick) if kind in _QT79 else len(matched) >= len(pick)
+                )
                 _req(
                     count_ok and {c.get("name") for c in matched} == pick and all(c in matched for c in required) and size_ok,
                     f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}",
@@ -1956,17 +1958,17 @@ def recover_swap_journal(journal_path):
     committed, leftover = data.get("phase") == "committed", False
     for row in reversed(entries):
         dest, new, old = Path(row["dest"]), Path(row["new"]), Path(row["old"])
+        old_tmp = old.with_name(old.name + ".tmp")
         saves = bool(row.get("saves"))
         if committed:
             if saves and exi(old) and exi(dest): _carry_saves(old, dest, newer=True)
-            for q in (old, new):
+            for q in (old, old_tmp, new):
                 with suppress(PermissionError): _discard_path(q)
                 leftover |= exi(q)
             continue
-        if row.get("had_dest") and not row.get("directory") and row.get("exists") and exi(new) and exi(dest):
-            _discard_path(old)
-        elif exi(old) or (not row.get("had_dest") and exi(dest)):
+        if exi(old) or (not row.get("had_dest") and exi(dest)):
             _undo_swap(dest, old, saves)
+        _discard_path(old_tmp)
         _discard_path(new)
     if not leftover: unlink_ok(journal_path)
     return True
