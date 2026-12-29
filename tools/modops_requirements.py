@@ -2,10 +2,10 @@ import collections, copy, datetime as dt, fnmatch, http.client, json, os, re, sh
 from pathlib import Path
 import modops, modops_add as add
 from modops_shared import (
-    StatMemo, _E_KTV, _E_OV, _E_OVT, add_s, ap, ap_d, cf, cfeq, cfin, cfk, cfne, cfnin, cfo, env, extcf, fmns, g0,
-    ga, gb, gcf, gd, geq, gf, gfl, gis, gl, glist, gne, gnin, gno, gok, gs, gs_s, gseq, gstr, gt, gt1, hash_file,
+    StatMemo, _E_KTV, _E_OV, _E_OVT, add_s, ap, ap_d, cf, cfeq, cfin, cfk, cfne, cfnin, cfo, ename, env, extcf, fmns,
+    g0, ga, gb, gcf, gd, geq, gf, gfl, gis, gl, glist, gne, gnin, gno, gok, gs, gs_s, gseq, gstr, gt, gt1, hash_file,
     ig, is_dict, is_int, is_list, is_text, isd, isf, iter_tes4_headers, j0, j1, jc, leq, lgt, lle, load_consts, mk,
-    mkdirs, mku, mp, nany, ncf, ndict, new, ng, nisd, nisf, nlist, nn, nsym, nv, nx, og, push, qa_table,
+    mkdirs, mku, mono, mp, nany, ncf, ndict, new, ng, nisd, nisf, nlist, nn, nsym, nv, nx, og, push, qa_table,
     read_json_or, read_modlist_lines, rtext, scf, sk, sl, sub2, text_of, uniq, vapp, veq, vgt, vi, vit, vne, vnin,
     vok, vs, vt, write_json,
 )
@@ -197,14 +197,14 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     parent_requirements = {}
     fetch_failures = {}
     call_budget, time_budget = _QT103 if full else _budgets(ctx)
-    started = time.monotonic()
+    started = mono()
     exhausted = False
     def entry_key(e): return _cache_key(e["modid"])
     def enough_budget(cost):
         nonlocal exhausted
         next_call = getattr(modops, "_nexus_next_call", 0.0)
-        sleep_guard = (not full and next_call - time.monotonic() > 5) or next_call > started + time_budget
-        if (offline or cost > call_budget - fetched or time.monotonic() - started >= time_budget
+        sleep_guard = (not full and next_call - mono() > 5) or next_call > started + time_budget
+        if (offline or cost > call_budget - fetched or mono() - started >= time_budget
                 or (adapter.__class__ is NexusGithubAdapter and adapter._nexus is None and sleep_guard)):
             exhausted = True
             return False
@@ -296,12 +296,12 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 failed_calls += 1
                 if _transport_failure(exc):
                     stopped = True
-                    for e in batch: fetch_failures[e["modid"]] = type(exc).__name__
+                    for e in batch: fetch_failures[e["modid"]] = ename(exc)
                     return
                 if leq(unique, 1):
                     for e in batch:
-                        save(e, {"requirements_unverified": True, "requirements": [], "failure": type(exc).__name__})
-                        fetch_failures[e["modid"]] = type(exc).__name__
+                        save(e, {"requirements_unverified": True, "requirements": [], "failure": ename(exc)})
+                        fetch_failures[e["modid"]] = ename(exc)
                     processed += 1
                     return
                 fetch_batch(batch[:len(batch) // 2])
@@ -372,7 +372,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if ndict(info := adapter.metadata(item)): raise ValueError("metadata response not an object")
         except Exception as exc:
             failed_calls += 1
-            fetch_failures[str(key)] = type(exc).__name__
+            fetch_failures[str(key)] = ename(exc)
             return stale_ok
         fetched += cost
         if key is not None: metadata_cache[key], cache[key] = info, {"checked_utc": instant.isoformat(), "data": info}
@@ -391,7 +391,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         try: idx = adapter.file_contents(parsed["modid"], identity["fileid"])
         except Exception as exc:
             failed_calls += 1
-            fetch_failures[ckey] = type(exc).__name__
+            fetch_failures[ckey] = ename(exc)
             return first
         fetched += 1
         info = {**first, "contents_checked": True, **({"contents": idx} if idx is not None else {})}
@@ -517,7 +517,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             index_soft(inserted)
             auto_added.append(mk('name required_by kind modid source', name, parent, parsed["kind"], parsed.get("modid"), url))
             return inserted, None
-        except Exception as exc: return None, 'METADATA_FAILURE: {}: {}'.format(type(exc).__name__, exc)
+        except Exception as exc: return None, 'METADATA_FAILURE: {}: {}'.format(ename(exc), exc)
     def walk(entry, depth, supplied_info=None):
         nonlocal total_satisfied
         name = vs(entry, "name")
@@ -581,7 +581,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if (unavail := (lookup_mid(req_id) if req_id is not None else None) or lookup_name(label)) is not None:
                 return warn(entry, label, req_id, "catalogue provider ineligible: " + str(_eligible(unavail, chosen, ctx, _memo=qm) or "unverified"))
             try: parsed = adapter.resolve(req)
-            except Exception as exc: return warn(entry, label, req_id, "source resolution failed: " + type(exc).__name__)
+            except Exception as exc: return warn(entry, label, req_id, "source resolution failed: " + ename(exc))
             if parsed is None: return warn(entry, label, req_id, "no approved source adapter or catalogue provider")
             result, failure = candidate(parsed, name, depth + 1)
             if result is None: return warn(entry, label, req_id, failure)
@@ -595,7 +595,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 else: need(None, source="CURATED", description=_c0)
             if geq(entry, "kind", "nexus") and is_int(entry.get("modid")):
                 try: info = supplied_info if supplied_info is not None else parent_requirements.get(entry_key(entry)) or cached_value(entry)[0]
-                except Exception as exc: info, fetch_failures[entry["modid"]] = None, type(exc).__name__
+                except Exception as exc: info, fetch_failures[entry["modid"]] = None, ename(exc)
                 if ndict(info) or info.get("requirements_unverified") or nlist(info.get("requirements")):
                     vapp(detail, "evidence", "METADATA_FAILURE")
                     if curated: vapp(detail, "evidence", "curated requires fallback")

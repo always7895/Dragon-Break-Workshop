@@ -4,10 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import modops_combat_qa as cq, modops_rules as rules, modops_vfs_engine as v, modops_vision as vision, modops_visits as visits, modops_worldqa as wq
 from modops_shared import (
-    _E_OV, _unverified, active_plugins_list, ap, cf, cfin, enabled_mods, fsz, g0, g2, ga, geq, gin, gmap, gne,
-    gnin, gnum, gseq, gt, gt1, gv, is_text, isd, isf, lge, lgt, llt, load_consts, mk, mp, ncf, nfm, ng, nsw, nx,
-    pf, profile_text, push, read_json, read_json_dict, read_json_or, sha256_bytes, sha256_json, sk, sl, sub2,
-    text_of, uniq, unlink_ok, upd_k, veq, vget, vgt, vin, vit, vlt, vne, vnin, vok, write_json,
+    _E_OV, _unverified, active_plugins_list, ap, cf, cfin, enabled_mods, ename, fsz, g0, g2, ga, geq, gin, gmap, gne,
+    gnin, gnum, gseq, gt, gt1, gv, is_text, isd, isf, lge, lgt, llt, load_consts, mk, mp, ncf, nfm, ng, nsw, nx, pf,
+    profile_text, push, read_json, read_json_dict, read_json_or, sha256_bytes, sha256_json, sk, sl, sub2, text_of,
+    u32, uniq, unlink_ok, upd_k, veq, vget, vgt, vin, vit, vlt, vne, vnin, vok, write_json,
 )
 from struct import error as _serr, unpack_from as _upf
 load_consts(globals(), "tour_c")
@@ -30,7 +30,7 @@ def cells(path):
             tag, count, label, group = _upf("<4sI4si", data, pos)
             if tag != b"GRUP":
                 if tag == b"WRLD" or tag == b"CELL" and inside != 1:  # directly under its world: the persistent cell, which is no place
-                    fid = _upf("<I", data, pos + 12)[0]
+                    fid = u32(data, pos + 12)
                     key = names[min(fid >> 24, len(names) - 1)], fid & 0xFFFFFF
                     if tag == b"WRLD": world = key
                     ap(rows, *key, world, -pos if tag == b"WRLD" else pos, pos + 24 + count)
@@ -191,7 +191,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
                 "why": arrived["reason"]} if vne(arrived, "status", "PASS") and vne(arrived, "reason", "ALREADY_AT_TARGET") else (row := look(stop,
                 shoot)) and dict(row, arrival_s=arrived["arrival_s"])
         except Exception as exc:  # a refused key or a lost reply spoils one stop, never the tour
-            return None if crash_probe() or not alive() else {"status": "UNREACHED", "why": f"{type(exc).__name__}:{exc}"[:100]}
+            return None if crash_probe() or not alive() else {"status": "UNREACHED", "why": f"{ename(exc)}:{exc}"[:100]}
     def end(why):
         upd_k(tour, 'why at seconds', why, None, round(clock() - start, 1))
         mark("tour_end")

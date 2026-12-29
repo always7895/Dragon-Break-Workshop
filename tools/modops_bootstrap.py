@@ -8,8 +8,8 @@ from modops_shared import (
     extl, fmns, fmtime, fsz, g2, ga, geq, gin, gl, glist, gmap, gne, gnum, gs, gseq, gt1, hash_file,
     is_cloud_reparse, is_dict, is_list, is_text, isd, isd_ns, isf, j0, jc, leq, lg, lgt, lle, load_consts, m2, mk,
     mkdirs, nany, ncf, ndict, nexi, ng, nisd, nisf, nsw, nsym, nv, nx, owner_texts, pf, process_start, push,
-    read_json, read_json_dict, read_json_or, rtext, say, scf, sl, sub2, text_of, uniq, unlink_ok, vapp, veq, vge,
-    vget, vi, vit, vne, vnin, vno, vok, vs, vstrip, write_json,
+    read_json, read_json_dict, read_json_or, rtext, say, scf, sfx_p, sl, sub2, text_of, uniq, unlink_ok, vapp, veq,
+    vge, vget, vi, vit, vne, vnin, vno, vok, vp, vs, vstrip, wraps, write_json,
 )
 from json import dumps as _jdumps
 from os.path import exists as _pexi
@@ -105,7 +105,7 @@ def create_short_mo2_junction(mo2_root, *, target_drive=None, create_junction_fn
         settings_idx = None
         for ln in text.splitlines(keepends=True):
             s = ln.strip()
-            if s.startswith("[") and s.endswith("]"):
+            if wraps(s, "[", "]"):
                 sec = scf(s[1:-1])
                 if sec == "settings": settings_idx = len(out) + 1
             elif "=" in ln:
@@ -210,7 +210,7 @@ def set_ini(text, section, key, value):
     end = None
     for i, line in enumerate(lines):
         s = line.strip()
-        if s.startswith("[") and s.endswith("]"):
+        if wraps(s, "[", "]"):
             sec = scf(s[1:-1])
             if sec == section.casefold(): end = i + 1
         elif sec == section.casefold():
@@ -298,7 +298,7 @@ class NativeOps:
         hw = __import__("modops_hardware")
         try:
             hctx = SimpleNamespace(catalogue=str(b.project / 'config/modlist-catalog.json'), profile_dir=str(Path(s["mo2_root"], "profiles", b.profile)),
-                game=Path(s["game_root"]), mo2=Path(s["mo2_root"]), proxy_report=None)
+                game=vp(s, "game_root"), mo2=vp(s, "mo2_root"), proxy_report=None)
             rep = hw.build_hardware_report(hctx, write=True)
             opt = hw.apply_os_optimization(hctx, dry_run=False, fix_autohdr=bool(g2(rep, "display", "hdr_active")))
             driver = gmap(rep, "driver")
@@ -322,7 +322,6 @@ class NativeOps:
         webbrowser.open(uri)
 _CLOUD_ATTR_MASK = 0x00441000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
 def _reparse_tag(path): return __import__("modops_win32").reparse_tag(path)
-def _is_cloud_reparse(part, st): return is_cloud_reparse(part, st)
 def is_onedrive_cloud_placeholder(path):
     p = Path(path)
     try: st = os.lstat(p)
@@ -367,7 +366,7 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
             copied.append(p.name)
             hashes[p.name] = sha
         except OSError as exc: add_fail(p.name, "COPY_FAILED", str(exc), ga(exc, "winerror"))
-    fail_stems = {Path(f["file"]).stem.casefold() for f in failed}
+    fail_stems = {vp(f, "file").stem.casefold() for f in failed}
     for nm in list(copied):
         if cfin(Path(nm).stem, fail_stems):
             unlink_ok(dst_root / nm)
@@ -376,18 +375,22 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
             add_fail(nm, "PAIR_INCOMPLETE", f"Companion save failed for {nm}")
     st = "OK" if not failed else ("PARTIAL" if copied else "FAILED")
     return mk('status local_saves hydrated copied failed hashes', st, st == "OK", hydrated, copied, failed, hashes)
+def _is_dbw_junction(part, st):
+    tag = getattr(st, "st_reparse_tag", 0) or _reparse_tag(part)
+    return tag == 0xA0000003 and part.parent == Path(part.anchor) and scf(part.name) == "dbw_mo2"
 def _regular(path, *, allow_cloud_leaf=False):
     for part in (path, *path.parents):
         if part == Path(part.anchor): continue
         if part.is_symlink(): _need(False, f"Link/reparse point refused: {part}")
-        if exi(part) and (getattr(st := part.lstat(), "st_file_attributes", 0) & 0x400):
-            if not ((part != path or allow_cloud_leaf) and is_cloud_reparse(part, st)):
+        if os.path.lexists(part) and (getattr(st := part.lstat(), "st_file_attributes", 0) & 0x400):
+            if not (((part != path or allow_cloud_leaf) and is_cloud_reparse(part, st)) or (part != path and _is_dbw_junction(part, st))):
                 _need(False, f"Link/reparse point refused: {part}")
     return isf(path)
 def isolated_dotnet_env(tools_dir, major, base_env=None):
     root = Path(tools_dir, f"dotnet{int(major)}")
-    env_d = dict(os.environ if base_env is None else base_env)
-    cur_p = env_d.get("PATH") or env_d.get("Path") or ""
+    src = os.environ if base_env is None else base_env
+    cur_p = nx((v for k, v in src.items() if scf(k) == "path" and v)) or ""
+    env_d = {k: v for k, v in src.items() if scf(k) not in _DOTNET_ENV_SCRUB}
     env_d["PATH"] = f"{root}{os.pathsep}{cur_p}" if cur_p else str(root)
     env_d.update(DOTNET_ROOT=str(root), DOTNET_MULTILEVEL_LOOKUP="0")
     return env_d
@@ -429,7 +432,7 @@ def _ini_general(text):
     out = {}
     for raw in text.splitlines():
         s = raw.strip()
-        if s.startswith("[") and s.endswith("]"): sec = scf(s[1:-1])
+        if wraps(s, "[", "]"): sec = scf(s[1:-1])
         elif sec == "general" and "=" in s and nsw(s, _QT108):
             k, _, v = s.partition("=")
             out[scf(k)] = scf(_rsplit(r"\s*[;#]", v, maxsplit=1)[0])
@@ -491,7 +494,7 @@ class Bootstrap:
                 extra = [(p, True) for p in __import__("modops")._browser_download_dirs(ns)]
         except (ImportError, OSError, AttributeError): pass
         folders = [(self.cache, False), (Path(self.settings["downloads_dir"]), False), (Path(self.ops.downloads()), True), *extra]
-        prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [Path(pin["filename"]).stem]))
+        prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [vp(pin, "filename").stem]))
         mid_rx = _re_compile(rf"-{_resc(modid)}-(?:[0-9a-z._]+-)+\d{{8,12}}\.(?:7z|zip|rar)$") if modid else None
         for folder, skip_link in folders:
             if folder in seen: continue
@@ -606,7 +609,7 @@ class Bootstrap:
         return at if self.best is None or plain and at.drive.upper() == self.best["drive"] else Path(self.best["drive"] + "\\DBW")
     def discover(self, planned=None):
         path, settings = self.load_settings()
-        saved = settings.get("game_root") or (str(Path(settings["game_data"]).parent) if settings.get("game_data") else None)
+        saved = settings.get("game_root") or (str(vp(settings, "game_data").parent) if settings.get("game_data") else None)
         kept = saved and game_ready(Path(saved).resolve())
         game = Path(saved).resolve() if kept else discover_game(self.ops.steam_roots()) or planned
         if game is None: return False
@@ -622,9 +625,9 @@ class Bootstrap:
         for k in (*defaults, "downloads_dir"): _need(is_text(settings[k]) and vstrip(settings, k) and Path(settings[k]).is_absolute(), say("first_run",
             "bad_setting", k))
         require_short_install_root(mo2)
-        for folder in (*(() if planned else (game,)), self.project, mo2, Path(settings["downloads_dir"])): _need(self.ops.writable(folder), say("first_run", "not_writable", folder))
+        for folder in (*(() if planned else (game,)), self.project, mo2, vp(settings, "downloads_dir")): _need(self.ops.writable(folder), say("first_run", "not_writable", folder))
         self.settings, self.game = settings, game
-        self.context = SimpleNamespace(game=game, mo2=mo2, ini=Path(settings["ini_dir"]).resolve(), backup=Path(settings["backup_dir"]).resolve(), catalogue=Path(__import__("modops").settings_catalog(settings)), profile=self.profile, profile_dir=mo2 / "profiles" / self.profile)
+        self.context = SimpleNamespace(game=game, mo2=mo2, ini=vp(settings, "ini_dir").resolve(), backup=vp(settings, "backup_dir").resolve(), catalogue=Path(__import__("modops").settings_catalog(settings)), profile=self.profile, profile_dir=mo2 / "profiles" / self.profile)
         if nexi(path) or read_json_or(path, encoding="utf-8") != settings: write_json(path, settings, indent=2, sort_keys=False)
         return True
     def steam_dir(self):  # a library that is already there becomes Steam's own folder, so a new Steam knows its games at once
@@ -704,7 +707,7 @@ class Bootstrap:
         for i, (depot, pin) in enumerate(todo, 1):
             folder = steam / 'steamapps/content' / f"app_{STEAM_APP_ID}" / f"depot_{depot}"
             opened = []
-            ready = folder.with_name(folder.name + ".done")
+            ready = sfx_p(folder, ".done")
             def status():
                 if isd(folder) and nexi(ready) and sum(fsz(p) for p in folder.rglob("*") if isf(p)) == pin["size"]:
                     try: folder.rename(ready)  # Windows refuses while Steam still holds one of the files

@@ -18,13 +18,13 @@ from struct import pack as _pk, unpack_from as _up
 from struct import error as _SE
 from modops_shared import (
     REPO_ROOT, _E_AOV, _E_OV, _E_VKTA, _err, active_plugins_list, ap, ap_d, arb_p, atomic_replace_bytes, cf,
-    cf_start, cfeq, cfin, cfk, cfne, cfnin, dec_r, disk_memo, enc_u, exi, extcf, extl, fmns, fsz, g0, g2, ga, gd,
-    geq, gin, gl, gmap, gne, gnin, gno, gok, gseq, hash_file, ig, is_dict, is_int, is_list, is_seq, is_text, isd,
-    isf, j0, j1, jc, jn, leq, lge, lgt, lle, llt, lne, load_consts, m2, mkd, mkdirs, mku, nall, nany, ncf, ndict,
-    nexi, nfm, ng, nint, nis, nisd, nisf, nlist, nn, nrx, nsw, ntext, nx, og, pf, push, qa_table, rbytes, read_json,
-    read_json_dict, read_json_or, register_cache, relp, scan_tree, scf, sha256_bytes, sha256_json, slcf, stemcf,
-    sub2, suniq, uniq, upd_k, vapp, veq, vget, vgt, vin, vit, vl, vle, vlt, vne, vnin, vno, vstrip, vt, vupd,
-    write_json, wtext,
+    cf_start, cfeq, cfin, cfk, cfne, cfnin, dec_r, disk_memo, ename, enc_u, exi, extcf, extl, fmns, fsz, g0, g2, ga,
+    gd, geq, gin, gl, gmap, gne, gnin, gno, gok, gseq, hash_file, ig, is_dict, is_int, is_list, is_seq, is_text, isd,
+    isf, j0, j1, jc, jn, leq, lge, lgt, lle, llt, lne, load_consts, m2, mkd, mkdirs, mku, mono, nall, nany, ncf,
+    ndict, nexi, nfm, ng, nint, nis, nisd, nisf, nlist, nn, nrx, nsw, ntext, nx, og, pf, push, qa_table, rbytes,
+    read_json, read_json_dict, read_json_or, register_cache, relp, scan_tree, scf, sdict, sha256_bytes, sha256_json,
+    sitems, slcf, stemcf, sub2, suniq, uniq, upd_k, vapp, veq, vget, vgt, vin, vit, vl, vle, vlt, vne, vnin, vno,
+    vstrip, vt, vupd, wraps, write_json, wtext,
 )
 from hashlib import sha256 as _sha256
 from re import I as _RI, findall as _rfind, fullmatch as _rfull, search as _rsearch
@@ -798,7 +798,7 @@ def read_plugin_text(path, *, all_groups=False, data=None):
     try:
         if data is not None: walk(memoryview(data), len(data))
         else: _open_plugin(path, walk)
-    except _READ_ERRORS as exc: vapp(res, "errors", 'parse error: {}: {}'.format(type(exc).__name__, exc))
+    except _READ_ERRORS as exc: vapp(res, "errors", 'parse error: {}: {}'.format(ename(exc), exc))
     return res
 @lru_cache(maxsize=1)
 def _parser_version():
@@ -827,7 +827,7 @@ def plugin_index(path):
                 elif idx < own_idx: res["overrides"][(origins[idx], oid)] = kind.decode()
                 else: vapp(res, "errors", f"unresolved FormID master index {idx}")
     try: _open_plugin(path, walk)
-    except (OSError, ValueError, _SE) as exc: vapp(res, "errors", 'parse error: {}: {}'.format(type(exc).__name__, exc))
+    except (OSError, ValueError, _SE) as exc: vapp(res, "errors", 'parse error: {}: {}'.format(ename(exc), exc))
     return res
 def plugin_header(path):
     def read(mm, size):
@@ -861,9 +861,9 @@ def _bsa_resources(path, *, all_pex=False, scripts=False):
     resources = {}
     for r in _archives.bsa_inventory(path):
         rel = _resource_path(r["name"])
-        if (rel.startswith("strings/") and rel.endswith(_QT1044) or ((rel.startswith("interface/") and rel.endswith(".txt")) if all_pex
+        if (wraps(rel, "strings/", _QT1044) or ((wraps(rel, "interface/", ".txt")) if all_pex
             else _TRANSLATION_FILE.match(rel))
-                or (rel.startswith("scripts/") and rel.endswith(".pex") if all_pex else (m := _SCRIPT_REL.fullmatch(rel)) and (scripts or pex_notification_literals_for(m[1])))):
+                or (wraps(rel, "scripts/", ".pex") if all_pex else (m := _SCRIPT_REL.fullmatch(rel)) and (scripts or pex_notification_literals_for(m[1])))):
             if rel in resources: raise ValueError("duplicate BSA resource")
             resources[rel] = _BSAResource(path, rel, r)
     return resources
@@ -926,7 +926,7 @@ def runtime_resources(ctx, enabled, order):
                 parser.read_string(_decode_ini_bytes(raw))
                 names.extend(n.strip() for sec in parser.sections() if cfeq(sec, "archive") for k in _QT1045 for n in parser.get(sec, k,
                         fallback="").split(",") if n.strip())
-            except (configparser.Error, UnicodeDecodeError) as exc: vapp(settings, "ini_ignored", {"path": str(ini), "reason": type(exc).__name__})
+            except (configparser.Error, UnicodeDecodeError) as exc: vapp(settings, "ini_ignored", {"path": str(ini), "reason": ename(exc)})
         names.extend((stem + ".bsa", stem + " - textures.bsa"))
     found, settings["loaded_archives"] = defaultdict(list), []
     for key in reversed(_ul(reversed([n.casefold() for n in names]))):
@@ -1272,7 +1272,7 @@ def desc_ini_report(winners, limit=10):
     files = 0
     total = 0
     left = []
-    for rel, (mod, path) in sorted(winners.items()):
+    for rel, (mod, path) in sitems(winners):
         if not rel.endswith("_desc.ini") or "/" in rel: continue
         try: rows = [r for r in parse_desc_ini(_decode_data(rbytes(path))) if r.get("text")]
         except _E_OV: continue
@@ -1400,7 +1400,7 @@ _PLACEHOLDER = _TAG
 _FILL_PREFIX = stemcf(Path(FILL_NAME)) + " - "
 def _is_generated_fill(plugin):
     name = _low(plugin)
-    return veq(plugin, "mod", FILL_MOD) and (name == FILL_NAME.casefold() or (name.startswith(_FILL_PREFIX) and name.endswith(".esp")))
+    return veq(plugin, "mod", FILL_MOD) and (name == FILL_NAME.casefold() or (wraps(name, _FILL_PREFIX, ".esp")))
 def _is_conflict_patch(plugin): return veq(plugin, "mod", CONFLICT_PATCH_MOD) and _CONFLICT_PATCH_NAME.fullmatch(plugin["name"]) is not None
 def conflict_patch_skip(plugins):
     last = {k: _is_conflict_patch(p) for p in plugins if gne(p, "mod", FILL_MOD) for k in _ids(p)}
@@ -1532,7 +1532,7 @@ def _skip_vmad_modname(sc, mod, txt):
         mods = set()
         names = set()
         for rel, ch in (ga(sc, "providers") or {}).items():
-            if rel.startswith("mcm/config/") and rel.endswith("/config.json") and lge(parts := rel.split("/"),
+            if wraps(rel, "mcm/config/", "/config.json") and lge(parts := rel.split("/"),
                     4) and (non_fill := [(m, p) for m, p in ch if m != FILL_MOD]):
                 mods.update(m for m, _ in non_fill)
                 names.add(_QR125.sub("", parts[2].casefold()))
@@ -1565,7 +1565,7 @@ def _plugin_text(memo, path, all_groups=False, *, store=True, mo2=None):  # read
 @owner_terms.one_stat_per_run()
 def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, prior=None):
     from modops import BASE_MASTERS
-    started = time.monotonic()
+    started = mono()
     sc, order = _init_scan(ctx, extra, extra_resources, prior)
     sc.winners = {rel: ch[-1] for rel, ch in sc.providers.items()}
     sc.strings = _Strings(sc.providers) if (prior is None or extra_resources) else prior.strings
@@ -1693,7 +1693,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
                 (sc.japanese_gaps if cls == "JA" else sc.gaps).append(cur_gap)
     translations = []
     mcm = []
-    for rel, (mod, path) in sorted(sc.winners.items()):
+    for rel, (mod, path) in sitems(sc.winners):
         if (m := _SCRIPT_REL.fullmatch(rel)) and (src := _original(sc, rel)):
             try: wanted, before, after = pex_literals(m[1], raw := src[1].read_bytes()), _pex_string_table(raw)[1], _pex_string_table(path.read_bytes())[1]
             except (OSError, ValueError, _SE): continue
@@ -1775,7 +1775,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
                      overall["EN"] + overall["CHS"] + overall["KO"], overall["JA"], overall["ID"],
                      round(100.0 * overall["CHT"] / judged, 2) if judged else None,
                  ),
-        surfaces, mods, translations, mcm, japanese_report(sc), round(time.monotonic() - started, 1),
+        surfaces, mods, translations, mcm, japanese_report(sc), round(mono() - started, 1),
     )
     return sc
 def installed_language_options(ctx, mod):
@@ -2080,11 +2080,11 @@ def harvest_dictionary(sc):
     for keys in stems.values():
         for items in keys.values(): feed("interface", items)
     many = batch_texts(v for o in pairs.values() for v in o)
-    suspect = {en: max(o, key=o.get) for en, o in sorted(pairs.items())}
+    suspect = {en: max(o, key=o.get) for en, o in sitems(pairs)}
     good = {en: g for en, o in pairs.items() if (g := {v: n for v, n in o.items() if v not in many and not suspect_pair(en, v)})}
-    return mkd('entries suspect conflicts sources pairs_total', {en: next(iter(o)) for en, o in sorted(good.items()) if leq(o, 1)},
+    return mkd('entries suspect conflicts sources pairs_total', {en: next(iter(o)) for en, o in sitems(good) if leq(o, 1)},
             {en: v for en, v in suspect.items() if en not in good}, {en: dict(sorted(o.items(), key=lambda kv: (-kv[1], kv[0]))) for en,
-                    o in sorted(good.items()) if lgt(o, 1)}, dict(sorted(stats.items())), sum(len(v) for v in pairs.values()))
+                    o in sitems(good) if lgt(o, 1)}, sdict(stats), sum(len(v) for v in pairs.values()))
 def rejected_winners(sc, many):
     hidden = {}
     out = []
@@ -2578,7 +2578,7 @@ def _resource_fills(sc, dictionary):
     localized = {stemcf(Path(p["name"])) for p in sc.parsed if sub2(p, "record", "localized")}
     prepared = []
     bsa_cache = {}
-    for rel, (owner, source) in sorted(sc.winners.items()):
+    for rel, (owner, source) in sitems(sc.winners):
         surface = ""
         fn = None
         rel_out = rel
@@ -2835,7 +2835,7 @@ def _t6a_problem(ctx, gap, cht):
         _c0 = gap.get
         return _T6A["rules"].problem(mkd('en class surface record field plugin', gap["text"], _c0("class", "EN"), _c0("surface", ""), _c0("record", ""),
                 _c0("subrecord", ""), _c0("plugin", "")), cht)
-    except Exception as exc: return "validator unavailable: " + type(exc).__name__
+    except Exception as exc: return "validator unavailable: " + ename(exc)
 def _read_source_receipts(sc, *, by_fill=False):
     hits, stats, seen, srcs = {}, mkd('used by_plugin rejected receipts', 0, defaultdict(int), defaultdict(int),
             0), {}, {_low(p): p for p in getattr(sc, "parsed", ()) if not _is_generated_fill(p)}
@@ -3205,7 +3205,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
                 dict(sorted(vit(receipt_stats, "rejected")))),
         {"gaps": ja_skips, "rejected_entries": ja_rejected,
                 "emitted": len(ja_emitted) - sum(1 for it in ja_skips if it["reason"].startswith("japanese-source record not emitted"))},
-        dict(sorted(reasons.items())), {n: dict(sorted(c.items())) for n, c in sorted(by_mod.items())}, list(getattr(sc, "owner_term_skips", ())),
+        sdict(reasons), {n: sdict(c) for n, c in sitems(by_mod)}, list(getattr(sc, "owner_term_skips", ())),
         dict(skipped["localized"]), dict(skipped["unsupported_record"]),
     ))
     return mkd('files resource_files surface_strings strings records skipped rejected_entries filled validated_targets scan', files, resource_files,
@@ -3407,9 +3407,9 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(), min_conte
     put("support.v3.value-core.official-or-combined", min_contexts, consensus_pct)
     for tag, seq in (("reviewed", sorted(trusted)), ("official", sorted(off_keys))):
         for k in seq: put(tag, k)
-    for k, (en, zh) in sorted(index.items()): put("term", k, en, zh, *(x for f in getattr(index, "forms", {}).get(k, ()) for x in ("form", f)), *(("caps", k, repr(case_counts.get(k))) if k in off_keys else ()))
+    for k, (en, zh) in sitems(index): put("term", k, en, zh, *(x for f in getattr(index, "forms", {}).get(k, ()) for x in ("form", f)), *(("caps", k, repr(case_counts.get(k))) if k in off_keys else ()))
     for tag, sm in (("pair", known_pairs), ("official-pair", official_pairs)):
-        for en, zh in sorted(sm.items()):
+        for en, zh in sitems(sm):
             if is_text(en) and is_text(zh): put(tag, en, zh)
     if (cached := _GLOSSARY_SUPPORT_CACHE.get(ckey := h.digest())) is not None: return set(cached[0]), _glossary_support_copy(cached[1])
     vals, off_vals, tot, agr, off_tot, off_agr = defaultdict(list), defaultdict(list), defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int)
@@ -3501,7 +3501,7 @@ def merge_batch(batch, answers, dictionary):
     return {"added": added, "problems": problems}
 def save_dictionary(path, entries):
     existing = read_json(path) if isf(path := Path(path)) else {}
-    existing["entries"] = dict(sorted(entries.items()))
+    existing["entries"] = sdict(entries)
     existing.setdefault("schema", "modops.cht-dictionary.v1")
     write_json(path, existing, sort_keys=False)
 def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(), english_words=()):
@@ -3524,7 +3524,7 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(), english_words
     rows = sorted((mkd('mod strings unique surfaces entries', m, sum(e["count"] for e in ent), len(ent), dict(sorted(vit(mod_surfaces, m))), ent) for m,
             txts in mods.items() for ent in (sorted(txts.values(), key=lambda e: (-e["count"], e["text"])),)), key=lambda r: (-r["unique"], cfk(r, "mod")))
     return mkd('schema profile strings unique surfaces excluded kept_source kept_source_entries mods',
-        "modops.cht-todo.v1", sc.ctx.profile, sum(r["strings"] for r in rows), sum(r["unique"] for r in rows), dict(sorted(surfaces.items())),
+        "modops.cht-todo.v1", sc.ctx.profile, sum(r["strings"] for r in rows), sum(r["unique"] for r in rows), sdict(surfaces),
         {"strings": sum(excluded.values()), "unique": len(excluded)}, {"strings": sum(kept_source.values()), "unique": len(kept_source)},
         [mkd('text count reason mods', t, kept_source[t], sub2(kept_where, t, "reason"), sorted(sub2(kept_where, t, "mods"))) for t in sorted(kept_source)],
         rows,
@@ -3537,7 +3537,7 @@ def stale_plugins(profile_dir):
         return sorted({r["plugin"] for m in gd(read_json(path), "mods").values() for r in m.get("plugins",
             ()) if is_dict(r) and is_text(r.get("plugin"))}, key=str.casefold)
     except _E_AOV as exc:
-        STALE_ERRORS.append('{}: {}: {}'.format(STALE_RECEIPT, type(exc).__name__, exc))
+        STALE_ERRORS.append('{}: {}: {}'.format(STALE_RECEIPT, ename(exc), exc))
         return []
 def stale_english_counts(sc, plugins, *, english_words=()):
     wanted = {n.casefold(): n for n in plugins}
@@ -3601,7 +3601,7 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
         "english", [m for m in sc.enabled if supplies(m)], suniq(active_plugins(ctx.profile_dir)), list(getattr(sc, "load_order", ())), sc.runtime,
         {str(p): (hash_file(p) if isf(p) else None) for p in sorted(paths)},
         {rel: [{"mod": m, "source": str(s), "sha256": hash_file(s) if isinstance(s, Path) else sha256_bytes(s.read_bytes())} for m, s in ch] for rel,
-                ch in sorted(sc.providers.items())},
+                ch in sitems(sc.providers)},
         suniq(excluded_texts),
     )
 @owner_terms.one_stat_per_run()

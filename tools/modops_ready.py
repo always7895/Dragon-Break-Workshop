@@ -8,6 +8,8 @@ from modops_shared import (
     hash_file, is_dict, is_text, isd, isf, j0, jn, lgt, m2, mk, ng, nis, nisf, nsw, nv, nx, pf, process_start,
     profile_text, read_json, read_json_dict as _dict, relp, sha256_json, sub2, text_of, veq, vget, vgt, vit, vne,
     vstrip, write_json,
+    ename,
+    jdump,
 )
 from ctypes import c_void_p as _cvp
 from re import findall as _rfind, search as _rsearch
@@ -152,7 +154,7 @@ def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
     for cid, check in CHECKS.items():
         label, wrong, repair = sub2(words(ctx), "checks", cid)
         try: detail = check(ctx, s)
-        except Exception as exc: detail = _say(ctx, "unreadable", type(exc).__name__)
+        except Exception as exc: detail = _say(ctx, "unreadable", ename(exc))
         rows.append(mk('id ok label zh', cid, not detail, label, j0((part + end for part in (wrong.format(detail),
                 repair))).strip() if detail else gs(s["advice"], cid)))
     return mk('ready blockers checks words', all(r["ok"] for r in rows), [r["id"].upper() for r in rows if nv(r, "ok")], rows, words(ctx)["gate"])
@@ -224,6 +226,6 @@ def due(ctx, *, count=True):
     return say("RUN", why)
 def run_due(make_context):
     try: answer = due(make_context())
-    except Exception as exc: answer = {"action": "WAIT", "reason": "CHECK_ERROR", "zh": __import__("modops_shared").say("due", "CHECK_ERROR", type(exc).__name__)}
-    print(json.dumps(answer, ensure_ascii=False))
+    except Exception as exc: answer = {"action": "WAIT", "reason": "CHECK_ERROR", "zh": __import__("modops_shared").say("due", "CHECK_ERROR", ename(exc))}
+    print(jdump(answer))
     return 0

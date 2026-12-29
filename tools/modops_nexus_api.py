@@ -1,9 +1,9 @@
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from modops_shared import (
-    _E_OSUB, cfo, env, ga, gin, gis, gne, gno, gnum, gs, gs_s, gt, is_dict, is_list, is_num, isf, j1, leq, lgt, lle,
-    llt, load_consts, m2, mk, mkdirs, nany, new, nfm, ng, nis, nrx, nsw, nx, og, read_json, sk, strip_s, sub2,
-    text_of, uniq, unlink_ok, vi, vle, vs,
+    _E_OSUB, cfo, ename, env, ga, gin, gis, gne, gno, gnum, gs, gs_s, gt, is_dict, is_list, is_num, isf, j1, leq,
+    lgt, lle, llt, load_consts, m2, mk, mkdirs, nany, new, nfm, ng, nis, nrx, nsw, nx, og, read_json, sfx_p, sk,
+    strip_s, sub2, text_of, uniq, unlink_ok, vi, vle, vs,
 )
 from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr
@@ -286,7 +286,7 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
     sent = urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
     if new(name.lower(), _QT0): name = sent
     path = modops._free_path(ctx.downloads / modops.archive_name(name), "-")
-    part = path.with_name(path.name + ".part")
+    part = sfx_p(path, ".part")
     digest = hashlib.md5()
     try:
         with opener.open(urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"]}), timeout=90) as answer, open(part, "wb") as out:
@@ -310,7 +310,7 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
             for last in _QT995:  # the second try asks for a fresh link
                 try: got = _premium_file(ctx, key, row, opener, suffixes, **kw)
                 except Exception as exc:  # one file never stops the others
-                    code = getattr(exc, "code", type(exc).__name__)
+                    code = getattr(exc, "code", ename(exc))
                     wait = br.until - br.clock()
                     if ga(exc, "errno") == errno.ENOSPC: raise
                     if code == "HTTP_403": br.state = "CLOSED"  # this file only: the account was accepted above

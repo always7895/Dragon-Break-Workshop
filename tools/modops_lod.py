@@ -3,6 +3,7 @@ from pathlib import Path
 from modops_shared import (
     active_plugins_list, read_json_dict as _read_json, try_or, cf, ga, gmap, gl, m2, mp, scf, load_consts, cf_end, extcf,
     g0, isd, isf, ncf, relp, cfin, cfnin, geq, gf, jc, jn, mk, slcf, llt, nisd, nisf, nsw, vl,
+    wraps,
 )
 from modops_tool_engine import PLUGIN_SUFFIXES
 from modops_vfs_engine import BASE_PLUGINS
@@ -45,7 +46,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
             bsa_loaded = True
             from modops_vfs_engine import bsa_paths
             for b in bsa_list:
-                have_dds.update(f for f in bsa_paths(b) if f.startswith("textures/terrain/") and f.endswith(".dds"))
+                have_dds.update(f for f in bsa_paths(b) if wraps(f, "textures/terrain/", ".dds"))
         return rel_cf in have_dds
     pruned = []
     for nif in nifs:
@@ -109,7 +110,7 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + tail_list
 def _is_implicit_master(name, extra=()):
     k = name.casefold()
-    return k in _IMPLICIT_MASTERS or k in extra or (k.startswith("cc") and k.endswith(_QT0))
+    return k in _IMPLICIT_MASTERS or k in extra or (wraps(k, "cc", _QT0))
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names, problems = list(names), []
     if masters_of is not None:

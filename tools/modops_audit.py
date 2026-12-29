@@ -9,6 +9,8 @@ from modops_shared import (
     jn, leq, load_consts, m2, mk, mp, nany, ncf, ng, nis, nisd, nsw, nsym, nv, nx, og, pf, qa_table, read_json,
     read_json_or as _read_json, relp, rtext, sha256_bytes, sl, stemcf, sub2, text_of, uniq, veq, vgt, vin, vne, vnin,
     vs, vt,
+    sitems,
+    sdict, wraps,
 )
 from json import dumps as _jdumps
 from re import compile as _rcomp, search as _rsearch
@@ -173,7 +175,7 @@ def verify(tools_dir, config_dir, closure=None):
     open_pins = [r for r in pins if vne(r, "status", "VALID")]
     open_rows = [r for r in sites + imports if vin(r, "status", OPEN)] + open_lits + open_pins
     return mk('schema verdict counts hosts_seen call_sites open_literals open_pins net_imports undocumented_open unresolved_hosts',
-        CLOSURE_SCHEMA, "OPEN" if OPEN & set(counts) else "CLOSED", dict(sorted(counts.items())),
+        CLOSURE_SCHEMA, "OPEN" if OPEN & set(counts) else "CLOSED", sdict(counts),
         sorted({r["host"] for r in sites + literals if r["host"]}), sites, open_lits, open_pins, imports,
         sum(not remediate(r, closure) for r in open_rows), closure["unresolved_hosts"],
     )
@@ -279,7 +281,7 @@ def quest_script_audit(ctx):
             loose.update({stemcf(p): p for p in q.iterdir() if extcf(p) == ".pex"})
         elif low.endswith(v.PLUGIN_EXTS) and isf(q): where[low] = q
         elif low.endswith(".bsa"):
-            bsa.update(n[8:-4] for n in v.bsa_paths(q) if n.startswith("scripts/") and n.endswith(".pex"))
+            bsa.update(n[8:-4] for n in v.bsa_paths(q) if wraps(n, "scripts/", ".pex"))
     for name in modops.active_plugins_list(ctx.profile_dir):
         with _sup(*bad), v._plugin(where[name.casefold()]) as (f, size, h):
             for pos, _k, flags, fid, end, _d in v.iter_records(f, size, h["start"], top={b"QUST"}):

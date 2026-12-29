@@ -6,10 +6,10 @@ from pathlib import Path
 from modops_autodebug import section_header
 from types import SimpleNamespace
 from modops_shared import (
-    _err, active_plugins_list, cf, cfeq, cfnin, dec_r, enabled_mods, exi, extcf, fmtime, geq, gin, glist, gmap, gne,
-    gnin, gnum, gseq, gstr, gt, is_dict, is_list, is_seq, isd, isf, j0, j1, jc, jn, lge, llt, lne, load_consts, m2,
-    mk, mp, nany, ncf, ndict, nexi, ng, nrm, nsw, nx, push, qa_table, read_json, read_json_or, rtext, sub2, text_of,
-    uniq, veq, vget, vin, vit, vne, vnin, vok, vs, vt,
+    _err, active_plugins_list, cf, cfeq, cfnin, dec_r, enabled_mods, ename, exi, extcf, fmtime, geq, gin, glist,
+    gmap, gne, gnin, gnum, gseq, gstr, gt, is_dict, is_list, is_seq, isd, isf, j0, j1, jc, jn, lge, llt, lne,
+    load_consts, m2, mk, mp, nany, ncf, ndict, nexi, ng, nrm, nsw, nx, push, qa_table, read_json, read_json_or,
+    rtext, sfx_p, sitems, sub2, text_of, uniq, veq, vget, vin, vit, vne, vnin, vok, vs, vt,
 )
 from re import I as _RI, escape as _resc, search as _rsearch
 from re import compile as _rc
@@ -28,7 +28,7 @@ def read_run_log(path, launched_at=None):
         if info.st_size > MAX_LOG_BYTES: return _QT102
         text = path.read_bytes().decode("utf-8-sig", "replace")
     except FileNotFoundError: return _QT103
-    except OSError as exc: return None, "LOG_UNREADABLE:" + type(exc).__name__
+    except OSError as exc: return None, "LOG_UNREADABLE:" + ename(exc)
     return (text, None) if text.strip() else _QT104
 def _unverified(path, reason, gate_reason): return mk('status reason detail path blocking',
     "UNVERIFIED", gate_reason, reason, str(path), True,
@@ -342,8 +342,8 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
 def merge_e4(gates, e4):
     gates["e4"] = e4
-    failed = [n for n, r in sorted(e4.items()) if geq(r, "status", "FAIL") or (n == "trp" and geq(r, "status", "UNVERIFIED") and r.get("blocking"))]
-    gates["e4_unverified"] = [n for n, r in sorted(e4.items()) if geq(r, "status", "UNVERIFIED")]
+    failed = [n for n, r in sitems(e4) if geq(r, "status", "FAIL") or (n == "trp" and geq(r, "status", "UNVERIFIED") and r.get("blocking"))]
+    gates["e4_unverified"] = [n for n, r in sitems(e4) if geq(r, "status", "UNVERIFIED")]
     if failed:
         blockers = gates.setdefault("blockers", [])
         blockers.extend(vget(e4, n, "reason") or n.upper() for n in failed)
@@ -424,7 +424,7 @@ def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
             if llt(kept := row["samples"].setdefault(bucket, []), 5): kept.append(line.strip()[:300])
     failed = Counter(_QR130.findall(read_run_log(Path(skse_log_dir, E4X_LOGS["spid"]))[0] or ""))
     dead = []
-    for ini, count in sorted(failed.items()):
+    for ini, count in sitems(failed):
         if path := nx((p for mod in enabled_mods(profile_dir) if isf(p := Path(mo2_root, "mods", mod, ini)))):
             rules = len(_QR131.findall(path.read_text("utf-8-sig", "replace")))
             if 0 < rules <= count: dead.append('{} ({}, {}/{})'.format(ini, path.parent.name, rules, rules))
@@ -447,7 +447,7 @@ def dead_rule_files(mo2_root, profile_dir, hidden=()):
             cache[name] = None if not found or None in found else set().union(*found)  # any copy may win
         return cache[name]
     def dead(p): return _try(lambda: dead_rule_file(p.read_text("utf-8-sig"), ids_of), False, (OSError, ValueError))
-    away = [(p, h) for p in map(Path, hidden) if isf(h := p.with_name(p.name + ".mohidden")) and nexi(p)]
+    away = [(p, h) for p in map(Path, hidden) if isf(h := sfx_p(p, ".mohidden")) and nexi(p)]
     return [p for m in mods for p in sorted(m.glob("*_DISTR.ini")) if dead(p)], [p for p, h in away if not dead(h)]
 def bodyslide_uncovered_rows(mo2_root, uncovered):
     def built(mod): return any(extcf(p) == ".nif" for p in (Path(mo2_root, "mods", mod, "meshes")).rglob("*"))

@@ -3,10 +3,11 @@ from modops_tool_engine import manifest
 import ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
 from pathlib import Path
 from modops_shared import (
-    _E_OV, ap, as_dict, aside_owner, cf_start, cfeq, cfin, dec_u, exi, fsz, g0, g2, ga, geq, gl, glist, gs, gt,
-    hash_files_many, is_dict, is_seq, isd, isf, jc, jn, lge, llt, load_consts, mkdirs, mp, nany, ndict, nexi, ng,
-    nis, nisd, nisf, nrx, nsym, og, push, read_json_dict, relp, require_desktop_lease, rm_tree, rtext, run_hidden,
-    scf, sha256_json, sub2, terminate_tree, unlink_ok, vget, vi, vit, vl, vne, vstrip, wapi, write_json,
+    _E_OV, ap, as_dict, aside_owner, cf_start, cfeq, cfin, dec_u, ename, exi, fsz, g0, g2, ga, geq, gl, glist, gs,
+    gt, hash_files_many, is_dict, is_seq, isd, isf, jc, jn, lge, llt, load_consts, mkdirs, mono, mp, nany, ndict,
+    nexi, ng, nis, nisd, nisf, nrx, nsym, og, push, read_json_dict, relp, require_desktop_lease, rm_tree, rtext,
+    run_hidden, scf, sfx_p, sha256_json, sub2, terminate_tree, unlink_ok, vget, vi, vit, vl, vne, vstrip, wapi,
+    write_json,
 )
 from ctypes import byref as _byref, c_int as _cint, c_void_p as _cvp
 from re import M as _RM, search as _rsearch
@@ -111,7 +112,7 @@ def set_aside_old_log(log_path):
         os.replace(path, aside)
         return str(aside)
     except OSError as exc:
-        if exi(path): raise AutogenError('LOG_NOT_SET_ASIDE: {}: {}'.format(path, type(exc).__name__)) from exc
+        if exi(path): raise AutogenError('LOG_NOT_SET_ASIDE: {}: {}'.format(path, ename(exc))) from exc
         return ""
 def check_switches(tool):
     if (allowed := tool.get("allowed_switches")) is None: return
@@ -133,9 +134,9 @@ def check_final_log(hooks, tool, *, attempts=3, pause=2):
 class Form:
     def __init__(self, exe, cls, timeout, u=None, image=None):
         from ctypes import wintypes as W
-        self.u, self.W, self.kids, self.image, end = u or wdll("user32"), W, {}, image, time.monotonic() + timeout
+        self.u, self.W, self.kids, self.image, end = u or wdll("user32"), W, {}, image, mono() + timeout
         while not (form := self.call("FindWindowW", W.HWND, (W.LPCWSTR, W.LPCWSTR), cls, None)) or not self.call("IsWindowVisible", W.BOOL, (W.HWND,), form) or self.owner(form) != Path(exe).resolve():
-            if time.monotonic() >= end: raise AutogenError('UI_STEP_FAILED: {}: its window {} did not open'.format(Path(exe).stem, cls))
+            if mono() >= end: raise AutogenError('UI_STEP_FAILED: {}: its window {} did not open'.format(Path(exe).stem, cls))
             time.sleep(1)
         def add(h, _):
             self.call("GetClassNameW", _cint, (W.HWND, W.LPWSTR, _cint), h, buf := ctypes.create_unicode_buffer(100), 100)
@@ -300,7 +301,7 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
     target = mp(ctx, mod_name)
     if target.is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
     snap = snapshot(ctx, mods=[mod_name])
-    stage = target.with_name(target.name + ".modops-new")
+    stage = sfx_p(target, ".modops-new")
     moved = False
     swapped = False
     is_dyndolod = schema == "modops.lod-auto.v1" and (geq(extra or {}, "tool", "dyndolod") or cf_start(mod_name, "dyndolod output"))
@@ -322,7 +323,7 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
             rec = {"schema": schema, "input_fingerprint": fingerprint, "files": files, "file_stat": file_stat, **(extra or {})}
             write_json(stage / receipt_name, rec, indent=1)
             if exi(target):
-                old = target.with_name(target.name + ".modops-old")
+                old = sfx_p(target, ".modops-old")
                 rm_tree(old)
                 os.replace(target, old)
                 try:

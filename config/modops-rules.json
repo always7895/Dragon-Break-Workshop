@@ -441,7 +441,7 @@
         31126,
         1699
       ],
-      "match_words": "\\b(?:cbbe(?!\\s*(?:3ba|3bbb|preset|patch|armor|clothing|skin))|bhunp(?!\\s*(?:preset|patch|armor|clothing|skin))|unp(?!\\s*(?:preset|patch|armor|clothing|skin))|female body replacer)\\b",
+      "match_words": "\\A(?!.*\\b(?:3ba|3bbb|smp|skin|skins|texture|textures|preset|presets|bodyslide|patch|patches|armor|armors|clothing|outfit|outfits|addon|fix|fixes|muscle|tattoo|tattoos|overlay|overlays)\\b)[\\s\\S]*\\b(?:cbbe|bhunp|unp|female body replacer)\\b",
       "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
     },
     {
@@ -449,7 +449,7 @@
       "modids": [
         46311
       ],
-      "match_words": "\\b(?:himbo|highly improved male body|sam light|better males|male body replacer)\\b",
+      "match_words": "\\A(?!.*\\b(?:3ba|3bbb|smp|skin|skins|texture|textures|preset|presets|bodyslide|patch|patches|armor|armors|clothing|outfit|outfits|addon|fix|fixes|muscle|tattoo|tattoos|overlay|overlays)\\b)[\\s\\S]*\\b(?:himbo|highly improved male body|sam light|better males|male body replacer)\\b",
       "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
     },
     {
@@ -457,17 +457,29 @@
       "modids": [
         104215
       ],
-      "match_words": "\\b(?:the new gentleman|schlongs of skyrim)\\b",
+      "match_words": "\\A(?!.*\\b(?:3ba|3bbb|smp|skin|skins|texture|textures|preset|presets|bodyslide|patch|patches|armor|armors|clothing|outfit|outfits|addon|fix|fixes|muscle|tattoo|tattoos|overlay|overlays)\\b)[\\s\\S]*\\b(?:the new gentleman|schlongs of skyrim)\\b",
       "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
     },
     {
       "group": "ui-skin",
       "modids": [
         49881,
+        23010,
+        60837,
+        75188
+      ],
+      "match_words": "\\A(?!.*\\b(?:patch|patches|fix|fixes|compass|cno|wheeler|icon|icons|marker|markers)\\b)[\\s\\S]*\\b(?:nordic ui|dear diary|untarnished ui|edge ui|interface overhaul)\\b",
+      "category_words": "\\b(?:ui skin|ui overhaul|interface overhaul)\\b"
+    },
+    {
+      "group": "infinity-ui-framework",
+      "modids": [
+        74483,
+        191685,
         192919
       ],
-      "match_words": "\\b(?:nordic ui|infinity ui|dear diary|interface overhaul)\\b",
-      "category_words": "\\b(?:ui skin|ui overhaul|interface overhaul)\\b"
+      "match_words": "\\A(?!.*\\b(?:patch|patches|preset|presets|skin|skins)\\b)[\\s\\S]*\\binfinity ui\\b",
+      "category_words": "\\b(?:user interface|utilities|skse)\\b"
     },
     {
       "group": "behaviour-engine",

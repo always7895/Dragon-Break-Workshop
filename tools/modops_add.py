@@ -4,12 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import (
     _E_KTV, _E_OV, active_plugins_list, add_s, ap, ap_d, atomic_replace_bytes, cf, cf_end, cfeq, cfin, cfk, cfne,
-    cfnin, cfo, enc_u, exi, extl, fmns, g0, g2, ga, gaf, gb, gcf, geq, gf, gfl, gg, gin, gis, gl, glist, gmap, gne,
-    gnin, gno, gnum, gs, gs_s, gseq, gstr, gt, gt1, gv, hash_file, is_dict, is_int, is_list, is_num, is_text, isd,
-    isf, j1, jc, jn, leq, lge, lgt, llt, lne, load_consts, mk, mkdirs, mku, mp, nall, nany, ndict, nexi, nfm, ng,
-    nint, nisd, nisf, nlist, nrx, nsw, ntext, nv, og, pf, profile_text, qa_table, read_json, read_json_or, rm_tree,
-    scf, sha256_bytes, sk, sl, stemcf, strip_s, sub2, text_of, uniq, upd_k, vapp, veq, vge, vget, vgt, vi, vin, vit,
-    vl, vlt, vne, vnin, vs, vstrip, vupd, write_profile_text,
+    cfnin, cfo, ename, enc_u, exi, extl, fmns, g0, g2, ga, gaf, gb, gcf, geq, gf, gfl, gg, gin, gis, gl, glist, gmap,
+    gne, gnin, gno, gnum, gs, gs_s, gseq, gstr, gt, gt1, gv, hash_file, is_dict, is_int, is_list, is_num, is_text,
+    isd, isf, j1, jc, jn, leq, lge, lgt, llt, lne, load_consts, mk, mkdirs, mku, mp, nall, nany, ndict, nexi, nfm,
+    ng, nint, nisd, nisf, nlist, nrx, nsw, ntext, nv, og, pf, profile_text, qa_table, read_json, read_json_or,
+    rm_tree, scf, sha256_bytes, sk, sl, stemcf, strip_s, sub2, text_of, uniq, upd_k, vapp, veq, vge, vget, vgt, vi,
+    vin, vit, vl, vlt, vne, vnin, vp, vs, vstrip, vupd, write_profile_text,
 )
 from os.path import join as _pjoin
 from re import I as _RI, compile as _rcomp, escape as _resc, fullmatch as _rfull, search as _rsearch
@@ -262,7 +262,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         try:
             if ("nexus", modid) not in cache: cache[("nexus", modid)] = nexus(modid)
             info = cache[("nexus", modid)]
-        except (modops.ModopsError, OSError, ValueError) as exc: return _reason(result, "Nexus metadata unavailable: " + type(exc).__name__, "REVIEW")
+        except (modops.ModopsError, OSError, ValueError) as exc: return _reason(result, "Nexus metadata unavailable: " + ename(exc), "REVIEW")
         _describe(result, info, f"Nexus {modid}")
         files = glist(info, "files")
         result["files"] = [mk('file_id name category version description',
@@ -342,7 +342,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         _reason(result, "CHT by fill pipeline; translation unverified", None)
     else:
         try: info = github(parsed["repo"], parsed.get("tag"))
-        except (modops.ModopsError, OSError, ValueError) as exc: return _reason(result, "GitHub metadata unavailable: " + type(exc).__name__, "REVIEW")
+        except (modops.ModopsError, OSError, ValueError) as exc: return _reason(result, "GitHub metadata unavailable: " + ename(exc), "REVIEW")
         _describe(result, info, parsed["repo"])
         if any(gcf(e, "repo") == cfk(parsed, "repo") for e in entries): return _reason(result, "GitHub repository already installed",
             "ALREADY_INSTALLED")
@@ -1085,7 +1085,7 @@ def accept(ctx, token, *, allow_replace=None):
         else:
             next_entries.append(e)
     cat = {**before, "entries": next_entries}
-    if plan["archive"] and (src := Path(plan["archive"])).parent.resolve() != Path(ctx.downloads).resolve() and nexi(dest := Path(ctx.downloads,
+    if plan["archive"] and (src := vp(plan, "archive")).parent.resolve() != Path(ctx.downloads).resolve() and nexi(dest := Path(ctx.downloads,
         src.name)): shutil.copy2(src, dest)
     applied = apply_selected(ctx, cat, rows, include_review=True, selected_keys=[selection_key(r) for r in rows], budget=_budget(ctx, cat, plan["lights"]))
     done = applied["applied"]

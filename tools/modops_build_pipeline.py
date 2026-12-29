@@ -6,6 +6,8 @@ from modops_shared import (
     is_list, is_int, pf, read_json_dict, load_consts, gl, gt, m2, mp, exi, extcf, gs, isd, isf, relp, fsz, cfeq, cfin, cfk,
     cfnin, gb, geq, gf, gfl, gne, gv, jc, mk, ng, rm_tree, sl, sub2, veq, vin, vne, wtext, leq, lne, nany, ndict, nexi,
     nisd, ntext, vit, vgt, vt,
+    ename, sitems,
+    sdict, wraps,
 )
 from modops_size import _cf, _linked
 load_consts(globals(), "build_pipeline_c")
@@ -45,7 +47,7 @@ def _body_config(config):
     _need(is_text(_c0) and _c0 and "\n" not in _c0, "invalid BodySlide preset")
     _need(_valid_groups(groups) and (cold_groups is None or _valid_groups(cold_groups)), "BodySlide groups must be unique plain group names")
     _need(is_text(config["tool_sha256"]) and _QR100.fullmatch(config["tool_sha256"]), "BodySlide executable SHA256 pin missing")
-    _need(is_text(rname) and rname == Path(rname).name and rname.startswith(".modops-bodyslide-additions") and rname.endswith(".json"),
+    _need(is_text(rname) and rname == Path(rname).name and wraps(rname, ".modops-bodyslide-additions", ".json"),
         "invalid BodySlide receipt name")
     _need(all(isinstance(gf(config, k), bool) for k in _QT955) and is_int(t := config.get("timeout_seconds", 1800)) and 1 <= t <= 10800,
             "Invalid BodySlide boolean or timeout")
@@ -68,7 +70,7 @@ def _body_files(ctx, config):
                     rows[dest] = {"sha256": _hash(p), "path": str(p)}
                     data[dest.casefold()] = (dest, p)
         _need(bool(rows), f"BodySlide source has no slider files: {mod}")
-        manifest["sources"][mod] = {k: r["sha256"] for k, r in sorted(rows.items())}
+        manifest["sources"][mod] = {k: r["sha256"] for k, r in sitems(rows)}
     from modops_shared import generator_modlist_sha256
     _need(_plain(order := pf(ctx, "modlist.txt")), "BodySlide requires a current MO2 modlist.txt")
     manifest["modlist_sha256"] = generator_modlist_sha256(order, config["output_mod"])
@@ -93,7 +95,7 @@ def _body_output_files(output):
         _need(fsz(path) > 0, f"empty BodySlide output: {rel}")
         files[rel] = _hash(path)
     _need(_nif_count(files), "BodySlide output has 0 .nif meshes")
-    return dict(sorted(files.items()))
+    return sdict(files)
 def _body_existing(target):
     if nexi(target): return
     _need(_plain_dir(target), "BodySlide output target is not a plain directory")
@@ -259,7 +261,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
     except (ValueError, OSError, ET.ParseError, subprocess.SubprocessError) as exc:
         if not execute: raise
         failed = isinstance(exc, subprocess.SubprocessError)
-        reason = "SUBPROCESS_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__
+        reason = "SUBPROCESS_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else ename(exc)
         if failed: _write_body_failure_evidence(ctx, config, reason, str(exc))
         return mk('status reason mesh_count added_count', "FAILED" if failed else "UNVERIFIED", f"{reason}: {exc}", 0, 0)
 def _body_failure_path(ctx): return m2(ctx, 'modops/bodyslide-merge-failed.json')
@@ -311,7 +313,7 @@ def sliderset_coverage(ctx, body, *, himbo=None):
     for name in sources:
         if cfin(name, enabled_cf) and isd(root := _slider_dir(ctx, name)):
             try: groups_found.update(_body_xml_names(root)[1])
-            except (ET.ParseError, OSError) as exc: errors.append(f"{name}: {type(exc).__name__}")
+            except (ET.ParseError, OSError) as exc: errors.append(f"{name}: {ename(exc)}")
     from modops_loggates import bodyslide_uncovered_rows
     missing_groups = sorted(set(gl(body, "groups")) - groups_found)
     not_enabled = sorted(n for n in sources if cfnin(n, enabled_cf))

@@ -8,14 +8,14 @@ from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from modops_shared import (
     REPO_ROOT, _E_OV, _E_OVT, _E_OVTA, _err, add_s, ag, ap_d, arb_p, atomic_replace_bytes, cf, cf_end, cf_start,
-    cfeq, cfin, cfk, cfne, cfnin, dec_r, enc_u, env, extcf, extl, fmtime, fsz, g0, g2, ga, gaf, gb, gcf, gd, geq, gg,
-    gin, gis, gl, gmap, gne, gnum, gok, gs, gs_s, gseq, gstr, gt1, gv, hash_file, ig, inherited_temp_dir, is_bool,
-    is_dict, is_link, is_list, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lge, lgt, lle, llt, lne, load_consts,
-    lz4_decompress_block, lz4_decompress_frame, m2, mkd, mkdirs, mku, nall, nany, ncf, ndict, nexi, ng, nint, nisd,
-    nisf, nlist, nn, nrx, nsw, ntext, nv, nx, og, pf, pmap, profile_text, push, qa_table, rbytes, read_json,
-    read_json_or, read_modlist_lines, relp, rtext, scan_tree, scf, sha256_bytes, sha256_json, slcf, stemcf, strip_s,
-    sub2, text_of, uniq, unlink_ok, upd_k, vapp, veq, vge, vget, vgt, vin, vit, vl, vlt, vne, vnin, vno, vok, vs,
-    vstrip, vt, write_json, wtext,
+    cfeq, cfin, cfk, cfne, cfnin, dec_r, ename, enc_u, env, extcf, extl, fmtime, fsz, g0, g2, ga, gaf, gb, gcf, gd,
+    geq, gg, gin, gis, gl, gmap, gne, gnum, gok, gs, gs_s, gseq, gstr, gt1, gv, hash_file, ig, inherited_temp_dir,
+    is_bool, is_dict, is_link, is_list, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lge, lgt, lle, llt, lne,
+    load_consts, lz4_decompress_block, lz4_decompress_frame, m2, mkd, mkdirs, mku, nall, nany, ncf, ndict, nexi, ng,
+    nint, nisd, nisf, nlist, nn, nrx, nsw, ntext, nv, nx, og, pf, pmap, profile_text, push, qa_table, rbytes,
+    read_json, read_json_or, read_modlist_lines, relp, rtext, scan_tree, scf, sfx_p, sha256_bytes, sha256_json,
+    sitems, slcf, stemcf, strip_s, sub2, text_of, uniq, unlink_ok, upd_k, vapp, veq, vge, vget, vgt, vin, vit, vl,
+    vlt, vne, vnin, vno, vok, vp, vs, vstrip, vt, wraps, write_json, wtext,
 )
 from os.path import abspath as _pabs, normcase as _pnc, splitext as _pext
 from re import I as _RI, split as _rsplit
@@ -252,7 +252,7 @@ def _recursive_ini_saves(root):
     files = []
     unknown = []
     for cur, dirs, filenames in os.walk(root, topdown=True, followlinks=False,
-            onerror=lambda e: unknown.append('SAVE_DIRECTORY_UNVERIFIED: {} ({})'.format(e.filename or root, type(e).__name__))):
+            onerror=lambda e: unknown.append('SAVE_DIRECTORY_UNVERIFIED: {} ({})'.format(e.filename or root, ename(e)))):
         for name in list(dirs):
             if _linked(child := Path(cur, name)):
                 unknown.append(f"SAVE_DIRECTORY_UNVERIFIED: {child}")
@@ -1092,7 +1092,7 @@ def _implicit_masters(ctx, inventory):
             for e in tuple(_c0):
                 if veq(e, "mod",
                         "<game Data>") and (veq(e, "scope", "provider") or (veq(e, "scope", "provider_file") and cfeq(e["name"],
-                                name.casefold()))): _unreadable(_c0, "<profile evidence>", Path(e["path"]), PermissionError(e["error"]))
+                                name.casefold()))): _unreadable(_c0, "<profile evidence>", vp(e, "path"), PermissionError(e["error"]))
     return _ul((n.casefold() for n in names))
 def _fixed_file_version(value): return _version4(value) if is_text(value) and _QR120.fullmatch(value) else None
 def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True, payload=None):
@@ -1178,7 +1178,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                 if cfin(name, active) and cfnin(name, visible): vapp(by_mod, key,
                         mkd('kind name status active effective reason', "plugin", name, "UNKNOWN", True, True, "active plugin file unavailable"))
             if any(any(cfeq(m, key) for m, _ in provs) for n,
-                    provs in skse_files.items() if n.startswith("versionlib-") and n.endswith(".bin")) or "address library" in key or any(veq(a, "kind",
+                    provs in skse_files.items() if wraps(n, "versionlib-", ".bin")) or "address library" in key or any(veq(a, "kind",
                             "skse_dll") and a["effective"] and vget(a, "header", "address_library_independent") for a in by_mod[key]): vapp(by_mod, key,
                                     dict(address))
     for error in unreadable: vapp(by_mod, cfk(error, "mod"), error)
@@ -1464,7 +1464,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     plugins = profile / "plugins.txt"
     if plugins.is_file():
         try: enabled_plugins = _folded(read_plugin_list(plugins, active_only=True))
-        except (OSError, UnicodeError) as exc: raise ValueError("active plugin list unreadable: " + type(exc).__name__) from exc
+        except (OSError, UnicodeError) as exc: raise ValueError("active plugin list unreadable: " + ename(exc)) from exc
     else: enabled_plugins = {cf(p) for e in live for p in gseq(e, "plugins")}
     if cache_path is None and isinstance(ctx, _modops().Context) and not gaf(ctx, "dry"): cache_path = profile / "modops-textures-cache.json"
     cache_file = Path(cache_path) if cache_path is not None else profile / "modops-textures-cache.json"
@@ -2004,7 +2004,7 @@ class _Run:
                 if is_link(path) or path.is_file(): path.unlink()
                 else: shutil.rmtree(path, onerror=lambda fn, t, _e: (os.chmod(t, 0o700), fn(t)))
                 if path.exists(): raise OSError("still present")
-            except OSError as exc: return fail(type(exc).__name__)
+            except OSError as exc: return fail(ename(exc))
         self.removed.append({**row, "files": files, "bytes": size})
         self.files, self.bytes = self.files + files, self.bytes + size
         return True
@@ -2181,7 +2181,7 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
     if has("SmoothCam.dll") and not has("SmoothCam_FollowBones_Default.txt"): add("CE-L1", "SmoothCam.dll without SmoothCam_FollowBones_Default.txt")
     if has("PrismaUI.dll") and not (prisma_won or any(k.startswith("skse/plugins/prismaui/libs/") and k.count("/") == 4 for k in skse_all)): add("CE-L1", "PrismaUI.dll without PrismaUI/libs")
     if has("EVLaS.dll") and has("CommunityShaders.dll"): add("CE-L2", "EVLaS.dll active with CommunityShaders.dll")
-    for rel, p in ((k, v) for k, v in skse_all.items() if k.startswith("skse/plugins/skypatcher/") and k.endswith(".ini")):
+    for rel, p in ((k, v) for k, v in skse_all.items() if wraps(k, "skse/plugins/skypatcher/", ".ini")):
         if n := sum(sp_english(m) for ln in _ce_text(p).split("\n") if nsw(ln.lstrip(), _QT1072) for m in SP_FULLNAME.findall(ln)): add("CE-L3",
                 f"{rel}: {n} English fullName= token(s)")
     parents = {k.rsplit("/", 1)[0]: read_json_or(p, {}) for k, p in oar_won.items() if k.endswith("/config.json") and k.count("/") == 6}
@@ -2224,7 +2224,7 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
         try: raw = dll.read_bytes().lower()
         except OSError: continue
         need = {n: r for n, r in need.items() if n.lower().encode() not in raw}
-    for n, rel in sorted(need.items()): add("CE-L10", '{}: requiredPlugin {!r} is in no winning SKSE DLL'.format(rel, n))
+    for n, rel in sitems(need): add("CE-L10", '{}: requiredPlugin {!r} is in no winning SKSE DLL'.format(rel, n))
     return out
 def live_counterexamples(ctx): return audit_live_counterexamples(_mod(ctx), ordered_mods(ctx.profile_dir), overwrite_dir=_ow(ctx))
 def _profile_modlists(ctx, *, exclude=None):
@@ -2533,7 +2533,7 @@ def scan_plugins(mo2, game, profile, enabled_mods):
         for r in rec["records"]: vapp(owners, r, name)
     return {"issues": issues,
             "record_conflicts": [mkd('origin formid winner losers', o, f"{oid:06X}", ps[-1], ps[:-1]) for (o, oid),
-                    ps in sorted(owners.items()) if lge(ps, 2) and (ps.sort(key=lambda x: order.get(x.casefold(), -1)) or True)], "record_counts": counts}
+                    ps in sitems(owners) if lge(ps, 2) and (ps.sort(key=lambda x: order.get(x.casefold(), -1)) or True)], "record_counts": counts}
 def _walk_plugins(root):  # rglob("*") costs one stat per asset; only plugin names and folders are looked at here
     stack = [root]
     while stack:
@@ -2699,7 +2699,7 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
         source = overwrite.joinpath(*_c0.split("/"))
         low_p = cfk(row, "path")
         st_low = low_p[5:] if low_p.startswith("data/") else low_p
-        if veq(row, "reason", "NESTED_DATA") and st_low.startswith("skse/plugins/") and st_low.endswith(OW_USER_CONFIG_EXT):
+        if veq(row, "reason", "NESTED_DATA") and wraps(st_low, "skse/plugins/", OW_USER_CONFIG_EXT):
             owner, stripped = _owning_mod(ctx, entries, _c0)
             if owner is not None:
                 try: shutil.move(str(source), str(owner.joinpath(*stripped.split("/"))))
@@ -2767,7 +2767,7 @@ def collect_save_plugins(ctx, *, all_profiles=False):
     reports = []
     parsed_saves = 0
     try: roots = save_roots(ctx, all_profiles=all_profiles)
-    except _E_OV as exc: return set(), [f"MO2_PROFILE_INVENTORY_UNVERIFIED: {type(exc).__name__}"], []
+    except _E_OV as exc: return set(), [f"MO2_PROFILE_INVENTORY_UNVERIFIED: {ename(exc)}"], []
     active_roots = [r.resolve() for r in roots]
     latest = {k: v for k, v in previous.items() if (f := Path(k)).is_file() and nany((f.is_relative_to(r) for r in active_roots))}
     def fail_row(p, err=None):
@@ -2927,7 +2927,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         stale = Path(local, 'DragonBreak/models-tmp')
         if stale.is_dir() and not is_link(stale):
             try: os.listdir(stale)
-            except OSError as exc: ap_d(state.failed, 'path rule error', str(stale), "models_temp", type(exc).__name__)
+            except OSError as exc: ap_d(state.failed, 'path rule error', str(stale), "models_temp", ename(exc))
             else: drop(temp_victims(stale, stamp), stale, "models_temp")
     for path, root in replace_snapshot_victims(ctx, stamp): drop([path], root, "replace_snapshot")
     for path, root in (*work_victims(ctx, stamp), *os_backup_victims(ctx)): drop([path], root, "os_backup" if path.name.startswith("os-optimize-backup-") else "work_copy")
@@ -2969,7 +2969,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         seen_rm = {r["path"] for r in state.removed}
         with suppress(OSError, ValueError, KeyError, TypeError):
             spent, unknown = m.archive_victims(ctx, entries)
-            arcs = [q for arc in ([a for a, _ in spent] if dry else m.record_spent(ctx, spent)) for q in (arc, arc.with_name(arc.name + ".meta")) if q.is_file()]
+            arcs = [q for arc in ([a for a, _ in spent] if dry else m.record_spent(ctx, spent)) for q in (arc, sfx_p(arc, ".meta")) if q.is_file()]
             for p in [*arcs, *m.stale_partials(ctx)]:
                 if str(p) not in seen_rm: drop([p], p.parent, "archive")
         for root in filter(None,
@@ -2984,9 +2984,9 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
     if ctx.profile_dir.is_dir() and not dry:
         with suppress(OSError): _modops().write_json(_pf(ctx, "modops-lean.json"), report)
     freed = Counter()
-    for row in state.removed: freed[Path(row["path"]).drive.upper() or "/"] += row["bytes"]
+    for row in state.removed: freed[vp(row, "path").drive.upper() or "/"] += row["bytes"]
     print(f"[lean] {'可以釋放' if dry else '已釋放'}空間：" + ("、".join('{} {:.2f} GB'.format(d, n / 2**30) for d,
-            n in sorted(freed.items())) or "沒有多餘的檔案") + (f"（{state.files} 個檔案）" if state.files
+            n in sitems(freed)) or "沒有多餘的檔案") + (f"（{state.files} 個檔案）" if state.files
                     else "") + ('；保留 {:.2f} GB 已無法再下載的壓縮檔'.format(n / 2**30) if (n := getattr(ctx, "_last_copies", 0)) else ""))
     if orphans["mods"] or orphans["archives"]: print('[lean] 只回報、不刪除：{} 個來源不明的模組資料夾、{} 個來源不明的壓縮檔（{:.2f} GB）'.format(vl(orphans, 'mods'), vl(orphans,
             'archives'), sum(a['bytes'] for a in orphans['archives']) / 2**30))
@@ -3027,7 +3027,7 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
     produced, verdict = Path(produced), mkd('complete problems overrides facegen facegen_missing failed_plugins failed_masters', False, [], 0, 0, 0, [], [])
     if (esp := _named(produced.rglob("*.esp"), esp_name)) is None: return {**verdict, "problems": ["MERGED_PLUGIN_MISSING"]}
     try: masters, npcs, _ = read_plugin(esp)
-    except READ_ERRORS as exc: return {**verdict, "problems": ["MERGED_PLUGIN_UNREADABLE: " + type(exc).__name__]}
+    except READ_ERRORS as exc: return {**verdict, "problems": ["MERGED_PLUGIN_UNREADABLE: " + ename(exc)]}
     failed = {scf(m[1]) for m in FAILED_RE.finditer(log_text or "")}
     upd_k(verdict, 'overrides failed_plugins failed_masters', len(npcs), sorted(failed), fm := sorted(m for m in masters if cfin(m, failed)))
     if fm: vapp(verdict, "problems", "ANALYSIS_FAILED_FOR_OVERRIDDEN_MASTER: " + jc(fm))
@@ -3049,7 +3049,7 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
                         f"FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches on {len(new)} NPC(s): " + jc(('{} {} ({})'.format(m['edid'],
                                 m['form'], '/'.join(m['fields'])) for m in new[:10])) + '{} ({} with it, {} without)'.format(', ...' if lgt(new,
                                         10) else '', g0(cover['on'], 'mismatch'), g0(cover['off'], 'mismatch')))
-        except (OSError, ValueError, _SE, ImportError) as exc: vapp(verdict, "problems", "FACE_COVERAGE_UNREADABLE: " + type(exc).__name__)
+        except (OSError, ValueError, _SE, ImportError) as exc: vapp(verdict, "problems", "FACE_COVERAGE_UNREADABLE: " + ename(exc))
     verdict["complete"] = nv(verdict, "problems")
     return verdict
 def drop_npcs(esp, keys):

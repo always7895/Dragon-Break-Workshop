@@ -1,7 +1,7 @@
 import time
 from modops_worldqa import _adjust_camera_pitch,_qa_step_guard,qa_input_ready
 from modops_shared import (
-    gnum, is_dict, is_num, gfl, gin, gis, gok, mk, veq, vin, vne, nany, ndict, vapp, nall,
+    ename, gfl, gin, gis, gnum, gok, is_dict, is_num, mk, nall, nany, ndict, vapp, veq, vin, vne,
 )
 EXTRA_BUDGET_S = 95
 FOCUS_WAIT_S = 20
@@ -129,7 +129,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   try:
    group.update(fn())
    group.setdefault('status','UNVERIFIED')
-  except Exception as exc:group.update(status='UNVERIFIED',reason=f'{type(exc).__name__}:{str(exc)[:90]}')
+  except Exception as exc:group.update(status='UNVERIFIED',reason=f'{ename(exc)}:{str(exc)[:90]}')
  result['elapsed_s'],result['exceptions'] = (round(clock() -started,3), [])
  allowed= {'shout': {'NATIVE_SHOUT_NOT_EQUIPPED','NATIVE_SAFE_SHOUT_TARGET_UNVERIFIED'},'activate_door_or_container': {'NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED'},'equip_from_inventory': {'NATIVE_INVENTORY_SELECTION_NOT_PROVEN'}}
  for group in result['groups']:

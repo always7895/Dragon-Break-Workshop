@@ -2,8 +2,8 @@ import atexit, contextlib, functools, json, os, re, subprocess, threading, time
 from pathlib import Path
 import modops_models as mm
 from modops_shared import (
-    _E_OV, ap, cf, cfin, enc_u, g0, gb, gd, geq, gfl, gin, gne, gnin, gs, gseq, gt, is_dict, is_list, is_seq,
-    is_text, leq, lgt, llt, lne, load_consts, mk, ndict, nrm, nrx, nv, nx, rbytes, read_json, read_json_dict,
+    _E_OV, ap, cf, cfin, ename, enc_u, g0, gb, gd, geq, gfl, gin, gne, gnin, gs, gseq, gt, is_dict, is_list, is_seq,
+    is_text, leq, lgt, llt, lne, load_consts, mk, mono, ndict, nrm, nrx, nv, nx, rbytes, read_json, read_json_dict,
     read_json_or, run_hidden, sha256_bytes, sl, sub2, terminate_tree, text_of, try_or, veq, vi, vit, vl, vlt, vne,
     vnin, write_json,
 )
@@ -31,9 +31,9 @@ def _memo(key, make):  # the same question about the same content is asked once,
         if (known := read_json_or(path, {})) and key in known: return known[key]
         budget = read_json(DECISIONS)["budget_s"]
         if _spent_of(topic) >= budget or _spent_total() >= budget * 3: return
-        start = time.monotonic()
+        start = mono()
         value = make()
-        _spent_add(topic, time.monotonic() - start)
+        _spent_add(topic, mono() - start)
         if value:
             rows = [*(read_json_dict(path)).items(), (key, value)][-CACHE_ROWS:]
             with contextlib.suppress(OSError): write_json(path, dict(rows), sort_keys=False)  # oldest first
@@ -326,11 +326,11 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
             _keep(node[0])
             try: res = one(node)
             except Exception as exc:  # fail over to the next live node
-                why = "DECIDE_" + type(exc).__name__
+                why = "DECIDE_" + ename(exc)
                 continue
             return res
         return fail(why)
-    except Exception as exc: return fail("DECIDE_" + type(exc).__name__)
+    except Exception as exc: return fail("DECIDE_" + ename(exc))
 def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=None, auto_start=False, timeout=None,
         http_post=mm._http_json, http_get=None, port_probe=None):
     kw = mk('settings http_post http_get port_probe', settings, http_post, http_get, port_probe)

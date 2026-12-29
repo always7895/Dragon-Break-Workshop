@@ -8219,7 +8219,191 @@
       "_QT974": {
         "CONFLICT": "CHANGE",
         "AUTOHDR_UNVERIFIED": "UNKNOWN"
-      }
+      },
+      "_HW_POLICY_TIERS": [
+        [
+          28,
+          64,
+          1,
+          "4K",
+          "full",
+          "reference",
+          "Ultra",
+          2,
+          50,
+          true,
+          5000,
+          1500
+        ],
+        [
+          20,
+          64,
+          1,
+          "4K",
+          "full",
+          "ultra",
+          "Ultra",
+          2,
+          50,
+          true,
+          4500,
+          1500
+        ],
+        [
+          20,
+          32,
+          2,
+          "4K",
+          "full",
+          "ultra",
+          "High",
+          1,
+          50,
+          true,
+          4500,
+          1500
+        ],
+        [
+          20,
+          32,
+          0,
+          "2K",
+          "full",
+          "ultra",
+          "High",
+          1,
+          50,
+          true,
+          4500,
+          1500
+        ],
+        [
+          16,
+          32,
+          0,
+          "2K",
+          "full",
+          "ultra",
+          "High",
+          1,
+          50,
+          true,
+          4000,
+          1500
+        ],
+        [
+          10,
+          32,
+          3,
+          "2K",
+          "selective",
+          "ultra-gi",
+          "High",
+          1,
+          50,
+          true,
+          3000,
+          1500
+        ],
+        [
+          10,
+          32,
+          0,
+          "2K",
+          "selective",
+          "high",
+          "High",
+          1,
+          50,
+          true,
+          3000,
+          1500
+        ],
+        [
+          10,
+          0,
+          3,
+          "2K",
+          "selective",
+          "ultra-gi",
+          "Medium",
+          1,
+          25,
+          false,
+          3000,
+          1500
+        ],
+        [
+          10,
+          0,
+          0,
+          "2K",
+          "selective",
+          "high",
+          "Medium",
+          1,
+          25,
+          false,
+          3000,
+          1500
+        ],
+        [
+          8,
+          0,
+          4,
+          "2K",
+          "lite",
+          "high",
+          "Medium",
+          1,
+          25,
+          false,
+          2000,
+          1000
+        ],
+        [
+          8,
+          0,
+          0,
+          "1K",
+          "lite",
+          "high",
+          "Medium",
+          1,
+          25,
+          false,
+          2000,
+          1000
+        ],
+        [
+          6,
+          0,
+          0,
+          "1K",
+          "off",
+          "medium",
+          "Medium",
+          1,
+          25,
+          false,
+          1500,
+          1000
+        ],
+        [
+          0,
+          0,
+          0,
+          "1K",
+          "off",
+          "low",
+          "Medium",
+          0,
+          0,
+          false,
+          1000,
+          0
+        ]
+      ]
     },
     "rx": {
       "FG_GPU_RE": "(?i)\\bRTX [4-9]0[5-9]0D?\\b|\\b(?:Ada|Blackwell|Arc)\\b|\\bRadeon(?:\\(TM\\))? (?:RX [6-9]\\d{3}|PRO)\\b",
@@ -8457,6 +8641,44 @@
         [
           8576,
           8703
+        ]
+      ],
+      "_VRAM_FLOORS": [
+        [
+          30.0,
+          32
+        ],
+        [
+          23.0,
+          24
+        ],
+        [
+          19.0,
+          20
+        ],
+        [
+          15.0,
+          16
+        ],
+        [
+          11.3,
+          12
+        ],
+        [
+          9.3,
+          10
+        ],
+        [
+          7.3,
+          8
+        ],
+        [
+          5.3,
+          6
+        ],
+        [
+          3.5,
+          4
         ]
       ]
     },
@@ -8698,6 +8920,15 @@
         "SSLError",
         "TimeoutError",
         "URLError"
+      ],
+      "_DOTNET_ENV_SCRUB": [
+        "path",
+        "dotnet_root",
+        "dotnet_root_x64",
+        "dotnet_root_x86",
+        "dotnet_root(x86)",
+        "dotnet_root_arm64",
+        "dotnet_multilevel_lookup"
       ]
     },
     "skyrim_keys": [
@@ -13820,7 +14051,11 @@
       "_QR103": "v\\d+\\.\\d+\\.\\d+",
       "_QR105": "[0-9a-f]{40}"
     },
-    "frozensets": {}
+    "frozensets": {},
+    "consts": {
+      "_PS_DEFENDER": "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $svc=(Get-Service WinDefend -ErrorAction SilentlyContinue).Status; $st=Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue; @{service=[string]$svc;has_status=($null -ne $st);mode=[string]$st.AMRunningMode;enabled=[bool]$st.AntivirusEnabled} | ConvertTo-Json -Compress",
+      "_PS_SC2": "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | Select-Object displayName,instanceGuid,productState) | ConvertTo-Json -Compress"
+    }
   },
   "toolpins_c": {
     "tuples": {
@@ -14000,18 +14235,52 @@
       ],
       "_MAX_PINFO": 33554432,
       "_ADOPT_DIRS": [
-        ["mod_directory", "mods"],
-        ["profiles_directory", "profiles"],
-        ["overwrite_directory", "overwrite"],
-        ["download_directory", "downloads"]
+        [
+          "mod_directory",
+          "mods"
+        ],
+        [
+          "profiles_directory",
+          "profiles"
+        ],
+        [
+          "overwrite_directory",
+          "overwrite"
+        ],
+        [
+          "download_directory",
+          "downloads"
+        ]
       ],
       "_ADOPT_CLI_MAP": [
-        ["mo2_path", "mo2"],
-        ["source_profile", "source_profile"],
-        ["game_root", "game_root"],
-        ["backup_root", "backup_dir"],
-        ["ini_dir", "ini_dir"]
-      ]
+        [
+          "mo2_path",
+          "mo2"
+        ],
+        [
+          "source_profile",
+          "source_profile"
+        ],
+        [
+          "game_root",
+          "game_root"
+        ],
+        [
+          "backup_root",
+          "backup_dir"
+        ],
+        [
+          "ini_dir",
+          "ini_dir"
+        ]
+      ],
+      "_ADOPT_SET_KEYS": {
+        "local_saves": 0,
+        "localsaves": 0,
+        "local_settings": 1,
+        "localsettings": 1,
+        "automaticarchiveinvalidation": 2
+      }
     },
     "rx": {
       "_BYTEARRAY_RE": "(?s)^@ByteArray\\((.*)\\)$",
@@ -14054,6 +14323,10 @@
         "+",
         "-",
         "*"
+      ],
+      "_ADOPT_SET_SECS": [
+        "general",
+        "settings"
       ]
     },
     "frozensets": {}

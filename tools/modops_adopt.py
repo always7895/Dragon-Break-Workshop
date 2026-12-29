@@ -3,10 +3,11 @@ import codecs, hashlib, json, os, re, stat, time, zlib
 from pathlib import Path
 from struct import unpack_from as _upf
 from modops_shared import (
-    ap, ap_d, atomic_replace_bytes, cf, cf_end, cfeq, cfin, cfnin, enc_u, env, extcf, ga, gcf, geq, gis, gl, gmap,
-    gne, gs, gseq, gv, hash_file, is_dict, is_int, is_unsafe_reparse, isd, isf, j0, jn, leq, lge, lgt, lle, llt, lne,
-    load_consts, lz4_decompress_block, mk, mkdirs, ncf, ndict, new, nisd, nisf, nrm, nrx, nsw, nv, nx, read_json,
-    read_json_dict, relp, rm_tree, scf, sk, sl, strip_s, sub2, text_of, unlink_ok, veq, vin, vnin, write_json,
+    _win_long_path, ap, ap_d, atomic_replace_bytes, cf, cf_end, cfeq, cfin, cfnin, enc_u, env, extcf, ga, gcf, geq,
+    gis, gl, gmap, gne, gs, gseq, gv, hash_file, is_dict, is_int, is_unsafe_reparse, isd, isf, j0, jdump, jn, leq,
+    lge, lgt, lle, llt, lne, load_consts, lz4_decompress_block, mk, mkdirs, ncf, ndict, new, nisd, nisf, nrm, nrx,
+    nsw, nv, nx, read_json, read_json_dict, relp, rm_tree, scf, sk, sl, strip_s, sub2, text_of, u16, u32, unlink_ok,
+    veq, vin, vnin, wraps, write_json,
 )
 load_consts(globals(), "adopt_c")
 class AdoptError(RuntimeError):
@@ -14,9 +15,7 @@ class AdoptError(RuntimeError):
         super().__init__(f"{code}: {message}" if message else code)
         self.code, self.detail = code, detail or {}
 def _abs(p): return Path(_op_abspath(str(p)))
-def _io_path(p):
-    s = _op_abspath(str(p))
-    return (s) if (os.name != "nt" or s.startswith("\\\\?\\") or llt(s, 248)) else (("\\\\?\\UNC\\" + s[2:]) if s.startswith("\\\\") else ("\\\\?\\" + s))
+def _io_path(p): return str(_win_long_path(p))
 def _is_link_or_junction(p): return Path(p).is_symlink() or is_unsafe_reparse(p)
 def _retry_io(fn, target):
     for i in range(5):
@@ -48,7 +47,7 @@ def parse_mo2_ini(ini_path):
     for ln in _read_lines(p):
         s = ln.strip()
         if not s or s.startswith(("#", ";")): continue
-        if s.startswith("[") and s.endswith("]"): sec = scf(s[1:-1])
+        if wraps(s, "[", "]"): sec = scf(s[1:-1])
         elif "=" in s:
             k, _, v = s.partition("=")
             out.setdefault(sec, {})[scf(k)] = _unescape_qsettings(v)
@@ -95,7 +94,7 @@ def discover_existing_mo2(*, mo2_path=None, candidates=None, local_appdata=None)
 def _fsync_copy_verified(src, dst):
     src_p, dst_p = _abs(src), _abs(dst)
     h = hashlib.sha256()
-    mkdirs(dst_p.parent)
+    mkdirs(Path(_io_path(dst_p.parent)))
     tmp = dst_p.with_name(f".{dst_p.name}.{os.getpid()}.tmp")
     lp_src, lp_dst, lp_tmp = map(_io_path, (src_p, dst_p, tmp))
     try:
@@ -120,13 +119,48 @@ def _xvol_move(src, dst):
         raise
     return sha
 def _walk_safe(root):
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if not _is_link_or_junction(Path(dp, d))]
-        for fn in sorted(fns):
-            if not _is_link_or_junction(p := Path(dp, fn)): yield p
+    base_p = _abs(root)
+    if nisd(Path(_io_path(base_p))) or _is_link_or_junction(_io_path(base_p)): return
+    stk = [base_p]
+    while stk:
+        cur = stk.pop()
+        dirs, files = [], []
+        with os.scandir(_io_path(cur)) as it: ents = sorted(it, key=lambda e: e.name)
+        for e in ents:
+            p = cur / e.name
+            if _is_link_or_junction(_io_path(p)): continue
+            if e.is_dir(follow_symlinks=False): dirs.append(p)
+            elif e.is_file(follow_symlinks=False): files.append(p)
+        yield from files
+        stk.extend(reversed(dirs))
+def _rmdir_tree(root, *, remove_files=True, remove_root=True):
+    base_p = _abs(root)
+    if not os.path.lexists(blp := _io_path(base_p)): return
+    if _is_link_or_junction(blp):
+        if remove_root:
+            try: os.rmdir(blp)
+            except OSError: _unlink_win32(base_p)
+        return
+    if nisd(Path(blp)): return
+    stk, post = [base_p], []
+    while stk:
+        cur = stk.pop()
+        if remove_root or cur != base_p: post.append(cur)
+        with os.scandir(_io_path(cur)) as it:
+            for e in it:
+                p = cur / e.name
+                lp = _io_path(p)
+                if _is_link_or_junction(lp):
+                    if remove_files:
+                        try: os.rmdir(lp)
+                        except OSError: _unlink_win32(p)
+                elif e.is_dir(follow_symlinks=False): stk.append(p)
+                elif remove_files: _unlink_win32(p)
+    for d in reversed(post):
+        try: os.rmdir(_io_path(d))
+        except OSError: pass
 def _rm_dirs(dirs):
-    for d in dirs:
-        if isd(d): rm_tree(d)
+    for d in dirs: _rmdir_tree(d)
 def _scan_ess(files, pinned, reports):
     for ef in files:
         if extcf(ef) != ".ess": continue
@@ -137,7 +171,7 @@ def _read_wstrs(buf, cur, end, cnt):
     out = []
     for _ in range(cnt):
         if cur + 2 > end: raise AdoptError("ESS_MASTER_PARSE_FAILED", "truncated wstring length")
-        ln = _upf("<H", buf, cur)[0]
+        ln = u16(buf, cur)
         cur += 2
         if cur + ln > end: raise AdoptError("ESS_MASTER_PARSE_FAILED", "truncated wstring payload")
         out.append(buf[cur:cur + ln].decode("utf-8", "replace"))
@@ -147,10 +181,10 @@ def parse_ess_masters(path_or_bytes):
     fail = lambda msg: AdoptError("ESS_MASTER_PARSE_FAILED", msg)
     data = bytes(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray, memoryview)) else Path(path_or_bytes).read_bytes()
     if llt(data, 25) or data[:13] != b"TESV_SAVEGAME": raise fail("missing TESV_SAVEGAME magic")
-    header_size = _upf("<I", data, 13)[0]
+    header_size = u32(data, 13)
     header_end = 17 + header_size
     if header_size < 12 or header_end > len(data): raise fail("invalid headerSize")
-    save_ver = _upf("<I", data, 17)[0]
+    save_ver = u32(data, 17)
     if save_ver >= 12:
         if header_size < 14: raise fail("invalid v12 headerSize")
         shot_w, shot_h, comp = _upf("<IIH", data, header_end - 10)
@@ -169,7 +203,7 @@ def parse_ess_masters(path_or_bytes):
             dec = zlib.decompressobj() if comp == 1 else None
             probe = dec.decompress(payload, min(uncomp_len, 65536)) if dec else lz4_decompress_block(payload, min(uncomp_len, 65536), exact=False)
             if llt(probe, 5): raise ValueError("truncated plugin header")
-            need_len = 5 + _upf("<I", probe, 1)[0]
+            need_len = 5 + u32(probe, 1)
             if need_len > uncomp_len or need_len > _MAX_PINFO: raise ValueError("pluginInfoSize exceeds bounds")
             body = (probe if lge(probe, need_len)
                     else (probe + dec.decompress(dec.unconsumed_tail, need_len - len(probe))) if dec
@@ -178,13 +212,13 @@ def parse_ess_masters(path_or_bytes):
     else: raise fail(f"unsupported compression type {comp}")
     if llt(body, 6): raise fail("truncated plugin info header")
     form_ver = body[0]
-    pinfo_end = 5 + _upf("<I", body, 1)[0]
+    pinfo_end = 5 + u32(body, 1)
     if pinfo_end > len(body): raise fail("pluginInfoSize exceeds decompressed buffer")
     regular, cur = _read_wstrs(body, 6, pinfo_end, body[5])
     light = []
     if form_ver >= 78:
         if cur + 2 > pinfo_end: raise fail("truncated light master count")
-        light, cur = _read_wstrs(body, cur + 2, pinfo_end, _upf("<H", body, cur)[0])
+        light, cur = _read_wstrs(body, cur + 2, pinfo_end, u16(body, cur))
     return mk('version form_version compression regular_masters light_masters all_masters', save_ver, form_ver, comp, regular, light, [*regular, *light])
 def read_modlist_entries(modlist_path):
     p = _abs(modlist_path)
@@ -226,7 +260,7 @@ def _is_esl_file(path):
     if cf_end(p.name, ".esl"): return True
     try:
         with open(_io_path(p), "rb") as fh: hdr = fh.read(12)
-        return leq(hdr, 12) and hdr[:4] == b"TES4" and bool(_upf("<I", hdr, 8)[0] & 0x200)
+        return leq(hdr, 12) and hdr[:4] == b"TES4" and bool(u32(hdr, 8) & 0x200)
     except OSError: return False
 def check_plugin_slot_gate(active_plugins, plugin_paths=None, *, reserve_full=THEME14_RESERVE_FULL):
     pmap = {k.casefold(): Path(v) for k, v in (plugin_paths or {}).items()}
@@ -271,6 +305,8 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
     moved_gen = []
     snap_modlists = []
     srcs = []
+    unlinked = []
+    snap_dir = bdir / f"adopt-modlists-{ts}"
     try:
         if isd(over) and not _is_link_or_junction(over):
             for src in _walk_safe(over):
@@ -282,9 +318,8 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
                 sha = _fsync_copy_verified(src, dst)
                 if _fsync_copy_verified(src, bak_f) != sha: raise AdoptError("COPY_VERIFY_FAILED", str(bak_f))
                 ap_d(bucket, 'rel orig dest backup sha256', rel, str(src), str(dst), str(bak_f), sha)
-                srcs.append(src)
+                srcs.append((src, bak_f, sha))
         if (moved_user or moved_gen) and isd(profs):
-            snap_dir = bdir / f"adopt-modlists-{ts}"
             for pdir in sorted(profs.iterdir()):
                 if nisd(pdir) or _is_link_or_junction(pdir) or cfeq(pdir.name, cf(target_profile_name)) or nisf(ml := pdir / "modlist.txt"): continue
                 bak = snap_dir / f"{pdir.name}.modlist.txt"
@@ -296,16 +331,16 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
                 idx = 1 if lines and lines[0].startswith("#") else 0
                 if idx and new(lines[idx - 1], ("\n", "\r")): lines[idx - 1] += nl
                 atomic_replace_bytes(ml, enc_u(j0([*lines[:idx], *ins, *lines[idx:]])))
+        for src, bak_f, sha in srcs:
+            _unlink_win32(src)
+            ap_d(unlinked, 'orig backup sha256', str(src), str(bak_f), sha)
     except BaseException:
+        _try_restore(unlinked)
         _try_restore(snap_modlists)
-        _rm_dirs((mods / user_mod, mods / gen_mod, cache_dir, ov_bak))
+        if all(isf(Path(lp := _io_path(r["orig"]))) and hash_file(lp) == r["sha256"] for r in (*unlinked, *snap_modlists)):
+            _rm_dirs((mods / user_mod, mods / gen_mod, cache_dir, ov_bak, snap_dir))
         raise
-    for src in srcs: _unlink_win32(src)
-    if isd(over) and not _is_link_or_junction(over):
-        for dp, _, _ in os.walk(over, topdown=False):
-            if Path(dp) != over and not _is_link_or_junction(dp):
-                try: os.rmdir(_io_path(dp))
-                except OSError: pass
+    _rmdir_tree(over, remove_files=False, remove_root=False)
     return mk('ts user_mod gen_mod cache_dir moved_cache moved_user moved_gen snapshotted_modlists',
               ts, user_mod if moved_user else None, gen_mod if moved_gen else None, str(cache_dir) if moved_cache else None,
               moved_cache, moved_user, moved_gen, snap_modlists)
@@ -320,22 +355,25 @@ def _write_profile_settings(src_ini, dst_ini, local_saves):
     sec = ""
     seen = set()
     has_sec = False
-    vals = {"local_saves": "true" if local_saves else "false", "local_settings": "true"}
-    def _flush():
-        out.extend(f"{k}={v}" for k, v in (*vals.items(), ("AutomaticArchiveInvalidation", "true")) if k.casefold() not in seen)
+    req = (("local_saves", "true" if local_saves else "false"), ("local_settings", "true"), ("AutomaticArchiveInvalidation", "true"))
+    def _flush(): out.extend(f"{k}={v}" for k, v in req if k.casefold() not in seen)
     for ln in lines:
         s = ln.strip()
-        if s.startswith("[") and s.endswith("]"):
-            if sec == "settings": _flush()
+        if wraps(s, "[", "]"):
+            if sec in _ADOPT_SET_SECS: _flush()
             sec = scf(s[1:-1])
-            has_sec = has_sec or sec == "settings"
-        elif sec == "settings" and "=" in s and nsw(s, ("#", ";")):
-            k = s.partition("=")[0]
-            seen.add(kl := scf(k))
-            if kl in vals: ln = f"{k.strip()}={vals[kl]}"
+            if sec in _ADOPT_SET_SECS:
+                has_sec = True
+                seen = set()
+        elif sec in _ADOPT_SET_SECS and "=" in s and nsw(s, ("#", ";")):
+            if (idx := _ADOPT_SET_KEYS.get(scf(s.partition("=")[0]))) is not None:
+                hit = req[idx]
+                if hit[0].casefold() in seen: continue
+                seen.add(hit[0].casefold())
+                ln = f"{hit[0]}={hit[1]}"
         out.append(ln)
-    if sec == "settings": _flush()
-    elif not has_sec: out.extend(["[Settings]", f"local_saves={vals['local_saves']}", "local_settings=true", "AutomaticArchiveInvalidation=true"])
+    if sec in _ADOPT_SET_SECS: _flush()
+    elif not has_sec: out.extend(["[General]", *(f"{k}={v}" for k, v in req)])
     atomic_replace_bytes(dst_ini, enc_u(jn(out) + "\n"))
 def _s_local_save_path(ini_dir):
     for name in ("SkyrimCustom.ini", "Skyrim.ini"):
@@ -384,6 +422,7 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
         folder = mdir / mod
         if nisd(pdir := folder / 'SKSE/Plugins'): continue
         bad_dlls = []
+        good_dlls = []
         for dll in sorted(pdir.glob("*.dll")):
             dk = dll.name.casefold()
             if dk in winning_compat:
@@ -394,13 +433,16 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
             compat = (not blocked) and (gis(info, "compatible") or gis(info, "skse_exports_absent"))
             ap_d(dll_rows, 'mod dll status compatible reason', mod, dll.name, "BLOCKLISTED" if blocked else info.get("status", "UNKNOWN"),
                  compat, "blocklisted" if blocked else gs(info, "reason"))
-            if compat: winning_compat.add(dk)
+            if compat: good_dlls.append(dk)
             else: bad_dlls.append(dll)
-        if not bad_dlls: continue
+        if not bad_dlls:
+            winning_compat.update(good_dlls)
+            continue
         plugs = _mod_plugins(folder)
         pinned_hit = [p for p in plugs if cf(p) in pinned_cf]
         if not plugs or not pinned_hit: ap_d(auto_disabled, 'mod dlls', mod, [d.name for d in bad_dlls])
         elif allow_dll_strip_clone:
+            winning_compat.update(good_dlls)
             clone_name = f"{cpfx}{mod}"
             clone_dir = mdir / clone_name
             bad_rels = {relp(d, folder).casefold() for d in bad_dlls}
@@ -440,10 +482,13 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
             raise
     return mk('runtime_version root_enb_quarantined root_builder_enb stray_data_files auto_disabled_dll_mods stripped_clones dll_audit warnings',
               str(ver), quarantined_enb, [str(p) for p in rb_enb], _stray_data_diff(root), auto_disabled, stripped_clones, dll_rows, warnings)
+def _valid_pair(mid, fid):
+    return (mid, fid) if is_int(mid) and is_int(fid) and mid > 0 and fid > 0 else None
 def _index_pairs(mdir, folder_name, target, val=None):
     if not isd(mdir / folder_name): return
     meta = _parse_meta_aliases(mdir / folder_name)
-    pairs = [tuple(x) for x in meta["installed_files"]] + ([(meta["modid"], meta["fileid"])] if meta["modid"] and meta["fileid"] else [])
+    pairs = ([q for x in meta["installed_files"] if len(x) == 2 and (q := _valid_pair(x[0], x[1]))]
+             + ([q] if (q := _valid_pair(meta["modid"], meta["fileid"])) else []))
     for pair in pairs:
         if isinstance(target, set): target.add(pair)
         else: target[pair] = val or folder_name
@@ -453,39 +498,60 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
     if orig is None or nisf(orig / "modlist.txt"): return list(catalogue_entries)
     pdir = Path(ctx.profile_dir) if doc and ga(ctx, "profile_dir") else None
     pick_f = lambda fn: pdir / fn if pdir and isf(pdir / fn) else orig / fn
-    _, rows = read_modlist_entries(pick_f("modlist.txt"))
-    _, inactive_plugins = _read_plugins_txt(pick_f("plugins.txt"))
     mdir = _abs(mods_dir or doc.get("mods_dir") or (Path(ctx.mo2, "mods") if ga(ctx, "mo2") else orig.parents[1] / "mods"))
+    _, orig_rows = read_modlist_entries(orig / "modlist.txt")
+    gate = gmap(doc, "gate")
+    auto_dis = {cf(x["mod"]) for x in gseq(gate, "auto_disabled_dll_mods") if is_dict(x) and x.get("mod")}
+    clones = {cf(c["orig_mod"]): (c["orig_mod"], c["clone_mod"]) for c in gseq(gate, "stripped_clones")
+              if is_dict(c) and c.get("orig_mod") and c.get("clone_mod") and isd(mdir / c["clone_mod"])}
+    imm_cf = ({cf(x) for x in gseq(doc, "immutable_mods") if x} if doc and "immutable_mods" in doc
+              else {cf(nm) for pfx, nm in orig_rows if pfx == "+"} | {cf(cm) for _, cm in clones.values()})
+    scope = {cf(nm) for pfx, nm in orig_rows if pfx in ("+", "-")} | {cf(cm) for _, cm in clones.values()} | imm_cf
+    if pdir and isf(pdir / "modlist.txt"):
+        rows = [(pfx, nm) for pfx, nm in read_modlist_entries(pdir / "modlist.txt")[1] if cf(nm) in scope]
+    else:
+        rows = []
+        for pfx, nm in orig_rows:
+            k = cf(nm)
+            if pfx == "+" and k in auto_dis: rows.append(("-", nm))
+            elif pfx == "+" and k in clones: rows.extend([("+", clones[k][1]), ("-", nm)])
+            else: rows.append((pfx, nm))
+    active_plugs, inactive_plugins = _read_plugins_txt(pick_f("plugins.txt"))
+    active_cf = {cf(p) for p in active_plugs}
     alias_by_id = {}
     folder_by_cf = {}
     disabled_set = set()
     disabled_pairs = set()
     for pfx, nm in rows:
-        if pfx == "-":
-            disabled_set.add(cf(nm))
+        k = cf(nm)
+        if pfx == "-" and k not in auto_dis and k not in clones:
+            disabled_set.add(k)
             _index_pairs(mdir, nm, disabled_pairs)
-        elif pfx == "+" and isd(mdir / nm):
-            folder_by_cf[cf(nm)] = nm
+        elif pfx == "+" and isd(mdir / nm) and k in imm_cf:
+            folder_by_cf[k] = nm
             _index_pairs(mdir, nm, alias_by_id)
-    for cl in gseq(gmap(doc, "gate"), "stripped_clones"):
-        if is_dict(cl) and cl.get("orig_mod") and cl.get("clone_mod") and isd(mdir / cl["clone_mod"]):
-            folder_by_cf[cf(cl["orig_mod"])] = cl["clone_mod"]
-            _index_pairs(mdir, cl["orig_mod"], alias_by_id, cl["clone_mod"])
+    for orig_k, (orig_nm, cl_nm) in clones.items():
+        if cf(cl_nm) in folder_by_cf:
+            folder_by_cf[orig_k] = cl_nm
+            _index_pairs(mdir, orig_nm, alias_by_id, cl_nm)
     out = []
     matched = set()
     for e in catalogue_entries:
         if not is_dict(e): continue
         nm_cf = gcf(e, "name")
-        pair = (e.get("modid"), e.get("fileid")) if is_int(e.get("modid")) and is_int(e.get("fileid")) else None
+        pair = _valid_pair(e.get("modid"), e.get("fileid"))
         if hit := folder_by_cf.get(nm_cf) or (alias_by_id.get(pair) if pair else None):
             matched.add(cf(hit))
-            plugs = sorted({*gl(e, "plugins"), *_mod_plugins(mdir / hit)})
-            dp = sorted({*gl(e, "disabled_plugins"), *(p for p in plugs if cf(p) in inactive_plugins)})
+            pmap = {cf(p): p for p in gl(e, "plugins")}
+            pmap.update({cf(p): p for p in _mod_plugins(mdir / hit)})
+            plugs = sorted(pmap.values())
+            dp_cf = ({cf(p) for p in gl(e, "disabled_plugins")} - active_cf) | inactive_plugins
+            dp = [p for p in plugs if cf(p) in dp_cf]
             out.append({**e, "adopted_immutable": True, "adopted_folder": hit, "plugins": plugs, "disabled_plugins": dp})
         elif nm_cf in disabled_set or (pair and pair in disabled_pairs): continue
         else: out.append(e)
     for pfx, nm in rows:
-        if pfx == "+" and cf(nm) not in matched and isd(mdir / nm) and not cfeq(nm, OVERLAY_MOD) and nsw(cf(nm), "dbw_vram_optimized_"):
+        if pfx == "+" and cf(nm) in imm_cf and cf(nm) not in matched and isd(mdir / nm) and not cfeq(nm, OVERLAY_MOD) and nsw(cf(nm), "dbw_vram_optimized_"):
             plugs = _mod_plugins(mdir / nm)
             meta = _parse_meta_aliases(mdir / nm)
             ap_d(out, 'name kind enabled adopted_immutable adopted_folder plugins disabled_plugins modid fileid',
@@ -496,7 +562,7 @@ def is_adopted_immutable(entry_or_name, ctx=None):
     if is_dict(entry_or_name):
         if entry_or_name.get("adopted_immutable") or geq(entry_or_name, "kind", "adopted"): return True
         name = text_of(entry_or_name.get("adopted_folder") or entry_or_name.get("name"))
-        if is_int(entry_or_name.get("modid")) and is_int(entry_or_name.get("fileid")): pair = (entry_or_name["modid"], entry_or_name["fileid"])
+        pair = _valid_pair(entry_or_name.get("modid"), entry_or_name.get("fileid"))
     else: name = text_of(entry_or_name)
     if (not name and not pair) or ctx is None or not ga(ctx, "profile_dir"): return False
     doc = read_json_dict(Path(ctx.profile_dir, "modops-adopted.json"))
@@ -529,7 +595,8 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
     dst_name = f"{src_name}-DBW"
     dst_prof = profs_dir / dst_name
     if isd(dst_prof): raise AdoptError("TARGET_PROFILE_EXISTS", dst_name)
-    if nisd(groot := _abs(game_root or inst["game_path"])): raise AdoptError("GAME_ROOT_NOT_FOUND", str(groot))
+    raw_groot = game_root or inst.get("game_path")
+    if not raw_groot or nisd(groot := _abs(raw_groot)): raise AdoptError("GAME_ROOT_NOT_FOUND", str(raw_groot or ""))
     bdir = _abs(backup_root or (base.parent / "ModOps-Backups"))
     docs = Path(documents_dir) if documents_dir is not None else __import__("modops_win32").known_folder_documents()
     doc_ini_dir = Path(ini_dir or env("MODOPS_INI_DIR") or (docs / 'My Games/Skyrim Special Edition'))
@@ -574,6 +641,7 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
             hyd_files = [sf for sf in sorted((dst_prof / "saves").iterdir()) if isf(sf) and extcf(sf) in _ADOPT_SAVE_EXTS]
             for sf in hyd_files: _fsync_copy_verified(sf, save_backup_dir / sf.name)
             _scan_ess(hyd_files, save_pinned, ess_reports)
+            run_gate(True)
         else:
             for sf in save_files:
                 if psets["local_saves"]: _fsync_copy_verified(sf, dst_prof / "saves" / sf.name)
@@ -601,20 +669,22 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
         clone_map = {cf(r["orig_mod"]): r["clone_mod"] for r in gate["stripped_clones"]}
         dbw_rows = []
         for pfx, nm in mod_rows:
+            if cfeq(nm, OVERLAY_MOD): continue
             k = cf(nm)
             if pfx == "+" and k in dis_dlls: dbw_rows.append(f"-{nm}")
             elif pfx == "+" and k in clone_map: dbw_rows.extend((f"+{clone_map[k]}", f"-{nm}"))
             else: dbw_rows.append(f"{pfx}{nm}")
-        if ov["user_mod"]: dbw_rows.insert(max((i + 1 for i, r in enumerate(dbw_rows) if not nrx(_T12_14_RE, r[1:])), default=0), f"+{ov['user_mod']}")
+        ins_after = lambda pred, item: dbw_rows.insert(
+            max((i + 1 for i, r in enumerate(dbw_rows) if r.startswith("+") and pred(r[1:])), default=0), item
+        )
+        if ov["user_mod"]: ins_after(lambda s: not nrx(_T12_14_RE, s), f"+{ov['user_mod']}")
         if ov["gen_mod"]: dbw_rows.append(f"-{ov['gen_mod']}")
-        if not any(cfeq(r[1:], OVERLAY_MOD) for r in dbw_rows):
-            dbw_rows.insert(max((i + 1 for i, r in enumerate(dbw_rows) if cf(r[1:]).startswith("dbw_vram_optimized_")), default=0), f"+{OVERLAY_MOD}")
+        ins_after(lambda s: cf(s).startswith("dbw_vram_optimized_"), f"+{OVERLAY_MOD}")
         atomic_replace_bytes(dst_prof / "modlist.txt", enc_u(jn([*(headers or ["# Generated by Dragon Break Workshop (adopted clone)"]), *dbw_rows]) + "\n"))
-        imm_mods = [clone_map.get(cf(nm), nm) for nm in enabled_mods if cf(nm) not in dis_dlls]
+        imm_mods = [clone_map.get(cf(nm), nm) for nm in enabled_mods if cf(nm) not in dis_dlls and not cfeq(nm, OVERLAY_MOD)]
         imm_mods += [m for m in (ov["user_mod"], ov["gen_mod"]) if m and not cfin(m, {cf(x) for x in imm_mods})]
-        aliases = {nm: _parse_meta_aliases(mods_dir / nm) for nm in enabled_mods if isd(mods_dir / nm)}
-        for cl in gate["stripped_clones"]:
-            if vin(cl, "orig_mod", aliases): aliases[cl["clone_mod"]] = aliases[cl["orig_mod"]]
+        aliases = {clone_map.get(cf(nm), nm): _parse_meta_aliases(mods_dir / nm) for nm in enabled_mods
+                   if cf(nm) not in dis_dlls and not cfeq(nm, OVERLAY_MOD) and isd(mods_dir / nm)}
         rb_path = bdir / f"adopt-rollback-{ts}.json"
         write_json(rb_path, mk('schema ts source_profile target_profile mo2_base game_root snapshotted_modlists overwrite_moved root_enb_quarantined created_dirs',
                                ROLLBACK_SCHEMA, ts, src_name, dst_name, str(base), str(groot), ov["snapshotted_modlists"],
@@ -655,5 +725,5 @@ def run_adopt_command(args):
     res = rollback_adoption(args.rollback) if g("rollback") else adopt_existing_mo2(
         **{k: g(v) for k, v in _ADOPT_CLI_MAP}, **{k: bool(g(k)) for k in _ADOPT_CLI_BOOL},
     )
-    print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+    print(jdump(res, indent=2, default=str))
     return 0

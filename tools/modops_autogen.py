@@ -8,8 +8,8 @@ from modops_shared import (
     cfo, dec_u, enc_u, env, exi, extcf, fmtime, fsz, g0, g2, ga, gaf, gcf, gd, geq, gf, gin, gl, glist, gmap, gne,
     gs, gs_s, gt, gt1, hash_file, ig, is_dict, is_list, is_text, isd, isf, j0, jc, jn, lgt, llt, load_consts, m2, mk,
     mkdirs, nany, ncf, ndict, nexi, ng, nisd, nisf, nrm, nrx, nsym, nv, nx, pf, read_json, read_json_or, relp,
-    rm_tree, rtext, scf, sk, stemcf, strip_s, sub2, text_of, unlink_ok, upd_k, veq, vget, vgt, vi, vit, vne, vnin,
-    vno, vstrip, vt, write_json, write_profile_text,
+    rm_tree, rtext, scf, sfx_p, sk, stemcf, strip_s, sub2, text_of, unlink_ok, upd_k, veq, vget, vgt, vi, vit, vne,
+    vnin, vno, vp, vstrip, vt, write_json, write_profile_text,
 )
 from re import search as _rsearch
 import modops_hardware, modops_rules, modops_toolpins as toolpins
@@ -94,7 +94,7 @@ class LodOutputsHidden:
         err = None
         while self._renamed:
             p = self._renamed.pop()
-            try: os.replace(p.with_name(p.name + ".mohidden"), p)
+            try: os.replace(sfx_p(p, ".mohidden"), p)
             except OSError as exc: err = err or exc
         if err is not None: raise err
     def __enter__(self):
@@ -114,7 +114,7 @@ class LodOutputsHidden:
                 item.__enter__()
                 entered.append(item)
             for p in self._plugin_files:
-                os.replace(p, p.with_name(p.name + ".mohidden"))
+                os.replace(p, sfx_p(p, ".mohidden"))
                 self._renamed.append(p)
         except BaseException:
             try: self._unhide()
@@ -268,7 +268,7 @@ def rollback_fresh_outputs(ctx, reason, *, keep=()):
     for row in bad: disable_output(ctx, row["mod"])  # first, so a failed quarantine write still leaves every bad output off
     if bad: quarantine_outputs(ctx, [r["mod"] for r in bad])
     for row in bad:
-        sp = Path(row["state_path"])
+        sp = vp(row, "state_path")
         st = read_state(sp)
         write_state(sp, {**st, "status": "ROLLED_BACK", "reason": reason, "input_fingerprint": row.get("fingerprint") or st.get("input_fingerprint")})
         done.append(mk('mod kind status reason', row["mod"], row.get("kind"), "ROLLED_BACK", reason))
@@ -388,7 +388,7 @@ def ui_steps(tool, preset, worldspaces):
     return {"setup_steps": setup, "start_steps": [start], "finish_steps": [finish]}
 def _has_files(folder): return _os_or(lambda: isd(folder) and any(isf(p) for p in Path(folder).rglob("*")), False)
 def produced_output_dir(tool):
-    out = Path(tool["output_dir"])
+    out = vp(tool, "output_dir")
     native = tool.get("native_output_dir")
     return Path(native) if not _has_files(out) and native and _has_files(native) else out
 def build_lod_tools(ctx, automation, paths, work, preset):
@@ -478,7 +478,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     rm_tree(work)
     mkdirs(work / "tmp")
     write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})
-    write_grass_options(Path(paths["texgen"]).parent, bool(grass))
+    write_grass_options(vp(paths, "texgen").parent, bool(grass))
     result = mk('status fingerprint preset tools', "RUNNING", fingerprint, preset, results := {})
     installed_snaps, dependents, restamp, later = [], lod_output_dependents(ctx), {}, ["ModOps - CHT Fill", "ModOps - Face Forward"]  # made after LOD: over a renewed mod they put records of another kind, which stops TexGen
     dependents += [p.name for name in later if isd(mods / name) for p in _plugins(mods / name) if p not in dependents]
@@ -509,13 +509,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
             mkdirs(tool["output_dir"])
             if tool.get("native_output_dir"): rm_tree(tool["native_output_dir"])
             try:  # stale .refcache files raise Unresolved FormID; a locked cache must not fail LOD
-                if key == "dyndolod" and isd(cache := Path(tool["exe"]).parent / 'Edit Scripts/DynDOLOD/Cache'):
+                if key == "dyndolod" and isd(cache := vp(tool, "exe").parent / 'Edit Scripts/DynDOLOD/Cache'):
                     print(f"[lod] clearing DynDOLOD cache ({sum(1 for _ in cache.iterdir())} files), it is rebuilt each run")
                     rm_tree(cache)
             except OSError as exc: print(f"[lod] WARNING: DynDOLOD cache not cleared: {exc}")
             if key == "xlodgen": write_terrain_options()
             if key == "dyndolod" and grass:  # it remembers the worlds of its last run, and a tick set twice is none: it opens with an empty list again
-                unlink_ok(Path(tool["exe"]).parent / "Edit Scripts/DynDOLOD/Presets/DynDOLOD_SSE_Default.ini")
+                unlink_ok(vp(tool, "exe").parent / "Edit Scripts/DynDOLOD/Presets/DynDOLOD_SSE_Default.ini")
                 upd_k(tool, 'setup_steps start_steps grass', [dict(MODULE_SELECTION)], [], {"preset": preset, **grass})
             with LodOutputsHidden(_c0, [*hidden_outputs([t for t in built if vnin(t, "key", {**skipped, **results})]), *later], dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
@@ -525,13 +525,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
                         if ng(tool, "grass"): raise
                         result["reason"] = "；".join(filter(None, (result.get("reason"), f"草地遠景沒有做成（{exc}），已改做沒有草地遠景的 LOD")))
                         print("[lod] " + result["reason"])
-                        write_grass_options(Path(tool["exe"]).parent, False)
+                        write_grass_options(vp(tool, "exe").parent, False)
                         rm_tree(tool["output_dir"])
                         tool.update(ui_steps(key, preset, automation.get("worldspaces") or DEFAULT_WORLDSPACES), grass=None)
                         ev = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
                         grass = {}
                     if key == "xlodgen": ev["tiles"] = check_terrain(tool["output_dir"], tool["worlds"],
-                        Path(tool["exe"]).parent / 'Edit Scripts/Texconvx64.exe')
+                        vp(tool, "exe").parent / 'Edit Scripts/Texconvx64.exe')
                 except AutogenError as exc:  # keeps exc.ui_tree
                     exc.args = (name_unresolved_formid(ctx, str(exc)), *exc.args[1:])
                     if key != "xlodgen": raise

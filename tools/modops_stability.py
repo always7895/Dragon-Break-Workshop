@@ -10,6 +10,8 @@ from modops_shared import (
     run_hidden, scf, sk, stemcf, strip_s, sub2, suniq, terminate_tree, text_of, try_or as _try, uniq, unlink_ok,
     upd_d, upd_k, vapp, veq, vge, vget, vgt, vi, vin, vit, vl, vle, vlt, vne, vnin, vno, vok, vstrip, vt, vupd, wapi,
     win_err, write_json, wtext,
+    ename, sitems, u16, u32,
+    mono,
 )
 from ctypes import c_void_p as _cvp
 from hashlib import sha256 as _sha256
@@ -210,7 +212,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
     result["installed_headers_observed"] = [_try(lambda p=path: {"plugin": plugin, "provider": provider,
             "light": extl(p) == ".esl" or bool(_read_header(p)[1] & LIGHT_FLAG)}, exc=(OSError, ValueError,
                     _serr), on_err=lambda e, pl=plugin, pr=provider: {"plugin": pl, "provider": pr,
-                            "unreadable": type(e).__name__}) for plugin, provider, path in inst_obs]
+                            "unreadable": ename(e)}) for plugin, provider, path in inst_obs]
     def oname(r): return cfk(r, "name") if is_text(r.get("name")) else ""
     def ptargets(r): return {t.casefold() for t in gl(r, "patch_for") if is_text(t)} if is_list(r.get("patch_for")) else set()
     for key, identity in idents.items():
@@ -657,7 +659,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     _acm_k = ("hdr10_active", "advanced_color_enabled", "wide_color_enforced")
     probe_d = ({} if explicit_hw or os.name != "nt" or any(k in hardware or k in rep_d for k in _acm_k)
                else _try(_hw.probe_hdr_display, {}))
-    hdr_disp = {**(probe_d if is_dict(probe_d) else {}), **(rep_d if _has_hdr(rep_d) else {}), **(hardware if _has_hdr(hardware) else {})}
+    hdr_disp = {**(rep_d if _has_hdr(rep_d) else {}), **(probe_d if is_dict(probe_d) else {}), **(hardware if _has_hdr(hardware) else {})}
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if isf(ctx.catalogue) else {}
     settings, saved = _tune_overrides(ctx, fps, vrr)
     cli_vrr, vrr = vrr not in _QT122, saved.get("vrr")
@@ -705,10 +707,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_v2 = is_dict(cs_data) and (v0 := _rsplit(r"[-.]", text_of(cs_data.get("Version")), maxsplit=1)[0]).isdigit() and int(v0) >= 2
     adv_en = hdr_disp.get("advanced_color_enabled")
     wide_enf = gb(hdr_disp, "wide_color_enforced")
-    hdr_raw = hdr_disp.get("hdr10_active")
-    if hdr_raw is None: hdr_raw = hdr_disp.get("hdr_active")
+    hdr10 = hdr_disp.get("hdr10_active")
     hdr = (
-        (bool(adv_en and not wide_enf) if adv_en is not None else (False if wide_enf else hdr_raw))
+        (bool(hdr10 and not wide_enf) if hdr10 is not None
+         else bool(adv_en and not wide_enf) if adv_en is not None
+         else (False if wide_enf else hdr_disp.get("hdr_active")))
         if (cs_v2 and hdr_disp) else None
     )
     low_vram_fg = bool(vram_b and _hw.vram_class_gib(vram_b) < _hw.INTEL_FG_MIN_GIB)
@@ -875,7 +878,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         for bk in boot_keys:  # CS default packs rely on vanilla weathers; UnifiedWater hangs >820s on Vicn mega-worlds
             cs_entries.append(mkd('section key old new', "Disable at Boot", bk, old := boot.get(bk), True))
             if old is not True: boot[bk], cs_data["Disable at Boot"] = True, boot
-        if hdr is True:
+        if cs_v2 and hdr is True:
             pn = pn if type(pn := hdr_disp.get("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
             sw = sw if type(sw := hdr_disp.get("sdr_white_nits")) in (int, float) and sw > 0 else 203
             hdr_vals = dict(
@@ -883,7 +886,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                 hdrPaperWhite=round(max(80, min(480, sw))), hdrPeakNits=max(400, min(10000, round(pn))), hdrUIBrightness=1.0,
             )
             for k, v in hdr_vals.items(): cs_set("HDR Display", k, v)
-        elif hdr is False: cs_set("HDR Display", "enableHDR", False)
+        elif cs_v2 and hdr is False: cs_set("HDR Display", "enableHDR", False)
         seen = [x for x in (gseq(gmap(cs_data, "Presets"), "defaultPacksSeen")) if is_text(x)]
         for k, v in (_QT141, ("defaultPacksSeen", [*seen, *(x for x in _CS_PACKS if x not in seen)])) if has_weather else (): cs_set("Presets", k, v)
         if has_weather or (cs_v2 and trp) or (cs_v2 and "Theos Render Pipeline" in gseq(gmap(cs_data, "Presets"), "baselinePackIds")):
@@ -1010,14 +1013,14 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
     if fsz(path) > 128 << 20: raise ValueError("SKSE DLL too large to inspect")
     data = path.read_bytes()
     if llt(data, 512) or data[:2] != b"MZ": raise ValueError("not a PE executable")
-    pe = _upf("<I", data, 0x3c)[0]
+    pe = u32(data, 0x3c)
     if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0": raise ValueError("PE signature missing")
-    n_sections = _upf("<H", data, pe + 6)[0]
-    opt_size = _upf("<H", data, pe + 20)[0]
+    n_sections = u16(data, pe + 6)
+    opt_size = u16(data, pe + 20)
     opt = pe + 24
     if opt + opt_size > len(data) or vne(_upf("<H", data, opt), 0, 0x20b): raise ValueError("not a PE32+ DLL")
     if opt_size < 120: raise ValueError("PE optional header too small")
-    headers_end, (exports_rva, exports_size) = _upf("<I", data, opt + 60)[0], _upf("<II", data, opt + 112)
+    headers_end, (exports_rva, exports_size) = u32(data, opt + 60), _upf("<II", data, opt + 112)
     if not exports_rva or not exports_size: raise ValueError(f"{name.decode('ascii')} export absent")
     if opt + opt_size + n_sections * 40 > len(data): raise ValueError("truncated PE section table")
     sections = [(va, vs, ra, rs) for i in range(n_sections) for vs, va, rs, ra in (_upf("<IIII", data, opt + opt_size + i * 40 + 8),)]
@@ -1028,10 +1031,10 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
     funcs, names_at, ords = (tr(x) for x in _upf("<III", data, exp + 28))
     for i in range(names):
         if names_at + i * 4 + 4 > len(data): break
-        start = tr(_upf("<I", data, names_at + i * 4)[0])
+        start = tr(u32(data, names_at + i * 4))
         if (end := data.find(b"\x00", start, min(len(data), start + 100))) < 0 or data[start:end] != name: continue
-        if (ordinal := _upf("<H", data, ords + 2 * i)[0]) >= functions: raise ValueError("invalid exported ordinal")
-        export_rva = _upf("<I", data, funcs + 4 * ordinal)[0]
+        if (ordinal := u16(data, ords + 2 * i)) >= functions: raise ValueError("invalid exported ordinal")
+        export_rva = u32(data, funcs + 4 * ordinal)
         if exports_rva <= export_rva < exports_rva + exports_size: raise ValueError(f"forwarded {name.decode('ascii')} export")
         return data, tr(export_rva)
     raise ValueError(f"{name.decode('ascii')} export absent")
@@ -1061,9 +1064,9 @@ def parse_skse_version(path, runtime=RUNTIME):
     name, (indep_ex, indep), raw_vers = data[offset + 8:offset + 264].split(b"\0", 1)[0].decode("ascii", "replace"), _upf("<II", data, offset + 772), _upf("<16I", data, offset + 780)
     versions = raw_vers[:raw_vers.index(0)] if 0 in raw_vers else raw_vers
     exact = ((runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | (runtime[3] if lgt(runtime, 3) else 0)) in versions
-    build_time = _upf("<I", data, _upf("<I", data, 0x3c)[0] + 8)[0]
+    build_time = _upf("<I", data, u32(data, 0x3c) + 8)[0]
     _b0(name=name, plugin_version=plugin_version, runtime_versions=['0x{:08X}'.format(x) for x in versions], version_independence_ex=indep_ex,
-            version_independence=indep, build_timestamp=build_time, exact_runtime_match=exact, skse_required=_upf("<I", data, offset + 844)[0])
+            version_independence=indep, build_timestamp=build_time, exact_runtime_match=exact, skse_required=u32(data, offset + 844))
     if not name or indep & ~7: return {**info, 'reason': "SKSEPlugin_Version has no plugin name" if not name else "unknown version independence flags"}
     addr_bad = bool(indep & 1) and tuple(runtime[:3]) >= _QT1020 and (not (indep_ex & 2) and 520128000 <= build_time < 1748217600
             or b"Data/SKSE/Plugins/versionlib-{}.bin" in data and bool(
@@ -1122,7 +1125,7 @@ def ensure_loot_data(ctx, game_path=None, local_path=None):
 def _loot_log_evidence(data):
     if nisf(log := data / "LOOTDebugLog.txt"): return {"log_tail": [], "log_errors": []}
     try: lines = _loot_tail_bytes(log, 256 * 1024)[2].decode("utf-8-sig", "replace").splitlines()
-    except OSError as exc: return {"log_tail": [f"LOOT log unreadable: {type(exc).__name__}"], "log_errors": []}
+    except OSError as exc: return {"log_tail": [f"LOOT log unreadable: {ename(exc)}"], "log_errors": []}
     return {"log_tail": lines[-60:], "log_errors": [l for l in lines if "[error]" in l.casefold()][-60:]}
 def _loot_qt_dialog(win):
     title = strip_s(gs(win, "title"))
@@ -1230,7 +1233,7 @@ def _loot_windows(mo2_pid):
                     result.append(win)
         _enum_windows(visit)
         return result[:60]
-    except _E_AOV as exc: return [{"inspection_error": type(exc).__name__}]
+    except _E_AOV as exc: return [{"inspection_error": ename(exc)}]
 class LootCleanupError(RuntimeError): pass
 def _loot_cleanup_owned(proc):
     if proc is None: return
@@ -1239,7 +1242,7 @@ def _loot_cleanup_owned(proc):
             if (killed := terminate_tree(proc.pid, runner=subprocess.run)).returncode: raise LootCleanupError(f"LOOT owned tree kill failed (exit {killed.returncode}); aborting go")
             proc.wait(timeout=20)
         if proc.poll() is None: raise LootCleanupError("LOOT process still alive after cleanup; aborting go")
-    except _E_OSUB as exc: raise LootCleanupError(f"LOOT owned process cleanup unverified: {type(exc).__name__}; aborting go") from exc
+    except _E_OSUB as exc: raise LootCleanupError(f"LOOT owned process cleanup unverified: {ename(exc)}; aborting go") from exc
 def _loot_view_root(ctx): return ctx.tools / "loot-view"
 def _loot_plugin_lines(path, encoding="utf-8-sig"):
     return [] if nisf(path) else [(t.startswith("*"),
@@ -1410,7 +1413,7 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
     try: return _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, real_before)
     finally:
         for fn, label, arg in ((lambda: _loot_restore_real(real_file, real_before), "real AppData restore", real_file), (lambda: _loot_remove_view(root), "view cleanup", root)):
-            _try(fn, exc=OSError, on_err=lambda e, l=label, a=arg: print('[loot] {} failed ({}): {}'.format(l, type(e).__name__, a)))
+            _try(fn, exc=OSError, on_err=lambda e, l=label, a=arg: print('[loot] {} failed ({}): {}'.format(l, ename(e), a)))
 def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, real_before):
     view = _loot_build_view(ctx, root)
     data = ensure_loot_data(ctx, game_path=view["game"], local_path=view["appdata"])
@@ -1446,7 +1449,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
                     break
     except _E_OSUB as exc:
         windows = _loot_windows(proc.pid) if proc is not None else []
-        failure = 'LOOT failed: {}; {}'.format(type(exc).__name__, hint)
+        failure = 'LOOT failed: {}; {}'.format(ename(exc), hint)
         _loot_cleanup_owned(proc)
     ev = _loot_log_evidence(data)
     if signal is None: signal = _loot_stop_signal(data, windows)
@@ -1843,16 +1846,16 @@ def stop_windows_tree(proc, *, drain=False, descendants_fn=None, terminate_fn=No
         raise
     try:
         if alive: proc.kill()
-        if alive and type(proc).__name__ == "Popen": children += (descendants_fn or _grass_windows_descendant_handles)(proc.pid)[1]
+        if alive and ename(proc) == "Popen": children += (descendants_fn or _grass_windows_descendant_handles)(proc.pid)[1]
         for child in children:
             if (res := kernel.WaitForSingleObject(child, 0)) == 0x102:
                 if not kernel.TerminateProcess(child, 1) and ctypes.get_last_error() != 5: raise ctypes.WinError(ctypes.get_last_error())
             elif res != 0: raise RuntimeError("cannot inspect timed-out descendant")
         if alive: _try(lambda: term_fn(proc.pid, runner=subprocess.run, timeout=20), None, (OSError, subprocess.TimeoutExpired))
         wait_fn()
-        deadline = time.monotonic() + 30
+        deadline = mono() + 30
         for child in children:
-            if kernel.WaitForSingleObject(child, max(0, int((deadline - time.monotonic()) * 1000))) != 0: raise RuntimeError("timed-out descendant did not exit")
+            if kernel.WaitForSingleObject(child, max(0, int((deadline - mono()) * 1000))) != 0: raise RuntimeError("timed-out descendant did not exit")
     finally:
         for child in children: kernel.CloseHandle(child)
 def _grass_stop_windows_tree(proc): return stop_windows_tree(proc, drain=True)
@@ -1870,11 +1873,11 @@ _GRASS_RESTARTS = 5
 _GrassStall = type("_GrassStall", (ValueError,), {})
 def _grass_wait(proc, out, deadline):
     last = -1
-    since = time.monotonic()
+    since = mono()
     while True:
-        try: return proc.communicate(timeout=max(0.1, min(_GRASS_POLL_S if out else deadline, deadline - time.monotonic())))[0]
+        try: return proc.communicate(timeout=max(0.1, min(_GRASS_POLL_S if out else deadline, deadline - mono())))[0]
         except subprocess.TimeoutExpired:
-            if (now := time.monotonic()) >= deadline or out is None: raise
+            if (now := mono()) >= deadline or out is None: raise
             if (n := sum(len(f) for _, _, f in os.walk(out))) != last: last, since = n, now
             elif now - since >= (limit := _GRASS_STALL_S if n <= 0
                     else _GRASS_STALL_S * .4): raise _GrassStall('FasterNGIO hung {:.0f}s at {} file(s)'.format(limit,
@@ -1888,7 +1891,7 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     command = [str(m2(ctx, 'ModOrganizer.exe')), "-p", ctx.profile, "run", "--arguments",
             subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]), sys.executable]
     options = {} if os.name == "nt" else {"start_new_session": True}
-    deadline = time.monotonic() + timeout_seconds
+    deadline = mono() + timeout_seconds
     out = Path(arguments[arguments.index("--out") + 1]) if "--out" in arguments else None
     for attempt in range(_GRASS_RESTARTS + 1):
         unlink_ok(status), require_desktop_lease("grass_run_launch")
@@ -1901,7 +1904,7 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
             else: _try(lambda: os.killpg(proc.pid, signal.SIGKILL), None, ProcessLookupError), proc.communicate(timeout=30)
             if nis(exc, _GrassStall) or attempt == _GRASS_RESTARTS: raise
             await_helpers_exit(), print('[grass] {}; retry {}/{}'.format(exc, attempt + 1, _GRASS_RESTARTS), flush=True), shutil.rmtree(out), out.mkdir()
-            if time.monotonic() >= deadline: raise
+            if mono() >= deadline: raise
     if proc.returncode: raise ValueError('MO2 run failed {}: {}'.format(proc.returncode, stdout[-500:]))
     output = rtext(log) if isf(log) else ""
     try: code = int(status.read_text(encoding="ascii").strip())
@@ -2243,7 +2246,7 @@ def process_ancestry(pid, *, table=None, depth=3, limit=12):
     while frontier and llt(info["children"], limit):
         parent, level = frontier.pop(0)
         if level >= depth: continue
-        for child, (cparent, cexe) in sorted(table.items()):
+        for child, (cparent, cexe) in sitems(table):
             if cparent == parent and child not in seen:
                 seen.add(child)
                 if llt(info["children"], limit): vapp(info, "children", {"pid": child, "ppid": cparent, "exe": cexe})
@@ -2344,7 +2347,7 @@ class FocusRecovery:
                 _c0("exe"), _c0("hwnd"), False, "refused", None, "none")
         _b0 = event.update
         if isinstance(_c0("pid"), int): event["thief_owner"] = _try(lambda: process_ancestry(foreign["pid"]), exc=Exception,
-                on_err=lambda e: {"error": type(e).__name__})
+                on_err=lambda e: {"error": ename(e)})
         failure = None
         if self.is_front():
             _b0(back_t=mark(), action="natural", reason="already_returned")
@@ -2381,7 +2384,7 @@ class FocusRecovery:
                         else:
                             accepted, error, *rest = self._activate(self.pid)
                             if rest: trace["activation_input"] = rest[0]
-                    except Exception as exc: accepted, error = False, type(exc).__name__
+                    except Exception as exc: accepted, error = False, ename(exc)
                     event["activation_input"] = trace["activation_input"]
                     if (after_tick := self._input()) is not None: injected_tick = after_tick
                     if accepted and self.is_front():

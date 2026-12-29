@@ -13,32 +13,22 @@ SCANNER = Path(env("ProgramFiles") or r"C:\Program Files", 'Windows Defender/MpC
 class Refused(OSError): pass  # this version is broken here: not tried again
 DEFENDER_GUID = "{d68ddc3a-831f-4fae-9e44-da132c1acf46}"
 _AV_THREAT_WINERRORS = (225, 226, 5)
-def query_defender_status(*, run=run_hidden):
-    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-           "$svc=(Get-Service WinDefend -ErrorAction SilentlyContinue).Status; "
-           "$st=Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue; "
-           "@{service=[string]$svc;has_status=($null -ne $st);mode=[string]$st.AMRunningMode;enabled=[bool]$st.AntivirusEnabled} | ConvertTo-Json -Compress")
+def _ps_json(cmd, run):
     try:
         r = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
-        if r.returncode != 0 or not (r.stdout or "").strip(): return None
-        doc = json.loads(r.stdout)
-        if not is_dict(doc): return None
-        mode = str(doc.get("mode") or "")
-        running = cfeq(str(doc.get("service") or ""), "running")
-        if running and gfl(doc, "has_status"): return None
-        active = bool(running and (cfeq(mode, "normal") or (not mode and doc.get("enabled"))))
-        return {"active": active, "mode": mode or ("Running" if running else "Stopped"), "service_running": running}
+        return json.loads(r.stdout) if r.returncode == 0 and (r.stdout or "").strip() else None
     except (OSError, ValueError, subprocess.SubprocessError): return None
+def query_defender_status(*, run=run_hidden):
+    doc = _ps_json(_PS_DEFENDER, run)
+    if not is_dict(doc): return None
+    mode = str(doc.get("mode") or "")
+    running = cfeq(str(doc.get("service") or ""), "running")
+    if running and gfl(doc, "has_status"): return None
+    active = bool(running and (cfeq(mode, "normal") or (not mode and doc.get("enabled"))))
+    return {"active": active, "mode": mode or ("Running" if running else "Stopped"), "service_running": running}
 def query_securitycenter2_av(*, run=run_hidden):
-    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-           "@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | "
-           "Select-Object displayName,instanceGuid,productState) | ConvertTo-Json -Compress")
-    try:
-        r = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
-        if r.returncode != 0 or not (r.stdout or "").strip(): return []
-        data = json.loads(r.stdout)
-        return [data] if is_dict(data) else (data if is_list(data) else [])
-    except (OSError, ValueError, subprocess.SubprocessError): return []
+    data = _ps_json(_PS_SC2, run)
+    return [data] if is_dict(data) else (data if is_list(data) else [])
 def has_healthy_third_party_av(products):
     for p in (products or ()):
         if not is_dict(p): continue
@@ -72,11 +62,14 @@ def verify_payload_av(path, *, expected_sha256=None, run=run_hidden, scanner=Non
         try: rc = run([str(exe), "-Scan", "-ScanType", "3", "-File", str(p), "-DisableRemediation"], text=False, timeout=600).returncode
         except _E_OSUB: rc = -1
     if nisf(p): return fail("AV_THREAT_DETECTED")
-    if rc == 0: return {"status": "PASS", "code": "CLEAN", "engine": "defender"} if _motw_sync_read(p, sha) == "OK" else fail("AV_THREAT_DETECTED")
+    if rc == 0:
+        read_rc = "AV_THREAT_DETECTED" if nisf(p) else _motw_sync_read(p, sha)
+        return {"status": "PASS", "code": "CLEAN", "engine": "defender"} if read_rc == "OK" else fail(read_rc)
     st, av = _third_party_av_ok(status_fn, av_products_fn, run)
     if av:
+        if nisf(p): return fail("AV_THREAT_DETECTED")
         if signed_fn is not None and not signed_fn(p): return fail("AV_THREAT_OR_SCAN_FAILURE")
-        read_rc = _motw_sync_read(p, sha)
+        read_rc = "AV_THREAT_DETECTED" if nisf(p) else _motw_sync_read(p, sha)
         return {"status": "PASS", "code": "CLEAN_THIRD_PARTY_AV", "engine": av} if read_rc == "OK" else fail(read_rc)
     return fail("AV_THREAT_DETECTED" if rc == 2 and is_dict(st) and gis(st, "active") else "AV_THREAT_OR_SCAN_FAILURE")
 def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_fn=None, signed_fn=None):
@@ -103,11 +96,14 @@ def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_f
     if rc == 0 and not bad: return
     if not bad:
         st, av = _third_party_av_ok(status_fn, av_products_fn, run)
-        if av and (signed_fn is None or all(signed_fn(p) for p in files)) and all(_motw_sync_read(p, src_shas.get(p)) == "OK" for p in files):
-            print(f"[defender] passive ({st.get('mode')}); verified via {av}: {label}")
-            return
-        if rc == 2 and is_dict(st) and gis(st, "active"): bad |= {p.name for p in files}
-        else: return say("go", "threat", label, "AV_THREAT_OR_SCAN_FAILURE")
+        if av:
+            rcs = {p: ("AV_THREAT_DETECTED" if nisf(p) else _motw_sync_read(p, src_shas.get(p))) for p in files}
+            bad |= {p.name for p, r in rcs.items() if r == "AV_THREAT_DETECTED"}
+            if not bad and (signed_fn is None or all(signed_fn(p) for p in files)) and all(r == "OK" for r in rcs.values()):
+                print(f"[defender] passive ({st.get('mode')}); verified via {av}: {label}")
+                return
+        elif rc == 2 and is_dict(st) and gis(st, "active"): bad |= {p.name for p in files}
+        if not bad: return say("go", "threat", label, "AV_THREAT_OR_SCAN_FAILURE")
     for path in files: unlink_ok(path)
     return say("go", "threat", label, ", ".join(sorted(bad)))
 def newest():

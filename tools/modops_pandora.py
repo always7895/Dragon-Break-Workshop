@@ -2,9 +2,9 @@ from modops_stability import _try
 import configparser, os, shutil
 from pathlib import Path
 from modops_shared import (
-    StatMemo, atomic_replace_bytes, cf, hash_file, is_dict, load_consts, mkdirs, read_json_or, rtext, write_json, gmap,
-    is_list, gl, cf_end, cf_start, extcf, isd, isf, ncf, push, fmns, fmtime, fsz, rbytes, stemcf, cfeq, cfin, cfne, cfnin,
-    enc_u, g2, gs, mk, sl, sub2, nany, ndict, nisd, nisf, nsym, vit, nis, nv,
+    StatMemo, atomic_replace_bytes, cf, cf_end, cf_start, cfeq, cfin, cfne, cfnin, enc_u, extcf, fmns, fmtime, fsz,
+    g2, gl, gmap, gs, hash_file, is_dict, is_list, isd, isf, load_consts, mk, mkdirs, nany, ncf, ndict, nis, nisd,
+    nisf, nsym, nv, push, rbytes, read_json_or, rtext, sitems, sl, stemcf, sub2, vit, write_json,
 )
 load_consts(globals(), "pandora_c")
 PANDORA_BASE_PREFIX = "pandora behaviour engine"
@@ -44,7 +44,7 @@ def desired_active(patches, spec, plugins, file_exists):
     activate = {cf(c) for c in gl(spec, "activate")}
     deactivate = {cf(c) for c in gl(spec, "deactivate")}
     plugins, chosen = {cf(p) for p in plugins}, {}
-    for code, p in sorted(patches.items()):
+    for code, p in sitems(patches):
         if code in deactivate or p["hidden"]: continue
         if nv(p, "builtin"): chosen[code] = "shipped by " + p["mod"]
         elif code in activate: chosen[code] = "catalogue pandora_patches.activate"

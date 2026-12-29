@@ -9,10 +9,10 @@ from struct import unpack_from as _up
 from struct import error as _SE
 from modops_translate import FILL_MOD as _FM
 from modops_shared import (
-    _err, cf, cfo, ga, gmap, gseq, gstr, is_dict, is_list, is_text, load_consts, read_json, pf, uniq, env, REPO_ROOT, gl,
-    m2, mp, scf, g0, gs, isd, isf, ncf, push, relp, fsz, g2, rbytes, stemcf, strip_s, _E_OV, cfeq, cfin, cfk, dec_r, gcf,
-    gd, geq, gin, gne, gnin, gv, j0, jc, mk, og, sub2, veq, vin, vne, leq, lge, llt, lne, nany, ndict, nisf, nsw, vapp,
-    vget, vnin, vstrip, vl,
+    REPO_ROOT, _E_OV, _err, cf, cfeq, cfin, cfk, cfo, dec_r, ename, env, fsz, g0, g2, ga, gcf, gd, geq, gin, gl,
+    gmap, gne, gnin, gs, gseq, gstr, gv, is_dict, is_list, is_text, isd, isf, j0, jc, leq, lge, llt, lne,
+    load_consts, m2, mk, mp, nany, ncf, ndict, nisf, nsw, og, pf, push, rbytes, read_json, relp, scf, sitems, stemcf,
+    strip_s, sub2, uniq, vapp, veq, vget, vin, vl, vne, vnin, vstrip, wraps,
 )
 from json import loads as _jloads
 from struct import unpack_from as _upf
@@ -129,14 +129,14 @@ def extract_profile_font_glyphs(sc):
     ctx = sc.ctx
     def loose(rel): return _vfs_bytes(sc, rel, include_game_bsa=False, cache=bc)
     try: cfg_raw = loose("interface/fontconfig.txt")
-    except (OSError, *_DECODE_ERRORS) as exc: raise ValueError(f"interface/fontconfig.txt: unreadable ({type(exc).__name__})") from exc
+    except (OSError, *_DECODE_ERRORS) as exc: raise ValueError(f"interface/fontconfig.txt: unreadable ({ename(exc)})") from exc
     if cfg_raw is None: return
     sets = {"ui": set(), "book": set(), "handwritten": set()}
     declared = set()
     folders = [mp(ctx, m) for m in sc.enabled] + [m2(ctx, "overwrite")]
     def vfs_swf(rel, label=None):
         try: return _swf_glyphs(blob) if (blob := _vfs_bytes(sc, rel, cache=bc)) is not None else set()
-        except (*_DECODE_ERRORS, IndexError) as exc: raise ValueError('{}: unreadable font SWF ({})'.format(label or rel, type(exc).__name__)) from exc
+        except (*_DECODE_ERRORS, IndexError) as exc: raise ValueError('{}: unreadable font SWF ({})'.format(label or rel, ename(exc))) from exc
     def ttf_sets(sub, pattern):
         found = {}
         for root in (f / sub for f in folders if isd(f / sub)): found.update((relp(p, root).casefold(), p) for p in root.glob(pattern))
@@ -171,7 +171,7 @@ ALLOWLIST = REPO_ROOT / 'config/final-english-allowlist.json'
 def load_allowlist(path=None):
     if nisf(path := Path(path) if path else ALLOWLIST): return [], []
     try: data = read_json(path)
-    except _E_OV as exc: return [], ['allowlist {}: {}: {}'.format(path.name, type(exc).__name__, exc)]
+    except _E_OV as exc: return [], ['allowlist {}: {}: {}'.format(path.name, ename(exc), exc)]
     entries = []
     problems = []
     for i, entry in enumerate(gl(data, "entries") if is_dict(data) else []):
@@ -278,11 +278,11 @@ def _translation_files(sc, language, vt=None):
         m = _FILE.match(rel)
         filled = mod == _FM
         if not (m and m[2] == language):
-            if not (filled and rel.startswith("interface/") and rel.endswith(".txt") and not tr.skse_ui_pattern(rel)): continue
+            if not (filled and wraps(rel, "interface/", ".txt") and not tr.skse_ui_pattern(rel)): continue
             try: raw_t = path.read_bytes()
             except OSError: raw_t = None
             if raw_t is not None and isinstance(path, Path):
-                if font_txts is None: font_txts = {r: d for r, _i, d, _c in tr._cht_skse_font_fills(sc) if r.startswith("interface/") and r.endswith(".txt")}
+                if font_txts is None: font_txts = {r: d for r, _i, d, _c in tr._cht_skse_font_fills(sc) if wraps(r, "interface/", ".txt")}
                 if rel in font_txts and raw_t == font_txts[rel]: continue
             src_mod = mod
             add('{} ({})'.format(rel, mod))
@@ -436,8 +436,8 @@ def _winning_strings(sc, vt=None, final=None):
     def table(path, kind):
         try: return tr.parse_strings(path.read_bytes(), kind)
         except _READ_ERRORS: return
-    for rel, (mod, path) in sorted(winners.items()):
-        if mod == _FM and rel.startswith("strings/") and rel.endswith(_QT3):
+    for rel, (mod, path) in sitems(winners):
+        if mod == _FM and wraps(rel, "strings/", _QT3):
             kind = rel.rsplit(".", 1)[-1]
             src_mod = _src_mod(sc, rel, mod)
             orig_tbl = None
@@ -529,8 +529,8 @@ def _desc_ini_values(sc):
 def _mcm_values(sc, vt=None):
     out = []
     def add(text="", **flags): out.append(_row('{} ({})'.format(rel, src_mod), text, src_mod, "mcm_config", rel, None, **flags))
-    for rel, (mod, path) in sorted(sc.winners.items()):
-        if rel.startswith("mcm/config/") and rel.endswith(".json"):
+    for rel, (mod, path) in sitems(sc.winners):
+        if wraps(rel, "mcm/config/", ".json"):
             filled = mod == _FM
             src_mod = _src_mod(sc, rel, mod)
             orig_raw = None
@@ -560,7 +560,7 @@ def _pex_values(sc, vt=None):
     out = []
     def add(tag, text="", formid="-", *, drift=False, unv=vt is not None): out.append(_row(f"{rel} {tag}", text, src_mod, "pex_notifications", rel, formid, drift=drift, unv=unv))
     for rel, (mod, path) in sorted(_attr(sc, "winners").items()):
-        if mod == _FM and rel.startswith("scripts/") and rel.endswith(".pex"):
+        if mod == _FM and wraps(rel, "scripts/", ".pex"):
             src_mod = _src_mod(sc, rel, mod)
             op = _orig_prov(sc, rel)
             whole = f"({src_mod})"
@@ -621,7 +621,7 @@ def _skse_values(sc, vt):
     def values_of(path):
         try: return tr.iter_skse_tween_values(rel, path)
         except _E_OV: return _QT102
-    for rel, (mod, path) in sorted(sc.winners.items()):
+    for rel, (mod, path) in sitems(sc.winners):
         filled = mod == _FM
         zhtw = rel == tr._CS_ZHTW
         if not filled and rel == tr._CS_EN and tr._CS_ZHTW in sc.winners: continue
@@ -776,4 +776,4 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     if drift: gate_problems.append(f"TAIWAN_TERM_DRIFT: {len(drift)} non-unified strings left")
     def samples(gaps): return [{k: g.get(k, "-") for k in _QT0} for g in gaps[:sample_limit]]
     def top(field): return Counter(g[field] for g in left)
-    return {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed), "ok": not (left or japanese or d["english_left"] or file_problems or raw or patch["english"] or allow_problems or gate_problems), "counts": counts, "gate_problems": gate_problems, "by_surface": dict(top("surface")), "top_mods": top("mod").most_common(15), "top_plugins": top("plugin").most_common(15), "samples": samples(left), "japanese_samples": samples(japanese), "conflict_patch": patch, "translation_problems": file_problems, "raw_key_samples": {k: v[:3] for k, v in sorted(raw.items())[:sample_limit]}, "allowlist_problems": allow_problems, "missing_glyph_samples": glyph_rows[:sample_limit], "mojibake_samples": moji[:sample_limit], "taiwan_unify_samples": drift[:sample_limit], "desc_ini": d}
+    return {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed), "ok": not (left or japanese or d["english_left"] or file_problems or raw or patch["english"] or allow_problems or gate_problems), "counts": counts, "gate_problems": gate_problems, "by_surface": dict(top("surface")), "top_mods": top("mod").most_common(15), "top_plugins": top("plugin").most_common(15), "samples": samples(left), "japanese_samples": samples(japanese), "conflict_patch": patch, "translation_problems": file_problems, "raw_key_samples": {k: v[:3] for k, v in sitems(raw)[:sample_limit]}, "allowlist_problems": allow_problems, "missing_glyph_samples": glyph_rows[:sample_limit], "mojibake_samples": moji[:sample_limit], "taiwan_unify_samples": drift[:sample_limit], "desc_ini": d}

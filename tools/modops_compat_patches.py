@@ -6,11 +6,11 @@ from modops_conflicts import is_master_plugin
 from modops_vfs_engine import _tes4, ordered_mods
 from modops_shared import (
     _E_OVS, _E_OVZ, _unverified, active_plugins_list, add_s, arb_p, as_dict, atomic_replace_bytes, cf, cf_end, cfin,
-    cfk, cfne, cfnin, enc_u, g0, g2, ga, gb, gcf, gd, geq, gfl, gin, gl, glist, gmap, gne, gno, gnum, gok, gs, gs_s,
-    gseq, gstr, gt, gt1, is_dict, is_int, is_list, is_text, isd, isf, j0, j1, jc, jn, leq, lge, lgt, load_consts, m2,
-    mk, mp, ncf, ng, nis, nrx, nsw, nv, og, pmap, push, rbytes, read_json_dict, read_json_or, rtext, scan_tree,
-    sha256_bytes, sk, sl, slcf, sub2, text_of, uniq, upd_k, veq, vgt, vi, vin, vl, vne, vnin, vno, vok, vs, vt,
-    write_json,
+    cfk, cfne, cfnin, ename, enc_u, g0, g2, ga, gb, gcf, gd, geq, gfl, gin, gl, glist, gmap, gne, gno, gnum, gok, gs,
+    gs_s, gseq, gstr, gt, gt1, is_dict, is_int, is_list, is_text, isd, isf, j0, j1, jc, jn, leq, lge, lgt,
+    load_consts, m2, mk, mp, ncf, ng, nis, nrx, nsw, nv, og, pmap, push, rbytes, read_json_dict, read_json_or, rtext,
+    scan_tree, sdict, sha256_bytes, sitems, sk, sl, slcf, sub2, text_of, uniq, upd_k, veq, vgt, vi, vin, vl, vne,
+    vnin, vno, vok, vs, vt, write_json,
 )
 from os.path import splitext as _pext
 from re import I as _RI
@@ -98,7 +98,7 @@ def _squash(text): return _QR103.sub(" ", text).strip()
 def _tally(rows, field):
     out = {}
     for row in rows: out[row[field]] = g0(out, row[field]) + 1
-    return dict(sorted(out.items()))
+    return sdict(out)
 def _masters(path):
     try: return list(_tes4(path)["masters"])
     except _E_OVS: return []
@@ -727,7 +727,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     _cache_apply(report, cache, now)
     if (todo := [c for c in report["candidates"] if veq(c, "status", "NEEDS_FILE") and ng(c, "cached_miss")]):
         try: (resolve or resolve_files)(report)
-        except (modops.ModopsError, OSError, ValueError) as exc: summary["status"], summary["reason"] = "UNVERIFIED", f"file list unavailable: {type(exc).__name__}"
+        except (modops.ModopsError, OSError, ValueError) as exc: summary["status"], summary["reason"] = "UNVERIFIED", f"file list unavailable: {ename(exc)}"
         else: _cache_store(report, cache, now, {c["id"] for c in todo})
         _cache_apply(report, cache, now, stale=True)
     try: cache == before or write_json(cache_path, cache, indent=1)
@@ -739,7 +739,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     if add_urls(report):
         try: results = screen_candidates(report, catalogue, screen=screen or modops_add.screen_urls, ctx=ctx)
         except (modops.ModopsError, OSError,
-                ValueError) as exc: summary["status"], summary["reason"] = "UNVERIFIED", 'screening failed: {}: {}'.format(type(exc).__name__, exc)
+                ValueError) as exc: summary["status"], summary["reason"] = "UNVERIFIED", 'screening failed: {}: {}'.format(ename(exc), exc)
     try: published = publish_candidates(ctx, catalogue, report, results, apply_fn=apply_fn, per_row_fallback=True)
     except modops.ModopsError as exc:
         summary["status"], summary["reason"] = "UNVERIFIED", f"add gate refused: {exc}"
@@ -762,7 +762,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     write_report(_c0, report)
     try: plan_review(ctx, entries)  # runs after compat resolution so optional sweeps never starve patch lookups of API quota
     except (modops.ModopsError, OSError, ValueError, KeyError,
-            TypeError) as exc: print('[plan] review of better files unavailable: {}: {}'.format(type(exc).__name__, exc))
+            TypeError) as exc: print('[plan] review of better files unavailable: {}: {}'.format(ename(exc), exc))
     page_path = Path(ctx.downloads, owner_click.OWNER_CLICK_PAGE)  # always rewritten: with nothing pending no later step would clear an old card
     if isf(page_path) or (state := owner_click.load_state(ctx.downloads)).get("compat_candidates") or state.get("needs_fomod_pin"):
         owner_click.write_page_with_state(ctx, modops_add.pending_nexus_click_entries(page_path) if isf(page_path) else [])

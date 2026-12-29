@@ -1,8 +1,8 @@
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import (
-    _unverified, is_dict, is_seq, load_consts, read_json_or, ga, gmap, gseq, is_list, is_int, gnum, g0, gs, push, g2, geq,
-    gfl, gg, gin, gis, gne, mk, ng, og, sub2, veq, vne, lgt, ndict, vapp, vget, vit, nv, vgt, vlt,
+    _unverified, ename, g0, g2, ga, geq, gfl, gg, gin, gis, gmap, gne, gnum, gs, gseq, is_dict, is_int, is_list,
+    is_seq, lgt, load_consts, mk, ndict, ng, nv, og, push, read_json_or, sub2, vapp, veq, vget, vgt, vit, vlt, vne,
 )
 from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
@@ -466,7 +466,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 except Exception as exc:
                     if attempt == 0 and str(exc) == "NATIVE_REPLY_TIMEOUT" and _try_or(lambda: is_dict(req("state", timeout=10.0)), False, Exception):
                         continue
-                    _c0(_unverified(f"{type(exc).__name__}:{str(exc)[:90]}"))
+                    _c0(_unverified(f"{ename(exc)}:{str(exc)[:90]}"))
                     fatal = str(exc) in FATAL_REASONS
                     break
             row["elapsed_s"] = round(clock() - t0, 3)
@@ -485,7 +485,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             return is_dict(r) and _T(r, "ok")
         def do_cleanup():
             for c in _CLEANUP_CMDS:
-                if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: send(cmd), None, Exception, lambda exc: type(exc).__name__)
+                if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: send(cmd), None, Exception, lambda exc: ename(exc))
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()
@@ -496,7 +496,7 @@ def _frame_verdict(path, question, choices, expected, judge, profile_dir):
     if not path: return _unverified("SCREENSHOT_MISSING")
     out = _try_or(
         lambda: judge(path, question, choices, expected, profile_dir=profile_dir),
-        None, Exception, lambda exc: _unverified("JUDGE_" + type(exc).__name__),
+        None, Exception, lambda exc: _unverified("JUDGE_" + ename(exc)),
     )
     return out if is_dict(out) else _unverified("JUDGE_BAD_RESULT")
 def _shots(path): return path if is_seq(path) else [path]

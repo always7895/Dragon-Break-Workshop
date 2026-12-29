@@ -5,7 +5,7 @@ from modops_shared import (
     REPO_ROOT, _E_OVS, _E_OVTA, _err, active_plugins_list, ap, arb_p, atomic_replace_bytes, cf, cfk, fmns, g2, ga,
     gaf, gd, geq, gin, glist, gmap, gne, gs, gstr, gt, hash_cache, hash_file, is_dict, isd, isd_ns, isf, jn, leq,
     lgt, load_consts, m2, mp, ncf, ndict, new, ng, nisf, nrm, nrx, nsw, pf, push, rbytes, read_json, read_json_dict,
-    read_json_or, scf, sha256_bytes, sha256_json, sub2, uniq, veq, vnin, vt, write_json,
+    read_json_or, scf, sha256_bytes, sha256_json, sitems, sub2, uniq, veq, vnin, vt, wraps, write_json,
 )
 from json import dumps as _jdumps
 from re import match as _rmatch
@@ -228,16 +228,16 @@ def inputs(ctx, tool, trees=None, **facts):
                 for key in {k for t in types for k in gt(over, t)}:
                     push(touched, key, name)
                     if key in wsigs: push(touched_sigs, key, wsigs[key])
-                rows[name] = sha256_json([head, sorted(sums.items()) if types == ["*"] and sums else hits if sums else ""])
+                rows[name] = sha256_json([head, sitems(sums) if types == ["*"] and sums else hits if sums else ""])
         order_items = [
-            (k, v) for k, v in sorted(touched.items())
+            (k, v) for k, v in sitems(touched)
             if lgt(v, 1) and not (leq(gt(touched_sigs, k), len(v)) and leq(set(touched_sigs[k]), 1))
         ]
         rows["~plugin order"] = sha256_json(list(names) if whole else order_items)  # order matters only when overrides differ
         ml_dlls = _loot_masterlist_dlls(ctx) if rule is RULES.get("loot") else None
         for name, (path, size, mtime, ino) in found.items():
             if name in rows or name.endswith(PLUGIN_EXTS) and nrm(wanted, name): continue
-            if ml_dlls is not None and name.startswith("skse/plugins/") and name.endswith(".dll") and vnin(name.rsplit("/", 1), -1, ml_dlls): continue
+            if ml_dlls is not None and wraps(name, "skse/plugins/", ".dll") and vnin(name.rsplit("/", 1), -1, ml_dlls): continue
             if name.endswith(".bsa"):
                 if gne(rule, "files", "."):
                     inner = _once("bsa", path, size, mtime, _archive_names, ctx, ino)

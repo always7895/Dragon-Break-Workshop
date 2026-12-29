@@ -738,3 +738,192 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
         at("-sepalpha" in ok_cmd and "-srgbo" in ok_cmd)
         at(Path(res["manifest_path"]).parent == self.ctx.profile_dir and not self.mp("DBW_VRAM_Optimized_2K/manifest.json").exists())
         at(self.mp("DBW_VRAM_Optimized_2K/meta.ini").is_file())
+
+    def test_r3_all_19_adversarial_regressions(self):
+        import ctypes, re as _re
+        import modops_elevate as el, modops_shared as sh
+        # S1-H1 & S1-H2: atomic rollback on mid-unlink failure & _walk_safe propagates OSError
+        with tempfile.TemporaryDirectory() as td:
+            base, bak = Path(td, "MO2"), Path(td, "Bak")
+            put(base / "profiles/Orig/modlist.txt", "# hdr\n+BaseMod\n")
+            put(base / "overwrite/a.ini", b"AAA")
+            put(base / "overwrite/b.ini", b"BBB")
+            real_ul, seen_ul = adopt._unlink_win32, []
+            def fail_2nd(p):
+                seen_ul.append(Path(p).name)
+                if len(seen_ul) == 2: raise PermissionError(32, "locked")
+                real_ul(p)
+            with pn(adopt, "_unlink_win32", fail_2nd), self.assertRaises(PermissionError):
+                adopt.split_overwrite_for_adoption(base, "Orig-DBW", bak, ts="20261229-222222")
+            ae((b"AAA", b"BBB", "# hdr\n+BaseMod\n"), (
+                (base / "overwrite/a.ini").read_bytes(), (base / "overwrite/b.ini").read_bytes(),
+                (base / "profiles/Orig/modlist.txt").read_text("utf-8"),
+            ))
+            af((base / "mods/Adopted_Overwrite_User_20261229-222222").exists())
+            with pn(os, "scandir", lambda _p: (_ for _ in ()).throw(PermissionError("no"))), self.assertRaises(PermissionError):
+                list(adopt._walk_safe(base / "overwrite"))
+        # S2A-C1/C2/H3/H4/H5 & S2B-H1/H2/H3: settings [General], deferred winning_compat, (0,0) non-collision, scoped effective_entries, empty game_root
+        with tempfile.TemporaryDirectory() as td:
+            mo2, game, bak, docs = Path(td, "MO2"), Path(td, "Game"), Path(td, "Bak"), Path(td, "Docs")
+            put(mo2 / "ModOrganizer.ini", "[General]\nselected_profile=Orig\ngamePath=\n")
+            put(mo2 / "profiles/Orig/modlist.txt", "# hdr\n-DBW_Adopted_Overlay\n+MixBad\n+LowBad\n+ZeroMeta\n-DynDOLOD_Output\n")
+            put(mo2 / "profiles/Orig/plugins.txt", "*OptPatch.esp\n*LowMod.esp\n")
+            put(mo2 / "profiles/Orig/settings.ini", "[General]\nLocalSaves=false\nLocalSettings=false\nAutomaticArchiveInvalidation=false\n")
+            # S2A-H3: _write_profile_settings updates [General], normalizes aliases, sets AutomaticArchiveInvalidation=true
+            adopt._write_profile_settings(mo2 / "profiles/Orig/settings.ini", mo2 / "profiles/Orig/settings_out.ini", True)
+            s_out = (mo2 / "profiles/Orig/settings_out.ini").read_text("utf-8")
+            at("local_saves=true" in s_out and "local_settings=true" in s_out and "AutomaticArchiveInvalidation=true" in s_out)
+            af("LocalSaves=" in s_out or "AutomaticArchiveInvalidation=false" in s_out)
+            # S2B-Neon-H2: empty gamePath fails closed with GAME_ROOT_NOT_FOUND (never CWD)
+            with self.assertRaises(adopt.AdoptError) as cm:
+                adopt.adopt_existing_mo2(mo2_path=mo2, backup_root=bak, documents_dir=docs, version_fn=lambda _: "1.7.104.0")
+            ae("GAME_ROOT_NOT_FOUND", cm.exception.code)
+            # S2A-C2: auto-disabled MixBad (good shared.dll + bad extra.dll) MUST NOT shadow LowBad's bad shared.dll
+            put(game / "SkyrimSE.exe", b"MZ")
+            put(mo2 / "mods/MixBad/SKSE/Plugins/shared.dll", b"GOOD")
+            put(mo2 / "mods/MixBad/SKSE/Plugins/extra.dll", b"BAD")
+            put(mo2 / "mods/LowBad/SKSE/Plugins/shared.dll", b"BAD")
+            put(mo2 / "mods/LowBad/LowMod.esp", plugin_bytes([]))
+            skse_p = lambda p, runtime=None: {"compatible": b"GOOD" in Path(p).read_bytes(), "status": "OK"}
+            with self.assertRaises(adopt.AdoptError) as cm:
+                adopt.run_four_point_gate(game, mo2 / "mods", ["MixBad", "LowBad"], active_plugins=["LowMod.esp"],
+                                          version_fn=lambda _: "1.7.104.0", skse_parser=skse_p)
+            ae("HYBRID_DLL_PLUGIN_CONFLICT", cm.exception.code)
+            # S2A-C1/H4/H5 & S2B-H1/H3: full adopt with disabled -DBW_Adopted_Overlay, ZeroMeta (0,0), active OptPatch.esp, auto-disabled MixBad
+            put(mo2 / "mods/LowBad/SKSE/Plugins/shared.dll", b"GOOD")
+            put(mo2 / "mods/ZeroMeta/meta.ini", "[General]\nmodid=0\nfileid=0\n[installedFiles]\n1\\modid=0\n1\\fileid=0\n")
+            put(mo2 / "mods/ZeroMeta/OptPatch.esp", plugin_bytes([]))
+            put(mo2 / "mods/ZeroMeta/SkyUI_SE.esp", plugin_bytes([]))
+            put(mo2 / "overwrite/u.ini", b"U")
+            res = adopt.adopt_existing_mo2(mo2_path=mo2, game_root=game, backup_root=bak, documents_dir=docs,
+                                           version_fn=lambda _: "1.7.104.0", skse_parser=skse_p, ts="20261229-333333")
+            dst_p = mo2 / "profiles/Orig-DBW"
+            ml = (dst_p / "modlist.txt").read_text("utf-8").splitlines()
+            # Disabled -DBW_Adopted_Overlay is replaced by enabled +DBW_Adopted_Overlay at TOP; disabled -DynDOLOD_Output does NOT invert user_mod
+            at("+DBW_Adopted_Overlay" in ml and "-DBW_Adopted_Overlay" not in ml)
+            at(ml.index("+Adopted_Overwrite_User_20261229-333333") < ml.index("-DynDOLOD_Output"))
+            af("MixBad" in res["aliases"] or "DBW_Adopted_Overlay" in res["aliases"])
+            # Simulate DBW installing a new catalogue mod & generated output into Orig-DBW/modlist.txt
+            put(mo2 / "mods/NewDBWMod/New.esp", plugin_bytes([]))
+            put(mo2 / "mods/DynGenOut/Dyn.esp", plugin_bytes([]))
+            put(dst_p / "modlist.txt", "\n".join([ml[0], "+NewDBWMod", "+DynGenOut", *ml[1:]]) + "\n")
+            ctx = SimpleNamespace(mo2=mo2, profile="Orig-DBW", profile_dir=dst_p)
+            eff = {e["name"]: e for e in adopt.effective_entries(ctx, [
+                {"name": "NewDBWMod", "modid": 0, "fileid": 0},
+                {"name": "MixBad", "modid": 777, "fileid": 1},
+                {"name": "ZeroMeta", "plugins": ["skyui_se.esp"], "disabled_plugins": ["optpatch.esp"]},
+            ])}
+            af(eff["NewDBWMod"].get("adopted_immutable"))
+            af(adopt.is_adopted_immutable({"name": "NonNexus", "modid": 0, "fileid": 0}, ctx))
+            ain("MixBad", eff)
+            af("DynGenOut" in eff)
+            ae(["OptPatch.esp", "SkyUI_SE.esp"], eff["ZeroMeta"]["plugins"])
+            ae([], eff["ZeroMeta"]["disabled_plugins"])
+        # S3A-C1/H1 & S3B-C1/H1: _ADV_COLOR_INFO2 SDK offsets, _ccd payload[12:16], hardware_policy proxy_conflict + empty adapters
+        ae((36, 20, 24, 28, 32), (
+            ctypes.sizeof(w32._ADV_COLOR_INFO2), w32._ADV_COLOR_INFO2.val.offset, w32._ADV_COLOR_INFO2.enc.offset,
+            w32._ADV_COLOR_INFO2.bpc.offset, w32._ADV_COLOR_INFO2.mode.offset,
+        ))
+        def _run_ccd(enc, bpc, mode):
+            def sz(_f, np, nm):
+                np._obj.value, nm._obj.value = 1, 1
+                return 0
+            def q(_f, _np, paths, _nm, _modes, _t):
+                paths[0].src_luid.low, paths[0].tgt_luid.low, paths[0].hz_num, paths[0].hz_den = 1, 1, 120, 1
+                return 0
+            def inf(ptr):
+                d = ptr._obj
+                if d.type == 1:
+                    nm = "\\\\.\\DISPLAY1\0".encode("utf-16-le")
+                    d.payload[:len(nm)] = nm
+                elif d.type == 15:
+                    d.payload[:16] = struct.pack("<IIII", 1, enc, bpc, mode)
+                return 0
+            return next(iter(hw._ccd(sizes=sz, query=q, info=inf).values()))[4:6]
+        ae((True, False), _run_ccd(0, 10, 2))   # RGB + HDR -> adv_en=True, wide_enf=False
+        ae((False, False), _run_ccd(2, 8, 0))   # YCbCr422 + SDR -> adv_en=False, wide_enf=False
+        ae((True, True), _run_ccd(1, 10, 1))    # YCbCr444 + WCG/ACM -> adv_en=True, wide_enf=True
+        pol_px = hw.hardware_policy({
+            "adapters": [{"description": "NVIDIA GeForce RTX 4090", "vendor_id": 0x10DE, "device_id": 0x2684, "vram_bytes": 24 * GIB}],
+            "proxy_report": {"status": "FAIL"}, "display": {"width": 2560, "height": 1440, "refresh_hz": 144},
+        })
+        ae((False, False), (pol_px["trp_enabled"], pol_px["fg_enabled"]))
+        pol_sw = hw.hardware_policy({
+            "adapters": [], "gpu": {"vendor": "amd", "vram_bytes": 8 * GIB}, "display": {"width": 1920, "height": 1080, "refresh_hz": 60},
+        })
+        ae("amd", pol_sw["vendor"])
+        # S4A-H1/H2 & S4B-H1: defender_hit 3rd-party AV unlink, _is_x86_dotnet, isolated_dotnet_env scrub, _regular DBW_MO2 ancestor
+        with tempfile.TemporaryDirectory() as td:
+            fdir = Path(td, "drop")
+            ex = put(fdir / "tool.exe", b"MZ")
+            pas = lambda: {"active": False, "mode": "Passive", "service_running": False}
+            av = lambda: [{"displayName": "ESET", "instanceGuid": "{888}", "productState": 0x41000}]
+            def block_hash(p):
+                if Path(p) == ex: raise OSError(225, "virus", str(p), 225)
+                return "0" * 64
+            with pn(su, "hash_file", block_hash):
+                msg = su.defender_hit(fdir, "drop", run=lambda *a, **k: SimpleNamespace(returncode=1, stdout=b""), status_fn=pas, av_products_fn=av)
+            at(msg and "tool.exe" in msg and not ex.exists())
+        at(el._is_x86_dotnet(r"C:\PROGRAM FILES (X86)\dotnet") and el._is_x86_dotnet(r"C:\PROGRA~2\dotnet"))
+        env_d = boot.isolated_dotnet_env(Path("C:/Tools"), 10, base_env={"Path": r"C:\Windows", "DOTNET_ROOT_X64": r"C:\Bad", "DOTNET_ROOT(x86)": r"C:\Bad32"})
+        at("PATH" in env_d and "Path" not in env_d and "DOTNET_ROOT_X64" not in env_d and "DOTNET_ROOT(x86)" not in env_d)
+        at(env_d["PATH"].startswith(str(Path("C:/Tools/dotnet10"))))
+        j_st = SimpleNamespace(st_file_attributes=0x410, st_reparse_tag=0xA0000003)
+        at(boot._is_dbw_junction(Path(r"C:\DBW_MO2"), j_st) and not boot._is_dbw_junction(Path(r"C:\Other"), j_st))
+        # S5A-H1/H2 & S5B-H1: hdr10_active precedence over adv_en, CS v1 no crash on hdr=True/False, is_unsafe_reparse catches is_symlink OSError
+        with pn(Path, "is_symlink", lambda _self: (_ for _ in ()).throw(PermissionError("denied"))):
+            at(sh.is_unsafe_reparse(Path("C:/fake/path")))
+            af(sh.is_cloud_reparse(Path("C:/fake/path"), SimpleNamespace(st_file_attributes=0x420, st_reparse_tag=0x9000601A)))
+        with pn(w32, "reparse_tag", lambda _p: (_ for _ in ()).throw(AssertionError("should not probe regular file"))):
+            af(sh.is_cloud_reparse(Path("C:/fake/reg"), SimpleNamespace(st_file_attributes=0x20, st_reparse_tag=0)))
+        put(self.pf("modlist.txt"), "+CS\n+DT\n+EF\n")
+        put(self.mp("EF/SKSE/Plugins/EngineFixes.toml"), "[Patches]\nbMaxStdIO = true\n")
+        put(self.mp("DT/SKSE/Plugins/SSEDisplayTweaks.ini"), "[Render]\nFullscreen = false\n")
+        cs_p = self.mp("CS/SKSE/Plugins/CommunityShaders/SettingsUser.json")
+        wjson(cs_p, {"Version": "2-0-6-0", "Upscaling": {"upscaleMethod": 3, "frameGenerationMode": 1}, "HDR Display": {"enableHDR": True}})
+        st.tune(self.ctx, hardware={"gpu": "NVIDIA RTX 4090", "vram_bytes": 24 * GIB, "width": 2560, "height": 1440, "refresh_hz": 144,
+                                    "advanced_color_enabled": True, "wide_color_enforced": False, "hdr10_active": False})
+        ae(False, rjson(cs_p)["HDR Display"]["enableHDR"])
+        v1_doc = {"Version": "1-3-0", "Upscaling": {
+            **sh.qa_table("tune")["cs_upscale_base"], "upscaleMethod": 3, "qualityMode": 0, "frameGenerationMode": 1,
+            "reflexUseFPSLimit": False, "reflexLowLatencyMode": True, "reflexLowLatencyBoost": True, "reflexUseMarkersToOptimize": True,
+        }}
+        for (sec, k), v in st.CS_FEATURE_SETTINGS.items(): v1_doc.setdefault(sec, {})[k] = v
+        wjson(cs_p, v1_doc)
+        for hdr_val in (True, False):
+            st.tune(self.ctx, dry_run=False, hardware={
+                "gpu": "NVIDIA RTX 4090", "vram_bytes": 24 * GIB, "width": 2560, "height": 1440, "refresh_hz": 144, "hdr10_active": hdr_val,
+            })
+            af("HDR Display" in rjson(cs_p))
+        # S6-C1/H2/H3/H4 & S7A-H1/H2: ui-skin vs infinity-ui-framework, body skin exclusions, canonical_14tier_order, renewal slots
+        rules = {g["group"]: g for g in rjson(ROOT / "config/modops-rules.json")["exclusive_groups"]}
+        af(192919 in rules["ui-skin"]["modids"])
+        at(192919 in rules["infinity-ui-framework"]["modids"])
+        for bad_nm in ("Bijin Skin - CBBE", "CBBE - 3BA", "CBBE SMP (3BBB)"):
+            af(_re.search(rules["female-body-mesh"]["match_words"], bad_nm, _re.I))
+        af(_re.search(rules["male-body-mesh"]["match_words"], "BnP - Male Skin (HIMBO)", _re.I))
+        af(_re.search(rules["male-anatomy-framework"]["match_words"], "The New Gentleman - HIMBO Patch", _re.I))
+        ents = [{"name": "BaseTex", "category": "3 Textures: landscape, architecture, clutter"},
+                {"name": "SomePatch", "category": "Patches"}, {"name": "SomeCHT", "category": "Translation"},
+                {"name": "Custom Tool Output", "category": "Generated"}]
+        lo = sort.canonical_14tier_order(ents, disk_order=False)
+        ae(["BaseTex", "SomePatch", "SomeCHT", "Custom Tool Output"], lo)
+        ae(list(reversed(lo)), sort.canonical_14tier_order(ents, disk_order=True))
+        slots = {s["slot_id"]: s for s in rjson(ROOT / "config/renewal-slots.json")["slots"]}
+        ae("2 UI, HUD, QoL", slots["quick-wheel-menu-dll-fix"]["category"])
+        ae(("Body, Face, and Hair", False), (slots["character-face-details"]["nexus_category"], slots["character-face-details"]["save_safe_default"]))
+        # S8-C1/H2: mid-loop abort preserves existing cached .dds & manifest!
+        put(self.mp("M_C/Textures/a_cached.dds"), _make_dds(4096, 4096, dxgi_fmt=98))
+        tc = put(self.base / "texconv_r3.exe", b"MZ")
+        def ok_tc(cmd, timeout=300):
+            od = Path(cmd[cmd.index("-o") + 1])
+            at(od.name.startswith(".tc-") and od.parent == self.mp("DBW_VRAM_Optimized_2K"))
+            put(od / Path(cmd[-1]).name, _make_dds(2048, 2048, dxgi_fmt=98))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        r_ok = size.build_vram_texture_overlay(self.ctx, tier="2K", texconv_exe=tc, run=ok_tc, active_mods_low_to_high=["M_C"])
+        ae(["Textures/a_cached.dds"], r_ok["converted"])
+        put(self.mp("M_C/Textures/b_new.dds"), _make_dds(4096, 4096, dxgi_fmt=98))
+        with self.assertRaisesRegex(ValueError, "TEXCONV_MISSING"):
+            size.build_vram_texture_overlay(self.ctx, tier="2K", texconv_exe=None, active_mods_low_to_high=["M_C"])
+        at(self.mp("DBW_VRAM_Optimized_2K/Textures/a_cached.dds").is_file())
+        at("textures/a_cached.dds" in rjson(Path(r_ok["manifest_path"]))["entries"])

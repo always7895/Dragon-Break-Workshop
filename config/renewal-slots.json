@@ -3881,7 +3881,7 @@
     },
     {
       "slot_id": "quick-wheel-menu-dll-fix",
-      "category": "1 Fixes, engine and SKSE frameworks",
+      "category": "2 UI, HUD, QoL",
       "nexus_category": "User Interface",
       "save_safe_default": true,
       "slot_role": "addon",
@@ -3930,10 +3930,10 @@
     {
       "slot_id": "character-face-details",
       "category": "6 NPC and creature appearance, AI, behaviour",
-      "nexus_category": "Hair and Face",
+      "nexus_category": "Body, Face, and Hair",
       "exclusive": false,
       "kind": "curated-group",
-      "save_safe_default": true,
+      "save_safe_default": false,
       "search_terms": [
         "Hvergelmir Brows",
         "Hvergelmir Beards",

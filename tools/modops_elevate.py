@@ -3,11 +3,11 @@ import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, t
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import (
-    REPO_ROOT, _E_AO, _E_OSUB, _E_OV, _E_OVTA, ap_d, as_dict, cf, cfeq, cfne, fsz, ga, gb, geq, gin, glist, gmap,
-    gs, gseq, gstr, is_dict, is_int, is_list, is_text, isd, lge, lgt, llt, load_consts, mk, mkdirs, nfm, ng, nisf,
-    nrm, nsw, nx, qa_table, strip_s, text_of, uniq, unlink_ok, upd_k, veq, vnin, vok,
+    REPO_ROOT, _E_AO, _E_OSUB, _E_OV, _E_OVTA, ap_d, as_dict, cf, cfeq, cfne, fsz, ga, gb, geq, gin, glist, gmap, gs,
+    gseq, gstr, is_dict, is_int, is_list, is_text, isd, lge, lgt, llt, load_consts, mk, mkdirs, nfm, ng, nisf, nrm,
+    nsw, nx, qa_table, strip_s, text_of, uniq, unlink_ok, upd_k, veq, vnin, vok, vp,
 )
-from modops_win32 import _VP, api as _api, apis as _apis, w
+from modops_win32 import api as _api, apis as _apis, w
 load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
@@ -147,18 +147,32 @@ def _merge_rollback(prev_path, cur_path):
 def in_system32(*names):
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     return all(os.path.isfile(os.path.join(root, "System32", n)) for n in names)
+def _is_x86_dotnet(p):
+    try: s = str(Path(p).resolve()).casefold()
+    except OSError: s = str(p).casefold()
+    return "(x86)" in s or "progra~2" in s
 def dotnet_root_for(major, *portable, desktop=False, allow_system=True):
     rx = rf"{int(major)}\.\d+\.\d+"
     rt_name = "Microsoft.WindowsDesktop.App" if desktop else "Microsoft.NETCore.App"
     system = []
     if allow_system:
         exe0 = shutil.which("dotnet")
-        pf_exe = Path(os.environ.get("ProgramFiles") or r"C:\Program Files", "dotnet", "dotnet.exe")
-        cands = [c for c in (exe0, str(pf_exe) if exe0 and "(x86)" in exe0 and pf_exe.is_file() else None) if c]
+        pf0 = os.environ.get("ProgramFiles") or r"C:\Program Files"
+        w64 = os.environ.get("ProgramW6432") or r"C:\Program Files"
+        pf_exe = Path(w64 if _is_x86_dotnet(pf0) else pf0, "dotnet", "dotnet.exe")
+        real_w = getattr(shutil.which, "__module__", "") == "shutil"
+        pf_alt = os.path.normcase(pf0) != os.path.normcase(w64) and not _is_x86_dotnet(pf0)
+        path_exes = [shutil.which("dotnet", path=d) for d in (os.environ.get("PATH") or "").split(os.pathsep) if d] if real_w else []
+        use_pf = pf_exe.is_file() and (real_w or pf_alt or (bool(exe0) and _is_x86_dotnet(exe0)))
+        cands = [c for c in (exe0, *path_exes, str(pf_exe) if use_pf else None) if c]
         for exe in dict.fromkeys(cands):
-            try: out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout or ""
+            try: raw = subprocess.run([exe, "--list-runtimes"], capture_output=True, timeout=30, creationflags=NO_WINDOW).stdout or b""
             except _E_OSUB: continue
-            system += [Path(p).parents[1] for p in re.findall(rf"(?m)^{re.escape(rt_name)} {rx} \[(.+)\]\s*$", out) if "(x86)" not in p]
+            if isinstance(raw, bytes):
+                try: out = raw.decode("utf-8")
+                except UnicodeDecodeError: out = raw.decode("mbcs" if os.name == "nt" else "utf-8", "replace")
+            else: out = raw
+            system += [Path(p).parents[1] for p in re.findall(rf"(?m)^{re.escape(rt_name)} {rx} \[(.+)\]\s*$", out) if not _is_x86_dotnet(p)]
             if system: break
     local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(re.fullmatch(rx,
         p.name) for p in (r / "shared" / rt_name).glob(f"{int(major)}.*")))
@@ -246,7 +260,7 @@ def build_task(bootstrap, plan, host=None):
     r["cache_root"], installers, run_id = check_root(b.cache_root, host=host) if ga(b, "cache_root") else None, [], uuid.uuid4().hex
     for c in (p for p in INSTALLERS if p in plan):
         pin = b.installers[c]
-        path = Path(pin["path"])
+        path = vp(pin, "path")
         if path.name != pin["filename"] or path.parent != Path(r["project_root"], ".bootstrap", "downloads") or _sha256(path) != pin["sha256"]: raise ElevationError(f"INSTALLER_PIN_MISMATCH: {c}", 21)
         if host.is_reparse(path) or os.stat(path).st_nlink > 1: raise ElevationError(f"INSTALLER_SOURCE_REFUSED: {c}", 21)
         ap_d(installers, 'check path sha256 filename', c, str(path), pin["sha256"], path.name)
@@ -373,7 +387,7 @@ def run(bootstrap, *, host=None, launcher=None):
     data = _json_dumps(task, indent=2, sort_keys=True).encode()
     mkdirs(run_dir)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
-    mkdirs(Path(task["dump_folder"]))
+    mkdirs(vp(task, "dump_folder"))
     code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := hashlib.sha256(data).hexdigest())
     res = _read_json(run_dir / "result.json") or {}
     res = res if (res.get("schema"), res.get("run_id")) == (RESULT_SCHEMA, task["run_id"]) else {}

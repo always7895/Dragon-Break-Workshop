@@ -5,7 +5,7 @@ from modops_shared import (
     _E_OV, _err, active_plugins_list, ap, cf, cf_start, cfeq, cfin, cfk, cfnin, cfo, env, extcf, fmtime, fsz, ga,
     gaf, gcf, geq, gin, gis, gl, glist, gnum, gs, gseq, gstr, gt, gt1, is_dict, isd, isf, jc, leq, lge, lgt, llt,
     lne, load_consts, mk, mp, ncf, ndict, nfm, nsw, nv, nx, og, rbytes, read_json_dict, read_json_or, rtext, scf,
-    sub2, text_of, uniq, veq, vin, vl, write_json,
+    sub2, text_of, u32, uniq, veq, vin, vl, vp, write_json,
 )
 from struct import error as _serr
 from struct import unpack_from as _upf
@@ -35,12 +35,12 @@ def _parse_minidump(blob, *, max_hits=40):
     def load_string(offset):
         _c0 = offset + 4
         if _c0 > len(blob): raise DumpError("invalid module name offset")
-        cnt = _upf("<I", blob, offset)[0]
+        cnt = u32(blob, offset)
         if cnt > 1 << 16 or _c0 + cnt > len(blob) or cnt % 2: raise DumpError("invalid UTF-16 module name")
         return blob[_c0:_c0 + cnt].decode("utf-16le", "replace")
     mod_pos, mod_len = streams[4]
     if mod_len < 4: raise DumpError("truncated module list")
-    n = _upf("<I", blob, mod_pos)[0]
+    n = u32(blob, mod_pos)
     if n > 10000 or 4 + n * 108 > mod_len: raise DumpError("invalid module count")
     modules = sorted((b, sz, load_string(sp).replace("/", "\\").split("\\")[-1], ts) for b, sz, _, ts, sp in (struct.unpack_from("<QIIII", blob, mod_pos + 4 + i * 108) for i in range(n)))
     bases = [m[0] for m in modules]
@@ -69,7 +69,7 @@ def _parse_minidump(blob, *, max_hits=40):
     elif 5 in streams:
         pos, length = streams[5]
         if length < 4: raise DumpError("truncated memory list")
-        ranges = _upf("<I", blob, pos)[0]
+        ranges = u32(blob, pos)
         if ranges > 100000 or 4 + 16 * ranges > length: raise DumpError("invalid memory count")
         for i in range(ranges):
             start, amt, ptr = _upf("<QII", blob, pos + 4 + i * 16)
@@ -270,7 +270,7 @@ def _active_plugin_masters(ctx, rows):
         if _regenerable_overlay(plugin, item): continue
         if item is None: return _QT104
         try:
-            with (path := Path(item["path"])).open("rb") as s: hdr = read_tes4(s, fsz(path))
+            with (path := vp(item, "path")).open("rb") as s: hdr = read_tes4(s, fsz(path))
         except _E_OV: return _QT104
         if any(cfin(m, own) for m in gt(hdr, "masters")): return _QT105
     return _QT106

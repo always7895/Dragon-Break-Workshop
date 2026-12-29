@@ -7,11 +7,12 @@ from urllib.parse import quote, urlsplit
 import modops_add as add
 from modops_shared import (
     REPO_ROOT, StatMemo, _E_OV, _E_OVKTA, _E_OVTA, ap, ap_d, arb_p, cf, cf_end, cf_start, cfeq, cfin, cfk, cfne,
-    cfnin, cfo, extl, fmns, fsz, g0, g2, ga, gb, gcf, geq, gin, gis, gl, glist, gmap, gne, gnin, gno, gnum, gok,
-    gs, gs_s, gseq, gstr, gt, gt1, ig, is_dict, is_int, is_list, is_num, is_text, isd, isf, j1, jc, jn, leq, lge,
-    lgt, llt, lne, load_consts, mkd, mku, nany, ncf, ndict, nfm, ng, nis, nisd, nisf, nlist, nrx, nsw, ntext, og,
-    pf, push, qa_table, rbytes, read_json, read_json_or, relp, rtext, sk, slcf, stemcf, strip_s, sub2, text_of,
-    try_or, uniq, upd_k, vapp, veq, vge, vget, vgt, vi, vin, vit, vl, vlt, vne, vnin, vok, vs, vstrip, write_json,
+    cfnin, cfo, extl, fmns, fsz, g0, g2, ga, gb, gcf, geq, gin, gis, gl, glist, gmap, gne, gnin, gno, gnum, gok, gs,
+    gs_s, gseq, gstr, gt, gt1, ig, is_dict, is_int, is_list, is_num, is_text, isd, isf, j1, jc, jn, leq, lge, lgt,
+    llt, lne, load_consts, mkd, mku, nany, ncf, ndict, nfm, ng, nis, nisd, nisf, nlist, nrx, nsw, ntext, og, pf,
+    push, qa_table, rbytes, read_json, read_json_or, relp, rtext, sfx_p, sk, slcf, stemcf, strip_s, sub2, text_of,
+    try_or, uniq, upd_k, vapp, veq, vge, vget, vgt, vi, vin, vit, vl, vlt, vne, vnin, vok, vs, vstrip, wraps,
+    write_json,
 )
 from json import dumps as _jdumps
 from re import I as _RI, M as _RM, compile as _rcomp, escape as _resc, sub as _rsub
@@ -215,7 +216,7 @@ def _dl_index(ctx, want=(), *, online=True):
         for p in sorted(Path(root).iterdir(), key=lambda q: (fmns(q), q.name), reverse=True):
             if nisf(p) or extl(p) not in _QT9: continue
             idx["by_name"].setdefault(ncf(p), p)
-            mt = rtext(meta, "utf-8-sig") if isf(meta := p.with_name(p.name + ".meta")) else ""
+            mt = rtext(meta, "utf-8-sig") if isf(meta := sfx_p(p, ".meta")) else ""
             mid, fid = (vi(m, 1) if (m := _rs(rf"^{k}=(\d+)", mt, _RM)) else 0 for k in _QT24)
             if not (mid and fid) and is_dict(row := rows.get(p.name)) and row.get("size", size := fsz(p)) == size:
                 mid, fid = (v if is_int(v := row.get(k)) else old for k, old in (("modid", mid), ("fileid", fid)))
@@ -1284,7 +1285,7 @@ def _scan_inst_mod(safe_dir, cache=None):
     inst_files = [relp(p, safe_dir).casefold() for p in safe_dir.rglob("*") if isf(p)]
     res = (
         {Path(r).stem for r in inst_files if "/" not in r and r.endswith(_QT6)},
-        {Path(r).stem for r in inst_files if r.startswith("skse/plugins/") and r.endswith(".dll")},
+        {Path(r).stem for r in inst_files if wraps(r, "skse/plugins/", ".dll")},
         {r for r in inst_files if r.startswith(_ASSET_PREFIXES)},
         any("/" not in r and r.endswith(_QT5) for r in inst_files),
     )
@@ -1441,7 +1442,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
         def _gd_scan(gd):
             if nisd(gd): return
             return tuple(p.name for p in gd.iterdir() if try_or(p.is_file, False, OSError)
-                         and ((nl := ncf(p)) in _OFFICIAL_GD or (nl.startswith("cc") and nl.endswith(_QT1))))
+                         and ((nl := ncf(p)) in _OFFICIAL_GD or (wraps(nl, "cc", _QT1))))
         gd = Path(ctx.game, "Data") if ga(ctx, "game") else None
         game_data_plugins = try_or(lambda: _gd_scan(gd), None, OSError) if gd else None
         asks = [(sid, sl.get("nexus_category"), (sl.get("search_terms") or (None,))[0]) for sid,

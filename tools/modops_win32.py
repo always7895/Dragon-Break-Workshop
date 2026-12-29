@@ -378,18 +378,28 @@ def reparse_tag(path):
         if not target: return 0
         find, close = apis("kernel32", "FindFirstFileW:V S V,FindClose:I V")
         data = struct_t("_FindDataW", "dw:U*11,name:WC*274")()
-        h = find(target, _BY(data))
-        if h in (None, _INVALID): return 0
-        try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0
-        finally: close(h)
+        phcm, prev = None, -1
+        try:
+            phcm = api("ntdll", "RtlSetThreadPlaceholderCompatibilityMode", ctypes.c_byte, ctypes.c_byte)
+            prev = int(phcm(2))
+        except _ERR: prev = -1
+        try:
+            h = find(target, _BY(data))
+            if h in (None, _INVALID): return 0
+            try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0
+            finally: close(h)
+        finally:
+            if phcm is not None and prev >= 0: phcm(prev)
     except _ERR: return 0
 
 
 def cf_placeholder_partial(attrs, tag):
     if os.name != "nt": return None
     try:
-        st = int(api("cldapi", "CfGetPlaceholderStateFromAttributeTag", _DW, _DW, _DW)(int(attrs), int(tag)))
-        return None if st == 0xFFFFFFFF else bool(st & 0x30)
+        a, t = int(attrs), int(tag)
+        if (t & 0xFFFF0FFF) == 0x9000001A: a |= 0x400
+        st = int(api("cldapi", "CfGetPlaceholderStateFromAttributeTag", _DW, _DW, _DW)(a, t))
+        return None if st == 0xFFFFFFFF else bool((st & 0x30) or (a & 0x441000))
     except _ERR: return None
 
 
@@ -398,7 +408,7 @@ _DEVMODEW = struct_t(
     "dev:WC*32,spec:W2,drv:W2,sz:W2,extra:W2,fields:D,pad:U8*92,bits:D,w:D,h:D,flags:D,hz:D,tail:U8*32",
 )
 _ADV_COLOR_INFO = struct_t("_AdvColorInfo", "type:U,size:U,luid:LUID,id:U,val:U,enc:U,bpc:U")
-_ADV_COLOR_INFO2 = struct_t("_AdvColorInfo2", "type:U,size:U,luid:LUID,id:U,val:U,mode:U,enc:U,bpc:U")
+_ADV_COLOR_INFO2 = struct_t("_AdvColorInfo2", "type:U,size:U,luid:LUID,id:U,val:U,enc:U,bpc:U,mode:U")
 
 
 def enum_display_settings(device_name=None):
@@ -420,13 +430,13 @@ def display_advanced_color_info(adapter_luid, target_id, *, info_fn=None, use_v2
         ks = "advanced_color_supported advanced_color_enabled wide_color_enforced advanced_color_force_disabled hdr10_active bits_per_channel"
         if use_v2 is True or (use_v2 is None and info_fn is None and os.name == "nt"):
             req2 = _ADV_COLOR_INFO2(type=15, size=_CSZ(_ADV_COLOR_INFO2), luid=luid, id=int(target_id))
-            fn2 = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _PT(_ADV_COLOR_INFO2))
+            fn2 = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _VP)
             if fn2(_BY(req2)) == 0:
                 m = int(req2.mode)
                 return {**dict(zip(ks.split(), (bool(req2.val & 1), m in (1, 2), m == 1, False, m == 2, int(req2.bpc)))), "active_color_mode": m}
             if use_v2 is True: return None
         req = _ADV_COLOR_INFO(type=9, size=_CSZ(_ADV_COLOR_INFO), luid=luid, id=int(target_id))
-        fn = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _PT(_ADV_COLOR_INFO))
+        fn = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _VP)
         if fn(_BY(req)) != 0: return None
         v = int(req.val)
         en = bool(v & 0x2)

@@ -6,7 +6,7 @@ import modops_conflict_patch as cp, modops_vfs_engine as chk
 from modops_decision_engine import compact_masters, read_record
 from modops_shared import (
     add_s, ap, cfne, dec_u, gb, geq, gl, gseq, ig, is_dict, lgt, lle, mk, mkdirs, nall, ng, nx, qa_table,
-    read_json_or, rm_tree, sha256_bytes, sk, sub2, vin, vit, vne, vnin, vt, write_json,
+    read_json_or, rm_tree, sha256_bytes, sk, sub2, vin, vit, vne, vnin, vt, wraps, write_json,
 )
 from modops_vfs_engine import (
     GAME_FACEGEN_DIRS, _origin, _pk, _plugin, _ranks, _tes4,
@@ -166,7 +166,7 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
     folder = Path(mo2, "mods", MOD)
     _c0 = Path(state_path)
     state = read_json_or(_c0, {})
-    def ours(n): return n == PLUGIN + ".tmp" or n.startswith(RECEIPT + ".") and n.endswith(".modops-tmp")
+    def ours(n): return n == PLUGIN + ".tmp" or wraps(n, RECEIPT + ".", ".modops-tmp")
     if folder.exists() and not owned(folder) and nall((ours(p.name) for p in folder.iterdir())):
         return {"status": "FOREIGN_FOLDER", "changed": False}
     if not enabled:

@@ -10,6 +10,8 @@ from modops_shared import (
     mk, mkdirs, mku, nall, nany, ncf, ndict, nexi, nfm, ng, nis, nisd, nisf, nlist, nrx, nsw, nsym, ntext, nx,
     qa_table, read_json_or as _json, register_cache, sha256_bytes, sk, slcf, sub2, text_of, uniq, unlink_ok, vapp,
     veq, vget, vgt, vin, vit, vl, vne, vnin, vt, vupd, wtext,
+    ename, sitems, vp,
+    mono,
 )
 from struct import error as _serr
 def _ut(x): return tuple(dict.fromkeys(x))
@@ -139,8 +141,8 @@ def official_glossary(game, profile_dir):
                 if tr.classify_source(en) in _QT1 and tr.classify(zh) == "CHT" and tr.protected_tokens(en) == tr.protected_tokens(zh): counts[en][zh] += 1
         except (OSError, ValueError, _serr, archives.ArchiveUnverified): continue
     report = mk('schema status sources entries ambiguous lowercase_words case_counts', SCHEMA, "COMPLETE", sources,
-            {en: next(iter(ch)) for en, ch in sorted(counts.items()) if leq(ch, 1)}, {en: dict(sk(ch.items(), lambda p: (-p[1], p[0]))) for en,
-                    ch in sorted(counts.items()) if lgt(ch, 1)}, sorted(lowercase_words), case_counts)
+            {en: next(iter(ch)) for en, ch in sitems(counts) if leq(ch, 1)}, {en: dict(sk(ch.items(), lambda p: (-p[1], p[0]))) for en,
+                    ch in sitems(counts) if lgt(ch, 1)}, sorted(lowercase_words), case_counts)
     _save(cache_path, report)
     return report
 _REAL_AUTH = (owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify)
@@ -565,13 +567,13 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing, pro
         last = idx == len(choices) - 1
         for again in range(2):
             if not pending: return accepted, failures, calls, None
-            if (rem := deadline - time.monotonic()) < 1: return fail("TIMEOUT", "TIMEOUT")
+            if (rem := deadline - mono()) < 1: return fail("TIMEOUT", "TIMEOUT")
             try: prompt = _batch_prompt(pending,
                     retry_problems=[{"en": r["en"], "reason": failures[r["en"]]} for r in pending if vin(r, "en", failures)], **hints)
             except ValueError: return fail("PROMPT_TOO_LARGE")
             calls += 1
             try: res = runner("translate", prompt, backend=backend, model=model, thinking=thinking, settings=settings, listing=listing, profile_dir=profile, timeout=min(BATCH_TIMEOUT, rem))
-            except Exception as exc: res = {"error": type(exc).__name__}
+            except Exception as exc: res = {"error": ename(exc)}
             if ndict(res): res = {"error": "INVALID_RESULT"}
             if ng(res, "ok"):
                 limited = (rsn := _model_failure(res)) in _QT7
@@ -680,7 +682,7 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
 def _persist_plan(plan, *, save_dict=True, receipts=None):
     if save_dict:
         plan["dictionary"] = {**plan["harvested"], **_authority_tables(plan["official_entries"], plan["hand"], plan["overrides"], plan["learned"])}
-        _save_profile_dictionary(Path(plan["state_path"]).parent / LEARNED_FILE, plan["dictionary"])
+        _save_profile_dictionary(vp(plan, "state_path").parent / LEARNED_FILE, plan["dictionary"])
     upd = {"schema": SCHEMA, "completed": plan["completed"], "rejected_runs": plan["rejection_runs"]}
     if receipts is not None: upd["imported_batches"] = receipts
     vupd(plan, "state", upd)
@@ -748,7 +750,7 @@ def _original_fill_txt_sources(scan):
     prov = getattr(scan, "providers", {})
     win = getattr(scan, "winners", {})
     if not (is_dict(prov) and is_dict(win)): return
-    for rel, chain in sorted(prov.items()):
+    for rel, chain in sitems(prov):
         m = tr._TRANSLATION_FILE.fullmatch(rel) if is_text(rel) else None
         if not m or vne(m, 2, "english") or not is_seq(chain) or not chain or gne(win, rel, chain[-1]): continue
         try:
@@ -1075,7 +1077,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     inv = runner or models.run
     queue = []
     breaker = None
-    end_at = time.monotonic() + max(0.0, float(wall_budget))
+    end_at = mono() + max(0.0, float(wall_budget))
     for batch in plan["batches"]:
         bid = _digest([rules_id, keys := [r["en"] for r in batch]])
         if bid in completed and all(k in learned and k not in stale for k in keys): resumed += 1
@@ -1085,22 +1087,22 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
         def monitored(*a, **kw):
             if is_dict(resp := inv(*a, **kw)) and resp.get("ok"): saw[0] = True
             return resp
-        return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, time.monotonic() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
+        return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, mono() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
     workers, running = workers or (1 if runner else PARALLEL), {}
-    flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, time.monotonic()
+    flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, mono()
     def _flush(force=False):
         nonlocal dirty_dict, dirty_state, unsaved, last_save
         if not (dirty_dict or dirty_state): return
-        if not force and unsaved < flush_every and time.monotonic() - last_save < SAVE_SECONDS: return
+        if not force and unsaved < flush_every and mono() - last_save < SAVE_SECONDS: return
         _persist_plan(plan, save_dict=dirty_dict)
         dirty_dict = dirty_state = False
         unsaved = 0
-        last_save = time.monotonic()
+        last_save = mono()
     try:
         with ThreadPoolExecutor(workers) as pool:
             while running or queue and att < limit and not breaker:
                 while queue and att < limit and not breaker and llt(running, workers):
-                    if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
+                    if end_at - mono() < 1: breaker = "WALL_BUDGET"
                     else:
                         att, item = att + 1, queue.pop(0)
                         running[pool.submit(ask, item[1])] = item
@@ -1139,11 +1141,11 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                     b_fails = 0 if (acc or _c0 or used == 0) else b_fails + 1
                     if stop == "TIMEOUT":
                         to_fails += 1
-                        reason = "WALL_BUDGET" if end_at - time.monotonic() < 1 else ("TIMEOUT" if to_fails >= max(3, workers) else None)
+                        reason = "WALL_BUDGET" if end_at - mono() < 1 else ("TIMEOUT" if to_fails >= max(3, workers) else None)
                     else:
                         if acc or _c0:
                             to_fails = 0
-                            if breaker == "TIMEOUT" and end_at - time.monotonic() >= 1: breaker = None
+                            if breaker == "TIMEOUT" and end_at - mono() >= 1: breaker = None
                         reason = stop or ("BACKEND_FAILING" if b_fails >= 2 else None)
                     breaker = breaker or reason
                     if progress_every and ok_b and ok_b % progress_every == 0 and acc:
@@ -1191,5 +1193,5 @@ def go_model_translation(ctx, *, state_dir=None, refill=None, report=print, **li
             _save(profile / STATE_FILE, {**_dict(_json(profile / STATE_FILE, {})), "nothing_new": key})  # two rejected answers each: wait for new texts or rules
         return {**result, "refill": refill()} if (result.get("accepted_strings") and (ng(result, "breaker") or geq(result, "remaining_strings", 0))) else result
     except Exception as exc:
-        report(f"[models-translate] OFF: {type(exc).__name__} (existing CHT fill continues)")
-        return {"status": "OFF", "reason": type(exc).__name__, "calls": 0}
+        report(f"[models-translate] OFF: {ename(exc)} (existing CHT fill continues)")
+        return {"status": "OFF", "reason": ename(exc), "calls": 0}

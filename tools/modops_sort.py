@@ -2,11 +2,11 @@ import collections, functools, heapq, io, json, os, re, shutil, struct, time, zl
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import (
-    REPO_ROOT, add_s, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, cfnin, dec_r, exi, extcf, fmns, fsz, ga, gcf,
-    geq, gin, gmap, gs, gs_s, gseq, gstr, gt, gt1, ig, is_dict, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lge,
-    lgt, llt, lne, load_consts, mk, mp, nany, ncf, nexi, ng, nisd, nisf, nrm, nrx, nsw, ntext, nv, nx, pf, push,
-    read_json, read_json_dict, read_json_or, relp, rtext, sk, slcf, stemcf, sub2, text_of, try_or, vapp, veq, vge,
-    vgt, vin, vit, vl, vlt, vne, vnin, vs, vupd, write_json, wtext,
+    REPO_ROOT, add_s, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, cfnin, dec_r, ename, exi, extcf, fmns, fsz, ga,
+    gcf, geq, gin, gmap, gs, gs_s, gseq, gstr, gt, gt1, ig, is_dict, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq,
+    lge, lgt, llt, lne, load_consts, mk, mp, nany, ncf, nexi, ng, nisd, nisf, nrm, nrx, nsw, ntext, nv, nx, pf, push,
+    read_json, read_json_dict, read_json_or, relp, rtext, sitems, sk, slcf, stemcf, sub2, text_of, try_or, u32, vapp,
+    veq, vge, vgt, vin, vit, vl, vlt, vne, vnin, vs, vupd, wraps, write_json, wtext,
 )
 from collections import Counter as _Cnt, defaultdict as _dd
 from functools import lru_cache as _lru
@@ -25,7 +25,7 @@ def _fields(kind, flags, body, *, skip_xxxx=False):
     lbl = kind.decode("latin-1")
     if flags & 0x40000:
         if llt(body, 4): raise ValueError(f"{lbl} compressed record is truncated")
-        exp = _upf("<I", body, 0)[0]
+        exp = u32(body, 0)
         try: body = _zdec(body[4:])
         except _zerr as exc: raise ValueError(f"{lbl} compressed record failed to decompress") from exc
         if lne(body, exp): raise ValueError(f"{lbl} compressed record size mismatch")
@@ -42,7 +42,7 @@ def _fields(kind, flags, body, *, skip_xxxx=False):
             size, big = big, None
         if tag == b"XXXX":
             if size != 4 or pos + 4 > _c0: raise ValueError(f"{lbl} XXXX subrecord is broken")
-            big = _upf("<I", body, pos)[0]
+            big = u32(body, pos)
             if skip_xxxx:
                 pos += 4
                 continue
@@ -119,7 +119,7 @@ def _promotion_proof(base, translation):
                     if not val.endswith(b"\0") or b"\0" in val[:-1]: return "ambiguous inline text payload"
                     if any(ord(c) < 32 and c not in "\t\r\n" for c in val[:-1].decode()): return "ambiguous inline text control characters"
         return
-    except (OSError, ValueError, _serr, _zerr) as exc: return 'binary safety proof failed: {}: {}'.format(type(exc).__name__, exc)
+    except (OSError, ValueError, _serr, _zerr) as exc: return 'binary safety proof failed: {}: {}'.format(ename(exc), exc)
 _COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], _rcomp(p, _RI)) for i,
     p in read_json(REPO_ROOT / 'config/sort-categories.json'))
 _CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), _QR100.sub("", cat).casefold())}
@@ -392,7 +392,7 @@ def _swf_skyui_state(path):
 def _paper_map(root, top):
     lod = root / "meshes/terrain/tamriel"
     tex = root / "textures/terrain/tamriel"
-    return (True) if (any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any(isf(tex / n) for n in _QT14)) else (isf(lod / "tamriel.32.0.0.btr") and nany((any(lod.glob(f"tamriel.{n}.*.btr")) for n in _QT13)))
+    return (True) if (any(wraps(n, "fwmf", ".ini") for n in top) or any(isf(tex / n) for n in _QT14)) else (isf(lod / "tamriel.32.0.0.btr") and nany((any(lod.glob(f"tamriel.{n}.*.btr")) for n in _QT13)))
 _UPGRADE_CHAINS = None
 def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.json, loaded once
     global _UPGRADE_CHAINS
@@ -480,7 +480,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         moves.append({"mod": name, "action": f"{'below' if below else 'above'} {base}"})
     def has_plugin(n): return any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
     plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {cf(p) for p in extra_plugins}
-    if nany((p.startswith("fwmf") and p.endswith(".esp") for p in plugins)): off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n)
+    if nany((wraps(p, "fwmf", ".esp") for p in plugins)): off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n)
             and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup
@@ -506,7 +506,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     def cas(n): return (mods_dir / n / "meshes/actors/character/character assets").rglob("*.nif")
     def big(n): return any(ncf(p) == "femalehead.nif" and fsz(p) > 2e5 for p in cas(n))
     if "high poly head.esm" not in plugins and nany((not hph(n) and big(n) for n in live())): off.update({n: "ORPHAN_HPH_MOD" for n in free() if hph(n)})
-    swf = {n: {rel: _swf_skyui_state(p) for rel, p in vit(ui, n) if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
+    swf = {n: {rel: _swf_skyui_state(p) for rel, p in vit(ui, n) if wraps(rel, "interface/", ".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in free() if "corrupt" in swf[n].values()})
     core = {f"interface/{n}" for n in CORE_SKYUI_SWFS}
     names = live()
@@ -613,7 +613,7 @@ def _stale_scripts(mo2, high_first, plugins=()):
                 folder, _, file = (rel := slcf(r["name"])).rpartition("/")
                 if folder == "scripts" and file in packed: vapp(packed, file, (rank.get(stemcf(bsa), -1), _BSAResource(bsa, rel, r)))
     for k, found in packed.items(): bases[k] = [r for i, r in found if i == max(i for i, _ in found)]  # the game takes the archive of the last plugin; any of them while the order is unknown
-    for k, chain in sorted(copies.items()):
+    for k, chain in sitems(copies):
         try: codes = [c for b in bases[k] if (c := _code(b.read_bytes()))]
         except (OSError, ValueError, _serr, _zerr): continue
         if codes and _code(sub2(chain, 0, 1).read_bytes()) not in codes: yield sub2(chain, 0, 1), sub2(chain, 0,
@@ -727,7 +727,7 @@ def _asset_keys(folder):  # namespaced loose:/bsa: keys + one * key per texture 
                         if bp and nsw(bp, _QT1): bsa_keys.add(bp)
                 except (OSError, ValueError, _serr): pass
     mat = {"*" + _MAP.sub("", k.replace("textures/pbr/", "textures/")).removesuffix(".dds")
-           for k in (loose | bsa_keys) if k.startswith("textures/") and k.endswith(".dds")}
+           for k in (loose | bsa_keys) if wraps(k, "textures/", ".dds")}
     return {f"loose:{k}" for k in loose} | {f"bsa:{k}" for k in bsa_keys} | mat
 def tarjan_scc(graph):
     idx, low, stack, on_s, out, cur = {}, {}, [], set(), [], 0
@@ -786,17 +786,16 @@ def canonical_14tier_order(entries, mods_dir=None, *, masters_by_mod=None, disk_
         cat = entry_category(e)
         tie = -idx if disk_order else idx
         t14 = _tier14_slot(nm, cat)
-        if t14 is not None and t14[0] >= 14:
+        if t14 is not None:
             key = (t14[0], t14[1], 0, tie)
         elif cat == "Patches":
             mc = mcount.get(cf(nm), len(gseq(e, "patch_for")) + len(gseq(e, "requires")))
             key = (12, mc, 0, tie)
         elif cat == "Translation":
             key = (13, 0, 0, tie)
-        elif t14 is not None:
-            key = (t14[0], t14[1], 0, tie)
+        elif cat == "Generated" or (t_idx := theme(e)[0]) >= 13:
+            key = (14, len(_T14A_ORDER), 0, tie)
         else:
-            t_idx = theme(e)[0]
             aio_rk = 1
             if mods_dir and isd(Path(mods_dir, nm)):
                 b = classify_aio_breadth(Path(mods_dir, nm))["breadth"]
@@ -804,7 +803,7 @@ def canonical_14tier_order(entries, mods_dir=None, *, masters_by_mod=None, disk_
             key = (min(t_idx + 1, 11), aio_rk, 0, tie)
         ap(ranked, key, nm)
     low_to_high = [nm for _, nm in sk(ranked, ig(0))]
-    return list(reversed(low_to_high))  # MO2 modlist.txt disk order: index 0 = highest VFS priority (Theme 14b)
+    return list(reversed(low_to_high)) if disk_order else low_to_high
 def _blocks(low, above, group):
     inside = {n: i for i, n in enumerate(low)}
     need = _Cnt()

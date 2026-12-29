@@ -1,9 +1,9 @@
 import base64, contextlib, copy, datetime, hashlib, os, re, shutil, subprocess, tempfile
 from pathlib import Path
 from modops_shared import (
-    _E_OVKT, ap, cfnin, dec_r, ga, gd, geq, gl, glist, gmap, gstr, gt, hash_file, is_dict, is_text, isd, isf, j1, jc,
-    lne, load_consts, mk, mku, mp, ng, nisf, ntext, nx, push, read_json, read_json_or, rm_tree, run_hidden, sk, sub2,
-    unlink_ok, veq, vget, vin, vit, vne, vupd, write_json,
+    _E_OVKT, ap, cfnin, dec_r, ename, ga, gd, geq, gl, glist, gmap, gstr, gt, hash_file, is_dict, is_text, isd, isf,
+    j1, jc, lne, load_consts, mk, mku, mp, ng, nisf, ntext, nx, push, read_json, read_json_or, rm_tree, run_hidden,
+    sk, sub2, unlink_ok, veq, vget, vin, vit, vne, vupd, write_json,
 )
 load_consts(globals(), "toolpins_c")
 from modops_tool_engine import load_tool_registry, manifest
@@ -72,7 +72,7 @@ def _download_step(framework, version):
     return '{} (or: winget install {}.{})'.format(step, w, major) if (w := _DOTNET_WINGET.get(framework)) else step
 def required_frameworks(runtimeconfig):
     try: opts = read_json(runtimeconfig)["runtimeOptions"]
-    except _E_OVKT as exc: raise ToolPinError('{}: unreadable runtimeconfig.json ({})'.format(runtimeconfig, type(exc).__name__)) from None
+    except _E_OVKT as exc: raise ToolPinError('{}: unreadable runtimeconfig.json ({})'.format(runtimeconfig, ename(exc))) from None
     default = opts.get("rollForward", "Minor")
     valid_rf = {p.casefold() for p in ROLL_FORWARD}
     out = []
@@ -182,7 +182,7 @@ def renew(ctx):
             push(state["refused"], tid, _tag(new)), rm_tree(Path(ctx.tools, pin_id(tid), new["sha256"][:12]))
             print('[tools] {} {} 試跑沒有通過，繼續用 {}：{}'.format(_name(tid), _tag(new), _tag(src), exc))
         except (modops.ModopsError, OSError, ValueError, KeyError,
-                StopIteration) as exc: print('[tools] {}：這次查不到或拿不到新版，下週再試（{}: {}）'.format(_name(tid), type(exc).__name__, exc))
+                StopIteration) as exc: print('[tools] {}：這次查不到或拿不到新版，下週再試（{}: {}）'.format(_name(tid), ename(exc), exc))
         else: state["raised"][tid] = print('[tools] {}：{} -> {}'.format(_name(tid), _tag(src), _tag(new))) or row
         _save(ctx, state)
 def adopt(ctx, entry):

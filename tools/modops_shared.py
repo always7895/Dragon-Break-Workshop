@@ -629,7 +629,7 @@ def _checked_win32(value):
     return value
 def _req(cond, msg):
     if not cond: raise DesktopLeaseError(msg)
-from modops_win32 import _BL, _BY, _DW, _HD, _PDW, _PFT, _PT, _VP, api as _wapi, apis as _apis, dll as _dll
+from modops_win32 import _BY, _DW, _HD, _PT, _VP, api as _wapi, apis as _apis, dll as _dll
 wapi = _wapi
 checked_win32 = _checked_win32
 def _lease_process_info(pid):
@@ -864,18 +864,22 @@ def aside_owner(target):
     finally: marker.unlink(missing_ok=True)
 def _win_long_path(p):
     s = os.path.abspath(str(p))
-    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 248: return Path(s)
+    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 240: return Path(s)
     return Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)
 def _reparse_tag_of(p, st=None): return getattr(st, "st_reparse_tag", 0) or __import__("modops_win32").reparse_tag(p)
 def is_cloud_reparse(path, st=None):
+    if getattr(st, "st_file_attributes", 0x400) & 0x400 == 0 and not getattr(st, "st_reparse_tag", 0): return False
     p = _win_long_path(path)
-    if p.is_symlink(): return False
+    try:
+        if p.is_symlink(): return False
+    except OSError: return False
     tag = _reparse_tag_of(p, st)
     return (tag & 0xFFFF0FFF) == 0x9000001A or tag == 0x80000021
 def is_unsafe_reparse(path):
     p = _win_long_path(path)
-    if p.is_symlink(): return True
-    try: st = os.lstat(p)
+    try:
+        if p.is_symlink(): return True
+        st = os.lstat(p)
     except (FileNotFoundError, NotADirectoryError): return False
     except OSError: return True
     if not (getattr(st, "st_file_attributes", 0) & 0x400): return False
@@ -970,7 +974,6 @@ from operator import attrgetter as ag, itemgetter as ig
 def kcf(k): return lambda x: x[k].casefold()
 _E_OV = (OSError, ValueError)
 _E_OVS = (OSError, ValueError, struct.error)
-_E_OVSZ = (OSError, ValueError, struct.error, zlib.error)
 _E_OVZ = (OSError, ValueError, zlib.error)
 _E_OVT = (OSError, TypeError, ValueError)
 _E_OVTA = (AttributeError, OSError, TypeError, ValueError)
@@ -982,9 +985,19 @@ _E_AO = (AttributeError, OSError)
 _E_AOV = (AttributeError, OSError, ValueError)
 _E_OSUB = (OSError, subprocess.SubprocessError)
 _E_TV = (TypeError, ValueError)
-_E_OVK = (KeyError, OSError, ValueError)
 def ap(xs, *a): xs.append(a[0] if len(a) == 1 else a)
 def ap_d(xs, keys, *vals): xs.append(dict(zip(keys.split(), vals)))
 def nx(it, d=None): return next(it, d)
 def sk(xs, key, *, rev=False): return sorted(xs, key=key, reverse=rev)
 def upd_k(d, keys, *vals): d.update(zip(keys.split(), vals))
+_upf_s = struct.unpack_from
+def u32(b, o=0): return _upf_s("<I", b, o)[0]
+def u16(b, o=0): return _upf_s("<H", b, o)[0]
+def ename(x): return type(x).__name__
+def sitems(d): return sorted(d.items())
+def vp(d, k): return Path(d[k])
+def sfx_p(p, s): return p.with_name(p.name + s)
+def sdict(d): return dict(sorted(d.items()))
+def wraps(s, a, b): return s.startswith(a) and s.endswith(b)
+def mono(): return time.monotonic()
+def jdump(x, **kw): return json.dumps(x, ensure_ascii=False, **kw)

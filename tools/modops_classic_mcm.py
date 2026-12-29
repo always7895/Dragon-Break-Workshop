@@ -2,7 +2,7 @@
 import os, shutil
 from pathlib import Path
 from modops_shared import (
-    ap, cfin, cfk, leq, lne, mk, nexi, rm_tree, sha256_bytes, sub2, vnin,
+    ap, cfin, cfk, leq, lne, mk, nexi, rm_tree, sfx_p, sha256_bytes, sub2, vnin,
 )
 from modops_vfs_engine import (
     COMPRESSED, _pk, _ranks, _up, decompress_record, iter_records, iter_subrecords,
@@ -61,8 +61,8 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
     if not dry_run: _commit(Path(ctx.mods_dir, CLASSIC_MOD_NAME), {CLASSIC_ESP_NAME: data})
     return mk('plugin bytes sha256 masters', CLASSIC_ESP_NAME, data, sha256_bytes(data), masters)
 def _commit(mod_dir, files):  # swap the whole owned mod in as one unit so the .esp and .pex never diverge (WN-07)
-    stage = mod_dir.with_name(mod_dir.name + ".staging")
-    old = mod_dir.with_name(mod_dir.name + ".rollback")
+    stage = sfx_p(mod_dir, ".staging")
+    old = sfx_p(mod_dir, ".rollback")
     if old.exists() and nexi(mod_dir): os.replace(old, mod_dir)  # finish a swap that crashed half way
     for p in (stage, old): rm_tree(p)
     try:

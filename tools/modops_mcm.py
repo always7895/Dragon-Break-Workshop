@@ -9,6 +9,8 @@ from modops_shared import (
     new, nexi, nfm, nis, nisf, nrx, nsw, nv, nx, pf, push, read_json, read_json_dict, read_json_or, relp,
     sha256_bytes as _sha256, sub2, suniq, uniq, unlink_ok, upd_d, upd_k, vapp, veq, vget, vit, vl, vne, vstrip,
     write_json,
+    sitems, vp,
+    sdict,
 )
 from json import dumps as _jdumps
 load_consts(globals(), "mcm_c")
@@ -144,7 +146,7 @@ def _snapshot_overwrite(snapshot_dir, mo2, pid, raw):
     _write_atomic(mpath, _json_bytes(data, sort_keys=True))
     return rec
 def _resolve_required_overwrite(mo2, folder, enabled, pid, entry, applied, snapshot_dir, dry_run):
-    path = Path(entry["provider_path"])
+    path = vp(entry, "provider_path")
     try:
         original, effective = _safe_overwrite_file(mo2, pid, path)
         if _overrides_match(effective, applied): return {**_OW_OK, "effective_path": str(path)}, None
@@ -362,7 +364,7 @@ def player_choice(ctx, path, ours=False):
     seen = dict.fromkeys(old, True) if is_list(old := read_json_or(store, {})) else _dict(old)
     if gnin(seen, name, (True, now)):
         seen[name] = now if ours else True
-        if not gaf(ctx, "dry"): write_json(store, dict(sorted(seen.items())))
+        if not gaf(ctx, "dry"): write_json(store, sdict(seen))
     return seen[name] is True
 def note_menus(ctx, ended=False):
     if (began := gaf(ctx, "_menus_noted")) or not ended:
@@ -439,7 +441,7 @@ def _ini_vals(path): return _tune_values(_tune_text(Path(path))[0])
 def _plugin_inis(prof, tops, overlay_root, managed):
     managed, out = dict(managed), {}
     for f in gt(read_json_dict(prof / "modops-tune.json"), "files"):
-        if _cf(Path(f["path"]).name) in _QT107:
+        if _cf(vp(f, "path").name) in _QT107:
             managed.update({(r["section"], r["key"]): str(r["new"]) for r in f["settings"]})
     others = [top for owner, top in tops.items() if not _eq(owner, MOD_NAME)]
     for e in filter(None, (nx((top[n] for top in others if n in top)) for n in (_cf(Path(p).stem) + ".ini" for p in _stab.active_plugins_list(prof)))):
@@ -480,8 +482,8 @@ def key_problems(ctx):
                 if parsed: found[sk] = suniq(parsed)
     users = {n: sorted({known[s] for s, ns in found.items() if n in ns and known.get(s)} | {f for f, ks in vit(reg, "fixed") if n in ks})
              for ns in found.values() for n in ns if 0 < n < 256}
-    return (['{} = {}: not in the key registry'.format(s, n) for s, ns in sorted(found.items()) for n in ns if 0 < n < 256 and s not in known]
-            + ['key {} is shared by {}'.format(n, jc(u)) for n, u in sorted(users.items()) if lgt(u, 1)])
+    return (['{} = {}: not in the key registry'.format(s, n) for s, ns in sitems(found) for n in ns if 0 < n < 256 and s not in known]
+            + ['key {} is shared by {}'.format(n, jc(u)) for n, u in sitems(users) if lgt(u, 1)])
 def _hud_coord_warnings(found, acc_bar_1080):
     warns = []
     _b0 = warns.append

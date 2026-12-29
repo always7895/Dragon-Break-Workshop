@@ -7,10 +7,10 @@ from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_r
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import (
-    StatMemo, _E_TV, ag, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, extcf, fsz, g0, g2, ga, gd, geq, gl, gne,
-    gs, gs_s, gseq, gv, ig, is_dict, is_list, is_text, isd_ns, isf, j0, leq, lge, lgt, llt, lne, load_consts, mkd,
-    nany, ncf, ndict, nisf, nlist, nsw, ntext, nv, nx, pmap, push, qa_table, read_json, sk, stemcf, sub2, try_or,
-    uniq, vapp, veq, vget, vgt, vin, vit, vl, vne, vnin, vok, vs, vt,
+    StatMemo, _E_TV, ag, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, ename, extcf, fsz, g0, g2, ga, gd, geq, gl,
+    gne, gs, gs_s, gseq, gv, ig, is_dict, is_list, is_text, isd_ns, isf, j0, leq, lge, lgt, llt, lne, load_consts,
+    mkd, nany, ncf, ndict, nisf, nlist, nsw, ntext, nv, nx, pmap, push, qa_table, read_json, sk, stemcf, sub2,
+    try_or, u16, u32, uniq, vapp, veq, vget, vgt, vin, vit, vl, vne, vnin, vok, vp, vs, vt,
 )
 from collections import Counter as _Cnt, defaultdict as _dd
 from hashlib import sha256 as _sha256
@@ -49,7 +49,7 @@ CTDA_FUNCTIONS = {k: v for v, ks in vit(_RULES, "ctda") for k in ks}
 def _ctda_offsets(payload, rtype, tag):
     if len(payload) not in _QT102: raise _lskip(rtype, tag)
     kind = payload[0]
-    function = _upf("<H", payload, 8)[0]
+    function = u16(payload, 8)
     if (codes := CTDA_FUNCTIONS.get(function)) is None: raise Skip(f"CTDA_FUNCTION_UNKNOWN {function}")
     offsets = [4] if kind & 0x04 else []
     param1 = _upf("<i", payload, 12)[0]
@@ -97,7 +97,7 @@ def _alttex_offsets(payload, rtype, tag):
     if llt(payload, 4): raise _lskip(rtype, tag)
     for _ in range(_upf("<I", payload)[0]):
         if pos + 4 > len(payload): raise _lskip(rtype, tag)
-        pos += 4 + _upf("<I", payload, pos)[0]
+        pos += 4 + u32(payload, pos)
         offsets.append(pos)
         pos += 8
     if pos != len(payload): raise _lskip(rtype, tag)
@@ -136,7 +136,7 @@ def _split(payload, offsets, masters, own, _base):
     for off in offsets:
         if off > len(payload) - 4: raise Skip("LAYOUT_SIZE")
         if off > cursor: parts.append(payload[cursor:off])
-        parts.append(F(resolve(_upf("<I", payload, off)[0], masters, own)))
+        parts.append(F(resolve(u32(payload, off), masters, own)))
         cursor = off + 4
     if cursor < len(payload): parts.append(payload[cursor:])
     return parts
@@ -183,7 +183,7 @@ class Reader:
     def __init__(self, meta, cap=48, roots=(), tables=None):
         self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), (dict(tables) if tables else {})
         self.roots = uniq((Path(r) for r in roots))
-        self.fallback = uniq((Path(m["path"]).parent for m in meta.values()))
+        self.fallback = uniq((vp(m, "path").parent for m in meta.values()))
         self._str_idx = None
     def __enter__(self): return self
     def __exit__(self, *exc): self.close()
@@ -469,7 +469,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                 if not row_classes: row_here.append([R.KEPT, empty, ""])
                 records.append(mkd('label type class forwards winner reasons', label, rtype, top, len(forwards), sub2(meta, winner, "name"), row_here))
                 if forwards: plans.append(mkd('rk winner holders later_gen forwards class', rk, winner, holders, later_gen, forwards, top))
-            except (OSError, ValueError, _zerr, _serr, KeyError, PluginError) as exc: errors.append('{}: {}: {}'.format(rk, type(exc).__name__, exc))
+            except (OSError, ValueError, _zerr, _serr, KeyError, PluginError) as exc: errors.append('{}: {}: {}'.format(rk, ename(exc), exc))
     return mkd('conflict_records classes classes_sum invariant_ok row_reasons plans records errors meta positions masters', len(cand), dict(final),
             total := sum(final.values()), total == len(cand) - len(errors) and not errors, dict(row_reason), plans, records, errors, meta, pos, masters)
 PLAYER_OPPOSITE = _QT14  # the enable parent xEdit writes when it undeletes and disables a reference
@@ -594,7 +594,7 @@ def merge_items(winner_items, base_items, loser_items, *, add, remove, change, o
     return result
 def _template_blocks(subs, bit):
     if bit is None: return False
-    flags = nx((_upf("<H", p, 18)[0] for t, p in subs if t == b"ACBS" and lge(p, 24)))
+    flags = nx((u16(p, 18) for t, p in subs if t == b"ACBS" and lge(p, 24)))
     return bool(next((_upk("<I", p)[0] for t, p in subs if t == b"TPLT" and leq(p, 4)), 0) and flags is not None and flags & (1 << bit))
 def _decode_all(rec, owner_type, tags=None):
     rt = rec["type"].decode()
@@ -616,7 +616,7 @@ def _grup_walk(f, start, end, on_rec, on_grup=None, ctx=None, err_cls=PluginErro
         f.seek(pos)
         if lne(head := f.read(24), 24): raise err_cls(f"truncated header at offset {pos}")
         kind = head[:4]
-        count = _upf("<I", head, 4)[0]
+        count = u32(head, 4)
         if kind == b"GRUP":
             if on_grup is None or (sub := on_grup(head, ctx)) is not False: _grup_walk(f, pos + 24, pos + count, on_rec, on_grup, sub if on_grup is not None else ctx, err_cls)
             pos += count
@@ -629,11 +629,11 @@ def world_cells(path, own):
         tes4 = read_tes4(f, size := os.fstat(f.fileno()).st_size)
         masters = tes4["masters"]
         def on_grup(head, world):
-            gt = _upf("<I", head, 12)[0]
-            return None if world is None and gt == 0 and head[8:12] == b"WRLD" else (resolve(_upf("<I", head, 8)[0], masters,
+            gt = u32(head, 12)
+            return None if world is None and gt == 0 and head[8:12] == b"WRLD" else (resolve(u32(head, 8), masters,
                 own) if gt == 1 else (world if (gt in _QT108 and world is not None) else False))
         def on_rec(_f, _p, head, _c, world):
-            if head[:4] == b"CELL" and world is not None: out[resolve(_upf("<I", head, 12)[0], masters, own)] = world
+            if head[:4] == b"CELL" and world is not None: out[resolve(u32(head, 12), masters, own)] = world
         _grup_walk(f, tes4["start"], size, on_rec, on_grup)
     return out
 class Worlds:
@@ -882,7 +882,7 @@ def leveled_rows(plans, t11, meta, positions):
             rows[key] = row
             tagged += bool(changed)
         except (Skip, KeyError, PluginError) as exc: ap_d(skipped, 'record winner reason', '{} {}:{:06X}'.format(rtype.decode(), key[0], key[1]),
-                sub2(meta, winner, "name"), exc.reason if isinstance(exc, Skip) else f"LEVELED_READ {type(exc).__name__}")
+                sub2(meta, winner, "name"), exc.reason if isinstance(exc, Skip) else f"LEVELED_READ {ename(exc)}")
     return list(rows.values()), skipped, tagged
 def part_name(number): return OUTPUT_NAME if number == 1 else '{} {}.esp'.format(MOD_NAME, number)
 def _block_labels(form_id): return (form_id & 0xffffff) % 10, ((form_id & 0xffffff) // 10) % 10
@@ -949,8 +949,8 @@ def _walk_plugin(f, start, size, masters, name, owner_type):
     seen = []
     def on_rec(fh, pos, head, count, chain):
         fh.seek(pos)
-        ap(seen, head[:4], _upf("<I", head, 12)[0], fh.read(24 + count), list(chain))
-    _grup_walk(f, start, size, on_rec, lambda head, chain: chain + [(_upf("<I", head, 12)[0], head[8:12])], [], ValueError)
+        ap(seen, head[:4], u32(head, 12), fh.read(24 + count), list(chain))
+    _grup_walk(f, start, size, on_rec, lambda head, chain: chain + [(u32(head, 12), head[8:12])], [], ValueError)
     return seen
 def _expect_groups(kind, form_id, raw, chain, world_ids):
     if kind == b"WRLD":
@@ -982,7 +982,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
     reader = Reader(meta, roots=roots, tables=tables) if sources else None
     try:
         for kind, form_id, raw, chain in records:
-            if _upf("<I", raw, 8)[0] & COMPRESSED: raise ValueError("conflict patch record is compressed")
+            if u32(raw, 8) & COMPRESSED: raise ValueError("conflict patch record is compressed")
             keys.append((key := resolve(form_id, tes4["masters"], path.name))[:2])
             _expect_groups(kind, form_id, raw, chain, world_ids)
             if kind in LVL_TYPES: continue
@@ -1146,7 +1146,7 @@ def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_typ
             vapp(item, "applied", mkd('group loser class tags', f"{fix['type']}.VMAD", base_pk, R.VMAD_FIX, []))
             row["status"] = FIX_APPLIED
         except (Skip, OSError, ValueError, _zerr, _serr, PluginError, KeyError) as exc:
-            row["status"], row["reason"] = FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(type(exc).__name__, exc)
+            row["status"], row["reason"] = FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(ename(exc), exc)
             ap_d(skipped, 'record winner reason', label, sub2(meta, pk, "name"), f"VMAD_FIX {row['reason']}")
     return rows, skipped
 def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
@@ -1167,7 +1167,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
                 continue
             try: built = build_record(plan, reader, meta, owner_type, positions, worlds)
             except (Skip, OSError, ValueError, _zerr, _serr, PluginError, KeyError) as exc:
-                rsn = exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(type(exc).__name__, exc)
+                rsn = exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(ename(exc), exc)
                 if isinstance(exc, Skip): reasons[rsn] += 1
                 ap_d(skipped, 'record winner reason', lbl, sub2(meta, plan["winner"], "name"), rsn)
                 continue
@@ -1250,11 +1250,11 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
     excl_set = set(excluded_active)
     ref_excl = set()
     vfs_roots = uniq((Path(r) for r in roots))
-    all_dirs = uniq([*vfs_roots, *(Path(it["path"]).parent for it in visible.values())]) if vfs_roots else []
+    all_dirs = uniq([*vfs_roots, *(vp(it, "path").parent for it in visible.values())]) if vfs_roots else []
     str_idx = _build_str_idx(all_dirs) if vfs_roots else None
     for name in order:
         if (item := visible.get(key := cf(name))) is None or key.startswith("modops - ") or key in excl: continue
-        p = Path(item["path"])
+        p = vp(item, "path")
         _b1(str(p))
         _b0([name, stat_sha256(p, cache)])
         if excl_set:

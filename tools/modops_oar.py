@@ -5,7 +5,8 @@ from collections import Counter
 from pathlib import Path
 from modops_shared import (
     add_s, ap, arb_p, atomic_replace_bytes, gaf, gd, gseq, gt, hash_file, is_dict, is_int, isf, llt, mk, mp, nany,
-    ndict, new, nv, nx, push, read_json_or, sha256_bytes, sk, slcf, sub2, uniq, veq, vge, vl, vle, vlt, vne, vupd,
+    ndict, new, nv, nx, push, read_json_or, sha256_bytes, sitems, sk, slcf, sub2, uniq, veq, vge, vl, vle, vlt, vne,
+    vupd,
 )
 from json import dumps as _jdumps
 MOD_NAME, STATE, FALLBACK = "ModOps - MCM Presets", ".modops-animation-order.json", 10  # below 10 the author wants every other mod to win
@@ -118,7 +119,7 @@ def apply(ctx, trees=None, *, resolve_ties=False):
         for r in rows if (at := r["folder"]) in effective
     }
     result = mk('moved silenced ties changed',
-        sorted(effective), {f"{a} < {b}": n for (a, b), n in sorted(silent.items())}, ties, 0,
+        sorted(effective), {f"{a} < {b}": n for (a, b), n in sitems(silent)}, ties, 0,
     )
     if gaf(ctx, "dry") or not files and not old: return result
     for rel in sorted({*old, *files}):

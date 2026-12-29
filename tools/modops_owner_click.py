@@ -4,8 +4,8 @@ import modops
 from modops_shared import (
     REPO_ROOT, _E_KTV, arb_p, atomic_replace_bytes, cf, cfk, cfo, enc_u, g0, ga, gcf, gd, geq, gg, gin, gmap, gne,
     gno, gnum, gs_s, gseq, gstr, gt, gt1, gv, hash_file, is_dict, is_int, is_text, isd, isf, jn, lgt, load_consts,
-    m2, mk, mp, ng, nis, nisd, nisf, nv, read_json, read_json_dict, read_json_or, rtext, sk, sub2, text_of, uniq,
-    upd_k, vapp, veq, vget, vgt, vi, vin, vit, vnin, vs,
+    m2, mk, mp, ng, nis, nisd, nisf, nv, read_json, read_json_dict, read_json_or, rtext, sfx_p, sk, sub2, text_of,
+    uniq, upd_k, vapp, veq, vget, vgt, vi, vin, vit, vnin, vs,
 )
 from collections import defaultdict as _dd
 load_consts(globals(), "owner_click_c")
@@ -246,7 +246,7 @@ def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted 
     for f in modops._nexus_watch_files(ctx) if want else ():
         try:
             if not (isf(f) and modops._archive_ext(f)): continue
-            if isf(meta := f.with_name(f.name + ".meta")):
+            if isf(meta := sfx_p(f, ".meta")):
                 mt = rtext(meta, "utf-8-sig")
                 mid, fid = (vi(m, 1) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in _QT0)
                 if mid and fid:

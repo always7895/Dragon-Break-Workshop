@@ -4,10 +4,11 @@ from pathlib import Path
 import modops_vfs_engine as vfs
 from modops_ready import words
 from modops_shared import (
-    active_plugins_list, ap, atomic_replace_bytes, cf, cf_start, cfin, cfk, dec_r, enabled_mods, extcf, file_mtime,
-    fmns, fmtime, fsz, g2, ga, gaf, gb, gcf, gd, glist, gmap, gne, gnum, gok, gs, gseq, gt, hash_file, is_dict, isd,
-    isf, j0, jc, leq, load_consts, m2, mk, mkdirs, mp, ncf, ndict, ng, nisd, nsw, nv, og, pf, push, rbytes,
-    read_json_dict, read_json_or, rtext, stemcf, sub2, unlink_ok, veq, vget, vin, vit, vne, vnin, vs, write_json,
+    active_plugins_list, ap, atomic_replace_bytes, cf, cf_start, cfin, cfk, dec_r, enabled_mods, ename, extcf,
+    file_mtime, fmns, fmtime, fsz, g2, ga, gaf, gb, gcf, gd, glist, gmap, gne, gnum, gok, gs, gseq, gt, hash_file,
+    is_dict, isd, isf, j0, jc, leq, load_consts, m2, mk, mkdirs, mp, ncf, ndict, ng, nisd, nsw, nv, og, pf, push,
+    rbytes, read_json_dict, read_json_or, rtext, stemcf, sub2, u32, unlink_ok, veq, vget, vin, vit, vne, vnin, vp,
+    vs, write_json,
 )
 from struct import unpack as _upk
 from struct import unpack_from as _upf
@@ -31,12 +32,12 @@ def own_saves(ctx):
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
     raw = rbytes(path)
-    head = 17 + _upf("<I", raw, 13)[0]
+    head = 17 + u32(raw, 13)
     width, height, packing = _upf("<IIH", raw, head - 10)
     start = head + width * height * 4
     size, packed = _upf("<II", raw, start)
     body = (vfs._lz4_decode if packing == 2 else vfs._inflate)(raw[start + 8:start + 8 + packed], size)
-    at = _upf("<I", body, 25 + _upf("<I", body, 1)[0])[0] - start  # third table of global data
+    at = _upf("<I", body, 25 + u32(body, 1))[0] - start  # third table of global data
     while vne(row := _upf("<II", body, at), 0, 1001): at += 8 + row[1]
     (cur := vfs.Cursor(body)).pos = at + 10
     names = [dec_r(cur.take(cur.number("<H"))).casefold() for _ in range(cur.number("<I"))]
@@ -101,7 +102,7 @@ def unsafe(save, old, new, active, leaving=()):
             after = now.winner(key) or active.winner(key, leaving)
             if after is None: why.append(key)
             elif before != after and (before or key in have) and not _keeps(before, after, scripts.get(key)): why.append(key)
-    except (*vfs.READ_ERRORS, IndexError) as exc: why.append(type(exc).__name__)  # not proven safe
+    except (*vfs.READ_ERRORS, IndexError) as exc: why.append(ename(exc))  # not proven safe
     return why
 def playthrough(ctx):
     if not hasattr(ctx, "_playthrough"): ctx._playthrough = _playthrough(ctx, load(ctx))
@@ -306,7 +307,7 @@ def _session_end(ctx, state, since):
     if (found := latest_crash(ctx, after=since)) is None:
         event = debug.event_evidence(since)
         return ("GAME_HUNG" if _QR106.search(json.dumps(event)) else "CRASH_UNCLEAR") if event else "PLAYED", None
-    log = Path(found["log"])
+    log = vp(found, "log")
     crash = map_crash_to_mods(ctx, rtext(log))
     name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
     mods = {m for m in (*crash["modules"].values(), *crash["plugins"].values()) if m and m != "overwrite" and nsw(m, "ModOps")}
@@ -323,7 +324,7 @@ def after_play(ctx):
     state = load(ctx)
     now = time.time()
     try: said = _say(ctx, "backed_up", new) if (new := backup(ctx)) else ""
-    except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", type(exc).__name__)}
+    except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", ename(exc))}
     for told in _QT108: state.pop(told, None)
     reason, mod = _session_end(ctx, state, max(gnum(state, "played_until"), _mtime(pf(ctx, "modops-verify.json"))))
     if mod: state["repair"] = mod

@@ -1,6 +1,6 @@
 import math,time
 from modops_shared import (
-    _E_OV, ap_d, ga, geq, gfl, gis, gseq, is_dict, is_int, is_list, is_seq, lge, llt, mk, nall, ndict,
+    _E_OV, ap_d, ename, ga, geq, gfl, gis, gseq, is_dict, is_int, is_list, is_seq, lge, llt, mk, nall, ndict,
 )
 _NON_MSGBOX=('book_menu_open','inventory_menu_open','magic_menu_open','map_menu_open','stats_menu_open',
  'journal_menu_open','container_menu_open','dialogue_menu_open','crafting_menu_open','wait_menu_open')
@@ -20,10 +20,10 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
  menu_recoveries = []
  status = 'UNVERIFIED'
  reason = 'STARTUP_QUIET_DEADLINE'
- focus_loss_reason=lambda exc,fallback:'OWNER_FOREGROUND_INPUT' if type(exc).__name__=='ForegroundLost' and ga(exc, 'owner_input_at_loss')is True else fallback
+ focus_loss_reason=lambda exc,fallback:'OWNER_FOREGROUND_INPUT' if ename(exc)=='ForegroundLost' and ga(exc, 'owner_input_at_loss')is True else fallback
  def recover_focus(exc):
   nonlocal last_error,reason,consecutive,quiet_since
-  if passive_focus_return_s<=0 or type(exc).__name__!='ForegroundLost' or ga(exc, 'owner_input_at_loss')is not False:return False
+  if passive_focus_return_s<=0 or ename(exc)!='ForegroundLost' or ga(exc, 'owner_input_at_loss')is not False:return False
   from_t,until,consecutive= (clock(),min(started+max_wait_s,clock() +passive_focus_return_s),0)
   while clock() <until:
    if health_check():
@@ -31,8 +31,8 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     return False
    try:guard()
    except Exception as again:
-    if type(again).__name__!='ForegroundLost':
-     last_error = type(again).__name__
+    if ename(again)!='ForegroundLost':
+     last_error = ename(again)
      reason = 'HEALTH_OR_FOREGROUND_UNVERIFIED'
      return False
    else:
@@ -50,14 +50,14 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     break
    guard()
   except Exception as exc:
-   last_error=type(exc).__name__
+   last_error=ename(exc)
    if recover_focus(exc):continue
    if reason not in('FOREGROUND_NOT_RESTORED','GAME_HEALTH_FAILED'):reason=focus_loss_reason(exc,'HEALTH_OR_FOREGROUND_UNVERIFIED')
    break
   try:stamp=read_log_stamp()
   except _E_OV as exc:
    reason = 'PAPYRUS_LOG_UNAVAILABLE'
-   last_error = type(exc).__name__
+   last_error = ename(exc)
    break
   if stamp is None:
    reason='PAPYRUS_LOG_UNAVAILABLE'
@@ -84,7 +84,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   except Exception as exc:
    latency = clock() -t0
    allowed = False
-   last_error = type(exc).__name__
+   last_error = ename(exc)
    if last_error=='ForegroundLost':
     if recover_focus(exc):continue
     if reason not in('FOREGROUND_NOT_RESTORED','GAME_HEALTH_FAILED'):reason=focus_loss_reason(exc,'NATIVE_PREFLIGHT_ABORTED')
@@ -120,14 +120,14 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     menu_streak = 0
     quiet_since = None
    except Exception as exc:
-    if type(exc).__name__=='ForegroundLost':
+    if ename(exc)=='ForegroundLost':
      if recover_focus(exc):
       consecutive = menu_streak = 0
       continue
-     last_error=last_error or type(exc).__name__
+     last_error=last_error or ename(exc)
      if reason not in('FOREGROUND_NOT_RESTORED','GAME_HEALTH_FAILED','HEALTH_OR_FOREGROUND_UNVERIFIED'):reason=focus_loss_reason(exc,'MENU_RECOVERY_UNVERIFIED')
      break
-    last_error = type(exc).__name__
+    last_error = ename(exc)
     reason = 'GAME_HEALTH_FAILED' if health_check()else 'MENU_RECOVERY_UNVERIFIED'
     break
   if recover_combat is not None and combat_streak>=3 and(elapsed>=combat_recovery_after_s)and(llt(combat_recoveries,
@@ -147,7 +147,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     combat_streak = 0
     quiet_since = clock()
    except Exception as exc:
-    last_error = type(exc).__name__
+    last_error = ename(exc)
     reason = 'COMBAT_QUIET_TRANSPORT_UNVERIFIED'
     break
   if elapsed>=min_settle_s and quiet_elapsed>=quiet_s and(consecutive>=fast_samples):

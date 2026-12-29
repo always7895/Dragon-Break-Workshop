@@ -2,10 +2,10 @@ import json, os, re
 from pathlib import Path
 import modops_rules
 from modops_shared import (
-    REPO_ROOT, _E_OVKTA, _E_OVTA, active_plugins_list, ag, atomic_replace_bytes, cf_end, enabled_mods, ga, gaf, geq,
-    gis, gmap, hash_cache, hash_file, hash_files_many, is_dict, is_link, is_num, isd, isf, jc, jn, load_consts, m2,
-    mk, mp, nall, nany, ncf, nfm, ng, nis, nisf, nx, og, pf, push, read_json_or, relp, scan_tree, sha256_bytes,
-    unlink_ok, vne,
+    REPO_ROOT, _E_OVKTA, _E_OVTA, active_plugins_list, ag, atomic_replace_bytes, cf_end, enabled_mods, ename, ga,
+    gaf, geq, gis, gmap, hash_cache, hash_file, hash_files_many, is_dict, is_link, is_num, isd, isf, jc, jn,
+    load_consts, m2, mk, mp, nall, nany, ncf, nfm, ng, nis, nisf, nx, og, pf, push, read_json_or, relp, scan_tree,
+    sha256_bytes, unlink_ok, vne,
 )
 from modops_vfs_engine import watched
 load_consts(globals(), "fastpath_c")
@@ -86,7 +86,7 @@ def current(ctx, entries, *, requires_install):
         if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
         return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
     except _E_OVKTA as exc:
-        return bool(print('[tool] fast path RAN ({}: {})'.format(type(exc).__name__, exc)))
+        return bool(print('[tool] fast path RAN ({}: {})'.format(ename(exc), exc)))
 def untested(ctx, *, install_files=None):
     if ng(seal := proof(ctx), "tested"): return "no complete QA pass is on record for this install"
     root = REPO_ROOT
@@ -112,7 +112,7 @@ def untested(ctx, *, install_files=None):
             str(ctx.profile_dir), __import__("modops_done")._grass_cache_status(ctx),
         )
         return ("metadata changed: " + jc(b)) if (b := [k for k in now_m if k in was_m and vne(was_m, k, now_m[k])]) else ""
-    except _E_OVTA as exc: return "install unreadable: " + type(exc).__name__
+    except _E_OVTA as exc: return "install unreadable: " + ename(exc)
 def stored_pipeline_started(ctx):
     val = proof(ctx).get("pipeline_started")
     return float(val) if is_num(val) and nis(val, bool) else None

@@ -1,7 +1,7 @@
 import struct, zlib
 from pathlib import Path
 from modops_shared import (
-    load_consts, cfne, sub2, veq, vne, lne, vl,
+    cfne, lne, load_consts, sub2, u32, veq, vl, vne, vp,
 )
 from struct import pack as _pk, unpack_from as _upf
 load_consts(globals(), "lstring_c")
@@ -9,7 +9,7 @@ from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unre
     clear_localized_flag, encode_entry, entry_text, find_defects, generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
     move_inline_to_tables, pack_subrecord as _sub_bytes, string_spans, table_entries, table_kind, unresolved_ids, verify_plugin)
 def repair_row(mo2, enabled_lowest_first, row):
-    path = Path(row["path"])
+    path = vp(row, "path")
     data = path.read_bytes()
     if veq(row, "class", "all_inline_localized"):
         fixed = clear_localized_flag(data)
@@ -37,7 +37,7 @@ IS_ACTOR_CTDA = _pk("<BB2xfHHIIIII", 0, 0, 1.0, 353, 0, 0, 0, 0, 0, 0xFFFFFFFF)
 def _spans(data, pos, end):
     while pos < end:
         kind = data[pos:pos + 4]
-        size = _upf("<I", data, pos + 4)[0]
+        size = u32(data, pos + 4)
         if (stop := pos + (size if kind == b"GRUP" else 24 + size)) > end or kind == b"GRUP" and size < 24: raise PluginError(f"truncated or bad size at offset {pos}")
         yield kind, pos, stop
         pos = stop
@@ -64,11 +64,11 @@ def guard_qust_alias_ctdas(data):
     out = [bytes(data[:(start := _tes4_end(data))])]
     total = 0
     for kind, pos, stop in _spans(data, start, len(data)):
-        if kind != b"GRUP" or data[pos + 8:pos + 12] != b"QUST" or _upf("<I", data, pos + 12)[0]: out.append(data[pos:stop])
+        if kind != b"GRUP" or data[pos + 8:pos + 12] != b"QUST" or u32(data, pos + 12): out.append(data[pos:stop])
         else:
             inner = []
             for rk, r, rs in _spans(data, pos + 24, stop):
-                flags = _upf("<I", data, r + 8)[0]
+                flags = u32(data, r + 8)
                 n = 0
                 if rk == b"QUST" and not flags & 0x20 and b"ALST" in (body := _body(data, r, rs, flags)) and b"CTDA" in body: subs, n = _guard_aliases(list(iter_subrecords(body)))
                 if n:

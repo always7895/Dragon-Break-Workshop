@@ -56,7 +56,7 @@ MEMORY_STATUS = _st("MEMORY_STATUS", "length:D,load:D,total_phys:U64,q0:U64,q1:U
 def vram_gib(size): return round(size / GIB)  # DXGI reports 7.75 GiB on an 8 GB card
 def vram_class_gib(size):
     gb = (size or 0) / GIB
-    for floor, cls in ((30.0, 32), (23.0, 24), (19.0, 20), (15.0, 16), (11.3, 12), (9.3, 10), (7.3, 8), (5.3, 6), (3.5, 4)):
+    for floor, cls in _VRAM_FLOORS:
         if gb >= floor: return cls
     return round(gb)
 def usable_tex_vram_gb(size):
@@ -255,8 +255,8 @@ def _ccd(*, sizes=None, query=None, info=None):
             white = int.from_bytes(bytes(sdr.payload[:4]), "little") if info(_byr(sdr)) == 0 else 0
             adv_en = None
             wide_enf = None
-            if live_info and os.name == "nt" and info(_byr(adv2)) == 0:
-                mode = int.from_bytes(bytes(adv2.payload[4:8]), "little")
+            if info(_byr(adv2)) == 0 and (int.from_bytes(bytes(adv2.payload[8:12]), "little") > 0 or (live_info and os.name == "nt")):
+                mode = int.from_bytes(bytes(adv2.payload[12:16]), "little")
                 adv_en = mode in (1, 2)
                 wide_enf = mode == 1
             elif info(_byr(adv)) == 0:
@@ -297,7 +297,7 @@ def select_primary_gpu(adapters, *, proxy_report=None):
     vendor = VENDORS.get(a["vendor_id"], "generic")
     rtx = vendor == "nvidia" and has_rt_cores(a)
     family = vendor if rtx or vendor == "amd" or vendor == "intel" and vram_gib(a["vram_bytes"]) >= INTEL_FG_MIN_GIB else "generic"
-    conflict = bool(proxy_report and geq(proxy_report, "status", "FAIL"))
+    conflict = bool(a.get("proxy_conflict") or (proxy_report and geq(proxy_report, "status", "FAIL")))
     method, fg = UPSCALE[family]
     if family == "nvidia" and vlt(a, "device_id", ADA_MIN_DEVICE): fg = "fsr_fg"
     return mku(a, 'vendor upscale_method fg_family fg_supported proxy_conflict', vendor, method, fg, fg != "none" and not conflict, conflict)
@@ -331,7 +331,9 @@ def gpu_arch(a):
     return (("arc", 3) if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else ("igpu", 1)) if (vendor == "intel") else ("generic", 0)
 def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     rep = report if is_dict(report) else {}
-    gpu = select_primary_gpu(rep["adapters"]) if is_list(rep.get("adapters")) else gmap(rep, "gpu") or rep
+    proxy_rep = gmap(rep, "proxy_report") or gmap(rep, "proxy")
+    gpu = (try_or(lambda: select_primary_gpu(rep["adapters"], proxy_report=proxy_rep), None, HardwareError)
+           if is_list(rep.get("adapters")) else None) or gmap(rep, "gpu") or rep
     disp = gmap(rep, "display") or rep
     sys_info = gmap(rep, "system")
     vram_b = int(gnum(gpu, "vram_bytes"))
@@ -342,7 +344,8 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     hdd = sys_info.get("storage_hdd")
     vendor = gpu.get("vendor") or VENDORS.get(gpu.get("vendor_id"), "generic")
     arch, arch_rank = gpu_arch({**gpu, "vendor": vendor})
-    proxy_bad = bool(gpu.get("proxy_conflict"))
+    proxy_bad = bool(gpu.get("proxy_conflict") or gmap(rep, "gpu").get("proxy_conflict")
+                     or rep.get("proxy_conflict") or geq(proxy_rep, "status", "FAIL"))
     w = int(gnum(disp, "width"))
     h = int(gnum(disp, "height"))
     hz = int(gnum(disp, "refresh_hz"))
@@ -366,25 +369,11 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     uw_4k = bool(w * h >= UW_4K_PIXELS and vram_gb >= UW_4K_VRAM_GIB)
     r64 = ram_gb == 0 or ram_gb >= 64 * 0.85
     r32 = ram_gb == 0 or ram_gb >= 32 * 0.85
-    if vram_gb >= 20 and r64 and (h >= 2160 or uw_4k or h == 0):
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
-            "4K", "full", ("reference" if vram_gb >= 28 else "ultra"), "Ultra", 2, 50, True, (5000 if vram_gb >= 28 else 4500), 1500
-        )
-    elif vram_gb >= 16 and r32:
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
-            ("4K" if vram_gb >= 20 and (h >= 2160 or uw_4k) else "2K"), "full", "ultra", "High", 1, 50, True,
-            (4500 if vram_gb >= 20 else 4000), 1500,
-        )
-    elif vram_gb >= 10:
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
-            "2K", "selective", ("ultra-gi" if h <= 1440 else "high"), ("High" if r32 else "Medium"), 1, (50 if r32 else 25), r32, 3000, 1500
-        )
-    elif vram_gb >= 8:
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = ("2K" if 0 < h <= 1080 else "1K"), "lite", "high", "Medium", 1, 25, False, 2000, 1000
-    elif vram_gb >= 6:
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = "1K", "off", "medium", "Medium", 1, 25, False, 1500, 1000
-    else:
-        tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = "1K", "off", "low", "Medium", 0, 0, False, 1000, 0
+    hc = (True, h >= 2160 or uw_4k or h == 0, h >= 2160 or uw_4k, h <= 1440, 0 < h <= 1080)
+    rm = {0: True, 32: r32, 64: r64}
+    tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = next(
+        r[3:] for r in _HW_POLICY_TIERS if vram_gb >= r[0] and rm[r[1]] and hc[r[2]]
+    )
     if 0 < ram_gb <= 16: mcap, pg_hi, dyn = min(mcap, 2000), False, "Medium"
     if hdd is True: mcap = min(mcap, 2500)
     if free_gib is not None and free_gib < 150: dsz = 0

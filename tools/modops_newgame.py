@@ -1,9 +1,9 @@
 import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
 from modops_shared import (
-    _err, _unverified, ap, cf, cfeq, cfin, cfnin, fmns, fsz, ga, geq, glist, gmap, gs, gseq, is_dict, isf, leq,
-    load_consts, mk, mkdirs, mp, nany, ng, nsw, qa_table, read_json_or, rtext, sha256_bytes, sl, sub2, unlink_ok,
-    upd_k, vapp, veq, vin, vit, vl, vne, vs, vstrip, vt,
+    _err, _unverified, ap, cf, cfeq, cfin, cfnin, ename, fmns, fsz, ga, geq, glist, gmap, gs, gseq, is_dict, isf,
+    leq, load_consts, mk, mkdirs, mp, nany, ng, nsw, qa_table, read_json_or, rtext, sha256_bytes, sitems, sl, sub2,
+    unlink_ok, upd_k, vapp, veq, vin, vit, vl, vne, vs, vstrip, vt,
 )
 from json import dumps as _jdumps
 from modops_win32 import dll as wdll
@@ -57,7 +57,7 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     _c0 = resolved["files"]
     result = {"status": "CURRENT", "files": len(_c0), "classic": resolved["classic"]}
     if not _c0: return result
-    digest = {rel: sha256_bytes(data) for rel, data in sorted(_c0.items())}
+    digest = {rel: sha256_bytes(data) for rel, data in sitems(_c0)}
     receipt_path = target / RECEIPT
     previous = read_json_or(receipt_path, {}, encoding="utf-8")
     if is_dict(previous) and geq(previous, "files", digest) and all(isf(target / rel) for rel in digest): return result
@@ -206,7 +206,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                     if kind == b"REFR" and base is not None:
                         ap(refrs, formid, base)
                         cells.setdefault(formid, cell_name)
-    except (OSError, ValueError, PluginError) as exc: raise NewGameError("cannot read the AP plugin: " + type(exc).__name__) from exc
+    except (OSError, ValueError, PluginError) as exc: raise NewGameError("cannot read the AP plugin: " + ename(exc)) from exc
     result = {}
     names = set()
     for label in wanted:

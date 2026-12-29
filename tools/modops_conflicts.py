@@ -3,8 +3,8 @@ import heapq, os
 from collections import defaultdict
 from pathlib import Path
 from modops_shared import (
-    ag, ap, ap_d, cf, cfeq, cfin, cfne, gcf, glist, hash_file, is_text, jc, llt, lne, mk, nany, nisd, nx, sk, slcf,
-    sub2, uniq, vapp, veq, vno,
+    ag, ap, ap_d, cf, cfeq, cfin, cfne, gcf, glist, hash_file, is_text, jc, llt, lne, mk, nany, nisd, nx, sitems, sk,
+    slcf, sub2, uniq, vapp, veq, vno, vp,
 )
 from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, GENERATOR_PLUGIN_NAMES, GENERATOR_RECEIPTS, MAX_GROUP_DEPTH, PluginError, _plugin_masters, decompress_record,
     effective_load_order, generator_owners, hoisted_plugins, is_foreign_generator_output, is_master_plugin, iter_records, iter_subrecords, load_order_problems,
@@ -53,7 +53,7 @@ def scan_files(mods, ordered, expected_winners=None):
                 elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json", "meta.ini"): vapp(seen,
                         rel.casefold(), (name, rel))
     conflicts = []
-    for key, owners in sorted(seen.items()):
+    for key, owners in sitems(seen):
         if llt(distinct := uniq((n for n, _ in owners)), 2): continue
         expected = expected_winners.get(key)
         winner = distinct[-1]
@@ -70,6 +70,6 @@ def generator_ownership_problems(mo2, enabled_lowest_first, generated=()):
         mod = winner["provider"]
         if (match := nx((m for m in owners[key] if cfeq(m,
                 mod.casefold())))) is None: problems.append('{} is won by {}, not by its generator ({})'.format(winner['name'], mod, jc(sorted(owners[key]))))
-        elif sub2(owners, key, match) and cfne(hash_file(Path(winner["path"])),
+        elif sub2(owners, key, match) and cfne(hash_file(vp(winner, "path")),
                 sub2(owners, key, match).casefold()): problems.append('{} in {} differs from its receipt hash'.format(winner['name'], mod))
     return problems
