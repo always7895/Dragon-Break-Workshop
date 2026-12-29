@@ -41,9 +41,15 @@ def inherited_temp_dir(parent, prefix):
             print(f"[temp] warning: {message}", file=sys.stderr)
 def sha256_bytes(data): return hashlib.sha256(data).hexdigest()
 def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-_HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
-_SHARED_POOL, _POOL_LOCK, _IN_PMAP = None, threading.Lock(), threading.local()
-_REGISTERED_CACHES, _CACHE_REG_LOCK = [], threading.Lock()
+_HASH_MEMO = {}
+_HASH_LOADED = set()
+_HASH_DIRTY = False
+_HASH_LOCK = threading.Lock()
+_SHARED_POOL = None
+_POOL_LOCK = threading.Lock()
+_IN_PMAP = threading.local()
+_REGISTERED_CACHES = []
+_CACHE_REG_LOCK = threading.Lock()
 _PRIMITIVE_TYPES = (int, float, str, bytes, bool, type(None))
 
 
@@ -86,9 +92,15 @@ def _rotl32(x, r): return ((x << r) | (x >> (32 - r))) & _U32
 
 
 def _xxh32(data, seed=0):
-    mv, n, pos, u4 = memoryview(data), len(data), 0, struct.unpack_from
+    mv = memoryview(data)
+    n = len(data)
+    pos = 0
+    u4 = struct.unpack_from
     if n >= 16:
-        v1, v2, v3, v4 = (seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32
+        v1 = (seed + _XXP1 + _XXP2) & _U32
+        v2 = (seed + _XXP2) & _U32
+        v3 = seed & _U32
+        v4 = (seed - _XXP1) & _U32
         while pos <= n - 16:
             x1, x2, x3, x4 = u4("<4I", mv, pos)
             v1 = (_rotl32((v1 + x1 * _XXP2) & _U32, 13) * _XXP1) & _U32
@@ -129,9 +141,11 @@ def lz4_decompress_frame(data, *, max_size=128 << 20):
             continue
         _chk(magic == 0x184D2204 and pos + 7 <= n, "invalid LZ4 frame magic")
         hdr_start = pos + 4
-        flg, bd = mv[hdr_start], mv[hdr_start + 1]
+        flg = mv[hdr_start]
+        bd = mv[hdr_start + 1]
         _chk(flg >> 6 == 1 and not (flg & 0x03) and not (bd & 0x8F) and (bcode := (bd >> 4) & 7) in _LZ4_BLK_MAX, "unsupported LZ4 frame header")
-        pos, declared = hdr_start + 2, None
+        pos = hdr_start + 2
+        declared = None
         if flg & 0x08:
             _chk(pos + 9 <= n, "truncated LZ4 content size")
             declared, pos = up("<Q", mv, pos)[0], pos + 8
@@ -139,12 +153,16 @@ def lz4_decompress_frame(data, *, max_size=128 << 20):
         _chk(pos < n and ((_xxh32(mv[hdr_start:pos]) >> 8) & 0xFF) == mv[pos], "LZ4 header checksum mismatch")
         pos, frame_start = pos + 1, len(out)
         limit = frame_start + declared if declared is not None else max_size
-        b_indep, b_cksum, c_cksum, bmax = bool(flg & 0x20), bool(flg & 0x10), bool(flg & 0x04), _LZ4_BLK_MAX[bcode]
+        b_indep = bool(flg & 0x20)
+        b_cksum = bool(flg & 0x10)
+        c_cksum = bool(flg & 0x04)
+        bmax = _LZ4_BLK_MAX[bcode]
         while True:
             _chk(pos + 4 <= n, "truncated LZ4 block header")
             hdr, pos = up("<I", mv, pos)[0], pos + 4
             if not hdr: break
-            uncomp, sz = bool(hdr & 0x80000000), hdr & 0x7FFFFFFF
+            uncomp = bool(hdr & 0x80000000)
+            sz = hdr & 0x7FFFFFFF
             _chk(sz <= bmax and pos + sz <= n, "LZ4 block exceeds bounds")
             blk, pos = mv[pos : pos + sz], pos + sz
             if b_cksum:
@@ -200,7 +218,9 @@ class StatMemo:
 
     def stat_key(self, path):
         try:
-            st, mft_ns, now_ns = os.stat(path), __import__("modops_win32").mft_change_time_ns(path), time.time_ns()
+            st = os.stat(path)
+            mft_ns = __import__("modops_win32").mft_change_time_ns(path)
+            now_ns = time.time_ns()
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
             racy = abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns)
             if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or racy:
@@ -212,21 +232,25 @@ class StatMemo:
 
     def get_or_compute(self, path, factory, *, extra_key=None):
         if (skey := self.stat_key(path)) is None: return factory(path)
-        key, tid = skey if extra_key is None else (skey, extra_key), threading.get_ident()
+        key = skey if extra_key is None else (skey, extra_key)
+        tid = threading.get_ident()
         while True:
-            hit, hit_val = False, None
+            hit = False
+            hit_val = None
             with self._lock:
                 if key in self._data: hit, hit_val = True, self._data[key]
                 elif (waiter := self._inflight.get(key)) is not None:
                     ev, owner_tid = waiter
                     if owner_tid == tid: raise RuntimeError(f"StatMemo re-entrant compute for {path}")
                 else:
-                    ev, start_epoch = threading.Event(), self._epoch
+                    ev = threading.Event()
+                    start_epoch = self._epoch
                     self._inflight[key] = (ev, tid)
                     break
             if hit: return _safe_copy(hit_val) if self._copy_on_return else hit_val
             ev.wait()
-        computed, stored = False, None
+        computed = False
+        stored = None
         try:
             val = factory(path)
             stored, ret = (_safe_copy(val), _safe_copy(val)) if self._copy_on_return else (val, val)
@@ -582,7 +606,10 @@ def read_modlist_lines(profile_dir): return _profile_lines(profile_dir, "modlist
 def enabled_mods(profile_dir): return [ln[1:] for ln in read_modlist_lines(profile_dir) if ln.startswith("+")]
 def active_plugins_list(profile_dir): return [ln[1:].strip() for ln in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()):
-    key, gone, fresh, want = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, [], {}
+    key = lambda ln: ln.lstrip("*").strip().casefold()
+    gone = {d.casefold() for d in drop}
+    fresh = []
+    want = {}
     for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = Path(profile_dir) / fn
@@ -603,7 +630,8 @@ def _checked_win32(value):
 def _req(cond, msg):
     if not cond: raise DesktopLeaseError(msg)
 from modops_win32 import _BL, _BY, _DW, _HD, _PDW, _PFT, _PT, _VP, api as _wapi, apis as _apis, dll as _dll
-wapi, checked_win32 = _wapi, _checked_win32
+wapi = _wapi
+checked_win32 = _checked_win32
 def _lease_process_info(pid):
     open_proc, close_h, wait_s, get_times, pid_sid = _apis(
         "kernel32", "OpenProcess:H D B D,CloseHandle:B H,WaitForSingleObject:D H D,GetProcessTimes:B H F F F F,ProcessIdToSessionId:B D P",
@@ -613,15 +641,20 @@ def _lease_process_info(pid):
     )
     handle = _checked_win32(open_proc(1052672, False, pid))
     try:
-        sid, times = _DW(), [wintypes.FILETIME() for _ in range(4)]
+        sid = _DW()
+        times = [wintypes.FILETIME() for _ in range(4)]
         _checked_win32(pid_sid(pid, _BY(sid)))
         _checked_win32(get_times(handle, *(_BY(t) for t in times)))
-        start_ft, state = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime, wait_s(handle, 0)
+        start_ft = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        state = wait_s(handle, 0)
         if state not in (0, 0x102): raise win_err()
         token = _HD()
         _checked_win32(open_tok(handle, 8, _BY(token)))
         try:
-            n, nn, dn, use = _DW(), _DW(), _DW(), _DW()
+            n = _DW()
+            nn = _DW()
+            dn = _DW()
+            use = _DW()
             if get_tok(token, 1, None, 0, _BY(n)) or ctypes.get_last_error() != 122 or not n.value:
                 raise DesktopLeaseError("Cannot size holder TokenUser")
             raw = ctypes.create_string_buffer(n.value)
@@ -629,7 +662,8 @@ def _lease_process_info(pid):
             user_sid = ctypes.cast(raw, _PT(_VP))[0]
             if lookup(None, user_sid, None, _BY(nn), None, _BY(dn), _BY(use)) or ctypes.get_last_error() != 122 or not nn.value or not dn.value:
                 raise DesktopLeaseError("Cannot size holder account")
-            name, domain = ctypes.create_unicode_buffer(nn.value), ctypes.create_unicode_buffer(dn.value)
+            name = ctypes.create_unicode_buffer(nn.value)
+            domain = ctypes.create_unicode_buffer(dn.value)
             _checked_win32(lookup(None, user_sid, name, _BY(nn), domain, _BY(dn), _BY(use)))
             return sid.value, start_ft, f"{domain.value}\\{name.value}", state == 0x102
         finally: close_h(token)
@@ -676,7 +710,8 @@ def _validate_lease_state(state, now):
 def _desktop_fence_path(session_id):
     get_p, close_h = _apis("kernel32", "GetCurrentProcess:H,CloseHandle:B H")
     (open_tok,), (folder_fn,) = _apis("advapi32", "OpenProcessToken:B H D PH"), _apis("shell32", "SHGetFolderPathW:L H I H D W")
-    folder, token = ctypes.create_unicode_buffer(260), _HD()
+    folder = ctypes.create_unicode_buffer(260)
+    token = _HD()
     _checked_win32(open_tok(get_p(), 0x000C, _BY(token)))
     try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
@@ -687,7 +722,8 @@ def _lease_desktop_names():
         "user32", "GetProcessWindowStation:H,GetThreadDesktop:H D,OpenInputDesktop:H D B D,CloseDesktop:B H,GetUserObjectInformationW:B H I V D P",
     )
     def name(handle):
-        buf, needed = ctypes.create_unicode_buffer(128), _DW()
+        buf = ctypes.create_unicode_buffer(128)
+        needed = _DW()
         _checked_win32(query(_checked_win32(handle), 2, buf, ctypes.sizeof(buf), _BY(needed)))
         return buf.value
     active = _checked_win32(open_in(0, False, 0x0001))
@@ -695,7 +731,8 @@ def _lease_desktop_names():
     finally: _checked_win32(close_d(active))
 def _lease_session_active(session_id):
     query, free = _apis("wtsapi32", "WTSQuerySessionInformationW:B H D I PV P,WTSFreeMemory:N V")
-    data, count = _VP(), _DW()
+    data = _VP()
+    count = _DW()
     _checked_win32(query(None, session_id, 8, _BY(data), _BY(count)))
     try:
         _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
@@ -708,7 +745,8 @@ def require_desktop_lease(context = ""):
     try:
         sid_raw = env["DBW_LEASE_SESSION_ID"]
         _req(sid_raw.isdigit() and int(sid_raw) > 0 and str(int(sid_raw)) == sid_raw, "Invalid DBW_LEASE_SESSION_ID")
-        sid, state_path = int(sid_raw), _no_reparse_file(Path(env["DBW_LEASE_STATE_PATH"]))
+        sid = int(sid_raw)
+        state_path = _no_reparse_file(Path(env["DBW_LEASE_STATE_PATH"]))
         state = _validate_lease_state(json.loads(state_path.read_text(encoding="utf-8")), time.time())
         _req((state["run_id"], state["attempt_id"], state["session_id"], str(state["pid"]),
               str(state["start_filetime"])) == (env["DBW_LEASE_RUN_ID"], env["DBW_LEASE_ATTEMPT_ID"],
@@ -803,7 +841,8 @@ def process_start(pid):
         if not (handle := open_p(0x1000, False, pid)):
             return None if ctypes.get_last_error() in (87, 1168) else "unknown"
         try:
-            times, status = [wintypes.FILETIME() for _ in range(4)], _DW()
+            times = [wintypes.FILETIME() for _ in range(4)]
+            status = _DW()
             if not get_e(handle, _BY(status)) or not get_t(handle, *(_BY(t) for t in times)): return "unknown"
             return None if status.value != 259 else (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
         finally: close_h(handle)
@@ -823,18 +862,27 @@ def aside_owner(target):
     marker.write_text(json.dumps(owner_record()), encoding="utf-8")
     try: yield marker
     finally: marker.unlink(missing_ok=True)
+def _win_long_path(p):
+    s = os.path.abspath(str(p))
+    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 248: return Path(s)
+    return Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)
+def _reparse_tag_of(p, st=None): return getattr(st, "st_reparse_tag", 0) or __import__("modops_win32").reparse_tag(p)
 def is_cloud_reparse(path, st=None):
-    p = Path(path)
+    p = _win_long_path(path)
     if p.is_symlink(): return False
-    tag = __import__("modops_win32").reparse_tag(p) or getattr(st, "st_reparse_tag", 0)
-    return (tag & 0xFFFF0000) == 0x90000000
+    tag = _reparse_tag_of(p, st)
+    return (tag & 0xFFFF0FFF) == 0x9000001A or tag == 0x80000021
 def is_unsafe_reparse(path):
-    p = Path(path)
+    p = _win_long_path(path)
     if p.is_symlink(): return True
     try: st = os.lstat(p)
-    except OSError: return False
+    except (FileNotFoundError, NotADirectoryError): return False
+    except OSError: return True
     if not (getattr(st, "st_file_attributes", 0) & 0x400): return False
-    return not is_cloud_reparse(p, st)
+    tag = _reparse_tag_of(p, st)
+    if tag == 0 or (tag & 0x20000000) != 0 or tag == 0x8000001B: return True
+    if tag in (0x80000017, 0x80000013): return False
+    return not ((tag & 0xFFFF0FFF) == 0x9000001A or tag == 0x80000021)
 def mk(ks, *vals): return dict(zip(ks.split(), vals))
 def mku(base, ks, *vals): return {**base, **dict(zip(ks.split(), vals))}
 def gg(d, ks): return tuple(d.get(k) for k in ks.split())
@@ -850,14 +898,14 @@ def gok(d, k): return d.get(k) is not None
 def ng(d, k): return not d.get(k)
 def gb(d, k): return bool(d.get(k))
 def gs_s(d, k): return str(d.get(k))
-def og(d, k): return (d or {}).get(k)
+def og(d, k): return d.get(k) if isinstance(d, dict) else None
 def gf(d, k): return d.get(k, False)
 def cfk(d, k): return d[k].casefold()
 def gcf(d, k): return str(d.get(k) or "").casefold()
 def cfin(x, s): return x.casefold() in s
 def cfnin(x, s): return x.casefold() not in s
-def cfeq(x, y): return x.casefold() == y
-def cfne(x, y): return x.casefold() != y
+def cfeq(x, y): return x.casefold() == y.casefold()
+def cfne(x, y): return x.casefold() != y.casefold()
 def veq(d, k, v): return d[k] == v
 def vne(d, k, v): return d[k] != v
 def vin(d, k, s): return d[k] in s

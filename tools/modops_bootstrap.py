@@ -1,4 +1,6 @@
-import configparser, ctypes, datetime, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
+from re import compile as _re_compile
+from os.path import abspath as _op_abspath, join as _op_join, normcase as _op_normcase, splitdrive as _op_splitdrive
+import configparser, ctypes, datetime, hashlib, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import (
@@ -7,7 +9,7 @@ from modops_shared import (
     is_cloud_reparse, is_dict, is_list, is_text, isd, isd_ns, isf, j0, jc, leq, lg, lgt, lle, load_consts, m2, mk,
     mkdirs, nany, ncf, ndict, nexi, ng, nisd, nisf, nsw, nsym, nv, nx, owner_texts, pf, process_start, push,
     read_json, read_json_dict, read_json_or, rtext, say, scf, sl, sub2, text_of, uniq, unlink_ok, vapp, veq, vge,
-    vget, vi, vit, vne, vnin, vno, vs, vstrip, write_json,
+    vget, vi, vit, vne, vnin, vno, vok, vs, vstrip, write_json,
 )
 from json import dumps as _jdumps
 from os.path import exists as _pexi
@@ -21,9 +23,15 @@ SKYRIM_KEYS = tuple(tuple(r) for r in _BS["skyrim_keys"])
 PREFS_KEYS = tuple(tuple(r) for r in _BS["prefs_keys"])
 class BootstrapError(RuntimeError): pass
 def _need(cond, msg): need(cond, msg, BootstrapError)
-def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
-def is_onedrive_path(path): return bool(path) and any((c := scf(p)) == "onedrive" or c.startswith("onedrive - ") for p in _rsplit(r"[\\/]+",
-        str(path)) if p.strip())
+def _folded(path): return _op_normcase(os.path.realpath(str(path))).rstrip("\\/")
+def is_onedrive_path(path):
+    if not path: return False
+    if any((c := scf(p)) == "onedrive" or c.startswith("onedrive - ") for p in _rsplit(r"[\\/]+", str(path)) if p.strip()): return True
+    norm = _op_normcase(_op_abspath(str(path))).rstrip("\\/")
+    for k in _ONEDRIVE_ENV_KEYS:
+        if (root := env(k)) and (b := _op_normcase(_op_abspath(root)).rstrip("\\/")) and (norm == b or norm.startswith(b + os.sep)):
+            return True
+    return False
 def under_any(path, roots):
     target = _folded(path)
     return nx((r for r in roots if (b := _folded(r) if r else "") and (target == b or target.startswith(b + os.sep))))
@@ -37,55 +45,87 @@ def require_short_install_root(mo2_root):
     limit = WINDOWS_MAX_PATH - 1
     _need(deepest <= limit, say("first_run", "path_long", mo2_root, deepest, limit, len(str(Path(mo2_root))) - (deepest - limit)))
 def check_install_path_budget(mo2_root, entries=None):
-    base = os.path.abspath(str(mo2_root))
-    mods_prefix = len(os.path.join(base, "mods")) + 1
-    file_rel, dir_rel = 212, 195
+    base = _op_abspath(str(mo2_root))
+    mods_prefix = len(_op_join(base, "mods")) + 1
+    file_rel = 212
+    dir_rel = 195
     for e in (entries or ()):
         if is_dict(e):
             file_rel = max(file_rel, int(gnum(e, "max_relpath")))
             dir_rel = max(dir_rel, int(gnum(e, "max_dir_relpath")))
     mods_dir = Path(base, "mods")
-    if entries is None and isd(mods_dir):
+    if isd(mods_dir):
         for dp, _, fns in os.walk(mods_dir):
             rel_d = os.path.relpath(dp, mods_dir)
             if rel_d != ".": dir_rel = max(dir_rel, len(rel_d))
-            for fn in fns: file_rel = max(file_rel, len(os.path.join(rel_d, fn)) if rel_d != "." else len(fn))
-    max_file, max_dir = mods_prefix + file_rel, mods_prefix + dir_rel
-    drv = (os.path.splitdrive(base)[0] or "C:").rstrip("\\/")
+            for fn in fns: file_rel = max(file_rel, len(_op_join(rel_d, fn)) if rel_d != "." else len(fn))
+    max_file = mods_prefix + file_rel
+    max_dir = mods_prefix + dir_rel
+    drv = (_op_splitdrive(base)[0] or "C:").rstrip("\\/")
     return mk('ok mo2_root max_file_path max_parent_dir_path file_limit dir_limit recommended_junction',
               max_file <= 255 and max_dir <= 247, base, max_file, max_dir, 255, 247, f"{drv}\\DBW_MO2")
+def _strip_nt_prefix(s):
+    return ("\\\\" + s[8:]) if (s.startswith("\\\\?\\UNC\\")) else (s[4:] if s.startswith("\\\\?\\") else s)
 def create_short_mo2_junction(mo2_root, *, target_drive=None, create_junction_fn=None):
-    base = os.path.abspath(str(mo2_root))
-    drv = (target_drive or os.path.splitdrive(base)[0] or "C:").rstrip("\\/")
+    base = _op_abspath(_strip_nt_prefix(str(mo2_root)))
+    drv = (target_drive or _op_splitdrive(base)[0] or "C:").rstrip("\\/").upper()
+    _need(bool(_rfull(r"[A-Za-z]:", drv)), f"Invalid junction target drive: {drv!r}")
     junc = f"{drv}\\DBW_MO2"
+    if scf(base) == scf(junc):
+        return mk('status junction target ini_backup rewritten_keys', "OK", junc, base, None, [])
     if create_junction_fn is not None: create_junction_fn(junc, base)
-    elif not os.path.exists(junc):
-        rc = subprocess.run(["cmd", "/c", "mklink", "/J", junc, base], capture_output=True, text=True, timeout=30)
-        _need(rc.returncode == 0, f"MO2 junction creation failed: {rc.stderr.strip() or rc.stdout.strip()}")
+    else:
+        need_mk = True
+        if os.path.lexists(junc):
+            try: tgt = _op_abspath(_strip_nt_prefix(os.readlink(junc)))
+            except OSError: tgt = None
+            if tgt is not None and scf(tgt) == scf(base) and isd(junc): need_mk = False
+            elif tgt is not None and nexi(junc):
+                try: os.rmdir(junc)
+                except OSError as exc: _need(False, f"Dangling MO2 junction cleanup failed: {exc}")
+            else: _need(False, f"MO2 junction path already occupied by a different target: {junc}")
+        if need_mk:
+            try: __import__("_winapi").CreateJunction(base, junc)
+            except (ImportError, OSError) as exc: _need(False, f"MO2 junction creation failed: {exc}")
     ini = Path(base, "ModOrganizer.ini")
-    bak, rewritten = None, []
+    bak = None
+    rewritten = []
     if isf(ini):
         raw = ini.read_bytes()
-        bak = Path(base, f"ModOrganizer.ini.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-        arb_p(bak, raw)
-        text = raw.decode("utf-8-sig", "replace")
-        old_fwd, new_fwd = base.replace("\\", "/"), junc.replace("\\", "/")
-        pat = re.compile(re.escape(base) + "|" + re.escape(old_fwd), re.I)
-        sec, out = "", []
+        try: text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError: text = raw.decode("mbcs" if os.name == "nt" else "latin-1")
+        new_dbl = junc.replace("\\", "\\\\")
+        new_fwd = sl(junc)
+        tail = r'(?=$|[\\/"\'\s,;)])'
+        pat_dbl = _re_compile(_resc(base.replace("\\", "\\\\")) + tail, re.I)
+        pat_one = _re_compile(f"(?:{_resc(sl(base))}|{_resc(base)}){tail}", re.I)
+        sec = ""
+        out = []
+        has_base_dir = False
+        settings_idx = None
         for ln in text.splitlines(keepends=True):
             s = ln.strip()
-            if s.startswith("[") and s.endswith("]"): sec = scf(s[1:-1])
+            if s.startswith("[") and s.endswith("]"):
+                sec = scf(s[1:-1])
+                if sec == "settings": settings_idx = len(out) + 1
             elif "=" in ln:
                 k, eq, v = ln.partition("=")
                 kl = scf(k)
-                if sec == "customexecutables" or kl in ("base_directory", "mod_directory"):
-                    rep = new_fwd if "/" in v and "\\" not in v else junc
-                    nv = pat.sub(lambda _: rep, v)
-                    if nv != v:
+                if sec == "settings" and kl == "base_directory": has_base_dir = True
+                if sec == "customexecutables" or kl in _MO2_INI_KEYS:
+                    if (nv := pat_one.sub(lambda _: new_fwd, pat_dbl.sub(lambda _: new_dbl, v))) != v:
                         rewritten.append(f"{sec}.{k.strip()}" if sec else k.strip())
                         ln = k + eq + nv
             out.append(ln)
-        if rewritten: arb_p(ini, enc_u(j0(out)))
+        if not has_base_dir:
+            nl = "\r\n" if "\r\n" in text else "\n"
+            if settings_idx is not None: out.insert(settings_idx, f"base_directory={new_fwd}{nl}")
+            else: out.extend(([nl] if out and not out[-1].endswith(("\n", "\r")) else []) + [f"[Settings]{nl}", f"base_directory={new_fwd}{nl}"])
+            rewritten.append("settings.base_directory")
+        if rewritten:
+            bak = Path(base, f"ModOrganizer.ini.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+            arb_p(bak, raw)
+            arb_p(ini, enc_u(j0(out)))
     return mk('status junction target ini_backup rewritten_keys', "OK", junc, base, str(bak) if bak else None, rewritten)
 def version_tuple(value): return tuple(int(n) for n in _QR102.findall(str(value)))
 def _kinds(exc): return {c.__name__ for e in (exc, ga(exc, "reason")) for c in type(e).__mro__}
@@ -100,9 +140,8 @@ def _tokens(text):
     while pos < len(text):
         if (m := _TOKEN.match(text, pos)) is None: raise VdfError("unterminated string")
         pos = m.end()
-        _c0 = m[1]
-        if _c0: yield _c0, _c0
-        elif m[2] is not None: yield "s", _QR103.sub(lambda e: _ESCAPES.get(e[1], e[0]), m[2])
+        if (_c0 := m[1]): yield _c0, _c0
+        elif vok(m, 2): yield "s", _QR103.sub(lambda e: _ESCAPES.get(e[1], e[0]), m[2])
         elif m[3]: yield "s", m[3]
 def _object(it, nested):
     out = {}
@@ -288,36 +327,55 @@ def is_onedrive_cloud_placeholder(path):
     p = Path(path)
     try: st = os.lstat(p)
     except OSError: return False
-    return bool(getattr(st, "st_file_attributes", 0) & _CLOUD_ATTR_MASK) or is_cloud_reparse(p, st)
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & _CLOUD_ATTR_MASK: return True
+    if not is_cloud_reparse(p, st): return False
+    tag = getattr(st, "st_reparse_tag", 0) or _reparse_tag(p)
+    part = __import__("modops_win32").cf_placeholder_partial(attrs, tag)
+    return bool(part) if part is not None else False
 def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate_fn=None):
-    src_root, dst_root = Path(saves_dir), Path(dest_saves_dir)
+    src_root = Path(saves_dir)
+    dst_root = Path(dest_saves_dir)
     hyd = hydrate_fn or __import__("modops_win32").cf_hydrate_placeholder
-    hydrated, copied, failed, hashes = [], [], [], {}
+    hydrated = []
+    copied = []
+    failed = []
+    hashes = {}
+    add_fail = lambda nm, code, err, we=None: ap_d(failed, 'file code error winerror', nm, code, err, we)
     if nisd(src_root): return mk('status local_saves hydrated copied failed hashes', "OK", True, hydrated, copied, failed, hashes)
     mkdirs(dst_root)
-    for p in sorted(src_root.iterdir()):
-        if not isf(p) or extl(p) not in (".ess", ".skse"): continue
+    for p in (x for x in sorted(src_root.iterdir()) if isf(x) and extl(x) in (".ess", ".skse")):
         if is_onedrive_cloud_placeholder(p):
             try:
                 res = hyd(p, timeout_s=timeout_s)
-                if is_dict(res) and ng(res, "ok"):
-                    ap_d(failed, 'file code error winerror', p.name, "HYDRATION_FAILED", gs(res, "error"), res.get("winerror"))
+                if res is False or (is_dict(res) and ng(res, "ok")):
+                    add_fail(p.name, "HYDRATION_FAILED", gs(res, "error") if is_dict(res) else "hydrate returned False",
+                             res.get("winerror") if is_dict(res) else None)
                     continue
                 hydrated.append(p.name)
             except OSError as exc:
-                ap_d(failed, 'file code error winerror', p.name, "HYDRATION_FAILED", str(exc), ga(exc, "winerror"))
+                add_fail(p.name, "HYDRATION_FAILED", str(exc), ga(exc, "winerror"))
                 continue
         try:
             data = p.read_bytes()
-            sha = hash_file(p)
+            sha = hashlib.sha256(data).hexdigest()
             arb_p(dst := dst_root / p.name, data)
-            _need(hash_file(dst) == sha, f"Save copy SHA-256 mismatch: {p.name}")
+            if hash_file(dst) != sha:
+                unlink_ok(dst)
+                add_fail(p.name, "COPY_VERIFY_FAILED", f"Save copy SHA-256 mismatch: {p.name}")
+                continue
             copied.append(p.name)
             hashes[p.name] = sha
-        except OSError as exc:
-            ap_d(failed, 'file code error winerror', p.name, "COPY_FAILED", str(exc), ga(exc, "winerror"))
+        except OSError as exc: add_fail(p.name, "COPY_FAILED", str(exc), ga(exc, "winerror"))
+    fail_stems = {Path(f["file"]).stem.casefold() for f in failed}
+    for nm in list(copied):
+        if cfin(Path(nm).stem, fail_stems):
+            unlink_ok(dst_root / nm)
+            copied.remove(nm)
+            hashes.pop(nm, None)
+            add_fail(nm, "PAIR_INCOMPLETE", f"Companion save failed for {nm}")
     st = "OK" if not failed else ("PARTIAL" if copied else "FAILED")
-    return mk('status local_saves hydrated copied failed hashes', st, True, hydrated, copied, failed, hashes)
+    return mk('status local_saves hydrated copied failed hashes', st, st == "OK", hydrated, copied, failed, hashes)
 def _regular(path, *, allow_cloud_leaf=False):
     for part in (path, *path.parents):
         if part == Path(part.anchor): continue
@@ -328,28 +386,41 @@ def _regular(path, *, allow_cloud_leaf=False):
     return isf(path)
 def isolated_dotnet_env(tools_dir, major, base_env=None):
     root = Path(tools_dir, f"dotnet{int(major)}")
-    return {**(os.environ if base_env is None else base_env), "DOTNET_ROOT": str(root), "DOTNET_MULTILEVEL_LOOKUP": "0"}
+    env_d = dict(os.environ if base_env is None else base_env)
+    cur_p = env_d.get("PATH") or env_d.get("Path") or ""
+    env_d["PATH"] = f"{root}{os.pathsep}{cur_p}" if cur_p else str(root)
+    env_d.update(DOTNET_ROOT=str(root), DOTNET_MULTILEVEL_LOOKUP="0")
+    return env_d
 def ensure_isolated_dotnet(ctx, major=10, *, ops=None, pin=None, desktop=True):
     el = __import__("modops_elevate")
     tools_dir = Path(ga(ctx, "tools") or m2(ctx, "tools"))
     root = tools_dir / f"dotnet{int(major)}"
-    found = el.dotnet_root_for(major, root, desktop=desktop)
+    found = el.dotnet_root_for(major, root, desktop=desktop, allow_system=False)
     if found is None:
         if pin is None:
             arts = gmap(read_json(PIN_FILE), "artifacts")
             pin = arts.get(f"dotnet{major}_desktop") or arts.get(f"dotnet{major}") or (arts.get("dotnet") if int(major) == 10 and not desktop else None)
         _need(is_dict(pin), f"No verified pin for isolated .NET {major} runtime at {root}")
-        _need(not (_regular(root) or exi(root)), f"{root} exists without a .NET {major} runtime; delete it, then retry")
+        can_upgrade = desktop and el.dotnet_root_for(major, root, desktop=False, allow_system=False) == root
+        _need(can_upgrade or not (_regular(root) or exi(root)), f"{root} exists without a .NET {major} runtime; delete it, then retry")
         mkdirs(root.parent)
         with tempfile.TemporaryDirectory(prefix=f".dotnet{major}-", dir=root.parent) as tmp:
-            archive, stage = Path(tmp, pin["filename"]), Path(tmp, "dotnet")
+            archive = Path(tmp, pin["filename"])
+            stage = Path(tmp, "dotnet")
             (ops := ops or NativeOps()).download(pin["url"], archive, sha256=pin["sha256"])
             ops.extract(archive, stage, None)
             rt_dir = "Microsoft.WindowsDesktop.App" if desktop else "Microsoft.NETCore.App"
             _need(isf(stage / "dotnet.exe") and any((stage / "shared" / rt_dir).glob(f"{int(major)}.*")),
                   f"Unexpected .NET {major} runtime archive layout")
-            os.replace(stage, found := root)
-    return found, {**os.environ, "DOTNET_ROOT": str(found), "DOTNET_MULTILEVEL_LOOKUP": "0"}
+            if can_upgrade:
+                prev_dir = Path(tmp, "prev")
+                os.replace(root, prev_dir)
+                try: os.replace(stage, found := root)
+                except OSError:
+                    os.replace(prev_dir, root)
+                    raise
+            else: os.replace(stage, found := root)
+    return found, isolated_dotnet_env(tools_dir, major)
 def _steam_has_login(steam_dir):
     users = kv_get(_vdf(Path(steam_dir, 'config/loginusers.vdf')), "users")
     return is_dict(users) and any(is_dict(v) and v for v in users.values())
@@ -421,7 +492,7 @@ class Bootstrap:
         except (ImportError, OSError, AttributeError): pass
         folders = [(self.cache, False), (Path(self.settings["downloads_dir"]), False), (Path(self.ops.downloads()), True), *extra]
         prefixes = tuple(v.casefold() for v in pin.get("filename_prefixes", [Path(pin["filename"]).stem]))
-        mid_rx = re.compile(rf"-{_resc(modid)}-(?:[0-9a-z._]+-)+\d{{8,12}}\.(?:7z|zip|rar)$") if modid else None
+        mid_rx = _re_compile(rf"-{_resc(modid)}-(?:[0-9a-z._]+-)+\d{{8,12}}\.(?:7z|zip|rar)$") if modid else None
         for folder, skip_link in folders:
             if folder in seen: continue
             seen.add(folder)
@@ -546,7 +617,7 @@ class Bootstrap:
         defaults = mk('game_root game_data mo2_root backup_dir ini_dir', str(game), str(game / "Data"), str(home / "MO2"), str(home / "Backups"),
                 settings["ini_dir"] if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / 'My Games/Skyrim Special Edition'))
         for k, v in defaults.items(): settings.setdefault(k, v)
-        mo2 = Path(os.path.abspath(settings["mo2_root"]))
+        mo2 = Path(_op_abspath(settings["mo2_root"]))
         settings.setdefault("downloads_dir", str(mo2 / "downloads"))
         for k in (*defaults, "downloads_dir"): _need(is_text(settings[k]) and vstrip(settings, k) and Path(settings[k]).is_absolute(), say("first_run",
             "bad_setting", k))

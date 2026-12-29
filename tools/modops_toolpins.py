@@ -110,7 +110,9 @@ def check_dotnet(name, exe, *, environ=None):
         rows.append(mk('framework requested roll_forward found', fw, ver, policy, fits[-1]))
     return {"tool": name, "dotnet": "FRAMEWORK", "frameworks": rows}
 # config/ holds the shipped pins; <tools>/tool-pins.json holds the versions this PC took or refused by itself.
-REGISTRY, LISTS, STATE = load_tool_registry(), manifest("loot")["lists"], "tool-pins.json"
+REGISTRY = load_tool_registry()
+LISTS = manifest("loot")["lists"]
+STATE = "tool-pins.json"
 SOURCES = {t: e["source"] for t, e in REGISTRY.items() if e["enabled"] and "asset" in e["source"]} | LISTS  # renewed without a person
 _SHIPPED = copy.deepcopy((SOURCES, TOOL_PINS))
 _raised = False

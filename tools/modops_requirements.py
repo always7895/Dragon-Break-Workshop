@@ -3,18 +3,19 @@ from pathlib import Path
 import modops, modops_add as add
 from modops_shared import (
     StatMemo, _E_KTV, _E_OV, _E_OVT, add_s, ap, ap_d, cf, cfeq, cfin, cfk, cfne, cfnin, cfo, env, extcf, fmns, g0,
-    ga, gb, gcf, gd, geq, gf, gfl, gis, gl, glist, gne, gnin, gno, gok, gs, gs_s, gseq, gstr, gt, gt1, hash_file, ig,
-    is_dict, is_int, is_list, is_text, isd, isf, iter_tes4_headers, j0, j1, jc, leq, lgt, lle, load_consts, mk,
+    ga, gb, gcf, gd, geq, gf, gfl, gis, gl, glist, gne, gnin, gno, gok, gs, gs_s, gseq, gstr, gt, gt1, hash_file,
+    ig, is_dict, is_int, is_list, is_text, isd, isf, iter_tes4_headers, j0, j1, jc, leq, lgt, lle, load_consts, mk,
     mkdirs, mku, mp, nany, ncf, ndict, new, ng, nisd, nisf, nlist, nn, nsym, nv, nx, og, push, qa_table,
     read_json_or, read_modlist_lines, rtext, scf, sk, sl, sub2, text_of, uniq, vapp, veq, vgt, vi, vit, vne, vnin,
-    vs, vt, write_json,
+    vok, vs, vt, write_json,
 )
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import BatchItemError, NexusGithubAdapter, RequirementsSchemaError, requirement_modid
 from json import dumps as _jd
 load_consts(globals(), "requirements_c")
-CACHE_TTL, NEGATIVE_TTL = dt.timedelta(days=7), dt.timedelta(days=1)
+CACHE_TTL = dt.timedelta(days=7)
+NEGATIVE_TTL = dt.timedelta(days=1)
 _RQ = qa_table("requirements")
 _NEXUS_ALIASES = {int(k): tuple(v) for k, v in vit(_RQ, "nexus_aliases")}
 _SUPERSEDES = registry_supersedes(_TOOLS := load_tool_registry())
@@ -321,7 +322,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             by_name.setdefault(gcf(e, "name"), e)
             if is_int(e.get("modid")): by_mid.setdefault(e["modid"], e)
     index_name(working["entries"])
-    lookup_name, lookup_mid = lambda nm: by_name.get(nm.casefold()), lambda m: by_mid.get(m) if is_int(m) else None
+    lookup_name = lambda nm: by_name.get(nm.casefold())
+    lookup_mid = lambda m: by_mid.get(m) if is_int(m) else None
     soft_entries = []
     soft_ids = {}
     soft_names = {}
@@ -414,7 +416,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 rid = requirement_modid(req)
                 lbl = str(req.get("modName") or req.get("name") or req.get("dlcName") or req.get("url") or "")
                 if rid is None or rid == 30379 or rid in seen_c or _different_runtime(lbl): continue
-                if soft_provider(rid, lbl)[0] is not None or lookup_mid(rid) is not None or lookup_name(lbl) is not None: continue
+                if vok(soft_provider(rid, lbl), 0) or lookup_mid(rid) is not None or lookup_name(lbl) is not None: continue
                 d, fr = cached_value({"kind": "nexus", "modid": rid}, meta=True)
                 if fr and is_list(og(d, "files")): continue
                 seen_c.add(rid)
@@ -677,7 +679,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             'budget_exhausted legacy_restored pending_master_evidence cached fetched offline full_audit',
         SCHEMA, instant.isoformat(), chosen, [report_rows[k] for k in sorted(report_rows)],
         mk('satisfied auto_added waiting_for_download blocked unverified_this_run warned keep_last_good reenabled',
-        total_satisfied, len(auto_added), sum(nisd(Path(ctx.mo2, 'mods') / i["name"]) for i in auto_added),
+        total_satisfied, len(auto_added), sum(nisd(Path(ctx.mo2, 'mods', i["name"])) for i in auto_added),
         sum(veq(r, "state", "BLOCKED") for r in vals), sum(veq(r, "state", "REQUIREMENTS_UNVERIFIED_THIS_RUN") for r in vals),
         sum(veq(r, "state", "REVIEW") for r in vals), sum(geq(r, "action", "KEEP_LAST_GOOD") for r in vals), len(reenables),
     ),
@@ -866,8 +868,12 @@ def _repo_key(url):
     return (m := re.fullmatch(r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?(?:[/?#].*)?", text_of(url).strip(),
         re.I)) and m[1].casefold()
 def match_installed_mod(registry, *, modid=None, fileid=None, repo=None, plugins=(), dlls=(), sha256=None, name=None, **_other_fields):
-    key, want = lambda v: cfo(v), {"plugins": set(_file_names(plugins)), "dlls": set(_file_names(dlls))}
-    mid, rp, sha, nm = key(modid), _repo_key(repo), key(sha256), key(name)
+    key = lambda v: cfo(v)
+    want = {"plugins": set(_file_names(plugins)), "dlls": set(_file_names(dlls))}
+    mid = key(modid)
+    rp = _repo_key(repo)
+    sha = key(sha256)
+    nm = key(name)
     def same(r, k, v): return bool(v) and key(r.get(k)) == v
     def clash(r): return any(v and r.get(k) and not same(r, k, v) for k, v in (("modid", mid), ("repo", rp)))
     # at least half of the joint set: a merged overlay repeating one plugin is another mod

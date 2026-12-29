@@ -293,14 +293,16 @@ def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=Non
             wst = was.stat()
             rst = os_map.get(rel)
             trusted = rel in oh and rel in nh and is_seq(rst) and list(rst) == [wst.st_size, wst.st_mtime_ns]
-            same = (oh[rel] == nh[rel] and wst.st_size == fsz(path)) if trusted else filecmp.cmp(path, was, shallow=False)
-            if same: os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
+            if (same := (oh[rel] == nh[rel] and wst.st_size == fsz(path)) if trusted else filecmp.cmp(path, was, shallow=False)): os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
 def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, fingerprint,
                    extra=None, receipt_name=".modops-autogen.json", move=False):
     if nisd(produced) or nany((isf(p) for p in produced.rglob("*"))): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
     target = mp(ctx, mod_name)
     if target.is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
-    snap, stage, moved, swapped = snapshot(ctx, mods=[mod_name]), target.with_name(target.name + ".modops-new"), False, False
+    snap = snapshot(ctx, mods=[mod_name])
+    stage = target.with_name(target.name + ".modops-new")
+    moved = False
+    swapped = False
     is_dyndolod = schema == "modops.lod-auto.v1" and (geq(extra or {}, "tool", "dyndolod") or cf_start(mod_name, "dyndolod output"))
     with aside_owner(target):
         try:
@@ -379,6 +381,5 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     if bad: raise AutogenError(f"TERRAIN_BAD_COLOUR: {len(bad)} black or purple tiles, first: {bad[0]}")
     lively = {w: sum(spread > 2 for (_, spread), p in zip(colours, files) if cfeq(p.parent.name,
             w)) for w in tiles}  # sea floor and unused land have one colour: 42 % of a good Tamriel, 94 % of a good Solstheim
-    dull = [w for w, n in lively.items() if lge(tiles[w], 400) and n * 50 < vl(tiles, w)] or [*lively] * all(n * 3 < vl(tiles, w) for w, n in lively.items())
-    if dull: raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + jc((f"{w} {lively[w]} of {vl(tiles, w)} with detail" for w in dull)))
+    if (dull := [w for w, n in lively.items() if lge(tiles[w], 400) and n * 50 < vl(tiles, w)] or [*lively] * all(n * 3 < vl(tiles, w) for w, n in lively.items())): raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + jc((f"{w} {lively[w]} of {vl(tiles, w)} with detail" for w in dull)))
     return {w: len(rows) for w, rows in tiles.items()}

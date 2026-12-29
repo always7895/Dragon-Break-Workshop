@@ -2178,6 +2178,20 @@
           ],
           "save_safe": false,
           "modid": 37061
+        },
+        {
+          "id": "simplicity-of-sea",
+          "name": "Simplicity of Sea",
+          "quality_tier": 3,
+          "supersedes": [
+            "realistic-water-two",
+            "water-for-enb"
+          ],
+          "plugins": [
+            "water mod.esp"
+          ],
+          "save_safe": false,
+          "modid": 56520
         }
       ]
     },
@@ -3846,36 +3860,34 @@
     },
     {
       "slot_id": "ocean-ice-shader",
-      "category": "4 Lighting, weather, water, sky",
-      "nexus_category": "Environmental",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
       "save_safe_default": true,
       "search_terms": [
-        "Simplicity of Sea",
-        "ocean ice shader"
+        "Glacierslab",
+        "Ice Floes",
+        "glacier mesh texture"
       ],
       "known_candidates": [
         {
-          "id": "simplicity-of-sea",
-          "name": "Simplicity of Sea",
+          "id": "glacierslab-sse-24178",
+          "name": "Glacierslab SSE",
           "quality_tier": 3,
-          "plugins": [
-            "water mod.esp"
-          ],
-          "save_safe": false,
-          "modid": 56520
+          "plugins": [],
+          "save_safe": true,
+          "modid": 24178
         }
       ]
     },
     {
-      "slot_id": "quick-wheel-menu-theme",
-      "category": "2 UI, HUD, QoL",
+      "slot_id": "quick-wheel-menu-dll-fix",
+      "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "User Interface",
       "save_safe_default": true,
       "slot_role": "addon",
       "requires_slot": "quick-wheel-menu",
       "search_terms": [
-        "Wheeler Refined",
-        "Wheeler skin"
+        "Wheeler Refined"
       ],
       "known_candidates": [
         {
@@ -3894,6 +3906,28 @@
       ]
     },
     {
+      "slot_id": "quick-wheel-menu-theme",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "save_safe_default": true,
+      "slot_role": "addon",
+      "requires_slot": "quick-wheel-menu-dll-fix",
+      "search_terms": [
+        "Wheeler reskin",
+        "Wheeler skin"
+      ],
+      "known_candidates": [
+        {
+          "id": "dragonborn-reskin-wheeler-100043",
+          "modid": 100043,
+          "name": "Dragonborn Reskin - Wheeler",
+          "quality_tier": 3,
+          "plugins": [],
+          "save_safe": true
+        }
+      ]
+    },
+    {
       "slot_id": "character-face-details",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Hair and Face",
@@ -3902,7 +3936,7 @@
       "save_safe_default": true,
       "search_terms": [
         "Hvergelmir Brows",
-        "Beards",
+        "Hvergelmir Beards",
         "Better Teeth"
       ],
       "known_candidates": [
@@ -3911,21 +3945,31 @@
           "modid": 1062,
           "name": "Hvergelmir's Aesthetics - Brows",
           "quality_tier": 3,
-          "detail_part": "brows"
+          "detail_part": "brows",
+          "plugins": [
+            "Brows.esp"
+          ],
+          "save_safe": false
         },
         {
           "id": "beards-1067",
           "modid": 1067,
           "name": "Hvergelmir's Aesthetics - Beards",
           "quality_tier": 3,
-          "detail_part": "beards"
+          "detail_part": "beards",
+          "plugins": [
+            "Beards.esp"
+          ],
+          "save_safe": false
         },
         {
           "id": "better-teeth-18235",
           "modid": 18235,
           "name": "Better Teeth for Human Races SE",
           "quality_tier": 3,
-          "detail_part": "teeth"
+          "detail_part": "teeth",
+          "plugins": [],
+          "save_safe": true
         }
       ]
     },
@@ -3935,15 +3979,44 @@
       "nexus_category": "Gameplay",
       "save_safe_default": false,
       "search_terms": [
-        "Dynamic Container Loot",
-        "Open World Loot"
+        "Open World Loot",
+        "leveled list overhaul"
+      ],
+      "known_candidates": [
+        {
+          "id": "open-world-loot-49681",
+          "modid": 49681,
+          "name": "Open World Loot",
+          "quality_tier": 3,
+          "plugins": [
+            "Open World Loot.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "container-loot-merger",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "save_safe_default": false,
+      "search_terms": [
+        "Dynamic Container Loot"
       ],
       "known_candidates": [
         {
           "id": "dynamic-container-loot-172018",
           "modid": 172018,
           "name": "Dynamic Container Loot",
-          "quality_tier": 3
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.5.97",
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "plugins": [],
+          "save_safe": false
         }
       ]
     },
@@ -3960,7 +4033,11 @@
           "id": "coin-51439",
           "modid": 51439,
           "name": "C.O.I.N. - Coins of Interesting Nature",
-          "quality_tier": 3
+          "quality_tier": 3,
+          "plugins": [
+            "C.O.I.N.esp"
+          ],
+          "save_safe": false
         }
       ]
     },
@@ -3968,7 +4045,7 @@
       "slot_id": "barter-economy",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Gameplay",
-      "save_safe_default": true,
+      "save_safe_default": false,
       "search_terms": [
         "Trade and Barter"
       ],
@@ -3977,7 +4054,11 @@
           "id": "trade-and-barter-23081",
           "modid": 23081,
           "name": "Trade and Barter",
-          "quality_tier": 3
+          "quality_tier": 3,
+          "plugins": [
+            "trade & barter.esp"
+          ],
+          "save_safe": false
         }
       ]
     },
@@ -3994,7 +4075,11 @@
           "id": "ccor-28608",
           "modid": 28608,
           "name": "Complete Crafting Overhaul Remastered",
-          "quality_tier": 3
+          "quality_tier": 3,
+          "plugins": [
+            "Complete Crafting Overhaul_Remastered.esp"
+          ],
+          "save_safe": false
         }
       ]
     },
@@ -4002,7 +4087,7 @@
       "slot_id": "npc-crafting-service",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Gameplay",
-      "save_safe_default": true,
+      "save_safe_default": false,
       "search_terms": [
         "Honed Metal"
       ],
@@ -4011,7 +4096,15 @@
           "id": "honed-metal-61015",
           "modid": 61015,
           "name": "Honed Metal",
-          "quality_tier": 3
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.7.104"
+          ],
+          "plugins": [
+            "HonedMetal.esp"
+          ],
+          "save_safe": false
         }
       ]
     }

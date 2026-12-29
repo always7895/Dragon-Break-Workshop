@@ -1,16 +1,18 @@
+from os.path import abspath as _op_abspath
 import datetime as dt, hashlib, html, io, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from modops_shared import (
-    REPO_ROOT, StatMemo, _E_OV, _E_OVKTA, _E_TV, ap_d, arb_p, as_dict, atomic_replace_bytes, cf, cf_end, cfeq, cfin,
-    cfk, cfnin, cfo, enable_plugin_lines, enc_u, exi, extcf, fmns, fsz, g0, g2, ga, gb, gcf, gd, geq, gin, gis, gl,
-    glist, gmap, gne, gno, gnum, gok, gs, gs_s, gseq, gstr, gt, gt1, gv, hash_file, ig, is_bool, is_dict, is_int,
-    is_list, is_num, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lg, lgt, lle, llt, lne, load_consts, m2, mk,
-    mkdirs, mp, nany, ncf, ndict, nfm, ng, nint, nis, nisd, nisf, nlist, nrx, nsw, ntext, nv, nx, og, pf, push,
-    rbytes, read_json, read_json_dict, read_json_or, relp, rm_tree, scf, slcf, sub2, suniq, text_of, unlink_ok, vapp,
-    veq, vge, vget, vgt, vi, vin, vit, vl, vle, vlt, vne, vnin, vno, vs, vstrip, write_json,
+    REPO_ROOT, StatMemo, _E_OSUB, _E_OV, _E_OVKTA, _E_TV, ap_d, arb_p, as_dict, atomic_replace_bytes, cf, cf_end,
+    cfeq, cfin, cfk, cfnin, cfo, enable_plugin_lines, enc_u, exi, extcf, fmns, fsz, g0, g2, ga, gb, gcf, gd, geq,
+    gin, gis, gl, glist, gmap, gne, gno, gnum, gok, gs, gs_s, gseq, gstr, gt, gt1, gv, hash_file, ig, is_bool,
+    is_dict, is_int, is_list, is_num, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lg, lgt, lle, llt, lne,
+    load_consts, m2, mk, mkdirs, mp, nany, ncf, ndict, nfm, ng, nint, nis, nisd, nisf, nlist, nrx, nsw, ntext, nv,
+    nx, og, pf, push, rbytes, read_json, read_json_dict, read_json_or, relp, rm_tree, scf, slcf, sub2, suniq,
+    text_of, unlink_ok, vapp, veq, vge, vget, vgt, vi, vin, vit, vl, vle, vlt, vne, vnin, vno, vs, vstrip,
+    write_json,
 )
 from hashlib import sha256 as _sha256
 from json import dumps as _jdumps
@@ -121,8 +123,7 @@ def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_sa
     gone = [r for r in old_rows if cfnin(r["name"], current)]
     if not gone or allow_save_loss or not has_saves: return
     lost = _cf(p for r in gone for p in gl(r, "plugins"))
-    if (affected := sorted(lost & _cf(save_plugins))): return "QUARANTINED_SAVE_LOCK: " + jc(affected)
-    return "SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None
+    return ("QUARANTINED_SAVE_LOCK: " + jc(affected)) if (affected := sorted(lost & _cf(save_plugins))) else ("SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None)
 def load_order_master_digest(masters):
     return _sha256(enc_u(jn((m.casefold() for m in masters)))).hexdigest()
 def tier_of(row, policy): return validate_tier(row.get("tier", policy["size_base"]), policy, label=f"{row.get('name', 'entry')}.tier")
@@ -195,7 +196,10 @@ def future_size_entries(ctx, catalogue):
     import fnmatch
     import modops
     size_policy(catalogue)
-    chosen, kd, rt, out = selected_size(ctx, catalogue), gl(getattr(ctx, "rules", {}) or {}, "keep_disabled"), modops.runtime_tuple(modops.RUNTIME), []
+    chosen = selected_size(ctx, catalogue)
+    kd = gl(getattr(ctx, "rules", {}) or {}, "keep_disabled")
+    rt = modops.runtime_tuple(modops.RUNTIME)
+    out = []
     for row in _enabled_rows(catalogue):
         if selected_entry(row, catalogue, chosen): continue
         name = row.get("name")
@@ -571,8 +575,7 @@ def classify_unavailable(entry):
     keys = {str(k): v.get("fileid") if is_dict(v) else v for k, v in (gmap(entry, "variants")).items()}
     tags = [tuple(_RES.findall(k)) for k in keys]
     if llt(set(keys.values()), 2): return "SINGLE_FILE"
-    if any(tags): return "CONTENT_CHOICE" if llt(set(tags), len(tags)) else "UNKNOWN_RESOLUTION"
-    return "UNKNOWN_RESOLUTION" if _QR111.search(j1(keys)) else "CONTENT_CHOICE"
+    return ("CONTENT_CHOICE" if llt(set(tags), len(tags)) else "UNKNOWN_RESOLUTION") if (any(tags)) else ("UNKNOWN_RESOLUTION" if _QR111.search(j1(keys)) else "CONTENT_CHOICE")
 def dir_matches_cand(d, c):  # an nx-* peer reuses a folder only with the same Nexus id
     if nisd(d): return False
     if nsw(text_of(c.get("id")), "nx-") or nint(mid := c.get("modid")): return True
@@ -620,8 +623,7 @@ def _swap_blocker(slot, cur, best, cands, soft_refs):
     new = plugs(best["id"])
     if any(og(soft_refs, p) for p in old - new): return "SUPERSESSION_ORPHANED_PATCHES"
     if old and old == new: return  # drop-in: no master leaves the save, and R7 still compares the FormIDs
-    if (locked := gt1(slot, "save_locked") and cur is not None) and (old or new): return "RENEWAL_REQUIRES_NEW_GAME"
-    return "BLOCKED_SAVE_LOCK" if locked and nv(best, "save_safe") else None
+    return ("RENEWAL_REQUIRES_NEW_GAME") if ((locked := gt1(slot, "save_locked") and cur is not None) and (old or new)) else ("BLOCKED_SAVE_LOCK" if locked and nv(best, "save_safe") else None)
 def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
     def keys(slot, cid):
         c = next((c for c in slot["candidates"] if veq(c, "id", cid)), {})
@@ -1142,8 +1144,7 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
     ref_arcs |= _cf(_meta_archive(q) for q in mods.iterdir() if ncf(q) not in cands and isd(q))
     for r in rows:
         an = _meta_archive(Path(r["path"]))
-        ok = _bare(an) and cfnin(an, ref_arcs | arcs) and isf(q := dl / an) and not _reparse(q) and q.resolve().parent == dl.resolve()
-        if ok: arcs.add(an.casefold())
+        if (ok := _bare(an) and cfnin(an, ref_arcs | arcs) and isf(q := dl / an) and not _reparse(q) and q.resolve().parent == dl.resolve()): arcs.add(an.casefold())
         r.update(archive=str(dl / an) if ok else None, archive_bytes=fsz(dl / an) if ok else 0)
     rep = mk('dry_run candidates refused reclaimable_mb reclaimed_mods reclaimed_archives freed_bytes snapshot',
         bool(dry_run), rows, refused, round(sum(r["bytes"] + r["archive_bytes"] for r in rows) / 2**20, 1), [], [], 0, None,
@@ -1158,8 +1159,7 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
         _rmtree(r["path"])
         vapp(rep, "reclaimed_mods", r["mod"])
         rep["freed_bytes"] += r["bytes"]
-        _c0 = r["archive"]
-        if _c0:
+        if (_c0 := r["archive"]):
             for q in (Path(_c0), Path(_c0 + ".meta")): unlink_ok(q)
             vapp(rep, "reclaimed_archives", Path(_c0).name)
             rep["freed_bytes"] += r["archive_bytes"]
@@ -1169,97 +1169,161 @@ def parse_dds_header(path_or_bytes):
     else:
         with open(path_or_bytes, "rb") as fh: raw = fh.read(148)
     if llt(raw, 128) or raw[:4] != b"DDS " or vne(_upf("<I", raw, 4), 0, 124): raise ValueError("INVALID_DDS_HEADER")
-    height, width, mipmaps = _upf("<III", raw, 12)[0], _upf("<I", raw, 16)[0], _upf("<I", raw, 28)[0]
-    pf_flags, fourcc, caps2 = _upf("<I", raw, 80)[0], raw[84:88], _upf("<I", raw, 112)[0]
-    dxgi_fmt, res_dim, misc_flag = 0, 3, 0
+    height = _upf("<I", raw, 12)[0]
+    width = _upf("<I", raw, 16)[0]
+    mipmaps = _upf("<I", raw, 28)[0]
+    if not width or not height: raise ValueError("INVALID_DDS_DIMENSIONS")
+    pf_flags = _upf("<I", raw, 80)[0]
+    fourcc = raw[84:88]
+    caps2 = _upf("<I", raw, 112)[0]
+    dxgi_fmt = 0
+    res_dim = 3
+    misc_flag = 0
+    array_size = 1
+    misc_flags2 = 0
     fc_s = fourcc.decode("ascii", "replace")
-    if fourcc == b"DX10":
+    fmt_name = "UNKNOWN"
+    is_srgb = False
+    if (pf_flags & 4) and fourcc == b"DX10":
         if llt(raw, 148): raise ValueError("TRUNCATED_DX10_HEADER")
-        dxgi_fmt, res_dim, misc_flag = _upf("<III", raw, 128)
+        dxgi_fmt, res_dim, misc_flag, array_size, misc_flags2 = _upf("<IIIII", raw, 128)
+        if not array_size: raise ValueError("INVALID_DDS_ARRAY_SIZE")
         fmt_name, is_srgb = _DXGI_FORMATS_S.get(str(dxgi_fmt), (f"DXGI_{dxgi_fmt}", False))
-    elif pf_flags & 0x4 and fc_s in _FOURCC_MAP_S:
-        fmt_name, dxgi_fmt = _FOURCC_MAP_S[fc_s]
-        is_srgb = False
-    else: fmt_name, is_srgb = "B8G8R8A8_UNORM", False
-    is_cube, is_vol = bool(misc_flag & 0x4) or bool(caps2 & 0x200), (res_dim == 4) or bool(caps2 & 0x200000)
-    return mk('width height mipmaps fourcc dxgi_format format_name resource_dimension misc_flag is_cubemap is_volume is_srgb',
-              width, height, mipmaps, fc_s, dxgi_fmt, fmt_name, res_dim, misc_flag, is_cube, is_vol, is_srgb)
+    elif pf_flags & 4:
+        fmt_name, dxgi_fmt = _FOURCC_MAP_S.get(fc_s) or _LEGACY_FLOAT_FOURCC_S.get(str(_upf("<I", fourcc, 0)[0]), ("UNKNOWN", 0))
+    else:
+        bits, *masks = _upf("<IIIII", raw, 88)
+        if pf_flags & 0x20000: fmt_name = "R8_UNORM" if bits == 8 else ("R8G8_UNORM" if bits == 16 and (pf_flags & 1) else "UNKNOWN")
+        elif pf_flags & 2: fmt_name = "A8_UNORM" if bits == 8 else "UNKNOWN"
+        elif (pf_flags & 0x40) and bits == 32: fmt_name = _RGB32_MASKS_S.get(",".join(map(str, masks)), "UNKNOWN")
+    return mk('width height mipmaps fourcc dxgi_format format_name resource_dimension misc_flag array_size misc_flags2 is_cubemap is_volume is_srgb',
+              width, height, mipmaps, fc_s, dxgi_fmt, fmt_name, res_dim, misc_flag, array_size, misc_flags2,
+              bool(misc_flag & 4) or bool(caps2 & 0x200), res_dim == 4 or bool(caps2 & 0x200000), is_srgb)
 def classify_dds_target(rel_path, dds_info, tier):
+    tier_u = str(tier).upper()
+    if tier_u not in _VRAM_TIER_CAPS: raise ValueError(f"INVALID_VRAM_TIER: {tier}")
     rel = rel_path.replace("\\", "/")
-    w, h = int(dds_info["width"]), int(dds_info["height"])
-    if _TEX_SKIP_RE.search(rel): return mk('action reason format target_w target_h', "SKIP", "SKIP_PATH", dds_info["format_name"], w, h)
-    if dds_info.get("is_cubemap") or dds_info.get("is_volume"):
-        return mk('action reason format target_w target_h', "SKIP", "CUBEMAP_OR_VOLUME", dds_info["format_name"], w, h)
-    if max(w, h) < 2048: return mk('action reason format target_w target_h', "SKIP", "BELOW_2K", dds_info["format_name"], w, h)
-    cap = {"1K": 1024, "2K": 2048, "4K": 4096}.get(str(tier).upper(), 2048)
-    if _SKIN_FACE_RE.search(rel): cap = max(cap, 2048)
-    fmt = dds_info["format_name"]
-    if _LINEAR_TEX_RE.search(rel) and fmt.endswith("_SRGB"): fmt = fmt[:-5]
-    if max(w, h) <= cap: return mk('action reason format target_w target_h', "SKIP", "WITHIN_CAP", fmt, w, h)
-    scale = cap / max(w, h)
-    tw, th = max(4, (int(round(w * scale)) // 4) * 4), max(4, (int(round(h * scale)) // 4) * 4)
-    return mk('action reason format target_w target_h', "CONVERT", "EXCEEDS_CAP", fmt, tw, th)
+    w = int(dds_info["width"])
+    h = int(dds_info["height"])
+    fmt = str(dds_info["format_name"])
+    ret = lambda a, r, f=fmt, tw=w, th=h, sr=False: mk('action reason format target_w target_h srgb_retag', a, r, f, tw, th, sr)
+    skip_why = (
+        "SKIP_PATH" if _TEX_SKIP_RE.search(rel) else
+        "CUBEMAP_OR_VOLUME" if dds_info.get("is_cubemap") or dds_info.get("is_volume") else
+        "UNSUPPORTED_DIMENSION_OR_ARRAY" if int(dds_info.get("resource_dimension", 3)) != 3 or int(dds_info.get("array_size", 1)) > 1 else
+        "PREMULTIPLIED_ALPHA" if (int(g0(dds_info, "misc_flags2")) & 7) == 2 else
+        "UNSUPPORTED_FORMAT" if fmt == "UNKNOWN" or fmt.startswith("DXGI_") else
+        "BELOW_2K" if max(w, h) < 2048 else None
+    )
+    if skip_why: return ret("SKIP", skip_why)
+    cap = max(_VRAM_TIER_CAPS[tier_u], 2048 if _SKIN_FACE_RE.search(rel) else 0)
+    lin_srgb = bool(_LINEAR_TEX_RE.search(rel) and fmt.endswith("_SRGB"))
+    srgb_retag = bool(lin_srgb and dds_info.get("is_srgb"))
+    if lin_srgb: fmt = fmt[:-5]
+    if max(w, h) <= cap: return ret("SKIP", "WITHIN_CAP", fmt, w, h, srgb_retag)
+    sc = cap / max(w, h)
+    dim = (lambda v: max(4, (int(round(v * sc)) // 4) * 4)) if fmt.startswith("BC") else (lambda v: max(1, int(round(v * sc))))
+    return ret("CONVERT", "EXCEEDS_CAP", fmt, dim(w), dim(h), srgb_retag)
 def resolve_vfs_loose_texture_winners(mods_dir, active_mods_low_to_high):
-    mdir, winners = Path(os.path.abspath(str(mods_dir))), {}
+    mdir = Path(_op_abspath(str(mods_dir)))
+    winners = {}
     for mod in active_mods_low_to_high:
         if cf(mod).startswith("dbw_vram_optimized_"): continue
-        tdir = mdir / mod / "textures"
-        if nisd(tdir): continue
+        mod_root = mdir / mod
+        try:
+            with os.scandir(mod_root) as it: tdir = nx((Path(e.path) for e in it if ncf(e) == "textures" and isd_ns(e)))
+        except OSError: continue
+        if tdir is None: continue
         for dp, _, fns in os.walk(tdir):
             for fn in fns:
                 if not fn.casefold().endswith(".dds"): continue
                 p = Path(dp, fn)
-                rel = relp(p, mdir / mod)
-                st = p.stat()
+                try: st = p.stat()
+                except OSError: continue
+                rel = relp(p, mod_root)
                 winners[rel.casefold()] = mk('relpath winner_mod src_path mtime_ns size', rel, mod, str(p), st.st_mtime_ns, st.st_size)
     return winners
 def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_mods_low_to_high=None, pinned_sha256=None):
-    from modops_shared import run_hidden
+    import tempfile
+    from modops_shared import rm_tree, run_hidden, wtext
     from modops_vfs_engine import ordered_mods
     tier_u = str(tier).upper()
+    if tier_u not in _VRAM_TIER_CAPS: raise ValueError(f"INVALID_VRAM_TIER: {tier}")
     overlay_mod = f"DBW_VRAM_Optimized_{tier_u}"
-    mdir = Path(os.path.abspath(str(m2(ctx, "mods"))))
+    mdir = Path(_op_abspath(str(m2(ctx, "mods"))))
     out_root = mdir / overlay_mod
-    man_path = out_root / "manifest.json"
-    old_man = read_json_dict(man_path)
-    old_entries = gmap(old_man, "entries")
+    man_path = pf(ctx, f"modops-vram-overlay-{tier_u.lower()}.json")
+    old_entries = gmap(read_json_dict(man_path), "entries")
     active = list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir)
     winners = resolve_vfs_loose_texture_winners(mdir, active)
-    if pinned_sha256 and texconv_exe and hash_file(Path(texconv_exe)) != pinned_sha256.lower():
-        raise ValueError("TEXCONV_PIN_MISMATCH")
-    runner = run or run_hidden
-    new_entries, converted, reused, skipped, pruned = {}, [], [], [], []
-    for k, win in sorted(winners.items()):
-        try: info = parse_dds_header(win["src_path"])
-        except (OSError, ValueError):
-            skipped.append({"relpath": win["relpath"], "reason": "UNREADABLE_DDS"})
-            continue
-        plan = classify_dds_target(win["relpath"], info, tier_u)
-        if vne(plan, "action", "CONVERT"):
-            skipped.append({"relpath": win["relpath"], "reason": plan["reason"]})
-            continue
-        dst = out_root / win["relpath"]
-        prev = gmap(old_entries, k)
-        if (isf(dst) and geq(prev, "winner_mod", win["winner_mod"]) and geq(prev, "mtime_ns", win["mtime_ns"])
-                and geq(prev, "size", win["size"]) and geq(prev, "format", plan["format"])):
-            new_entries[k] = prev
-            reused.append(win["relpath"])
-            continue
-        if not texconv_exe: raise ValueError("TEXCONV_MISSING")
-        mkdirs(dst.parent)
-        cmd = [str(texconv_exe), "-w", str(plan["target_w"]), "-h", str(plan["target_h"]), "-f", plan["format"],
-               "-sepalpha", "-m", "0", "-y", "-o", str(dst.parent), str(win["src_path"])]
-        res = runner(cmd, timeout=300)
-        if res.returncode != 0: raise RuntimeError(f"texconv failed ({res.returncode}) on {win['relpath']}")
-        new_entries[k] = mk('relpath winner_mod mtime_ns size format target_w target_h',
-                            win["relpath"], win["winner_mod"], win["mtime_ns"], win["size"], plan["format"], plan["target_w"], plan["target_h"])
-        converted.append(win["relpath"])
-    for k, prev in sorted(old_entries.items()):
-        if k not in new_entries:
-            stale = out_root / prev.get("relpath", k)
-            if isf(stale): unlink_ok(stale)
-            pruned.append(prev.get("relpath", k))
-    mkdirs(out_root)
-    write_json(man_path, mk('schema tier overlay_mod entries', "modops.vram-overlay.v1", tier_u, overlay_mod, new_entries), durable=True)
+    if pinned_sha256 and texconv_exe and hash_file(Path(texconv_exe)) != pinned_sha256.lower(): raise ValueError("TEXCONV_PIN_MISMATCH")
+    run_fn = run or run_hidden
+    new_entries = {}
+    converted = []
+    reused = []
+    skipped = []
+    pruned = []
+    skip_add = lambda r, why: ap_d(skipped, 'relpath reason', r, why)
+    try:
+        for k, win in sorted(winners.items()):
+            rel = win["relpath"]
+            try: info = parse_dds_header(win["src_path"])
+            except _E_OV:
+                skip_add(rel, "UNREADABLE_DDS")
+                continue
+            plan = classify_dds_target(rel, info, tier_u)
+            if vne(plan, "action", "CONVERT"):
+                skip_add(rel, plan["reason"])
+                continue
+            dst = out_root / rel
+            prev = gmap(old_entries, k)
+            rec = mk('relpath winner_mod mtime_ns size format target_w target_h',
+                     rel, win["winner_mod"], win["mtime_ns"], win["size"], plan["format"], plan["target_w"], plan["target_h"])
+            if isf(dst) and all(geq(prev, f, v) for f, v in rec.items()):
+                new_entries[k] = prev
+                reused.append(rel)
+                continue
+            if lgt(str(dst), 255) or lgt(str(dst.parent), 247) or lgt(str(win["src_path"]), 255):
+                skip_add(rel, "MAX_PATH_EXCEEDED")
+                continue
+            if not texconv_exe: raise ValueError("TEXCONV_MISSING")
+            if prev.get("relpath") and vne(prev, "relpath", rel) and isf(old_f := out_root / prev["relpath"]): unlink_ok(old_f)
+            mkdirs(dst.parent)
+            cmd = [str(texconv_exe), "-w", str(plan["target_w"]), "-h", str(plan["target_h"]), "-f", plan["format"],
+                   "-sepalpha", *(["-srgbo"] if plan.get("srgb_retag") else []), "-m", "0", "-y"]
+            with tempfile.TemporaryDirectory(prefix=".texconv-", dir=dst.parent) as tdir:
+                exec_cmd = [*cmd, "-o", tdir, str(win["src_path"])]
+                try: res = run_fn(exec_cmd, timeout=300)
+                except _E_OSUB as exc:
+                    if isf(dst): unlink_ok(dst)
+                    skip_add(rel, f"TEXCONV_ERROR:{type(exc).__name__}")
+                    continue
+                produced = nx((Path(tdir, f) for f in sorted(os.listdir(tdir)) if f.casefold().endswith(".dds"))) if res.returncode == 0 else None
+                if res.returncode != 0 or produced is None or fsz(produced) <= 0:
+                    if isf(dst): unlink_ok(dst)
+                    skip_add(rel, f"TEXCONV_FAILED_{res.returncode}")
+                    continue
+                os.replace(produced, dst)
+            new_entries[k] = rec
+            converted.append(rel)
+    finally:
+        for k, prev in sorted(old_entries.items()):
+            if k not in new_entries:
+                if isf(stale := out_root / prev.get("relpath", k)): unlink_ok(stale)
+                pruned.append(prev.get("relpath", k))
+        if isd(out_root):
+            for dp, _, fns in os.walk(out_root, topdown=False):
+                for fn in fns:
+                    if fn.casefold().endswith(".dds") and cfnin(relp(fp := Path(dp, fn), out_root), new_entries):
+                        unlink_ok(fp)
+                        if (rp := relp(fp, out_root)) not in pruned: pruned.append(rp)
+                if Path(dp) != out_root:
+                    try: os.rmdir(dp)
+                    except OSError: pass
+            if new_entries:
+                if nisf(out_root / "meta.ini"): wtext(out_root / "meta.ini", "[General]\nnotes=Generated by Dragon Break Workshop\n")
+            else: rm_tree(out_root)
+        write_json(man_path, mk('schema tier overlay_mod entries', "modops.vram-overlay.v1", tier_u, overlay_mod, new_entries), durable=True)
+        __import__("modops_sort")._pbr_size.cache_clear()
     return mk('schema tier overlay_mod converted reused pruned skipped manifest_path',
               "modops.vram-overlay-result.v1", tier_u, overlay_mod, converted, reused, pruned, skipped, str(man_path))

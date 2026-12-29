@@ -61,7 +61,10 @@ def _walk_plugin(path, *, shape=False):
     head = read_tes4(io.BytesIO(data), size := len(data))
     masters = tuple(m.casefold() for m in head["masters"])
     if shape and lne(set(masters), len(masters)): raise ValueError("duplicate masters")
-    pos, ends, out, seen = head["start"], [], ([("TES4", data[:head["start"]])] if shape else {}), _Cnt()
+    pos = head["start"]
+    ends = []
+    out = [("TES4", data[:head["start"]])] if shape else {}
+    seen = _Cnt()
     while pos < size:
         while ends and (pos == sub2(ends, -1, 0) if shape else pos >= sub2(ends, -1, 0)):
             ends.pop()
@@ -161,16 +164,29 @@ def _pbr_size(root, _mtime):
     for p in paths[::max(1, len(paths) // 16)]:
         with open(p, "rb") as f: sizes += [max(_upf("<2I", head, 12))] if leq(head := f.read(20), 20) else []
     return sorted(sizes)[len(sizes) // 2] if sizes else None
+def _pbr_dir_token(root):
+    top = os.stat(root).st_mtime_ns
+    pbr = root / 'textures/pbr'
+    if not isd(pbr): return top
+    sub = top
+    for dp, _, _ in os.walk(pbr):
+        try: sub = max(sub, os.stat(dp).st_mtime_ns)
+        except OSError: pass
+    return sub
 def quality_vfs_rank(name, entry=None, root=None):
-    try: pbr = root is not None and any(ncf(c) == "pbrnifpatcher" and isd(c) for c in Path(root).iterdir())
+    try:
+        pbr = root is not None and (
+            any(ncf(c) == "pbrnifpatcher" and isd(c) for c in Path(root).iterdir())
+            or isd(Path(root, "textures", "pbr"))
+        )
     except OSError: pbr = False
     nm = str(name)
     full = f"{name} {gstr(entry or {}, 'file_name')}"
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and nany((d.get(k) for k in _QT21)): return 0
     if _pbr_kind(name, _PBR_BASE): return 1
     if _pbr_kind(name, _PBR_AIO): return 0.95
-    if pbr or _has_pbr_name(name):
-        try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
+    if pbr or _has_pbr_name(full):
+        try: size = _pbr_size(Path(root), _pbr_dir_token(Path(root))) if root is not None else None
         except OSError: size = None
         if size is not None: return 0.9 * (1 - min(size, 8192) / 8192)
         if _QR_8K.search(full): return 0.0
@@ -181,17 +197,35 @@ def quality_vfs_rank(name, entry=None, root=None):
         except OSError: has_bsa = False
         return 0.55 if has_bsa else 0
     if _QR_CM.search(full): return 2
-    if _QR_S2X.search(nm): return 3.5
-    return 3 if _QR_HP.search(full) and nrx(_QR_DW, full) else (5 if _QR_HD2.search(full) else (6 if _QR_LEG.search(full) else 4))
+    return (3.5) if (_QR_S2X.search(nm)) else (3 if _QR_HP.search(full) and nrx(_QR_DW, full) else (5 if _QR_HD2.search(full) else (6 if _QR_LEG.search(full) else 4)))
 def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, name_key=str.casefold, rank=None):
     selected = list(selected)
-    deps = {n: list(gt(dependencies, n)) for n in selected}
+    canon = {name_key(n): n for n in selected}
+    dep_map = {name_key(k): v for k, v in (dependencies or {}).items()}
+    deps = {n: [canon[k] for p in dep_map.get(name_key(n), ()) if (k := name_key(p)) in canon and vne(canon, k, n)] for n in selected}
     topological(selected, deps)
     reverse = {n: [] for n in selected}
     for node, parents in deps.items():
         for p in parents: vapp(reverse, p, node)
-    for rule in rules:
-        if geq(rule, "kind", "mod_after"): vapp(reverse, rule["dependency"], rule["mod"])
+    def _reach(src, dst):
+        seen = {src}
+        stk = [src]
+        while stk:
+            cur = stk.pop()
+            if cur == dst: return True
+            for nxt in reverse.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stk.append(nxt)
+        return False
+    def _pairs(rs):
+        for r in (rs or ()):
+            if geq(r, "kind", "mod_after") and (ku := name_key(r["dependency"])) in canon and (kv := name_key(r["mod"])) in canon:
+                if (u := canon[ku]) != (v := canon[kv]): yield u, v
+    for u, v in _pairs(sealed_rules): vapp(reverse, u, v)
+    topological(selected, reverse)
+    for u, v in _pairs(rules):
+        if not _reach(v, u): vapp(reverse, u, v)
     return topological(selected, reverse, rank=rank)
 def pgpatcher_priority(names):
     names = list(names)
@@ -226,7 +260,8 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
     if provs is None: provs = resource_providers(ctx.mo2, enabled, ga(ctx, "game"))
     sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, provs, {}
     sc.strings = _Strings(sc.providers)
-    fits, translations = fit_table(sc), {cf(e["name"]) for e in entries if e.get("name") and entry_category(e) == "Translation"}
+    fits = fit_table(sc)
+    translations = {cf(e["name"]) for e in entries if e.get("name") and entry_category(e) == "Translation"}
     reported = {(cfk(r, "plugin"), cfk(r, "translation_mod")) for r in fits}
     for key, chain in sorted(plugin_copies(sc).items()):
         copies = [_decoded_copy(sc, c) for c in chain]
@@ -260,7 +295,9 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
     def pwin_one(ch, rk): return min(ch, key=lambda c: rk.get(c["mod"], n_ord + 1) if vge(c, "priority", 0) else n_ord)["mod"]
     cur_plug = {k: pwin_one(ch, cur_pos) for k, ch in vit(sc.cache, "copies")}
     cur_col = {p: min(owners, key=cur_pos.__getitem__) for p, owners in collisions.items()}
-    by_mod_col, by_mod_plug, by_mod_edge = _dd(list), _dd(list), _dd(list)
+    by_mod_col = _dd(list)
+    by_mod_plug = _dd(list)
+    by_mod_edge = _dd(list)
     for p, owners in collisions.items():
         for m in owners: vapp(by_mod_col, m, (p, owners))
     for k, ch in vit(sc.cache, "copies"):
@@ -355,8 +392,7 @@ def _swf_skyui_state(path):
 def _paper_map(root, top):
     lod = root / "meshes/terrain/tamriel"
     tex = root / "textures/terrain/tamriel"
-    if any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any(isf(tex / n) for n in _QT14): return True
-    return isf(lod / "tamriel.32.0.0.btr") and nany((any(lod.glob(f"tamriel.{n}.*.btr")) for n in _QT13))
+    return (True) if (any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any(isf(tex / n) for n in _QT14)) else (isf(lod / "tamriel.32.0.0.btr") and nany((any(lod.glob(f"tamriel.{n}.*.btr")) for n in _QT13)))
 _UPGRADE_CHAINS = None
 def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.json, loaded once
     global _UPGRADE_CHAINS
@@ -413,7 +449,7 @@ def script_conflicts(mods_dir, ordered):
     def header(mod):  # (own plugins, plugins it builds on)
         own = [p for p in (Path(mods_dir, mod)).iterdir() if extcf(p) in _PLUGIN_EXTS]
         return {ncf(p) for p in own}, {m.casefold() for p in own for m in _plugin_masters({"path": p})} | {ncf(p) + ext
-                for p in (Path(mods_dir) / mod).glob("MCM/Config/*") for ext in _PLUGIN_EXTS}
+                for p in (Path(mods_dir, mod)).glob("MCM/Config/*") for ext in _PLUGIN_EXTS}
     override = _lru(None)(lambda mod: all(f.endswith(".pex") and lgt(gt(owners, f[8:]), 1) for f in _shipped(Path(mods_dir, mod))))
     for script, found in sorted((k, v) for k, v in owners.items() if lgt(v, 1)):
         built = {mod: (int.from_bytes(data[8:16], "big") if (data := path.read_bytes())[:4] == b"\xfa\x57\xc0\xde" else 0, data[16:]) for mod, path in found}
@@ -492,11 +528,12 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     for skin in [n for n in names if ui[n] and n != nordic and not guarded(n) and nv(has_dll, n) and _UI_RESKIN.search(n)]:
         above = [n for n in order[:order.index(skin)] if n in has_dll and n not in off and ui[n].keys() & ui[skin].keys()]
         stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)
-        bases = [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or nrx(_UI_RESKIN, n))]
-        if bases: move(skin, bases[0])
+        if (bases := [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or nrx(_UI_RESKIN, n))]): move(skin, bases[0])
     upd = _QT4
     for n in [n for n in free() if tops[n] & {"textures", "meshes"} and upd.match(n)]:
-        above, pre, on = order[:order.index(n)], upd.match(n)[1].casefold(), set(live())
+        above = order[:order.index(n)]
+        pre = upd.match(n)[1].casefold()
+        on = set(live())
         if " " not in pre: continue
         text = has_plugin(n) or tops[n] & {"interface", "scripts", "strings"}  # only text can hide a translation that lies between the fix and its base
         stop = max((i for i, o in enumerate(above) if text and (pinned(o) or _UI_CHT.search(o))), default=-1)
@@ -665,89 +702,112 @@ def theme(entry):
     return KINDS.get(entry.get("subtype") if cat not in _QT2 else None) or (next(i for i, t in enumerate(LABELS["themes"]) if cat in t["from"]), "")
 def label(place, lang): return (sub2(row, "kinds", place[1]) if place[1] else row)[lang] if (row := sub2(LABELS, "themes", place[0])) else ""
 def _asset_keys(folder):  # namespaced loose:/bsa: keys + one * key per texture material set
-    loose, bsa_keys = set(), set()
-    todo = [(str(folder), "")]
+    from modops_shared import _win_long_path
+    loose = set()
+    bsa_keys = set()
+    todo = [(str(_win_long_path(folder)), "")]
     while todo:
         base, rel = todo.pop()
-        if not os.path.isdir(base): continue
-        with os.scandir(base) as found: rows = [(e, rel + ncf(e)) for e in found]
-        todo += [(e.path, r + "/") for e, r in rows if isd_ns(e)]
+        try:
+            if not os.path.isdir(base): continue
+            with os.scandir(base) as found: rows = [(e, rel + ncf(e)) for e in found]
+        except OSError: continue
         for e, r in rows:
-            if isd_ns(e) or r == "meta.ini" or not nsw(r, _QT1): continue
+            try: is_sub = isd_ns(e)
+            except OSError: continue
+            if is_sub:
+                ap(todo, e.path, r + "/")
+                continue
+            if r == "meta.ini" or not nsw(r, _QT1): continue
             loose.add(r)
             if r.endswith(".bsa") and "/" not in r:
                 try:
                     for bpath in __import__("modops_vfs_engine").bsa_paths(Path(e.path)):
-                        bsa_keys.add(slcf(bpath))
+                        bp = slcf(bpath).lstrip("./")
+                        if bp and nsw(bp, _QT1): bsa_keys.add(bp)
                 except (OSError, ValueError, _serr): pass
     mat = {"*" + _MAP.sub("", k.replace("textures/pbr/", "textures/")).removesuffix(".dds")
            for k in (loose | bsa_keys) if k.startswith("textures/") and k.endswith(".dds")}
     return {f"loose:{k}" for k in loose} | {f"bsa:{k}" for k in bsa_keys} | mat
 def tarjan_scc(graph):
-    idx, low, stack, on_s, out, cur = {}, {}, [], set(), [], [0]
-    def visit(v):
-        idx[v] = low[v] = cur[0]
-        cur[0] += 1
-        stack.append(v)
-        on_s.add(v)
-        for w in gt(graph, v):
-            if w not in idx:
-                visit(w)
-                low[v] = min(low[v], low[w])
-            elif w in on_s: low[v] = min(low[v], idx[w])
-        if veq(low, v, idx[v]):
-            comp = []
-            while True:
-                w = stack.pop()
-                on_s.discard(w)
-                comp.append(w)
-                if w == v: break
-            out.append(comp)
-    for node in sorted(graph):
-        if node not in idx: visit(node)
+    idx, low, stack, on_s, out, cur = {}, {}, [], set(), [], 0
+    for root in sorted(graph):
+        if root in idx: continue
+        work = [(root, iter(sorted(gt(graph, root))), True)]
+        while work:
+            v, nbrs, init = work[-1]
+            if init:
+                idx[v] = low[v] = cur
+                cur += 1
+                stack.append(v)
+                on_s.add(v)
+                work[-1] = (v, nbrs, False)
+            for w in nbrs:
+                if w not in idx:
+                    ap(work, w, iter(sorted(gt(graph, w))), True)
+                    break
+                if w in on_s: low[v] = min(low[v], idx[w])
+            else:
+                work.pop()
+                if work:
+                    p = sub2(work, -1, 0)
+                    low[p] = min(low[p], low[v])
+                if veq(low, v, idx[v]):
+                    comp = []
+                    while True:
+                        w = stack.pop()
+                        on_s.discard(w)
+                        comp.append(w)
+                        if w == v: break
+                    out.append(comp)
     return out
 def classify_aio_breadth(folder_or_keys):
     keys = _asset_keys(folder_or_keys) if isinstance(folder_or_keys, (str, os.PathLike)) else set(folder_or_keys)
-    rels = [k.split(":", 1)[1] if k.startswith(("loose:", "bsa:")) else k for k in keys if nsw(k, "*")]
+    raw = (k.split(":", 1)[1] if k.startswith(("loose:", "bsa:")) else k for k in keys if nsw(k, "*"))
+    rels = [("textures/" + r[13:]) if r.startswith("textures/pbr/") else r for r in raw]
     doms = sorted({dom for dom, pfxs in _AIO_DOMAINS if any(r.startswith(tuple(pfxs)) for r in rels)})
     kind = "aio" if lge(doms, 3) else ("multi" if leq(doms, 2) else ("specific" if leq(doms, 1) else "empty"))
     return mk('kind domains breadth', kind, doms, len(doms))
-def _tier14_slot(name):
+def _tier14_slot(name, cat=None):
     low = cf(name)
+    is_owned = low.startswith(_QT2000)
+    if cat in ("Patches", "Translation") and not is_owned: return None
     for i, pfx in enumerate(_T14B_ORDER):
         if low.startswith(pfx): return 15, i
     for i, pfx in enumerate(_T14A_ORDER):
         if low.startswith(pfx): return 14, i
-    if low.startswith("modops - ") or low.startswith("modops_"): return 15, len(_T14B_ORDER) - 3
-    return None
-def canonical_14tier_order(entries, mods_dir=None, *, masters_by_mod=None):
-    mcount = {cf(k): (len(v) if isinstance(v, (list, tuple, set)) else int(v)) for k, v in (masters_by_mod or {}).items()}
+    return (15, len(_T14B_ORDER) - 3) if (low.startswith("modops - ") or low.startswith("modops_")) else (None)
+def canonical_14tier_order(entries, mods_dir=None, *, masters_by_mod=None, disk_order=True):
+    mcount = {cf(k): (int(v) if isinstance(v, (int, str)) else len(v)) for k, v in (masters_by_mod or {}).items()}
     ranked = []
     for idx, raw in enumerate(entries):
         e = raw if is_dict(raw) else {"name": str(raw)}
         nm = str(e["name"])
-        t14 = _tier14_slot(nm)
-        if t14 is not None:
-            key = (t14[0], t14[1], 0, idx)
+        cat = entry_category(e)
+        tie = -idx if disk_order else idx
+        t14 = _tier14_slot(nm, cat)
+        if t14 is not None and t14[0] >= 14:
+            key = (t14[0], t14[1], 0, tie)
+        elif cat == "Patches":
+            mc = mcount.get(cf(nm), len(gseq(e, "patch_for")) + len(gseq(e, "requires")))
+            key = (12, mc, 0, tie)
+        elif cat == "Translation":
+            key = (13, 0, 0, tie)
+        elif t14 is not None:
+            key = (t14[0], t14[1], 0, tie)
         else:
             t_idx = theme(e)[0]
-            cat = entry_category(e)
-            if cat == "Patches":
-                mc = mcount.get(cf(nm), len(gseq(e, "patch_for")) + len(gseq(e, "requires")))
-                key = (12, mc, 0, idx)
-            elif cat == "Translation":
-                key = (13, 0, 0, idx)
-            else:
-                aio_rk = 0
-                if mods_dir and isd(Path(mods_dir, nm)):
-                    b = classify_aio_breadth(Path(mods_dir, nm))["breadth"]
-                    aio_rk = 0 if b >= 3 else 1
-                key = (min(t_idx + 1, 11), aio_rk, 0, idx)
+            aio_rk = 1
+            if mods_dir and isd(Path(mods_dir, nm)):
+                b = classify_aio_breadth(Path(mods_dir, nm))["breadth"]
+                aio_rk = 0 if b >= 3 else (1 if b in (0, 2) else 2)
+            key = (min(t_idx + 1, 11), aio_rk, 0, tie)
         ap(ranked, key, nm)
     low_to_high = [nm for _, nm in sk(ranked, ig(0))]
     return list(reversed(low_to_high))  # MO2 modlist.txt disk order: index 0 = highest VFS priority (Theme 14b)
 def _blocks(low, above, group):
-    inside, need = {n: i for i, n in enumerate(low)}, _Cnt()
+    inside = {n: i for i, n in enumerate(low)}
+    need = _Cnt()
     for n in low: need.update(m for m in above[n] if m in inside)
     def fill(order):  # the mods of each block, or None when some find no place
         left = need.copy()
@@ -780,7 +840,10 @@ def _blocks(low, above, group):
 def group_mods(mods_dir, high_first, off, places, rules=()):
     low = list(reversed(high_first))
     on = [n for n in high_first if n not in off]
-    at, prev, above, rows = {n: i for i, n in enumerate(low)}, {}, {n: set() for n in low}, []
+    at = {n: i for i, n in enumerate(low)}
+    prev = {}
+    above = {n: set() for n in low}
+    rows = []
     with ThreadPoolExecutor(8) as pool:
         for name, keys in zip(on, pool.map(lambda n: _asset_keys(Path(mods_dir, n)), on)):
             for key in keys:
@@ -851,7 +914,8 @@ def label_mods(mo2, lang, entries):
     for e in entries:
         made = nx((n[1:] for n in LABELS["notes"] if ng(e, "modid") and _rs(n[0], e["name"], _RI)))
         texts = dict(zip(_QT116, made or (gstr(e, "purpose_zh"), gstr(e, "why"))))
-        ini, place = mo2 / "mods" / e["name"] / "meta.ini", theme(e)
+        ini = mo2 / "mods" / e["name"] / "meta.ini"
+        place = theme(e)
         def stamp(): return fmns(ini) if isf(ini) else 0
         number = ",".join(vs(ids, p) for p in dict.fromkeys((place, (place[0], ""))))
         text = j1(texts[lang].split())

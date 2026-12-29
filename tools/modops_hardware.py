@@ -1,13 +1,14 @@
+from os.path import splitdrive as _ospath_splitdrive
 import ctypes, datetime, hashlib, itertools, json, os, re, shutil, subprocess, sys, time, uuid
 from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import (
-    REPO_ROOT, _E_AO, _E_OSUB, _E_OVKTA, _E_OVTA, ap, ap_d, cf, cfo, env, g0, ga, gd, geq, gg, gmap, gne, gnum, gok,
-    gs, gseq, gt, is_bool, is_dict, is_int, is_list, is_text, isd, j0, lge, lle, llt, load_consts, mk, mku, nall,
-    nany, ndict, ng, nlist, nrx, nv, nx, pf, read_json, read_json_or, run_hidden, say, scf, sub2, text_of, try_or,
-    veq, vge, vget, vi, vin, vit, vlt, vne, vnin, vstrip, write_json,
+    REPO_ROOT, _E_AO, _E_OSUB, _E_OVKTA, _E_OVTA, ap, ap_d, cf, cfo, env, g0, ga, gd, geq, gg, gmap, gne, gnum,
+    gok, gs, gseq, gt, is_bool, is_dict, is_int, is_list, is_text, isd, j0, lge, lle, llt, load_consts, mk, mku,
+    nall, nany, ndict, ng, nlist, nrx, nv, nx, pf, read_json, read_json_or, run_hidden, say, scf, sub2, text_of,
+    try_or, veq, vge, vget, vi, vin, vit, vlt, vne, vnin, vok, vstrip, write_json,
 )
 from ctypes import byref as _byref, c_int as _cint, sizeof as _csz
 from itertools import count as _icnt
@@ -28,8 +29,7 @@ def cpu_isa():
         fn = _api("kernel32", "IsProcessorFeaturePresent", w.BOOL, w.DWORD)
         k32 = __import__("modops_win32").dll("kernel32")
         xstate = _api(k32, "GetEnabledXStateFeatures", ctypes.c_uint64)() if hasattr(k32, "GetEnabledXStateFeatures") else 0xE7
-        if (xstate & 0xE0) == 0xE0 and fn(41): return "avx512"
-        return "avx2" if (xstate & 0x4) == 0x4 and fn(40) else ("avx" if (xstate & 0x4) == 0x4 and fn(39) else "none")
+        return ("avx512") if ((xstate & 0xE0) == 0xE0 and fn(41)) else ("avx2" if (xstate & 0x4) == 0x4 and fn(40) else ("avx" if (xstate & 0x4) == 0x4 and fn(39) else "none"))
     except _E_AO: return "avx"
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
 NON_RT_RANGES = _QT14
@@ -183,13 +183,15 @@ class DxgiDisplayBackend:
         finally: _release(fac)
     def system_memory_bytes(self): return getattr(memory_status(), "total_phys", 0)
     def _storage(self, path, prop):  # raw answer of IOCTL_STORAGE_QUERY_PROPERTY
-        drive = os.path.splitdrive(os.path.abspath(path))[0]
+        drive = _ospath_splitdrive(os.path.abspath(path))[0]
         create, ioctl, close_h = _apis(
             "kernel32", "CreateFileW:H S D D V D D H,DeviceIoControl:B H D V D V D P V,CloseHandle:B H",
         )
         handle = create("\\\\.\\" + drive, 0, 3, None, 3, 0, None) if drive else None
         if handle in (None, w.HANDLE(-1).value): return b""
-        query, out, n = (w.DWORD * 3)(prop, 0, 0), ctypes.create_string_buffer(1024), w.DWORD()
+        query = (w.DWORD * 3)(prop, 0, 0)
+        out = ctypes.create_string_buffer(1024)
+        n = w.DWORD()
         try: ok = ioctl(handle, 0x2D1400, query, 12, out, 1024, _byr(n), None)
         finally: close_h(handle)
         return out.raw[:n.value] if ok else b""
@@ -221,8 +223,7 @@ def read_autohdr(game_exe=None, *, values=None):
 def auto_hdr_policy(display, *, cs_hdr, autohdr):
     if ng(display, "hdr_active"): return {"status": "SDR_DESKTOP", "action": None}
     if autohdr is None: return {"status": "AUTOHDR_UNVERIFIED", "action": "DISABLE_AUTOHDR_FOR_SKYRIMSE" if cs_hdr else None}
-    if cs_hdr and autohdr: return {"status": "CONFLICT", "action": "DISABLE_AUTOHDR_FOR_SKYRIMSE"}
-    return {"status": "CS_HDR" if cs_hdr else "AUTOHDR" if autohdr else "HDR_PASSTHROUGH", "action": None}
+    return ({"status": "CONFLICT", "action": "DISABLE_AUTOHDR_FOR_SKYRIMSE"}) if (cs_hdr and autohdr) else ({"status": "CS_HDR" if cs_hdr else "AUTOHDR" if autohdr else "HDR_PASSTHROUGH", "action": None})
 def pick_output(outs, adapter_luid):
     return min([o for o in outs if adapter_luid is not None and veq(o, 0, tuple(adapter_luid))] or outs,
             key=lambda o: (o[1].rect.left, o[1].rect.top) != _QT101)
@@ -241,19 +242,27 @@ def _ccd(*, sizes=None, query=None, info=None):
         rc = query(2, _byr(np), paths, _byr(nm), modes, None)
         if rc != ERROR_INSUFFICIENT_BUFFER: break
     if rc: return {}
+    live_info = info is None
     info = info or _api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _cptr(DEVICE_INFO))
     buf = bytes(modes)
     out = {}
     for p in paths[: np.value]:
         src = DEVICE_INFO(type=1, size=84, luid=p.src_luid, id=p.src_id)
         sdr = DEVICE_INFO(type=11, size=24, luid=p.tgt_luid, id=p.tgt_id)
+        adv2 = DEVICE_INFO(type=15, size=36, luid=p.tgt_luid, id=p.tgt_id)
         adv = DEVICE_INFO(type=9, size=32, luid=p.tgt_luid, id=p.tgt_id)
         if info(_byr(src)) == 0:
             white = int.from_bytes(bytes(sdr.payload[:4]), "little") if info(_byr(sdr)) == 0 else 0
-            adv_en, wide_enf = None, None
-            if info(_byr(adv)) == 0:
+            adv_en = None
+            wide_enf = None
+            if live_info and os.name == "nt" and info(_byr(adv2)) == 0:
+                mode = int.from_bytes(bytes(adv2.payload[4:8]), "little")
+                adv_en = mode in (1, 2)
+                wide_enf = mode == 1
+            elif info(_byr(adv)) == 0:
                 flags = int.from_bytes(bytes(adv.payload[:4]), "little")
-                adv_en, wide_enf = bool(flags & 2), bool(flags & 4)
+                adv_en = bool(flags & 2)
+                wide_enf = bool(flags & 4)
             off = 64 * p.src_mode
             src_mode = p.src_mode < nm.value and int.from_bytes(buf[off : off + 4], "little") == 1
             pw = int.from_bytes(buf[off + 16 : off + 20], "little") if src_mode else 0
@@ -314,18 +323,12 @@ def gpu_arch(a):
     dev = g0(a, "device_id")
     vendor = a.get("vendor") or VENDORS.get(a.get("vendor_id"), "generic")
     if vendor == "nvidia":
-        if dev >= 0x2B00 or _rsearch(r"(?i)\bRTX\s*50\d{2}\b", desc): return "blackwell", 5
-        if (dev >= ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*40\d{2}\b|\bAda\b", desc): return "ada", 4
-        if (0x2200 <= dev < ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*30\d{2}\b", desc): return "ampere", 3
-        if (dev and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*20\d{2}\b", desc): return "turing", 2
-        return "gtx", 1
+        if dev >= 0x2B00 or _rsearch(r"(?i)\bRTX\s*50[5-9]\d\b|\bBlackwell\b", desc): return "blackwell", 5
+        if (dev >= ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*40[5-9]\d\b|\bAda\b", desc): return "ada", 4
+        return ("ampere", 3) if ((0x2200 <= dev < ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*(?:30[5-9]\d|A\d{4})\b|\bAmpere\b", desc)) else (("turing", 2) if ((dev and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*20[5-8]\d\b|\bQuadro\s+RTX\b|\bTuring\b", desc)) else ("gtx", 1))
     if vendor == "amd":
-        if _rsearch(r"(?i)\bRX\s*90\d0\b", desc): return "rdna4", 4
-        if _rsearch(r"(?i)\bRX\s*7\d{3}\b", desc): return "rdna3", 3
-        return ("rdna2", 2) if _rsearch(r"(?i)\bRX\s*6\d{3}\b", desc) else ("rdna1", 1)
-    if vendor == "intel":
-        return ("arc", 3) if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else ("igpu", 1)
-    return "generic", 0
+        return ("rdna4", 4) if (_rsearch(r"(?i)\bRX\s*90\d0\b", desc)) else (("rdna3", 3) if (_rsearch(r"(?i)\bRX\s*7\d{3}\b", desc)) else (("rdna2", 2) if _rsearch(r"(?i)\bRX\s*6\d{3}\b", desc) else ("rdna1", 1)))
+    return (("arc", 3) if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else ("igpu", 1)) if (vendor == "intel") else ("generic", 0)
 def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     rep = report if is_dict(report) else {}
     gpu = select_primary_gpu(rep["adapters"]) if is_list(rep.get("adapters")) else gmap(rep, "gpu") or rep
@@ -340,7 +343,9 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     vendor = gpu.get("vendor") or VENDORS.get(gpu.get("vendor_id"), "generic")
     arch, arch_rank = gpu_arch({**gpu, "vendor": vendor})
     proxy_bad = bool(gpu.get("proxy_conflict"))
-    w, h, hz = int(gnum(disp, "width")), int(gnum(disp, "height")), int(gnum(disp, "refresh_hz"))
+    w = int(gnum(disp, "width"))
+    h = int(gnum(disp, "height"))
+    hz = int(gnum(disp, "refresh_hz"))
     aspect = classify_aspect_ratio(w, h)
     adv_en = disp.get("advanced_color_enabled")
     wide_enf = bool(disp.get("wide_color_enforced"))
@@ -356,20 +361,21 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     elif vendor == "intel": up_id, up_name, fg_fam = 2, "fsr", "none"
     else: up_id, up_name, fg_fam = 0, "none", "none"
     fg_on = bool(hz >= FG_MIN_HZ and fg_fam != "none" and not proxy_bad and vram_gb >= 6)
-    vrr = bool(disp["vrr"]) if "vrr" in disp and disp["vrr"] is not None else bool(hz >= 120 and disp.get("tearing", True))
-    cap = vrr_frame_cap(hz, fg_on) if hz > 1 and vrr else (hz // 2 if hz > 1 and fg_on else (hz or None))
+    vrr = bool(disp["vrr"]) if "vrr" in disp and vok(disp, "vrr") else bool(hz >= 120 and disp.get("tearing", True))
+    cap = vrr_frame_cap(hz, fg_on) if hz > 1 and vrr else (hz // 2 if hz > 1 and fg_on else (hz if hz > 1 else None))
     uw_4k = bool(w * h >= UW_4K_PIXELS and vram_gb >= UW_4K_VRAM_GIB)
-    if vram_gb >= 20 and (ram_gb == 0 or ram_gb >= 64) and (h >= 2160 or uw_4k or h == 0):
+    r64 = ram_gb == 0 or ram_gb >= 64 * 0.85
+    r32 = ram_gb == 0 or ram_gb >= 32 * 0.85
+    if vram_gb >= 20 and r64 and (h >= 2160 or uw_4k or h == 0):
         tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
             "4K", "full", ("reference" if vram_gb >= 28 else "ultra"), "Ultra", 2, 50, True, (5000 if vram_gb >= 28 else 4500), 1500
         )
-    elif vram_gb >= 16 and (ram_gb == 0 or ram_gb >= 32):
+    elif vram_gb >= 16 and r32:
         tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
             ("4K" if vram_gb >= 20 and (h >= 2160 or uw_4k) else "2K"), "full", "ultra", "High", 1, 50, True,
             (4500 if vram_gb >= 20 else 4000), 1500,
         )
     elif vram_gb >= 10:
-        r32 = ram_gb == 0 or ram_gb >= 32
         tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = (
             "2K", "selective", ("ultra-gi" if h <= 1440 else "high"), ("High" if r32 else "Medium"), 1, (50 if r32 else 25), r32, 3000, 1500
         )
@@ -400,9 +406,7 @@ def entry_hardware_eligible(entry, policy):
     if not req or not is_dict(policy): return True
     if req.get("trp_eligible") and ng(policy, "trp_eligible"): return False
     if req.get("ultrawide_patches") and ng(policy, "ultrawide_patches"): return False
-    if req.get("hdr10_active") and ng(policy, "hdr10_active"): return False
-    if (vmin := req.get("vram_min_gib")) is not None and gnum(policy, "vram_gb") < vmin: return False
-    return True
+    return (False) if (req.get("hdr10_active") and ng(policy, "hdr10_active")) else ((False) if ((vmin := req.get("vram_min_gib")) is not None and gnum(policy, "vram_gb") < vmin) else (True))
 def recommend_tiers(gpu_info, display_info, ram_bytes, *, scale_cfg, storage_hdd=None):
     tiers = scale_cfg["texture_tiers"]
     vram = vram_gib(gpu_info["vram_bytes"])
@@ -440,8 +444,8 @@ def plan_pc(pc, *, scale_cfg, free_gib=None):
     # 0.85: firmware and integrated graphics keep a share of the RAM
     size = nx((n for n, r, v, d in SIZE_LADDER if ram >= r * 0.85 and vram >= v and (free_gib is None or free_gib >= d)))
     if size is None:
-        _, least, _, disk = SIZE_LADDER[-1]
-        return {"refuse": say("pc", "ram_short", f"{ram:.0f}", least)} if ram < least * 0.85 else {"refuse": say("pc", "disk_short", f"{free_gib:.0f}", disk)}
+        _, least_r, least_v, disk = SIZE_LADDER[-1]
+        return ({"refuse": say("pc", "ram_short", f"{ram:.0f}", least_r)}) if (ram < least_r * 0.85) else (({"refuse": say("pc", "vram", least_v)}) if (vram < least_v) else ({"refuse": say("pc", "disk_short", f"{(free_gib or 0):.0f}", disk)}))
     rec = recommend_tiers(pc["gpu"], pc["display"], ram * GIB, scale_cfg=scale_cfg)
     _, r, v, d = SIZE_LADDER[max(0, next(i for i, row in enumerate(SIZE_LADDER) if veq(row, 0, size)) - 1)]  # the next larger list: what this PC lacks for it
     lacks = [text for text, short in (
@@ -528,7 +532,7 @@ def _out(run, cmd):
     except _E_OSUB as exc: return None, str(exc)
     return r.returncode, j0((v.decode("mbcs" if os.name == "nt" else "utf-8", "replace") if isinstance(v, bytes) else (v or "") for v in (r.stdout, r.stderr)))
 def _num(rx, text): return vi(m, 1) if (m := _rsearch(rx, text)) else None
-def _mo2_drive(ctx): return os.path.splitdrive(text_of(ga(ctx, "mo2")))[0] or None
+def _mo2_drive(ctx): return _ospath_splitdrive(text_of(ga(ctx, "mo2")))[0] or None
 def _row(current, recommended, ok, **extra): return {"current": current, "recommended": recommended, "status": "UNKNOWN" if current is None else "OPTIMAL" if ok else "CHANGE", **extra}
 def _dir_bytes(paths, cap=200_000):
     total = 0

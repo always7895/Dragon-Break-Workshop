@@ -215,8 +215,7 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
         extra = [e for e in extra if _keep_extra(e)]
         def _keep_patch(c):
             mid = c.get("nexus_modid")
-            if mid in off_mids or blocked({"modid": mid, "name": text_of(c.get("file_name"))}): return False
-            return False if geq(c, "status", "MASTERLIST_URL_ONLY") and mid in on_mids and ng(c, "patch_plugins") and ng(c, "patch_files") else True
+            return (False) if (mid in off_mids or blocked({"modid": mid, "name": text_of(c.get("file_name"))})) else (False if geq(c, "status", "MASTERLIST_URL_ONLY") and mid in on_mids and ng(c, "patch_plugins") and ng(c, "patch_files") else True)
         patches = [c for c in patches if _keep_patch(c)]
     inst_have = _installed_files(ctx) if (extra or patches) and ga(ctx, "mo2") and ga(ctx, "profile_dir") else set()
     cached = read_json_dict(downloads / ".modops-nexus-cache.json")  # files already on disk are used, never asked for again
@@ -236,12 +235,14 @@ def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=No
     return page
 def _nx_want_hit(f, want, in_dl):
     if not f.suffix: return True
-    if (m := modops._arc_modid(f, strict=True)) and int(m) in want: return True
-    return bool(in_dl and want & {int(n) for n in re.findall(r"(?:^|[\s-])([1-9]\d{0,6})[\s-](?=v?\d)", f.stem, re.I)})
+    return (True) if ((m := modops._arc_modid(f, strict=True)) and int(m) in want) else (bool(in_dl and want & {int(n) for n in re.findall(r"(?:^|[\s-])([1-9]\d{0,6})[\s-](?=v?\d)", f.stem, re.I)}))
 def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted pages' files, browser downloads use MD5
     if not ga(ctx, "downloads"): return {}
     want = {m for m in (*want, *(r.get("modid") for k in OPTIONAL_LISTS for r in gseq(load_state(ctx.downloads), k))) if is_int(m)}
-    dl_root, cache, found, meta_hits = Path(ctx.downloads).resolve(), read_json_dict(path := Path(ctx.downloads, ".modops-nexus-cache.json")), {}, {}
+    dl_root = Path(ctx.downloads).resolve()
+    cache = read_json_dict(path := Path(ctx.downloads, ".modops-nexus-cache.json"))
+    found = {}
+    meta_hits = {}
     for f in modops._nexus_watch_files(ctx) if want else ():
         try:
             if not (isf(f) and modops._archive_ext(f)): continue

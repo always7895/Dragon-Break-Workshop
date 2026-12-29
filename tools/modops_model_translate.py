@@ -34,7 +34,7 @@ def _replace_file(path, suffix, write):
     finally: unlink_ok(temp)
 def _save(path, value):
     mkdirs(_safe_output(path).parent)
-    _replace_file(path, ".tmp", lambda temp: wtext(temp, json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"))
+    _replace_file(path, ".tmp", lambda temp: wtext(temp, _jd(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"))
 def _digest(value): return sha256_bytes(_jd(value, ensure_ascii=False, sort_keys=True, separators=_QT100).encode())
 def _rules_digest(official, entries, hand, overrides, taiwan, s2t):
     unify = tr.hash_file(tr.TAIWAN_UNIFY_PATH) if isf(tr.TAIWAN_UNIFY_PATH) else None
@@ -121,7 +121,8 @@ def official_glossary(game, profile_dir):
             names = {cfk(r, "name") for r in inv}
             if not (any("_english." in n and n.replace("_english.", "_chinese.") in names for n in names if n.startswith("strings/"))
                     or {"interface/translate_english.txt", "interface/translate_chinese.txt"} <= names): continue
-            st, prev = path.stat(), _dict(old_src.get(path.name))
+            st = path.stat()
+            prev = _dict(old_src.get(path.name))
             sig = {"name": path.name, "size": st.st_size, "mtime_ns": st.st_mtime_ns}
             sig["sha256"] = prev["sha256"] if all(geq(prev, k, v) for k, v in sig.items()) and is_text(prev.get("sha256")) else hash_file(path)
             sources.append(sig)
@@ -606,7 +607,10 @@ def _load_rule_inputs(ctx, profile, official_loader=None, live=False):
     off_ent = gd(official, "entries") if is_dict(official) else None
     amb = gd(_dict(official), "ambiguous")
     if ndict(off_ent) or ndict(amb): raise ValueError("official glossary malformed" + ("; no model translation applied" if live else ""))
-    hand, overrides, taiwan, s2t = tr.load_dictionary(ROOT / "config/cht-dictionary.json"), _overrides(), _taiwan_terms(), _ambiguous_examples()
+    hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
+    overrides = _overrides()
+    taiwan = _taiwan_terms()
+    s2t = _ambiguous_examples()
     return official, off_ent, amb, hand, overrides, taiwan, s2t, _rules_digest(official, off_ent, hand, overrides, taiwan, s2t)
 def _queue_current_rules(ctx, profile, *, official_loader=None): return _load_rule_inputs(ctx, profile, official_loader)[7]
 def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
@@ -704,7 +708,10 @@ def _queue_key(root):
     loc = str(Path(root).resolve())
     return loc.casefold() if os.name == "nt" else loc
 def export_translation_queue(ctx, directory, *, scan=None, official_loader=None, report=print):
-    root, plan, entries, prompts = _queue_root(directory, for_export=True), _queue_plan(ctx, Path(ctx.profile_dir), scan=scan, official_loader=official_loader), [], {}
+    root = _queue_root(directory, for_export=True)
+    plan = _queue_plan(ctx, Path(ctx.profile_dir), scan=scan, official_loader=official_loader)
+    entries = []
+    prompts = {}
     for i, batch in enumerate(plan["batches"], 1):
         fn = '{:05d}.json'.format(i)
         raw_p = _batch_prompt(batch, lowercase_words=plan["lowercase_words"], ambiguous_keys=plan["ambiguous_keys"], taiwan=plan["taiwan"]).encode()
@@ -724,7 +731,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
             if (exi(ex := in_dir / fn) or ex.is_symlink()) and _checked_queue_file(ex) != exp: raise ValueError("existing queue prompt differs: " + fn)
     if exi(mpath := root / "manifest.json") or mpath.is_symlink():
         old = _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE))
-        if old != manifest and old != [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]: raise ValueError("queue manifest differs; export to a new directory")
+        if old not in (manifest, [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]): raise ValueError("queue manifest differs; export to a new directory")
     for d in (root, in_dir, out_dir): mkdirs(d)
     created = sum(1 for fn, rp in prompts.items() if nexi(in_dir / fn) and ((in_dir / fn).write_bytes(rp) or True))
     if nisf(mpath) or _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) != manifest: _save(mpath, manifest)
@@ -941,7 +948,8 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
     if any(_is_link(p) or nisd(p) for p in (in_dir, out_dir)): raise ValueError("unsafe translation queue in/out directory")
     profile = Path(ctx.profile_dir)
     summary = {**dict.fromkeys(_QT2, 0), "gone_reasons": {}, "status": "COMPLETE"}
-    binding, cur_rules = _trusted_queue_binding(_dict(_json(profile / STATE_FILE, {})), root), _queue_current_rules(ctx, profile, official_loader=official_loader)
+    binding = _trusted_queue_binding(_dict(_json(profile / STATE_FILE, {})), root)
+    cur_rules = _queue_current_rules(ctx, profile, official_loader=official_loader)
     if bound := binding is not None:
         if vne(binding, "profile", ctx.profile): raise ValueError("profile-owned queue belongs to another profile")
         records = [{"file": n, **it} for n, it in vit(binding, "files")]
@@ -959,7 +967,8 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             cur_rules): raise ValueError("translation rules changed during import")
     src_rows = _current_scan_rows(plan)
     fill_bridge, fill_amb = _verified_fill_identity_rows(plan["scan"], src_rows)
-    todo_keys, named = {(it["en"], it["mod"]) for it in plan["todo"]}, {r["file"] for r in records}
+    todo_keys = {(it["en"], it["mod"]) for it in plan["todo"]}
+    named = {r["file"] for r in records}
     summary["malformed"] += sum(1 for it in out_dir.iterdir() if it.name not in named)
     learned, completed, rej_runs = gv(plan, 'learned completed rejection_runs')
     seen_ids = set()
@@ -1112,18 +1121,17 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                                 kept.pop(p["en"], None)
                             for k in orig_acc:
                                 if k not in kept and k not in probs: probs[k] = "MERGE_BATCH_REJECTED"
-                        acc = kept
-                        if acc:
+                        if (acc := kept):
                             _accept(plan, acc)
                             completed[bid] = _completion(rules_id, sorted(acc))  # L847 re-queues any key missing from learned
                             dirty_dict = dirty_state = True
                             unsaved += 1
                             ok_b += 1
                             ok_s += len(acc)
-                    keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
+                    keys = [r["en"] for r in batch]
+                    failed = {k: rsn for k, rsn in probs.items() if k not in acc}
                     rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
-                    _c0 = saw[0]
-                    if _c0:
+                    if (_c0 := saw[0]):
                         for k, rsn in failed.items():
                             if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
                         dirty_state, unsaved = True, unsaved + 1

@@ -130,7 +130,8 @@ def known_folder(folder_id, fallback=None):
     fb = Path(fallback) if fallback is not None else None
     if os.name != "nt": return fb
     try:
-        gid, out = guid_from_str(folder_id), _VP()
+        gid = guid_from_str(folder_id)
+        out = _VP()
         try:
             if api("shell32", "SHGetKnownFolderPath", w.LONG, _PT(GUID), _DW, _HD, _PT(_VP))(_BY(gid), 0, None, _BY(out)) or not out.value: return fb
             return Path(t) if (t := ctypes.wstring_at(out.value)) else fb
@@ -157,13 +158,15 @@ def tcp_listening_pids(loopback_only=False):
         _LAST_TCP_OK = False
         return {}
     import ipaddress, socket
-    out, ok_any = {}, False
+    out = {}
+    ok_any = False
     try: (table,) = apis("iphlpapi", "GetExtendedTcpTable:D V P B UL D UL")
     except _ERR:
         _LAST_TCP_OK = False
         return {}
     for fam, rsz in ((int(socket.AF_INET), 24), (int(socket.AF_INET6), 56)):
-        n, raw = _DW(0), None
+        n = _DW(0)
+        raw = None
         rc0 = table(None, _BY(n), False, fam, 3, 0)
         if rc0 == 0 and not n.value:
             ok_any = True
@@ -282,7 +285,8 @@ def _pdh_collect(paths):
         if collect(q) != 0: return None
         out = []
         for c in cs:
-            sz, cnt = _DW(0), _DW(0)
+            sz = _DW(0)
+            cnt = _DW(0)
             get_arr(c, 0x400, _BY(sz), _BY(cnt), None)
             if not sz.value or not cnt.value:
                 out.append([])
@@ -316,7 +320,8 @@ def pdh_pid_vram_mib(pids, adapter_luid=None):
         tag = _luid_tag(adapter_luid) if adapter_luid is not None else ""
         if adapter_luid is not None and not tag: return {}
         if not (rows := _pdh_collect((r"\GPU Process Memory(pid_*)\Dedicated Usage", r"\GPU Process Memory(pid_*)\Shared Usage"))): return {}
-        ded, shr = {}, {}
+        ded = {}
+        shr = {}
         for pairs, tgt in zip(rows, (ded, shr)):
             for nm, v in pairs:
                 if (not tag or tag in (low := nm.lower())) and (m := _PID_RE.match(nm.lower())) and (pid := int(m.group(1))) in want:
@@ -330,11 +335,14 @@ def dxgi_adapter_info(adapter_luid=None):
     try:
         want = _luid_pair(adapter_luid) if adapter_luid is not None else None
         if adapter_luid is not None and want is None: return None
-        fac, i_f1, i_a3 = _VP(), guid_from_str(IID_DXGI_FACTORY1), guid_from_str(IID_DXGI_ADAPTER3)
+        fac = _VP()
+        i_f1 = guid_from_str(IID_DXGI_FACTORY1)
+        i_a3 = guid_from_str(IID_DXGI_ADAPTER3)
         if api("dxgi", "CreateDXGIFactory1", ctypes.c_long, _PT(GUID), _PT(_VP))(_BY(i_f1), _BY(fac)) < 0 or not fac.value: return None
         best = None
         try:
-            enum1, idx = _com(fac, 12, w.UINT, _PT(_VP)), 0
+            enum1 = _com(fac, 12, w.UINT, _PT(_VP))
+            idx = 0
             while enum1(fac, idx, _BY(ad1 := _VP())) >= 0 and ad1.value:
                 idx, ad3 = idx + 1, _VP()
                 try:
@@ -352,23 +360,45 @@ def dxgi_adapter_info(adapter_luid=None):
     except _ERR: return None
 
 
+def _nt_path(path, *, allow_root=False):
+    s = os.path.abspath(str(path))
+    drv, tail = os.path.splitdrive(s)
+    if not tail.strip("\\/"):
+        if not allow_root: return None
+        s = f"{drv}\\" if drv else s
+    else: s = s.rstrip("\\/")
+    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 248: return s
+    return ("\\\\?\\UNC\\" + s[2:]) if s.startswith("\\\\") else ("\\\\?\\" + s)
+
+
 def reparse_tag(path):
     if os.name != "nt": return 0
     try:
+        target = _nt_path(path)
+        if not target: return 0
         find, close = apis("kernel32", "FindFirstFileW:V S V,FindClose:I V")
         data = struct_t("_FindDataW", "dw:U*11,name:WC*274")()
-        h = find(str(path).rstrip("\\/"), _BY(data))
+        h = find(target, _BY(data))
         if h in (None, _INVALID): return 0
         try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0
         finally: close(h)
     except _ERR: return 0
 
 
+def cf_placeholder_partial(attrs, tag):
+    if os.name != "nt": return None
+    try:
+        st = int(api("cldapi", "CfGetPlaceholderStateFromAttributeTag", _DW, _DW, _DW)(int(attrs), int(tag)))
+        return None if st == 0xFFFFFFFF else bool(st & 0x30)
+    except _ERR: return None
+
+
 _DEVMODEW = struct_t(
     "_DEVMODEW",
-    "dev:WC*32,spec:W2,drv:W2,sz:W2,extra:W2,fields:D,pad:U8*104,bits:D,w:D,h:D,flags:D,hz:D,tail:U8*32",
+    "dev:WC*32,spec:W2,drv:W2,sz:W2,extra:W2,fields:D,pad:U8*92,bits:D,w:D,h:D,flags:D,hz:D,tail:U8*32",
 )
 _ADV_COLOR_INFO = struct_t("_AdvColorInfo", "type:U,size:U,luid:LUID,id:U,val:U,enc:U,bpc:U")
+_ADV_COLOR_INFO2 = struct_t("_AdvColorInfo2", "type:U,size:U,luid:LUID,id:U,val:U,mode:U,enc:U,bpc:U")
 
 
 def enum_display_settings(device_name=None):
@@ -381,33 +411,40 @@ def enum_display_settings(device_name=None):
     except _ERR: return None
 
 
-def display_advanced_color_info(adapter_luid, target_id, *, info_fn=None):
+def display_advanced_color_info(adapter_luid, target_id, *, info_fn=None, use_v2=None):
     if os.name != "nt" and info_fn is None: return None
     try:
         pair = _luid_pair(adapter_luid)
         if pair is None: return None
-        req = _ADV_COLOR_INFO(type=9, size=_CSZ(_ADV_COLOR_INFO), luid=LUID(low=pair[1], high=ctypes.c_long(pair[0]).value), id=int(target_id))
+        luid = LUID(low=pair[1], high=ctypes.c_long(pair[0]).value)
+        ks = "advanced_color_supported advanced_color_enabled wide_color_enforced advanced_color_force_disabled hdr10_active bits_per_channel"
+        if use_v2 is True or (use_v2 is None and info_fn is None and os.name == "nt"):
+            req2 = _ADV_COLOR_INFO2(type=15, size=_CSZ(_ADV_COLOR_INFO2), luid=luid, id=int(target_id))
+            fn2 = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _PT(_ADV_COLOR_INFO2))
+            if fn2(_BY(req2)) == 0:
+                m = int(req2.mode)
+                return {**dict(zip(ks.split(), (bool(req2.val & 1), m in (1, 2), m == 1, False, m == 2, int(req2.bpc)))), "active_color_mode": m}
+            if use_v2 is True: return None
+        req = _ADV_COLOR_INFO(type=9, size=_CSZ(_ADV_COLOR_INFO), luid=luid, id=int(target_id))
         fn = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _PT(_ADV_COLOR_INFO))
         if fn(_BY(req)) != 0: return None
         v = int(req.val)
-        en, wide = bool(v & 0x2), bool(v & 0x4)
-        return {
-            "advanced_color_supported": bool(v & 0x1), "advanced_color_enabled": en,
-            "wide_color_enforced": wide, "advanced_color_force_disabled": bool(v & 0x8),
-            "hdr10_active": bool(en and not wide), "bits_per_channel": int(req.bpc),
-        }
+        en = bool(v & 0x2)
+        wide = bool(v & 0x4)
+        return dict(zip(ks.split(), (bool(v & 0x1), en, wide, bool(v & 0x8), bool(en and not wide), int(req.bpc))))
     except _ERR: return None
 
 
 def cf_hydrate_placeholder(path, *, timeout_s=30.0):
     import threading
     p = Path(path)
+    target = _nt_path(p) or str(p)
     out = {"ok": False, "method": "none", "error": None}
     def _work():
         if os.name == "nt":
             try:
                 cf_fn, cl_fn = apis("kernel32", "CreateFileW:H S D D V D D H,CloseHandle:B H")
-                h = cf_fn(str(p), 0x80000000, 7, None, 3, 0x02000000, None)
+                h = cf_fn(target, 0x80000000, 7, None, 3, 0x02000000, None)
                 if h and h != _INVALID:
                     try:
                         hy = api("cldapi", "CfHydratePlaceholder", ctypes.c_long, _HD, ctypes.c_int64, ctypes.c_int64, _DW, _VP)
@@ -417,7 +454,7 @@ def cf_hydrate_placeholder(path, *, timeout_s=30.0):
                     finally: cl_fn(h)
             except _ERR: pass
         try:
-            with open(p, "rb") as fh:
+            with open(target, "rb") as fh:
                 while fh.read(65536): pass
             out.update(ok=True, method="read")
         except OSError as exc:

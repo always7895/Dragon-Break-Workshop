@@ -79,8 +79,7 @@ def fnis_folder_patched(line, roots, codes):
     if not (m := _FNIS_SCAN.match(line)): return False
     rel = Path("meshes/actors/character", m[1] or "", "animations", m[2])
     holders = [Path(r) for r in roots if isd(Path(r, rel))]
-    if any(_QR105.fullmatch(f.name) for h in holders for f in (h / rel).iterdir()): return False
-    return bool(holders) and all(any(isf(h / engine / "mod" / str(c) / "info.ini") for engine in _QT15 for c in codes) for h in holders)
+    return (False) if (any(_QR105.fullmatch(f.name) for h in holders for f in (h / rel).iterdir())) else (bool(holders) and all(any(isf(h / engine / "mod" / str(c) / "info.ini") for engine in _QT15 for c in codes) for h in holders))
 def gate_pandora(text, allow, patch_codes=(), output=None, roots=()):
     rules = [_rc(i["pattern"]) for i in glist(allow, "pandora_warn_allowlist")]
     warns = [l.rstrip() for l in text.splitlines() if l.startswith(_QT14)]
@@ -174,9 +173,7 @@ def _papyrus_qa_or_unattributed(frames): return not (scripts := _papyrus_scripts
 def _papyrus_quest(frames):
     for frame in frames:
         if (m := _PAPYRUS_FRAME.search(frame)) and vne(m, 2, "<native>"):
-            if not (owner := _PAPYRUS_OWNER.match(frame)): return ""
-            if (q := _PAPYRUS_QUEST.search(owner.group(1))): return q.group(1)
-            return bare.group(1) if (bare := _QR114.match(owner.group(1))) else ""
+            return ("") if (not (owner := _PAPYRUS_OWNER.match(frame))) else ((q.group(1)) if (q := _PAPYRUS_QUEST.search(owner.group(1))) else (bare.group(1) if (bare := _QR114.match(owner.group(1))) else ""))
     return ""
 def _papyrus_listed(entry, rules):
     script = _papyrus_script(entry["frames"])
@@ -440,7 +437,9 @@ def dead_rule_file(text, ids_of):
     return bool(rules)
 def dead_rule_files(mo2_root, profile_dir, hidden=()):
     from modops_stability import scan_formids
-    mods, active, cache = [Path(mo2_root, "mods", n) for n in enabled_mods(profile_dir)], {p.casefold() for p in active_plugins_list(profile_dir)}, {}
+    mods = [Path(mo2_root, "mods", n) for n in enabled_mods(profile_dir)]
+    active = {p.casefold() for p in active_plugins_list(profile_dir)}
+    cache = {}
     def ids_of(name):
         if name not in cache:
             copies = [p for m in mods if isf(p := m / name)] if name in active else []

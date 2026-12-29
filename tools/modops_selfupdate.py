@@ -1,20 +1,23 @@
 import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from modops_shared import (
-    REPO_ROOT, ap, cfeq, env, extl, fmtime, fsz, ga, hash_file, is_dict, is_int, is_list, load_consts, mkdirs, nfm,
-    nisf, read_json_or, run_hidden, say, scf, unlink_ok, veq, vin,
+    REPO_ROOT, _E_OSUB, _E_OV, ap, cfeq, env, extl, fmtime, fsz, ga, gfl, gis, hash_file, is_dict, is_int, is_list,
+    load_consts, mkdirs, nfm, nisf, read_json_or, run_hidden, say, scf, unlink_ok, veq, vin,
 )
 load_consts(globals(), "selfupdate_c")
-VERSION, REPO, ROOT = "2.0.0", "always7895/Dragon-Break-Workshop", REPO_ROOT
+VERSION = "2.0.0"
+REPO = "always7895/Dragon-Break-Workshop"
+ROOT = REPO_ROOT
 PARTS = _QT100
 SCANNER = Path(env("ProgramFiles") or r"C:\Program Files", 'Windows Defender/MpCmdRun.exe')
 class Refused(OSError): pass  # this version is broken here: not tried again
 DEFENDER_GUID = "{d68ddc3a-831f-4fae-9e44-da132c1acf46}"
 _AV_THREAT_WINERRORS = (225, 226, 5)
 def query_defender_status(*, run=run_hidden):
-    cmd = ("$svc=(Get-Service WinDefend -ErrorAction SilentlyContinue).Status; "
+    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+           "$svc=(Get-Service WinDefend -ErrorAction SilentlyContinue).Status; "
            "$st=Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue; "
-           "@{service=[string]$svc;mode=[string]$st.AMRunningMode;enabled=[bool]$st.AntivirusEnabled} | ConvertTo-Json -Compress")
+           "@{service=[string]$svc;has_status=($null -ne $st);mode=[string]$st.AMRunningMode;enabled=[bool]$st.AntivirusEnabled} | ConvertTo-Json -Compress")
     try:
         r = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
         if r.returncode != 0 or not (r.stdout or "").strip(): return None
@@ -22,11 +25,13 @@ def query_defender_status(*, run=run_hidden):
         if not is_dict(doc): return None
         mode = str(doc.get("mode") or "")
         running = cfeq(str(doc.get("service") or ""), "running")
+        if running and gfl(doc, "has_status"): return None
         active = bool(running and (cfeq(mode, "normal") or (not mode and doc.get("enabled"))))
         return {"active": active, "mode": mode or ("Running" if running else "Stopped"), "service_running": running}
     except (OSError, ValueError, subprocess.SubprocessError): return None
 def query_securitycenter2_av(*, run=run_hidden):
-    cmd = ("@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | "
+    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+           "@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | "
            "Select-Object displayName,instanceGuid,productState) | ConvertTo-Json -Compress")
     try:
         r = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
@@ -40,86 +45,88 @@ def has_healthy_third_party_av(products):
         guid = scf(str(p.get("instanceGuid") or ""))
         if guid == DEFENDER_GUID: continue
         state = p.get("productState")
-        if is_int(state) and (state & 0x1000) != 0 and (state & 0x00F0) == 0:
+        if is_int(state) and (state & 0xF000) == 0x1000 and (state & 0x00F0) == 0:
             return str(p.get("displayName") or guid or "ThirdPartyAV")
     return None
+def _third_party_av_ok(status_fn, av_products_fn, run):
+    st = (status_fn or (lambda: query_defender_status(run=run)))()
+    if not is_dict(st) or st.get("active") is not False or cfeq(str(st.get("mode") or ""), "normal"): return st, None
+    av = has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))())
+    return st, av
 def _motw_sync_read(path, expected_sha):
     try:
         got = hash_file(path)
     except OSError as exc:
-        if ga(exc, "winerror") in _AV_THREAT_WINERRORS: return "AV_THREAT_DETECTED"
-        return "AV_THREAT_OR_SCAN_FAILURE"
+        return ("AV_THREAT_DETECTED") if (ga(exc, "winerror") in _AV_THREAT_WINERRORS) else ("AV_THREAT_OR_SCAN_FAILURE")
     return "OK" if (not expected_sha or got == expected_sha.lower()) else "AV_THREAT_DETECTED"
 def verify_payload_av(path, *, expected_sha256=None, run=run_hidden, scanner=None, status_fn=None, av_products_fn=None, signed_fn=None):
     p = Path(path)
+    fail = lambda c: {"status": "FAIL", "code": c}
     try:
         sha = expected_sha256.lower() if expected_sha256 else hash_file(p)
-        if expected_sha256 and hash_file(p) != sha: return {"status": "FAIL", "code": "AV_THREAT_DETECTED"}
-    except OSError as exc:
-        return {"status": "FAIL", "code": "AV_THREAT_DETECTED" if ga(exc, "winerror") in _AV_THREAT_WINERRORS else "AV_THREAT_OR_SCAN_FAILURE"}
+        if expected_sha256 and hash_file(p) != sha: return fail("AV_THREAT_DETECTED")
+    except OSError as exc: return fail("AV_THREAT_DETECTED" if ga(exc, "winerror") in _AV_THREAT_WINERRORS else "AV_THREAT_OR_SCAN_FAILURE")
     exe = Path(scanner) if scanner else SCANNER
     rc = None
     if exe.is_file():
         try: rc = run([str(exe), "-Scan", "-ScanType", "3", "-File", str(p), "-DisableRemediation"], text=False, timeout=600).returncode
-        except (OSError, subprocess.SubprocessError): rc = -1
-    if nisf(p): return {"status": "FAIL", "code": "AV_THREAT_DETECTED"}
-    if rc == 0:
-        ok = _motw_sync_read(p, sha) == "OK"
-        return {"status": "PASS", "code": "CLEAN", "engine": "defender"} if ok else {"status": "FAIL", "code": "AV_THREAT_DETECTED"}
-    if rc == 2: return {"status": "FAIL", "code": "AV_THREAT_DETECTED"}
-    st = (status_fn or query_defender_status)()
-    if not is_dict(st) or st.get("active") is not False or cfeq(str(st.get("mode") or ""), "normal"):
-        return {"status": "FAIL", "code": "AV_THREAT_OR_SCAN_FAILURE"}
-    av = has_healthy_third_party_av((av_products_fn or query_securitycenter2_av)())
-    if not av: return {"status": "FAIL", "code": "AV_THREAT_OR_SCAN_FAILURE"}
-    if signed_fn is not None and not signed_fn(p): return {"status": "FAIL", "code": "AV_THREAT_OR_SCAN_FAILURE"}
-    read_rc = _motw_sync_read(p, sha)
-    return {"status": "PASS", "code": "CLEAN_THIRD_PARTY_AV", "engine": av} if read_rc == "OK" else {"status": "FAIL", "code": read_rc}
+        except _E_OSUB: rc = -1
+    if nisf(p): return fail("AV_THREAT_DETECTED")
+    if rc == 0: return {"status": "PASS", "code": "CLEAN", "engine": "defender"} if _motw_sync_read(p, sha) == "OK" else fail("AV_THREAT_DETECTED")
+    st, av = _third_party_av_ok(status_fn, av_products_fn, run)
+    if av:
+        if signed_fn is not None and not signed_fn(p): return fail("AV_THREAT_OR_SCAN_FAILURE")
+        read_rc = _motw_sync_read(p, sha)
+        return {"status": "PASS", "code": "CLEAN_THIRD_PARTY_AV", "engine": av} if read_rc == "OK" else fail(read_rc)
+    return fail("AV_THREAT_DETECTED" if rc == 2 and is_dict(st) and gis(st, "active") else "AV_THREAT_OR_SCAN_FAILURE")
 def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_fn=None, signed_fn=None):
     files = [p for p in Path(folder).rglob("*") if extl(p) in _QT101 and p.is_file()]
-    if not files or nisf(SCANNER) or run is run_hidden and "unittest" in sys.modules: return
+    if not files or run is run_hidden and "unittest" in sys.modules: return
     bad = set()
+    src_shas = {}
     with tempfile.TemporaryDirectory(prefix="modops-scan-", ignore_cleanup_errors=True) as temp:
-        copies, shas = [Path(temp, f"{i}-{p.name}") for i, p in enumerate(files)], {}
+        copies = [Path(temp, f"{i}-{p.name}") for i, p in enumerate(files)]
+        shas = {}
         try:
             for src, dst in zip(files, copies):
                 shutil.copyfile(src, dst)
-                shas[dst] = hash_file(dst)
+                shas[dst] = src_shas[src] = hash_file(dst)
         except OSError as exc:
             if ga(exc, "winerror") not in _QT102: raise
             bad |= {p.name for p, c in zip(files, copies) if nisf(c)} or {files[0].name}
         rc = None
-        if not bad:
+        if not bad and not nisf(SCANNER):
             try: rc = run([str(SCANNER), "-Scan", "-ScanType", "3", "-File", temp, "-DisableRemediation"], text=False, timeout=600).returncode
-            except (OSError, subprocess.TimeoutExpired): rc = -1
+            except _E_OSUB: rc = -1
         for p, c in zip(files, copies):
             if nisf(c) or (c in shas and _motw_sync_read(c, shas[c]) != "OK"): bad.add(p.name)
     if rc == 0 and not bad: return
-    if rc == 2: bad |= {p.name for p in files}
-    elif not bad:
-        st = (status_fn or query_defender_status)()
-        av = has_healthy_third_party_av((av_products_fn or query_securitycenter2_av)()) if is_dict(st) and st.get("active") is False else None
-        if av and (signed_fn is None or all(signed_fn(p) for p in files)) and all(_motw_sync_read(p, None) == "OK" for p in files):
+    if not bad:
+        st, av = _third_party_av_ok(status_fn, av_products_fn, run)
+        if av and (signed_fn is None or all(signed_fn(p) for p in files)) and all(_motw_sync_read(p, src_shas.get(p)) == "OK" for p in files):
             print(f"[defender] passive ({st.get('mode')}); verified via {av}: {label}")
             return
-        bad.add("AV_THREAT_OR_SCAN_FAILURE")
+        if rc == 2 and is_dict(st) and gis(st, "active"): bad |= {p.name for p in files}
+        else: return say("go", "threat", label, "AV_THREAT_OR_SCAN_FAILURE")
     for path in files: unlink_ok(path)
     return say("go", "threat", label, ", ".join(sorted(bad)))
 def newest():
     import modops
     try:
         tag = str(modops.request_json(f"{modops.GITHUB_API}/repos/{REPO}/releases/latest").get("tag_name"))
-        if nfm(_QR103, tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]: return None
-        return tag, modops.github_asset(REPO, tag, f"DragonBreak-Workshop-{tag}.zip")
+        return (None) if (nfm(_QR103, tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]) else (tag, modops.github_asset(REPO, tag, f"DragonBreak-Workshop-{tag}.zip"))
     except (modops.ModopsError, OSError): return
 SYSTEM = {"ntfs_last_access", "ntfs_8dot3", "mpo"}
 def undo_windows(root=ROOT, system=False):
     import modops_elevate as el, modops_hardware as hw
-    mo2, note, left, steps = (read_json_or(root / 'config/local-settings.json') or {}).get("mo2_root") or root / "MO2", root / "undo-left.txt", [], []
+    mo2 = (read_json_or(root / 'config/local-settings.json') or {}).get("mo2_root") or root / "MO2"
+    note = root / "undo-left.txt"
+    left = []
+    steps = []
     runs = sorted((p for p in root.glob(".bootstrap/elevate/*/rollback.json") if fsz(p)), key=lambda p: fmtime(p), reverse=True)
     for snap in (tuned := sorted(Path(mo2).glob("profiles/*/os-optimize-backup-*.json"), key=lambda p: p.name, reverse=True)):
         try: steps += hw._revert_plan(snap, hw._run)
-        except (OSError, ValueError): left.append(snap.name)
+        except _E_OV: left.append(snap.name)
     def undone(step):
         if veq(hw._os_step(step, hw._run, hw._reg_write, revert=True), "status", "RESTORED"): return True
         code, plans = hw._out(hw._run, ["powercfg", "/list"]) if veq(step, "name", "power_plan") else _QT104
@@ -188,7 +195,8 @@ def main(root=ROOT, source=None):
         with held("self update", timeout=0):  # until the new one runs: no installation begins on a version that may go back
             if skyrim_live(): return 0
             if (own := root / 'config/local-settings.json').is_file(): shutil.copy2(own, new / "config" / own.name)  # the one personal file in here
-            before, done = launchers(), swap(root, new, old)
+            before = launchers()
+            done = swap(root, new, old)
             if before and not comes_up(before):
                 undo(done, work / "swapping")
                 if not launchers(): subprocess.Popen([str(root / "DragonBreak.exe"), "--service"], cwd=root, creationflags=subprocess.CREATE_NO_WINDOW)

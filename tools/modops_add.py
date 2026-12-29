@@ -47,8 +47,7 @@ def parse_url(value):
             "nexus", vi(m, 2), int(fid) if fid is not None else None, f"https://www.nexusmods.com/skyrimspecialedition/mods/{m[2]}",
         )
     if host == "github.com" and not url.query:
-        m = GITHUB_PATH.fullmatch(url.path)
-        if m:
+        if (m := GITHUB_PATH.fullmatch(url.path)):
             owner = m[1]
             repository = m[2].removesuffix(".git")
             repo = f"{owner}/{repository}"
@@ -108,8 +107,7 @@ def nexus_metadata(modid):
     if _c0("name"): upd_k(info, 'name author version updated adult description summary tags nexus_category metadata_complete', data["name"], gstr(
         data, "author"), gstr(data, "version"), _c0("updatedAt"), _c0("adultContent"), gstr(data, "description"), gstr(data,
         "summary"), glist(data, "tags"), gstr(gmap(data, "modCategory"), "name"), True)
-    if ndict(item := _c0("modRequirements")): return {**info, "requirements_unverified": True}
-    return {**info, "requirements": (glist(gmap(item, "nexusRequirements"), "nodes")) + dlc_rows(item.get("dlcRequirements"))}
+    return ({**info, "requirements_unverified": True}) if (ndict(item := _c0("modRequirements"))) else ({**info, "requirements": (glist(gmap(item, "nexusRequirements"), "nodes")) + dlc_rows(item.get("dlcRequirements"))})
 def nexus_file_contents(modid, fileid, *, page=80, max_pages=25, raise_on_api_error=False):
     import modops
     base = "fileId:[{value:$file}],gameId:[{value:1704}]"
@@ -327,8 +325,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
                 if provided:
                     if provider: sub2(result, "entry", "requires").append(provider)
                 elif depid in ids:
-                    unavail = _requirement_unavailable(ids[depid], target_size)
-                    if unavail: _reason(result, 'required Nexus mod {} is in the catalogue but {}'.format(depid, unavail), "REVIEW")
+                    if (unavail := _requirement_unavailable(ids[depid], target_size)): _reason(result, 'required Nexus mod {} is in the catalogue but {}'.format(depid, unavail), "REVIEW")
                     else: sub2(result, "entry", "requires").append(sub2(ids, depid, "name"))
                 elif depth >= 2:
                     vapp(result, "also_needed", {"modid": depid, "verdict": "REVIEW"})
@@ -440,8 +437,7 @@ def apply_selected(ctx, catalogue, results, *, include_review=False, selected_ke
     table = _table(rules, "provided_requirements", {})
     inst_ids |= {int(k) for k in (table if is_dict(table) else {}) if str(k).isdecimal() and _provided_requirement(catalogue, rules, int(k), target_size)[0]}
     for row, entry in zip(chosen, new_entries):
-        missing = [m for m in gt(row, "requires_modids") if m not in sel_ids | inst_ids]
-        if missing: raise _error('required Nexus dependency modid {} not ticked or enabled at the selected size for {}'.format(missing, sub2(row,
+        if (missing := [m for m in gt(row, "requires_modids") if m not in sel_ids | inst_ids]): raise _error('required Nexus dependency modid {} not ticked or enabled at the selected size for {}'.format(missing, sub2(row,
                 'entry', 'name')))
         if any("requirements metadata unavailable" in str(r) for r in (glist(row, "blocking")) + (glist(row,
             "reasons"))): raise _error(f"requirements metadata unavailable for {sub2(row, 'entry', 'name')}")
@@ -520,7 +516,8 @@ def _unpack(ctx, path, out, *names):
 def chosen_plugins(ctx, path, entry, rows, asked=()):
     import modops
     from modops_systemone import decide_fomod_choice
-    active, fomod = functools.partial(modops.fomod_file_active, ctx), manifest_paths(rows)["fomod"]
+    active = functools.partial(modops.fomod_file_active, ctx)
+    fomod = manifest_paths(rows)["fomod"]
     def decide(row, question):  # an open question counts with its first option
         if got := (ga(ctx, "_fomod_decider") or decide_fomod_choice)(row, question): return got
         asked.append(question["group_name"])
@@ -552,13 +549,12 @@ def find_source(ctx, text, search):
             u = urllib.parse.urlsplit(text)
             raw_p = _unq(u.path + (f"#{u.fragment}" if u.fragment else ""))
             path = Path(f"//{u.netloc}{raw_p}") if u.netloc and cfne(u.netloc,
-                    "localhost") else Path(raw_p.lstrip("/") if re.match(r"^/[a-zA-Z]:", raw_p) else raw_p)
+                    "localhost") else Path(raw_p.lstrip("/") if _rm(r"^/[a-zA-Z]:", raw_p) else raw_p)
         else: path = Path(text)
         if nisf(path) or extl(path) not in ARCHIVES: raise Verdict("no", SAY["missing"])
         try: hit = next(iter(modops.nexus_hash_batch([d := hash_file(path, "md5")])[d]), None)
         except modops.ModopsError: raise Verdict("busy", reason("Nexus metadata")) from None
-        if hit: return parse_url('https://www.nexusmods.com/skyrimspecialedition/mods/{}?file_id={}'.format(hit['modId'], hit['fileId'])), path
-        return parse_url('archive:{}/{}'.format(hash_file(path), path.name)), path
+        return (parse_url('https://www.nexusmods.com/skyrimspecialedition/mods/{}?file_id={}'.format(hit['modId'], hit['fileId'])), path) if (hit) else (parse_url('archive:{}/{}'.format(hash_file(path), path.name)), path)
     if m := _QR114.search(text):
         game, kind, mid = (m[i] or m[i + 3] for i in _QT13)
         if kind.lower() == "collections": raise Verdict("no", SAY["collection"])
@@ -612,7 +608,8 @@ def _budget(ctx, catalogue, lights):
     policy = modops.plugin_budget_policy(catalogue)
     if ndict(cap): return  # nothing measured yet: the list is small and is measured when the mod is taken in
     def names(rows): return {p.casefold() for e in rows for p in gseq(e, "plugins")}
-    rows, new = [e for e in catalogue["entries"] if running(e)], [e for e in catalogue["entries"] if running(e) and nisd(mp(ctx, e["name"]))]
+    rows = [e for e in catalogue["entries"] if running(e)]
+    new = [e for e in catalogue["entries"] if running(e) and nisd(mp(ctx, e["name"]))]
     gone = names(e for e in catalogue["entries"] if not running(e)) - names(rows)
     lights = {**{p.casefold(): on for job in gseq(read_json_or(pf(ctx, STATE)) or {}, "pending") for p, on in (gmap(job, "lights")).items()},
         **{p.casefold(): on for p, on in lights.items()}}
@@ -648,7 +645,9 @@ def loot_says(ctx, catalogue, plugins):  # (mods it calls incompatible, patches 
     import modops_bashtags as B, modops_compat_patches as cpp
     try: masters = B.load_masterlist(Path(ctx.tools, 'loot-data/games/Skyrim Special Edition/masterlist.yaml'))
     except _E_OV: return [], []
-    order, new, owner = [*active_plugins_list(ctx.profile_dir), *plugins], {p.casefold() for p in plugins}, cpp.catalogue_index(catalogue)[0]
+    order = [*active_plugins_list(ctx.profile_dir), *plugins]
+    new = {p.casefold() for p in plugins}
+    owner = cpp.catalogue_index(catalogue)[0]
     report = cpp.build_report(masters, order, {}, B.ConditionContext(active=order), catalogue)
     def about(*names): return new & {cf(n) for n in names}
     bad = [n for r in report["rows"] if r.get("both_active") and about(r["plugin"], r["incompatible_with"]) for n in (r["plugin"],
@@ -670,7 +669,7 @@ def second_opinion(name, info, near, settled=False, profile_dir=None):
         return said, gb(info, "summary") and geq(ask("fits_list", {"new": about}) or {}, "choice", "no")
     up = models._port_open(models._nemotron_port())
     with ThreadPoolExecutor(1) as pool:
-        text = pool.submit(models.run, "triage", JUDGE["prompt"].replace("LANGUAGE", SAY["language"]) + json.dumps(data, ensure_ascii=False), timeout=90, profile_dir=profile_dir)
+        text = pool.submit(models.run, "triage", JUDGE["prompt"].replace("LANGUAGE", SAY["language"]) + _jd(data, ensure_ascii=False), timeout=90, profile_dir=profile_dir)
         said, doubt = local() if up else ({}, False)
     got = got if is_dict(got := text.result().get("answer")) else {}
     forbids = [n for n in got.pop("forbids", None) or () if n in data["mentioned"]]
@@ -729,7 +728,7 @@ def _worldspace_conflicts(active, files, hits, nx_cat, entry_cat):
     return uniq(found)
 def check(ctx, catalogue, text, *, replace=False, replace_targets=None, **sources):
     card = mk('kind verdict title zh replaces adds clicks disk_mb vram_mb new_game minutes token', "no", "",
-            re.sub(r"(?i)^[a-z]:.*[\\/]", "", strip_s(text).strip('"'))[:120], [], [], [], 0, None, None, False, None, None)
+            _rsub(r"(?i)^[a-z]:.*[\\/]", "", strip_s(text).strip('"'))[:120], [], [], [], 0, None, None, False, None, None)
     speak(ctx)
     plan = mk('rows drop archive decision reason_code replaces cascade_disable allow_replace',
         [], [], None, "REJECT", None, [], [], bool(replace),
@@ -755,7 +754,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     nx, (entries, _), zh, plan["archive"], infos = veq(parsed, "kind", "nexus"), _existing(catalogue), card["zh"], str(path) if path else None, {}
     held = [e for e in entries if (vin(parsed, "modid", (e.get("modid"), *(gseq(e, "nexus_alias_modids")))) if nx else gcf(e, "repo") == gs(parsed,
             "repo").casefold())]
-    on, active = [e for e in held if running(e)], [e for e in entries if running(e)]
+    on = [e for e in held if running(e)]
+    active = [e for e in entries if running(e)]
     root = mp(ctx)
     lights = {}
     arcs = {}
@@ -771,7 +771,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     def share(paths):  # {mod: the paths it has too}, mods that only wait for their installation included
         both = {n: same for n, theirs in inside.items() if (same := set(paths) & set(theirs))}
         return {**overlaps(root, [e["name"] for e in active if gne(e, "kind", "generated")], paths), **both}
-    tier, known = src._resolve_texture_tier(ctx) or "2K", {k for e in active for k in src._idents(e)}
+    tier = src._resolve_texture_tier(ctx) or "2K"
+    known = {k for e in active for k in src._idents(e)}
     def only_vr(text): return bool(reqs._different_runtime(text)) and nrx(_QR128, text)
     def wanted(req):  # what the page really needs and the list does not have under another name
         mid = src.requirement_modid(req)
@@ -809,10 +810,9 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         info["files"] = sk((f for f in gseq(info, "files") if src._safe_arc(f.get("name"))), rank)[-1:]
         for f in info["files"]:
             if not path and str(gstr(f, "digest")).startswith("sha256:") and (gnum(f,
-                    "size")) < 1 << 30: plan["archive"] = str(modops.download_verified(f["browser_download_url"], Path(ctx.downloads) / f["name"],
+                    "size")) < 1 << 30: plan["archive"] = str(modops.download_verified(f["browser_download_url"], Path(ctx.downloads, f["name"]),
                             f["digest"][7:]))
-            _c0 = plan["archive"]
-            if _c0: arcs[None], info["contents"] = Path(_c0), only_chosen(Path(_c0), {"name": info["name"], "tier": size.selected_size(ctx, catalogue)},
+            if (_c0 := plan["archive"]): arcs[None], info["contents"] = Path(_c0), only_chosen(Path(_c0), {"name": info["name"], "tier": size.selected_size(ctx, catalogue)},
                     archive_rows(ctx, Path(_c0)))
         infos[repo] = info
         return info
@@ -946,8 +946,7 @@ def _dependents(active, names):
             and (ncf & {cf(x) for x in (gseq(e, "requires"))})
             and not (ncf & {cf(x) for x in (gseq(e, "patch_for"))})]
 def _needs(row, added, entries, size, zh, here, titles):
-    base = [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and gnin(d["entry"], "modid", here)]
-    if base: raise Verdict("no", SAY["base"].format(base[0]))
+    if (base := [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and gnin(d["entry"], "modid", here)]): raise Verdict("no", SAY["base"].format(base[0]))
     if rival := next((d["name"] for d in added if any(r.startswith("exclusive") for r in d["reasons"])), None): raise Verdict("no", SAY["clash"].format(rival))
     off = {gs_s(e, "modid"): e["name"] for e in entries if not gt1(e, "enabled")}
     gone = [off.get(m[1], m[1]) for r in row["blocking"] if (m := _QR137.match(r))]
@@ -1040,8 +1039,7 @@ def _cost(ctx, catalogue, card, plan, files, infos, info, here):
     card["minutes"] = round(max(base, JUDGE["run_minutes"] / 2) + sum(sub2(JUDGE, "minutes", k) for k in tools))
     off_mods = (*card["replaces"], *(gseq(plan, "cascade_disable")))
     card["new_game"] = any(vget(active, n, "plugins") for n in off_mods if n in active) or bool(_rs(JUDGE["new_game"], text_of(info.get("description"))))
-    _c0 = card["new_game"]
-    if _c0: sub2(rows, 0, "entry")["new_game"] = True
+    if (_c0 := card["new_game"]): sub2(rows, 0, "entry")["new_game"] = True
     note = f"{note}{SAY['stop']}" if (note := modops_saves.add_note(ctx, _c0)) else SAY["new_game" if _c0 else "save"]
     def size(n): return '{:,} MB'.format(n) if n else SAY["size"]
     more = SAY["with"].format(listed(a["name"] for a in card["adds"][1:5])) if lgt(rows, 1) else ""

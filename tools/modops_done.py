@@ -59,8 +59,7 @@ def _fresh_read(run, rid, criterion, name, evidence=None, anchor="go"):
     data = _read(path)
     if data is None: return None, _row(rid, criterion, MISSING, ev, f"缺少 {name}")
     if isinstance(data, _Unreadable): return None, _row(rid, criterion, NOT_DONE, ev, f"{name} {data.error}")
-    if run.stale(path, anchor): return None, _row(rid, criterion, NOT_DONE, ev, '{}：{} 比這次執行更早'.format(STALE, name))
-    return (None, _row(rid, criterion, NOT_DONE, ev, f"{name} 格式錯誤")) if ndict(data) else (data, None)
+    return (None, _row(rid, criterion, NOT_DONE, ev, '{}：{} 比這次執行更早'.format(STALE, name))) if (run.stale(path, anchor)) else ((None, _row(rid, criterion, NOT_DONE, ev, f"{name} 格式錯誤")) if ndict(data) else (data, None))
 def _try_call(fn, default=None):
     return _try(lambda: fn(), default, Exception)
 def _current_lod_fingerprint(ctx): return _try_call(lambda: __import__("modops_autogen").lod_fingerprint(ctx))
@@ -151,8 +150,7 @@ def _check_trp_gate(run):
     if (row := e4.get("trp")) is None:
         on = _try_call(lambda: "theosrenderpipeline.dll" in __import__("modops_loggates").enabled_plugin_dlls(run.ctx), False)
         return _row(rid, crit, MISSING, ev, "沒有 trp 的檢查結果") if on else _row(rid, crit, DONE, ev, "未啟用")
-    if ndict(row) or (st := row.get("status")) is None: return _row(rid, crit, MISSING, ev, "沒有 trp 的檢查結果")
-    return _row(rid, crit, DONE if st in _QT101 else NOT_DONE, ev, ("通過" if st == "PASS" else "未啟用") if st in _QT101 else _zh(st, gstr(row, "reason")))
+    return (_row(rid, crit, MISSING, ev, "沒有 trp 的檢查結果")) if (ndict(row) or (st := row.get("status")) is None) else (_row(rid, crit, DONE if st in _QT101 else NOT_DONE, ev, ("通過" if st == "PASS" else "未啟用") if st in _QT101 else _zh(st, gstr(row, "reason"))))
 def _papyrus_seen(row): return {*gt(row, "signatures"), *(f"missing script {n}" for n in gseq(row, "unbound_scripts"))}
 def _papyrus_extra(run, row):
     if gno(row, "blocking_stack_blocks") or "signatures" not in row: return _QT102

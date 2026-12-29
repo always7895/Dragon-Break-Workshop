@@ -344,7 +344,10 @@ def _at(value, keys):
     for key in keys: value = value.get(key) if is_dict(value) else None
     return value
 def pending(ctx):
-    out, trees, catalogue, enabled = {}, scan(ctx), read_json(ctx.catalogue), ordered_mods(ctx.profile_dir)
+    out = {}
+    trees = scan(ctx)
+    catalogue = read_json(ctx.catalogue)
+    enabled = ordered_mods(ctx.profile_dir)
     for tool, rule in RULES.items():
         if not (at := rule.get("receipt")): continue
         mods = [n for n in enabled if _owned(n, [at["mod"]])] if "mod" in at else []

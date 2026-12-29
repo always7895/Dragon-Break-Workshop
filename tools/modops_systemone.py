@@ -124,7 +124,8 @@ def ask(topic, state, *, image=None, choices=None, question=None):
     _CUR_TOPIC.name = topic
     try:
         votes = row["on"] and _memo(sha256_bytes(enc_u(seen)), lambda: _votes(state, question, image, order)) or {}  # off: not proven, so no vote
-        said, sure = {c for c, _ in votes.values()}, min((p for _, p in votes.values()), default=0.0)
+        said = {c for c, _ in votes.values()}
+        sure = min((p for _, p in votes.values()), default=0.0)
         if leq(said, 1) and sure >= row["threshold"]:
             out = mk('choice confidence agree by', said.pop(), round(sure, 4), lgt(votes, 1), "+".join(votes))
         elif image or vne(row, "doubt", "claude"): return
@@ -249,7 +250,9 @@ def ensure_decision_server(target="nemotron-decision", *, settings=None, env=Non
         if starter is None: _keep(target, True)
     return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
 def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None, launcher_roots=None):
-    nodes, get, out = _all_s1_nodes(settings, env, launcher_roots), http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT)), []
+    nodes = _all_s1_nodes(settings, env, launcher_roots)
+    get = http_get or (lambda u: mm._http_json(u, timeout=mm.HEALTH_TIMEOUT))
+    out = []
     probed = None if port_probe is None else mm._probe_ports([mm._port(u) for _, u, _, _ in nodes], port_probe)
     up = {u: (_open_url(u) if probed is None else probed[mm._port(u)]) for _, u, _, _ in nodes}
     for i, u, m, hinted_vis in nodes:
@@ -335,8 +338,7 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
     class Client:
         def state(self):
             ports = [mm._port(u) for i, u, _ in mm._s1_nodes() + mm._systemone_extra(settings) if not require_vision or i != "nemotron-decision"]
-            if any(map(probe, ports)): return "ready"
-            return "ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down"
+            return ("ready") if (any(map(probe, ports))) else ("ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down")
         def evaluate(self, state, questions, media=None, timeout=timeout):
             def ask(q, auto=auto_start): return decide(state, q, media=media, auto_start=auto, prefer=preferred, timeout=timeout, **kw)["answers"]
             if media and is_dict(questions) and _QT4 <= set(questions):  # CPU: one screen pass first
@@ -421,5 +423,4 @@ def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_
         gs(entry, "name"), gs(payload, "step"), gs(payload, "group_name"),
         f"Skyrim SE 1.7.104, {texture_tier or '4K'} textures, PBR, Community Shaders, no ENB, BFCO, OAR, Pandora, CBBE 3BA and HIMBO",
     )
-    if got := ask("fomod_option", state, choices=left): return [got["choice"]]
-    return [] if opt_grp and geq(payload, "group_type", "SelectAtMostOne") else [next(filter(NOTHING.match, left), left[0])]
+    return ([got["choice"]]) if (got := ask("fomod_option", state, choices=left)) else ([] if opt_grp and geq(payload, "group_type", "SelectAtMostOne") else [next(filter(NOTHING.match, left), left[0])])

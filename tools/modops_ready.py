@@ -62,8 +62,7 @@ def _done_rows(ctx, s):
     return _sep(ctx).join(names[:4]) + (" " + _say(ctx, "count", len(names)) if lgt(names, 4) else "")
 def _tested_set(ctx, s):
     if _receipt(ctx, "modops-world.json").get("vision_mode"): s["advice"]["tested_set"] = _say(ctx, "not_viewed")
-    if not (tested := vget(s, "verify", "state_hash")): return _say(ctx, "not_tested")
-    return _say(ctx, "set_differs") if tested != state_hash(ctx) else _say(ctx, "files_differ", why) if s["live"] and (why := __import__("modops_audit").files_changed(ctx)) else ""
+    return (_say(ctx, "not_tested")) if (not (tested := vget(s, "verify", "state_hash"))) else (_say(ctx, "set_differs") if tested != state_hash(ctx) else _say(ctx, "files_differ", why) if s["live"] and (why := __import__("modops_audit").files_changed(ctx)) else "")
 def _qa_leftovers(ctx, s):
     import modops_worldqa as wq
     roots = [m2(ctx, "overwrite"), Path(ctx.game, "Data")]
@@ -177,7 +176,10 @@ def due(ctx, *, count=True):
     s = {"processes": _toolhelp_processes(strict=True)}
     if count and not _pids(s, "skyrimse.exe") and not (isf(lock.lock_path()) and lock._dead_record(lock.lock_path()) is False): ended = saves.catch_up(ctx)
     _c0 = s["processes"]
-    done, now, memo, result = _receipt(ctx, "modops-done.json"), inputs(ctx), _receipt(ctx, "modops-due.json"), gate(ctx, deep=False, processes=_c0)
+    done = _receipt(ctx, "modops-done.json")
+    now = inputs(ctx)
+    memo = _receipt(ctx, "modops-due.json")
+    result = gate(ctx, deep=False, processes=_c0)
     def store(**new): return count and write_json(_at(ctx, "modops-due.json"), {**memo, **new})
     new, missing, growing = __import__("modops_audit").arrived(ctx, done.get("go_started") or _mtime(_at(ctx, "modops-done.json")))
     import modops_tour as tour

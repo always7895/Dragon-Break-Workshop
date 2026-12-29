@@ -584,8 +584,7 @@ def _frame_failure(frames, median, fg, *, avg=None):
     if median < mmin: return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}"
     if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > mmin: return
     if vlt(frames, "p1_low_fps", lmin): return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}"
-    if vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS): return f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS"
-    return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None
+    return (f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS") if (vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS)) else (f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None)
 def _spike_exempt(frames, failure, fg):
     return not failure and (vlt(frames, "p1_low_fps", perf_floors(fg)[1]) or vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS))
 def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_total_mib=None):

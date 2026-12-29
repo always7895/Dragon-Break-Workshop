@@ -76,7 +76,10 @@ def _parse_minidump(blob, *, max_hits=40):
             if ptr + amt > _c0: raise DumpError("memory range outside dump")
             ap(memory, start, amt, ptr)
     memory.sort()
-    starts, hits, counts, seen = [m[0] for m in memory], [], collections.Counter(), set()
+    starts = [m[0] for m in memory]
+    hits = []
+    counts = collections.Counter()
+    seen = set()
     for step in range(6000):
         slot = rsp + step * 8
         idx = bisect.bisect_right(starts, slot) - 1
@@ -325,7 +328,9 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
             if (d := scf(text_of(n).split("+", 1)[0].replace("/", "\\").rsplit("\\", 1)[-1])).endswith(".dll")
             and d not in skip}
     if lne(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}, 1): return
-    culprit, rows, profile = next(iter(mods)), [e for e in entries or () if is_dict(e)], Path(ctx.profile_dir)
+    culprit = next(iter(mods))
+    rows = [e for e in entries or () if is_dict(e)]
+    profile = Path(ctx.profile_dir)
     base = {cf(x.get("name") if is_dict(x) else x) for x in gl(modops.load_json(ctx.catalogue), "stability_baseline")}
     own = next((e for e in rows if gcf(e, "name") == (low := culprit.casefold())), {})
     if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or gin(own, "kind", _QT948) or isf(Path(ctx.mo2,

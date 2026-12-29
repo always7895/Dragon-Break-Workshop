@@ -851,7 +851,9 @@ def _adapt_res_choice(selected, usable, texture_tier):
 def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_file=None, archive_sha256=None, dry=False,
                    decide=None, texture_tier=None, active_mods=()):
     root = normalize_root(extracted)
-    configs, mappings, inputs = [p for p in root.rglob("ModuleConfig.xml") if p.parent.name.lower() == "fomod"], [], install_rule_inputs(rules, entry)
+    configs = [p for p in root.rglob("ModuleConfig.xml") if p.parent.name.lower() == "fomod"]
+    mappings = []
+    inputs = install_rule_inputs(rules, entry)
     variant = inputs.get("variant_subdir")
     plugin_wanted = {cf(n) for n in gl(inputs, "fomod_plugins")}
     def skip_plugin(s): return plugin_wanted and isf(s) and _suf(s) in _PLUGIN_EXTS and _low(s) not in plugin_wanted
@@ -1570,7 +1572,10 @@ def _drop_cache_row(cache, path, reason):
     except OSError as exc: return _log_ret('[cache] WARNING: could not quarantine {}: {}'.format(path.name, type(exc).__name__))
     if rows.pop(path.name, None) is not None: _write_cache_index(cache, rows)
 def stale_partials(ctx):
-    pidx, own, limit, out = provenance_index(ctx), {ctx.downloads, ga(ctx, "download_cache")}, time.time() - 86400, []
+    pidx = provenance_index(ctx)
+    own = {ctx.downloads, ga(ctx, "download_cache")}
+    limit = time.time() - 86400
+    out = []
     mids = {k[1] for k in pidx if veq(k, 0, _QT66)}
     for folder in _cleaned_folders(ctx):
         files = {_low(p): p for p in folder.iterdir() if isf(p) and nsym(p)}
@@ -2160,7 +2165,8 @@ def restore(snapshot_dir, keep=None, *, catalogue=False):
     recover_swap_journal(journal_path)
     for i, rec in enumerate(manifest["records"]):
         _req(vin(rec, "root", _QT62), "unknown snapshot root")
-        dest, payload = safe_target(Path(roots[rec["root"]]), rec["rel"]), snapshot_dir / "payload" / str(i)
+        dest = safe_target(Path(roots[rec["root"]]), rec["rel"])
+        payload = snapshot_dir / "payload" / str(i)
         if rec["exists"]:
             _req(exi(payload), f"snapshot payload {i} missing")
             if nv(rec, "directory"): check_hash(payload, rec["sha256"])
@@ -2408,7 +2414,8 @@ def sort_mods(entries, mo2_dir=None):
             for b in (vals(e, "before") if before else ()):
                 if (k := cf(b)) in selected and vne(selected, k, n): vapp(out, selected[k], n)
         return {n: sk(set(v), rank.get) for n, v in out.items()}
-    mast, disk_mast = deps(("mast",), False), {n: [] for n in mods}
+    mast = deps(("mast",), False)
+    disk_mast = {n: [] for n in mods}
     if mo2_dir and isd(Path(mo2_dir, "mods")):
         p_win = {}
         for n in reversed(mods):  # lowest->highest VFS priority so index-0 winning override owns p_win
@@ -2436,7 +2443,8 @@ def sort_mods(entries, mo2_dir=None):
     def order(d): return sort_mod_priority(mods, d, [], sealed_rules=[], name_key=str.casefold, rank=rank)
     try: order(mast)
     except ValueError as exc: raise ModopsError(f"MAST dependency cycle: {exc}") from exc
-    hard_extra, soft = deps(_QT56, False), deps(("after",), True)
+    hard_extra = deps(_QT56, False)
+    soft = deps(("after",), True)
     try: return order({n: _ul([*mast[n], *disk_mast[n], *hard_extra[n], *soft[n]]) for n in mods})
     except ValueError: pass
     kept = {n: list(mast[n]) for n in mods}
@@ -2752,7 +2760,8 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
     if not _dry(ctx): label_mods(ctx.mo2, getattr(ctx, "lang", "zh"), [row_of(n) for n in [*available, *more]])  # before the key: it knows each meta.ini
     try:
         key = _cht_stale_key(ctx, available, disabled, entries, (fill_owned, fill_name, ff_owned, ff_name))
-        disk, saved = _cht_disk_key(ctx, key, available, entries), _json_dict(cache := m2(ctx, 'modops/cht-stale-cache.json'))
+        disk = _cht_disk_key(ctx, key, available, entries)
+        saved = _json_dict(cache := m2(ctx, 'modops/cht-stale-cache.json'))
         if geq(saved, "key", disk) and vne(ga(ctx, "_cht_stale_memo") or ("",), 0, key): ctx._cht_stale_memo = (key, *saved["memo"])
         if (memo := ga(ctx, "_cht_stale_memo")) and veq(memo, 0, key):
             available = list(memo[1])
@@ -3763,7 +3772,10 @@ def _upload_epoch(f): return int(v) if str(v := f.get("uploaded_timestamp") or f
 def detect_updates(ctx, entries, *, nexus_lookup=None, github_lookup=None):
     import modops_nexus_api
     entries = [{**e, **meta_ids(_mod(ctx, e["name"]))} if geq(e, "kind", "local") and ng(e, "modid") else e for e in entries]
-    rows, trows, versions, tools = [], [], installed_versions(ctx, entries), tool_engine.tool_registry_status(ctx)
+    rows = []
+    trows = []
+    versions = installed_versions(ctx, entries)
+    tools = tool_engine.tool_registry_status(ctx)
     sides = lambda e: ("github",) * (geq(e, "kind", "github") and gb(e, "repo")) + ("nexus",
             ) * bool(e.get("modid") and (gin(e, "kind", _QT923) or geq(e, "kind", "github") and geq(e, "preferred_source", "non_nexus_preferred")))
     refs = lambda side, key: [t["ref"] for t in tools if veq(t, "source",
@@ -3886,7 +3898,10 @@ def xedit_executable(ctx):
     present = [p for p in candidates if isf(p)]
     return next((p for p in present if toolpins.matches("xedit", p)), None) or (pinned_tool("xedit", present[0]) if present else None)
 def run_quick_auto_clean(ctx, dirty, active, *, allowlist=None):
-    allowed, paths, exe, outcome = qac_allowlist() if allowlist is None else {cf(p) for p in allowlist}, plugin_paths(ctx.mo2, ctx.game, active), xedit_executable(ctx), []
+    allowed = qac_allowlist() if allowlist is None else {cf(p) for p in allowlist}
+    paths = plugin_paths(ctx.mo2, ctx.game, active)
+    exe = xedit_executable(ctx)
+    outcome = []
     def skipped(reason, **kw): return outcome.append({"plugin": plugin, "status": "SKIP", "reason": reason, **kw})
     for plugin in dirty:
         _req(is_text(plugin) and plugin.lower().endswith(_PLUGIN_EXTS), "dirty_plugins must name ESP/ESM/ESL files")
@@ -4170,7 +4185,8 @@ def generate_conflict_patch(ctx, entries=None):
     data_roots = ([Path(ctx.game, "Data")] if ga(ctx, "game") else []) + [_mod(ctx, m) for m in enabled]
     vfs_roots = list(reversed(data_roots))
     excluded = {g for g in generated if nsw(g, "modops - ")}
-    listed, marks_cp = [p for p in gl(receipt, "plugins") if is_text(p)], _json_dict(_pf(ctx, "modops-tool-marks.json"))
+    listed = [p for p in gl(receipt, "plugins") if is_text(p)]
+    marks_cp = _json_dict(_pf(ctx, "modops-tool-marks.json"))
     stale_mark = isf(_pf(ctx, "modops-tool-marks.json")) and ng(marks_cp, "conflict_patch")
     fast_fp = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes, exclusions=excluded, roots=vfs_roots)
     def _current_if_intact(probes=None):
@@ -4596,7 +4612,8 @@ def cht_fill_receipt_mismatches(output, outputs=None, phase=None):
             except _E_OV as exc: reason = f"path check failed ({type(exc).__name__})"
             _req(not reason, 'CHT_FILL_RECEIPT_INVALID[{}]: {}: {}'.format(phase, rel, reason))
         try:
-            actual, info = sha256(path), path.stat()
+            actual = sha256(path)
+            info = path.stat()
             detail = 'size={} mtime={} nlink={}'.format(info.st_size, dt.datetime.fromtimestamp(info.st_mtime).isoformat(timespec='seconds'), info.st_nlink)
         except OSError as exc: actual, detail = "MISSING", type(exc).__name__
         if actual != expected: bad.append(mkd('path expected actual detail', rel, expected, actual, detail))
@@ -4671,11 +4688,16 @@ def _swap_fill_dir(output, package, previous):
             w = ctypes.wintypes
             st = importlib.import_module("modops_win32").struct_t
             _I = st("_I", "pid:D,lo:D,hi:D,app:WC*256,svc:WC*64,kind:D,status:UL,session:D,restartable:B")
-            rm, handle, key = wdll("rstrtmgr"), w.DWORD(), ctypes.create_unicode_buffer(33)
+            rm = wdll("rstrtmgr")
+            handle = w.DWORD()
+            key = ctypes.create_unicode_buffer(33)
             if not rm.RmStartSession(_byr(handle), 0, key):
                 try:
                     ps = [str(output)] + [str(p) for p in sorted(p for p in Path(output).rglob("*") if isf(p))[:2000]]
-                    needed, count, reasons, infos = w.UINT(), w.UINT(8), w.DWORD(), (_I * 8)()
+                    needed = w.UINT()
+                    count = w.UINT(8)
+                    reasons = w.DWORD()
+                    infos = (_I * 8)()
                     if not rm.RmRegisterResources(handle, len(ps), (w.LPCWSTR * len(ps))(*ps), 0, None, 0, None) and rm.RmGetList(
                         handle, _byr(needed), _byr(count), infos, _byr(reasons),
                     ) in _QT928:
@@ -4738,7 +4760,8 @@ def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None, windows=None
         get_info, get_ctrl = _apis(wdll("advapi32"), "GetNamedSecurityInfoW:D W D D V V V V PV,GetSecurityDescriptorControl:B V V P")
         if st := get_info(str(fld), 1, 4, None, None, None, None, _byr(sec)): raise OSError(st, "GetNamedSecurityInfoW failed")
         try:
-            ctrl, rev = w.WORD(), w.DWORD()
+            ctrl = w.WORD()
+            rev = w.DWORD()
             checked_win32(get_ctrl(sec, _byr(ctrl), _byr(rev)))
             return bool(ctrl.value & 0x1000)
         finally: _apis(wdll("kernel32"), "LocalFree:V V")[0](sec)
@@ -4922,7 +4945,8 @@ def go_skypatcher_names(ctx):
     if any(isd(_mod(ctx, m, "SKSE/Plugins/SkyPatcher")) for m in mods if cfne(m, SP_NAMES_MOD.casefold())):
         base = tr.load_dictionary(tr.ROOT / "config/cht-dictionary.json")
         ld = tr.load_dictionary(p) if isf(p := _pf(ctx, "modops-translate-dictionary.json")) else None
-        tb, tl = tr._file_tok(base), tr._file_tok(ld) if ld else None
+        tb = tr._file_tok(base)
+        tl = tr._file_tok(ld) if ld else None
         merged = base if not ld or (tl is not None and tl == tb) else (
             tr._CachedDict({**base, **ld}, ("sha", sha256_json([tb, tl]))) if tb and tl else {**base, **ld}
         )
@@ -5252,7 +5276,8 @@ def rollback_fresh_autogen(ctx, report, world):
     dtext = str(world.get("dialog_text") or g2(world, "evidence", "dialog_text") or "")
     matched_mods = modops_autodebug.match_dll_mods(ctx, (*keys, *_QR173.findall(dtext))) if dialog else []
     if dialog and matched_mods:  # attributed DLL maps to an active mod: keep unrelated fresh autogen outputs
-        culprits, stems = {m.casefold() for m in matched_mods}, {modops_autodebug._NORM_STEM.sub("", k[:-4]) for k in keys if lgt(k, 4)}
+        culprits = {m.casefold() for m in matched_mods}
+        stems = {modops_autodebug._NORM_STEM.sub("", k[:-4]) for k in keys if lgt(k, 4)}
         def implicated(r):
             rm = gcf(r, "mod")
             sp = _mod(ctx, str(gstr(r, "mod")), "SKSE", "Plugins")
@@ -6359,7 +6384,8 @@ class _PruneHandle:
     @contextmanager
     def reader(self):
         import msvcrt
-        cur, dup = self.kernel.GetCurrentProcess(), ctypes.wintypes.HANDLE()
+        cur = self.kernel.GetCurrentProcess()
+        dup = ctypes.wintypes.HANDLE()
         if not self.kernel.DuplicateHandle(cur, self.handle, cur, _byr(dup), 0, False, 2): raise win_err()
         try: fd = msvcrt.open_osfhandle(dup.value, os.O_RDONLY | os.O_BINARY)
         except BaseException:
@@ -6537,7 +6563,8 @@ def _update_committer(ctx, updated, snap, ready, done):
         rows = {n: sub2(ready, n, 0) for n in names}
         before = ctx.catalogue.read_bytes()
         try:
-            raw, repl = load_json(ctx.catalogue), {n.casefold(): e for n, e in rows.items()}
+            raw = load_json(ctx.catalogue)
+            repl = {n.casefold(): e for n, e in rows.items()}
             raw["entries"] = [repl.get(cfk(e, "name"), e) for e in raw["entries"]]
             (write_catalogue if done else _backup_write_catalogue)(ctx.catalogue, raw)  # before the mods: a killed update rolls forward
             for n in names: install_one(ctx, *ready[n], replace=True), toolpins.adopt(ctx, rows[n])
@@ -7278,7 +7305,8 @@ def main(argv=None):
     subs = parser.add_subparsers(dest="command", required=True)
     default_cat = settings_catalog(None)
     with suppress(Exception): default_cat = settings_catalog(read_local_settings())
-    cli, types = qa_table("cli"), {"int": int, "path": Path, "fps": lambda s: "auto" if str(s).lower() == "auto" else int(s)}
+    cli = qa_table("cli")
+    types = {"int": int, "path": Path, "fps": lambda s: "auto" if str(s).lower() == "auto" else int(s)}
     def add_args(target, spec):
         for n in gseq(spec, "flags"): target.add_argument(n, action="store_true")
         for n in gseq(spec, "opts"): target.add_argument(n)

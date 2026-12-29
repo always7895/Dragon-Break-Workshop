@@ -18,7 +18,9 @@ class SecretBuffer:
     __str__ = __repr__
     __format__ = lambda self, spec: REDACTED
     def __reduce__(self): raise TypeError("SecretBuffer cannot be pickled")
-    __bytes__, __enter__, __exit__ = lambda self: bytes(self._buf), lambda self: self, lambda self, *exc: self.zero()
+    __bytes__ = lambda self: bytes(self._buf)
+    __enter__ = lambda self: self
+    __exit__ = lambda self, *exc: self.zero()
     def zero(self): self._buf[:] = bytes(len(self._buf))
 CREDENTIALW = __import__("modops_win32").struct_t(
     "CREDENTIALW", "Flags:D,Type:D,TargetName:W,Comment:W,LastWritten:FT,BlobSize:D,Blob:PU8,Persist:D,AttrCount:D,Attrs:V,Alias:W,User:W",
@@ -111,7 +113,7 @@ def _get(path, secret, *, breaker, transport=None):
             if not (status >= 500 and attempt == 0 and breaker.state == "CLOSED"): break
             breaker.sleep(1.5)
     finally: req.unredirected_hdrs.clear()  # drop the immutable bytes copy of the key with the request
-    if status != 200 and status != 404: raise NexusApiError(f"HTTP_{status}", endpoint)
+    if status not in (200, 404): raise NexusApiError(f"HTTP_{status}", endpoint)
     try: return json.loads(body) if status == 200 else None
     except ValueError: raise NexusApiError("BAD_JSON", endpoint) from None
 def _write_json(path, obj):
@@ -173,7 +175,9 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     _c0 = str(own)
     cur_row = nx((f for f in files if gs_s(f, "fileId") == _c0))
     raw_title = (cur_row.get("name") if is_dict(cur_row) and cur_row.get("name") else entry.get("file_name")) or ""
-    title, name, epoch = html.unescape(str(raw_title)).casefold(), lambda f: html.unescape(text_of(f.get("name"))).casefold(), modops._upload_epoch
+    title = html.unescape(str(raw_title)).casefold()
+    name = lambda f: html.unescape(text_of(f.get("name"))).casefold()
+    epoch = modops._upload_epoch
     clean_title = _ARC_TAIL.sub("", title)
     patch = bool(title and entry.get("patch_for"))
     def bare(s):

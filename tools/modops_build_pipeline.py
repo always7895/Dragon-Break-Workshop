@@ -201,7 +201,8 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
     try:
         _need(nexi(target) or _plain_dir(target), "BodySlide output target is not a plain directory")
         had_target = exi(target)
-        has_nifs, receipt_path = had_target and _target_has_nifs(target), target / config.get("receipt", BODY_ADDITIONS)
+        has_nifs = had_target and _target_has_nifs(target)
+        receipt_path = target / config.get("receipt", BODY_ADDITIONS)
         receipt = r if _plain(receipt_path) and is_dict(r := read_json_or(receipt_path, {})) else {}
         recorded = r if is_dict(r := receipt.get("source_fingerprints")) else {}
         known = geq(receipt, "schema", "modops.bodyslide-additions.v1")
@@ -210,7 +211,8 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         active_cfg = _cold_config(ctx, config, cold=cold)
         if vne(active_cfg, "source_mods", config["source_mods"]): _, _, data, base_manifest, _ = _body_files(ctx, active_cfg)
         manifest = {k: v for k, v in {**base_manifest, "config": active_cfg}.items() if k != "modlist_sha256"}
-        fingerprint, source_fp = _digest(manifest), {mod: _digest(rows) for mod, rows in vit(manifest, "sources")}
+        fingerprint = _digest(manifest)
+        source_fp = {mod: _digest(rows) for mod, rows in vit(manifest, "sources")}
         changed = sorted(mod for mod in source_fp if known and gne(recorded, mod, source_fp[mod]))
         mark_bs = read_json_or(pf(ctx, "modops-tool-marks.json"), {})
         stale_mark = is_dict(mark_bs) and bool(mark_bs) and ng(mark_bs, "bodyslide")
@@ -221,9 +223,11 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         _idle()
         with _body_workdir(ctx) as tmp:
             output, _ = _run_bodyslide_stage(Path(tmp), tool, data, active_cfg, runner=runner)
-            files, tree = _body_output_files(output), (_safe_tree(target) if isd(target) else {})
+            files = _body_output_files(output)
+            tree = _safe_tree(target) if isd(target) else {}
             previous = r if is_dict(r := receipt.get("files")) else {}
-            prev_cf, files_cf = {k.casefold(): v for k, v in previous.items()}, _cf(files)
+            prev_cf = {k.casefold(): v for k, v in previous.items()}
+            files_cf = _cf(files)
             added = {rel: d for rel, d in files.items() if cfnin(rel, tree)}
             def differs(rel): return _hash(sub2(tree, rel.casefold(), 1)) != files[rel]
             rebuilt = {rel: d for rel, d in files.items() if rel not in added and (k := rel.casefold()) in prev_cf and (prev_cf[k] != d or differs(rel))}

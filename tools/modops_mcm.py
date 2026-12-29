@@ -155,7 +155,8 @@ def _resolve_required_overwrite(mo2, folder, enabled, pid, entry, applied, snaps
             return {"reason": f"MCM overlay path is a link: {link}"}, None
         existing = target.read_bytes() if isf(target) else None
         pairs, baseline, kept = _adopt_pairs(applied, effective, _written_pairs(existing) if existing is not None else {})
-        data, adoption = _ini_text(pairs), _snapshot_overwrite(Path(snapshot_dir), mo2, pid, original)
+        data = _ini_text(pairs)
+        adoption = _snapshot_overwrite(Path(snapshot_dir), mo2, pid, original)
         try:
             _write_atomic(target, data)
             _need(path.read_bytes() == original, f"overwrite source changed during adoption: {path}")
@@ -292,7 +293,8 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             continue
         target = folder / rel
         expected = applied
-        current, prior = target.read_bytes() if isf(target) else None, _dict(_dict(previous.get("presets")).get(pid))
+        current = target.read_bytes() if isf(target) else None
+        prior = _dict(_dict(previous.get("presets")).get(pid))
         if current is not None and geq(prior, "preset_sha256", entry["preset_sha256"]):
             if (ev := _try(lambda: _written_pairs(current), None, MCMPresetError)) is not None and any(k not in gd(ev, s) for s, k, _ in applied):
                 merged, baseline, kept = _merge_owner_edits(applied, current, prior.get("written"))
@@ -520,7 +522,8 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     prof = Path(ctx.profile_dir)
     mine = _cf(MOD_NAME)
     _c0 = mo2 / "overwrite"
-    roots, overlay_root = [("overwrite", _c0)] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)], mo2 / "mods" / MOD_NAME
+    roots = [("overwrite", _c0)] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)]
+    overlay_root = mo2 / "mods" / MOD_NAME
     cs_cfg, oar_cfg, ini_cfg = gv(cfg, 'community_shaders oar ini')
     hw, writes, diffs, warnings, blocked = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg), {}, [], [], []
     tops = {name: {_cf(e.name): e for e in _entries(root)} for name, root in roots}
@@ -590,7 +593,8 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     ctx_ini = ga(ctx, "ini")
     sky_raw = {}
     for fn in _SKYRIM_INIS:
-        target, pairs = prof / fn, {(s, k): str(v) for s, kvs in gd(ini_cfg, fn).items() for k, v in _active(kvs, found).items()}
+        target = prof / fn
+        pairs = {(s, k): str(v) for s, kvs in gd(ini_cfg, fn).items() for k, v in _active(kvs, found).items()}
         tuned = _tune_text(target if isf(target) else (Path(ctx_ini, fn) if ctx_ini and isf(Path(ctx_ini, fn)) else target))
         if fn == "Skyrim.ini":
             sky_raw = dict(pairs)
@@ -651,7 +655,10 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     fs_cfg = gmap(cfg, "fsmp")
     fs_audit = {"status": "NOT_APPLICABLE", "reason": "hdtsmp64.dll not installed"}
     if fs_cfg and found(fs_cfg["dll_gate"]):
-        fs_hits, fs_drift, overlay, skeletons = found(fs_cfg["path"]), [], overlay_root / fs_cfg["path"], int(fs_cfg.get("min_skeletons", 20))
+        fs_hits = found(fs_cfg["path"])
+        fs_drift = []
+        overlay = overlay_root / fs_cfg["path"]
+        skeletons = int(fs_cfg.get("min_skeletons", 20))
         rivals = [h for h in fs_hits if _cf(h[0]) not in (mine, "overwrite")]
         base = next((h for h in rivals if _cf(h[0]).startswith("faster hdt-smp")), rivals[0] if rivals else None)
         for tgt, src in ((overlay, base and base[1]), *((p, p) for o, p in fs_hits[:1] if o == "overwrite")):

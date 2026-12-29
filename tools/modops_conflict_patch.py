@@ -7,10 +7,10 @@ from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_r
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import (
-    StatMemo, _E_TV, ag, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, extcf, fsz, g0, g2, ga, gd, geq, gl, gne, gs,
-    gs_s, gseq, gv, ig, is_dict, is_list, is_text, isd_ns, isf, j0, leq, lge, lgt, llt, lne, load_consts, mkd, nany,
-    ncf, ndict, nisf, nlist, nsw, ntext, nv, nx, pmap, push, qa_table, read_json, sk, stemcf, sub2, try_or, uniq,
-    vapp, veq, vget, vgt, vin, vit, vl, vne, vnin, vs, vt,
+    StatMemo, _E_TV, ag, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, extcf, fsz, g0, g2, ga, gd, geq, gl, gne,
+    gs, gs_s, gseq, gv, ig, is_dict, is_list, is_text, isd_ns, isf, j0, leq, lge, lgt, llt, lne, load_consts, mkd,
+    nany, ncf, ndict, nisf, nlist, nsw, ntext, nv, nx, pmap, push, qa_table, read_json, sk, stemcf, sub2, try_or,
+    uniq, vapp, veq, vget, vgt, vin, vit, vl, vne, vnin, vok, vs, vt,
 )
 from collections import Counter as _Cnt, defaultdict as _dd
 from hashlib import sha256 as _sha256
@@ -29,8 +29,7 @@ class Skip(Exception):
         self.reason = reason
 def _lskip(rt, t): return Skip('LAYOUT_SIZE {}.{}'.format(rt, t))
 def _decode_spec(v):
-    if is_text(v): return {"raw": _QT100, "fid": _QT22, "arr": _QT21}.get(v, (v,))
-    return ("raw", v[1]) if veq(v, 0, "raw") else ((v[0], v[1], vt(v, 2)) if vin(v, 0, _QT20) else ("sized", tuple((s, tuple(o)) for s, o in v[1])))
+    return ({"raw": _QT100, "fid": _QT22, "arr": _QT21}.get(v, (v,))) if (is_text(v)) else (("raw", v[1]) if veq(v, 0, "raw") else ((v[0], v[1], vt(v, 2)) if vin(v, 0, _QT20) else ("sized", tuple((s, tuple(o)) for s, o in v[1]))))
 _RULES = read_json(Path(__file__).resolve().parent.parent / 'config/conflict-patch-rules.json')
 LAYOUT = {rt: {sub: _decode_spec(sp) for sub, sp in subs.items()} for rt, subs in vit(_RULES, "layout")}
 ORDER = {k: v.split() for k, v in vit(_RULES, "order")}
@@ -119,7 +118,7 @@ def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None)
         if owner_type is None or owner_type(key := resolve(owner, masters, own)) != "NPC_": raise Skip("COED_OWNER_NOT_NPC")
         return [F(key), F(resolve(rest, masters, own)), payload[8:]]
     if kind in _QT17:
-        if spec[1] is not None and lne(payload, spec[1]): raise _lskip(rtype, tag)
+        if vok(spec, 1) and lne(payload, spec[1]): raise _lskip(rtype, tag)
         return [payload] if kind == "raw" else _split(payload, spec[2], masters, own, 0)
     if kind == "sized" and (offs := dict(spec[1]).get(len(payload))) is None: raise _lskip(rtype, tag)
     elif kind == "book":
@@ -224,8 +223,7 @@ class StringTables:
                     return next((p for p in ours if stemcf(p) == eng), ours[0])
             return
         for folder in self._folders():
-            ours = [f for f in string_files(folder / self.plugin.name) if extcf(f) == dot_k]
-            if ours: return next((f for f in ours if stemcf(f) == eng), ours[0])
+            if (ours := [f for f in string_files(folder / self.plugin.name) if extcf(f) == dot_k]): return next((f for f in ours if stemcf(f) == eng), ours[0])
         return
     def _from_bsa(self, kind):
         from modops_vfs_engine import bsa_inventory, bsa_member_data
@@ -336,8 +334,7 @@ def probes_match(probes, data_roots, game_root=None):
     groot = Path(game_root) if game_root else None
     facts = None
     def _one_file(rel):
-        if rel.startswith("../"): return None if groot is None else (t if isf(t := groot / rel[3:]) else False)
-        return next((p for r in roots if isf(p := r / rel)), False)
+        return (None if groot is None else (t if isf(t := groot / rel[3:]) else False)) if (rel.startswith("../")) else (next((p for r in roots if isf(p := r / rel)), False))
     for k, want in probes.items():
         kind, _, arg = k.partition(":")
         if kind == "d":
@@ -395,11 +392,14 @@ def scan_order(order, visible):
 def analyse(order, visible, generated, tagger, *, meta=None):
     keys = [cf(n) for n in order if cf(n) in visible]
     meta = scan_order(order, visible) if meta is None else meta
-    pos, by, gen_by = {k: i for i, k in enumerate(keys)}, _dd(list), _dd(list)
+    pos = {k: i for i, k in enumerate(keys)}
+    by = _dd(list)
+    gen_by = _dd(list)
     for pk in keys:
         for rk in sub2(meta, pk, "recs"):
             if vne(rk, 0, pk): vapp(gen_by if pk in generated else by, rk, pk)
-    cand, masters = [rk for rk, v in by.items() if lge(v, 2) and rk != PLAYER], {pk: frozenset(m.casefold() for m in sub2(meta, pk, "masters")) for pk in keys}
+    cand = [rk for rk, v in by.items() if lge(v, 2) and rk != PLAYER]
+    masters = {pk: frozenset(m.casefold() for m in sub2(meta, pk, "masters")) for pk in keys}
     final, row_reason, plans, errors, records = _Cnt(), _Cnt(), [], [], []
     with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         for rk in cand:
@@ -426,10 +426,15 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                 saw_equal = False
                 bases = {}
                 def base(pk, holders=holders): return R.base_plugin(pk, holders, masters, pos)
-                wg, wbg, known, atoms = grp(winner), grp(base(winner)), [m for m in ov[:-1] if m in masters[winner]], gd(ATOMS, rtype)
+                wg = grp(winner)
+                wbg = grp(base(winner))
+                known = [m for m in ov[:-1] if m in masters[winner]]
+                atoms = gd(ATOMS, rtype)
                 for loser in (p for p in ov[:-1] if not sub2(sub2(meta, p, "recs"), rk, 2) & DELETED):
                     bases[loser] = lbase = base(loser)
-                    bg, lg, tag_set = grp(lbase), grp(loser), tagger(loser)
+                    bg = grp(lbase)
+                    lg = grp(loser)
+                    tag_set = tagger(loser)
                     for sub in sorted(set(lg) | set(bg)):
                         lv_ = lg.get(sub)
                         bv_ = bg.get(sub)
@@ -471,7 +476,7 @@ PLAYER_OPPOSITE = _QT14  # the enable parent xEdit writes when it undeletes and 
 def _ref_state(f, pos, end, flags, masters, own):
     subs = dict(iter_subrecords(read_record(f, pos, end, flags)[1]))
     parent = subs.get(b"XESP")
-    return bool(flags & DISABLED), parent and (resolve(struct.unpack_from("<I", parent)[0], masters, own), parent[4] & 1), struct.unpack_from("<3f", subs.get(b"DATA", bytes(12)))
+    return bool(flags & DISABLED), parent and (resolve(_upf("<I", parent)[0], masters, own), parent[4] & 1), _upf("<3f", subs.get(b"DATA", bytes(12)))
 def shown_again(meta, positions, masters, generated):
     holders = _dd(list)
     found = []
@@ -499,7 +504,8 @@ def shown_again(meta, positions, masters, generated):
     try:
         for key, hider, winner, newer in found:
             if (was := sub2(origins, key[0], key[1])) is None or was[0]: continue
-            hid, now = state(hider, key), state(winner, key)
+            hid = state(hider, key)
+            now = state(winner, key)
             if (newer or vnin(hid, 1, (None, PLAYER_OPPOSITE)) or vne(now, 1, was[1])
                     or max(abs(a - b) for a, b in zip(now[2], was[2])) > 1):
                 left += 1
@@ -563,7 +569,8 @@ def _modes(name, tags):
     return mkd('merge add remove change', True, vin(spec, 0, tset), vin(spec, 1, tset), bool(spec[2] and vin(spec, 2, tset)))
 def _ik(item): return (item[0], vt(item, 2) if is_list(item[2]) else item[2]) if lge(item, 3) else item[0]
 def merge_items(winner_items, base_items, loser_items, *, add, remove, change, ordered):
-    base_ids, loser_ids = {_ik(i) for i in base_items}, {_ik(i) for i in loser_items}
+    base_ids = {_ik(i) for i in base_items}
+    loser_ids = {_ik(i) for i in loser_items}
     base_by = {_ik(i): i for i in base_items}
     result = [i for i in winner_items if not (remove and _ik(i) in base_ids - loser_ids)]
     if change:
@@ -813,14 +820,19 @@ def leveled_rows(plans, t11, meta, positions):
                 base_by = {e[0]: (e[1], e[2]) for e in brec["entries"]}
                 base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
                 multi = {e[0] for e in brec["entries"] if sum(1 for x in brec["entries"] if veq(x, 0, e[0])) > 1}
-                Ctr, k2, k3 = _Cnt, (ig(0, 1)), (lambda e: tuple(e[:3]))
-                b_cnt, l_cnt = Ctr(map(k3, brec["entries"])), Ctr(map(k3, lrec["entries"]))
-                b_lv_cnt, l_lv_cnt = Ctr(map(k2, brec["entries"])), Ctr(map(k2, lrec["entries"]))
+                Ctr = _Cnt
+                k2 = ig(0, 1)
+                k3 = lambda e: tuple(e[:3])
+                b_cnt = Ctr(map(k3, brec["entries"]))
+                l_cnt = Ctr(map(k3, lrec["entries"]))
+                b_lv_cnt = Ctr(map(k2, brec["entries"]))
+                l_lv_cnt = Ctr(map(k2, lrec["entries"]))
                 if "Delev" in tags:
                     drop_ids = set(base_by) - {e[0] for e in lrec["entries"]}
                     drop_lvs = {k for k in base_lv if vin(k, 0, multi)} - {(e[0], e[1]) for e in lrec["entries"]}
                     kept = [e for e in row["entries"] if vnin(e, 0, drop_ids) and (e[0], e[1]) not in drop_lvs]
-                    r_cnt, r_lv_cnt = Ctr(map(k3, kept)), Ctr(map(k2, kept))
+                    r_cnt = Ctr(map(k3, kept))
+                    r_lv_cnt = Ctr(map(k2, kept))
                     lv_trim = {lk: min(b_lv_cnt[lk] - l_lv_cnt[lk], max(0, r_lv_cnt[lk] - l_lv_cnt[lk])) for lk in b_lv_cnt if 0 < l_lv_cnt[lk] < b_lv_cnt[lk]}
                     trim = {
                         k: min(b_cnt[k] - l_cnt[k], max(0, r_cnt[k] - l_cnt[k]), g0(lv_trim, k[:2]))
@@ -828,7 +840,8 @@ def leveled_rows(plans, t11, meta, positions):
                     }
                     if any(trim.values()):
                         def _drop_dup(e):
-                            t, lk = k3(e), k2(e)
+                            t = k3(e)
+                            lk = k2(e)
                             if g0(trim, t) > 0 and g0(lv_trim, lk) > 0:
                                 trim[t] -= 1
                                 lv_trim[lk] -= 1
@@ -846,7 +859,8 @@ def leveled_rows(plans, t11, meta, positions):
                                 e[1]) not in base_lv and sum(1 for x in brec["entries"] if veq(x, 0,
                                         e[0])) == 1: row["entries"], changed = [(e if veq(x, 0, e[0]) else x) for x in row["entries"]], True
                     b_id, l_id, r_id = (Ctr(e[0] for e in es) for es in (brec["entries"], lrec["entries"], row["entries"]))
-                    r_cnt, l_ex = Ctr(map(k3, row["entries"])), {k3(e): e for e in lrec["entries"]}
+                    r_cnt = Ctr(map(k3, row["entries"]))
+                    l_ex = {k3(e): e for e in lrec["entries"]}
                     for k, ln in l_cnt.items():
                         fid = k[0]
                         if vgt(l_id, fid, b_id[fid]) and not (b_id[fid] and nv(r_id, fid)):

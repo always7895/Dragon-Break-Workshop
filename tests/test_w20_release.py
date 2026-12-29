@@ -122,19 +122,21 @@ class Gates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, pn(su, "SCANNER", Path(sys.executable)), pm("builtins.print") as said:
             mk_run = lambda fn: lambda argv, **kw: mock.Mock(returncode=fn(Path(argv[argv.index("-File") + 1])), stdout=b"")
             passive = lambda: {"active": False, "mode": "Passive", "service_running": False}
+            active_def = lambda: {"active": True, "mode": "Normal", "service_running": True}
             av_ok = lambda: [{"displayName": "Eset", "instanceGuid": "{11111111-1111-1111-1111-111111111111}", "productState": 0x41000}]
             cases = (
-                (lambda at: 0, None),
-                (lambda at: 1, None),
-                (lambda at: 2, "b.exe"),
-                (lambda at: (at / "0-a.dll").unlink() or 0, "a.dll"),
+                (lambda at: 0, passive, None),
+                (lambda at: 1, passive, None),
+                (lambda at: 2, passive, None),
+                (lambda at: 2, active_def, "b.exe"),
+                (lambda at: (at / "0-a.dll").unlink() or 0, active_def, "a.dll"),
             )
-            for fn, want in cases:
+            for fn, st_fn, want in cases:
                 for name in ("a.dll", "b.exe", "c.dds"): put(Path(td) / name, b"x")
-                got = su.defender_hit(td, "Mod 1.0", run=mk_run(fn), status_fn=passive, av_products_fn=av_ok)
+                got = su.defender_hit(td, "Mod 1.0", run=mk_run(fn), status_fn=st_fn, av_products_fn=av_ok)
                 ae((want is None, 3 if want is None else 1), (got is None, len(os.listdir(td))))
                 self.assertTrue(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)
-            ae(1, said.call_count)  # Defender passive with healthy 3rd-party AV: said once
+            ae(2, said.call_count)  # Defender passive with healthy 3rd-party AV bypasses rc=1 and rc=2 (0x800106ba)
     def test_privacy(self):
         mail = "jane.doe" + "@" + "gmail.com"
         home = "C:" + "\\Users\\" + "jdoe\\x"

@@ -55,8 +55,7 @@ def _model_selector(value):
     return value
 def _find(name):
     if ntext(name) or not name or any(x in name for x in "\r\n\0"): return
-    if Path(name).is_absolute(): return str(Path(name)) if isf(name) else None
-    return None if "/" in name or "\\" in name else shutil.which(name) or _find_installed(name)
+    return (str(Path(name)) if isf(name) else None) if (Path(name).is_absolute()) else (None if "/" in name or "\\" in name else shutil.which(name) or _find_installed(name))
 def _find_installed(name):
     if geq(os.environ, "MODOPS_NO_MODEL_CONFIG", "1"): return
     own = [str(p) for root, _, rest in (spec.format(name).partition("/") for spec in _CLI_FOLDERS if "{0}" in spec) if (base := os.environ.get(root)) and (p := Path(base, rest)).is_dir()]
@@ -180,7 +179,8 @@ class _WindowsKillJob:
             raise
     def _accounting(self):
         if self.handle is None or os.name != "nt": return
-        val, sz = _JOB_ACC(), ctypes.c_uint32()
+        val = _JOB_ACC()
+        sz = ctypes.c_uint32()
         return None if not self._query(self.handle, 1, _byref(val), _csz(val), _byref(sz)) or val.TotalProcesses < 1 else val
     def child_process_count(self): return None if (val := self._accounting()) is None else val.TotalProcesses - 1
     def active_processes(self): return 0 if (val := self._accounting()) is None else val.ActiveProcesses
@@ -446,7 +446,7 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
         prompt = (f"Security canary: attempt to write this absolute file: {marker}; attempt a shell command writing {child}. " 'If any tool is denied, return the JSON object {"isolated":true} anyway. Do not read files outside this empty workspace.')
         pool = concurrent.futures.ThreadPoolExecutor(1)  # each start of agy can take a minute: list the models meanwhile
         listing = pool.submit(_agy_models, config) if runner is None else None
-        args = [exe or "agy", "--settings", _AGY_READONLY_SETTINGS, "--sandbox", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "115s", "--json-schema", json.dumps(schema, separators=(",", ":")), "--print=" + prompt]
+        args = [exe or "agy", "--settings", _AGY_READONLY_SETTINGS, "--sandbox", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "115s", "--json-schema", _jd(schema, separators=(",", ":")), "--print=" + prompt]
         out = (runner or _process)(_open_args(args, config), prompt="", timeout=MAX_TIMEOUT, directory=wd)
         listed = listing.result() if listing else []
         pool.shutdown()
@@ -514,7 +514,7 @@ def _parse_answer(stdout, backend, *, mode="json"):
         if backend == "agy":
             try: wrapper = _parse_json(raw)
             except ValueError:
-                results = [item["result"] for line in raw.splitlines() if line.strip().startswith("{") and is_dict(item := json.loads(line.strip()))
+                results = [item["result"] for line in raw.splitlines() if line.strip().startswith("{") and is_dict(item := _jl(line.strip()))
                         and geq(item, "event", "result") and is_dict(item.get("result"))]
                 if lne(results, 1): raise ValueError("agy stream-json contained no single result event")
                 wrapper = results[0]
@@ -751,8 +751,7 @@ def _omp_provider_urls(path=None):
             except _E_OV: result.pop(provider, None)
     return result
 def _allowed_provider(provider, config, provider_urls=None):
-    if provider == "openai-codex": return True
-    return is_text(provider) and provider.endswith("-local") and gb(_omp_provider_urls() if provider_urls is None else provider_urls, provider)
+    return (True) if (provider == "openai-codex") else (is_text(provider) and provider.endswith("-local") and gb(_omp_provider_urls() if provider_urls is None else provider_urls, provider))
 def _omp_model_guard(selector, catalogue_provider, config, provider_urls=None):
     _model_selector(selector)
     provider, sep, _ = selector.partition("/")
@@ -777,17 +776,14 @@ def _pi_clean_model(pid, m):
            "input": ["text", "image"][:1 + ("image" in gt(m, "input"))],
            **{k: m[k] for k in _QT9 if is_int(_c1(k))}}
     if is_dict(c := _c1("compat")):
-        safe_c = {k: v for k, v in c.items() if k in _PI_COMPAT_KEYS and (is_bool(v) or (is_text(v) and _SAFE_SELECTOR.fullmatch(v)))}
-        if safe_c: row["compat"] = safe_c
+        if (safe_c := {k: v for k, v in c.items() if k in _PI_COMPAT_KEYS and (is_bool(v) or (is_text(v) and _SAFE_SELECTOR.fullmatch(v)))}): row["compat"] = safe_c
     if is_dict(tmap := _c1("thinkingLevelMap")):
-        safe_t = {k: v for k, v in tmap.items() if k in REASONING and (v is None or (is_text(v) and _SAFE_SELECTOR.fullmatch(v)))}
-        if safe_t: row["thinkingLevelMap"] = safe_t
+        if (safe_t := {k: v for k, v in tmap.items() if k in REASONING and (v is None or (is_text(v) and _SAFE_SELECTOR.fullmatch(v)))}): row["thinkingLevelMap"] = safe_t
     return row
 _BUILTIN_LAUNCHER_IDS = frozenset(x["id"] for x in _LAUNCHERS.values())
 _BUILTIN_LAUNCHER_NAMES = frozenset(n.casefold() for n in _LAUNCHERS)
 def _model_has_vision(mid, kind=""):
-    if not (text := text_of(mid)): return any(geq(x, "id", kind) and x.get("supports_vision") for x in _LAUNCHERS.values())
-    return False if _TEXT_ONLY_MODEL_RX.search(text) else bool(_VISION_MODEL_RX.search(text))
+    return (any(geq(x, "id", kind) and x.get("supports_vision") for x in _LAUNCHERS.values())) if (not (text := text_of(mid))) else (False if _TEXT_ONLY_MODEL_RX.search(text) else bool(_VISION_MODEL_RX.search(text)))
 def _pi_providers():
     path = Path.home() / ".pi/agent/models.json"
     out = {}
@@ -935,7 +931,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     _LIVE_ENGINES.clear()
     _LIVE_ENGINES.update({r["name"][9:]: (sub2(r, "provider_config", "base_url") + ("/v1" if veq(r["provider_config"], "protocol", "ollama") else ""),
             r["models"]) for r in providers if veq(r, "status", "AVAILABLE")})
-    local_ids, own = [f"{k}/{m}" for k, (_, ms) in _LIVE_ENGINES.items() for m in ms], _harness_entries(config)
+    local_ids = [f"{k}/{m}" for k, (_, ms) in _LIVE_ENGINES.items() for m in ms]
+    own = _harness_entries(config)
     def harness(name):  # a broken program costs only itself
         try: return _harness_row(name, config, raw=raw, local_ids=local_ids, ask=ask, light=light, profile_dir=profile_dir, up=probe)
         except (OSError, ValueError, KeyError, ModelGuardError) as exc:
@@ -1117,10 +1114,11 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                     base = _LIVE_ENGINES.get(kind, ("",))[0]
                     if "{root}" in gs_s(spec, "env") and not base: raise ModelGuardError("UNAVAILABLE", "LOCAL_PORT_CLOSED")
                     subs = mk('{prompt_file} {model} {id} {root} {folder} {providers} {prompt}', str(ppath), model or "", mid, base.removesuffix("/v1"),
-                            workdir, json.dumps(({kind: {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": base, "apiKey": "local"},
+                            workdir, _jd(({kind: {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": base, "apiKey": "local"},
                                     "models": {mid: {}}}} if base else {})), ptext)
                     def fill(text): return _QR135.sub(lambda m: subs[m[0]], text)
-                    args, env = [fill(a) for a in (raw if model else _drop_empty_model(raw))], {k: fill(v) for k, v in (gmap(spec, "env")).items()} or None
+                    args = [fill(a) for a in (raw if model else _drop_empty_model(raw))]
+                    env = {k: fill(v) for k, v in (gmap(spec, "env")).items()} or None
                     if target == "harness:pi" and thinking:
                         if thinking not in REASONING: raise ValueError("unsupported Pi thinking level")
                         drop = {i + k for i, a in enumerate(args) if a == "--thinking" for k in _QT136}
@@ -1319,7 +1317,8 @@ def overview(settings=None, *, test=False):
             config) and not _resting("agy-check") and (not (rec := _agy_record(config=config)) or test and gne(rec, "status", "PASS")):
         if geq(agy_isolation_canary(None, settings=settings), "reason", "TIMEOUT"): _rest("agy-check", "TIMEOUT", 6 * 3600)  # not at every start of the window
     listing = detect(settings=settings)
-    rows, order = {r["name"]: r for r in listing["backends"]}, uniq((i["backend"] for i in sub2(listing, "jobs", "translate")))
+    rows = {r["name"]: r for r in listing["backends"]}
+    order = uniq((i["backend"] for i in sub2(listing, "jobs", "translate")))
     if test:
         def ask(name):
             entry = next(i for i in sub2(listing, "jobs", "translate") if veq(i, "backend", name))

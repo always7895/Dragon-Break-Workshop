@@ -13,8 +13,7 @@ def repair_row(mo2, enabled_lowest_first, row):
     data = path.read_bytes()
     if veq(row, "class", "all_inline_localized"):
         fixed = clear_localized_flag(data)
-        probs = verify_plugin(fixed)
-        if probs: raise Unrepairable("; ".join(probs))
+        if (probs := verify_plugin(fixed)): raise Unrepairable("; ".join(probs))
         return {path.name: fixed}
     if vne(row, "class", "inline_in_localized"): raise Unrepairable(f"no automatic repair for {row['class']}")
     needed = {k for k, _ in _iter_ids(data)}
@@ -32,8 +31,7 @@ def repair_row(mo2, enabled_lowest_first, row):
             except ValueError as exc: raise Unrepairable(f"{hit.name}: {exc}") from exc
     before = unresolved_ids(data, tables)
     fixed, new_tables, _ = move_inline_to_tables(data, tables)
-    probs = verify_plugin(fixed, new_tables, before)
-    if probs: raise Unrepairable("; ".join(probs[:3]))
+    if (probs := verify_plugin(fixed, new_tables, before)): raise Unrepairable("; ".join(probs[:3]))
     return {path.name: fixed, **{"Strings/" + names[k]: build_table(new_tables[k]) for k in KINDS if lne(new_tables[k], vl(tables, k))}}
 IS_ACTOR_CTDA = _pk("<BB2xfHHIIIII", 0, 0, 1.0, 353, 0, 0, 0, 0, 0, 0xFFFFFFFF)
 def _spans(data, pos, end):

@@ -48,7 +48,10 @@ def order(rows):
 def equal_priority_ties(rows, *, moved=None):
     n = len(rows)
     orig = [(moved or {}).get(r["folder"], r["priority"]) for r in rows]
-    prio, by_f, ov_c, ov_a = list(orig), {}, [set() for _ in rows], [set() for _ in rows]
+    prio = list(orig)
+    by_f = {}
+    ov_c = [set() for _ in rows]
+    ov_a = [set() for _ in rows]
     for i, r in enumerate(rows):
         for f in r["files"]: push(by_f, f, i)
     for idxs in by_f.values():

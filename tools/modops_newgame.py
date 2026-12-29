@@ -2,8 +2,8 @@ import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
 from modops_shared import (
     _err, _unverified, ap, cf, cfeq, cfin, cfnin, fmns, fsz, ga, geq, glist, gmap, gs, gseq, is_dict, isf, leq,
-    load_consts, mk, mkdirs, mp, nany, ng, nsw, qa_table, read_json_or, rtext, sha256_bytes, sub2, unlink_ok, upd_k,
-    vapp, veq, vin, vit, vl, vne, vs, vstrip, vt,
+    load_consts, mk, mkdirs, mp, nany, ng, nsw, qa_table, read_json_or, rtext, sha256_bytes, sl, sub2, unlink_ok,
+    upd_k, vapp, veq, vin, vit, vl, vne, vs, vstrip, vt,
 )
 from json import dumps as _jdumps
 from modops_win32 import dll as wdll
@@ -25,7 +25,7 @@ def _hook(fn, tag, pid):
     if callable(fn): fn(tag, pid)
 def _safe_relative(value):
     s = str(value)
-    path = PurePosixPath(s.replace("\\", "/"))
+    path = PurePosixPath(sl(s))
     _must_ng(bool(s) and not path.is_absolute() and ".." not in path.parts and ":" not in s and nany((p in _QT993 for p in path.parts)),
             "unsafe relative path: " + s)
     return path
@@ -158,8 +158,7 @@ def cosave_status(saves_dir, slot=SAVE_SLOT):
         skse_size = fsz(skse) if isf(skse) else None
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
     if not ess_size: return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"}
-    if skse_size is None or skse_size == 0: return {"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}
-    return mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size)
+    return ({"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}) if (skse_size is None or skse_size == 0) else (mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size))
 def cosave_log_gate(log_text):
     try: from modops_loggates import skse_cosave_problems
     except ImportError: return _unverified("SKSE_COSAVE_GATE_UNAVAILABLE", problems=[])
@@ -239,9 +238,7 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     if cfnin(plugin, {p.casefold() for p in table}): return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
     location = vstrip(header, "location")
     folded = location.casefold()
-    if not location or set(location) <= {"?"} or folded in {cf(m) for m in exact} or any(m in folded for m in markers):
-        return {**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}
-    return {**result, "status": "PASS", "reason": "LANDED"}
+    return ({**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}) if (not location or set(location) <= {"?"} or folded in {cf(m) for m in exact} or any(m in folded for m in markers)) else ({**result, "status": "PASS", "reason": "LANDED"})
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
                   slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
     ess = Path(saves_dir, slot + ".ess")

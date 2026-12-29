@@ -277,7 +277,7 @@ class FreshPcUnblockers(unittest.TestCase):
             ae(("OK", r"E:\DBW_MO2", [(r"E:\DBW_MO2", os.path.abspath(str(long_root)))]),
                (res["status"], res["junction"], created))
             txt = ini_p.read_text("utf-8")
-            at(r"E:\DBW_MO2" in txt and str(long_root) not in txt and Path(res["ini_backup"]).is_file())
+            at("E:/DBW_MO2" in txt and str(long_root) not in txt and Path(res["ini_backup"]).is_file())
 
 
 class AdoptCloneFirst(unittest.TestCase):
@@ -475,15 +475,17 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
         cfg = src._slots_cfg()
         smap = {s["slot_id"]: s for s in cfg["slots"]}
         # Complementary splits exist and are non-exclusive where appropriate
-        at({"ocean-ice-shader", "quick-wheel-menu-theme", "character-face-details", "leveled-list-loot",
-            "currency-overhaul", "barter-economy", "crafting-overhaul", "npc-crafting-service"} <= set(smap))
+        at({"ocean-ice-shader", "quick-wheel-menu-dll-fix", "quick-wheel-menu-theme", "character-face-details",
+            "leveled-list-loot", "container-loot-merger", "currency-overhaul", "barter-economy",
+            "crafting-overhaul", "npc-crafting-service"} <= set(smap))
         af(smap["character-face-details"]["exclusive"])
         af(smap["bugfix-foundation"]["exclusive"])
-        af(any(c["id"] == "simplicity-of-sea" for c in smap["water-overhaul"]["known_candidates"]))
+        at(any(c["id"] == "simplicity-of-sea" for c in smap["water-overhaul"]["known_candidates"]))
         af(any(c["id"] == "wheeler-refined-167380" for c in smap["quick-wheel-menu"]["known_candidates"]))
+        at(any(c["id"] == "wheeler-refined-167380" for c in smap["quick-wheel-menu-dll-fix"]["known_candidates"]))
         rules = rjson(ROOT / "config/modops-rules.json")
         eg_names = {g["group"] for g in rules["exclusive_groups"]}
-        at({"female-body-mesh", "male-body-mesh"} <= eg_names and "body" not in eg_names)
+        at({"female-body-mesh", "male-body-mesh", "male-anatomy-framework"} <= eg_names and "body" not in eg_names)
         # Acyclic upgrade_chains check
         at(src.validate_upgrade_chains_acyclic(cfg)["ok"])
         cyc_cfg = {"upgrade_chains": [
@@ -552,3 +554,187 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
         )
         ae((["textures/clutter/extra.dds"], ["textures/wall/stone.dds"]), (r3["pruned"], r3["converted"]))
         af(self.mp("DBW_VRAM_Optimized_2K/textures/clutter/extra.dds").exists())
+
+
+class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
+    def test_s1_s2_adopt_qsettings_ess_atomic_split_effective_entries_and_idempotent_rollback(self):
+        # S1-H1: UTF-8 @ByteArray and backslash-x64 preservation
+        ae("C:\\Users\\\u4e2d\\MO2", adopt._unescape_qsettings(r"@ByteArray(C:\\Users\\\xe4\xb8\xad\\MO2)"))
+        ae(r"C:\x64\MO2", adopt._unescape_qsettings(r"@ByteArray(C:\\x64\\MO2)"))
+        # S1-H2: casefold dedup and blank plugin filter
+        sg = adopt.check_plugin_slot_gate(["Foo.esp", "foo.esp", "  ", "Bar.esl", "bar.esl"])
+        ae((1, 1), (sg["full"], sg["light"]))
+        # S1-H3: pre-v12 header (no comp uint16) + form_ver>=78 truncated light count fails closed
+        pinfo = b"\x01" + struct.pack("<H", 10) + b"Skyrim.esm"
+        body = struct.pack("<BI", 77, len(pinfo)) + pinfo
+        hdr_v9 = struct.pack("<I", 9) + b"\x00" * 4 + struct.pack("<II", 1, 1)
+        got_v9 = adopt.parse_ess_masters(b"TESV_SAVEGAME" + struct.pack("<I", len(hdr_v9)) + hdr_v9 + b"\x00" * 3 + body)
+        ae((9, 0, ["Skyrim.esm"]), (got_v9["version"], got_v9["compression"], got_v9["regular_masters"]))
+        bad_78 = struct.pack("<BI", 78, len(pinfo)) + pinfo  # missing 2-byte light count
+        hdr_12 = struct.pack("<I", 12) + b"\x00" * 12 + struct.pack("<IIH", 0, 0, 0)
+        with self.assertRaises(adopt.AdoptError):
+            adopt.parse_ess_masters(b"TESV_SAVEGAME" + struct.pack("<I", len(hdr_12)) + hdr_12 + bad_78)
+        # S1-C1/C2 + S2-C1..C4 + S2-H1..H3 + S2-M1: full custom dirs, idempotent rollback after live edit, VFS DLL shadow
+        with tempfile.TemporaryDirectory() as td:
+            mo2, cbase, game, bak, docs = Path(td, "MO2"), Path(td, "Custom"), Path(td, "Game"), Path(td, "Bak"), Path(td, "Docs")
+            put(mo2 / "ModOrganizer.ini", "[Settings]\nbase_directory=../Custom\n[General]\nselected_profile=Orig\ngamePath=" + str(game) + "\n")
+            put(game / "SkyrimSE.exe", b"MZ")
+            put(game / "Data/Skyrim.esm", plugin_bytes([]))
+            put(cbase / "mods/WinDLL/SKSE/Plugins/shared.dll", b"GOOD")
+            put(cbase / "mods/OldDLL/SKSE/Plugins/shared.dll", b"BAD")
+            put(cbase / "mods/OldDLL/OldMod.esp", plugin_bytes([]))
+            put(cbase / "mods/OldDLL/meta.ini", "[General]\nmodid=555\nfileid=666\n")
+            put(cbase / "profiles/Orig/modlist.txt", "# hdr\n+ModOps - CHT Fill\n+WinDLL\n+OldDLL\n+GhostMissing\n")
+            put(cbase / "profiles/Orig/plugins.txt", "*OldMod.esp\n")
+            put(cbase / "overwrite/user_cfg.ini", b"ORIGINAL_USER_CFG")
+            # S2-H3: WinDLL shadows OldDLL's shared.dll -> no false HYBRID_DLL_PLUGIN_CONFLICT!
+            skse_p = lambda p, runtime=None: {"compatible": b"GOOD" in Path(p).read_bytes(), "status": "OK"}
+            res = adopt.adopt_existing_mo2(mo2_path=mo2, game_root=game, backup_root=bak, documents_dir=docs,
+                                           version_fn=lambda _: "1.7.104.0", skse_parser=skse_p, ts="20261229-111111")
+            dst_p = cbase / "profiles/Orig-DBW"
+            # S2-H1: already-adopted & target-exists fail closed
+            for sp, code in (("Orig-DBW", "ALREADY_ADOPTED_PROFILE"), ("Orig", "TARGET_PROFILE_EXISTS")):
+                with self.assertRaises(adopt.AdoptError) as cm:
+                    adopt.adopt_existing_mo2(mo2_path=mo2, source_profile=sp, game_root=game, backup_root=bak,
+                                             documents_dir=docs, version_fn=lambda _: "1.7.104.0", skse_parser=skse_p)
+                ae(code, cm.exception.code)
+            # S2-H2: Adopted_Overwrite_User placed strictly BELOW Theme 12-14 row
+            ml = (dst_p / "modlist.txt").read_text("utf-8").splitlines()
+            at(ml.index("+ModOps - CHT Fill") < ml.index("+Adopted_Overwrite_User_20261229-111111"))
+            # S2-C1/C2: effective_entries preserves non-adopted DBW entries, skips ghost folders, matches alias in is_adopted_immutable
+            ctx = SimpleNamespace(mo2=cbase, profile="Orig-DBW", profile_dir=dst_p)
+            eff = adopt.effective_entries(ctx, [{"name": "BrandNewDBWMod", "modid": 9999, "fileid": 1},
+                                                {"name": "GhostMissing", "modid": 8888, "fileid": 2}])
+            ain("BrandNewDBWMod", [e["name"] for e in eff])
+            af(any(e.get("adopted_immutable") for e in eff if e["name"] == "GhostMissing"))
+            at(adopt.is_adopted_immutable({"name": "OtherTitle", "modid": 555, "fileid": 666}, ctx))
+            # S2-M1: traversal blocked in route_adopted_tweak
+            with self.assertRaises(adopt.AdoptError) as cm:
+                adopt.route_adopted_tweak(ctx, "../escape.ini", "x=1")
+            ae("INVALID_OVERLAY_PATH", cm.exception.code)
+            # S2-C4: rollback succeeds AND is idempotent even after user edits live Adopted_Overwrite_User file!
+            put(cbase / "mods/Adopted_Overwrite_User_20261229-111111/user_cfg.ini", b"MODIFIED_AFTER_LAUNCH")
+            rb1 = adopt.rollback_adoption(res["rollback_manifest"])
+            rb2 = adopt.rollback_adoption(res["rollback_manifest"])
+            ae(("RESTORED", "RESTORED", b"ORIGINAL_USER_CFG"),
+               (rb1["status"], rb2["status"], (cbase / "overwrite/user_cfg.ini").read_bytes()))
+
+    def test_s3_s4_s5_devmodew_ram_av_junction_onedrive_reparse_and_tune(self):
+        import ctypes
+        # S3-C1: exact Win32 DEVMODEW size and field offsets
+        ae((220, 168, 172, 176, 180, 184), (
+            ctypes.sizeof(w32._DEVMODEW), w32._DEVMODEW.bits.offset, w32._DEVMODEW.w.offset,
+            w32._DEVMODEW.h.offset, w32._DEVMODEW.flags.offset, w32._DEVMODEW.hz.offset,
+        ))
+        # S3-H1, H2, H3, H4, M1, M2: real 63.7 GiB RAM, Quadro RTX 5000 Turing, hz=1 cap, plan_pc free_gib=None, v2 ACM
+        pol64 = hw.hardware_policy({"gpu": {"description": "NVIDIA GeForce RTX 4090", "vendor_id": 0x10DE,
+                                            "device_id": 0x2684, "vram_bytes": int(23.6 * GIB)},
+                                    "display": {"width": 3840, "height": 2160, "refresh_hz": 1},
+                                    "system": {"ram_bytes": int(63.7 * GIB)}})
+        ae(("4K", None), (pol64["texture_tier"], pol64["frame_cap"]))
+        ae(("turing", 2), hw.gpu_arch({"description": "NVIDIA Quadro RTX 5000", "vendor": "nvidia"}))
+        ae(("ada", 4), hw.gpu_arch({"description": "NVIDIA RTX 5000 Ada Generation", "vendor": "nvidia"}))
+        with pn(hw, "SIZE_LADDER", ((1000, 16, 6, 120),)):
+            ref = hw.plan_pc({"arm64": False, "build": 22621, "ram_gib": 32.0, "gpu": {"vram_bytes": 2 * GIB},
+                              "display": {}, "on_battery": False}, scale_cfg={}, free_gib=None)
+        at("refuse" in ref and ref["refuse"] and "VRAM" in ref["refuse"].upper() or "6" in ref["refuse"])
+        ae(0, w32.reparse_tag("C:\\"))
+        def fake_v2_acm(ptr):
+            ptr._obj.val, ptr._obj.mode = 1, 1  # WCG/ACM
+            return 0
+        acm2 = w32.display_advanced_color_info((0, 1), 1, info_fn=fake_v2_acm, use_v2=True)
+        ae((True, True, False), (acm2["advanced_color_enabled"], acm2["wide_color_enforced"], acm2["hdr10_active"]))
+        # S4-C1/H3/Neon-H1: rc=2 passive AV passes, rc=2 active Defender fails, Expired 0x3000 rejected, WMI null fails closed
+        af(su.has_healthy_third_party_av([{"displayName": "ExpiredAV", "instanceGuid": "{999}", "productState": 0x43000}]))
+        ae(None, su.query_defender_status(run=lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout='{"service":"Running","has_status":false,"mode":"","enabled":false}')))
+        with tempfile.TemporaryDirectory() as td:
+            pl = put(Path(td, "x.exe"), b"bin")
+            sc = put(Path(td, "MpCmdRun.exe"), b"MZ")
+            rc2 = lambda *a, **k: SimpleNamespace(returncode=2, stdout=b"")
+            pas = lambda: {"active": False, "mode": "Passive", "service_running": False}
+            act = lambda: {"active": True, "mode": "Normal", "service_running": True}
+            av = lambda: [{"displayName": "Bitdefender", "instanceGuid": "{777}", "productState": 0x41000}]
+            ae("PASS", su.verify_payload_av(pl, run=rc2, scanner=sc, status_fn=pas, av_products_fn=av)["status"])
+            ae("AV_THREAT_DETECTED", su.verify_payload_av(pl, run=rc2, scanner=sc, status_fn=act, av_products_fn=av)["code"])
+            # S4-H2: hydrated OneDrive stub without 0x00441000 is NOT flagged; failed hydration sets local_saves=False
+            h_st = SimpleNamespace(st_file_attributes=0x200420, st_reparse_tag=0x9000601A)
+            with pn(os, "lstat", lambda p: h_st), pn(w32, "cf_placeholder_partial", lambda a, t: False):
+                af(boot.is_onedrive_cloud_placeholder(pl))
+            # S5-H1: WOF (0x80000017) safe, ProjFS (0x9000001C) unsafe, PermissionError fails closed
+            import modops_shared as sh
+            wof_st = SimpleNamespace(st_file_attributes=0x420, st_reparse_tag=0x80000017)
+            proj_st = SimpleNamespace(st_file_attributes=0x420, st_reparse_tag=0x9000001C)
+            with pn(os, "lstat", lambda p: wof_st): af(sh.is_unsafe_reparse(pl))
+            with pn(os, "lstat", lambda p: proj_st): at(sh.is_unsafe_reparse(pl))
+            def deny(_p): raise PermissionError("denied")
+            with pn(os, "lstat", deny): at(sh.is_unsafe_reparse(pl))
+            ae(None, sh.og([1, 2], "x"))
+            at(sh.cfeq("AbC", "aBc"))
+        # S5-M5: inline comment after empty INI key
+        ae({("main", "resolution"): [""]}, st._tune_values("[Main]\nResolution = #1920x1080\n"))
+
+    def test_s6_s7_s8_sort_renewal_sources_and_dds_srgbo_isolation(self):
+        # S6-H2/H5/M1: idempotent canonical_14tier_order, iterative 1500-node tarjan_scc, PBR AIO breadth
+        tied = [{"name": "Alpha Mod", "category": "3 Textures: landscape, architecture, clutter"},
+                {"name": "Beta Mod", "category": "3 Textures: landscape, architecture, clutter"}]
+        o1 = sort.canonical_14tier_order(tied, masters_by_mod={"Alpha Mod": frozenset()})
+        ae(o1, sort.canonical_14tier_order(o1))
+        chain = {f"n{i}": [f"n{i + 1}"] for i in range(1499)}
+        chain["n1499"] = ["n0"]
+        ae(1500, len(sort.tarjan_scc(chain)[0]))
+        pbr_aio = sort.classify_aio_breadth({"loose:textures/pbr/landscape/a.dds",
+                                             "loose:textures/pbr/architecture/b.dds",
+                                             "loose:textures/pbr/clutter/c.dds"})
+        ae(("aio", 3), (pbr_aio["kind"], pbr_aio["breadth"]))
+        # S6-H3: sort_mod_priority honors sealed_rules, name_key, unscoped deps, and survives soft cycles
+        ae(["A", "B"], sort.sort_mod_priority(["A", "B"], {"A": ["B", "Unselected"]},
+                                              rules=[{"kind": "mod_after", "dependency": "A", "mod": "B"}],
+                                              sealed_rules=[{"kind": "mod_after", "dependency": "b", "mod": "a"}]))
+        ae(["B", "A"], sort.sort_mod_priority(["A", "B"], {},
+                                              rules=[{"kind": "mod_after", "dependency": "B", "mod": "A"}],
+                                              sealed_rules=[{"kind": "mod_after", "dependency": "a", "mod": "b"}]))
+        # S6-H4: CBBE vs 3BA and Sounds of Skyrim do not falsely collide
+        import re as _re
+        rules = {g["group"]: g for g in rjson(ROOT / "config/modops-rules.json")["exclusive_groups"]}
+        af(_re.search(rules["female-body-mesh"]["match_words"], "CBBE 3BA (3BBB)", _re.I))
+        at(_re.search(rules["female-body-mesh"]["match_words"], "Caliente's Beautiful Bodies Enhancer -CBBE-", _re.I))
+        af(_re.search(rules["male-body-mesh"]["match_words"], "Sounds of Skyrim Complete SE", _re.I))
+        # S7-H4 & S7-M6: dll=True & file_paths .dll caught; multi-hop A->B->C exclusion
+        ae("INCOMPATIBLE_DLL_RUNTIME", src.screen_candidate_quality(
+            {"name": "OldSKSE 1.5.97", "dll": True}, []))
+        ae("INCOMPATIBLE_DLL_RUNTIME", src.screen_candidate_quality(
+            {"name": "Mod 1.5.97", "file_paths": ["SKSE/Plugins/old.dll"]}, []))
+        pats = src._excl({"upgrade_chains": [
+            {"id": "ab", "legacy": r"^Alpha\b", "successor": r"^Beta\b"},
+            {"id": "bc", "legacy": r"^Beta\b", "successor": r"^Gamma\b"},
+        ]}, [{"name": "Gamma", "enabled": True}])
+        at(any(p.search("Alpha") for p in pats))
+        # S8-C2/H3/H4/H5/M7: -srgbo on mis-tagged linear SRGB, unknown/float/L8/1D/array DDS, outside-mods manifest, error isolation
+        srgb_dds = size.parse_dds_header(_make_dds(4096, 4096, dxgi_fmt=99))
+        n_plan = size.classify_dds_target("textures/wall/brick_n.dds", srgb_dds, "2K")
+        ae(("CONVERT", "BC7_UNORM", True), (n_plan["action"], n_plan["format"], n_plan["srgb_retag"]))
+        ae("SKIP", size.classify_dds_target("textures/x.dds", size.parse_dds_header(_make_dds(4096, 4096, dxgi_fmt=999)), "2K")["action"])
+        ae("SKIP", size.classify_dds_target("textures/lut.dds", size.parse_dds_header(_make_dds(4096, 1, res_dim=2)), "2K")["action"])
+        with self.assertRaises(ValueError):
+            size.parse_dds_header(_make_dds(0, 4096))
+        with self.assertRaises(ValueError):
+            size.classify_dds_target("textures/x.dds", srgb_dds, "8K")
+        # Build overlay: 1 mis-tagged _n.dds succeeds with -srgbo, 1 bad file fails without aborting, manifest in profile_dir!
+        put(self.mp("M1/Textures/wall/ok_n.dds"), _make_dds(4096, 4096, dxgi_fmt=99))
+        put(self.mp("M1/Textures/wall/bad.dds"), _make_dds(4096, 4096, dxgi_fmt=98))
+        tc = put(self.base / "texconv.exe", b"MZ")
+        seen_cmds = []
+        def run_tc(cmd, timeout=300):
+            seen_cmds.append(cmd)
+            if cmd[-1].endswith("bad.dds"): return SimpleNamespace(returncode=1, stdout="", stderr="corrupt")
+            od = Path(cmd[cmd.index("-o") + 1])
+            put(od / Path(cmd[-1]).name, _make_dds(2048, 2048, dxgi_fmt=98))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        res = size.build_vram_texture_overlay(self.ctx, tier="2K", texconv_exe=tc, run=run_tc, active_mods_low_to_high=["M1"])
+        ae(["Textures/wall/ok_n.dds"], res["converted"])
+        at(any(s["reason"] == "TEXCONV_FAILED_1" for s in res["skipped"]))
+        ok_cmd = next(c for c in seen_cmds if c[-1].endswith("ok_n.dds"))
+        at("-sepalpha" in ok_cmd and "-srgbo" in ok_cmd)
+        at(Path(res["manifest_path"]).parent == self.ctx.profile_dir and not self.mp("DBW_VRAM_Optimized_2K/manifest.json").exists())
+        at(self.mp("DBW_VRAM_Optimized_2K/meta.ini").is_file())

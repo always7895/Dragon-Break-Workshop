@@ -169,9 +169,7 @@ def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, repo
         return mk('status reason backend model screenshot', "FAIL", "MAP_VIEWPORT_BLANK_OR_HAZE", "pixel-grid", None, str(path))
     if kind == "dialogue" and _letterbox_widget_clip(frame):
         return mk('status reason backend model screenshot', "FAIL", "WIDGET_CLIPPED_BY_LETTERBOX", "pixel-grid", None, str(path))
-    if kind in _QT105 and _corner_edge_widget_clip(frame):
-        return mk('status reason backend model screenshot', "FAIL", "WIDGET_CLIPPED_AT_EDGE", "pixel-grid", None, str(path))
-    return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
+    return (mk('status reason backend model screenshot', "FAIL", "WIDGET_CLIPPED_AT_EDGE", "pixel-grid", None, str(path))) if (kind in _QT105 and _corner_edge_widget_clip(frame)) else (two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only))
 def interior_shadow_crush(frame):
     if not (path := _fpath(frame)): return
     w, h, rows = _decode_png_luma(path)
@@ -202,8 +200,7 @@ def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge,
     if geq(v, "status", "FAIL") and choice in MOD_HEALTH_DIAGNOSIS: out["diagnosis"] = MOD_HEALTH_DIAGNOSIS[choice]
     return out
 def camera_verdict(frame, *, judge=modops_vision.judge, profile_dir=None, gating=False):
-    if not (path := _fpath(frame)): return _unverified("CAMERA_SCREENSHOT_MISSING")
-    return two_part_verdict(path, CAMERA_PRESENCE_PARTS if gating else CAMERA_PARTS, judge=judge, profile_dir=profile_dir)
+    return (_unverified("CAMERA_SCREENSHOT_MISSING")) if (not (path := _fpath(frame))) else (two_part_verdict(path, CAMERA_PRESENCE_PARTS if gating else CAMERA_PARTS, judge=judge, profile_dir=profile_dir))
 def min_confidence(verdict):
     def collect(item):
         if _is_num(conf := _get(item, "answer", "confidence")): yield conf
@@ -270,9 +267,7 @@ def _native_state(sender, native, *, blocked=None, timeout=None):
     _must(blocked is None or val.get("menu_blocked") is blocked, "NATIVE_MENU_BLOCKING_UNEXPECTED", RuntimeError)
     return val
 def steering(verdict):
-    if is_dict(verdict) and geq(verdict, "status", "FAIL") and geq(verdict, "reason", "VISION_WRONG_CHOICE"):
-        return mku(verdict, 'raw_status raw_reason status reason', verdict["status"], verdict["reason"], "STEER", "NAVIGATION_STEP_NOT_FINAL")
-    return verdict
+    return (mku(verdict, 'raw_status raw_reason status reason', verdict["status"], verdict["reason"], "STEER", "NAVIGATION_STEP_NOT_FINAL")) if (is_dict(verdict) and geq(verdict, "status", "FAIL") and geq(verdict, "reason", "VISION_WRONG_CHOICE")) else (verdict)
 def model_navigation_choice(verdict, choices):
     choice, conf = gg(_dict(_get(verdict, "answer")), 'choice confidence')
     return choice if choice in choices and _is_num(conf) and conf >= modops_vision.THRESHOLD else None

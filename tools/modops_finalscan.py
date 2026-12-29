@@ -265,7 +265,8 @@ def _translation_files(sc, language, vt=None):
                 raw = winner[1].read_bytes()
                 if nsw(raw, b"\xff\xfe"): vapp(row, "problems", "not UTF-16 LE with a BOM")
                 else: raw[2:].decode("utf-16-le")
-                keys, wanted = tr._parse_translation_txt_data(raw), tr._parse_translation_txt_data(tr.translation_source(sc, rel, source))
+                keys = tr._parse_translation_txt_data(raw)
+                wanted = tr._parse_translation_txt_data(tr.translation_source(sc, rel, source))
                 if (missing := sorted(set(wanted) - set(keys))): vapp(row, "problems", f"{len(missing)} English key(s) missing, e.g. {jc(missing[:3])}")
                 row["keys"] = len(keys)
             except _E_OV as exc: vapp(row, "problems", _err(exc))
@@ -560,7 +561,8 @@ def _pex_values(sc, vt=None):
     def add(tag, text="", formid="-", *, drift=False, unv=vt is not None): out.append(_row(f"{rel} {tag}", text, src_mod, "pex_notifications", rel, formid, drift=drift, unv=unv))
     for rel, (mod, path) in sorted(_attr(sc, "winners").items()):
         if mod == _FM and rel.startswith("scripts/") and rel.endswith(".pex"):
-            src_mod, op = _src_mod(sc, rel, mod), _orig_prov(sc, rel)
+            src_mod = _src_mod(sc, rel, mod)
+            op = _orig_prov(sc, rel)
             whole = f"({src_mod})"
             try:
                 s_raw = path.read_bytes()
@@ -624,7 +626,8 @@ def _skse_values(sc, vt):
         zhtw = rel == tr._CS_ZHTW
         if not filled and rel == tr._CS_EN and tr._CS_ZHTW in sc.winners: continue
         fb = tr._CS_EN if zhtw else None
-        src_m, op = _src_mod(sc, rel, mod, fb), _orig_prov(sc, rel, fb) if filled else None
+        src_m = _src_mod(sc, rel, mod, fb)
+        op = _orig_prov(sc, rel, fb) if filled else None
         (orig_surf, orig_vs), (surf, vs) = values_of(op) if op else _QT102, values_of(path)
         spec = tr._skse_ui_spec(rel)
         is_st = bool(surf or orig_surf or _QR107.fullmatch(rel) or spec is not None)
@@ -705,7 +708,8 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     for p in parsed:
         if geq(p, "mod", _FM) and (not tr._is_generated_fill(p) or not sub2(p, "record", "records")):
             pex_vals.append(_row(p.get("name") or _FM, "", _FM, "plugin_text", gstr(p, "name"), unv=True))
-    skse_vals, desc_vals = _skse_values(sc, vt), _desc_ini_values(sc)
+    skse_vals = _skse_values(sc, vt)
+    desc_vals = _desc_ini_values(sc)
     raw = _raw_keys(sc, runtime_keys, strings, mcm, skse_vals, tl_values)
     every = (strings + tl_values + [x for x in mcm if not tr.is_translation_key(x[1]) or vget(x, 2, "_raw_corrupt")]
              + [x for x in skse_vals if not tr.is_translation_key(x[1]) or vget(x, 2, "_unv_target") or vget(x, 2, "_raw_corrupt")]

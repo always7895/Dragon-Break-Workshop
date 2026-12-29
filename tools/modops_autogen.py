@@ -185,7 +185,10 @@ def _wer_events(days):
     handle = ctypes.c_void_p
     api.EvtQuery.restype = handle
     if not (query := handle(api.EvtQuery(None, "System", _BSOD_QUERY % (days * 86400000), 0x201))): raise ctypes.WinError(ctypes.get_last_error())
-    rows, event, size, text = [], handle(), ctypes.c_ulong(), ctypes.create_unicode_buffer(8192)
+    rows = []
+    event = handle()
+    size = ctypes.c_ulong()
+    text = ctypes.create_unicode_buffer(8192)
     try:
         while llt(rows, 40) and api.EvtNext(query, 1, _byr(event), 1500, 0, _byr(size)):
             done = api.EvtRender(None, event, 1, ctypes.sizeof(text), text, _byr(size), _byr(ctypes.c_ulong()))
@@ -349,8 +352,7 @@ def disable_extra_dyndolod_resources(ctx, entries):
     return _disable_rows(modlist, modlist.read_text("utf-8-sig"), extra) if extra and isf(modlist) else []
 def choose_preset(automation, free_ram_gb, *, policy=None):
     if (preset := automation.get("preset")) in _QT949: return preset
-    if is_dict(policy) and (dp := policy.get("dyndolod_preset")) in _QT949: return dp
-    return "High" if (free_ram_gb or 0) >= float(automation.get("high_min_free_ram_gb", 24)) else "Medium"
+    return (dp) if (is_dict(policy) and (dp := policy.get("dyndolod_preset")) in _QT949) else ("High" if (free_ram_gb or 0) >= float(automation.get("high_min_free_ram_gb", 24)) else "Medium")
 def ensure_xlodgen(ctx):
     if not ga(ctx, "seven_zip"): _modops().ensure_7zip(ctx)
     exe = _modops().ensure_registry_tool(ctx, "xlodgen")
@@ -394,7 +396,9 @@ def build_lod_tools(ctx, automation, paths, work, preset):
     tools = []
     required = {"texgen": [TEXGEN_SUCCESS], "dyndolod": [DYNDOLOD_PLUGINS_DONE, *(rf"(?mi)^.*\bLODGen\S* generated object LOD for {re.escape(w)} successfully.*$" for w in worldspaces)]}
     for key in LOD_TOOL_ORDER:
-        exe, out, flow = Path(paths[key]), work / key, ui_steps(key, preset, worldspaces)
+        exe = Path(paths[key])
+        out = work / key
+        flow = ui_steps(key, preset, worldspaces)
         default = DEFAULT_TOOLS[key]
         ov = gd(gmap(automation, "tools"), key)
         cfg = {"error_pane": "", "exit_wait_seconds": 60, **default, "ui_timeout_seconds": 600, **ov}
@@ -691,7 +695,9 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
     result = {"status": "RUNNING", "fingerprint": fingerprint}
     try:
         with _modops().lod_outputs_disabled(ctx):
-            ev, log_text, context = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json"), hooks.read_text(log_resolver()), _face_context(ctx, output_mod)
+            ev = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json")
+            log_text = hooks.read_text(log_resolver())
+            context = _face_context(ctx, output_mod)
         if _rsearch(cfg["failure_regex"], log_text, re.M): raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
         produced, staged_src = _collect_easynpc_output(_easynpc_mod_roots(mods, app_dir), out, output_mod, started_wall)
         if nisd(produced) or nany((isf(p) for p in produced.rglob("*"))): raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
@@ -779,7 +785,8 @@ def resolve_himbo(ctx, body, himbo):
                 and any((root / part).is_dir() and any((root / part).iterdir()) for part in BODYSLIDE_TREE_PARTS)): discovered.append(mod)
     for name in gt(body, "source_mods"):
         if cfnin(name, {s.casefold() for s in discovered}): discovered.insert(0, name)
-    pnames, h_presets = {n for _, n in presets}, [n for f, n in presets if is_himbo(f, n)]
+    pnames = {n for _, n in presets}
+    h_presets = [n for f, n in presets if is_himbo(f, n)]
     def choices():  # (preset, source), best first
         for cfg in _QT2:
             m = _QR107.search(_os_or(lambda: rtext(_bodyslide_dir(ctx, body["tool_mod"]) / cfg), ""))

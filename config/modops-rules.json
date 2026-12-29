@@ -437,18 +437,28 @@
     {
       "group": "female-body-mesh",
       "modids": [
-        198
+        198,
+        31126,
+        1699
       ],
-      "match_words": "\\b(?:cbbe|bhunp|unp|female body replacer)\\b",
-      "category_words": "\\b(?:female body replacer|female body shape)\\b"
+      "match_words": "\\b(?:cbbe(?!\\s*(?:3ba|3bbb|preset|patch|armor|clothing|skin))|bhunp(?!\\s*(?:preset|patch|armor|clothing|skin))|unp(?!\\s*(?:preset|patch|armor|clothing|skin))|female body replacer)\\b",
+      "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
     },
     {
       "group": "male-body-mesh",
       "modids": [
         46311
       ],
-      "match_words": "\\b(?:himbo|the new gentleman|tng|sos|male body replacer)\\b",
-      "category_words": "\\b(?:male body replacer|male body shape)\\b"
+      "match_words": "\\b(?:himbo|highly improved male body|sam light|better males|male body replacer)\\b",
+      "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
+    },
+    {
+      "group": "male-anatomy-framework",
+      "modids": [
+        104215
+      ],
+      "match_words": "\\b(?:the new gentleman|schlongs of skyrim)\\b",
+      "category_words": "\\b(?:body, face, and hair|body replacer|body shape)\\b"
     },
     {
       "group": "ui-skin",

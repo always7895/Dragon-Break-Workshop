@@ -213,7 +213,8 @@
         "dialogue",
         "crafting"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "combat_qa": {
     "consts": {
@@ -1641,6 +1642,38 @@
       "_QT1094": [
         "hang",
         "crash"
+      ],
+      "_QT2000": [
+        "ok",
+        "ready",
+        "protected",
+        "tutorials_disabled",
+        "bindings_standard"
+      ],
+      "_QT2001": [
+        "ok",
+        "ready",
+        "control_map_present",
+        "movement_controls_enabled"
+      ],
+      "_QT2002": [
+        "ok",
+        "ready",
+        "restored",
+        "equipment_restored",
+        "bindings_standard"
+      ],
+      "_QT2003": [
+        "power_attack",
+        "block",
+        "flames"
+      ],
+      "_QT2004": [
+        "control_map_present",
+        "movement_controls_enabled",
+        "jump_input_enabled",
+        "sprint_input_enabled",
+        "stamina_valid"
       ]
     },
     "sets": {
@@ -5828,6 +5861,12 @@
         "version",
         "category",
         "sizeInBytes"
+      ],
+      "_QT2000": [
+        "kind",
+        "modid",
+        "category",
+        "tier"
       ]
     },
     "consts": {
@@ -5885,7 +5924,8 @@
         [],
         []
       ]
-    }
+    },
+    "frozensets": {}
   },
   "autodebug_rx": {
     "rx": {
@@ -5979,7 +6019,8 @@
         "generated",
         "translation"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "vfs_rx": {
     "rx": {
@@ -6975,6 +7016,11 @@
         "modops_seq",
         "dbw_adopted_overlay",
         "dbw_vram_optimized_"
+      ],
+      "_QT2000": [
+        "modops - ",
+        "modops_",
+        "dbw_"
       ]
     },
     "consts": {
@@ -7475,7 +7521,8 @@
         "zh",
         "fix"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "stability_rx": {
     "rx": {
@@ -8412,7 +8459,8 @@
           8703
         ]
       ]
-    }
+    },
+    "frozensets": {}
   },
   "bootstrap": {
     "consts": {
@@ -8616,6 +8664,20 @@
       "_QT954": [
         "",
         "Steam"
+      ],
+      "_MO2_INI_KEYS": [
+        "base_directory",
+        "mod_directory",
+        "profiles_directory",
+        "overwrite_directory",
+        "download_directory",
+        "cache_directory",
+        "gamepath"
+      ],
+      "_ONEDRIVE_ENV_KEYS": [
+        "OneDrive",
+        "OneDriveConsumer",
+        "OneDriveCommercial"
       ]
     },
     "frozensets": {
@@ -10540,7 +10602,8 @@
       "VT_LPWSTR": 31,
       "E_NOTFOUND": 2147943568,
       "AUDCLNT_E_DEVICE_INVALIDATED": 2290679812
-    }
+    },
+    "frozensets": {}
   },
   "autogen_c": {
     "tuples": {
@@ -10743,7 +10806,8 @@
           "Expert=0\n"
         ]
       ]
-    }
+    },
+    "frozensets": {}
   },
   "bashtags_c": {
     "sets": {
@@ -10833,7 +10897,8 @@
         null,
         null
       ]
-    }
+    },
+    "frozensets": {}
   },
   "build_pipeline_c": {
     "consts": {
@@ -10878,7 +10943,8 @@
     },
     "rx": {
       "_QR100": "[0-9a-f]{64}"
-    }
+    },
+    "frozensets": {}
   },
   "catalog_c": {
     "tuples": {
@@ -10965,7 +11031,8 @@
       "_QR100": "(?<=\\.) ",
       "_QR101": "(?i)cc\\w{6}\\d{3}-|_ResourcePack\\.esl$",
       "_QR102": "[\\s_-]*v?\\d+\\.\\d"
-    }
+    },
+    "frozensets": {}
   },
   "closure_c": {
     "rx": {
@@ -11013,7 +11080,8 @@
         "Leave",
         "Pick"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "conflict_patch_c": {
     "consts": {
@@ -11456,7 +11524,8 @@
         null,
         null
       ]
-    }
+    },
+    "frozensets": {}
   },
   "elevate_c": {
     "consts": {
@@ -11590,7 +11659,8 @@
       "_QR108": "([0-3])\\s*[\\uff08(]",
       "_QR111": "[0-9a-f]{64}",
       "_QR112": "[\\\\/:*?\"<>|\\x00-\\x1f]"
-    }
+    },
+    "frozensets": {}
   },
   "fastpath_c": {
     "consts": {
@@ -11625,7 +11695,8 @@
     "rx": {
       "QA_FILE": "tools/modops_(worldqa\\w*|combat_qa|uiqa|actions_extra|visits|vision|newgame|refocus|ime|saverefs|loggates)\\.py|qa_coc/.*|config/(uiqa-prompts|log-gate-allowlists)\\.json",
       "LISTS": "~?profile/(modlist|plugins|loadorder|lockedorder|archives|modops-[^/]*)\\.txt"
-    }
+    },
+    "frozensets": {}
   },
   "finalscan_c": {
     "rx": {
@@ -11774,7 +11845,8 @@
           "CYRILLIC_LEFT"
         ]
       ]
-    }
+    },
+    "frozensets": {}
   },
   "gui_run_c": {
     "consts": {
@@ -11836,7 +11908,8 @@
         ".dds",
         "_n.dds"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "hostlock_c": {
     "consts": {
@@ -11972,7 +12045,9 @@
         "LVLN",
         "LVSP"
       ]
-    }
+    },
+    "tuples": {},
+    "frozensets": {}
   },
   "lod_c": {
     "consts": {
@@ -12165,7 +12240,8 @@
         false,
         true
       ]
-    }
+    },
+    "frozensets": {}
   },
   "requirements_c": {
     "consts": {
@@ -12361,7 +12437,8 @@
         "skyrim",
         "skse scripts"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "size_c": {
     "consts": {
@@ -12486,6 +12563,42 @@
           "BC5_UNORM",
           83
         ]
+      },
+      "_VRAM_TIER_CAPS": {
+        "1K": 1024,
+        "2K": 2048,
+        "4K": 4096
+      },
+      "_LEGACY_FLOAT_FOURCC_S": {
+        "111": [
+          "R16_FLOAT",
+          54
+        ],
+        "112": [
+          "R16G16_FLOAT",
+          34
+        ],
+        "113": [
+          "R16G16B16A16_FLOAT",
+          10
+        ],
+        "114": [
+          "R32_FLOAT",
+          41
+        ],
+        "115": [
+          "R32G32_FLOAT",
+          16
+        ],
+        "116": [
+          "R32G32B32A32_FLOAT",
+          2
+        ]
+      },
+      "_RGB32_MASKS_S": {
+        "16711680,65280,255,4278190080": "B8G8R8A8_UNORM",
+        "16711680,65280,255,0": "B8G8R8X8_UNORM",
+        "255,65280,16711680,4278190080": "R8G8B8A8_UNORM"
       }
     },
     "tuples": {
@@ -12895,7 +13008,8 @@
     },
     "rx": {
       "_QR102": "(?im)^(?:1\\\\)?(modid|fileid)[ \\t]*=[ \\t]*\"?(\\d+)"
-    }
+    },
+    "frozensets": {}
   },
   "systemone_c": {
     "rx": {
@@ -13145,7 +13259,8 @@
         "PASS",
         "LIGHTING_OK"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "pgpatcher_default_settings": {
     "output": {
@@ -13298,7 +13413,8 @@
       "_QR114": "(?i)<mass>([\\s\\d.e+-]+)</mass>",
       "_QR115": "(?:[\\s_-]+(?:v?\\d[\\w.]*|update|fix|hotfix|patch|cbbe|3ba|3bbb|bhunp|unp|himbo|sos|tng|rsv|vanilla))+$",
       "_QR118": "(?i)^(?:data[\\\\/])?[^\\\\/]+_swap\\.ini$"
-    }
+    },
+    "frozensets": {}
   },
   "compact_c": {
     "tuples": {
@@ -13324,7 +13440,8 @@
         "COMPACTED",
         "ALREADY_COMPACTED"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "mcm_c": {
     "tuples": {
@@ -13438,7 +13555,8 @@
       "_QR126": "(?i)smoothcampreset\\d*\\.json",
       "_QR127": "(?i)^(data[\\\\/])?([^\\\\/]+_swap\\.ini)$",
       "_QR130": "(?i)mcm|menu|config"
-    }
+    },
+    "frozensets": {}
   },
   "newgame_c": {
     "tuples": {
@@ -13505,7 +13623,8 @@
     "rx": {
       "_QR104": "(?i)^\\s*local_?saves\\s*=\\s*(?:true|1)\\s*(?:[#;].*)?$",
       "_QR107": "[a-z0-9]+"
-    }
+    },
+    "frozensets": {}
   },
   "owner_terms_c": {
     "tuples": {
@@ -13525,7 +13644,8 @@
         "scope",
         "reason"
       ]
-    }
+    },
+    "frozensets": {}
   },
   "pandora_c": {
     "tuples": {
@@ -13611,7 +13731,8 @@
       "_QR105": "(?m)^import (.*)",
       "_QR106": "modops\\w*",
       "_QR112": "\\W+"
-    }
+    },
+    "frozensets": {}
   },
   "saves_c": {
     "tuples": {
@@ -13657,7 +13778,8 @@
     "rx": {
       "_QR103": "scripts[\\\\/]([^\\\\/]+)\\.pex",
       "_QR106": "AppHang|Application Hang"
-    }
+    },
+    "frozensets": {}
   },
   "selfupdate_c": {
     "tuples": {
@@ -13697,7 +13819,8 @@
     "rx": {
       "_QR103": "v\\d+\\.\\d+\\.\\d+",
       "_QR105": "[0-9a-f]{40}"
-    }
+    },
+    "frozensets": {}
   },
   "toolpins_c": {
     "tuples": {
@@ -13728,7 +13851,8 @@
     },
     "rx": {
       "_QR102": "\\d+"
-    }
+    },
+    "frozensets": {}
   },
   "tour_c": {
     "tuples": {
@@ -13787,6 +13911,11 @@
       "_QT115": [
         "PASS",
         "FAIL"
+      ],
+      "_QT2000": [
+        "DEFECT",
+        "REPAIRING",
+        "CRASH"
       ]
     },
     "ntuples": {
@@ -13802,7 +13931,8 @@
     "rx": {
       "_QR104": "\\w{1,60}",
       "_QR107": "\\W+"
-    }
+    },
+    "frozensets": {}
   },
   "adopt_c": {
     "consts": {
@@ -13867,14 +13997,65 @@
         ".esm",
         ".esp",
         ".esl"
+      ],
+      "_MAX_PINFO": 33554432,
+      "_ADOPT_DIRS": [
+        ["mod_directory", "mods"],
+        ["profiles_directory", "profiles"],
+        ["overwrite_directory", "overwrite"],
+        ["download_directory", "downloads"]
+      ],
+      "_ADOPT_CLI_MAP": [
+        ["mo2_path", "mo2"],
+        ["source_profile", "source_profile"],
+        ["game_root", "game_root"],
+        ["backup_root", "backup_dir"],
+        ["ini_dir", "ini_dir"]
       ]
     },
     "rx": {
       "_BYTEARRAY_RE": "(?s)^@ByteArray\\((.*)\\)$",
-      "_HEX_ESC_RE": "\\\\x([0-9a-fA-F]{2})",
       "_NEMESIS_PEX_RE": "(?i)^scripts/nemesis_[^/]+\\.pex$",
       "_VANILLA_BSA_RE": "(?i)^(?:skyrim\\s*-\\s*.+|dawnguard|hearthfires|dragonborn|cc[a-z0-9_]+)\\.(?:bsa|esl|esm|esp)$",
       "_T12_14_RE": "(?i)^(?:modops\\s*-|dbw_|dyndolod|texgen|xlodgen|pgpatcher|pandora|easynpc|bodyslide|\\[?cht\\]?|\\bpatch\\b)"
-    }
+    },
+    "tuples": {
+      "_ADOPT_CLI_BOOL": [
+        "quarantine_root_enb",
+        "allow_dll_strip_clone",
+        "dry_run"
+      ],
+      "_ADOPT_OV_BUCKETS": [
+        "moved_cache",
+        "moved_user",
+        "moved_gen"
+      ],
+      "_ADOPT_INI_NAMES": [
+        "skyrim.ini",
+        "skyrimprefs.ini",
+        "skyrimcustom.ini"
+      ],
+      "_ADOPT_PROF_FILES": [
+        "plugins.txt",
+        "loadorder.txt",
+        "archives.txt",
+        "lockedorder.txt"
+      ],
+      "_ADOPT_RB_GROUPS": [
+        "snapshotted_modlists",
+        "overwrite_moved",
+        "root_enb_quarantined"
+      ],
+      "_ADOPT_SAVE_EXTS": [
+        ".ess",
+        ".skse"
+      ],
+      "_QT2000": [
+        "+",
+        "-",
+        "*"
+      ]
+    },
+    "frozensets": {}
   }
 }

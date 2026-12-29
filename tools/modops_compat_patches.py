@@ -19,8 +19,7 @@ def _is_patcher_advisory(row, owner_name=""):
     text = text_of(row.get("text"))
     urls = gseq(row, "urls")
     if _PATCHER_ADVISORY.search(text): return True
-    if any(geq(u, "nexus_mod_id", 164) for u in urls) and _SCRIPT_HINT.search(text): return True
-    return bool(_RUNTIME_PATCHER.search(text_of(owner_name)) and _SCRIPT_HINT.search(text))
+    return (True) if (any(geq(u, "nexus_mod_id", 164) for u in urls) and _SCRIPT_HINT.search(text)) else (bool(_RUNTIME_PATCHER.search(text_of(owner_name)) and _SCRIPT_HINT.search(text)))
 def _cond_clauses(condition):
     pos, neg, nfiles, stack, flip = [], [], [], [], False
     for m in _ACTIVE.finditer(condition or ""):
@@ -381,7 +380,10 @@ def _hub_pick(group, by_plugin, local=()):  # several editions of one patch: the
     pick = [g for g in group if vin(g[0], "fileId", local)][:1] or pick
     return [(*pick[0], own)] if leq(pick, 1) else []
 def resolve_hub_files(report, order, by_plugin, files=None, contents=None, *, cache=None, now=0, rules=None, rejected=()):  # rejected: pages the catalogue already refused
-    out, pins, targets, have = [], report.setdefault("needs_fomod_pin", []), _hub_targets(order, by_plugin), {p.casefold() for p in order} | set(by_plugin)
+    out = []
+    pins = report.setdefault("needs_fomod_pin", [])
+    targets = _hub_targets(order, by_plugin)
+    have = {p.casefold() for p in order} | set(by_plugin)
     default_contents = contents is None
     for hub in report["candidates"]:
         groups = {}
@@ -400,8 +402,7 @@ def resolve_hub_files(report, order, by_plugin, files=None, contents=None, *, ca
             ))
             elif row["fomod"] or leq(hits, vl(row, "plugins")): push(groups, frozenset(o for m in hits.values() for o in m),
                     (row, hits))  # a loose archive installs every plugin, so each one needs its masters
-        picked = [{**hub, **_file_fields(modid, row, "MATCH"), "id": sha256_bytes(f"{hub['id']}|{row['fileId']}".encode())[:12], "checked_at": found["at"], "patch_plugins": sorted(hits), "file_hint": min(hits), "target_plugins": sorted(own.values()), "patch_for": sorted(own), "master_owners": {**hub["master_owners"], **{p: o for o, p in own.items()}}} for g in groups.values() for row, hits, own in _hub_pick(g, by_plugin, _local(report, modid))]
-        if picked: out += picked
+        if (picked := [{**hub, **_file_fields(modid, row, "MATCH"), "id": sha256_bytes(f"{hub['id']}|{row['fileId']}".encode())[:12], "checked_at": found["at"], "patch_plugins": sorted(hits), "file_hint": min(hits), "target_plugins": sorted(own.values()), "patch_for": sorted(own), "master_owners": {**hub["master_owners"], **{p: o for o, p in own.items()}}} for g in groups.values() for row, hits, own in _hub_pick(g, by_plugin, _local(report, modid))]): out += picked
         elif modid in rejected and vin(hub, "status", _QT13): continue
         elif (
             veq(hub, "status", "MASTERLIST_URL_ONLY") and ng(hub, "patch_plugins") and ng(hub, "patch_files")
@@ -556,7 +557,7 @@ def adopt_repicks(ctx, cat):
             _c0 = row['name']
             name = src._safe_name(f"{_c0} - {r['file_name']}", r["modid"], {cf(e.get("name")) for e in cat["entries"]})
             try: grown = modops.grow_plan(cat,
-                    {"entries": [{**{k: row[k] for k in ("kind", "modid", "category", "tier") if k in row}, "name": name, "fileid": r["fileid"], **meta,
+                    {"entries": [{**{k: row[k] for k in _QT2000 if k in row}, "name": name, "fileid": r["fileid"], **meta,
                             "plugins": r["plugins"], "requires": [
                                     ], "light": None, "cht": None, "runtime_evidence": "Nexus file list", "why": "missing base file of " + _c0}]}, ctx=ctx)[0]
             except modops.ModopsError as exc:
@@ -652,7 +653,10 @@ def unused_mods(ctx, cat):
 PAGES_PER_RUN = 350  # ten batched calls
 def plan_review(ctx, entries):  # use better files that arrived, look for more, list mods that do nothing; finds are optional downloads
     import modops, modops_owner_click as oc, modops_size as size, modops_sources as src
-    cat, names, path, now = read_json_or(ctx.catalogue), {e["name"] for e in entries}, m2(ctx, 'modops/renewal-scan-state.json'), time.time()
+    cat = read_json_or(ctx.catalogue)
+    names = {e["name"] for e in entries}
+    path = m2(ctx, 'modops/renewal-scan-state.json')
+    now = time.time()
     from modops_tool_engine import load_tool_registry
     tools, out = {t["source"].get("modid") for t in load_tool_registry().values()}, {"adopted": adopt_repicks(ctx, cat), **unused_mods(ctx, cat)}  # tool versions are pinned by hand
     idle = {r["mod"]: k for k in _QT4 for r in out[k]}
@@ -672,7 +676,8 @@ def plan_review(ctx, entries):  # use better files that arrived, look for more, 
     sizes = gd(doc, "sizes") | {f"{m}:{f['fileId']}": f["sizeInBytes"] for m, fs in got.items() for f in fs if f.get("sizeInBytes")}
     picks = [p for p in size.repick(rows, dict(got), contents, src._resolve_texture_tier(ctx) or "2K") if vne(p, "code", "LOWRES") or vnin(p, "name",
             idle)]  # a texture nobody would see is no gain
-    current, fresh = {(e["modid"], e["fileid"]) for e in rows}, {(p["modid"], p["old_fileid"]) for p in picks}
+    current = {(e["modid"], e["fileid"]) for e in rows}
+    fresh = {(p["modid"], p["old_fileid"]) for p in picks}
     kept = lambda r: (r["modid"],
             r["old_fileid"]) in current - fresh and any(veq(f, "fileId", r["fileid"]) and geq(f, "category", "MAIN") for f in got.get(r["modid"],
                     [{"fileId": r["fileid"], "category": "MAIN"}]))

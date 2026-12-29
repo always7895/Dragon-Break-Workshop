@@ -100,7 +100,8 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   if state().get('sneaking')is not False:return verdict(False,'','SNEAK_INITIAL_STATE_UNVERIFIED')
   try:
    sender.key('LCtrl')
-   active,screen= (state(),view('sneak'))
+   active = state()
+   screen = view('sneak')
   finally:sender.key('LCtrl')
   restored=state()
   return verdict(bool(gis(active, 'sneaking') and gfl(restored, 'sneaking') and screen),'SNEAK_TRUE_FALSE_NATIVE','SNEAK_STATE_UNVERIFIED',

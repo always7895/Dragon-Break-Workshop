@@ -136,7 +136,8 @@ def put_originals_back(mods_dir, output, store):
     try:
         for kept in sorted(p for p in store.rglob("*") if isf(p)):
             mod, *parts = kept.relative_to(store).parts
-            live, receipt = mods_dir.joinpath(mod, *parts), mods_dir / mod / ".modops-install.json"
+            live = mods_dir.joinpath(mod, *parts)
+            receipt = mods_dir / mod / ".modops-install.json"
             if nisf(live) or info(live) == info(kept) or (now := _sha(live)) == (want := _sha(kept)): continue
             if isf(receipt) and fmtime(receipt) > kept.stat().st_ctime: continue  # installed again since: the copy is older
             _copy_atomic(live, output.joinpath(*parts))

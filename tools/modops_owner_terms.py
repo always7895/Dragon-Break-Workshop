@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from modops_shared import (
     REPO_ROOT, ap, geq, gg, gl, gs, gt, hash_file, is_dict, is_list, is_text, leq, load_consts, nany, read_json,
-    sub2, vne, vstrip,
+    sub2, vne, vno, vstrip,
 )
 load_consts(globals(), "owner_terms_c")
 ROOT = REPO_ROOT
@@ -56,7 +56,7 @@ def _parse(data):
         rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 def load_rules(path=None):
-    if (key := file_stamp(path := Path(path or DEFAULT_PATH)))[1] is None: return ()
+    if vno(key := file_stamp(path := Path(path or DEFAULT_PATH)), 1): return ()
     if key not in _CACHE:
         _CACHE.clear()
         _CACHE[key] = _parse(read_json(path))

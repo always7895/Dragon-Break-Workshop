@@ -22,7 +22,8 @@ def _store(ctx, state):
     if not gaf(ctx, "dry") and state != load(ctx): write_json(pf(ctx, STATE), state, durable=True)
 def _key(path): return [Path(path).name, fmns(Path(path))]
 def own_saves(ctx):
-    start, end = _doc(ctx, "modops-done.json").get("go_started") or float("inf"), _mtime(pf(ctx, "modops-verify.json"))
+    start = _doc(ctx, "modops-done.json").get("go_started") or float("inf")
+    end = _mtime(pf(ctx, "modops-verify.json"))
     def pick(d): return [p for p in d.glob("*.ess") if not cf_start(p.name, "modops") and not start <= fmtime(p) <= end] if isd(d) else []
     found = pick([pf(ctx, "saves")][0])
     if not found and ga(ctx, "ini"): found = pick(Path(ctx.ini, "Saves"))
@@ -94,7 +95,8 @@ def unsafe(save, old, new, active, leaving=()):
         have = {k for files in (was, now) for table in (files.loose, files.packed) for k in table}
         scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if have else {}
         for key in sorted((was.plugins.keys() | now.plugins.keys()) & save["plugins"]) + sorted(have & scripts.keys()):
-            before, mine = active.winner(key), was.winner(key)
+            before = active.winner(key)
+            mine = was.winner(key)
             if None not in (before, mine) and before != mine: continue  # another mod's copy is in use, before and after
             after = now.winner(key) or active.winner(key, leaving)
             if after is None: why.append(key)
@@ -147,7 +149,8 @@ def hold(ctx, rows, entries):
     mods = mp(ctx)
     waiting = {}
     old = {n: w for n, w in (gmap(state, "waiting")).items() if save}
-    by, raw = {cfk(r, "name"): r for r in rows}, {gcf(e, "name"): e for e in entries}
+    by = {cfk(r, "name"): r for r in rows}
+    raw = {gcf(e, "name"): e for e in entries}
     def absent(row): return nisd(mods / row["name"])
     def leave_out(key, why):
         row = by.pop(key)
@@ -239,8 +242,7 @@ def fall_back(ctx):
             r["rel"]))  # installed, perhaps never switched on
     now = version(_installed(ctx))
     cat = modops.load_json(ctx.catalogue)
-    _c0 = own["names"]
-    if _c0: modops.write_catalogue(Path(ctx.catalogue), cat := {**cat, "entries": [e for e in cat["entries"] if vnin(e, "name", _c0)] + own["rows"]})
+    if (_c0 := own["names"]): modops.write_catalogue(Path(ctx.catalogue), cat := {**cat, "entries": [e for e in cat["entries"] if vnin(e, "name", _c0)] + own["rows"]})
     undone = [e for e in cat["entries"] if (n := e["name"]) in failed and not (n in now and _same(now[n], failed[n]))]  # a list changed before the snapshot still names them
     held = {**_held(ctx), **{e["name"]: modops._row_version(e) for e in undone}}
     write_json(_plan_file(ctx).with_name("held-versions.json"), {n: v for n, v in held.items() if n not in _c0})

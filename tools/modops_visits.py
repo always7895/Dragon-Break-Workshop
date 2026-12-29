@@ -57,14 +57,13 @@ def evaluate_visit(spec, before, observations, *, alive, crash=None, console=Non
     span = float(vget(window, -1, "t") or 0.0) - float(arrived.get("t") or 0.0)
     if span + 1e-9 < stable_s: return fail("WINDOW_TOO_SHORT", arrived, arrival_s=round(start, 1), stable_s=round(span, 1))
     bad = [o for o in window if not cell_matches(spec, o)]
-    if not cell_matches(spec, window[-1]) or lgt(bad, MAX_BAD_SAMPLES):
-        return fail("LEFT_CELL" if any(gis(o, "loaded") for o in bad) else "UNRESPONSIVE", window[-1], arrival_s=round(start, 1), stable_s=round(span, 1))
-    return build_record(spec, "PASS", "ARRIVED_STABLE", before=before, arrived=arrived, observations=obs_list, arrival_s=round(start, 1), stable_s=round(span, 1), console=console, when=when)
+    return (fail("LEFT_CELL" if any(gis(o, "loaded") for o in bad) else "UNRESPONSIVE", window[-1], arrival_s=round(start, 1), stable_s=round(span, 1))) if (not cell_matches(spec, window[-1]) or lgt(bad, MAX_BAD_SAMPLES)) else (build_record(spec, "PASS", "ARRIVED_STABLE", before=before, arrived=arrived, observations=obs_list, arrival_s=round(start, 1), stable_s=round(span, 1), console=console, when=when))
 def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=POLL_S, arrival_timeout=ARRIVAL_TIMEOUT_S, stable_s=STABLE_S, when=None):
     before = observe(sample())
     refused = lambda reason, console=None: (build_record(spec, "FAIL", "NEW_CRASH_LOG" if (crash := crash_probe()) else reason if alive() else "PROCESS_EXIT", before=before, console=console, crash_log=crash, when=when), False)  # a dead game outranks the step
     if before.get("loaded") is not True: return refused("PRE_STATE_UNVERIFIED")
-    console, submitted = send(before), clock()
+    console = send(before)
+    submitted = clock()
     if ndict(console) or gne(console, "status", "SENT"):
         return refused("CONSOLE_" + str((console.get("reason") if is_dict(console) else None) or "NOT_SENT"), console)
     observations = []

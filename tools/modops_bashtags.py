@@ -135,8 +135,7 @@ def _is_open_flow(body):
 def _block(lines, pos, indent, anchors):
     if pos >= len(lines): return None, pos
     ind, body = lines[pos]
-    if body.startswith("- ") or body == "-": return _sequence(lines, pos, ind, anchors)
-    return _mapping(lines, pos, ind, anchors) if _find_key(body) is not None else (_inline(body, anchors), pos + 1)
+    return (_sequence(lines, pos, ind, anchors)) if (body.startswith("- ") or body == "-") else (_mapping(lines, pos, ind, anchors) if _find_key(body) is not None else (_inline(body, anchors), pos + 1))
 def _inline(rest, anchors):
     anchor = None
     if (m := _QR103.match(rest)): anchor, rest = m[1], m[2]
@@ -191,7 +190,8 @@ def _text(content):
             if is_text(r): return r
     return ""
 def format_message(content, subs):
-    text, parts = _text(content), [str(s) for s in _list(subs)]
+    text = _text(content)
+    parts = [str(s) for s in _list(subs)]
     return _QR105.sub(lambda m: parts[vi(m, 1)] if vi(m, 1) < len(parts) else m[0], text)
 def message_urls(text):
     seen = set()
@@ -352,8 +352,7 @@ class _Parser:
         if name in _QT1 and leq(args, 3) and [a[0] for a in args] == ["str", "op", "str"]:
             op = sub2(args, 1, 1)
             src = ctx.versions if name == "version" else ctx.product_versions
-            if (ex := has(strs[0])) is False: return op in _QT0
-            return UNKNOWN if src is None or ex is UNKNOWN or (have := src(strs[0])) is None else _OPS[op](compare_versions(have, sub2(args, 2, 1)))
+            return (op in _QT0) if ((ex := has(strs[0])) is False) else (UNKNOWN if src is None or ex is UNKNOWN or (have := src(strs[0])) is None else _OPS[op](compare_versions(have, sub2(args, 2, 1))))
         return UNKNOWN
 def evaluate(condition, ctx):
     if condition is None or not strip_s(condition): return True

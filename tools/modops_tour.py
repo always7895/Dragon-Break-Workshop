@@ -4,10 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import modops_combat_qa as cq, modops_rules as rules, modops_vfs_engine as v, modops_vision as vision, modops_visits as visits, modops_worldqa as wq
 from modops_shared import (
-    _unverified, active_plugins_list, ap, cf, cfin, enabled_mods, fsz, g0, g2, ga, geq, gin, gmap, gne, gnum, gseq,
-    gt, gt1, gv, is_text, isd, isf, lge, lgt, llt, load_consts, mk, mp, ncf, nfm, ng, nsw, nx, pf, profile_text,
-    push, read_json, read_json_dict, read_json_or, sha256_bytes, sha256_json, sk, sub2, text_of, uniq, unlink_ok,
-    upd_k, veq, vget, vgt, vin, vit, vlt, vne, vnin, write_json,
+    _E_OV, _unverified, active_plugins_list, ap, cf, cfin, enabled_mods, fsz, g0, g2, ga, geq, gin, gmap, gne,
+    gnin, gnum, gseq, gt, gt1, gv, is_text, isd, isf, lge, lgt, llt, load_consts, mk, mp, ncf, nfm, ng, nsw, nx,
+    pf, profile_text, push, read_json, read_json_dict, read_json_or, sha256_bytes, sha256_json, sk, sl, sub2,
+    text_of, uniq, unlink_ok, upd_k, veq, vget, vgt, vin, vit, vlt, vne, vnin, vok, write_json,
 )
 from struct import error as _serr, unpack_from as _upf
 load_consts(globals(), "tour_c")
@@ -21,7 +21,7 @@ def _key(cell):
     a, b = cell.rsplit(":", 1)
     return a.casefold(), int(b, 16)
 def load(ctx): return {"schema": "modops.tour.v1", "stops": {}, "tried": {}, "redo": [], **read_json_or(pf(ctx, RECEIPT), {})}
-def _model(name): return ("" if (low := name.casefold().replace("\\", "/")).startswith("meshes/") else "meshes/") + low
+def _model(name): return ("" if (low := sl(name.casefold())).startswith("meshes/") else "meshes/") + low
 def _save(ctx, receipt): write_json(pf(ctx, RECEIPT), receipt)
 def cells(path):
     with v._plugin(path) as (f, size, head), mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
@@ -33,7 +33,7 @@ def cells(path):
                     fid = _upf("<I", data, pos + 12)[0]
                     key = names[min(fid >> 24, len(names) - 1)], fid & 0xFFFFFF
                     if tag == b"WRLD": world = key
-                    rows.append((*key, world, -pos if tag == b"WRLD" else pos, pos + 24 + count))
+                    ap(rows, *key, world, -pos if tag == b"WRLD" else pos, pos + 24 + count)
                 pos += 24 + count
             elif count < 24: raise v.PluginError(f"bad GRUP size at offset {pos}")
             elif group == 0 and label not in (b"CELL", b"WRLD"): pos += count
@@ -71,7 +71,7 @@ class Install:
         try:
             with open(hit[2], "rb") as f: raw = v.bsa_member_data(f, hit[3], fsz(Path(hit[2]))) if hit[3] else f.read()
             return [(t["path"], veq(t, "slot", 0)) for t in v.texture_slots(raw)]
-        except (OSError, ValueError): return []
+        except _E_OV: return []
     def records(self, key):
         for name, _world, pos, end in gt(self.index, key):
             if (name, pos) not in self.sums:
@@ -124,7 +124,10 @@ def plan(receipt, install):
         s.setdefault("hour", sub2(CFG, "hours", (i + turn) % 4) if spin else 12)
     return places + rest
 def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, stability, clock=time.monotonic, vram=cq.gpu_vram_used_mib, mark=lambda _event: None, **_):
-    start, first_tick, laps, rows = clock(), stability._last_input_tick(), tour.setdefault("laps", []), tour["rows"]
+    start = clock()
+    first_tick = stability._last_input_tick()
+    laps = tour.setdefault("laps", [])
+    rows = tour["rows"]
     def owner_is_back(): return stability._last_input_tick() not in (first_tick, ga(sender, "_last_injected_tick"))
     def ask(command):  # a refused command proves nothing that follows it
         if (reply := native.request(command)).get("ok") is not True: raise RuntimeError("REFUSED " + command)
@@ -238,7 +241,7 @@ def judge(row, stop, look, lang="zh"):
     hints = {
         "missing_or_purple": vgt(facts, "purple", LIMITS["purple_share"]) or row.get("untextured"),
         "floating_or_buried": facts["floating"],
-        "bad_light": (facts["luma"] is not None and vlt(facts, "luma", visits.PITCH_BLACK_LUMA)) or crushed,
+        "bad_light": (vok(facts, "luma") and vlt(facts, "luma", visits.PITCH_BLACK_LUMA)) or crushed,
     }
     sure = uniq([c for c, n in votes.items() if n >= 2 or hints.get(c)]
         + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and vlt(facts, "fps", LIMITS["min_fps"])), ("bad_light",
@@ -297,7 +300,7 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
 def unjudged(receipt): return sum(geq(r, "why", "NO_JUDGE") for r in receipt["stops"].values())
 def state(ctx):
     n = unjudged(receipt := load(ctx))
-    seen = sum(r.get("status") not in _QT112 for r in receipt["stops"].values())
+    seen = sum(gnin(r, "status", _QT112) for r in receipt["stops"].values())
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
     text = "\n".join(profile_text(p) for n in _QT113 if isf(p := pf(ctx, n)))
@@ -329,8 +332,7 @@ def report(receipt, lang="zh"):
 def blockers(ctx):
     lang = _lang(ctx)
     return [sub2(CFG["words"], lang, "blocker").format(_where(i, r, lang), sub2(DEFECTS, d, lang)) for i, r in vit(load(ctx), "stops") if vin(r,
-        "status", ("DEFECT",
-        "REPAIRING", "CRASH")) for d in gseq(r, "defects") if vget(DEFECTS, d, "serious")]
+        "status", _QT2000) for d in gseq(r, "defects") if vget(DEFECTS, d, "serious")]
 def wanted(ctx):
     import modops_ready
     if (receipt := load(ctx)) and repairs_pending(ctx): return False  # the repair comes first, then the second look
@@ -345,8 +347,7 @@ def run(ctx, *, probe=None, look=None, install=None):
     waiting = [s for s in stops if geq(r := gmap(receipt["stops"],
         s["id"]), "status", "SEEN") and r.get("frames") and all(isf(p) for p in r["frames"])]
     finish(ctx, receipt, waiting, install, look)  # frames of a tour that ended before its verdicts
-    stops = [s for s in stops if s not in waiting]
-    if stops:
+    if (stops := [s for s in stops if s not in waiting]):
         def save(stop, row):
             old = gmap(receipt["stops"], stop["id"])
             tries = g0(old, "tries") + (veq(row, "status", "UNREACHED"))

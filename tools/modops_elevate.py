@@ -1,16 +1,19 @@
+from json import dumps as _json_dumps
 import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import (
-    REPO_ROOT, ap_d, as_dict, cf, cfeq, cfne, fsz, ga, geq, gin, glist, gmap, gs, gseq, gstr, is_dict, is_int,
-    is_list, is_text, isd, lge, lgt, llt, load_consts, mk, mkdirs, nfm, ng, nisf, nrm, nsw, nx, qa_table, strip_s,
-    text_of, uniq, unlink_ok, upd_k, veq, vnin,
+    REPO_ROOT, _E_AO, _E_OSUB, _E_OV, _E_OVTA, ap_d, as_dict, cf, cfeq, cfne, fsz, ga, gb, geq, gin, glist, gmap,
+    gs, gseq, gstr, is_dict, is_int, is_list, is_text, isd, lge, lgt, llt, load_consts, mk, mkdirs, nfm, ng, nisf,
+    nrm, nsw, nx, qa_table, strip_s, text_of, uniq, unlink_ok, upd_k, veq, vnin, vok,
 )
 from modops_win32 import _VP, api as _api, apis as _apis, w
 load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
-ALLOWED_ACTIONS, DIRECTX_FILES, STATES = frozenset(ELEVATED_CHECKS), tuple(_EL["directx_files"]), tuple(_EL["states"])
+ALLOWED_ACTIONS = frozenset(ELEVATED_CHECKS)
+DIRECTX_FILES = tuple(_EL["directx_files"])
+STATES = tuple(_EL["states"])
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PS1 = Path(__file__).with_name("bootstrap-elevated.ps1")
 EXIT_STATUS = {int(k): v for k, v in _EL["exit_status"].items()}
@@ -55,7 +58,7 @@ def _fold(p): return os.path.normcase(str(p)).rstrip("\\/")
 def _under(c, p): return _fold(c) == _fold(p) or _fold(c).startswith(_fold(p) + os.sep)
 def _read_json(path):
     try: return json.loads(path.read_bytes()) if 0 < fsz(path) <= RESULT_CAP else None
-    except (OSError, ValueError): return
+    except _E_OV: return
 def _reg(hive, key, name):
     import winreg
     try:
@@ -81,24 +84,23 @@ def pagefile_plan(entries, ram_mb, free_mb, drive="C:"):
     sizes = [[int(v) for v in r.split()[1:3] if v.isdigit()] for r in rows]
     if any(r.startswith("?:") or llt(z, 2) or z == [0, 0] for r, z in zip(rows, sizes)) or sum(z[1] for z in sizes) >= top: return _QT101
     cur = next((z for r, z in zip(rows, sizes) if cfeq(r[:2], drive.casefold())), [0, 0])
-    if free_mb + cur[1] - top < DISK_RESERVE_MB: return _QT102
-    return "MISSING", [r for r in rows if cfne(r[:2], drive.casefold())] + [f"{drive}\\pagefile.sys {max(init, cur[0])} {max(top, cur[1])}"]
+    return (_QT102) if (free_mb + cur[1] - top < DISK_RESERVE_MB) else ("MISSING", [r for r in rows if cfne(r[:2], drive.casefold())] + [f"{drive}\\pagefile.sys {max(init, cur[0])} {max(top, cur[1])}"])
 def pagefile_warning(state):  # SETTLED: nothing was changed, so it is never a pass
     return f"RAM + pagefile is below {FLOOR_MB // 1024} GB and the system drive lacks the free space to raise it" if geq(state, "pagefile", "SETTLED") else None
-def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.modules or gb(os.environ, "PYTEST_CURRENT_TEST")
 def _env_on(name, off=_QT11): return cf(gs(os.environ, name)) not in off
 def is_admin():
     if os.name != "nt": return False
     try: return bool(_apis("shell32", "IsUserAnAdmin:B")[0]())
-    except (AttributeError, OSError): return False
+    except _E_AO: return False
 def visible_window_station():
     if os.name != "nt": return False
     try:  # a service or scheduled task runs on an invisible station where a UAC prompt never shows
         get_ws, get_info = _apis("user32", "GetProcessWindowStation:V,GetUserObjectInformationW:I V I V UL PUL")
-        flags, need = (ctypes.c_ulong * 3)(), ctypes.c_ulong()
-        if not (station := get_ws()): return False
-        return bool(get_info(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need)) and flags[2] & 0x1)  # WSF_VISIBLE
-    except (AttributeError, OSError, TypeError, ValueError): return False
+        flags = (ctypes.c_ulong * 3)()
+        need = ctypes.c_ulong()
+        return (False) if (not (station := get_ws())) else (bool(get_info(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need)) and flags[2] & 0x1))  # WSF_VISIBLE
+    except _E_OVTA: return False
 def can_elevate():
     return False if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS") else cf(gs(os.environ,
             "DBW_UNATTENDED")) not in _QT10 and visible_window_station()
@@ -108,7 +110,7 @@ def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") ==
 def _fsutil(): return str(Path(os.environ.get("SystemRoot") or r"C:\Windows", 'System32/fsutil.exe'))
 def _run_fsutil(*args):
     try: return subprocess.run([_fsutil(), *args], capture_output=True, text=True, errors="replace", timeout=30, creationflags=NO_WINDOW)
-    except (OSError, subprocess.SubprocessError): return
+    except _E_OSUB: return
 def _drive_root(s):
     raw = str(s or "")
     if raw.startswith("\\\\?\\UNC\\"): raw = "\\" + raw[7:]
@@ -121,13 +123,13 @@ def _vol_fs(drive):
         buf = ctypes.create_unicode_buffer(32)
         fn = _apis("kernel32", "GetVolumeInformationW:B S W D V V V W D")[0]
         return buf.value.upper() if fn(root, None, 0, None, None, None, buf, 32) else None
-    except (AttributeError, OSError): return
+    except _E_AO: return
 _FS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
 def _rcpt(b): return Path(b.project_root, ".bootstrap", "elevation-receipt.json")
 def _save_json(path, doc):
     p = Path(path)
     mkdirs(p.parent)
-    (tmp := p.with_name(f"{p.name}.{os.getpid()}.tmp")).write_text(json.dumps(doc, indent=2, sort_keys=True), "utf-8")
+    (tmp := p.with_name(f"{p.name}.{os.getpid()}.tmp")).write_text(_json_dumps(doc, indent=2, sort_keys=True), "utf-8")
     os.replace(tmp, p)
 def _merge_rollback(prev_path, cur_path):
     prev = _read_json(Path(prev_path))
@@ -136,7 +138,7 @@ def _merge_rollback(prev_path, cur_path):
     pa = set(gseq(prev, "actions"))
     m = dict(cur)
     for k, a in _EL["rb_owners"]:
-        if k in prev and (a in pa or (not pa and prev[k] is not None)): m[k] = prev[k]
+        if k in prev and (a in pa or (not pa and vok(prev, k))): m[k] = prev[k]
     if "wer" in pa and "dumps_existed" in prev: m.update(dumps_existed=prev["dumps_existed"], dumps=gmap(prev, "dumps"))
     elif is_dict(pd := prev.get("dumps")):
         m["dumps"] = {**(gmap(m, "dumps")), **{k: v for k, v in pd.items() if v is not None}}
@@ -145,12 +147,19 @@ def _merge_rollback(prev_path, cur_path):
 def in_system32(*names):
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     return all(os.path.isfile(os.path.join(root, "System32", n)) for n in names)
-def dotnet_root_for(major, *portable, desktop=False):
+def dotnet_root_for(major, *portable, desktop=False, allow_system=True):
     rx = rf"{int(major)}\.\d+\.\d+"
     rt_name = "Microsoft.WindowsDesktop.App" if desktop else "Microsoft.NETCore.App"
-    exe = shutil.which("dotnet")
-    out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout if exe else ""
-    system = [Path(p).parents[1] for p in re.findall(rf"(?m)^{re.escape(rt_name)} {rx} \[(.+)\]\s*$", out) if "(x86)" not in p]
+    system = []
+    if allow_system:
+        exe0 = shutil.which("dotnet")
+        pf_exe = Path(os.environ.get("ProgramFiles") or r"C:\Program Files", "dotnet", "dotnet.exe")
+        cands = [c for c in (exe0, str(pf_exe) if exe0 and "(x86)" in exe0 and pf_exe.is_file() else None) if c]
+        for exe in dict.fromkeys(cands):
+            try: out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout or ""
+            except _E_OSUB: continue
+            system += [Path(p).parents[1] for p in re.findall(rf"(?m)^{re.escape(rt_name)} {rx} \[(.+)\]\s*$", out) if "(x86)" not in p]
+            if system: break
     local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(re.fullmatch(rx,
         p.name) for p in (r / "shared" / rt_name).glob(f"{int(major)}.*")))
     return system[0] if system else nx(local)
@@ -162,7 +171,7 @@ class NativeHost:
     def drive_fixed(self, s):
         if os.name != "nt" or not (root := _drive_root(s)): return False
         try: return _apis("kernel32", "GetDriveTypeW:U S")[0](root) == 3
-        except (AttributeError, OSError): return False
+        except _E_AO: return False
     def is_reparse(self, p): return os.path.lexists(p) and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
     def interactive(self): return bool(self.hook()) if self.hook else console_interactive()
     def vcredist(self): return _ok(self.vc())
@@ -361,7 +370,7 @@ def run(bootstrap, *, host=None, launcher=None):
     try: task = build_task(bootstrap, runnable, host)
     except (ElevationError, OSError, KeyError) as e: return _finish(bootstrap, _carry_prior({**rec, "status": "FAILED", "exit_code": getattr(e, "code", 20), "detail": str(e)}, prev))
     run_dir = Path(task["project_root"], ".bootstrap", "elevate", task["run_id"])
-    data = json.dumps(task, indent=2, sort_keys=True).encode()
+    data = _json_dumps(task, indent=2, sort_keys=True).encode()
     mkdirs(run_dir)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
     mkdirs(Path(task["dump_folder"]))
@@ -403,7 +412,7 @@ def main(argv=None):
     proj = Path(a[1]) if lgt(a, 1) else REPO_ROOT
     s = json.loads((proj / 'config/local-settings.json').read_text("utf-8"))
     b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={})
-    print(json.dumps(mk('state plan uac_prompts warning', state := probe(b), plan := plan_actions(state), prompt_count(plan), pagefile_warning(state)),
+    print(_json_dumps(mk('state plan uac_prompts warning', state := probe(b), plan := plan_actions(state), prompt_count(plan), pagefile_warning(state)),
             indent=2))
     return run(b)["exit_code"] if veq(a, 0, "--apply") else 0
 if __name__ == "__main__": sys.exit(main())

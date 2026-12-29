@@ -25,7 +25,9 @@ KNOWN_MISSING_PEX = {tuple(x) for x in _A["known_missing_pex"]}
 _BASE_OFFICIAL = set(_A["base_official"])
 _HW_KEYS, _UI_CODES, _RETIRE_CODES, _CHAR_V = (_A[k] for k in _QT100)
 _SKIN_PARTS, _FALSY = gv(_A, 'skin_parts falsy')
-URL_RE, HEX64, SHELL_RE = _rcomp(sub2(_A, "regex", "url")), _rcomp(sub2(_A, "regex", "hex64")), _rcomp(sub2(_A, "regex", "shell"))
+URL_RE = _rcomp(sub2(_A, "regex", "url"))
+HEX64 = _rcomp(sub2(_A, "regex", "hex64"))
+SHELL_RE = _rcomp(sub2(_A, "regex", "shell"))
 def _rx(pat, s): return _rsearch(pat, s, re.I)
 def _is_str(n): return isinstance(n, ast.Constant) and is_text(n.value)
 def _child(folder, relative):
@@ -222,7 +224,10 @@ def arrived(ctx, since):
     rows = [e for e in read_json(ctx.catalogue)["entries"]
             if geq(e, "kind", "nexus") and gt1(e, "enabled") and not (isinstance(size, int) and isinstance(e.get("tier"), int) and vgt(e, "tier", size))]
     waiting = gmap(_read_json(pf(ctx, "modops-saves.json")) or {}, "waiting")
-    missing, new, now, growing = [e for e in rows if nisd(mods / e["name"]) and vnin(e, "name", waiting)], [], time.time(), False
+    missing = [e for e in rows if nisd(mods / e["name"]) and vnin(e, "name", waiting)]
+    new = []
+    now = time.time()
+    growing = False
     for path in (Path(e.path) for folder in modops._watch_folders(ctx) for e in os.scandir(folder) if isf(e) and fmtime(e) > since):
         if cf_end(path.name, (*modops.PARTIAL_SUFFIXES, ".aria2")): growing |= fmtime(path) > now - 600
         elif modops._archive_ext(path) and (missing if not path.suffix else any(
@@ -314,7 +319,8 @@ def holistic_qa(ctx):
     mods_dir = mp(ctx)
     def st(bad, warn=False, known=True, info=False, **kw):
         return {"status": "FAIL" if bad else "WARN" if warn else "INFO" if info else "PASS" if known else "UNKNOWN", **kw}
-    win, rj = lambda rel: winning_file(ctx, order, rel), lambda name: _read_json(prof / f"modops-{name}.json") or {}
+    win = lambda rel: winning_file(ctx, order, rel)
+    rj = lambda name: _read_json(prof / f"modops-{name}.json") or {}
     off = _safe(lambda: so.vfs_ui_map_guard(ctx.mo2, order[::-1])[1], {})
     def hit(*codes): return sorted(m for m, c in off.items() if c in codes)
     def mod(pat): return nx((mods_dir / m for m in order if _rx(pat, m)))
@@ -324,7 +330,10 @@ def holistic_qa(ctx):
     ds = dr.get("status")
     udr = g2(dr, "udr", "by_plugin")
     vanilla = ds == "WARN" and udr is not None and v._folded(udr) <= v._folded([*v._implicit(ctx), "ccBGSSSE001-Fish.esm"])
-    gfx, trp, pandora, ui = [], mod(r"\btheo.?s render pipeline\b"), mod(r"^pandora output$"), hit(*_UI_CODES)
+    gfx = []
+    trp = mod(r"\btheo.?s render pipeline\b")
+    pandora = mod(r"^pandora output$")
+    ui = hit(*_UI_CODES)
     if trp:
         ini, usr = (w[1] if (w := win(f"skse/plugins/theosrenderpipeline{x}ini")) else None for x in _QT107)
         low, usr = (so._read_low(f) if f else "" for f in (ini or nx(trp.rglob("TheosRenderPipeline.ini")), usr))
@@ -377,7 +386,8 @@ def holistic_qa(ctx):
     def skin_bad(g):
         h, b, *sk = (win('textures/actors/character/{}/{}{}.dds'.format(g, g, p)) for p in _SKIN_PARTS)
         return h and b and fam(h[0]) != fam(b[0]) or any(s and fsz(s[1]) <= 256 for s in sk) and any(x and not _rx("bnp", x[0]) for x in (h, b))
-    act, big = v._folded(act_list), lambda w: w and fsz(w[1]) > 200_000
+    act = v._folded(act_list)
+    big = lambda w: w and fsz(w[1]) > 200_000
     def tri_hi(w): return w and (v._u32(b, 8) > 2000 if leq(b := w[1].read_bytes()[:12], 12) and b.startswith(b"FRTRI003") else big(w))
     ft, fh = (win(ca + "femalehead." + x) for x in _QT116)
     def hph(): return ft and (tri_hi(ft) or _rx(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0])) and ("high poly head.esm" not in act and not big(fh))

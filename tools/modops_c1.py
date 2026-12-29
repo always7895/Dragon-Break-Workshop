@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 from modops_shared import (
     _unverified, ap_d, g0, g2, geq, glist, gmap, gt, lge, llt, lne, mk, ng, nsw, nv, nx, qa_table, read_json,
-    read_json_or, sub2, text_of, upd_k, vapp, veq, vne, vs, write_json,
+    read_json_or, sub2, text_of, upd_k, vapp, veq, vne, vno, vs, write_json,
 )
 SCHEMA = "modops.c1.v1"
 CONFIG = Path(__file__).resolve().parent.parent / 'config/c1-presets.json'
@@ -88,7 +88,7 @@ def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
         apply(None)
     if winner:
         report["readback"] = readback()
-        s0 = "PASS" if report["fg_rollback"] or report["fg_ab"] is None else sub2(report, "fg_ab", "status")
+        s0 = "PASS" if report["fg_rollback"] or vno(report, "fg_ab") else sub2(report, "fg_ab", "status")
         s1 = sub2(report, "readback", "status")
         report.update(status="PASS" if (s0, s1) == ("PASS", "PASS") else ("FAIL" if "FAIL" in (s0, s1) else "UNVERIFIED"), reason=("C1_PASS_FG_OFF" if report["fg_rollback"] else "C1_PASS") if (s0, s1) == ("PASS", "PASS") else (("FG_AB_" + s0) if s0 != "PASS" else ("READBACK_" + s1)))
     save(report)
