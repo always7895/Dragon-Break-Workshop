@@ -7,7 +7,7 @@ from fixture import modops, pn, po, rjson, wjson, md, ae, af, at
 import modops_hostlock as hostlock, modops_models as models, modops_sources as src, modops_systemone as systemone, modops_vision as vision, modops_worldqa as wq
 
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
-_TD = tempfile.TemporaryDirectory
+_TD, _MPD, jl = tempfile.TemporaryDirectory, mock.patch.dict, json.loads
 
 
 class CliTemp(unittest.TestCase):
@@ -15,7 +15,7 @@ class CliTemp(unittest.TestCase):
         tmp = _TD(prefix="dbw-v180-cli-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        env = mock.patch.dict(os.environ, {k: str(self.root / k) for k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE")})
+        env = _MPD(os.environ, {k: str(self.root / k) for k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE")})
         env.start()
         self.addCleanup(env.stop)
 
@@ -61,7 +61,7 @@ class DecisionLauncherTests(CliTemp):
         names = [chr(0x4E00 + i) * 65 for i in range(10)]
         post = lambda u, payload, timeout: {"model": models.NEMOTRON_DECISION_MODEL, "answers": {"q": {"type": "choice", "choice": "c3", "confidence": 0.9, "probabilities": {k: float(k == "c3") for k in payload["questions"]["q"]["criteria"]}}}}
         with pn(systemone, "decide", functools.partial(systemone.decide, http_post=post, port_probe=lambda p: p == 9931)), \
-             pn(systemone, "_OFF", set()), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0", "LOCALAPPDATA": str(self.root)}):
+             pn(systemone, "_OFF", set()), _MPD(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0", "LOCALAPPDATA": str(self.root)}):
             ae(((True, False), names[3]), ((r["ok"], r["started"]), systemone.ask("same_function", {"mod": "中文模組"}, choices=names)["choice"]))
 
     def test_ensure_decision_server_gates_and_starts(self):
@@ -97,8 +97,8 @@ class ExecutorAutoStartTests(CliTemp):
         r_ok = models.ensure_executor_server(env={}, **{**kw, "http_get": lambda u: (polls.append(u), {"data": [{"id": "mistral-5-nano-uncensored"}] if len(polls) > 3 else []})[1], "timeout": 45, "sleep": sleeps.append})
         kw["spawner"] = lambda a: listing.update(data=[{"id": "mistral-5-nano-uncensored"}])
         r_imm = models.ensure_executor_server(env={}, **kw)
-        ae((up, {"ok": False, "reason": "UNKNOWN_EXECUTOR"}, {"ok": False, "reason": "AUTO_START_DISABLED"}, {"ok": False, "reason": "LAUNCHER_NOT_FOUND"}, [],
-            {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, ["powershell.exe", "-File", str(roots[0] / "Start-Mistral5-Nano-Basalt.ps1"), "-Port", "8001"],
+        ae((up, jl('{"ok":false,"reason":"UNKNOWN_EXECUTOR"}'), jl('{"ok":false,"reason":"AUTO_START_DISABLED"}'), jl('{"ok":false,"reason":"LAUNCHER_NOT_FOUND"}'), [],
+            jl('{"ok":false,"reason":"NOT_HEALTHY_AFTER_START"}'), ["powershell.exe", "-File", str(roots[0] / "Start-Mistral5-Nano-Basalt.ps1"), "-Port", "8001"],
             ({**up, "started": True}, [0.5, 0.5]), {**up, "started": True}), (
             r_up, r_unk, r_dis, r_nf, sp0, r_nh, spawned[0][:1] + spawned[0][-4:], (r_ok, sleeps), r_imm))
 
@@ -118,7 +118,7 @@ class BasaltResumeTests(unittest.TestCase):
         tmp = _TD(prefix="dbw-v180-resume-")
         self.addCleanup(tmp.cleanup)
         self.h, self.root = hostlock, Path(tmp.name)
-        for p in (mock.patch.dict(os.environ, {"MODOPS_HOST_LOCK": str(self.root / "host.lock")}), po(hostlock, "skyrim_live", False)):
+        for p in (_MPD(os.environ, {"MODOPS_HOST_LOCK": str(self.root / "host.lock")}), po(hostlock, "skyrim_live", False)):
             res = p.start()
             self.addCleanup(p.stop)
         self.live = res
@@ -132,24 +132,26 @@ class BasaltResumeTests(unittest.TestCase):
         ae((self.root / "resume-basalt.json", ([4242], [4242])), (marker, self.stop('"basalt.exe","4242"\r\n"llama-server.exe","77"\r\n', cpu=[77])))
         ae(([4242], ([], [])), (rjson(marker)["pids"], self.stop('"llama-server.exe","77"\r\n', cpu=[77])))
         ae([4242], rjson(marker)["pids"])
-        calls, starter = [], lambda: calls.append(1) or {"ok": True, "started": True}
-        for env in ({"MODOPS_AUTO_RESUME_BASALT": "0"}, {"MODOPS_NO_MODEL_CONFIG": "1"}):
-            ae({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env=env, starter=starter))
+        calls, starter = [], lambda: calls.append(1) or jl('{"ok":true,"started":true}')
+        rg, nm = jl('{"ok":false,"reason":"RESUME_GATED"}'), jl('{"ok":false,"reason":"NO_MARKER"}')
+        for env in jl('[{"MODOPS_AUTO_RESUME_BASALT":"0"},{"MODOPS_NO_MODEL_CONFIG":"1"}]'):
+            ae(rg, self.h.resume_llm_servers(env=env, starter=starter))
         self.live.return_value = True
-        ae({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env={}, starter=starter, force=True))
+        ae(rg, self.h.resume_llm_servers(env={}, starter=starter, force=True))
         self.live.return_value = False
-        at(marker.exists() and self.h.resume_llm_servers(env={}, starter=starter) == {"ok": True, "started": True} and not marker.exists()
-           and (self.h.resume_llm_servers(env={}, starter=starter), calls) == ({"ok": False, "reason": "NO_MARKER"}, [1]))
+        ok_s = jl('{"ok":true,"started":true}')
+        at(marker.exists() and self.h.resume_llm_servers(env={}, starter=starter) == ok_s and not marker.exists()
+           and (self.h.resume_llm_servers(env={}, starter=starter), calls) == (nm, [1]))
         wjson(marker, {"stopped_at": time.time() - 7 * 3600, "pids": [1]})
-        at(self.h.resume_llm_servers(env={}, starter=starter) == {"ok": False, "reason": "NO_MARKER"} and not marker.exists()
-           and (self.h.resume_llm_servers(env={}, starter=starter, force=True), calls) == ({"ok": True, "started": True}, [1, 1]))
+        at(self.h.resume_llm_servers(env={}, starter=starter) == nm and not marker.exists()
+           and (self.h.resume_llm_servers(env={}, starter=starter, force=True), calls) == (ok_s, [1, 1]))
         self.stop('"basalt.exe","5"\r\n')
         with po(self.h, "_tasklist_csv", ""), po(models, "ensure_executor_server", {"ok": True}) as ens:
             ae({"ok": True}, self.h.resume_llm_servers(env={}))
         ae((("basalt",), {"env": {}}), (ens.call_args.args, ens.call_args.kwargs))
 
     def test_every_lock_holder_resumes_a_pending_marker_outside_unittest(self):
-        with po(self.h, "resume_llm_servers", se=OSError("no launcher")) as resume, mock.patch.dict(sys.modules):
+        with po(self.h, "resume_llm_servers", se=OSError("no launcher")) as resume, _MPD(sys.modules):
             for marked, ut, want in ((True, True, 0), (True, False, 1), (False, False, 1)):
                 self.h.basalt_resume_path().write_text("{}", "utf-8") if marked else self.h.basalt_resume_path().unlink()
                 if not ut: sys.modules.pop("unittest", None)
@@ -158,8 +160,8 @@ class BasaltResumeTests(unittest.TestCase):
 
 
 class MultiSystemOneTests(CliTemp):
-    Q = {"pick": {"type": "choice", "instructions": "Pick", "criteria": {"a": "A", "b": "B"}}}
-    ACT = {"action": {"type": "choice", "instructions": "Next?", "criteria": {"none": "N", "wait": "W"}}, "render_defect": {"type": "noul", "instructions": "Defect?"}}
+    Q = jl('{"pick":{"type":"choice","instructions":"Pick","criteria":{"a":"A","b":"B"}}}')
+    ACT = jl('{"action":{"type":"choice","instructions":"Next?","criteria":{"none":"N","wait":"W"}},"render_defect":{"type":"noul","instructions":"Defect?"}}')
 
     def fake(self, live, answers, sent):
         def post(url, *, payload, timeout):
@@ -187,10 +189,10 @@ class MultiSystemOneTests(CliTemp):
             (r_vl["ok"], [p for p, _ in sent], sent[0][1]["media"])))
 
     def test_discovery_extra_urls_run_and_client_arbitration(self):
-        health = {9932: {"status": "ok", "model": "piccolo-4b-vl", "device": "cpu", "ocr": True}, 7001: {"status": "ready", "model": "qwen-vl", "device": "cuda"}}
+        health = {9932: jl('{"status":"ok","model":"piccolo-4b-vl","device":"cpu","ocr":true}'), 7001: jl('{"status":"ready","model":"qwen-vl","device":"cuda"}')}
         nodes = systemone.discover_systemone_nodes(env={"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:7001; https://example.com:1,http://localhost:9931"},
                                                    port_probe=lambda p: p in health, http_get=lambda u: health[int(u.split(":")[2].split("/")[0])])
-        good = {"model": models.PICCOLO_VL_MODEL, "answers": {"answer": {"type": "choice", "choice": "yes", "probabilities": {"yes": 0.9, "no": 0.1}}}}
+        good = {"model": models.PICCOLO_VL_MODEL, "answers": jl('{"answer":{"type":"choice","choice":"yes","probabilities":{"yes":0.9,"no":0.1}}}')}
         r = models.run("choice", "yes?", backend="piccolo-vl", settings=self.root / "none.json", http_post=lambda u, payload, timeout: good,
                        listing={"backends": [{"name": "piccolo-vl", "status": "AVAILABLE", "reason": "LOCAL_CPU_READY", "models": [models.PICCOLO_VL_MODEL]}], "jobs": {}})
         sent, answers = [], {9932: {**self.choice(0.7, "action"), "render_defect": {"type": "noul", "noul": 0.1}},
@@ -214,7 +216,7 @@ class MultiSystemOneTests(CliTemp):
     def test_systemone_client_two_stage_live_advisor_gate(self):
         crit = list(wq.ADVISOR_QUESTIONS["screen"]["criteria"])
         scr = lambda c, p: _D("type choice probabilities confidence", "choice", c, {k: p if k == c else round((1 - p) / (len(crit) - 1), 6) for k in crit}, p)
-        rest = {"render_defect": {"type": "noul", "noul": 0.1}, "error_text": {"type": "noul", "noul": 0.7},
+        rest = {**jl('{"render_defect":{"type":"noul","noul":0.1},"error_text":{"type":"noul","noul":0.7}}'),
                 "action": _D("type choice probabilities confidence", "choice", wq.ENTER_ACTION, {"none": 0.2, "wait": 0.2, wq.ENTER_ACTION: 0.6}, 0.6)}
         nem = {"action": _D("type choice probabilities confidence", "choice", wq.ENTER_ACTION, {"none": 0.05, "wait": 0.05, wq.ENTER_ACTION: 0.9}, 0.9)}
         def run(c, p, sig):
@@ -258,7 +260,7 @@ class MultiSystemOneTests(CliTemp):
                 tos.append((int(u.split(":")[2].split("/")[0]), timeout))
                 return {"model": "m", "answers": answers[tos[-1][0]]}
             return dict(port_probe=lambda p: p in live, http_post=post)
-        for kw, want in (({"media": ["shot.png"]}, 75.0), ({"media": ["shot.png"], "timeout": 9.5}, 9.5), ({"media": ["shot.png"], "timeout": 15.0}, 15.0), ({}, 15.0)):
+        for kw, want in jl('[[{"media":["shot.png"]},75.0],[{"media":["shot.png"],"timeout":9.5},9.5],[{"media":["shot.png"],"timeout":15.0},15.0],[{},15.0]]'):
             tos.clear()
             systemone.decide({}, self.Q, auto_start=False, **kw, **fk({9931, 9932}, {9931: self.choice(0.9), 9932: self.choice(0.9)}))
             ae([want], [t for _, t in tos], kw)
@@ -276,7 +278,7 @@ class MultiSystemOneTests(CliTemp):
         (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
         real, tos[:] = systemone.systemone_client, []
         with pn(systemone, "systemone_client", lambda **k: real(**k, **fk({9932}, {9932: {"answer": _D("type choice probabilities confidence", "choice", "a", {"a": 0.9, "b": 0.1}, 0.9)}}))):
-            vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing={"backends": [{"name": "piccolo-vl", "status": "AVAILABLE"}], "jobs": {"vision": ["piccolo-vl"]}}, timeout=21.0)
+            vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=jl('{"backends":[{"name":"piccolo-vl","status":"AVAILABLE"}],"jobs":{"vision":["piccolo-vl"]}}'), timeout=21.0)
         at(len(tos) == 1 and 0 < tos[0][1] <= 21.0 and tos[0][1] != 75.0, tos)
 
     def test_vision_auto_starts_only_an_installed_stopped_piccolo(self):
@@ -286,11 +288,11 @@ class MultiSystemOneTests(CliTemp):
         for reason, found, env, starts in ((down, inst, "0", 1), ("NOT_INSTALLED", inst, "0", 0), (down, [], "0", 0), (down, inst, "1", 0)):
             vision.reset_tripped_backends()
             lst = {"backends": [{"name": "piccolo-vl", "status": "UNAVAILABLE", "reason": reason}], "jobs": {"vision": ["piccolo-vl"]}}
-            with self.subTest(reason=reason, found=found, env=env), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}), \
+            with self.subTest(reason=reason, found=found, env=env), _MPD(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}), \
                  po(models, "discover_launchers", found), po(systemone, "systemone_client") as cl:
                 cl.return_value.state.return_value = "down"
                 runs = [vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=lst)["attempts"] for _ in range(2)]
-                ae(([True] * starts, {"backend": "piccolo-vl", "status": "UNAVAILABLE"}), ([c.kwargs["auto_start"] for c in cl.call_args_list], runs[1][0]))
+                ae(([True] * starts, jl('{"backend":"piccolo-vl","status":"UNAVAILABLE"}')), ([c.kwargs["auto_start"] for c in cl.call_args_list], runs[1][0]))
 
 
 class SecurityRegressionTests(unittest.TestCase):

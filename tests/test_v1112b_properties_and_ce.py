@@ -17,7 +17,7 @@ import modops_stability as st, modops_systemone as s1, modops_translate as tr, m
 import modops_win32 as w32, modops_worldqa as wq, modops_worldqa_startup as wqs
 
 SEED = 0xDB170104
-_TD = tempfile.TemporaryDirectory
+_TD, jl = tempfile.TemporaryDirectory, json.loads
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
 _rng = lambda tag: random.Random(f"{SEED}:{tag}")
 _puts = lambda root, pairs: [put(root / r, b) for r, b in pairs]
@@ -43,13 +43,13 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
                                     ("Consumer.esp", _tes4_plugin(masters=["Helper.esp"])), ("Helper.esp", _tes4_plugin(masters=["Skyrim.esm"]))))
         self.profile_files(modlist="+M\n", plugins="*Skyrim.esm\nInactiveM.esm\n*Consumer.esp\n*Helper.esp\n")
         at("Consumer.esp" in {x["plugin"] for x in modops.repair_active_masters(self.ctx)})
-        with self.assertRaises(modops.ModopsError): modops.sort_mods([{"name": "M1", "mast": ["M2"]}, {"name": "M2", "mast": ["M1"]}])
-        ord_m = modops.sort_mods([{"name": "H1", "requires": ["H2"]}, {"name": "H2", "requires": ["H1"]},
-                                  {"name": "BaseMod 4K", "priority": 1}, {"name": "PatchMod 2K", "requires": ["BaseMod 4K"], "priority": 2}])
+        with self.assertRaises(modops.ModopsError): modops.sort_mods(jl('[{"name":"M1","mast":["M2"]},{"name":"M2","mast":["M1"]}]'))
+        ord_m = modops.sort_mods(jl('[{"name":"H1","requires":["H2"]},{"name":"H2","requires":["H1"]},'
+                                    '{"name":"BaseMod 4K","priority":1},{"name":"PatchMod 2K","requires":["BaseMod 4K"],"priority":2}]'))
         at(ord_m.index("PatchMod 2K") < ord_m.index("BaseMod 4K"), ord_m)
         r = _rng("CE-ORD-3")
-        ents = [{"name": "Alpha", "after": ["Beta"]}, {"name": "Beta", "after": ["Alpha"]}, {"name": "Gamma 4K", "priority": 20},
-                {"name": "Delta 2K", "priority": 10}, {"name": "zz - Pinned", "pinned": True, "priority": 999}, {"name": "Epsilon", "requires": ["Delta 2K"]}]
+        ents = jl('[{"name":"Alpha","after":["Beta"]},{"name":"Beta","after":["Alpha"]},{"name":"Gamma 4K","priority":20},'
+                  '{"name":"Delta 2K","priority":10},{"name":"zz - Pinned","pinned":true,"priority":999},{"name":"Epsilon","requires":["Delta 2K"]}]')
         base = modops.sort_mods(ents)
         for _ in range(15):
             sh = list(ents)
@@ -169,12 +169,10 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
             ae(([], 1, wn), (sk, tg, len(rows[0]["entries"])))
 
     def test_ce_tr_1_to_4_tags_newlines_placeholders_and_math(self):
-        for en, bad, good in (
-            ("<font color='#FF0000'>Iron Sword</font>", "</font>鐵劍<font color='#FF0000'>", "<font color='#FF0000'>鐵劍</font>"),
-            ("Line one\r\nLine two", "第一行\n第二行", "第一行\r\n第二行"),
-            ("[Locked] Iron Chest", "鐵箱", "[上鎖] 鐵箱"),
-            ("Equipped {item} in {slot}", "已裝備物品至欄位", "已裝備 {item} 至 {slot}"),
-        ):
+        for en, bad, good in jl(
+            '[["<font color=\'#FF0000\'>Iron Sword</font>","</font>鐵劍<font color=\'#FF0000\'>","<font color=\'#FF0000\'>鐵劍</font>"],'
+            '["Line one\\r\\nLine two","第一行\\n第二行","第一行\\r\\n第二行"],["[Locked] Iron Chest","鐵箱","[上鎖] 鐵箱"],'
+            '["Equipped {item} in {slot}","已裝備物品至欄位","已裝備 {item} 至 {slot}"]]'):
             at(tr.batch_problems(en, bad) is not None and tr.batch_problems(en, good) is None)
         ae(("生命 < 50 龍劍 > 10", "<FONT SIZE='12'>龍劍</FONT> <Alias.ShortName=Player> <Global.Int=Time>"),
            (tr._s2twp_output("生命 < 50 龙剑 > 10"), tr._s2twp_output("<FONT SIZE='12'>龙剑</FONT> <Alias.ShortName=Player> <Global.Int=Time>")))
@@ -226,10 +224,10 @@ class V1112bSpeedAndCacheInvariants(FakeMO2, unittest.TestCase):
             ae((None, struct.calcsize(fmt), (1, 0)), (models._as_port(True), len(raw), struct.unpack(fmt, raw)))
 
     def test_r1_review_regressions(self):
-        out_zz = modops.sort_mods([{"name": "BaseMod", "priority": 1}, {"name": "zz - Output", "priority": 50}])
+        out_zz = modops.sort_mods(jl('[{"name":"BaseMod","priority":1},{"name":"zz - Output","priority":50}]'))
         _puts(self.mo2 / "mods", (("ModA/BaseA.esm", _tes4_plugin(flags=1)), ("ModA/PatchB.esp", _tes4_plugin(masters=["BaseB.esm"])),
                                   ("ModB/BaseB.esm", _tes4_plugin(masters=["BaseA.esm"], flags=1))))
-        ord_ab = modops.sort_mods([{"name": "ModA", "priority": 1}, {"name": "ModB", "priority": 2}], mo2_dir=self.mo2)
+        ord_ab = modops.sort_mods(jl('[{"name":"ModA","priority":1},{"name":"ModB","priority":2}]'), mo2_dir=self.mo2)
         ss, sd = self.base / "sa_src", self.base / "sa_dst"
         _puts(ss, (("P1/a.txt", b"1"), ("P2/b.txt", b"2"), ("fomod/ModuleConfig.xml",
             '<config><installSteps order="Explicit"><installStep name="S"><optionalFileGroups><group name="G" type="SelectAll"><plugins>'
@@ -289,7 +287,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
             at(len(recs) <= mr and all(b - a >= cd - 1e-6 for a, b in zip(recs, recs[1:])) and (not persist or not out.get("ok")))
 
     def test_p02_partial_batch_reject_preserves_valid_strings(self):
-        r, bad_p, good_p = _rng("P2"), ("アイアン", "철검", "меч", "铁剑", "</font>鐵劍<font>"), ("鐵劍", "鋼盾", "木弓", "皮靴", "銀戒", "火把", "藥水", "金幣")
+        r, (bad_p, good_p) = _rng("P2"), jl('[["アイアン","철검","меч","铁剑","</font>鐵劍<font>"],["鐵劍","鋼盾","木弓","皮靴","銀戒","火把","藥水","金幣"]]')
         for _ in range(40):
             n = r.randint(2, 10)
             ens, bidx = [f"Iron Blade {chr(65 + i)}" for i in range(n)], {i for i in range(n) if r.random() < 0.4}

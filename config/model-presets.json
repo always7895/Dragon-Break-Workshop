@@ -386,6 +386,13 @@
     "discord.exe",
     "steam.exe"
   ],
+  "env_ban_cf": [
+    "comspec",
+    "path",
+    "pathext",
+    "systemroot",
+    "windir"
+  ],
   "engine_lifecycle": {
     "ollama": {
       "loaded_models_path": "/api/ps",
@@ -684,6 +691,53 @@
       ]
     },
     "consts": {
+      "_UNSAFE_CMD_CH": "&|<>^%!\r\n\"",
+      "_SCHEME_PORTS": {"https": 443, "http": 80},
+      "_NO_THINK_BODY": {"enable_thinking": false},
+      "_OLL_OPT": {"num_ctx": 16384, "temperature": 0},
+      "_EMPTY_MCP": {"mcpServers": {}},
+      "_AGY_ISO_OK": {"isolated": true},
+      "_EMPTY_M": [["{model}"], [""]],
+      "_TXT_IMG": ["text", "image"],
+      "_REST_S": {"QUOTA_EXHAUSTED": 3600, "SIGNED_OUT": 86400},
+      "_OMP_OVL_HEAD": "retry:\n  fallbackChains: {}\ncodexResets:\n  autoRedeem5h: \"no\"\n  autoRedeemWeekly: \"no\"\nclaudeResets:\n  autoRedeem5h: \"no\"\n  autoRedeemWeekly: \"no\"\nmodelRoles:\n",
+      "_ENGINE_ZH": {
+        "ollama": "Ollama",
+        "lm-studio": "LM Studio",
+        "llamacpp": "llama.cpp",
+        "vllm": "vLLM",
+        "lemonade": "Lemonade",
+        "sglang": "SGLang",
+        "koboldcpp": "KoboldCpp",
+        "jan": "Jan",
+        "localai": "LocalAI",
+        "gpt4all": "GPT4All",
+        "docker-model": "Docker Model Runner",
+        "textgen": "text-generation-webui",
+        "foundry-local": "Foundry Local",
+        "basalt": "Basalt",
+        "abyss": "Abyss",
+        "litellm": "LiteLLM"
+      },
+      "_ENG_PROCS": {
+        "inference.service.agent.exe": "foundry-local",
+        "lemonadeserver.exe": "lemonade",
+        "koboldcpp.exe": "koboldcpp",
+        "llama-server.exe": "llamacpp",
+        "lm studio.exe": "lm-studio",
+        "lms.exe": "lm-studio",
+        "basalt.exe": "basalt",
+        "abyss.exe": "abyss",
+        "ollama.exe": "ollama",
+        "ollama_llama_server.exe": "ollama",
+        "delta-inference.exe": "delta-inference",
+        "vllm.exe": "vllm",
+        "sglang.exe": "sglang",
+        "jan.exe": "jan",
+        "local-ai.exe": "localai",
+        "localai.exe": "localai",
+        "gpt4all.exe": "gpt4all"
+      },
       "_JOB_SPEC": "CreateJobObjectW:H V S,SetInformationJobObject:B H I V D,AssignProcessToJobObject:B H H,TerminateJobObject:B H U,QueryInformationJobObject:B H I V D P,CloseHandle:B H",
       "_JSON_HDRS": {
         "Content-Type": "application/json",
@@ -786,6 +840,22 @@
         "max",
         "auto"
       ],
+      "_QT_P_OK": [
+        "AVAILABLE",
+        "LOCAL_ENDPOINT_CONFIGURED"
+      ],
+      "_QT_OMP_OK": [
+        "AVAILABLE",
+        "SUBSCRIPTION_OR_CPU_VERIFIED"
+      ],
+      "_QT_S1_DOWN": [
+        "UNAVAILABLE",
+        "LOCAL_CPU_SERVICE_DOWN"
+      ],
+      "_QT_H_BAD": [
+        "UNSAFE_TOOLS",
+        "NO_VERIFIED_NO_TOOLS_MODE"
+      ],
       "_BUILT_IN": [
         "claude-cli",
         "codex-cli",
@@ -847,6 +917,8 @@
         "too many requests",
         "429"
       ],
+      "_CLAUDE_FB": ["--fallback-model", "opus"],
+      "_QT_CIRCUIT": ["UNAVAILABLE", "CIRCUIT_OPEN"],
       "_CLAUDE_LOCK": [
         "--strict-mcp-config",
         "--mcp-config",
@@ -897,6 +969,13 @@
         "Bypass",
         "-File"
       ],
+      "_AGY_TIERS": ["hydrogen", "helium", "carbon", "argon", "neon"],
+      "_AGY_EFFS": ["-medium", "-high", "", "-low"],
+      "_REAS_KEYS": ["reasoning_content", "reasoning", "thinking"],
+      "_LOCAL_BILL": ["local", "http"],
+      "_CLOUD_BILL": ["paid", "api", "cloud"],
+      "_LOCAL_PFX": ["provider:", "engine:", "harness:pi", "harness:claude-local"],
+      "_LOCAL_BES": ["pi", "claude-local", "basalt", "ollama", "llamacpp", "vllm", "local", "http"],
       "_CLAUDE_VIS_HEAD": [
         "--input-format",
         "stream-json",
@@ -990,7 +1069,48 @@
         "localhost"
       ]
     },
+    "ntuples": {
+      "LOCAL_ENGINES": [
+        [11434, "ollama", "ollama", "http://127.0.0.1:11434"],
+        [1234, "lm-studio", "openai", "http://127.0.0.1:1234/v1"],
+        [8080, "llamacpp", "openai", "http://127.0.0.1:8080/v1"],
+        [8000, "vllm", "openai", "http://127.0.0.1:8000/v1"],
+        [13305, "lemonade", "openai", "http://127.0.0.1:13305/api/v1"],
+        [30000, "sglang", "openai", "http://127.0.0.1:30000/v1"],
+        [5001, "koboldcpp", "openai", "http://127.0.0.1:5001/v1"],
+        [1337, "jan", "openai", "http://127.0.0.1:1337/v1"],
+        [8081, "localai", "openai", "http://127.0.0.1:8081/v1"],
+        [4891, "gpt4all", "openai", "http://127.0.0.1:4891/v1"],
+        [12434, "docker-model", "openai", "http://127.0.0.1:12434/engines/v1"],
+        [5000, "textgen", "openai", "http://127.0.0.1:5000/v1"],
+        [5273, "foundry-local", "openai", "http://127.0.0.1:5273/v1"],
+        [8001, "basalt", "openai", "http://127.0.0.1:8001/v1"],
+        [8095, "abyss", "openai", "http://127.0.0.1:8095/v1"],
+        [4000, "litellm", "openai", "http://127.0.0.1:4000/v1"]
+      ]
+    },
     "frozensets": {
+      "_HARNESS_ENV": [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+        "CLAUDE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+        "PI_CODING_AGENT_DIR"
+      ],
+      "_BUILTIN_LAUNCHER_IDS": [
+        "basalt",
+        "nemotron-decision",
+        "piccolo-vl"
+      ],
+      "_BUILTIN_LAUNCHER_NAMES": [
+        "start-mistral5-nano-basalt.ps1",
+        "start-nemotron-decision-cpu.ps1",
+        "start-piccolo-4b-vl-cpu.ps1"
+      ],
       "_ENV_ALLOWED": [
         "APPDATA",
         "CLAUDE_CONFIG_DIR",

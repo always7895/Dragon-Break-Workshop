@@ -6,8 +6,7 @@ import fixture  # noqa: F401  a quiet PC
 import modops, modops_add as add, modops_autodebug as ad, modops_bootstrap as bs, modops_compat_patches as cpp
 import modops_model_translate as mt, modops_models as models, modops_nexus_api as nx, modops_owner_click as oc, modops_vfs_engine as vfs, modops_worldqa as wq
 
-_NS = types.SimpleNamespace
-_TD = tempfile.TemporaryDirectory
+_NS, _TD, jl = types.SimpleNamespace, tempfile.TemporaryDirectory, json.loads
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
 _e = lambda name, modid, **kw: _D("name kind modid fileid archive", name, "nexus", modid, modid * 10, name + ".7z") | kw
 
@@ -102,13 +101,13 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             seen_r.append(raise_on_api_error)
             if mid == 66666 and raise_on_api_error: raise modops.ModopsError("rate limited")
             return ["COW_RS_Patch.esp"] if fid == 349127 else ["The Heart of Dibella QE - RS Children Patch.esp"]
-        fmap = {66666: [{"fileId": 349127, "name": "Patch for RS Children Overhaul", "category": "OPTIONAL", "date": 1}],
-                94863: [{"fileId": 406162, "name": "The Heart of Dibella QE - RS Children patch", "category": "OPTIONAL", "date": 1}]}
+        fmap = {int(k): v for k, v in jl('{"66666":[{"fileId":349127,"name":"Patch for RS Children Overhaul","category":"OPTIONAL","date":1}],'
+                                         '"94863":[{"fileId":406162,"name":"The Heart of Dibella QE - RS Children patch","category":"OPTIONAL","date":1}]}').items()}
         with po(add, "nexus_file_contents", se=fc): cpp.resolve_files({"candidates": [c_cow, c_dib], "counts": {}}, files=fmap.get)
         class _Sec:
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        rp = {"files": [_D("file_id name version category_name uploaded_timestamp size_in_bytes", 349127, "Patch for RS Children Overhaul", "1.0", "OPTIONAL", 10, 426092)]}
+        rp = jl('{"files":[{"file_id":349127,"name":"Patch for RS Children Overhaul","version":"1.0","category_name":"OPTIONAL","uploaded_timestamp":10,"size_in_bytes":426092}]}')
         with pm("modops_sources._batch_mod_files", se=modops.ModopsError("rate limited")), po(nx, "read_credential", _Sec()), po(nx, "_get", rp):
             rows = cpp._file_rows(66666)
         at(seen_r and all(seen_r))
@@ -121,7 +120,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                          masterlist_text="It is recommended that you check the following compatibility patch compilation for this mod: [RS Children Patch Compendium](https://www.nexusmods.com/skyrimspecialedition/mods/13409/)")
         rep = {"candidates": [hub], "counts": {}}
         cpp.resolve_hub_files(rep, ["RSkyrimChildren.esm"], {"rskyrimchildren.esm": {"name": "RS Children Overhaul"}},
-                              files=lambda _m: [{"fileId": 128379, "name": "RSC FOMOD Beta", "category": "MAIN", "version": "1.0", "sizeInBytes": 1000}],
+                              files=lambda _m: jl('[{"fileId":128379,"name":"RSC FOMOD Beta","category":"MAIN","version":"1.0","sizeInBytes":1000}]'),
                               contents=lambda _m, _f: ["RSC UninstalledMod Patch.esp", "fomod/ModuleConfig.xml"], now=100.0)
         ae(("HUB_CHECKED_NONE_NEEDED", "HUB_NONE_NEEDED"), (rep["candidates"][0]["status"], rep["candidates"][0]["file_check"]))
         af("還找不到確定的檔案" in oc.render_owner_download_html(oc.owner_click_plan(compat_candidates=rep["candidates"])))
@@ -206,20 +205,19 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 rc2 = modops.main(["translate", "--model-run", "--no-refill", "--profile", "P", "--mo2", str(Path(td) / "MO2"), "--game-root", td])
             scan = _NS(gaps=[_D("text class mod surface record subrecord plugin parsed", f"Synthetic lantern {i} glows softly.", "EN", "M", "plugin_text", "MISC", "FULL", "M.esp", 0) for i in range(6)],
                        parsed=[{"record": {"localized": False}}], winners={}, harvested={})
-            lst = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-neon-medium"]}],
-                   "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]}}
+            lst = jl('{"backends":[{"name":"agy","status":"AVAILABLE","reason":"OK","models":["gemini-4-neon-medium"]}],'
+                     '"jobs":{"translate":[{"backend":"agy","model":"gemini-4-neon-medium"}]}}')
             idx = [0]
             def flaky(j, p, **kw):
                 idx[0] += 1
                 txt = json.loads(p)["items"][0]["text"]
-                return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"} if idx[0] == 2 or idx[0] >= 4 else {"ok": True, "status": "OK", "answer": {txt: f"合成燈籠 {txt.split()[2]} 柔和發光。"}}
+                return jl('{"ok":false,"status":"ERROR","error":"TIMEOUT_TREE_TERMINATED"}') if idx[0] == 2 or idx[0] >= 4 else {"ok": True, "status": "OK", "answer": {txt: f"合成燈籠 {txt.split()[2]} 柔和發光。"}}
             with pn(mt, "DEFAULT_BATCH_SIZE", 1):
                 res = mt.translate_profile(_NS(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json"), scan=scan, listing=lst, runner=flaky, max_batches=10,
-                                           official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []}, report=lambda *_: None)
-        base = {"schema": "modops.modlist-catalog.v1", "entries": [], "scale": _D("size size_unit size_base size_max", 1000, 500, 1000, 5000)}
-        add_d = {"entries": [_D("name kind modid fileid category tier version file_name file_version archive plugins requires light cht runtime_evidence why",
-                                "M1", "nexus", 123456, 789, "Core", 1000, "1.0", "M1", "1.0", "m1.7z", ["M1.esp"], [], None, None, "test", "test")]}
-        mb = _D("full light measured assumed unreadable safe_esl_candidates projected_full projected_light", 1, 0, 1, 0, 0, 0, 1, 0)
+                                           official_loader=lambda *a: jl('{"entries":{},"ambiguous":{},"sources":[]}'), report=lambda *_: None)
+        base = jl('{"schema":"modops.modlist-catalog.v1","entries":[],"scale":{"size":1000,"size_unit":500,"size_base":1000,"size_max":5000}}')
+        add_d = jl('{"entries":[{"name":"M1","kind":"nexus","modid":123456,"fileid":789,"category":"Core","tier":1000,"version":"1.0","file_name":"M1","file_version":"1.0","archive":"m1.7z","plugins":["M1.esp"],"requires":[],"light":null,"cht":null,"runtime_evidence":"test","why":"test"}]}')
+        mb = jl('{"full":1,"light":0,"measured":1,"assumed":0,"unreadable":0,"safe_esl_candidates":0,"projected_full":1,"projected_light":0}')
         with po(modops, "plugin_budget", se=AssertionError("must use measured budget")): grown = modops.grow_plan(base, add_d, measured=mb)[0]
         ae(((0, True, ["Some Quest Mod"]), (0, {"status": "SKIPPED_NO_REFILL"}), ("PAUSED", "TIMEOUT", 2, 6), ["M1"]),
            ((rc, seen.get("replace"), seen.get("text")), (rc2, cap.get("r")), (res["status"], res["breaker"], res["accepted_batches"], res["attempted_batches"]), [e["name"] for e in grown["entries"]]))
@@ -269,10 +267,8 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             dl, prof, cat = t / "dl", t / "prof", t / "cat.json"
             md(dl)
             md(prof)
-            wjson(cat, {"entries": [{"name": "Base", "modid": 10, "fileid": 100, "tier": 1000, "enabled": True},
-                                    {"name": "HighTier", "modid": 20, "fileid": 200, "tier": 4000, "enabled": True}]})
-            oc.save_optional(dl, "repicks", [{"name": "Base", "modid": 10, "fileid": 101, "file_name": "Base 4K"},
-                                             {"name": "HighTier", "modid": 20, "fileid": 201, "file_name": "High 4K"}])
+            wjson(cat, jl('{"entries":[{"name":"Base","modid":10,"fileid":100,"tier":1000,"enabled":true},{"name":"HighTier","modid":20,"fileid":200,"tier":4000,"enabled":true}]}'))
+            oc.save_optional(dl, "repicks", jl('[{"name":"Base","modid":10,"fileid":101,"file_name":"Base 4K"},{"name":"HighTier","modid":20,"fileid":201,"file_name":"High 4K"}]'))
             html = oc.write_page_with_state(_NS(downloads=dl, download_cache=None, mo2=t, profile_dir=prof, catalogue=cat, lang="zh", size=1000), []).read_text("utf-8")
             at("mods/10?" in html and "mods/20?" not in html)
         cl_t = "CALL STACK ([P]robable / [S]tack scan):\n[ 0][P] SkyrimSE.exe+041E9E8\n[ 1][P] ItemBasedTempering.dll+005D7DE\n"
@@ -297,18 +293,17 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         with _TD() as td:
             prof = Path(td) / "MO2/profiles/P"
             md(prof)
-            lst = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK", "models": ["gemini-4-neon-medium"]}],
-                   "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]}}
+            lst = jl('{"backends":[{"name":"agy","status":"AVAILABLE","reason":"OK","models":["gemini-4-neon-medium"]}],"jobs":{"translate":[{"backend":"agy","model":"gemini-4-neon-medium"}]}}')
             sc = _NS(gaps=[_D("text class mod surface record subrecord plugin parsed", f"Arcane crystal {i} hums quietly.", "EN", "M", "plugin_text", "MISC", "FULL", "M.esp", 0) for i in range(4)],
                      parsed=[{"record": {"localized": False}}], winners={}, harvested={})
             n = [0]
             def rw1(j, p, **kw):
                 n[0] += 1
                 txt = json.loads(p)["items"][0]["text"]
-                return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"} if n[0] == 1 else {"ok": True, "status": "OK", "answer": {txt: f"奧術水晶 {txt.split()[2]} 輕聲嗡鳴。"}}
+                return jl('{"ok":false,"status":"ERROR","error":"TIMEOUT_TREE_TERMINATED"}') if n[0] == 1 else {"ok": True, "status": "OK", "answer": {txt: f"奧術水晶 {txt.split()[2]} 輕聲嗡鳴。"}}
             with pn(mt, "DEFAULT_BATCH_SIZE", 1):
                 r1 = mt.translate_profile(_NS(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json"), scan=sc, listing=lst, runner=rw1, workers=1, max_batches=10,
-                                          official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []}, report=lambda *_: None)
+                                          official_loader=lambda *a: jl('{"entries":{},"ambiguous":{},"sources":[]}'), report=lambda *_: None)
             ae((None, 3), (r1["breaker"], r1["accepted_batches"]))
         at(mt.check_answer({"en": "1,2,3,4,5. There are five chicks. Letter says that 6 chicks?", "where": "INFO.NAM1 G.esm"}, "1、2、3、4、5。這裡有五隻小雞。信上卻說有6隻小雞？") is None
            and mt.check_answer({"en": "Icon2Font Ratio", "where": "txt.value s.txt"}, "圖示與字型比例") is None

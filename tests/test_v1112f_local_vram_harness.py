@@ -25,6 +25,19 @@ def _ho_env(exe, *, fv=(10000, True), sv=(6000, {601: 100}), tree=None, pp=None,
         yield
 
 
+@contextlib.contextmanager
+def _peb_ctx(cb, eb):
+    u = lambda v: struct.pack("<Q", v)
+    m = {0x1020: u(0x2000), 0x2038: u(len(cb)), 0x2040: u(0x3000 if cb else 0), 0x2080: u(0x4000), 0x23F0: u(len(eb)), 0x3000: cb, 0x4000: eb}
+    def frpm(_h, a, buf, n, got):
+        d = m.get(a, b"")[:n]
+        buf[:len(d)], got._obj.value = d, len(d)
+        return bool(d)
+    with _MPM(w32, _with_proc=lambda p, a, fn, d=None: fn("k32", 99), _a1=lambda *_a: frpm,
+              _ntq=lambda *_a: lambda _h, _c, b, _s, _r: (setattr(ctypes.cast(b, ctypes.POINTER(w32._PBI)).contents, "peb", 0x1000), 0)[1]):
+        yield
+
+
 class T51VramAndLifecycleTests(unittest.TestCase):
     def setUp(self):
         td = _TD(prefix="dbw-v1112f-")
@@ -39,7 +52,7 @@ class T51VramAndLifecycleTests(unittest.TestCase):
                     '{"dedicated_mib":512,"shared_mib":32768,"local_budget_mib":20000,"local_usage_mib":4000,"nonlocal_budget_mib":12000,"nonlocal_usage_mib":2000,"uma":true}]')
         dg["luid"], um["luid"] = (0, 0x1111), (0, 0x2222)
         for dx, pdh, gm, want in ((dg, 10000, None, (18000, True)), (dg, 20000, None, (12768, True)),
-                                  (um, 6000, (24000, 30000), (19904, True)), (dg, None, None, (30000, False))):
+                                  (um, 6000, (24000, 30000), (19904, True)), (dg, None, None, (18000, False))):
             with _MPM(w32, dxgi_adapter_memory_detail=lambda _l=None, _d=dx: _d, pdh_gpu_vram_used_mib=lambda _l=None, _p=pdh: _p, global_memory_mib=lambda _g=gm: _g):
                 ae(want, hl.global_vram_free_mib(dx["luid"]))
         with po(w32, "dxgi_adapter_memory_detail", dg): ae((30000, 12000), w32.dxgi_adapter_info((0, 0x1111)))
@@ -124,24 +137,75 @@ class T51VramAndLifecycleTests(unittest.TestCase):
             hl.handoff_all_gpu_engines(jl('[{"id":"a","engine":"llamacpp","pid":801}]'), timeout_s=1.0, clock=lambda: clk[0], sleep=lambda dt: clk.__setitem__(0, clk[0] + dt))
         # x64 PEB win32_proc_cwd_env secret strip + raw-str .bat + CLI handoff-gpu/restore-gpu
         cb, eb = "D:\\LLM\\Run".encode("utf-16-le"), "OLLAMA_HOST=127.0.0.1:11434\0OPENAI_API_KEY=dummy-secret\0CUDA_VISIBLE_DEVICES=0\0\0".encode("utf-16-le")
-        u64 = lambda v: struct.pack("<Q", v)
-        mem = {0x1020: u64(0x2000), 0x2038: u64(len(cb)), 0x2040: u64(0x3000), 0x2080: u64(0x4000), 0x23F0: u64(len(eb)), 0x3000: cb, 0x4000: eb}
-        def frpm(_h, a, buf, n, got):
-            d = mem.get(a, b"")[:n]
-            buf[:len(d)], got._obj.value = d, len(d)
-            return bool(d)
-        with _MPM(w32, _with_proc=lambda p, a, fn, d=None: fn("k32", 99), _a1=lambda *_a: frpm,
-                  _ntq=lambda *_a: lambda _h, _c, b, _s, _r: (setattr(ctypes.cast(b, ctypes.POINTER(w32._PBI)).contents, "peb", 0x1000), 0)[1]):
-            peb_r = w32.win32_proc_cwd_env(1234, ("OLLAMA_HOST", "CUDA_VISIBLE_DEVICES"))
+        with _peb_ctx(cb, eb): peb_r = w32.win32_proc_cwd_env(1234, ("OLLAMA_HOST", "CUDA_VISIBLE_DEVICES"))
         bat, sb = put(self.base / "Start-Engine.bat", "@echo off\n"), []
-        rb_ = hl._spawn_verified_bat(bat, env={"COMSPEC": r"C:\Windows\System32\cmd.exe"}, spawner=lambda a, **k: sb.append((a, k)) or _NS(pid=1))
+        cs_exp = str(Path(os.environ.get("SystemRoot") or r"C:\Windows", "System32/cmd.exe"))
+        rb_ = hl._spawn_verified_bat(bat, env=jl('{"COMSPEC":"\\\\\\\\attacker\\\\share\\\\evil.exe","CUDA_VISIBLE_DEVICES":"0"}'), spawner=lambda a, **k: sb.append((a, k)) or _NS(pid=1))
         with po(hl, "stop_llm_servers", [11]), po(hl, "restore_gpu_engines", {"ok": True}):
             cli_r = (hl._main(["handoff-gpu"]), hl._main(["restore-gpu"]))
-        ae((("D:\\LLM\\Run", {"OLLAMA_HOST": "127.0.0.1:11434", "CUDA_VISIBLE_DEVICES": "0"}),
-            True, r'"C:\Windows\System32\cmd.exe" /d /s /c ""' + str(bat) + '""', r"C:\Windows\System32\cmd.exe",
-            "UNSAFE_BAT_LAUNCHER", "UNSAFE_BAT_LAUNCHER", (0, 0)), (
-            peb_r, rb_["ok"], sb[0][0], sb[0][1]["executable"],
-            hl._spawn_verified_bat(r"\\evil\share\x.bat")["reason"], hl._spawn_verified_bat(put(self.base / "x.exe", b"MZ"))["reason"], cli_r))
+        ae((("D:\\LLM\\Run", jl('{"OLLAMA_HOST":"127.0.0.1:11434","CUDA_VISIBLE_DEVICES":"0"}')),
+            True, f'"{cs_exp}" /d /s /c ""{bat.resolve()}""', cs_exp, {"CUDA_VISIBLE_DEVICES": "0"},
+            "UNSAFE_BAT_LAUNCHER", "UNSAFE_BAT_LAUNCHER", "UNSAFE_BAT_LAUNCHER", (0, 0)), (
+            peb_r, rb_["ok"], sb[0][0], sb[0][1]["executable"], sb[0][1]["env"],
+            *(hl._spawn_verified_bat(x)["reason"] for x in (r"\\evil\share\x.bat", put(self.base / "x.exe", b"MZ"), put(self.base / "bad%VAR%.bat", "@echo off\n"))), cli_r))
+
+    def test_r2_s1_s2_s3_win32_handoff_restore(self):
+        # S1: terminate_and_wait le==5 rundown -> GONE vs unsignaled -> ACCESS_DENIED; aligned UTF-16LE CJK PEB scan
+        with _MPM(w32, _bad_pid=lambda _p: False, _k32=lambda: "k", _open_proc=lambda *_a: 77, _close=lambda *_a: None, _ctime=lambda *_a: 100), \
+             po(ctypes, "get_last_error", 5):
+            with po(w32, "apis", (lambda _h, _c: 0, lambda _h, _ms: 0)): tw_g = w32.terminate_and_wait(12, 100, 500)
+            with po(w32, "apis", (lambda _h, _c: 0, lambda _h, _ms: 258)): tw_d = w32.terminate_and_wait(12, 100, 500)
+        with _peb_ctx(b"", "OLLAMA_HOST=A一\0CUDA_VISIBLE_DEVICES=0\0\0".encode("utf-16-le")):
+            cjk_env = w32.win32_proc_cwd_env(1234, ("OLLAMA_HOST", "CUDA_VISIBLE_DEVICES"))[1]
+        # S2: bat drive-relative, _resume_cmdline_engine allowlist/raw_cmdline/health_path, empty v2, pending budget, evicted fallback, _restore_budget_ok partial gm
+        exe_o, spw = str(put(self.base / "bin/ollama.exe", b"MZ")), []
+        w2 = lambda es, **kw: wjson(hl.basalt_resume_path(), {"schema": hl.V2_SCHEMA, "stopped_at": time.time(), "engines": es, **kw})
+        with po(hl, "skyrim_live", False), po(hl, "_tasklist_csv", ""), \
+             _MPM(mm, _port_open=lambda _p: True, probe_local_models=lambda *_a: [], call_local_json=lambda u, **k: {"models": []} if u.endswith("/api/tags") else None,
+                  _spawn_detached=lambda a, **k: spw.append((a, k)) or _NS(pid=1)):
+            r_ol = hl._resume_cmdline_engine({"id": "ollama", "argv": [exe_o, "serve"], "port": 11434, "raw_cmdline": f'"{exe_o}" --evil'}, timeout=2)
+        r_obs = hl._resume_cmdline_engine({"id": "obs", "argv": [str(put(self.base / "bin/obs64.exe", b"MZ"))], "port": 9999}, timeout=2)
+        with po(w32, "global_memory_mib", (24000, 10000)):
+            b_pf = hl._restore_budget_ok(jl('{"pre_commit_mib":12000,"pre_ws_ram_mib":4000}'), 0, free_vram=20000, pdh_ok=True, avail_phys=24000, avail_pf=None)
+        w2([])
+        with po(hl, "skyrim_live", False), po(mm, "ensure_executor_server") as ees: r_emp = hl.resume_llm_servers()
+        ees.assert_not_called()
+        w2(jl('[{"id":"a","kind":"cmdline","pre_vram_mib":10000},{"id":"b","kind":"cmdline","pre_vram_mib":8000}]'))
+        with po(hl, "skyrim_live", False), po(hl, "global_vram_free_mib", (16000, True)), po(w32, "global_memory_mib", (64000, 64000)), \
+             po(hl, "_resume_cmdline_engine", jl('{"ok":true,"id":"a"}')):
+            r_pend = hl.resume_llm_servers()
+        w2(jl('[{"id":"ollama","kind":"cmdline","stop_mode":"WEIGHTS_EVICTED","loaded_models":["m1"]}]'))
+        with po(hl, "skyrim_live", False), po(hl, "_restore_evicted_engine", se=jl('[{"ok":false,"id":"ollama","reason":"RELOAD_FAILED:OSError"},{"ok":true,"id":"ollama","reloaded":["m1"]}]')), \
+             po(hl, "_resume_cmdline_engine", jl('{"ok":true,"id":"ollama","started":true}')):
+            r_evfb = hl.resume_llm_servers()
+        # S3: _subtree_vram_mib resets stale _LAST_PDH_OK, pre-Stage-2 PEB snapshot, post-Stage-3 fail-closed, 7d merge, guard_game_launch refusal, fence error 5
+        def fake_pdh(tree, luid=None):
+            w32._LAST_PDH_OK = True
+            return {55: (4096, 0)}
+        with pn(w32, "_LAST_PDH_OK", False), po(w32, "process_tree_pids", {55: 1}), po(w32, "pdh_pid_vram_mib", se=fake_pdh):
+            sv_ok = hl._subtree_vram_mib(55)[0]
+        exe_l, alive = str(put(self.base / "bin/llama-server.exe", b"MZ")), [100]
+        with _ho_env(exe_l, fv=[(10000, True), (18000, True)], cwd=(str(self.base), {"CUDA_VISIBLE_DEVICES": "0"})), \
+             po(w32, "send_tree_wm_close", se=lambda _ps: (alive.__setitem__(0, None), 1)[1]), po(w32, "process_create_time_100ns", se=lambda _p: alive[0]):
+            o_pre = hl.handoff_all_gpu_engines(jl('[{"id":"llamacpp","engine":"llamacpp","pid":601,"port":8080}]'))
+        with _ho_env(exe_l, tw="WAIT_TIMEOUT"), po(w32, "process_create_time_100ns", 100), self.assertRaisesRegex(hl.HostLockError, "VRAM_HANDOFF_INCOMPLETE"):
+            hl.handoff_all_gpu_engines(jl('[{"id":"llamacpp","engine":"llamacpp","pid":601}]'))
+        w2(jl('[{"id":"prior","port":8001}]'), vram_before_mib=11111)
+        m_doc, comfy_st = hl._write_v2_manifest(jl('[{"id":"new","port":8080}]'), [2], 9999), []
+        with _MPM(hl, stop_llm_servers=lambda: [9], launch_floor=lambda: (64 << 30, 24000), free_ram_bytes=lambda: 1 << 30, free_vram_mib=lambda: 1000,
+                  stop_comfy=lambda: "stopped comfy", _stop_studio_service=lambda s, a="stop": comfy_st.append((s, a)) or "started", LLM_RECLAIM_WAIT_S=0, _wait=lambda *_a, **_k: False), \
+             self.assertRaises(hl.HostLockError):
+            hl.guard_game_launch()
+        with po(hl, "skyrim_live", False), pn(hl.os, "name", "nt"), po(hl, "_mutex_open", se=hl.HostLockError("CreateMutexExW error 5")):
+            f_e5 = hl.vram_fence_active(marker_path=self.base / "missing.json")
+        ae(("GONE", "ACCESS_DENIED", jl('{"OLLAMA_HOST":"A一","CUDA_VISIBLE_DEVICES":"0"}'), "UNSAFE_BAT_LAUNCHER",
+            (True, "UNSAFE_ENGINE_EXE"), (False, "INSUFFICIENT_COMMIT"), True, (False, "INSUFFICIENT_VRAM"), True,
+            4096, (str(self.base), {"CUDA_VISIBLE_DEVICES": "0"}), (11111, ["new", "prior"]), ([("comfy", "start")], 0), True), (
+            tw_g, tw_d, cjk_env, hl._spawn_verified_bat("C:rel.bat")["reason"],
+            (r_ol["ok"], r_obs["reason"]), b_pf, r_emp["ok"], (r_pend["ok"], r_pend["engines"][1]["reason"]), r_evfb["ok"],
+            sv_ok, (o_pre["engines"][0]["captured_cwd"], o_pre["engines"][0]["allowlisted_env"]),
+            (m_doc["vram_before_mib"], [e["id"] for e in m_doc["engines"]]),
+            (comfy_st, rjson(hl.basalt_resume_path())["launch_grace_until_utc"]), f_e5))
 
 
 class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
@@ -156,14 +220,17 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
            and "obs64.exe" in p["runner_denylist_cf"] and "ollama.exe" in p["runner_arg_markers"]
            and set("pi claude-cli codex-cli opencode aider generic-cli generic-http".split()) <= set(p["harness_descriptors"])
            and "PI_CODING_AGENT_DIR" not in mm._safe_environment())
-        # .cmd stdin-only + clean cwd + PI_CODING_AGENT_DIR
+        # .cmd stdin-only + clean cwd + PI_CODING_AGENT_DIR + BatBadBut metacharacter rejection
         pc = []
         fp = _NS(stdin=_NS(write=lambda b: pc.append(("in", b)), close=lambda: None),
                  stdout=_NS(read=lambda n: b""), stderr=_NS(read=lambda n: b""), poll=lambda: 0, returncode=0, _handle=0, kill=lambda: None, wait=lambda **k: 0)
         with pn(mm.os, "name", "nt"), po(mm, "_unwrap", None), \
              po(mm.subprocess, "Popen", se=lambda a, **k: pc.append(("p", a, k["cwd"], k["env"].get("PI_CODING_AGENT_DIR"))) or fp), \
              po(mm, "_WindowsKillJob", se=lambda _: _NS(child_process_count=lambda: 0, active_processes=lambda: 0, terminate=lambda: None, close=lambda: None)):
-            mm._process(["C:/bin/tool.cmd", "--flag", "line1\nline2"], prompt="", directory=str(self.base))
+            mm._process(["C:/bin/tool.cmd", "--flag"], prompt="line1\nline2", directory=str(self.base))
+            for bad_a in ('Fix "USSEP" & calc.exe', "%TEMP%", "line1\nline2"):
+                with self.assertRaises(mm.ModelGuardError) as cb: mm._process(["C:/bin/tool.cmd", bad_a], prompt="", directory=str(self.base))
+                ae("UNSAFE_CMD_ARGUMENT", cb.exception.reason)
         pe = next(x for x in pc if x[0] == "p")
         ae((["C:/bin/tool.cmd", "--flag"], pe[2], True), (pe[1], pe[3], ("in", b"line1\nline2") in pc))
         # Unclosed <think> / reasoning_content-only -> REASONING_TRUNCATED; max_tokens>=2048 + 400 retry+cache
@@ -245,9 +312,9 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
         with po(s1, "systemone_client", fs1):
             vs = jg(jl('{"backends":[{"name":"claude-cli","status":"UNAVAILABLE","reason":"NOT_INSTALLED"},{"name":"piccolo-vl","status":"AVAILABLE"}],'
                        '"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"piccolo-vl"}]}}'))
-        with po(mv, "_llm_result", se=ValueError("bad")), po(s1, "systemone_client", fs1):
-            vp = jg({"backends": [{"name": "agy", "status": "AVAILABLE", "models": [mv.VISION_AGY_MODEL]}, {"name": "piccolo-vl", "status": "AVAILABLE"}],
-                     "jobs": {"vision": [{"backend": "agy"}, {"backend": "piccolo-vl"}]}})
+        agy_p = {"backends": [{"name": "agy", "status": "AVAILABLE", "models": [mv.VISION_AGY_MODEL]}, {"name": "piccolo-vl", "status": "AVAILABLE"}],
+                 "jobs": jl('{"vision":[{"backend":"agy"},{"backend":"piccolo-vl"}]}')}
+        with po(mv, "_llm_result", se=ValueError("bad")), po(s1, "systemone_client", fs1): vp = jg(agy_p)
         vd = jg(jl('{"backends":[],"jobs":{"vision":[]}}'))
         ae(((True, 0.85, "default", False), (25, 25, "cht_polysemy", "后", True, r1), [1], (False, True, False), (4242, 7777),
             *jl('[["PASS","VLM_GPU","cloud_vlm"],["PASS","VLM_GPU","local_vlm"],["FAIL","VLM_SMALL_CPU","local_vlm"],["UNVERIFIED","VISION_SMALL_MODEL_ALONE","VLM_SMALL_CPU"],["UNVERIFIED","DETERMINISTIC_ONLY","deterministic_cv"]]')), (
@@ -255,3 +322,72 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
             (len(asks), len(r1), asks[0][0], asks[0][1], set(asks[0][2]) <= set("abcd"), r2), used_w, (n_def, n_ok, n_blk), (pp1, pp2),
             *([x[k] for k in ks] for x, ks in ((vc, ("status", "provenance", "provenance_tier")), (vl, ("status", "provenance", "provenance_tier")),
               (vs, ("status", "provenance", "provenance_tier")), (vp, ("status", "reason", "provenance")), (vd, ("status", "provenance", "provenance_tier"))))))
+
+    def test_r2_s4_s5_s6_models_s1_translate_vision(self):
+        ar, ns = self.assertRaisesRegex, self.base / "none.json"
+        # S4A: _WindowsKillJob fast-exit, _pick_agy_model ranking, _paid_limit fail-closed, _find drive-relative
+        closed = []
+        with pn(mm.os, "name", "nt"), po(mm, "_apis", (lambda *_: 99, lambda *_: 1, lambda *_: 0, lambda *_: 1, lambda *_: 1, lambda h: closed.append(h) or 1)):
+            kj = mm._WindowsKillJob(_NS(_handle=1, poll=lambda: 0))
+        # S4B: yaml_subset_guard, _harness_entries, _provider_entries, _lenient_json, Ollama reasoning truncation + non-poisoning 400
+        mm.yaml_subset_guard(jl('["providers:","  p:","    models:","      - id: a","        name: x","      - id: b","        name: y"]'))
+        for bad_y in jl('[["\\"a\\": 1","\'a\': 2"],["x: 1 # \\t"],["- id: a","  id: b"]]'):
+            with self.assertRaises(mm.ModelGuardError): mm.yaml_subset_guard(bad_y)
+        he = mm._harness_entries(jl('{"harnesses":[{"name":"a","argv":"bad"},{"name":"b","executable":"tool.exe","argv":["other.exe"]},{"name":"c","executable":"cmd.exe."}]}'))
+        with po(hl, "vram_fence_active", True), po(mm, "skyrim_live", False):
+            pe = mm._provider_entries(jl('{"providers":[{"id":"l","protocol":"openai","base_url":"http://127.0.0.1:8080/v1","models":["m"],"max_tokens":4096,"enable_thinking":true}]}'))[0]
+        mm._NO_THINK_KW.clear()
+        oll_e = jl('{"id":"ol","protocol":"ollama","base_url":"http://127.0.0.1:11434","models":["qwen3:8b"],"cpu_only":true}')
+        with ar(ValueError, "REASONING_TRUNCATED"):
+            mm.call_provider(oll_e, "hi", http_post=lambda *a, **k: jl('{"message":{"content":"{bad","thinking":"x"},"done_reason":"length"}'))
+        with self.assertRaises(ValueError):
+            mm.call_provider(oll_e, "hi", http_post=lambda *a, **k: (_ for _ in ()).throw(ValueError("HTTP model response status 400")))
+        # S5A: _CIRCUIT skips tripped backend to local fallback; harness -flag injection + LOCAL_PORT_CLOSED on {root}
+        mm._CIRCUIT[("claude-cli", "opus")] = time.monotonic() + 60.0
+        lst_sk = jl('{"backends":[{"name":"claude-cli","status":"AVAILABLE","billing":"subscription","models":["opus"]},'
+                    '{"name":"provider:ollama","status":"AVAILABLE","billing":"local","models":["q"],'
+                    '"provider_config":{"id":"ollama","protocol":"ollama","base_url":"http://127.0.0.1:11434","models":["q"],"cpu_only":true}}],'
+                    '"jobs":{"triage":[{"backend":"claude-cli","model":"opus"},{"backend":"provider:ollama","model":"q"}]}}')
+        r_sk = mm.run("triage", "hi", listing=lst_sk, settings=ns, http_post=lambda *a, **k: jl('{"message":{"content":"{\\"ok\\": true}"}}'))
+        mm._CIRCUIT.clear()
+        lst_h = jl('{"backends":[{"name":"harness:h","status":"AVAILABLE","billing":"local","models":["ollama/m"],'
+                   '"harness_config":{"executable":"tool.exe","argv":["tool.exe","{root}","{id}"],"tool_isolation":"documented_no_tools","context_disabled":true}}],"jobs":{"triage":[{"backend":"harness:h"}]}}')
+        r_inj = mm.run("triage", "hi", backend="harness:h", model="ollama/--evil", listing=lst_h, settings=ns, runner=lambda *a, **k: {})
+        r_cls = mm.run("triage", "hi", backend="harness:h", model="ollama/m", listing=lst_h, settings=ns, runner=lambda *a, **k: {})
+        # S6A: decide/ensure GPU block + stale timer + polysemy non-starvation/120-char slice + _is_local_be billing
+        with po(hl, "vram_fence_active", False), po(s1, "run_hidden", _NS(stdout="")):
+            e_gpu = s1.ensure_decision_server("nemotron-decision", port_probe=lambda _p: True, http_get=lambda _u: jl('{"status":"ready","device":"cpu","n_gpu_layers":32}'))
+        tkill, t1, t2, sl_seen = [], _NS(cancel=lambda: None), _NS(cancel=lambda: None), []
+        with s1._LOCK: s1._TIMERS["nemotron-decision"] = t2
+        with po(s1, "terminate_tree", tkill.append): s1._stop("nemotron-decision", t1)
+        with s1._LOCK: s1._TIMERS.pop("nemotron-decision", None)
+        with po(s1, "ask", se=lambda t, st, **k: (sl_seen.append(st["text"]), {"choice": "a"})[1]):
+            mt.resolve_cht_polysemy_batch([{"en": f"Iron Sword {i}"} for i in range(26)] + [{"en": ("甲" * 200) + "后" + ("乙" * 200)}])
+        loc_paid = mt._is_local_be(jl('{"backends":[{"name":"provider:openai","billing":"paid"}]}'), "provider:openai")
+        # S6B: _provenance + LATER_RESERVE_S continue + VISION_SMALL_MODEL_ALONE ignores self-retry + picture_ok exception
+        img, ch = put(self.base / "shot2.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 120), {"ok": "OK", "broken": "BROKEN"}
+        self.addCleanup(mv.reset_tripped_backends)
+        p_rem = mv._provenance("provider:ext", jl('{"billing":"http","provider_config":{"base_url":"https://api.example.com/v1"}}'))
+        p_cpu = mv._provenance("provider:loc", jl('{"billing":"local","cpu_only":true}'))
+        clk = iter([0.0, 42.0, 43.0])
+        fs1_ok = _NS(state=lambda: "ready", evaluate=lambda *a, **k: jl('{"answer":{"choice":"ok","confidence":0.95,"probabilities":{"ok":0.95,"broken":0.05}}}'))
+        with po(mv.time, "monotonic", se=lambda: next(clk, 43.0)), po(s1, "ask", se=RuntimeError("boom")), po(s1, "systemone_client", fs1_ok):
+            v_cont = mv.judge(img, "Q?", ch, "ok", listing={"backends": [{"name": "agy", "status": "AVAILABLE", "models": [mv.VISION_AGY_MODEL]}, {"name": "piccolo-vl", "status": "AVAILABLE"}],
+                                                            "jobs": jl('{"vision":[{"backend":"agy"},{"backend":"piccolo-vl"}]}')})
+        seq_s1 = [ValueError("bad"), jl('{"answer":{"choice":"broken","confidence":0.93,"probabilities":{"ok":0.07,"broken":0.93}}}')]
+        def ev_seq(*a, **k):
+            if isinstance(v := seq_s1.pop(0), Exception): raise v
+            return v
+        with po(s1, "ask", None), po(s1, "systemone_client", _NS(state=lambda: "ready", evaluate=ev_seq)):
+            v_self = mv.judge(img, "Q?", ch, "ok", listing=jl('{"backends":[{"name":"claude-cli","status":"UNAVAILABLE","reason":"NOT_INSTALLED"},{"name":"piccolo-vl","status":"AVAILABLE"}],"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"piccolo-vl"}]}}'))
+        ae(((None, [99]), "gemini-hydrogen-medium", [0, 0, 0, 0], None, ["UNSAFE_TOOLS"] * 3,
+            ("UNAVAILABLE", "GPU_RESERVED_SKYRIM_LIVE", 4096, True), {"note": "<think>hi</think>"}, set(),
+            (True, "provider:ollama"), ("INVALID_MODEL_SELECTOR", "LOCAL_PORT_CLOSED"), (False, "GPU_NOT_ALLOWED"), [], (1, True, True), False,
+            (("VLM_GPU", "cloud_vlm"), ("VLM_SMALL_CPU", "local_vlm")), ("PASS", "piccolo-vl"), "FAIL"), (
+            (kj.handle, closed), mm._pick_agy_model("gemini-5-neon-medium", ["gemini-4-carbon-low", "gemini-hydrogen-medium"]),
+            [mm._paid_limit({"paid_calls_per_day": x}) for x in (None, -1, "5", True)], mm._find("C:tool.exe"),
+            [x["status"] for x in he], (pe["status"], pe["reason"], pe["provider_config"]["max_tokens"], pe["provider_config"]["enable_thinking"]),
+            mm._lenient_json('{"note": "<think>hi</think>"}'), mm._NO_THINK_KW,
+            (r_sk["ok"], r_sk["backend"]), (r_inj["error"], r_cls["error"]),
+            (e_gpu["ok"], e_gpu["reason"]), tkill, (len(sl_seen), "后" in sl_seen[0], len(sl_seen[0]) <= 120), loc_paid,
+            (p_rem, p_cpu), (v_cont["status"], v_cont["backend"]), v_self["status"]))

@@ -7,7 +7,7 @@ import modops, modops_adopt as adopt, modops_bootstrap as boot, modops_elevate a
 import modops_selfupdate as su, modops_shared as sh, modops_size as size, modops_sort as sort, modops_sources as src, modops_stability as st, modops_win32 as w32
 
 GIB = 1 << 30
-_T_D = tempfile.TemporaryDirectory
+_T_D, jl = tempfile.TemporaryDirectory, json.loads
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
 _puts = lambda root, pairs: [put(root / r, b) for r, b in pairs]
 _p_dds = lambda w=4096, h=4096, **k: size.parse_dds_header(_make_dds(w, h, **k))
@@ -64,39 +64,29 @@ def _make_dds(w, h, *, fourcc=b"DX10", dxgi_fmt=98, res_dim=3, misc_flag=0, caps
 
 
 # 17 GPUs: (desc, vendor_id, device_id, raw_vram_gib, ram_gb, exp_upscale, exp_fg, exp_trp)
-GPU_MATRIX = (
-    ("NVIDIA GeForce RTX 5090", 0x10DE, 0x2B85, 31.5, 192, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 5080", 0x10DE, 0x2C02, 15.7, 64, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 5070 Ti", 0x10DE, 0x2C05, 15.7, 32, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 5070", 0x10DE, 0x2F04, 11.7, 32, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 4090", 0x10DE, 0x2684, 23.6, 64, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 4080 SUPER", 0x10DE, 0x2702, 15.7, 32, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 4070 SUPER", 0x10DE, 0x2783, 11.7, 32, "dlss", "dlss_g", True),
-    ("NVIDIA GeForce RTX 4060", 0x10DE, 0x2882, 7.75, 16, "dlss", "dlss_g", False),
-    ("NVIDIA GeForce RTX 3090", 0x10DE, 0x2204, 23.6, 64, "dlss", "fsr_fg", False),
-    ("NVIDIA GeForce RTX 3080", 0x10DE, 0x2206, 9.75, 32, "dlss", "fsr_fg", False),
-    ("NVIDIA GeForce RTX 3060", 0x10DE, 0x2504, 11.7, 32, "dlss", "fsr_fg", False),
-    ("NVIDIA GeForce RTX 2060", 0x10DE, 0x1F08, 5.45, 16, "dlss", "fsr_fg", False),
-    ("NVIDIA GeForce GTX 1660", 0x10DE, 0x2184, 5.75, 16, "fsr", "fsr_fg", False),
-    ("AMD Radeon RX 7900 XTX", 0x1002, 0x744C, 23.6, 64, "fsr", "fsr_fg", False),
-    ("AMD Radeon RX 7800 XT", 0x1002, 0x747E, 15.7, 32, "fsr", "fsr_fg", False),
-    ("Intel(R) Arc(TM) B580 Graphics", 0x8086, 0xE20B, 11.7, 32, "xess", "fsr_fg", False),
-    ("Intel(R) Arc(TM) A770 Graphics", 0x8086, 0x56A0, 15.7, 32, "xess", "fsr_fg", False),
-)
+GPU_MATRIX = jl(
+    '[["NVIDIA GeForce RTX 5090",4318,11141,31.5,192,"dlss","dlss_g",true],["NVIDIA GeForce RTX 5080",4318,11266,15.7,64,"dlss","dlss_g",true],'
+    '["NVIDIA GeForce RTX 5070 Ti",4318,11269,15.7,32,"dlss","dlss_g",true],["NVIDIA GeForce RTX 5070",4318,12036,11.7,32,"dlss","dlss_g",true],'
+    '["NVIDIA GeForce RTX 4090",4318,9860,23.6,64,"dlss","dlss_g",true],["NVIDIA GeForce RTX 4080 SUPER",4318,9986,15.7,32,"dlss","dlss_g",true],'
+    '["NVIDIA GeForce RTX 4070 SUPER",4318,10115,11.7,32,"dlss","dlss_g",true],["NVIDIA GeForce RTX 4060",4318,10370,7.75,16,"dlss","dlss_g",false],'
+    '["NVIDIA GeForce RTX 3090",4318,8708,23.6,64,"dlss","fsr_fg",false],["NVIDIA GeForce RTX 3080",4318,8710,9.75,32,"dlss","fsr_fg",false],'
+    '["NVIDIA GeForce RTX 3060",4318,9476,11.7,32,"dlss","fsr_fg",false],["NVIDIA GeForce RTX 2060",4318,7944,5.45,16,"dlss","fsr_fg",false],'
+    '["NVIDIA GeForce GTX 1660",4318,8580,5.75,16,"fsr","fsr_fg",false],["AMD Radeon RX 7900 XTX",4098,29772,23.6,64,"fsr","fsr_fg",false],'
+    '["AMD Radeon RX 7800 XT",4098,29822,15.7,32,"fsr","fsr_fg",false],["Intel(R) Arc(TM) B580 Graphics",32902,57867,11.7,32,"xess","fsr_fg",false],'
+    '["Intel(R) Arc(TM) A770 Graphics",32902,22176,15.7,32,"xess","fsr_fg",false]]')
 
 
 class HardwarePolicyMatrix(FakeMO2, unittest.TestCase):
     def test_17_gpus_x_4_res_x_color_x_vrr_and_cs_trp_mutex(self):
         basic = _D("description vendor_id device_id vram_bytes flags luid", "Microsoft Basic Render Driver", 0x1414, 0x008C, 64 * GIB, 2, [0, 99])
-        colors = (
-            (_D("advanced_color_enabled wide_color_enforced hdr_active", False, False, False), False),
-            (_D("advanced_color_enabled wide_color_enforced peak_nits sdr_white_nits", True, False, 1000.0, 203.2), True),
-            (_D("advanced_color_enabled wide_color_enforced peak_nits sdr_white_nits", True, True, 1000.0, 203.2), False),
-        )
+        colors = jl(
+            '[[{"advanced_color_enabled":false,"wide_color_enforced":false,"hdr_active":false},false],'
+            '[{"advanced_color_enabled":true,"wide_color_enforced":false,"peak_nits":1000.0,"sdr_white_nits":203.2},true],'
+            '[{"advanced_color_enabled":true,"wide_color_enforced":true,"peak_nits":1000.0,"sdr_white_nits":203.2},false]]')
         checked = 0
         for desc, vid, did, vgb, rgb, up_n, fg_f, exp_t in GPU_MATRIX:
             ad = _D("description vendor_id device_id vram_bytes flags luid", desc, vid, did, int(vgb * GIB), 0, [0, 1])
-            for w, h in ((1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440)):
+            for w, h in jl('[[1920,1080],[2560,1440],[3840,2160],[3440,1440]]'):
                 for cdict, exp_hdr in colors:
                     for hz, vrr in ((60, False), (240, True)):
                         pol = hw.hardware_policy({"adapters": [basic, ad], "display": {"width": w, "height": h, "refresh_hz": hz, "vrr": vrr, **cdict},
@@ -110,9 +100,8 @@ class HardwarePolicyMatrix(FakeMO2, unittest.TestCase):
         ae(17 * 4 * 3 * 2, checked)
 
     def test_edid_clamp_acm_helper_and_autohdr_2096_merge(self):
-        for got, want in (((0.0, 0.0), (800.0, 200.0)), ((1499.0, 1500.0), (800.0, 200.0)),
-                          ((10000.0, 250.0), (800.0, 250.0)), ((1000.0, 203.2), (1000.0, 203.2))):
-            ae(want, hw.clamp_edid_luminance(*got))
+        for got, want in jl('[[[0.0,0.0],[800.0,200.0]],[[1499.0,1500.0],[800.0,200.0]],[[10000.0,250.0],[800.0,250.0]],[[1000.0,203.2],[1000.0,203.2]]]'):
+            ae(tuple(want), hw.clamp_edid_luminance(*got))
         def fake_info(ptr):
             ptr._obj.val = 0b0111
             return 0
@@ -130,10 +119,8 @@ class HardwarePolicyMatrix(FakeMO2, unittest.TestCase):
             ("Engine/SKSE/Plugins/EngineFixes.toml", "[Patches]\n"), ("Display/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\n"),
             ("TRP/SKSE/Plugins/TheosRenderPipeline.dll", b"stub"), ("TRP/SKSE/Plugins/TheosRenderPipeline.ini", "[Settings]\nEnable=true\nUpscaleType=0\n"),
         ))
-        wjson(self.mp("CS/SKSE/Plugins/CommunityShaders/SettingsUser.json"), {
-            "Version": "2-0-6-0", "Upscaling": {"upscaleMethod": 2, "upscaleMethodNoDLSS": 2},
-            "Presets": {"baselinePackIds": ["My Pack", "Theos Render Pipeline"]},
-        })
+        wjson(self.mp("CS/SKSE/Plugins/CommunityShaders/SettingsUser.json"), jl(
+            '{"Version":"2-0-6-0","Upscaling":{"upscaleMethod":2,"upscaleMethodNoDLSS":2},"Presets":{"baselinePackIds":["My Pack","Theos Render Pipeline"]}}'))
         put(self.pf("modlist.txt"), "+Engine\n+Display\n+TRP\n+CS\n")
         res = st.tune(self.ctx, dry_run=True, hardware=_D(
             "width height refresh_hz vrr vendor gpu vram_bytes upscale_method fg_family",
@@ -307,14 +294,12 @@ class AdoptCloneFirst(unittest.TestCase):
 
 class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
     def test_canonical_14tier_order_asset_keys_tarjan_aio_and_other_bucket(self):
-        gens = ("BodySlide Output", "Pandora Output", "EasyNPC Output", "PGPatcher Output", "TexGen Output", "DynDOLOD Output",
-                "ModOps - Conflict Patch", "ModOps - UDR Undelete", "ModOps - Face Forward", "ModOps - CHT Fill",
-                "ModOps_LOD_Patch", "ModOps_CHT_OAR", "ModOps_OAR_Overrides", "DBW_Adopted_Overlay", "DBW_VRAM_Optimized_2K")
-        entries = [
-            {"name": "Core Fix", "category": "1 Fixes, engine and SKSE frameworks"}, {"name": "Patch 3 Masters", "category": "Patches"},
-            {"name": "Patch 1 Master", "category": "Patches"}, {"name": "External CHT Pack", "category": "Translation"},
-            *({"name": g, "category": "Generated"} for g in gens),
-        ]
+        gens = jl('["BodySlide Output","Pandora Output","EasyNPC Output","PGPatcher Output","TexGen Output","DynDOLOD Output",'
+                  '"ModOps - Conflict Patch","ModOps - UDR Undelete","ModOps - Face Forward","ModOps - CHT Fill",'
+                  '"ModOps_LOD_Patch","ModOps_CHT_OAR","ModOps_OAR_Overrides","DBW_Adopted_Overlay","DBW_VRAM_Optimized_2K"]')
+        entries = jl('[{"name":"Core Fix","category":"1 Fixes, engine and SKSE frameworks"},{"name":"Patch 3 Masters","category":"Patches"},'
+                     '{"name":"Patch 1 Master","category":"Patches"},{"name":"External CHT Pack","category":"Translation"}]') + [
+            {"name": g, "category": "Generated"} for g in gens]
         ae([*reversed(gens), "External CHT Pack", "Patch 3 Masters", "Patch 1 Master", "Core Fix"],
            sort.canonical_14tier_order(entries, masters_by_mod={"Patch 3 Masters": 3, "Patch 1 Master": 1}))
         put(self.mp("LooseMod/textures/wall/a.dds"), b"x")
@@ -329,16 +314,16 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
         smap = {s["slot_id"]: s for s in cfg["slots"]}
         rules = rjson(ROOT / "config/modops-rules.json")
         eg = {g["group"] for g in rules["exclusive_groups"]}
-        at({"ocean-ice-shader", "quick-wheel-menu-dll-fix", "quick-wheel-menu-theme", "character-face-details", "leveled-list-loot",
-            "container-loot-merger", "currency-overhaul", "barter-economy", "crafting-overhaul", "npc-crafting-service"} <= set(smap)
+        at(set("ocean-ice-shader quick-wheel-menu-dll-fix quick-wheel-menu-theme character-face-details leveled-list-loot "
+               "container-loot-merger currency-overhaul barter-economy crafting-overhaul npc-crafting-service".split()) <= set(smap)
            and not smap["character-face-details"]["exclusive"] and not smap["bugfix-foundation"]["exclusive"]
            and any(c["id"] == "simplicity-of-sea" for c in smap["water-overhaul"]["known_candidates"])
            and not any(c["id"] == "wheeler-refined-167380" for c in smap["quick-wheel-menu"]["known_candidates"])
            and any(c["id"] == "wheeler-refined-167380" for c in smap["quick-wheel-menu-dll-fix"]["known_candidates"])
            and {"female-body-mesh", "male-body-mesh", "male-anatomy-framework"} <= eg and "body" not in eg
            and src.validate_upgrade_chains_acyclic(cfg)["ok"])
-        af(src.validate_upgrade_chains_acyclic({"upgrade_chains": [
-            {"id": "c1", "legacy": r"^Alpha\b", "successor": r"^Beta\b"}, {"id": "c2", "legacy": r"^Beta\b", "successor": r"^Alpha\b"}], "slots": []})["ok"])
+        af(src.validate_upgrade_chains_acyclic(jl('{"upgrade_chains":[{"id":"c1","legacy":"^Alpha\\\\b","successor":"^Beta\\\\b"},'
+                                                  '{"id":"c2","legacy":"^Beta\\\\b","successor":"^Alpha\\\\b"}],"slots":[]}'))["ok"])
         dep = put(self.mp("Addon/Dep.esp"), _pb([], masters=("Skyrim.esm", "OldMod.esp")))
         v = src.tes4_reverse_master_veto(["OldMod.esp"], {"Dep.esp": dep})
         ae((True, "TES4_REVERSE_MASTER_DEPENDENCY", {"oldmod.esp": ["Dep.esp"]}), (v["vetoed"], v["reason"], v["dependents"]))
@@ -351,7 +336,7 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
             (p1["action"], p1["format"], p1["target_w"], p1["target_h"]),
             size.classify_dds_target("textures/clutter/cup.dds", srgb, "2K")["format"],
         ))
-        for suf in ("_msn", "_sk", "_e", "_em", "_g", "_b", "_n", "_p", "_rmaos", "_m", "_s"):
+        for suf in "_msn _sk _e _em _g _b _n _p _rmaos _m _s".split():
             ae("BC7_UNORM", size.classify_dds_target(f"textures/clutter/x{suf}.dds", srgb, "2K")["format"])
         for sp, d in (("textures/Interface/hud.dds", u_dds), ("textures/Terrain/tamriel.dds", u_dds), ("textures/dyndolod/lod.dds", u_dds),
                       ("textures/env/cube.dds", _p_dds(misc_flag=0x4)), ("textures/env/vol.dds", _p_dds(res_dim=4)),
@@ -458,19 +443,18 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
         chain["n1499"] = ["n0"]
         pbr = sort.classify_aio_breadth({f"loose:textures/pbr/{k}" for k in ("landscape/a.dds", "architecture/b.dds", "clutter/c.dds")})
         rules = {g["group"]: g for g in rjson(ROOT / "config/modops-rules.json")["exclusive_groups"]}
-        pats = src._excl({"upgrade_chains": [{"id": "ab", "legacy": r"^Alpha\b", "successor": r"^Beta\b"},
-                                             {"id": "bc", "legacy": r"^Beta\b", "successor": r"^Gamma\b"}]}, [{"name": "Gamma", "enabled": True}])
+        pats = src._excl(jl('{"upgrade_chains":[{"id":"ab","legacy":"^Alpha\\\\b","successor":"^Beta\\\\b"},{"id":"bc","legacy":"^Beta\\\\b","successor":"^Gamma\\\\b"}]}'), jl('[{"name":"Gamma","enabled":true}]'))
         srgb = _p_dds(dxgi_fmt=99)
         np = size.classify_dds_target("textures/wall/brick_n.dds", srgb, "2K")
         ae((o1, 1500, ("aio", 3), ["A", "B"], ["B", "A"], "INCOMPATIBLE_DLL_RUNTIME", "INCOMPATIBLE_DLL_RUNTIME",
             ("CONVERT", "BC7_UNORM", True), "SKIP", "SKIP"), (
             sort.canonical_14tier_order(o1), len(sort.tarjan_scc(chain)[0]), (pbr["kind"], pbr["breadth"]),
-            sort.sort_mod_priority(["A", "B"], {"A": ["B", "Unselected"]}, rules=[{"kind": "mod_after", "dependency": "A", "mod": "B"}],
-                                   sealed_rules=[{"kind": "mod_after", "dependency": "b", "mod": "a"}]),
-            sort.sort_mod_priority(["A", "B"], {}, rules=[{"kind": "mod_after", "dependency": "B", "mod": "A"}],
-                                   sealed_rules=[{"kind": "mod_after", "dependency": "a", "mod": "b"}]),
-            src.screen_candidate_quality({"name": "OldSKSE 1.5.97", "dll": True}, []),
-            src.screen_candidate_quality({"name": "Mod 1.5.97", "file_paths": ["SKSE/Plugins/old.dll"]}, []),
+            sort.sort_mod_priority(["A", "B"], {"A": ["B", "Unselected"]}, rules=jl('[{"kind":"mod_after","dependency":"A","mod":"B"}]'),
+                                   sealed_rules=jl('[{"kind":"mod_after","dependency":"b","mod":"a"}]')),
+            sort.sort_mod_priority(["A", "B"], {}, rules=jl('[{"kind":"mod_after","dependency":"B","mod":"A"}]'),
+                                   sealed_rules=jl('[{"kind":"mod_after","dependency":"a","mod":"b"}]')),
+            src.screen_candidate_quality(jl('{"name":"OldSKSE 1.5.97","dll":true}'), []),
+            src.screen_candidate_quality(jl('{"name":"Mod 1.5.97","file_paths":["SKSE/Plugins/old.dll"]}'), []),
             (np["action"], np["format"], np["srgb_retag"]),
             size.classify_dds_target("textures/x.dds", _p_dds(dxgi_fmt=999), "2K")["action"],
             size.classify_dds_target("textures/lut.dds", _p_dds(4096, 1, res_dim=2), "2K")["action"],
@@ -535,9 +519,9 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
             _puts(mo2, (("mods/NewDBWMod/New.esp", _pb([])), ("mods/DynGenOut/Dyn.esp", _pb([]))))
             put(dst / "modlist.txt", "\n".join([ml[0], "+NewDBWMod", "+DynGenOut", *ml[1:]]) + "\n")
             ctx = _NS(mo2=mo2, profile="Orig-DBW", profile_dir=dst)
-            eff = {e["name"]: e for e in adopt.effective_entries(ctx, [
-                {"name": "NewDBWMod", "modid": 0, "fileid": 0}, {"name": "MixBad", "modid": 777, "fileid": 1},
-                {"name": "ZeroMeta", "plugins": ["skyui_se.esp"], "disabled_plugins": ["optpatch.esp"]}])}
+            eff = {e["name"]: e for e in adopt.effective_entries(ctx, jl(
+                '[{"name":"NewDBWMod","modid":0,"fileid":0},{"name":"MixBad","modid":777,"fileid":1},'
+                '{"name":"ZeroMeta","plugins":["skyui_se.esp"],"disabled_plugins":["optpatch.esp"]}]'))}
             at(not eff["NewDBWMod"].get("adopted_immutable") and not adopt.is_adopted_immutable({"name": "NonNexus", "modid": 0, "fileid": 0}, ctx)
                and "MixBad" in eff and "DynGenOut" not in eff)
             ae((["OptPatch.esp", "SkyUI_SE.esp"], []), (eff["ZeroMeta"]["plugins"], eff["ZeroMeta"]["disabled_plugins"]))
@@ -587,12 +571,12 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
         put(self.pf("modlist.txt"), "+CS\n+DT\n+EF\n")
         _puts(self.mo2 / "mods", (("EF/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbMaxStdIO = true\n"), ("DT/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFullscreen = false\n")))
         cs_p = self.mp("CS/SKSE/Plugins/CommunityShaders/SettingsUser.json")
-        wjson(cs_p, {"Version": "2-0-6-0", "Upscaling": {"upscaleMethod": 3, "frameGenerationMode": 1}, "HDR Display": {"enableHDR": True}})
+        wjson(cs_p, jl('{"Version":"2-0-6-0","Upscaling":{"upscaleMethod":3,"frameGenerationMode":1},"HDR Display":{"enableHDR":true}}'))
         base_hw = _D("gpu vram_bytes width height refresh_hz", "NVIDIA RTX 4090", 24 * GIB, 2560, 1440, 144)
-        st.tune(self.ctx, hardware={**base_hw, "advanced_color_enabled": True, "wide_color_enforced": False, "hdr10_active": False})
+        st.tune(self.ctx, hardware={**base_hw, **jl('{"advanced_color_enabled":true,"wide_color_enforced":false,"hdr10_active":false}')})
         ae(False, rjson(cs_p)["HDR Display"]["enableHDR"])
-        v1_doc = {"Version": "1-3-0", "Upscaling": {**sh.qa_table("tune")["cs_upscale_base"], "upscaleMethod": 3, "qualityMode": 0, "frameGenerationMode": 1,
-                                                    "reflexUseFPSLimit": False, "reflexLowLatencyMode": True, "reflexLowLatencyBoost": True, "reflexUseMarkersToOptimize": True}}
+        v1_doc = {"Version": "1-3-0", "Upscaling": {**sh.qa_table("tune")["cs_upscale_base"], **jl(
+            '{"upscaleMethod":3,"qualityMode":0,"frameGenerationMode":1,"reflexUseFPSLimit":false,"reflexLowLatencyMode":true,"reflexLowLatencyBoost":true,"reflexUseMarkersToOptimize":true}')}}
         for (sec, k), v in st.CS_FEATURE_SETTINGS.items(): v1_doc.setdefault(sec, {})[k] = v
         wjson(cs_p, v1_doc)
         for hv in (True, False):
@@ -603,8 +587,8 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
            and not any(_re.search(rules["female-body-mesh"]["match_words"], n, _re.I) for n in ("Bijin Skin - CBBE", "CBBE - 3BA", "CBBE SMP (3BBB)"))
            and not _re.search(rules["male-body-mesh"]["match_words"], "BnP - Male Skin (HIMBO)", _re.I)
            and not _re.search(rules["male-anatomy-framework"]["match_words"], "The New Gentleman - HIMBO Patch", _re.I))
-        ents = [{"name": n, "category": c} for n, c in (("BaseTex", "3 Textures: landscape, architecture, clutter"), ("SomePatch", "Patches"),
-                                                        ("SomeCHT", "Translation"), ("Custom Tool Output", "Generated"))]
+        ents = jl('[{"name":"BaseTex","category":"3 Textures: landscape, architecture, clutter"},{"name":"SomePatch","category":"Patches"},'
+                  '{"name":"SomeCHT","category":"Translation"},{"name":"Custom Tool Output","category":"Generated"}]')
         lo = sort.canonical_14tier_order(ents, disk_order=False)
         slots = {s["slot_id"]: s for s in rjson(ROOT / "config/renewal-slots.json")["slots"]}
         ae((["BaseTex", "SomePatch", "SomeCHT", "Custom Tool Output"], list(reversed(lo)), "2 UI, HUD, QoL", ("Body, Face, and Hair", False)), (

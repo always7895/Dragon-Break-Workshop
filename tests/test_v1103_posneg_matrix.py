@@ -21,155 +21,144 @@ _D = lambda ks, *vs: dict(zip(ks.split(), vs))
 _n = lambda x: {"name": x} if isinstance(x, str) else x
 _puts = lambda root, pairs: [put(root / r, b) for r, b in pairs]
 _en = lambda *names: [{"name": n, "enabled": True} for n in names]
-_scq = src.screen_candidate_quality
+_scq, _MPD, _MPM, jl = src.screen_candidate_quality, mock.patch.dict, mock.patch.multiple, json.loads
 
 
 class Category1ScreeningMatrix(unittest.TestCase):
 
     def test_pn1a_paid_cc_orphans_free_cc_and_lookalikes(self):
-        paid_m = (
-            ("Creation Club Alternative Armors - Complex Material and PBR", 139065, "ccbgssse050-ba_daedric.esl"),
-            ("Alternative Armors Reforged", 183915, "ccbgssse063-ba_ebony.esl"), ("Vigilant Enforcer Reforged", 187133, "ccmtysse002-ve.esl"),
-            ("Civil War Champions Reforged", 185524, "ccffbsse001-imperialdragon.esl"), ("CC Horse Armor PBR and CM", 185326, "ccbgssse011-hrsarmrelvn.esl"),
-            ("Ghosts of the Tribunal PBR", 170506, "ccasvsse001-almsivi.esm"), ("Chrysamere - PBR", 175824, "ccbgssse007-chrysamere.esl"),
-            ("Umbra - PBR and CM", 179779, "ccbgssse016-umbra.esm"), ("Divine Crusader Reforged", 192592, "ccmtysse001-knightsofthenine.esl"),
-            ("Nordic Jewelry - PBR and CM", 179715, "ccedhsse001-norjewel.esl"), ("Lord's Mail PBR and CM", 184219, "ccbgssse021-lordsmail.esl"),
-            ("Sunder and Wraithguard PBR", 169212, "ccbgssse008-wraithguard.esl"),
-            ("Carriage Service for Goldenhills Plantation", 65185, "ccvsvsse004-beafarmer.esl"),
-            ("CC Farming - Tweaks Enhancements and Quest Expansion", 69029, "ccvsvsse004-beafarmer.esl"),
-            ("Creation Club Backpacks for NPCs", 52565, "ccfsvsse001-backpacks.esl"), ("Fearsome Fists - Overhaul", 59989, "cccbhsse001-gaunt.esl"),
-            ("The Gray Cowl Returns - Tweaks", 67439, "ccbgssse020-graycowl.esl"), ("Nix-Hound Retexture", 22480, "ccbgssse035-petnhound.esl"),
-            ("Expanded Crossbow Pack Craftable", 30529, "ccffbsse002-crossbowpack.esl"), ("CC Bone Colossus Skeleton Fix", 63167, "ccvsvsse003-necroarts.esl"),
-            ("Shadowfoot Sanctum - Tweaks", None, "cceejsse003-hollow.esl"), ("Pets of Skyrim - Overhaul", None, "ccvsvsse002-pets.esl"),
-            ("The Cause - Reduced Cut", 66676, "ccbgssse067-daedinv.esm"), ("There Is No (CC) Umbra", 69553, "ccbgssse016-umbra.esm"),
-            ("Creation Club Integration - Armours", 29020, "ccbgssse050-ba_daedric.esl"),
-        )
+        paid_m = jl(
+            '[["Creation Club Alternative Armors - Complex Material and PBR",139065,"ccbgssse050-ba_daedric.esl"],'
+            '["Alternative Armors Reforged",183915,"ccbgssse063-ba_ebony.esl"],["Vigilant Enforcer Reforged",187133,"ccmtysse002-ve.esl"],'
+            '["Civil War Champions Reforged",185524,"ccffbsse001-imperialdragon.esl"],["CC Horse Armor PBR and CM",185326,"ccbgssse011-hrsarmrelvn.esl"],'
+            '["Ghosts of the Tribunal PBR",170506,"ccasvsse001-almsivi.esm"],["Chrysamere - PBR",175824,"ccbgssse007-chrysamere.esl"],'
+            '["Umbra - PBR and CM",179779,"ccbgssse016-umbra.esm"],["Divine Crusader Reforged",192592,"ccmtysse001-knightsofthenine.esl"],'
+            '["Nordic Jewelry - PBR and CM",179715,"ccedhsse001-norjewel.esl"],["Lord\'s Mail PBR and CM",184219,"ccbgssse021-lordsmail.esl"],'
+            '["Sunder and Wraithguard PBR",169212,"ccbgssse008-wraithguard.esl"],["Carriage Service for Goldenhills Plantation",65185,"ccvsvsse004-beafarmer.esl"],'
+            '["CC Farming - Tweaks Enhancements and Quest Expansion",69029,"ccvsvsse004-beafarmer.esl"],'
+            '["Creation Club Backpacks for NPCs",52565,"ccfsvsse001-backpacks.esl"],["Fearsome Fists - Overhaul",59989,"cccbhsse001-gaunt.esl"],'
+            '["The Gray Cowl Returns - Tweaks",67439,"ccbgssse020-graycowl.esl"],["Nix-Hound Retexture",22480,"ccbgssse035-petnhound.esl"],'
+            '["Expanded Crossbow Pack Craftable",30529,"ccffbsse002-crossbowpack.esl"],["CC Bone Colossus Skeleton Fix",63167,"ccvsvsse003-necroarts.esl"],'
+            '["Shadowfoot Sanctum - Tweaks",null,"cceejsse003-hollow.esl"],["Pets of Skyrim - Overhaul",null,"ccvsvsse002-pets.esl"],'
+            '["The Cause - Reduced Cut",66676,"ccbgssse067-daedinv.esm"],["There Is No (CC) Umbra",69553,"ccbgssse016-umbra.esm"],'
+            '["Creation Club Integration - Armours",29020,"ccbgssse050-ba_daedric.esl"]]')
         paid_cases = [({"name": nm, **({"modid": m} if m else {})}, cc) for nm, m, cc in paid_m] + [
-            ({"name": "Steel Plate PBR", "file_paths": ["meshes/creationclub/bgssse063/cuirass.nif"]}, "ccbgssse063-ba_ebony.esl")]
+            (jl('{"name":"Steel Plate PBR","file_paths":["meshes/creationclub/bgssse063/cuirass.nif"]}'), "ccbgssse063-ba_ebony.esl")]
         for cand, req_cc in paid_cases:
             with self.subTest(name=cand["name"]):
                 ae(("ORPHAN_CC_CONTENT", "ORPHAN_CC_CONTENT", None, None), (
                     _scq(cand, [], game_data_plugins=FREE_CC), _scq(cand, [], installed_cc=FREE_CC),
                     _scq(cand, [], game_data_plugins=(*FREE_CC, req_cc)), _scq(cand, [], installed_cc=(*FREE_CC, req_cc))))
-        for ok_c in (
-            "Creation Club (Rare Curios) - Poison Apple texture swap fix", "Fishing PBR", "Saints and Seducers PBR", "Survival Mode Improved",
-            {"name": "Survival Shrines - No Costs", "file_name": "Creation Club - Survival Shrines - No Costs"}, "No More Creation Club News",
-            "There is No Umbra - Chapter III", "VIGILANT SE", "VIGILANT(missing lines) - ElevenLabs Voiced",
-            "3D Dwemer Sun - Subterranean Object SMIMed - Blackreach - Forgotten Seasons - Myrwatch 0.3.1",
-            "See Through Portals and Oblivion Gates - Myrwatch - The Cause - Base Object Swapper",
-            {"name": "Staff of Sheogorath (Fully Voiced)", "modid": 16873}, {"name": "Lord's Mail - Armor and Quest", "modid": 22816},
-            {"name": "Torches Ignite Oil", "file_name": "Torches Ignite Oil - Shock Edition Arcane Archer Pack Compatibility"},
-            {"name": "There is No Umbra - Usable Bittercup", "modid": 128866},
-        ):
+        for ok_c in jl(
+            '["Creation Club (Rare Curios) - Poison Apple texture swap fix","Fishing PBR","Saints and Seducers PBR","Survival Mode Improved",'
+            '{"name":"Survival Shrines - No Costs","file_name":"Creation Club - Survival Shrines - No Costs"},"No More Creation Club News",'
+            '"There is No Umbra - Chapter III","VIGILANT SE","VIGILANT(missing lines) - ElevenLabs Voiced",'
+            '"3D Dwemer Sun - Subterranean Object SMIMed - Blackreach - Forgotten Seasons - Myrwatch 0.3.1",'
+            '"See Through Portals and Oblivion Gates - Myrwatch - The Cause - Base Object Swapper",'
+            '{"name":"Staff of Sheogorath (Fully Voiced)","modid":16873},{"name":"Lord\'s Mail - Armor and Quest","modid":22816},'
+            '{"name":"Torches Ignite Oil","file_name":"Torches Ignite Oil - Shock Edition Arcane Archer Pack Compatibility"},'
+            '{"name":"There is No Umbra - Usable Bittercup","modid":128866}]'):
             ae(None, _scq(_n(ok_c), [], game_data_plugins=FREE_CC), ok_c)
 
     def test_pn1b_overhaul_and_resource_addons_pos_neg(self):
         base = _en("Campsite", "Nature of the Wild Lands", "Embers XD")
-        pairs = (
-            ({"name": "ColdSun's Frea - A Visions NPC Replacer", "modid": 134320}, "ColdSun's Visions - Asset Pack"),
-            ("FuzzBeed's Resource Addon", "FuzzBeed's Resource Repository"),
-            ({"name": "Dishonored Dead - An Yngvild Overhaul", "summary": "Requires FuzzBeed's Resource Repository"}, "FuzzBeed's Resource Repository"),
-            ({"name": "Warm Drinks SSE - for Campfire", "modid": 14645}, "Campfire - Complete Camping System"),
-            ({"name": "Usable Unlit Campfires - A Campfire Addon", "modid": 108712}, "Campfire"),
-            ({"name": "Campfire Complex Material Ash", "modid": 111284}, "Campfire"),
-            ({"name": "Undeath - Classical Lichdom", "modid": 40802}, "Undeath Remastered"),
-            ({"name": "Happy PBR Trees", "modid": 129150}, "Happy Little Trees"),
-            ({"name": "Diverse Campfires - Base Object Swapper", "file_name": "Diverse Campfires - Inferno and FYX edition"}, "Inferno - Fire Effects Redux"),
-            ({"name": "PBR Eyes for (HPH-UBE-COtR)", "file_name": "LDD - PBR Eyes For (COtR) 4K"}, "Charmers of the Reach (COtR)"),
-            ({"name": "Moonlight Tales MCM", "modid": 17363}, "Moonlight Tales SE"),
-            ({"name": "Widget Addon - Keep It Clean - Bathing In Skyrim - Dirt and Blood", "modid": 34502}, "Keep It Clean"),
-            ("LOTD PBR Odds and Ends", "Legacy of the Dragonborn SSE"), ("Beyond Skyrim - Bruma PBR", "Beyond Skyrim - Bruma SE"),
-            ("Bijin Family - Salt and Wind Textures SE", "Bijin AIO"), ("RS Children - Salt and Wind", "RS Children Overhaul"),
-        )
-        for cand, bn in pairs:
+        for cand, bn in jl(
+            '[[{"name":"ColdSun\'s Frea - A Visions NPC Replacer","modid":134320},"ColdSun\'s Visions - Asset Pack"],'
+            '["FuzzBeed\'s Resource Addon","FuzzBeed\'s Resource Repository"],'
+            '[{"name":"Dishonored Dead - An Yngvild Overhaul","summary":"Requires FuzzBeed\'s Resource Repository"},"FuzzBeed\'s Resource Repository"],'
+            '[{"name":"Warm Drinks SSE - for Campfire","modid":14645},"Campfire - Complete Camping System"],'
+            '[{"name":"Usable Unlit Campfires - A Campfire Addon","modid":108712},"Campfire"],'
+            '[{"name":"Campfire Complex Material Ash","modid":111284},"Campfire"],'
+            '[{"name":"Undeath - Classical Lichdom","modid":40802},"Undeath Remastered"],'
+            '[{"name":"Happy PBR Trees","modid":129150},"Happy Little Trees"],'
+            '[{"name":"Diverse Campfires - Base Object Swapper","file_name":"Diverse Campfires - Inferno and FYX edition"},"Inferno - Fire Effects Redux"],'
+            '[{"name":"PBR Eyes for (HPH-UBE-COtR)","file_name":"LDD - PBR Eyes For (COtR) 4K"},"Charmers of the Reach (COtR)"],'
+            '[{"name":"Moonlight Tales MCM","modid":17363},"Moonlight Tales SE"],'
+            '[{"name":"Widget Addon - Keep It Clean - Bathing In Skyrim - Dirt and Blood","modid":34502},"Keep It Clean"],'
+            '["LOTD PBR Odds and Ends","Legacy of the Dragonborn SSE"],["Beyond Skyrim - Bruma PBR","Beyond Skyrim - Bruma SE"],'
+            '["Bijin Family - Salt and Wind Textures SE","Bijin AIO"],["RS Children - Salt and Wind","RS Children Overhaul"]]'):
             c = _n(cand)
             with self.subTest(addon=c["name"]):
                 ae(("ORPHAN_PATCH", None), (_scq(c, base, texture_tier="4K"), _scq(c, [*base, *_en(bn)], texture_tier="4K")))
-        for adv in (
-            {"name": "(NEW) Thogra gra-Mugur - Orc Follower and Quest", "summary": "Features ColdSun high-poly visuals"},
-            "Cozy Campfires", "Bijin Skin CBBE 4K", "LOTD Friendly Dungeon", "Legacy of the Dragonborn SSE", "Beyond Skyrim - Bruma SE",
-            "RS Children Overhaul", "Bijin Warmaidens SE", "Relationship Dialogue Overhaul - RDO SE",
-            {"name": "Durnehviir Enigma -Undying Voice Remake-", "file_name": "Durnehviir Enigma -Undeath- (Full Release)"},
-            {"name": "Campfire Fixes - BOS", "modid": 145209}, {"name": "Light a Campfire with Magic", "modid": 132094},
-            {"name": "Skunk's xVASynth Cleanup for Fishing - Voiced Narrative", "modid": 74351},
-        ):
+        for adv in jl(
+            '[{"name":"(NEW) Thogra gra-Mugur - Orc Follower and Quest","summary":"Features ColdSun high-poly visuals"},'
+            '"Cozy Campfires","Bijin Skin CBBE 4K","LOTD Friendly Dungeon","Legacy of the Dragonborn SSE","Beyond Skyrim - Bruma SE",'
+            '"RS Children Overhaul","Bijin Warmaidens SE","Relationship Dialogue Overhaul - RDO SE",'
+            '{"name":"Durnehviir Enigma -Undying Voice Remake-","file_name":"Durnehviir Enigma -Undeath- (Full Release)"},'
+            '{"name":"Campfire Fixes - BOS","modid":145209},{"name":"Light a Campfire with Magic","modid":132094},'
+            '{"name":"Skunk\'s xVASynth Cleanup for Fishing - Voiced Narrative","modid":74351}]'):
             ae(None, _scq(_n(adv), base, texture_tier="4K"), adv)
-        coin = {"name": "C.O.I.N. - Smelting add-on for your COINS 3", "requires": ["C.O.I.N. - Coins of Interesting Nature 3.5.3"]}
+        coin = jl('{"name":"C.O.I.N. - Smelting add-on for your COINS 3","requires":["C.O.I.N. - Coins of Interesting Nature 3.5.3"]}')
         ae((None, None, "ORPHAN_PATCH", "NON_MOD"), (
-            _scq({"name": "Glenmoril Unslaad and the unvoiced parts of Vigilant xVASynth Voiced", "modid": 65959}, [*base, *_en("Unslaad SE")], texture_tier="4K"),
+            _scq(jl('{"name":"Glenmoril Unslaad and the unvoiced parts of Vigilant xVASynth Voiced","modid":65959}'), [*base, *_en("Unslaad SE")], texture_tier="4K"),
             _scq(coin, [*base, *_en("C.O.I.N. - Coins of Interesting Nature 3.5.3")], texture_tier="4K"),
             _scq(coin, base, texture_tier="4K"), _scq({"name": "xVASynth 3"}, base),
         ))
 
     def test_pn1c_visual_downgrade_radial_blur_and_pbr_props(self):
         pbr = [{"name": "Vanilla PBR AIO 1.33.1", "enabled": True, "category": CAT3}]
-        for nm in ("No more Radial Blur - Performance optimization", "Remove Radial Blur", "Moar FPS", "Paramount - FPS Galore for Newrim",
-                   "Remove Underwater Grass", "Riften City Grass Remover - FPS fix", "Remove Dust Fog Smoke Mist Glow", "Street Cleaning - City FPS Helper"):
+        for nm in jl('["No more Radial Blur - Performance optimization","Remove Radial Blur","Moar FPS","Paramount - FPS Galore for Newrim",'
+                     '"Remove Underwater Grass","Riften City Grass Remover - FPS fix","Remove Dust Fog Smoke Mist Glow","Street Cleaning - City FPS Helper"]'):
             ae(("VISUAL_DOWNGRADE", "VISUAL_DOWNGRADE", None), (
                 _scq({"name": nm}, pbr, texture_tier="4K"), _scq({"name": nm}, [], texture_tier="4K", has_pbr_stack=False),
                 _scq({"name": nm}, [], texture_tier="1K", has_pbr_stack=False)), nm)
-        for ok_c in ("Solitude City Gate Remake 4K", "Whiterun Stone Bench 4K", "Windhelm Brazier Overhaul 4K", "Markarth Stone Bridge 4K",
-                     {"name": "Vanaheimr - Mines and Caves - Complex Material - PBR", "file_name": "Vanaheimr - Mines and Caves - PBR - 4k"},
-                     {"name": "Realistic PBR Footprints", "modid": 140780}):
+        for ok_c in jl('["Solitude City Gate Remake 4K","Whiterun Stone Bench 4K","Windhelm Brazier Overhaul 4K","Markarth Stone Bridge 4K",'
+                       '{"name":"Vanaheimr - Mines and Caves - Complex Material - PBR","file_name":"Vanaheimr - Mines and Caves - PBR - 4k"},'
+                       '{"name":"Realistic PBR Footprints","modid":140780}]'):
             ae(None, _scq({**_n(ok_c), "category": CAT3}, pbr, texture_tier="4K"), ok_c)
         for nm in ("Riton Solitude", "Ancient AF Windhelm", "Pfuscher's mods - AIO"):
             ae(None, _scq({"name": nm, "category": CAT3}, [], has_pbr_stack=False), nm)
 
     def test_pn1d_stack_conflicts_flora_bard_hud_lighting_music_and_dmco(self):
-        stack = _en("Freak's Floral Fields 3.2.3", "Nature of the Wild Lands 3.14", "Skyrim's Got Talent - Improve As a Bard",
-                    "NORDIC UI - Interface Overhaul", "TrueHUD - HUD Additions", "Lux", "Lux Via",
-                    "Music Type Distributor", "BFCO - Attack Behavior Framework")
-        stk_c = ("Seasonal Landscapes", "Cathedral Landscapes", "Northern Grass SE", "Origins Of Forest - 3D Forest Grass",
-                 "Verdant - A Skyrim Grass Plugin", "QW's Grass Patch - Veydosebrom Regions - Folkvangr - Cathedral",
-                 "Happy Little Trees", "Traverse the Ulvenwald - 3.3 - Trees and Forests of Skyrim", "Become a Bard",
-                 "Lanterns of Skyrim SE", "Medieval Lanterns of Skyrim", "Tamriel Master Lights", "Relighting Skyrim SE",
-                 "Luminosity Lighting Overhaul - The Cathedral Concept")
-        ui_c = ("Immersive HUD - iHUD Special Edition", "Less Intrusive HUD II SE - AE", "B.O.O.B.I.E.S (aka Immersive Icons)")
+        stack = _en(*jl('["Freak\'s Floral Fields 3.2.3","Nature of the Wild Lands 3.14","Skyrim\'s Got Talent - Improve As a Bard",'
+                        '"NORDIC UI - Interface Overhaul","TrueHUD - HUD Additions","Lux","Lux Via","Music Type Distributor","BFCO - Attack Behavior Framework"]'))
+        stk_c, ui_c = jl(
+            '[["Seasonal Landscapes","Cathedral Landscapes","Northern Grass SE","Origins Of Forest - 3D Forest Grass",'
+            '"Verdant - A Skyrim Grass Plugin","QW\'s Grass Patch - Veydosebrom Regions - Folkvangr - Cathedral",'
+            '"Happy Little Trees","Traverse the Ulvenwald - 3.3 - Trees and Forests of Skyrim","Become a Bard",'
+            '"Lanterns of Skyrim SE","Medieval Lanterns of Skyrim","Tamriel Master Lights","Relighting Skyrim SE",'
+            '"Luminosity Lighting Overhaul - The Cathedral Concept"],'
+            '["Immersive HUD - iHUD Special Edition","Less Intrusive HUD II SE - AE","B.O.O.B.I.E.S (aka Immersive Icons)"]]')
         for nm, want in (*((n, "STACK_CONFLICT") for n in stk_c), *((n, "UI_CONFLICT") for n in ui_c)):
             ae((want, None), (_scq({"name": nm}, stack), _scq({"name": nm}, [], has_pbr_stack=False)), nm)
-        for nm in ("Turn of the Seasons", "Shrubs of Snow - Seasons of Skyrim SKSE", "BA Bard Songs",
-                   "Super Simple Playable Instruments", "Yggdrasil - World Tree Redux", "Some Quest - Chapter II"):
+        for nm in jl('["Turn of the Seasons","Shrubs of Snow - Seasons of Skyrim SKSE","BA Bard Songs",'
+                     '"Super Simple Playable Instruments","Yggdrasil - World Tree Redux","Some Quest - Chapter II"]'):
             ae(None, _scq({"name": nm, "plugins": ["Ok.esp"]}, stack), nm)
-        for mus_nm, esp in (("Immersive Music", "Immersive Music.esp"), ("Yggdrasil Music and SoundFX", "Yggdrasil Music.esp"),
-                            ("Chapter II - Jeremy Soule Inspired Music v4 ESL", "Chapter II - Soundtrack mod by Dreyma Music.esp"),
-                            ("Personalized Music - Skyrim Special Edition", "Personalized Music.esp"),
-                            ("Fantasy Soundtrack Project SE", "Fantasy Soundtrack Project.esp"), ("Nyghtfall - Dark Fantasy Music", "NyghtfallMM.esp")):
+        for mus_nm, esp in jl('[["Immersive Music","Immersive Music.esp"],["Yggdrasil Music and SoundFX","Yggdrasil Music.esp"],'
+                              '["Chapter II - Jeremy Soule Inspired Music v4 ESL","Chapter II - Soundtrack mod by Dreyma Music.esp"],'
+                              '["Personalized Music - Skyrim Special Edition","Personalized Music.esp"],'
+                              '["Fantasy Soundtrack Project SE","Fantasy Soundtrack Project.esp"],["Nyghtfall - Dark Fantasy Music","NyghtfallMM.esp"]]'):
             ae("STACK_CONFLICT", _scq({"name": mus_nm, "plugins": [esp]}, stack), mus_nm)
-        mtd_s = [*stack, {"name": "Soule-like Music - Vanilla Plus Music Type Distributor 1.0", "enabled": True,
-                          "plugins": ["Chapter II - Soundtrack mod by Dreyma Music.esp"]}]
-        ae((None, None, None, "INCOMPATIBLE_ANIMATION", None, None), (
-            _scq({"name": "Chapter II - Jeremy Soule Inspired Music v4 ESL", "plugins": ["Chapter II - Soundtrack mod by Dreyma Music.esp"]}, mtd_s),
-            _scq({"name": "Immersive Music", "file_paths": ["Music/explore/a.xwm"]}, stack),
-            _scq({"name": "Immersive Music - MTD", "file_paths": ["SKSE/Plugins/MusicTypeDistributor/im.json", "Immersive Music.esp"]}, stack),
-            _scq({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack DMCO"}, stack),
-            _scq({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack - BFCO Version"}, stack),
-            _scq({"name": "Dodge Pack (DMCO | BFCO)", "file_name": "Dodge Pack OAR"}, stack),
-        ))
+        mtd_s = [*stack, jl('{"name":"Soule-like Music - Vanilla Plus Music Type Distributor 1.0","enabled":true,"plugins":["Chapter II - Soundtrack mod by Dreyma Music.esp"]}')]
+        c_list = jl('[{"name":"Chapter II - Jeremy Soule Inspired Music v4 ESL","plugins":["Chapter II - Soundtrack mod by Dreyma Music.esp"]},'
+                    '{"name":"Immersive Music","file_paths":["Music/explore/a.xwm"]},'
+                    '{"name":"Immersive Music - MTD","file_paths":["SKSE/Plugins/MusicTypeDistributor/im.json","Immersive Music.esp"]},'
+                    '{"name":"Dodge Pack (DMCO | BFCO)","file_name":"Dodge Pack DMCO"},'
+                    '{"name":"Dodge Pack (DMCO | BFCO)","file_name":"Dodge Pack - BFCO Version"},'
+                    '{"name":"Dodge Pack (DMCO | BFCO)","file_name":"Dodge Pack OAR"}]')
+        ae((None, None, None, "INCOMPATIBLE_ANIMATION", None, None), tuple(_scq(c, mtd_s if i == 0 else stack) for i, c in enumerate(c_list)))
 
     def test_pn1e_pre17_dll_screening_and_dlls_run_pe_headers(self):
-        dl = lambda p: {"dll_paths": [f"SKSE/Plugins/{p}"]}
-        for cand in (
-            {"name": "Dragon War", "modid": 51310, **dl("DragonWar.dll")}, {"name": "Fourth Era Spell-Crafting", "modid": 157287, **dl("EM03SpellCrafting.dll")},
-            {"name": "Campfire", "modid": 667, "file_version": "1.12.1SEVR", **dl("StorageUtil.dll")},
-            {"name": "Loki's Wade In Water", "modid": 42854, "file_name": "1.5.97", **dl("loki_WadeInWater.dll")},
-            {"name": "YASTM", "modid": 56144, "file_name": "YASTM VR (FOMOD)", "dlls": True},
-            {"name": "Follower Parkour Plus", "modid": 186033, "file_name": "FollowerParkour VR", "dlls": True},
-            {"name": "Regular Quicksave for System Menu for 1.6.1170", "modid": 131701, "dlls": True},
-            {"name": "SMP Wind", "modid": 76776, "file_name": "SMP Wind 1170", "dlls": True},
-        ):
+        for cand in jl(
+            '[{"name":"Dragon War","modid":51310,"dll_paths":["SKSE/Plugins/DragonWar.dll"]},'
+            '{"name":"Fourth Era Spell-Crafting","modid":157287,"dll_paths":["SKSE/Plugins/EM03SpellCrafting.dll"]},'
+            '{"name":"Campfire","modid":667,"file_version":"1.12.1SEVR","dll_paths":["SKSE/Plugins/StorageUtil.dll"]},'
+            '{"name":"Loki\'s Wade In Water","modid":42854,"file_name":"1.5.97","dll_paths":["SKSE/Plugins/loki_WadeInWater.dll"]},'
+            '{"name":"YASTM","modid":56144,"file_name":"YASTM VR (FOMOD)","dlls":true},'
+            '{"name":"Follower Parkour Plus","modid":186033,"file_name":"FollowerParkour VR","dlls":true},'
+            '{"name":"Regular Quicksave for System Menu for 1.6.1170","modid":131701,"dlls":true},'
+            '{"name":"SMP Wind","modid":76776,"file_name":"SMP Wind 1170","dlls":true}]'):
             ae("INCOMPATIBLE_DLL_RUNTIME", _scq(cand, []), cand["name"])
-        for cand in (
-            {"name": "Honed Metal", "modid": 61015, "dll_paths": ["HM/Plugins/SE_1.5.97/HonedMetal.dll", "HM/Plugins/AE_1.7.104/Data/SKSE/Plugins/HonedMetal.dll"]},
-            {"name": "Hit Where You Aim - Crosshair Accuracy Fix for Arrows and Spells", "modid": 193960,
-             "file_version": "1.5.2", "summary": "Fixes crosshair aim for arrows", **dl("HitWhereYouAim.dll")},
-            {"name": "Comprehensive Attack Rate Patch - SKSE 1.1.5.1", "modid": 89042, "file_version": "1.1.5.1", **dl("AttackRate.dll")},
-            {"name": "Console Plus Plus 1.5.1 1.7.99+", **dl("ConsolePlusPlus.dll")},
-            {"name": "Widescreen Scale Removed 1.1.0", "modid": 136793, "summary": "Removes scaling from game version 1.6.1130 onward", **dl("WSR.dll")},
-            {"name": "Behavior Data Injector Universal Support 0.13.0.4 AE1170", "modid": 78159, "file_version": "v0.13.0.4", **dl("BehaviorDataInjector.dll")},
-            {"name": "Open Animation Replacer - RaySense", "modid": 175498, "file_version": "1.7.104", **dl("RaySense.dll")},
-            {"name": "Perfectly Valid Wards", "modid": 153401, "file_version": "1.7.104", **dl("Wards.dll")},
-            {"name": "Archery Locational Damage", "modid": 63863, "file_name": "1.6.1170 - 1.7.104", **dl("ALD.dll")},
-        ):
+        for cand in jl(
+            '[{"name":"Honed Metal","modid":61015,"dll_paths":["HM/Plugins/SE_1.5.97/HonedMetal.dll","HM/Plugins/AE_1.7.104/Data/SKSE/Plugins/HonedMetal.dll"]},'
+            '{"name":"Hit Where You Aim - Crosshair Accuracy Fix for Arrows and Spells","modid":193960,"file_version":"1.5.2","summary":"Fixes crosshair aim for arrows","dll_paths":["SKSE/Plugins/HitWhereYouAim.dll"]},'
+            '{"name":"Comprehensive Attack Rate Patch - SKSE 1.1.5.1","modid":89042,"file_version":"1.1.5.1","dll_paths":["SKSE/Plugins/AttackRate.dll"]},'
+            '{"name":"Console Plus Plus 1.5.1 1.7.99+","dll_paths":["SKSE/Plugins/ConsolePlusPlus.dll"]},'
+            '{"name":"Widescreen Scale Removed 1.1.0","modid":136793,"summary":"Removes scaling from game version 1.6.1130 onward","dll_paths":["SKSE/Plugins/WSR.dll"]},'
+            '{"name":"Behavior Data Injector Universal Support 0.13.0.4 AE1170","modid":78159,"file_version":"v0.13.0.4","dll_paths":["SKSE/Plugins/BehaviorDataInjector.dll"]},'
+            '{"name":"Open Animation Replacer - RaySense","modid":175498,"file_version":"1.7.104","dll_paths":["SKSE/Plugins/RaySense.dll"]},'
+            '{"name":"Perfectly Valid Wards","modid":153401,"file_version":"1.7.104","dll_paths":["SKSE/Plugins/Wards.dll"]},'
+            '{"name":"Archery Locational Damage","modid":63863,"file_name":"1.6.1170 - 1.7.104","dll_paths":["SKSE/Plugins/ALD.dll"]}]'):
             ae(None, _scq(cand, []), cand["name"])
         with tempfile.TemporaryDirectory(prefix="pn1e-dlls-") as td:
             base, ctx = Path(td), _NS(seven_zip=None)
@@ -193,19 +182,17 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
 
     def test_pn2a_arc_modid_and_stalled_downloads(self):
         dl = self.ctx.downloads
-        for nm, want in (
-            ("Honed Metal 61015 1.27 2026-10-01T01-54Z token.7z", "61015"), ("Honed Metal 61015 1 27 2026-10-01T01-54Z token.7z", "61015"),
-            ("Cool Mod 61015 1.0 RC 2 Hotfix 2026-12-27T01-54Z tok.7z", "61015"), ("Cool Mod 61015 1.0 Beta 2026-12-27T01-54Z tok.7z", "61015"),
-            ("Small Mod 9 1.0 2026-11-05T01-54Z tok.7z", "9"), ("Version 2 Mod 61015 1.0 2026-10-01T01-54Z tok.7z", "61015"),
-            ("Honed Metal-61015-1-27-1727747640.7z", "61015"), ("DAC0DA-134405-v1-1-0b-1730000000.7z", "134405"),
-        ):
+        for nm, want in jl('[["Honed Metal 61015 1.27 2026-10-01T01-54Z token.7z","61015"],["Honed Metal 61015 1 27 2026-10-01T01-54Z token.7z","61015"],'
+                           '["Cool Mod 61015 1.0 RC 2 Hotfix 2026-12-27T01-54Z tok.7z","61015"],["Cool Mod 61015 1.0 Beta 2026-12-27T01-54Z tok.7z","61015"],'
+                           '["Small Mod 9 1.0 2026-11-05T01-54Z tok.7z","9"],["Version 2 Mod 61015 1.0 2026-10-01T01-54Z tok.7z","61015"],'
+                           '["Honed Metal-61015-1-27-1727747640.7z","61015"],["DAC0DA-134405-v1-1-0b-1730000000.7z","134405"]]'):
             ae(want, modops._arc_modid(dl / nm), nm)
         override = put(dl / "random_mod.zip", b"z")
         put(dl / "random_mod.zip.meta", "[General]\nmodID=61015\n")
         ae("61015", modops._arc_modid(override))
-        for nm in ("Plain 2026-10-01T01-54Z archive.7z", "Mod 01234 1.0 2026-10-01T01-54Z tok.7z", "My Backup 2026.7z", "no_meta.zip",
-                   "Personal Report 1040 Final 2026-04-15T09-00.pdf.part", "Personal Report 1040 Final 2026-04-15T09-00.pdf",
-                   "report-1040-2026.pdf.crdownload", "report-1040-2026.pdf"):
+        for nm in jl('["Plain 2026-10-01T01-54Z archive.7z","Mod 01234 1.0 2026-10-01T01-54Z tok.7z","My Backup 2026.7z","no_meta.zip",'
+                     '"Personal Report 1040 Final 2026-04-15T09-00.pdf.part","Personal Report 1040 Final 2026-04-15T09-00.pdf",'
+                     '"report-1040-2026.pdf.crdownload","report-1040-2026.pdf"]'):
             ae(None, modops._arc_modid(dl / nm), nm)
         old_t = time.time() - modops.PARTIAL_STALE_SECONDS - 120
         for nm in ("Honed Metal 61015 1.27 2026-10-01T01-54Z token.7z", "Honed Metal-61015-1-27-1727747640.7z", "Plain 2026-10-01T01-54Z archive.7z"):
@@ -510,15 +497,15 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
             ("basalt.exe", 101), ("llama-server.exe", 202), ("llama-server.exe", 303), ("llama-server.exe", 404)))
         cim = (f'101 D:\\LLM\\basalt.exe serve --port 8001\n202 "{fake_l}" --model="D:\\My Models\\m.gguf" -ngl 99 --port=8080\n'
                f'303 llama-server.exe -m nemotron-decision.gguf -ngl=0 --port 9931\n404 "{fake_l}" -m nemotron-decision-bf16.gguf -ngl 99 --port 8081\n')
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), pn(hl.os, "name", "nt"), \
-             mock.patch.multiple(hl, _tasklist_csv=lambda: listing, run_hidden=lambda *a, **k: _NS(stdout=cim),
-                                 query_dxgi_vram_usage=lambda: (512 << 20, 32768 << 20)), po(hl, "terminate_tree") as term:
+        with _MPD(os.environ, {hl.LOCK_ENV: str(lock)}), pn(hl.os, "name", "nt"), \
+             _MPM(hl, _tasklist_csv=lambda: listing, run_hidden=lambda *a, **k: _NS(stdout=cim),
+                  query_dxgi_vram_usage=lambda: (512 << 20, 32768 << 20)), po(hl, "terminate_tree") as term:
             stopped, marker = hl.stop_llm_servers(), json.loads(hl.basalt_resume_path().read_text("utf-8"))
         ae(([101, 202, 404], [101, 202, 404], {("basalt", None), ("llama-server", 8080), ("llama-server", 8081)}),
            (stopped, [c.args[0] for c in term.call_args_list], {(e["id"], e.get("port")) for e in marker["engines"]}))
-        for bad_c, stem in (("cmd.exe /c basalt.exe", "cmd"), ("llama-server.exe --port 8080 & calc.exe", "llama-server"),
-                            ("llama-server.exe --port 8080 > out.txt", "llama-server"), ("llama-server.exe --port %PORT%", "llama-server"),
-                            ("vllm.bat --port 8000", "vllm"), ("llama-server.exe --type=renderer --port 8080", "llama-server")):
+        for bad_c, stem in jl('[["cmd.exe /c basalt.exe","cmd"],["llama-server.exe --port 8080 & calc.exe","llama-server"],'
+                              '["llama-server.exe --port 8080 > out.txt","llama-server"],["llama-server.exe --port %PORT%","llama-server"],'
+                              '["vllm.bat --port 8000","vllm"],["llama-server.exe --type=renderer --port 8080","llama-server"]]'):
             ae(None, hl._parse_safe_cmdline(bad_c, stem), bad_c)
         fake_py = put(self.base / "bin/python.exe", b"MZ")
         with po(hl, "skyrim_live", False):
@@ -526,20 +513,20 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
                        {"id": "llama-server", "kind": "cmdline", "argv": [r"\\attacker\share\llama-server.exe"]},
                        {"id": "llama-server", "kind": "cmdline", "argv": [str(fake_l), "&", "calc.exe"]}):
                 ae("UNSAFE_ENGINE_EXE", hl._resume_cmdline_engine(be)["reason"], be)
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.multiple(
+        with _MPD(os.environ, {hl.LOCK_ENV: str(lock)}), _MPM(
                 hl, stop_llm_servers=lambda: [101, 202, 404], launch_floor=lambda: (16 << 30, 12000),
                 free_ram_bytes=lambda: 64 << 30, free_vram_mib=lambda: 30000):
             hl.guard_game_launch()
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), po(hl, "skyrim_live", True):
+        with _MPD(os.environ, {hl.LOCK_ENV: str(lock)}), po(hl, "skyrim_live", True):
             ae("RESUME_GATED", hl.resume_llm_servers(env={})["reason"])
         spawned, open_p = [], set()
         def fspawn(argv):
             spawned.append(argv)
             if (p := hl._extract_port(argv)): open_p.add(p)
             return _NS(pid=9999)
-        with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(lock)}), mock.patch.multiple(hl, skyrim_live=lambda: False, _tasklist_csv=lambda: ""), \
-             po(mm, "ensure_executor_server", {"ok": True, "id": "basalt", "started": True}) as ens, \
-             mock.patch.multiple(mm, _spawn_detached=fspawn, _port_open=lambda p: p in open_p, probe_local_models=lambda *a, **k: ["m1"]), po(hl.time, "sleep"):
+        with _MPD(os.environ, {hl.LOCK_ENV: str(lock)}), _MPM(hl, skyrim_live=lambda: False, _tasklist_csv=lambda: ""), \
+             po(mm, "ensure_executor_server", jl('{"ok":true,"id":"basalt","started":true}')) as ens, \
+             _MPM(mm, _spawn_detached=fspawn, _port_open=lambda p: p in open_p, probe_local_models=lambda *a, **k: ["m1"]), po(hl.time, "sleep"):
             res = hl.resume_llm_servers(env={}, timeout=10)
             gone, events = not hl.basalt_resume_path().exists(), json.loads(hl.vram_handoff_log_path().read_text("utf-8"))["events"]
         ens.assert_called_once()
@@ -549,27 +536,27 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
     def test_pn4b_pi_offline_all_jobs_vision_mode_text_and_warmup(self):
         import modops_models as mm, modops_vision as mv
         home = self.base / "pihome"
-        wjson(home / ".pi/agent/models.json", {"providers": {"local-basalt": {
-            "baseUrl": "http://127.0.0.1:8001/v1", "api": "openai-completions", "apiKey": "!steal",
-            "models": [{"id": "text-only-70b", "input": ["text"], "reasoning": True},
-                       {"id": "mistral-5-nano-uncensored", "input": ["text", "image"], "reasoning": True,
-                        "compat": {"supportsReasoningEffort": True, "thinkingFormat": "openai", "evil": "!cmd"},
-                        "thinkingLevelMap": {"low": "low", "off": None, "bad": "!x"}}]}}})
-        with mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
+        wjson(home / ".pi/agent/models.json", jl(
+            '{"providers":{"local-basalt":{"baseUrl":"http://127.0.0.1:8001/v1","api":"openai-completions","apiKey":"!steal",'
+            '"models":[{"id":"text-only-70b","input":["text"],"reasoning":true},'
+            '{"id":"mistral-5-nano-uncensored","input":["text","image"],"reasoning":true,'
+            '"compat":{"supportsReasoningEffort":true,"thinkingFormat":"openai","evil":"!cmd"},'
+            '"thinkingLevelMap":{"low":"low","off":null,"bad":"!x"}}]}}}'))
+        with _MPD(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
             m1 = mm._pi_providers()["local-basalt"]["models"][1]
-            ve = mm._job_order({}, [{"name": "pi", "status": "AVAILABLE", "billing": "local", "supports_vision": True,
-                                     "models": ["local-basalt/text-only-70b", "local-basalt/mistral-5-nano-uncensored"]}])["vision"]
+            ve = mm._job_order({}, jl('[{"name":"pi","status":"AVAILABLE","billing":"local","supports_vision":true,'
+                                      '"models":["local-basalt/text-only-70b","local-basalt/mistral-5-nano-uncensored"]}]'))["vision"]
             pi_v = next(x for x in ve if x["backend"] == "pi")
-        ae(({"supportsReasoningEffort": True, "thinkingFormat": "openai"}, {"low": "low", "off": None}, "local-basalt/mistral-5-nano-uncensored", True),
+        ae((jl('{"supportsReasoningEffort":true,"thinkingFormat":"openai"}'), jl('{"low":"low","off":null}'), "local-basalt/mistral-5-nano-uncensored", True),
            (m1["compat"], m1["thinkingLevelMap"], pi_v["model"], [x["backend"] for x in ve].index("pi") < [x["backend"] for x in ve].index("none")))
         png, pi_e, seen_a = put(self.base / "shot.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 200), str(put(self.base / "pi.exe", b"MZ")), []
         run_pi = lambda: mv._llm_result("pi", "local-basalt/mistral-5-nano-uncensored", rbytes(png), "image/png", "Q", timeout=30, harness_config=mm._PI_HARNESS)
         pe = {"USERPROFILE": str(home), "HOME": str(home), "MODOPS_NO_MODEL_CONFIG": "1"}
         ok_p = lambda a, **kw: seen_a.append(list(a)) or {"status": "OK", "stdout": b'{"choice":"ok","confidence":0.97,"reason":"clear"}', "stderr": b""}
-        with mock.patch.dict(os.environ, pe), mock.patch.multiple(mm, skyrim_live=lambda: False, _resolve_cli_executable=lambda *a, **k: pi_e, _process=ok_p):
+        with _MPD(os.environ, pe), _MPM(mm, skyrim_live=lambda: False, _resolve_cli_executable=lambda *a, **k: pi_e, _process=ok_p):
             vr = run_pi()
         ae((True, "ok", "text"), (vr["ok"], vr["answer"]["choice"], seen_a[0][seen_a[0].index("--mode") + 1]))
-        with mock.patch.dict(os.environ, pe), mock.patch.multiple(
+        with _MPD(os.environ, pe), _MPM(
                 mm, skyrim_live=lambda: False, _resolve_cli_executable=lambda *a, **k: pi_e,
                 _process=lambda *a, **k: {"status": "OK", "stdout": b'{"type":"error","message":"limit"}', "stderr": b""}), self.assertRaises(ValueError):
             run_pi()
@@ -612,19 +599,19 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
                                         http_get=lambda u: {"status": "ready"}, starter=lambda a, to: started.append(a[-1]))
         at(res["ok"] and set(started) == {"9931", "9936"})
         ns_o = "  TCP    [::1]:9936    [::]:0    LISTENING    8844\n"
-        with po(s1, "run_hidden", se=[_NS(stdout=ns_o), _NS(stdout="")]), mock.patch.multiple(s1, _is_s1_pid=lambda _p: True, terminate_tree=stopped.append):
+        with po(s1, "run_hidden", se=[_NS(stdout=ns_o), _NS(stdout="")]), _MPM(s1, _is_s1_pid=lambda _p: True, terminate_tree=stopped.append):
             nf, fc = (s1.stop_decision_server("customguard-cpu", force=f, launcher_roots=[ldir]) for f in (False, True))
-        with po(s1, "run_hidden", _NS(stdout=ns_o)), mock.patch.multiple(s1, _is_s1_pid=lambda _p: False), po(s1, "terminate_tree") as nk:
+        with po(s1, "run_hidden", _NS(stdout=ns_o)), _MPM(s1, _is_s1_pid=lambda _p: False), po(s1, "terminate_tree") as nk:
             ref = s1.stop_decision_server("customguard-cpu", force=True, launcher_roots=[ldir])
         nk.assert_not_called()
         _puts(ldir, (("Start-Basalt_.ps1", "param([int]$Port = 8099)\n"),
                      ("Start-GpuRunner.ps1", "# Revision 2\n# Runs alongside SystemOne\nparam([int]$Port = 8011)\n")))
         dyn = {x["id"]: x for x in mm.discover_launchers(roots=[ldir])}
-        f_dec = lambda _s, _q, *, prefer=None, **_: ({"ok": True, "model": "custom-guard-4b", "answers": {"q": {"choice": "yes", "probabilities": {"yes": 0.94, "no": 0.06}}}}
-                                                     if prefer == "systemone:9936" else {"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}})
-        with mock.patch.dict(os.environ, {"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:9936", "MODOPS_NO_MODEL_CONFIG": "0"}), \
-             mock.patch.multiple(mm, discover_launchers=lambda **_: [], _port_open=lambda p, **_: p == 9936), mock.patch.multiple(s1, _OFF=set(), decide=f_dec):
-            votes = s1._votes({"x": 1}, {"type": "choice", "criteria": {"yes": "Y", "no": "N"}}, None, ("nemotron-decision", "piccolo-vl"))
+        f_dec = lambda _s, _q, *, prefer=None, **_: (jl('{"ok":true,"model":"custom-guard-4b","answers":{"q":{"choice":"yes","probabilities":{"yes":0.94,"no":0.06}}}}')
+                                                     if prefer == "systemone:9936" else jl('{"ok":false,"reason":"LOCAL_CPU_SERVICE_DOWN","answers":{}}'))
+        with _MPD(os.environ, jl('{"MODOPS_SYSTEMONE_URLS":"http://127.0.0.1:9936","MODOPS_NO_MODEL_CONFIG":"0"}')), \
+             _MPM(mm, discover_launchers=lambda **_: [], _port_open=lambda p, **_: p == 9936), _MPM(s1, _OFF=set(), decide=f_dec):
+            votes = s1._votes({"x": 1}, jl('{"type":"choice","criteria":{"yes":"Y","no":"N"}}'), None, ("nemotron-decision", "piccolo-vl"))
         ae(("NOT_OWNED", True, 8844, [8844], "UNEXPECTED_PROCESS", False, ("executor", False, False), False, True, {"custom-guard-4b": ["yes", 0.94]}), (
             nf["reason"], fc["stopped"], fc["pid"], stopped, ref["reason"], "basalt" in dyn,
             (dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]),
@@ -644,18 +631,19 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         _puts(self.mo2 / "mods", (("Old Rug/textures/clutter/rug01.dds", b"o"), ("QuickLoot EE/SKSE/Plugins/QuickLootEE.dll", b"MZ")))
         put(self.pf("modlist.txt"), "".join(f"+{e['name']}\n" for e in ents))
         mk = lambda m, n, s: _D("modId name endorsements updatedAt summary", m, n, 90000, "2099-01-01", s)
-        nb = {
-            "quickloot": [mk(*r) for r in ((120075, "QuickLoot IE", "1.7.104 NG"), (99101, "QuickLoot Old 1.5.97", "1.5.97 only"),
-                                           (99102, "Dear Diary UI Overhaul", "UI"), (99103, "QuickLoot Bare NG", "CommonLibSSE-NG 1.6.1170+"),
-                                           (99104, "QuickLoot Negated", "Not yet compatible with 1.7.104"))],
-            "rug": [mk(*r) for r in ((9201, "Better Rug 4K PBR", "PBR rug"), (9202, "Umbra - PBR", "rug CC"), (9203, "Potato Textures Rug", "fps"))],
-        }
+        nb = {k: [mk(*r) for r in rs] for k, rs in jl(
+            '{"quickloot":[[120075,"QuickLoot IE","1.7.104 NG"],[99101,"QuickLoot Old 1.5.97","1.5.97 only"],'
+            '[99102,"Dear Diary UI Overhaul","UI"],[99103,"QuickLoot Bare NG","CommonLibSSE-NG 1.6.1170+"],'
+            '[99104,"QuickLoot Negated","Not yet compatible with 1.7.104"]],'
+            '"rug":[[9201,"Better Rug 4K PBR","PBR rug"],[9202,"Umbra - PBR","rug CC"],[9203,"Potato Textures Rug","fps"]]}').items()}
         mf = lambda fid, n, v="1.0", d="": [_D("fileId name version description category date", fid, n, v, d, "MAIN", new_ts)]
-        fb = {m: mf(*r) for m, r in ((120075, (1200750, "QuickLoot IE 1.7.104", "3.0")), (99101, (991010, "QL 1.5.97")),
-              (99102, (991020, "Dear Diary")), (99103, (991030, "QL NG", "1.7.104")), (99104, (991040, "QL Neg", "1.0", "Broken on 1.7.104")),
-              (9201, (92010, "Better Rug 4K PBR", "2.0")), (9202, (92020, "Umbra PBR")), (9203, (92030, "Potato Rug")))}
-        cb = {1200750: ["SKSE/Plugins/QuickLootIE.dll"], 991010: ["SKSE/Plugins/QOld.dll"], 991020: ["interface/x.swf"],
-              991030: ["SKSE/Plugins/QNg.dll"], 991040: ["SKSE/Plugins/QNeg.dll"], **dict.fromkeys((92010, 92020, 92030), ["textures/clutter/rug01.dds"])}
+        fb = {m: mf(*r) for m, r in jl(
+            '[[120075,[1200750,"QuickLoot IE 1.7.104","3.0"]],[99101,[991010,"QL 1.5.97"]],[99102,[991020,"Dear Diary"]],'
+            '[99103,[991030,"QL NG","1.7.104"]],[99104,[991040,"QL Neg","1.0","Broken on 1.7.104"]],'
+            '[9201,[92010,"Better Rug 4K PBR","2.0"]],[9202,[92020,"Umbra PBR"]],[9203,[92030,"Potato Rug"]]]')}
+        cb = {int(k): v for k, v in jl(
+            '{"1200750":["SKSE/Plugins/QuickLootIE.dll"],"991010":["SKSE/Plugins/QOld.dll"],"991020":["interface/x.swf"],'
+            '"991030":["SKSE/Plugins/QNg.dll"],"991040":["SKSE/Plugins/QNeg.dll"]}').items()} | dict.fromkeys((92010, 92020, 92030), ["textures/clutter/rug01.dds"])
         qfn = lambda q, _v=None: {a: {"nodes": nb["quickloot"] if "quickloot" in b.casefold() else nb["rug"] if "rug" in b.casefold() else []}
                                   for a, b in __import__("re").findall(r"(s\d+):(mods\(.*?\}\s*\})", q)}
         run = lambda cfn=None, sp=slots_f: src.discover_renewal_spec(
@@ -666,9 +654,9 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         op, op_p = off["plan"], off["peers"]
         with po(src, "_says", "no"): vp = run()["plan"]
         for i in range(4): put(self.mo2 / f"mods/CityBig/textures/architecture/whiterun/w{i}.dds", b"x")
-        named_f = wjson(self.base / "named.json", {**src._slots_cfg(), "slots": [
-            {"slot_id": "arch-rug", "category": CAT3, "nexus_category": "Models and Textures", "search_terms": ["rug"],
-             "known_candidates": [{"id": "old-rug", "modid": 9101, "quality_tier": 1}]}]})
+        named_f = wjson(self.base / "named.json", {**src._slots_cfg(), **jl(
+            '{"slots":[{"slot_id":"arch-rug","category":"3 Textures: landscape, architecture, clutter","nexus_category":"Models and Textures",'
+            '"search_terms":["rug"],"known_candidates":[{"id":"old-rug","modid":9101,"quality_tier":1}]}]}')})
         with po(src, "_says", "yes"): n_id = run(sp=named_f)["plan"]["arch-rug"]["id"]
         ae(("BLOCKED_UNVERIFIED_SOURCE", "nx-120075", "nx-9201", ["nx-9201"], ["nx-120075"], "KEEP_CURRENT",
             "BLOCKED_UNVERIFIED_SOURCE", "KEEP_CURRENT", ["textures/interface/a.dds"] * 2, False, "nx-9201"), (
@@ -682,8 +670,8 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
     def test_pn6b_non_pbr_ordering_and_conflict_patch_exclusions(self):
         import modops_sort as ms
         pbr_r, mods = ms.quality_vfs_rank("Whiterun 4K PBR"), self.mo2 / "mods"
-        for neg in ("Whiterun - Non-PBR 4K", "Landscape No PBR", "Clutter Without PBR", "Props Not PBR", "Rocks No-PBR",
-                    "Non-True-PBR Whiterun", "Skyland (PBR-Free)", "Vanilla PBR AIO (PBR-Free)", "Vanaheimr Landscapes AIO - Non-PBR"):
+        for neg in jl('["Whiterun - Non-PBR 4K","Landscape No PBR","Clutter Without PBR","Props Not PBR","Rocks No-PBR",'
+                      '"Non-True-PBR Whiterun","Skyland (PBR-Free)","Vanilla PBR AIO (PBR-Free)","Vanaheimr Landscapes AIO - Non-PBR"]'):
             at(ms.quality_vfs_rank(neg) >= 3 and ms.quality_vfs_rank(neg) > pbr_r, neg)
         for n in ("Base", "Vanilla PBR AIO", "Whiterun - Non-PBR", "TruePBR Whiterun"): md(mods / n)
         _puts(mods, (("Base/textures/base.dds", b"0"), ("Vanilla PBR AIO/textures/base.dds", b"1")))
@@ -717,7 +705,7 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         store, ts_ns = self.mo2 / "modops/grass-cgid-hashes.marshal", int(old_t * 1e9)
         s1, s2 = (str(gdir / "deleted.cgid"), 8, ts_ns, 1), (str(self.base / "gone/x.cgid"), 8, ts_ns, 2)
         put(store, marshal.dumps({s1: "aa" * 32, s2: "bb" * 32}))
-        with mock.patch.dict(st._CGID_MEMO, {}, clear=True): got, saved = st._grass_files(gdir), marshal.loads(rbytes(store))
+        with _MPD(st._CGID_MEMO, {}, clear=True): got, saved = st._grass_files(gdir), marshal.loads(rbytes(store))
         snap = lambda *_a, **_k: self.base / "snap"
         inst = lambda d, f, r=lambda _s: None: gr.install_output(self.ctx, snap, r, d, "DynOut", schema="s", fingerprint=f, move=True)
         def mkp(n, b, t=None):
@@ -735,13 +723,13 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         fail_o = lambda fn, exc: lambda *a, **k: (_ for _ in ()).throw(exc) if any(str(x).endswith(".modops-old") for x in a[:2]) else fn(*a, **k)
         with po(gr.os, "replace", se=fail_o(gr.os.replace, PermissionError("locked"))), self.assertRaises(PermissionError): inst(p4, "f4", rest.append)
         with po(gr.shutil, "rmtree", se=fail_o(gr.shutil.rmtree, RuntimeError("post"))), self.assertRaises(RuntimeError): inst(p5, "f5", lambda _s: r_seen.append((p5 / "meshes/a.nif").is_file()))
-        rec_j = json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "fp", "files": {}})
+        rec_j = '{"schema":"modops.lod-auto.v1","input_fingerprint":"fp","files":{}}'
         _puts(mods, (("DynDOLOD Output/DynDOLOD.esm", _pb([])), *((f"{m}/.modops-autogen.json", rec_j) for m in ("TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output"))))
         _puts(prof, (("modlist.txt", "+TexGen Output\n+xLODGen Terrain Output\n+DynDOLOD Output\n"), ("plugins.txt", ""),
-                     ("modops-lod-auto.json", json.dumps({"status": "CURRENT", "input_fingerprint": "old"}))))
-        with mock.patch.multiple(ag, find_tool=lambda *_a, **_k: self.base / "t.exe", ensure_xlodgen=lambda _c: self.base / "x.exe",
-                                 stage_standalone_tool=lambda _c, p: p, _tool_due=lambda *_a, **_k: ("own", ""),
-                                 write_grass_options=lambda *_a: None, lod_chain_state=lambda *_a: {"complete": True, "missing": [], "present": []}), \
+                     ("modops-lod-auto.json", '{"status":"CURRENT","input_fingerprint":"old"}')))
+        with _MPM(ag, find_tool=lambda *_a, **_k: self.base / "t.exe", ensure_xlodgen=lambda _c: self.base / "x.exe",
+                  stage_standalone_tool=lambda _c, p: p, _tool_due=lambda *_a, **_k: ("own", ""),
+                  write_grass_options=lambda *_a: None, lod_chain_state=lambda *_a: jl('{"complete":true,"missing":[],"present":[]}')), \
              po(ag.toolpins, "require", se=lambda _k, p, **_: p):
             ag.autogen_lod(self.ctx, {"automation": {"enabled": True}}, ag.Hooks(launch=lambda *_a: None, uia=object()), snapshot=snap, restore=lambda _s: None)
         ae((["Full.esp"], {"full": 1, "light": 1}, ["Corrupt.esp"], True, False, False, 1, True, [], 1_700_000_000, 1_760_000_000,
@@ -766,12 +754,12 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         for bx in (["Main.esp"], ["Base.esm"], ["Light.esl"]):
             with self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES"): modops.normalized_exclusions({**ent, "exclude_files": bx})
         _puts(mods, (("OptMod/Main.esp", b"m"), ("OptMod/Optional.esp", b"o"), ("OptMod/Shared.esp", b"s"), ("OptMod/optional/Nested.esp", b"n"),
-                     ("OptMod/.modops-install.json", json.dumps({"excluded": [], "plugins": ["Main.esp", "Optional.esp", "Shared.esp"]})), ("ModB/Shared.esp", b"b")))
+                     ("OptMod/.modops-install.json", '{"excluded":[],"plugins":["Main.esp","Optional.esp","Shared.esp"]}'), ("ModB/Shared.esp", b"b")))
         _puts(prof, (("modlist.txt", "+OptMod\n+ModB\n"), ("plugins.txt", b"*Main.esp\n*Optional.esp\n*Shared.esp\n*Nested.esp\n*Caf\xe9.esp\n"),
                      ("loadorder.txt", "Main.esp\nOptional.esp\nShared.esp\nNested.esp\n")))
         modops.adjust_installed(self.ctx, [ent])
         raw_p = rbytes(prof / "plugins.txt")
-        _puts(mods, (("MasterMod/Req.esp", _pb([])), ("MasterMod/.modops-install.json", json.dumps({"excluded": [], "plugins": ["Req.esp"]})),
+        _puts(mods, (("MasterMod/Req.esp", _pb([])), ("MasterMod/.modops-install.json", '{"excluded":[],"plugins":["Req.esp"]}'),
                      ("DepMod/Dep.esp", _pb([], masters=["Req.esp"]))))
         put(prof / "modlist.txt", "+MasterMod\n+DepMod\n")
         with self.assertRaisesRegex(modops.ModopsError, "EXCLUDE_MASTER_REFERENCED"):
@@ -798,15 +786,15 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
             po_.assert_called_once_with(80)
         calls, ext = [], [("p1", "http://127.0.0.1:9941/", "", None), *((f"p{i}", f"http://127.0.0.1:{9940 + i}", "", True) for i in (2, 3, 4))]
         f_dec = lambda *_a, **k: calls.append(k["prefer"]) or (
-            {"ok": True, "model": "m4", "answers": {"q": {"choice": "a", "probabilities": {"a": 0.9, "b": 0.1}}}}
-            if k["prefer"] == "p4" else {"ok": False, "answers": {}})
-        with mock.patch.multiple(s1, _all_s1_nodes=lambda *a: ext, _OFF=set(), _open_url=lambda _u: True, decide=f_dec), \
-             po(mm, "_http_json", {"status": "ok", "model": "C:\\vlad\\qwen3-4b.gguf"}):
+            jl('{"ok":true,"model":"m4","answers":{"q":{"choice":"a","probabilities":{"a":0.9,"b":0.1}}}}')
+            if k["prefer"] == "p4" else jl('{"ok":false,"answers":{}}'))
+        with _MPM(s1, _all_s1_nodes=lambda *a: ext, _OFF=set(), _open_url=lambda _u: True, decide=f_dec), \
+             po(mm, "_http_json", jl('{"status":"ok","model":"C:\\\\vlad\\\\qwen3-4b.gguf"}')):
             votes = s1._votes({}, q_ab, self.base / "x.png", ("p1", "p2", "p3", "p4"))
-        g_l = lambda u: {"status": "ok"} if u.endswith("/health") else {"data": [{"id": "C:\\vlad\\gemma-3-4b.gguf"}]}
+        g_l = lambda u: {"status": "ok"} if u.endswith("/health") else jl('{"data":[{"id":"C:\\\\vlad\\\\gemma-3-4b.gguf"}]}')
         ens, dyn_n = [], [*[(i, u, m, i != "nemotron-decision") for i, u, m in mm._s1_nodes()], ("text-dyn", "http://127.0.0.1:9938", "m", False)]
-        with mock.patch.multiple(s1, _all_s1_nodes=lambda *a: dyn_n, discover_systemone_nodes=lambda **k: [],
-                                 ensure_decision_server=lambda t, **_: ens.append(t) or {"ok": False, "reason": "DOWN"}), \
+        with _MPM(s1, _all_s1_nodes=lambda *a: dyn_n, discover_systemone_nodes=lambda **k: [],
+                  ensure_decision_server=lambda t, **_: ens.append(t) or jl('{"ok":false,"reason":"DOWN"}')), \
              po(mm, "_probe_ports", {9932: False, 30003: False}):
             s1.decide({}, {"q": q_ab}, media=["img.png"], prefer="text-dyn")
         u, _ = tr._usable_fill_dictionary(object(), {"Iron Sword": "鐵劍"})

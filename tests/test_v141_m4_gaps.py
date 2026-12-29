@@ -7,37 +7,30 @@ import modops, modops_size as size, modops_sources as sources, modops_stability 
 LIVE_BSARCH = Path(os.environ.get("MODOPS_LIVE_BSARCH", "__none__"))
 BSARCH_SHA256 = "5a8f1fd36adb183fcf3eec04e092f61f2afa5e9a869ab181f81bd65a55e5b267"
 GATES = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
-_SLOTS = ROOT / "config/renewal-slots.json"
+_SLOTS, jl = ROOT / "config/renewal-slots.json", json.loads
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
 _write_archive = lambda path, files: modops.sha256(zip_file(path, files))
 _esl = lambda data: data[:8] + (0x200).to_bytes(4, "little") + data[12:]
 
 
 def _write_clean_receipts(prof_dir, tier_size, ref_handles=100000):
-    ok, e4 = {"status": "PASS"}, {"e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}
-    files = {
-        "modops-size.json": {"schema": "modops.size.v1", "size": tier_size},
-        "modops-refcount.json": {"spec_count": ref_handles, **ok},
-        "modops-plugincheck.json": _D("schema status active malformed blocked disabled disabled_plugins", "modops.plugincheck.v1", "PASS", 5, [], [], [], []),
-        "modops-deleted-records.json": _D("schema status missing unreadable unresolved_form_ids navmesh", "modops.deleted-records.v1", "PASS", [], [], {}, {"winning_deleted": []}),
-        "modops-skse-scan.json": _D("schema incompatible unreadable unreadable_count counts", "modops.skse-scan.v1", [], [], 0, {"UNVERIFIED_UNREADABLE": 0}),
-        "modops-world.json": _D("schema status crashed save_check visits log_gates perf ui_qa", "modops.worldqa.v5", "PASS", False, ok,
-                                {"whiterun": ok, "dungeon": ok}, {**ok, **e4}, {**ok, "vram": {"delta_mib": 4096}, "frame_time": {"p1_low_fps": 72.0}}, ok),
-        "modops-capacity.json": _D("schema over_capacity provisional counts", "modops.capacity.v1", False, 0, {"full": 5, "light": 0}),
-        "modops-verify.json": _D("schema result launch_attempts game_closed profile_restored crash final_english log_gates",
-                                 "modops.verify.v2", "VERIFY_PASS", 1, True, True, None, "PASS", e4),
-        "modops-c1.json": _D("schema status fg_rollback selected_fg vistas", "modops.c1.v1", "PASS", True, False,
-                             {"whiterun": {"median_fps": 95.0, "p1_low_fps": 72.0}, "riften": {"median_fps": 96.0, "p1_low_fps": 65.0},
-                              "windhelm": {"median_fps": 105.0, "p1_low_fps": 78.0}}),
-        "modops-readback.json": {"schema": "modops.settings-audit.v1", **ok, "differences": []},
-        "modops-finalscan.json": {"schema": "modops.finalscan.v1", "ok": True, "counts": _D("english_left japanese_left mojibake_left raw_keys", 0, 0, 0, 0)},
-        "modops-done.json": {"schema": "modops.done.v1", "status": "DONE", "rows": []},
-    }
+    files = {"modops-size.json": {"schema": "modops.size.v1", "size": tier_size}, "modops-refcount.json": {"spec_count": ref_handles, "status": "PASS"}} | jl(
+        '{"modops-plugincheck.json":{"schema":"modops.plugincheck.v1","status":"PASS","active":5,"malformed":[],"blocked":[],"disabled":[],"disabled_plugins":[]},'
+        '"modops-deleted-records.json":{"schema":"modops.deleted-records.v1","status":"PASS","missing":[],"unreadable":[],"unresolved_form_ids":{},"navmesh":{"winning_deleted":[]}},'
+        '"modops-skse-scan.json":{"schema":"modops.skse-scan.v1","incompatible":[],"unreadable":[],"unreadable_count":0,"counts":{"UNVERIFIED_UNREADABLE":0}},'
+        '"modops-world.json":{"schema":"modops.worldqa.v5","status":"PASS","crashed":false,"save_check":{"status":"PASS"},"visits":{"whiterun":{"status":"PASS"},"dungeon":{"status":"PASS"}},'
+        '"log_gates":{"status":"PASS","e4":{"papyrus":{"status":"PASS","unlisted_stack_blocks":0}}},"perf":{"status":"PASS","vram":{"delta_mib":4096},"frame_time":{"p1_low_fps":72.0}},"ui_qa":{"status":"PASS"}},'
+        '"modops-capacity.json":{"schema":"modops.capacity.v1","over_capacity":false,"provisional":0,"counts":{"full":5,"light":0}},'
+        '"modops-verify.json":{"schema":"modops.verify.v2","result":"VERIFY_PASS","launch_attempts":1,"game_closed":true,"profile_restored":true,"crash":null,"final_english":"PASS","log_gates":{"e4":{"papyrus":{"status":"PASS","unlisted_stack_blocks":0}}}},'
+        '"modops-c1.json":{"schema":"modops.c1.v1","status":"PASS","fg_rollback":true,"selected_fg":false,"vistas":{"whiterun":{"median_fps":95.0,"p1_low_fps":72.0},"riften":{"median_fps":96.0,"p1_low_fps":65.0},"windhelm":{"median_fps":105.0,"p1_low_fps":78.0}}},'
+        '"modops-readback.json":{"schema":"modops.settings-audit.v1","status":"PASS","differences":[]},'
+        '"modops-finalscan.json":{"schema":"modops.finalscan.v1","ok":true,"counts":{"english_left":0,"japanese_left":0,"mojibake_left":0,"raw_keys":0}},'
+        '"modops-done.json":{"schema":"modops.done.v1","status":"DONE","rows":[]}}')
     for n, obj in files.items(): modops.write_json(prof_dir / n, obj)
 
 
 def _renew_spec(new_name="NewMod", **new):
-    b = _D("category cht_coverage esl known_defects full_slots dll runtimes save_safe pin_verified", "Combat", 0.0, False, 0, 1, False, ["1.7.104"], True, True)
+    b = jl('{"category":"Combat","cht_coverage":0.0,"esl":false,"known_defects":0,"full_slots":1,"dll":false,"runtimes":["1.7.104"],"save_safe":true,"pin_verified":true}')
     return {"soft_refs": {}, "slots": {"combat-slot": {"current": "old", "candidates": [
         {**b, "id": "old", "name": "OldMod", "quality_tier": 1, "supersedes": [], "plugins": ["OldMod.esp"]},
         {**b, "id": "new", "name": new_name, "quality_tier": 3, "supersedes": ["old"], "plugins": ["NewMod.esp"], **new}]}}}
@@ -48,8 +41,7 @@ class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
         super().setUp()
         self.prof, self.policy = self.mo2 / "profiles/Smoke", self.base / "tier-expansion.json"
         md(self.prof)
-        modops.write_json(self.policy, _D("schema verified_tiers staged_targets max_tier_step max_ref_handles max_full_plugins max_light_plugins esl_bias_min_pct required_live_gates",
-                                          "modops.tier-expansion.v1", [1000, 1500], [2000, 2500], 500, 800000, 244, 3800, 90.0, list(GATES)))
+        modops.write_json(self.policy, {**jl('{"schema":"modops.tier-expansion.v1","verified_tiers":[1000,1500],"staged_targets":[2000,2500],"max_tier_step":500,"max_ref_handles":800000,"max_full_plugins":244,"max_light_plugins":3800,"esl_bias_min_pct":90.0}'), "required_live_gates": list(GATES)})
         self.catalog([self.entry("ModA")])
         put(self.prof / "modlist.txt", "".join(f"+M{i}\n" for i in range(2000)))
 
@@ -140,8 +132,8 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         ch = self.base / "renew-click.html"
         spec = sources.discover_renewal_spec(
             self.ctx, discover=True, save_mode="clean_save", slots_path=_SLOTS, max_calls=15, click_output=ch,
-            query_fn=searches(lambda *_a, **_k: {"mods": {"nodes": [{"modId": 99001, "name": "Better Animator", "summary": "SKSE 1.7.104 plugin", "endorsements": 15000}]}}),
-            files_fn=lambda m, **_k: [{"fileId": 88001, "name": "BetterAnim.7z", "category": "MAIN", "date": 1700000000}],
+            query_fn=searches(lambda *_a, **_k: jl('{"mods":{"nodes":[{"modId":99001,"name":"Better Animator","summary":"SKSE 1.7.104 plugin","endorsements":15000}]}}')),
+            files_fn=lambda m, **_k: jl('[{"fileId":88001,"name":"BetterAnim.7z","category":"MAIN","date":1700000000}]'),
             contents_fn=lambda _m, _f, **_k: ["SKSE/Plugins/BetterAnim.dll"],
             github_fn=lambda _r: {"tag_name": "v2.5.1", "assets": [{"name": "OAR.7z", "browser_download_url": "https://example.invalid/OAR.7z", "digest": "sha256:" + "a" * 64}]})
         at(spec["schema"] == "modops.renewal-spec.v1" and "animation-replacer" in spec["slots"]
@@ -154,8 +146,8 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         put(self.prof / "modlist.txt", "+SkyUI\n")
         spec = sources.discover_renewal_spec(
             self.ctx, discover=True, save_mode="clean_save", slots_path=_SLOTS, max_calls=15, click_output=self.base / "renew-click.html",
-            query_fn=searches(lambda *_a, **_k: {"mods": {"nodes": [{"modId": 106418, "name": "SkyUI SE - Difficulty Persistence Fix", "summary": "SKSE 1.7.104 plugin", "endorsements": 15000}]}}),
-            files_fn=lambda m, **_k: [{"fileId": 449662, "name": "Fix.7z", "category": "MAIN", "date": 1700000000}],
+            query_fn=searches(lambda *_a, **_k: jl('{"mods":{"nodes":[{"modId":106418,"name":"SkyUI SE - Difficulty Persistence Fix","summary":"SKSE 1.7.104 plugin","endorsements":15000}]}}')),
+            files_fn=lambda m, **_k: jl('[{"fileId":449662,"name":"Fix.7z","category":"MAIN","date":1700000000}]'),
             contents_fn=lambda _m, _f, **_k: ["SKSE/Plugins/DifficultyFix.dll"])
         ae((("KEEP_CURRENT", []), ["nx-106418"]), ((spec["plan"]["ui-base"]["decision"], spec["owner_click_needed"]), [p["id"] for p in spec["peers"]["ui-base"]]))
         af("nx-106418" in [c["id"] for c in spec["slots"]["ui-base"]["candidates"]])
