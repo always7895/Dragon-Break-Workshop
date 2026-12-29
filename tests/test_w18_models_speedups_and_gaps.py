@@ -4,11 +4,8 @@ from unittest import mock
 from fixture import FakeMO2, ModelSettings, modops, put, zip_file, pm, pn, po, rjson, wjson, ae, af
 import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_ready, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_smoke_worldqa as _wqs
-NANO = "local-basalt/mistral-5-nano-uncensored"
-BASALT = "provider:basalt"
-GUARD = "GPU_RESERVED_CPU_ONLY_UNVERIFIED"
-CHOICES = {"yes": "Yes", "no": "No"}
-ANSWER = {"choice": "yes", "confidence": 0.95, "reason": "seen"}
+NANO, BASALT, GUARD, jl = "local-basalt/mistral-5-nano-uncensored", "provider:basalt", "GPU_RESERVED_CPU_ONLY_UNVERIFIED", json.loads
+CHOICES, ANSWER = jl('{"yes":"Yes","no":"No"}'), jl('{"choice":"yes","confidence":0.95,"reason":"seen"}')
 PNG, CHAT = b"\x89PNG\r\n\x1a\n" + b"\0" * 200, {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
 PI_OUT = json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": json.dumps(ANSWER)}]}}).encode()
 def provider(url="http://127.0.0.1:8001/v1", mid="mistral-5-nano-uncensored", images=("text", "image"), **kw):
@@ -135,23 +132,18 @@ class AgyCanary(ModelCase):
         os.utime(wjson(models._agy_canary_file(folder), rec), ns=(mtime * 10**9,) * 2)
     def test_newest_record_of_this_version_decides(self):
         af(models._agy_verified(self.prof))
-        for own, shared, want in (((1, "PASS"), (2, "FAIL"), False), ((2, "FAIL"), (1, "PASS"), False), ((2, "PASS"), (1, "FAIL"), True), ((1, "FAIL"), (2, "PASS"), True),
-                                  ((5, "PASS"), (5, "FAIL"), False), ((5, "FAIL"), (5, "PASS"), False), ((1, "PASS"), (9, "FAIL", "1.0"), True), ((9, "PASS", "1.0"), (8, "PASS", "1.0"), False)):
+        for own, shared, want in jl('[[[1,"PASS"],[2,"FAIL"],false],[[2,"FAIL"],[1,"PASS"],false],[[2,"PASS"],[1,"FAIL"],true],[[1,"FAIL"],[2,"PASS"],true],[[5,"PASS"],[5,"FAIL"],false],[[5,"FAIL"],[5,"PASS"],false],[[1,"PASS"],[9,"FAIL","1.0"],true],[[9,"PASS","1.0"],[8,"PASS","1.0"],false]]'):
             with self.subTest(own=own, shared=shared):
                 self.record(self.prof, *own), self.record(None, *shared)
                 ae(want, models._agy_verified(self.prof))
         models._agy_canary_file(self.prof).unlink(), self.record(None, 3)
         self.assertTrue(models._agy_verified(self.prof))  # the shared record alone is enough
     def test_a_record_counts_only_for_its_extension_mode(self):
-        strict = {"extensions": False}
-        opened = {"extensions": True}
         verified = lambda: tuple(models._agy_verified(self.prof, config=c) for c in (None, {}, {"allow_harness_extensions": True}))
-        for own, shared, want in (((1, "PASS", {}), (1, "PASS", strict), (True, True, False)), ((2, "PASS", opened), (1, "FAIL", {}), (False, False, True)),
-                                  ((1, "PASS", opened), (2, "FAIL", opened), (False, False, False)), ((5, "PASS", opened), (5, "FAIL", opened), (False, False, False)),
-                                  ((1, "PASS", strict), (9, "FAIL", opened), (True, True, False)), ((1, "PASS", opened), (9, "PASS", strict), (True, True, True))):
+        for own, shared, want in jl('[[[1,"PASS",{}],[1,"PASS",{"extensions":false}],[true,true,false]],[[2,"PASS",{"extensions":true}],[1,"FAIL",{}],[false,false,true]],[[1,"PASS",{"extensions":true}],[2,"FAIL",{"extensions":true}],[false,false,false]],[[5,"PASS",{"extensions":true}],[5,"FAIL",{"extensions":true}],[false,false,false]],[[1,"PASS",{"extensions":false}],[9,"FAIL",{"extensions":true}],[true,true,false]],[[1,"PASS",{"extensions":true}],[9,"PASS",{"extensions":false}],[true,true,true]]]'):
             with self.subTest(own=own, shared=shared):
                 self.record(self.prof, *own[:2], **own[2]), self.record(None, *shared[:2], **shared[2])
-                ae(want, verified())
+                ae(tuple(want), verified())
     def test_the_canary_runs_the_flags_of_the_current_mode_and_records_it(self):
         for value in (False, "true", True):
             wjson(self.cfg, {"models": {"allow_harness_extensions": value}})

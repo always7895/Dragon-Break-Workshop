@@ -102,8 +102,8 @@ class V1107ToV1109RegressionTests(FakeMO2, unittest.TestCase):
         ae(1, rep["strings"])
 
     def test_v1108_new_game_stage_dismisses_up_to_three_msgboxes(self):
-        msg = {"ok": True, "ready": True, "protected": True, "menu_blocked": True, "messagebox_open": True, "open_menus": ["MessageBoxMenu"]}
-        clr = {"ok": True, "ready": True, "protected": True, "menu_blocked": False, "messagebox_open": False, "open_menus": []}
+        msg = jl('{"ok":true,"ready":true,"protected":true,"menu_blocked":true,"messagebox_open":true,"open_menus":["MessageBoxMenu"]}')
+        clr = jl('{"ok":true,"ready":true,"protected":true,"menu_blocked":false,"messagebox_open":false,"open_menus":[]}')
         saves = self.base / "saves"
         saves.mkdir()
         import modops_newgame as ng
@@ -207,10 +207,8 @@ class Win32UnitTests(unittest.TestCase):
         ht = socket.htons
         r4 = lambda st, ip, pt, pid: struct.pack("<6I", st, int.from_bytes(bytes(ip), "little"), pt, 0, 0, pid)
         r6 = lambda ip, pt, st, pid: struct.pack("<16sII16sIIII", ip, 0, pt, b"\0" * 16, 0, 0, st, pid)
-        v4_rows = [r4(st, ip, ht(p) | m, pid) for st, ip, p, m, pid in (
-            (2, (127, 0, 0, 1), 11434, 0x80010000, 101), (2, (127, 0, 0, 2), 11435, 0xBEEF0000, 105),
-            (2, (0, 0, 0, 0), 8080, 0, 102), (2, (192, 168, 1, 2), 8081, 0, 103),
-            (6, (127, 0, 0, 1), 7777, 0, 104), (2, (127, 0, 0, 1), 7778, 0, 0))]
+        v4_rows = [r4(st, ip, ht(p) | m, pid) for st, ip, p, m, pid in jl(
+            '[[2,[127,0,0,1],11434,2147549184,101],[2,[127,0,0,2],11435,3203334144,105],[2,[0,0,0,0],8080,0,102],[2,[192,168,1,2],8081,0,103],[6,[127,0,0,1],7777,0,104],[2,[127,0,0,1],7778,0,0]]')]
         lo6 = b"\0" * 15 + b"\x01"
         v6_rows = [r6(ip, ht(p) | m, st, pid) for ip, p, m, st, pid in (
             (lo6, 1234, 0xDEAD0000, 2, 201), (b"\0" * 10 + b"\xff\xff\x7f\0\0\x01", 1235, 0xCAFE0000, 2, 205),
@@ -229,9 +227,9 @@ class Win32UnitTests(unittest.TestCase):
             ctypes.memmove(buf, blob, len(blob))
             return 0
         with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: _NS(GetExtendedTcpTable=get_tbl)):
-            ae({11434: {101}, 11435: {105}, 8080: {102}, 8081: {103}, 1234: {201}, 1235: {205}, 9000: {202}, 9001: {203}}, w32.tcp_listening_pids())
+            ae({int(k): {v} for k, v in jl('{"11434":101,"11435":105,"8080":102,"8081":103,"1234":201,"1235":205,"9000":202,"9001":203}').items()}, w32.tcp_listening_pids())
             calls.clear()
-            ae({11434: {101}, 11435: {105}, 1234: {201}, 1235: {205}}, w32.tcp_listening_pids(loopback_only=True))
+            ae({int(k): {v} for k, v in jl('{"11434":101,"11435":105,"1234":201,"1235":205}').items()}, w32.tcp_listening_pids(loopback_only=True))
 
     def test_split_cmdline_pdh_new_data_luid_elevate_and_hardware(self):
         # Wrapper processes must NOT be rejoined into target .exe

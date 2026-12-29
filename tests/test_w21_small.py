@@ -1,10 +1,9 @@
-import struct, sys, tempfile, unittest
+import json, struct, sys, tempfile, unittest
 from pathlib import Path
 from fixture import put, pn, po, rbytes, rjson, md, ae, af, at  # noqa: E402
 import modops_loggates as lg, modops_ngio as ngio
 
-WARN = "WARN : FNIS Parser > Scan FNIS Animations > SkyParkour in defaultmale > FAILED"
-FIRST = "WARN : FNIS Parser > ProcessFNISAnimationsCreature > _1stperson/SkyParkour in firstperson > FAILED"
+WARN, FIRST, jl = "WARN : FNIS Parser > Scan FNIS Animations > SkyParkour in defaultmale > FAILED", "WARN : FNIS Parser > ProcessFNISAnimationsCreature > _1stperson/SkyParkour in firstperson > FAILED", json.loads
 def plugin(*ids):
     rec = lambda kind, body, fid=0: kind + struct.pack("<IIIII", len(body), 0, fid, 0, 44) + body
     body = b"".join(rec(b"SPEL", b"", i) for i in ids)
@@ -159,10 +158,10 @@ class Small(unittest.TestCase):
         broken = "You\ufffd'd think Whiterun is safe, friend."
         words = "You'd think Whiterun is safe, friend."
         cht = "你會以為白漫城很安全，朋友。"
-        for text, fixed in ((broken, words), ("a\ufffdb", "a\ufffdb"), ("\ufffd'quoted'", "\ufffd'quoted'"), (words, words)): ae(fixed,
+        for text, fixed in jl('[["' + broken + '","' + words + '"],["a\\ufffdb","a\\ufffdb"],["\\ufffd\'quoted\'","\\ufffd\'quoted\'"],["' + words + '","' + words + '"]]'): ae(fixed,
             tr.repair_mojibake_text(text))
         ae((cht, None), (tr._translation_for(broken, {words: cht}, "plugin"), tr._translation_for("Lost\ufffdword", {words: cht}, "plugin")))
-        gap = lambda text: {"class": "EN", "text": text, "mod": "M", "surface": "mcm_config", "plugin": "a.json", "record": "-", "subrecord": "json", "n": -1, "formid": "x", "corrupted_source": "\ufffd" in text}
+        gap = lambda text: {**jl('{"class":"EN","mod":"M","surface":"mcm_config","plugin":"a.json","record":"-","subrecord":"json","n":-1,"formid":"x"}'), "text": text, "corrupted_source": "\ufffd" in text}
         asked = lambda *texts: [r["en"] for r in mt._mod_todo(SimpleNamespace(gaps=[gap(t) for t in texts], parsed=[], winners={}), known={}, index=None)]
         ae(([words], [words]), (asked(broken), asked(broken, words)))  # asked once, in words a model can read
     def test_fnis_scan_of_a_patched_folder(self):
@@ -190,8 +189,7 @@ class Small(unittest.TestCase):
         ids = {"magic.esp": {0x801, 0xA19B9}}.get
         dead = "; note\nSpell = 0x901E5~Magic.esp|Key|NONE|12\n\nSpell = 0xC7547~Magic.esp|Key\n"
         at(lg.dead_rule_file(dead, ids))
-        for text, why in (("; only a note\n", "no rule"), (dead + "Spell = 0xA19B9~Magic.esp|Key\n", "one live rule"), (dead + "Final Spell = 0x801~Magic.esp\n", "a key of two words"),
-                          (dead + "Keyword = SomeEditorID|Key\n", "an editor id"), (dead + "Spell = 0x5~Gone.esp\n", "a plugin that is not active"), (dead + "Spell = 0xFE012801~Magic.esp\n", "a light plugin's id")):
+        for text, why in jl('[["' + "; only a note\\n" + '","no rule"],["' + dead.replace("\n", "\\n") + 'Spell = 0xA19B9~Magic.esp|Key\\n","one live rule"],["' + dead.replace("\n", "\\n") + 'Final Spell = 0x801~Magic.esp\\n","a key of two words"],["' + dead.replace("\n", "\\n") + 'Keyword = SomeEditorID|Key\\n","an editor id"],["' + dead.replace("\n", "\\n") + 'Spell = 0x5~Gone.esp\\n","a plugin that is not active"],["' + dead.replace("\n", "\\n") + 'Spell = 0xFE012801~Magic.esp\\n","a light plugin\'s id"]]'):
             af(lg.dead_rule_file(text, ids), why)
 
     def test_dead_rule_files_hide_and_come_back(self):

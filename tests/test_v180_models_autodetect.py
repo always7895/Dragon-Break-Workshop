@@ -152,7 +152,7 @@ class BasaltResumeTests(unittest.TestCase):
 
     def test_every_lock_holder_resumes_a_pending_marker_outside_unittest(self):
         with po(self.h, "resume_llm_servers", se=OSError("no launcher")) as resume, _MPD(sys.modules):
-            for marked, ut, want in ((True, True, 0), (True, False, 1), (False, False, 1)):
+            for marked, ut, want in jl('[[true,true,0],[true,false,1],[false,false,1]]'):
                 self.h.basalt_resume_path().write_text("{}", "utf-8") if marked else self.h.basalt_resume_path().unlink()
                 if not ut: sys.modules.pop("unittest", None)
                 with self.h.held("modops go"): pass
@@ -226,12 +226,12 @@ class MultiSystemOneTests(CliTemp):
                 sent.append((port, set(payload["questions"])))
                 return {"model": "m", "answers": nem if port == 9931 else {"screen": scr(c, p)} if set(payload["questions"]) == {"screen"} else rest}
             return systemone.systemone_client(port_probe=lambda q: q in (9931, 9932), http_post=post).evaluate({"controller_signal": sig}, wq.ADVISOR_QUESTIONS, ["s1-x.png"]), sent
-        for c, p, sig, act in (("in_world", 0.92, "walk_start", "none"), ("loading_screen", 0.90, "menu_settled", "wait")):
+        for c, p, sig, act in jl('[["in_world",0.92,"walk_start","none"],["loading_screen",0.90,"menu_settled","wait"]]'):
             got, sent = run(c, p, sig)
             ae((([(9932, {"screen"})], act, 0.0, 0.0, 1.0), (act, False)), (
                 (sent, got["action"]["choice"], got["render_defect"]["noul"], got["error_text"]["noul"], got["action"]["probabilities"][act]),
                 (wq._parse_answers(got)[0]["action"]["choice"], wq._parse_answers(got)[1])))
-        for c, p, sig in (("in_world", 0.92, "world_signal"), ("message_box", 0.91, "walk_start"), ("black_or_frozen", 0.88, "idle_end"), ("in_world", 0.72, "walk_start")):
+        for c, p, sig in jl('[["in_world",0.92,"world_signal"],["message_box",0.91,"walk_start"],["black_or_frozen",0.88,"idle_end"],["in_world",0.72,"walk_start"]]'):
             got, sent = run(c, p, sig)
             ae(([(9932, {"screen"}), (9932, {"render_defect", "error_text", "action"}), (9931, {"action"})], (c, 0.7, "m")),
                (sent, (got["screen"]["choice"], got["error_text"]["noul"], got["action"]["arbiter_model"])), (c, sig))

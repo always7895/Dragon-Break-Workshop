@@ -78,7 +78,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
 
     def test_patcher_scripts_and_skypatcher_advisories_never_needs_file(self):
         u = lambda mid: {"url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}/", "nexus_mod_id": mid, "nexus_game": "skyrimspecialedition"}
-        by_pl = {"unlimitedbookshelves.esp": {"name": "Unlimited Bookshelves - SkyPatcher Edition", "modid": 12345}, "owl.esp": {"name": "Open World Loot", "modid": 49681}}
+        by_pl = jl('{"unlimitedbookshelves.esp":{"name":"Unlimited Bookshelves - SkyPatcher Edition","modid":12345},"owl.esp":{"name":"Open World Loot","modid":49681}}')
         mk_r = lambda pl, pp, us, txt: _D("class state plugin target_plugins patch_plugins patch_files urls text", "PATCH_AVAILABLE", "TRUE", pl, [], [pp], [], us, txt)
         rows = [
             mk_r("UnlimitedBookshelves.esp", "UnlimitedBookshelvesPatch.esp", [u(164), u(19160)],
@@ -141,7 +141,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             ae((["resolve", "plan_review"], "MATCH"), (events, rjson(cf)[cpp._cache_key(ci)]["check"]))
             af("還找不到確定的檔案" in rtxt(t / "dl" / oc.OWNER_CLICK_PAGE))
         rng = random.Random(62)
-        sts = ("PENDING_OWNER_CLICK", "PATCHER_ADVISORY", "HUB_CHECKED_NONE_NEEDED", "COVERED_BY_CATALOGUE", "TARGET_NOT_SELECTED", "REFUSED_BY_GATE")
+        sts = "PENDING_OWNER_CLICK PATCHER_ADVISORY HUB_CHECKED_NONE_NEEDED COVERED_BY_CATALOGUE TARGET_NOT_SELECTED REFUSED_BY_GATE".split()
         for _ in range(50):
             batch = [self._cand(10000 + i, f"P{10000 + i}.esp" if st != "HUB_CHECKED_NONE_NEEDED" else None, status=st,
                                 **({"file_id": (10000 + i) * 10, "file_name": f"P{10000 + i}.7z", "file_check": "MATCH"} if st == "PENDING_OWNER_CLICK" else {}))
@@ -171,10 +171,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
         with _TD() as tmp:
             t = Path(tmp)
             md(t / "game/Data")
-            mods = (("BrokenDll", "BrokenDll.esp", ()), ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp", ("BrokenDll.esp",)),
-                    ("ModOps - Face Forward", "ModOps - Face Forward.esp", ("BrokenDll.esp",)),
-                    ("ModOps - CHT Fill", "ModOps - CHT Fill - brokendll.esp", ("BrokenDll.esp",)),
-                    ("ModOps - CHT Lstring Repair", "BrokenCopy.esp", ("BrokenDll.esp",)))
+            mods = jl('[["BrokenDll","BrokenDll.esp",[]],["ModOps - Conflict Patch","ModOps - Conflict Patch.esp",["BrokenDll.esp"]],["ModOps - Face Forward","ModOps - Face Forward.esp",["BrokenDll.esp"]],["ModOps - CHT Fill","ModOps - CHT Fill - brokendll.esp",["BrokenDll.esp"]],["ModOps - CHT Lstring Repair","BrokenCopy.esp",["BrokenDll.esp"]]]')
             mo2, prof, _ = _mk_prof(t, [(m, p, _esp(ms)) for m, p, ms in mods],
                                     "".join(f"+{m[0]}\n" for m in reversed(mods)), "".join(f"*{m[1]}\n" for m in mods))
             ctx = _NS(mo2=mo2, profile_dir=prof, game=t / "game", catalogue=None)
@@ -223,7 +220,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
            ((rc, seen.get("replace"), seen.get("text")), (rc2, cap.get("r")), (res["status"], res["breaker"], res["accepted_batches"], res["attempted_batches"]), [e["name"] for e in grown["entries"]]))
 
     def test_z2p_r1_self_heal_autodebug_translate_and_click_guards(self):
-        ae(("AVAILABLE", ""), models._backend_status({"backends": [{"name": "agy", "status": "AVAILABLE"}]}, "agy", "gemini-4-neon-medium"))
+        ae(("AVAILABLE", ""), models._backend_status(jl('{"backends":[{"name":"agy","status":"AVAILABLE"}]}'), "agy", "gemini-4-neon-medium"))
         with _TD() as td:
             mo2, prof, ini = _mk_prof(Path(td), (
                 ("Baked Goods - Skyrim Engine Fixes 1.9.4", "SKSE/Plugins/BakedGoods.dll", b"MZ"),
@@ -242,7 +239,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
                 modops.go_first_start(go)
         ae(("Lingering Subtitle - Engine Fix", "Baked Goods - Skyrim Engine Fixes 1.9.4", "Baked Goods - Skyrim Engine Fixes 1.9.4"), (c1, c2, c3))
         item = {"en": "Poisons last twice as long and gain 50% power.", "where": "PERK.DESC M.esp", "mod": "QuestMod", "terms": [("Diffuse", "漫反射")]}
-        tagged = {"en": "<font color='#fff'>Poisons last twice as long and gain 50% power.</font>", "where": "PERK.DESC M.esp", "mod": "QuestMod"}
+        tagged = jl('{"en":"<font color=\'#fff\'>Poisons last twice as long and gain 50% power.</font>","where":"PERK.DESC M.esp","mod":"QuestMod"}')
         at(mt.check_answer(item, "毒藥持續時間變為 2 倍，威力提升 50%。") is None and mt.check_answer(item, "毒藥持續時間變為 2 倍，威力提升。") is not None
            and mt.check_answer(tagged, "毒藥持續時間變為 2 倍，威力提升 50%。") is not None
            and mt.check_answer(tagged, "<font color='#fff'>毒藥持續時間變為 2 倍，威力提升 50%。</font>") is None)
@@ -285,9 +282,9 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             a1 = ad.select_evidence_culprit(ctx_c, {"stack_hits": [], "after": 0})
             cl_p.unlink()
             a2 = ad.select_evidence_culprit(ctx_c, {"stack_hits": [], "after": 0})
-            cat_p = wjson(Path(td) / "cat.json", {"schema": "modops.modlist-catalog.v1", "entries": [{"name": "Dynamic Terrain Deformation skse", "enabled": True}]})
+            cat_p = wjson(Path(td) / "cat.json", jl('{"schema":"modops.modlist-catalog.v1","entries":[{"name":"Dynamic Terrain Deformation skse","enabled":true}]}'))
             rep_cs = wq.dispatch_auto_repairs(_NS(mo2=mo2, profile_dir=prof, ini=ini, catalogue=cat_p, game=Path(td) / "game"),
-                                              {"log_gates": {"e4": {"community_shaders": {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR"}}}}, apply=False)
+                                              jl('{"log_gates":{"e4":{"community_shaders":{"status":"FAIL","reason":"CS_INIT_OR_COMPILE_ERROR"}}}}'), apply=False)
             ae(("Item Based Tempering", "Dynamic Terrain Deformation skse"), (a1, a2))
             at(any(a["culprit"] == "Dynamic Terrain Deformation skse" and a["action"] == "skse_dll_quarantine" for a in rep_cs["actions"]))
         with _TD() as td:
@@ -315,7 +312,7 @@ class ZeroNotFoundCompatTests(unittest.TestCase):
             md(mo2 / "mods/DynDOLOD Output")
             st_p = put(prof / "modops-lod-auto.json", '{"status": "CURRENT"}')
             ae([], modops.rollback_fresh_autogen(_NS(mo2=mo2, profile_dir=prof, _autogen_fresh=[{"mod": "DynDOLOD Output", "kind": "lod", "state_path": str(st_p), "fingerprint": "f1"}]),
-                                                 {"save_check": {}}, {"status": "CRASH", "reason": "NEW_CRASH_LOG", "probable_mod": "Item Based Tempering"}))
+                                                 {"save_check": {}}, jl('{"status":"CRASH","reason":"NEW_CRASH_LOG","probable_mod":"Item Based Tempering"}')))
 
 
 class PeriodicUltraLeanTests(unittest.TestCase):
@@ -396,19 +393,16 @@ class PeriodicUltraLeanTests(unittest.TestCase):
     def test_single_launch_folds_stale_c1_and_forced_new_game(self):
         with _TD() as td:
             ctx = self._mk_ctx(td)
-            wjson(ctx.catalogue, {"entries": [], "new_game": {"enabled": True, "ap_cycle": True}})
-            wjson(ctx.profile_dir / "modops-c1.json", {"schema": "modops.c1.v1", "status": "UNVERIFIED", "reason": "C1_STALE: CommunityShaders.dll changed",
-                                                       "winner": {"name": "ultra", "preset": {"name": "ultra", "cs": {"Upscaling": {"frameGenerationMode": 0}}}}})
-            wjson(ctx.profile_dir / "modops-newgame-e3.json", {"status": "PASS", "input_fingerprint": "same-fp"})
+            wjson(ctx.catalogue, jl('{"entries":[],"new_game":{"enabled":true,"ap_cycle":true}}'))
+            wjson(ctx.profile_dir / "modops-c1.json", jl('{"schema":"modops.c1.v1","status":"UNVERIFIED","reason":"C1_STALE: CommunityShaders.dll changed","winner":{"name":"ultra","preset":{"name":"ultra","cs":{"Upscaling":{"frameGenerationMode":0}}}}}'))
+            wjson(ctx.profile_dir / "modops-newgame-e3.json", jl('{"status":"PASS","input_fingerprint":"same-fp"}'))
             ctx._go_launch_budget = _NS(launch_attempts=1, game_pids={4242}, wer_clones=[])
-            ctx._go_report = {"mode": "VERIFY", "startup": {"status": "PASS"}, "ime": {}, "prune": {}}
+            ctx._go_report = jl('{"mode":"VERIFY","startup":{"status":"PASS"},"ime":{},"prune":{}}')
             seen_kw = []
             vistas = [{"key": k, "status": "PASS", "frame_time": {"median_fps": 95.0, "p1_low_fps": 72.0}} for k in ("whiterun", "riften", "windhelm")]
             def fwq(_c, **kw):
                 seen_kw.append(kw)
-                return {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "ime": {"status": "IME_CLOSED"},
-                        "profile_restored": True, "game_closed": True, "aborted": False, "evidence": {"data_loaded": True}, "c1": {"fg": False, "vistas": vistas},
-                        "new_game_e3": {"status": "PASS", "reason": "NEW_GAME_SINGLE_LAUNCH_PASS", "single_launch": True, "pid": 4242, "relaunches": 0}}
+                return {**jl('{"status":"PASS","reason":"WORLD_PASS","startup":{"status":"PASS"},"ime":{"status":"IME_CLOSED"},"profile_restored":true,"game_closed":true,"aborted":false,"evidence":{"data_loaded":true},"new_game_e3":{"status":"PASS","reason":"NEW_GAME_SINGLE_LAUNCH_PASS","single_launch":true,"pid":4242,"relaunches":0}}'), "c1": {"fg": False, "vistas": vistas}}
             go = _NS(ctx=ctx, args=_NS(save_check=False, _smoke=False, launch_timeout=180), entries=[], relaunches=0, rebuild=False)
             with mock.patch.dict(os.environ, {"MODOPS_FORCE_E3": "1"}), po(modops.modops_rules, "decide", ("new-fp", "forced")), \
                  po(modops, "_prepare_in_session_new_game", {"spec": {"enabled": True}}) as m_prep, po(modops.modops_worldqa, "advisor_wanted", False), \

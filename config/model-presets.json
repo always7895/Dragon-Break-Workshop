@@ -1182,6 +1182,28 @@
         "--no-skills",
         "--no-themes"
       ]
+    },
+    "hostlock_v2": {
+      "consts": {
+        "RAM_MIN_BYTES": 68719476736,
+        "VRAM_MIN_MIB": 24576,
+        "COMFY_BUSY_WAIT_S": 21600,
+        "COMFY_BUSY_RETRY_S": 15,
+        "LLM_RECLAIM_WAIT_S": 30,
+        "V2_SCHEMA": "modops.vram-manifest.v2",
+        "IDLE_S": 600,
+        "MIN_FREE": 21474836480,
+        "GIB": 1073741824,
+        "PROBE_TIMEOUT_S": 0.8
+      },
+      "tuples": {
+        "_BAT_EXT": [".bat", ".cmd"],
+        "_PRE_KS": ["pre_vram_mib", "pre_ws_ram_mib", "pre_commit_mib"]
+      },
+      "rx": {
+        "_RC_AV0_RE": "\\A(?:\"(?:[^\"\\\\]|\\\\+[^\"\\\\])+\"|[^\" \\t]+)(?:[ \\t]|\\Z)",
+        "_RC_BADQ_RE": "(?<![ \\t])\"\"|\"\"(?![ \\t]|\\Z)"
+      }
     }
   }
 }

@@ -7,27 +7,20 @@ from modops_shared import use_shared, wapi
 use_shared(globals(), 'hostlock_c')
 from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
 import modops_win32 as w32
+load_consts(globals(), read_json(REPO_ROOT / "config/model-presets.json")["constants"]["hostlock_v2"])
 _SE = suppress(Exception)
-RAM_MIN_BYTES = 68719476736
-VRAM_MIN_MIB = 24576
-COMFY_BUSY_WAIT_S = 21600
-COMFY_BUSY_RETRY_S = 15
-LLM_RECLAIM_WAIT_S = 30
 # SYNCHRONIZE | MUTEX_MODIFY_STATE for SYSTEM, Administrators, NETWORK SERVICE (CI) and interactive users
 class HostLockError(RuntimeError): pass
 class HostLockBusy(HostLockError): pass
 def _local_p(name): return Path(env("LOCALAPPDATA") or tempfile.gettempdir(), "Skyrim-ModOps/" + name)
 def lock_path():
-    if (override := env(LOCK_ENV)): return Path(override)
-    return Path(gor(_env, "PUBLIC", r"C:\Users\Public"), 'Skyrim-ModOps/host.lock') if is_nt() else _local_p("host.lock")
+    return Path(ov) if (ov := env(LOCK_ENV)) else (Path(gor(_env, "PUBLIC", r"C:\Users\Public"), 'Skyrim-ModOps/host.lock') if is_nt() else _local_p("host.lock"))
 def basalt_resume_path():  # per user: CI in session 0 must never start the user's Basalt
     return lock_path().with_name("resume-basalt.json") if env(LOCK_ENV) else _local_p("resume-basalt.json")
 def vram_handoff_log_path(): return basalt_resume_path().with_name("vram-handoff.json")
-V2_SCHEMA = "modops.vram-manifest.v2"
 _LC_CACHE = {}
 _HEALING = []
 _FENCE_HELD = set()
-_BAT_EXT = (".bat", ".cmd")
 def _mm(): return __import__("modops_models")
 def _er(eid, rsn): return mk("ok id reason", False, eid, rsn)
 def _bad_drv(p): return is_nt() and nfm(_QR100, p.drive)
@@ -90,9 +83,7 @@ def auto_heal_vram_manifest(*, env=None, timeout=45.0):
 def _is_allowed_runner(exe, argv=(), cfg=None, *, for_resume=False):
     lc = cfg or _lifecycle_cfg()
     if (ce := cf(pn_of(str(exe)))) in lc["deny"]: return False
-    if (m := lc["markers"].get(ce)) is not None:
-        return bool(m) and (list(argv[1 : 1 + len(m)]) == m or (for_resume and ce == "ollama.exe" and list(argv[1:2]) == ["serve"]))
-    return ce in lc["runners"] or stemcf(Path(ce)) in LLM_NAMES
+    return (bool(m) and (list(argv[1 : 1 + len(m)]) == m or (for_resume and ce == "ollama.exe" and list(argv[1:2]) == ["serve"]))) if (m := lc["markers"].get(ce)) is not None else (ce in lc["runners"] or stemcf(Path(ce)) in LLM_NAMES)
 def _restore_budget_ok(eng, idx, *, free_vram=None, pdh_ok=None, avail_phys=None, avail_pf=None, adapter_luid=None, pend=(0, 0, 0)):
     pv, pws, pcm = (gi0(eng, k) for k in _PRE_KS)
     if not (pv or pws or pcm): return True, "OK"
@@ -139,8 +130,8 @@ def _restore_evicted_engine(eng, timeout=30.0):
         if skyrim_live(): return _er(eid, "RESUME_GATED")
         try: _call_spec(url, r_spec, mid, max(1.0, dl - mono()))
         except Exception as exc: return _er(eid, f"RELOAD_FAILED:{ename(exc)}")
-    if (lp := spec.get("loaded_models_path")) and not _wait(lambda: skyrim_live() or set(want) <= set(_loaded_models(url, lp)), max(0.5, dl - mono())): return _er(eid, "RELOAD_NOT_RESIDENT")
-    return _er(eid, "RESUME_GATED") if skyrim_live() else mk("ok id reloaded", True, eid, want)
+    return (_er(eid, "RELOAD_NOT_RESIDENT") if (lp := spec.get("loaded_models_path")) and not _wait(lambda: skyrim_live() or set(want) <= set(_loaded_models(url, lp)), max(0.5, dl - mono()))
+            else (_er(eid, "RESUME_GATED") if skyrim_live() else mk("ok id reloaded", True, eid, want)))
 def _record_handoff(event):
     with _SE:
         cur = read_json_or(path := vram_handoff_log_path())
@@ -152,15 +143,14 @@ def skyrim_live():  # an unreadable process list counts as live: never risk Skyr
     except Exception: return True
 def _split_cmdline(cmdline): return w32.split_cmdline(cmdline)
 def _extract_port(argv):
-    for i, a in enumerate(argv[1:], 1):
+    for i, a in enumerate((argv or ())[1:], 1):
         val = argv[i + 1] if a in _QT2 and lgt(argv, i + 1) else (a.partition("=")[2] if a.startswith(_QT1) else None)
         if val and val.isdigit() and 1024 <= int(val) <= 65535: return int(val)
     return
 def _parse_safe_cmdline(cmdline, stem):
-    if (any_in(_BAD_CMD_CH, cmdline) or not (argv := _split_cmdline(cmdline)) or not allm(is_text, argv)
+    return None if (any_in(_BAD_CMD_CH, cmdline) or not (argv := _split_cmdline(cmdline)) or not allm(is_text, argv)
             or any_in(_BAD_CMD_CH, j0(argv)) or any(a.startswith("--type=") or a == "--multiprocessing-fork" for a in argv[1:])
-            or stemcf(p := vp(argv, 0)) in _SHELL_STEMS or stem in _SHELL_STEMS or (p.suffix and extcf(p) != ".exe")): return
-    return argv, _extract_port(argv)
+            or stemcf(p := vp(argv, 0)) in _SHELL_STEMS or stem in _SHELL_STEMS or (p.suffix and extcf(p) != ".exe")) else (argv, _extract_port(argv))
 def _resume_cmdline_engine(eng, timeout=30.0):
     eid = eng.get("id", "unknown")
     argv, port = gg(eng, 'argv port')
@@ -177,21 +167,28 @@ def _resume_cmdline_engine(eng, timeout=30.0):
     def ready():
         if not (is_int(port) and mm._port_open(port)): return False
         u = f'http://127.0.0.1:{port}'
-        return bool(mm.probe_local_models(u + '/v1', "openai") or try_or(lambda: is_dict(mm.call_local_json(u + (_eng_spec(eng, eid).get("health_path") or "/v1/models"), timeout=2, _lifecycle_control=True)), False, Exception))
+        return bool(mm.probe_local_models(u + '/v1', "openai") or try_or(lambda: is_dict(mm.call_local_json(u + (_eng_spec(eng, eid).get("health_path") or "/v1/models"), timeout=2, _lifecycle_control=True)), False))
     if ready(): return pr(True, False)
     live = [pid for nm, pid in _csv_rows(_tasklist_csv()) if cfeq(nm, ncf(res))]
     already = bool(live) and (port is None or mm._port_open(port) or any((ep := _extract_port(_split_cmdline(c))) == port or (ep is None and leq(live, 1)) for c in _llm_cmdlines(live).values()))
+    proc = None
     if not already:
         aenv = _safe_env(gd(eng, "allowlisted_env")) or {}
         if cfeq(eid, "ollama") and is_int(port) and port != 11434: aenv.setdefault("OLLAMA_HOST", f"127.0.0.1:{port}")
-        use_rc = (rc := gs_o(eng, "raw_cmdline")) and not any_in(_BAD_CMD_CH, rc) and _split_cmdline(rc)[1:] == argv[1:]
-        if mm._spawn_detached(rc if use_rc else full, **{k: v for k, v in mk("cwd env executable", _safe_cwd(gs_o(eng, "captured_cwd"), mm), aenv, str(res) if use_rc else None).items() if v}) is None:
+        use_rc = bool((rc := gs_o(eng, "raw_cmdline")) and not any_in(_BAD_CMD_CH, rc) and _RC_AV0_RE.match(rc)
+                      and not _RC_BADQ_RE.search(rc) and (rc_av := _split_cmdline(rc)) and rc_av[1:] == argv[1:])
+        if (proc := mm._spawn_detached(rc if use_rc else full, **{k: v for k, v in mk("cwd env executable", _safe_cwd(gs_o(eng, "captured_cwd"), mm), aenv, str(res) if use_rc else None).items() if v})) is None:
             return _er(eid, "SPAWN_FAILED")
     if nis(port, int): return mk("ok id started", True, eid, not already)
-    return pr(False, "NOT_HEALTHY_AFTER_START") if not _wait(lambda: skyrim_live() or ready(), max(1.0, float(timeout)), 0.5) else pr(not (sl := skyrim_live()), "RESUME_GATED" if sl else not already)
+    sl = []
+    if not _wait(lambda: (sl.append(1) or True) if skyrim_live() else ready(), max(1.0, float(timeout)), 0.5): return pr(False, "NOT_HEALTHY_AFTER_START")
+    if sl:
+        if not already and proc:
+            with _SE: terminate_tree(proc.pid, timeout=10) if is_nt() and ga(proc, "pid") else proc.kill()
+        return pr(False, "RESUME_GATED")
+    return pr(True, not already)
 def _marker_fresh(rec, now, max_age_s):
     return type(at := og(rec, "stopped_at")) in _T_IF and now - (max(max_age_s, 604800) if _is_v2(rec) else max_age_s) <= at <= now + 5
-_PRE_KS = ("pre_vram_mib", "pre_ws_ram_mib", "pre_commit_mib")
 def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, timeout=None, warmup=False, adapter_luid=None):
     marker = basalt_resume_path()
     if geq(e := nn(env, _env), "MODOPS_NO_MODEL_CONFIG", "1") or geq(e, "MODOPS_AUTO_RESUME_BASALT", "0") or skyrim_live(): return ok_r(False, "RESUME_GATED")
@@ -201,9 +198,8 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, 
         with _guard(marker):
             if marker.is_symlink(): return ok_r(False, "RESUME_MARKER_LINK")
             try: rec = read_json(marker)
-            except ValueError: rec = None
-            except OSError:
-                if not force: return ok_r(False, "NO_MARKER")
+            except _E_OV as exc:
+                if not force and isinstance(exc, OSError): return ok_r(False, "NO_MARKER")
                 rec = None
             if not (force or _marker_fresh(rec, time.time(), max_age_s)):
                 unlink_ok(marker)
@@ -216,42 +212,49 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, 
             results = []
             failed = []
             rn = 0
-            pend = [0, 0, 0]
+            pd = {}
+            pv = {}
+            dec = lambda x, a, b: max(0, x - max(0, a - b)) if a is not None and b is not None else x
+            gm = lambda: w32.global_memory_mib() or (None, None)
             mm = _mm()
             to = timeout or 30
-            def _start(eng, eid, kind):
-                if kind == "bat" or eng.get("launcher_bat"):
-                    if is_int(ep := eng.get("port")) and mm._port_open(ep): return mk("ok id port started", True, eid, ep, False)
-                    return {"id": eid, **_spawn_verified_bat(gor2(eng, "launcher_bat", "script") or "", cwd=eng.get("captured_cwd"), env=gd(eng, "allowlisted_env"))}
+            def _start():
+                if kind == "bat" or g("launcher_bat"):
+                    return mk("ok id port started", True, eid, ep, False) if is_int(ep := g("port")) and mm._port_open(ep) else {"id": eid, **_spawn_verified_bat(gor2(eng, "launcher_bat", "script") or "", cwd=g("captured_cwd"), env=gd(eng, "allowlisted_env"))}
                 if kind == "launcher":
                     return mm.ensure_executor_server(eid, **{k: v for k, v in mk("env timeout warmup spawner", env, timeout, warmup or None,
                                                      (lambda _a: None) if eid == "basalt" and _basalt_pids(_tasklist_csv()) else None).items() if v is not None})
-                if kind == "studio": return mk("ok id reason", bool((msg := _stop_studio_service(eid, "start")) and msg.startswith("started")), eid, msg or "STUDIO_UNCONFIGURED")
-                return _resume_cmdline_engine(eng, to) if kind == "cmdline" else _er(eid, "UNKNOWN_ENGINE_KIND")
+                return (mk("ok id reason", bool((msg := _stop_studio_service(eid, "start")) and msg.startswith("started")), eid, msg or "STUDIO_UNCONFIGURED") if kind == "studio"
+                        else (_resume_cmdline_engine(eng, to) if kind == "cmdline" else _er(eid, "UNKNOWN_ENGINE_KIND")))
             for eng in (gl(rec, "engines") if is_dict(rec) and (_is_v2(rec) or "engines" in rec) else [{"id": "basalt", "kind": "launcher"}]):
                 g = eng.get
                 eid = g("id", "basalt")
                 kind = g("kind", "launcher")
                 luid = adapter_luid or g("adapter_luid") or og(rec, "adapter_luid")
+                ks = (w32._luid_pair(luid), 1, 2)
+                pend = [g0(pd, k) for k in ks]
                 if has_p := any(pre := [gi0(eng, k) for k in _PRE_KS]):
                     fv, pok = global_vram_free_mib(luid)
-                    ap_, pf_ = w32.global_memory_mib() or (None, None)
+                    cur = (fv, *gm())
+                    pend = [dec(p, pv.get(k), c) for k, p, c in zip(ks, pend, cur)]
+                    pd.update(zip(ks, pend))
                 if skyrim_live(): r = _er(eid, "RESUME_GATED")
-                elif has_p and not (b := _restore_budget_ok(eng, rn, free_vram=fv, pdh_ok=pok, avail_phys=ap_, avail_pf=pf_, adapter_luid=luid, pend=pend))[0]: r = _er(eid, b[1])
+                elif has_p and not (b := _restore_budget_ok(eng, rn, free_vram=fv, pdh_ok=pok, avail_phys=cur[1], avail_pf=cur[2], adapter_luid=luid, pend=pend))[0]: r = _er(eid, b[1])
                 elif geq(eng, "stop_mode", "WEIGHTS_EVICTED"):
-                    if ng(r := _restore_evicted_engine(eng, to), "ok") and gs_o(r, "reason").startswith("RELOAD_FAILED:") and (sr := _start(eng, eid, kind)).get("ok"):
+                    if ng(r := _restore_evicted_engine(eng, to), "ok") and gs_o(r, "reason").startswith("RELOAD_FAILED:") and (sr := _start()).get("ok"):
                         r = _restore_evicted_engine(eng, to) if g("loaded_models") else sr
-                else: r = _start(eng, eid, kind)
+                else: r = _start()
                 results.append(r)
                 if r.get("ok"):
                     rn += 1
                     if has_p:
-                        pend = [p + max(0, pr - max(0, (c or 0) - (a or 0))) for p, pr, c, a in zip(
-                            pend, pre, (fv, ap_, pf_), (global_vram_free_mib(luid)[0], *(w32.global_memory_mib() or (0, 0))))]
+                        aft = (global_vram_free_mib(luid)[0], *gm())
+                        pd.update(zip(ks, (dec(p + pr, c, a) for p, pr, c, a in zip(pend, (0, 0, 0) if gfl(r, "started") else pre, cur, aft))))
+                        pv.update(zip(ks, aft))
                 elif gnin(r, "reason", _TERMINAL_RESUME): failed.append(eng)
             if not failed: unlink_ok(marker)
             elif is_dict(rec) and nsym(marker): write_json(marker, {**rec, "engines": failed}, durable=True)
-            out = ok_r(True, "OK") if not results else (results[0] if leq(results, 1) else ok_r(all(r.get("ok") for r in results), nx(r.get("reason") for r in results if ng(r, "ok")) or "OK", engines=results))
+            out = ok_r(True, "OK") if not results else (results[0] if leq(results, 1) else ok_r(not (bad := nx(r for r in results if ng(r, "ok"))), og(bad, "reason") or "OK", engines=results))
             _record_handoff(mk('event ok elapsed_s vram_before_mib vram_after_mib results', "RESUME_AFTER_GAME", gb(out, "ok"), g_sec(mono, t0), vram_0, _dxgi_free_mib(), results))
             return out
     finally: _HEALING.pop()
@@ -269,8 +272,7 @@ def _dead_record(path):
     try: mtime = fmtime(path)
     except OSError: return False
     record = read_json_or(path)  # a lock older than this boot is dead even if another account reused its PID
-    if is_dict(record) and is_int(start := record.get("start")) and process_start(record.get("pid")) == start: return False  # alive, whatever the clock says
-    return record if (record is None and time.time() - mtime > 5) or mtime < _boot_time() - 2.0 or owner_gone(record) else False
+    return False if is_dict(record) and is_int(start := record.get("start")) and process_start(record.get("pid")) == start else (record if (record is None and time.time() - mtime > 5) or mtime < _boot_time() - 2.0 or owner_gone(record) else False)
 _SecurityAttributes = _st("_SecurityAttributes", "length:D,descriptor:V,inherit:B")
 def _create_mutex(k32, name):
     sd = wintypes.LPVOID()
@@ -357,8 +359,8 @@ def _write_v2_manifest(entries, pids=(), vram_before=None, grace_s=60.0):
     now = time.time()
     merged = list(entries)
     pids_out = list(pids)
-    if is_dict(old := read_json_or(marker) if nsym(marker) else None) and _marker_fresh(old, now, 21600):
-        ek = lambda x: (x.get("id"), x.get("port"), tuple(gseq(x, "argv")) if x.get("port") is None else None)
+    if is_dict(old := read_json_or(marker) if nsym(marker) else None) and _marker_fresh(old, now, 604800 if _is_v2(old) else 21600):
+        ek = lambda x: (x.get("id"), x.get("port"), tuple(gseq(x, "argv")) if gno(x, "port") else None)
         if prior := [e for e in gseq(old, "engines") if is_dict(e) and gne(e, "status", "RESTORED")]:
             merged += [e for e in prior if ek(e) not in {ek(x) for x in merged}]
             pids_out = uniq([*gseq(old, "pids"), *pids_out])
@@ -390,8 +392,8 @@ def handoff_all_gpu_engines(engines, *, adapter_luid=None, grace_s=60.0, timeout
         ws, cm = map(sum, zip(*ms)) if (ms := [m for p in tree or [pid] * live if (m := w32.process_memory_mib(p))]) else (0, 0)
         row = mk("id engine url port pre_vram_mib pre_ws_ram_mib pre_commit_mib", g("id") or eid, eid, url, port,
                  nn(vr, gi0(eng, "pre_vram_mib")), ws or gi0(eng, "pre_ws_ram_mib"), cm or gi0(eng, "pre_commit_mib"))
-        if url and g2(spec, "unload_spec", "path") and (lp := spec.get("loaded_models_path")) and (loaded := g("loaded_models") or _loaded_models(url, lp)):
-            for mid in loaded: _call_spec(url, spec["unload_spec"], mid, 3, True)
+        if url and (us := gmap(spec, "unload_spec")).get("path") and (lp := spec.get("loaded_models_path")) and (loaded := g("loaded_models") or _loaded_models(url, lp)):
+            for mid in loaded: _call_spec(url, us, mid, 3, True)
             if not _loaded_models(url, lp) and (not live or (av := _subtree_vram_mib(pid, adapter_luid)[0]) is None or av <= 64):
                 rec.append(mku(row, "kind stop_mode loaded_models", "evict", "WEIGHTS_EVICTED", list(loaded)))
                 save()
@@ -405,17 +407,18 @@ def handoff_all_gpu_engines(engines, *, adapter_luid=None, grace_s=60.0, timeout
         av_of = lambda p: av_r if p == pid else gseq(w32.process_cmdline_and_times(p) or {}, "argv")
         bat = g("launcher_bat") or ((pp := w32.parent_pid_verified(pid)) and nx(a for a in av_of(pp) if cf_end(a, _BAT_EXT) and isf(a)))
         pre_av = {tp: av_of(tp) for tp in tmap}
-        if (_call_spec(url, gmap(spec, "shutdown_spec"), None, 3, True) or w32.send_tree_wm_close(tmap) or w32.send_ctrl_break(pid)) and not _wait(lambda: w32.process_create_time_100ns(pid) != orig_ct, timeout_s, 0.25, clock, sleep):
+        ok_run = lambda tp, ta: _is_allowed_runner(ta[0] if ta else pp_map.get(tp, (0, ""))[1] or g("exe", ""), ta, lc)
+        ok_tmap = {tp: tct for tp, tct in tmap.items() if ok_run(tp, pre_av[tp])}
+        if pid in ok_tmap and (_call_spec(url, gmap(spec, "shutdown_spec"), None, 3, True) or w32.send_tree_wm_close(ok_tmap) or w32.send_ctrl_break(pid)) and not _wait(lambda: w32.process_create_time_100ns(pid) != orig_ct, timeout_s, 0.25, clock, sleep):
             w32.send_ctrl_break(pid)
-        tried = False
-        for tp, tct in reversed((w32.process_tree_pids(pid) or tmap).items()):
+        for tp, tct in reversed({pid: orig_ct, **(w32.process_tree_pids(pid) or tmap)}.items()):
             ta = pre_av.get(tp) or av_of(tp)
-            if not _is_allowed_runner(ta[0] if ta else pp_map.get(tp, (0, ""))[1] or g("exe", ""), ta, lc): continue
-            tried |= tp == pid
+            if not ok_run(tp, ta):
+                if not ta and w32.probe_terminate_access(tp, tct) == "ACCESS_DENIED": _rb("ELEVATED_LLM_VRAM_LOCKED", True)
+                continue
             if (rc := w32.terminate_and_wait(tp, tct, 10000)) == "ACCESS_DENIED": _rb("ELEVATED_LLM_VRAM_LOCKED", True)
             if rc in ("TERMINATED", "GONE"): stopped.append(tp)
-        if (cur_ct := w32.process_create_time_100ns(pid)) is not None and orig_ct in (None, cur_ct):
-            _rb("ELEVATED_LLM_VRAM_LOCKED", True) if not tried and w32.terminate_and_wait(pid, orig_ct, 0) == "ACCESS_DENIED" else _rb("VRAM_HANDOFF_INCOMPLETE")
+        if (cur_ct := w32.process_create_time_100ns(pid)) is not None and orig_ct in (None, cur_ct): _rb("VRAM_HANDOFF_INCOMPLETE")
         rec.append(mku(row, "kind stop_mode exe_path raw_cmdline argv captured_cwd allowlisted_env launcher_bat",
                        "bat" if bat else "cmdline", "PROCESS_STOPPED", av_r[0] if av_r else g("exe", ""),
                        info.get("cmdline") or g("raw_cmdline", ""), av_r, cwd or g("captured_cwd"), aenv or gmap(eng, "allowlisted_env"), bat))
@@ -470,8 +473,6 @@ def _vram_mib(field, index):
 def free_vram_mib(): return _vram_mib("free", 0)
 def launch_floor(ram=None, vram=None):  # what must be free: 64/24 GB, or the share of a smaller PC a launch can really get
     return min(RAM_MIN_BYTES, (_ram("total_phys") if ram is None else ram) // 2), min(VRAM_MIN_MIB, (_vram_mib("total", 1) if vram is None else vram) * 3 // 4)
-IDLE_S = 600
-MIN_FREE = 21474836480
 def hold(processes, disk, growing=False):
     import modops_hardware as hw, modops_stability as st
     pids = lambda exe: [pid for pid, (_, name) in processes.items() if cfeq(name, exe)]
@@ -545,8 +546,6 @@ def guard_play(poll=15):
     resume_llm_servers(max_age_s=604800, force=True)
     if comfy and not busy: _stop_studio_service("comfy", "start")
     return 0
-GIB = 1073741824
-PROBE_TIMEOUT_S = 0.8
 class ModelGuardError(Exception):
     def __init__(self, status, reason):
         self.status = status

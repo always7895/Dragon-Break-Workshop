@@ -8,7 +8,7 @@ import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, mo
 import modops_owner_click as oc, modops_size as size, modops_sources as src, modops_stability as st, modops_systemone as s1
 import test_smoke_tune as _tune
 
-_D = lambda ks, *vs: dict(zip(ks.split(), vs))
+_D, jl = lambda ks, *vs: dict(zip(ks.split(), vs)), json.loads
 _TD = tempfile.TemporaryDirectory
 
 
@@ -138,14 +138,7 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
         ex = [{"name": n, "enabled": True} for n in ("Nordic UI", "TrueHUD", "EasyNPC Output", "BFCO - Attack Behavior Framework", "Charmers of the Reach (COtR)")]
         fg_v, fg_c = "meshes/actors/character/facegendata/facegeom/skyrim.esm/00013478.nif", "meshes/actors/character/facegendata/facegeom/myfollower.esp/00000d62.nif"
         sc = lambda n, **k: src.screen_candidate_quality({"name": n, **k}, ex)
-        for code, names in (
-            ("BLOCKED_MOD", ("Map Marker Framework",)), ("OBSOLETE_OR_EXCLUDED", ("Legacy Mod (Superseded)", "Skyrim is Luminous", "EVLaS", "Faster HDT-SMP - Ultra Performance Config")),
-            ("FOREIGN_TRANSLATION", ("Ordinator - PT-BR", "SkyUI Tradução", "Lux - Simplified Chinese", "Lux (German)", "Mod - Polish")),
-            ("INCOMPATIBLE_BODY", ("Armor BHUNP", "Robes UUNP", "Outfit UBE", "Armor 7Base", "Dress Touched by Dibella")),
-            ("INCOMPATIBLE_ANIMATION", ("Moveset ADXPMCO", "Katana MCODXP", "NemesisPCEA Pack", "FNISPCEA Pack")), ("UI_CONFLICT", ("SkyHUD Preset",)),
-            (None, ("Hands (Supports VR)", "Armor CBBE 3BA and BHUNP", "Katana BFCO and ADXPMCO", "Papyrus Tweaks 4.1.7b", "Fix 1-7b",
-                    "Mod (TBD)", "Skyrim Mesh Polish", "Combat Animation Polish", "Mod [br] Fix", "SE version", "Nordic UI SkyHUD Preset", "Font 繁體", "Font zh-TW")),
-        ):
+        for code, names in jl('[["BLOCKED_MOD",["Map Marker Framework"]],["OBSOLETE_OR_EXCLUDED",["Legacy Mod (Superseded)","Skyrim is Luminous","EVLaS","Faster HDT-SMP - Ultra Performance Config"]],["FOREIGN_TRANSLATION",["Ordinator - PT-BR","SkyUI Tradução","Lux - Simplified Chinese","Lux (German)","Mod - Polish"]],["INCOMPATIBLE_BODY",["Armor BHUNP","Robes UUNP","Outfit UBE","Armor 7Base","Dress Touched by Dibella"]],["INCOMPATIBLE_ANIMATION",["Moveset ADXPMCO","Katana MCODXP","NemesisPCEA Pack","FNISPCEA Pack"]],["UI_CONFLICT",["SkyHUD Preset"]],[null,["Hands (Supports VR)","Armor CBBE 3BA and BHUNP","Katana BFCO and ADXPMCO","Papyrus Tweaks 4.1.7b","Fix 1-7b","Mod (TBD)","Skyrim Mesh Polish","Combat Animation Polish","Mod [br] Fix","SE version","Nordic UI SkyHUD Preset","Font 繁體","Font zh-TW"]]]'):
             for nm in names: ae(code, sc(nm), nm)
         tr = [{"name": "Translation"}]
         cat = self.base / "cat.json"
@@ -187,12 +180,7 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
     def test_smart_fomod_systemone_r1_fixes_and_lock_adapt(self):
         mk = lambda *ns, tp="SelectExactlyOne", opt=False: _D("step group_name group_type optional_group candidates", "Main", "Opt", tp, opt, [{"name": n} for n in ns])
         with po(s1, "ask", se=AssertionError("deterministic")):
-            pairs = ((("1K", "2K (Default)", "4K"), "4K"), (("512", "1024", "2048", "4096", "None"), "4096"),
-                     (("Vanilla (Default)", "True PBR"), "True PBR"), (("MCO (Recommended)", "BFCO"), "BFCO"),
-                     (("BHUNP (Default)", "CBBE 3BA"), "CBBE 3BA"), (("Russian (Default)", "English"), "English"),
-                     (("Skyrim 1.5.97 (Default)", "Skyrim 1.7.104"), "Skyrim 1.7.104"), (("1.6.640 (AE)", "1.6.1170+"), "1.6.1170+"),
-                     (("GOG", "Steam"), "Steam"), (("Le Mod", "Vanilla"), "Le Mod"), (("ENB - 2K", "No ENB - 2K"), "No ENB - 2K"),
-                     (("ENB - 4K", "No ENB - 2K", "No ENB - 4K"), "No ENB - 4K"))
+            pairs = jl('[[["1K","2K (Default)","4K"],"4K"],[["512","1024","2048","4096","None"],"4096"],[["Vanilla (Default)","True PBR"],"True PBR"],[["MCO (Recommended)","BFCO"],"BFCO"],[["BHUNP (Default)","CBBE 3BA"],"CBBE 3BA"],[["Russian (Default)","English"],"English"],[["Skyrim 1.5.97 (Default)","Skyrim 1.7.104"],"Skyrim 1.7.104"],[["1.6.640 (AE)","1.6.1170+"],"1.6.1170+"],[["GOG","Steam"],"Steam"],[["Le Mod","Vanilla"],"Le Mod"],[["ENB - 2K","No ENB - 2K"],"No ENB - 2K"],[["ENB - 4K","No ENB - 2K","No ENB - 4K"],"No ENB - 4K"]]')
             ae(([[w] for _, w in pairs], (None, 0.5, [], ["SKSE"]), [], ["SkyUI"]), (
                 [s1.decide_fomod_choice({"name": "M"}, mk(*o), "4K", active_mods=("Le Mod",)) for o, _ in pairs],
                 (s1._res_val("4x Damage"), s1._res_val("512"), s1._active_hits(["RLO - Lighting Patch"], ("Community Shaders - Grass Lighting",)), s1._active_hits(["SKSE"], ("SKSE",))),

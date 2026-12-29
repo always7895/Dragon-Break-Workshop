@@ -1,7 +1,8 @@
 import contextlib, io, itertools, json, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import ModelSettings, modops, put, pn, po, ae, at
+from json import loads as jl
+from fixture import ModelSettings, modops, put, pn, po, ae, af, ain, at
 import modops_models as models, modops_ready
 OK = {"status": "OK", "reason": "", "stderr": b""}
 ANSWER = b'{"ok": true}'
@@ -9,8 +10,8 @@ class Pc(ModelSettings, unittest.TestCase):
     def setUp(self):
         super().setUp()
         home = self.home = self.root / "使 用者"
-        self.enterContext(mock.patch.dict(os.environ, {**dict.fromkeys(("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "PROGRAMFILES"), str(home)), "PATH": str(put(home / "bin/node.exe", b"MZ").parent)}))
-        for key in ("OLLAMA_HOST", "OPENAI_BASE_URL", "MODOPS_LOCAL_LLM_URLS", "MODOPS_SYSTEMONE_URLS", "MODOPS_NO_MODEL_CONFIG"): os.environ.pop(key, None)
+        self.enterContext(mock.patch.dict(os.environ, {**dict.fromkeys("LOCALAPPDATA APPDATA USERPROFILE HOME PROGRAMFILES".split(), str(home)), "PATH": str(put(home / "bin/node.exe", b"MZ").parent)}))
+        for key in "OLLAMA_HOST OPENAI_BASE_URL MODOPS_LOCAL_LLM_URLS MODOPS_SYSTEMONE_URLS MODOPS_NO_MODEL_CONFIG".split(): os.environ.pop(key, None)
         models._shared_folders.cache_clear()
         self.said, self.calls, self.ports = {}, [], {}
         for name, fn in (("_process", self.process), ("_port_open", lambda p, *a, **k: p in self.ports), ("_own_port_engines", dict), ("skyrim_live", lambda: False),
@@ -24,11 +25,9 @@ class Pc(ModelSettings, unittest.TestCase):
     def rows(self): return {r["name"]: r for r in models.detect(settings=self.cfg)["backends"]}
 class Detection(Pc):
     def test_sign_in_words_of_the_real_programs(self):  # observed with Claude Code 2.1.357 and Codex 0.180.0
-        for exe, name, text, want in (("claude", "claude-cli", b'{"loggedIn": true, "authMethod": "claude.ai"}', ("AVAILABLE", "subscription")), ("claude", "claude-cli", b'{"loggedIn": false, "authMethod": "none"}', ("UNAVAILABLE", "subscription")),
-                ("claude", "claude-cli", b'{"loggedIn": true, "authMethod": "api_key"}', ("AVAILABLE", "paid")), ("codex", "codex-cli", b"Logged in using ChatGPT", ("AVAILABLE", "subscription")),
-                ("codex", "codex-cli", b"Not logged in", ("UNAVAILABLE", "subscription")), ("codex", "codex-cli", b"Logged in using an API key", ("AVAILABLE", "paid")), ("codex", "codex-cli", b"something new", ("AVAILABLE", "paid"))):
-            self.install(exe), self.said.update({(exe, True): text}), models._state(dict.clear)
-            with self.subTest(text=text): ae(want, ((row := self.rows()[name])["status"], row["billing"]))
+        for exe, name, text, want in jl('[["claude","claude-cli","{\\"loggedIn\\": true, \\"authMethod\\": \\"claude.ai\\"}",["AVAILABLE","subscription"]],["claude","claude-cli","{\\"loggedIn\\": false, \\"authMethod\\": \\"none\\"}",["UNAVAILABLE","subscription"]],["claude","claude-cli","{\\"loggedIn\\": true, \\"authMethod\\": \\"api_key\\"}",["AVAILABLE","paid"]],["codex","codex-cli","Logged in using ChatGPT",["AVAILABLE","subscription"]],["codex","codex-cli","Not logged in",["UNAVAILABLE","subscription"]],["codex","codex-cli","Logged in using an API key",["AVAILABLE","paid"]],["codex","codex-cli","something new",["AVAILABLE","paid"]]]'):
+            self.install(exe), self.said.update({(exe, True): text.encode()}), models._state(dict.clear)
+            with self.subTest(text=text): ae(tuple(want), ((row := self.rows()[name])["status"], row["billing"]))
     def test_empty_and_odd_pcs(self):
         seen = lambda: (view := models.overview(self.cfg)) and (view["zh"], [r["name"] for r in view["ready"]], [p["name"] for p in view["problems"]])
         ae(("AI：未找到（可以不用，部分文字會少一些翻譯）", [], ["NONE"]), seen())
@@ -63,7 +62,7 @@ class Choosing(Pc):
     def test_paid_is_never_before_free_in_any_mix(self):
         rng, kinds = random.Random(20), ("subscription", "local", "http", "paid")
         for _ in range(300):
-            rows = [{"name": n, "status": rng.choice(("AVAILABLE", "UNAVAILABLE")), "billing": rng.choice(kinds), "models": [rng.choice("abc")] * rng.randint(0, 1)} for n in ("claude-cli", "agy", "codex-cli", "harness:x", "provider:y", "pi")]
+            rows = [{"name": n, "status": rng.choice(("AVAILABLE", "UNAVAILABLE")), "billing": rng.choice(kinds), "models": [rng.choice("abc")] * rng.randint(0, 1)} for n in "claude-cli agy codex-cli harness:x provider:y pi".split()]
             rows.append({"name": "omp", "status": "AVAILABLE", "billing": "subscription", "models": [{"id": f"{b}/m", "billing": b, "status": "AVAILABLE"} for b in rng.sample(kinds, 2)]})
             billing = {r["name"]: r["billing"] for r in rows}
             for job, order in models._job_order({}, rows).items():
@@ -72,21 +71,21 @@ class Choosing(Pc):
             ae("codex-cli", models._job_order({"first": "codex-cli"}, [{**r, "status": "AVAILABLE"} for r in rows])["translate"][0]["backend"])
     def test_model_names_follow_what_exists(self):
         ae(
-            ("x/claude-opus-6-1", ["q-32b", "q:8b", "plain", "big-120b"], "gemini-5-carbon-high",),
-            (models._best(["x/gpt-6-mini", "x/claude-opus-5-6", "x/claude-opus-6-1", "x/claude-sonnet-7"]),
-             models._local_order(["plain", "big-120b", "q:8b", "bge-m3", "q-32b", "text-embed-1", "nemotron-3.5-decision"]),
-             models._pick_agy_model("gemini-4-carbon-high", ["gemini-5-carbon-high", "gemini-4.5-hydrogen-high", "gemini-5-hydrogen-low"]),),
+            ("x/claude-opus-6-1", "q-32b q:8b plain big-120b".split(), "gemini-5-carbon-high",),
+            (models._best(jl('["x/gpt-6-mini","x/claude-opus-5-6","x/claude-opus-6-1","x/claude-sonnet-7"]')),
+             models._local_order(jl('["plain","big-120b","q:8b","bge-m3","q-32b","text-embed-1","nemotron-3.5-decision"]')),
+             models._pick_agy_model("gemini-4-carbon-high", jl('["gemini-5-carbon-high","gemini-4.5-hydrogen-high","gemini-5-hydrogen-low"]')),),
         )
 class Calls(Pc):
     def ask(self, name, model=None, **listing): return models.run("translate", "hello", backend=name, model=model, settings=self.cfg, listing=listing or models.detect(settings=self.cfg), http_post=models._http_json)
     def test_locks_and_the_retired_version_net(self):
         for exe, text in (("claude", b'{"authMethod": "claude.ai"}'), ("codex", b"Logged in using ChatGPT")): self.install(exe), self.said.update({(exe, True): text})
-        for name, model, flags in (("claude-cli", "claude-opus-5-6", ["--fallback-model", "opus"]), ("codex-cli", None, ["--disable", "shell_tool"]), ("codex-cli", None, ["--disable", "multi_agent"]), ("codex-cli", None, ["-c", 'web_search="disabled"'])):
+        for name, model, flags in jl('[["claude-cli","claude-opus-5-6",["--fallback-model","opus"]],["codex-cli",null,["--disable","shell_tool"]],["codex-cli",null,["--disable","multi_agent"]],["codex-cli",null,["-c","web_search=\\"disabled\\""]]]'):
             with self.subTest(flags=flags):
                 at(self.ask(name, model)["ok"])
                 argv = self.calls[-1][0]
-                self.assertIn(flags, [argv[i:i + 2] for i in range(len(argv))])
-        self.assertFalse({"--dangerously-skip-permissions", "--yolo", "--auto"} & {a for h in models.HARNESSES.values() for a in h.get("argv", ())})
+                ain(flags, [argv[i:i + 2] for i in range(len(argv))])
+        af(set("--dangerously-skip-permissions --yolo --auto".split()) & {a for h in models.HARNESSES.values() for a in h.get("argv", ())})
     def test_paid_calls_are_counted_and_bounded(self):
         self.install("codex"), self.said.update({("codex", True): b"Logged in using an API key"}), put(self.cfg, '{"models": {"paid_calls_per_day": 2}}')
         with pn(models, "PAID_CALLS", [0]):
@@ -120,7 +119,7 @@ class Calls(Pc):
         ae(["codex-cli"], [r["name"] for r in models.overview(self.cfg, test=True)["ready"]])
     def test_a_local_model_goes_through_the_harness_else_straight_to_its_server(self):
         self.install("claude"), self.said.update({("claude", True): b'{"loggedIn": false}', ("claude", False): b'{"result": "{\\"ok\\": true}"}'})
-        self.ports[1234] = {"data": [{"id": "org/m-7b"}], "choices": [{"message": {"content": '{"plain": true}'}}]}
+        self.ports[1234] = jl('{"data":[{"id":"org/m-7b"}],"choices":[{"message":{"content":"{\\"plain\\": true}"}}]}')
         ae({"ok": True}, self.ask("harness:claude-local", "lm-studio/org/m-7b")["answer"])
         argv, kw = self.calls[-1]
         ae(("http://127.0.0.1:1234", True, []), (kw["environment"]["ANTHROPIC_BASE_URL"], "--model=org/m-7b" in argv, re.findall(r"\{[a-z_]+\}",

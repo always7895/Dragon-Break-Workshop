@@ -166,14 +166,14 @@ def tcp_listening_pids(loopback_only=False):
     upf = struct.unpack_from
     for a, b in ((2, 24), (23, 56)):
         n = _DW(0)
-        raw = None
+        raw = b""
         for _ in range(5):
             if not (rc := table(buf := _CBUF(n.value) if n.value else None, _BY(n), False, a, 3, 0)):
                 ok_any = True
                 raw = buf.raw if buf else b""
                 break
             if rc != 122 or not n.value: break
-        if len(raw or b"") < 4: continue
+        if len(raw) < 4: continue
         for off in range(4, 4 + min(upf("<I", raw, 0)[0], (len(raw) - 4) // b) * b, b):
             if a == 2:
                 st, a32, lp, _, _, pid = upf("<6I", raw, off)
@@ -298,19 +298,22 @@ def send_tree_wm_close(pids):
     return sent
 @_nt_safe(False)
 def send_ctrl_break(pid): return False if _bad_pid(pid) else bool(_a1(_k32(), "GenerateConsoleCtrlEvent:B D D")(1, pid))
-def terminate_and_wait(pid, create_time_100ns, timeout_ms=10000):
+def terminate_and_wait(pid, create_time_100ns, timeout_ms=10000, *, _probe=False):
     if _bad_pid(pid): return "UNSUPPORTED"
     t = max(1, int(timeout_ms))
     try:
-        if not (h := _open_proc(k32 := _k32(), 0x00101001, pid)): return "ACCESS_DENIED" if ctypes.get_last_error() == 5 else "GONE"
+        if not (h := _open_proc(k32 := _k32(), 0x00101001, pid)):
+            return "GONE" if ctypes.get_last_error() != 5 else ("PID_REUSED" if _probe and create_time_100ns is not None and process_create_time_100ns(pid) not in (None, create_time_100ns) else "ACCESS_DENIED")
         try:
             if create_time_100ns is not None and (ct := _ctime(k32, h)) != create_time_100ns: return "GONE" if ct is None else "PID_REUSED"
+            if _probe: return "OK"
             term_fn, wait_fn = apis(k32, "TerminateProcess:B H U,WaitForSingleObject:D H D")
             if not term_fn(h, 1):
                 return "ACCESS_DENIED" if ctypes.get_last_error() == 5 and wait_fn(h, min(1000, t)) != 0 else "GONE"
             return "TERMINATED" if wait_fn(h, t) == 0 else "WAIT_TIMEOUT"
         finally: _close(k32, h)
     except _ERR: return "ERROR"
+def probe_terminate_access(pid, create_time_100ns=None): return terminate_and_wait(pid, create_time_100ns, _probe=True)
 
 
 def process_memory_mib(pid):
@@ -384,7 +387,7 @@ def pdh_pid_vram_mib(pids, adapter_luid=None):
         shr = {}
         for pairs, tgt in zip(rows, (ded, shr)):
             for nm, v in pairs:
-                if (not tag or tag in (low := nm.lower())) and (m := _PID_RE.match(low)) and (pid := int(m[1])) in want:
+                if (m := _PID_RE.match(low := nm.lower())) and (not tag or tag in low) and (pid := int(m[1])) in want:
                     tgt[pid] = tgt.get(pid, 0) + max(0, v)
         return {p: (ded.get(p, 0) >> 20, shr.get(p, 0) >> 20) for p in ded | shr}
     except _ERR: return _pdh_fail({})
@@ -407,7 +410,8 @@ def dxgi_adapter_memory_detail(adapter_luid=None):
                         or (want and _luid_pair(d.luid) != want) or cc(ad1, 0, "V PV", _BY(i_a3), _BY(ad3)) < 0
                         or not ad3.value or cc(ad3, 14, "U I V", 0, 0, _BY(loc := q4())) < 0): continue
                 nl = nloc if cc(ad3, 14, "U I V", 0, 1, _BY(nloc := q4())) >= 0 else (0, 0)
-                if not best or (key := (d.vram, {0x10DE: 2, 0x1002: 1}.get(d.vendor, 0), d.vendor, d.device)) > best[0]:
+                key = (d.vram, {0x10DE: 2, 0x1002: 1}.get(d.vendor, 0), d.vendor, d.device)
+                if not best or key > best[0]:
                     best = (key, dict(zip(_DXGI_KEYS, (want or _luid_pair(d.luid), *(v >> 20 for v in (d.vram, d.shared, loc[0], loc[1], nl[0], nl[1])),
                                                        d.vram < 536870912 or (d.vram < loc[0] and d.shared >= 4294967296)))))
             finally:

@@ -65,14 +65,14 @@ def _vision_from_health(base, h, get):
     if gfl(h, "vision"): return False
     if h.get("model"): return _model_is_vision(h["model"])
     if gnin(h, "status", _QT5): return False
-    mres = try_or(lambda: get(base + "/v1/models"), {}, Exception)
+    mres = try_or(lambda: get(base + "/v1/models"), {})
     return any(_model_is_vision((gor2(r, "id", "model") or gnm(r)) if is_dict(r) else r) for r in ((gor2(mres, "data", "models") or ()) if is_dict(mres) else ()))
 def _hget(http_get): return http_get or (lambda u: mm._http_json(u, timeout=_mod_HEALTH_TIMEOUT))
 def _probe_vision(url, *, http_get=None, cache=None):
     base = url.rstrip("/")
     if cache is not None and base in cache: return cache[base]
     get = _hget(http_get)
-    vis = _vision_from_health(base, try_or(lambda: get(base + "/health"), {}, Exception), get)
+    vis = _vision_from_health(base, try_or(lambda: get(base + "/health"), {}), get)
     if cache is not None: cache[base] = vis
     return vis
 def _open_url(url):
@@ -140,7 +140,7 @@ def _port_pid(port):
     return pid if pid and pid > 4 else None
 def _pid_cmd(pid):
     hl = __import__("modops_hostlock")
-    return hl, gs(hl._llm_cmdlines([pid]), pid)
+    return hl, gs(__import__("modops_win32").process_cmdline_and_times(pid) or {}, "cmdline") if is_nt() and run_hidden is _REAL_RUN_HIDDEN else gs(hl._llm_cmdlines([pid]), pid)
 def _is_s1_pid(pid):
     if not_nt(): return True
     try:
@@ -156,7 +156,7 @@ def _is_cpu_health(url, h, port_probe=None, http_get=None):
     if str(h.get("device", "cpu")).lower().split(":")[0] != "cpu" or gb(h, "gpu") or gi0(h, "n_gpu_layers") > 0: return False
     if is_nt() and port_probe is None and http_get is None and run_hidden is _REAL_RUN_HIDDEN and _is_local(url) and (pid := _port_pid(_mod__port(url))):
         hl, cmd = _pid_cmd(pid)
-        if hl.GPU_LAYERS.search(cmd): return False
+        if (not cmd and "device" not in h) or hl.GPU_LAYERS.search(cmd): return False
     return True
 def _gpu_ok(allow_gpu): return bool(allow_gpu) and not __import__("modops_hostlock").vram_fence_active()
 def _node_url(target, owned, *a):
@@ -171,18 +171,18 @@ def stop_decision_server(target, *, force=False, settings=None, env=None, launch
     with _LOCK:
         if (timer := _TIMERS.pop(target, None)) is not None: timer.cancel()
         owned = _OWNED.pop(target, None)
-    if not (url := _node_url(target, owned, settings, env, launcher_roots)): return mk("ok id reason", False, target, "UNKNOWN_SYSTEMONE")
-    if not _is_local(url): return mk("ok id reason", False, target, "NOT_LOCAL")
+    if not (url := _node_url(target, owned, settings, env, launcher_roots)) or not _is_local(url):
+        return mk("ok id reason", False, target, "NOT_LOCAL" if url else "UNKNOWN_SYSTEMONE")
     if not force and timer is None: return mk('ok id stopped reason', True, target, False, "NOT_OWNED")
     if (pid := _port_pid(port := _mod__port(url))) is None: return mk('ok id stopped reason', True, target, False, "NOT_RUNNING")
-    if (timer is None or (owned and owned[1] and pid != owned[1])) and not _is_s1_pid(pid): return mk('ok id stopped pid reason', False, target, False, pid, "UNEXPECTED_PROCESS")
+    if not ((run_hidden is not _REAL_RUN_HIDDEN and timer is not None) or (owned and owned[1] and pid == owned[1]) or _is_s1_pid(pid)): return mk('ok id stopped pid reason', False, target, False, pid, "UNEXPECTED_PROCESS")
     terminate_tree(pid)
     return mk('ok id stopped pid reason', False, target, False, pid, "STOP_FAILED") if _port_pid(port) == pid else mk('ok id stopped pid', True, target, True, pid)
 def _srv_out(res): return {"ok": all(r.get("ok") for r in res), "servers": res}
 def start_decision_servers(target="all", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0, allow_gpu=False):
     known = {nid for nid, u, _, _ in _all_s1_nodes(settings, env, launcher_roots) if _is_local(u)}
-    want = [target] if target != "all" else [x["id"] for x in mm.discover_launchers(env=env, roots=launcher_roots) if gin(x, "role", _QT7) and "script" in x and gin(x, "id", known)]
-    if not want: return ok_r(False, "LAUNCHER_NOT_FOUND", servers=[])
+    if not (want := [target] if target != "all" else [x["id"] for x in mm.discover_launchers(env=env, roots=launcher_roots) if gin(x, "role", _QT7) and "script" in x and gin(x, "id", known)]):
+        return ok_r(False, "LAUNCHER_NOT_FOUND", servers=[])
     kw = mk("settings env launcher_roots port_probe http_get starter timeout allow_gpu", settings, env, launcher_roots, port_probe, http_get, starter, timeout, allow_gpu)
     return _srv_out([mku(ensure_decision_server(tid, **kw), "id", tid) for tid in want])
 def stop_decision_servers(target="all", *, force=False, settings=None, env=None, launcher_roots=None):
@@ -212,23 +212,25 @@ def _valid_answer(q, a, strict=True):
     if ndict(a) or gne(a, "type", q.get("type")): return False
     pr = a.get("probabilities")
     keys = set(gseq(q, "criteria"))
-    if veq(q, "type", "noul"): return _mod__unit(a.get("noul"))
-    return veq(q, "type", "choice") and gin(a, "choice", keys) and is_dict(pr) and set(pr) == keys and all(map(_mod__unit,
-        pr.values())) and abs(sum(pr.values()) - 1) <= 0.01 and (not strict or _mod__unit(a.get("confidence")))
+    return (_mod__unit(a.get("noul")) if veq(q, "type", "noul")
+            else (veq(q, "type", "choice") and gin(a, "choice", keys) and is_dict(pr) and set(pr) == keys and all(map(_mod__unit, pr.values()))
+                  and abs(sum(pr.values()) - 1) <= 0.01 and (not strict or _mod__unit(a.get("confidence")))))
 def ensure_decision_server(target="nemotron-decision", *, settings=None, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0, allow_gpu=False):
     _, url, mid, _ = next((n for n in _all_s1_nodes(settings, env, launcher_roots) if veq(n, 0, target)), _QT6)
     if not url: return ok_r(False, "UNKNOWN_SYSTEMONE")
+    if not _is_local(url): return ok_r(False, "NOT_LOCAL")
     port = _mod__port(url)
     get = _hget(http_get)
     gpu_ok = _gpu_ok(allow_gpu)
     gpu_blk = lambda: ok_r(False, "VRAM_FENCE_ACTIVE" if allow_gpu else "GPU_NOT_ALLOWED")
+    pre_pid = None
     def up(started):
         h = {}
         try: ok = (port_probe or mm._port_open)(port) and is_dict(h := get(url + "/health")) and gin(h, "status", _QT5)
         except Exception: ok = False
         if not ok: return
         if not (_is_cpu_health(url, h, port_probe, http_get) or gpu_ok):
-            if started and (pid := _port_pid(port)): terminate_tree(pid)
+            if started and (pid := _port_pid(port)) and pid != pre_pid: terminate_tree(pid)
             return gpu_blk()
         _OFF.discard(target)
         _START_FAILED.discard(target)
@@ -236,8 +238,11 @@ def ensure_decision_server(target="nemotron-decision", *, settings=None, env=Non
     if (r := up(False)): return r
     if is_dict(argv := mm._launch_argv(target, port, env, launcher_roots)): return argv
     if not gpu_ok and __import__("modops_hostlock").GPU_LAYERS.search(" ".join(map(str, argv))): return gpu_blk()
+    pre_pid = None if (port_probe or http_get or starter or run_hidden is not _REAL_RUN_HIDDEN) else _port_pid(port)
     with _sup(Exception): (starter or _start)(argv, timeout)
-    if og(r := up(True), "ok") and starter is None: _keep(target, True, url=url, pid=_port_pid(port))
+    if og(r := up(True), "ok") and starter is None:
+        if (cur_pid := _port_pid(port)) != pre_pid or pre_pid is None: _keep(target, True, url=url, pid=cur_pid)
+        else: r = mku(r, "started", False)
     return r or ok_r(False, "NOT_HEALTHY_AFTER_START")
 def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None, launcher_roots=None, allow_gpu=False):
     nodes = _all_s1_nodes(settings, env, launcher_roots)
@@ -248,10 +253,11 @@ def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_g
     for i, u, m, hv in nodes:
         p = _mod__port(u)
         ok = _open_url(u) if probed is None else probed[p]
-        h = as_dict(try_or(lambda b=u.rstrip("/"): get(b + "/health"), {}, Exception) if ok else {})
+        base = u.rstrip("/")
+        h = as_dict(try_or(lambda b=base: get(b + "/health"), {}) if ok else {})
         cpu = _is_cpu_health(u, h, port_probe, http_get)
         ap_d(out, 'id port base_url model protocol cpu_only supports_vision reachable ocr ready', i, p, u, str(gor(h, "model", m)),
-             "systemone", cpu, bool(hv) or (ok and hv is not False and _vision_from_health(u.rstrip("/"), h, get)), ok, gb(h, "ocr"), gin(h, "status", _QT5) and (cpu or gpu_ok))
+             "systemone", cpu, bool(hv) or (ok and hv is not False and _vision_from_health(base, h, get)), ok, gb(h, "ocr"), gin(h, "status", _QT5) and (cpu or gpu_ok))
     return out
 def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=False, settings=None, timeout=None, http_post=mm._http_json, port_probe=None,
            http_get=None, env=None, launcher_roots=None, starter=None, allow_gpu=False):
@@ -263,28 +269,32 @@ def decide(state, questions, *, media=None, auto_start=True, prefer=None, only=F
         st = {str(k)[:40]: v if v is None or isinstance(v, _T_IF) else _mod_scrub_text(v)[:400] for k, v in as_dict(state).items()}
         all_n = _all_s1_nodes(settings, env, launcher_roots)
         base_kw = mk('settings env port_probe http_get launcher_roots', settings, env, port_probe, http_get, launcher_roots)
-        disc = discover_systemone_nodes(**base_kw, allow_gpu=allow_gpu) if (lgt(all_n, 3) or (http_post is mm._http_json and http_get is not None)) else []
-        blocked_ids = {d["id"] for d in disc if d["reachable"] and not d["ready"]}
+        real_p = http_post is mm._http_json
+        has_g = http_get is not None
+        extra = lgt(all_n, 3)
+        disc = discover_systemone_nodes(**(mku(base_kw, "port_probe", lambda p: True) if has_g and not port_probe and not real_p else base_kw), allow_gpu=allow_gpu) if (extra or real_p or has_g) else []
+        gpu_ok = _gpu_ok(allow_gpu)
+        blocked_ids = {d["id"] for d in disc if d["reachable"] and (not (d["cpu_only"] or gpu_ok) or ((has_g or extra) and not d["ready"]))}
         nodes = ([(i, u, m) for i, u, m, _ in all_n[:3] if (not media or i != "nemotron-decision") and i not in blocked_ids]
                  + [gv(n, 'id base_url model') for n in disc[3:] if n["ready"] and (n["supports_vision"] or not media)])
         if only: nodes = [n for n in nodes if veq(n, 0, prefer)]
         nodes.sort(key=lambda n: vne(n, 0, prefer))
         ready_u = {d["base_url"] for d in disc if d["ready"]}
-        cust = port_probe is not None or http_post is not mm._http_json
+        cust = port_probe is not None or not real_p
         up = mm._probe_ports([_mod__port(u) for _, u, _ in nodes if cust or (u not in ready_u and _is_local(u))], port_probe or ((lambda p: True) if cust else mm._port_open))
         live = [n for n in nodes if n[1] in ready_u or (up.get(_mod__port(n[1])) if cust or _is_local(n[1]) else _open_url(n[1]))]
         start = (prefer if prefer and any(veq(n, 0, prefer) and (not media or n[3] is not False) for n in all_n)
                  else ("piccolo-vl" if media or prefer == "piccolo-vl" else "nemotron-decision"))
-        if auto_start and (not only or start == prefer) and http_post is mm._http_json and start not in blocked_ids and start not in (ids := plk(live, 0)) and (not ids or (vne(ids, 0, prefer) and start not in _START_FAILED)):
+        if auto_start and (not only or start == prefer) and real_p and start not in blocked_ids and start not in (ids := plk(live, 0)) and (not ids or (vne(ids, 0, prefer) and start not in _START_FAILED)):
             ens = lambda tid: ensure_decision_server(tid, **base_kw, starter=starter, allow_gpu=allow_gpu)
             srv = ens(start)
             if nv(srv, "ok") and geq(srv, "reason", "LAUNCHER_NOT_FOUND") and not live and not prefer and not only:
-                for nid, _, _, vis in all_n[3:]:
-                    if nid not in _START_FAILED and nid not in blocked_ids and (not media or vis is not False) and (srv := ens(nid))["ok"]:
+                for nid, u, _, vis in all_n[3:]:
+                    if _is_local(u) and nid not in _START_FAILED and nid not in blocked_ids and (not media or vis is not False) and (srv := ens(nid))["ok"]:
                         start = nid
                         break
             if not (srv["ok"] or live): return fail(srv["reason"])
-            if srv["ok"]: live = [n for n in nodes if veq(n, 0, start) or n in live] or [(start, srv["url"], srv["model"])]
+            if srv["ok"]: live = [(start, srv["url"], srv["model"]), *[n for n in live if vne(n, 0, start)]]
             elif veq(srv, "reason", "NOT_HEALTHY_AFTER_START"): _START_FAILED.add(start)
         why = "LOCAL_CPU_SERVICE_DOWN"
         for nid, url, mid in live:
@@ -332,18 +342,19 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
                 if (arb := decide({**as_dict(state), "vision_action": _jd(a["probabilities"]), **{k: sub2(ans, k, "noul") for k in _QT1033 if "noul" in gd(ans, k)}},
                                   {"action": questions["action"]}, auto_start=False, prefer="nemotron-decision",
                                   timeout=None if timeout is None else min(15.0, timeout), **kw))["ok"]:
-                    p = {k: (v + sub2(sub2(arb, "answers", "action"), "probabilities", k)) / 2 for k, v in vit(a, "probabilities")}
+                    ap = sub2(arb, "answers", "action")["probabilities"]
+                    p = {k: (v + ap[k]) / 2 for k, v in vit(a, "probabilities")}
                     ans["action"] = mku(a, 'choice probabilities confidence arbiter_model', best := max(p, key=p.get), p, p[best], arb["model"])
             return ans
     return Client()
-_ISA_PAT = tuple((k, _rc(p)) for k, p in _S1C["isa_pat"])
+_ISA_PAT = [(k, _rc(p)) for k, p in _S1C["isa_pat"]]
 def _by_isa(names, cpu_isa=None):
     isa_hits = {tag: nx(filter(pat.search, [n for n in names if nrx(_QR101, n)] or names)) for tag, pat in _ISA_PAT}
     if sum(v is not None for v in isa_hits.values()) < 2: return
     cur = cpu_isa or __import__("modops_hardware").cpu_isa()
     order = _QT1
     return nx((isa_hits[t] for t in order[order.index(cur) if cur in order else 2:] if isa_hits.get(t)))
-_FOMOD_DROP = tuple((_rc(b), _rc(o)) for b, o in _S1C["fomod_drop"])
+_FOMOD_DROP = [(_rc(b), _rc(o)) for b, o in _S1C["fomod_drop"]]
 _FOMOD_PREFS = m_tup(_rc, _S1C["fomod_prefs"])
 def _res_val(name):
     ks = [int(m[1] or m[2]) for m in _QR102.finditer(name)]
@@ -367,7 +378,7 @@ def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_
         return [] if any(b.search(one) and nrx(o, one) for b, o in _FOMOD_DROP) else ([one] if ok1(one) else [])
     if isa := _by_isa(names, cpu_isa=cpu_isa): return [isa]
     tier = int((texture_tier or "4K")[:-1])
-    left = list(names)
+    left = names
     for bad, ok in _FOMOD_DROP: left = [n for n in left if not (bad.search(n) and nrx(ok, n))] or left
     def narrow(opts):
         if lle(opts, 1): return opts

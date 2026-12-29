@@ -128,7 +128,7 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
     def test_a_running_basalt_is_waited_for_and_never_started_twice(self):
         with mock.patch.dict(os.environ, {hl.LOCK_ENV: str(self.base / "host.lock")}), po(hl, "skyrim_live", False), po(models, "_launch_argv", ["x"]), \
                 po(models, "probe_local_models", ["m"]):
-            for exe, healthy, spawns in (("basalt.exe", True, 0), ("Basalt.EXE", False, 0), ("basalt-tray.exe", True, 1), ("llama-server.exe", False, 1)):
+            for exe, healthy, spawns in jl('[["basalt.exe",true,0],["Basalt.EXE",false,0],["basalt-tray.exe",true,1],["llama-server.exe",false,1]]'):
                 marker = wjson(hl.basalt_resume_path(), {"stopped_at": time.time()})
                 with self.subTest(exe=exe), po(hl, "_tasklist_csv", f'"{exe}","42"\n'), po(models, "_port_open", se=[False, healthy]), po(models.subprocess,
                     "Popen") as popen:
@@ -149,9 +149,9 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
     def test_pex_font_fragment_is_filtered_and_real_text_kept(self):
         real = "<Font color='#cccc00'>Your item is ready</Font>"
         ae({real}, self.pex_literals("<Font color='#cccc00' size='", real))
-        for text, kept in (("' size='20'>", False), ("ERROR:Failed to start zzzQuest01", False), ("<Font size='20'>Hi there", True), ("You have < 5 gold left", True), ("Speech check failed", True)):
+        for text, kept in jl('[["\' size=\'20\'>",false],["ERROR:Failed to start zzzQuest01",false],["<Font size=\'20\'>Hi there",true],["You have < 5 gold left",true],["Speech check failed",true]]'):
             with self.subTest(text=text): ae({text} if kept else set(), self.pex_literals(text))
-        for silent in ("$Bards College", "<font color='#FFCC66'>$ATLAS_Towns&Settlements</font>", "Meshes\\Terrain\\", "\\Trees", "&lt;&lt;&lt;"):  # 2026-12-24: 101 of 104 texts "left in English" were keys and paths
+        for silent in jl('["$Bards College","<font color=\'#FFCC66\'>$ATLAS_Towns&Settlements</font>","Meshes\\\\Terrain\\\\","\\\\Trees","&lt;&lt;&lt;"]'):  # 2026-12-24: 101 of 104 texts "left in English" were keys and paths
             with self.subTest(text=silent): ae(set(), self.pex_literals(silent))
         ae((('塔裡爾理克製造', '他很克制'), set()),
             (tuple(map(tr.taiwan_unify, ('塔裡爾理克製造', '他很克製'))), self.pex_literals('Speech check failed', script='DbBigStringArrayExample')))

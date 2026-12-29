@@ -1,7 +1,8 @@
 import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import CHILD_LIMIT, ROOT, pm, pn, po, put, rbytes, rtxt, ae, af
+from json import loads as jl
+from fixture import CHILD_LIMIT, ROOT, pm, pn, po, put, rbytes, rtxt, ae, af, at
 import modops, modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, modops_hostlock, modops_selfupdate as su
 sys.path.insert(0, str(ROOT / ".github"))
 import privacy
@@ -36,7 +37,7 @@ class SelfUpdate(unittest.TestCase):
         before, moves = tree(self.root), []
         def replace(src, dst, real=os.replace):
             moves.append(src)
-            self.assertTrue((self.root / '.update/swapping').is_file() and ((self.root / "DragonBreak.exe").is_file() or len(moves) > 9),
+            at((self.root / '.update/swapping').is_file() and ((self.root / "DragonBreak.exe").is_file() or len(moves) > 9),
                 "a power cut now can be repaired by the next start")
             if len(moves) == self.locked: raise PermissionError(13, "locked", str(src))
             real(src, dst)
@@ -56,7 +57,7 @@ class SelfUpdate(unittest.TestCase):
             put(self.root / '.update/refused', "v9.0.0")
             ae((0, 1, before), (su.main(self.root), asked.call_count, tree(self.root)))
     def test_only_a_newer_public_release_counts(self):
-        for tag, want in (("v2.0.0", None), ("v1.99.9", None), ("v10.0.0", "v10.0.0"), ("v2.0.1-rc1", None), (None, None)):
+        for tag, want in jl('[["v2.0.0",null],["v1.99.9",null],["v10.0.0","v10.0.0"],["v2.0.1-rc1",null],[null,null]]'):
             asset = {"name": f"DragonBreak-Workshop-{tag}.zip", "digest": "sha256:" + "a" * 64, "browser_download_url": f"https://github.com/{su.REPO}/releases/download/{tag}/x.zip"}
             with po(modops, "request_json", {"tag_name": tag, "assets": [asset]}): ae(want, (su.newest() or [None])[0], tag)
         with po(modops, "request_json", se=modops.ModopsError("404")): self.assertIsNone(su.newest())
@@ -109,7 +110,7 @@ class SelfUpdate(unittest.TestCase):
         real = lambda argv, **kw: mock.Mock(stdout="a" * 40) if argv[-1] == "--version" else subprocess.run(argv, capture_output=True, text=True, **kw)
         embedded = {"PYTHONSAFEPATH": "1", "PYTHONPATH": str(ROOT / "tools")}  # as python-*._pth: the installed tools, never the script's folder
         with mock.patch.dict(os.environ, embedded), pn(su, "run_hidden", real):
-            self.assertTrue(self.starts(new.parent))
+            at(self.starts(new.parent))
             put(new / "modops_shared.py", "broken(")
             af(self.starts(new.parent))
     def test_mo2_goes_to_the_best_drive_when_the_program_lives_with_its_user(self):
@@ -121,9 +122,9 @@ class Gates(unittest.TestCase):
     def test_defender(self):
         with tempfile.TemporaryDirectory() as td, pn(su, "SCANNER", Path(sys.executable)), pm("builtins.print") as said:
             mk_run = lambda fn: lambda argv, **kw: mock.Mock(returncode=fn(Path(argv[argv.index("-File") + 1])), stdout=b"")
-            passive = lambda: {"active": False, "mode": "Passive", "service_running": False}
-            active_def = lambda: {"active": True, "mode": "Normal", "service_running": True}
-            av_ok = lambda: [{"displayName": "Eset", "instanceGuid": "{11111111-1111-1111-1111-111111111111}", "productState": 0x41000}]
+            passive = lambda: jl('{"active":false,"mode":"Passive","service_running":false}')
+            active_def = lambda: jl('{"active":true,"mode":"Normal","service_running":true}')
+            av_ok = lambda: jl('[{"displayName":"Eset","instanceGuid":"{11111111-1111-1111-1111-111111111111}","productState":266240}]')
             cases = (
                 (lambda at: 0, passive, None),
                 (lambda at: 1, passive, None),
@@ -135,7 +136,7 @@ class Gates(unittest.TestCase):
                 for name in ("a.dll", "b.exe", "c.dds"): put(Path(td) / name, b"x")
                 got = su.defender_hit(td, "Mod 1.0", run=mk_run(fn), status_fn=st_fn, av_products_fn=av_ok)
                 ae((want is None, 3 if want is None else 1), (got is None, len(os.listdir(td))))
-                self.assertTrue(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)
+                at(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)
             ae(2, said.call_count)  # Defender passive with healthy 3rd-party AV bypasses rc=1 and rc=2 (0x800106ba)
     def test_privacy(self):
         mail = "jane.doe" + "@" + "gmail.com"
@@ -143,14 +144,14 @@ class Gates(unittest.TestCase):
         for data, want in ((mail, ["e-mail"]), (home, ["user path"]), ("gh" + "p_" + "a" * 36, ["key"]), ("by JaneDoe99", ["account"]), ("bot@users.noreply.github.com C:/Us" + "ers/alice/x", [])):
             for raw in (data.encode(), b"\0\0" + data.encode("utf-16-le")): ae(want, privacy.hits("config/x.json", raw, {"janedoe99"}), data)
         with po(privacy, "git", b"") as git, po(privacy, "scan", {"a": ["key"]}), pm("builtins.print"):
-            self.assertTrue(
+            at(
                 (1) == (privacy.main(["export", str(ROOT / "never-made")]))
                 and not ((ROOT / "never-made").exists() or any("init" in c.args for c in git.mock_calls))
             )
     def test_one_stuck_step_never_holds_back_the_others(self):
         block = re.search(r"(?ms)^if \(\$Rollback\) \{$.*?^\}$", (ROOT / 'tools/bootstrap-elevated.ps1').read_text("utf-8-sig"))[0].replace("exit ", "return ")
         with tempfile.TemporaryDirectory() as td:
-            modops.write_json(Path(td) / "rollback.json", {"schema": "dragonbreak.elevation-rollback.v1", "run_id": "r", "actions": ["defender_exclusions", "pagefile", "long_paths"], "dbw_added": ["E:\\Game"]})
+            modops.write_json(Path(td) / "rollback.json", jl('{"schema":"dragonbreak.elevation-rollback.v1","run_id":"r","actions":["defender_exclusions","pagefile","long_paths"],"dbw_added":["E:\\\\Game"]}'))
             fakes = "function Restore-Values($S, $Which) { if ($Which -contains 'pagefile') { throw 'x' }\n Add-Content (Join-Path $RunDir 'done.txt') $Which }\nfunction Remove-MpPreference($ExclusionPath) { throw 'another antivirus' }\n"
             script = f"$ErrorActionPreference = 'Stop'\n$Rollback, $RunId, $RunDir = $true, 'r', '{td}'\n$HashFile = '{td}\\rollback.json'\n{fakes}function Go {{\n{block}\n}}\nexit (Go)\n"
             (Path(td) / "t.ps1").write_text(script, "utf-8-sig")

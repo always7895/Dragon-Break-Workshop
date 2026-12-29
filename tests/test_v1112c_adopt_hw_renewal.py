@@ -269,11 +269,10 @@ class AdoptCloneFirst(unittest.TestCase):
             dbw_ml = (dst / "modlist.txt").read_text("utf-8").splitlines()
             at("+Adopted_Overwrite_User_20261229-010203" in dbw_ml and "-Adopted_Overwrite_Gen_20261229-010203" in dbw_ml
                and not (mo2 / "mods/UserA/.modops-install.json").exists() and (dst / "saves/Char1.ess").is_file() and (dst / "skyrim.ini").is_file())
-            ae({"schema": "modops.minimal-profile.v1", "profile": "UserMain-DBW", "mode": "adopted"}, rjson(dst / ".modops-minimal-profile.json"))
+            ae(jl('{"schema":"modops.minimal-profile.v1","profile":"UserMain-DBW","mode":"adopted"}'), rjson(dst / ".modops-minimal-profile.json"))
             ctx = _NS(mo2=mo2, profile="UserMain-DBW", profile_dir=dst, dry=True)
             modops.require_owned_profile(ctx)
-            eff = adopt.effective_entries(ctx, [{"name": "CatalogueAliasName", "modid": 12345, "fileid": 67890, "plugins": ["UserA.esp"]},
-                                                {"name": "UserOff", "plugins": ["UserOff.esp"]}])
+            eff = adopt.effective_entries(ctx, jl('[{"name":"CatalogueAliasName","modid":12345,"fileid":67890,"plugins":["UserA.esp"]},{"name":"UserOff","plugins":["UserOff.esp"]}]'))
             tw = adopt.route_adopted_tweak(ctx, "SKSE/Plugins/tweak.ini", "k=1\n")
             ae(("UserA", True, False, False, False, True, False), (
                 eff[0]["adopted_folder"], adopt.is_adopted_immutable(eff[0], ctx),
@@ -390,10 +389,10 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
                 _aerr(self, code, lambda s=sp: adopt.adopt_existing_mo2(mo2_path=mo2, source_profile=s, game_root=game, backup_root=bak, documents_dir=docs, version_fn=_v17, skse_parser=skse_p))
             ml = (dst / "modlist.txt").read_text("utf-8").splitlines()
             ctx = _NS(mo2=cb, profile="Orig-DBW", profile_dir=dst)
-            eff = adopt.effective_entries(ctx, [{"name": "BrandNewDBWMod", "modid": 9999, "fileid": 1}, {"name": "GhostMissing", "modid": 8888, "fileid": 2}])
+            eff = adopt.effective_entries(ctx, jl('[{"name":"BrandNewDBWMod","modid":9999,"fileid":1},{"name":"GhostMissing","modid":8888,"fileid":2}]'))
             at(ml.index("+ModOps - CHT Fill") < ml.index("+Adopted_Overwrite_User_20261229-111111")
                and "BrandNewDBWMod" in [e["name"] for e in eff] and not any(e.get("adopted_immutable") for e in eff if e["name"] == "GhostMissing")
-               and adopt.is_adopted_immutable({"name": "OtherTitle", "modid": 555, "fileid": 666}, ctx))
+               and adopt.is_adopted_immutable(jl('{"name":"OtherTitle","modid":555,"fileid":666}'), ctx))
             _aerr(self, "INVALID_OVERLAY_PATH", lambda: adopt.route_adopted_tweak(ctx, "../escape.ini", "x=1"))
             put(cb / "mods/Adopted_Overwrite_User_20261229-111111/user_cfg.ini", b"MODIFIED_AFTER_LAUNCH")
             ae(("RESTORED", "RESTORED", b"ORIGINAL_USER_CFG"), (
@@ -413,8 +412,8 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
         ae(((220, 168, 172, 176, 180, 184), ("4K", None), ("turing", 2), ("ada", 4), 0, (True, True, False), False, None), (
             (ctypes.sizeof(w32._DEVMODEW), w32._DEVMODEW.bits.offset, w32._DEVMODEW.w.offset, w32._DEVMODEW.h.offset, w32._DEVMODEW.flags.offset, w32._DEVMODEW.hz.offset),
             (pol64["texture_tier"], pol64["frame_cap"]),
-            hw.gpu_arch({"description": "NVIDIA Quadro RTX 5000", "vendor": "nvidia"}),
-            hw.gpu_arch({"description": "NVIDIA RTX 5000 Ada Generation", "vendor": "nvidia"}),
+            hw.gpu_arch(jl('{"description":"NVIDIA Quadro RTX 5000","vendor":"nvidia"}')),
+            hw.gpu_arch(jl('{"description":"NVIDIA RTX 5000 Ada Generation","vendor":"nvidia"}')),
             w32.reparse_tag("C:\\"), (acm2["advanced_color_enabled"], acm2["wide_color_enforced"], acm2["hdr10_active"]),
             bool(su.has_healthy_third_party_av([_D("displayName instanceGuid productState", "ExpiredAV", "{999}", 0x43000)])),
             su.query_defender_status(run=lambda *a, **k: _NS(returncode=0, stdout='{"service":"Running","has_status":false,"mode":"","enabled":false}')),
@@ -522,7 +521,7 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
             eff = {e["name"]: e for e in adopt.effective_entries(ctx, jl(
                 '[{"name":"NewDBWMod","modid":0,"fileid":0},{"name":"MixBad","modid":777,"fileid":1},'
                 '{"name":"ZeroMeta","plugins":["skyui_se.esp"],"disabled_plugins":["optpatch.esp"]}]'))}
-            at(not eff["NewDBWMod"].get("adopted_immutable") and not adopt.is_adopted_immutable({"name": "NonNexus", "modid": 0, "fileid": 0}, ctx)
+            at(not eff["NewDBWMod"].get("adopted_immutable") and not adopt.is_adopted_immutable(jl('{"name":"NonNexus","modid":0,"fileid":0}'), ctx)
                and "MixBad" in eff and "DynGenOut" not in eff)
             ae((["OptPatch.esp", "SkyUI_SE.esp"], []), (eff["ZeroMeta"]["plugins"], eff["ZeroMeta"]["disabled_plugins"]))
         ae((36, 20, 24, 28, 32), (ctypes.sizeof(w32._ADV_COLOR_INFO2), w32._ADV_COLOR_INFO2.val.offset, w32._ADV_COLOR_INFO2.enc.offset,

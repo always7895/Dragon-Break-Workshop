@@ -71,7 +71,7 @@ class Repick(unittest.TestCase):
 
 class Language(unittest.TestCase):
     def test_only_traditional_chinese_translation_pages_pass(self):
-        ae([True, False, False, True, False], [add.foreign_page({**TRANSLATION, "name": n, "summary": s}) for n, s in jl('[["Cutting Room Floor","просто перевод"],["Song (CHT)",""],["X","繁體中文"],["X","简体"]]')] + [add.foreign_page({"name": "Cutting Room Floor", "tags": [{"name": "German"}]})])
+        ae([True, False, False, True, False], [add.foreign_page({**TRANSLATION, "name": n, "summary": s}) for n, s in jl('[["Cutting Room Floor","просто перевод"],["Song (CHT)",""],["X","繁體中文"],["X","简体"]]')] + [add.foreign_page(jl('{"name":"Cutting Room Floor","tags":[{"name":"German"}]}'))])
         ae([1], [n["modId"] for n in src._published([{"modId": 1, "name": "A"}, {"modId": 2, "name": "B", **TRANSLATION}])])
         ae(3, src._pick_main([F(3, "Solitude Spanish Roofs")])["fileId"])  # a page without another file keeps its own
 
@@ -130,7 +130,7 @@ class Patches(unittest.TestCase):
         group = [(f, {"P.esp": {}}) for f in ({"fileId": 1, "name": "x", "plugins": []}, {"fileId": 2, "name": "x", "plugins": []})]
         own = {}
         ae(([], [2]), (cpp._hub_pick(group, own), [g[0]["fileId"] for g in cpp._hub_pick(group, own, {2})]))
-        hub = lambda: {"candidates": [{"id": "h", "status": "MASTERLIST_URL_ONLY", "nexus_modid": 19348, "trigger_plugin": "Lantern.esp", "patch_plugins": []}]}
+        hub = lambda: jl('{"candidates":[{"id":"h","status":"MASTERLIST_URL_ONLY","nexus_modid":19348,"trigger_plugin":"Lantern.esp","patch_plugins":[]}]}')
         ae([1, 0], [len(cpp.resolve_hub_files(hub(), [], {}, lambda _m: [], lambda *_: None, rejected=r)["candidates"]) for r in ((), {19348})])
 
 class Plan(FakeMO2, unittest.TestCase):
@@ -154,7 +154,7 @@ class Plan(FakeMO2, unittest.TestCase):
             by["Voices - Base"]["fileid"]))
     def test_every_page_is_reached_and_a_rate_limit_only_pauses(self):
         asked = []
-        spec = {"owner_click_needed": [], "plan": {}, "progress": {"checked": 1, "old": 2}}
+        spec = jl('{"owner_click_needed":[],"plan":{},"progress":{"checked":1,"old":2}}')
         def files(mids, *, sink, **_kw): asked.extend(mids), sink.update({m: [F(m * 10, "X 2K"), F(m * 10 + 1, "X 4K")] for m in mids})
         with pn(cpp, "PAGES_PER_RUN", 3), MPM(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs},
             _resolve_texture_tier=lambda _c: "4K"), po(src, "discover_renewal_spec", spec) as renew:
@@ -239,7 +239,7 @@ class Expand(FakeCuration, unittest.TestCase):
         put(self.mp('BaseMod/textures/rock.dds'), "r"), put(self.pf("modlist.txt"), "+BaseMod\n")
         off = [self.entry("Refused", kind="nexus", modid=5000, fileid=1, enabled=False, exclude_reason="VR_ONLY"), self.entry("Nx 5001", kind="github", repo="a/b", tag="1", archive="x.zip", enabled=False, exclude_reason="no use")]
         self.catalog([self.entry("BaseMod", modid=10, fileid=100), *off])
-        contents = {5002: ["Data/textures/rock.dds"], 5003: ["Textures/moss.dds", "textures/rock.dds"], 5004: ["00 Core/textures/moss.dds"], 5005: ["readme.txt"], 5006: ["a.esl", "textures/rock.dds"], 5007: ["SKSE/Plugins/b.dll"]}
+        contents = {int(k): v for k, v in jl('{"5002":["Data/textures/rock.dds"],"5003":["Textures/moss.dds","textures/rock.dds"],"5004":["00 Core/textures/moss.dds"],"5005":["readme.txt"],"5006":["a.esl","textures/rock.dds"],"5007":["SKSE/Plugins/b.dll"]}').items()}
         run = lambda: src.curate_tier_batch(self.ctx, 2000, target_count=8, max_calls=20, query_fn=self.query, slots_path=self.slots, files_fn=lambda m: [F(m * 10, f"Nx{m} NG")], contents_fn=lambda m, _f: contents.get(m, []) if m < 5008 else None)
         ae([5003, 5006, 5007], sorted(e["modid"] for e in run()["entries"]))
 

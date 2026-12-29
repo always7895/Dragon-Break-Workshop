@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 import fixture  # noqa: F401  a quiet PC
 import modops, modops_audit, modops_done, modops_fastpath, modops_hardware, modops_hostlock, modops_models, modops_tour, modops_loggates as lg, modops_ready as ready, modops_stability, test_e9_done_report as e9
-CJK, NOW = re.compile(r"[\u4e00-\u9fff]"), time.time()
+CJK, NOW, jl = re.compile(r"[\u4e00-\u9fff]"), time.time(), json.loads
 class ReadyFixture(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="x7-")))
@@ -18,11 +18,10 @@ class ReadyFixture(unittest.TestCase):
         self.put(self.game / "runtime.version", "1.7.104.0")
         self.put(self.mo2 / "mods/Good/SKSE/Plugins/NGIO-NG.dll", "")
         self.ctx = SimpleNamespace(mo2=self.mo2, profile_dir=self.prof, profile="P", game=self.game, ini=root / "ini", backup=root / "backup", downloads=root / "dl", download_cache=None, catalogue=root / "cat.json", lang="zh")
-        self.entries = [{"name": "Good", "kind": "nexus", "modid": 11, "fileid": 1, "tier": 500}, {"name": "Later", "kind": "nexus", "modid": 22, "fileid": 2, "tier": 500}, {"name": "Big", "kind": "nexus", "modid": 33, "fileid": 3, "tier": 4000}]
+        self.entries = jl('[{"name":"Good","kind":"nexus","modid":11,"fileid":1,"tier":500},{"name":"Later","kind":"nexus","modid":22,"fileid":2,"tier":500},{"name":"Big","kind":"nexus","modid":33,"fileid":3,"tier":4000}]')
         self.put(self.ctx.catalogue, {"entries": self.entries})
         self.put(self.mo2 / "mods/Good/.modops-install.json", {"fileid": 1})
-        for name, data in {"modops-size.json": {"size": 1000}, "modlist.txt": "+Good\n", "plugins.txt": "*Good.esp\n", "loadorder.txt": "Good.esp\n", "Skyrim.ini": "[Grass]\nfGrassMaxStartFadeDistance=12000\n",
-                           "SkyrimPrefs.ini": "[SaveGame]\nfAutosaveEveryXMins=15.0000\n"}.items(): self.put(self.prof / name, data)
+        for name, data in jl('{"modops-size.json":{"size":1000},"modlist.txt":"+Good\\n","plugins.txt":"*Good.esp\\n","loadorder.txt":"Good.esp\\n","Skyrim.ini":"[Grass]\\nfGrassMaxStartFadeDistance=12000\\n","SkyrimPrefs.ini":"[SaveGame]\\nfAutosaveEveryXMins=15.0000\\n"}').items(): self.put(self.prof / name, data)
         self.put(self.mo2 / "ModOrganizer.ini", f"[General]\nselected_profile=@ByteArray(P)\n[customExecutables]\n1\\title=SKSE\n1\\binary={loader.as_posix()}\n1\\arguments=\n")
         self.procs, self.idle, self.vram, self.free, self.catalogue, self.in_job = {}, 3600, 1 << 20, 1 << 40, "c", False
         self.facts, self.battery, self.full, self.pad, self.sessions, self.stale, self.cpu = {}, False, False, False, {}, "", set()
@@ -188,7 +187,7 @@ class DueTests(ReadyFixture):
         (self.mo2 / "mods/Good/SKSE/Plugins/NGIO-NG.dll").unlink()
         ae("READY", ready.due(self.ctx)["action"])  # a list without a grass cache
     def test_only_a_wanted_new_archive_starts_a_run(self):
-        for name, age, want in (("Good-11-1-0-1.zip", 90, "READY"), ("Else-99-1-0-1.zip", 90, "READY"), ("Later-22-1-0-1.zip", 9000, "READY"), ("Big-33-1-0-1.zip", 90, "READY"), ("0a1b2c3d", 90, "RUN"), ("Later-22-1-0-1.zip", 5, "WAIT")):
+        for name, age, want in jl('[["Good-11-1-0-1.zip",90,"READY"],["Else-99-1-0-1.zip",90,"READY"],["Later-22-1-0-1.zip",9000,"READY"],["Big-33-1-0-1.zip",90,"READY"],["0a1b2c3d",90,"RUN"],["Later-22-1-0-1.zip",5,"WAIT"]]'):
             self.fresh(lambda s: s.archive(name, age))
             ae(want, ready.due(self.ctx)["action"], (name, age))
     def test_cli_prints_one_json_line_exits_zero_and_takes_no_host_lock(self):
@@ -242,7 +241,7 @@ class HonestRowTests(unittest.TestCase):
             ae([], [(r["id"], r["reason"]) for r in rep["rows"] if not CJK.search(r["reason"]) or r["id"] not in modops_done.LABEL_ZH])
         self.h.write_conflict_receipt(e9.conflict_summary(unpatched={"one_sided": 2, "both_changed": 3}))
         ain("還有 5 筆衝突沒有補丁", self.h.run_report()["summary_zh"])
-        shown = {"pagefile": {}, "mods_enabled": 7, "plugins_enabled": 5, "undecided_menus": ["Menu A", "Menu B"], "size": 4000, "terrain_lod": "terrain LOD of 2026-08-30 is older than 175 of 201 winning landscape textures"}
+        shown = jl('{"pagefile":{},"mods_enabled":7,"plugins_enabled":5,"undecided_menus":["Menu A","Menu B"],"size":4000,"terrain_lod":"terrain LOD of 2026-08-30 is older than 175 of 201 winning landscape textures"}')
         at(all(t in modops_done._summary_zh([], "DONE", shown) for t in ("7 個模組、5 個外掛", "2 個模組的設定選單還沒決定", "建於 2026-08-30，201 張地面貼圖中有 175 張更新")))
     def test_a_passed_run_records_the_set_it_tested(self):
         for tested in ("h", ""):  # the hash the launch recorded, never the one of now

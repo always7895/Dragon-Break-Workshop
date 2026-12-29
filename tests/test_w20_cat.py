@@ -3,7 +3,8 @@ from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops, pn, rbytes, rtxt, md, ae, at
 import modops_catalog as cat, modops_nexus_api as nx
-SHIPPED = {"schema": "s", "profile": "p", "scale": {"size": 1000, "tier_status": {"1500": "VERIFIED"}}, "stability_baseline": [], "patches": [], "entries": []}
+jl = json.loads
+SHIPPED = jl('{"schema":"s","profile":"p","scale":{"size":1000,"tier_status":{"1500":"VERIFIED"}},"stability_baseline":[],"patches":[],"entries":[]}')
 
 def plugin(*masters):
     body = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode() + b"\0" for m in masters)
@@ -136,9 +137,7 @@ class OwnerInMO2(FakeMO2, unittest.TestCase):
 class Export(unittest.TestCase):
     def test_levels_hold_what_they_say_and_the_export_is_a_fixed_point_without_private_text(self):
         rng = random.Random(3)
-        live = rows(rng, 2900) + [{"name": "Only here", "enabled": True, "kind": "local"}, {"name": "Folder", "enabled": True, "kind": "local", "why": "added by owner URL"},
-                                 {"name": "Made", "enabled": True, "kind": "local", "generated_output": True}, {"name": "Tool", "enabled": True, "kind": "nexus", "modid": 777777},
-                                 {"name": "Refits", "enabled": True, "kind": "nexus", "modid": 5, "generated_output": True}]
+        live = rows(rng, 2900) + jl('[{"name":"Only here","enabled":true,"kind":"local"},{"name":"Folder","enabled":true,"kind":"local","why":"added by owner URL"},{"name":"Made","enabled":true,"kind":"local","generated_output":true},{"name":"Tool","enabled":true,"kind":"nexus","modid":777777},{"name":"Refits","enabled":true,"kind":"nexus","modid":5,"generated_output":true}]')
         live[0].update(enabled=False, exclude_reason="T16 2026-12-14 (T15 audit): too old. Owner decision: off.", archive_evidence="note")
         sync = {"obtain": {"Folder": {"kind": "nexus", "modid": 9999, "fileid": 1}}, "gone": {}, "tools": [777777], "votes": {str(i): rng.randint(0, 9) for i in range(3000)}}
         for r in live: r["requires"] = [n for n in r.get("requires") or () if n != live[0]["name"]]

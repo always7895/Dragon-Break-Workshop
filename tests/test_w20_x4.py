@@ -5,14 +5,9 @@ from fixture import FakeMO2, modops, pn, po, put, rjson, rtxt, md, wjson, ae, at
 from fixture import ROOT
 import modops_model_translate as mt, modops_translate as tr, test_t32_pex_notifications as _pex, test_smoke_translate as _t
 from _helpers import bsa_file
-OFFICIAL = {  # texts the game ships: none may be rejected
-    "Safe": "保險箱", "The hall is down the stairs to the right.": "大廳在樓梯下方的右邊。", "I should speak with Delvin Mallory in the Ragged Flagon.": "我該到漏壺去找戴爾文．馬洛里談談。",
-    "Well met. What brings you to Dawnstar?": "幸會。什麼風把你吹來晨星城？", "Divines bless your kind heart.": "聖靈保佑善良的你。", "Welcome to the College of Winterhold.": "歡迎來到冬堡學院。",
-    "Kill the bandit leader located at <Alias=Dungeon>": "殺死<Alias=Dungeon>的強盜首領", "Collect 10 Fire Salts": "收集10份火鹽", "Summons a Flame Atronach for <dur> seconds wherever the caster is pointing.": "在施法者指定的位置召喚一個火焰元素，持續<dur>秒。",
-    "Fortify Restoration spells are cast for 25% less magicka.": "強化恢復系法術的法力消耗降低25%。", "I'd go to Windhelm, but the road is long.": "我想前往風舵城，不過路途遙遠。", "Take 5,000 gold to the Jarl.": "把5000枚金幣交給領主。", "Wait two hours.": "等待2小時。", "Three of us left.": "只剩我們3個。"}
-REJECTED = {"May I help you?": "五月安好，需要我幫忙嗎？", "Very well.": "好吧，井口邊請。", "Give me a hint.": "放置給我一點提示。", "You like?": "你讚喜歡嗎？", "Be safe out there.": "在外面要像保險箱一樣安全。", "What is it?": "我需要一點錢。",
-    "(Coughing)": "以西帝斯之名，你會付出代價的！", "Hm?": "沒有什麼比燒紅的刀刃更美麗的了，不是嗎？", "I understand.": "噢，謝謝！聖靈保佑善良的你，年輕人。", "I don't know why they always want to leave this place.": "公民。",
-    "One-handed weapons swing 20% faster with an empty off-hand.": "單手武器造成50%的額外傷害。", "Summoned creatures have 200 extra Health.": "召喚生物額外獲得100點生命。", "Maces deal Stamina damage.": "釘錘造成25%的額外傷害。", "Am I drunk?": "上午我醉酒了嗎？"}
+jl = json.loads
+OFFICIAL = jl('{"Safe":"保險箱","The hall is down the stairs to the right.":"大廳在樓梯下方的右邊。","I should speak with Delvin Mallory in the Ragged Flagon.":"我該到漏壺去找戴爾文．馬洛里談談。","Well met. What brings you to Dawnstar?":"幸會。什麼風把你吹來晨星城？","Divines bless your kind heart.":"聖靈保佑善良的你。","Welcome to the College of Winterhold.":"歡迎來到冬堡學院。","Kill the bandit leader located at <Alias=Dungeon>":"殺死<Alias=Dungeon>的強盜首領","Collect 10 Fire Salts":"收集10份火鹽","Summons a Flame Atronach for <dur> seconds wherever the caster is pointing.":"在施法者指定的位置召喚一個火焰元素，持續<dur>秒。","Fortify Restoration spells are cast for 25% less magicka.":"強化恢復系法術的法力消耗降低25%。","I\'d go to Windhelm, but the road is long.":"我想前往風舵城，不過路途遙遠。","Take 5,000 gold to the Jarl.":"把5000枚金幣交給領主。","Wait two hours.":"等待2小時。","Three of us left.":"只剩我們3個。"}')
+REJECTED = jl('{"May I help you?":"五月安好，需要我幫忙嗎？","Very well.":"好吧，井口邊請。","Give me a hint.":"放置給我一點提示。","You like?":"你讚喜歡嗎？","Be safe out there.":"在外面要像保險箱一樣安全。","What is it?":"我需要一點錢。","(Coughing)":"以西帝斯之名，你會付出代價的！","Hm?":"沒有什麼比燒紅的刀刃更美麗的了，不是嗎？","I understand.":"噢，謝謝！聖靈保佑善良的你，年輕人。","I don\'t know why they always want to leave this place.":"公民。","One-handed weapons swing 20% faster with an empty off-hand.":"單手武器造成50%的額外傷害。","Summoned creatures have 200 extra Health.":"召喚生物額外獲得100點生命。","Maces deal Stamina damage.":"釘錘造成25%的額外傷害。","Am I drunk?":"上午我醉酒了嗎？"}')
 
 class RejectedPairTests(unittest.TestCase):
     def test_real_pairs(self):
@@ -40,7 +35,7 @@ class RejectedPairTests(unittest.TestCase):
         rules = rjson(tr.TAIWAN_UNIFY_PATH)
         for old, new in rules["common_pairs"].items():
             for text in (old, f"他說{old}。"): ae(text.replace(old, new), tr.taiwan_unify(text), old)
-        for text in ("船隻有三艘", "那隻會飛的龍", "控制作用", "關係列在書上", "無法莫名其妙", "一隻有翼的怪物"): ae(text, tr.taiwan_unify(text))
+        for text in jl('["船隻有三艘","那隻會飛的龍","控制作用","關係列在書上","無法莫名其妙","一隻有翼的怪物"]'): ae(text, tr.taiwan_unify(text))
         at(
             (("只有歷史的灰鬍子", "參數映射擴展")) == ((tr.taiwan_unify("隻有曆史的灰胡子"), tr.taiwan_unify("引數對映擴充套件")))
             and ("姓名") not in ([v for d in rules["ui_key_overrides"].values() for v in d.values()])
@@ -52,11 +47,11 @@ class RejectedPairTests(unittest.TestCase):
         target = tr._translation_for(source, tr.usable_dictionary({k: v for k, v in entries.items() if "{mail}" in k})[0], "plugin")
         at("someone@example.org" in target and "{mail}" not in target and tr.classify(target) == "CHT")
     def test_menu_pages_of_scripts_are_text_and_state_names_are_not(self):
-        rnd, calls = random.Random(4), ("AddToggleOption", "AddSliderOption", "AddHeaderOption", "AddTextOption", "SetInfoText", "ShowMessage")
+        rnd, calls = random.Random(4), jl('["AddToggleOption","AddSliderOption","AddHeaderOption","AddTextOption","SetInfoText","ShowMessage"]')
         for i in range(30):
             call, state, label, other = rnd.choice(calls), f"STATE {i} name", f"Label number {i}", f"Compared text {i}"
             names = ["s", "self", "::temp0", "OnPageReset", call, "AddToggleOptionST", state, label, other, "::temp1"]
-            code = [(23, [(1, 4), (1, 1), (1, 2), (3, 1), (2, 7)]), (23, [(1, 5), (1, 1), (1, 2), (3, 2), (2, 6), (2, 7)]), (15, [(1, 9), (2, 8), (2, 8)])]
+            code = [(c, [tuple(x) for x in xs]) for c, xs in jl('[[23,[[1,4],[1,1],[1,2],[3,1],[2,7]]],[23,[[1,5],[1,1],[1,2],[3,2],[2,6],[2,7]]],[15,[[1,9],[2,8],[2,8]]]]')]
             ae({label}, set(tr.pex_literals("Menu", _pex.make_pex([n.encode() for n in names], functions=[(3, code)]))))
 
 class RefillTests(FakeMO2, unittest.TestCase):

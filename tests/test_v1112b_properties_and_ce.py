@@ -162,7 +162,7 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
         ps = {n: put(self.base / n, _lvli_plugin(rows, masters=() if n == "Base.esm" else ["Base.esm"])) for n, rows in (
             ("Base.esm", [(1, 0x900, 1)] * 2), ("Del.esp", [(1, 0x900, 1)]), ("Add.esp", [(1, 0x900, 1)] * 3), ("Win.esp", [(1, 0x900, 1)] * 2))}
         meta = {n.lower(): {"name": n, "path": p, "masters": [] if n == "Base.esm" else ["Base.esm"]} for n, p in ps.items()}
-        pos = {"base.esm": 0, "del.esp": 1, "add.esp": 2, "win.esp": 3}
+        pos = jl('{"base.esm":0,"del.esp":1,"add.esp":2,"win.esp":3}')
         for lk, tag, wn in (("del.esp", "Delev", 1), ("add.esp", "Relev", 3)):
             rows, sk, tg = cp.leveled_rows([{"rk": ("base.esm", 0x800, b"LVLI"), "winner": "win.esp",
                                              "forwards": [{"class": cp.R.FORWARD_TAGGED, "loser": lk, "base": "base.esm", "tags": [tag]}]}], {"plan": []}, meta, pos)
@@ -261,8 +261,7 @@ class V1112bSpeedAndCacheInvariants(FakeMO2, unittest.TestCase):
         _puts(self.mp("NewMod"), (("NewBsa.esp", _tes4_plugin([group(b"WEAP", record(b"WEAP", 0x800, [sub(b"FULL", struct.pack("<I", 1))]))], flags=0x80)),
                                   ("NewBsa.bsa", bsa_file({"strings/newbsa_english.strings": struct.pack("<IIII", 1, len(sb), 1, 0) + sb}))))
         self.profile_files(modlist="+NewMod\n", plugins="*Skyrim.esm\n")
-        log = "\n".join(("SKSE64 runtime: initialize", "init complete", "dispatch message (8) to plugin listeners", "sending message type 8 to plugin 1",
-                         "dispatch message (1) to plugin listeners", "sending message type 1 to plugin 2", "dispatched message.", "dispatched message."))
+        log = "\n".join(jl('["SKSE64 runtime: initialize","init complete","dispatch message (8) to plugin listeners","sending message type 8 to plugin 1","dispatch message (1) to plugin listeners","sending message type 1 to plugin 2","dispatched message.","dispatched message."]'))
         at(out_zz.index("zz - Output") < out_zz.index("BaseMod") and not ch.get("warnings") and not ch["rows"]["KeepMe"].get("_keep_file")
            and shared._safe_copy(ptup) is ptup and all(c in tr._TAG_CHARS for c in "<%${[&\\"))
         ae((2, ["a.txt", "b.txt"], ["KeepMe"], ([], 0), [], 2, 0, "範圍 <area> 呎 <a href='x'>點此</a>", "OTHER", "OTHER", {}, (1, 1), ["NewMod"], (True, "1")), (
@@ -360,7 +359,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
                 ae(mut != "none", bool(rules.damaged(fld, files)))
 
     def test_p07_pandora_keep_originals_oar_dar_exclusion(self):
-        r, cases = _rng("P7"), ("OpenAnimationReplacer", "openanimationreplacer", "DynamicAnimationReplacer", "DYNAMICANIMATIONREPLACER", "vanilla")
+        r, cases = _rng("P7"), "OpenAnimationReplacer openanimationreplacer DynamicAnimationReplacer DYNAMICANIMATIONREPLACER vanilla".split()
         with _TD() as td:
             for t in range(6):
                 mods, store, exp = Path(td) / f"m{t}", Path(td) / f"s{t}", set()
@@ -375,7 +374,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
     def test_p08_hw_vrr_upscaler_invariants(self):
         r = _rng("P8")
         for _ in range(60):
-            vid, vram, hz, fg = r.choice((0x10DE, 0x1002, 0x8086)), r.choice((6, 8, 12, 16, 24, 32)), r.choice((60, 75, 120, 144, 240)), r.choice((False, True))
+            vid, vram, hz, fg = r.choice((0x10DE, 0x1002, 0x8086)), r.choice(jl('[6,8,12,16,24,32]')), r.choice(jl('[60,75,120,144,240]')), r.choice((False, True))
             dev = r.choice((0x2684, 0x2204, 0x2184)) if vid == 0x10DE else 0x744C
             cap = hw.vrr_frame_cap(hz, fg)
             pr = hw.graphics_preset(vram, {"width": 3840, "height": 2160, "refresh_hz": hz, "hdr": r.choice((False, True))})
@@ -383,7 +382,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
             at(1 <= cap < hz and (not fg or cap <= hz // 2) and isinstance(pr, str) and bool(pr) and (vid == 0x10DE and dev != 0x2184 or gpu["upscale_method"] != "dlss"))
 
     def test_p09_texture_tier_key_strict_weak_order(self):
-        r, names = _rng("P9"), ("Mod 4K.7z", "Mod 2K.7z", "Mod 1K.7z", "Mod.7z", "Mod 4K-2K.7z")
+        r, names = _rng("P9"), jl('["Mod 4K.7z","Mod 2K.7z","Mod 1K.7z","Mod.7z","Mod 4K-2K.7z"]')
         for tier in ("4K", "2K", "1K"):
             ks = {n: src._tex_key({"name": n, "version": "1.0", "date": 1700000000, "size": 100}, tier) for n in names}
             if tier == "4K": at(ks["Mod 4K.7z"] > ks["Mod 2K.7z"] > ks["Mod 1K.7z"])
@@ -406,7 +405,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
             ae(str(mid), modops._arc_modid(Path(f"{r.choice(('SkyUI', 'SMIM-SE', 'Mod (4K) Fix', 'A-B-C'))}-{mid}-1-2-{r.randint(1600000000, 1799999999)}.7z")))
 
     def test_p12_cht_polysemy_and_multilingual_rejection(self):
-        r, bads = _rng("P12"), ("カタカナ劍", "한글검", "Кириллица", "铁剑伤害")
+        r, bads = _rng("P12"), "カタカナ劍 한글검 Кириллица 铁剑伤害".split()
         for _ in range(40): at(tr.batch_problems("Iron Sword", r.choice(bads)) is not None)
         for ch in "后发干面里松台": at(s2twp.unmatched_polysemy_chars(f"测试{ch}字") or s2twp.convert(f"测试{ch}字"))
         ae("CHT", tr.classify_source("繁體中文測試"))
@@ -465,7 +464,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
         with _TD() as td:
             root = Path(td)
             for i in range(12):
-                p = put(root / f"bad{i}.txt", b"ModA\n" + bytes([r.choice((0x00, 0x81, 0x8D, 0x8F, 0x90, 0x9D))]) + b"ModB\n")
+                p = put(root / f"bad{i}.txt", b"ModA\n" + bytes([r.choice(jl('[0,129,141,143,144,157]'))]) + b"ModB\n")
                 with self.assertRaises(ValueError): shared.profile_text(p)
                 ae("+ModA\n", shared.profile_text(put(root / f"ok{i}.txt", b"\xef\xbb\xbf+ModA\n")))
             fresh = put(root / "fresh.bin", b"abcd")
@@ -473,11 +472,11 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
             with shared._HASH_LOCK: af(any(k[0] == os.path.abspath(fresh) for k in shared._HASH_MEMO))
 
     def test_p19_hardware_policy_monotonicity(self):
-        r, tord = _rng("P19"), {"1K": 1, "2K": 2, "4K": 3}
+        r, tord = _rng("P19"), jl('{"1K":1,"2K":2,"4K":3}')
         for _ in range(25):
-            w, h = r.choice(((1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)))
+            w, h = r.choice(jl('[[1920,1080],[2560,1440],[3440,1440],[3840,2160]]'))
             pt, pm_ = 0, 0
-            for v in (6, 8, 12, 16, 20, 24, 32):
+            for v in jl('[6,8,12,16,20,24,32]'):
                 rep = sz.hardware_ceiling_check({"gpu": {"vram_bytes": v << 30}, "display": {"width": w, "height": h}, "system": {"ram_bytes": 64 << 30}})
                 ct, cm = tord.get(rep.get("recommended_texture_tier", "1K"), 1), rep.get("recommended_max_tier", 0)
                 at(ct >= pt and cm >= pm_, (v, rep))

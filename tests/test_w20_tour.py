@@ -4,7 +4,7 @@ from unittest import mock
 from fixture import ROOT, FakeMO2, pm, pn, po, put, rjson, rtxt, md, ae, ain
 import modops, modops_ready, modops_rules as rules, modops_tour as t, modops_vfs_engine as v, modops_worldqa as wq
 import test_smoke_worldqa as _sw
-ALL = sum(len(t.CFG[k]) for k in ("places", "states", "menus")) + 2  # with the two places of the test mod
+ALL, jl = sum(len(t.CFG[k]) for k in ("places", "states", "menus")) + 2, json.loads  # with the two places of the test mod
 CPP = rtxt(ROOT / "tools/qa_coc/ModOpsQACoc.cpp")
 def rec(tag, fid, *subs): return (body := b"".join(v.pack_subrecord(k, d) for k, d in subs)) and tag + struct.pack("<IIIIHH", len(body), 0, fid, 0, 0, 0) + body
 def kids(kind, fid, inner): return v.pack_grup(struct.pack("<I", fid).decode("latin-1"), inner, kind)
@@ -34,8 +34,7 @@ class Game:
         if command == "tour " + stop["go"]:
             self.now, self.memory, self.menus, self.flags = self.now + 6, self.memory + self.leak, [], {}
             self.here, self.dead = (0x05000000 | t._key(stop["cell"])[1], bool(stop.get("out"))), stop["id"] == self.crash_at
-        for text, menu in (("menu MapMenu", "MapMenu"), ("barter", "BarterMenu"), ("train", "Training Menu"), ("menu LevelUp Menu", "LevelUp Menu"), ("showracemenu", "RaceSex Menu"),
-                           ("@20673 activate", "Lockpicking Menu"), ("@3ac21 activate", "ContainerMenu"), ("@36ed3 activate", "Sleep/Wait Menu"), ("activate player", "Crafting Menu")):
+        for text, menu in jl('[["menu MapMenu","MapMenu"],["barter","BarterMenu"],["train","Training Menu"],["menu LevelUp Menu","LevelUp Menu"],["showracemenu","RaceSex Menu"],["@20673 activate","Lockpicking Menu"],["@3ac21 activate","ContainerMenu"],["@36ed3 activate","Sleep/Wait Menu"],["activate player","Crafting Menu"]]'):
             if text in command: self.menus = [menu]; break
         if command == "combat_mount": self.flags["mounted"] = True
         if command == "menus_close": self.menus = []
@@ -131,7 +130,7 @@ class Tour(FakeMO2, unittest.TestCase):
             receipt, _ = self.tour(box_at="ride")
         ae(("UNREACHED", "IN_GAME_MESSAGE_BOX"), (receipt["stops"]["ride"]["status"], receipt["stops"]["ride"]["why"]))
     def test_a_defect_needs_two_frames_or_a_fact_and_is_repaired_once(self):
-        row = {"frames": ["a", "b", "c"], "facts": {"purple": 0, "floating": 0, "luma": 80, "fps": 60, "flicker": 0}}
+        row = jl('{"frames":["a","b","c"],"facts":{"purple":0,"floating":0,"luma":80,"fps":60,"flicker":0}}')
         def verdict(*answers, **facts):
             seq = iter(answers)
             return (r := t.judge({**row, "facts": {**row["facts"], **facts}}, {"kind": "place", "zh": "x"}, lambda *_a: said(next(seq))))["status"], r["defects"]
@@ -151,7 +150,7 @@ class Tour(FakeMO2, unittest.TestCase):
             second["stops"]["riften"]["mods"]["black_face"], t.repairs_pending(self.ctx)))
         self.assertTrue(any("裂谷城：黑臉或膚色不合。建議：Ground" in line for line in second["report"]) and t.blockers(self.ctx))
         inst = t.Install(self.ctx)
-        stop = {"id": "riften", "kind": "place", "zh": "r", "cell": "Skyrim.esm:042247", "go": "coc riftenorigin"}
+        stop = jl('{"id":"riften","kind":"place","zh":"r","cell":"Skyrim.esm:042247","go":"coc riftenorigin"}')
         for by, want in (("Skyrim.esm", []), ("ground.esp", [["meshes/alphatest.nif", "ground.esp"]])):
             rec = {"stops": {"riften": {"status": "SEEN", "frames": [str(self.shots / "a.png")], "facts": row["facts"],
                                         "objects": [], "suspects": [["unloaded", ["1", by, by, "alphatest.nif"]]]}}, "tried": {}, "redo": []}
@@ -181,7 +180,7 @@ class Tour(FakeMO2, unittest.TestCase):
         def look(path, question, choices, _expected):
             name = re.sub(r"-\d$", "", Path(path).stem)[5:]
             asked[name] = question, choices
-            pick = {"riften": "error_notice", "solitude": "english_text", "windhelm": "wrong_animation", "markarth": "ui_overlap", "ride": "side_saddle"}.get(name, "clean")
+            pick = jl('{"riften":"error_notice","solitude":"english_text","windhelm":"wrong_animation","markarth":"ui_overlap","ride":"side_saddle"}').get(name, "clean")
             v = said("error_notice" if name == "falkreath" and path.endswith("-0.png") else pick)
             return {**v, "answer": {**v["answer"], **({"english_text": ["找不到設定檔"]} if v["answer"]["choice"] == "error_notice" else {})}}
         receipt, _ = self.tour(look=look, objects=lambda sid: [["1", "ground.esp", "ground.esp", "tower.nif"]])

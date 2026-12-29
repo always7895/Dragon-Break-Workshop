@@ -24,7 +24,7 @@ class Frames(unittest.TestCase):
                         self.assertLess(abs(out[(y * ow + x) * 3 + c] - sum(block) / len(block)), 1.0 + len(block) ** 0.5)
         for v in (0, 77, 255): ae(bytes([v]) * (4 * 2 * 3), wq._decimate(12, 6, bytes([v]) * (12 * 6 * 3), 4)[2])
     def test_play_text_is_judged_and_names_the_defect(self):
-        for choice, want in (("some_english", "english_or_rawkey"), ("english", "english_or_rawkey"), ("missing", "tofu_glyph"), ("error_notification", "error_notification")):
+        for choice, want in jl('[["some_english","english_or_rawkey"],["english","english_or_rawkey"],["missing","tofu_glyph"],["error_notification","error_notification"]]'):
             seen = []
             v = ui.mod_health_verdict({"path": "f.png"}, context="play_text", judge=lambda p, q, c, e, **kw: (seen.append((q, set(c), e)), said(choice, english_text=["找不到設定檔"]))[1])
             ae(((want, ui.MOD_HEALTH_DIAGNOSIS[want], 'all_zh', True),
@@ -82,8 +82,8 @@ class Combat(unittest.TestCase):
         ae("COMBAT_SIDE_SADDLE_DETECTED_MOUNTED", cq.world_gate(base, combat_vision={"tpose-mounted": v}))
     def test_a_rider_is_judged_from_every_side_and_while_getting_on(self):
         ride = lambda *seen, label="mounted": cq.judge_tpose(list("abc")[:len(seen)], lambda p, *a, **k: said(seen["abc".index(p)], seen["abc".index(p)] == "normal"), None, label)
-        for seen, want in ((("normal", "side_saddle", "normal"), ("FAIL", "side_saddle")), (("normal", "normal", "unclear"), ("PASS", "normal")), (("unclear",) * 3, ("UNVERIFIED", "unclear"))):
-            ae(want, (ride(*seen)["status"], ride(*seen)["answer"]["choice"]), seen)
+        for seen, want in jl('[[["normal","side_saddle","normal"],["FAIL","side_saddle"]],[["normal","normal","unclear"],["PASS","normal"]],[["unclear","unclear","unclear"],["UNVERIFIED","unclear"]]]'):
+            ae(tuple(want), (ride(*seen)["status"], ride(*seen)["answer"]["choice"]), seen)
         gate = lambda key, v: cq.world_gate({k: {"status": "PASS"} for k in ("combat_qa", "perf", "face_discoloration_fix")}, combat_vision={key: v})
         ae((None, "COMBAT_BROKEN_MOUNT_DETECTED_MOUNTING"), (gate("tpose-mounted", ride(*("unclear",) * 3)), gate("tpose-mounting", ride("broken_mount",
             label="mounting"))))
@@ -122,7 +122,7 @@ class Combat(unittest.TestCase):
             ae(want, next(g["status"] for g in res["groups"] if g["name"] == "bow_shot"))
     def test_jump_is_proven_and_a_lost_press_is_repeated(self):
         real = _aq.Sender.key
-        for lost, want in ((0, ("PASS", 1)), (1, ("PASS", 2)), (9, ("UNVERIFIED", 3))):
+        for lost, want in jl('[[0,["PASS",1]],[1,["PASS",2]],[9,["UNVERIFIED",3]]]'):
             presses = []
             def key(sender, name, ms=80, *, during=None):
                 before = sender.bridge.state.get("jump_events", 0)
@@ -131,7 +131,7 @@ class Combat(unittest.TestCase):
                 if name == "Space": presses.append(1)
             with pn(_aq.Sender, "key", key): res = _aq.ActionQAOffline().run_actions()[0]
             row = next(g for g in res["groups"] if g["name"] == "jump_sprint")
-            ae(want, (res["status"], row["jump_presses"]), res["reason"])
+            ae(tuple(want), (res["status"], row["jump_presses"]), res["reason"])
             if lost == 9: ae("JUMP_NOT_OBSERVED", row["reason"])
 
     def test_no_input_while_the_player_still_falls_onto_the_spot(self):
@@ -215,7 +215,7 @@ class Menus(unittest.TestCase):
             ae([1, 2, 2, *range(3, ui.MCM_ROW_LIMIT + 1), 1, 2], rows)
 class Launch(_sw.ProbeFlowSmoke):
     def test_mo2_opened_at_any_moment_before_the_start_stops_the_launch(self):
-        for opened_at, claims, stage in ((1, 0, "setup"), (2, 1, "setup"), (3, 2, "loading")):  # before the GPU wait, during it, while the QA profile is prepared
+        for opened_at, claims, stage in jl('[[1,0,"setup"],[2,1,"setup"],[3,2,"loading"]]'):  # before the GPU wait, during it, while the QA profile is prepared
             looks = []
             later = type("Later", (), {"__bool__": lambda _s: looks.append(1) or len(looks) >= opened_at})()
             with po(modops, "game_launch_claim") as claim: res, _ = self.run_probe(pids=lambda: {4242}, mo2_busy=later)
@@ -237,14 +237,14 @@ class Launch(_sw.ProbeFlowSmoke):
         )
     def test_verdicts_wait_for_the_closed_game_and_keep_their_rank(self):
         bad_view = lambda g, **kw: {"status": "FAIL", "reason": "VISION_WRONG_CHOICE"}
-        for visit_reason, status, want, second in ((None, None, ("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"), None), ("VISIT_DUNGEON_PITCH_BLACK", "UNVERIFIED", ("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"), ["VISIT_DUNGEON_PITCH_BLACK"]), ("PROCESS_EXIT", None, ("CRASH", "PROCESS_EXIT"), ["VISUAL_OR_ACTION_QA_UNVERIFIED"])):
+        for visit_reason, status, want, second in jl('[[null,null,["UNVERIFIED","VISUAL_OR_ACTION_QA_UNVERIFIED"],null],["VISIT_DUNGEON_PITCH_BLACK","UNVERIFIED",["UNVERIFIED","VISUAL_OR_ACTION_QA_UNVERIFIED"],["VISIT_DUNGEON_PITCH_BLACK"]],["PROCESS_EXIT",null,["CRASH","PROCESS_EXIT"],["VISUAL_OR_ACTION_QA_UNVERIFIED"]]]'):
             seen = []
             def stage(res, evidence, *, finish, **kw):
                 seen.append("camera_qa" in res)
                 return finish(visit_reason, status=status) if visit_reason else False
             res = self._visual_run(camera_verdict=bad_view, ui_phases=True, extra_patches=[po(wq, "run_visits_stage", se=stage), po(cq, "world_gate", None),
                 pm("modops_autodebug.collect", {"probable_mod": "unknown"})], run_kwargs={"screenshots_override": True})
-            ae((want, second, [False]), ((res["status"], res["reason"]), res.get("secondary_reasons"), seen))
+            ae((tuple(want), second, [False]), ((res["status"], res["reason"]), res.get("secondary_reasons"), seen))
 
     def test_a_session_leaves_the_owners_saves_as_they_were(self):
         import os

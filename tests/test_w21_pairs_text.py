@@ -6,23 +6,23 @@ from unittest import mock
 import fixture  # noqa: F401  (puts tools/ on the path)
 import test_action_qa as aq, test_smoke_model_translate as mt_smoke
 import modops_autodebug as ad, modops_model_translate as mt, modops_owner_terms as ot, modops_translate as tr, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
-SEEDS = range(40)
+SEEDS, jl = range(40), json.loads
 quiet = lambda: contextlib.redirect_stdout(io.StringIO())
 mixed = lambda rng, s: "".join(rng.choice((c.upper(), c.lower())) for c in s)
-TOKENS = ("<Alias=Target>", "%d", "%s", "{0}", "10%", "<br>", "[PageBreak]", "<font color='#FF0000'>")
+TOKENS = jl('["<Alias=Target>","%d","%s","{0}","10%","<br>","[PageBreak]","<font color=\'#FF0000\'>"]')
 class Texts(unittest.TestCase):
     def test_simplified_characters_are_seen_and_traditional_ones_are_left_alone(self):
-        for chs, cht in (("铁剑", "鐵劍"), ("设置", "設定"), ("网络", "網路"), ("龙", "龍"), ("战争", "戰爭"), ("伤害", "傷害")):
+        for chs, cht in jl('[["铁剑","鐵劍"],["设置","設定"],["网络","網路"],["龙","龍"],["战争","戰爭"],["伤害","傷害"]]'):
             with self.subTest(chs):
                 ae(("CHS", "CHT", cht), (tr.classify(chs), tr.classify(cht), tr._s2twp_output(chs)))
                 self.assertIsNotNone(mt.check_answer({"en": "Iron Sword"}, chs))
     def test_these_simplified_characters_are_seen_too(self):
         ae([], [c for c in "丝别剧焕荚软马" if tr.classify(c) == "CHT" or mt.check_answer({"en": "Horse"}, c) is None])
     def test_a_correction_touches_only_the_wrong_spelling(self):
-        for text, want in (("馬克製造的劍", "馬克製造的劍"), ("諾德拉克製造", "諾德拉克製造"), ("他克製自己", "他克制自己"), ("<font face='克製'>克製", "<font face='克製'>克制"), ("Iron", "Iron"), ("", "")):
+        for text, want in jl('[["馬克製造的劍","馬克製造的劍"],["諾德拉克製造","諾德拉克製造"],["他克製自己","他克制自己"],["<font face=\'克製\'>克製","<font face=\'克製\'>克制"],["Iron","Iron"],["",""]]'):
             with self.subTest(text): ae(want, tr.taiwan_unify(text))
         for rng in map(random.Random, SEEDS):
-            text = "".join(rng.choice(("軟件", "克製", "龍", "製造", "網絡", "信息", "里面", "Iron ", " ", "\r\n", *TOKENS)) for _ in range(rng.choice((0, 3, 12, 400))))
+            text = "".join(rng.choice((*jl('["軟件","克製","龍","製造","網絡","信息","里面","Iron "," ","\\r\\n"]'), *TOKENS)) for _ in range(rng.choice((0, 3, 12, 400))))
             once = tr.taiwan_unify(text)
             ae((once, tr.protected_tokens(text)), (tr.taiwan_unify(once), tr.protected_tokens(once)), text[:80])
     def test_an_answer_that_lost_or_doubled_a_tag_is_refused(self):
@@ -133,10 +133,10 @@ class Pictures(unittest.TestCase):
             "status": "AVAILABLE"} for b in backends], "jobs": {"vision": [{"backend": b} for b in backends]}}, invoke=invoke)
         return got, asked
     def test_only_a_clear_answer_in_form_is_a_pass(self):
-        ok = {"choice": "good", "confidence": 0.95, "reason": "ok"}
+        ok = jl('{"choice":"good","confidence":0.95,"reason":"ok"}')
         for good in (ok, json.dumps(ok), {**ok, "english_text": []}): ae("PASS", self.judge([{"ok": True, "answer": good}])[0]["status"], good)
         ae("FAIL", self.judge([{"ok": True, "answer": {**ok, "choice": "bad"}}])[0]["status"])
-        bad = [None, "", "good", [], {}, {"choice": "good"}, *({**ok, **x} for x in ({"choice": ["good"]}, {"choice": "GOOD"}, {"confidence": "0.9"}, {"confidence": float("nan")}, {"confidence": 1.5}, {"confidence": -1}, {"confidence": True}, {"confidence": 0.79}, {"reason": 5}, {"reason": "x" * 401}, {"more": 1}, {"english_text": "x"}))]
+        bad = [None, "", "good", [], {}, {"choice": "good"}, *({**ok, **x} for x in (*jl('[{"choice":["good"]},{"choice":"GOOD"},{"confidence":"0.9"},{"confidence":1.5},{"confidence":-1},{"confidence":true},{"confidence":0.79},{"reason":5},{"more":1},{"english_text":"x"}]'), {"confidence": float("nan")}, {"reason": "x" * 401}))]
         for answer in ([{"ok": True, "answer": b} for b in bad] + [{"ok": False, "error": "TIMEOUT"}, {}, TimeoutError(), OSError(), ValueError()]):
             with self.subTest(str(answer)[:90]):
                 got, asked = self.judge([answer] * 9)
@@ -147,7 +147,7 @@ class Pictures(unittest.TestCase):
         for first, want in ((say("bad", 0.5), "UNVERIFIED"), (say("bad", 0.9), "FAIL"), (say("good", 0.5), "PASS")):
             with self.subTest(want): ae(want, self.judge([first, say("good", 0.9)], ("claude-cli", "agy"))[0]["status"])
     def test_one_unclear_part_keeps_the_whole_picture_from_passing(self):
-        kinds = [{"status": "PASS"}, {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "x"}}, {"status": "UNVERIFIED", "reason": "T"}, {"status": "CRASH"}, {}, None, "PASS"]
+        kinds = jl('[{"status":"PASS"},{"status":"FAIL","reason":"VISION_WRONG_CHOICE","answer":{"choice":"x"}},{"status":"UNVERIFIED","reason":"T"},{"status":"CRASH"},{},null,"PASS"]')
         for got in itertools.product(kinds, repeat=2):
             with self.subTest(got):
                 res = ui.two_part_verdict("a.png", [(k, k, {}, "x") for k in "ab"], judge=lambda _p, prompt, *a, **kw: got["ab".index(prompt)])

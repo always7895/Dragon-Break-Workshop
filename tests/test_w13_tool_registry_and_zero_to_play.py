@@ -5,10 +5,9 @@ from fixture import CHILD_LIMIT, FakeMO2, modops, put, pn, po, rjson, ae, af, at
 import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
-SHA = "ab" * 32
-ARGV = ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]
-STAGES = ["loot", "conflict_patch", "compat_patch", "easynpc", "bodyslide", "pandora", "pgpatcher", "grass_cache", "texgen", "dyndolod", "cht_translate",
-          "classic_mcm", "texture_qa", "bsa_pack", "shader_prewarm", "skse_audit"]
+SHA, jl = "ab" * 32, json.loads
+ARGV = "--auto -o {output} -d {data} -p {profile}".split()
+STAGES = "loot conflict_patch compat_patch easynpc bodyslide pandora pgpatcher grass_cache texgen dyndolod cht_translate classic_mcm texture_qa bsa_pack shader_prewarm skse_audit".split()
 def entry(**over):
     return {"label": "Demo", "enabled": True, "exe": "Demo Tool.exe", "source": {"kind": "github", "repo": "owner/demo"}, "run": {"argv": list(ARGV), "output_mod": "Demo Output"},
             "pin": {"label": "Demo", "version": "1.0", "source": "https://github.com/owner/demo", "sha256": {SHA: "Demo Tool.exe 1.0"}}, **over}
@@ -35,11 +34,10 @@ class RegistrySecurity(unittest.TestCase):
             with self.subTest(top=top), self.assertRaises(ValueError): self.load(tools, **top)
         for url in ("http://example.com/a.zip", "https://www.nexusmods.com/f.zip"): self.rejects(entry(source={"kind": "direct", "url": url, "sha256": SHA}))
     def test_shell_traversal_and_non_exe_are_rejected(self):
-        for exe in ("cmd.exe", "CMD.EXE", "powershell.exe", "python.exe", "pythonw.exe", "python3.13.exe", "pwsh.exe", "mshta.exe", "wscript.exe", "rundll32.exe", "bash.exe", "cmd .exe",
-                    "../x.exe", "..\\x.exe", "sub/x.exe", "sub\\x.exe", "C:\\x.exe", "x.bat", "x.exe.cmd", "x", "", "x.exe\n", "x.exe:ads", "x..exe"): self.rejects(entry(exe=exe))
+        for exe in jl('["cmd.exe","CMD.EXE","powershell.exe","python.exe","pythonw.exe","python3.13.exe","pwsh.exe","mshta.exe","wscript.exe","rundll32.exe","bash.exe","cmd .exe","../x.exe","..\\\\x.exe","sub/x.exe","sub\\\\x.exe","C:\\\\x.exe","x.bat","x.exe.cmd","x","","x.exe\\n","x.exe:ads","x..exe"]'): self.rejects(entry(exe=exe))
         for out in ("../Mods", "a/b", "C:\\x"): self.rejects(entry(run={**entry()["run"], "output_mod": out}))
     def test_argv_tokens_are_whole_and_never_shell_text(self):
-        for tok in ("a;b", "a|b", "a&b", "%PATH%", '"x"', "'x'", "a b", "", "{output}/sub", "x{data}", "{evil}", "{output}{data}", "$(x)", "`x`", ">out", "a^b", "a\nb", "-o\n", 7):
+        for tok in jl('["a;b","a|b","a&b","%PATH%","\\"x\\"","\'x\'","a b","","{output}/sub","x{data}","{evil}","{output}{data}","$(x)","`x`",">out","a^b","a\\nb","-o\\n",7]'):
             self.rejects(entry(run={**entry()["run"], "argv": [tok]}))
             with self.assertRaises(ValueError): te.render_tool_argv({"run": {"argv": [tok]}}, output="o", data="d", profile="p")
         paths = {"output": Path("C:/My Mods/Out & Co"), "data": Path("C:/Game/Data"), "profile": Path("C:/MO2/profiles/A;B")}
@@ -94,11 +92,11 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         plugins.mkdir(parents=True), self.ctx.profile_dir.mkdir()
         (plugins / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\n"), (plugins / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n")
         modops.write_text(self.pf("modlist.txt"), "+Display\n"), modops.write_json(self.ctx.catalogue, {"scale": {"vrr": True}})
-        for hz, cli, want in ((60, None, (None, 60)), (60, "on", (True, 57)), (60, "off", (False, 60)), (75, None, (None, 75)), (75, "on", (True, 72)), (76, None, (None, 76)), (76, "on", (True, 73))):
-            gpu = {"width": 1920, "height": 1080, "refresh_hz": hz, "vrr": None, "gpu": "AMD Radeon RX 6600", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30}
+        for hz, cli, want in jl('[[60,null,[null,60]],[60,"on",[true,57]],[60,"off",[false,60]],[75,null,[null,75]],[75,"on",[true,72]],[76,null,[null,76]],[76,"on",[true,73]]]'):
+            gpu = {**jl('{"width":1920,"height":1080,"vrr":null,"gpu":"AMD Radeon RX 6600","vram_mib":8192,"cpu_cores":8}'), "refresh_hz": hz, "ram_bytes": 32 * 2**30}
             with self.subTest(hz=hz, cli=cli):
                 r = st.tune(self.ctx, dry_run=True, hardware=gpu, vrr=cli)
-                ae(want, (r["policy"]["vrr"], r["framerate_limit"]))
+                ae(tuple(want), (r["policy"]["vrr"], r["framerate_limit"]))
     def test_hardware_report_names_driver_and_official_page(self):
         modops.write_json(self.ctx.catalogue, {"scale": _hw.SCALE})
         for vid, dev, host in ((0x10DE, 0x2B85, "www.nvidia.com"), (0x1002, 0x744C, "www.amd.com"), (0x8086, 0xE20B, "www.intel.com")):

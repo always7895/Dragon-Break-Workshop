@@ -213,6 +213,9 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
         td = _TD(prefix="dbw-v1112f-m-")
         self.addCleanup(td.cleanup)
         self.base = Path(td.name)
+        env = mock.patch.dict(os.environ, {hl.LOCK_ENV: str(self.base / "host.lock")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_t52_t53_presets_cmd_think_circuit_deadline_fallback_and_zero_cloud(self):
         p, ar, ns = rjson(ROOT / "config/model-presets.json"), self.assertRaisesRegex, self.base / "none.json"
@@ -352,6 +355,7 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
         mm._CIRCUIT.clear()
         lst_h = jl('{"backends":[{"name":"harness:h","status":"AVAILABLE","billing":"local","models":["ollama/m"],'
                    '"harness_config":{"executable":"tool.exe","argv":["tool.exe","{root}","{id}"],"tool_isolation":"documented_no_tools","context_disabled":true}}],"jobs":{"triage":[{"backend":"harness:h"}]}}')
+        mm._LIVE_ENGINES.clear()
         r_inj = mm.run("triage", "hi", backend="harness:h", model="ollama/--evil", listing=lst_h, settings=ns, runner=lambda *a, **k: {})
         r_cls = mm.run("triage", "hi", backend="harness:h", model="ollama/m", listing=lst_h, settings=ns, runner=lambda *a, **k: {})
         # S6A: decide/ensure GPU block + stale timer + polysemy non-starvation/120-char slice + _is_local_be billing
@@ -391,3 +395,131 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
             (r_sk["ok"], r_sk["backend"]), (r_inj["error"], r_cls["error"]),
             (e_gpu["ok"], e_gpu["reason"]), tkill, (len(sl_seen), "后" in sl_seen[0], len(sl_seen[0]) <= 120), loc_paid,
             (p_rem, p_cpu), (v_cont["status"], v_cont["backend"]), v_self["status"]))
+
+    def test_r3_all_14_review_fixes(self):
+        ns, m, k0 = self.base / "none.json", 1 << 20, lambda *_: None
+        # S1: pdh_pid_vram_mib default adapter_luid=None, dxgi_adapter_memory_detail 1st GPU, probe_terminate_access
+        def fcc(p, idx, *args):
+            if idx == 12:
+                if args[0] > 0: return -1
+                args[1]._obj.value = 11
+            elif idx == 10:
+                d = args[0]._obj
+                d.vendor, d.device, d.vram, d.shared, d.flags, d.luid.low, d.luid.high = 0x10DE, 1, 32768 * m, 16384 * m, 0, 1, 0x2222
+            elif idx == 0: args[1]._obj.value = 22
+            elif idx == 14: args[2]._obj[0], args[2]._obj[1] = 30000 * m, 4000 * m
+            return 0
+        term_hit = []
+        with pn(w32, "_nt", lambda: True):
+            with po(w32, "_pdh_collect", [[("pid_101_luid_0x0_0x1_phys_0", 4096 * m)], [("pid_101_luid_0x0_0x1_phys_0", 128 * m)]]): p_def = w32.pdh_pid_vram_mib({101})
+            with _MPM(w32, _a1=lambda *_: lambda _i, out: (setattr(out._obj, "value", 1), 0)[1], _com=lambda p, s, *_t: (lambda _p, *a: fcc(_p, s, *a)), _com_release=k0): dx1 = w32.dxgi_adapter_memory_detail()
+            with _MPM(w32, _k32=lambda: "k", _open_proc=lambda *_: 5, _ctime=lambda *_: 100, _close=k0, apis=lambda *_: (lambda *_: term_hit.append(1), lambda *_: 0)): pr_ok = w32.probe_terminate_access(12, 100)
+            with _MPM(w32, _k32=lambda: "k", _open_proc=k0, process_create_time_100ns=lambda *_: 100), po(w32.ctypes, "get_last_error", 5): pr_ad = w32.probe_terminate_access(12, 100)
+        # S2A: _extract_port(None) + UCRT raw_cmdline framing / embedded "" rejection
+        exe, sp_args = str(put(self.base / "llama-server.exe", b"MZ")), []
+        for rc in (f'x" serve " {self.base}\\evil.py', f'{exe} ""--port 9999'):
+            with _MPM(hl, _tasklist_csv=lambda: "", skyrim_live=lambda: False), _MPM(mm, _port_open=lambda _p: False, _spawn_detached=lambda a, **k: sp_args.append(a) or _NS(pid=1)):
+                hl._resume_cmdline_engine({"id": "llama", "executable": exe, "argv": [exe, "--port", "9999"], "raw_cmdline": rc}, timeout=1.0)
+        # S2B: resume_llm_servers pend (started=False, decay, None probe, per-LUID) + mid-wait skyrim_live latch & orphan kill
+        mk_e = lambda eid, v, luid=None: {**jl('{"kind":"cmdline","port":9100,"pre_ws_ram_mib":100,"pre_commit_mib":100}'), "id": eid, "pre_vram_mib": v, **({"adapter_luid": luid} if luid else {})}
+        def run_res(engs, fvs, r_res):
+            wjson(hl.basalt_resume_path(), {"schema": hl.V2_SCHEMA, "stopped_at": time.time(), "engines": engs})
+            it_f, it_r = iter(fvs), iter(r_res)
+            with _MPM(hl, skyrim_live=lambda: False, global_vram_free_mib=lambda _l=None: tuple(next(it_f)), _resume_cmdline_engine=lambda _e, _t=30: next(it_r), _dxgi_free_mib=lambda: 10000), po(w32, "global_memory_mib", (64000, 64000)):
+                return hl.resume_llm_servers(timeout=2, env={"MODOPS_NO_MODEL_CONFIG": "0"})
+        rs_ns = run_res([mk_e("a", 8000), mk_e("b", 8000)], [[10000, True]] * 4, jl('[{"ok":true,"id":"a","started":false},{"ok":true,"id":"b","started":true}]'))
+        rs_dk = run_res([mk_e(k, 5000) for k in "abc"], jl('[[18000,true],[18000,true],[13000,true],[13000,true],[8000,true],[8000,true]]'), [{"ok": True, "id": k, "started": True} for k in "abc"])
+        rs_nn = run_res([mk_e("a", 8000), mk_e("b", 8000)], jl('[[10000,true],[null,false],[10000,true]]'), jl('[{"ok":true,"id":"a","started":true}]'))
+        rs_lu = run_res([mk_e("a", 8000, [0, 1]), mk_e("b", 8000, [0, 2])], [[10000, True]] * 4, jl('[{"ok":true,"id":"a","started":true},{"ok":true,"id":"b","started":true}]'))
+        sl_it, killed_o = iter([False, True, False]), []
+        with _MPM(hl, _tasklist_csv=lambda: "", skyrim_live=lambda: next(sl_it, False), terminate_tree=lambda p, timeout=10: killed_o.append(p)), \
+             _MPM(mm, _port_open=lambda _p: False, _spawn_detached=lambda a, **k: _NS(pid=555, kill=lambda: killed_o.append(555))):
+            r_lat = hl._resume_cmdline_engine({"id": "llama", "executable": exe, "argv": [exe, "--port", "9999"], "port": 9999}, timeout=2.0)
+        # S3: disallowed process never signaled/killed; elevated child probe_terminate_access -> ELEVATED_LLM_VRAM_LOCKED + rollback; 3d v2 manifest merge
+        sig_dis, term_dis, term_el, py_e = [], [], [], str(put(self.base / "python.exe", b"MZ"))
+        with _ho_env(py_e, fv=(2000, True), sv=(5000, {701: 100}), tree={701: 100}, cmd=lambda _p: {"argv": [py_e, "-c", "evil"], "cmdline": f"{py_e} -c evil"}), \
+             _MPM(w32, send_tree_wm_close=lambda ps: sig_dis.append(ps) or 0, send_ctrl_break=lambda p: sig_dis.append(p) or False,
+                  terminate_and_wait=lambda p, *a: term_dis.append(p) or "TERMINATED", probe_terminate_access=lambda *a: "OK", process_create_time_100ns=lambda _p: 100):
+            with self.assertRaisesRegex(hl.HostLockError, "VRAM_HANDOFF_INCOMPLETE"): hl.handoff_all_gpu_engines(jl('[{"id":"py","pid":701}]'), timeout_s=0.1)
+        with _ho_env(exe, fv=(2000, True), sv=(5000, {801: 100, 802: 100}), tree={801: 100, 802: 100}, cmd=lambda p: {"argv": [exe] if p == 801 else [], "cmdline": exe if p == 801 else ""}), \
+             _MPM(w32, terminate_and_wait=lambda p, *a: term_el.append(p) or "TERMINATED", probe_terminate_access=lambda p, *a: "ACCESS_DENIED" if p == 802 else "OK",
+                  process_create_time_100ns=lambda _p: 100), po(hl, "resume_llm_servers", {"ok": True}):
+            with self.assertRaisesRegex(hl.HostLockError, "ELEVATED_LLM_VRAM_LOCKED"): hl.handoff_all_gpu_engines(jl('[{"id":"llama","pid":801}]'), timeout_s=0.1)
+        wjson(hl.basalt_resume_path(), {"schema": hl.V2_SCHEMA, "stopped_at": time.time() - 3 * 86400, "engines": jl('[{"id":"old","kind":"cmdline"}]')})
+        hl._write_v2_manifest(jl('[{"id":"new","kind":"cmdline"}]'), [1], 8000)
+        mrg_ids = [e["id"] for e in rjson(hl.basalt_resume_path())["engines"]]
+        # S4B: _omp_provider_urls rejects odd indent, quoted/spaced key, duplicate provider, anchors
+        omp_bad = [mm._omp_provider_urls(put(self.base / f"m{i}.yml", y)) for i, y in enumerate(jl(
+            '["providers:\\n  p:\\n   nested:\\n    baseUrl: http://127.0.0.1:8001/v1\\n","providers:\\n  p:\\n    \\"baseUrl\\": http://127.0.0.1:8001/v1\\n",'
+            '"providers:\\n  p:\\n    baseUrl: http://127.0.0.1:8001/v1\\n  p:\\n    baseUrl: http://127.0.0.1:8002/v1\\n","providers:\\n  p: &a\\n    baseUrl: http://127.0.0.1:8001/v1\\n"]'))]
+        omp_ok = mm._omp_provider_urls(put(self.base / "mok.yml", "providers:\n  p:\n    baseUrl: http://127.0.0.1:8001/v1\n"))
+        # S5A: all-resting zero recursion + harness fallback blocks + _CIRCUIT on _pi_providers + detect() custom-port Pi ranking
+        det_c, http_fb = [], []
+        lst_r = jl('{"backends":[{"name":"claude-cli","status":"AVAILABLE","billing":"subscription","models":["opus"]}],"jobs":{"triage":[{"backend":"claude-cli","model":"opus"}]}}')
+        with _MPM(mm, _resting=lambda _k: "QUOTA_EXHAUSTED", detect=lambda **k: det_c.append(1) or lst_r): r_rec = mm.run("triage", "hi", listing=lst_r, settings=ns)
+        lst_ch = jl('{"backends":[{"name":"harness:c","status":"AVAILABLE","billing":"local","models":["local-basalt/m1"],"harness_config":{"executable":"c.exe","argv":["c.exe","{model}"],"tool_isolation":"documented_no_tools","context_disabled":true}}],"jobs":{"triage":[{"backend":"harness:c"}]}}')
+        pi_prov = jl('{"local-basalt":{"baseUrl":"http://127.0.0.1:8001/v1","api":"openai-completions","models":[{"id":"m1"}]}}')
+        lst_pi = jl('{"backends":[{"name":"harness:pi","status":"AVAILABLE","billing":"local","models":["local-basalt/m1"]}],"jobs":{"triage":[{"backend":"harness:pi"}]}}')
+        lst_pi["backends"][0]["harness_config"] = mm._PI_HARNESS
+        hp = lambda *a, **k: http_fb.append(1) or {}
+        run_h = lambda be, lst: mm.run("triage", "hi", backend=be, model="local-basalt/m1", listing=lst, settings=ns, http_post=hp)
+        with _MPM(mm, _pi_providers=lambda *_a: pi_prov, skyrim_live=lambda: False, _resolve_cli_executable=k0):
+            r_ch = run_h("harness:c", lst_ch)
+            mm._CIRCUIT[("provider:local-basalt", "m1")] = time.monotonic() + 60.0
+            r_pcr = run_h("harness:pi", lst_pi)
+            mm._CIRCUIT.clear()
+        with _MPM(mm, _pi_providers=lambda *_a: pi_prov, skyrim_live=lambda: False, _resolve_cli_executable=lambda *_a: "pi.exe",
+                  _pi_isolate=lambda *a: (_ for _ in ()).throw(mm.ModelGuardError("UNAVAILABLE", "ISO_BLK"))):
+            r_iso = run_h("harness:pi", lst_pi)
+        with _MPM(mm, _pi_providers=lambda *_a: jl('{"cust":{"baseUrl":"http://127.0.0.1:9123/v1","models":[{"id":"m1","input":["text"]}]}}'),
+                  _resolve_cli_executable=lambda b, e, c=None: "pi.exe" if e == "pi" else None, _find=k0, skyrim_live=lambda: False,
+                  probe_local_models=lambda u, *a, **k: ["q"] if "11434" in u else []):
+            det_pi = next(r for r in mm.detect(settings=ns, port_probe=lambda p: p in (9123, 11434), model_catalog=[])["backends"] if r["name"] == "pi")
+        mm._LIVE_ENGINES.clear()
+        # S6A1: _is_cpu_health unreadable cmdline, default 3-node decide GPU block, stop_decision_server timer+None pid, ensure NOT_LOCAL & pre_pid, decide preferred extra node
+        q1, tk_s1, e_ord = jl('{"q":{"type":"noul","criteria":["yes","no"]}}'), [], []
+        with pn(s1.os, "name", "nt"), _MPM(s1, _port_pid=lambda _p: 444, _pid_cmd=lambda _p: (hl, "")): cpu_unr = s1._is_cpu_health("http://127.0.0.1:7001", {"status": "ok"})
+        with _MPM(s1, discover_systemone_nodes=lambda **k: jl('[{"id":"nemotron-decision","port":7001,"base_url":"http://127.0.0.1:7001","model":"n","cpu_only":false,"supports_vision":false,"reachable":true,"ready":false}]'),
+                  _open_url=lambda _u: False), po(mm, "_port_open", lambda _p: _p == 7001): d_gpu = s1.decide({"x": 1}, q1, auto_start=False)
+        with s1._LOCK: s1._TIMERS["nemotron-decision"], s1._OWNED["nemotron-decision"] = _NS(cancel=k0), ("http://127.0.0.1:7001", None)
+        with _MPM(s1, _port_pid=lambda _p: 999, _is_s1_pid=lambda _p: False, terminate_tree=tk_s1.append): st_unx = s1.stop_decision_server("nemotron-decision")
+        with po(s1, "_all_s1_nodes", [("rem", "http://10.0.0.5:7005", "m", False)]):
+            e_nl = s1.ensure_decision_server("rem", starter=lambda *a: (_ for _ in ()).throw(AssertionError("ran")))
+        with _MPM(s1, _port_pid=lambda _p: 888, _is_cpu_health=lambda *a: False, terminate_tree=tk_s1.append, _start=k0), \
+             po(mm, "_port_open", True), po(mm, "_launch_argv", ["srv.exe"]), po(mm, "_http_json", se=[OSError("loading"), {"status": "ok"}]):
+            e_pre = s1.ensure_decision_server("nemotron-decision")
+        with _MPM(s1, discover_systemone_nodes=lambda **k: jl(
+                '[{"id":"nemotron-decision","port":7001,"base_url":"http://127.0.0.1:7001","model":"n","cpu_only":true,"supports_vision":false,"reachable":true,"ready":true},'
+                '{"id":"piccolo-vl","port":7002,"base_url":"http://127.0.0.1:7002","model":"p","cpu_only":true,"supports_vision":true,"reachable":false,"ready":false},'
+                '{"id":"systemone","port":7003,"base_url":"http://127.0.0.1:7003","model":"s","cpu_only":true,"supports_vision":true,"reachable":false,"ready":false},'
+                '{"id":"systemone:7009","port":7009,"base_url":"http://127.0.0.1:7009","model":"ex","cpu_only":true,"supports_vision":false,"reachable":false,"ready":false}]'),
+                  ensure_decision_server=lambda tid, **k: jl('{"ok":true,"url":"http://127.0.0.1:7009","model":"ex","started":true}'), _keep=k0), \
+             po(mm, "_http_json", se=lambda u, **k: e_ord.append(u) or jl('{"model":"ex","answers":{"q":{"type":"noul","noul":0.1}}}')):
+            s1.decide({"x": 1}, q1, prefer="systemone:7009", env={"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:7009"}, http_post=mm._http_json)
+        # S6A2: stale long-book segment never reassembled into completed book
+        md(prof := self.base / "prof_bk")
+        btxt = ("Alpha tale of Skyrim. " * 220) + "[pagebreak]" + ("Beta tale of Riften. " * 220)
+        sg_b = mt._split_long_book(btxt)["segments"]
+        wjson(prof / mt.STATE_FILE, {"schema": mt.SCHEMA, "learned": {sg_b[0]: "天際省的第一段故事。", sg_b[1]: "bad \u3042"}, "rejected": {}, "batches": []})
+        sc_b = _NS(gaps=[{**jl('{"class":"EN","mod":"M","surface":"plugin_text","record":"BOOK","subrecord":"DESC","plugin":"M.esp","parsed":0}'), "text": btxt}],
+                   parsed=jl('[{"record":{"localized":false}}]'), winners={}, harvested={})
+        mt.translate_profile(_NS(profile_dir=prof, game=self.base, catalogue=self.base / "c.json"), scan=sc_b,
+                             listing=jl('{"backends":[],"jobs":{"translate":[]}}'), official_loader=lambda *a: jl('{"entries":{},"ambiguous":{},"sources":[]}'), report=k0)
+        st_b = rjson(prof / mt.STATE_FILE)["learned"]
+        # S6B: non-AVAILABLE strong row QUOTA_EXHAUSTED / CIRCUIT_OPEN downgrades solo piccolo-vl FAIL to UNVERIFIED
+        img, ch = put(self.base / "shot3.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 120), jl('{"ok":"OK","broken":"BROKEN"}')
+        self.addCleanup(mv.reset_tripped_backends)
+        fs1_f = _NS(state=lambda: "ready", evaluate=lambda *a, **k: jl('{"answer":{"choice":"broken","confidence":0.94,"probabilities":{"ok":0.06,"broken":0.94}}}'))
+        with po(s1, "ask", None), po(s1, "systemone_client", fs1_f):
+            vq, vc = [mv.judge(img, "Q?", ch, "ok", listing=jl('{"backends":[{"name":"claude-cli","status":"UNAVAILABLE","reason":"' + r + '"},{"name":"piccolo-vl","status":"AVAILABLE"}],"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"piccolo-vl"}]}}')) for r in ("QUOTA_EXHAUSTED", "CIRCUIT_OPEN")]
+        ae(jl('[[4096,128],32768,["OK",[],"ACCESS_DENIED"],[null,[true,true]],[true,true,[false,"INSUFFICIENT_VRAM"],true,[false,"RESUME_GATED",[555]]],'
+              '[[],[],[],["new","old"]],[[{},{},{},{}],{"p":"http://127.0.0.1:8001/v1"}],'
+              '[[false,"QUOTA_EXHAUSTED",[]],[false,"NO_DIRECT_SAFE_EXECUTABLE"],[false,"ISO_BLK"],[false,"NO_DIRECT_SAFE_EXECUTABLE"],[],["cust/m1"]],'
+              '[false,false,["UNEXPECTED_PROCESS",[]],[false,"NOT_LOCAL"],[false,"GPU_NOT_ALLOWED"],["http://127.0.0.1:7009/v1/systemone"]],'
+              '[false,true],[["UNVERIFIED","VISION_SMALL_MODEL_ALONE"],["UNVERIFIED","VISION_SMALL_MODEL_ALONE"]]]'),
+           [list(p_def[101]), dx1["dedicated_mib"], [pr_ok, term_hit, pr_ad], [hl._extract_port(None), [isinstance(a, list) for a in sp_args]],
+            [rs_ns["ok"], rs_dk["ok"], [rs_nn["ok"], rs_nn["reason"]], rs_lu["ok"], [r_lat["ok"], r_lat["reason"], killed_o]],
+            [sig_dis, term_dis, term_el, mrg_ids], [omp_bad, omp_ok],
+            [[r_rec["ok"], r_rec["error"], det_c], [r_ch["ok"], r_ch["error"]], [r_iso["ok"], r_iso["error"]], [r_pcr["ok"], r_pcr["error"]], http_fb, det_pi["models"]],
+            [cpu_unr, d_gpu["ok"], [st_unx["reason"], tk_s1], [e_nl["ok"], e_nl["reason"]], [e_pre["ok"], e_pre["reason"]], e_ord],
+            [btxt in st_b, sg_b[0] in st_b], [[v["status"], v["reason"]] for v in (vq, vc)]])
