@@ -106,10 +106,11 @@ def _find_header(ctx, entry, plugin, *, _memo=None):
         try: dirs[key] = {f.name.casefold(): f for f in reversed(list(folder.iterdir())) if f.is_file() and not f.is_symlink()} if folder.is_dir() and not folder.is_symlink() else None
         except OSError: dirs[key] = None
     return (dirs[key] or {}).get(plugin.casefold())
-_MASTERS_MEMO = StatMemo()
-_MASTERS_CACHE = _MASTERS_MEMO._data
+_MASTERS_MEMO = _MASTERS_CACHE = StatMemo()
 def _verified_masters(path):
-    return _MASTERS_MEMO.get(path, lambda p: next(iter_tes4_headers((p,), strict=True, max_header_bytes=8 << 20))[1]["masters"])
+    return _MASTERS_MEMO.get(
+        path, lambda p: next(iter_tes4_headers((p,), strict=True, max_header_bytes=8 << 20, require_hedr=False))[1]["masters"],
+    )
 def _disabled_plugin_names(entry):
     vals = gseq(entry, "disabled_plugins")
     return {cf(v) for v in ((vals,) if is_text(vals) else vals)}

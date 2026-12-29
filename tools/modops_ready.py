@@ -7,6 +7,7 @@ from modops_shared import (
     enabled_mods, file_mtime, ga, hash_file, is_dict, is_text, process_start, profile_text, read_json, read_json_dict as _dict, sha256_json, write_json,
     gmap, gseq, text_of, pf, REPO_ROOT, isd, isf, m2, cf_end, cf_start, fsz,
 )
+from modops_win32 import dll as wdll
 ROOT = REPO_ROOT
 TEXT, MAX_TRIES, WEEK_S, FILES = read_json(ROOT / 'config/ready-messages.json'), 2, 604800, ("toolkit", "catalogue")
 DAY_S, DAY_RUNS, TRY_FOR_S, PAUSE_S = 86400, 8, 12 * 3600, 3600
@@ -75,7 +76,7 @@ def _load_order(ctx, s):
     base = _base(ctx)  # MO2 may list the game's own plugins in only one file
     return "" if [n for n in order if n not in base] == [n for n in plugins if n not in base] else _say(ctx, "order_differs")
 def _in_job(pid):
-    k32 = ctypes.WinDLL("kernel32")
+    k32 = wdll("kernel32")
     inside = ctypes.c_int(0)
     k32.OpenProcess.restype = ctypes.c_void_p
     if not (handle := k32.OpenProcess(0x1000, False, pid)): return False

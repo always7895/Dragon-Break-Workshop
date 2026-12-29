@@ -12,6 +12,7 @@ import modops_hardware, modops_rules, modops_toolpins as toolpins
 from modops_stability import prepare_xedit, set_grass_lod_mode, write_ini_values
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
 from ctypes import byref as _byr
+from modops_win32 import dll as wdll
 load_consts(globals(), "autogen_c")
 TOOL_EXE_CANDIDATES = {t: tuple(manifest(t)["exe_candidates"]) for t in _QT8}
 DEFAULT_TOOLS = {t: manifest(t)["defaults"] for t in _QT19}
@@ -171,7 +172,7 @@ def unquarantine_outputs(ctx, mods):
 _BSOD_QUERY = ("*[System[Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and (EventID=1001 or EventID=1019)"
     " and TimeCreated[timediff(@SystemTime) <= %d]]]")
 def _wer_events(days):
-    api = ctypes.WinDLL("wevtapi", use_last_error=True)
+    api = wdll("wevtapi")
     handle = ctypes.c_void_p
     api.EvtQuery.restype = handle
     if not (query := handle(api.EvtQuery(None, "System", _BSOD_QUERY % (days * 86400000), 0x201))): raise ctypes.WinError(ctypes.get_last_error())

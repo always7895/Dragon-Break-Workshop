@@ -16,6 +16,7 @@ from modops_shared import (
 from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr, byref as _byr, c_void_p as _cvp
 from re import fullmatch as _rfm
+from modops_win32 import dll as wdll
 if __name__ == "__main__": sys.modules["modops"] = sys.modules[__name__]  # helpers that import modops share this ModopsError
 from collections import Counter
 from contextlib import contextmanager, suppress
@@ -1743,7 +1744,8 @@ def discard_spent(ctx, batch=1):
 def _cleaned_folders(ctx):  # deleting reaches a browser folder only from the MO2 named in the local settings: a copy, a test or another MO2 never cleans the host
     own = [f for f in (ctx.downloads, ga(ctx, "download_cache")) if f and isd(f)]
     home = Path(config_value("mo2_root", "MODOPS_MO2_ROOT", read_local_settings(), str(default_mo2_root())))
-    return _watch_folders(ctx) if os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path(ctx.mo2).resolve() == home.resolve() else own
+    same = os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(home))
+    return _watch_folders(ctx) if os.environ.get("MODOPS_BROWSER_DOWNLOADS") or same else own
 def _drop_archive(arc):
     with suppress(OSError):
         arc.unlink()
@@ -2954,7 +2956,7 @@ def _make_e3_hook(ctx, on_ime=None):
     try_or = modops_worldqa._try_or
     def _e3_hook(tag, pid):
         if tag in _QT51 and os.name == "nt":
-            try_or(lambda: ctypes.WinDLL("user32", use_last_error=True).SetCursorPos(0, 0), None, Exception)
+            try_or(lambda: wdll("user32").SetCursorPos(0, 0), None, Exception)
         if tag in _QT50:
             if on_ime: on_ime(pid)
             else: try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(retry=True, phase="chargen"), None, Exception)
@@ -4146,7 +4148,7 @@ def _swap_fill_dir(output, package, previous):
             w = ctypes.wintypes
             class _U(ctypes.Structure): _fields_ = [("pid", w.DWORD), ("lo", w.DWORD), ("hi", w.DWORD)]
             class _I(ctypes.Structure): _fields_ = [("proc", _U), ("app", w.WCHAR * 256), ("svc", w.WCHAR * 64), ("kind", w.DWORD), ("status", w.ULONG), ("session", w.DWORD), ("restartable", w.BOOL)]
-            rm = ctypes.WinDLL("rstrtmgr")
+            rm = wdll("rstrtmgr")
             handle = w.DWORD()
             key = ctypes.create_unicode_buffer(33)
             if not rm.RmStartSession(_byr(handle), 0, key):
@@ -4205,7 +4207,7 @@ def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None, windows=None
     if not isf(executable := Path(icacls) if icacls is not None else Path(os.environ.get("SystemRoot",
         "C:/Windows"), 'System32/icacls.exe')): return False
     def default_det(fld):
-        w, advapi, kernel, sec = ctypes.wintypes, ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True), _cvp()
+        w, advapi, kernel, sec = ctypes.wintypes, wdll("advapi32"), wdll("kernel32"), _cvp()
         get_info = wapi(advapi, "GetNamedSecurityInfoW", w.DWORD, w.LPWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
         get_ctrl = wapi(advapi, "GetSecurityDescriptorControl", w.BOOL, ctypes.c_void_p, _cptr(w.WORD), _cptr(w.DWORD))
         if st := get_info(str(fld), 1, 4, None, None, None, None, _byr(sec)): raise OSError(st, "GetNamedSecurityInfoW failed")
@@ -5744,7 +5746,7 @@ def _prune_victim_identity(path, *, preserve_links=False):
     return entries
 def _prune_kernel():
     w, dw, hd, bl, vp = ctypes.wintypes, ctypes.wintypes.DWORD, ctypes.wintypes.HANDLE, ctypes.wintypes.BOOL, ctypes.c_void_p
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k = wdll("kernel32")
     wapi(k, "CreateFileW", hd, w.LPCWSTR, dw, dw, vp, dw, dw, hd)
     wapi(k, "CloseHandle", bl, hd)
     wapi(k, "GetCurrentProcess", hd)
@@ -6479,7 +6481,9 @@ def run_plan(args):
         print(f"[plan] Tier expansion {plan_sz}: {te['status']} (blockers={te['blockers'] or 'none'}, open_gates={len(te['open_gates'])})")
     print(f"[plan] Disk known minimum: {disk['required_free_bytes_at_2_5x']} bytes; free: {shown(disk['free_bytes'])} bytes; unknown archives: {disk['unknown_archives']}; unknown installed variant replacements: {installed_replacements}")
     if disk["warnings"]: print("[plan] Disk warnings: " + "; ".join(disk["warnings"]))
-    _req((output := Path(args.output) if args.output else ctx.profile_dir / "modops-plan.json").resolve() != ctx.catalogue.resolve(), "plan output must not overwrite the catalogue")
+    output = Path(args.output) if args.output else ctx.profile_dir / "modops-plan.json"
+    _req(os.path.normcase(os.path.abspath(output)) != os.path.normcase(os.path.abspath(ctx.catalogue)),
+         "plan output must not overwrite the catalogue")
     if args.apply and changes:
         updated = dict(catalogue, entries=[])
         choices = gd(ctx.rules, "fomod_choices")

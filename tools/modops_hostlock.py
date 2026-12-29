@@ -7,6 +7,7 @@ from modops_shared import (
     is_dict, is_text, mkdirs, owner_gone, owner_record, process_start, read_json_or, run_hidden, terminate_tree, unlink_ok, wapi, write_json, cf, gseq,
     is_list, is_int, load_consts, REPO_ROOT, gl, isf, extcf, gs, ncf, push, fmtime, stemcf,
 )
+from modops_win32 import dll as wdll
 load_consts(globals(), "hostlock_c")
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
 COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
@@ -160,7 +161,7 @@ def _try_create(path, purpose, token):
     with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
     return True
 def _boot_time():
-    return time.time() - wapi(ctypes.WinDLL("kernel32"), "GetTickCount64", ctypes.c_uint64)() / 1000.0 if os.name == "nt" else 0.0
+    return time.time() - wapi(wdll("kernel32"), "GetTickCount64", ctypes.c_uint64)() / 1000.0 if os.name == "nt" else 0.0
 def _dead_record(path):
     try: mtime = fmtime(path)
     except OSError: return False
@@ -170,7 +171,7 @@ def _dead_record(path):
 class _SecurityAttributes(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
 def _create_mutex(k32, name):
-    a32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    a32 = wdll("advapi32")
     sd = wintypes.LPVOID()
     convert = wapi(a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", wintypes.BOOL, wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID), wintypes.LPVOID)
     if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None): raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
@@ -185,7 +186,7 @@ def _guard(path):
     if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
         yield
         return
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = wdll("kernel32")
     name = "Global\\DBW-HostLock-" + hashlib.sha256(cf(path.absolute()).encode()).hexdigest()[:32]
     h = _create_mutex(k32, name)
     try:
@@ -324,7 +325,7 @@ def hold(processes, disk, growing=False):
     pids = lambda exe: [pid for pid, (_, name) in processes.items() if name.casefold() == exe]
     if pids("skyrimse.exe"): return _QT102
     if pids("modorganizer.exe"): return _QT103
-    if any(hw.session_of(p) == hw.session_of(os.getpid()) for p in pids("logonui.exe")): return _QT104
+    if (cur_s := hw.session_of(os.getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe")): return _QT104
     if hw.on_battery(): return _QT105
     if (last := st._last_input_tick()) is not None and (st._tick_ms() - last) % (1 << 32) < IDLE_S * 1000 or hw.gamepad_used(): return _QT106
     if hw.screen_taken(): return _QT107

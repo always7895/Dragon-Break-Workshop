@@ -8,6 +8,7 @@ from modops_shared import (
 )
 from contextlib import suppress as _sup
 from json import dumps as _jd, loads as _jl
+from modops_win32 import dll as wdll
 load_consts(globals(), "models_rx")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = REPO_ROOT
@@ -146,7 +147,7 @@ class _WindowsKillJob:
         Basic = _struct(("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong), ("LimitFlags", w.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", w.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", w.DWORD), ("SchedulingClass", w.DWORD))
         Io = _struct(*((n, ctypes.c_ulonglong) for n in _QT29))
         Ext = _struct(("BasicLimitInformation", Basic), ("IoInfo", Io), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t))
-        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api = wdll("kernel32")
         for nm, args, res in (("CreateJobObjectW", (ctypes.c_void_p, w.LPCWSTR), w.HANDLE), ("SetInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD), w.BOOL), ("AssignProcessToJobObject", (w.HANDLE, w.HANDLE), w.BOOL), ("TerminateJobObject", (w.HANDLE, w.UINT), w.BOOL), ("QueryInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)), w.BOOL), ("CloseHandle", (w.HANDLE,), w.BOOL)):
             fn = getattr(api, nm)
             fn.argtypes, fn.restype = args, res

@@ -10,6 +10,7 @@ from modops_shared import (
 )
 from modops_size import SMOKE
 from ctypes import POINTER as _cptr, byref as _byr, c_void_p as _cvp
+from modops_win32 import dll as wdll
 _WQ = load_consts(globals(), "worldqa")
 AUTOSAVE_OFF = {(s, k): v for s, k, v in _WQ["autosave_off"]}
 FREEZING, THAWING = b"VM is freezing...", b"VM is thawing..."
@@ -211,7 +212,7 @@ class ForegroundLost(Exception):
         self.owner_input_at_loss = owner_input_at_loss
 def _foreground_pid():
     if os.name != "nt": return
-    u = ctypes.WinDLL("user32", use_last_error=True)
+    u = wdll("user32")
     if not (hwnd := wapi(u, "GetForegroundWindow", wintypes.HWND)()): return
     owner = wintypes.DWORD()
     wapi(u, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, _cptr(wintypes.DWORD))(hwnd, _byr(owner))
@@ -228,7 +229,7 @@ def _input_types():
         _INPUT_TYPES = (INPUT, KEYBDINPUT, MOUSEINPUT)
     return _INPUT_TYPES
 class InputNotSent(OSError): pass
-def _send_input(inp, msg): _must(ctypes.WinDLL("user32", use_last_error=True).SendInput(1, _byr(inp), ctypes.sizeof(inp)) == 1, msg, InputNotSent)
+def _send_input(inp, msg): _must(wdll("user32").SendInput(1, _byr(inp), ctypes.sizeof(inp)) == 1, msg, InputNotSent)
 def _send_scan(code, up):
     INPUT, KEYBDINPUT, _ = _input_types()
     _send_input(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x8 | (0x1 if code > 0x7F else 0) | (0x2 if up else 0), 0, 0)), "SendInput scan code failed")
@@ -237,7 +238,7 @@ def _send_caps_vk(up):
     _send_input(INPUT(type=1, ki=KEYBDINPUT(0x14, 0x3A, 0x2 if up else 0, 0, 0)), "SendInput VK_CAPITAL failed")
 def clear_caps_lock(*, sleep=time.sleep, lease=True, get_state=None, send_vk=None, on_emit=None):
     if os.name != "nt" and (get_state is None or send_vk is None): return False
-    read = get_state or (lambda: ctypes.WinDLL("user32", use_last_error=True).GetKeyState(0x14))
+    read = get_state or (lambda: wdll("user32").GetKeyState(0x14))
     if not (int(read()) & 1): return False
     if lease: require_desktop_lease("worldqa_caps_lock")
     (emit := send_vk or _send_caps_vk)(False)
@@ -534,7 +535,7 @@ def _read_native_reply(path):
         with path.open("rb") as stream: data = stream.read(16385)
     else:
         import msvcrt
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k = wdll("kernel32")
         handle = wapi(k, "CreateFileW", ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)(str(path), 0x80000000, 0x7, None, 3, 0x80, None)
         if handle == _cvp(-1).value: raise ctypes.WinError(ctypes.get_last_error())
         try: fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
@@ -801,7 +802,7 @@ def classify_exit(code, *, crash=None, hung=False):
     return "hang" if hung else "external_close" if code in _QT60 else "unknown"  # 1: Task Manager or taskkill
 class ExitWatch:
     def __init__(self, pid):
-        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.k = wdll("kernel32")
         self.handle = wapi(self.k, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     def report(self, crash, hung):
         code = wintypes.DWORD()
@@ -816,7 +817,7 @@ class ExitWatch:
 def _skyrim_pid_alive(pid, enumerate_pids):
     if os.name != "nt": return pid in enumerate_pids()
     try:
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k = wdll("kernel32")
         if not (handle := wapi(k, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)(0x101000, False, pid)): return pid in enumerate_pids()
         wait_fn = wapi(k, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
         query_fn = wapi(k, "QueryFullProcessImageNameW", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, _cptr(wintypes.DWORD))
@@ -1713,7 +1714,7 @@ def _qa_history_snapshot(ctx):
 def _locked_qa_history(path, *, delete):
     _must(os.name == "nt", "Exclusive QA history restoration is Windows-only", OSError)
     import msvcrt
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k = wdll("kernel32")
     create = wapi(k, "CreateFileW", wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     close = wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
     info = wapi(k, "GetFileInformationByHandleEx", wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
@@ -2198,7 +2199,7 @@ def run_vista_perf(request, wait, budget, frame_generation, night=None):
 def dwm_flush_hz(*, samples=5, dwm=None, clock=time.perf_counter):
     if type(samples) is not int or samples < 1 or (os.name != "nt" and dwm is None): return
     try:
-        fn = (dwm if dwm is not None else ctypes.WinDLL("dwmapi")).DwmFlush
+        fn = (dwm if dwm is not None else wdll("dwmapi")).DwmFlush
         if int(fn()) != 0: return  # warmup: drop the partial interval
         t0 = clock()
         for _ in range(samples):
@@ -2392,8 +2393,8 @@ def _print_window(hwnd):
     class Header(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG), ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD), ("image_bytes", wintypes.DWORD), ("xppm", wintypes.LONG), ("yppm", wintypes.LONG), ("used", wintypes.DWORD), ("important", wintypes.DWORD)]
     class Info(ctypes.Structure): _fields_ = [("header", Header), ("colors", wintypes.DWORD * 3)]
-    u = ctypes.WinDLL("user32", use_last_error=True)
-    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    u = wdll("user32")
+    gdi = wdll("gdi32")
     rect = wintypes.RECT()
     _must(bool(wapi(u, "GetWindowRect", wintypes.BOOL, wintypes.HWND, _cptr(wintypes.RECT))(hwnd, ctypes.byref(rect))), "window rectangle unavailable", OSError)
     width = rect.right - rect.left

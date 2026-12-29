@@ -2,6 +2,7 @@ import ctypes, uuid
 from ctypes import wintypes as w
 from modops_shared import load_consts, cfo
 from ctypes import POINTER as _cptr, byref as _byr
+from modops_win32 import dll as wdll
 load_consts(globals(), "audio_c")
 # Headless boxes have no default endpoint; a sleeping or unplugged HDMI sink invalidates the one it had.
 ENDPOINT_ERRORS = {E_NOTFOUND: "NO_DEFAULT_ENDPOINT", AUDCLNT_E_DEVICE_INVALIDATED: "ENDPOINT_INVALIDATED"}
@@ -10,12 +11,12 @@ PKEY_FRIENDLY_NAME = uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le 
 def _vt(p, slot, *types): return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(ctypes.cast(p, _cptr(_cptr(ctypes.c_void_p)))[0][slot])
 def _failed(hr, remote): return {"hr": hr, "remote": remote, "endpoint": ENDPOINT_ERRORS.get(hr, "COM_ERROR")}
 def _wasapi(*, ole=None, user32=None):
-    ole, vp, pp = ole or ctypes.WinDLL("ole32"), ctypes.c_void_p, _cptr(ctypes.c_void_p)
+    ole, vp, pp = ole or wdll("ole32"), ctypes.c_void_p, _cptr(ctypes.c_void_p)
     for name, args, res in (("CoInitializeEx", [vp, w.DWORD], ctypes.c_long), ("CoCreateInstance", [vp, vp, w.DWORD, vp, pp], ctypes.c_long),
                             ("CoUninitialize", [], None), ("CoTaskMemFree", [vp], None), ("PropVariantClear", [vp], ctypes.c_long)):
         getattr(ole, name).argtypes, getattr(ole, name).restype = args, res
     init, (cls, iid_enum, iid_client), objs, mix, pv = ole.CoInitializeEx(None, 0) & 0xFFFFFFFF, GUIDS, [vp() for _ in range(4)], vp(), (ctypes.c_ubyte * 24)()
-    remote = bool((user32 or ctypes.WinDLL("user32")).GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+    remote = bool((user32 or wdll("user32")).GetSystemMetrics(0x1000))  # SM_REMOTESESSION
     if init not in (S_OK, S_FALSE, RPC_E_CHANGED_MODE): return {"hr": init, "remote": remote, "endpoint": "COM_UNAVAILABLE"}
     owns_com = init in (S_OK, S_FALSE)
     en, dev, client, store = objs

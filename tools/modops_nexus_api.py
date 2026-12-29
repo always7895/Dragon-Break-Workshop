@@ -3,6 +3,7 @@ from pathlib import Path
 from modops_shared import is_dict, load_consts, mkdirs, read_json, unlink_ok, cfo, ga, is_list, text_of, uniq, env, gnum, gt, m2, gs, isf, is_num, strip_s
 from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr
+from modops_win32 import dll as wdll
 load_consts(globals(), "nexus_api_c")
 REDACTED = f"<REDACTED:{TARGET}>"
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
@@ -16,7 +17,7 @@ class SecretBuffer:
     def zero(self): self._buf[:] = bytes(len(self._buf))
 class CREDENTIALW(ctypes.Structure): _fields_ = [("Flags", w.DWORD), ("Type", w.DWORD), ("TargetName", w.LPWSTR), ("Comment", w.LPWSTR), ("LastWritten", w.FILETIME), ("BlobSize", w.DWORD), ("Blob", ctypes.POINTER(ctypes.c_ubyte)), ("Persist", w.DWORD), ("AttrCount", w.DWORD), ("Attrs", ctypes.c_void_p), ("Alias", w.LPWSTR), ("User", w.LPWSTR)]
 def _advapi():
-    a = ctypes.WinDLL("advapi32", use_last_error=True)
+    a = wdll("advapi32")
     a.CredReadW.argtypes, a.CredReadW.restype, a.CredFree.argtypes, a.CredFree.restype = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))], w.BOOL, [ctypes.c_void_p], None
     return a
 def read_credential(*, api=None):

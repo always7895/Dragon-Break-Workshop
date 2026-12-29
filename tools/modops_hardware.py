@@ -47,18 +47,24 @@ def has_battery():  # BatteryFlag 128: none; 255 (unknown) counts
     try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] >> 8 & 0xFF != 128
     except (AttributeError, OSError): return False
 def session_of(pid):
-    _api("kernel32", "ProcessIdToSessionId", w.BOOL, w.DWORD, _cptr(w.DWORD))(pid, _byr(found := w.DWORD()))
-    return found.value
+    try:
+        ok = _api("kernel32", "ProcessIdToSessionId", w.BOOL, w.DWORD, _cptr(w.DWORD))(pid, _byr(found := w.DWORD()))
+        return int(found.value) if ok else None
+    except (AttributeError, OSError): return None
 def screen_taken():  # a full-screen program, a full-screen game or a presentation
-    _api("shell32", "SHQueryUserNotificationState", w.LONG, _cptr(ctypes.c_int))(_byr(state := ctypes.c_int()))
-    return state.value in _QT13
+    try:
+        hr = _api("shell32", "SHQueryUserNotificationState", w.LONG, _cptr(ctypes.c_int))(_byr(state := ctypes.c_int()))
+        return hr == 0 and state.value in _QT13
+    except (AttributeError, OSError): return False
 def gamepad_used():
-    pad = (ctypes.c_uint8 * 16)()  # XINPUT_STATE: packet, buttons, two triggers, four sticks
-    xget = _api("xinput1_4", "XInputGetState", w.DWORD, w.DWORD, ctypes.c_void_p)
-    here = lambda i: not xget(i, pad)
-    held = lambda: any(pad[4:6]) or max(pad[6:8]) > 60 or any(abs(int.from_bytes(bytes(pad[k:k + 2]), "little", signed=True)) > 12000 for k in _QT12)
-    pads = [i for i in range(4) if here(i)]  # an empty slot is slow to ask: once
-    return any(here(i) and held() or time.sleep(0.1) for _ in range(10) for i in pads)
+    try:
+        pad = (ctypes.c_uint8 * 16)()  # XINPUT_STATE: packet, buttons, two triggers, four sticks
+        xget = _api("xinput1_4", "XInputGetState", w.DWORD, w.DWORD, ctypes.c_void_p)
+        here = lambda i: not xget(i, pad)
+        held = lambda: any(pad[4:6]) or max(pad[6:8]) > 60 or any(abs(int.from_bytes(bytes(pad[k:k + 2]), "little", signed=True)) > 12000 for k in _QT12)
+        pads = [i for i in range(4) if here(i)]  # an empty slot is slow to ask: once
+        return any(here(i) and held() or time.sleep(0.1) for _ in range(10) for i in pads)
+    except (AttributeError, OSError): return False
 def on_battery():
     try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] & 0xFF == 0  # ACLineStatus
     except (AttributeError, OSError): return False

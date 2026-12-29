@@ -784,16 +784,20 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                 oracle = [{"file": o[-1][1], "winner": w[-1], "losers": w[:-1], "expected_winner": None, "unexpected": False}
                           for _, o in sorted(seen.items()) if len(w := list(dict.fromkeys(n for n, _ in o))) > 1]
                 ae(oracle, cf.scan_files(mods, order))
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(rq._MASTERS_CACHE, clear=True):
-            p = Path(d) / "p.esp"
-            ns = time.time_ns() - 10**11
-            for i, ms in enumerate((["A.esm"], ["A.esm", "Bb.esm"], ["Ab.esm", "C.esm"], ["Ac.esm", "D.esm"])):  # size moves, then mtime only
-                put(p, plugin_bytes([], masters=ms))
-                os.utime(p, ns=(ns + i * 1000, ns + i * 1000))
-                ae((ms, ms), (rq._verified_masters(p), rq._verified_masters(p)))
-            put(p, b"TES3" + b"\0" * 40)
-            for _ in range(2): self.assertRaises(ValueError, rq._verified_masters, p)
-            ae(4, len(rq._MASTERS_CACHE))
+        rq._MASTERS_CACHE.clear()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "p.esp"
+                ns = time.time_ns() - 10**11
+                for i, ms in enumerate((["A.esm"], ["A.esm", "Bb.esm"], ["Ab.esm", "C.esm"], ["Ac.esm", "D.esm"])):  # size moves, then mtime only
+                    put(p, plugin_bytes([], masters=ms))
+                    os.utime(p, ns=(ns + i * 1000, ns + i * 1000))
+                    ae((ms, ms), (rq._verified_masters(p), rq._verified_masters(p)))
+                put(p, b"TES3" + b"\0" * 40)
+                for _ in range(2): self.assertRaises(ValueError, rq._verified_masters, p)
+                ae(4, len(rq._MASTERS_CACHE))
+        finally:
+            rq._MASTERS_CACHE.clear()
         with tempfile.TemporaryDirectory() as d:
             import modops_size as sz
             p, fixed_ns = Path(d) / "f.esp", 1_700_000_000_000_000_000  # same size + forced past utime never returns stale FormIDs

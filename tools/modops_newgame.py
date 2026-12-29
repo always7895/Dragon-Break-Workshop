@@ -4,6 +4,7 @@ from modops_shared import (
     _err, _unverified, is_dict, load_consts, mkdirs, qa_table, read_json_or, rtext, sha256_bytes, unlink_ok, cf, ga, gmap, gseq, glist, mp, gs, isf,
     fmns, fsz,
 )
+from modops_win32 import dll as wdll
 load_consts(globals(), "newgame_c")
 _NG = qa_table("newgame")
 DEFAULTS_MOD, RECEIPT, SCHEMA = _QT100
@@ -85,7 +86,7 @@ class KeySender:
         from modops_worldqa import _input_types
         code, extended = SCANCODES[key]
         hwnd = self.hwnd_for_pid(pid)
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = wdll("user32")
         if hwnd and user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)
             time.sleep(0.2)

@@ -8,8 +8,9 @@ from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr, byref as _byr, create_unicode_buffer as _cub, sizeof as _csz
 from json import dumps as _jd
 from struct import unpack_from as _upf
-def _k32(): return ctypes.WinDLL("kernel32", use_last_error=True)
-def _u32(): return ctypes.WinDLL("user32", use_last_error=True)
+from modops_win32 import dll as wdll
+def _k32(): return wdll("kernel32")
+def _u32(): return wdll("user32")
 def _ps_json(cmd, *, runner=None, timeout=12):
     r = _try(lambda: (runner or subprocess.run)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=timeout, check=False, creationflags=NO_WINDOW), None, (OSError, ValueError, subprocess.SubprocessError))
     return _try(lambda: json.loads(r.stdout), None, ValueError) if r and r.returncode == 0 and (r.stdout or "").strip() else None
@@ -2158,7 +2159,7 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
     if os.name != "nt": return {"error": "minidump requires Windows"}
     try:
         import msvcrt
-        k32, dbg = _k32(), ctypes.WinDLL("dbghelp", use_last_error=True)
+        k32, dbg = _k32(), wdll("dbghelp")
         open_p, close_h, dump_fn = wapi(k32, "OpenProcess", HANDLE, DWORD, BOOL, DWORD), wapi(k32, "CloseHandle", BOOL, HANDLE), wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         if not (handle := open_p(0x0410, False, pid)): raise ctypes.WinError(ctypes.get_last_error())
         try:

@@ -277,7 +277,7 @@ class DocEnforcementTests(unittest.TestCase):
         self.assertEqual({}, tool_dead)
 
     def test_twelve_prose_to_code_ci_gates(self):
-        import modops_bootstrap as boot, modops_hostlock as hl, modops_owner_click as oc
+        import inspect, modops_bootstrap as boot, modops_hostlock as hl, modops_owner_click as oc
         readme = _read("README.md")
         changelog = _read("docs/CHANGELOG.md")
         scale_doc = _read("docs/SCALE-4000-GUIDE.md")
@@ -285,26 +285,55 @@ class DocEnforcementTests(unittest.TestCase):
         tool_files = sorted((ROOT / "tools").glob("*.py"))
         tool_texts = {p.name: p.read_text("utf-8-sig") for p in tool_files}
         tool_trees = {name: ast.parse(txt, name) for name, txt in tool_texts.items()}
-        # 1. Nexus ToS s.11 download-endpoint AST/URL ban (download_link.json only in modops_nexus_api.py)
+        cs_texts = {p.name: p.read_text("utf-8-sig") for p in sorted((ROOT / "tools/launcher").glob("*.cs"))}
+        # 1. Nexus ToS s.11 download-endpoint AST/URL ban (str + bytes + dict params + launcher C#)
         bad_nx = re.compile(r"nexusmods\.com/Core/Libs|/download/file\b|generate_download_url|nmm=1", re.I)
         for name, tree in tool_trees.items():
             for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    self.assertIsNone(bad_nx.search(node.value), f"Nexus ToS s.11 endpoint in {name}:{node.lineno}")
-                    if "download_link.json" in node.value:
+                if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                    val = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+                    self.assertIsNone(bad_nx.search(val), f"Nexus ToS s.11 endpoint in {name}:{node.lineno}")
+                    if "download_link.json" in val:
                         self.assertEqual("modops_nexus_api.py", name)
-        # 2. No-force-kill refusing local AI VRAM doc parity
+                elif isinstance(node, ast.Dict):
+                    for dk, dv in zip(node.keys, node.values):
+                        if (isinstance(dk, ast.Constant) and dk.value == "nmm"
+                                and isinstance(dv, ast.Constant) and str(dv.value) == "1"):
+                            self.fail(f"Nexus nmm=1 dict param in {name}:{node.lineno}")
+        for cname, ctxt in cs_texts.items():
+            self.assertIsNone(bad_nx.search(ctxt), f"Nexus ToS s.11 endpoint in launcher/{cname}")
+            self.assertNotIn("download_link.json", ctxt, cname)
+        # 2. No-force-kill refusing local AI VRAM doc parity (signature + guard_play spare_refusing=True)
         self.assertIn("force-killing", readme.lower())
-        self.assertIn("spare_refusing", tool_texts["modops_hostlock.py"])
-        self.assertTrue(callable(hl.stop_llm_servers))
+        sr_param = inspect.signature(hl.stop_llm_servers).parameters.get("spare_refusing")
+        self.assertIsNotNone(sr_param)
+        self.assertEqual(inspect.Parameter.KEYWORD_ONLY, sr_param.kind)
+        gp_fn = next(n for n in ast.walk(tool_trees["modops_hostlock.py"])
+                     if isinstance(n, ast.FunctionDef) and n.name == "guard_play")
+        self.assertTrue(any(
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "stop_llm_servers"
+            and any(kw.arg == "spare_refusing" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in c.keywords)
+            for c in ast.walk(gp_fn)
+        ), "guard_play must call stop_llm_servers(spare_refusing=True)")
         # 3. %LOCALAPPDATA%\Programs\DragonBreak install path parity
-        svc = _read("tools/launcher/Service.cs")
+        svc = cs_texts["Service.cs"]
         self.assertIn(r"%LOCALAPPDATA%\Programs\DragonBreak", changelog)
         self.assertTrue("LocalApplicationData" in svc and '"Programs"' in svc and '"DragonBreak"' in svc)
-        # 4. Windows 10 1809, ARM64 refusal, +20 GB game-size constant parity
+        # 4. Windows 10 1809, ARM64 refusal (non-vacuous baseline), +20 GB game-size constant parity
         self.assertEqual(17763, hw.MIN_WINDOWS_BUILD)
         self.assertIn("1809", readme)
-        self.assertTrue(bool(hw.plan_pc({"arm64": True, "build": 26100, "drives": []}, scale_cfg={})["refuse"]))
+        ok_pc = {
+            "arm64": False, "build": 26100, "ram_gib": 64, "on_battery": False,
+            "gpu": {"vram_bytes": 16 * hw.GIB, "vendor_id": 0x10DE, "device_id": 0x2684, "description": "RTX"},
+            "display": {"width": 2560, "height": 1440, "refresh_hz": 144},
+            "drives": [{"drive": "D:", "free_gib": 500, "ssd": True}],
+        }
+        scale_cfg = json.loads(_read("config/modlist-catalog.json"))["scale"]
+        self.assertIsNone(hw.plan_pc(ok_pc, scale_cfg=scale_cfg)["refuse"])
+        arm_ref = hw.plan_pc({**ok_pc, "arm64": True}, scale_cfg=scale_cfg)["refuse"]
+        self.assertTrue(arm_ref and "arm" in str(arm_ref).lower(), arm_ref)
+        old_ref = hw.plan_pc({**ok_pc, "build": hw.MIN_WINDOWS_BUILD - 1}, scale_cfg=scale_cfg)["refuse"]
+        self.assertTrue(old_ref and str(hw.MIN_WINDOWS_BUILD - 1) in str(old_ref), old_ref)
         self.assertIn("ARM", readme)
         self.assertEqual(20, boot.GAME_GIB)
         self.assertIn("20 GB", readme)
@@ -312,16 +341,33 @@ class DocEnforcementTests(unittest.TestCase):
         self.assertTrue("VERIFY_PASS" in readme and '"VERIFY_PASS"' in tool_texts["modops.py"])
         self.assertTrue("--dry-run" in readme and "def go_dry_run(" in tool_texts["modops.py"])
         self.assertTrue("saves-" in readme and "saves-" in tool_texts["modops.py"])
-        # 6. model-presets.json CLI argv lock-flag lint
+        # 6. model-presets.json CLI argv/env lock-flag lint (exact lock flags & real JSON env parse)
         presets = json.loads(_read("config/model-presets.json"))
-        lock_markers = ("--no-tools", "--tools", "--available-tools=", "--pure")
+        exact_locks = {"--no-tools", "--available-tools=", "--pure", "--tools="}
+        builtin_cli = {"claude-cli", "codex-cli", "agy", "omp"}
         for hname, cfg in presets["harnesses"].items():
             argv = cfg.get("argv")
-            if isinstance(argv, list):
-                env_blob = json.dumps(cfg.get("env", {}))
-                locked = any(m in argv for m in lock_markers) or '"tools":{"*":false}' in env_blob
-                self.assertTrue(locked, f"harness {hname} missing tool-lock flag in argv/env")
-        self.assertIn("_CLAUDE_LOCK", tool_texts["modops_models.py"])
+            if hname in builtin_cli and argv is None:
+                continue
+            self.assertTrue(isinstance(argv, list) and bool(argv), f"harness {hname} missing non-empty list argv")
+            argv_locked = any(a in exact_locks for a in argv) or any(
+                argv[i : i + 2] == ["--tools", ""] for i in range(len(argv) - 1)
+            )
+            env_locked = False
+            for ev in (cfg.get("env") or {}).values():
+                if isinstance(ev, str):
+                    try:
+                        parsed = json.loads(re.sub(r"\{[a-z_]+\}", "{}", ev))
+                    except ValueError:
+                        parsed = None
+                else:
+                    parsed = ev
+                if isinstance(parsed, dict) and parsed.get("tools") == {"*": False}:
+                    env_locked = True
+            self.assertTrue(argv_locked or env_locked, f"harness {hname} missing tool-lock flag in argv/env")
+        m_src = tool_texts["modops_models.py"]
+        for tok in ("_CLAUDE_LOCK", "read-only", "mcpServers: {}", "def agy_isolation_canary("):
+            self.assertIn(tok, m_src, tok)
         # 7. Click-page filename parity
         self.assertEqual("modops-nexus-click.html", oc.OWNER_CLICK_PAGE)
         self.assertIn("modops-nexus-click", scale_doc)
@@ -330,48 +376,99 @@ class DocEnforcementTests(unittest.TestCase):
         vcpkg = json.loads(_read("tools/qa_coc/vcpkg.json"))
         tp_low = third_party.lower()
         for dep in vcpkg["dependencies"]:
-            self.assertIn(dep["name"].lower(), tp_low, dep["name"])
+            dep_name = dep if isinstance(dep, str) else dep["name"]
+            self.assertIn(dep_name.lower(), tp_low, dep_name)
         cmake = _read("tools/qa_coc/CMakeLists.txt")
-        self.assertTrue("v16.5.0" in cmake and "CommonLibSSE-NG" in third_party and "16.5.0" in third_party)
+        cm_ver = re.search(r"CommonLibSSE-NG\s+v(\d+\.\d+\.\d+)", cmake)
+        self.assertIsNotNone(cm_ver)
+        self.assertTrue("CommonLibSSE-NG" in third_party and cm_ver.group(1) in third_party)
         # 9. tools/qa_coc/build.ps1 negative lint (never launches Skyrim)
         build_ps1 = _read("tools/qa_coc/build.ps1")
         self.assertNotRegex(build_ps1, r"(?i)SkyrimSE\.exe|skse64_loader\.exe")
-        # 10. config/local-settings.example.json all-22 _notes key parity
-        ex_notes = json.loads(_read("config/local-settings.example.json"))["_notes"]
-        all_src = "\n".join(tool_texts.values()) + "\n" + "\n".join(
-            p.read_text("utf-8-sig") for p in sorted((ROOT / "tools/launcher").glob("*.cs"))
-        )
+        # 10. config/local-settings.example.json all-22 _notes key parity (co-located parent+leaf check)
+        ex_doc = json.loads(_read("config/local-settings.example.json"))
+        ex_notes = ex_doc["_notes"]
+        self.assertEqual(22, len(ex_notes))
+        for top_k in ex_doc:
+            if top_k != "_notes":
+                self.assertTrue(any(k == top_k or k.startswith(top_k + ".") for k in ex_notes), top_k)
+        src_files = list(tool_texts.values()) + list(cs_texts.values())
         for key in ex_notes:
             if key == "about":
                 continue
-            leaf = key.split(".")[-1]
-            found = any(tok in all_src for tok in (f'"{key}"', f"'{key}'", f'"{leaf}"', f"'{leaf}'"))
+            if "." in key:
+                parent, leaf = key.split(".", 1)
+                found = any(
+                    (f'"{key}"' in s or f"'{key}'" in s)
+                    or ((f'"{parent}"' in s or f"'{parent}'" in s) and (f'"{leaf}"' in s or f"'{leaf}'" in s))
+                    for s in src_files
+                )
+            else:
+                found = any(f'"{key}"' in s or f"'{key}'" in s for s in src_files)
             self.assertTrue(found, f"_notes key {key!r} has no reader in tools/ or launcher/")
-        # 11. Zero ctypes.windll / ctypes.oledll AST ban across all tools/*.py
-        windll_hits = []
+        # 11. Zero windll/oledll/cdll everywhere + WinDLL/OleDLL restricted strictly to modops_win32.py
+        bad_global = {"windll", "oledll", "cdll"}
+        win_only = {"WinDLL", "OleDLL"}
+        abi_hits = []
         for name, tree in tool_trees.items():
             for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and node.attr in ("windll", "oledll"):
-                    windll_hits.append((name, node.lineno, node.attr))
-        self.assertEqual([], windll_hits)
-        # 12. Path.resolve() / os.path.realpath() ban on mo2_root across all tools/*.py
-        def _has_mo2_root(expr):
+                if isinstance(node, ast.Attribute) and (node.attr in bad_global or (name != "modops_win32.py" and node.attr in win_only)):
+                    abi_hits.append((name, node.lineno, node.attr))
+                elif isinstance(node, ast.Name) and (node.id in bad_global or (name != "modops_win32.py" and node.id in win_only)):
+                    abi_hits.append((name, node.lineno, node.id))
+                elif isinstance(node, ast.ImportFrom):
+                    for al in node.names:
+                        if al.name in bad_global or (name != "modops_win32.py" and al.name in win_only):
+                            abi_hits.append((name, node.lineno, al.name))
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                      and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
+                    av = node.args[1].value
+                    if av in bad_global or (name != "modops_win32.py" and av in win_only):
+                        abi_hits.append((name, node.lineno, f"getattr:{av}"))
+        self.assertEqual([], abi_hits)
+        # 12. Path.resolve() / realpath() ban on mo2_root + derived MO2 dirs (with per-fn taint tracking)
+        mo2_attrs = {"mo2_root", "mods_dir", "profiles_dir", "profile_dir", "downloads_dir", "overwrite_dir"}
+        def _has_mo2_ref(expr, tainted):
             for sub in ast.walk(expr):
-                if isinstance(sub, ast.Name) and sub.id == "mo2_root":
+                if isinstance(sub, ast.Name) and (sub.id in mo2_attrs or sub.id in tainted):
                     return True
-                if isinstance(sub, ast.Attribute) and sub.attr == "mo2_root":
+                if isinstance(sub, ast.Attribute) and sub.attr in mo2_attrs:
                     return True
-                if isinstance(sub, ast.Constant) and sub.value == "mo2_root":
+                if isinstance(sub, ast.Constant) and sub.value in mo2_attrs:
                     return True
             return False
-        resolve_hits = []
-        for name, tree in tool_trees.items():
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    if node.func.attr == "resolve" and _has_mo2_root(node.func.value):
-                        resolve_hits.append((name, node.lineno))
-                    elif node.func.attr == "realpath" and any(_has_mo2_root(a) for a in node.args):
-                        resolve_hits.append((name, node.lineno))
+        def _scan_block(stmts, inherited):
+            tainted = set(inherited)
+            for _ in range(2):
+                for st in stmts:
+                    if isinstance(st, ast.Assign) and _has_mo2_ref(st.value, tainted):
+                        for tgt in st.targets:
+                            for nm, _ in _target_names(tgt):
+                                tainted.add(nm)
+                    elif isinstance(st, ast.NamedExpr) and _has_mo2_ref(st.value, tainted):
+                        for nm, _ in _target_names(st.target):
+                            tainted.add(nm)
+            hits = []
+            for st in stmts:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    hits.extend(_scan_block(st.body, tainted - _arg_names(st.args)))
+                    continue
+                if isinstance(st, ast.ClassDef):
+                    hits.extend(_scan_block(st.body, tainted))
+                    continue
+                for node in ast.walk(st):
+                    if isinstance(node, ast.Call):
+                        fn = node.func
+                        is_attr = isinstance(fn, ast.Attribute) and fn.attr in ("resolve", "realpath")
+                        is_name = isinstance(fn, ast.Name) and fn.id == "realpath"
+                        if is_attr or is_name:
+                            exprs = [*node.args, *(kw.value for kw in node.keywords)]
+                            if is_attr:
+                                exprs.append(fn.value)
+                            if any(_has_mo2_ref(e, tainted) for e in exprs):
+                                hits.append(node.lineno)
+            return hits
+        resolve_hits = [(name, lno) for name, tree in tool_trees.items() for lno in _scan_block(tree.body, set())]
         self.assertEqual([], resolve_hits)
 
 class NexusHashBehaviorTests(fixture.FakeMO2, unittest.TestCase):

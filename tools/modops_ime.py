@@ -1,13 +1,14 @@
 """Best-effort Skyrim window-local IME close through its IME window: another process never gets an IMM32 context."""
 import ctypes, os
 from modops_shared import _err, _wapi
+from modops_win32 import dll as wdll
 class WinImeApi:
     def __init__(self):
         if os.name != "nt": raise OSError("WINDOWS_ONLY")
         from ctypes import wintypes as w
         self.w = w
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.imm32 = ctypes.WinDLL("imm32", use_last_error=True)
+        self.user32 = wdll("user32")
+        self.imm32 = wdll("imm32")
         for dll, name, res, args in ((self.user32, "GetWindowThreadProcessId", w.DWORD, (w.HWND, ctypes.POINTER(w.DWORD))), (self.user32, "SendMessageTimeoutW", w.LPARAM, (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))), (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,))): _wapi(dll, name, res, *args)
     def pid_of(self, hwnd):
         if not hwnd: return

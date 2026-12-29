@@ -5,6 +5,7 @@ from modops_shared import (
     as_dict, is_dict, is_text, load_consts, mkdirs, qa_table, unlink_ok, cf, ga, gmap, gseq, gstr, is_list, text_of, glist, is_int, uniq, REPO_ROOT,
     isd, fsz, strip_s,
 )
+from modops_win32 import dll as wdll
 load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
@@ -87,12 +88,12 @@ def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.mod
 def _env_on(name, off=_QT11): return cf(os.environ.get(name, "")) not in off
 def is_admin():
     if os.name != "nt": return False
-    try: return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+    try: return bool(wdll("shell32").IsUserAnAdmin())
     except (AttributeError, OSError): return False
 def visible_window_station():
     if os.name != "nt": return False
     try:  # a service or scheduled task runs on an invisible station where a UAC prompt never shows
-        u32 = ctypes.WinDLL("user32")
+        u32 = wdll("user32")
         u32.GetProcessWindowStation.argtypes, u32.GetProcessWindowStation.restype = [], ctypes.c_void_p
         u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
         u32.GetUserObjectInformationW.restype, flags, need = ctypes.c_int, (ctypes.c_ulong * 3)(), ctypes.c_ulong()
@@ -108,12 +109,19 @@ def _fsutil(): return str(Path(os.environ.get("SystemRoot") or r"C:\Windows", 'S
 def _run_fsutil(*args):
     try: return subprocess.run([_fsutil(), *args], capture_output=True, text=True, errors="replace", timeout=30, creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError): return
+def _drive_root(s):
+    raw = str(s or "")
+    if raw.startswith("\\\\?\\UNC\\"): raw = "\\" + raw[7:]
+    elif raw.startswith("\\\\?\\"): raw = raw[4:]
+    drv = Path(raw).drive or raw[:2]
+    return f"{drv.rstrip('\\/').upper()}\\" if drv else ""
 def _vol_fs(drive):
-    if os.name != "nt": return
+    if os.name != "nt" or not (root := _drive_root(drive)): return
     try:
-        buf, fn = ctypes.create_unicode_buffer(32), ctypes.WinDLL("kernel32").GetVolumeInformationW
-        fn.argtypes, fn.restype = [ctypes.c_wchar_p, *[ctypes.c_void_p] * 5, ctypes.c_wchar_p, ctypes.c_uint], ctypes.c_int
-        return buf.value.upper() if fn(drive + "\\", *[None] * 5, buf, 32) else None
+        from modops_win32 import _VP, api as _api, w
+        buf = ctypes.create_unicode_buffer(32)
+        fn = _api("kernel32", "GetVolumeInformationW", w.BOOL, w.LPCWSTR, w.LPWSTR, w.DWORD, _VP, _VP, _VP, w.LPWSTR, w.DWORD)
+        return buf.value.upper() if fn(root, None, 0, None, None, None, buf, 32) else None
     except (AttributeError, OSError): return
 _FS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
 def _rcpt(b): return Path(b.project_root, ".bootstrap", "elevation-receipt.json")
@@ -150,7 +158,12 @@ class NativeHost:
     def __init__(self, bootstrap, *, vcredist_ok=None, interactive_hook=None):
         self.b, self.hook, self._pending_receipt = bootstrap, interactive_hook, None
         self.vc = vcredist_ok or ga(bootstrap, "vcredist_ok") or vcredist_registry_ok
-    def drive_fixed(self, s): return ctypes.WinDLL("kernel32").GetDriveTypeW(ctypes.c_wchar_p(s[:3])) == 3
+    def drive_fixed(self, s):
+        if os.name != "nt" or not (root := _drive_root(s)): return False
+        try:
+            from modops_win32 import api as _api, w
+            return _api("kernel32", "GetDriveTypeW", w.UINT, w.LPCWSTR)(root) == 3
+        except (AttributeError, OSError): return False
     def is_reparse(self, p): return os.path.lexists(p) and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
     def interactive(self): return bool(self.hook()) if self.hook else console_interactive()
     def vcredist(self): return _ok(self.vc())
@@ -237,8 +250,8 @@ def _shell_execute(file, params):
     from ctypes import wintypes as w
     class SEI(ctypes.Structure): _fields_ = [("cb", w.DWORD), ("fMask", w.ULONG), ("hwnd", w.HWND), *((n, w.LPCWSTR) for n in ("verb", "file", "params", "dir")), ("nShow", ctypes.c_int), ("hInst", w.HINSTANCE), ("idl", ctypes.c_void_p), ("cls", w.LPCWSTR), ("hkey", w.HKEY), ("hot", w.DWORD), ("icon", w.HANDLE), ("hProcess", w.HANDLE)]
     info = SEI(cb=ctypes.sizeof(SEI), fMask=0x40, verb="runas", file=str(file), params=params, nShow=0)
-    shell = ctypes.WinDLL("shell32", use_last_error=True)
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell = wdll("shell32")
+    k = wdll("kernel32")
     for f, a, r in ((shell.ShellExecuteExW, [ctypes.POINTER(SEI)], w.BOOL), (k.WaitForSingleObject, [w.HANDLE, w.DWORD], w.DWORD), (k.GetExitCodeProcess, [w.HANDLE, ctypes.POINTER(w.DWORD)], w.BOOL), (k.CloseHandle, [w.HANDLE], w.BOOL)): f.argtypes, f.restype = a, r
     if not shell.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess: return 22 if ctypes.get_last_error() == 1223 else 29
     try:
@@ -258,7 +271,7 @@ def elevated_args(ps1, ps1_sha, task_path, task_sha, *, rollback=False):
     return f"{PS_FLAGS} -EncodedCommand {base64.b64encode(stub.encode('utf-16-le')).decode('ascii')}"
 def powershell_exe():
     buf = ctypes.create_unicode_buffer(260)
-    if not ctypes.WinDLL("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
+    if not wdll("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def _clean(val):

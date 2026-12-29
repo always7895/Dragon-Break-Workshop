@@ -7,6 +7,7 @@ from modops_shared import (
     terminate_tree, unlink_ok, wapi, write_json, ga, gmap, glist, load_consts, gl, gt, mp, scf, cf_start, exi, g0, gs, isd, isf, push, relp, fsz, g2,
 )
 from contextlib import suppress as _sup
+from modops_win32 import dll as wdll
 load_consts(globals(), "gui_run_c")
 class AutogenError(RuntimeError): ui_tree = None
 def sha256_text(value): return sha256_json(value)
@@ -128,7 +129,7 @@ def check_final_log(hooks, tool, *, attempts=3, pause=2):
 class Form:
     def __init__(self, exe, cls, timeout, u=None, image=None):
         from ctypes import wintypes as W
-        self.u, self.W, self.kids, self.image, end = u or ctypes.WinDLL("user32", use_last_error=True), W, {}, image, time.monotonic() + timeout
+        self.u, self.W, self.kids, self.image, end = u or wdll("user32"), W, {}, image, time.monotonic() + timeout
         while not (form := self.call("FindWindowW", W.HWND, (W.LPCWSTR, W.LPCWSTR), cls, None)) or not self.call("IsWindowVisible", W.BOOL, (W.HWND,), form) or self.owner(form) != Path(exe).resolve():
             if time.monotonic() >= end: raise AutogenError(f"UI_STEP_FAILED: {Path(exe).stem}: its window {cls} did not open")
             time.sleep(1)
