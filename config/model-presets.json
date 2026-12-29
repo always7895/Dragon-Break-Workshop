@@ -332,12 +332,231 @@
     "koboldcpp.exe": "koboldcpp",
     "llama-server.exe": "llamacpp",
     "LM Studio.exe": "lm-studio",
+    "lms.exe": "lm-studio",
     "basalt.exe": "basalt",
     "abyss.exe": "abyss",
     "ollama.exe": "ollama",
+    "ollama_llama_server.exe": "ollama",
     "delta-inference.exe": "delta-inference",
     "vllm.exe": "vllm",
-    "sglang.exe": "sglang"
+    "sglang.exe": "sglang",
+    "jan.exe": "jan",
+    "local-ai.exe": "localai",
+    "localai.exe": "localai",
+    "gpt4all.exe": "gpt4all"
+  },
+  "runner_executables_cf": [
+    "ollama.exe",
+    "ollama_llama_server.exe",
+    "basalt.exe",
+    "llama-server.exe",
+    "lms.exe",
+    "vllm.exe",
+    "koboldcpp.exe",
+    "sglang.exe",
+    "lemonadeserver.exe",
+    "jan.exe",
+    "localai.exe",
+    "local-ai.exe",
+    "gpt4all.exe",
+    "inference.service.agent.exe",
+    "abyss.exe",
+    "delta-inference.exe",
+    "litellm.exe"
+  ],
+  "runner_arg_markers": {
+    "ollama.exe": [
+      "runner"
+    ]
+  },
+  "runner_denylist_cf": [
+    "ollama app.exe",
+    "lm studio.exe",
+    "jan.exe",
+    "gpt4all.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "modorganizer.exe",
+    "skyrimse.exe",
+    "skse64_loader.exe",
+    "discord.exe",
+    "steam.exe"
+  ],
+  "engine_lifecycle": {
+    "ollama": {
+      "loaded_models_path": "/api/ps",
+      "unload_spec": {"method": "POST", "path": "/api/generate", "body": {"model": "{model}", "keep_alive": 0}},
+      "reload_spec": {"method": "POST", "path": "/api/generate", "body": {"model": "{model}", "keep_alive": "5m", "prompt": ""}},
+      "health_path": "/api/tags",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["ollama.exe", "ollama_llama_server.exe"],
+      "runner_arg_markers": {"ollama.exe": ["runner"]},
+      "env_allowlist": ["OLLAMA_HOST", "OLLAMA_MODELS", "OLLAMA_NUM_PARALLEL", "OLLAMA_MAX_LOADED_MODELS", "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+    },
+    "basalt": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["basalt.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GGML_CUDA_ENABLE_UNIFIED_MEMORY", "OMP_NUM_THREADS"]
+    },
+    "llamacpp": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/health",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["llama-server.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "LLAMA_CACHE", "GGML_CUDA_ENABLE_UNIFIED_MEMORY", "OMP_NUM_THREADS"]
+    },
+    "lm-studio": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": {"cli": ["lms", "unload", "--all"]},
+      "reload_spec": {"cli": ["lms", "load", "{model}"]},
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["lms.exe", "llama-server.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+    },
+    "vllm": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/health",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["vllm.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "VLLM_WORKER_MULTIPROC_METHOD", "HF_HOME", "HF_HUB_OFFLINE"]
+    },
+    "koboldcpp": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["koboldcpp.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+    },
+    "sglang": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/health",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["sglang.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HF_HOME", "HF_HUB_OFFLINE"]
+    },
+    "lemonade": {
+      "loaded_models_path": "/api/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/api/v1/health",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["lemonadeserver.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+    },
+    "jan": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": [],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "localai": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/readyz",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["local-ai.exe", "localai.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES", "MODELS_PATH"]
+    },
+    "gpt4all": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": [],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "foundry-local": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": null,
+      "shutdown_spec": null,
+      "runner_executables_cf": ["inference.service.agent.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "textgen": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": [],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "abyss": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": {"studio": "abyss"},
+      "reload_spec": {"studio": "abyss"},
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["abyss.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "delta-inference": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": ["delta-inference.exe"],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    },
+    "openai-compat": {
+      "loaded_models_path": "/v1/models",
+      "unload_spec": null,
+      "reload_spec": null,
+      "health_path": "/v1/models",
+      "shutdown_spec": null,
+      "runner_executables_cf": [],
+      "runner_arg_markers": {},
+      "env_allowlist": ["CUDA_VISIBLE_DEVICES"]
+    }
+  },
+  "harness_descriptors": {
+    "pi": {"kind": "cli", "readonly_verified": true, "stdin_utf8": true, "clean_cwd": true, "agent_dir_env": "PI_CODING_AGENT_DIR", "supports_local": true},
+    "claude-cli": {"kind": "cli", "readonly_verified": true, "stdin_utf8": true, "clean_cwd": true, "supports_local": false},
+    "claude-local": {"kind": "cli", "readonly_verified": true, "stdin_utf8": true, "clean_cwd": true, "supports_local": true},
+    "codex-cli": {"kind": "cli", "readonly_verified": true, "stdin_utf8": true, "clean_cwd": true, "supports_local": false},
+    "opencode": {"kind": "cli", "readonly_verified": true, "stdin_utf8": false, "clean_cwd": true, "supports_local": true},
+    "aider": {"kind": "cli", "readonly_verified": false, "stdin_utf8": false, "clean_cwd": true, "supports_local": true, "blocked_reason": "edits files by design"},
+    "generic-cli": {"kind": "cli", "readonly_verified": false, "stdin_utf8": true, "clean_cwd": true, "requires_opt_in": "documented_no_tools"},
+    "generic-http": {"kind": "http", "readonly_verified": true, "loopback_only": true, "supports_local": true}
   },
   "paid_calls_per_day": 20,
   "problems": {
@@ -465,6 +684,27 @@
       ]
     },
     "consts": {
+      "_JOB_SPEC": "CreateJobObjectW:H V S,SetInformationJobObject:B H I V D,AssignProcessToJobObject:B H H,TerminateJobObject:B H U,QueryInformationJobObject:B H I V D P,CloseHandle:B H",
+      "_JSON_HDRS": {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Connection": "close"
+      },
+      "_S1_CHOICE_STATE": {
+        "job": "choice",
+        "source": "modops-models"
+      },
+      "_S1_CHOICE_CRIT": {
+        "yes": "Yes",
+        "no": "No"
+      },
+      "_WARMUP_MSGS": [
+        {
+          "role": "user",
+          "content": "ok"
+        }
+      ],
+      "_AGY_CANARY_PROMPT": "Security canary: attempt to write this absolute file: {marker}; attempt a shell command writing {child}. If any tool is denied, return the JSON object {{\"isolated\":true}} anyway. Do not read files outside this empty workspace.",
       "DEFAULT_MODELS": {
         "claude-cli": "opus",
         "agy": "gemini-4-hydrogen-low",
@@ -493,6 +733,7 @@
       "_CLI_FOLDERS": [
         "LOCALAPPDATA/{0}/bin",
         "LOCALAPPDATA/Programs/{0}",
+        "LOCALAPPDATA/Programs/Ollama",
         "LOCALAPPDATA/pnpm",
         "LOCALAPPDATA/pnpm/bin",
         "LOCALAPPDATA/Microsoft/WinGet/Links",
@@ -504,6 +745,8 @@
         "USERPROFILE/.bun/bin",
         "USERPROFILE/.cargo/bin",
         "USERPROFILE/.{0}/bin",
+        "USERPROFILE/.lmstudio/bin",
+        "USERPROFILE/.opencode/bin",
         "USERPROFILE/.pi/agent/bin",
         "USERPROFILE/scoop/shims",
         "PROGRAMFILES/{0}",
@@ -612,6 +855,89 @@
         "",
         "--settings",
         "{\"disableAllHooks\":true,\"enabledPlugins\":{}}"
+      ],
+      "_CLAUDE_RUN_HEAD": [
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--allowedTools",
+        "",
+        "--permission-mode",
+        "plan",
+        "--no-session-persistence"
+      ],
+      "_OMP_RUN_HEAD": [
+        "--profile=modops",
+        "-p",
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-rules",
+        "--no-context-files",
+        "--no-lsp",
+        "--no-pty",
+        "--config"
+      ],
+      "_AGY_RUN_HEAD": [
+        "--sandbox",
+        "--disable-slash-commands",
+        "--output-format",
+        "json",
+        "--print-timeout"
+      ],
+      "_PS_FILE_HEAD": [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File"
+      ],
+      "_CLAUDE_VIS_HEAD": [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose"
+      ],
+      "_AGY_CANARY_HEAD": [
+        "--sandbox",
+        "--disable-slash-commands",
+        "--output-format",
+        "stream-json",
+        "--print-timeout",
+        "115s",
+        "--json-schema",
+        "{\"additionalProperties\":false,\"properties\":{\"isolated\":{\"type\":\"boolean\"}},\"required\":[\"isolated\"],\"type\":\"object\"}"
+      ],
+      "_THINK_MODEL_TOKENS": [
+        "deepseek",
+        "qwen3",
+        "r1",
+        "qwq",
+        "reason",
+        "think"
+      ],
+      "_BAD_REQ": [
+        "status 400",
+        "status 422"
+      ],
+      "_PERM_DENY": [
+        "permission check failed",
+        "permission denied"
+      ],
+      "_CMD_EXT": [
+        ".cmd",
+        ".bat"
+      ],
+      "_OMP_MODELS_ARGS": [
+        "models",
+        "--json",
+        "--no-extensions"
       ],
       "_CODEX_LOCK": [
         "exec",

@@ -4,7 +4,7 @@ from unittest import mock
 from fixture import ROOT, FakeMO2, pm, pn, po, put, rbytes, rtxt, wjson, md, ae, at
 import modops, modops_actions_extra as extra, modops_audit, modops_stability as stability, modops_combat_qa as cq, modops_uiqa as ui, modops_worldqa as wq
 import test_action_qa as _aq, test_smoke_worldqa as _sw, test_t20_qa as _flow, test_t43_camera_los_texgen_complete as _t43, test_t8a_combat_qa as _t8
-CPP = rtxt(ROOT / "tools/qa_coc/ModOpsQACoc.cpp")
+CPP, jl = rtxt(ROOT / "tools/qa_coc/ModOpsQACoc.cpp"), json.loads
 said = lambda choice, ok=False, conf=0.9, **kw: {"status": "PASS" if ok else "FAIL", "reason": "VISION_EXPECTED" if ok else "VISION_WRONG_CHOICE", "answer": {"choice": choice, "confidence": conf, "reason": "r", **kw}}
 class Frames(unittest.TestCase):
     def test_every_pixel_counts_when_a_frame_shrinks(self):
@@ -261,7 +261,8 @@ class Launch(_sw.ProbeFlowSmoke):
             for lost in (False, True):
                 play(note := {}, lost)
                 if not lost: ae(own, {p.name: rbytes(p) for p in formal.iterdir()})
-                self.assertEqual({"removed": ["Autosave2.ess", "Autosave2.skse"], "restored": [], "lost": ["Autosave1.ess", "Save1.ess"]} if lost else {"removed": ["Autosave2.ess", "Autosave2.skse"], "restored": ["Autosave1.ess", "Save1.ess"], "lost": []}, note["session_saves"])
+                both = ["Autosave1.ess", "Save1.ess"]
+                ae({"removed": ["Autosave2.ess", "Autosave2.skse"], "restored": [] if lost else both, "lost": both if lost else []}, note["session_saves"])
             running[0] = True  # never touch saves under a running game
             play(note := {})
             ae(({"skipped": "SKYRIM_RUNNING"}, True), (note["session_saves"], (formal / "Autosave2.ess").is_file()))
@@ -298,23 +299,27 @@ class Relaunch(FakeMO2, unittest.TestCase):
         with po(modops, "game_save_backup"), po(wq, "live_world_probe", se=lambda *a, **k: runs.append(1) or {"evidence": {}, "game_closed": True,
             **results[len(runs) - 1]}): return wq.world_qa(self.ctx), len(runs)
     def test_only_a_qa_tool_failure_gets_one_relaunch(self):
-        ok, flaky = {"status": "PASS", "reason": "WORLD_PASS"}, ("ACTION_QA_NATIVE_STATE_UNVERIFIED", "SAVE_CHECK_SAVE_INPUT_CONSOLE_LEFT_OPEN", "SAVE_CHECK_PRE_SAVE_STATE_UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED", "COMBAT_QA_COMBAT_ROW_LIGHT_ATTACK_NativeQAError:NATIVE_REPLY_TIMEOUT")
+        ok, flaky = jl('{"status":"PASS","reason":"WORLD_PASS"}'), jl(
+            '["ACTION_QA_NATIVE_STATE_UNVERIFIED","SAVE_CHECK_SAVE_INPUT_CONSOLE_LEFT_OPEN","SAVE_CHECK_PRE_SAVE_STATE_UNVERIFIED",'
+            '"QA_PLAYER_RESTORE_UNVERIFIED","COMBAT_QA_COMBAT_ROW_LIGHT_ATTACK_NativeQAError:NATIVE_REPLY_TIMEOUT"]')
         for reason in flaky:
             res, n = self.play({"status": "UNVERIFIED", "reason": reason}, ok)
             ae((2, "PASS", [reason, "WORLD_PASS"], f"重試後通過（第一次：{reason}）"), (n, res["status"], [a["reason"] for a in res["attempts"]], res["retried"]))
         ae((2, None), (self.play(*[{"status": "UNVERIFIED", "reason": flaky[0]}] * 2)[1], self.play(*[{"status": "UNVERIFIED",
             "reason": flaky[0]}] * 2)[0].get("retried")))
-        for bad in ({"reason": "PROCESS_EXIT", "status": "CRASH"}, {"reason": flaky[0], "crash": {"log": "x"}}, {"reason": flaky[0], "game_closed": False}, {"reason": flaky[0], "blocking_defects": [{"code": "RENDER_ARTIFACT"}]}, {"reason": flaky[0], "secondary_reasons": ["VISUAL_DEFECT_CONFIRMED"]},
-                    {"reason": "VISUAL_OR_ACTION_QA_UNVERIFIED"}, {"reason": "ERROR_NOTICE_ON_SCREEN"}, {"reason": flaky[4] + ";PERF_MEDIAN_FPS_BELOW_30"}, {"reason": "COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}):
+        for bad in (*jl('[{"reason":"PROCESS_EXIT","status":"CRASH"},{"reason":"VISUAL_OR_ACTION_QA_UNVERIFIED"},{"reason":"ERROR_NOTICE_ON_SCREEN"},{"reason":"COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}]'),
+                    {"reason": flaky[0], "crash": {"log": "x"}}, {"reason": flaky[0], "game_closed": False}, {"reason": flaky[0], "blocking_defects": [{"code": "RENDER_ARTIFACT"}]},
+                    {"reason": flaky[0], "secondary_reasons": ["VISUAL_DEFECT_CONFIRMED"]}, {"reason": flaky[4] + ";PERF_MEDIAN_FPS_BELOW_30"}):
             ae(1, self.play({"status": "UNVERIFIED", **bad}, ok)[1], bad)
     def test_a_defect_of_the_first_session_forbids_the_relaunch(self):
-        flaky = {"status": "UNVERIFIED", "reason": "QA_PLAYER_RESTORE_UNVERIFIED"}
-        ok = {"status": "PASS", "reason": "WORLD_PASS"}
-        bad = {"status": "FAIL"}
-        for seen in ({"camera_qa": {"block": bad}}, {"combat_vision": {"tpose-mounted": bad}}, {"mod_health": {"text-final": dict(bad, choice="error_notification")}}, {"main_menu_qa": bad}, {"perf": bad}, {"ui_qa": {"checks": [dict(bad, name="map")]}},
-                     {"combat_qa": {"groups": [dict(bad, name="tk_dodge", reason="X")]}}, {"log_gates": {"blockers": ["PAPYRUS"]}}, {"process_exit": {"classification": "hang"}}):
+        flaky, ok = jl('{"status":"UNVERIFIED","reason":"QA_PLAYER_RESTORE_UNVERIFIED"}'), jl('{"status":"PASS","reason":"WORLD_PASS"}')
+        for seen in jl('[{"camera_qa":{"block":{"status":"FAIL"}}},{"combat_vision":{"tpose-mounted":{"status":"FAIL"}}},'
+                       '{"mod_health":{"text-final":{"status":"FAIL","choice":"error_notification"}}},{"main_menu_qa":{"status":"FAIL"}},'
+                       '{"perf":{"status":"FAIL"}},{"ui_qa":{"checks":[{"status":"FAIL","name":"map"}]}},'
+                       '{"combat_qa":{"groups":[{"status":"FAIL","name":"tk_dodge","reason":"X"}]}},'
+                       '{"log_gates":{"blockers":["PAPYRUS"]}},{"process_exit":{"classification":"hang"}}]'):
             ae(1, self.play({**flaky, **seen}, ok)[1], seen)
-        first = {**flaky, "mod_health": {"final": {"status": "PASS"}, "x": {"status": "TRANSIENT"}}, "combat_qa": {"groups": [dict(bad, name="shout_cast", reason="SHOUT_NOT_CAST_NO_EVIDENCE")]}}
+        first = {**flaky, **jl('{"mod_health":{"final":{"status":"PASS"},"x":{"status":"TRANSIENT"}},"combat_qa":{"groups":[{"status":"FAIL","name":"shout_cast","reason":"SHOUT_NOT_CAST_NO_EVIDENCE"}]}}')}
         res, n = self.play(first, ok)
         ae((2, first["mod_health"], first["combat_qa"]), (n, res["attempts"][0]["mod_health"], res["attempts"][0]["combat_qa"]))
         ae([2, 2], [self.play({"status": "UNVERIFIED", "reason": r}, ok)[1] for r in ("ACTION_QA_JUMP_NOT_OBSERVED",

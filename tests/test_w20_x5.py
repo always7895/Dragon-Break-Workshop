@@ -3,7 +3,7 @@ from unittest import mock
 from fixture import FakeCuration, FakeMO2, modops, put, searches, zip_file, pn, po, rtxt, md, wjson, ae, ain, at
 import modops_add as add, modops_compat_patches as cpp, modops_owner_click as oc, modops_size as size, modops_sources as src
 F = lambda fid, name, cat="MAIN", date=1, **kw: {"fileId": fid, "name": name, "version": "1.0", "category": cat, "date": date, "sizeInBytes": 2**20, **kw}
-TRANSLATION, NET = {"tags": [{"name": "Translation"}]}, mock.Mock(side_effect=modops.ModopsError("rate limited"))
+TRANSLATION, NET, jl, MPM = {"tags": [{"name": "Translation"}]}, mock.Mock(side_effect=modops.ModopsError("rate limited")), json.loads, mock.patch.multiple
 
 class Repick(unittest.TestCase):
     def codes(self, files, tier="4K", name="Mod", fid=1, plugins=None, **entry):
@@ -21,18 +21,16 @@ class Repick(unittest.TestCase):
         old = [F(1, "Skeleton", "OLD_VERSION"), F(2, "Skeleton", date=5), F(3, "Skeleton Extra", date=9)]
         ae([("OUTDATED", 2)], self.codes(old))
     def test_in_doubt_there_is_no_proposal(self):
-        old = lambda name: F(1, name, "OLD_VERSION")
-        new = lambda *names: [F(i, n, date=i) for i, n in enumerate(names, 2)]
-        for name, files, want in (("Cool Fix for 1.7.99", new("Cool Fix for 1.7.104", "Cool Fix for 1.5.97"), [("OUTDATED", 2)]), ("Cool Fix", new("Cool Fix for 1.5.97"), []), ("Cool Fix", new("Cool Fix VR only"), []), ("Rocks Part 1", new("Rocks Part 2"), []),
-                                  ("Rocks Part 1", new("Rocks Part 1", "Rocks Part 2"), [("OUTDATED", 2)]), ("Rocks 4K", new("Rocks 1K", "Rocks 2K"), []), ("Rocks 2K", new("Rocks 1K", "Rocks 2K"), [("OUTDATED", 3)]), ("Rocks SE", new("Rocks AE"), []), ("Rocks", new("Rocks", "Rocks"), [])):
-            with self.subTest(name=name, files=[f["name"] for f in files]): ae(want, self.codes([old(name), *files]))
+        old, new = lambda name: F(1, name, "OLD_VERSION"), lambda *names: [F(i, n, date=i) for i, n in enumerate(names, 2)]
+        for name, nms, want in jl('[["Cool Fix for 1.7.99",["Cool Fix for 1.7.104","Cool Fix for 1.5.97"],[["OUTDATED",2]]],["Cool Fix",["Cool Fix for 1.5.97"],[]],["Cool Fix",["Cool Fix VR only"],[]],["Rocks Part 1",["Rocks Part 2"],[]],["Rocks Part 1",["Rocks Part 1","Rocks Part 2"],[["OUTDATED",2]]],["Rocks 4K",["Rocks 1K","Rocks 2K"],[]],["Rocks 2K",["Rocks 1K","Rocks 2K"],[["OUTDATED",3]]],["Rocks SE",["Rocks AE"],[]],["Rocks",["Rocks","Rocks"],[]]]'):
+            files = new(*nms)
+            with self.subTest(name=name, files=nms): ae([tuple(x) for x in want], self.codes([old(name), *files]))
         ae([[], [("LOWRES", 2)]], [self.codes([F(1, "Solitude Spanish Roofs 2K"), F(2, n)]) for n in ("Solitude Blue Roofs 2K",
             "Solitude Spanish Roofs 4K")])  # a theme, not a language
     def test_faults_of_the_first_full_run(self):
         run = lambda files, entries, known=lambda f: []: [(r["code"], r["fileid"], r["plugins"]) for r in size.repick([{"name": "M", "modid": 5, **e} for e in entries], {5: files}, lambda pairs: {f: known(f) for _, f in pairs}, "4K")]
         page = [F(1, "Perks", "OLD_VERSION"), F(2, "Perks", date=5), F(3, "Perks Settings")]
-        for rows in ([{"fileid": 1, "variants": {"2K": 1}}], [{"fileid": 1}, {"fileid": 3}], [{"fileid": 1}, {"fileid": 1}]): ae([("OUTDATED", 2, [])],
-            run(page, rows))
+        for rows in jl('[[{"fileid":1,"variants":{"2K":1}}],[{"fileid":1},{"fileid":3}],[{"fileid":1},{"fileid":1}]]'): ae([("OUTDATED", 2, [])], run(page, rows))
         ae([[("OUTDATED", 2, None)]] * 2, [run(page, [{"fileid": 1}], {1: a, 2: b}.get) for a, b in ((["p.esp"], None), (None,
             ["p.esp"]))])  # not indexed yet: said, not dropped
         ae([], run(page, [{"fileid": 1, "kind": "github"}]))
@@ -47,24 +45,23 @@ class Repick(unittest.TestCase):
         mains = [F(1, "Skeleton - Resources"), F(2, "Dragons Beauty"), F(3, "Dragons Gracile")]
         ae(([], [("ADDON_ONLY", 2, [])]), (run(mains, [{"fileid": 1}]), run(mains[:2], [{"fileid": 1}])))  # equal main files are the owner's choice
     def test_the_description_names_the_build(self):
-        bad = ("For runtime version 1.6.1170 (Steam) and 1.6.1179 (GOG)", "For Skyrim SE 1.5.97 (verified SKSE 2.0.17)", "For Skyrim AE v1.6.353 and below.", "SKSE 2.0.19 or 2.0.20 / SSE 1.5.97 (The last release before AE)", "Supports 1.5.97, 1.6.640, 1.6.1170, and VR", "Use with BOS 3.5 or lower")
-        good = ("Supports SE 1.5.97 and AE 1.6.1170+", "For Skyrim 1.6.640 - 1.7.104. Also works for 1.6.1179 (GOG)", "For Skyrim AE v1.6.640 and above.", "Works on 1.7.99", "Textures 1.6.4", "", "For BOS 4.0 or higher")
+        bad = jl('["For runtime version 1.6.1170 (Steam) and 1.6.1179 (GOG)","For Skyrim SE 1.5.97 (verified SKSE 2.0.17)","For Skyrim AE v1.6.353 and below.","SKSE 2.0.19 or 2.0.20 / SSE 1.5.97 (The last release before AE)","Supports 1.5.97, 1.6.640, 1.6.1170, and VR","Use with BOS 3.5 or lower"]')
+        good = jl('["Supports SE 1.5.97 and AE 1.6.1170+","For Skyrim 1.6.640 - 1.7.104. Also works for 1.6.1179 (GOG)","For Skyrim AE v1.6.640 and above.","Works on 1.7.99","Textures 1.6.4","","For BOS 4.0 or higher"]')
         ae([[True] * len(bad), [False] * len(good)], [[src.wrong_build(F(1, "Fix", description=d)) for d in texts] for texts in (bad, good)])
         for wrong, right in ((F(1, "Archery - GOG"), F(2, "Archery")), (F(1, "Lightened - For BOS versions 3.5 or lower"), F(2, "Lightened - For BOS 4.0 or higher")), (F(1, "Clock", description=bad[0]), F(2, "Clock", description=good[1]))):
             ae(([("WRONG_BUILD", 2)], [], 2), (self.codes([wrong, right]), self.codes([right, wrong], fid=2), src._pick_main([wrong, right], "4K")["fileId"]))
     def test_a_successor_has_the_same_sex_race_and_body(self):
-        words = ["Male", "Female", "Vampire", "Argonian", "CBBE", "HIMBO", "Orc", ""]
+        words = "Male Female Vampire Argonian CBBE HIMBO Orc".split() + [""]
         for a, b in itertools.product(words, words): ae(a == b, size.same_subject(f"Bright {a} Eyes", f"Bright {b} Eyes"), (a, b))
     def test_any_proposal_is_the_same_mod_and_never_above_the_pc(self):
         rng = random.Random(20)
         for i in range(400):
-            words = rng.sample(["Rock", "Rug", "Wall", "Deutsch", "Patch"], 2)
+            words = rng.sample("Rock Rug Wall Deutsch Patch".split(), 2)
             res = lambda: rng.choice(("", " 1K", " 2K", " 4K", " 8K"))
             files = [F(n + 1, rng.choice(words) + res(), rng.choice(("MAIN", "MAIN", "OLD_VERSION", "OPTIONAL")), n) for n in range(5)]
             plugins = {n + 1: rng.choice(([], [], ["A.esp"])) for n in range(5)}
             for code, fid in self.codes(files, plugins=plugins):
-                new = files[fid - 1]["name"]
-                cur = files[0]["name"]
+                new, cur = files[fid - 1]["name"], files[0]["name"]
                 with self.subTest(i=i, files=[f["name"] for f in files]):
                     at("Deutsch" in cur or "Deutsch" not in new)
                     if code in ("LOWRES", "OUTDATED"): ae((cur.split()[0], True, True), (new.split()[0],
@@ -74,7 +71,7 @@ class Repick(unittest.TestCase):
 
 class Language(unittest.TestCase):
     def test_only_traditional_chinese_translation_pages_pass(self):
-        self.assertEqual([True, False, False, True, False], [add.foreign_page({**TRANSLATION, "name": n, "summary": s}) for n, s in (("Cutting Room Floor", "просто перевод"), ("Song (CHT)", ""), ("X", "繁體中文"), ("X", "简体"))] + [add.foreign_page({"name": "Cutting Room Floor", "tags": [{"name": "German"}]})])
+        ae([True, False, False, True, False], [add.foreign_page({**TRANSLATION, "name": n, "summary": s}) for n, s in jl('[["Cutting Room Floor","просто перевод"],["Song (CHT)",""],["X","繁體中文"],["X","简体"]]')] + [add.foreign_page({"name": "Cutting Room Floor", "tags": [{"name": "German"}]})])
         ae([1], [n["modId"] for n in src._published([{"modId": 1, "name": "A"}, {"modId": 2, "name": "B", **TRANSLATION}])])
         ae(3, src._pick_main([F(3, "Solitude Spanish Roofs")])["fileId"])  # a page without another file keeps its own
 
@@ -159,7 +156,7 @@ class Plan(FakeMO2, unittest.TestCase):
         asked = []
         spec = {"owner_click_needed": [], "plan": {}, "progress": {"checked": 1, "old": 2}}
         def files(mids, *, sink, **_kw): asked.extend(mids), sink.update({m: [F(m * 10, "X 2K"), F(m * 10 + 1, "X 4K")] for m in mids})
-        with pn(cpp, "PAGES_PER_RUN", 3), mock.patch.multiple(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs},
+        with pn(cpp, "PAGES_PER_RUN", 3), MPM(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs},
             _resolve_texture_tier=lambda _c: "4K"), po(src, "discover_renewal_spec", spec) as renew:
             for want in (3, 4, 4): ae(want, len(cpp.plan_review(self.ctx, self.rows)["repicks"]))
         ae(([1, 2, 3, 4], True), (sorted(asked), renew.call_args.kwargs["discover"]))
@@ -170,7 +167,7 @@ class Plan(FakeMO2, unittest.TestCase):
         for inside, want in (("rug.esp", [21, 21]), ("other.esp", [20, 20])):
             self.catalog([{**self.rows[1], "plugins": ["rug.esp"], "variants": {"2K": 20}}, twin])
             arc = zip_file(self.ctx.downloads / "Rug-2-1.zip", {inside: "x"})
-            oc.save_optional(self.ctx.downloads, "repicks", [{"name": "Rug", "modid": 2, "fileid": 21, "old_fileid": 20, "code": "OUTDATED", "file_name": "Rug", "file_version": "2", "plugins": None}])
+            oc.save_optional(self.ctx.downloads, "repicks", jl('[{"name":"Rug","modid":2,"fileid":21,"old_fileid":20,"code":"OUTDATED","file_name":"Rug","file_version":"2","plugins":null}]'))
             with po(modops, "nexus_hash_batch", se=lambda ds: {d: [{"modId": 2, "fileId": 21}] for d in ds}): cpp.adopt_repicks(self.ctx,
                 modops.load_json(self.ctx.catalogue))
             rows = modops.load_json(self.ctx.catalogue)["entries"]
@@ -178,26 +175,24 @@ class Plan(FakeMO2, unittest.TestCase):
     def test_a_file_that_wins_nothing_is_not_offered_and_other_cards_stay(self):
         put(self.mp('Rug/textures/r.dds'), "r"), put(self.mp('Rug/Rug.esp'), "r"), put(self.mp('Wall/textures/r.dds'),
             "w"), put(self.mp('Rock/textures/k.dds'), "k")
-        wjson(self.pf("modops-conflicts.json"), {"file_overrides": [{"file": "textures/r.dds", "winner": "Wall", "losers": ["Rug"]}]})
+        wjson(self.pf("modops-conflicts.json"), jl('{"file_overrides":[{"file":"textures/r.dds","winner":"Wall","losers":["Rug"]}]}'))
         card = lambda m, f: {"name": f"C{m}", "modid": m, "fileid": f, "old_fileid": m * 10, "file_name": "C"}
         oc.save_optional(self.ctx.downloads, "repicks", [card(1, 15), card(4, 46), card(3, 39)])  # chosen by hand; 46 left the page; 39 has a better proposal now
         def files(mids, *, sink, **_kw): sink.update({m: [F(m * 10, "X 2K"), *([F(m * 10 + 1, "X 4K")] if m in (2, 3) else []), F(m * 10 + 5, "Other")] for m in mids})
-        with mock.patch.multiple(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs}, _resolve_texture_tier=lambda _c: "4K"), mock.patch.object(src, "discover_renewal_spec", side_effect=modops.ModopsError("offline")): out = cpp.plan_review(self.ctx, self.rows)
+        with MPM(src, _batch_mod_files=files, _batch_mod_contents=lambda pairs, **_k: {f: [] for _, f in pairs}, _resolve_texture_tier=lambda _c: "4K"), po(src, "discover_renewal_spec", se=modops.ModopsError("offline")): out = cpp.plan_review(self.ctx, self.rows)
         ae(([(1, 15), (3, 31)], ["Rug"]), ([(r["modid"], r["fileid"]) for r in out["repicks"]], [r["mod"] for r in out["few_winning_textures"]]))
     def test_a_run_that_is_cut_off_keeps_what_it_read(self):
         asked = []
         def files(mids, *, sink, **_kw):
             asked.append(list(mids)), sink.update({m: [F(m * 10, "X 2K"), F(m * 10 + 1, "X 4K")] for m in mids[:2]})
             raise modops.ModopsError("rate limited")
-        with mock.patch.multiple(src, _batch_mod_files=files, _resolve_texture_tier=lambda _c: "4K"), pn(modops, "nexus_query", NET):
+        with MPM(src, _batch_mod_files=files, _resolve_texture_tier=lambda _c: "4K"), pn(modops, "nexus_query", NET):
             cpp.plan_review(self.ctx, self.rows), cpp.plan_review(self.ctx, self.rows)
         ae([[1, 2, 3, 4]] * 2, asked)  # their proposals were never proven, so they are not done
-        with mock.patch.multiple(src, _batch_mod_files=lambda mids, **kw: files(mids, **kw) if 1 in mids else asked.append(list(mids)),
+        with MPM(src, _batch_mod_files=lambda mids, **kw: files(mids, **kw) if 1 in mids else asked.append(list(mids)),
             _resolve_texture_tier=lambda _c: "1K"), po(src, "discover_renewal_spec", se=modops.ModopsError("offline")):
             cpp.plan_review(self.ctx, self.rows), cpp.plan_review(self.ctx, self.rows)
-        at(
-            ([[1, 2, 3, 4], [3, 4]]) == (asked[2:]) and ("大小：1.0 MB") in (oc.write_page_with_state(self.ctx, self.rows[:1]).read_text("utf-8"))
-        )
+        at([[1, 2, 3, 4], [3, 4]] == asked[2:] and "大小：1.0 MB" in oc.write_page_with_state(self.ctx, self.rows[:1]).read_text("utf-8"))
     def test_a_cut_off_renewal_asks_the_unfinished_again_and_keeps_the_page(self):
         self.catalog([{**r, "file_date_epoch": 1} for r in self.rows]), oc.save_optional(self.ctx.downloads, "renewals", [{"modid": 9, "fileid": 9, "name": "Kept"}])
         hit = searches(lambda text, _v: {"mods": {"nodes": [{"modId": 90, "name": "Better Rug", "endorsements": 9 * 10**5}] if '"rug"' in text else []}})
@@ -228,15 +223,15 @@ class Plan(FakeMO2, unittest.TestCase):
         mods = self.mo2 / "mods"
         voice = "Sound/Voice/{}/femaleeventoned/a.fuz"
         put(mods / "Voices" / voice.format("Gone.esp"), "v"), put(mods / "Voices/readme.txt", "r"), put(mods / "Rug/textures/r.dds", "r"), put(mods / "Rock/textures/r.dds", "k"), put(mods / "Rock/Rock.bsa", "b"), put(mods / "Wall/textures/w.dds", "w"), put(mods / "Wall" / voice.format("Gone.esp"), "v")
-        wjson(self.pf("modops-conflicts.json"), {"file_overrides": [{"file": "textures/r.dds", "winner": "Rock", "losers": ["Rug"]}]})
+        wjson(self.pf("modops-conflicts.json"), jl('{"file_overrides":[{"file":"textures/r.dds","winner":"Rock","losers":["Rug"]}]}'))
         put(self.pf("plugins.txt"), "*Base.esp\n")
         got = lambda: {k: [r["mod"] for r in v] for k, v in cpp.unused_mods(self.ctx, {"entries": self.rows}).items()}
-        ae({"no_winning_file": ["Rug"], "few_winning_textures": [], "archive_without_loader": ["Rock"], "addon_without_base": ["Voices"]}, got())
+        ae(jl('{"no_winning_file":["Rug"],"few_winning_textures":[],"archive_without_loader":["Rock"],"addon_without_base":["Voices"]}'), got())
         put(self.pf("plugins.txt"), "*Gone.esp\n*Rock.esp\n"), put(mods / "Rug/textures/own.dds", "o")
-        ae({"no_winning_file": [], "few_winning_textures": [], "archive_without_loader": [], "addon_without_base": []}, got())
+        ae(jl('{"no_winning_file":[],"few_winning_textures":[],"archive_without_loader":[],"addon_without_base":[]}'), got())
     def test_update_checks_every_mirror(self):
         row = self.entry("Wash That Blood Off 2", kind="nexus", modid=62358, version="1.0")
-        with mock.patch.object(src, "resolve_preferred_source", return_value={"kind": "github", "repo": "powerof3/WashThatBloodOff", "tag": "v9.0", "archive": "a.zip", "url": "https://github.com/powerof3/WashThatBloodOff/releases/download/v9.0/a.zip", "sha256": "a" * 64}): self.assertEqual(["v9.0"], [m["tag"] for m in src.check_mirror_updates([row])])
+        with po(src, "resolve_preferred_source", {**jl('{"kind":"github","repo":"powerof3/WashThatBloodOff","tag":"v9.0","archive":"a.zip","url":"https://github.com/powerof3/WashThatBloodOff/releases/download/v9.0/a.zip"}'), "sha256": "a" * 64}): ae(["v9.0"], [m["tag"] for m in src.check_mirror_updates([row])])
 
 class Expand(FakeCuration, unittest.TestCase):
     PAGE = 8

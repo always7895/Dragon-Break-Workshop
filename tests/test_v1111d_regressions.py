@@ -2,7 +2,7 @@ import json, os, struct, time, types, unittest
 from unittest import mock
 
 import fixture  # noqa: F401
-from fixture import FakeMO2, ROOT, modops, put, quiet, write_png
+from fixture import FakeMO2, ROOT, ae, at, modops, po, put, quiet, write_png
 from _helpers import group, plugin_bytes, record, sub, z
 import modops_actions_extra as aex, modops_autodebug as ad, modops_contracts_leaf as cl
 import modops_finalscan as fs, modops_loggates as lg, modops_mcm as mcm
@@ -119,7 +119,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
            and all(smap[k]["save_safe_default"] is False for k in unsafe_s))
 
     def test_p3_missing_mesh_compat_repairs_and_hardening(self):
-        eq, ok, mp, md, E, c = self.assertEqual, self.assertTrue, mock.patch.object, self.mo2 / "mods", self.entry, self.ctx
+        md, E, c = self.mo2 / "mods", self.entry, self.ctx
         pr, tq, pg, ms, mc, ga = self.profile_files, vfs.texture_qa, vfs.purple_gate, modops.modops_stability, modops.modops_vfs_engine, modops.go_again
         P = lambda r, d: put(md / r, d)
         R = lambda i, *ss, k="ARMA", f=0: record(k, 0x01000800 + i, [sub(t, z(s)) for t, s in ss], flags=f)
@@ -135,26 +135,26 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         pr(modlist="+CCMod\n+PatchMod\n+ArmorMod\n", plugins="*Skyrim.esm\n*Armor.esp\n*Patch.esp\n*CCOR.esp\n")
         ents = [E(n) for n in "ArmorMod PatchMod CCMod".split()]
         r1 = tq(c, ents)
-        eq((2, "FAIL", ["meshes/custom/ccor_miss.nif", "meshes/custom/missing.nif"], None),
+        ae((2, "FAIL", ["meshes/custom/ccor_miss.nif", "meshes/custom/missing.nif"], None),
            (r1["missing_mesh_count"], pg(r1)["status"], sorted(r["mesh"] for r in r1["rows"]), pg(None)["missing_mesh_count"]))
         for rel in ("ArmorMod/meshes/custom/missing.nif", "CCMod/meshes/custom/ccor_miss.nif"): P(rel, b"Gamebryo File Format\n")
         r2 = tq(c, ents)
-        eq((0, "PASS"), (r2["missing_mesh_count"], pg(r2)["status"]))
+        ae((0, "PASS"), (r2["missing_mesh_count"], pg(r2)["status"]))
         self.catalog(ents)
         pr(modlist="+CCMod\n", plugins="*CCOR.esp\n")
-        with mp(modops, "write_profile"), mp(modops, "run_texture_qa", return_value={"purple_gate": "PASS"}) as rq:
+        with po(modops, "write_profile"), po(modops, "run_texture_qa", {"purple_gate": "PASS"}) as rq:
             modops._auto_quarantine_purple(c, ents, jl(
                 '{"purple_gate":"FAIL","purple_pgpatcher":1,"purple_outside_allowlist":1,'
                 '"rows":[{"severity":"PURPLE","mod":"PGPatcher Output"},{"severity":"MISSING_MESH","mod":"CCMod"}]}'), [])
-        eq(1, rq.call_count)
+        ae(1, rq.call_count)
         names3 = "BadDll BadDll2 BaseDll".split()
         put(c.catalogue, jd({"stability_baseline": [{"name": "BaseDll", "install_kind": "mo2_mod"}], "entries": [E(n) for n in names3]}))
         for nm in names3: P(f"{nm}/SKSE/Plugins/{nm}.dll", b"MZ")
         pr(modlist="+BadDll\n+BadDll2\n+BaseDll\n", plugins="*Skyrim.esm\n")
         fd = jl('{"dlls":[{"kind":"skse_dll","mod":"BadDll","dll":"BadDll.dll","effective":true,"status":"HEADER_BAD","reason":"bad","header":{}}],'
                 '"duplicates":[],"log":null,"runtime":"1.7.104","unreadable":[]}')
-        with mp(vfs, "inspect_dlls", return_value=fd): cr = vfs.compat(c, entries=[E("BadDll")], write_reports=False)
-        ok("BadDll" in cr["would_disable"] and any(b["mod"] == "BadDll" for b in cr["launch_blockers"]))
+        with po(vfs, "inspect_dlls", fd): cr = vfs.compat(c, entries=[E("BadDll")], write_reports=False)
+        at("BadDll" in cr["would_disable"] and any(b["mod"] == "BadDll" for b in cr["launch_blockers"]))
         calls, c._go_report = [], {}
         def fcomp(ctx, **kw):
             calls.append(kw.get("payload"))
@@ -162,12 +162,11 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
             nm = "BadDll" if "BadDll" in on else ("BadDll2" if "BadDll2" in on else None)
             return {"mods": [{"name": nm, "enabled": True, "artifacts": [{**fd["dlls"][0], "mod": nm}]}] if nm else [], "launch_blockers": [], "counts": {}}
         go_g = NS(ctx=c, entries=[E(n) for n in names3], payload=[{"name": n} for n in names3], open=[], lod=False, retexture=False)
-        with mp(ms, "baseline_status", return_value=jl('{"ready":true,"blockers":[],"unverified":[]}')), \
-             mp(modops, "post_cht_capacity_gate", return_value={}), mp(mc, "compat", side_effect=fcomp), \
-             mp(mc, "compat_summary", return_value="ok"), mp(modops, "require_compatible_plugins"):
+        with po(ms, "baseline_status", jl('{"ready":true,"blockers":[],"unverified":[]}')), po(modops, "post_cht_capacity_gate", {}), \
+             po(mc, "compat", se=fcomp), po(mc, "compat_summary", "ok"), po(modops, "require_compatible_plugins"):
             quiet(modops.go_gates, go_g)
         ml = (c.profile_dir / "modlist.txt").read_text("utf-8")
-        ok(len(calls) == 3 and "-BadDll" in ml and "-BadDll2" in ml and {"BadDll", "BadDll2"} <= getattr(c, "_go_disable", set())
+        at(len(calls) == 3 and "-BadDll" in ml and "-BadDll2" in ml and {"BadDll", "BadDll2"} <= getattr(c, "_go_disable", set())
            and [r["name"] for r in go_g.payload] == ["BaseDll"])
         vds = wq.visual_blocking_defects(jl(
             '{"mod_health":{"a":{"status":"FAIL","choice":"interior_too_dark"},'
@@ -175,48 +174,47 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         ui_res = {"blocking_defects": vds, "ui_qa": jl(
             '{"checks":[{"status":"FAIL","name":"d","reason":"WIDGET_CLIPPED_BY_LETTERBOX"},'
             '{"status":"FAIL","name":"m","reason":"MAP_VIEWPORT_BLANK_OR_HAZE"}]}')}
-        ok(vds[0]["code"] == "INTERIOR_TOO_DARK"
+        at(vds[0]["code"] == "INTERIOR_TOO_DARK"
            and {"interior_lighting_lift", "mcm_ini_sync", "display_tune"} <= {f["action"] for f in lg.classify_live_failures(ui_res)["findings"]})
         dead = P("SpidMod/SKSE/Plugins/Bad_DISTR.ini", "x")
         pr(modlist="+SpidMod\n+BadDll\n+CoreMod\n", plugins="*Skyrim.esm\n")
         P("CoreMod/SKSE/Plugins/EngineFixes.dll", b"MZ")
         fdiag = {"findings": [{"failure_class": "c", "tool": None, "action": a, "culprit": None, "reason": a}
                               for a in "spid_rule_hide mcm_ini_sync display_tune interior_lighting_lift skse_scan".split()]}
-        with mp(lg, "classify_live_failures", return_value=fdiag), mp(lg, "dead_rule_files", return_value=([dead], {})), \
-             mp(mcm, "apply_runtime_settings", return_value={"ok": True}) as mm, mp(ms, "tune", return_value={"ok": True}) as mtune, \
-             mp(mc, "inspect_dlls", return_value=fd):
+        with po(lg, "classify_live_failures", fdiag), po(lg, "dead_rule_files", ([dead], {})), \
+             po(mcm, "apply_runtime_settings", {"ok": True}) as mm, po(ms, "tune", {"ok": True}) as mtune, po(mc, "inspect_dlls", fd):
             ar = wq.dispatch_auto_repairs(c, {}, apply=True)
-        ok(dead.with_name(dead.name + ".mohidden").exists() and (mm.call_count, mtune.call_count) == (2, 1) and all(a["executed"] for a in ar["actions"]))
+        at(dead.with_name(dead.name + ".mohidden").exists() and (mm.call_count, mtune.call_count) == (2, 1) and all(a["executed"] for a in ar["actions"]))
         trow, okj = jl('{"frames":["a.png"],"facts":{"purple":0.0,"floating":false,"luma":50.0,"fps":60.0,"flicker":0.0}}'), lambda *a: {"status": "PASS"}
-        with mp(uiqa, "interior_shadow_crush", return_value=True):
+        with po(uiqa, "interior_shadow_crush", True):
             d_in, d_out = (tour.judge(trow, {"kind": "place", "out": o, "zh": "x"}, okj)["defects"] for o in (False, True))
-        ok("bad_light" in d_in and "bad_light" not in d_out)
+        at("bad_light" in d_in and "bad_light" not in d_out)
         pr(modlist="+BadDll\n+CoreMod\n", plugins="*Skyrim.esm\n")
         e2 = [E("BadDll"), E("CoreMod")]
-        eq((None, None, "BadDll"), tuple(ad.auto_quarantine_crash_dll(c, {"module": "SkyrimSE.exe", "top_frames": [f]}, e2)
+        ae((None, None, "BadDll"), tuple(ad.auto_quarantine_crash_dll(c, {"module": "SkyrimSE.exe", "top_frames": [f]}, e2)
                                          for f in ("EngineFixes.dll+1", "BadDll.dll+2", "BadDll.dll+2")))
         go, c._go_report = NS(ctx=c, relaunches=0, rebuild=False), {}
-        ok(not quiet(ga, go) and "_retried_tools" not in c._go_report)
+        at(not quiet(ga, go) and "_retried_tools" not in c._go_report)
         c._go_report = {"auto_repaired_tools": ["pgpatcher"]}
-        ok(quiet(ga, go))
+        at(quiet(ga, go))
         c._go_report["auto_repaired_tools"] = ["pgpatcher"]
-        ok(not quiet(ga, go))
+        at(not quiet(ga, go))
         go.relaunches, c._go_report = modops.CRASH_RELAUNCHES, {"auto_repaired_tools": ["lod"]}
-        ok(not quiet(ga, go) and c._go_report.get("auto_repaired_tools") == ["lod"])
+        at(not quiet(ga, go) and c._go_report.get("auto_repaired_tools") == ["lod"])
 
     def test_p3_hardening_and_p4_lean(self):
-        eq, ok, mp, md, dl, c = self.assertEqual, self.assertTrue, mock.patch.object, self.mo2 / "mods", self.ctx.downloads, self.ctx
+        md, dl, c = self.mo2 / "mods", self.ctx.downloads, self.ctx
         out_m = md / "PGPatcher Output"
         rows = [{"severity": "PURPLE", "mod": "PGPatcher Output", "mesh": f"meshes/p/m{i}.nif"} for i in range(150)]
         for r in rows: put(out_m / r["mesh"], b"nif")
-        with mp(tex, "texture_qa", return_value={"status": "COMPLETE", "scanned_meshes": 15000, "rows": rows}), mp(vfs, "named_models", return_value=set()):
-            eq(150, modops._prune_pgpatcher_purple(c, out_m, []))
+        with po(tex, "texture_qa", {"status": "COMPLETE", "scanned_meshes": 15000, "rows": rows}), po(vfs, "named_models", set()):
+            ae(150, modops._prune_pgpatcher_purple(c, out_m, []))
         dmni = put(md / "D/SKSE/Plugins/DialogueMoreNPCInfo.ini", "[Window]\niPosX = 4000\nfPosX = 1.5\n")
         th = put(md / "T/MCM/Settings/TrueHUD.ini", "[BossBar]\nfBossBarX = 1.5\n[RecentLoot]\nfRecentLootY = -0.2\n")
-        eq(4, len(mcm._hud_coord_warnings(lambda rel: [(None, dmni if "Dialogue" in rel else th)], 0)))
+        ae(4, len(mcm._hud_coord_warnings(lambda rel: [(None, dmni if "Dialogue" in rel else th)], 0)))
         c_png = write_png(self.base / "c.png", 320, 200, lambda x, y: (220, 220, 220) if y < 44 and ((x // 24) % 2 == 1) else (20, 20, 20))
         o_png = write_png(self.base / "o.png", 320, 200, lambda x, y: (40, 40, 40))
-        ok(uiqa._corner_edge_widget_clip({"path": str(c_png)}) and not uiqa._corner_edge_widget_clip({"path": str(o_png)}))
+        at(uiqa._corner_edge_widget_clip({"path": str(c_png)}) and not uiqa._corner_edge_widget_clip({"path": str(o_png)}))
         ks, rtm = [], wq.return_to_main_menu
         snd = NS(key=lambda k, ms=80: ks.append(k), guard=lambda: None, mouse=lambda *a, **k: None,
                  button=lambda b, ms, during=None, first_ms=0: during() if during else None)
@@ -224,7 +222,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         n0 = NS(COMMANDS=(), request=lambda c, **k: jl('{"journal_menu_open":false,"main_menu_open":false}'))
         sq = iter(jl('[{"main_menu_open":false},{"journal_menu_open":true,"journal_tab":"quests","main_menu_open":false},{"main_menu_open":true}]'))
         n1 = NS(COMMANDS=(), request=lambda c, **k: next(sq, {"main_menu_open": True}) if c == "state" else {"ok": True})
-        eq(("JOURNAL_MENU_NOT_OPEN", "PASS", 2), (rtm(snd, n0, **kw)["reason"], rtm(snd, n1, **kw)["status"], ks.count("Right")))
+        ae(("JOURNAL_MENU_NOT_OPEN", "PASS", 2), (rtm(snd, n0, **kw)["reason"], rtm(snd, n1, **kw)["status"], ks.count("Right")))
         base_h = jl('{"ok":true,"ready":true,"healing_left":true,"casting_healing":true,"spell_cast_events":0}')
         for mp1, exp in ((100.0, "UNVERIFIED"), (85.0, "PASS")):
             seen_h, clk = [0], [0.0]
@@ -234,7 +232,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
                 return {**base_h, "magicka_current": 100.0 if seen_h[0] <= 2 else mp1}
             out_e = aex.run_extra(snd, NS(request=req_h), lambda l: {"path": "x.png"}, health_check=lambda: False,
                                   window_state=lambda: {"hung": False}, clock=lambda: clk[0], sleep=lambda s: clk.__setitem__(0, clk[0] + s))
-            eq(exp, next(g for g in out_e["groups"] if g["name"] == "restoration_healing")["status"])
+            ae(exp, next(g for g in out_e["groups"] if g["name"] == "restoration_healing")["status"])
         ess_b = b"TESV_SAVEGAME" + struct.pack("<II", 4, 12) + b"\0" * 64
         sav, b_old, b_new = (put(p, ess_b) for p in (c.profile_dir / "saves/Save2.ess", c.backup / "played/old.ess", c.backup / "played/new.ess"))
         put(sav.with_suffix(".skse"), b"")
@@ -243,8 +241,8 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         put(c.backup / "played/index.json", jd({
             "version": 1, "old": {"path": str(b_old)}, "new": {"path": str(b_new)}, "gone": {"path": str(self.base / "no.ess")}}))
         st = {"advice": {}}
-        with mp(lg, "_ess_header", return_value={"ok": True}): ready._newest_save(c, st)
-        ok("Save2.skse" in st["advice"]["newest_save"] and str(b_new) in st["advice"]["newest_save"] and "(1)" not in st["advice"]["newest_save"])
+        with po(lg, "_ess_header", {"ok": True}): ready._newest_save(c, st)
+        at("Save2.skse" in st["advice"]["newest_save"] and str(b_new) in st["advice"]["newest_save"] and "(1)" not in st["advice"]["newest_save"])
         arcs = [put(dl / n, b.encode()) for n, b in jl(
             '[["GRIM.7z","same"],["GRIM (1).7z","same"],["Fut (1).7z","uniq1"],["GH.zip","ghb22"],'
             '["GH (1).zip","ghb22"],["Cf.zip","tam333"],["Loc.zip","loc4444"],["Unk.7z","unknown-big"],["Stl.zip","stale999"]]')]
@@ -259,18 +257,18 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         modops.record_provenance(modops.prov_path(c), "installed", {**cr_e, "sha256": "0" * 64})
         self.catalog([gr, cr_e, le, se])
         hashed, av, rs = [], modops.archive_victims, modops.record_spent
-        with mp(modops, "sha256", side_effect=lambda p: hashed.append(p.name) or sh.hash_file(p)):
+        with po(modops, "sha256", se=lambda p: hashed.append(p.name) or sh.hash_file(p)):
             vmap = {p.name: rs_ for p, rs_ in av(c, modops.read_catalogue(c))[0]}
-        ok("GRIM (1).7z" in vmap and vmap["GRIM (1).7z"][0]["kind"] == "duplicate_archive" and "GRIM.7z" not in vmap and "Fut (1).7z" not in vmap
+        at("GRIM (1).7z" in vmap and vmap["GRIM (1).7z"][0]["kind"] == "duplicate_archive" and "GRIM.7z" not in vmap and "Fut (1).7z" not in vmap
            and "GH.zip" in vmap and "GH (1).zip" in vmap and vmap["GH (1).zip"][0].get("repo") == "o/r" and "Stl.zip" not in vmap
            and "Cf.zip" not in vmap and "Loc.zip" not in vmap and "Unk.7z" not in hashed and a2 in rs(c, [(a2, vmap["GRIM (1).7z"])])
            and a2 not in rs(c, [(a1, [{"name": "G", "kind": "github", "repo": "o/x"}]), (a2, vmap["GRIM (1).7z"])]))
-        with mp(modops, "requires_install", side_effect=lambda _c, e: e["name"] == "GH"):
-            ok("GH.zip" not in {p.name for p, _ in av(c, modops.read_catalogue(c))[0]})
+        with po(modops, "requires_install", se=lambda _c, e: e["name"] == "GH"):
+            at("GH.zip" not in {p.name for p, _ in av(c, modops.read_catalogue(c))[0]})
         om, fm, wm, _, lm_a, lm = (put(dl / n, b"m") for n in "Gone.7z.meta Fresh.7z.meta Wip.7z.meta Wip.7z.unfinished Live.7z Live.7z.meta".split())
         ob, nb = put(c.profile_dir / "a.bak", b"b"), put(c.profile_dir / "b.old", b"b")
         now = time.time()
         _ut((om, wm, ob), now - 90000)
         _ut((fm, nb), now)
         wv = {p for p, _ in vfs.work_victims(c, now)}
-        ok({om, ob} <= wv and not ({fm, wm, lm, lm_a, nb} & wv))
+        at({om, ob} <= wv and not ({fm, wm, lm, lm_a, nb} & wv))

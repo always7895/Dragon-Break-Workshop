@@ -1,13 +1,13 @@
 import io, json, struct, unittest, zipfile
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops, put, rbytes, rjson, rtxt, wjson, md, ae, af, ain, at
+from fixture import FakeMO2, ROOT, modops, po, put, rbytes, rjson, rtxt, wjson, md, ae, af, ain, at
 from fixture_ess import make_sse_save
 from _helpers import bsa_file, edid, group, pex_bytes, plugin_bytes, record, sub, U32
 from test_smoke_compat import pe_dll
 import modops_add as add, modops_compact as compact, modops_owner_click as oc, modops_relief as relief
 import modops_size as sz, modops_sources as src, modops_stability as st, modops_vfs_engine as vfs
 
-SHA1, SHA2 = "1" * 64, "2" * 64
+SHA1, SHA2, jl = "1" * 64, "2" * 64, json.loads
 _EF_V7 = (
     "[Patches]\nbMaxStdIO = true\niSaveGameMaxSize = 256\niMaxStdIO = 8192\n"
     "[MemoryManager]\nbOverrideMemoryManager = true\n[Fixes]\n[Experimental]\nbSaveScreenshots = false\n"
@@ -178,7 +178,7 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         relief.mark_plugin_restored(self.ctx, "A.esp", layer=4)
         compact.restore_compact_cli(self.ctx, "A.esp")
         af(cp_rec.exists())
-        with mock.patch.object(modops, "skyrim_running", return_value=True):
+        with po(modops, "skyrim_running", True):
             ae(1, modops.main(["restore-relief", "--mo2", str(self.mo2), "--game", str(self.game), "--profile", self.ctx.profile]))
         # LZ4F compressed BSA v105 ref scanning + corrupt UNREADABLE_COMPRESSED_BSA
         bsa_p = self.mod_a / "Test.bsa"
@@ -276,7 +276,7 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         at((self.mod_a / "Textures/MixCase.dds").is_file() and bool(st.scan_formids(self.mod_a / "A.esp")["flags"] & st.LIGHT_FLAG))
         # R3 S5A capacity rollback note (before synthetic _hoist_esms plugins.txt)
         self.ctx.pack_assets = True
-        with mock.patch.object(relief, "apply_layer1", side_effect=RuntimeError("BOOM")), mock.patch.object(relief, "restore_relief", side_effect=ValueError("RB_ERR")), mock.patch.object(relief, "_act_txs", side_effect=[[], [{"tx_id": "tx-x"}]]):
+        with po(relief, "apply_layer1", se=RuntimeError("BOOM")), po(relief, "restore_relief", se=ValueError("RB_ERR")), po(relief, "_act_txs", se=[[], [{"tx_id": "tx-x"}]]):
             with self.assertRaises(RuntimeError) as cm_e: st.capacity(self.ctx, fix=True)
             at(any("RB_ERR" in n for n in getattr(cm_e.exception, "__notes__", ())))
         self.ctx.pack_assets = False
@@ -297,14 +297,14 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         hw10 = hw(32)
         at(sz.hardware_ceiling_check(hw10, target_mods=10000, commit_gib=64, bsas=1200, full_plugins=200, light_plugins=3000, oar_animations=20000)["ok"])
         at(sz.hardware_ceiling_check(hw(31.4), target_mods=10000, commit_gib=63.2)["ok"])
-        for kw, code in (
-            ({"hardware": hw(16, 24), "target_mods": 8000, "commit_gib": 32}, "RAM_FLOOR"),
-            ({"hardware": hw(20, 24), "target_mods": 7500, "commit_gib": 40}, "COMMIT_FLOOR"),
-            ({"hardware": hw10, "target_mods": 10000, "bsas": 1801}, "BSA_CAP"),
-            ({"hardware": hw10, "target_mods": 10000, "bsas": 1500, "full_plugins": 200, "light_plugins": 5000}, "STDIO_HANDLES"),
-            ({"hardware": hw10, "target_mods": 10000, "oar_animations": 31000}, "OAR_ANIMATIONS"),
-        ):
-            r = sz.hardware_ceiling_check(**kw)
+        for kw, code in jl(
+            '[[{"target_mods":8000,"commit_gib":32,"r":16,"v":24},"RAM_FLOOR"],'
+            '[{"target_mods":7500,"commit_gib":40,"r":20,"v":24},"COMMIT_FLOOR"],'
+            '[{"target_mods":10000,"bsas":1801},"BSA_CAP"],'
+            '[{"target_mods":10000,"bsas":1500,"full_plugins":200,"light_plugins":5000},"STDIO_HANDLES"],'
+            '[{"target_mods":10000,"oar_animations":31000},"OAR_ANIMATIONS"]]'):
+            r_gb, v_gb = kw.pop("r", None), kw.pop("v", 32)
+            r = sz.hardware_ceiling_check(hardware=hw10 if r_gb is None else hw(r_gb, v_gb), **kw)
             at(not r["ok"] and any(code in b for b in r["blockers"]), (code, r["blockers"]))
         for bad in ("[Patches]\n; ini\niMaxStdIO = 8192\n", "[Patches]\niMaxStdIO = 1\niMaxStdIO = 2\n", "[Patches]\nbMaxStdIO = true\nMaxStdIO = 1\n"):
             at(bool(st.parse_engine_fixes_toml(bad)["errors"]))
@@ -344,34 +344,25 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         for bad_m in ({"kind": "gitlab", "repo": "org/mod", "tag": "v1.0", "sha256": SHA1, "url": "https://gitlab.com/evil/mod/-/releases/v1.0/downloads/a.zip"},
                       {"kind": "codeberg", "repo": "a/b/c"}, {"kind": "direct", "url": "https://github.com/a/b/releases/download/v1/x.zip"}):
             af(src._pin_ok(bad_m) or src._mirror_ok(bad_m))
-        gh_e = {"name": "GH", "kind": "github", "repo": "u/r", "url": None}
-        gh_rel = {"tag_name": "v1.0", "assets": [{"name": "M.7z", "url": "https://api.github.com/a/1", "browser_download_url": "https://github.com/u/r/releases/download/v1.0/M.7z", "digest": f"sha256:{SHA1}"}]}
+        gh_e = jl('{"name":"GH","kind":"github","repo":"u/r","url":null}')
+        gh_rel = {"tag_name": "v1.0", "assets": [{**jl('{"name":"M.7z","url":"https://api.github.com/a/1","browser_download_url":"https://github.com/u/r/releases/download/v1.0/M.7z"}'), "digest": f"sha256:{SHA1}"}]}
         ae("https://github.com/u/r/releases/download/v1.0/M.7z", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: gh_rel)["url"])
         ae("NO_COMPATIBLE_RELEASE_ARCHIVE", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: {"tag_name": "v1", "assets": [{"name": "M-VR.7z", "browser_download_url": "https://github.com/u/r/releases/download/v1/M-VR.7z", "digest": f"sha256:{SHA1}"}]}, score_assets=True)["reason"])
         ae("UNPINNED_RELEASE_ASSET", src.resolve_preferred_source(gh_e, mirrors=[gh_e], github_fn=lambda _r: {"tag_name": "", "assets": gh_rel["assets"]})["reason"])
-        gl_rel = {"tag_name": "v2.0", "description": f"Mod-1.7.104.zip sha256: {SHA1}", "assets": {"links": [
-            {"name": "Mod-1.6.1170.zip", "direct_asset_url": "https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.6.1170.zip"},
-            {"name": "Mod-1.7.104.zip", "direct_asset_url": "https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.7.104.zip"},
-        ]}}
-        cb_rel = {"tag_name": "v3.0", "assets": [
-            {"name": "CB-NG.7z", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z"},
-            {"name": "CB-NG.7z.sig.sha256", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sig.sha256"},
-            {"name": "CB-NG.7z.sha256", "browser_download_url": "https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sha256"},
-        ]}
-        gl_e = {"name": "GL", "kind": "gitlab", "repo": "org/mod", "modid": 101}
+        gl_rel = {**jl('{"tag_name":"v2.0","assets":{"links":[{"name":"Mod-1.6.1170.zip","direct_asset_url":"https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.6.1170.zip"},{"name":"Mod-1.7.104.zip","direct_asset_url":"https://gitlab.com/org/mod/-/releases/v2.0/downloads/Mod-1.7.104.zip"}]}}'), "description": f"Mod-1.7.104.zip sha256: {SHA1}"}
+        cb_rel = jl('{"tag_name":"v3.0","assets":[{"name":"CB-NG.7z","browser_download_url":"https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z"},{"name":"CB-NG.7z.sig.sha256","browser_download_url":"https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sig.sha256"},{"name":"CB-NG.7z.sha256","browser_download_url":"https://codeberg.org/u/r/releases/download/v3.0/CB-NG.7z.sha256"}]}')
+        gl_e, cb_e = jl('[{"name":"GL","kind":"gitlab","repo":"org/mod","modid":101},{"name":"CB","kind":"codeberg","repo":"u/r","modid":102}]')
         ae("NO_SINGLE_RELEASE_ARCHIVE", src.resolve_preferred_source(gl_e, mirrors=[gl_e], gitlab_fn=lambda _r: gl_rel, prefer_fresh=True)["reason"])
         got_gl = src.resolve_preferred_source(gl_e, mirrors=[gl_e], gitlab_fn=lambda _r: gl_rel, prefer_fresh=True, score_assets=True)
         ae(("gitlab", "Mod-1.7.104.zip", SHA1), (got_gl["kind"], got_gl["archive"], got_gl["sha256"]))
-        cb_e = {"name": "CB", "kind": "codeberg", "repo": "u/r", "modid": 102}
         got_cb = src.resolve_preferred_source(cb_e, mirrors=[cb_e], codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda u: SHA1 if ".sig." in u else f"{SHA2}  CB-NG.7z\n", prefer_fresh=True)
         ae(("codeberg", "CB-NG.7z", SHA2), (got_cb["kind"], got_cb["archive"], got_cb["sha256"]))
         wjson(mp_f := self.base / "mirrors.json", {"schema": "modops.direct-mirrors.v1", "mirrors": [cb_e]})
         cm = src.curate_mirrors(self.ctx, mirrors_path=mp_f, etag_cache=(et_f := self.base / "etag.json"), apply=True, codeberg_fn=lambda _r: cb_rel, sidecar_fn=lambda u: SHA1 if ".sig." in u else f"{SHA2}  CB-NG.7z\n")
         at(cm["applied"] and len(cm["updated"]) == 1 and et_f.is_file())
         ae(("gitlab", "codeberg"), (add.parse_url("https://gitlab.com/org/proj")["kind"], add.parse_url("https://codeberg.org/u/repo")["kind"]))
-        for bad_u in ("https://github.com/owner/.git", "https://codeberg.org/owner/", "https://gitlab.com/org/proj/-/releases/v1%2F..%2Fv2", "https://codeberg.org/org/repo/releases/tag/%2e%2e"): ae("UNSUPPORTED_SOURCE", add.parse_url(bad_u)["verdict"])
-        cb_pin = {**cb_e, "url": got_cb["url"], "sha256": SHA2, "tag": "v3.0"}
-        oc_req = {"name": "CB", "kind": "nexus", "modid": 102, "fileid": 1}
+        for bad_u in jl('["https://github.com/owner/.git","https://codeberg.org/owner/","https://gitlab.com/org/proj/-/releases/v1%2F..%2Fv2","https://codeberg.org/org/repo/releases/tag/%2e%2e"]'): ae("UNSUPPORTED_SOURCE", add.parse_url(bad_u)["verdict"])
+        cb_pin, oc_req, ar = {**cb_e, "url": got_cb["url"], "sha256": SHA2, "tag": "v3.0"}, jl('{"name":"CB","kind":"nexus","modid":102,"fileid":1}'), self.assertRaisesRegex
         ae((0, 0), (lambda p: (len(p["groups"]["required"]), p["overall"]["total"]))(oc.owner_click_plan(required=[oc_req], mirrors=[cb_pin], quarantined={102: False})))
         ae((2, 1, 1), (
             oc.owner_click_plan(required=[oc_req, {**oc_req, "name": "C2", "fileid": 2}], mirrors=[cb_pin])["overall"]["total"],
@@ -383,22 +374,19 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
         # Archive magic (incl. .7z before 7z-missing & polyglot .zip before ZipFile parse), pre-extract safety gate, spoofed-size ZIP bomb
         put(bad_zip := self.base / "fake.zip", b"NOTAZIP")
         put(bad_7z := self.base / "fake.7z", b"NOT7Z!!")
-        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops.verify_archive_magic(bad_zip)
-        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(bad_7z, self.base / "o7", seven_zip=None)
-        for bad_nm in ("../escape.txt", "foo:ads.txt", "sub/CON.txt", "NUL"):
+        with ar(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops.verify_archive_magic(bad_zip)
+        with ar(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(bad_7z, self.base / "o7", seven_zip=None)
+        for bad_nm in jl('["../escape.txt","foo:ads.txt","sub/CON.txt","NUL"]'):
             with zipfile.ZipFile(zp := self.base / f"bad_{abs(hash(bad_nm))}.zip", "w") as zf: zf.writestr(bad_nm, b"x")
             with self.assertRaises(modops.ModopsError): modops._extract(zp, self.base / f"out_{abs(hash(bad_nm))}")
-        for slt in ("Type = PE\nOffset = 0\nPath = x.txt\nSize = 4\nAttributes = A\n", "Type = 7z\nOffset = 1024\nPath = x.txt\nSize = 4\nAttributes = A\n",
-                    "Type = 7z\nOffset = 0\nPath = x.txt\nSize = 4\nAttributes = DL\n", "Type = 7z\nOffset = 0\nPath = .\nSize = 4\nAttributes = A\n"):
+        for slt in jl('["Type = PE\\nOffset = 0\\nPath = x.txt\\nSize = 4\\nAttributes = A\\n","Type = 7z\\nOffset = 1024\\nPath = x.txt\\nSize = 4\\nAttributes = A\\n","Type = 7z\\nOffset = 0\\nPath = x.txt\\nSize = 4\\nAttributes = DL\\n","Type = 7z\\nOffset = 0\\nPath = .\\nSize = 4\\nAttributes = A\\n"]'):
             with self.assertRaises(modops.ModopsError): modops._seven_zip_members(slt)
         buf_z = io.BytesIO()
         with zipfile.ZipFile(buf_z, "w") as zf: zf.writestr("a.txt", b"ok")
         put(zp_mz := self.base / "poly.zip", b"MZ" + b"\0" * 62 + buf_z.getvalue())
-        with mock.patch.object(zipfile, "ZipFile", side_effect=AssertionError("MUST_NOT_OPEN")):
-            with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(zp_mz, self.base / "po")
+        with po(zipfile, "ZipFile", se=AssertionError("MUST_NOT_OPEN")), ar(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"): modops._extract(zp_mz, self.base / "po")
         with zipfile.ZipFile(zp_b := self.base / "bomb.zip", "w") as zf: zf.writestr("b.txt", b"A" * 10)
-        with mock.patch.object(zipfile.ZipFile, "open", side_effect=lambda *_a, **_k: io.BytesIO(b"A" * 200)):
-            with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_CAP_EXCEEDED"): modops._extract(zp_b, self.base / "bo")
+        with po(zipfile.ZipFile, "open", se=lambda *_a, **_k: io.BytesIO(b"A" * 200)), ar(modops.ModopsError, "ARCHIVE_CAP_EXCEEDED"): modops._extract(zp_b, self.base / "bo")
         # validate_mirror_payload: exec, root dll, PE quarantine
         md(stg := self.base / "stg")
         for rel, raw, err_c in (
@@ -407,7 +395,7 @@ class V1112dGlobalAndGatesTests(FakeMO2, unittest.TestCase):
             ("SKSE/Plugins/bad_pe.dll", _pe_v5(indep=5, indep_ex=0, build_time=2_000_000_000), "MIRROR_PE_QUARANTINED"),
         ):
             put(fp := stg / rel, raw)
-            with self.assertRaisesRegex(modops.ModopsError, err_c): modops.validate_mirror_payload(self.ctx, {"name": "M", "modid": 55}, stg, SHA1)
+            with ar(modops.ModopsError, err_c): modops.validate_mirror_payload(self.ctx, {"name": "M", "modid": 55}, stg, SHA1)
             fp.unlink()
         at(f"55:{SHA1}" in rjson(self.mo2 / "modops/.modops-mirror-quarantine.json"))
         # 848B PE gate + R2 S5 .bss zero-tail + ng_minor6_bad beats exact runtime
