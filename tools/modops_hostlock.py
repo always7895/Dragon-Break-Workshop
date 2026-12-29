@@ -7,7 +7,7 @@ from modops_shared import (
     is_dict, is_text, mkdirs, owner_gone, owner_record, process_start, read_json_or, run_hidden, terminate_tree, unlink_ok, wapi, write_json, cf, gseq,
     is_list, is_int, load_consts, REPO_ROOT, gl, isf, extcf, gs, ncf, push, fmtime, stemcf,
 )
-from modops_win32 import apis as _apis, dll as wdll
+from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
 load_consts(globals(), "hostlock_c")
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
 COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
@@ -168,14 +168,13 @@ def _dead_record(path):
     record = read_json_or(path)  # a lock older than this boot is dead even if another account reused its PID
     if is_dict(record) and is_int(start := record.get("start")) and process_start(record.get("pid")) == start: return False  # alive, whatever the clock says
     return record if (record is None and time.time() - mtime > 5) or mtime < _boot_time() - 2.0 or owner_gone(record) else False
-class _SecurityAttributes(ctypes.Structure):
-    _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
+_SecurityAttributes = _st("_SecurityAttributes", "length:D,descriptor:V,inherit:B")
 def _create_mutex(k32, name):
     sd = wintypes.LPVOID()
     (convert,) = _apis(wdll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW:B S D PV V")
+    create, free = _apis(k32, "CreateMutexExW:H V S D D,LocalFree:V V")
     if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None):
         raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
-    create, free = _apis(k32, "CreateMutexExW:H V S D D,LocalFree:V V")
     try:
         sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
         if not (h := create(ctypes.byref(sa), name, 0, MUTEX_ACCESS)):

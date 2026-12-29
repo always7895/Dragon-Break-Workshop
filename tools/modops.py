@@ -34,6 +34,11 @@ class _LazyMod:
     __getattr__ = lambda self, n: getattr(self._l(), n)
     __setattr__ = lambda self, n, v: setattr(self._l(), n, v)
     __delattr__ = lambda self, n: delattr(self._l(), n)
+    __dir__ = lambda self: dir(self._l())
+def _lazy_fn(m, n):
+    fn = lambda *a, **kw: getattr(globals()[m], n)(*a, **kw)
+    fn.__name__ = n
+    return fn
 load_consts(globals(), "modops_c")
 for _spec in _LAZY_MOD_SPEC.split():
     _h, _, _subs = _spec.partition(":")
@@ -43,9 +48,7 @@ for _spec in _LAZY_FN_SPEC.split():
     _fm, _attrs = _spec.split(":")
     for _item in _attrs.split(","):
         _k, _, _a = _item.partition("=")
-        _fn = lambda *a, _m=_fm, _n=_a or _k, **kw: getattr(globals()[_m], _n)(*a, **kw)
-        _fn.__name__ = _a or _k
-        globals()[_k] = _fn
+        globals()[_k] = _lazy_fn(_fm, _a or _k)
 _LAZY_VALS = {k: tuple(rhs.split(":")) for s in _LAZY_VAL_SPEC.split() for k, rhs in (s.split("="),)}
 def __getattr__(name):
     if (hit := _LAZY_VALS.get(name)) is not None: return getattr(globals()[hit[0]], hit[1])
@@ -64,8 +67,9 @@ def _req(cond, msg):
 def _log_ret(msg, val=None):
     print(msg)
     return val
+def _entry_mod_dir(mo2_dir, e): return Path(mo2_dir, "mods", e.get("folder") or e["name"])
 def _mod(ctx, *p): return ctx.mo2.joinpath("mods", *p)
-def _emod(ctx, e): return ctx.mo2.joinpath("mods", e["name"])
+def _emod(ctx, e): return _entry_mod_dir(ctx.mo2, e)
 def _pf(ctx, *p): return ctx.profile_dir.joinpath(*p)
 _low, _suf, _scf, _ul = ncf, extcf, scf, uniq
 def _wpf(ctx, n, o, **k): write_json(_pf(ctx, n), o, **k)
@@ -95,13 +99,16 @@ def _ledger_for_write(path, key, kind):  # a locked ledger raises, a corrupt one
         os.replace(path, aside := path.with_name(path.name + ".corrupt" + ("-" + now() if exi(path.with_name(path.name + ".corrupt")) else "")))
         return _log_ret(f"[ledger] WARNING: {path.name} is corrupt ({type(exc).__name__}); kept as {aside.name}", {})
     return data
+_REAL_READ_JSON_OR = read_json_or
 _PROV_MEMO = StatMemo(8, copy_on_return=False, small_sha_bytes=0)
 def _prov_parse(p, data=None):
-    d = read_json_or(p, {}) if data is None else data
-    return [dict(zip(gl(d, "fields"), r)) for r in gl(d, "rows") if is_list(r)] if is_dict(d) else []
+    d = (read_json_or(p, {}) if p is not None else {}) if data is None else data
+    return tuple(dict(zip(gl(d, "fields"), r)) for r in gl(d, "rows") if is_list(r)) if is_dict(d) else ()
 def provenance_rows(path, data=None):
-    if data is None and Path(path) == REPO_PROVENANCE: return _PROV_MEMO.get_or_compute(REPO_PROVENANCE, _prov_parse)
-    return _prov_parse(path, data)
+    if (data is None and read_json_or is _REAL_READ_JSON_OR
+            and isinstance(path, (str, bytes, os.PathLike)) and Path(path) == REPO_PROVENANCE):
+        return [r.copy() for r in _PROV_MEMO.get_or_compute(REPO_PROVENANCE, _prov_parse)]
+    return [r.copy() for r in _prov_parse(path, data)]
 def provenance_index(src):  # repo seed + runtime overlay, indexed per exact key
     idx = {}
     by = {}
@@ -905,18 +912,22 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
                     f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
                 pick = set(raw)
                 matched = [c for c in usable if c.get("name") in pick]
-                if len(matched) > len(pick) and {c.get("name") for c in matched} == pick:
-                    dedup = []
-                    for nm in raw:
-                        cm = [c for c in matched if c.get("name") == nm]
-                        dedup.append(next((c for c in cm if c in required), next((c for c in cm if c in recommended), cm[0])))
+                if kind != "SelectAll" and len(matched) > len(pick) and {c.get("name") for c in matched} == pick:
+                    seen_nm, dedup = set(), []
+                    for c in matched:
+                        if (nm := c.get("name")) in seen_nm: continue
+                        seen_nm.add(nm)
+                        cm = [x for x in matched if x.get("name") == nm]
+                        req_cm = [x for x in cm if x in required]
+                        dedup.extend(req_cm or [next((x for x in cm if x in recommended), cm[0])])
                     matched = dedup
                 size_ok = {
                     "SelectExactlyOne": len(pick) == 1, "SelectAtMostOne": len(pick) <= 1,
                     "SelectAtLeastOne": len(pick) >= 1, "SelectAll": len(pick) == len({c.get("name") for c in usable}),
                 }.get(kind, True)
+                count_ok = len(matched) == len(usable) if kind == "SelectAll" else len(matched) == len(pick)
                 _req(
-                    len(matched) == len(pick) and {c.get("name") for c in matched} == pick and all(c in matched for c in required) and size_ok,
+                    count_ok and {c.get("name") for c in matched} == pick and all(c in matched for c in required) and size_ok,
                     f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}",
                 )
                 locked_pick = matched
@@ -1942,17 +1953,22 @@ def recover_swap_journal(journal_path):
     if data.get("schema") != "modops.swap-journal.v1" or not is_list(entries := data.get("entries")):
         unlink_ok(journal_path)
         return False
-    committed = data.get("phase") == "committed"
+    committed, leftover = data.get("phase") == "committed", False
     for row in reversed(entries):
         dest, new, old = Path(row["dest"]), Path(row["new"]), Path(row["old"])
         saves = bool(row.get("saves"))
         if committed:
             if saves and exi(old) and exi(dest): _carry_saves(old, dest, newer=True)
-            with suppress(PermissionError): _discard_path(old)
-        elif exi(old) or (not row.get("had_dest") and row.get("exists") and not exi(new) and exi(dest)):
+            for q in (old, new):
+                with suppress(PermissionError): _discard_path(q)
+                leftover |= exi(q)
+            continue
+        if row.get("had_dest") and not row.get("directory") and row.get("exists") and exi(new) and exi(dest):
+            _discard_path(old)
+        elif exi(old) or (not row.get("had_dest") and exi(dest)):
             _undo_swap(dest, old, saves)
         _discard_path(new)
-    unlink_ok(journal_path)
+    if not leftover: unlink_ok(journal_path)
     return True
 def recover_interrupted_profile(profile):
     recover_swap_journal(profile.parent.parent / "modops" / SWAP_JOURNAL_NAME)
@@ -1964,7 +1980,7 @@ def recover_interrupted_profile(profile):
     return True
 def _restore_in_place(source, target):
     failed = []
-    wanted = {r.casefold(): (r, Path(e.path)) for r, e in scan_tree(source, lower=False)}
+    wanted = {cf(r): (r, Path(e.path)) for r, e in scan_tree(source, lower=False)}
     for rel, p in wanted.values():
         dest = target / rel
         try:
@@ -1972,7 +1988,7 @@ def _restore_in_place(source, target):
             if not (isf(dest) and sha256(dest) == sha256(p)): _put_file(p, dest)
         except OSError: failed.append(str(dest))
     for rel, e in scan_tree(target, lower=False):
-        if rel.casefold() not in wanted:
+        if cf(rel) not in wanted:
             try: _retry_locked(lambda p=e.path: os.unlink(p))
             except OSError: failed.append(e.path)
     return failed
@@ -1999,18 +2015,24 @@ def restore(snapshot_dir, keep=None, *, catalogue=False):
         (Path(roots["states"]).parent, load_json(dest), load_json(payload))
         for rec, dest, payload in items if rec["root"] == "catalogue" and rec["exists"] and isf(dest)
     ]
-    staged = []
+    def _drop_ok(p, err=OSError):
+        with suppress(err): _discard_path(p)
+    staged, cur_new = [], None
     try:
         for rec, dest, payload in items:
             copy, (new, old) = shutil.copytree if rec["directory"] else shutil.copy2, (dest.with_name(dest.name + s) for s in _QT61)
             if saves := rec["root"] == "profile" and rec["directory"] and rec["exists"]: recover_interrupted_profile(dest)
             _discard_path(new), _discard_path(old)
+            cur_new = new
             if rec["exists"]: mkdirs(dest.parent), copy(payload, new)
             if saves: _carry_saves(dest, new)
             staged.append((rec, dest, payload, new, old, saves, exi(dest), copy))
+            cur_new = None
     except BaseException:
-        for s in staged: _discard_path(s[3])
+        if cur_new is not None: _drop_ok(cur_new)
+        for s in staged: _drop_ok(s[3])
         raise
+    staged.sort(key=lambda s: bool(s[5]))
     j_entries = [
         {"root": r["root"], "dest": str(d), "new": str(nw), "old": str(ol), "exists": bool(r["exists"]),
          "directory": bool(r["directory"]), "saves": sv, "had_dest": hd}
@@ -2022,11 +2044,19 @@ def restore(snapshot_dir, keep=None, *, catalogue=False):
     write_j("swapping")
     swapped, in_place_failed, aborted = [], [], None
     for rec, dest, payload, new, old, saves, _hd, copy in staged:
-        moved_old = False
+        moved_old = copied_old = wrote_dest = False
         try:
             if exi(dest):
                 if not rec["directory"] and not isd(dest): os.chmod(dest, 0o700)
-                if not rec["directory"] and rec["exists"] and isf(dest): shutil.copy2(dest, old)
+                if not rec["directory"] and rec["exists"] and isf(dest):
+                    old_tmp = old.with_name(old.name + ".tmp")
+                    try:
+                        shutil.copy2(dest, old_tmp)
+                        os.replace(old_tmp, old)
+                    except BaseException:
+                        unlink_ok(old_tmp)
+                        raise
+                    copied_old = True
                 else:
                     try:
                         _retry_locked(lambda: os.replace(dest, old))
@@ -2040,38 +2070,37 @@ def restore(snapshot_dir, keep=None, *, catalogue=False):
                 try: _retry_locked(lambda: os.replace(new, dest))
                 except OSError as exc:
                     if moved_old or _is_lock_error(exc): raise
+                    wrote_dest = True
                     copy(payload, dest)
             swapped.append((dest, old, saves))
         except OSError as exc:
-            if moved_old and exi(old) and not exi(dest):
-                with suppress(OSError): _retry_locked(lambda: os.replace(old, dest))
             rb_ok = True
+            if moved_old or wrote_dest or (not _hd and exi(dest)):
+                try: _undo_swap(dest, old, saves)
+                except OSError: rb_ok = False
+            elif copied_old and exi(old): _drop_ok(old)
             for d2, o2, s2 in reversed(swapped):
                 try: _undo_swap(d2, o2, s2)
                 except OSError: rb_ok = False
-            for s in staged:
-                with suppress(OSError): _discard_path(s[3])
+            for s in staged: _drop_ok(s[3])
             if rb_ok: unlink_ok(journal_path)
             if not _is_lock_error(exc): raise
             aborted = f"{dest}: {type(exc).__name__}"
             break
-    if aborted is not None or in_place_failed:
-        if in_place_failed:
-            for s in staged:
-                for q in (s[3], s[4]):
-                    with suppress(PermissionError): _discard_path(q)
-            unlink_ok(journal_path)
-        n_fail, detail = (1, aborted) if aborted is not None else (len(in_place_failed), ", ".join(in_place_failed[:5]))
-        _req(False, f"restore left {n_fail} locked path(s) unchanged; close the program that holds them and restore again: {detail}")
+    _lock_err = lambda n, d: _req(False, f"restore left {n} locked path(s) unchanged; close the program that holds them and restore again: {d}")
+    if aborted is not None: _lock_err(1, aborted)
     write_j("committed")
     for op in held_ops: hold_versions(*op)
+    leftover = False
     for rec, dest, _, new, old, _, _, _ in staged:
         for q in (new, old):
-            with suppress(PermissionError): _discard_path(q)
+            _drop_ok(q, PermissionError)
+            leftover |= exi(q)
         if rec["root"] in _QT60 and not rec["directory"]:
             for sfx in (modops_worldqa.BACKUP_SUFFIX, modops_worldqa.ABSENT_SUFFIX, modops_worldqa.BACKUP_SUFFIX + ".tmp"):
                 unlink_ok(Path(f"{dest}{sfx}"))
-    unlink_ok(journal_path)
+    if not leftover: unlink_ok(journal_path)
+    if in_place_failed: _lock_err(len(in_place_failed), ", ".join(in_place_failed[:5]))
     return safe_go_failure_notice(f"[restore] {len(items)} paths from {snapshot_dir}", len(items))
 def _row_version(row): return [row.get(k) for k in _QT59]
 def hold_versions(folder, undone, kept):
@@ -2192,16 +2221,18 @@ def ensure_skse(ctx):
                 changed += _root_copy(script, dest)
     return _log_ret("[skse] official loader and scripts copied (snapshot covers root replacements)", True) if changed else False
 def sort_mods(entries, mo2_dir=None):
-    ents = list({e["name"].casefold(): e for e in reversed(entries)}.values())
+    ents = list({cf(e["name"]): e for e in reversed(entries)}.values())
+    by_name = {e["name"]: e for e in ents}
+    # sort_mods() returns MO2 modlist.txt order: index 0 = highest VFS priority (winning late override), index -1 = base layer.
     rank = {
         e["name"]: (
             0 if (e.get("pinned") or cf_start(e["name"], "zz - ")) else 1,
-            quality_vfs_rank(e["name"], e, Path(mo2_dir, "mods", e["name"]) if mo2_dir else None),
-            e["priority"] if is_int(e.get("priority")) else float("inf"), e["name"].casefold(), e["name"],
+            quality_vfs_rank(e["name"], e, _entry_mod_dir(mo2_dir, e) if mo2_dir else None),
+            e["priority"] if is_int(e.get("priority")) else float("inf"), cf(e["name"]), e["name"],
         ) for e in ents
     }
     mods = sorted(rank, key=rank.get)
-    selected = {n.casefold(): n for n in mods}
+    selected = {cf(n): n for n in mods}
     vals = lambda e, k: [e.get(k)] if is_text(e.get(k)) else gseq(e, k)
     def deps(keys, before):
         out = {n: [] for n in mods}
@@ -2211,25 +2242,36 @@ def sort_mods(entries, mo2_dir=None):
             for b in (vals(e, "before") if before else ()):
                 if (k := cf(b)) in selected and selected[k] != n: out[selected[k]].append(n)
         return {n: sorted(set(v), key=rank.get) for n, v in out.items()}
-    mast = deps(("mast",), False)
-    if mo2_dir and isd(mdir := Path(mo2_dir, "mods")):
-        p_owners, p_files = {}, []
-        for n in mods:
-            if not isd(d := mdir / n): continue
+    mast, disk_mast = deps(("mast",), False), {n: [] for n in mods}
+    if mo2_dir and isd(Path(mo2_dir, "mods")):
+        p_win = {}
+        for n in reversed(mods):  # lowest->highest VFS priority so index-0 winning override owns p_win
+            if not isd(d := _entry_mod_dir(mo2_dir, by_name[n])): continue
             with suppress(OSError), os.scandir(d) as it:
                 for fe in it:
-                    if isf(fe) and os.path.splitext(fe.name)[1].lower() in _PLUGIN_EXTS:
-                        push(p_owners, ncf(fe), n)
-                        p_files.append((n, Path(fe.path)))
-        for n, fp in p_files:
-            for m in plugin_masters(fp):
-                if len(ows := gseq(p_owners, m.casefold())) == 1 and (ow := ows[0]) != n and ow not in mast[n]: mast[n].append(ow)
-        mast = {n: sorted(set(v), key=rank.get) for n, v in mast.items()}
+                    if isf(fe) and os.path.splitext(fe.name)[1].lower() in _PLUGIN_EXTS: p_win[ncf(fe)] = (n, Path(fe.path))
+        p_deps = {pk: [mk for m in plugin_masters(fp) if (mk := cf(m)) in p_win and mk != pk] for pk, (_, fp) in p_win.items()}
+        p_st = {}
+        for pk in p_deps:
+            if pk in p_st: continue
+            stk = [(pk, 0)]
+            while stk:
+                u, st = stk.pop()
+                if st: p_st[u] = 2
+                elif p_st.get(u) == 1: raise ModopsError(f"MAST dependency cycle: {u}")
+                elif u not in p_st:
+                    p_st[u] = 1
+                    stk.append((u, 1))
+                    stk.extend((v, 0) for v in p_deps.get(u, ()))
+        for pk, (n, _) in p_win.items():
+            for mk in p_deps[pk]:
+                if (ow := p_win[mk][0]) != n and ow not in mast[n] and ow not in disk_mast[n]: disk_mast[n].append(ow)
+        disk_mast = {n: sorted(set(v), key=rank.get) for n, v in disk_mast.items()}
     order = lambda d: sort_mod_priority(mods, d, [], sealed_rules=[], name_key=str.casefold, rank=rank)
     try: order(mast)
     except ValueError as exc: raise ModopsError(f"MAST dependency cycle: {exc}") from exc
     hard_extra, soft = deps(_QT56, False), deps(("after",), True)
-    try: return order({n: _ul([*mast[n], *hard_extra[n], *soft[n]]) for n in mods})
+    try: return order({n: _ul([*mast[n], *disk_mast[n], *hard_extra[n], *soft[n]]) for n in mods})
     except ValueError: pass
     kept = {n: list(mast[n]) for n in mods}
     def needs(a, b):
@@ -2238,7 +2280,7 @@ def sort_mods(entries, mo2_dir=None):
             if (x := todo.pop()) == b: return True
             todo.extend(y for y in kept[x] if y not in seen and not seen.add(y))
         return False
-    for pool in (hard_extra, soft):
+    for pool in (disk_mast, hard_extra, soft):
         for n in mods:
             for p in pool[n]:
                 if p not in kept[n] and not needs(p, n): kept[n].append(p)
@@ -2255,18 +2297,18 @@ def observed_plugins(ctx, entries):
         for p in (p for p in data.glob("*.es?") if extl(p) in _PLUGIN_EXTS): results.setdefault(_low(p), (p.name, p, -1))
     return results
 def sort_plugins(ctx, entries, mod_order=None, previous=None):
-    by_name = {e["name"].casefold(): e for e in entries}
-    selected = [by_name[n.casefold()]["name"] for n in (mod_order or ()) if n.casefold() in by_name]
-    present = {n.casefold() for n in selected}
-    sorted_mod_names = selected + [n for n in sort_mods(entries, ctx.mo2) if n.casefold() not in present]
-    low_first = [by_name[n.casefold()] for n in reversed(sorted_mod_names)]
+    by_name = {cf(e["name"]): e for e in entries}
+    selected = [by_name[cf(n)]["name"] for n in (mod_order or ()) if cf(n) in by_name]
+    present = {cf(n) for n in selected}
+    sorted_mod_names = selected + [n for n in sort_mods(entries, ctx.mo2) if cf(n) not in present]
+    low_first = [by_name[cf(n)] for n in reversed(sorted_mod_names)]
     priority = {e["name"]: i for i, e in enumerate(low_first)}
     rows = observed_plugins(ctx, low_first)
-    masters = {k: [m.casefold() for m in plugin_masters(f) if m.casefold() in rows] for k, (_, f, _) in rows.items()}
+    masters = {k: [cf(m) for m in plugin_masters(f) if cf(m) in rows] for k, (_, f, _) in rows.items()}
     previous_pos = {}
-    for name in previous or (): previous_pos.setdefault(name.casefold(), len(previous_pos))
+    for name in previous or (): previous_pos.setdefault(cf(name), len(previous_pos))
     master_flags = {}
-    imp = {n.casefold(): i for i, n in enumerate(implicit_game_plugins(ctx))}
+    imp = {cf(n): i for i, n in enumerate(implicit_game_plugins(ctx))}
     dis = {cf(p) for e in entries for p in (gseq(e, "disabled_plugins"))}
     hoisted = hoisted_plugins([n for k, (n, _, _) in rows.items() if k not in dis], {k: {"path": f} for k, (_, f, _) in rows.items() if k not in dis}, master_flags)
     rank = {k: (0 if k in imp else 1 if k in hoisted or is_master_plugin(name, file, master_flags) else 2, imp[k] if k in imp else previous_pos.get(k, len(previous_pos)), priority.get(low_first[idx]["name"], idx) if idx >= 0 else -1, name.casefold()) for k, (name, file, idx) in rows.items()}
@@ -2276,7 +2318,7 @@ def implicit_game_plugins(ctx):
     names = list(BASE_MASTERS)
     if not ctx.game or not isd(data := ctx.game / "Data") or not isf(ccc := ctx.game / "Skyrim.ccc"): return names
     installed = {_low(p): p.name for p in data.iterdir() if isf(p) and _suf(p) in _PLUGIN_EXTS}
-    seen = {p.casefold() for p in names}
+    seen = {cf(p) for p in names}
     for line in rtext(ccc, "utf-8-sig").splitlines():
         name = line.strip()
         key = _scf(line)
@@ -2291,8 +2333,8 @@ def hide_stale_generator_copies(ctx):
     if _dry(ctx): return []
     mods_dir = _mod(ctx)
     enabled = conflicts.ordered_mods(ctx.profile_dir)
-    keys = {m.casefold() for m in enabled}
-    owners = {k: v for k, v in conflicts.generator_owners(mods_dir, generated=_generated_mods(ctx)).items() if any(m.casefold() in keys for m in v)}
+    keys = {cf(m) for m in enabled}
+    owners = {k: v for k, v in conflicts.generator_owners(mods_dir, generated=_generated_mods(ctx)).items() if any(cf(m) in keys for m in v)}
     if not (targets := [(mod, child) for mod in enabled if (f := mods_dir / mod).is_dir() for child in sorted(f.iterdir()) if child.is_file() and child.suffix.casefold() in _PLUGIN_EXTS and child.name.casefold() in owners and conflicts.is_foreign_generator_output(child.name, mod, owners)]): return []
     snapshot(ctx, mod_files=[c for _, c in targets])
     rows = []

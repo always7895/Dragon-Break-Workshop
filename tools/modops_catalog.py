@@ -65,19 +65,17 @@ def export(live, repo, sync, mods=None):
 _FILE_SIG = ("fileid", "sha256", "archive", "fomod_inputs")
 _FILE_ALL = tuple(dict.fromkeys((*FILE, "fomod_inputs")))
 def _fsig(row): return tuple(row.get(k) for k in _FILE_SIG)
+def _seq_enabled(entries, other):
+    return [key(e) for e in in_order(entries) if e.get("enabled") is not False and other.get(key(e), {}).get("enabled") is not False and key(e) in other]
 def changes_of(mine, shipped):
-    base = {key(e): e for e in shipped["entries"]}
-    mine_by = {key(e): e for e in mine["entries"]}
-    rows = {}
-    last = None
-    seq = lambda entries, other: [
-        key(e) for e in in_order(entries)
-        if e.get("enabled") is not False and other.get(key(e), {}).get("enabled") is not False and key(e) in other
-    ]
-    moved = seq(mine["entries"], base) != seq(shipped["entries"], mine_by)
+    base, mine_by, rows, last = {key(e): e for e in shipped["entries"]}, {key(e): e for e in mine["entries"]}, {}, None
+    moved = _seq_enabled(mine["entries"], base) != _seq_enabled(shipped["entries"], mine_by)
     for e in in_order(mine["entries"]):
         was = base.pop(key(e), None)
-        row = {k: v for k, v in e.items() if v != (was or {}).get(k) and (k != "priority" or moved and was)} | {k: None for k in (was or {}).keys() - e.keys() - {"priority"}}
+        row = {
+            k: v for k, v in e.items()
+            if v != (was or {}).get(k) and (k != "name" or not was) and (k != "priority" or moved and was)
+        } | {k: None for k in (was or {}).keys() - e.keys() - {"priority", "name"}}
         if was is None: row["follows"] = last
         elif "fileid" in row: row["was"] = was.get("fileid")
         if row: rows[e["name"]] = row
@@ -100,7 +98,7 @@ def merged(shipped, changes):
     for name, row in own_cf.values():
         if row and (row.get("name") or "").casefold() == name.casefold():  # else: a change to a mod that is no longer shipped
             at = next((i for i, e in enumerate(out, 1) if key(e) == row["follows"].casefold()), len(out)) if row.get("follows") else 0
-            out.insert(at, {k: v for k, v in row.items() if k not in ("follows", "_keep_file")})
+            out.insert(at, {k: v for k, v in row.items() if v is not None and k not in ("follows", "_keep_file", "was")})
     return {**shipped, **changes["top"], "entries": [{**e, "priority": i} for i, e in enumerate(out)]}
 def remember(path, catalogue, changes=None):
     if (at := path.with_name(CHANGES)).is_file() or changes:
@@ -116,18 +114,42 @@ def _rebase_local(shipped, local, base_ch, old_shipped=None):
     rows = {k: (dict(v) if is_dict(v) else None) for k, v in diff["rows"].items()}
     r_cf, warnings = {k.casefold(): k for k in rows}, []
     fdict = lambda e: dict(zip(_FILE_SIG, _fsig(e))) if e else None
+    moved_sh = _seq_enabled(local["entries"], ship_by) != _seq_enabled(shipped["entries"], local_by)
+    for k, rk in list(r_cf.items()):
+        if has_base and k in base_by and k not in ship_by: rows.pop(rk, None)
     for k, loc_e in local_by.items():
         if k not in ship_by: continue
         ship_e, base_e, rk = ship_by[k], base_by.get(k), r_cf.get(k, loc_e["name"])
         row = rows.get(rk) if is_dict(rows.get(rk)) else {}
+        if has_base and base_e is None:
+            row = {
+                fk: fv for fk, fv in loc_e.items()
+                if fk != "name" and fv != ship_e.get(fk) and (fk != "priority" or moved_sh)
+            } | {fk: None for fk in ship_e.keys() - loc_e.keys() - {"priority", "name"} - set(_FILE_ALL)}
+        else: row.pop("name", None)
         prev = None if has_base else (base_rows.get(k) if is_dict(base_rows.get(k)) else None)
         if not has_base: row = {fk: fv for fk, fv in row.items() if fv is not None or (prev is not None and prev.get(fk) is None and fk in prev)}
         pinned = any(d and (d.get("user_pinned_fileid") or d.get("pinned")) for d in (loc_e, prev))
-        unedited = (base_e is not None and _fsig(loc_e) == _fsig(base_e)) if has_base else not (prev and any(fk in prev for fk in _FILE_ALL))
+        has_pf = bool(prev and any(fk in prev for fk in _FILE_ALL))
+        if has_base:
+            unedited, ship_same = base_e is not None and _fsig(loc_e) == _fsig(base_e), base_e is not None and _fsig(ship_e) == _fsig(base_e)
+        else:
+            unedited = not has_pf and "fileid" in row and (gnum(loc_e, "fileid")) < gnum(ship_e, "fileid")
+            old_fid = prev["was"] if (prev and "was" in prev) else (ship_e.get("fileid") if not (prev and "fileid" in prev) else None)
+            ship_same = (
+                (not has_pf and not unedited)
+                or (has_pf and old_fid == ship_e.get("fileid")
+                    and all(loc_e.get(fk) == ship_e.get(fk) for fk in _FILE_SIG if fk not in prev))
+            )
+        fsnap = lambda: {**row, **{fk: loc_e.get(fk) for fk in _FILE_ALL if fk in loc_e or fk in ship_e}}
         if (unedited and not pinned) or _fsig(loc_e) == _fsig(ship_e):
             row = {fk: fv for fk, fv in row.items() if fk not in _FILE_ALL and fk not in ("was", "_keep_file", "follows")}
+        elif ship_same: row.pop("follows", None)
+        elif unedited and pinned:
+            row = fsnap()
+            row.pop("follows", None)
         else:
-            row = {**row, **{fk: loc_e.get(fk) for fk in _FILE_ALL if fk in loc_e or fk in ship_e}, "_keep_file": True}
+            row = {**fsnap(), "_keep_file": True}
             row.pop("follows", None)
             warnings.append({"kind": "rebase_conflict", "name": loc_e["name"], "local": fdict(loc_e), "shipped": fdict(ship_e), "base": fdict(base_e)})
         if row: rows[rk] = row

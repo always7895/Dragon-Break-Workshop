@@ -148,19 +148,31 @@ def _loopback_v6(raw16):
     return a.is_loopback or bool(a.ipv4_mapped and a.ipv4_mapped.is_loopback)
 
 
-def tcp_listening_pids(*, loopback_only=False):
-    if os.name != "nt": return {}
+_LAST_TCP_OK = True
+
+
+def tcp_listening_pids(loopback_only=False):
+    global _LAST_TCP_OK
+    if os.name != "nt":
+        _LAST_TCP_OK = False
+        return {}
     import ipaddress, socket
-    out = {}
+    out, ok_any = {}, False
     try: (table,) = apis("iphlpapi", "GetExtendedTcpTable:D V P B UL D UL")
-    except _ERR: return {}
+    except _ERR:
+        _LAST_TCP_OK = False
+        return {}
     for fam, rsz in ((int(socket.AF_INET), 24), (int(socket.AF_INET6), 56)):
         n, raw = _DW(0), None
-        if table(None, _BY(n), False, fam, 3, 0) != 122 or not n.value: continue
+        rc0 = table(None, _BY(n), False, fam, 3, 0)
+        if rc0 == 0 and not n.value:
+            ok_any = True
+            continue
+        if rc0 != 122 or not n.value: continue
         for _ in range(4):
             rc = table(buf := _CBUF(n.value), _BY(n), False, fam, 3, 0)
             if rc == 122 and n.value: continue
-            if rc == 0: raw = buf.raw
+            if rc == 0: raw, ok_any = buf.raw, True
             break
         if not raw or len(raw) < 4: continue
         v4 = fam == int(socket.AF_INET)
@@ -173,6 +185,7 @@ def tcp_listening_pids(*, loopback_only=False):
                 a16, _, lp, _, _, _, st, pid = struct.unpack_from("<16sII16sIIII", raw, off)
                 if st != 2 or not pid or (loopback_only and not _loopback_v6(a16)): continue
             out.setdefault(socket.ntohs(lp & 0xFFFF), set()).add(int(pid))
+    _LAST_TCP_OK = ok_any
     return out
 
 

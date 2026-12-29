@@ -1,4 +1,4 @@
-import json, os, re, time
+import copy, json, os, re, time
 from collections import Counter
 from functools import lru_cache
 from itertools import chain
@@ -191,12 +191,10 @@ def _safe_name(raw, mid, seen):
     while out.casefold() in seen: out, n = f"{clean[:140].strip(' .')} ({mid}{f'-{n}' if n > 1 else ''})", n + 1
     seen.add(out.casefold())
     return out
-_SLOTS_MEMO = StatMemo(64, copy_on_return=True)
-_SLOTS_RO = StatMemo(16, copy_on_return=False, small_sha_bytes=0)
-def _slots_cfg(path=None):
-    return _SLOTS_MEMO.get_or_compute(Path(path or RENEWAL_SLOTS_FILE), lambda p: _typed(p, "renewal-slots"))
+_SLOTS_MEMO = StatMemo(64, copy_on_return=False)
 def _slots_ro(path=None):
-    return _SLOTS_RO.get_or_compute(Path(path or RENEWAL_SLOTS_FILE), lambda p: _typed(p, "renewal-slots"))
+    return _SLOTS_MEMO.get_or_compute(Path(path or RENEWAL_SLOTS_FILE), lambda p: _typed(p, "renewal-slots"))
+def _slots_cfg(path=None): return copy.deepcopy(_slots_ro(path))
 def blocked_fn(cfg=None):
     cfg = cfg or _slots_cfg()
     key = lambda v: _nk(v) or cfo(v)

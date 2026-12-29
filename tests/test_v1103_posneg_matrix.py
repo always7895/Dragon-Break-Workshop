@@ -604,14 +604,14 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         at(mp.is_file())
         raw_m = rbytes(mp)
         parsed_m = marshal.loads(raw_m)
-        ae((1, sys.version_info[:2]), parsed_m[0][:2])
+        ae((2, sys.version_info[:2]), parsed_m[0][:2])
         # Truncate marshal bytes inside dict so marshal.loads raises TypeError/EOFError/ValueError
         put(mp, raw_m[:max(20, len(raw_m) // 3)])
         tr._DICTIONARY_CACHE.clear()
         ae(entries["key_00000"], tr.load_dictionary(dpath)["key_00000"])
         # Non-string dict value in sidecar is rejected and rebuilt
         st_d = dpath.stat()
-        put(mp, marshal.dumps(((1, sys.version_info[:2], st_d.st_mtime_ns, st_d.st_size), {"bad": 123}), 4))
+        put(mp, marshal.dumps(((2, sys.version_info[:2], st_d.st_mtime_ns, st_d.st_size), "deadbeef", {"bad": 123}), 4))
         tr._DICTIONARY_CACHE.clear()
         ae(entries["key_00000"], tr.load_dictionary(dpath)["key_00000"])
 

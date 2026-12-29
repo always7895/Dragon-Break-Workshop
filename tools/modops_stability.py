@@ -8,7 +8,7 @@ from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr, byref as _byr, create_unicode_buffer as _cub, sizeof as _csz
 from json import dumps as _jd
 from struct import unpack_from as _upf
-from modops_win32 import apis as _apis, dll as wdll
+from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
 def _k32(): return wdll("kernel32")
 def _u32(): return wdll("user32")
 def _ps_json(cmd, *, runner=None, timeout=12):
@@ -42,10 +42,13 @@ from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_fram
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
 _plugin_list = active_plugins_list
 _HEADER_MEMO = StatMemo(8192, copy_on_return=False)
-_HEADER_CACHE = _HEADER_MEMO._data
+_HEADER_CACHE = _HEADER_MEMO
 def _read_header(path):
     def _parse(p):
-        with Path(p).open("rb") as f: header = read_tes4(f, fsz(p))
+        with Path(p).open("rb") as f:
+            try: sz = os.fstat(f.fileno()).st_size
+            except (AttributeError, OSError): sz = fsz(p)
+            header = read_tes4(f, sz)
         return header["start"] - 24, header["flags"]
     return _HEADER_MEMO.get_or_compute(path, _parse)
 def scan_formids(path, *, strict=True):
@@ -57,12 +60,12 @@ def scan_formids(path, *, strict=True):
         for pos, _kind, _flags, formid, _end, _dial in iter_records(f, size, header["start"]):
             if not formid: continue
             index = formid >> 24
+            total_records += 1
             if index > len(masters):
                 if strict:
                     raise ValueError(f"MALFORMED_MASTER_INDEX: cannot safely flag {Path(path).name}: unresolved FormID master index {index} at offset {pos}")
                 bad_idx += 1
                 continue
-            total_records += 1
             if index == len(masters): formids.append(formid & 0x00ffffff)
     return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records,
             "hedr_version": header["version"], **({"malformed_master_index": bad_idx} if bad_idx else {})}
@@ -1017,17 +1020,18 @@ def _enum_windows(fn):
     def visit(hwnd, _): return bool(fn(u, hwnd) is not False)
     wapi(u, "EnumWindows", BOOL, cb_t, W.LPARAM)(visit, 0)
 def _hwnd_text(u, hwnd, api, size):
-    wapi(u, api, ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, buf := _cub(size), size)
+    _apis(u, f"{api}:I H W I")[0](hwnd, buf := _cub(size), size)
     return buf.value
 def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
     if not is_int(mo2_pid) or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
     closed = []
     def visit(u, hwnd):
         u = user32 or u
-        if (pid_fn or _window_pid)(hwnd) != mo2_pid or not _apis(u, "IsWindowVisible:B H")[0](hwnd): return True
+        if (pid_fn or _window_pid)(hwnd) != mo2_pid: return True
+        if not _apis(u, "IsWindowVisible:B H")[0](hwnd): return True
         t, c = _hwnd_text(u, hwnd, "GetWindowTextW", 256), _hwnd_text(u, hwnd, "GetClassNameW", 256)
-        if (((cl := c.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl))
-                and t.strip().casefold() in MO2_ERR_TITLES and _apis(u, "PostMessageW:B H U Z Z")[0](hwnd, 0x0010, 0, 0)):
+        if (((cl := cf(c)) == "#32770" or ("qt" in cl and "qwindow" in cl))
+                and cf(t.strip()) in MO2_ERR_TITLES and _apis(u, "PostMessageW:B H U Z Z")[0](hwnd, 0x0010, 0, 0)):
             closed.append(hwnd)
         return True
     def scan():
@@ -1061,14 +1065,14 @@ def _loot_windows(mo2_pid):
         for _ in range(len(processes)):
             if (new := {pid for pid, (parent, _) in processes.items() if parent in owned}) <= owned: break
             owned.update(new)
-        watched, result = {pid for pid in owned if pid == int(mo2_pid) or processes.get(pid, _QT148)[1].casefold() == "loot.exe"}, []
+        watched, result = {pid for pid in owned if pid == int(mo2_pid) or cf(processes.get(pid, _QT148)[1]) == "loot.exe"}, []
         def visit(u, hwnd):
             pid = DWORD()
-            get_pid, vis = _apis(u, "GetWindowThreadProcessId:D H P,IsWindowVisible:B H")
-            get_pid(hwnd, _byr(pid))
+            _apis(u, "GetWindowThreadProcessId:D H P")[0](hwnd, _byr(pid))
             if pid.value in watched:
                 title, klass = _hwnd_text(u, hwnd, "GetWindowTextW", 512), _hwnd_text(u, hwnd, "GetClassNameW", 128)
                 if title or klass == "#32770":
+                    vis = _apis(u, "IsWindowVisible:B H")[0]
                     win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title[:300],
                            "class": klass, "modal": klass == "#32770", "visible": bool(vis(hwnd))}
                     win["modal"] = win["modal"] or _loot_qt_dialog(win)
@@ -1528,11 +1532,12 @@ def _toolhelp_processes(*, strict=False):
     )
     try:
         k = _k32()
-        snap_fn, cl_fn = _apis(k, "CreateToolhelp32Snapshot:H D D,CloseHandle:B H")
+        snap_fn, cl_fn, first, nxt = _apis(
+            k, "CreateToolhelp32Snapshot:H D D,CloseHandle:B H,Process32FirstW:B H V,Process32NextW:B H V",
+        )
         if not (snap := snap_fn(0x2, 0)) or snap == ctypes.c_void_p(-1).value:
             if strict: raise win_err()
             return table
-        first, nxt = wapi(k, "Process32FirstW", BOOL, HANDLE, _cptr(PE)), wapi(k, "Process32NextW", BOOL, HANDLE, _cptr(PE))
         try:
             entry = PE(dwSize=_csz(PE))
             ctypes.set_last_error(0)
@@ -1992,10 +1997,10 @@ def _skyrim_hwnd(pid):
     if os.name != "nt" or not is_int(pid) or pid <= 0: return
     found = []
     def visit(u, hwnd):
-        vis, cls_fn = _apis(u, "IsWindowVisible:B H,GetClassNameW:I H W I")
-        if _window_pid(hwnd) == pid and vis(hwnd):
+        if _window_pid(hwnd) != pid: return
+        if _apis(u, "IsWindowVisible:B H")[0](hwnd):
             cls, rect = _cub(64), W.RECT()
-            if (cls_fn(hwnd, cls, len(cls)) and cls.value != "#32770"
+            if (_apis(u, "GetClassNameW:I H W I")[0](hwnd, cls, len(cls)) and cls.value != "#32770"
                     and wapi(u, "GetWindowRect", BOOL, HWND, _cptr(W.RECT))(hwnd, _byr(rect))
                     and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0):
                 found.append((area, int(hwnd)))
@@ -2012,7 +2017,7 @@ def _foreground_window_info():
             try: result["exe"] = ncf(_process_image_path(k32, h))
             finally: k32.CloseHandle(h)
     return result
-def _process_table(): return {pid: (ppid, exe.casefold()) for pid, (ppid, exe) in _toolhelp_processes().items()}
+def _process_table(): return {pid: (ppid, cf(exe)) for pid, (ppid, exe) in _toolhelp_processes().items()}
 def process_ancestry(pid, *, table=None, depth=3, limit=12):
     live, table = table is None, (_process_table() if table is None else table)
     info = {"pid": pid, "ppid": None, "exe": None, "parent_exe": None, "children": []}
@@ -2039,20 +2044,19 @@ def _process_cmdlines(pids, timeout=6.0):
     script = "Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={p}" for p in pids) + "' | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
     r = _try(lambda: run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout), None, (OSError, subprocess.SubprocessError, ValueError))
     return {int(pid): text.strip()[:500] for line in (r.stdout or "").splitlines() for pid, _, text in (line.partition("\t"),) if pid.strip().isdigit()} if r else {}
+_LAST_INPUT_INFO = _st("LASTINPUTINFO", "cbSize:U,dwTime:D")
 def _last_input_tick():
     if os.name != "nt": return
-    class LASTINPUTINFO(ctypes.Structure): _fields_ = [("cbSize", W.UINT), ("dwTime", DWORD)]
-    u = _u32()
-    u.GetLastInputInfo.argtypes, u.GetLastInputInfo.restype = (_cptr(LASTINPUTINFO),), BOOL
-    info = LASTINPUTINFO(_csz(LASTINPUTINFO), 0)
-    return int(info.dwTime) if u.GetLastInputInfo(_byr(info)) else None
-def _tick_ms(): return int(wapi(_k32(), "GetTickCount", ctypes.c_uint32)()) if os.name == "nt" else None
+    info = _LAST_INPUT_INFO(_csz(_LAST_INPUT_INFO), 0)
+    return int(info.dwTime) if _apis(_u32(), "GetLastInputInfo:B V")[0](_byr(info)) else None
+def _tick_ms(): return int(_apis(_k32(), "GetTickCount:U")[0]()) if os.name == "nt" else None
 @contextlib.contextmanager
 def display_awake(*, kernel32=None):
     if os.name != "nt" and kernel32 is None:
         yield False
         return
-    fn = _try(lambda: wapi(kernel32 if kernel32 is not None else _k32(), "SetThreadExecutionState", ctypes.c_uint32, ctypes.c_uint32), None, (OSError, AttributeError, TypeError, ValueError))
+    fn = _try(lambda: _apis(kernel32 if kernel32 is not None else _k32(), "SetThreadExecutionState:U U")[0],
+              None, (OSError, AttributeError, TypeError, ValueError))
     prev = _try(lambda: fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 0, (OSError, AttributeError, TypeError, ValueError)) if fn is not None else 0
     try: yield bool(prev)
     finally:
@@ -2469,9 +2473,20 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                 elif kind == 4 and not (sh2 and sh2[-1][0] == "P"): put(sh2, (d8, l8, wt, std2, dp))
         if bk:
             ns_map = {}
-            for meta, (S, _, G) in bk.items():
+            for meta, (S, X, G) in bk.items():
+                for (pre, gt), alts in sorted(G.items(), key=lambda kv: len(kv[0][0])):
+                    sh = pre + (("G", gt, norm(alts)),)
+                    if (gk2 := X.get(("p", sh))) is not None and gk2 in G:
+                        G[gk2].append(())
+                        continue
+                    if (sh[0][0] == "T" and (o := X.get(("T", sh[1:]))) in S
+                            and ((le := o[0][1] <= sh[0][1] and o[0][2] <= sh[0][2])
+                                 or (sh[0][1] <= o[0][1] and sh[0][2] <= o[0][2]))):
+                        sh = o if le else sh
+                    else: o = None
+                    S[sh] = S.pop(o, None)
+                    if sh[0][0] == "T": X[("T", sh[1:])] = sh
                 for sh in S: ns_map[(sh, *meta)] = None
-                for (pre, gt), alts in G.items(): ns_map[(pre + (("G", gt, norm(alts)),), *meta)] = None
             states = ns_map
         if len(states) > 192:  # shortcut: stratified beam keeps each class's cleanest and deepest stacks
             grp = {}

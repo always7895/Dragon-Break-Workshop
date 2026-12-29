@@ -177,7 +177,7 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
         ae((250, "custom"), (out["UserEdited"]["fileid"], out["UserEdited"]["sha256"]))
         ae(200, out["UserPinned"]["fileid"])
         warn_names = {w["name"] for w in ch.get("warnings", []) if w.get("kind") == "rebase_conflict"}
-        ae({"UserEdited", "UserPinned"}, warn_names)
+        ae({"UserEdited"}, warn_names)
 
     def test_ce_bak_1_swap_journal_rollback_and_recovery(self):
         # CE-BAK-1: multi-record lock rolls back earlier swaps, leaves held-versions untouched, and journal recovers
@@ -195,16 +195,23 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
             modops.restore(snap)
         ae("+ModB\n", rtxt(self.pf("modlist.txt")))
         ae(b"v2", rbytes(self.mp("ModA/a.txt")))
-        # Idempotent startup recovery of a simulated crashed swapping journal
+        # Post-replace crash (new gone, old present) rolls old -> dest; pre-replace crash (new+dest+torn old) preserves dest
         jpath = self.mo2 / "modops" / modops.SWAP_JOURNAL_NAME
         tgt, old_p, new_p = self.base / "j_tgt.txt", self.base / "j_tgt.txt.modops-old", self.base / "j_tgt.txt.modops-new"
-        put(tgt, b"new-half"); put(old_p, b"orig"); put(new_p, b"staged")
+        put(tgt, b"new-half"); put(old_p, b"orig")
         wjson(jpath, {"schema": "modops.swap-journal.v1", "phase": "swapping", "entries": [
             {"root": "ini", "dest": str(tgt), "new": str(new_p), "old": str(old_p), "exists": True, "directory": False, "saves": False, "had_dest": True},
         ]})
         at(modops.recover_swap_journal(jpath))
         ae((b"orig", False, False), (rbytes(tgt), old_p.exists(), jpath.exists()))
         af(modops.recover_swap_journal(jpath))
+        # Pre-replace crash with torn 0-byte old + intact dest + staged new preserves dest
+        put(tgt, b"intact-orig"); put(old_p, b""); put(new_p, b"staged")
+        wjson(jpath, {"schema": "modops.swap-journal.v1", "phase": "swapping", "entries": [
+            {"root": "ini", "dest": str(tgt), "new": str(new_p), "old": str(old_p), "exists": True, "directory": False, "saves": False, "had_dest": True},
+        ]})
+        at(modops.recover_swap_journal(jpath))
+        ae((b"intact-orig", False, False, False), (rbytes(tgt), old_p.exists(), new_p.exists(), jpath.exists()))
 
     def test_ce_bud_1_and_2_esm_persistent_formid_and_dedup(self):
         # CE-BUD-1a: .esm without 0x1 flag is exempt from ref-handle count
@@ -356,18 +363,105 @@ class V1112bSpeedAndCacheInvariants(FakeMO2, unittest.TestCase):
         af("result.setdefault('cosave', cosave_status" in src_wq or 'result.setdefault("cosave", cosave_status' in src_wq)
 
     def test_dual_stack_tcp_prescreen_and_win32_so_linger_hh(self):
-        # Dual-stack TCP pre-screen uses modops_win32.tcp_listening_pids(loopback_only=True) on Windows
-        seen = []
-        with po(w32, "tcp_listening_pids", se=lambda *, loopback_only=False: (seen.append(loopback_only), {11434: {1234}})[1]):
-            got = models._probe_ports([11434, 19999], models._REAL_PORT_OPEN)
-        if os.name == "nt":
-            ae(([True], {11434: True, 19999: False}), (seen, got))
-        # SO_LINGER packs "HH" (4 bytes) on win32, "ii" (8 bytes) on POSIX
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            set_so_linger_zero(s)
-            raw = s.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8)
+        # Dual-stack TCP pre-screen uses loopback_only=False (catching 0.0.0.0 wildcard listeners) + create_connection verify
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            set_so_linger_zero(srv)
+            srv.bind(("0.0.0.0", 0))
+            srv.listen(4)
+            bound_port = srv.getsockname()[1]
+            seen = []
+            with po(w32, "tcp_listening_pids", se=lambda loopback_only=False: (seen.append(loopback_only), {bound_port: {os.getpid()}})[1]):
+                got = models._probe_ports([bound_port, 19999], models._REAL_PORT_OPEN)
+            if os.name == "nt":
+                ae(([False], {bound_port: True, 19999: False}), (seen, got))
+            ae(None, models._as_port(True))
+            raw = srv.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8)
             fmt = "HH" if sys.platform == "win32" else "ii"
             ae((struct.calcsize(fmt), (1, 0)), (len(raw), struct.unpack(fmt, raw)))
+
+    def test_r1_review_regressions(self):
+        # 1. sort_mods: index 0 = highest VFS priority (MO2 modlist.txt top = winning override); "zz - " wins; multi-plugin acyclic folders never false-crash
+        out_zz = modops.sort_mods([{"name": "BaseMod", "priority": 1}, {"name": "zz - Output", "priority": 50}])
+        at(out_zz.index("zz - Output") < out_zz.index("BaseMod"), out_zz)
+        put(self.mp("ModA/BaseA.esm"), _tes4_plugin(flags=1))
+        put(self.mp("ModA/PatchB.esp"), _tes4_plugin(masters=["BaseB.esm"]))
+        put(self.mp("ModB/BaseB.esm"), _tes4_plugin(masters=["BaseA.esm"], flags=1))
+        ord_ab = modops.sort_mods([{"name": "ModA", "priority": 1}, {"name": "ModB", "priority": 2}], mo2_dir=self.mo2)
+        ae(2, len(ord_ab))
+        # 2. assemble_fomod SelectAll with duplicate plugin names keeps BOTH plugins' files
+        sa_src, sa_dst = self.base / "sa_src", self.base / "sa_dst"
+        put(sa_src / "P1/a.txt", b"1"); put(sa_src / "P2/b.txt", b"2")
+        put(sa_src / "fomod/ModuleConfig.xml", (
+            '<config><installSteps order="Explicit"><installStep name="S"><optionalFileGroups>'
+            '<group name="G" type="SelectAll"><plugins>'
+            '<plugin name="Dup"><files><folder source="P1" destination=""/></files><typeDescriptor><type name="Required"/></typeDescriptor></plugin>'
+            '<plugin name="Dup"><files><folder source="P2" destination=""/></files><typeDescriptor><type name="Required"/></typeDescriptor></plugin>'
+            '</plugins></group></optionalFileGroups></installStep></installSteps></config>'
+        ))
+        csha = modops.fomod_candidates_sha256(["Dup", "Dup"])
+        modops.assemble_fomod(sa_src, sa_dst, {"fomod_locks": {"5:5": {"0:S/G": {"candidates_sha256": csha, "choice": ["Dup"]}}}},
+                              {"name": "SADup", "modid": 5, "fileid": 5})
+        ae(["a.txt", "b.txt"], sorted(p.relative_to(sa_dst).as_posix() for p in sa_dst.rglob("*") if p.is_file()))
+        # 3. _rebase_local: ship_same preserves local edit without warning/_keep_file; case-drifted deleted mod never resurrects
+        b_cat = {"entries": [{"name": "KeepMe", "modid": 1, "fileid": 10, "sha256": "a", "archive": "a.7z"},
+                             {"name": "GoneMod", "modid": 2, "fileid": 20, "sha256": "b", "archive": "b.7z"}]}
+        l_cat = {"entries": [{"name": "KeepMe", "modid": 1, "fileid": 99, "sha256": "loc", "archive": "loc.7z"},
+                             {"name": "gonemod", "modid": 2, "fileid": 20, "sha256": "b", "archive": "b.7z"}]}
+        s_cat = {"entries": [{"name": "KeepMe", "modid": 1, "fileid": 10, "sha256": "a", "archive": "a.7z"}]}
+        ch = cat._rebase_local(s_cat, l_cat, {"rows": {}, "top": {}}, old_shipped=b_cat)
+        af(ch.get("warnings"))
+        af(ch["rows"]["KeepMe"].get("_keep_file"))
+        m_names = [e["name"] for e in cat.merged(s_cat, ch)["entries"]]
+        ae(["KeepMe"], m_names)
+        # 4. leveled_rows: Relev never resurrects Winner-deleted item; Delev never drops count-only stack change
+        pb = put(self.base / "B2.esm", _lvli_plugin([(1, 0x900, 10)]))
+        pw = put(self.base / "W2.esp", _lvli_plugin([], masters=["B2.esm"]))
+        pl = put(self.base / "L2.esp", _lvli_plugin([(5, 0x900, 10)], masters=["B2.esm"]))
+        meta2 = {k: {"name": n, "path": p, "masters": ([] if k == "b2.esm" else ["B2.esm"])}
+                 for k, n, p in (("b2.esm", "B2.esm", pb), ("w2.esp", "W2.esp", pw), ("l2.esp", "L2.esp", pl))}
+        pl2 = [{"rk": ("b2.esm", 0x800, b"LVLI"), "winner": "w2.esp",
+                "forwards": [{"class": cp.R.FORWARD_TAGGED, "loser": "l2.esp", "base": "b2.esm", "tags": ["Relev"]}]}]
+        rows2, sk2, _ = cp.leveled_rows(pl2, {"plan": []}, meta2, {"b2.esm": 0, "l2.esp": 1, "w2.esp": 2})
+        ae(([], 0), (sk2, len(rows2[0]["entries"]) if rows2 else 0))
+        # 5. disk_memo ABI tag + register_cache(@lru_cache.cache_clear) + _safe_copy primitive tuple + provenance_rows copy/None
+        ae([], modops.provenance_rows(None))
+        p_rows = modops.provenance_rows(modops.REPO_PROVENANCE)
+        if p_rows:
+            orig_k = dict(p_rows[0])
+            p_rows[0]["_mutated"] = True
+            ae(orig_k, modops.provenance_rows(modops.REPO_PROVENANCE)[0])
+        ptup = (1, "a", True, None)
+        at(shared._safe_copy(ptup) is ptup)
+        @__import__("functools").lru_cache(maxsize=4)
+        def _tmp_lru(x): return x + 1
+        shared.register_cache(_tmp_lru.cache_clear)
+        ae(2, _tmp_lru(1))
+        shared.clear_all_caches()
+        ae(0, _tmp_lru.cache_info().currsize)
+        # 6. _MARKUP <area>/<a href>/<textformat>, _stags [pagebreak], scan_formids(strict=False) all_records, _id_exact_entries non-str
+        ae("範圍 <area> 呎 <a href='x'>點此</a>", tr._s2twp_output("范围 <area> 呎 <a href='x'>点此</a>"))
+        ae("OTHER", tr.classify_source("<area>"))
+        ae("OTHER", tr.classify_source("<a href='x'></a>"))
+        at(all(ch in tr._TAG_CHARS for ch in ("<", "%", "$", "{", "[", "&", "\\")))
+        ae({}, tr._id_exact_entries({123: "測試", "Bad Key": "測試"}))
+        bad_f = put(self.base / "AllBad.esp", _tes4_plugin([record(b"NPC_", 0x05000800, [])], masters=["Skyrim.esm"]))
+        ae((1, 1), (st.scan_formids(bad_f, strict=False)["all_records"], st.scan_formids(bad_f, strict=False)["malformed_master_index"]))
+        # 7. cht_safe_priority sees newly added mod BSA absent from stale plugins.txt
+        sb = b"Hello World\x00"
+        stbl = struct.pack("<II", 1, len(sb)) + struct.pack("<II", 1, 0) + sb
+        put(self.mp("NewMod/NewBsa.esp"), _tes4_plugin([group(b"WEAP", record(b"WEAP", 0x800, [sub(b"FULL", struct.pack("<I", 1))]))], flags=0x80))
+        put(self.mp("NewMod/NewBsa.bsa"), bsa_file({"strings/newbsa_english.strings": stbl}))
+        self.profile_files(modlist="+NewMod\n", plugins="*Skyrim.esm\n")
+        out_p, _ = sort.cht_safe_priority(self.ctx, ["NewMod"], [{"name": "NewMod"}])
+        ae(["NewMod"], out_p)
+        # 8. _dispatch8 G-on-G + T-slot dominance sanity on nested kDataLoaded SKSE log
+        log = "\n".join([
+            "SKSE64 runtime: initialize", "init complete",
+            "dispatch message (8) to plugin listeners", "sending message type 8 to plugin 1",
+            "dispatch message (1) to plugin listeners", "sending message type 1 to plugin 2",
+            "dispatched message.", "dispatched message.",
+        ])
+        ae((True, "1"), st._dispatch8(log))
 
 
 class V1112bSeededPropertiesP1ToP19(unittest.TestCase):

@@ -5,7 +5,7 @@ from pathlib import Path
 import random, shlex, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
 
-from fixture import CHILD_LIMIT, FakeMO2, ROOT, modops
+from fixture import CHILD_LIMIT, FakeMO2, ROOT, cached_readonly_ast, modops
 import modops_combat_qa as combat_qa
 import modops_mcm as mcm
 import modops_models as models
@@ -333,7 +333,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 @functools.lru_cache(maxsize=512)
 def _parsed(path):
     txt = path.read_text("utf-8-sig")
-    return txt, ast.parse(txt)
+    return txt, cached_readonly_ast(txt, str(path))
 
 SIZE_CAPS = {"tools": (800480, 2995), "tests": (1116860, 5405)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
 

@@ -92,7 +92,7 @@ def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False
         set(off) | {cf(r["code"]) for r in existing if is_dict(r) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
     if changed and not dry: write_json(path, rows, indent=2, sort_keys=False)
     return {"active": (act := active_set(rows)), "chosen": chosen, "changed": changed, "patches": {c: patches[c] for c in act if c in patches}}
-_GRAPH_BLOB_MEMO = StatMemo(1024, copy_on_return=False)
+_GRAPH_BLOB_MEMO = StatMemo(32, copy_on_return=False)
 def verify_output(output, plan, spec):
     spec, meshes, graphs = spec or {}, output / "meshes", {}
     if isd(meshes):
@@ -101,7 +101,8 @@ def verify_output(output, plan, spec):
     if is_list(saved := read_json_or(output / ACTIVE_FILE)):
         now = set(active_set(saved))
         missing.extend(f"{c}: not active in ActiveMods.json after the run" for c in plan["active"] if c not in now)
-    blob = lambda p: _GRAPH_BLOB_MEMO.get_or_compute(p, rbytes)
+    blobs = {}
+    blob = lambda p: blobs[p] if p in blobs else blobs.setdefault(p, _GRAPH_BLOB_MEMO.get_or_compute(p, rbytes))
     for code in plan["active"]:
         if not (rule := rules.get(code)): continue
         missing.extend(f"{code}: graph {g} absent from output" for g in gl(rule, "graphs") if cf(g) not in graphs)

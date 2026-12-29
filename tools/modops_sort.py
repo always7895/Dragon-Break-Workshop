@@ -198,11 +198,18 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
     disabled_keys = {n.casefold() for n in disabled}
     enabled = [n for n in reversed(result) if n.casefold() not in disabled_keys]
     sc = Scan()
-    provs = None
-    if ga(ctx, "profile_dir") is not None and isf(pf(ctx, "plugins.txt")):
+    def _candidate_providers():
+        if ga(ctx, "profile_dir") is None or ga(ctx, "game") is None or not isf(pfile := pf(ctx, "plugins.txt")): return None
         vis = plugin_paths(ctx.mo2, ga(ctx, "game"), enabled)
-        order = effective_load_order(active_plugins(ctx.profile_dir), vis)
-        provs = try_or(lambda: runtime_resources(ctx, enabled, order)[0], None, ValueError)
+        seen_dis = {cf(s) for raw in rtext(pfile).splitlines() if (s := raw.strip()) and not s.startswith("#") and not s.startswith("*")}
+        act = list(active_plugins(ctx.profile_dir))
+        act_cf = {cf(p) for p in act}
+        for name in vis:
+            if (k := cf(name)) not in act_cf and k not in seen_dis:
+                act.append(name)
+                act_cf.add(k)
+        return runtime_resources(ctx, enabled, effective_load_order(act, vis))[0]
+    provs = try_or(_candidate_providers, None, (ValueError, OSError, AttributeError, TypeError))
     if provs is None: provs = resource_providers(ctx.mo2, enabled, ga(ctx, "game"))
     sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, provs, {}
     sc.strings = _Strings(sc.providers)

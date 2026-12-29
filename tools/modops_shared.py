@@ -88,11 +88,15 @@ def _rotl32(x, r): return ((x << r) | (x >> (32 - r))) & _U32
 def _xxh32(data, seed=0):
     mv, n, pos, u4 = memoryview(data), len(data), 0, struct.unpack_from
     if n >= 16:
-        vs = [(seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32]
+        v1, v2, v3, v4 = (seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32
         while pos <= n - 16:
-            vs = [(_rotl32((v + x * _XXP2) & _U32, 13) * _XXP1) & _U32 for v, x in zip(vs, u4("<4I", mv, pos))]
+            x1, x2, x3, x4 = u4("<4I", mv, pos)
+            v1 = (_rotl32((v1 + x1 * _XXP2) & _U32, 13) * _XXP1) & _U32
+            v2 = (_rotl32((v2 + x2 * _XXP2) & _U32, 13) * _XXP1) & _U32
+            v3 = (_rotl32((v3 + x3 * _XXP2) & _U32, 13) * _XXP1) & _U32
+            v4 = (_rotl32((v4 + x4 * _XXP2) & _U32, 13) * _XXP1) & _U32
             pos += 16
-        h = sum(_rotl32(v, r) for v, r in zip(vs, (1, 7, 12, 18))) & _U32
+        h = (_rotl32(v1, 1) + _rotl32(v2, 7) + _rotl32(v3, 12) + _rotl32(v4, 18)) & _U32
     else: h = (seed + _XXP5) & _U32
     h = (h + n) & _U32
     while pos + 4 <= n: h, pos = (_rotl32((h + u4("<I", mv, pos)[0] * _XXP3) & _U32, 17) * _XXP4) & _U32, pos + 4
@@ -160,9 +164,9 @@ def lz4_decompress_frame(data, *, max_size=128 << 20):
 def _safe_copy(val):
     t = type(val)
     if t in _PRIMITIVE_TYPES: return val
-    if t is dict: return {k: _safe_copy(v) for k, v in val.items()}
+    if t is tuple: return val if all(type(x) in _PRIMITIVE_TYPES for x in val) else tuple(_safe_copy(x) for x in val)
+    if t is dict: return {_safe_copy(k): _safe_copy(v) for k, v in val.items()}
     if t is list: return [_safe_copy(x) for x in val]
-    if t is tuple: return tuple(_safe_copy(x) for x in val)
     if t is set: return {_safe_copy(x) for x in val}
     return copy.deepcopy(val)
 
@@ -175,18 +179,24 @@ class StatMemo:
         self._racy_window_ns, self._small_sha_bytes = int(racy_window_ns), int(small_sha_bytes)
         with _CACHE_REG_LOCK: _REGISTERED_CACHES.append(weakref.WeakMethod(self.clear))
 
-    def __len__(self):
-        with self._lock: return len(self._data)
+    def _rd(self, fn):
+        with self._lock: return fn(self._data)
 
-    def __bool__(self): return len(self) > 0
-
-    def __contains__(self, key):
-        with self._lock: return key in self._data
-
-    def clear(self):
+    def _wr(self, fn):
         with self._lock:
             self._epoch += 1
-            self._data.clear()
+            return fn(self._data)
+
+    def __len__(self): return self._rd(len)
+    def __bool__(self): return bool(len(self))
+    def __contains__(self, key): return self._rd(lambda d: key in d)
+    def __iter__(self): return self._rd(lambda d: iter(list(d)))
+    def __getitem__(self, key): return self._rd(lambda d: d[key])
+    def copy(self): return self._rd(dict)
+    def clear(self): self._wr(dict.clear)
+    def update(self, *a, **kw): self._wr(lambda d: d.update(*a, **kw))
+    def __setitem__(self, key, val): self._wr(lambda d: d.__setitem__(key, val))
+    def __delitem__(self, key): self._wr(lambda d: d.__delitem__(key))
 
     def stat_key(self, path):
         try:
@@ -237,24 +247,25 @@ class StatMemo:
 
 
 def register_cache(clear_fn):
-    owner = getattr(clear_fn, "__self__", None)
-    ref = weakref.WeakMethod(clear_fn) if owner is not None and not isinstance(owner, (dict, list, set)) else (lambda fn=clear_fn: fn)
+    try: ref = weakref.WeakMethod(clear_fn)
+    except TypeError: ref = lambda fn=clear_fn: fn
     with _CACHE_REG_LOCK: _REGISTERED_CACHES.append(ref)
     return clear_fn
 
 
 def disk_memo(tag, key_obj, build, *, check=None):
     pdir = os.environ.get("PYTHONPYCACHEPREFIX")
-    cp = Path(pdir, f"dbw-{tag}-{sha256_json(key_obj)[:20]}.marshal") if pdir else None
-    if cp is not None and cp.is_file():
+    safe_tag = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in str(tag))
+    cp = Path(pdir, f"dbw-{safe_tag}-{sha256_json([sys.implementation.cache_tag, marshal.version, key_obj])[:20]}.marshal") if pdir else None
+    if cp is not None:
         try:
             val = marshal.loads(cp.read_bytes())
             if check is None or check(val): return val
-        except (OSError, ValueError, EOFError): pass
+        except Exception: pass
     val = build()
     if cp is not None:
         try: atomic_replace_bytes(cp, marshal.dumps(val), make_parents=True)
-        except (OSError, ValueError): pass
+        except (OSError, ValueError, TypeError): pass
     return val
 
 

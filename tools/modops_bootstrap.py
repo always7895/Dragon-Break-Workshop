@@ -216,14 +216,9 @@ class NativeOps:
         webbrowser.open(uri)
 def _reparse_tag(path):
     if os.name != "nt": return 0
-    k32 = __import__("modops_win32").dll("kernel32")
-    find = k32.FindFirstFileW
-    close = k32.FindClose
-    find.argtypes, find.restype = [ctypes.c_wchar_p, ctypes.c_void_p], ctypes.c_void_p
-    close.argtypes, close.restype = [ctypes.c_void_p], ctypes.c_int
-    class _FindDataW(ctypes.Structure):
-        _fields_ = [("dw", ctypes.c_uint32 * 11), ("name", ctypes.c_wchar * 274)]
-    data = _FindDataW()
+    w32 = __import__("modops_win32")
+    find, close = w32.apis("kernel32", "FindFirstFileW:V S V,FindClose:I V")
+    data = w32.struct_t("_FindDataW", "dw:U*11,name:WC*274")()
     h = find(str(path).rstrip("\\/"), ctypes.byref(data))
     if h in (None, ctypes.c_void_p(-1).value): return 0
     try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0

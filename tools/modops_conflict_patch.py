@@ -772,16 +772,28 @@ def leveled_rows(plans, t11, meta, positions):
                 base_by = {e[0]: (e[1], e[2]) for e in brec["entries"]}
                 base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
                 multi = {e[0] for e in brec["entries"] if sum(1 for x in brec["entries"] if x[0] == e[0]) > 1}
-                k3 = lambda e: tuple(e[:3])
-                b_cnt, l_cnt = collections.Counter(map(k3, brec["entries"])), collections.Counter(map(k3, lrec["entries"]))
+                Ctr, k2, k3 = collections.Counter, (lambda e: (e[0], e[1])), (lambda e: tuple(e[:3]))
+                b_cnt, l_cnt = Ctr(map(k3, brec["entries"])), Ctr(map(k3, lrec["entries"]))
+                b_lv_cnt, l_lv_cnt = Ctr(map(k2, brec["entries"])), Ctr(map(k2, lrec["entries"]))
                 if "Delev" in tags:
                     drop_ids = set(base_by) - {e[0] for e in lrec["entries"]}
                     drop_lvs = {k for k in base_lv if k[0] in multi} - {(e[0], e[1]) for e in lrec["entries"]}
                     kept = [e for e in row["entries"] if e[0] not in drop_ids and (e[0], e[1]) not in drop_lvs]
-                    r_cnt = collections.Counter(map(k3, kept))
-                    trim = {k: min(b_cnt[k] - l_cnt[k], max(0, r_cnt[k] - l_cnt[k])) for k in b_cnt if 0 < l_cnt[k] < b_cnt[k]}
+                    r_cnt, r_lv_cnt = Ctr(map(k3, kept)), Ctr(map(k2, kept))
+                    lv_trim = {lk: min(b_lv_cnt[lk] - l_lv_cnt[lk], max(0, r_lv_cnt[lk] - l_lv_cnt[lk])) for lk in b_lv_cnt if 0 < l_lv_cnt[lk] < b_lv_cnt[lk]}
+                    trim = {
+                        k: min(b_cnt[k] - l_cnt[k], max(0, r_cnt[k] - l_cnt[k]), g0(lv_trim, k[:2]))
+                        for k in b_cnt if 0 <= l_cnt[k] < b_cnt[k] and g0(lv_trim, k[:2]) > 0
+                    }
                     if any(trim.values()):
-                        kept = [e for e in kept if not (g0(trim, t := k3(e)) > 0 and (trim.__setitem__(t, trim[t] - 1) or True))]
+                        def _drop_dup(e):
+                            t, lk = k3(e), k2(e)
+                            if g0(trim, t) > 0 and g0(lv_trim, lk) > 0:
+                                trim[t] -= 1
+                                lv_trim[lk] -= 1
+                                return True
+                            return False
+                        kept = [e for e in kept if not _drop_dup(e)]
                     changed, row["entries"] = changed | (len(kept) != len(row["entries"])), kept
                 if "Relev" in tags:
                     add_l = [e for e in lrec["entries"] if (e[0], e[1]) not in base_lv and (e[0] not in base_by or e[0] in multi)]
@@ -789,11 +801,17 @@ def leveled_rows(plans, t11, meta, positions):
                     for e in lrec["entries"]:
                         if (e[0], e[1]) in base_lv and e[2] != base_lv[(e[0], e[1])]: row["entries"], changed = [(e if (x[0], x[1]) == (e[0], e[1]) else x) for x in row["entries"]], True
                         elif e[0] in base_by and (e[0], e[1]) not in base_lv and sum(1 for x in brec["entries"] if x[0] == e[0]) == 1: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
-                    r_cnt, l_ex = collections.Counter(map(k3, row["entries"])), {k3(e): e for e in lrec["entries"]}
+                    b_id, l_id, r_id = (Ctr(e[0] for e in es) for es in (brec["entries"], lrec["entries"], row["entries"]))
+                    r_cnt, l_ex = Ctr(map(k3, row["entries"])), {k3(e): e for e in lrec["entries"]}
                     for k, ln in l_cnt.items():
-                        if ln > b_cnt[k] and r_cnt[k] < ln:
-                            row["entries"].extend([l_ex[k]] * (ln - r_cnt[k]))
-                            changed = True
+                        fid = k[0]
+                        if l_id[fid] > b_id[fid] and not (b_id[fid] and not r_id[fid]):
+                            add_n = min(ln - b_cnt[k], ln - r_cnt[k], l_id[fid] - max(b_id[fid], r_id[fid]))
+                            if add_n > 0:
+                                ex = l_ex[k]
+                                row["entries"].extend([list(ex) if is_list(ex) else ex for _ in range(add_n)])
+                                r_id[fid] += add_n
+                                changed = True
                     for tag in _QT1:
                         if (new := next((p for t, p in lrec["subs"] if t == tag), None)) is not None and new != next((p for t, p in brec["subs"] if t == tag), None) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]

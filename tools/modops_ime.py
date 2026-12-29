@@ -1,24 +1,22 @@
 """Best-effort Skyrim window-local IME close through its IME window: another process never gets an IMM32 context."""
 import ctypes, os
-from modops_shared import _err, _wapi
-from modops_win32 import dll as wdll
+from modops_shared import _err
+from modops_win32 import apis as _apis, dll as wdll
 class WinImeApi:
     def __init__(self):
         if os.name != "nt": raise OSError("WINDOWS_ONLY")
-        from ctypes import wintypes as w
-        self.w = w
-        self.user32 = wdll("user32")
-        self.imm32 = wdll("imm32")
-        for dll, name, res, args in ((self.user32, "GetWindowThreadProcessId", w.DWORD, (w.HWND, ctypes.POINTER(w.DWORD))), (self.user32, "SendMessageTimeoutW", w.LPARAM, (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))), (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,))): _wapi(dll, name, res, *args)
+        self._pid_fn, self._msg_fn = _apis(wdll("user32"), "GetWindowThreadProcessId:D H P,SendMessageTimeoutW:Z H U Z Z U U V")
+        (self._ime_fn,) = _apis(wdll("imm32"), "ImmGetDefaultIMEWnd:H H")
     def pid_of(self, hwnd):
         if not hwnd: return
-        pid = self.w.DWORD()
-        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid = ctypes.c_uint32()
+        self._pid_fn(hwnd, ctypes.byref(pid))
         return int(pid.value) or None
-    def default_ime_hwnd(self, hwnd): return self.imm32.ImmGetDefaultIMEWnd(hwnd) or None
+    def default_ime_hwnd(self, hwnd): return self._ime_fn(hwnd) or None
     def message(self, hwnd, command, value=0, timeout_ms=300):
         reply = ctypes.c_size_t()
-        if not self.user32.SendMessageTimeoutW(hwnd, 0x0283, command, value, 0x0002, timeout_ms, ctypes.byref(reply)): raise TimeoutError("SendMessageTimeoutW failed or timed out")
+        if not self._msg_fn(hwnd, 0x0283, command, value, 0x0002, timeout_ms, ctypes.byref(reply)):
+            raise TimeoutError("SendMessageTimeoutW failed or timed out")
         return int(reply.value)
 def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     res = {"hwnd": hwnd, "pid": pid, "before": None, "after": None, "method": None, "status": "IME_UNVERIFIED", "error": None}

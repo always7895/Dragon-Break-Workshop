@@ -2,37 +2,40 @@ import ctypes, uuid
 from ctypes import wintypes as w
 from modops_shared import load_consts, cfo
 from ctypes import POINTER as _cptr, byref as _byr
-from modops_win32 import dll as wdll
+from modops_win32 import _com as _vt, apis as _apis, dll as wdll
 load_consts(globals(), "audio_c")
 # Headless boxes have no default endpoint; a sleeping or unplugged HDMI sink invalidates the one it had.
 ENDPOINT_ERRORS = {E_NOTFOUND: "NO_DEFAULT_ENDPOINT", AUDCLNT_E_DEVICE_INVALIDATED: "ENDPOINT_INVALIDATED"}
 GUIDS = [uuid.UUID(s).bytes_le for s in _QT0]
 PKEY_FRIENDLY_NAME = uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le + (14).to_bytes(4, "little")
-def _vt(p, slot, *types): return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(ctypes.cast(p, _cptr(_cptr(ctypes.c_void_p)))[0][slot])
 def _failed(hr, remote): return {"hr": hr, "remote": remote, "endpoint": ENDPOINT_ERRORS.get(hr, "COM_ERROR")}
 def _wasapi(*, ole=None, user32=None):
     ole, vp, pp = ole or wdll("ole32"), ctypes.c_void_p, _cptr(ctypes.c_void_p)
-    for name, args, res in (("CoInitializeEx", [vp, w.DWORD], ctypes.c_long), ("CoCreateInstance", [vp, vp, w.DWORD, vp, pp], ctypes.c_long),
-                            ("CoUninitialize", [], None), ("CoTaskMemFree", [vp], None), ("PropVariantClear", [vp], ctypes.c_long)):
-        getattr(ole, name).argtypes, getattr(ole, name).restype = args, res
-    init, (cls, iid_enum, iid_client), objs, mix, pv = ole.CoInitializeEx(None, 0) & 0xFFFFFFFF, GUIDS, [vp() for _ in range(4)], vp(), (ctypes.c_ubyte * 24)()
+    co_i, co_c, co_u, co_f, pv_c = _apis(
+        ole, "CoInitializeEx:L V D,CoCreateInstance:L V V D V PV,CoUninitialize:N,CoTaskMemFree:N V,PropVariantClear:L V",
+    )
+    init, (cls, iid_enum, iid_client), objs, mix, pv = co_i(None, 0) & 0xFFFFFFFF, GUIDS, [vp() for _ in range(4)], vp(), (ctypes.c_ubyte * 24)()
     remote = bool((user32 or wdll("user32")).GetSystemMetrics(0x1000))  # SM_REMOTESESSION
     if init not in (S_OK, S_FALSE, RPC_E_CHANGED_MODE): return {"hr": init, "remote": remote, "endpoint": "COM_UNAVAILABLE"}
     owns_com = init in (S_OK, S_FALSE)
     en, dev, client, store = objs
     try:
-        for call in (lambda: ole.CoCreateInstance(cls, None, CLSCTX_ALL, iid_enum, ctypes.byref(en)), lambda: _vt(en, 4, ctypes.c_int, ctypes.c_int, pp)(en, 0, 0, ctypes.byref(dev)),
-                     lambda: _vt(dev, 3, vp, w.DWORD, vp, pp)(dev, iid_client, CLSCTX_ALL, None, ctypes.byref(client)), lambda: _vt(client, 8, pp)(client, ctypes.byref(mix))):
+        for call in (
+            lambda: co_c(cls, None, CLSCTX_ALL, iid_enum, _byr(en)),
+            lambda: _vt(en, 4, ctypes.c_int, ctypes.c_int, pp)(en, 0, 0, _byr(dev)),
+            lambda: _vt(dev, 3, vp, w.DWORD, vp, pp)(dev, iid_client, CLSCTX_ALL, None, _byr(client)),
+            lambda: _vt(client, 8, pp)(client, _byr(mix)),
+        ):
             if (hr := call() & 0xFFFFFFFF) >= 0x80000000: return _failed(hr, remote)
         rate, name = ctypes.cast(mix, _cptr(w.DWORD))[1], ""
-        ole.CoTaskMemFree(mix)
+        co_f(mix)
         if _vt(dev, 4, w.DWORD, pp)(dev, 0, _byr(store)) >= 0 and _vt(store, 5, vp, vp)(store, PKEY_FRIENDLY_NAME, pv) >= 0:
             name = ctypes.wstring_at(vp.from_buffer(pv, 8).value) if int.from_bytes(bytes(pv[:2]), "little") == VT_LPWSTR else ""
-            ole.PropVariantClear(pv)
+            pv_c(pv)
         return {"hr": 0, "rate": rate, "name": name, "remote": remote}
     finally:
         for o in objs: o.value and _vt(o, 2)(o)
-        if owns_com: ole.CoUninitialize()
+        if owns_com: co_u()
 def probe_default_audio_format(*, backend=None, live_launch=False):
     info = (backend or _wasapi)()
     rate = info.get("rate")

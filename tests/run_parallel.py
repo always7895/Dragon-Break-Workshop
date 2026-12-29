@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+import contextlib
 import ctypes
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.M)
 SKIPPED_RE = re.compile(r"^(?:OK|FAILED)\b[^\n]*\bskipped=(\d+)", re.M)
@@ -141,6 +143,8 @@ def _worker_env(tests_dir, temp_dir, pycache_dir, prebuilt_exe=None):
     env = dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path, PYTHONPYCACHEPREFIX=pycache_dir, PYTHONDONTWRITEBYTECODE="1")
     if prebuilt_exe:
         env["MODOPS_PREBUILT_EXE"] = str(prebuilt_exe)
+    else:
+        env.pop("MODOPS_PREBUILT_EXE", None)
     return env
 
 _AST_CACHE: dict = {}
@@ -377,6 +381,10 @@ _WORKER_CODE = (
     "    for mn in list(sys.modules):\n"
     "        if mn.startswith('test_') or (mn not in base_mods and mn.split('.', 1)[0] not in stdlib_roots):\n"
     "            sys.modules.pop(mn, None)\n"
+    "        elif mn not in base_mods and '.' in mn:\n"
+    "            pn, ch = mn.rsplit('.', 1)\n"
+    "            if (pm := sys.modules.get(pn)) is not None and not hasattr(pm, ch):\n"
+    "                setattr(pm, ch, sys.modules[mn])\n"
     "    for mn, (keys, ctrs, vals) in snaps.items():\n"
     "        mod = sys.modules.get(mn)\n"
     "        if mod is None:\n"
@@ -398,7 +406,7 @@ _WORKER_CODE = (
     "        for k, val in vals.items():\n"
     "            if md.get(k) is not val:\n"
     "                md[k] = val\n"
-    "            if k not in _KEEP_LRU and callable(cc := getattr(val, 'cache_clear', None)):\n"
+    "            if k not in _KEEP_LRU and type(val).__name__ != '_LazyMod' and callable(cc := getattr(val, 'cache_clear', None)):\n"
     "                cc()\n"
     "    os.environ.clear()\n"
     "    os.environ.update(base_env)\n"
@@ -454,19 +462,29 @@ def _prebuilt_launcher(tests_dir, pycache_dir, modules):
     if target.is_file() and target.stat().st_size > 0:
         return str(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp.exe")
+    tmp = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.exe")
+    proc = None
     try:
-        res = _REAL_SUBPROCESS_RUN(
+        proc = subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(build), "-OutputFile", str(tmp), "-NoManifest"],
-            cwd=tests_dir.parent, capture_output=True, text=True, timeout=120, check=False,
+            cwd=tests_dir.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if res.returncode == 0 and tmp.is_file():
+        proc.communicate(timeout=120)
+        if proc.returncode == 0 and tmp.is_file():
             os.replace(tmp, target)
             return str(target)
+    except subprocess.TimeoutExpired:
+        if proc is not None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _REAL_SUBPROCESS_RUN(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10, check=False)
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                proc.wait(timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
     finally:
-        tmp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
     return ""
 
 
@@ -638,9 +656,9 @@ def main(argv=None):
     pool = ThreadPoolExecutor(max_workers=pool_w)  # CPU lanes plus the wait lane never exceed the CPU count
     wait_pool = ThreadPoolExecutor(max_workers=wait_w) if wait_w else pool
     global _WARM_TESTS_DIR, _PREBUILT_EXE
-    _WARM_TESTS_DIR = str(tests_dir)
-    _PREBUILT_EXE = _prebuilt_launcher(tests_dir, pycache_dir, modules)
     try:
+        _WARM_TESTS_DIR = str(tests_dir)
+        _PREBUILT_EXE = _prebuilt_launcher(tests_dir, pycache_dir, modules)
         tasks = []
         batchable = []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]

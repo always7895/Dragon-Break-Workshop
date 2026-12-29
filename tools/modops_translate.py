@@ -40,6 +40,10 @@ def _gmst_text(edid, payload, localized, *, allow_asset=False):
 def _known_traditional_characters():
     ent = d.get("entries") if is_dict(d := read_json_or(ROOT / "config/cht-dictionary.json", {})) else None
     return frozenset(c for v in ent.values() if is_text(v) for c in v) if is_dict(ent) else frozenset()
+_OPENCC_FILES = ("STPhrases.txt", "STCharacters.txt", "TWPhrases.txt", "TWVariants.txt")
+_fst = lambda p: owner_terms.file_stamp(p)[1:]
+def _s2twp_stamps(): return [_fst(Path(s2twp.__file__)), *(_fst(s2twp._DATA / n) for n in _OPENCC_FILES)]
+_HAN_LOCK = threading.Lock()
 @lru_cache(maxsize=1)
 def _han_tables():
     dp = ROOT / "config/cht-dictionary.json"
@@ -47,26 +51,30 @@ def _han_tables():
         known = _known_traditional_characters()
         simp = frozenset(s2twp.simplified_only_characters() - known - {"肴"} | set("丝别剧焕荚软马"))
         return known, simp, frozenset(s2twp._tables()["st_characters"])
-    return disk_memo("han_tbl", [owner_terms.file_stamp(dp)[1:], owner_terms.file_stamp(Path(s2twp.__file__))[1:]], _build)
+    return disk_memo("han_tbl", [_fst(dp), _fst(Path(__file__)), *_s2twp_stamps()], _build)
+register_cache(_han_tables.cache_clear)
 _HAN_IDX = {"_KNOWN_HAN": 0, "SIMPLIFIED_ONLY": 1, "_GBK_ST": 2}
-def _han_get(k): return globals()[k] if k in globals() else _han_tables()[_HAN_IDX[k]]
+def _han_get(k):
+    if k in globals(): return globals()[k]
+    if _han_tables.cache_info().currsize: return _han_tables()[_HAN_IDX[k]]
+    with _HAN_LOCK: return _han_tables()[_HAN_IDX[k]]
 def _known_han(): return _han_get("_KNOWN_HAN")
 def _simplified_only(): return _han_get("SIMPLIFIED_ONLY")
 def _gbk_st(): return _han_get("_GBK_ST")
 def __getattr__(name):
-    if (i := _HAN_IDX.get(name)) is not None: return _han_tables()[i]
+    if name in _HAN_IDX: return _han_get(name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 _CJK_SEQ, _cjk_str = _rc(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_SEQ.findall(t)))
 @lru_cache(maxsize=8192)
 def _stem(name): return Path(name).stem  # plugin names repeat once per text row
 def is_translation_key(text): return is_text(text) and bool(_TRANSLATION_KEY.match(text.strip()))
-def _low(plugin): return plugin["name"].casefold()
+def _low(plugin): return cf(plugin["name"])
 def _ids(plugin): return plugin["record"]["records"]
 def _cstr(raw): return raw.split(b"\0", 1)[0]
 def _bom(data): return b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
 def _gap_key(g): return g["origin"], g["object_id"], g["subrecord"], g["n"]
 def _in_plugin(g): return g["surface"] in _QT55
-def _strings_rel(plugin, kind): return f"strings/{_stem(plugin)}_english.{kind}".casefold()
+def _strings_rel(plugin, kind): return cf(f"strings/{_stem(plugin)}_english.{kind}")
 def _original(sc, *rels): return next((it for rel in rels for it in reversed(sc.providers.get(rel, ())) if it[0] != FILL_MOD), None)  # winning (mod, file) below the fill
 def _is_cjk(ch): return 0x4E00 <= (c := ord(ch)) <= 0x9FFF or 0x3400 <= c <= 0x4DBF or 0xF900 <= c <= 0xFAFF or 0x20000 <= c <= 0x2A6DF
 def _s2twp_output(text):
@@ -248,7 +256,8 @@ def scan_class(text, pair, *, japanese_plugin=False):
     if is_japanese_source(text, japanese_plugin=japanese_plugin): return "JA"
     if (rep := repair_mojibake_text(text)) != text and not is_mojibake_text(rep): return classify_source(rep)
     return classify_source(text)
-def _stags(t): return _TAG.sub(" ", t) if ("<" in t or "%" in t or "$" in t or "{" in t) else t
+_TAG_CHARS = ("<", "%", "$", "{", "[", "&", "\\")
+def _stags(t): return _TAG.sub(" ", t) if any(c in t for c in _TAG_CHARS) else t
 def _classify(text, *, source=False):
     st = _stags(text) if source else text
     if str.isascii(text): return ("ID" if is_identifier(text) else "EN") if _ASCII_ALPHA.search(st if source else _stags(text)) else "OTHER"
@@ -404,8 +413,9 @@ def _decode_stats():
                 if len(w) >= 2 and _CJK_RUN.fullmatch(w): cht_bi1.update(w[i:i + 2] for i in range(len(w) - 1))
         return (gbk_han, {c: math.log1p(n) for c, n in cht_f.items()}, {c: math.log1p(n) for c, n in gbk_f.items()},
                 frozenset(k for k, n in cht_bi.items() if n >= 2), frozenset(k for k, n in gbk_bi.items() if n >= 2), ok_p, frozenset(cht_bi1))
-    st = [owner_terms.file_stamp(p)[1:] for p in (dp, TAIWAN_UNIFY_PATH, Path(s2twp.__file__))]
-    return disk_memo("dec_st", st, _build)
+    if (load_dictionary, s2twp._tables, _known_han, read_json_dict) != _REAL_DEC_DEPS: return _build()
+    return disk_memo("dec_st", [*map(_fst, (dp, TAIWAN_UNIFY_PATH, Path(__file__))), *_s2twp_stamps()], _build)
+register_cache(_decode_stats.cache_clear)
 def _bad_non_cjk(t, punct): return any(ord(c) >= 128 and not _is_cjk(c) and c not in punct for c in set(t))
 def _bi_hits(t, bi): return sum(t[i:i + 2] in bi for i in range(len(t) - 1))
 def _avg_log(cjk, logm): return sum(logm.get(c, 0.0) for c in cjk) / len(cjk)
@@ -1735,18 +1745,20 @@ class _CachedDict(dict):
         return super().setdefault(key, default)
 _DICTIONARY_CACHE, _DICTIONARY_BY_SHA = {}, {}
 register_cache(_DICTIONARY_BY_SHA.clear)
+register_cache(_DICTIONARY_CACHE.clear)
 def load_dictionary(path):
     path = Path(path)
     if not isf(path): return {}
     stamp = (str(path.resolve()), (st := path.stat()).st_mtime_ns, st.st_size)
     if (cached := _DICTIONARY_CACHE.get(stamp[0])) is None or cached[0] != stamp:
-        mkey, entries, csha = (1, sys.version_info[:2], *stamp[1:]), None, None
+        mkey, entries, csha = (2, sys.version_info[:2], *stamp[1:]), None, None
         mp = path.with_suffix(".marshal") if st.st_size >= 1 << 20 and path.name == "modops-translate-dictionary.json" else None
         if mp is not None and isf(mp):
             with suppress(OSError, ValueError, TypeError, EOFError):
-                if (isinstance(raw := marshal.loads(mp.read_bytes()), tuple) and len(raw) == 2 and raw[0] == mkey
-                        and is_dict(raw[1]) and all(is_text(k) and is_text(v) for k, v in raw[1].items())):
-                    entries = raw[1]
+                if (isinstance(raw := marshal.loads(mp.read_bytes()), tuple) and len(raw) == 3 and raw[0] == mkey
+                        and (st.st_size < 65536 or is_text(raw[1])) and is_dict(raw[2])
+                        and all(is_text(k) and is_text(v) for k, v in raw[2].items())):
+                    csha, entries = raw[1], raw[2]
         if entries is None:
             raw_b = path.read_bytes()
             def _parse():
@@ -1755,7 +1767,7 @@ def load_dictionary(path):
                 if not is_dict(ent) or not all(is_text(k) and is_text(v) for k, v in ent.items()):
                     raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
                 return ent
-            if st.st_size >= 65536:
+            if len(raw_b) >= 65536:
                 csha = sha256_bytes(raw_b)
                 if (entries := _DICTIONARY_BY_SHA.get(csha)) is None:
                     entries = disk_memo("ldict", csha, _parse)
@@ -1763,22 +1775,26 @@ def load_dictionary(path):
                     _DICTIONARY_BY_SHA[csha] = entries
             else: entries = _parse()
             if mp is not None:
-                with suppress(OSError, ValueError, TypeError): atomic_replace_bytes(mp, marshal.dumps((mkey, entries), 4), make_parents=True)
-        elif st.st_size >= 65536:
-            csha = sha256_bytes(path.read_bytes())
+                with suppress(OSError, ValueError, TypeError): atomic_replace_bytes(mp, marshal.dumps((mkey, csha, entries), 4), make_parents=True)
         tok = ("sha", csha) if csha else stamp
         cached = _DICTIONARY_CACHE[stamp[0]] = (stamp, tok, entries)
     return _CachedDict(cached[2], cached[1])
-_USABLE_FILL_CACHE = {}
+_REAL_DEC_DEPS = (load_dictionary, s2twp._tables, _known_han, read_json_dict)
+_USABLE_FILL_CACHE, _SMALL_USABLE_CACHE, _FILE_USABLE_CACHE = {}, {}, {}
+for _clr in (_USABLE_FILL_CACHE.clear, _SMALL_USABLE_CACHE.clear, _FILE_USABLE_CACHE.clear): register_cache(_clr)
 def _file_tok(d):
     return t if isinstance(d, _CachedDict) and (t := d._cache_token) is not None and not (isinstance(t, tuple) and t[:1] == ("ci",)) else None
 def merge_dictionary(hand, harvested): return _CachedDict(hand, t) if not harvested and (t := _file_tok(hand)) is not None else {**harvested, **hand}
-_SMALL_USABLE_CACHE, _FILE_USABLE_CACHE = {}, {}
-_REAL_UF = (owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules, taiwan_unify, classify, classify_source, is_mojibake_text, _unify)
+_uf_now = lambda: (
+    owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules,
+    taiwan_unify, classify, classify_source, is_mojibake_text, _unify, _simplified_only, _known_han, _gbk_st,
+)
+_REAL_UF = _uf_now()
 def _is_real_uf():
-    return ("SIMPLIFIED_ONLY" not in globals()
-            and (owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules,
-                 taiwan_unify, classify, classify_source, is_mojibake_text, _unify) == _REAL_UF)
+    g = globals()
+    return not any(k in g and g[k] != _han_tables()[i] for k, i in _HAN_IDX.items()) and _uf_now() == _REAL_UF
+def _udep(tok):
+    return [tok, owner_terms.digest(), *map(_fst, (TAIWAN_UNIFY_PATH, ROOT / "config/cht-dictionary.json", Path(__file__))), *_s2twp_stamps()]
 def usable_dictionary(entries):
     ucfg, tok, real = _unify(), _file_tok(entries), _is_real_uf()
     def _compute():
@@ -1798,18 +1814,19 @@ def usable_dictionary(entries):
             if not _CJK_RE.search(en) and (na := en.translate(_ASCII_PUNCT)) != en and _placeholders(na) == _placeholders(cht): usable.setdefault(na, cht)
         return usable, rejected
     if tok is not None and real:
-        if (hit := _FILE_USABLE_CACHE.get(fk := (tok, id(ucfg)))) is None:
+        hit = _FILE_USABLE_CACHE.get(fk := (tok, id(ucfg)))
+        if hit is None or hit[0] is not ucfg:
             if len(_FILE_USABLE_CACHE) >= 64: _FILE_USABLE_CACHE.clear()
-            hit = _FILE_USABLE_CACHE[fk] = (
-                disk_memo("udict", [tok, owner_terms.file_stamp(TAIWAN_UNIFY_PATH)[1:], owner_terms.file_stamp(Path(__file__))[1:]], _compute)
-                if isinstance(tok, tuple) and tok[:1] == ("sha",) else _compute()
-            )
-        return dict(hit[0]), [dict(r) for r in hit[1]]
+            res = disk_memo("udict", _udep(tok), _compute) if isinstance(tok, tuple) and tok[:1] == ("sha",) else _compute()
+            hit = _FILE_USABLE_CACHE[fk] = (ucfg, res[0], res[1])
+        return dict(hit[1]), [dict(r) for r in hit[2]]
     if real and tok is None and is_dict(entries) and len(entries) <= 256 and all(is_text(k) and is_text(v) for k, v in entries.items()):
-        if (hit := _SMALL_USABLE_CACHE.get(sk := (id(ucfg), tuple(entries.items())))) is None:
+        hit = _SMALL_USABLE_CACHE.get(sk := (id(ucfg), tuple(entries.items())))
+        if hit is None or hit[0] is not ucfg:
             if len(_SMALL_USABLE_CACHE) >= 4096: _SMALL_USABLE_CACHE.clear()
-            hit = _SMALL_USABLE_CACHE[sk] = _compute()
-        return dict(hit[0]), [dict(r) for r in hit[1]]
+            res = _compute()
+            hit = _SMALL_USABLE_CACHE[sk] = (ucfg, res[0], res[1])
+        return dict(hit[1]), [dict(r) for r in hit[2]]
     return _compute()
 def _usable_fill_dictionary(sc, dictionary):
     extra = {}
@@ -1820,17 +1837,17 @@ def _usable_fill_dictionary(sc, dictionary):
     if (tok := _file_tok(dictionary)) is None:
         u, r = usable_dictionary(owner_terms.apply_table({**dictionary, **extra} if extra else dictionary))
         return _ci_wrap(u), r
-    key = (tok, id(owner_terms.apply_table), id(owner_terms.apply), tuple(id(r) for r in owner_terms.load_rules()), id(classify_source), id(classify), id(_unify()))
-    if (base := _USABLE_FILL_CACHE.get(key)) is None:
+    ucfg = _unify()
+    key = (tok, id(owner_terms.apply_table), id(owner_terms.apply), tuple(id(r) for r in owner_terms.load_rules()), id(classify_source), id(classify), id(ucfg))
+    base = _USABLE_FILL_CACHE.get(key)
+    if base is None or base[0] is not ucfg:
+        if len(_USABLE_FILL_CACHE) >= 64: _USABLE_FILL_CACHE.clear()
         fn = lambda: usable_dictionary(owner_terms.apply_table(dictionary))
-        base = _USABLE_FILL_CACHE[key] = (
-            disk_memo("usable", [tok, owner_terms.digest(), owner_terms.file_stamp(TAIWAN_UNIFY_PATH)[1:],
-                                 owner_terms.file_stamp(Path(__file__))[1:], owner_terms.file_stamp(Path(s2twp.__file__))[1:]], fn)
-            if _is_real_uf() and isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
-        )
-    if not extra: return _ci_wrap(base[0]), [dict(r) for r in base[1]]
+        res = disk_memo("usable", _udep(tok), fn) if _is_real_uf() and isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
+        base = _USABLE_FILL_CACHE[key] = (ucfg, res[0], res[1])
+    if not extra: return _ci_wrap(base[1]), [dict(r) for r in base[2]]
     eu, er = usable_dictionary(owner_terms.apply_table(extra))
-    return _ci_wrap({**base[0], **eu}), [dict(r) for r in base[1]] + er
+    return _ci_wrap({**base[1], **eu}), [dict(r) for r in base[2]] + er
 _ZH_DIGITS = "零一二三四五六七八九十"
 def _forced_words():
     return _config(FORCED_WORDS_PATH, lambda d: {_rc(k): tuple(_rc(x, re.I) for x in v) for k, v in (gmap(d, "words")).items()})
@@ -1861,7 +1878,7 @@ def suspect_pair(en, cht):
         if rx.search(out) and on.search(src) and not unless.search(src): return "menu word forced into the translation: " + rx.pattern
     return
 def batch_texts(values): return {v for v, n in Counter(values).items() if n >= 50 and len(_CJK_RE.findall(v)) >= 6}  # one long text on 50 sources: a failed batch
-def broken_cht_copy(en, cht): return bool(m := _GLUED_EDID.match(cht)) and m.group(0).casefold() not in en.casefold()
+def broken_cht_copy(en, cht): return bool(m := _GLUED_EDID.match(cht)) and cf(m.group(0)) not in cf(en)
 def harvest_dictionary(sc):
     pairs, stats = defaultdict(lambda: defaultdict(int)), defaultdict(int)
     def feed(source, items):
@@ -2648,7 +2665,7 @@ def read_japanese_source(path=None):
         try:
             if not is_dict(row) or not all(is_text(row.get(k)) for k in _QT13) or type(n := g0(row, "n")) is not int: raise TypeError
             m = _JA_FORMID.match(row["formid"])
-            key, ja, cht = (m.group(1).casefold(), int(m.group(2), 16), row["subrecord"], n), row["ja"], row["cht"]
+            key, ja, cht = (cf(m.group(1)), int(m.group(2), 16), row["subrecord"], n), row["ja"], row["cht"]
         except (KeyError, AttributeError, TypeError, ValueError):
             rejected["malformed row"] += 1
             continue
@@ -2659,12 +2676,14 @@ _ID_EXACT_CACHE = {}
 register_cache(_ID_EXACT_CACHE.clear)
 def _id_exact_entries(dictionary):
     tok = _file_tok(dictionary) if _is_real_uf() else None
-    if tok is not None and (hit := _ID_EXACT_CACHE.get(tok)) is not None: return dict(hit)
+    ck = (tok, tuple(_s2twp_stamps()), _fst(ROOT / "config/cht-dictionary.json")) if tok is not None else None
+    if ck is not None and (hit := _ID_EXACT_CACHE.get(ck)) is not None: return dict(hit)
     out = {k: v for k, v in dictionary.items()
-           if is_text(v) and " " not in k and is_identifier(k) and classify_source(k) == "ID"
+           if is_text(v) and is_text(k) and " " not in k.strip() and is_identifier(k) and classify_source(k) == "ID"
            and classify(v) == "CHT" and not _KANA.search(v) and not is_mojibake_text(v) and _placeholders(k) == _placeholders(v)}
-    if tok is not None:
-        _ID_EXACT_CACHE[tok] = out
+    if ck is not None:
+        if len(_ID_EXACT_CACHE) >= 64: _ID_EXACT_CACHE.clear()
+        _ID_EXACT_CACHE[ck] = out
         return dict(out)
     return out
 @owner_terms.one_stat_per_run()

@@ -8,7 +8,7 @@ from modops_shared import (
 )
 from contextlib import suppress as _sup
 from json import dumps as _jd, loads as _jl
-from modops_win32 import dll as wdll
+from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
 load_consts(globals(), "models_rx")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = REPO_ROOT
@@ -138,50 +138,39 @@ def _sign_in(name, exe):
     said = next((k for k in _QT31 if re.search(spec[k], text)), "")
     if said in _QT30: _state(lambda d: upd_d(d, "signed", {name: [me, said, time.time() + 3600]}))
     return said or old or ""
-def _struct(*fields): return type("S", (ctypes.Structure,), {"_fields_": list(fields)})
+_JOB_EXT = _st("JobExt", "t:I64*2,LimitFlags:D,m:Z*2,a0:D,a1:Z,p:D*2,io:U64*6,mem:Z*4")
+_JOB_ACC = _st("JobAcc", "t:I64*4,TotalPageFaultCount:D,TotalProcesses:D,ActiveProcesses:D,TotalTerminatedProcesses:D")
+_JOB_SPEC = (
+    "CreateJobObjectW:H V S,SetInformationJobObject:B H I V D,AssignProcessToJobObject:B H H,"
+    "TerminateJobObject:B H U,QueryInformationJobObject:B H I V D P,CloseHandle:B H"
+)
 class _WindowsKillJob:
     def __init__(self, proc):
         self.handle = None
         if os.name != "nt": return
-        from ctypes import wintypes as w
-        Basic = _struct(("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong), ("LimitFlags", w.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", w.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", w.DWORD), ("SchedulingClass", w.DWORD))
-        Io = _struct(*((n, ctypes.c_ulonglong) for n in _QT29))
-        Ext = _struct(("BasicLimitInformation", Basic), ("IoInfo", Io), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t))
-        api = wdll("kernel32")
-        for nm, args, res in (("CreateJobObjectW", (ctypes.c_void_p, w.LPCWSTR), w.HANDLE), ("SetInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD), w.BOOL), ("AssignProcessToJobObject", (w.HANDLE, w.HANDLE), w.BOOL), ("TerminateJobObject", (w.HANDLE, w.UINT), w.BOOL), ("QueryInformationJobObject", (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)), w.BOOL), ("CloseHandle", (w.HANDLE,), w.BOOL)):
-            fn = getattr(api, nm)
-            fn.argtypes, fn.restype = args, res
-        self.api, handle = api, api.CreateJobObjectW(None, None)
+        c_job, set_i, assign, term, query, close = _apis(wdll("kernel32"), _JOB_SPEC)
+        self._term, self._query, self._close, handle = term, query, close, c_job(None, None)
         if not handle: raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
         self.handle = handle
         try:
-            limits = Ext()
-            limits.BasicLimitInformation.LimitFlags = 0x2000
-            if not api.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)): raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
-            if not api.AssignProcessToJobObject(handle, int(proc._handle)): raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+            limits = _JOB_EXT(LimitFlags=0x2000)
+            if not set_i(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)): raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+            if not assign(handle, int(proc._handle)): raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
         except Exception:
             self.close()
             raise
     def _accounting(self):
         if self.handle is None or os.name != "nt": return
-        from ctypes import wintypes as w
-        Acc = _struct(*((f, ctypes.c_longlong) for f in _QT102), *((f, w.DWORD) for f in _QT103))
-        val = Acc()
-        sz = w.DWORD()
-        return None if not self.api.QueryInformationJobObject(self.handle, 1, ctypes.byref(val), ctypes.sizeof(val),
-            ctypes.byref(sz)) or val.TotalProcesses < 1 else val
-    def child_process_count(self):
-        val = self._accounting()
-        return None if val is None else val.TotalProcesses - 1
-    def active_processes(self):
-        val = self._accounting()
-        return 0 if val is None else val.ActiveProcesses
+        val, sz = _JOB_ACC(), ctypes.c_uint32()
+        return None if not self._query(self.handle, 1, ctypes.byref(val), ctypes.sizeof(val), ctypes.byref(sz)) or val.TotalProcesses < 1 else val
+    def child_process_count(self): return None if (val := self._accounting()) is None else val.TotalProcesses - 1
+    def active_processes(self): return 0 if (val := self._accounting()) is None else val.ActiveProcesses
     def terminate(self):
-        if self.handle is not None: self.api.TerminateJobObject(self.handle, 1)
+        if self.handle is not None: self._term(self.handle, 1)
     def close(self):
         if self.handle is not None:
             h, self.handle = self.handle, None
-            self.api.CloseHandle(h)
+            self._close(h)
 def _terminate_owned(proc, job=None):
     if job is not None:
         with _sup(OSError, ValueError): job.terminate()
@@ -537,12 +526,25 @@ class _DeadlineSocket:
         return io.BufferedReader(_DeadlineReader(self.sock.dup(), self.deadline))
     def close(self): self.sock.close()
 _REAL_HTTP_CONN = http.client.HTTPConnection
-def _nt_listening(): return __import__("modops_win32").tcp_listening_pids(loopback_only=True)
+def _as_port(v):
+    if isinstance(v, bool): return None
+    try: p = int(v)
+    except (ValueError, TypeError): return None
+    return p if 1 <= p <= 65535 else None
+def _nt_candidate_ports():
+    try:
+        w32 = __import__("modops_win32")
+        w32._LAST_TCP_OK = True
+        pids = w32.tcp_listening_pids(loopback_only=False)
+        return None if not w32._LAST_TCP_OK or not is_dict(pids) else set(pids)
+    except Exception: return None
 def _http_json(url, *, payload=None, timeout=3):
     deadline = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout)))
     parsed = urlsplit(local_url(url))
-    if os.name == "nt" and http.client.HTTPConnection is _REAL_HTTP_CONN and parsed.hostname in LOOPBACK and parsed.port not in _nt_listening():
-        raise ConnectionRefusedError(10061, f"loopback port {parsed.port} not listening")
+    eff_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if (os.name == "nt" and http.client.HTTPConnection is _REAL_HTTP_CONN
+            and parsed.hostname in LOOPBACK and (cands := _nt_candidate_ports()) is not None and eff_port not in cands):
+        raise ConnectionRefusedError(10061, f"loopback port {eff_port} not listening")
     body = _jd(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=_http_time_left(deadline))
     try:
@@ -633,20 +635,30 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     except (KeyError, IndexError, TypeError) as exc: raise ValueError("invalid provider response") from exc
     if not is_dict(ans) or not ans: raise ValueError("provider returned empty JSON object")
     return ans
+def _tcp_connectable(host, p, timeout=PROBE_TIMEOUT):
+    try:
+        with socket.create_connection((host, p), timeout=timeout): return True
+    except OSError: return False
 def _port_open(port, timeout=PROBE_TIMEOUT, host="127.0.0.1"):
     try:
-        if not 0 < (p := int(port)) <= 65535: return False
-        if os.name == "nt" and host in LOOPBACK: return p in _nt_listening()
-        with socket.socket(socket.AF_INET6 if ":" in str(host) else socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            return sock.connect_ex((host, p)) == 0
+        if (p := _as_port(port)) is None: return False
+        clean_host = str(host).strip().strip("[]")
+        if os.name == "nt" and clean_host.lower() in LOOPBACK:
+            if (cands := _nt_candidate_ports()) is not None and p not in cands: return False
+        return _tcp_connectable(clean_host, p, timeout)
     except (OSError, ValueError, TypeError): return False
 _REAL_PORT_OPEN = _port_open
 def _unit(v): return type(v) in (int, float) and 0 <= v <= 1
 def _probe_ports(ports, probe):
-    if probe is _REAL_PORT_OPEN and os.name == "nt":
-        pids = _nt_listening()
-        return {p: (isinstance(p, int) and p in pids) for p in ports}
+    if probe is _REAL_PORT_OPEN and os.name == "nt" and (cands := _nt_candidate_ports()) is not None:
+        out, check = {}, []
+        for p in ports:
+            if (np := _as_port(p)) is None or np not in cands: out[p] = False
+            else: check.append((p, np))
+        if check:
+            with concurrent.futures.ThreadPoolExecutor(len(check)) as pool:
+                out.update(zip((p for p, _ in check), pool.map(lambda it: _tcp_connectable("127.0.0.1", it[1]), check)))
+        return {p: out[p] for p in ports}
     with concurrent.futures.ThreadPoolExecutor(len(ports) or 1) as pool:
         return dict(zip(ports, pool.map(lambda p: bool(probe(p)), ports)))
 def _port(url):
