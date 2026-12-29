@@ -2744,8 +2744,8 @@
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Body, Face, and Hair",
       "search_terms": [
-        "CBBE 3BA",
-        "Caliente Beautiful Bodies Enhancer"
+        "Caliente Beautiful Bodies Enhancer",
+        "CBBE"
       ],
       "save_safe_default": true,
       "known_candidates": [
@@ -2755,13 +2755,14 @@
           "name": "Vanilla Body with UNP Textures",
           "quality_tier": 1,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
           "id": "cbbe-198",
           "modid": 198,
           "name": "Caliente's Beautiful Bodies Enhancer -CBBE-",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "supersedes": [
             "unp-vanilla-20517"
           ],
@@ -2770,20 +2771,28 @@
             "CBBE.esp"
           ],
           "save_safe": true
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "female-body-physics",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": [
+        "CBBE 3BA"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "cbbe-3ba-30174",
           "modid": 30174,
           "name": "CBBE 3BA",
           "quality_tier": 3,
-          "supersedes": [
-            "unp-vanilla-20517",
-            "cbbe-198"
-          ],
           "dll": false,
           "plugins": [
             "3BBB.esp",
-            "RaceMenuMorphsCBBE.esp"
+            "RaceMenuMorphsCBBE.esp",
+            "SOSPhysicsManager.esp"
           ],
           "save_safe": true
         }
@@ -2818,9 +2827,10 @@
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "NPC",
       "search_terms": [
-        "EasyNPC"
+        "EveryBodys Different"
       ],
-      "save_safe_default": true,
+      "complementary": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "ebd-15257",
@@ -2828,18 +2838,10 @@
           "name": "EBD SSE - EveryBodys Different Redone for SSE",
           "quality_tier": 1,
           "dll": false,
-          "save_safe": true
-        },
-        {
-          "id": "easynpc-52313",
-          "modid": 52313,
-          "name": "EasyNPC",
-          "quality_tier": 3,
-          "supersedes": [
-            "ebd-15257"
+          "plugins": [
+            "EBD.esp"
           ],
-          "dll": false,
-          "save_safe": true
+          "save_safe": false
         }
       ]
     },
@@ -2851,18 +2853,18 @@
         "BnP Eye Pack",
         "The Eyes of Beauty SSE"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
-          "id": "eyes-of-beauty-elves-16185",
+          "id": "eyes-of-beauty-16185",
           "modid": 16185,
-          "name": "The Eyes of Beauty SSE - Elves",
+          "name": "The Eyes of Beauty SSE",
           "quality_tier": 2,
           "dll": false,
           "plugins": [
-            "The Eyes Of Beauty - Elves Edition.esp"
+            "TheEyesOfBeauty.esp"
           ],
-          "save_safe": true
+          "save_safe": false
         },
         {
           "id": "bnp-eye-pack-76567",
@@ -2870,9 +2872,10 @@
           "name": "BnP - Eye Pack 2K",
           "quality_tier": 3,
           "supersedes": [
-            "eyes-of-beauty-elves-16185"
+            "eyes-of-beauty-16185"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -2882,40 +2885,28 @@
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "NPC",
       "search_terms": [
-        "RS Children Overhaul",
-        "Realistic RS Children Overhaul"
+        "RS Children Overhaul"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "rs-children-2650",
           "modid": 2650,
           "name": "RS Children Overhaul",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": false,
           "plugins": [
             "RSkyrimChildren.esm",
             "RSChildren.esp"
           ],
           "save_safe": false
-        },
-        {
-          "id": "realistic-rs-children-39359",
-          "modid": 39359,
-          "name": "Realistic RS Children Overhaul",
-          "quality_tier": 3,
-          "supersedes": [
-            "rs-children-2650"
-          ],
-          "dll": false,
-          "save_safe": true
         }
       ]
     },
     {
       "slot_id": "beast-race-overhaul",
       "category": "6 NPC and creature appearance, AI, behaviour",
-      "nexus_category": "Body, Face, and Hair",
+      "nexus_category": "Visuals and Graphics",
       "search_terms": [
         "Argonians Enhanced Remade",
         "Argonian Hair Plus"
@@ -2942,6 +2933,7 @@
             "argonian-hair-plus-29407"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -2949,12 +2941,12 @@
     {
       "slot_id": "guard-armor-overhaul",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
-      "nexus_category": "Armour",
+      "nexus_category": "Weapons and Armour",
       "search_terms": [
         "Sons of Skyrim",
         "Guards Armor Replacer"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "guards-armor-replacer-22671",
@@ -2962,12 +2954,15 @@
           "name": "Guards Armor Replacer SSE",
           "quality_tier": 2,
           "dll": false,
-          "save_safe": true
+          "plugins": [
+            "Guards_Armor_Replacer.esp"
+          ],
+          "save_safe": false
         },
         {
-          "id": "sons-of-skyrim-spid-83340",
-          "modid": 83340,
-          "name": "RMB SPIDified - Sons of Skyrim",
+          "id": "sons-of-skyrim-68656",
+          "modid": 68656,
+          "name": "Sons of Skyrim",
           "quality_tier": 3,
           "supersedes": [
             "guards-armor-replacer-22671"
@@ -2976,7 +2971,7 @@
           "plugins": [
             "NW_Sons_of_Skyrim.esp"
           ],
-          "save_safe": true
+          "save_safe": false
         }
       ]
     },
@@ -2996,6 +2991,7 @@
           "name": "LeanWolf's Better-Shaped Weapons SE",
           "quality_tier": 2,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3007,6 +3003,7 @@
             "leanwolf-bsw-2017"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3016,10 +3013,29 @@
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "nexus_category": "Clothing and Accessories",
       "search_terms": [
-        "RUSTIC Clothing",
-        "Common Clothes"
+        "RUSTIC Clothing"
       ],
       "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "rustic-clothing-4703",
+          "modid": 4703,
+          "name": "RUSTIC Clothing SE",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "added-clothing-pack",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Clothing and Accessories",
+      "search_terms": [
+        "Common Clothes"
+      ],
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "common-clothes-5063",
@@ -3027,27 +3043,41 @@
           "name": "Common Clothes (by FranklinZunge for SSE)",
           "quality_tier": 2,
           "dll": false,
-          "save_safe": true
-        },
-        {
-          "id": "rustic-clothing-4703",
-          "modid": 4703,
-          "name": "RUSTIC Clothing SE",
-          "quality_tier": 3,
-          "supersedes": [
-            "common-clothes-5063"
+          "plugins": [
+            "CommonClothes.esp"
           ],
-          "dll": false,
-          "save_safe": true
+          "save_safe": false
         }
       ]
     },
     {
       "slot_id": "fire-embers-fx",
       "category": "4 Lighting, weather, water, sky",
-      "nexus_category": "Visuals and Graphics",
+      "nexus_category": "Models and Textures",
       "search_terms": [
-        "Embers XD",
+        "Embers XD"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "embers-xd-37085",
+          "modid": 37085,
+          "name": "Embers XD",
+          "quality_tier": 3,
+          "dll": false,
+          "plugins": [
+            "Embers XD.esm",
+            "Embers XD.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "fire-audio-sfx",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": [
         "Embers FX"
       ],
       "save_safe_default": true,
@@ -3056,22 +3086,9 @@
           "id": "embers-fx-141818",
           "modid": 141818,
           "name": "Embers FX",
-          "quality_tier": 2,
-          "dll": false,
-          "save_safe": true
-        },
-        {
-          "id": "embers-xd-37085",
-          "modid": 37085,
-          "name": "Embers XD",
           "quality_tier": 3,
-          "supersedes": [
-            "embers-fx-141818"
-          ],
           "dll": false,
-          "plugins": [
-            "Embers XD.esm"
-          ],
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3081,28 +3098,39 @@
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Models and Textures",
       "search_terms": [
-        "Static Mesh Improvement Mod",
-        "Assorted Mesh Fixes"
+        "Static Mesh Improvement Mod"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "smim-659",
           "modid": 659,
           "name": "SMIM SE 2-08",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": false,
           "plugins": [
             "SMIM-SE-Merged-All.esp"
           ],
-          "save_safe": true
-        },
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "mesh-bugfixes",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Bug Fixes",
+      "search_terms": [
+        "Assorted Mesh Fixes"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "assorted-mesh-fixes-32117",
           "modid": 32117,
           "name": "Assorted Mesh Fixes",
           "quality_tier": 3,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3115,7 +3143,7 @@
         "Northern Roads",
         "Blended Roads"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "blended-roads-8834",
@@ -3149,36 +3177,48 @@
       "category": "3 Textures: landscape, architecture, clutter",
       "nexus_category": "Models and Textures",
       "search_terms": [
-        "Ruins Clutter Improved PBR",
+        "Ruins Clutter Improved",
         "High Poly Project"
       ],
+      "complementary": true,
       "save_safe_default": true,
       "known_candidates": [
         {
           "id": "ruins-clutter-5870",
           "modid": 5870,
           "name": "Ruins Clutter Improved SE",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
           "id": "high-poly-project-12029",
           "modid": 12029,
           "name": "High Poly Project",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": false,
+          "plugins": [],
           "save_safe": true
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "clutter-pbr-overlay",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": [
+        "Ruins Clutter Improved PBR"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "ruins-clutter-pbr-152196",
           "modid": 152196,
           "name": "Ruins Clutter Improved PBR",
           "quality_tier": 3,
-          "supersedes": [
-            "ruins-clutter-5870"
-          ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3186,7 +3226,7 @@
     {
       "slot_id": "dungeon-ruins-textures",
       "category": "3 Textures: landscape, architecture, clutter",
-      "nexus_category": "Models and Textures",
+      "nexus_category": "Visuals and Graphics",
       "search_terms": [
         "Underground 4K-8K",
         "Skyland Nordic Ruins"
@@ -3199,6 +3239,7 @@
           "name": "Skyland Nordic Ruins",
           "quality_tier": 1,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3210,6 +3251,7 @@
             "skyland-nordic-ruins-19116"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3222,6 +3264,7 @@
             "underground-14365"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3234,18 +3277,20 @@
         "Blade and Blunt",
         "Chocolate Poise"
       ],
+      "complementary": true,
       "save_safe_default": true,
       "known_candidates": [
         {
           "id": "chocolate-poise-70478",
           "modid": 70478,
           "name": "Chocolate Poise",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": true,
           "runtimes": [
             "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3268,7 +3313,7 @@
       "search_terms": [
         "Apothecary - An Alchemy Overhaul"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "apothecary-52130",
@@ -3290,7 +3335,7 @@
       "search_terms": [
         "Thaumaturgy - An Enchanting Overhaul"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "thaumaturgy-57138",
@@ -3312,7 +3357,7 @@
       "search_terms": [
         "Gourmet - A Cooking Overhaul"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "gourmet-96876",
@@ -3334,7 +3379,7 @@
       "search_terms": [
         "Pilgrim - A Religion Overhaul"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "pilgrim-54099",
@@ -3350,14 +3395,13 @@
       ]
     },
     {
-      "slot_id": "race-standing-stones",
+      "slot_id": "race-overhaul",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "nexus_category": "Overhauls",
       "search_terms": [
-        "Aetherius",
-        "Mundus"
+        "Aetherius"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "aetherius-26686",
@@ -3369,7 +3413,18 @@
             "Aetherius.esp"
           ],
           "save_safe": false
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "standing-stones-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": [
+        "Mundus"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
         {
           "id": "mundus-33411",
           "modid": 33411,
@@ -3384,11 +3439,10 @@
       ]
     },
     {
-      "slot_id": "camera-overhaul",
+      "slot_id": "first-person-camera",
       "category": "2 UI, HUD, QoL",
-      "nexus_category": "User Interface",
+      "nexus_category": "Immersion",
       "search_terms": [
-        "SmoothCam",
         "Improved Camera SE"
       ],
       "save_safe_default": true,
@@ -3397,14 +3451,28 @@
           "id": "improved-camera-93962",
           "modid": 93962,
           "name": "Improved Camera SE",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": true,
           "runtimes": [
-            "1.6.1170",
-            "1.7.104"
+            "1.6.1170"
           ],
+          "runtime_patch_modids": {
+            "1.7.104": 196452
+          },
+          "plugins": [],
           "save_safe": true
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "third-person-camera",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "Gameplay",
+      "search_terms": [
+        "SmoothCam"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "smoothcam-41252",
           "modid": 41252,
@@ -3413,9 +3481,11 @@
           "quality_tier": 3,
           "dll": true,
           "runtimes": [
-            "1.6.1170",
-            "1.7.104"
+            "1.6.1170"
           ],
+          "runtime_patch_modids": {
+            "1.7.104": 192993
+          },
           "plugins": [
             "SmoothCam.esl"
           ],
@@ -3431,6 +3501,7 @@
         "Wheeler",
         "WHEELER - Refined"
       ],
+      "complementary": true,
       "save_safe_default": true,
       "known_candidates": [
         {
@@ -3440,9 +3511,9 @@
           "quality_tier": 2,
           "dll": true,
           "runtimes": [
-            "1.6.1170",
-            "1.7.104"
+            "1.6.1170"
           ],
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3450,14 +3521,12 @@
           "modid": 167380,
           "name": "WHEELER - Refined",
           "quality_tier": 3,
-          "supersedes": [
-            "wheeler-97345"
-          ],
           "dll": true,
           "runtimes": [
             "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3478,6 +3547,7 @@
           "name": "Better Dialogue Controls",
           "quality_tier": 2,
           "dll": false,
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3489,6 +3559,7 @@
             "better-dialogue-controls-1429"
           ],
           "dll": false,
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3496,7 +3567,7 @@
     {
       "slot_id": "minimap-overhaul",
       "category": "2 UI, HUD, QoL",
-      "nexus_category": "User Interface",
+      "nexus_category": "Gameplay",
       "search_terms": [
         "Detailed MiniMap",
         "Dragon Eye Minimap"
@@ -3512,6 +3583,7 @@
           "runtimes": [
             "1.5.97"
           ],
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3524,16 +3596,16 @@
           ],
           "dll": true,
           "runtimes": [
-            "1.6.1170",
-            "1.7.104"
+            "1.6.1170"
           ],
+          "plugins": [],
           "save_safe": true
         },
         {
-          "id": "detailed-minimap-194402",
-          "modid": 194402,
-          "name": "Detailed MiniMap (3D Minimap) (No FPS cost)",
-          "quality_tier": 3,
+          "id": "dragons-eye-minimap-smf-189534",
+          "modid": 189534,
+          "name": "Dragon's Eye Minimap - SKSE Menu Framework",
+          "quality_tier": 2,
           "supersedes": [
             "minimap-49490",
             "dragons-eye-minimap-135489"
@@ -3543,6 +3615,25 @@
             "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
+          "save_safe": true
+        },
+        {
+          "id": "detailed-minimap-194402",
+          "modid": 194402,
+          "name": "Detailed MiniMap (3D Minimap) (No FPS cost)",
+          "quality_tier": 3,
+          "supersedes": [
+            "minimap-49490",
+            "dragons-eye-minimap-135489",
+            "dragons-eye-minimap-smf-189534"
+          ],
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3552,11 +3643,9 @@
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Bug Fixes",
       "search_terms": [
-        "USSEP",
-        "Scrambled Bugs",
-        "Bug Fixes SSE"
+        "USSEP"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "ussep-266",
@@ -3568,7 +3657,18 @@
             "unofficial skyrim special edition patch.esp"
           ],
           "save_safe": false
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "engine-bug-fixes",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": [
+        "Bug Fixes SSE"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "bug-fixes-sse-33261",
           "modid": 33261,
@@ -3579,20 +3679,60 @@
             "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "scrambled-bugs-fix",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": [
+        "Scrambled Bugs",
+        "Scrambled Updates"
+      ],
+      "complementary": true,
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "scrambled-bugs-43532",
           "modid": 43532,
           "name": "Scrambled Bugs",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170"
+          ],
+          "runtime_patch_modids": {
+            "1.7.104": 189511
+          },
+          "plugins": [],
+          "save_safe": true
+        },
+        {
+          "id": "scrambled-updates-189511",
+          "modid": 189511,
+          "name": "Scrambled Updates",
           "quality_tier": 3,
           "dll": true,
           "runtimes": [
-            "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
-        },
+        }
+      ]
+    },
+    {
+      "slot_id": "po3-tweaks-framework",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": [
+        "powerofthree's Tweaks"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
         {
           "id": "po3-tweaks-51073",
           "modid": 51073,
@@ -3604,6 +3744,7 @@
             "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
         }
       ]
@@ -3615,7 +3756,7 @@
       "search_terms": [
         "Dragons Use Thu'um"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "dragons-use-thuum-87085",
@@ -3623,7 +3764,10 @@
           "name": "Dragons Use Thu'um - Dragon AI Enhancements and New Fully Voiced Shouts",
           "quality_tier": 3,
           "dll": false,
-          "save_safe": true
+          "plugins": [
+            "DragonsUseThuum.esp"
+          ],
+          "save_safe": false
         }
       ]
     },
@@ -3635,7 +3779,7 @@
         "Convenient Horses",
         "Simple Horse Immersion Tweaks"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "simple-horse-tweaks-45249",
@@ -3689,7 +3833,7 @@
     {
       "slot_id": "music-distributor",
       "category": "10 Audio, music, immersion",
-      "nexus_category": "Audio",
+      "nexus_category": "Utilities",
       "search_terms": [
         "Music Type Distributor NG",
         "Music Type Distributor"
@@ -3705,6 +3849,7 @@
           "runtimes": [
             "1.6.1170"
           ],
+          "plugins": [],
           "save_safe": true
         },
         {
@@ -3717,9 +3862,9 @@
           ],
           "dll": true,
           "runtimes": [
-            "1.6.1170",
             "1.7.104"
           ],
+          "plugins": [],
           "save_safe": true
         }
       ]

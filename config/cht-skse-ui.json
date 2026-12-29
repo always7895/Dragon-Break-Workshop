@@ -85,29 +85,35 @@
   "skse/plugins/dynamicstringdistributor/*/*.json": "^string$",
   "skse/plugins/detailedminimap/translations/en.txt": "^[^;#=]+$",
   "skse/plugins/facelighting/languages/en.ini": "^[^;#=]+$",
+  "skse/plugins/facelighting/languages/zh-cn.ini": "^[^;#=]+$",
   "skse/plugins/ied/localization/english.json": "^\\d+$",
   "skse/plugins/hdtskinnedmeshconfigs/localization/zh_tw.json": "."
  },
  "extra_surfaces": {
   "interface/ingredientdescriptions.txt": {
    "mode": "line",
-   "rx": "^(\\s*\\d+\\s*:\\s*)(.+?)([ \\t]*)$"
+   "rx": "^(\\s*\\d+\\s*:\\s*)([^\\r\\n]+?)([ \\t]*\\r?)$"
+  },
+  "interface/creatures/categories.json": {
+   "mode": "json",
+   "key_rx": "."
   },
   "interface/creatures/**/*.json": {
    "mode": "json",
    "key_rx": "^(?:name|description|weakness|location|title|category|text)$",
    "exclude": [
+    "categories.json",
     "*_loot.json",
     "*_resist.json"
    ]
   },
-  "skse/plugins/completionistdata/translations/*.txt": {
+  "skse/plugins/completionistdata/translations/completionist_translations_*.txt": {
    "mode": "line",
-   "rx": "^((?!\\s*[;#])[^|\\r\\n]+\\|[ \\t]*)(.+?)([ \\t]*)$"
+   "rx": "^((?!\\s*[;#])[^|\\r\\n]+\\|[ \\t]*)([^\\r\\n]+?)([ \\t]*\\r?)$"
   },
   "skse/plugins/fightwithme/translations/*_english.txt": {
    "mode": "line",
-   "rx": "^((?!\\s*[;#])[^\\t\\r\\n]+\\t)(.+?)([ \\t]*)$"
+   "rx": "^((?!\\s*[;#])[^\\t\\r\\n]+\\t+)([^\\r\\n]+?)([ \\t]*\\r?)$"
   },
   "dragonborns bestiary.ini": {
    "mode": "ini",

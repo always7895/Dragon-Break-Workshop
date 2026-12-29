@@ -280,7 +280,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertEqual((4, 5, "OTHER", "OTHER"), (len(nfc), len(nfd), tr.classify(nfc), tr.classify("한국어")))
         self.assertEqual("value contains Hangul (Korean text is not Chinese)", tr.batch_problems("Iron Sword", "철검"))
         usable, rejected = tr.usable_dictionary({"Iron Sword": "철검", "철검": "鐵劍", "Use %s": "使用 %d", "Good %s": "良好 %s"})
-        self.assertEqual(({"Good %s": "良好 %s"}, 3), (usable, len(rejected)))
+        self.assertEqual(({"Good %s": "良好 %s", "철검": "鐵劍"}, 2), (usable, len(rejected)))
         import struct
         def _pack_il(rows):
             head, body = bytearray(), bytearray()

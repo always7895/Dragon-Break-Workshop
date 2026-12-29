@@ -82,7 +82,7 @@ def equal_priority_ties(rows, *, moved=None):
                      for lo in sorted((j for j in ov_c[hi] if j < hi and prio[j] == prio[hi]), reverse=True)), None)
         if pair is None: break
         lo, hi = pair
-        if not (_shift(lo, -1) or _shift(hi, 1, rows[lo]["player"] and rows[hi]["player"]) or _shift(hi, 1, True)): break
+        if not (_shift(lo, -1) or _shift(hi, 1, rows[lo]["player"] and rows[hi]["player"]) or _shift(hi, 1, True) or _shift(lo, -1, True)): break
     offsets = {rows[i]["folder"]: prio[i] for i in range(n) if prio[i] != orig[i]}
     ties = [{"priority": p, "owners": list(dict.fromkeys(rows[i]["owner"] for i in oc)),
              "folders": [rows[i]["folder"] for i in oc], "shared_files": ns,

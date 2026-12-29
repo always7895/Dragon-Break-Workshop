@@ -5,17 +5,19 @@ from pathlib import Path
 import modops_contracts_leaf as cc
 from modops_size import load_order_master_digest
 import modops_translate as tr
-from modops_shared import _err, is_dict, is_text, read_json
-from modops_shared import load_consts
+from struct import unpack_from as _up
+from struct import error as _SE
+from modops_translate import FILL_MOD as _FM
+from modops_shared import _err, cf, cfo, ga, gmap, gseq, gstr, is_dict, is_list, is_text, load_consts, read_json
 load_consts(globals(), "finalscan_c")
 SCHEMA = "modops.finalscan.v1"
 LEAK_CODES = _QT11
 def script_leak_gate(counts):
     for key, code in LEAK_CODES:
         if counts.get(key, 0): raise RuntimeError(f"{code}: {counts[key]} winning strings leak")
-_READ_ERRORS = (OSError, ValueError, struct.error)
-_DECODE_ERRORS = (ValueError, struct.error, zlib.error, lzma.LZMAError)
-def _attr(obj, name): return getattr(obj, name, None) or {}
+_READ_ERRORS = (OSError, ValueError, _SE)
+_DECODE_ERRORS = (ValueError, _SE, zlib.error, lzma.LZMAError)
+def _attr(obj, name): return ga(obj, name) or {}
 def _whole_swf(ok):
     if not ok: raise ValueError("truncated SWF")
 def _swf_glyphs(data): return set().union(*(glyphs for _, glyphs in _swf_fonts(data)))
@@ -26,27 +28,27 @@ def _swf_fonts(data):
         _whole_swf(len(data) >= 17)
         data = data[:8] + lzma.LZMADecompressor(lzma.FORMAT_ALONE).decompress(data[12:17] + b"\xff" * 8 + data[17:])  # unknown size: accepts streams with or without an end marker
     elif data[:3] != b"FWS": raise ValueError("not a SWF file")
-    _whole_swf(len(data) >= 9 and len(data) >= struct.unpack_from("<I", data, 4)[0])
+    _whole_swf(len(data) >= 9 and len(data) >= _up("<I", data, 4)[0])
     pos = 12 + (5 + 4 * (data[8] >> 3) + 7) // 8
     out = []
     while pos + 2 <= len(data):
-        code, length = divmod(struct.unpack_from("<H", data, pos)[0], 64)
+        code, length = divmod(_up("<H", data, pos)[0], 64)
         pos += 2
         if length == 0x3F:
             _whole_swf(pos + 4 <= len(data))
-            length, pos = struct.unpack_from("<I", data, pos)[0], pos + 4
+            length, pos = _up("<I", data, pos)[0], pos + 4
         tag_end = pos + length
         _whole_swf(tag_end <= len(data))
         if code in _QT100:
             _whole_swf(length >= 5 and (at := pos + 5 + data[pos + 4]) + 2 <= tag_end)
-            if (n := struct.unpack_from("<H", data, at)[0]):
+            if (n := _up("<H", data, at)[0]):
                 wide_off = data[pos + 2] & 0x08
                 wide_code = data[pos + 2] & 0x04 or code == 75
                 off_w = 4 if wide_off else 2
                 code_w = 2 if wide_code else 1
                 off_pos = at + 2 + n * off_w
                 _whole_swf(off_pos + off_w <= tag_end)
-                codes = at + 2 + struct.unpack_from("<I" if wide_off else "<H", data, off_pos)[0]
+                codes = at + 2 + _up("<I" if wide_off else "<H", data, off_pos)[0]
                 _whole_swf(off_pos + off_w <= codes <= tag_end - n * code_w)
                 out.append((data[pos + 5:pos + 5 + data[pos + 4]].rstrip(b"\0").decode("utf-8", "replace"), set(map(chr, struct.unpack_from(f"<{n}{'H' if wide_code else 'B'}", data, codes)))))
         if code == 0: return out
@@ -54,23 +56,23 @@ def _swf_fonts(data):
     raise ValueError("truncated SWF")
 _TTF_CACHE = {}
 def _ttf_glyphs(data):
-    offs = (struct.unpack_from(">I", data, 12) if struct.unpack_from(">I", data, 8)[0] else ()) if data[:4] == b"ttcf" else (0,)
+    offs = (_up(">I", data, 12) if _up(">I", data, 8)[0] else ()) if data[:4] == b"ttcf" else (0,)
     out = set()
     for head in offs:
-        tables = {data[head + 12 + 16 * i:head + 16 + 16 * i]: struct.unpack_from(">I", data, head + 20 + 16 * i)[0] for i in range(struct.unpack_from(">H", data, head + 4)[0])}
+        tables = {data[head + 12 + 16 * i:head + 16 + 16 * i]: _up(">I", data, head + 20 + 16 * i)[0] for i in range(_up(">H", data, head + 4)[0])}
         base = tables[b"cmap"]
-        for i in range(struct.unpack_from(">H", data, base + 2)[0]):
-            pid, eid, off = struct.unpack_from(">HHI", data, base + 4 + 8 * i)
+        for i in range(_up(">H", data, base + 2)[0]):
+            pid, eid, off = _up(">HHI", data, base + 4 + 8 * i)
             if pid != 0 and (pid, eid) not in _QT10: continue
             sub = base + off
             if (fmt := struct.unpack_from(">H", data, sub)[0]) == 4:  # shortcut: glyph-0 holes inside a segment count as covered, decode idRangeOffset if a font relies on them
-                n = struct.unpack_from(">H", data, sub + 6)[0] // 2
-                ends = struct.unpack_from(f">{n}H", data, sub + 14)
-                starts = struct.unpack_from(f">{n}H", data, sub + 16 + 2 * n)
+                n = _up(">H", data, sub + 6)[0] // 2
+                ends = _up(f">{n}H", data, sub + 14)
+                starts = _up(f">{n}H", data, sub + 16 + 2 * n)
                 out.update(chr(c) for s, e in zip(starts, ends) for c in range(s, min(e, 0xFFFE) + 1))
             elif fmt == 12:
-                for g in range(struct.unpack_from(">I", data, sub + 12)[0]):
-                    s, e = struct.unpack_from(">2I", data, sub + 16 + 12 * g)
+                for g in range(_up(">I", data, sub + 12)[0]):
+                    s, e = _up(">2I", data, sub + 16 + 12 * g)
                     out.update(map(chr, range(s, min(e, 0x10FFFF) + 1)))
     return out
 def _cached_ttf(p):
@@ -78,11 +80,11 @@ def _cached_ttf(p):
         key = (str(p), (st := p.stat()).st_mtime_ns, st.st_size)
         if (g := _TTF_CACHE.get(key)) is None: g = _TTF_CACHE[key] = _ttf_glyphs(p.read_bytes())
         return g
-    except (OSError, KeyError, struct.error, IndexError): return None
+    except (OSError, KeyError, _SE, IndexError): return None
 def _loose(sc, rel):
     ctx = sc.ctx
     hit = None
-    for folder in ([ctx.game / "Data"] if getattr(ctx, "game", None) else []) + [ctx.mo2 / "mods" / m for m in sc.enabled] + [ctx.mo2 / "overwrite"]:
+    for folder in ([ctx.game / "Data"] if ga(ctx, "game") else []) + [ctx.mo2 / "mods" / m for m in sc.enabled] + [ctx.mo2 / "overwrite"]:
         if (folder / rel).is_file(): hit = folder / rel
     return hit
 def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
@@ -93,7 +95,7 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
     if loaded:
         bsas = [Path(a["path"]) for a in reversed(loaded) if is_dict(a) and a.get("path") and (include_game_bsa or a.get("mod") != tr.GAME_LABEL)]
     else:
-        data_dir = ctx.game / "Data" if include_game_bsa and getattr(ctx, "game", None) else None
+        data_dir = ctx.game / "Data" if include_game_bsa and ga(ctx, "game") else None
         seen = set()
         bsas = []
         for folder in [ctx.mo2 / "mods" / m for m in reversed(sc.enabled)] + ([data_dir] if data_dir else []):
@@ -117,7 +119,7 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
                 )
     return None
 def extract_profile_font_glyphs(sc):
-    if getattr(sc, "ctx", None) is None: return None
+    if ga(sc, "ctx") is None: return None
     bc, ctx = {}, sc.ctx
     def loose(rel): return _vfs_bytes(sc, rel, include_game_bsa=False, cache=bc)
     try: cfg_raw = loose("interface/fontconfig.txt")
@@ -148,7 +150,7 @@ def extract_profile_font_glyphs(sc):
     sets["smf"] = vfs_swf("interface/fonts_en.swf") | smf_ttf | (vfs_swf("interface/fonts_cn.swf") if smf_en and smf_pri == "futura condensed (cn)" else set())
     with suppress(OSError, *_DECODE_ERRORS, AttributeError):
         if (su := loose("skse/plugins/communityshaders/settingsuser.json")) is not None:
-            cs_lang = (json.loads(su.decode("utf-8-sig")).get("General") or {}).get("Language") or ""
+            cs_lang = gstr(gmap(json.loads(su.decode("utf-8-sig")), "General"), "Language")
     if cs_lang == "zh_TW":
         wf = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
         cs_cjk = next((g for fn in _QT8 if (g := _cached_ttf(wf / fn))), set())
@@ -162,23 +164,23 @@ def load_allowlist(path=None):
     entries = []
     problems = []
     for i, entry in enumerate(data.get("entries", []) if is_dict(data) else []):
-        if not is_dict(entry) or not str(entry.get("reason", "")).strip() or not any(entry.get(f) not in _QT101 for f in _MATCH_FIELDS):
+        if not is_dict(entry) or not str(gstr(entry, "reason")).strip() or not any(entry.get(f) not in _QT101 for f in _MATCH_FIELDS):
             problems.append(f"allowlist entry {i}: needs a reason and a matcher field")
         else: entries.append(entry)
     return entries, problems
 def _allowed(gap, entries):
-    g = {f: str(gap.get(f, "")).casefold() for f in _MATCH_FIELDS[:-1]}
+    g = {f: cfo(gap.get(f)) for f in _MATCH_FIELDS[:-1]}
     return next((e["reason"] for e in entries if (e.get("text") in (None, "") or e["text"] == gap.get("text")) and all(str(e[f]).casefold() == g[f] for f in _MATCH_FIELDS[:-1] if e.get(f) not in (None, ""))), None)
 def _allowlist_matcher(entries):
     by_t, by_p, by_s, wild = {}, {}, {}, []
     for e in entries:
         if e.get("text"): by_t.setdefault(e["text"], []).append(e)
-        elif e.get("plugin"): by_p.setdefault(str(e["plugin"]).casefold(), []).append(e)
-        elif e.get("surface"): by_s.setdefault(str(e["surface"]).casefold(), []).append(e)
+        elif e.get("plugin"): by_p.setdefault(cf(e["plugin"]), []).append(e)
+        elif e.get("surface"): by_s.setdefault(cf(e["surface"]), []).append(e)
         else: wild.append(e)
     return lambda g: bool(c := (
-        *by_t.get(g.get("text"), ()), *by_p.get(str(g.get("plugin", "")).casefold(), ()),
-        *by_s.get(str(g.get("surface", "")).casefold(), ()), *wild,
+        *gseq(by_t, g.get("text")), *gseq(by_p, cfo(g.get("plugin"))),
+        *gseq(by_s, cfo(g.get("surface"))), *wild,
     )) and _allowed(g, c) is not None
 def _winning_text(sc):
     owner = {}
@@ -187,7 +189,7 @@ def _winning_text(sc):
     for plugin in sc.parsed:
         for item in plugin["record"]["texts"]:
             if owner.get(k := (item[0], item[1])) is plugin: rows.setdefault(k, []).append(item)
-    return {k: (p, rows.get(k, [])) for k, p in owner.items() if k in rows or p.get("mod") == tr.FILL_MOD}
+    return {k: (p, rows.get(k, [])) for k, p in owner.items() if k in rows or p.get("mod") == _FM}
 def _patch_checks(sc, final=None):
     final, out, patch_paths = _winning_text(sc) if final is None else final, {"records": 0, "texts": Counter(), "by_record": {}, "english": []}, {p["path"] for p in sc.parsed if tr._is_conflict_patch(p)}
     for key, owner in sc.fill_record_winners.items():
@@ -208,8 +210,8 @@ def _patch_checks(sc, final=None):
     out["texts"] = dict(out["texts"])
     return out
 def _original(sc, rel, fallback_rel=None):
-    return next((hit for key in (rel, fallback_rel) if key for hit in reversed(sc.providers.get(key, ())) if hit[0] != tr.FILL_MOD), _QT102)
-def _src_mod(sc, rel, mod, fallback_rel=None): return mod if mod != tr.FILL_MOD else _original(sc, rel, fallback_rel)[0] or mod
+    return next((hit for key in (rel, fallback_rel) if key for hit in reversed(gseq(sc.providers, key)) if hit[0] != _FM), _QT102)
+def _src_mod(sc, rel, mod, fallback_rel=None): return mod if mod != _FM else _original(sc, rel, fallback_rel)[0] or mod
 def _orig_prov(sc, rel, fallback_rel=None): return _original(sc, rel, fallback_rel)[1]
 def _od(s, t): return isinstance(s, str) and s != t and bool(hit := [r for r in tr.owner_terms.load_rules() if r.matches(s)]) and (tr.owner_terms.apply(s, t, hit) != t or bool(tr.owner_terms.missing_forms(s, t, hit)))  # only matching rules act
 def _unv_pair(vt, surf, key, src, text):
@@ -217,9 +219,9 @@ def _unv_pair(vt, surf, key, src, text):
 def _gap_vt(g, vt):
     s = g.get("surface")
     if s in _QT6:
-        p = vt.get("plugin_text", {}).get((g.get("origin"), g.get("object_id"), g.get("subrecord"), g.get("n")))
-        return vt.get("localized_strings", {}).get((g.get("strings_path"), g.get("string_id")), p) if g.get("strings_path") else p
-    return vt.get(s, {}).get((g.get("plugin"), g.get("formid"), g.get("n")) if s == "translation_txt" else (g.get("plugin"), g.get("n")))
+        p = gmap(vt, "plugin_text").get((g.get("origin"), g.get("object_id"), g.get("subrecord"), g.get("n")))
+        return gmap(vt, "localized_strings").get((g.get("strings_path"), g.get("string_id")), p) if g.get("strings_path") else p
+    return gmap(vt, s).get((g.get("plugin"), g.get("formid"), g.get("n")) if s == "translation_txt" else (g.get("plugin"), g.get("n")))
 def _corrupt(raw, text): return tr._decode_utf8(raw) is None and (tr._is_corrupted_string(raw) or tr._raw_untrusted(raw, text))
 def _row(where, text, mod, surface, plugin, formid="-", *, drift=False, unv=False, **extra):
     row = {"mod": mod, "surface": surface, "plugin": plugin, "text": text, "_owner_drift": drift, "_unv_target": unv, **extra}
@@ -251,7 +253,7 @@ def _translation_files(sc, language, vt=None):
     def add(where, text="", formid="-", *, drift=False, unv=vt is not None): values.append(_row(where, text, src_mod, "translation_txt", rel, formid, drift=drift, unv=unv))
     for rel, (mod, path) in sc.winners.items():
         m = _FILE.match(rel)
-        filled = mod == tr.FILL_MOD
+        filled = mod == _FM
         if not (m and m.group(2) == language):
             if not (filled and rel.startswith("interface/") and rel.endswith(".txt") and not tr.skse_ui_pattern(rel)): continue
             try: raw_t = path.read_bytes()
@@ -298,20 +300,20 @@ def _vmad_leaks(vp, src_vp=None):
     import modops_vfs_engine as vfs
     vstrs = []
     try: vstrs = [tr.decode_text(s[2]) for s in tr._vmad_spans(vp, all_strings=True)]
-    except (ValueError, struct.error): vstrs = _VMAD_RUN.findall(vp.decode("utf-8", "replace")) or [tr.decode_text(vp)]
+    except (ValueError, _SE): vstrs = _VMAD_RUN.findall(vp.decode("utf-8", "replace")) or [tr.decode_text(vp)]
     try:
         if tail := vp[vfs.parse_vmad(vp):]:
             src_tail = None
             if src_vp is not None:
                 try: src_tail = src_vp[vfs.parse_vmad(src_vp):]
-                except (ValueError, struct.error): src_tail = None
+                except (ValueError, _SE): src_tail = None
             if src_tail is None or tail != src_tail:
                 found, i = [], 0
                 while i + 2 <= len(tail):
-                    n = struct.unpack_from("<H", tail, i)[0]
+                    n = _up("<H", tail, i)[0]
                     if 0 < n <= len(tail) - i - 2:
                         with suppress(UnicodeDecodeError):
-                            s = tail[i + 2:i + 2 + n].decode("utf-8")
+                            s = tail[i + 2:i + 2 + n].decode()
                             if s and all(ch.isprintable() or ch in "\r\n\t" for ch in s):
                                 found.append(s)
                                 i += 2 + n
@@ -319,35 +321,35 @@ def _vmad_leaks(vp, src_vp=None):
                     i += 1
                 runs = _VMAD_RUN.findall(tail.decode("utf-8", "replace"))
                 vstrs.extend([*found, *runs] or [tail.decode("utf-8", "replace")])
-    except (ValueError, struct.error):
+    except (ValueError, _SE):
         if not vstrs: vstrs = [tr.decode_text(vp)]
     return list(dict.fromkeys(vstrs)) or [""]
 def _parent_nontext_ok(plugin, src_p, key, pcache):
-    kind = (plugin["record"]["rtypes"].get(key) or "").encode("latin-1")
+    kind = (gstr(plugin["record"]["rtypes"], key)).encode("latin-1")
     if kind not in tr._PARENT_FORM_IDS: return False
     try:
         fm, _fr, _fl, frows = tr._winning_parent_index(plugin["path"], pcache)
         sm, _sr, _sl, srows = tr._winning_parent_index(src_p["path"], pcache)
         fraw, sraw = frows.get((kind, key)), srows.get((kind, key))
         return fraw is not None and sraw is not None and tr._parent_semantic_record(fraw, kind, fm, lambda _p: b"") == tr._parent_semantic_record(sraw, kind, ([*sm, src_p["name"]] if len(sm) < 254 else sm), lambda _p: b"")
-    except (OSError, ValueError, struct.error, zlib.error): return False
+    except (OSError, ValueError, _SE, zlib.error): return False
 def _winning_strings(sc, vt=None, final=None):
     out, fsp, vt, by_pos, seen_sids, pcache, src_vmad = [], _attr(sc, "fill_source_positions"), (getattr(sc, "validated_targets", None) if vt is None else vt), {}, set(), {}, {}
     winners = _attr(sc, "winners")
     checked = vt is not None
     for key, (plugin, texts) in (_winning_text(sc) if final is None else final).items():
-        is_fill, fid = plugin.get("mod") == tr.FILL_MOD, f"{key[0]}:{key[1]:06X}"
+        is_fill, fid = plugin.get("mod") == _FM, f"{key[0]}:{key[1]:06X}"
         spos = fsp.get(key) if is_fill else None
         src_p = plugin if spos is None else sc.parsed[spos]
         rec, src_rec = plugin["record"], src_p["record"]
-        is_parent_rec = is_fill and any((gt, *key) in (rec.get("parents") or {}) for gt in _QT5)
+        is_parent_rec = is_fill and any((gt, *key) in (gmap(rec, "parents")) for gt in _QT5)
         def add(record, sub="", text="", surface="plugin_text", *, tag="", unv=True, **extra):
             out.append(_row(f"{plugin['name']} {fid}{tag}", text, src_p.get("mod"), surface, src_p["name"], fid, unv=unv, record=record, subrecord=sub, **extra))
         def add_record(): add(src_rec["rtypes"].get(key, ""))
         def add_vmad(leaks):
             for leak in leaks: add(src_rec["rtypes"].get(key, "QUST"), "VMAD", leak, "vmad", tag=" VMAD")
-        def differs(field): return (rec.get(field) or {}).get(key) != (src_rec.get(field) or {}).get(key)
-        vps = (rec.get("vmad_payloads") or {}).get(key) or ()
+        def differs(field): return (gmap(rec, field)).get(key) != (gmap(src_rec, field)).get(key)
+        vps = gseq(gmap(rec, "vmad_payloads"), key)
         if checked and is_fill and spos is None:
             for vp in vps: add_vmad(_vmad_leaks(vp))
         if checked and spos is not None:
@@ -358,16 +360,16 @@ def _winning_strings(sc, vt=None, final=None):
             if ([m.casefold() for m in rec["masters"][:len(sm_p)]] != sm_p or differs("nontext_digests")) and not (is_parent_rec and _parent_nontext_ok(plugin, src_p, key, pcache)): add_record()
             if differs("vmad_digests"):
                 if (sv_map := src_vmad.get(src_p["path"])) is None: sv_map = src_vmad[src_p["path"]] = tr.read_plugin_text(src_p["path"], all_groups=True).get("vmad_payloads") or {}
-                svps = sv_map.get(key) or ()
+                svps = gseq(sv_map, key)
                 add_vmad([s for i, vp in enumerate(vps) for s in _vmad_leaks(vp, svps[i] if i < len(svps) else None)] if vps else [""])
             elif differs("sub_counts"): add_record()
             have = {(s, n) for _, _, _, s, n, _ in texts}
-            for _, _, rt, s, n, v in by_rec.get(key, ()):
+            for _, _, rt, s, n, v in gseq(by_rec, key):
                 if (s, n) not in have:
                     if isinstance(v, int):
                         sk = tr.strings_kind(rt, s)
-                        ow = _src_mod(sc, f"strings/{tr._stem(src_p['name'])}_english.{sk}".casefold(), tr.FILL_MOD)
-                        v = sc.strings.lookup(src_p["name"], v, sk, ow)[0] if ow != tr.FILL_MOD else None
+                        ow = _src_mod(sc, f"strings/{tr._stem(src_p['name'])}_english.{sk}".casefold(), _FM)
+                        v = sc.strings.lookup(src_p["name"], v, sk, ow)[0] if ow != _FM else None
                     if v and (head := v.split(b"\0", 1)[0]) and not (rt == "GMST" and tr._ASSET_TEXT.search(head)): add(rt, s, tag=f" {rt}.{s}")
         rec_changed = loc_any = False
         for origin, oid, rtype, sub, n, value in texts:
@@ -376,7 +378,7 @@ def _winning_strings(sc, vt=None, final=None):
                 srel = f"strings/{tr._stem(plugin['name'])}_english.{tr.strings_kind(rtype, sub)}".casefold()
                 seen_sids.add((srel, value))
                 raw = sc.strings.lookup(plugin["name"], value, tr.strings_kind(rtype, sub))[0]
-            loc_fill = srel is not None and sc.winners.get(srel, (None,))[0] == tr.FILL_MOD
+            loc_fill = srel is not None and sc.winners.get(srel, (None,))[0] == _FM
             if raw is None:
                 if checked and srel and (is_fill or (loc_fill and tr._plugin_field_text(sc, src_p, field, original=True) is not None)): add(rtype, sub, tag=tag)
                 continue
@@ -390,15 +392,15 @@ def _winning_strings(sc, vt=None, final=None):
                 if rtype == "GMST" and tr._ASSET_TEXT.search(raw.split(b"\0", 1)[0]): continue
                 if sub == "VMAD" and not tr.is_translation_key(text) and (tr._skip_vmad_modname(sc, src_p.get("mod"), text) or tr._tab_stays(sc, plugin, (field[0], field[1], field[3]), text)): continue
             surf, tgt_k = ("localized_strings", (srel, value)) if spos is None else ("plugin_text", field)
-            unv = checked and filled and (not fill_edit or _unv_pair(vt, surf, tgt_k, src, text) or (laundered and vt.get(surf, {}).get(tgt_k) != (src, text)))
+            unv = checked and filled and (not fill_edit or _unv_pair(vt, surf, tgt_k, src, text) or (laundered and gmap(vt, surf).get(tgt_k) != (src, text)))
             add(rtype, sub, text, "vmad" if sub == "VMAD" else "plugin_text", tag=tag, unv=unv, drift=fill_edit and _od(src, text), _raw_corrupt=_corrupt(raw, text) or laundered)
         if checked and spos is not None and not (is_parent_rec or rec_changed or loc_any): add_record()
-    loc_stems = {Path(p["name"]).stem.casefold() for p in getattr(sc, "parsed", ()) if (p.get("record") or {}).get("localized")}
+    loc_stems = {Path(p["name"]).stem.casefold() for p in getattr(sc, "parsed", ()) if (gmap(p, "record")).get("localized")}
     def table(path, kind):
         try: return tr.parse_strings(path.read_bytes(), kind)
         except _READ_ERRORS: return None
     for rel, (mod, path) in sorted(winners.items()):
-        if mod == tr.FILL_MOD and rel.startswith("strings/") and rel.endswith(_QT3):
+        if mod == _FM and rel.startswith("strings/") and rel.endswith(_QT3):
             kind, src_mod, orig_tbl = rel.rsplit(".", 1)[-1], _src_mod(sc, rel, mod), None
             m = _QR103.fullmatch(rel)
             cur_tbl = table(path, kind)
@@ -446,7 +448,7 @@ def _check_fill_json(cur_raw, orig_raw, allow_key, *, cs_from_en=False, allow_or
                 for k, v in rows:
                     if k in bm: walk(v, bm[k], k, False, sub_f)
                     else: leak(v)
-        elif isinstance(a, list):
+        elif is_list(a):
             if len(a) != len(b): leak(a)
             else:
                 for x, y in zip(a, b): walk(x, y, "" if in_list else pk, True, sub_f)
@@ -484,7 +486,7 @@ def _mcm_values(sc, vt=None):
     def add(text="", **flags): out.append(_row(f"{rel} ({src_mod})", text, src_mod, "mcm_config", rel, None, **flags))
     for rel, (mod, path) in sorted(sc.winners.items()):
         if rel.startswith("mcm/config/") and rel.endswith(".json"):
-            filled, src_mod, orig_raw, orig_v = mod == tr.FILL_MOD, _src_mod(sc, rel, mod), None, None
+            filled, src_mod, orig_raw, orig_v = mod == _FM, _src_mod(sc, rel, mod), None, None
             if filled and (op := _orig_prov(sc, rel)) is not None:
                 with suppress(OSError, ValueError): orig_v = list(tr.mcm_display_strings(tr._load_json_dups(orig_raw := tr._decode_data(op.read_bytes()))[0]))
             try:
@@ -510,7 +512,7 @@ def _pex_values(sc, vt=None):
     out = []
     def add(tag, text="", formid="-", *, drift=False, unv=vt is not None): out.append(_row(f"{rel} {tag}", text, src_mod, "pex_notifications", rel, formid, drift=drift, unv=unv))
     for rel, (mod, path) in sorted(_attr(sc, "winners").items()):
-        if mod == tr.FILL_MOD and rel.startswith("scripts/") and rel.endswith(".pex"):
+        if mod == _FM and rel.startswith("scripts/") and rel.endswith(".pex"):
             src_mod, op = _src_mod(sc, rel, mod), _orig_prov(sc, rel)
             whole = f"({src_mod})"
             try:
@@ -533,7 +535,7 @@ def _pex_values(sc, vt=None):
             else:
                 for i, (sr, or_) in enumerate(zip(sp_s, op_s)):
                     if sr == or_: continue
-                    try: txt, src = sr.decode("utf-8"), or_.decode("utf-8")
+                    try: txt, src = sr.decode(), or_.decode()
                     except UnicodeDecodeError: add(f"#{i}", formid=f"#{i}")
                     else: add(f"#{i}", txt, f"#{i}", drift=_od(src, txt), unv=_unv_pair(vt, "pex_notifications", (rel, i), src, txt))
                 if sp_s == op_s: add(whole)
@@ -566,7 +568,7 @@ def _skse_values(sc, vt):
         try: return tr.iter_skse_tween_values(rel, path)
         except (OSError, ValueError): return _QT102
     for rel, (mod, path) in sorted(sc.winners.items()):
-        filled = mod == tr.FILL_MOD
+        filled = mod == _FM
         zhtw = rel == tr._CS_ZHTW
         if not filled and rel == tr._CS_EN and tr._CS_ZHTW in sc.winners: continue
         fb = tr._CS_EN if zhtw else None
@@ -614,13 +616,13 @@ def _skse_values(sc, vt):
 def _record_key(gap): return gap.get("origin"), gap.get("object_id")
 @tr.owner_terms.one_stat_per_run()
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
-    learned = Path(ctx.profile_dir) / "modops-translate-dictionary.json" if getattr(ctx, "profile_dir", None) else None
+    learned = Path(ctx.profile_dir) / "modops-translate-dictionary.json" if ga(ctx, "profile_dir") else None
     dictionary = learned if learned is not None and learned.is_file() else tr.ROOT / "config/cht-dictionary.json"
     sc = scan if scan is not None else tr._scan_with_prior_fill(ctx, dictionary)[0]
     (entries, allow_problems), ucfg = load_allowlist(allowlist_path), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules)
     listed = _allowlist_matcher(entries)
-    left, kept, allowed, vt, vt_auto, parsed = [], 0, 0, getattr(sc, "validated_targets", None), False, getattr(sc, "parsed", ())
-    fill_archives = [a for a in _attr(sc, "runtime").get("loaded_archives", ()) if is_dict(a) and a.get("mod") == tr.FILL_MOD]
+    left, kept, allowed, vt, vt_auto, parsed = [], 0, 0, ga(sc, "validated_targets"), False, getattr(sc, "parsed", ())
+    fill_archives = [a for a in gseq(_attr(sc, "runtime"), "loaded_archives") if is_dict(a) and a.get("mod") == _FM]
     if vt is None and getattr(ctx, "mo2", None) is not None and (fill_archives or any(p.get("mod") == tr.FILL_MOD for p in parsed) or any(m == tr.FILL_MOD for m, _ in _attr(sc, "winners").values())):
         merged = tr.prior_dictionary(sc, tr.load_dictionary(dictionary))[0]
         fill_d = {**tr._id_exact_entries(merged), **tr._usable_fill_dictionary(sc, merged)[0]}
@@ -629,10 +631,10 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     simplified = tr.SIMPLIFIED_ONLY if simplified_only is None else frozenset(simplified_only)
     fsp = _attr(sc, "fill_source_positions")
     rw = _attr(sc, "record_winners")
-    fp = {p["path"] for p in parsed if p.get("mod") == tr.FILL_MOD}
+    fp = {p["path"] for p in parsed if p.get("mod") == _FM}
     unv_rec = {rk for rk, wp in rw.items() if wp in fp and rk not in fsp}
     unv_h = [g for g in getattr(sc, "heal_gaps", ()) if _record_key(g) in unv_rec]
-    unv_fill = [(w, t, m) for w, t, m in strings if m.get("mod") == tr.FILL_MOD and (vt is not None or not listed(m))]
+    unv_fill = [(w, t, m) for w, t, m in strings if m.get("mod") == _FM and (vt is not None or not listed(m))]
     unv = [g for g in (*getattr(sc, "refill_gaps", ()), *unv_h) if _record_key(g) not in fsp] + [{**m, "class": c} for _, t, m in unv_fill if (c := tr.scan_class(t, None)) in ("EN", "CHS", "JA")]
     def pending(gaps, classes): return [*(g for g in gaps if not (vt_auto and tr._validated_pair(g["text"], _gap_vt(g, vt)))), *(g for g in unv if g["class"] in classes)]
     for gap in pending(sc.gaps, _QT1):
@@ -644,8 +646,8 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     patch, (files, file_problems, runtime_keys, tl_values), mcm, pex_vals = _patch_checks(sc, final), _translation_files(sc, language, vt), _mcm_values(sc, vt), _pex_values(sc, vt)
     for a in fill_archives: pex_vals.append(_row(Path(str(a.get("path", ""))).name or tr.FILL_MOD, "", tr.FILL_MOD, "pex_notifications", str(a.get("path", "")), unv=True))
     for p in parsed:
-        if p.get("mod") == tr.FILL_MOD and (not tr._is_generated_fill(p) or not p["record"]["records"]):
-            pex_vals.append(_row(p.get("name") or tr.FILL_MOD, "", tr.FILL_MOD, "plugin_text", p.get("name") or "", unv=True))
+        if p.get("mod") == _FM and (not tr._is_generated_fill(p) or not p["record"]["records"]):
+            pex_vals.append(_row(p.get("name") or _FM, "", _FM, "plugin_text", gstr(p, "name"), unv=True))
     skse_vals, desc_vals = _skse_values(sc, vt), _desc_ini_values(sc)
     raw = _raw_keys(sc, runtime_keys, strings, mcm, skse_vals, tl_values)
     every = (strings + tl_values + [x for x in mcm if not tr.is_translation_key(x[1]) or x[2].get("_raw_corrupt")]
@@ -658,12 +660,13 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     def healed(flag): return [(f"{g.get('plugin')} {g.get('formid')}", g["text"]) for g in unv_h if flag(g) and not listed(g)]
     moji = [(w, t) for w, t, m in every if tr.is_mojibake_text(t) or m.get("_raw_corrupt")] + healed(lambda g: g.get("corrupted_source"))
     dm = {}
+    def _dr(t, sf):
+        if (v := dm.get(dk := (t, sf))) is None:
+            v = dm[dk] = tr.taiwan_unify(t, surface=sf, cfg=ucfg) != t and not cc.script_class(t, simplified)
+        return v
     drift = [
         (w, t) for w, t, m in every
-        if m.get("_owner_drift") or dm.setdefault(
-            (t, sf := "vmad" if m["surface"] in _QT_VMS or m.get("subrecord") == "VMAD" else "plugin"),
-            tr.taiwan_unify(t, surface=sf, cfg=ucfg) != t and not cc.script_class(t, simplified),
-        )
+        if m.get("_owner_drift") or _dr(t, "vmad" if m["surface"] in _QT_VMS or m.get("subrecord") == "VMAD" else "plugin")
     ] + healed(lambda g: "unified" in g)
     fonts, missing, glyph_rows = {**dict.fromkeys(("ui", "book", "handwritten", "smf", "cs_en", "cs"), glyphs), "declared": {"ui", "book", "handwritten"}} if glyphs is not None else extract_profile_font_glyphs(sc), set(), []
     if fonts is not None:
@@ -672,7 +675,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
         def font_for(w, m):
             if w.endswith(" BOOK.DESC"): return "book", book
             if m["surface"] != "skse_ui": return "ui", fonts["ui"]
-            p = (m.get("plugin") or "").casefold()
+            p = (gstr(m, "plugin")).casefold()
             return (("smf_ui", smf_ui) if p.startswith("skse/plugins/followerequipcontrol/")
                     else ("smf", fonts["smf"]) if p.startswith("skse/plugins/sksemenuframeworkstrings")
                     else ("cs_en", fonts["cs_en"]) if p == tr._CS_EN

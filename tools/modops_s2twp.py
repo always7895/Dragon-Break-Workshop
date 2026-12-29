@@ -63,10 +63,22 @@ def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()
 def simplified_only_characters(): return _tables()["simplified_only"]
 def unmatched_polysemy_chars(text):
     t = _tables()
-    return tuple(dict.fromkeys(s for s, _ in _st_segments(_str(text), t) if len(s) == 1 and s in t["one_to_many"]))
+    return tuple(dict.fromkeys(
+        s for s, _ in _st_segments(_str(text), t)
+        if len(s) == 1 and s in t["one_to_many"] and len(polysemy_candidates(s)) > 1
+    ))
 def polysemy_candidates(ch):
     t = _tables()
-    return tuple(dict.fromkeys(c for v in t["st_characters"].get(_str(ch), ()) for c in (v, _convert_taiwan(v, t))))
+    return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in t["st_characters"].get(_str(ch), ())))
+def poly_template(text, slots):
+    t, parts, buf = _tables(), [], []
+    for s, trad in _st_segments(_str(text), t):
+        if len(s) == 1 and s in t["one_to_many"] and len(cands := polysemy_candidates(s)) > 1:
+            if buf: parts, buf = [*parts, _convert_taiwan("".join(buf), t)], []
+            parts.append(f"\ufdd0{len(slots)}\ufdd1")
+            slots.append(cands)
+        else: buf.append(trad)
+    return "".join(parts + ([_convert_taiwan("".join(buf), t)] if buf else []))
 def one_to_many_expectations(text):
     tables = _tables()
     out = []

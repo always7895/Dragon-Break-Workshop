@@ -3,7 +3,10 @@ import contextlib, ctypes, json, os, re, shutil, time
 from pathlib import Path
 import modops_hostlock as lock
 from modops_hostlock import MIN_FREE
-from modops_shared import enabled_mods, file_mtime, hash_file, process_start, profile_text, read_json, read_json_dict as _dict, sha256_json, write_json
+from modops_shared import (
+    enabled_mods, file_mtime, ga, hash_file, is_dict, is_text, process_start, profile_text, read_json,
+    read_json_dict as _dict, sha256_json, write_json,
+)
 ROOT = Path(__file__).resolve().parents[1]
 TEXT, MAX_TRIES, WEEK_S, FILES = read_json(ROOT / "config" / "ready-messages.json"), 2, 604800, ("toolkit", "catalogue")
 DAY_S, DAY_RUNS, TRY_FOR_S, PAUSE_S = 86400, 8, 12 * 3600, 3600
@@ -96,12 +99,23 @@ def _newest_save(ctx, s):
     if new.name.casefold().startswith("modops"): return _say(ctx, "test_save", new.name)
     bad = ""
     try: _ess_header(new)
-    except ValueError: bad = new.name
-    if not bad and (sk := new.with_suffix(".skse")).exists() and not sk.stat().st_size: bad = sk.name
+    except (OSError, ValueError): bad = new.name
+    if not bad and (sk := new.with_suffix(".skse")).is_file():
+        with contextlib.suppress(OSError):
+            if not sk.stat().st_size: bad = sk.name
     if bad:
-        idx = _dict(Path(ctx.backup) / "played/index.json") if getattr(ctx, "backup", None) else {}
-        ent = (idx.get(new.name) or next(iter(idx.values()), None)) if isinstance(idx, dict) else None
-        bp = ent.get("path") if isinstance(ent, dict) else str(ent or "")
+        played = Path(bk) / "played" if (bk := ga(ctx, "backup")) else None
+        idx = _dict(played / "index.json") if played else {}
+        def _ok(p):
+            try: return p.is_file() and bool(_ess_header(p) or 1) and not ((cs := p.with_suffix(".skse")).is_file() and not cs.stat().st_size)
+            except (OSError, ValueError): return False
+        cands = sorted(
+            ((k == new.name or k.endswith("-" + new.stem), _mtime(p), i, p)
+             for i, (k, v) in enumerate(idx.items()) if is_dict(v)
+             and (p := Path(vp) if is_text(vp := v.get("path")) and vp else (played / f"{k}.ess" if played and ".ess" in v else None))),
+            reverse=True,
+        )
+        bp = next((str(p) for _, _, _, p in cands if _ok(p)), "")
         s["advice"]["newest_save"] = _say(ctx, "bad_save", bad) + (f" ({bp})" if bp else "")
     return ""
 def _install_health(ctx, s):
