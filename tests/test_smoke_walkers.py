@@ -54,15 +54,15 @@ class WalkerSmoke(unittest.TestCase):
         put(self.path, record("TES4", 0, [body + b"XXXX\x04\x00"]))
         at(plugin_records(self.path)["errors"])
         with self.assertRaises(PluginError): tr.plugin_header(self.path)
-        escaped = bytearray(record("WEAP", 0x800, []))
-        struct.pack_into("<I", escaped, 4, 24)
+        struct.pack_into("<I", (escaped := bytearray(record("WEAP", 0x800, []))), 4, 24)
         put(self.path, plugin_bytes([group("WEAP", escaped), record("ARMO", 0x801, [])]))
         at(plugin_records(self.path)["records"] == set() and all(fn(self.path)["errors"] for fn in (plugin_records, tr.read_plugin_text, tr.plugin_index)))
         with self.assertRaises(PluginError): scan_formids(self.path)
 
     def test_cell_blocks_and_literal_loot_names(self):
         import modops_bashtags as bt, modops_conflict_patch as cp, modops_vfs_engine as v
-        cell, name = plugin_bytes([group("CELL", record("CELL", 0x1000, []))]), "A+B (x) [y].esp"
+        cell = plugin_bytes([group("CELL", record("CELL", 0x1000, []))])
+        name = "A+B (x) [y].esp"
         ae(1, v.transform(cell, {}, light=True)[1]["records"])
         with self.assertRaises(v.CompactSkip): v.transform(cell, {0x1000: 0x800}, light=True)
         reader = type("Reader", (), {"record": lambda *_: {"flags": 0x400, "subs": [(b"DATA", b"\0\0")]}})()
@@ -88,8 +88,7 @@ class WalkerSmoke(unittest.TestCase):
     def test_header_only_and_selective_groups(self):
         opaque = b"x" * 8192
         head = record("TES4", 0, [b"XXXX" + struct.pack("<HI", 4, len(opaque)) + b"JUNK\x00\x00" + opaque, sub("MAST", b"Base.esm\0")])
-        data = head + group("WEAP", record("WEAP", 0x01000800, [opaque], flags=0x40000))
-        put(self.path, data)
+        put(self.path, (data := head + group("WEAP", record("WEAP", 0x01000800, [opaque], flags=0x40000))))
         forbidden = [(40, 40 + len(opaque)), (len(head) + 48, len(data))]
         class HeadersOnly(io.BytesIO):
             def read(self, size=-1):
@@ -115,8 +114,7 @@ class WalkerSmoke(unittest.TestCase):
 
 class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
     def test_non_candidate_and_profile_winners(self):
-        folder = self.mp('Master')
-        md(folder)
+        md((folder := self.mp('Master')))
         put(folder / "Master.esm", plugin_bytes([]) + b"not a record body")
         md(self.ctx.profile_dir)
         put(self.pf("modlist.txt"), "+Master\n")
@@ -127,10 +125,8 @@ class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
         put(self.pf("plugins.txt"), "*Base.esm\n*Candidate.esp\n*Light.esl\n")
         put(self.game / 'Data/Base.esm', record("TES4", 0, [sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800))], flags=1))
         high = plugin_bytes([group("WEAP", record("WEAP", 0x00000801, []) + record("WEAP", 0x01000802, []))], masters=["Base.esm"])
-        low = plugin_bytes([record("WEAP", 0x1000, [])])
-        for name, data in (("Low", low), ("High", high), ("Disabled", b"invalid"), ("X_separator", b"invalid")):
-            d = self.mp(name)
-            md(d / "textures")
+        for name, data in (("Low", plugin_bytes([record("WEAP", 0x1000, [])])), ("High", high), ("Disabled", b"invalid"), ("X_separator", b"invalid")):
+            md((d := self.mp(name)) / "textures")
             put(d / "Candidate.esp", data)
             put(d / 'textures/shared.dds', name.encode())
         light = self.mp('High/Light.esl')

@@ -22,10 +22,8 @@ class WorldOcclusionSmoke(unittest.TestCase):
             sleep=lambda _: None)
 
     def shot(self, label, image):
-        p = self.folder / f"{label}.png"
-        p.write_bytes(b"synthetic screenshot evidence")
-        row = {"label": label, "path": str(p), "image": copy.deepcopy(image)}
-        self.screens.append(row)
+        (p := self.folder / f"{label}.png").write_bytes(b"synthetic screenshot evidence")
+        self.screens.append((row := {"label": label, "path": str(p), "image": copy.deepcopy(image)}))
         return row
 
     def recover(self, images, *, health=None, settle=None):
@@ -62,16 +60,13 @@ class WorldOcclusionSmoke(unittest.TestCase):
                          (d4["status"], d4["reason"], d4["checks"]["after_walk_visible"]["passed"],
                           d4["checks"]["final_visible"]["passed"], sum(e[:3] == ("scan", wq.SCAN["S"], False) for e in self.events)))
         self.reset_state()
-        init = self.shot("after-walk", self.bright)
-        cap = []
-        r0, f0 = wq.recover_after_walk_occlusion(self.sender, init, cap.append, lambda: False, lambda _: False)
+        r0, f0 = wq.recover_after_walk_occlusion(self.sender, self.shot("after-walk", self.bright), (cap := []).append, lambda: False, lambda _: False)
         self.assertEqual((False, {"triggered": False, "attempts": 0, "frames": [{"label": "after-walk", "mean_luma": self.bright["mean_luma"], "spread_luma": self.bright["spread_luma"]}], "recovered": False}, [], [], 1),
                          (f0, r0, self.events, cap, len(self.screens)))
 
     def test_invalid_grids_foreground_loss_and_health_guards(self):
-        inv = {**copy.deepcopy(self.bright), "grid_size": [16, 8]}
         self.assertEqual((True, True, False),
-                         (wq.after_walk_occluded({"path": "test.png", "image": inv}),
+                         (wq.after_walk_occluded({"path": "test.png", "image": (inv := {**copy.deepcopy(self.bright), "grid_size": [16, 8]})}),
                           wq.after_walk_occluded({"error": "SCREENSHOT_BLANK"}),
                           wq.after_walk_occluded({"path": "bright.png", "image": self.bright})))
         ri, fi = self.recover([inv, self.bright])

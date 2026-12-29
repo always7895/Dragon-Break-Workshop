@@ -26,8 +26,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             elif change == "disabled":
                 put(modlist, "+First\n+Second\n+Disabled\n")
             elif change == "old":
-                receipt = output / ".modops-generate.json"
-                data = modops.load_json(receipt)
+                data = modops.load_json((receipt := output / ".modops-generate.json"))
                 del data["input_fingerprint"]
                 modops.write_json(receipt, data)
             elif change == "version":
@@ -60,8 +59,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             put(modlist, "+Second\n+First\n")
             self.assertRaisesRegex(modops.ModopsError, "not current", lambda: modops.generate(self.ctx, entries))
             put(modlist, "+First\n+Second\n")
-            receipt = output / ".modops-generate.json"
-            old = modops.load_json(receipt)
+            old = modops.load_json((receipt := output / ".modops-generate.json"))
             del old["exe_sha256"]
             modops.write_json(receipt, old)
             self.assertRaisesRegex(modops.ModopsError, "not current", lambda: modops.generate(self.ctx, entries))

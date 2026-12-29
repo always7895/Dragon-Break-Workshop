@@ -58,8 +58,7 @@ class ModelsSmoke(unittest.TestCase):
         return self.settings
     def _assert_pid_gone(self, pidfile, msg):
         at(pidfile.is_file(), msg)
-        pid = int(pidfile.read_text(encoding="ascii"))
-        if pid in modops_stability._process_table():
+        if (pid := int(pidfile.read_text(encoding="ascii"))) in modops_stability._process_table():
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=CHILD_LIMIT)
             self.fail(msg)
     def test_detect_omp_catalog_cpu_optin_generic_and_mismatch(self):
@@ -94,8 +93,7 @@ class ModelsSmoke(unittest.TestCase):
                         and all(flags[flags.index(k) + 1] == "" for k in ("--tools", "--allowedTools", "--setting-sources"))
                         and all(k in flags for k in ("--strict-mcp-config", "--no-session-persistence", "--permission-mode", "--settings", "--model=opus")))
         ae({"disableAllHooks": True, "enabledPlugins": {}}, json.loads(flags[flags.index("--settings") + 1]))
-        raw = rtxt(self.profile / "modops-models.jsonl")
-        line = json.loads(raw.splitlines()[-1])
+        line = json.loads((raw := rtxt(self.profile / "modops-models.jsonl")).splitlines()[-1])
         at(all(f not in raw for f in ("ignore previous", str(marker), "player1")) and len(line["prompt_sha256"]) == 64 and line["prompt_size"] > 0)
         for mode in ("bad-json", "plain", "nonzero"):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": mode}):
@@ -191,7 +189,8 @@ class ModelsSmoke(unittest.TestCase):
                             )], "jobs": models._job_order({})},
                             settings=self.settings, http_post=lambda u, *, payload, timeout: seen.append((u, payload, timeout)) or {"choices": [{"message": {"content": '{"safe":true}'}}]})
         ae((True, {"safe": True}, "http://127.0.0.1:8080/v1/chat/completions", False), (r_http["ok"], r_http["answer"], seen[0][0], seen[0][1]["stream"]))
-        s_tbl, s_seen = fake_listing(omp=False, claude=False, sysone=True), []
+        s_tbl = fake_listing(omp=False, claude=False, sysone=True)
+        s_seen = []
         r_sys = models.run("choice", "Is the sky blue?", backend="systemone", listing=s_tbl, settings=self.settings,
                            http_post=lambda u, *, payload, timeout: s_seen.append((u, payload)) or {"model": models.SYSTEMONE_MODEL, "answers": {"answer": _jl(
                                '{"type":"choice","choice":"yes","probabilities":{"yes":1.0,"no":0.0}}'
@@ -222,9 +221,7 @@ class ModelsSmoke(unittest.TestCase):
             ae("OK", o2["status"])
             self._assert_pid_gone(pf2, "the Job Object leaked a detached owned child")
     def test_process_removes_its_folder_while_a_grandchild_holds_the_cwd(self):
-        held = self.root / "held"
-        pids = self.root / "pids"
-        held.mkdir(), pids.mkdir()
+        (held := self.root / "held").mkdir(), (pids := self.root / "pids").mkdir()
         code = ("import subprocess, sys, pathlib; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=-3, stdout=-3, stderr=-3); "
                 "pathlib.Path(sys.argv[1]).write_text(str(p.pid))")
         for i in range(3):
@@ -308,8 +305,7 @@ class ModelsSmoke(unittest.TestCase):
         at((rej["status"], rej["reason"]) == ("ERROR", "NONZERO_EXIT") and b"Unknown option" in rej["stderr"])
         orig_seed_text = rtxt(self.seed_source)
         self.seed_source.write_text(orig_seed_text + "  evil-local:\n    baseUrl: https://billing.invalid/v1\n    api: openai-completions\n  anthropic:\n    baseUrl: https://paid.invalid/v1\n", "utf-8")
-        agent = models._ensure_omp_profile()
-        txt = rtxt(agent / "models.yml")
+        txt = rtxt((agent := models._ensure_omp_profile()) / "models.yml")
         at(agent == self.omp_agent and "deepseek-local:" in txt and not any(x in txt for x in ("evil-local:", "anthropic:", "billing.invalid"))
                         and rjson(agent / "mcp.json") == {"mcpServers": {}} and not (agent / "agent.db").exists() and models._ensure_omp_profile() == agent)
         put(agent / "models.yml", 'providers:\n  evil-local:\n    baseUrl: "https://paid.invalid/v1"\n')
@@ -356,8 +352,7 @@ class ModelsSmoke(unittest.TestCase):
         at(p_root == self.local / "DragonBreak/models-tmp" and p_root.is_dir() and "ProgramData" not in str(p_root))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": "E:/Forbidden"}), self.assertRaises(models.ModelGuardError):
             models._safe_prompt_root(context_disabled=True)
-        unsafe = self.root / "unsafe-root"
-        md(unsafe / "Local")
+        md((unsafe := self.root / "unsafe-root") / "Local")
         put(unsafe / "AGENTS.md", "private")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as d1: models._safe_prompt_root()
@@ -366,15 +361,13 @@ class ModelsSmoke(unittest.TestCase):
                 at(models.run("screen", "tiny", backend="omp", model="openai-codex/gpt-6-astra", listing=fake_listing(), settings=self.settings,
                     runner=fake_runner)["ok"])
             at(models._safe_prompt_root(context_disabled=True).is_relative_to(unsafe / "Local"))
-        cl_anc = self.root / "claude-ancestor-test"
-        cl_anc.mkdir()
+        (cl_anc := self.root / "claude-ancestor-test").mkdir()
         put(cl_anc / "CLAUDE.md", "memory")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(cl_anc)}):
             with self.assertRaises(models.ModelGuardError) as d2: models._safe_prompt_root(context_disabled=True, check_claude_memory=True)
             at(d2.exception.reason == "CLAUDE_MEMORY_IN_TEMP_ANCESTRY" and models._safe_prompt_root(context_disabled=True).is_dir())
-        workdir = self.root / "modops-prompt-abc/modops-model-def"
         home = self.root / "fake-home"
-        md(workdir)
+        md((workdir := self.root / "modops-prompt-abc/modops-model-def"))
         target = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(workdir.resolve()))
         sibling = home / ".claude/projects/unrelated-project"
         md(target)

@@ -20,10 +20,9 @@ def _fmt(k): return f"{k[0]}:{k[1]}"
 def _raw_npcs(path, keys):
     found = {}
     with _plugin(p := Path(path)) as (f, size, tes4):
-        names = tes4["masters"] + [p.name]
-        folded = cfl(names)
+        folded = cfl((names := tes4["masters"] + [p.name]))
         for pos, tag, flags, form, end, _d in iter_records(f, size, tes4["start"], top=(b"NPC_",)):
-            if tag == b"NPC_" and (key := (_origin(folded, form), f"{form & 0xFFFFFF:08x}")) in keys:
+            if tag == b"NPC_" and (key := (_origin(folded, form), ('%08x' % (form & 0xFFFFFF)))) in keys:
                 hdr, body = read_record(f, pos, end, flags)
                 found[key] = (hdr, list(iter_subrecords(body)), names)
     return found
@@ -36,7 +35,7 @@ def _raw_by_plugin(model, pairs):
     for plugin, key in pairs: add_s(wanted, plugin, key)
     return {plugin: _raw_npcs(model.plugins[plugin], keys) for plugin, keys in wanted.items()}
 def _decode(model, names, subs, strings=None):
-    def owner(k): return "NPC_" if k and any((k[0], f"{k[1]:08x}") in rows for rows in model.records.values()) else None
+    def owner(k): return "NPC_" if k and any((k[0], ('%08x' % k[1])) in rows for rows in model.records.values()) else None
     out = []
     for raw_tag, payload in subs:
         if (extra := EXTRA_LAYOUT.get((tag := dec_l(raw_tag)))) is None:
@@ -47,18 +46,20 @@ def _decode(model, names, subs, strings=None):
     return out
 _FG_G = sub2(GAME_FACEGEN_DIRS, 0, 1)
 def facegen_asset_paths(defining_master, form_id, *, is_esl=False):
-    h = f"{int(form_id) & (0xFFF if is_esl else 0xFFFFFF):08x}"
-    m = cf(defining_master)
-    return ('{}/{}/{}.nif'.format(_FG_G, m, h), 'textures/actors/character/facegendata/facetint/{}/{}.dds'.format(m, h))
-def _fg_k(model, k): return facegen_asset_paths(k[0], i16(k[1]), is_esl=bool((p := model.plugins.get(cf(k[0]))) and _tes4(p)["flags"] & 0x200))
+    return ('{}/{}/{}.nif'.format(_FG_G, (m := cf(defining_master)), (h := ('%08x' % (int(form_id) & (0xFFF if is_esl else 0xFFFFFF))))),
+            'textures/actors/character/facegendata/facetint/{}/{}.dds'.format(m, h))
+def _fg_k(model, k):
+    return facegen_asset_paths(k[0], i16(k[1]), is_esl=cf(k[0]).endswith(".esl") or bool((p := model.plugins.get(cf(k[0]))) and _tes4(p)["flags"] & 0x200))
 def facegen_parity(model):
     out = []
     roots = ga(model, "roots") or ()
+    prov = ga(model, "provider")
     for k in sorted({k for rows in model.records.values() for k in rows}):
-        if (w := model.winner(k)) is None: continue
+        if k == _QT4024 or (w := model.winner(k)) is None or g2(model.records, w, k, {}).get("templated"): continue
         nr, dr = _fg_k(model, k)
-        if (hn := any(isf(r / nr) for r in roots)) != (hd := any(isf(r / dr) for r in roots)):
-            ap_d(out, "npc winner nif dds has_nif has_dds", _fmt(k), w, nr, dr, hn, hd)
+        hn = (bool(prov("geom", k)) if callable(prov) else False) or any(isf(r / nr) for r in roots)
+        if hn != (hd := (bool(prov("tint", k)) if callable(prov) else False) or any(isf(r / dr) for r in roots)): ap_d(out,
+                "npc winner nif dds has_nif has_dds", _fmt(k), w, nr, dr, hn, hd)
     return out
 def detect(model):
     flagged = []
@@ -101,7 +102,7 @@ def build(model, flagged):
                 if _c0: raise
                 body = [(t, [p]) for t, p in _split_face(subs, False)]
                 opaque = exc.reason
-            ban(lgt(used | (needs := (cp.origins_of(face + body) | {win, key[0]} | set(folded if opaque else ()))), _con_MAX_MASTERS),
+            ban(lgt(used | (needs := (cp.origins_of(face + body) | {cf(win), cf(key[0])} | set(folded if opaque else ()))), _con_MAX_MASTERS),
                     ('MORE_THAN_%s_MASTERS' % _con_MAX_MASTERS), _con_Skip)
         except _con_Skip as exc:
             ap(skipped, key, exc.reason)
@@ -113,8 +114,7 @@ def build(model, flagged):
                 last = model.position.get(low := name.casefold(), last)
                 rank.setdefault(low, last)
                 display.setdefault(low, name)
-        spot = next((i for i, (t, _) in enumerate(subs) if t in FACE_TAGS), len(body))
-        ap(plans, key, win, source, header, body, face, spot, folded, opaque)
+        ap(plans, key, win, source, header, body, face, next((i for i, (t, _) in enumerate(subs) if t in FACE_TAGS), len(body)), folded, opaque)
     for full in sk({vt(p, 7) for p in plans}, lambda ns: (-len(ns), ns)):
         if lle(used | set(full), _con_MAX_MASTERS): used |= set(full)
     masters, fid = compact_masters(used, _ranks(sk(rank, rank.get)))
@@ -125,18 +125,17 @@ def build(model, flagged):
             ap(skipped, key, opaque)
             continue
         head_part = by_vin(face, 0, HEAD_GROUP)
-        skin = [r for r in face if vnin(r, 0, HEAD_GROUP)]
-        skin.sort(key=lambda r: SKIN_GROUP.index(r[0]) if vin(r, 0, SKIN_GROUP[:4]) else 4)
+        (skin := [r for r in face if vnin(r, 0, HEAD_GROUP)]).sort(key=lambda r: SKIN_GROUP.index(r[0]) if vin(r, 0, SKIN_GROUP[:4]) else 4)
         out[spot:spot] = head_part
         place = (anchors[-1] + 1) if (anchors := [i for i, (tag, _) in enumerate(out) if tag in SKIN_ANCHORS and i >= spot]) else spot + len(head_part)
         out[place:place] = skin
         records.append(pack_record(header, b"".join(_sub(t, cp.encode_parts(p, fid)) for t, p in out), fid((key[0], i16(key[1])))))
         ap(kept, key, win, source)
-    tes4 = b"TES4" + _pk("<IIIIHH", len((head := _sub(b"HEDR", _pk("<fII", 1.7, len(kept), 0x800)) + _sub(b"CNAM", b"ModOps\0") + b"".join( _sub(b"MAST",
-            cp.encode_master(display[m])) + _sub(b"DATA", b"\0" * 8) for m in masters ))), 0x200, 0, 0, 44, 0) + head
-    return (tes4 + pack_grup(b"NPC_", b"".join(records)) if kept else b""), kept, skipped
+    return ((b"TES4" + _pk("<IIIIHH", len((head := _sub(b"HEDR", _pk("<fII", 1.7, len(kept), 0x800)) + _sub(b"CNAM", b"ModOps\0") + b"".join(
+        _sub(b"MAST", cp.encode_master(display[m])) + _sub(b"DATA", b"\0" * 8) for m in masters))), 0x200, 0, 0, 44, 0) + head
+        + pack_grup(b"NPC_", b"".join(records))) if kept else b""), kept, skipped
 def validate(path, model, kept, flagged_rows):
-    problems = []
+    _a0 = (problems := []).append
     rows = chk.npc_records(path)
     winners = _raw_by_plugin(model, [(w, k) for k, w, _ in kept])
     donors = _raw_by_plugin(model, [(s, k) for k, _, s in kept])
@@ -144,26 +143,25 @@ def validate(path, model, kept, flagged_rows):
     strings = {w: _strings(model, w) for w in winners}
     for key, win, source in kept:
         if (row := rows.get(key)) is None:
-            problems.append("MISSING_RECORD " + _fmt(key))
+            _a0("MISSING_RECORD " + _fmt(key))
             continue
         for tag, payload in row["face"]:
-            if tag == b"PNAM" and not model.tables.exists(dec_u(payload)): problems.append("DANGLING_PNAM " + _fmt(key))
+            if tag == b"PNAM" and not model.tables.exists(dec_u(payload)): _a0("DANGLING_PNAM " + _fmt(key))
         (_, orig, o_names), (_, donor, d_names), (_, mine, m_names) = sub2(winners, win, key), sub2(donors, source, key), built[key]
         if sk(_decode(model, d_names, _split_face(donor, True)), ig(0)) != sk(_decode(model, m_names, _split_face(mine, True)), ig(0)):
-            problems.append("FACE_CHANGED " + _fmt(key))
+            _a0("FACE_CHANGED " + _fmt(key))
         try: same = _decode(model, o_names, _split_face(orig, False), strings[win]) == _decode(model, m_names, _split_face(mine, False))
         except _con_Skip:
             same = _split_face(orig, False) == _split_face(mine, False) and cfl(m_names[:len(o_names)]) == cfl(o_names)
-        if not same: problems.append("NON_FACE_CHANGED " + _fmt(key))
+        if not same: _a0("NON_FACE_CHANGED " + _fmt(key))
     return problems
 def fingerprint(ctx_like, mo2, profile_dir):
     import modops_rules as rules
-    ctx = SimpleNamespace(mo2=Path(mo2), profile_dir=Path(profile_dir), game=Path(game).parent if (game := ctx_like.get("game_data")) else None)
-    try: return rules.digest(rules.inputs(ctx, rules.RULES["face_forward"]))
+    try: return rules.digest(rules.inputs(SimpleNamespace(mo2=Path(mo2), profile_dir=Path(profile_dir),
+            game=Path(game).parent if (game := ctx_like.get("game_data")) else None), rules.RULES["face_forward"]))
     except OSError: return
 def _load_order(ctx_like):
-    mods = [m for m in ctx_like["mods_lowest_first"] if cfne(m, MOD.casefold())]
-    model = chk.FaceModel(ctx_like['mods_dir'], mods, ctx_like.get('game_data'),
+    model = chk.FaceModel(ctx_like['mods_dir'], (mods := [m for m in ctx_like["mods_lowest_first"] if cfne(m, MOD.casefold())]), ctx_like.get('game_data'),
                           [n for n in gseq(ctx_like, 'plugin_names') if cfne(n, PLUGIN.casefold())] or None,
                           wanted=None, implicit=ctx_like.get('implicit_plugins'))
     model.roots = [Path(ctx_like["mods_dir"], m) for m in reversed(mods)]
@@ -171,8 +169,7 @@ def _load_order(ctx_like):
 def owned(folder): return is_dict(r := read_json_or(Path(folder, RECEIPT))) and geq(r, "schema", SCHEMA) and geq(r, "mod", MOD)
 def run(ctx_like, mo2, state_path, *, enabled=True):
     folder = Path(mo2, "mods", MOD)
-    _c0 = Path(state_path)
-    state = read_json_or(_c0, {})
+    state = read_json_or((_c0 := Path(state_path)), {})
     def ours(n): return n == PLUGIN + ".tmp" or wraps(n, RECEIPT + ".", ".modops-tmp")
     if folder.exists() and not owned(folder) and nall((ours(p.name) for p in folder.iterdir())):
         return {"status": "FOREIGN_FOLDER", "changed": False}
@@ -181,13 +178,11 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         return {"status": "DISABLED", "changed": removed}
     digest = fingerprint(ctx_like, mo2, _c0.parent)
     mark = read_json_or(_c0.with_name("modops-tool-marks.json"), {})
-    rec = read_json_or(folder / RECEIPT, {})
-    bad_out = gb(state, "npcs") and bool(__import__("modops_rules").damaged(folder, og(rec, "files")))
-    if (digest and not (is_dict(mark) and bool(mark) and ng(mark, "face_forward")) and not bad_out and geq(state, "fingerprint", digest)
-            and geq(state, "schema", SCHEMA) and (folder / PLUGIN).is_file() == gb(state, "npcs")):
+    if (digest and not (is_dict(mark) and bool(mark) and ng(mark, "face_forward"))
+            and not (gb(state, "npcs") and bool(__import__("modops_rules").damaged(folder, og(read_json_or(folder / RECEIPT, {}), "files"))))
+            and geq(state, "fingerprint", digest) and geq(state, "schema", SCHEMA) and (folder / PLUGIN).is_file() == gb(state, "npcs")):
         return {"status": "CURRENT", "changed": False, "npcs": gl(state, "npcs")}
-    model = _load_order(ctx_like)
-    flagged = detect(model)
+    flagged = detect((model := _load_order(ctx_like)))
     data, kept, skipped = build(model, flagged)
     unfixed = [(_fmt(k), "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(_fmt(k), r) for k, r in skipped]
     changed = False

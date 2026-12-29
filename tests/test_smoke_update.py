@@ -87,8 +87,7 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         ae((1, original), (len(backups), backups[0].read_bytes()))
 
     def test_weekly_update_leaves_self_renewed_tools_alone_and_pins_a_clicked_one(self):
-        rows = [self.entry("PGPatcher 2.4.0", kind="github", repo="hakasapl/PGPatcher"), self.entry("BodySlide", kind="nexus", modid=201)]
-        self.catalog(rows)
+        self.catalog((rows := [self.entry("PGPatcher 2.4.0", kind="github", repo="hakasapl/PGPatcher"), self.entry("BodySlide", kind="nexus", modid=201)]))
         self.args.apply = self.args.weekly = True
         found = [{"name": e["name"], "source": e["kind"], "installed": "1.0", "available": "9.0", "tag": "9.0", "entry": e} for e in rows]
         off = {n: mock.DEFAULT for n in _jl(

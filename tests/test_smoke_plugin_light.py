@@ -6,8 +6,7 @@ from test_smoke_sort import real_tes4
 _jl = json.loads
 
 def _write_plugin(mo2, provider, name, *, light=False, broken=False):
-    path = mo2 / "mods" / provider / name
-    md(path.parent)
+    md((path := mo2 / "mods" / provider / name).parent)
     if broken:
         put(path, b"broken TES4")
     else:
@@ -21,8 +20,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.table = self.base / "owner-bound-plugin-light.json"
-        s = mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})
-        s.start()
+        (s := mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})).start()
         self.addCleanup(s.stop)
 
     def row(self, name="Example", plugin="Example.esp", *, light=None, modid=17, fileid=25):
@@ -43,8 +41,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
 
     def test_classification_precedence_owners_and_rule_hashes(self):
         bm = len(modops.BASE_MASTERS)
-        entry = self.row()
-        self.record("Example.esp", True, [entry])
+        self.record("Example.esp", True, [(entry := self.row())])
         r = self.budget([entry])
         ae(((bm, 1), (0, 1, bm, 0), (0, 1), False),
                          ((r["full"], r["light"]), (r["measured"], r["recorded"], r["assumed"], r["unreadable"]), (r["recorded_full"], r["recorded_light"]), "Example.esp" in r["provisional_plugins"]))
@@ -53,8 +50,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae(((bm + 1, 0), (1, 0), [{"plugin": "Example.esp", "light": False}]), ((r_inst["full"], r_inst["light"]), (r_inst["measured"], r_inst["recorded"]),
             r_inst["measured_plugin_classes"]))
         p.unlink()
-        efull = self.row(light=False)
-        self.record("Example.esp", True, [efull])
+        self.record("Example.esp", True, [(efull := self.row(light=False))])
         r_ef = self.budget([efull])
         ae((bm + 1, 0, 0, bm + 1), (r_ef["full"], r_ef["light"], r_ef["recorded"], r_ef["assumed"]))
         self.record("Example.esp", True, [entry])
@@ -69,8 +65,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae(1, self.budget([entry])["recorded"])
         self.ctx.rules = {}
         first = self.row(name="Base", light=True)
-        ov = self.row(name="Translation", light=None, modid=18, fileid=26)
-        self.record("Example.esp", True, [first, ov])
+        self.record("Example.esp", True, [first, (ov := self.row(name="Translation", light=None, modid=18, fileid=26))])
         r_tr = self.budget([first, ov])
         ae(((bm, 1, 1), []), ((r_tr["full"], r_tr["light"], r_tr["recorded"]), r_tr["provisional_plugins"]))
         orig = self.row("Original", "Shared.esp", light=False)
@@ -117,8 +112,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         _write_plugin(self.mo2, "Example", "Example.esp", light=True)
         ae([], stability.plugin_light_mismatches(stability.measure_plugin_budget(self.ctx, [entry])))
         _write_plugin(self.mo2, "Example", "Example.esp", light=False)
-        meas = stability.measure_plugin_budget(self.ctx, [entry])
-        rep = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": meas}
+        rep = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": (meas := stability.measure_plugin_budget(self.ctx, [entry]))}
         out = io.StringIO()
         with po(stability, "measure_plugin_budget", se=AssertionError("no 2nd")), contextlib.redirect_stdout(out):
             modops.annotate_plugin_light_mismatches(self.ctx, rep, [entry])
@@ -144,8 +138,7 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.table = self.base / "plugin-light-only-on-write.json"
-        s = mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})
-        s.start()
+        (s := mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})).start()
         self.addCleanup(s.stop)
         md(self.ctx.profile_dir)
         put(self.pf("modlist.txt"), b"+Active\n-Inactive\n")

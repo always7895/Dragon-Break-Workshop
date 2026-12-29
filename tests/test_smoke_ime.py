@@ -23,22 +23,17 @@ class ImeSmoke(unittest.TestCase):
         out, b = self.run_close()
         ae(("IME_CLOSED", "WM_IME_CONTROL_TIMEOUT", True, False), (out["status"], out["method"], out["before"], out["after"]))
         for pid, hwnd in ((0, 100), (4242, None), (-1, 100)):
-            bt = Backend()
-            ot, _ = self.run_close(bt, hwnd=hwnd, pid=pid)
+            ot, _ = self.run_close((bt := Backend()), hwnd=hwnd, pid=pid)
             ae(("IME_UNVERIFIED", "INVALID_TARGET", []), (ot["status"], ot["error"], bt.calls))
         for owners, main in (({100: 9999}, 100), ({100: 4242}, 200)):
-            bf = Backend()
-            bf.owners = owners
+            (bf := Backend()).owners = owners
             of, _ = self.run_close(bf, main=main)
             at(of["error"] == "NOT_OWNED_MAIN_HWND" and not any(c[0] == "timeout_message" for c in bf.calls))
-        bn = Backend()
-        bn.default = None
+        (bn := Backend()).default = None
         ae("NO_OWNED_IME_WINDOW", self.run_close(bn)[0]["error"])
-        b1 = Backend()
-        o1, _ = self.run_close(b1)
+        o1, _ = self.run_close((b1 := Backend()))
         at((o1["status"], o1["method"]) == ("IME_CLOSED", "WM_IME_CONTROL_TIMEOUT") and all(c[-1] <= 300 for c in b1.calls if c[0] == "timeout_message"))
-        b2 = Backend()
-        b2.open = False
+        (b2 := Backend()).open = False
         o2, _ = self.run_close(b2)
         ae(("IME_CLOSED", False, False, False, [5, 5]), (o2["status"], o2["before"], o2["after"], o2["changed"],
             [c[2] for c in b2.calls if c[0] == "timeout_message"]))
@@ -48,18 +43,16 @@ class ImeSmoke(unittest.TestCase):
                 b3.message = lambda h, cmd, val=0, timeout_ms=300, u=unreadable, so=still_open: None if (u and cmd == 5) else (1 if cmd == 6 or so else 0)
                 o3, _ = self.run_close(b3)
                 at(o3["status"] == "IME_UNVERIFIED" and o3["error"] is not None)
-        b4 = Backend()
-        b4.owners[300] = 9999
+        (b4 := Backend()).owners[300] = 9999
         at(self.run_close(b4)[0]["status"] == "IME_UNVERIFIED" and not any(c[0] == "timeout_message" for c in b4.calls))
-        b5 = Backend()
-        b5.timeout = True
+        (b5 := Backend()).timeout = True
         o5, _ = self.run_close(b5)
         at(o5["status"] == "IME_UNVERIFIED" and "TimeoutError" in o5["error"])
 
     def test_game_ime_guard_caching_and_retries(self):
-        b1, st1 = Backend(), {"hwnd": None}
-        g1 = ime.GameImeGuard(4242, backend=b1, main_hwnd=lambda _p: st1["hwnd"])
-        ae("GAME_HWND_NOT_READY", g1.ensure()["error"])
+        b1 = Backend()
+        st1 = {"hwnd": None}
+        ae("GAME_HWND_NOT_READY", (g1 := ime.GameImeGuard(4242, backend=b1, main_hwnd=lambda _p: st1["hwnd"])).ensure()["error"])
         st1["hwnd"] = 100
         ae("IME_CLOSED", g1.ensure()["status"])
         c1 = len(b1.calls)
@@ -67,7 +60,8 @@ class ImeSmoke(unittest.TestCase):
         ae(c1, len(b1.calls))
         st1["hwnd"], b1.open = 200, True
         at((g1.ensure()["hwnd"], len(b1.calls), g1.ensure(refresh=True)["status"], g1.last["hwnd"]) == (100, c1, "IME_CLOSED", 200) and len(b1.calls) > c1)
-        b2, st2 = Backend(), {"hwnd": 100, "enumerations": 0}
+        b2 = Backend()
+        st2 = {"hwnd": 100, "enumerations": 0}
         g2 = ime.GameImeGuard(4242, backend=b2, main_hwnd=lambda _p: (st2.__setitem__("enumerations", st2["enumerations"] + 1), st2["hwnd"])[1])
         ae("IME_CLOSED", g2.ensure()["status"])
         b_enum = st2["enumerations"]
@@ -77,12 +71,10 @@ class ImeSmoke(unittest.TestCase):
         ae((b_enum, b_calls), (st2["enumerations"], len(b2.calls)))
         st2["hwnd"], b2.open = 200, True
         ae(("IME_CLOSED", 200, b_enum + 1), (g2.ensure(hwnd=200)["status"], g2.last["hwnd"], st2["enumerations"]))
-        b3 = Backend()
-        orig_m = b3.message
+        orig_m = (b3 := Backend()).message
         fails = {"n": 1}
         b3.message = lambda *a, **kw: (fails.__setitem__("n", 0), (_ for _ in ()).throw(TimeoutError("main game message pump loading"))) if fails["n"] else orig_m(*a, **kw)
-        g3 = ime.GameImeGuard(4242, backend=b3, main_hwnd=lambda _p: 100)
-        f3 = g3.ensure(hwnd=100, phase="loading")
+        f3 = (g3 := ime.GameImeGuard(4242, backend=b3, main_hwnd=lambda _p: 100)).ensure(hwnd=100, phase="loading")
         at(f3["status"] == "IME_UNVERIFIED" and f3["attempt_count"] == 1 and "TimeoutError" in f3["attempts"][0]["error"])
         cc = len(b3.calls)
         g3.ensure(hwnd=100)
@@ -99,8 +91,7 @@ class ImeSmoke(unittest.TestCase):
             else: b4.timeout = True
             g4 = ime.GameImeGuard(4242, backend=b4, main_hwnd=lambda _p: 100)
             for ph in ("loading", "menu_settled", "arrival"):
-                out4 = g4.ensure(hwnd=100, retry=True, phase=ph)
-                ae("IME_UNVERIFIED", out4["status"])
+                ae("IME_UNVERIFIED", (out4 := g4.ensure(hwnd=100, retry=True, phase=ph))["status"])
             ae((3, ["loading", "menu_settled", "arrival"]), (out4["attempt_count"], [a["phase"] for a in out4["attempts"]]))
             if foreign: self.assertFalse(any(c[0] == "timeout_message" for c in b4.calls))
             else: at(all("TimeoutError" in a["error"] for a in out4["attempts"]))

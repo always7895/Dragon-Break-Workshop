@@ -28,12 +28,12 @@ def read_lists(path):
                     elif tag == b"COED":
                         ban(pending is None or lne(payload, 12), 'stray or malformed COED', PluginError)
                         owner, rest = _up("<I8s", payload)
-                        pending[3] = (res(owner), rest)
+                        pending[3] = (res(owner) if owner else (None, 0), rest)
                         pending = None
                         vapp(rec, "problems", "COED is not remapped")
                     else:
                         if tag not in KNOWN: vapp(rec, "problems", f"unsupported subrecord {dec_l(tag)}")
-                        if tag == b"LVLG": rec["lvlg"] = res(_u32(payload))
+                        if tag == b"LVLG": rec["lvlg"] = res(gf) if (gf := _u32(payload)) else (None, 0)
                         if tag != b"LLCT": vapp(rec, "subs", (tag, payload))
                         pending = None
                 lists[res(form_id)] = rec
@@ -104,10 +104,8 @@ def row_origins(row):
 def split_over_255(row, alloc_fid):
     if lle(entries := row["entries"], MAX_ENTRIES): return row, []
     rec = row["record"]
-    ranked = sorted(enumerate(entries), key=lambda p: (sub2(p, 1, 1), sub2(p[1], 0, 0) or "", sub2(p[1], 0, 1), p[0]))
-    k = -(-len(ranked) // MAX_ENTRIES)
-    so = dict(rec["subs"])
-    lvlf = bytes([sub2(so, b'LVLF', 0) & 0x0F]) if so.get(b"LVLF") else b"\0"
+    k = -(-len((ranked := sorted(enumerate(entries), key=lambda p: (sub2(p, 1, 1), sub2(p[1], 0, 0) or "", sub2(p[1], 0, 1), p[0])))) // MAX_ENTRIES)
+    lvlf = bytes([sub2(so, b'LVLF', 0) & 0x0F]) if (so := dict(rec["subs"])).get(b"LVLF") else b"\0"
     obnd = [(b"OBND", so[b"OBND"])] if b"OBND" in so else []
     stem = dec_l(so.get(b"EDID", b"ModOpsSplit").rstrip(b"\0"))
     rt = rec["type"]
@@ -123,10 +121,9 @@ def split_over_255(row, alloc_fid):
         p_ent.append([ck, min(e[1] for e in ch), 1, None, (0, 0, 0)])
     return {**row, "entries": p_ent, "record": {**rec, "subs": [(t, bytes([p[0] & 0x0F]) if t == b"LVLF" and p else p) for t, p in rec["subs"]]}}, ch_out
 def row_record(row, fid, *, own_idx=0):
-    def rf(k): return own_idx << 24 | k[1] if k[0] is None else fid(k)
+    def rf(k): return (own_idx << 24 | k[1] if k[1] else 0) if k[0] is None else fid(k)
     rec = row["record"]
-    subs = [(t, _pk("<I", rf(rec["lvlg"])) if t == b"LVLG" else p) for t, p in rec["subs"]]
-    head = by_vin(subs, 0, _HEAD)
+    head = by_vin((subs := [(t, _pk("<I", rf(rec["lvlg"])) if t == b"LVLG" else p) for t, p in rec["subs"]]), 0, _HEAD)
     parts = [pack_subrecord(*s) for s in head] + [pack_subrecord(b"LLCT", bytes([vl(row, "entries")]))]
     for ref, lvl, cnt, coed, pad in row["entries"]:
         parts.append(pack_subrecord(b"LVLO", _pk("<HHIHBB", lvl, pad[0], rf(ref), cnt, pad[1], pad[2])))
@@ -136,11 +133,9 @@ def row_record(row, fid, *, own_idx=0):
 def validate_light_header(path, expected_records, order, label, *, allow_new_records=False, max_new_records=1800):
     from modops_stability import eligibility, scan_formids
     with _plugin(path := Path(path)) as (_f, _sz, tes4): pass
-    present = _folded(map(str, order))
-    ban(bad := cf_excl(tes4["masters"], present), f"{label} masters not in the load order: " + jc(bad))
+    ban(bad := cf_excl(tes4["masters"], (present := _folded(map(str, order)))), f"{label} masters not in the load order: " + jc(bad))
     chk(tes4["flags"] & 0x200, f"{label} plugin is not ESL-flagged")
-    info = scan_formids(path)
-    ok, reason = eligibility({**info, "flags": 0})
+    ok, reason = eligibility({**(info := scan_formids(path)), "flags": 0})
     ban(not ok or (vgt(info, 'new_records', max_new_records) if allow_new_records else bool(info['new_records'])),
             f'{label} plugin is not light-eligible: ' + reason)
     return tes4, present

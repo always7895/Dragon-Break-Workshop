@@ -9,8 +9,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         self.store = self.base / "DBW-Cache"
         self.ctx.download_cache = self.store
         modops.check_download_cache_paths(self.ctx)
-        p = po(modops.urllib.request, "urlopen", se=AssertionError("no network"))
-        p.start()
+        (p := po(modops.urllib.request, "urlopen", se=AssertionError("no network"))).start()
         self.addCleanup(p.stop)
 
     def archive(self, path, data=b"TES4"):
@@ -25,8 +24,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
     index = lambda self, rows: modops._write_cache_index(self.store, {(self.store / r["archive"]).name: {"name": r["name"], "kind": "nexus", "size": (self.store / r["archive"]).stat().st_size, "sha256": modops.sha256(self.store / r["archive"]), "md5": modops.md5(self.store / r["archive"]), "modid": r["modid"], "fileid": r["fileid"]} for r in rows})
 
     def test_cache_hits_exclusions_and_grouped_click_page(self):
-        rows = [self.row(f"Cached {i}", 100 + i, 200 + i, f"cached-{i}.zip") for i in range(3)]
-        for i, r in enumerate(rows):
+        for i, r in enumerate((rows := [self.row(f"Cached {i}", 100 + i, 200 + i, f"cached-{i}.zip") for i in range(3)])):
             self.archive(self.store / r["archive"], bytes([i]) * 8)
         self.index(rows)
         with po(modops, "nexus_hash_batch", se=AssertionError("no API")):
@@ -34,8 +32,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         at((set(found), self.click_items()) == ({r["name"] for r in rows}, []) and "href=" not in self.page() and "目前沒有需要你下載的檔案。" in self.page())
         for p in self.store.glob("cached-*.zip"):
             p.unlink()
-        nexus = self.row("Cached Nexus", 42, 43, "nexus-cache.zip")
-        wanted = self.archive(self.store / nexus["archive"])
+        wanted = self.archive(self.store / (nexus := self.row("Cached Nexus", 42, 43, "nexus-cache.zip"))["archive"])
         self.index([nexus])
         direct = self.archive(self.store / "direct-extra.zip", b"direct")
         unknown = self.archive(self.store / "unknown-extra.zip", b"unrelated")
@@ -58,8 +55,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         for p in self.store.iterdir():
             if p.is_file(): p.unlink()
         owner_row = self.row("Owner Cached", 300, 400, "owner.zip")
-        owner_p = self.archive(self.store / "owner.zip")
-        d_own = modops.md5(owner_p)
+        d_own = modops.md5((owner_p := self.archive(self.store / "owner.zip")))
         with po(modops, "nexus_hash_batch", se=lambda ds: {d: ([{"modId": 300, "fileId": 400}] if d == d_own else []) for d in ds}):
             ae((owner_p, []), (modops.resolve_nexus(self.ctx, [owner_row], wait_seconds=0)["Owner Cached"], self.click_items()))
         owner_p.unlink()
@@ -76,11 +72,9 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
 
     def test_quarantine_partials_mismatches_and_direct_refetch(self):
         old = time.time() - 90000
-        stale = self.ctx.downloads / "Mod-1-2.7z.crdownload"
-        stale_c = self.store / "Other.zip.part"
         fresh = self.ctx.downloads / "Active.zip.part"
         foreign = self.base / 'BrowserDownloads/Unconfirmed 1.crdownload'
-        for p in (stale, stale_c, fresh, foreign):
+        for p in ((stale := self.ctx.downloads / "Mod-1-2.7z.crdownload"), (stale_c := self.store / "Other.zip.part"), fresh, foreign):
             put(p, b"partial")
         for p in (stale, stale_c, foreign):
             os.utime(p, (old, old))
@@ -100,8 +94,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         ae((False, True, True, True, False, True, False, 2),
                          (corrupt.exists(), (self.ctx.downloads / '.dbw-quarantine/corrupt.zip').is_file(), other.is_file(), owner.is_file(),
                           kept_p.exists(), (self.store / ".dbw-quarantine" / "kept.zip").is_file(), "kept.zip" in modops.cache_index(self.store), len(self.click_items())))
-        good = self.archive(self.base / "good.zip", b"good")
-        payload = rbytes(good)
+        payload = rbytes((good := self.archive(self.base / "good.zip", b"good")))
         bad = self.archive(self.ctx.downloads / "direct.zip", b"bad")
         d_row = self.entry("Direct", kind="direct", archive="direct.zip", url="https://github.com/o/r/releases/download/1/direct.zip", sha256=modops.sha256(good))
         chunks = [payload, b""]
@@ -135,8 +128,7 @@ class DefaultCacheAndPolicySmoke(FakeMO2, unittest.TestCase):
             self.assertIsNone(modops.default_download_cache(Path("E:/Games/MO2")))
         with pn(modops.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemDrive": "Q:" if drive.upper() != "Q:" else "R:"}):
             ae(Path(drive + "\\") / "DBW-Cache", modops.default_download_cache(self.mo2))
-        tools = sorted((ROOT / "tools").glob("*.py"))
-        for path in tools:
+        for path in (tools := sorted((ROOT / "tools").glob("*.py"))):
             txt = rtxt(path)
             self.assertNotRegex(txt.replace(r"|nxm://([a-z0-9]+)/(mods)/(\d+)", "", path.name == "modops_add.py"), r"nxm://|files/\d+/download")  # a pasted link is only read for its mod number
             if path.name != "modops_nexus_api.py": self.assertNotIn("download_link", txt)  # only the gateway may ask, and only for a Premium account

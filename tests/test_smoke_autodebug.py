@@ -18,15 +18,13 @@ def script(props=(), *, status=True, name=b"QuestScript"):
     return vmad + struct.pack("<H", len(props)) + b"".join(struct.pack("<H", len(k)) + k + bytes((t, 0)) + v for k, t, v in props)
 
 def minidump():
-    data = bytearray(1280)
-    struct.pack_into("<IIII", data, 0, 0x504D444D, 0xA793, 3, 32)
+    struct.pack_into("<IIII", (data := bytearray(1280)), 0, 0x504D444D, 0xA793, 3, 32)
     for i, (tag, n, at) in enumerate(((4, 220, 100), (6, 168, 500), (5, 20, 700))):
         struct.pack_into("<III", data, 32 + i * 12, tag, n, at)
     struct.pack_into("<I", data, 100, 2)
     for i, (base, rva, name) in enumerate(((0x70000000, 400, "ucrtbase.dll"), (0x71000000, 440, "Cool.dll"))):
         struct.pack_into("<QIIII", data, 104 + 108 * i, base, 0x10000, 0, 0, rva)
-        enc = name.encode("utf-16le")
-        struct.pack_into("<I", data, rva, len(enc))
+        struct.pack_into("<I", data, rva, len((enc := name.encode("utf-16le"))))
         data[rva + 4:rva + 4 + len(enc)] = enc
     struct.pack_into("<IIIIQQI", data, 500, 123, 0, 0xC0000409, 0, 0, 0x70000042, 1)
     struct.pack_into("<Q", data, 540, 5)
@@ -124,8 +122,7 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         at("*Bad.esp" in (self.ctx.profile_dir / "plugins.txt").read_text()
             and modops.load_json(self.ctx.profile_dir / "modops-plugincheck.json")["status"] == "BLOCKED_DEPENDENCY")
         for prob in ("SCAN_UNREADABLE: PermissionError: sharing violation", "QUST Bad subrecord overrun"):
-            waits = []
-            r = self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": [prob], "masters": [], "review": []}}, sleeper=waits.append)
+            r = self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": [prob], "masters": [], "review": []}}, sleeper=(waits := []).append)
             ae(("REVIEW", ["Bad.esp"], [2], [], True), (r["status"], r["review"], waits, r["disabled"],
                 "*Bad.esp" in rtxt(self.pf("plugins.txt"))))
         ae(("DEACTIVATED", ["Bad.esp"]), tuple(self.fake_gate({}, active=("Bad.esp",), fix=True)[k] for k in ("status", "disabled")))
@@ -138,24 +135,20 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
 
 class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
     def test_triage_quarantine_restore_and_world_activity(self):
-        dmp = self.base / "sample.dmp"
-        put(dmp, minidump())
+        put((dmp := self.base / "sample.dmp"), minidump())
         res = ad.read_minidump(dmp)
         at((res["exception_code"], res["fail_fast_parameter"], res["faulting_module"], res["module_counts"]["Cool.dll"]) == ("0xC0000409", 5,
             "ucrtbase.dll+0x42", 2)
                         and "Cool.dll+0x20" in res["stack_hits"])
-        dll = self.mp('NiceMod/SKSE/Plugins/Cool.dll')
-        md(dll.parent)
+        md((dll := self.mp('NiceMod/SKSE/Plugins/Cool.dll')).parent)
         put(dll, b"header")
         md(self.ctx.profile_dir)
         put(self.pf("modlist.txt"), "+NiceMod\n")
         md(self.ini / "SKSE")
         put(self.ini / "SKSE/skse64.log", b"last event\n")
-        pap = self.ini / "Logs/Script/Papyrus.0.log"
-        md(pap.parent)
+        md((pap := self.ini / "Logs/Script/Papyrus.0.log").parent)
         put(pap, b"one\nline 2\nline 3\nline 4\nlast\n")
-        dumps = self.base / "CrashDumps"
-        dumps.mkdir()
+        (dumps := self.base / "CrashDumps").mkdir()
         put(dumps / "SkyrimSE.exe.123.dmp", minidump())
         with po(ad, "event_evidence", {"Id": 1000}):
             col = ad.collect(self.ctx, 0, dump_root=dumps)
@@ -169,8 +162,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
             "PROTECTED_FRAMEWORK")),
                          (ad.can_quarantine(self.ctx, "SkyUI 5", rows)[1], ad.can_quarantine(self.ctx, "BaseMod", rows)[1], ad.can_quarantine(self.ctx, "unknown", rows)[1],
                           ad.can_quarantine(self.ctx, "Dependent", rows)[0], ad.catalogue_for_quarantine(self.ctx), ad.can_quarantine(self.ctx, "NiceMod", None), ad.can_quarantine(self.ctx, "SkyUI", None)))
-        plugs = self.pf("plugins.txt")
-        put(plugs, "*Good.esp\nBroken.esp\n")
+        put((plugs := self.pf("plugins.txt")), "*Good.esp\nBroken.esp\n")
         gate = _jl('{"scanned":[{"plugin":"Broken.esp","status":"MALFORMED","provider":"BrokenMod"}],"disabled":["Broken.esp"]}')
         triage = {"stack_hits": [], "faulting_module": "ucrtbase.dll+0x42"}
         ae(("unknown", []), (ad.select_evidence_culprit(self.ctx, triage, gate_report=gate), triage["probable_reasons"]))
@@ -221,10 +213,8 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                 modops.restore_go_failure(self.ctx, None, saved)
                 raise
         coc = dt.datetime(2026, 11, 20, 1, 33, 57).timestamp()
-        burst = "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568
-        early = "[11/20/2026 - 01:34:16AM] Premature log line\n"
         followup = "[11/20/2026 - 01:34:27AM] Follow-up script event\n"
-        put(pap, burst + early)
+        put(pap, (burst := "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568) + (early := "[11/20/2026 - 01:34:16AM] Premature log line\n"))
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True))
         put(pap, burst + early + followup)
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc))

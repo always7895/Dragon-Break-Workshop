@@ -5,8 +5,7 @@ from test_smoke_sort import tes4
 from _helpers import group, plugin_bytes, record, sub, z
 class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
     def test_profile_sorts_masters_from_highest_priority_plugin_copy(self):
-        rows = [self.entry("Translation", priority=0), self.entry("Base", priority=1), self.entry("Master", priority=2)]
-        for row in rows:
+        for row in (rows := [self.entry("Translation", priority=0), self.entry("Base", priority=1), self.entry("Master", priority=2)]):
             (self.mo2 / "mods" / row["name"]).mkdir()
         (self.mo2 / "mods" / "Translation" / "A.esp").write_bytes(tes4(["Z.esp"]))
         (self.mo2 / "mods" / "Base" / "A.esp").write_bytes(tes4())
@@ -20,8 +19,7 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
         for name, trans_bytes, base_bytes in cases:
             with self.subTest(case=name):
                 self.setUp()
-                rows = [self.entry("Translation", priority=0), self.entry("Base", priority=1)]
-                for row in rows:
+                for row in (rows := [self.entry("Translation", priority=0), self.entry("Base", priority=1)]):
                     (self.mo2 / "mods" / row["name"]).mkdir()
                 (self.mo2 / "mods" / "Translation" / "Shared.esp").write_bytes(trans_bytes)
                 (self.mo2 / "mods" / "Base" / "Shared.esp").write_bytes(base_bytes)

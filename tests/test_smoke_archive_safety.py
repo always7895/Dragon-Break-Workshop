@@ -18,8 +18,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
         diag = "Open WARNING: Cannot open the file as [7z] archive\n" if warning else ""
         return f"7-Zip\n--\nPath = test.7z\n{diag}Type = zip\n\n----------\n{members}{trailer}"
     def fake_seven_zip(self, listing, *, invalid_phase=None):
-        seven = self.root / "seven.py"
-        seven.write_text(
+        (seven := self.root / "seven.py").write_text(
             f"from pathlib import Path\nimport sys\nlisting = {listing!r}\nphase = sys.argv[1]\n"
             "if phase == 'l':\n    output = listing.encode('utf-8')\n"
             "elif phase == 'x':\n    stage = Path(next(a[2:] for a in sys.argv if a.startswith('-o')))\n"
@@ -29,7 +28,9 @@ class ArchiveSafetySmoke(unittest.TestCase):
         native = subprocess.run
         return seven, lambda cmd, **kw: native([sys.executable, str(seven), *cmd[1:]], **kw)
     def run_fake_seven(self, members, staged):
-        seven, archive, listing = self.root / "7z.exe", self.root / "test.7z", self.seven_listing(members)
+        seven = self.root / "7z.exe"
+        archive = self.root / "test.7z"
+        listing = self.seven_listing(members)
         seven.touch()
         def run(cmd, **kw):
             if cmd[1] == "x":
@@ -82,18 +83,15 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertRaises(modops.ModopsError, modops.extract, self.archive, self.out)
         af((self.out / "new.txt").exists())
         shutil.rmtree(self.out)
-        cache = {}
-        first = modops.safe_target(self.out, "Meshes/Model.nif", case_cache=cache)
+        first = modops.safe_target(self.out, "Meshes/Model.nif", case_cache=(cache := {}))
         put(first, b"first")
-        sec = modops.safe_target(self.out, "Meshes/Second.nif", case_cache=cache)
-        put(sec, b"second")
+        put((sec := modops.safe_target(self.out, "Meshes/Second.nif", case_cache=cache)), b"second")
         ae((b"first", b"second"), (rbytes(first), rbytes(sec)))
         for alias in ("meshes/Third.nif", "Meshes/model.nif"):
             self.assertRaises(modops.ModopsError, modops.safe_target, self.out, alias, case_cache=cache)
         shutil.rmtree(self.out)
-        source = self.root / "source"
         repl = self.root / "replacement.bin"
-        source.mkdir()
+        (source := self.root / "source").mkdir()
         for i in range(24):
             (source / f"{i}.bin").write_bytes(bytes([i]))
         put(repl, b"replacement")
@@ -103,10 +101,9 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertRaises(modops.ModopsError, modops._copy_payloads, [(repl, self.out / "new.bin"), (repl, self.out / "textures/model.dds")], self.out)
         af((self.out / "new.bin").exists())
         shutil.rmtree(self.out)
-        src2 = self.root / "src2"
         outside = self.root / "outside"
         probe = self.root / "probe"
-        src2.mkdir()
+        (src2 := self.root / "src2").mkdir()
         outside.mkdir()
         put(src2 / "a", b"a")
         put(src2 / "b", b"b")
@@ -149,8 +146,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
         modops.install_sources(ET.fromstring('<files><folder source="option/meshes/" destination="meshes/"/></files>'), src, self.out)
         ae(b"model", rbytes(self.out / "meshes/Model.nif"))
         shutil.rmtree(self.out)
-        asrc = self.root / "asrc"
-        md(asrc / "fomod")
+        md((asrc := self.root / "asrc") / "fomod")
         (asrc / "Option").mkdir()
         put(asrc / "Option/a", "a")
         put(asrc / "unconditional.txt", "root")
@@ -168,8 +164,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
             node = ET.Element("files")
             ET.SubElement(node, "file", source=s, destination=d)
             self.assertRaises(modops.ModopsError, modops.install_sources, node, asrc, self.root / "inst3")
-        wsrc = self.root / "wsrc"
-        md(wsrc / "Opt/mesh_dir")
+        md((wsrc := self.root / "wsrc") / "Opt/mesh_dir")
         put(wsrc / "Opt/Chests.esp", "esp")
         put(wsrc / "root.txt", "root")
         modops.install_sources(ET.fromstring('<files><file source="\\Opt\\Chests.esp " destination="/Chests.esp"/><folder source="Opt\\ " destination="\\Sub\\"/></files>'), wsrc, self.root / "winst")
@@ -211,8 +206,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
         def run_fb(cmd, **kw):
             calls.append(cmd[1])
             if cmd[1] == "x":
-                st = Path(next(a[2:] for a in cmd if a.startswith("-o")))
-                (st / "Meshes").mkdir()
+                ((st := Path(next(a[2:] for a in cmd if a.startswith("-o")))) / "Meshes").mkdir()
                 put(st / "Meshes/x.nif", b"content")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             return SimpleNamespace(returncode=0, stdout=self.seven_listing("Path = Meshes\\x.nif\nFolder = -\n\n"), stderr="")
@@ -248,8 +242,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
         ae("dll", rtxt(self.out / "SKSE/Plugins/x.dll"))
         shutil.rmtree(self.out)
         for unsafe in ("SKSE/./x.dll", "./../x.dll", "SKSE/."):
-            bad_z = zip_file(self.root / "bad.zip", {unsafe: "x"})
-            self.assertRaises(modops.ModopsError, modops.extract, bad_z, self.root / "bad-out")
+            self.assertRaises(modops.ModopsError, modops.extract, zip_file(self.root / "bad.zip", {unsafe: "x"}), self.root / "bad-out")
         bw = self.seven_listing("Path = good.txt\nFolder = -\n\n", warning=True, trailer="Warnings: 1\n")
         for bad_l in (*[self.seven_listing("Path = good.txt\nFolder = -\n\n", warning=True, trailer="Warnings: 1\n\n" + s)
                         for s in ("Path = ../escape\nFolder = -\n", "Path = good.txt\nSymbolic Link = ../escape\n", "Size = 1\n", "unparsed payload\n", "Warnings: 2\n")],

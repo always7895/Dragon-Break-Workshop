@@ -42,9 +42,11 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         with po(worldqa, "world_qa", se=one_world) as run,  po(modops, "launch", se=AssertionError("extra final game launch")),  po(modops,
             "prune") as pruning, po(worldqa, "advisor_wanted", review):
             try:
-                code, error = modops.run_one_game_stage(self.ctx, self.args, []), None
+                code = modops.run_one_game_stage(self.ctx, self.args, [])
+                error = None
             except modops.ModopsError as exc:
-                code, error = 1, str(exc)
+                code = 1
+                error = str(exc)
         return code, error, run, pruning, calls
     def test_verify_pass_failures_wer_and_modes(self):
         code, error, run, prune, calls = self.invoke(self.world())
@@ -100,15 +102,13 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                     self.ctx._go_report["result"]))
                 prune.assert_not_called()
     def test_budget_backup_preflight_advisor_and_qa_refusal(self):
-        budget = self.ctx._go_launch_budget
-        budget.claim()
+        (budget := self.ctx._go_launch_budget).claim()
         self.assertRaisesRegex(modops.ModopsError, "second SKSE", lambda: budget.claim())
         budget.observe({4242})
         self.assertRaisesRegex(modops.ModopsError, "multiple Skyrim", lambda: budget.observe({4243}))
         ae(1, budget.launch_attempts)
         self.setUp()
-        b2 = self.ctx._go_launch_budget
-        b2.backup = None
+        (b2 := self.ctx._go_launch_budget).backup = None
         self.assertRaisesRegex(modops.ModopsError, "backup", lambda: modops.game_launch_claim(self.ctx))
         ae((0, set()), (b2.launch_attempts, b2.game_pids))
         self.popen.assert_not_called()
@@ -135,7 +135,8 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         for wr, nwr, exp in ((False, False, False), (True, False, True), (True, True, False)):
             ae(exp, worldqa.advisor_wanted(self.ctx, argparse.Namespace(world_review=wr, no_world_review=nwr)))
     def test_real_launch_wiring_play_and_boot_only(self):
-        clock2, pids2 = FakeClock(), iter((set(), {99}, {99}, set()))
+        clock2 = FakeClock()
+        pids2 = iter((set(), {99}, {99}, set()))
         with mock.patch.object(modops, "skyrim_running", return_value=False),  mock.patch.object(stability, "skyrim_pids", side_effect=lambda: next(pids2, set())),  mock.patch.object(stability, "skyrim_dll_dialog", return_value=None),  mock.patch.object(stability, "stop_owned_skyrim") as stop,  mock.patch.object(modops.subprocess, "Popen") as popen2,  mock.patch.object(modops.time, "monotonic", side_effect=clock2.monotonic),  mock.patch.object(modops.time, "sleep", side_effect=clock2.sleep):
             popen2.return_value.poll.return_value = 0
             at(modops.launch(self.ctx, keep_open=False))
@@ -143,8 +144,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         stop.assert_called_once_with(set())
         ae((True, True, 1), (self.ctx._last_game_launch["booted"], self.ctx._last_game_launch["game_closed"], self.ctx._go_launch_budget.launch_attempts))
     def test_play_supervision_crash_poll_booted_and_obsolete_flags(self):
-        out_b = io.StringIO()
-        with contextlib.redirect_stdout(out_b): code, error, _run, prune, _ = self.invoke(self.world())
+        with contextlib.redirect_stdout((out_b := io.StringIO())): code, error, _run, prune, _ = self.invoke(self.world())
         ae((0, None), (code, error))
         prune.assert_called_once()
         lines = out_b.getvalue().splitlines()
@@ -156,8 +156,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         for row in (self.world(status="CRASH"), self.world(status="UNVERIFIED"), self.world(status="PASS_UNATTENDED"), self.world(startup="STARTUP_UNVERIFIED"), self.world(restored=False), self.world(closed=False)):
             with self.subTest(reason=row["reason"], status=row["status"]):
                 self.setUp()
-                out2 = io.StringIO()
-                with contextlib.redirect_stdout(out2): self.invoke(row)
+                with contextlib.redirect_stdout((out2 := io.StringIO())): self.invoke(row)
                 self.assertNotIn("[launch] BOOTED", out2.getvalue())
         self.setUp()
         out3 = io.StringIO()
@@ -169,7 +168,11 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         for stop_ok in (True, False):
             with self.subTest(stop_succeeds=stop_ok):
                 self.setUp()
-                state, st, mo2, clock, result = {"late": False, "stops": 0}, mock.Mock(), mock.Mock(), FakeClock(50), worldqa._base_result()
+                state = {"late": False, "stops": 0}
+                st = mock.Mock()
+                mo2 = mock.Mock()
+                clock = FakeClock(50)
+                result = worldqa._base_result()
                 st.skyrim_pids.side_effect = lambda: {77} if state["late"] else set()
                 st.latest_crash.return_value = None
                 def stop_owned(orig):
@@ -222,8 +225,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         world = self.world()
         world["ime"] = {"status": "IME_UNVERIFIED", "method": "WM_IME_CONTROL_TIMEOUT", "after": None, "error": "TimeoutError: message pump busy", "attempt_count": 3, "attempts": [{"phase": p, "status": "IME_UNVERIFIED"} for p in ("loading", "menu_settled", "arrival")]}
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out): code, error, _run, pruned, _ = self.invoke(world)
+        with contextlib.redirect_stdout((out := io.StringIO())): code, error, _run, pruned, _ = self.invoke(world)
         ae((0, None, "VERIFY_PASS", world["ime"]), (code, error, self.ctx._go_report["result"], self.ctx._go_report["ime"]))
         pruned.assert_called_once()
         ime_lines = [l for l in out.getvalue().splitlines() if l.startswith("[ime] ")]

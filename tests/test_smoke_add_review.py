@@ -52,8 +52,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
             ae(exp, self.screen(dataset=self.info(contents=["SKSE/Plugins/Foo.dll"], files=[{"fileId": 990, "name": fname, "category": "MAIN",
                 "version": "1.2"}]))["verdict"])
         af(add.BAD_RUNTIME.search("For personal use only"))
-        rcap = {"reasons": [f"minor-{n}" for n in range(5)], "verdict": "REVIEW"}
-        add._reason(rcap, "capacity exceeded and this is the reason", "REJECT")
+        add._reason((rcap := {"reasons": [f"minor-{n}" for n in range(5)], "verdict": "REVIEW"}), "capacity exceeded and this is the reason", "REJECT")
         at(rcap["verdict"] == "REJECT" and len(rcap["reasons"]) == 5 and "capacity exceeded" in rcap["reasons"][-1])
         vis2 = add.screened_rows(add.screen_urls([self.url + "?file_id=990"], modops.load_json(self.ctx.catalogue), ctx=self.ctx,
                                                  nexus=lambda _: self.info()))
@@ -65,8 +64,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
             '{"fileId":992,"category":"MAIN","name":"Dependency v1","version":"1.2"}'
         )])
         cat = modops.load_json(self.ctx.catalogue)
-        rows = [add.screen_one(self.url, cat, ctx=self.ctx, nexus=lambda m: {888: base, 889: child}[m])]
-        visible = add.screened_rows(rows)
+        visible = add.screened_rows((rows := [add.screen_one(self.url, cat, ctx=self.ctx, nexus=lambda m: {888: base, 889: child}[m])]))
         ae(["mod", "mod"], [r["kind"] for r in visible])
         with self.assertRaisesRegex(modops.ModopsError, "dependency"):
             add.apply_selected(self.ctx, cat, rows, selected_keys=[add.selection_key(rows[0])])
@@ -97,8 +95,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
                 add.apply_selected(self.ctx, c_sub, [r_sub], include_review=True, selected_keys=[add.selection_key(r_sub)])
         self.catalog([])
         c_unk = modops.load_json(self.ctx.catalogue)
-        r_unk = self.screen(dataset=self.info(requirements_unverified=True))
-        ain("requirements metadata unavailable; cannot prove masters", r_unk["blocking"])
+        ain("requirements metadata unavailable; cannot prove masters", (r_unk := self.screen(dataset=self.info(requirements_unverified=True)))["blocking"])
         with self.assertRaisesRegex(modops.ModopsError, "requirements metadata unavailable"):
             add.apply_selected(self.ctx, c_unk, [r_unk], include_review=True, selected_keys=[add.selection_key(r_unk)])
 
@@ -112,12 +109,10 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         )]))
         ae("REJECT", leg["verdict"])
         for change, reason in ((lambda r: r.update(file_id=992), "file ID|no longer exists"), (lambda r: r["entry"].update(modid=999), "source identity changed")):
-            row = copy.deepcopy(self.screen())
-            change(row)
+            change((row := copy.deepcopy(self.screen())))
             with self.assertRaisesRegex(modops.ModopsError, reason): add.apply_selected(self.ctx, cat, [row], selected_keys=[k(row)])
         with self.assertRaisesRegex(modops.ModopsError, "not eligible"): add.apply_selected(self.ctx, cat, [leg], include_review=True, selected_keys=[k(leg)])
-        cand = copy.deepcopy(self.screen())
-        cand["entry"]["install"] = "untrusted control"
+        (cand := copy.deepcopy(self.screen()))["entry"]["install"] = "untrusted control"
         ae(1, len(add.apply_selected(self.ctx, cat, [cand])["applied"]))
         saved = modops.load_json(self.ctx.catalogue)["entries"][0]
         at("install" not in saved and saved["modid"] == 888)
@@ -125,8 +120,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
     def test_github_urls_batching_real_catalogue_click_page_and_graphql(self):
         self.catalog([])
         cat = modops.load_json(self.ctx.catalogue)
-        gh_url = "https://github.com/a/tool/releases/tag/v1"
-        gh_row = add.screen_one(gh_url, cat, ctx=self.ctx, github=lambda *_: {
+        gh_row = add.screen_one((gh_url := "https://github.com/a/tool/releases/tag/v1"), cat, ctx=self.ctx, github=lambda *_: {
             "name": "Tool", "version": "v1", "metadata_complete": True, "contents": ["Textures/test.dds"],
             "files": [{"name": "tool.zip", "digest": "sha256:" + "a" * 64, "browser_download_url": "https://github.com/a/tool/releases/download/v1/tool.zip"}]})
         ae("ACCEPT", gh_row["verdict"])
@@ -148,7 +142,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         )]):
             r_a4 = add.screen_one(self.url, cat, ctx=self.ctx, nexus=lambda _: self.info(contents=None))
         at(r_a4["verdict"] == "REJECT" and "plugin count unknown; budget assumes 1 full" in r_a4["blocking"] and "full 245/244" in " ".join(r_a4["reasons"]))
-        calls, base_d = [], self.info(requirements=[{"modId": 889}], contents=["A.esp"])
+        calls = []
+        base_d = self.info(requirements=[{"modId": 889}], contents=["A.esp"])
         dep_d = self.info(name="Support", contents=["B.esp"], files=[_jl('{"fileId":992,"category":"MAIN","name":"Support","version":"1.2"}')])
         with po(modops, "grow_plan", se=AssertionError("the plan is made when rows are applied")):
             r_u = add.screen_urls([self.url, self.url], cat, ctx=self.ctx, nexus=lambda m: calls.append(m) or {888: base_d, 889: dep_d}[m])
@@ -159,8 +154,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         )])}[m]
         r_dup = add.screen_urls([self.url, self.url + "?file_id=990"], cat, ctx=self.ctx, nexus=fetch)
         ae((1, [888], self.url + "#990"), (len(r_dup), seen, add.selection_key(r_dup[0])))
-        page = self.ctx.downloads / "modops-nexus-click.html"
-        md(page.parent)
+        md((page := self.ctx.downloads / "modops-nexus-click.html").parent)
         click_page([{"name": n, "modid": m, "fileid": 666} for n, m in (("Earlier pending", 777), ("No longer wanted", 778))], page)
         cat = self.catalog([self.entry("Earlier pending", kind="nexus", modid=777, fileid=666), self.entry("No longer wanted", kind="nexus", modid=778, fileid=666, enabled=False)]) or modops.load_json(self.ctx.catalogue)
         ptxt = Path(add.apply_selected(self.ctx, cat, [self.screen()])["manual_page"]).read_text("utf-8")

@@ -15,29 +15,31 @@ def _diff_choices(was, now):
 def install_digests(ctx):
     groups = {}
     for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items()
-                              if nfm(LISTS, n) and not n.endswith(_FP_SKIP_RUNTIME)):
+                              if nfm(LISTS, n) and new(n, _FP_SKIP_RUNTIME)):
         push(groups, "install/" + "/".join(sp_s(name)[:3]), [name, value])
     out = {**{k: modops_rules.digest(v) for k, v in groups.items()},
            "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir)),
            "install/active plugins": modops_rules.digest(active_plugins_list(ctx.profile_dir))}
-    if ga(ctx, "mo2") and isd(gdir := m2(ctx, 'mods/Grass Cache')):
-        rec_p = gdir / ".modops-grass.json"
-        gsub = nx((p for p in sk(gdir.iterdir(), ag('name')) if isd(p) and ncf(p) == "grass"))
+    if ga(ctx, "mo2") and ((gdir := m2(ctx, 'mods/Grass Cache')).is_symlink() or isd(gdir)):
+        ban(gdir.is_symlink(), f"linked grass cache: {gdir}", OSError)
+        ban((rec_p := gdir / ".modops-grass.json").is_symlink(), f"linked grass receipt: {rec_p}", OSError)
+        if (gsub := nx((p for p in sk(gdir.iterdir(),
+                ag('name')) if ncf(p) == "grass" and (p.is_symlink() or isd(p))))) is not None: ban(gsub.is_symlink(), f"linked grass dir: {gsub}",
+                OSError)
+        def _cg(rel, e):
+            return '{}:{}:{}:{}:{}{}'.format(rel, (st := stat_ns(e)).st_size, st.st_mtime_ns, st.st_ino, (chg := mft_change_time_ns(e.path) or 0),
+                ":" + hash_file(e.path) if modops_rules._racily_clean(st.st_mtime_ns, st.st_ino, chg) else "")
         if isf(rec_p) and gsub is not None:
             cgid_rows = []
             with os.scandir(gsub) as it:
                 for e in it:
-                    if isf_ns(e) and cf_end(e.name, ".cgid"):
-                        st = stat_ns(e)
-                        cgid_rows.append('{}:{}:{}:{}'.format(ncf(e), st.st_size, st.st_mtime_ns, mft_change_time_ns(e.path)))
+                    ban(e.is_symlink(), f"linked grass file: {e.path}", OSError)
+                    if isf_ns(e) and cf_end(e.name, ".cgid"): cgid_rows.append(_cg(ncf(e), e))
             if cgid_rows:
                 cgid_rows.sort()
-                out["install/grass cache"] = sha256_bytes((hash_file(rec_p) + "\n" + jn(cgid_rows)).encode())
-        if "install/grass cache" not in out and (rows := sorted(
-            '{}:{}:{}:{}'.format(r, (st := stat_ns(e)).st_size, st.st_mtime_ns, mft_change_time_ns(e.path))
-            for r, e in scan_tree(gdir) if r.endswith(".cgid")
-        )):
-            out["install/grass cache"] = sha256_bytes(jn(rows).encode())
+                out["install/grass cache"] = sha256_bytes(enc_u(hash_file(rec_p) + "\n" + jn(cgid_rows)))
+        if "install/grass cache" not in out and (rows := sorted(_cg(r, e) for r, e in scan_tree(gdir) if r.endswith(".cgid"))):
+            out["install/grass cache"] = sha256_bytes(enc_u(jn(rows)))
     return out
 def manifest(ctx, entries):
     if (cp := (m2(ctx, 'modops/tool-inputs/stat-hashes.marshal')) if ga(ctx, "mo2") else None): hash_cache(cp)
@@ -82,15 +84,12 @@ def untested(ctx, *, install_files=None):
         was_qa = gmap(man, "qa")
         was_f = man["files"]
         def pref(d, p): return {n: v for n, v in d.items() if n.startswith(p)}
-        now_qa = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa}
-        now_w = {n: digest(p) for n, p in _watch_configs().items()}
-        now_i = pref(install_files, "install/") if is_dict(install_files) else install_digests(ctx)
-        if why := (_rul_changed(was_qa, now_qa)
-                   or _rul_changed(pref(was_f, "watch/config/"), now_w)
-                   or _rul_changed(pref(was_f, "install/"), now_i)):
+        if why := (_rul_changed(was_qa, {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa})
+                   or _rul_changed(pref(was_f, "watch/config/"), {n: digest(p) for n, p in _watch_configs().items()})
+                   or _rul_changed(pref(was_f, "install/"), pref(install_files, "install/") if is_dict(install_files) else install_digests(ctx))):
             return why
-        cm = ga(ctx, "_fastpath_meta") if is_dict(install_files) else None
-        if bad := _diff_choices(man.get("choices"), cm[1] if cm else __import__("modops_audit").choices(ctx)):
+        if bad := _diff_choices(man.get("choices"), cm[1] if (cm := ga(ctx,
+                "_fastpath_meta") if is_dict(install_files) else None) else __import__("modops_audit").choices(ctx)):
             return "choices changed: " + jc(bad)
         was_m = gmap(man, "metadata")
         md = mp(ctx)
@@ -104,17 +103,15 @@ def stored_pipeline_started(ctx):
     return float(val) if is_num((val := proof(ctx).get("pipeline_started"))) and nis(val, bool) else None
 def seal(ctx, entries, *, tested=False, pipeline_started=None):
     st = (nn(pipeline_started, stored_pipeline_started(ctx)))
-    data = {"schema": SCHEMA, "prelaunch_complete": True, "tested": tested, "manifest": manifest(ctx, entries),
-            **({} if st is None else {"pipeline_started": float(st)})}
-    atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode(), suffix=".new")
+    atomic_replace_bytes(_receipt(ctx), enc_u(json.dumps({"schema": SCHEMA, "prelaunch_complete": True, "tested": tested,
+        "manifest": manifest(ctx, entries), **({} if st is None else {"pipeline_started": float(st)})}, separators=_QT100, sort_keys=True)), suffix=".new")
     return _receipt(ctx)
 def final_blockers(ctx, done):
     from modops_done import CRITICAL_ROWS
     if not (rows := {r.get("id"): r.get("status") for r in (og(done, "rows")) or ()}): return ["done report missing"]
-    st = og(read_json_or(pf(ctx, DELETED_RECORDS_REPORT)), "status")
     return (['row {} {}'.format(n, rows[n]) for n in (*CRITICAL_ROWS, *OFFLINE_ROWS) if rows.get(n, "DONE") != "DONE"]
             + ["row lod missing"] * ("lod" not in rows)
-            + [f"{DELETED_RECORDS_REPORT} {st or 'missing'}"] * (st not in _QT0))
+            + [f"{DELETED_RECORDS_REPORT} {(st := og(read_json_or(pf(ctx, DELETED_RECORDS_REPORT)), "status")) or 'missing'}"] * (st not in _QT0))
 def final_seal(ctx, entries, outcome, done, **kwargs):
     if why := final_blockers(ctx, done):
         unlink_ok(_receipt(ctx))

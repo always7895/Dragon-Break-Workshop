@@ -32,8 +32,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
     def test_profile_retention_prune_priority_and_cli_timeouts(self):
         self.configure()
         put(self.output / "owner.dat", b"keep"), put(self.output / ".modops-grass.json", b"{}")
-        unrel = self.mp('Other Cache')
-        put(unrel / ".modops-install.json", "{}")
+        put((unrel := self.mp('Other Cache')) / ".modops-install.json", "{}")
         modops.write_text(self.profile / "modlist.txt", "-Grass Cache\n+Other Cache\n")
         modops.write_profile(self.ctx, [])
         rows = rtxt(self.profile / "modlist.txt").splitlines()
@@ -95,8 +94,8 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
                 raise exc
             return grass
         for err in (ValueError("bad input"), OSError("disk error"), subprocess.TimeoutExpired("fake generator", 3)):
-            tries, out = [], io.StringIO()
-            with contextlib.redirect_stdout(out): ae(0, self.run_go_mocked(failing(err, tries)))
+            tries = []
+            with contextlib.redirect_stdout((out := io.StringIO())): ae(0, self.run_go_mocked(failing(err, tries)))
             (self.profile / "modops-grass-auto.json").unlink(missing_ok=True)
             at(len(tries) == 1 and self.status()["status"] == "NEEDS_PRECACHE" and str(err) in self.status()["build"]["error"] and "草地快取沒有建好" in out.getvalue())
         wrapped = OSError("cleanup failed")

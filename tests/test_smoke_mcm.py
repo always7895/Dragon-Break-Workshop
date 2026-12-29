@@ -53,16 +53,13 @@ class McmPresetSmoke(unittest.TestCase):
         rep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
         ae(("skipped", "overwrite", False, "[General]\nbOn=7\n"), (rep["presets"]["Synth"]["status"], rep["presets"]["Synth"]["provider"],
             self.target.exists(), rtxt(owned)))
-        presets_req = {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}
-        rep_drift = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
+        rep_drift = quiet(modops_mcm.apply, self.mo2, self.profile, (presets_req := {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}))
         at((rep_drift["presets"]["Synth"]["outcome"], rep_drift["blockers"][0]["file"]) == ("OVERWRITE_DRIFT",
             str(owned)) and "remove or relocate overwrite file" in rep_drift["blockers"][0]["reason"])
         self.assertRaisesRegex(modops.ModopsError, "Synth.*overwrite.*Synth.ini", modops.require_mcm_presets, rep_drift)
-        orig_match = b"[General]\nbOn=1\nsCap=owner state\n"
-        put(owned, orig_match)
+        put(owned, (orig_match := b"[General]\nbOn=1\nsCap=owner state\n"))
         for _ in range(2):
-            rep_ok = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
-            item = rep_ok["presets"]["Synth"]
+            item = (rep_ok := quiet(modops_mcm.apply, self.mo2, self.profile, presets_req))["presets"]["Synth"]
             ae(("APPLIED", "overwrite", True, str(owned), [], orig_match, False), (item["outcome"], item["effective_via"],
                 item["effective_verified"], item["effective_path"], rep_ok["blockers"], rbytes(owned), self.target.exists()))
             at(modops.require_mcm_presets(rep_ok))
@@ -104,7 +101,8 @@ class McmPresetSmoke(unittest.TestCase):
             True) and "bOn=1" in t_fix and "sMemo=keep me" in t_fix)
     def test_overwrite_adoption_and_fail_closed_guards(self):
         _w(self.profile / "modlist.txt", f"+{modops_mcm.MOD_NAME}\n+Synth\n")
-        source, presets = self.mo2 / 'overwrite/MCM/Settings/Synth.ini', {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}
+        source = self.mo2 / 'overwrite/MCM/Settings/Synth.ini'
+        presets = {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}
         _, snap = self._mcm_go_snapshot()
         _w(source, "[General]\nbOn=9\n")
         orig_link = Path.is_symlink
@@ -115,8 +113,7 @@ class McmPresetSmoke(unittest.TestCase):
         oversized = quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap)
         ae(("OVERWRITE_DRIFT", True, False), (oversized["presets"]["Synth"]["outcome"], "64 KiB" in oversized["blockers"][0]["reason"], self.target.exists()))
         self.assertRaisesRegex(modops.ModopsError, "overwrite.*Synth.ini", modops.require_mcm_presets, oversized)
-        orig_fail = b"[General]\nbOn=9\n[Current]\nsScene=unchanged\n"
-        put(source, orig_fail)
+        put(source, (orig_fail := b"[General]\nbOn=9\n[Current]\nsScene=unchanged\n"))
         ctx2, snap2 = self._mcm_go_snapshot()
         nw = modops_mcm._write_atomic
         with po(modops_mcm, "_write_atomic", se=lambda p, b: (_ for _ in ()).throw(OSError("synthetic disk full")) if Path(p) == self.target else nw(p, b)):
@@ -126,16 +123,14 @@ class McmPresetSmoke(unittest.TestCase):
         with self.assertRaises(modops.ModopsError): modops.require_mcm_presets(rep_f)
         quiet(modops.restore_go_failure, ctx2, None, snap2)
         ae(orig_fail, rbytes(source))
-        original = b"[General]\nbOn=9\nsCap=owner choice\n\n[Current]\nsScene=active scene\n[Diagnostics]\nsLoopStatus=running\n"
-        put(source, original)
+        put(source, (original := b"[General]\nbOn=9\nsCap=owner choice\n\n[Current]\nsScene=active scene\n[Diagnostics]\nsLoopStatus=running\n"))
         untouched = _w(self.mo2 / 'overwrite/FilterStates.json', b'{"state":"keep"}')
         unrelated = _w(source.with_name("Other.ini"), b"[General]\nbOn=9\n")
         overlay_before = b"[Overlay]\nsOverlay=existing\n"
         (self.folder / modops_mcm.RECEIPT).unlink(missing_ok=True)
         _w(self.target, overlay_before)
         ctx3, snap3 = self._mcm_go_snapshot()
-        rep = quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap3)
-        item = rep["presets"]["Synth"]
+        item = (rep := quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap3))["presets"]["Synth"]
         text = rtxt(self.target)
         ae(("APPLIED", True, False, []), (item["outcome"], item["effective_verified"], source.exists(), rep["blockers"]))
         at(all(s in text for s in ("bOn=1", "sCap=owner choice", "sScene=active scene", "sLoopStatus=running",
@@ -148,8 +143,7 @@ class McmPresetSmoke(unittest.TestCase):
 
 class McmProfileOverlaySmoke(FakeMO2, unittest.TestCase):
     def test_write_profile_enables_mcm_overlay_with_high_priority(self):
-        entry = self.entry("Source Mod", kind="local")
-        self.catalog([entry])
+        self.catalog([(entry := self.entry("Source Mod", kind="local"))])
         (self.mp(entry["name"])).mkdir(parents=True)
         md(self.mp(modops_mcm.MOD_NAME))
         md(self.ctx.profile_dir)
@@ -159,8 +153,7 @@ class McmProfileOverlaySmoke(FakeMO2, unittest.TestCase):
 
 class VerifyAppliedSmoke(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="mcm-verify-")
-        self.addCleanup(temp.cleanup)
+        self.addCleanup((temp := tempfile.TemporaryDirectory(prefix="mcm-verify-")).cleanup)
         self.mo2 = Path(temp.name) / "MO2"
         self.profile = self.mo2 / 'profiles/Main'
         md(self.mo2 / "overwrite")
@@ -201,8 +194,7 @@ class VerifyAppliedSmoke(unittest.TestCase):
             and ("duplicate key") in (modops_mcm.verify_applied(self.ctx, {"Synth": {"General": {"bOn": 1, "BON": 1}}})["differences"][0])
         )
         _w(self.defaults, "[General]\nbOn=0\nfScale=1.0\n")
-        p_num = {"Synth": {"General": {"fScale": 1.5}}}
-        self.write_applied(p_num)
+        self.write_applied((p_num := {"Synth": {"General": {"fScale": 1.5}}}))
         _w(self.overlay, "[General]\nfScale=1.500000\n")
         ae("PASS", modops_mcm.verify_applied(self.ctx, p_num)["status"])
         _w(self.overlay, "[General]\nfScale=1.6\n")
@@ -236,8 +228,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
     def test_runtime_settings_tune_zero_conflict_oar_gate_and_audit(self):
         import modops_stability as st
         self._seed_stack(signed_crash="true", dyn_havok="true")
-        hw = _jl('{"width":1920,"height":1080,"refresh_hz":120,"vrr":true,"gpu":"NVIDIA RTX 4090"}')
-        st.tune(self.ctx, hardware=hw)
+        st.tune(self.ctx, hardware=(hw := _jl('{"width":1920,"height":1080,"refresh_hz":120,"vrr":true,"gpu":"NVIDIA RTX 4090"}')))
         dry = quiet(modops_mcm.apply_runtime_settings, self.ctx, dry_run=True, cpu_cores=16, ram_gb=64)
         ae(("DRY_RUN", 12, False), (dry["status"], dry["hardware"]["compiler_threads"], (self.pf(modops_mcm.AUDIT_FILE)).exists()))
         rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
@@ -260,7 +251,9 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         )
     def test_bos4_migration_refuses_links_and_a_file_in_place_of_the_folder(self):
         self._seed_stack()
-        root, run, real = self.mp('Swaps'), lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), Path.is_symlink
+        root = self.mp('Swaps')
+        run = lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
+        real = Path.is_symlink
         src = root / "a_SWAP.ini"
         dest = root / "BaseObjectSwapper"
         prof = self.pf("modlist.txt")
@@ -293,7 +286,9 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self._seed_stack()
         mods = self.mo2 / "mods"
         run = lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
-        verify, sw, bd = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12), mods / "Swaps", mods / "Swaps/BaseObjectSwapper"
+        verify = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
+        sw = mods / "Swaps"
+        bd = mods / "Swaps/BaseObjectSwapper"
         _w(self.pf("modlist.txt"), rtxt(self.pf("modlist.txt")) + "+Swaps\n")
         for rel, body in _jl(
             '[["a_SWAP.ini","ruleA"],["b_SWAP.ini","same"],["BaseObjectSwapper/b_SWAP.ini","same"],["c_SWAP.ini",'
@@ -409,8 +404,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         _w(self.pf("modlist.txt"), rtxt(self.pf("modlist.txt")) + "+Comp\n")
         _w(self.mp('Comp/SKSE/Plugins/Completionist.ini'), "[General]\n")
         target = self.mp(modops_mcm.MOD_NAME) / "SKSE/Plugins/CompletionistData/Profiles/CompConfig.json"
-        seeded = lambda t: any(str(t) in d for d in modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["differences"])
-        at(seeded(target))
+        at((seeded := lambda t: any(str(t) in d for d in modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["differences"]))(target))
         quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
         at(
             (("#99FFFF", 1, False)) == (((d := rjson(target))["StateShout_GotColourString"], d["!b_SearchHighlightQuest"], seeded(target)))
@@ -418,8 +412,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         )
     def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
         self._seed_stack(signed_crash="false", dyn_havok="true")
-        oar_ini = self.mp('OAR_A/SKSE/Plugins/OpenAnimationReplacer.ini')
-        before = rbytes(oar_ini)
+        before = rbytes((oar_ini := self.mp('OAR_A/SKSE/Plugins/OpenAnimationReplacer.ini')))
         rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=2, ram_gb=4)
         at(
             (("APPLIED_WITH_BLOCKS", "BLOCKED", 2)) == ((rep["status"], rep["oar"]["status"], rep["hardware"]["compiler_threads"]))

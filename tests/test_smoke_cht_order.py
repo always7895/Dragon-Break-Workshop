@@ -12,7 +12,8 @@ def plugin(text, extra=False):
     return plugin_bytes([group("WEAP", records)])
 
 def swf(body=b"vanilla menu", packed=True): return (b"CWS" if packed else b"FWS") + b"\x0a\0\0\0\0" + (zlib.compress(body * 4) if packed else body * 4)
-SKYUI, NORDIC = swf(b"skyui.components"), "NORDIC UI - Interface Overhaul"
+SKYUI = swf(b"skyui.components")
+NORDIC = "NORDIC UI - Interface Overhaul"
 
 class VfsUiMapGuard(FakeMO2, unittest.TestCase):
     def guard(self, mods, disabled=(), **kw):
@@ -71,8 +72,7 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
         fav = {"interface/favoritesmenu.swf": SKYUI}
         dll = {"SKSE/Plugins/x.dll": b""}
         menu = lambda n: {f"interface/{n}.swf": swf()}
-        patch = "Favorites Menu Effects Description - Nordic UI Patch 1.2"
-        ae([], self.guard({"Extended Hotkey System": {**fav, **dll}, patch: fav})[2])
+        ae([], self.guard({"Extended Hotkey System": {**fav, **dll}, (patch := "Favorites Menu Effects Description - Nordic UI Patch 1.2"): fav})[2])
         for base, skin, files in (("Favorites Menu Effects Description 1.2", patch, fav), ("STB Active Effects", "Dragonborn Reskin - STB Active Effects", menu("stb")), ("WHEELER - Refined", "Dragonborn Reskin - Wheeler", menu("wheeler")),
                                   ("SkyUI-Style Quick Loot Retexture", "NORDIC UI - QuickLootIE Patch 4.1.0", menu("lootmenu")), ("QuickLoot IE 4.1.3", "NORDIC UI - QuickLootIE Patch 4.1.0", menu("lootmenu")),
                                   ("Loading Menu Overhaul", "Loading Menu Overhaul - NORDIC UI Reskin 1.2", menu("loadingmenu")), ("Modern Wait Menu", "NORDIC UI - Modern Wait Menu 0.1.1", menu("sleepwaitmenu"))):
@@ -81,8 +81,7 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
         self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
         with contextlib.redirect_stdout(out := io.StringIO()): modops.write_profile(self.ctx, [self.entry("Paper"), self.entry("Keep")])
         rows = rtxt(self.pf("modlist.txt"))
-        guard = rjson(self.pf("modops-vfs-guard.json"))
-        ae({"schema": "modops.vfs-guard.v1", "disabled": {"Paper": "ORPHAN_PAPER_MAP"}, "reordered": []}, guard)
+        ae({"schema": "modops.vfs-guard.v1", "disabled": {"Paper": "ORPHAN_PAPER_MAP"}, "reordered": []}, rjson(self.pf("modops-vfs-guard.json")))
         self.assertTrue("-Paper\n" in rows and "+Keep\n" in rows and "auto-disabled 1 incompatible" in out.getvalue() and "Paper.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8"))
     def test_cht_gate_sees_guard_disabled_mods(self):
         self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
@@ -93,8 +92,7 @@ class VfsUiMapGuard(FakeMO2, unittest.TestCase):
 class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
     def mod(self, name, files):
         for rel, data in files.items():
-            path = self.mp(name) / rel
-            put(path, data if isinstance(data, bytes) else data.encode())
+            put((self.mp(name) / rel), data if isinstance(data, bytes) else data.encode())
     def pair(self, translated=None):
         self.mod("Base", {"Shared.esp": plugin("Iron Sword"), "meta.ini": "base"})
         self.mod("Translation", {"shared.ESP": translated or plugin("鐵劍"), "meta.ini": "translation"})
@@ -102,11 +100,9 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
     def test_safe_promotion_record_types_and_unsafe_skeletons(self):
         self.pair()
         md(self.ctx.profile_dir)
-        prof = self.pf("modlist.txt")
-        put(prof, "+Translation\n+Base\n")
+        put((prof := self.pf("modlist.txt")), "+Translation\n+Base\n")
         order = ["Base", "Translation"]
-        entries = [self.entry("Base"), self.entry("Translation", requires=["base"])]
-        orig_ent = copy.deepcopy(entries)
+        orig_ent = copy.deepcopy((entries := [self.entry("Base"), self.entry("Translation", requires=["base"])]))
         res, rows = cht_safe_priority(self.ctx, order, entries)
         ae((["Translation", "Base"], ["Base", "Translation"], orig_ent, "+Translation\n+Base\n", 1),
                          (res, order, entries, rtxt(prof), len(rows)))
@@ -173,8 +169,7 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
         at(ro == ["Base", "Translation"] and rws[0]["fit"] == "STALE" and rws[0]["status"] == "stale" and rws[0]["reasons"])
         md(self.ctx.profile_dir)
-        prof = self.pf("modlist.txt")
-        put(prof, "+Base\n+Translation\n")
+        put((prof := self.pf("modlist.txt")), "+Base\n+Translation\n")
         _, r_prop = cht_safe_priority(self.ctx, ["Translation", "Base"], [])
         unsafe = cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop)
         ae((1, ("Shared.esp", "Base", "Translation", "STALE"), r_prop[0]["reasons"], []),
@@ -183,8 +178,8 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         put(prof, "+Translation\n+Base\n")
         ae([], cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop))
         prof.unlink()
-        unres = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]) + record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))]))])
-        self.pair(unres)
+        self.pair(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]) + record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))]))])
+)
         ro_u, rws_u = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
         at(ro_u == ["Base", "Translation"] and rws_u[0]["fit"] == "UNKNOWN" and rws_u[0]["status"] == "unknown" and rws_u[0]["reasons"])
         _, r_pu = cht_safe_priority(self.ctx, ["Translation", "Base"], [])
@@ -196,8 +191,7 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.mod("Disabled", {"Shared.esp": plugin("鐵劍", extra=True), "Scripts/X.pex": "disabled"})
         entries = [self.entry("Translation", requires=["Base"], dependencies=["Base"], patch_for=["base"], after=["Base"], before=["Top"]),
                    self.entry("Top", requires=["Translation"])]
-        order = ["Top", "Base", "Disabled", "Translation"]
-        ro, rws = cht_safe_priority(self.ctx, order, entries, disabled=("disabled",))
+        ro, rws = cht_safe_priority(self.ctx, (order := ["Top", "Base", "Disabled", "Translation"]), entries, disabled=("disabled",))
         ae((["Top", "Translation", "Base", "Disabled"], "promoted", "MATCH"), (ro, rws[0]["status"], rws[0]["fit"]))
         entries.append(self.entry("Disabled", after=["Translation"]))
         ro2, rws2 = cht_safe_priority(self.ctx, order, entries, disabled=("Disabled",))

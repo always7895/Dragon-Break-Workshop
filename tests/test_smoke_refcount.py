@@ -9,8 +9,7 @@ build = lambda records, *, esm=False: plugin(group(0x31, records), esm=esm)
 
 def flagged(kind, formid, flags):
     body = sr(b"NAME", struct.pack("<I", 1))
-    hdr = bytearray(24)
-    struct.pack_into("<4sIII", hdr, 0, kind, len(body), flags, formid)
+    struct.pack_into("<4sIII", (hdr := bytearray(24)), 0, kind, len(body), flags, formid)
     struct.pack_into("<H", hdr, 20, 44)
     return bytes(hdr) + body
 
@@ -21,9 +20,8 @@ class RefCountSmoke(unittest.TestCase):
         self.mo2 = Path(self.temp.name) / "MO2"
         self.profile = self.mo2 / "profiles/Synthetic"
         self.profile.mkdir(parents=True)
-        a = self.mo2 / "mods/ModA"
         b = self.mo2 / "mods/ModB"
-        a.mkdir(parents=True)
+        (a := self.mo2 / "mods/ModA").mkdir(parents=True)
         b.mkdir(parents=True)
         (self.profile / "modlist.txt").write_text("+ModB\n+ModA\n", "utf-8")
         (self.profile / "plugins.txt").write_text("# synthetic\n*Base.esm\n*Pack.esp\n*Ghost.esp\n*Bad.esp\nOff.esp\n", "utf-8")
@@ -35,8 +33,7 @@ class RefCountSmoke(unittest.TestCase):
 
     def test_winners_missing_persistent_top_n_and_verdict(self):
         self.assertEqual((False, "FAIL", "REPORT"), (rc.SOURCE["verified"], rc.verdict(800_000), rc.verdict(799_999)))
-        res = rc.count_refs(self.mo2, self.profile)
-        row = res["top"][0]
+        row = (res := rc.count_refs(self.mo2, self.profile))["top"][0]
         self.assertEqual(("REPORT", 3, 1, ["Pack.esp"], 1, 1, False, "ModB", ["Ghost.esp"], ["Bad.esp"]),
                          (res["status"], res["total"], res["spec_count"], [r["plugin"] for r in res["top"]],
                           row["count"], row["total"], row["esm"], row["provider"], res["missing"], [r["plugin"] for r in res["unreadable"]]))
@@ -55,8 +52,7 @@ class RefCountSmoke(unittest.TestCase):
 
     def test_nested_world_cell_groups_esl_and_empty_profile(self):
         mod = self.mo2 / "mods/ModB"
-        cid = 0x1001
-        pers = group(cid, flagged(b"REFR", 0x1100, rc.PERSISTENT_FLAG) + flagged(b"ACHR", 0x1101, rc.PERSISTENT_FLAG), group_type=8)
+        pers = group((cid := 0x1001), flagged(b"REFR", 0x1100, rc.PERSISTENT_FLAG) + flagged(b"ACHR", 0x1101, rc.PERSISTENT_FLAG), group_type=8)
         temp = group(cid, flagged(b"REFR", 0x1200, 0) + record(b"PARW", 0x1201, sr(b"NAME", struct.pack("<I", 1)))
                      + record(b"ACRE", 0x1202, sr(b"NAME", struct.pack("<I", 1)))
                      + record(b"REFR", 0x1300, sr(b"NAME", struct.pack("<I", 1)), compressed=True), group_type=9)
@@ -71,7 +67,6 @@ class RefCountSmoke(unittest.TestCase):
         self.assertEqual(({"REFR": 2, "PARW": 1}, 3, 5, 4, 10),
                          (rows["Nested.esp"]["by_type"], rows["Nested.esp"]["count"], rows["Nested.esp"]["total"], res["spec_count"], res["total"]))
         self.assertNotIn("Light.esl", rows)
-        empty = self.mo2 / "profiles/Empty"
-        empty.mkdir(parents=True)
+        (empty := self.mo2 / "profiles/Empty").mkdir(parents=True)
         re_emp = rc.count_refs(self.mo2, empty)
         self.assertEqual(("NO_PLUGINS_TXT", "REPORT"), (re_emp["error"], re_emp["status"]))

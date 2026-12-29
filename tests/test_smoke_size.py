@@ -72,8 +72,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
             assigned = assign_batch_tiers(base, batch, policy)
             m = {r["name"]: assigned[i] for i, r in enumerate(batch["entries"])}
             ae((1500, 2000), (m["Target"], m["Child"]))
-        out_buf = io.StringIO()
-        with contextlib.redirect_stdout(out_buf): tiers = assign_batch_tiers([], {"entries": [_jl(
+        with contextlib.redirect_stdout((out_buf := io.StringIO())): tiers = assign_batch_tiers([], {"entries": [_jl(
             '{"name":"Dependent","requires":["Foundation"],"tier":1500}'
         ), {"name": "Foundation", "tier": 2000}]}, policy)
         at(tiers[0] == 2000 and "raised tier" in out_buf.getvalue())
@@ -86,8 +85,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
 
     def test_budgets_and_compact_projection(self):
         large = self.entry("Large", tier=1500, plugins=[f"Full{i}.esp" for i in range(240)], light=False, priority=1)
-        data = self.catalogue([self.entry("Small", plugins=[], priority=0), large])
-        t1 = tier_budget_table(data, ctx=None, max_size=1000)
+        t1 = tier_budget_table((data := self.catalogue([self.entry("Small", plugins=[], priority=0), large])), ctx=None, max_size=1000)
         t2 = tier_budget_table(data, ctx=None, max_size=2000)
         ae(([1000], False, [1000, 1500, 2000], t2[1]["full"]), ([r["size"] for r in t1], t1[0]["over"], [r["size"] for r in t2], t2[2]["full"]))
         self.ctx.command, self.ctx.size = "go", 1000
@@ -104,8 +102,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for name in ("Current", "Future", "Disabled", "BadRuntime"): modops.write_json(self.mp(name) / ".modops-install.json", {})
         self.ctx.command, self.ctx.size = "go", 1000
         ae(["Future"], [e["name"] for e in future_size_entries(self.ctx, val)])
-        selected = modops.read_catalogue(self.ctx)
-        modops.write_profile(self.ctx, selected)
+        modops.write_profile(self.ctx, (selected := modops.read_catalogue(self.ctx)))
         lines = rtxt(self.pf("modlist.txt")).splitlines()
         seps = [i for i, l in enumerate(lines) if "_separator" in l]
         at("+Current" in lines and "-Future" in lines and seps and lines.index("+Current") < lines.index("-Future") < seps[0])
@@ -134,8 +131,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for folder in (self.pf("saves"),):  # tune keeps LocalSaves on
             with self.subTest(folder=str(folder)):
                 md(folder)
-                f = folder / "Newest.ess"
-                put(f, make_sse_save(full=["Some.esp"], light=["Future.esp"]))
+                put((f := folder / "Newest.ess"), make_sse_save(full=["Some.esp"], light=["Future.esp"]))
                 vars(self.ctx).pop("_playthrough", None)  # one answer per run
                 try:
                     with self.assertRaisesRegex(modops.ModopsError, "size 1000 would disable save plugins: future.esp"): describe_go_resize(self.ctx, cat, selected)

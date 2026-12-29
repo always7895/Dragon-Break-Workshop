@@ -20,8 +20,14 @@ def _grid(frame): return g if is_list(g := _get(frame, "image", "grid")) and leq
 def _required(phase, mcm_gating):
     return (MENU_PHASE_REQUIRED if phase in _QT2 else set()) | (MCM_PHASE_REQUIRED if mcm_gating and phase != "menus" else set())
 def question_parts(kind):
-    if kind == "mcm_page": screen, ok, other = _MCM_PAGE_SCREEN + MCM_PAGE_SHAPE, _MCM_PAGE_OK, MCM_NOT_A_PAGE
-    else: screen, ok, other = ('Which menu is open? Is it: %s?' % DESCRIPTION[kind]), "Yes: " + DESCRIPTION[kind], OTHER_CHOICES["other"]
+    if kind == "mcm_page":
+        screen = _MCM_PAGE_SCREEN + MCM_PAGE_SHAPE
+        ok = _MCM_PAGE_OK
+        other = MCM_NOT_A_PAGE
+    else:
+        screen = 'Which menu is open? Is it: %s?' % DESCRIPTION[kind]
+        ok = "Yes: " + DESCRIPTION[kind]
+        other = OTHER_CHOICES["other"]
     return (('screen', f"{screen} {_PROMPTS['OVERLAP_NOTE']}",
             {'screen_ok': ok, 'other': other, 'loading': OTHER_CHOICES['loading'], 'error': OTHER_CHOICES['error'],
             'text_overlap': _PROMPTS['OVERLAP_CHOICE'], 'faded_text': _PROMPTS['FADED_CHOICE'],
@@ -51,14 +57,13 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
         return key, v
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="judge-part") as pool:
         done = list(pool.map(ask, parts))
-    verdicts = [v for k, v in done if k not in report_only]
-    fails = by_geq(verdicts, "status", "FAIL")
+    fails = by_geq((verdicts := [v for k, v in done if k not in report_only]), "status", "FAIL")
     bad = [v for v in verdicts if gne(v, "status", "PASS")]
     status, reason = (_QT100 if not verdicts else _QT101 if not bad else ('FAIL', vget(fails, 0, 'reason', 'VISION_WRONG_CHOICE'))
-                      if fails else ('UNVERIFIED', next((v['reason'] for v in bad if gin(v, 'reason', UNSURE)), vget(bad, 0, 'reason', 'VISION_NOT_VERIFIED'))))
-    results = dict(done)
+                      if fails else ('UNVERIFIED', next((v['reason'] for v in bad if gin(v, 'reason', UNSURE)), vget(bad, 0, 'reason',
+                              'VISION_NOT_VERIFIED'))))
     out = dict((fails or bad or verdicts or [sub2(done, 0, 1)])[0])
-    if english := english_strings(results.get("language")): out["english_text"] = english
+    if english := english_strings((results := dict(done)).get("language")): out["english_text"] = english
     upd_k(out, 'status reason parts elapsed_s backends screenshot', status, reason, results, r3(time.monotonic() - started),
             [{'part': k, **_pick(v, 'backend', 'elapsed_s')} for k, v in done], str(path))
     if report_only: out["report_only"] = [{"part": k, **_pick(v, "status", "reason")} for k, v in done if k in report_only]
@@ -67,7 +72,7 @@ def _map_viewport_blank(frame):
     return False if (grid := _grid(frame)) is None or nall(map(_is_num, grid)) else sum((adj_h := [abs(grid[r * 16 + c] - grid[r * 16 + c + 1]) for r
             in range(1, 7) for c in range(1, 14)])) / len(adj_h) < 4.5 and max(adj_h) < 15.0
 def _decode_png_rgb(path, *, min_w=320, min_h=200):
-    if not (raw := try_or(lambda: rbytes(path), b"", OSError)).startswith(b"\x89PNG\r\n\x1a\n"): return 0, 0, 0, []
+    if nsw(raw := try_or(lambda: rbytes(path), b"", OSError), b"\x89PNG\r\n\x1a\n"): return 0, 0, 0, []
     pos = 8
     w = h = 0
     bit = 8
@@ -102,22 +107,18 @@ def _bar_bands(rows, w, h):
     lim = h // 4
     return (next((y for y in range(lim) if sum(rows[y]) >= 2 * w), lim),
             next((h - 1 - y for y in range(h - 1, h - lim - 1, -1) if sum(rows[y]) >= 2 * w), lim))
+def _edge_hits(grid, y0, span, thr, need, n_edges):
+    edges = []
+    for x in range(4, vl(grid, 0) - 4):
+        ds = [sub2(grid, y, x) - sub2(grid, y, x - 1) for y in range(y0, y0 + span)]
+        if max(sum(d >= thr for d in ds), sum(d <= -thr for d in ds)) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
+    return lge(edges, n_edges)
 def _letterbox_widget_clip(frame):
-    if not (path := _fpath(frame)) or not (dec := _decode_png_luma(path))[2]: return False
+    if not (path := _fpath(frame)) or nv(dec := _decode_png_luma(path), 2): return False
     w, h, rows = dec
     top, bot = _bar_bands(rows, w, h)
     if top < (mb := max(16, h // 30)) or bot < mb or abs(top - bot) > max(6, h // 90) or (span := min(45, h - top - bot - 1)) < 30: return False
-    need = int(span * 0.85)
-    for y0 in (top + 1, h - bot - span):
-        edges = []
-        for x in range(4, w - 4):
-            pos_n = neg_n = 0
-            for y in range(y0, y0 + span):
-                if (d := sub2(rows, y, x) - sub2(rows, y, x - 1)) >= 18: pos_n += 1
-                elif d <= -18: neg_n += 1
-            if max(pos_n, neg_n) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
-        if lge(edges, 3): return True
-    return False
+    return any(_edge_hits(rows, y0, span, 18, int(span * 0.85), 3) for y0 in (top + 1, h - bot - span))
 def tonemap_pq_luma(r, g, b, *, max_val=65535.0):
     def n(v):
         return 10000.0 * (max(0.0, (x := (min(1.0, max(0.0, v / max_val)) ** 0.0126833135)) - 0.8359375) / max(1e-09,
@@ -131,48 +132,37 @@ def tm_diff_widget_clip(hud_on, hud_off):
     if on and (w, h) == (w2, h2):
         top, bot = _bar_bands(on, w, h)
         if (mh := h - bot - top) >= 24:
-            mask = [[abs(a - b) >= 12 for a, b in zip(on[y], off[y])] for y in range(top, h - bot)]
-            tot = sum(map(sum, mask))
+            tot = sum(map(sum, (mask := [[abs(a - b) >= 12 for a, b in zip(on[y], off[y])] for y in range(top, h - bot)])))
             def _hit(g, idx, st):
                 run = 0
                 for j in range(vl(g, 0)):
                     if (run := run + 1 if sub2(g, idx, j) and sum(sub2(g, idx + d * st, j) for d in range(min(8, len(g)))) >= 6 else 0) >= 8: return True
                 return False
             mb = max(16, h // 30)
-            if (top >= mb and _hit(mask, 0, 1)) or (bot >= mb and _hit(mask, mh - 1, -1)): rsn = "WIDGET_CLIPPED_BY_LETTERBOX"
-            elif ((not top and _hit(mask, 0, 1)) or (not bot and _hit(mask, mh - 1, -1))
-                  or _hit(tm := list(zip(*mask)), 0, 1) or _hit(tm, w - 1, -1)):
+            tm = list(zip(*mask))
+            if any(c and _hit(mask, ix, s) for c, ix, s in ((top >= mb, 0, 1), (bot >= mb, mh - 1, -1))): rsn = "WIDGET_CLIPPED_BY_LETTERBOX"
+            elif any(c and _hit(g, ix, s) for c, g, ix, s in ((not top, mask, 0, 1), (not bot, mask, mh - 1, -1), (1, tm, 0, 1), (1, tm, w - 1, -1))):
                 rsn = "WIDGET_CLIPPED_AT_EDGE"
     return mk("clipped reason bar_top bar_bot hud_pixels", bool(rsn), rsn, top, bot, tot)
 def _corner_edge_widget_clip(frame):
     w, h, rows = _decode_png_luma(path) if (path := _fpath(frame)) else _QT103
     if not rows or min(w, h) < 64 or (span := min(40, h // 4, w // 4)) < 28: return False
     need = int(span * 0.9)
-    for grid, n_edges in ((rows, 3), (list(zip(*rows)), 2)):
-        gh = len(grid)
-        gw = vl(grid, 0)
-        for y0, ey in (_QT104, (gh - span, gh - 1)):
-            if sum(er := grid[ey]) / gw < 10.0 or max(er) - min(er) < 35: continue
-            edges = []
-            for x in range(4, gw - 4):
-                ds = [sub2(grid, y, x) - sub2(grid, y, x - 1) for y in range(y0, y0 + span)]
-                if max(sum(d >= 24 for d in ds), sum(d <= -24 for d in ds)) >= need and (not edges or x - edges[-1] > 4): edges.append(x)
-            if lge(edges, n_edges): return True
-    return False
+    return any(sum(er := grid[ey]) / vl(grid, 0) >= 10.0 and max(er) - min(er) >= 35 and _edge_hits(grid, y0, span, 24, need, n_edges)
+               for grid, n_edges in ((rows, 3), (list(zip(*rows)), 2)) for y0, ey in (_QT104, (len(grid) - span, len(grid) - 1)))
 def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, report_only=()):
     if not (path := _fpath(frame)): return _unverified("UI_SCREENSHOT_MISSING", backend=None, model=None, screenshot=None)
-    rsn = ("MAP_VIEWPORT_BLANK_OR_HAZE" if kind == "map" and _map_viewport_blank(frame)
-           else "WIDGET_CLIPPED_BY_LETTERBOX" if kind == "dialogue" and _letterbox_widget_clip(frame)
-           else "WIDGET_CLIPPED_AT_EDGE" if kind in _QT105 and _corner_edge_widget_clip(frame) else None)
     return (mk('status reason backend model screenshot', "FAIL", rsn, "pixel-grid", None, str(path))
-            if rsn else two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only))
+            if (rsn := "MAP_VIEWPORT_BLANK_OR_HAZE" if kind == "map" and _map_viewport_blank(frame)
+           else "WIDGET_CLIPPED_BY_LETTERBOX" if kind == "dialogue" and _letterbox_widget_clip(frame)
+           else "WIDGET_CLIPPED_AT_EDGE" if kind in _QT105 and _corner_edge_widget_clip(frame) else None) else two_part_verdict(path,
+                   question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only))
 def interior_shadow_crush(frame):
     if not (path := _fpath(frame)): return
     w, h, rows = _decode_png_luma(path)
     if not rows: return
     if not (flat := sorted(sub2(rows, y, x) for y in range(h // 10, h - h // 10, 2) for x in range(0, w, 2))): return
-    n = len(flat)
-    p50 = flat[n // 2]
+    p50 = flat[(n := len(flat)) // 2]
     p75 = flat[(n * 3) // 4]
     crushed = r1(sum((v < 16 for v in flat)) * 100.0 / n)
     if p50 < 20 and p75 < 42 and crushed >= 45.0:
@@ -187,10 +177,10 @@ def interior_shadow_crush(frame):
 def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge, profile_dir=None):
     if not (path := _fpath(frame)): return _unverified("MOD_HEALTH_SCREENSHOT_MISSING", context=context)
     if any_in(_QT10, str(context).lower()) and (crush := interior_shadow_crush(frame)):
-        return mku(crush, 'context choice', context, "interior_too_dark")
-    ask = (question_parts("play")[1][1:] if context == "play_text"
-           else (_MOD_HEALTH_PROMPT.format(ctx=context.replace("_", " "), notice=_PROMPTS["NOTICE_NOTE"]), MOD_HEALTH_CHOICES, "mod_healthy"))
-    if ndict(v := judge(path, *ask, profile_dir=profile_dir)): return _unverified("VISION_INVALID_RESULT", context=context)
+        return {**crush, 'context': context, 'choice': "interior_too_dark"}
+    if ndict(v := judge(path, *(question_parts("play")[1][1:] if context == "play_text"
+           else (_MOD_HEALTH_PROMPT.format(ctx=context.replace("_", " "), notice=_PROMPTS["NOTICE_NOTE"]), MOD_HEALTH_CHOICES, "mod_healthy")),
+                   profile_dir=profile_dir)): return _unverified("VISION_INVALID_RESULT", context=context)
     choice = PLAY_TEXT_CODES.get(c := _get(v, "answer", "choice"), c)
     out = dict(v, context=context, choice=choice, **({"english_text": text} if (text := english_strings(v)) else {}))
     if geq(v, "status", "FAIL") and choice in MOD_HEALTH_DIAGNOSIS: out["diagnosis"] = MOD_HEALTH_DIAGNOSIS[choice]
@@ -218,9 +208,9 @@ def _may_use_next_page(first, report_only=()):
     screen = _dict(_get(first, "parts", "screen"))
     language = _dict(_get(first, "parts", "language"))
     choice = _get(screen, "answer", "choice")
-    spoken = _get(language, "answer", "choice")
     return (((gin(screen, "reason", UNSURE) and choice != "error") or choice == "no_options") or (geq(screen, "status", "FAIL") and choice
-            in _QT9)) and ((geq(language, "status", "PASS") or (gin(language, "reason", UNSURE) and spoken == "all_zh")) or "language" in report_only)
+            in _QT9)) and ((geq(language, "status", "PASS") or (gin(language, "reason", UNSURE) and _get(language, "answer", "choice") == "all_zh"))
+            or "language" in report_only)
 def _recheck_verdict(frame, extra, evaluate, *, time_left=None, deadline_reason="", first_key="first",
                      distinct_extra=False, null_model=False, next_page=None, report_only=()):
     first_shot = _fpath(frame)
@@ -252,12 +242,6 @@ def camera_gate(camera_qa):
     rows = {k: v or {} for k, v in _dict(camera_qa).items()}
     return ([CAMERA_GATING_GROUP] if gne(gd(rows, CAMERA_GATING_GROUP), "status", "PASS") else []), [{"group": k, **_pick(v, "status", "reason")} for k,
             v in rows.items() if k != CAMERA_GATING_GROUP and gne(v, "status", "PASS")]
-def _native_state(sender, native, *, blocked=None, timeout=None):
-    sender.guard()
-    val = native.request("state", guard=sender.guard, **({} if timeout is None else {"timeout": timeout}))
-    _must(is_dict(val) and gis(val, "ok") and gis(val, "ready"), "NATIVE_MENU_STATE_UNVERIFIED", RuntimeError)
-    _must(blocked is None or val.get("menu_blocked") is blocked, "NATIVE_MENU_BLOCKING_UNEXPECTED", RuntimeError)
-    return val
 def steering(verdict):
     return (mku(verdict, 'raw_status raw_reason status reason', verdict["status"], verdict["reason"], "STEER", "NAVIGATION_STEP_NOT_FINAL")) if (is_dict(verdict) and geq(verdict, "status", "FAIL") and geq(verdict, "reason", "VISION_WRONG_CHOICE")) else (verdict)
 def model_navigation_choice(verdict, choices):
@@ -269,9 +253,8 @@ def merge_ui_results(first, second):
     merged = dict(first, checks=[r for r in gseq(first, 'checks') if gnin(r, 'name', retried)] + list(gseq(second, 'checks')),
             navigation=joined('navigation'), phase='all', elapsed_s=r3(g0(first, 'elapsed_s') + g0(second, 'elapsed_s')),
             phases=[first.get('phase'), second.get('phase')])
-    s1 = first.get("status")
     s2 = second.get("status")
-    if s1 in (ok := ("PASS", (native_only := "PASS_WITH_NATIVE_EXCEPTIONS"))) and s2 in ok:
+    if (s1 := first.get("status")) in (ok := ("PASS", (native_only := "PASS_WITH_NATIVE_EXCEPTIONS"))) and s2 in ok:
         merged.update(st_r(native_only, first.get("reason")) if native_only in (s1, s2)
                       else st_r("PASS", "ALL_UI_AND_CLOSURES_JUDGED"))
     elif {s1, s2} <= {"DEFERRED", *ok}: upd_k(merged, 'status reason', 'DEFERRED', 'UI_VISION_DEFERRED')
@@ -283,8 +266,7 @@ def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep, ma
     max_s = nn(max_s, HUD_QUIET_MAX_S)
     poll_s = nn(poll_s, HUD_QUIET_POLL_S)
     begin = clock()
-    quiet = 0
-    polls = 0
+    quiet = polls = 0
     def rep(status, **kw): return {"status": status, "polls": polls, "waited_s": round(clock() - begin, 2), **kw}
     while True:
         try:
@@ -292,10 +274,9 @@ def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep, ma
             frame = capture("hud-wait")
         except Exception as exc: return rep("UNVERIFIED", reason="HUD_WAIT_" + ename(exc))
         polls += 1
-        cells = _get(frame, "image", "qa_menu_regions", "notification")
-        if nlist(cells) or not cells: return rep("UNVERIFIED", reason="HUD_REGION_UNAVAILABLE")
-        last = sum(1 for v in cells if _is_num(v) and v >= HUD_TEXT_CELL_LUMA)
-        quiet = quiet + 1 if last <= HUD_TEXT_MAX_CELLS else 0
+        if nlist((cells := _get(frame, "image", "qa_menu_regions", "notification"))) or not cells: return rep("UNVERIFIED",
+                reason="HUD_REGION_UNAVAILABLE")
+        quiet = quiet + 1 if (last := sum(1 for v in cells if _is_num(v) and v >= HUD_TEXT_CELL_LUMA)) <= HUD_TEXT_MAX_CELLS else 0
         if quiet >= 2 or clock() - begin >= max_s: return rep("QUIET" if quiet >= 2 else "TIMEOUT", text_cells=last)
         sleep(poll_s)
 def _mcm_right_panel_blank(frame):
@@ -338,15 +319,18 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     start = clock()
     budget = UI_BUDGET_S if deadline_s is None else max(0.0, min(UI_BUDGET_S, deadline_s - (start - call_start)))
     row_ro = () if language_gating else ("language",)
-    checks = []
-    _b0 = checks.append
-    navigation = []
-    _b1 = navigation.append
+    _b0 = (checks := []).append
+    _b1 = (navigation := []).append
     pending = []
     result = _unverified("NOT_STARTED", checks=checks, navigation=navigation, budget_s=budget, elapsed_s=0.0, phase=phase)
     if hud_wait is not None: result["hud_wait"] = hud_wait
     def budget_left(): return budget - (clock() - start)
-    def state(**kw): return _native_state(sender, native, **kw)
+    def state(*, blocked=None, timeout=None):
+        sender.guard()
+        _must(is_dict(val := native.request("state", guard=sender.guard, **({} if timeout is None else {"timeout": timeout}))) and gis(val,
+              "ok") and gis(val, "ready"), "NATIVE_MENU_STATE_UNVERIFIED", RuntimeError)
+        _must(blocked is None or val.get("menu_blocked") is blocked, "NATIVE_MENU_BLOCKING_UNEXPECTED", RuntimeError)
+        return val
     def is_open(flag='menu_blocked'): return gis(state(), flag)
     def nreq(cmd): return native.request(cmd, guard=sender.guard)
     def guard(enforce_budget=True):
@@ -460,8 +444,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sleep(0.12)
             frame = shot(label)
             path = _fpath(frame)
-            digest = _try_or(lambda: sha256_bytes(rbytes(path)) if path else None)
-            if (settled := digest is not None and digest == previous) or digest is None: break
+            if (settled := (digest := _try_or(lambda: sha256_bytes(rbytes(path)) if path else None)) is not None
+                    and digest == previous) or digest is None: break
             previous = digest
         _b1({"step": step, "native_signal": signal, "settled": settled, **extra})
         return frame
@@ -557,14 +541,13 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             found_list, failure = _QT109
             def bounded_judge(path, *args):
                 if (rem := budget_left()) <= 0: return timeout_v(0)
-                fut = nav_pool.submit(judge, path, *args, profile_dir=profile_dir)
-                concurrent.futures.wait([fut], timeout=min(JUDGE_RESULT_TIMEOUT_S, rem))
+                concurrent.futures.wait([(fut := nav_pool.submit(judge, path, *args, profile_dir=profile_dir))],
+                                        timeout=min(JUDGE_RESULT_TIMEOUT_S, rem))
                 return fut.result() if fut.done() else (fut.cancel(), timeout_v(rem))[1]
             for index in range(8):
                 path = _fpath(frame := shot(f"mcm-nav-{index}"))
                 verdict = steering(bounded_judge(path, _NAV_PROMPT, NAV_CHOICES, "mcm_selected")) if path else _unverified("SCREENSHOT_MISSING")
-                selected = model_navigation_choice(verdict, NAV_CHOICES)
-                _b1(mk('step choice verdict screenshot', index, selected, verdict, path))
+                _b1(mk('step choice verdict screenshot', index, (selected := model_navigation_choice(verdict, NAV_CHOICES)), verdict, path))
                 if selected is None or selected in _NAV_STOP:
                     found_list, failure = _QT108
                     break

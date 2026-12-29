@@ -28,8 +28,7 @@ class VisionRouteTests(unittest.TestCase):
     def setUp(self):
         vision.reset_tripped_backends()
         self.addCleanup(vision.reset_tripped_backends)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup((tmp := tempfile.TemporaryDirectory()).cleanup)
         self.img = Path(tmp.name) / "shot.png"
         put(self.img, b"\x89PNG\r\n\x1a\n" + b"x" * 200)
 
@@ -85,8 +84,7 @@ class VisionRouteTests(unittest.TestCase):
         got = probe()
         self.assertAlmostEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), got["claude-cli"], delta=0.5)
         self.assertLessEqual(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET)
-        got2 = probe(clock_val=[0.0])
-        self.assertAlmostEqual(35, got2["claude-cli"], delta=0.01)
+        self.assertAlmostEqual(35, (got2 := probe(clock_val=[0.0]))["claude-cli"], delta=0.01)
         self.assertAlmostEqual(15, got2["agy"], delta=0.01)
         got3 = probe(listing=_jl(
             '{"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"agy"},{"backend":"none"}]},"backends":[{"nam'

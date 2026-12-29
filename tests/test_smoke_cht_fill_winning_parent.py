@@ -10,8 +10,7 @@ from _helpers import group, plugin_bytes, record, strings_file, sub, z
 u32 = lambda v: struct.pack("<I", v)
 class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
     def install(self, name, contents, filename=None):
-        dest = self.mp(name) / (filename or name)
-        put(dest, contents)
+        put((dest := self.mp(name) / (filename or name)), contents)
         return dest
     def profile(self, enabled_low_first, plugin_names):
         md(self.ctx.profile_dir)
@@ -33,8 +32,7 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         self.install("Original", source, "Inigo.esp"), self.install("Winner", winner, "Inigo Official Patch SE.esp")
         self.profile(["Original", "Winner"], ["Inigo.esp", "Inigo Official Patch SE.esp"])
         scan, result = self.fill({"A test greeting": "測試問候"})
-        info = result["files"][0]
-        header, rows = self.inspect(info["path"])
+        header, rows = self.inspect((info := result["files"][0])["path"])
         df = rows["DIAL", dial_id]["fields"]
         inf = rows["INFO", info_id]["fields"]
         ae((1, 2, 1, {0}, [], ["Skyrim.esm", "Update.esm", "Inigo.esp", "Inigo Official Patch SE.esp"], header["masters"], {("DIAL", dial_id), ("INFO",
@@ -131,8 +129,7 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
             self.profile(enabled, plugins)
             dictionary = {"Steel Sword": "鋼劍", "Welcome, traveller": "歡迎，旅人"}
             first = tr.build_cht_fill(self.ctx, dictionary, self.base / "scratch-output" / tr.FILL_NAME, scan=tr.scan_profile(self.ctx))
-            first_file = Path(first["files"][0]["path"])
-            first_bytes = rbytes(first_file)
+            first_bytes = rbytes((first_file := Path(first["files"][0]["path"])))
             ae((3, 2, 1, ["Skyrim.esm", "Update.esm", "Inigo.esp"] + (["Inigo Official Patch SE.esp"] if winning_patch else [])), (first["records"],
                 first["strings"], len(first["files"]), tr.plugin_header(first_file)["masters"]))
             installed = self.install(tr.FILL_MOD, first_bytes, first_file.name)
@@ -144,8 +141,7 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
                 ae((self.mp('Patch/Inigo Official Patch SE.esp'), 1, "Patch", "Inigo Official Patch SE.esp", "EN", 0),
                     (s2.fill_record_winners["inigo.esp", 0x900], len(rem), rem[0]["mod"], rem[0]["plugin"], rem[0]["class"],
                     s2.report["overall"]["unresolved"]))
-            p2 = self.base / "second-build" / first_file.name
-            sec = tr.build_cht_fill(self.ctx, dictionary, p2, scan=s2)
+            sec = tr.build_cht_fill(self.ctx, dictionary, (p2 := self.base / "second-build" / first_file.name), scan=s2)
             ae((first["records"], first["strings"], [], 1, first_bytes, first_bytes), (sec["records"], sec["strings"],
                 sec["skipped"]["records"], len(sec["files"]), Path(sec["files"][0]["path"]).read_bytes(), rbytes(installed)))
             s3 = tr.scan_profile(self.ctx, extra=[(first_file.name, p2)])
@@ -154,7 +150,9 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
                 s3.report["overall"]["unresolved"]))
         self.setUp()
         src_b = {"name": "Inigo.esp", "mod": "Inigo", "path": self.base / "Inigo.esp", "record": {"masters": ["Skyrim.esm", "Update.esm"], "records": {("inigo.esp", 0x901)}}}
-        key, text, identity = ("inigo.esp", 0x901), "A short synthetic dialogue.", ("A short synthetic dialogue.", "Inigo", "EN")
+        key = ("inigo.esp", 0x901)
+        text = "A short synthetic dialogue."
+        identity = ("A short synthetic dialogue.", "Inigo", "EN")
         gap = {"surface": "plugin_text", "text": text, "mod": "Inigo", "class": "EN", "origin": "inigo.esp", "object_id": 0x901, "record": "INFO", "subrecord": "NAM1", "n": 0, "parsed": 0}
         for named in (True, False):
             name = "ModOps - CHT Fill - Inigo.esp" if named else tr.FILL_NAME

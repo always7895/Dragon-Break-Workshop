@@ -32,13 +32,11 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         for r in rows: (mods / r["name"]).mkdir()
         md(self.ctx.profile_dir)
         modops.write_json(self.pf("modops-quarantine.json"), {"B": ""})
-        col = mods / "二、介面_separator"
-        stale = mods / "ModOps stale 001_separator"
-        col.mkdir(), stale.mkdir()
+        (col := mods / "二、介面_separator"
+).mkdir(), (stale := mods / "ModOps stale 001_separator").mkdir()
         (col / "owner.txt").write_text("owner", "utf-8"), (stale / ".modops-separator").write_text("managed", "utf-8")
         modops.write_profile(self.ctx, rows)
-        path = self.pf("modlist.txt")
-        first = rtxt(path)
+        first = rtxt((path := self.pf("modlist.txt")))
         lines = [s for s in first.splitlines() if s and not s.startswith("#")]
         real = {r["name"] for r in rows}
         ae(["+C", "-三、貼圖：地景、建築、雜物_separator", "+A", "-B", "+D", "-二、介面（續）_separator"], lines)  # the owner's own folder keeps its name
@@ -51,8 +49,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
                          (rtxt(path), rtxt(col / "owner.txt"), entry_category(self.entry("CHT - Example")), entry_category(self.entry("CHT - Example",
                              category=CATEGORIES[1]))))
     def test_pluginless_rejections_boundaries_and_policy(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout((out := io.StringIO())):
             _, adds, _, _ = self.plan([self.candidate("Light Alternative", plugins=["Long.esp"], light=False, variants=[{"name": "Full ESP", "fileid": 456},
                 _jl(
                 '{"name":"SPID release","fileid":999,"light":true,"plugins":[]}'
@@ -71,13 +68,11 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
                 with self.assertRaisesRegex(modops.ModopsError, "full 245/244"): self.plan([row])
                 continue
             _, _, _, budget = self.plan([row])
-            out_b = io.StringIO()
-            with contextlib.redirect_stdout(out_b): modops.print_plugin_budget("grow", budget)
+            with contextlib.redirect_stdout((out_b := io.StringIO())): modops.print_plugin_budget("grow", budget)
             at((budget["full"], "WARNING" in out_b.getvalue()) == (total, total >= 200) and "PROVISIONAL: P0.esp" in out_b.getvalue())
         cat = _jl('{"entries":[],"scale":{"plugin_budget":{"soft_full":7,"hard_full":12,"reserve_full":2,"light":2}}}')
         _, _, _, b2 = modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(5)])]})
-        out2 = io.StringIO()
-        with contextlib.redirect_stdout(out2): modops.print_plugin_budget("grow", b2, modops.plugin_budget_policy(cat))
+        with contextlib.redirect_stdout((out2 := io.StringIO())): modops.print_plugin_budget("grow", b2, modops.plugin_budget_policy(cat))
         for tok in ("full 10/10", "soft full 7, hard full 12, reserve 2", "WARNING"): self.assertIn(tok, out2.getvalue())
         with self.assertRaisesRegex(modops.ModopsError, "full 11/10"): modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(6)])]})
         with self.assertRaisesRegex(modops.ModopsError, "light 3/2"): modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"L{i}.esl" for i in range(3)], light=True)]})
@@ -134,8 +129,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         ae(["Survivor"], [r["name"] for r in sel2])
         with po(modops, "resolve_nexus", {}) as res2: modops.acquire(self.ctx, sel2)
         ae(["Survivor"], [r["name"] for r in res2.call_args.args[1]])
-        row = self.entry("Existing")
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.entry("Existing"))["name"])
         state = self.mo2 / 'modops/states' / (modops.hashlib.sha256(row["name"].casefold().encode()).hexdigest()[:20] + ".json")
         folder.mkdir(), (folder / "old.txt").write_text("old", "utf-8"), modops.write_json(state, {"version": "old"})
         snap = modops.snapshot(self.ctx, mods=[row["name"]])
@@ -148,8 +142,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         pending_page = []
         observed = []
         def create(i):
-            arc = self.ctx.downloads / f"{i}.zip"
-            with zipfile.ZipFile(arc, "w") as z: z.writestr("data.txt", str(i))
+            with zipfile.ZipFile((arc := self.ctx.downloads / f"{i}.zip"), "w") as z: z.writestr("data.txt", str(i))
             matches[modops.md5(arc)] = [{"modId": 100 + i, "fileId": 200 + i}]
         for i in range(25): create(i)
         def next_poll(_s):
@@ -172,9 +165,9 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         owner.mkdir(), (owner / ".modops-separator").write_text("managed", "utf-8"), (owner / "notes.txt").write_text("keep", "utf-8")
         self.ctx.profile_dir.mkdir()
         modops.write_json(self.pf(".modops-minimal-profile.json"), {"schema": "modops.minimal-profile.v1", "profile": self.ctx.profile})
-        before_m = "+Example\n-Old_separator\n"
-        put(self.pf("modlist.txt"), before_m)
-        ex, late = self.entry("Example", category=CATEGORIES[2]), self.entry("Late Patch", category="Patches")
+        put(self.pf("modlist.txt"), (before_m := "+Example\n-Old_separator\n"))
+        ex = self.entry("Example", category=CATEGORIES[2])
+        late = self.entry("Late Patch", category="Patches")
         self.catalog([ex])
         class StopAfterSort(Exception): pass
         created = []

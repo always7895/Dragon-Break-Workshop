@@ -23,9 +23,9 @@ def _must(ok, err, cls=None, status=None):
 def _pearson(xs, ys):
     mx = sum(xs) / len(xs)
     my = sum(ys) / len(ys)
-    vx = sum((x - mx) ** 2 for x in xs)
     vy = sum((y - my) ** 2 for y in ys)
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / math.sqrt(vx * vy) if vx >= 1e-8 and vy >= 1e-8 else None
+    return sum((x - mx) * (y - my) for x, y in zip(xs,
+            ys)) / math.sqrt(vx * vy) if (vx := sum((x - mx) ** 2 for x in xs)) >= 1e-8 and vy >= 1e-8 else None
 def _qa_step_guard(sender, started, budget_s, focus_wait_s, health_check, window_state, clock, sleep, budget_exc):
     if clock() - started > budget_s: raise budget_exc()
     waited = clock()
@@ -45,13 +45,12 @@ def run_save_check_cycles(one_check, cycles, *, clock=time.monotonic):
     for number in range(1, max(1, cycles) + 1):
         started = clock()
         outcome = one_check(number)
-        _c0 = outcome.get
-        ap_d(records, 'cycle status reason timings elapsed_s', number, _c0("status"), _c0("reason"), _c0("timings"), r2(clock() - started))
+        ap_d(records, 'cycle status reason timings elapsed_s', number, (_c0 := outcome.get)("status"), _c0("reason"), _c0("timings"),
+                r2(clock() - started))
         if _c0("status") != "PASS": break
     return outcome, records
 def diagnostic_knobs(ctx):
-    settings = as_dict(ga(ctx, "local_settings"))
-    cycles = settings.get("save_check_cycles", 1)
+    cycles = (settings := as_dict(ga(ctx, "local_settings"))).get("save_check_cycles", 1)
     skip = gf(settings, "skip_ui_menus")
     _must(is_int(cycles) and 1 <= cycles <= SAVE_CHECK_CYCLES_MAX, f"local-settings save_check_cycles must be an integer 1..{SAVE_CHECK_CYCLES_MAX}",
         ValueError)
@@ -70,7 +69,10 @@ def restore_stale(path):
 def restore_stale_overrides(profile_dir): return [n for n in PROFILE_INIS + PROFILE_LISTS + _QT100 if restore_stale(Path(profile_dir, n))]
 class RestoreFailed(OSError): pass
 class ProfileFile:
-    def __init__(self, path): self.path, self.original, self.applied = Path(path), None, False
+    def __init__(self, path):
+        self.path = Path(path)
+        self.original = None
+        self.applied = False
     def render(self, text): return
     def _restore_or_fail(self, label, unlink=None):
         try:
@@ -137,16 +139,15 @@ class SessionSaves:
         self.note = note
         self.folders = {"formal": ini_p(ctx, "Saves"), "profile": pf(ctx, "saves")}
     stamp = staticmethod(lambda path: (s.st_size, r2(s.st_mtime)) if isf(path) and (s := path.stat()) else None)
-    def look(self): return {(label, p.name): stamp for label, folder in self.folders.items() if folder.is_dir() for p in folder.iterdir() if (stamp := self.stamp(p))}
+    def look(self):
+        return {(label, p.name): stamp for label, folder in self.folders.items() if isd(folder) for p in folder.iterdir() if (stamp := self.stamp(p))}
     def __enter__(self): self.before = self.look()
     def __exit__(self, *_exc):
         if _te(_stability().skyrim_pids, True): return self.note.update(session_saves={"skipped": "SKYRIM_RUNNING"})
-        now = self.look()
         done = {"removed": [], "restored": [], "lost": []}
-        for key in sorted({*now, *self.before}):
+        for key in sorted({*(now := self.look()), *self.before}):
             if geq(now, key, want := self.before.get(key)): continue
-            _c0 = key[1]
-            target = self.folders[key[0]] / _c0
+            target = self.folders[key[0]] / (_c0 := key[1])
             kept = [b for b in pglob(self.backups or ".", "saves-*/" + key[0]) if want and self.stamp(b / _c0) == want]
             act = target.unlink if want is None else (lambda k=kept, t=target: (t.parent.mkdir(exist_ok=True), shutil.copy2(k[0] / t.name, t))) if kept else None
             vapp(done, "lost" if act is None or _try_or(lambda: (act(), True)[1], False) is False else "removed" if want is None else "restored", _c0)
@@ -166,18 +167,15 @@ def qa_tool(ctx):
 def _write_atomic(path, data): atomic_replace_bytes(path, data)
 def ensure_qa_mod(ctx):
     import modops
-    tool = qa_tool(ctx)
-    _c0 = tool["dll_sha256"]
+    _c0 = (tool := qa_tool(ctx))["dll_sha256"]
     for path, digest in ((QA_COC_SOURCE, tool["source_sha256"]), (QA_COC_BUILT_DLL, _c0)):
         _must(isf(path), f"pinned local QA file is missing: {path}", QaToolError)
         _must(modops.sha256(path) == digest, f"SHA256 mismatch for pinned local QA file: {path}", QaToolError)
-    info = _stability().parse_skse_version(QA_COC_BUILT_DLL)
-    header = {**pick_g(info, _QT68), "runtime_versions": suniq(glist(info, "runtime_versions"))}
+    header = {**pick_g((info := _stability().parse_skse_version(QA_COC_BUILT_DLL)), _QT68), "runtime_versions": suniq(glist(info, "runtime_versions"))}
     _must((_c1 := info.get)("status") == "HEADER_OK" and _c1("compatible"),
             '{}: SKSE header does not declare this runtime ({}: {})'.format(COC_DLL, _c1('status'), _c1('reason')), QaToolError)
-    target = m2(ctx, "mods", COC_MOD)
-    dll = target / COC_DLL
-    if target.is_dir():
+    dll = (target := m2(ctx, "mods", COC_MOD)) / COC_DLL
+    if isd(target):
         _must(not (unexpected := [p for p in target.rglob("*") if isf(p) and p != dll]), "unexpected file inside owned QA mod: " + (vs(unexpected, 0)
                 if unexpected else ""), QaToolError)
     if nisf(dll) or modops.sha256(dll) != _c0: (mkdirp(dll), _write_atomic(dll, QA_COC_BUILT_DLL.read_bytes()))
@@ -189,16 +187,14 @@ def prepare_plain_launch_qa(ctx):
     _must(not (loose := [str(root / rel) for root in (m2(ctx, "overwrite"), gm(ctx, "Data")) for rel in rels if isf(root / rel)]),
             'plain-profile QA files outside owned QA mods: %s; remove or isolate them before launch' % jc(loose), modops.ModopsError)
     if nisf(modlist := pf(ctx, "modlist.txt")): return {"disabled": [], "snapshot": None, "restore_command": None}
-    before = modlist.read_bytes()
-    bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
+    bom = b"\xef\xbb\xbf" if (before := modlist.read_bytes()).startswith(b"\xef\xbb\xbf") else b""
     modified = []
     disabled = []
     for line in slines(before[len(bom):]):
         if nsw(line, b"+"):
             modified.append(line)
             continue
-        name = dec_sr(line[1:].strip())
-        owned = cf_start(name, QA_MOD_PREFIX.casefold())
+        owned = cf_start((name := dec_sr(line[1:].strip())), cf(QA_MOD_PREFIX))
         _must(not ((contents := [rel for rel in rels if isf(m2(ctx, "mods", name, rel))]) and not owned),
                 'QA payload in non-QA mod {}: {}; refusing to disable a possibly save-critical mod automatically'.format(name,
                         jc(contents)), modops.ModopsError)
@@ -207,8 +203,8 @@ def prepare_plain_launch_qa(ctx):
     if not disabled: return {"disabled": [], "snapshot": None, "restore_command": None}
     snap = modops.snapshot(ctx)
     atomic_replace_bytes(modlist, bom + b"".join(modified), durable=True)
-    command = 'python -B "{}" restore --snapshot "{}"'.format(Path(modops.__file__), snap)
-    pfm('[launch] disabled QA-only mods: {}; snapshot: {}; restore: {}', jc(disabled), snap, command)
+    pfm('[launch] disabled QA-only mods: {}; snapshot: {}; restore: {}', jc(disabled), snap,
+            (command := 'python -B "{}" restore --snapshot "{}"'.format(Path(modops.__file__), snap)))
     return {"disabled": disabled, "snapshot": str(snap), "restore_command": command}
 class ForegroundLost(Exception):
     def __init__(self, message, *, owner_input_at_loss=False):
@@ -218,14 +214,12 @@ def _foreground_pid():
     if not_nt(): return
     gfw, gwt = _apis(wdll("user32"), "GetForegroundWindow:H,GetWindowThreadProcessId:D H P")
     if not (hwnd := gfw()): return
-    owner = wintypes.DWORD()
-    gwt(hwnd, _byr(owner))
+    gwt(hwnd, _byr((owner := wintypes.DWORD())))
     return owner.value or None
 def _input_types():
     global _INPUT_TYPES
     if _INPUT_TYPES is None:
-        _st = __import__("modops_win32").struct_t
-        KEYBDINPUT = _st("KEYBDINPUT", "wVk:W2,wScan:W2,dwFlags:D,time:D,dwExtraInfo:Z")
+        KEYBDINPUT = (_st := __import__("modops_win32").struct_t)("KEYBDINPUT", "wVk:W2,wScan:W2,dwFlags:D,time:D,dwExtraInfo:Z")
         MOUSEINPUT = _st("MOUSEINPUT", "dx:L,dy:L,mouseData:D,dwFlags:D,time:D,dwExtraInfo:Z")
         class INPUT(_CStruct):
             class _U(ctypes.Union): _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
@@ -391,14 +385,12 @@ def _type_console_chars(sender, command, sleep, *, guard_each=False):
         sender.key(code, 20) if fast else sender.key(code)
         if lgt(command, i + 1): (sleep(0.04), sender.guard())
 def _record_shot(target, key, raw):
-    frame = raw if is_dict(raw) else {"error": "CAPTURE_UNAVAILABLE"}
-    target["screenshots"][key] = frame.get("path")
+    target["screenshots"][key] = (frame := raw if is_dict(raw) else {"error": "CAPTURE_UNAVAILABLE"}).get("path")
     if frame.get("error"): sdd(target, "screenshot_errors")[key] = frame["error"]
     return frame
 def resend_coc_from_menu(sender, *, menu_frame=None, capture=None, sleep=None):
-    command = "coc riverwood"
     pre_sent = sender.sent
-    ev = mkd('command screenshots menu_visual console_open_proof typed_console_proof news_overlay_checks keys command_at', command, {},
+    ev = mkd('command screenshots menu_visual console_open_proof typed_console_proof news_overlay_checks keys command_at', (command := "coc riverwood"), {},
             menu_stall_visual_proof(menu_frame), None, None, {}, 0, None)
     def finish(status, reason, **details):
         ev.update(status=status, reason=reason, keys=sender.sent - pre_sent, partial=sender.sent > pre_sent, **details)
@@ -455,7 +447,9 @@ def _console_closed_reference_proof(reference, before, sender):
                     sender.sent) or (veq(reference, "source", "pre_load_closed") and gnis(reference, "save_close_verified"))):
         return proof
     if not (_save_check_world_frame((trusted := reference.get("frame"))) and _save_check_world_frame(before)): return proof
-    try: delta, correlation = grid_luminance_difference(trusted["image"], before["image"]), grid_shape_correlation(trusted["image"], before["image"])
+    try:
+        delta = grid_luminance_difference(trusted["image"], before["image"])
+        correlation = grid_shape_correlation(trusted["image"], before["image"])
     except _E_VKTA: return proof
     upd_k(proof, 'grid_delta grid_correlation verified', delta, correlation, correlation >= CONSOLE_CLOSED_MATCH_MIN_CORR)
     if nv(proof, "verified") and _postload_console_panel_proof(before)["closed"]:
@@ -471,19 +465,18 @@ def _console_open_proof(before, after, paused, world_closed):
     if not (_save_check_world_frame(before) and _save_check_world_frame(after)): return dict(info, reason="CONSOLE_NOT_OPEN")
     if not _save_check_world_frame(paused): return info
     try:
-        _c0 = before["image"]
-        _c1 = after["image"]
-        base, shown = _paired_grids(_c0, _c1)
+        base, shown = _paired_grids((_c0 := before["image"]), (_c1 := after["image"]))
         raw_delta = grid_luminance_difference(_c0, _c1)
         signed_delta = r3(sum(b - a for a, b in zip(base, shown)) / len(base))
         paused_delta = grid_luminance_difference(_c1, paused["image"])
         threshold = r3(max(1.5, min(8.0, 0.12 * _c0["mean_luma"])))
     except _E_VKTA: return info
-    direction = "darkening" if signed_delta < -threshold else ("brightening" if signed_delta > threshold else "mixed")
     pp = _postload_console_panel_proof(after)
     top_shift = sum(abs(b - a) for a, b in zip(base[:64], shown[:64])) / 64
     bot_drop = sum(a - b for a, b in zip(base[96:], shown[96:])) / 48
-    dark_band = direction == "darkening" and pp.get("bottom_to_top_ratio", 1.0) <= 0.78 and ((pp.get("separator_step", 0.0) >= 3.0 and pp.get("separator_band_ratio", 1.0) <= 0.93) or (bot_drop >= 12.0 and bot_drop >= 3.0 * max(top_shift, 1.0)))
+    dark_band = (direction := "darkening" if signed_delta < -threshold else ("brightening" if signed_delta > threshold
+            else "mixed")) == "darkening" and pp.get("bottom_to_top_ratio", 1.0) <= 0.78 and ((pp.get("separator_step",
+            0.0) >= 3.0 and pp.get("separator_band_ratio", 1.0) <= 0.93) or (bot_drop >= 12.0 and bot_drop >= 3.0 * max(top_shift, 1.0)))
     upd_k(
         info, 'grid_delta signed_grid_delta paused_grid_delta direction threshold noise_floor reason',
         raw_delta, signed_delta, paused_delta, direction, threshold, CONSOLE_STILL_GRID_NOISE,
@@ -512,8 +505,7 @@ def _console_panel_state(before_image, open_image, frame, *, want_open):
         ok = open_err < base_err and open_err <= contrast * 0.5
         return mkd('open reason panel_cells open_error baseline_error panel_contrast', ok, "OPEN_PROOF" if ok else "CONSOLE_STATE_UNCERTAIN", n,
                 r3(open_err), r3(base_err), r3(contrast))
-    req = max(3 * CONSOLE_STILL_GRID_NOISE, contrast * 0.5)
-    closed = open_err >= req and base_err < open_err and base_err <= contrast * 0.5
+    closed = open_err >= (req := max(3 * CONSOLE_STILL_GRID_NOISE, contrast * 0.5)) and base_err < open_err and base_err <= contrast * 0.5
     return mkd('closed reason panel_cells panel_contrast rebound required_rebound baseline_error open_error', bool(closed),
             "CLOSED_VERIFIED" if closed else "CONSOLE_LEFT_OPEN", n, r3(contrast), r3(open_err), r3(req), r3(base_err), r3(open_err))
 def _postload_console_panel_proof(frame):
@@ -521,16 +513,15 @@ def _postload_console_panel_proof(frame):
     if not _save_check_world_frame(frame): return dict(verdict, detail="POSTLOAD_FRAME_UNVERIFIED")
     try:
         cells, _ = _paired_grids(frame["image"], frame["image"])
-        rows = [sum(cells[i:i + 16]) / 16 for i in range(0, 144, 16)]
-        upper = sum(rows[:4]) / 4
+        upper = sum((rows := [sum(cells[i:i + 16]) / 16 for i in range(0, 144, 16)])[:4]) / 4
         lower = sum(rows[6:]) / 3
         if upper <= 0 or vle(rows, 4, 0): return dict(verdict, detail="INVALID_PANEL_REFERENCE")
         band_ratio = rows[5] / rows[4]
         lower_ratio = lower / upper
-        separator = rows[4] - rows[5]
         lower_range = max(rows[6:]) - min(rows[6:])
         flat_limit = max(2.5, lower * 0.2)
-        panel = (abs(separator) >= 3.0 and lower_range <= flat_limit and ((band_ratio <= 0.72 and lower_ratio <= 0.78) or (band_ratio <= 0.93 and lower_ratio <= 0.93) or (band_ratio >= 1.3 and lower_ratio >= 1.3)))
+        panel = (abs((separator := rows[4] - rows[5])) >= 3.0 and lower_range <= flat_limit and ((band_ratio <= 0.72 and lower_ratio <= 0.78)
+                or (band_ratio <= 0.93 and lower_ratio <= 0.93) or (band_ratio >= 1.3 and lower_ratio >= 1.3)))
     except (ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError): return dict(verdict, detail="INVALID_PANEL_GRID")
     return mkd('closed reason method separator_step separator_band_ratio bottom_to_top_ratio bottom_row_range bottom_flat_limit panel_detected', not panel,
             'CONSOLE_LEFT_OPEN' if panel else 'CLOSED_VERIFIED', 'current_frame_panel_region', r3(separator), r3(band_ratio), r3(lower_ratio),
@@ -598,8 +589,7 @@ class NativeQAControl:
     def session_expiry_restore(self): return None if self.launched_at is None else _try_or(lambda: None if fmtime(self.log_path) < self.launched_at else native_session_expiry_restore(self.log_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()))
     def reply_for(self, ident): return self.reply_path.with_name(self.reply_path.name + "." + ident)
     def request(self, command, *, guard=None, timeout=NATIVE_REQUEST_TIMEOUT_S):
-        clk = self.clock
-        start = clk()
+        start = (clk := self.clock)()
         timings = mkd(
                 'command preflight_s write_s first_read_s reply_read_s reply_observed_s guard_total_s guard_calls guard_samples_s result '
                     'started_monotonic_s', command, None, 0.0, None, 0.0, None, 0.0, 0, [], "ERROR", start)
@@ -609,8 +599,7 @@ class NativeQAControl:
             _must(self.started or nany(map(exi, (self.request_path, self.reply_path))), "NATIVE_CHANNEL_ALREADY_EXISTS", NativeQAError)
             self.started = True
             ident = timings["request_id"] = uuid.uuid4().hex
-            reply_path = self.reply_for(ident)
-            _no_symlinks(reply_path)
+            _no_symlinks((reply_path := self.reply_for(ident)))
             _must(nexi(reply_path), "NATIVE_REPLY_ALREADY_EXISTS", NativeQAError)
             self.ids.add(ident)
             timings["preflight_s"] = max(0.0, clk() - start)
@@ -621,8 +610,7 @@ class NativeQAControl:
                     gs = clk()
                     try: cb()
                     finally:
-                        el = max(0.0, clk() - gs)
-                        timings["guard_total_s"] += el
+                        timings["guard_total_s"] += (el := max(0.0, clk() - gs))
                         vapp(timings, "guard_samples_s", r3(el))
                         timings["guard_calls"] += 1
                         next_guard = clk() + 1.0
@@ -678,8 +666,7 @@ class NativeQAControl:
                 if vok(timings, key): timings[key] = r3(timings[key])
             self.stage_timings.append(timings)
     def await_state(self, reply, predicate, *, guard=None, timeout=12, retry_timeouts=False):
-        clk = self.clock
-        deadline = clk() + timeout
+        deadline = (clk := self.clock)() + timeout
         while not predicate(reply):
             _must(clk() < deadline, "NATIVE_STATE_UNVERIFIED", NativeQAError)
             self.sleep(0.1)
@@ -710,7 +697,9 @@ class NativeQAControl:
             for attempt in range(6):
                 try:
                     _no_symlinks(path)
-                    if path.is_file(): _must((path.read_text(encoding="utf-8").split(" ", 1)[0] if path == self.request_path else read_json(path).get("request_id")) in self.ids, "foreign control file preserved", ValueError)
+                    if isf(path):
+                        _must((path.read_text(encoding="utf-8").split(" ", 1)[0] if path == self.request_path
+                               else read_json(path).get("request_id")) in self.ids, "foreign control file preserved", ValueError)
                     unlink_ok(path)
                 except _E_OV as exc:
                     if isinstance(exc, PermissionError) and attempt < 5: self.sleep(0.15)
@@ -754,8 +743,7 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
     if native is None or not _save_check_world_frame(arrival): return dict(result, reason="NATIVE_SETUP_UNAVAILABLE")
     def prep():
         sender.guard()
-        fg = _native_poll_guard(sender.guard)
-        reply = native.request("prepare", guard=fg)
+        reply = native.request("prepare", guard=(fg := _native_poll_guard(sender.guard)))
         pause = getattr(native, "sleep", time.sleep)
         boxes = 0
         for _ in range(30):  # the load fade blocks for up to 3 s
@@ -809,20 +797,18 @@ def _apply_log_gates(ctx, res, launched_at, finish):
     for line in modops_loggates.summary_lines(gates): print(line)
     if gates.get("blockers") and geq(res, "status", "PASS"): finish(gates["reason"], status="UNVERIFIED")
 def action_runtime_logs(ctx, launched_at, baseline):
-    plugins = {ncf(p) for name,
-        enabled in profile_mods(ctx.profile_dir) if enabled for p in (m2(ctx, "mods", name, 'SKSE/Plugins')).glob("*.dll")}
-    plugins.update(map(ncf, (gm(ctx, 'Data/SKSE/Plugins')).glob("*.dll")))
-    required = {"SKSE": "skse64.log", "ModOpsQACoc": COC_LOG,
-            **({"OpenAnimationReplacer": "OpenAnimationReplacer.log"} if "openanimationreplacer.dll" in plugins
-                    else {})}
+    (plugins := {ncf(p) for name,
+        enabled in profile_mods(ctx.profile_dir) if enabled for p in (m2(ctx, "mods", name, 'SKSE/Plugins')).glob("*.dll")}).update(map(ncf, (gm(ctx,
+                'Data/SKSE/Plugins')).glob("*.dll")))
     result = mkd('components errors warnings missing generators', {}, [], [], [], st_r("N/A", "generation_phase_evidence"))
-    if "OpenAnimationReplacer" not in required:
+    if "OpenAnimationReplacer" not in (required := {"SKSE": "skse64.log", "ModOpsQACoc": COC_LOG,
+            **({"OpenAnimationReplacer": "OpenAnimationReplacer.log"} if "openanimationreplacer.dll" in plugins
+                    else {})}):
         oar = st_r("N/A", "not_enabled")
         if gt_d(baseline, "OpenAnimationReplacer.log"): oar["baseline_error"] = baseline["OpenAnimationReplacer.log"]
         result["components"]["OpenAnimationReplacer"] = oar
     for component, filename in required.items():
-        path = ini_p(ctx, "SKSE", filename)
-        row = mkd('path status errors warnings', str(path), "UNVERIFIED", [], [])
+        row = mkd('path status errors warnings', str((path := ini_p(ctx, "SKSE", filename))), "UNVERIFIED", [], [])
         if is_dict((old := baseline.get(filename))): row["baseline_error"] = old
         try:
             _must((info := path.stat()).st_mtime >= launched_at and info.st_size <= 8_000_000, "STALE_LOG" if info.st_mtime < launched_at
@@ -833,8 +819,8 @@ def action_runtime_logs(ctx, launched_at, baseline):
             _must(component != "SKSE" or "SKSE64 runtime: initialize" in full_text, "CURRENT_LAUNCH_MARKER_MISSING", ValueError)
             _must(bool(full_text.strip()) and data.startswith(old), "EMPTY_LOG" if not full_text.strip() else "ACTION_LOG_CHANGED_SINCE_BASELINE", ValueError)
             appended = data[len(old):]
-            boundary = old.rsplit(b"\n", 1)[-1] if old and new(old, b"\n") else b""
-            _must(not (boundary and not appended), "ACTION_LOG_BASELINE_LINE_INCOMPLETE", ValueError)
+            _must(not ((boundary := old.rsplit(b"\n", 1)[-1] if old and new(old, b"\n") else b"") and not appended),
+                    "ACTION_LOG_BASELINE_LINE_INCOMPLETE", ValueError)
             for line in dec_sr(boundary + appended).splitlines():
                 if (sev := vlow(lvl, 1) if (lvl := _QR114.search(line)) else None) in _QT62: vapp(row, "warnings", line[:500])
                 elif sev in _QT61 or (sev is None and _QR115.search(line)): vapp(row, "errors", line[:500])
@@ -860,8 +846,7 @@ class ExitWatch:
         self.handle = _apis(self.k, "OpenProcess:H D B D")[0](0x101000, False, pid)
     def report(self, crash, hung):
         code, (wf, gec), vh = wintypes.DWORD(), _apis(self.k, "WaitForSingleObject:D H D,GetExitCodeProcess:B H P"), self.handle
-        ex = bool(vh) and wf(vh, 0) == 0
-        val = code.value if ex and gec(vh, _byr(code)) else None
+        val = code.value if (ex := bool(vh) and wf(vh, 0) == 0) and gec(vh, _byr(code)) else None
         stk = not ex and bool(vh) and hung()
         return {"exit_code": val, "exited": ex, "classification": classify_exit(val, crash=crash, hung=stk)} if ex or stk or crash or not vh else None
     def close(self):
@@ -875,10 +860,9 @@ def _skyrim_pid_alive(pid, enumerate_pids):
         )
         if not (handle := open_p(0x101000, False, pid)): return pid in enumerate_pids()
         try:
-            if (st1 := wait_fn(handle, 0)) != 0x102: return False if st1 == 0 else (pid in enumerate_pids())
-            return pid in enumerate_pids() if not query_fn(
+            return (False if st1 == 0 else (pid in enumerate_pids())) if (st1 := wait_fn(handle, 0)) != 0x102 else (pid in enumerate_pids() if not query_fn(
                 handle, 0, (buf := ctypes.create_unicode_buffer(32768)), _byr(wintypes.DWORD(32768)),
-            ) else False if (st2 := wait_fn(handle, 0)) == 0 else (ncf(Path(buf.value)) == "skyrimse.exe" if st2 == 0x102 else pid in enumerate_pids())
+            ) else False if (st2 := wait_fn(handle, 0)) == 0 else (ncf(Path(buf.value)) == "skyrimse.exe" if st2 == 0x102 else pid in enumerate_pids()))
         finally: cl_fn(handle)
     except _E_AOV: return pid in enumerate_pids()
 def _adjust_camera_pitch(target_pitch, read_state, move_mouse, *, tolerance=0.13, limit=32, current=None, err_cls=ActionQAError, bad_target="CAMERA_PITCH_TARGET_UNVERIFIED", bad_pitch="CAMERA_PITCH_UNVERIFIED", bad_reset="CAMERA_RESET_UNVERIFIED", check_after=True):
@@ -886,11 +870,9 @@ def _adjust_camera_pitch(target_pitch, read_state, move_mouse, *, tolerance=0.13
     _must(_fnum(target_pitch), bad_target, err_cls)
     pixels = 1500
     for _ in range(limit):
-        val = current.get("pitch")
-        _must(_fnum(val), bad_pitch, err_cls)
+        _must(_fnum((val := current.get("pitch"))), bad_pitch, err_cls)
         if abs(err := target_pitch - val) <= tolerance: return current
-        step = pixels if err > 0 else -pixels
-        move_mouse(step)
+        move_mouse((step := pixels if err > 0 else -pixels))
         updated = read_state()
         new_p = updated.get("pitch")
         _must(_fnum(new_p), bad_pitch, err_cls)
@@ -1594,9 +1576,8 @@ def _no_backend_verdict(verdict):
 def _ui_no_backend_ok(ui):
     import modops_uiqa as uq
     if ndict(ui) or gne(ui, "phase", "all") or gnin(ui, "reason", _QT49): return False
-    checks = ui.get("checks")
     nav = [n for n in (gseq(ui, "navigation")) if is_dict(n) and gok(n, "verdict")]
-    if nlist(checks) or nall(map(is_dict, checks)) or nall((_no_backend_verdict(n["verdict"]) for n in nav)): return False
+    if nlist((checks := ui.get("checks"))) or nall(map(is_dict, checks)) or nall((_no_backend_verdict(n["verdict"]) for n in nav)): return False
     if not (closes := [c for c in checks if gs_s(c, "name").endswith("_closed")]) or any(gne(c, "status", "PASS") or geq(c, "name",
             "cleanup_closed") for c in closes) or not (uq.MENU_PHASE_REQUIRED | uq.MCM_PHASE_REQUIRED) <= {c.get("name") for c in checks}: return False
     mcm_nav = any(gt_i(n, "step") for n in nav)
@@ -1626,7 +1607,7 @@ def native_world_sample(native):
     cell_id, world_id = gg(reply, 'cell_form_id worldspace_form_id')
     if gnis(reply, "ready") or nint(cell_id) or cell_id == 0 or nint(world_id) or type(
             reply.get("cell_exterior")) is not bool: return {"loaded": False, "reason": "NATIVE_NOT_READY"}
-    if (cell := {"formId": f"{cell_id:08X}", "name": None, "isExterior": reply["cell_exterior"]})["isExterior"]: cell["worldspaceFormId"] = f"{world_id:08X}"
+    if (cell := {"formId": ('%08X' % cell_id), "name": None, "isExterior": reply["cell_exterior"]})["isExterior"]: cell["worldspaceFormId"] = f"{world_id:08X}"
     return {"loaded": True, "cell": cell, "position": {axis: reply.get("pos_" + axis) for axis in _QT48}}
 def _console_visit_hop(spec, prefix, sender, capture, sample, tick, alive, crash_probe, clock, **kw):
     return _vis_run_visit(spec, send=lambda b: send_guarded_console_command(sender, spec["command"], capture=lambda lbl: capture('{}-{}-{}'.format(prefix, spec['key'], lbl)), visit_world_closed={"verified": gis(b, "loaded")}), sample=sample, tick=tick, alive=alive, crash_probe=crash_probe, clock=clock, **kw)
@@ -1696,8 +1677,8 @@ def run_c1_stage(res, evidence, *, cfg, fg, sender, perf_request, capture, wait,
             return _vis_run_visit(spec, send=send, sample=sample, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock, stable_s=2.0)
         return _console_visit_hop(spec, "c1", sender, capture, sample, wait, alive, crash_probe, clock)
     def vista_fn(): return run_vista_perf(perf_request, wait, budget, True)
-    rows = modops_c1.run_stage(cfg["specs"], hop=hop, warmup_s=cfg["warmup_s"], wait=wait, fg=fg, vista=vista_fn)
-    res["c1"] = {"fg": fg, "vistas": rows or []}
+    res["c1"] = {"fg": fg, "vistas": (rows := modops_c1.run_stage(cfg["specs"], hop=hop, warmup_s=cfg["warmup_s"], wait=wait, fg=fg,
+            vista=vista_fn)) or []}
     mark("c1_end")
     return True if rows is None else finish("NEW_CRASH_LOG" if crash_probe() else "PROCESS_EXIT", crash=latest_crash()) if (crash_probe() or not alive()) else False
 def _visit_commands(): return _vis_VISIT_COMMANDS + __import__("modops_c1").COMMANDS
@@ -1713,11 +1694,10 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
     pre_sent = sender.sent
     start = clock()
     phase = "pre_open"
-    outcome = mkd(
+    _b0 = (outcome := mkd(
             'status reason command command_at keys partial screenshots timings open_grid_delta open_signed_grid_delta console_open_proof '
                 'console_close_proof close_strategy enter_attempted enter_sent enter_clock', "REFUSED", "NOT_STARTED", command, None, 0, False, {},
-                    {}, None, None, None, None, None, False, False, None)
-    _b0 = outcome.update
+                    {}, None, None, None, None, None, False, False, None)).update
     def snapshot(step):
         began = clock()
         frame = _record_shot(outcome, step, capture('save-check-{}-console-{}'.format(kind, step.replace('_', '-'))) if capture else None)
@@ -1735,8 +1715,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
     try:
         gd()
         phase = "proving_closed_world"
-        orig = snapshot("before")
-        if (menu := save_refusal_proof(orig))["blocked"]:
+        if (menu := save_refusal_proof((orig := snapshot("before"))))["blocked"]:
             _b0(save_refusal=menu, refusal_frame=orig)
             return result("REFUSED", "SAVE_REFUSED_BY_GAME" if kind == "save" else "QA_MENU_BLOCKING")
         closed = ({"verified": gis(visit_world_closed, "verified") and _save_check_world_frame(orig), "source": "native_loaded_world",
@@ -1749,13 +1728,10 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
         timed_do("open_settle_s", lambda: (sleep(0.6), gd()))
         opened = snapshot("open")
         timed_do("console_pause_sample_s", lambda: (sleep(0.8), gd()))
-        paused = snapshot("open_paused")
-        proof = _console_open_proof(orig, opened, paused, closed)
+        proof = _console_open_proof(orig, opened, (paused := snapshot("open_paused")), closed)
         _b0(console_open_proof=proof, open_grid_delta=proof["grid_delta"], open_signed_grid_delta=proof["signed_grid_delta"])
         if vne(proof, "reason", "OPEN_PROOF"): return result("REFUSED", proof["reason"])
-        _c0 = orig["image"]
-        _c1 = opened["image"]
-        outcome["console_reference"] = {"before": _c0, "open": _c1}
+        outcome["console_reference"] = {"before": (_c0 := orig["image"]), "open": (_c1 := opened["image"])}
         phase = "typing"
         timed_do("typing_s", lambda: _type_console_chars(sender, command, sleep))
         phase = "typed_frame"
@@ -1764,8 +1740,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
         phase = "submitting"
         gd()
         outcome["command_at"] = epoch()
-        sent_at = clock()
-        _b0(enter_clock=sent_at, enter_attempted=True)
+        _b0(enter_clock=(sent_at := clock()), enter_attempted=True)
         sender.key("Enter")
         outcome["enter_sent"] = True
         outcome["timings"]["enter_key_s"] = g_sec(clock, sent_at)
@@ -1835,16 +1810,14 @@ def _no_symlinks(path):
     for part in (path, *path.parents): _must(nsym(part), f"symlink preserved: {part}", OSError)
 def _reg_file_stat(path):
     _no_symlinks(path)
-    info = path.lstat()
-    _must(stat.S_ISREG(info.st_mode), f"not a regular file: {path}", OSError)
+    _must(stat.S_ISREG((info := path.lstat()).st_mode), f"not a regular file: {path}", OSError)
     return info
 def _fstamp(info): return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 def _copy_evidence(source, directory, *, expected=None, newer_than=None, settle=None):
-    target = directory / source.name
-    record = mkd('source copy size mtime mtime_ns source_sha256 copy_sha256 verified', str(source), str(target), None, None, None, None, None, False)
+    record = mkd('source copy size mtime mtime_ns source_sha256 copy_sha256 verified', str(source), str((target := directory / source.name)), None, None,
+            None, None, None, False)
     try:
-        before = _reg_file_stat(source)
-        upd_k(record, 'size mtime mtime_ns', before.st_size, before.st_mtime, before.st_mtime_ns)
+        upd_k(record, 'size mtime mtime_ns', (before := _reg_file_stat(source)).st_size, before.st_mtime, before.st_mtime_ns)
         _must(newer_than is None or before.st_mtime > newer_than, "source is not newly owned by this save check", OSError)
         _must(expected is None or (before.st_size, before.st_mtime_ns) == expected, "source changed since its stable observation", OSError)
         if settle is not None:
@@ -1865,7 +1838,9 @@ def _qa_history_file(path):
         ban((info := _try_or(part.lstat, None, FileNotFoundError)) is not None and (stat.S_ISLNK(info.st_mode) or gaf(info, 'st_file_attributes') & 1024),
                 f'reparse path preserved: {part}', OSError)
     if (before := _try_or(lambda: _reg_file_stat(path), None, FileNotFoundError)) is None: return
-    with path.open("rb") as stream: data, after = stream.read(), os.fstat(stream.fileno())
+    with path.open("rb") as stream:
+        data = stream.read()
+        after = os.fstat(stream.fileno())
     _must(_fstamp(before) == _fstamp(after), f"QA history changed during observation: {path}", OSError)
     return data, _fstamp(before)
 def _qa_history_snapshot(ctx):
@@ -1917,15 +1892,13 @@ def _restore_qa_history(before, checkpoint, *, game_closed, save_command, run_di
     submitted_ns = round(submitted * 1_000_000_000)
     preserved = []
     for index, path in enumerate(changed, 1):
-        seen = current[path]
-        _must(seen is not None and vge(seen[1], 3, submitted_ns),
+        _must((seen := current[path]) is not None and vge(seen[1], 3, submitted_ns),
                 f"{'Missing QA history has no observed mutation time' if seen is None else 'Changed QA history predates submission'}: {path}", OSError)
-        copied = _copy_evidence(path, Path(run_dir, "save-check-history", f"{index}-{path.parent.name}"), expected=(sub2(seen, 1, 2), sub2(seen, 1, 3)))
-        _must(copied["verified"] and _qa_history_file(path) == seen, f"Cannot verify preserved QA history: {path}", OSError)
+        _must((copied := _copy_evidence(path, Path(run_dir, "save-check-history", f"{index}-{path.parent.name}"), expected=(sub2(seen, 1, 2), sub2(seen,
+                1, 3))))["verified"] and _qa_history_file(path) == seen, f"Cannot verify preserved QA history: {path}", OSError)
         preserved.append(copied)
     for path in changed:
-        orig = contents(before[path])
-        with _locked_qa_history(path, delete=orig is None) as (stream, delete_exact_file):
+        with _locked_qa_history(path, delete=(orig := contents(before[path])) is None) as (stream, delete_exact_file):
             require_desktop_lease("save_check_history_restore")
             _must((info := os.fstat(stream.fileno())).st_nlink == 1 and (stream.read(), _fstamp(info)) == current[path],
                     f"QA history changed before exclusive restoration: {path}", OSError)
@@ -1949,8 +1922,7 @@ def dismiss_save_refusal(sender, command, capture, sleep, reference=None):
     try:
         def shot(label):
             sender.guard()
-            frame = capture("save-refusal-" + label)
-            vapp(ev, "screenshots", frame)
+            vapp(ev, "screenshots", (frame := capture("save-refusal-" + label)))
             return frame
         def tap_key(k, wait_s):
             sender.guard()
@@ -1960,8 +1932,8 @@ def dismiss_save_refusal(sender, command, capture, sleep, reference=None):
         pair = gmap(command, "console_reference")
         if command.get("enter_sent"):
             if not g2(command, "after_enter_console_proof", "open"): return ev
-            cur = shot("before-console-close")
-            fresh = ev["console_open_before_escape"] = _console_panel_state(pair["before"], pair["open"], cur, want_open=True)
+            fresh = ev["console_open_before_escape"] = _console_panel_state(pair["before"], pair["open"], (cur := shot("before-console-close")),
+                    want_open=True)
             if nv(fresh, "open") or nv(save_refusal_proof(cur), "known_modal"): return ev
             tap_key("Escape", 0.6)
         frame = shot("before-dismiss")
@@ -2247,7 +2219,7 @@ def parse_crash_log(text):
             default = "S" if "RECONSTRUCTED" in up else "P"
             for row in rows:
                 if mod := _STACK_MODULE.search(fr[2]) if (fr := _FRAME.match(row)) else None:
-                    if gne(sources, (key := next((k for k in sources if cfeq(k, mod[1].casefold())), mod[1])), "P"): sources[key] = "S" if (fr[1]
+                    if gne(sources, (key := next((k for k in sources if cfeq(k, cf(mod[1]))), mod[1])), "P"): sources[key] = "S" if (fr[1]
                             or default) != "P" else "P"
         elif up == "PLUGINS":
             for row in rows:
@@ -2258,7 +2230,7 @@ def parse_crash_log(text):
     def add_plugin(name):
         if cfnin(name, cfs(plugins)): plugins.append(name)
     def add_formid(val, plug):
-        if (entry := {"formid": f"{val:08X}", "plugin": plug}) not in formids: formids.append(entry)
+        if (entry := {"formid": ('%08X' % val), "plugin": plug}) not in formids: formids.append(entry)
         if plug: add_plugin(plug)
     for name, rows in sections:
         if name.upper() not in _TABLES and "CALL STACK" not in name.upper():
@@ -2273,9 +2245,9 @@ class ModIndex:
         self.ctx = ctx
         self._files = {}
         self.order = ["overwrite", *(n for n, enabled in profile_mods(ctx.profile_dir) if enabled)]
-    def _listing(self, folder, suffixes): return _try_or(lambda: {ncf(p) for p in Path(folder).iterdir() if p.is_file() and ncf(p).endswith(suffixes)}, set())
+    def _listing(self, folder, suffixes): return _try_or(lambda: {ncf(p) for p in Path(folder).iterdir() if isf(p) and ncf(p).endswith(suffixes)}, set())
     def winner(self, filename, *, base=False):
-        key = filename.casefold()
+        key = cf(filename)
         hits = []
         for mod in self.order:
             if mod not in self._files:
@@ -2325,12 +2297,20 @@ class SignalWatch:
     def __init__(self, ctx, since):
         self.log = ini_p(ctx, 'Logs/Script/Papyrus.0.log')
         self.since = since
-        self.offset, self.pending, self.frozen, self.done, self.mtime, self.events = 0, b"", False, False, None, []
+        self.offset = 0
+        self.pending = b""
+        self.frozen = False
+        self.done = False
+        self.mtime = None
+        self.events = []
     def poll(self):
         try:
             if (st := self.log.stat()).st_mtime < self.since: return False
             self.mtime = st.st_mtime
-            if st.st_size < self.offset: self.offset, self.pending, self.frozen = 0, b"", False
+            if st.st_size < self.offset:
+                self.offset = 0
+                self.pending = b""
+                self.frozen = False
             with self.log.open("rb") as f:
                 f.seek(self.offset)
                 data = f.read()
@@ -2367,19 +2347,16 @@ VISION_RESULT_TIMEOUT_S = 360.0
 def console_cost_s(command, *, save=False): return CONSOLE_OPEN_S + CONSOLE_PAUSE_S + CONSOLE_ENTER_S + (CONSOLE_CLOSE_S if save else 0.0) + CONSOLE_KEY_GAP_S * (len(command) - 1) + (6 if save else 5) * CAPTURE_TIMEOUT_S
 def native_step_cost_s(step):
     import modops_combat_qa as cq, modops_uiqa as uq
-    nr = NATIVE_REQUEST_TIMEOUT_S
-    cap = CAPTURE_TIMEOUT_S
-    fr = WALK_FOREGROUND_RETURN_S
     visit = (
         max(map(console_cost_s, _vis_VISIT_COMMANDS)) + FOCUS_RETURN_S
         + modops_visits.ARRIVAL_TIMEOUT_S + modops_visits.STABLE_S + modops_visits.POLL_S + 1.0
     )
     return mk('equipment_restore walk_post perf_yaw vista_perf walk_perf idle save_check menu_close mcm_min visit visits restore reserve',
-        nr + NATIVE_STATE_WAIT_S,
-        (wp := nr + NATIVE_OCCLUSION_RECOVERY_S + 5 * cap),
+        (nr := NATIVE_REQUEST_TIMEOUT_S) + NATIVE_STATE_WAIT_S,
+        (wp := nr + NATIVE_OCCLUSION_RECOVERY_S + 5 * (cap := CAPTURE_TIMEOUT_S)),
         nr + 2.0,
         6 * nr + cap + 2 * cq.PERF_VISTA_SETTLE_S + cq.PERF_VISTA_SECONDS,
-        WALK_SECONDS + WALK_MAX_INTERRUPTIONS * fr + 2 * nr + PERF_EXTENSION_MAX_S + wp,
+        WALK_SECONDS + WALK_MAX_INTERRUPTIONS * (fr := WALK_FOREGROUND_RETURN_S) + 2 * nr + PERF_EXTENSION_MAX_S + wp,
         IDLE_SECONDS + fr + cap,
         4 * (nr + FOCUS_RETURN_S) + nr + 3.0 + console_cost_s("save " + QA_SAVE_NAME, save=True)
                        + min(SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_GATE_SAVE_S) + console_cost_s("load " + QA_SAVE_NAME)
@@ -2393,7 +2370,10 @@ def native_step_cost_s(step):
     )[step]
 def native_now(): return time.time()
 class NativeSessionBudget:
-    def __init__(self, end, clock=None): self.end, self.clock, self.skipped = end, clock or native_now, []
+    def __init__(self, end, clock=None):
+        self.end = end
+        self.clock = clock or native_now
+        self.skipped = []
     def session_left(self, now=None): return self.end - (self.clock() if now is None else now)
     def fits(self, step, *, extra=0.0):
         if (left := self.session_left()) >= (need := native_step_cost_s(step) + extra + NATIVE_TAIL_S): return True
@@ -2503,16 +2483,15 @@ def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_co
     return pending
 def _single_executed_coc(commands):
     if nlist(commands) or lne(commands, 1) or ndict(commands[0]): return
-    line = vget(commands, 0, "line")
     at = vget(commands, 0, "at")
-    if ntext(line) or not _fnum(at): return
+    if ntext((line := vget(commands, 0, "line"))) or not _fnum(at): return
     if (parsed := _coc_datetime(line)) is None or nrx(_QR135, line): return
     try: return at if at == parsed.timestamp() else None
     except (OverflowError, OSError): return
 def _smoke_papyrus_followup(ctx, since, read_state, guard, pid):
     if (command_at := _single_executed_coc(coc_command_rows(ctx, since))) is None or command_at + 1.5 < since: return
-    burst = papyrus_activity_signal(ctx, since, coc_at=command_at, include_coc_second=True, allow_pending_followup=True)
-    if burst is None or vok(burst, "followup_at"): return burst
+    if (burst := papyrus_activity_signal(ctx, since, coc_at=command_at, include_coc_second=True, allow_pending_followup=True)) is None or vok(burst,
+            "followup_at"): return burst
     try:
         guard()
         if (started := time.time()) - burst["burst_at"] < 20: return
@@ -2532,9 +2511,9 @@ def skse_plugin_loaded(ctx, since, marker):
     out = mkd('loaded line rejected_lines log', False, None, [], str(log))
     if (text := _try_or(lambda: rtext(log, "utf-8-sig") if fmtime(log) >= since else None, None, OSError)) is None: return out
     for line in (text[starts[-1]:] if (starts := [m.start() for m in _QR136.finditer(text)]) else text).splitlines():
-        if marker in line.casefold():
+        if marker in cf(line):
             if _COC_REJECTED.search(line): vapp(out, "rejected_lines", line.strip())
-            elif _QR137.match(line) and "loaded correctly" in line.casefold(): out["line"] = line.strip()
+            elif _QR137.match(line) and "loaded correctly" in cf(line): out["line"] = line.strip()
     out["loaded"] = vok(out, "line") and nv(out, "rejected_lines")
     return out
 def coc_plugin_evidence(ctx, since): return skse_plugin_loaded(ctx, since, "modopsqacoc.dll")
@@ -2555,8 +2534,7 @@ def qa_coc_events(ctx, since):
         if ev and parsed is not None:
             try: at = parsed.timestamp()
             except OverflowError: continue
-            tid = _QR140.search(line)
-            ap_d(events, 'event at thread_id line', ev[1], at, int(tid[1]) if tid else None, line)
+            ap_d(events, 'event at thread_id line', ev[1], at, int(tid[1]) if (tid := _QR140.search(line)) else None, line)
             if lge(events, 256): break
     return events
 def qa_input_trace(ctx, since):
@@ -2567,7 +2545,9 @@ def qa_input_trace(ctx, since):
     except OSError: pass
     return {"lines": lines[:520],
             "truncated": lgt(lines, 520) or any("event=QA_INPUT_TRACE_LIMIT_REACHED" in ln or "event=QA_INPUT_TRACE_OVERFLOW" in ln for ln in lines)}
-def coc_command_rows(ctx, since): return [{"line": ln, "at": p.timestamp() if (p := _coc_datetime(ln)) is not None else None} for ln in _coc_log_lines(ctx, since) if "event=COC_SUBMITTED" in ln and "command[coc riverwood]" in ln.casefold()]
+def coc_command_rows(ctx, since):
+    return [{"line": ln, "at": p.timestamp() if (p := _coc_datetime(ln)) is not None else None}
+            for ln in _coc_log_lines(ctx, since) if "event=COC_SUBMITTED" in ln and "command[coc riverwood]" in cf(ln)]
 def _papyrus_marker(ctx, since):
     path = ini_p(ctx, 'Logs/Script/Papyrus.0.log')
     return _try_or(lambda: (info.st_size, info.st_mtime_ns) if (info := path.stat()).st_mtime >= since else None)
@@ -2616,9 +2596,7 @@ def _print_window(hwnd):
     gdi = wdll("gdi32")
     rect = wintypes.RECT()
     _must(bool(wapi(u, "GetWindowRect", wintypes.BOOL, wintypes.HWND, _cptr(wintypes.RECT))(hwnd, _byr(rect))), "window rectangle unavailable", OSError)
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
-    size = width * height * 4
+    size = (width := rect.right - rect.left) * (height := rect.bottom - rect.top) * 4
     _must(width > 0 and height > 0 and size <= 256 * 1024 * 1024, "invalid or oversized window dimensions", OSError)
     info = Info(header=Header(size=_csz(Header), width=width, height=-height, planes=1, bits=32, compression=0, image_bytes=size))
     mk_dc, select_obj, del_obj, del_dc = _apis(gdi, "CreateCompatibleDC:H H,SelectObject:H H H,DeleteObject:B H,DeleteDC:B H")
@@ -2638,25 +2616,21 @@ def _print_window(hwnd):
         if old: select_obj(dc, old)
         if bitmap: del_obj(bitmap)
         if dc: del_dc(dc)
-    rgb = bytearray(width * height * 3)
-    rgb[0::3] = bgrx[2::4]
+    (rgb := bytearray(width * height * 3))[0::3] = bgrx[2::4]
     rgb[1::3] = bgrx[1::4]
     rgb[2::3] = bgrx[0::4]
     return width, height, bytes(rgb)
 def _decimate(width, height, rgb, max_width):
-    step = -(-width // max_width)
-    out_w = -(-width // step)
-    out_h = -(-height // step)
+    out_w = -(-width // (step := -(-width // max_width)))
     row_len = width * 3
-    n = step * step
     sums = [0, 0, 0]
-    for k in range(n):
+    for k in range((n := step * step)):
         dy = k // step
-        dx = k % step * 3
         table = bytes((v + k) // n for v in range(256))
-        if not dx: rows = b"".join((row := rgb[(o := min(height - 1, y + dy) * row_len):o + row_len]) + row[-3:] * (out_w * step - width) for y in range(0, height, step))
+        if not (dx := k % step * 3): rows = b"".join((row := rgb[(o := min(height - 1,
+                y + dy) * row_len):o + row_len]) + row[-3:] * (out_w * step - width) for y in range(0, height, step))
         for c in range(3): sums[c] += int.from_bytes(rows[dx + c::step * 3].translate(table), "little")
-    out = bytearray(out_w * out_h * 3)
+    out = bytearray(out_w * (out_h := -(-height // step)) * 3)
     for c in range(3): out[c::3] = sums[c].to_bytes(out_w * out_h, "little")
     return out_w, out_h, bytes(out)
 def _rgb_luma(rgb, p): return (77 * rgb[p] + 150 * rgb[p + 1] + 29 * rgb[p + 2] + 128) // 256
@@ -2666,8 +2640,8 @@ def frame_metrics(width, height, rgb):
     samples = []
     for gy in range(9):
         for gx in range(16):
-            vals = [_rgb_luma(rgb, (min(height - 1, ((gy * 4 + sy) * 2 + 1) * height // 72) * width + min(width - 1, ((gx * 4 + sx) * 2 + 1) * width // 128)) * 3) for sy in range(4) for sx in range(4)]
-            cells.append(r2(sum(vals) / 16))
+            cells.append(r2(sum((vals := [_rgb_luma(rgb, (min(height - 1, ((gy * 4 + sy) * 2 + 1) * height // 72) * width + min(width - 1,
+                    ((gx * 4 + sx) * 2 + 1) * width // 128)) * 3) for sy in range(4) for sx in range(4)])) / 16))
             samples.extend(vals)
     step = 3 * max(1, width * height // 20000)
     return mkd('purple_share mean_luma spread_luma grid_size grid sample_count qa_menu_regions visual_fidelity',
@@ -2676,7 +2650,13 @@ def frame_metrics(width, height, rgb):
         qa_menu_regions(width, height, rgb), visual_fidelity_metrics(width, height, rgb),
     )
 def visual_fidelity_metrics(width, height, rgb):  # strided <=32x24 grid (<1 ms at 4K)
-    step, ds, sky, crush, lums, edges, halos = 3 * -(-width // 32), _QT38 if width >= 3 else _QT37, [], [], [], 0, 0
+    step = 3 * -(-width // 32)
+    ds = _QT38 if width >= 3 else _QT37
+    sky = []
+    crush = []
+    lums = []
+    edges = 0
+    halos = 0
     for y in range(0, height, -(-height // 24)):
         o = y * width * 3
         end = (y * width + max(1, width - 2)) * 3  # each sample x keeps x + 2 inside the row
@@ -2699,29 +2679,24 @@ def qa_menu_regions(width, height, rgb):
         return [r2(statistics.mean((_rgb_luma(rgb,
                 (min(height - 1, int((y0 + (y + dy) / rows * (y1 - y0)) * height)) * width + min(width - 1,
                 int((x0 + (x + dx) / cols * (x1 - x0)) * width))) * 3) for dy in _QT1091 for dx in _QT1091))) for y in range(rows) for x in range(cols)]
-    modal = patch(_QT36, 24, 16)
     return mkd('modal notification modal_dark_fraction modal_light_fraction modal_contrast',
-        modal, patch(_QT305, 40, 6), sum(v <= 20 for v in modal) / len(modal), sum(v >= 50 for v in modal) / len(modal),
+        (modal := patch(_QT36, 24, 16)), patch(_QT305, 40, 6), sum(v <= 20 for v in modal) / len(modal), sum(v >= 50 for v in modal) / len(modal),
         statistics.mean(patch(_QT35, 24, 2)) - statistics.mean(modal),
     )
 def _paired_grids(first, second):
-    a = first.get("grid")
     b = second.get("grid")
-    _must(is_list(a) and is_list(b) and leq(a, 144) and leq(b, 144) and allm(_fnum, a + b) and geq(first, "grid_size", [16,
+    _must(is_list((a := first.get("grid"))) and is_list(b) and leq(a, 144) and leq(b, 144) and allm(_fnum, a + b) and geq(first, "grid_size", [16,
             9]) and geq(second, "grid_size", [16, 9]), "missing or incompatible screenshot luminance grids", ValueError)
     return a, b
 def grid_luminance_difference(first, second):
     a, b = _paired_grids(first, second)
     return r3(sum(abs(x - y) for x, y in zip(a, b)) / 144)
 def grid_shape_correlation(first, second):
-    r = _pearson(*_paired_grids(first, second))
-    _must(r is not None, "uniform grid cannot prove shape change", ValueError)
+    _must((r := _pearson(*_paired_grids(first, second))) is not None, "uniform grid cannot prove shape change", ValueError)
     return round(max(-1.0, min(1.0, r)), 6)
 def evaluate_world_calibration(world, *, archival_replay=False):
-    ev = gmap(world, "evidence")
-    timeline = glist(ev, "timeline")
-    activity = gmap(ev, "papyrus_activity")
-    _b0 = activity.get
+    timeline = glist((ev := gmap(world, "evidence")), "timeline")
+    _b0 = (activity := gmap(ev, "papyrus_activity")).get
     coc = gmap(ev, "coc_on_load")
     checks = {}
     def check(name, good, actual, req): checks[name] = {"passed": bool(good), "actual": actual, "required": req}
@@ -2734,12 +2709,11 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     idle_t = moment("idle_end")
     if (command := gn(coc, "command_at")) is None:
         for line in reversed(glist(coc, "log_tail")):
-            if is_text(line) and "event=COC_SUBMITTED" in line and "command[coc riverwood]" in line.casefold():
+            if is_text(line) and "event=COC_SUBMITTED" in line and "command[coc riverwood]" in cf(line):
                 if (parsed := _coc_datetime(line)) is not None: command = _try_or(parsed.timestamp, None, OverflowError)
                 break
     from_activity = gn(activity, "coc_at")
-    resend = gmap(ev, "coc_resend")
-    rres = gmap(resend, "result")
+    rres = gmap((resend := gmap(ev, "coc_resend")), "result")
     manual_t = gn(resend, "t")
     settled_t = moment("menu_settled")
     auth_resend = (geq(rres, "status", "SENT") and geq(rres, "command", "coc riverwood")
@@ -2748,18 +2722,15 @@ def evaluate_world_calibration(world, *, archival_replay=False):
         and any(is_dict(r) and geq(r, "screen_state", "MAIN_MENU") and g2(r, "window", "window_found") is True
                 and g2(r, "window", "hung") is False and (rt := gn(r, "t")) is not None and abs(rt - manual_t) <= 4
                 for r in (glist(ev, "menu_stall_samples"))))
-    man_cmd = gn(resend, "command_at") if auth_resend else None
-    source = "foreground_guarded_console" if man_cmd is not None else COC_LOG
+    source = "foreground_guarded_console" if (man_cmd := gn(resend, "command_at") if auth_resend else None) is not None else COC_LOG
     if man_cmd is not None: command = man_cmd
-    fresh = (gis(ev, "data_loaded") and gis(coc, "loaded") and _ok(launched, command, from_activity, signal_t)
+    check("coc_current_launch", (fresh := gis(ev, "data_loaded") and gis(coc, "loaded") and _ok(launched, command, from_activity, signal_t)
         and (source == "foreground_guarded_console" or abs(command - from_activity) <= 1.5)
-        and launched <= command and 0 <= command - launched <= signal_t + 1.5)
-    check("coc_current_launch", fresh,
+        and launched <= command and 0 <= command - launched <= signal_t + 1.5),
           mkd('command_epoch activity_epoch launch_epoch command_source resend_authenticated', command, from_activity, launched, source, auth_resend),
           "fresh CocOnLoad.log command agrees with Papyrus coc_at; guarded resend requires >=25-line Papyrus burst and >=20s follow-up")
     resend_sent = geq(rres, "status", "SENT")
-    idle_log = gmap(resend, "coc_log_at_idle_end")
-    rows = idle_log.get("commands")
+    rows = (idle_log := gmap(resend, "coc_log_at_idle_end")).get("commands")
     idle_at = launched + idle_t if _ok(launched, idle_t) else None
     late_line = unparseable = None
     for r in (rows if is_list(rows) else ()):
@@ -2780,8 +2751,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     check("coc_after_data_loaded", fresh and data_t is not None and command >= launched + data_t - 1.5,
           {"command_t": r2(command - launched) if _ok(launched, command) else None, "data_loaded_t": data_t},
           "command at or after this launch's data_loaded (-1.5s timestamp precision)")
-    chronology = _ok(data_t, signal_t, start_t, end_t, idle_t) and 0 <= data_t < signal_t < start_t < end_t <= idle_t0 < idle_t
-    check("timeline_order", chronology,
+    check("timeline_order", (chronology := _ok(data_t, signal_t, start_t, end_t, idle_t) and 0 <= data_t < signal_t < start_t < end_t <= idle_t0 < idle_t),
           mkd('data_loaded world_signal walk_start walk_end idle_end', data_t, signal_t, start_t, end_t, idle_t),
           "data_loaded < signal < walk_start < walk_end < idle_end")
     burst_at = gn(activity, "burst_at")
@@ -2803,16 +2773,14 @@ def evaluate_world_calibration(world, *, archival_replay=False):
             and (followup <= launched + signal_t + 1.5),
             mkd('burst_lines burst_at followup_at same_second_native_observation followup_source delay_s', lines, burst_at, followup, same_second,
             followup_source, r2(followup - burst_at) if _ok(burst_at, followup) else None), '>=25 lines after COC with >=20s follow-up by world_signal')
-    walk = gmap(world, "walk")
-    check("walk_completed", geq(walk, "status", "DONE") and gfl(walk, "refused") and is_int(walk.get("actions"))
+    check("walk_completed", geq((walk := gmap(world, "walk")), "status", "DONE") and gfl(walk, "refused") and is_int(walk.get("actions"))
           and vgt(walk, "actions", 0) and _ok(start_t, end_t) and end_t - start_t >= 5,
           pick_g(walk, _QT33), "DONE, refused=false, actions>0, duration>=5s")
     events = sorted((t, e["skyrim"]) for e in glist(ev, "foreground") if is_dict(e) and is_bool(e.get("skyrim")) and (t := gn(e, "t")) is not None)
     before = [val for t, val in events if start_t is not None and t <= start_t]
     lost = [t for t, val in events if _ok(start_t, end_t) and start_t <= t <= end_t and val is False]
     pauses = []
-    raw_pauses = walk.get("interruptions")
-    pauses_ok = raw_pauses is None or (is_list(raw_pauses) and lle(raw_pauses, WALK_MAX_INTERRUPTIONS))
+    pauses_ok = (raw_pauses := walk.get("interruptions")) is None or (is_list(raw_pauses) and lle(raw_pauses, WALK_MAX_INTERRUPTIONS))
     for r in raw_pauses if is_list(raw_pauses) else ():
         lt, bt = (gn(r, "lost_t"), gn(r, "back_t")) if is_dict(r) else _QT133
         if not _ok(lt, bt) or bt < lt or bt - lt > WALK_FOREGROUND_RETURN_S + 2.0 or gnin(r, "action", _QT32): pauses_ok = False
@@ -2826,48 +2794,47 @@ def evaluate_world_calibration(world, *, archival_replay=False):
           'Skyrim foreground at walk_start; pauses <= {:g}s (max {})'.format(WALK_FOREGROUND_RETURN_S, WALK_MAX_INTERRUPTIONS))
     images = {r.get("label"): r.get("image") for r in (glist(world, "screenshots")) if is_dict(r) and "path" in r and gt_d(r, "image")}
     def visible(label):
-        fr = gmap(images, label)
-        mean = gn(fr, "mean_luma")
+        mean = gn((fr := gmap(images, label)), "mean_luma")
         spread = gn(fr, "spread_luma")
         min_m, min_s = (WORLD_MIN_LUMA, WORLD_MIN_SPREAD) if label == "arrival" else (WORLD_BLACK_FLOOR_LUMA, WORLD_BLACK_FLOOR_SPREAD)
         gv = bool(_try_or(lambda: _paired_grids(fr, fr), None, (ValueError, TypeError, AttributeError)))
-        ok = _ok(mean, spread) and min_m <= mean <= 255 and min_s <= spread <= 128 and gv
-        check(label.replace("-", "_") + "_visible", ok, {"mean_luma": mean, "spread_luma": spread, "grid_valid": gv}, 'mean>={} and spread>={} (0-255)'.format(min_m, min_s))
+        check(label.replace("-", "_") + "_visible", (ok := _ok(mean, spread) and min_m <= mean <= 255 and min_s <= spread <= 128 and gv),
+                {"mean_luma": mean, "spread_luma": spread, "grid_valid": gv}, 'mean>={} and spread>={} (0-255)'.format(min_m, min_s))
         return ok
     arrival_ok, after_ok, final_ok = map(visible, _QT31)
-    change, corr = (_try_or(lambda: (grid_luminance_difference(images["arrival"], images["after-walk"]), grid_shape_correlation(images["arrival"], images["after-walk"])),
+    im_a, im_w, im_f = map(images.get, _QT31)
+    change, corr = (_try_or(lambda: (grid_luminance_difference(im_a, im_w), grid_shape_correlation(im_a, im_w)),
                             _QT133, (TypeError, ValueError)) if arrival_ok and after_ok else _QT133)
-    mean_luma = (gn(images["arrival"], "mean_luma") + gn(images["after-walk"], "mean_luma")) / 2 if change is not None and arrival_ok and after_ok else None
-    rel_delta = change / max(mean_luma, 1.0) if mean_luma is not None else None
+    rel_delta = change / max(mean_luma, 1.0) if (mean_luma := (gn(im_a, "mean_luma") + gn(im_w, "mean_luma")) / 2
+            if change is not None and arrival_ok and after_ok else None) is not None else None
     shape_ok = corr is not None and corr <= WORLD_MAX_WALK_SHAPE_CORR
-    abs_ok = change is not None and change >= WORLD_MIN_GRID_CHANGE
     rel_ok = rel_delta is not None and rel_delta >= WORLD_MIN_RELATIVE_GRID_CHANGE and arrival_ok and after_ok and shape_ok
-    check("walk_grid_changed", abs_ok or rel_ok,
+    check("walk_grid_changed", (abs_ok := change is not None and change >= WORLD_MIN_GRID_CHANGE) or rel_ok,
           mkd('mean_absolute_grid_delta relative_delta mean_luma rule',
               change, None if rel_delta is None else round(rel_delta, 4), None if mean_luma is None else r3(mean_luma),
               "absolute" if abs_ok else ("relative" if rel_ok else None),
           ),
           'grid delta>={} or rel delta>={} and corr<={}'.format(WORLD_MIN_GRID_CHANGE, WORLD_MIN_RELATIVE_GRID_CHANGE, WORLD_MAX_WALK_SHAPE_CORR))
     check("walk_shape_changed", shape_ok, {"normalized_grid_correlation": corr}, f"normalized 16x9 grid correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
-    idle_change = _try_or(lambda: grid_luminance_difference(images["after-walk"], images["final"]), None, (TypeError, ValueError)) if after_ok and final_ok else None
+    idle_change = _try_or(lambda: grid_luminance_difference(im_w, im_f), None, (TypeError, ValueError)) if after_ok and final_ok else None
     check("idle_frame_changed", idle_change is not None and idle_change > WORLD_MIN_IDLE_FRAME_CHANGE,
           {"mean_absolute_grid_delta": idle_change,
-           "after_walk": {k: vget(images, "after-walk", k) for k in _QT30} if after_ok else None,
-           "final": {k: vget(images, "final", k) for k in _QT30} if final_ok else None},
+           "after_walk": {k: im_w.get(k) for k in _QT30} if after_ok else None,
+           "final": {k: im_f.get(k) for k in _QT30} if final_ok else None},
           "final frame grid must differ from after-walk (>0 raw delta)")
     cal = gmap(ev, "calibration")
     idles = sorted((t, c) for s in glist(cal, "samples") if is_dict(s) and _ok(t := gn(s, "t"), c := gn(s, "cpu_s"), idle_t0, idle_t)
                    and idle_t0 <= t <= idle_t + 1.5)
     idle_wall = r3(idle_t - idle_t0) if _ok(idle_t, idle_t0) and idle_t > idle_t0 else None
-    _c1 = len(idles)
-    cpu_delta = r3(sub2(idles, -1, 1) - sub2(idles, 0, 1)) if _c1 >= 2 else None
+    i0, i1 = (idles[0], idles[-1]) if idles else (None, None)
+    cpu_delta = r3(i1[1] - i0[1]) if (_c1 := len(idles)) >= 2 else None
     cpu_rate = round(cpu_delta / idle_wall, 4) if cpu_delta is not None and idle_wall else None
     check('idle_cpu_advanced',
-            (_c1 >= 2 and idle_wall is not None and (sub2(idles, 0, 0) - idle_t0 <= min(20, idle_wall)) and (abs(sub2(idles, -1, 0) - idle_t) <= 3)
+            (_c1 >= 2 and idle_wall is not None and (i0[0] - idle_t0 <= min(20, idle_wall)) and (abs(i1[0] - idle_t) <= 3)
             and all((vgt(b, 0, a[0]) and vge(b, 1, a[1]) for a, b in zip(idles, idles[1:])))) and cpu_rate is not None
             and (cpu_rate >= WORLD_MIN_IDLE_CPU_PER_WALL),
             mkd('cpu_delta_s wall_s cpu_per_wall_s first_sample_t last_sample_t samples', cpu_delta, idle_wall, cpu_rate,
-            sub2(idles, 0, 0) if idles else None, sub2(idles, -1, 0) if idles else None, _c1), ('>=%s core s/wall s across idle' % WORLD_MIN_IDLE_CPU_PER_WALL))
+            i0[0] if i0 else None, i1[0] if i1 else None, _c1), ('>=%s core s/wall s across idle' % WORLD_MIN_IDLE_CPU_PER_WALL))
     win = gmap(cal, "window")
     hist_missing = archival_replay and not win
     check("idle_window_responsive", (geq(win, "source", "IsHungAppWindow") and gis(win, "window_found") and gfl(win, "hung")) or hist_missing,
@@ -2911,7 +2878,9 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None, adv
                     except Exception as exc: outcome = {"error": 'SCREENSHOT_PREPARE_FAILED: {}: {}'.format(ename(exc), exc)}
                     else: outcome = {"error": "SCREENSHOT_TOO_LARGE", "bytes": len(png)} if max_bytes and lgt(png, max_bytes) else {"path": str(path),
                             "size": [width, height], "image": image, **({"advisor_path": str(advisor_path)} if apng else {})}
-        except Exception as exc: outcome, png = {"error": f"capture failed: {exc}"}, None
+        except Exception as exc:
+            outcome = {"error": f"capture failed: {exc}"}
+            png = None
         with lock:
             if not abandoned:
                 if "path" in outcome:
@@ -2919,8 +2888,7 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None, adv
                     Path(path).write_bytes(png)
                     if apng: Path(advisor_path).write_bytes(apng)
                 box.update(outcome)
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
+    (thread := threading.Thread(target=work, daemon=True)).start()
     thread.join(timeout)
     with lock:
         if not box:
@@ -3001,9 +2969,7 @@ def _studio_client():
 def _parse_answers(answers):
     summary = {}
     for key in _QT26:
-        choice = sub2(answers, key, "choice")
-        probs = sub2(answers, key, "probabilities")
-        _must(choice in probs, f"{key}: chosen key absent", ValueError)
+        _must((choice := sub2(answers, key, "choice")) in (probs := sub2(answers, key, "probabilities")), f"{key}: chosen key absent", ValueError)
         summary[key] = {"choice": choice, "probabilities": {k: round(float(v), 4) for k, v in probs.items()}}
     for key in _QT25: summary[key] = round(float(sub2(answers, key, "noul")), 4)
     summary.update({k: round(float(sub2(answers, k, "noul")), 4) for k in CHARACTER_QUESTIONS if k in answers})
@@ -4225,8 +4191,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     except ValueError as exc: return mku(_base_result(), 'reason stage error', 'QA_DIAGNOSTIC_SETTING_INVALID', 'setup', str(exc))
     if diagnostic := cycles != 1 or skip_menus: pfm('[world] DIAGNOSTIC run: save_check_cycles={} skip_ui_menus={}', cycles, skip_menus)
     st = _stability()
-    profile = pf(ctx)
-    run_dir = Path(profile, "modops-worldqa", _dt_cls.now().strftime("%Y%m%d-%H%M%S"))
+    run_dir = Path((profile := pf(ctx)), "modops-worldqa", _dt_cls.now().strftime("%Y%m%d-%H%M%S"))
     res = _base_result()
     if save_check: res["save_check"] = _unverified("WORLD_QA_NOT_YET_PASS", save_path=None, size=0, timings={}, screenshot_after_load=None)
     if holder is not None: holder["res"] = res
@@ -4238,9 +4203,9 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     if mo2_err: return mku(res, 'reason stage error', mo2_err[0], 'setup', mo2_err[1])
     restore_stale_overrides(profile)
     res["state_hash"] = modops_audit.receipt_state_hash(profile.parents[1], profile.name)  # the installed set this run tests
-    original_profile = {name: (profile / name).read_bytes() if isf(profile / name) else None for name in PROFILE_INIS + PROFILE_LISTS}
-    def restored(): return all(((profile / name).read_bytes() if (profile / name).is_file() else None) == orig
-            and nany((_sidecars(profile / name)[i].exists() for i in _QT1093)) for name, orig in original_profile.items())
+    original_profile = {name: p.read_bytes() if isf(p := profile / name) else None for name in PROFILE_INIS + PROFILE_LISTS}
+    def restored(): return all((p.read_bytes() if isf(p := profile / name) else None) == orig
+            and nany((exi(_sidecars(p)[i]) for i in _QT1093)) for name, orig in original_profile.items())
     try:
         with contextlib.ExitStack() as stack:
             def leave_qa():
@@ -4280,8 +4245,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 if geq(res, "status", "CRASH") or gin(res, "reason", _QT15):
                     import modops_autodebug
                     ts = _dt_cls.fromisoformat(start).timestamp() if (start := g2(res, "evidence", "launched_at")) else launch_before_run
-                    _c0 = res.get
-                    s_dll = gor2(stall, "plugin", "dll") if is_dict((stall := _c0("stall"))) else (
+                    s_dll = gor2(stall, "plugin", "dll") if is_dict((stall := (_c0 := res.get)("stall"))) else (
                         stall if is_text(stall) and cf_end(stall, ".dll") else None)
                     d_dlls = uniq([*(gseq(res, "dlls")), *([s_dll] if s_dll else ())])
                     kw = {"crash_mapping": _c0("crash")}
@@ -4305,8 +4269,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     return res
 def attempt_chain(result): return jc((f"{a['mode']}: {a['reason']}" for a in gl(result, "attempts")))
 def crash_message(world):
-    mapping = gmap(gmap(world, "crash"), "mapping")
-    mod = mapping.get("probable_mod") or world.get("probable_mod")
+    mod = (mapping := gmap(gmap(world, "crash"), "mapping")).get("probable_mod") or world.get("probable_mod")
     parts = ['in-world QA crashed (%s)' % world['reason']]
     if world.get("dlls"): parts.append("error dialog names " + jc(world["dlls"]))
     if world.get("dialog_text"): parts.append("dialog text: " + vs(world, "dialog_text").replace("\n", " | ")[:300])
@@ -4424,13 +4387,11 @@ def world_qa(ctx, **kwargs):
         aborted = _err(exc)
         raise
     finally:
-        out = (nn(res, probe['res'] if 'res' in probe else _base_result()))
-        out["attempts"] = attempts
+        (out := nn(res, probe['res'] if 'res' in probe else _base_result()))["attempts"] = attempts
         __import__("modops_mcm").note_menus(ctx, ended=True)
         if aborted: upd_k(out, 'run_status status aborted', out["status"], "UNVERIFIED", aborted)
         try:
-            path = pf(ctx, "modops-world.json")
-            mkdirp(path)
+            mkdirp((path := pf(ctx, "modops-world.json")))
             wtext(path, jdump(out, indent=1, default=str) + "\n")
             if run_ref := out.get("evidence_dir"):
                 run_dir = Path(run_ref)
@@ -4442,7 +4403,9 @@ def world_qa(ctx, **kwargs):
             if not aborted: raise
     return out
 class _NewGameSenderAdapter:
-    def __init__(self, sender): self._s, self.closes = sender, getattr(sender, "closes", lambda: 0)
+    def __init__(self, sender):
+        self._s = sender
+        self.closes = getattr(sender, "closes", lambda: 0)
     def send(self, pid, key):
         return self._s.send(pid, key) if callable(ga(self._s, "send")) else self._s.key(_NG_KEY_MAP.get(key.lower(), key.upper()))
 def _tour_receipt_for_diag(ctx, tour):
@@ -4536,16 +4499,14 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
     import modops_newgame as ng
     spec = as_dict(spec)
     slot = slot or ng.SAVE_SLOT
-    _c0 = spec.get
-    markers = tuple(_c0("start_location_markers") or ng.START_MARKERS)
+    markers = tuple((_c0 := spec.get)("start_location_markers") or ng.START_MARKERS)
     exact = tuple(gseq(refs or {}, "start_cells"))
     saves = Path(saves_dir)
     budget = int(_c0("timeout_seconds", 900))
     ng_sender = _NewGameSenderAdapter(sender)
     menu_fn = return_to_menu or (lambda: return_to_main_menu(
         sender, native, pid=pid, process_alive=process_alive, health_check=health_check, capture=capture, sleep=sleep, clock=now))
-    ev = mkd('status single_launch pid relaunches steps main_menu_transitions', "UNVERIFIED", True, pid, 0, [], [])
-    _b0 = ev.update
+    _b0 = (ev := mkd('status single_launch pid relaunches steps main_menu_transitions', "UNVERIFIED", True, pid, 0, [], [])).update
     ng._unlink_save_pair(saves, slot)
     before = ng.snapshot_saves(saves)
     auto_bak = {n: ((saves / n).read_bytes(), (saves / n).stat()) for n in before if n.lower().startswith("autosave")}
@@ -4573,16 +4534,14 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
             sleep(1.5)
         ng.drive_ap(ng_sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
         vapp(ev, "steps", "ap_driven")
-        first = ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
-            sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
-        upd_k(ev, 'landing cosave', first, ng.cosave_status(saves, slot))
+        upd_k(ev, 'landing cosave', (first := ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
+            sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)), ng.cosave_status(saves, slot))
         if vne(first, "status", "PASS") or vne(ev["cosave"], "status", "PASS"):
             _b0(status="FAIL" if "FAIL" in (first["status"], sub2(ev, "cosave", "status")) else "UNVERIFIED",
                 reason=first.get("reason") if vne(first, "status", "PASS") else vget(ev, "cosave", "reason"))
         else:
             stamp = fmns(saves / (slot + ".ess"))
-            mm = menu_fn()
-            vapp(ev, "main_menu_transitions", mm)
+            vapp(ev, "main_menu_transitions", (mm := menu_fn()))
             if gne(mm, "status", "PASS"):
                 _b0(status="FAIL" if geq(mm, "status", "FAIL") else "UNVERIFIED",
                     reason="RELOAD_MENU_RETURN_" + str(gor(mm, "reason", "FAILED")))
@@ -4592,9 +4551,8 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
                 ng.console_load(ng_sender, pid, slot, sleep=sleep)
                 _await_event_or_sleep(float(_c0("load_wait", 45)), world_ok, sleep=sleep, clock=now)
                 if callable(on_hook): on_hook("after_load", pid)
-                second = ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
-                    sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
-                _b0(reload=second, reload_cosave=ng.cosave_status(saves, slot),
+                _b0(reload=(second := ng.prove_landing(ng_sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
+                    sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)), reload_cosave=ng.cosave_status(saves, slot),
                     autosave=ng.prove_autosave(ng_sender, pid, saves, sleep=sleep, slot=slot),
                     cosave_log=ng.cosave_log_gate(read_skse_log()))
                 vapp(ev, "steps", "in_process_reload_verified")
@@ -4602,14 +4560,13 @@ def run_new_game_stage(spec, *, pid, saves_dir, active, refs, sender, native=Non
                         "cosave_log", "status"))) else ("UNVERIFIED" if "UNVERIFIED" in sts else "PASS")
                 ev["reason"] = "NEW_GAME_SINGLE_LAUNCH_PASS" if veq(ev, "status", "PASS") else "NEW_GAME_RELOAD_" + ev["status"]
     except Exception as exc: _b0(status="FAIL", reason="NEW_GAME_STAGE_ERROR", error=_err(exc))
-    created = ng.new_cycle_saves(before, ng.snapshot_saves(saves), slot)
-    for name in (*created, slot + ".ess"): ng._unlink_save_pair(saves, name.rsplit(".", 1)[0])
+    for name in (*(created := ng.new_cycle_saves(before, ng.snapshot_saves(saves), slot)), slot + ".ess"): ng._unlink_save_pair(saves, name.rsplit(".",
+            1)[0])
     for n, (blob, st) in auto_bak.items():
         if nisf(p := saves / n) or (fsz(p), fmns(p)) != (st.st_size, st.st_mtime_ns):
             p.write_bytes(blob)
             os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
-    untouched = ng.owner_saves_untouched(before, ng.snapshot_saves(saves), slot)
-    _b0(owner_saves_untouched=untouched, cycle_saves=created)
+    _b0(owner_saves_untouched=(untouched := ng.owner_saves_untouched(before, ng.snapshot_saves(saves), slot)), cycle_saves=created)
     if not untouched: _b0(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if veq(ev, "status", "PASS") else {}))
     return ev
 REPAIR_LEDGER_FILE = "modops-repair-ledger.json"
@@ -4617,8 +4574,7 @@ REPAIR_LEDGER_SCHEMA = "modops.repair-ledger.v1"
 MAX_REPAIR_RETRIES = 2
 MAX_REPAIR_RELAUNCHES = 3
 def record_knob_delta(ledger, knob, direction):
-    hist = sdl(ledger["knob_history"], knob)
-    hist.append(direction)
+    (hist := sdl(ledger["knob_history"], knob)).append(direction)
     if lge(hist, 2) and vne(hist, -1, hist[-2]) and knob not in ledger["frozen_knobs"]: vapp(ledger, "frozen_knobs", knob)
     return knob in ledger["frozen_knobs"]
 def check_pareto_regression(ledger, metrics):
@@ -4630,8 +4586,7 @@ def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=N
     diag = modops_loggates.classify_live_failures(res, tour_receipt=tour_receipt)
     actions = []
     seen = set()
-    led_p = pf(ctx, REPAIR_LEDGER_FILE) if ga(ctx, "profile_dir") else None
-    ledger = read_json_or(led_p, {}) if led_p else {}
+    ledger = read_json_or(led_p, {}) if (led_p := pf(ctx, REPAIR_LEDGER_FILE) if ga(ctx, "profile_dir") else None) else {}
     if ndict(ledger) or gne(ledger, "schema", REPAIR_LEDGER_SCHEMA):
         ledger = mk("schema attempts relaunches knob_history frozen_knobs last_metrics", REPAIR_LEDGER_SCHEMA, {}, 0, {}, [], {})
     pareto_reg = check_pareto_regression(ledger, gate_metrics) if is_dict(gate_metrics) else []
@@ -4640,64 +4595,70 @@ def dispatch_auto_repairs(ctx, res, *, tour_receipt=None, apply=True, c1_apply=N
             vapp(diag, "findings", mkd('failure_class tool action culprit reason',
                 "cs_incompatible_dll", None, "skse_dll_quarantine", mod, "CS_INCOMPATIBLE_DLL",
             ))
+    live = apply and not gaf(ctx, "dry")
+    def _mount_ov(mod, rel, raw):
+        try:
+            arb_p(mp(ctx, mod, rel), raw)
+            if ga(ctx, "profile_dir") and isf(ml := pf(ctx, "modlist.txt")):
+                ls = rtext_s(ml).splitlines()
+                i = next((i for i, l in enumerate(ls) if nsw(l.lstrip(), "#")), len(ls))
+                arb_p(ml, enc_u(jn([*ls[:i], "+" + mod, *[l for l in ls[i:] if scf(l.strip().lstrip("+-")) != cf(mod)]]) + "\n"))
+            return True
+        except OSError: return False
+    def _quar(m): return modops_autodebug.quarantine(ctx, m, modops_autodebug.catalogue_for_quarantine(ctx))
     relaunch_hit = False
     for f in diag["findings"]:
         if (key := (f["failure_class"], f["tool"] or "", f["action"], f["culprit"] or "")) in seen: continue
         seen.add(key)
-        row = mku(f, 'executed outcome', False, "PLANNED")
+        row = {**f, 'executed': False, 'outcome': "PLANNED"}
         def _set(ok, oc, dt=None):
             upd_k(row, "executed outcome", ok, oc)
             if dt is not None: row["detail"] = dt
         lkey = "|".join(key)
-        if apply:
+        if live:
             act, tool, culp = gv(f, 'action tool culprit')
             if (blk := ("BUDGET_EXHAUSTED" if g0(ledger["attempts"], lkey) >= MAX_REPAIR_RETRIES else
                         "FROZEN_HYSTERESIS" if act in ledger["frozen_knobs"] else
                         "RELAUNCH_BUDGET_EXHAUSTED" if tool and g0(ledger, "relaunches") >= MAX_REPAIR_RELAUNCHES else "")):
                 _set(False, blk)
             elif act in _QT6 and culp:
-                q = _try_or(lambda c=culp: modops_autodebug.quarantine(ctx, c, modops_autodebug.catalogue_for_quarantine(ctx)),
-                    {"status": "ERROR"}, Exception, lambda exc: {"status": "ERROR", "error": _err(exc)})
-                _set(geq(q, "status", "QUARANTINED"), gor(q, "status", "ERROR"), q)
+                _set(geq((q := _try_or(lambda c=culp: _quar(c),
+                    {"status": "ERROR"}, Exception, lambda exc: {"status": "ERROR", "error": _err(exc)})), "status", "QUARANTINED"), gor(q, "status",
+                            "ERROR"), q)
             elif tool:
                 ok = _te(lambda t=tool: modops_tour.stale(ctx, t), False)
                 relaunch_hit |= bool(ok)
                 _set(bool(ok), "STALE_MARKED" if ok else "QUEUED")
             elif act == "c1_demote" and callable(c1_apply):
-                fb = _te(lambda: modops_c1.demote(ctx.profile_dir, res, c1_apply))
-                _set(bool(fb), "DEMOTED" if fb else "QUEUED", fb)
+                _set(bool((fb := _te(lambda: modops_c1.demote(ctx.profile_dir, res, c1_apply)))), "DEMOTED" if fb else "QUEUED", fb)
             elif act == "spid_rule_hide":
-                hid = [str(p) for p in _te(lambda: modops_loggates.dead_rule_files(ctx.mo2, ctx.profile_dir)[0], ())
-                       if _try_or(lambda q=p: (os.replace(q, sfx_p(q, ".mohidden")), True)[1], False, OSError)]
-                _set(bool(hid), "APPLIED" if hid else "QUEUED", hid)
+                _set(bool((hid := [str(p) for p in _te(lambda: modops_loggates.dead_rule_files(ctx.mo2, ctx.profile_dir)[0], ())
+                        if _try_or(lambda q=p: (os.replace(q, sfx_p(q, ".mohidden")), True)[1], False, OSError)])), "APPLIED" if hid else "QUEUED", hid)
             elif act in _QT_ACT_SYNC:
                 got = _try_or((lambda: _stability().tune(ctx)) if act == "display_tune" else (lambda: __import__("modops_mcm").apply_runtime_settings(ctx)),
                         None, Exception)
-                if act == "interior_lighting_lift" and ga(ctx, "mo2"):
-                    arb_p(mp(ctx, "ModOps_Lighting_Overrides/SKSE/Plugins/CommunityShaders/InteriorFloor.json"),
-                          b'{"interior_only":true,"ambient_floor":0.18}\n')
-                _set(got is not None, "APPLIED" if got is not None else "QUEUED", got)
+                _set((ok_ov := got is not None and (act != "interior_lighting_lift" or not ga(ctx, "mo2") or _mount_ov(
+                    "ModOps_Lighting_Overrides", "SKSE/Plugins/CommunityShaders/InteriorFloor.json",
+                    b'{"interior_only":true,"ambient_floor":0.18}\n'))), "APPLIED" if ok_ov else "QUEUED", got)
             elif act == "dialogue_hud_repair" and ga(ctx, "mo2"):
-                arb_p(mp(ctx, "ModOps_HUD_Overrides/SKSE/Plugins/DialogueMoreNPCInfo.ini"),
-                      b"[Window]\nfPosX = 0.04\nfPosY = 0.14\nfScale = 0.85\n")
-                _set(True, "APPLIED", "ModOps_HUD_Overrides")
+                _set((ok_h := _mount_ov("ModOps_HUD_Overrides", "SKSE/Plugins/DialogueMoreNPCInfo.ini",
+                        b"[Window]\nfPosX = 0.04\nfPosY = 0.14\nfScale = 0.85\n")), "APPLIED" if ok_h else "QUEUED", "ModOps_HUD_Overrides")
             elif act == "skse_scan":
-                qs = [modops_autodebug.quarantine(ctx, m, modops_autodebug.catalogue_for_quarantine(ctx)) for m in sorted({d["mod"] for d
+                ok = plk_geq((qs := lmap(_quar, sorted({d["mod"] for d
                         in _te(lambda: gseq(__import__("modops_vfs_engine").inspect_dlls(ctx), "dlls"), ())
-                        if d.get("effective") and gin(d, "status", _QT_BAD_DLL)})]
-                ok = plk_geq(qs, "mod", "status", "QUARANTINED")
+                        if d.get("effective") and gin(d, "status", _QT_BAD_DLL)}))), "mod", "status", "QUARANTINED")
                 _set(bool(ok), "QUARANTINED" if ok else ("REFUSED" if qs else "QUEUED"), qs)
             else: row["outcome"] = "QUEUED"
             if row["executed"]: inc(ledger["attempts"], lkey)
         actions.append(row)
     if relaunch_hit: inc(ledger, "relaunches")
-    if apply and led_p and (actions or pareto_reg) and not gaf(ctx, "dry"):
+    if live and led_p and (actions or pareto_reg or is_dict(gate_metrics)):
         try: write_json(led_p, ledger, indent=1)
         except OSError: pass
     ap = sum_p(actions, "executed")
     rf = sum(vin(a, "outcome", _QT5) for a in actions)
     return mkd('schema status diagnosis actions applied_count refused_count queued_count pareto_rollback ledger',
-        "modops.auto-repair.v1", "CLEAN" if not actions else ("PLANNED" if not apply else ("REPAIRED" if ap and not rf else "PARTIAL")), diag, actions,
+        "modops.auto-repair.v1", "CLEAN" if not actions else ("PLANNED" if not live else ("REPAIRED" if ap and not rf else "PARTIAL")), diag, actions,
         ap, rf, sum(vin(a, "outcome", _QT4) for a in actions), pareto_reg, ledger,
     )
 class SingleLaunchSession:
@@ -4723,13 +4684,14 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                            return_to_menu=None, close=None, diagnose=None, repair=None,
                            order="world_first", allow_fallback_relaunch=False, clock=time.monotonic):
     _must(order in _QT3, "order must be world_first or new_game_first", ValueError)
-    sess = SingleLaunchSession(clock=clock)
-    tr, stgs = sess.transition, sess.stages
+    tr = (sess := SingleLaunchSession(clock=clock)).transition
+    stgs = sess.stages
     raw = [("in_world", [(n, f) for n, f in (("world", world_stage), ("c1", c1_stage), ("tour", tour_stage)) if f]),
            ("new_game", [("new_game", new_game_stage)] if new_game_stage else [])]
     groups = [g for g in (raw if order == "world_first" else reversed(raw)) if g[1]]
-    pid, agg, crashed = None, st_r("PASS", "UNIFIED_QA_PASS"), False
-    _b0 = agg.update
+    pid = None
+    crashed = False
+    _b0 = (agg := st_r("PASS", "UNIFIED_QA_PASS")).update
     def why(d, fb='FAILED'): return str(gor(d or {}, "reason", fb))
     def is_cr(r): return is_dict(r) and (geq(r, "status", "CRASH") or gin(r, "reason", _QT2))
     def note_cr(stg, r):
@@ -4740,8 +4702,7 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
     def do_boot(tag="initial"):
         nonlocal pid
         tr("BOOTING", tag)
-        b = boot()
-        _c0 = is_dict(b)
+        _c0 = is_dict((b := boot()))
         if not (p := b.get("pid") if _c0 else b) or (_c0 and gnin(b, "status", _QT157)):
             stgs["boot"] = b if _c0 else st_r("FAIL", "BOOT_FAILED")
             return tr("FAILED", "boot_failed")

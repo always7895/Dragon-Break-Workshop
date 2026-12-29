@@ -22,7 +22,8 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
 
     def screen(self, entries, requirements, rules):
         self.catalog(list(entries))
-        catalogue, seen = modops.load_json(self.ctx.catalogue), []
+        catalogue = modops.load_json(self.ctx.catalogue)
+        seen = []
         nexus = lambda ident: (seen.append(ident), self.info(requirements if ident == 888 else []))[1]
         return addon.screen_one(self.url, catalogue, nexus=nexus, github=lambda _r, _t: {}, rules=rules, ctx=self.ctx), seen
 
@@ -67,8 +68,7 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
         )
         manifest = addon.manifest_paths(found)
         at(manifest["known"] and manifest["fomod"])
-        pluginless = _jl('{"all":{"totalCount":5,"nodes":[{"modId":888,"filePath":"t/x.dds"}]},"sel":{"totalCount":0,"nodes":[]}}')
-        with po(modops, "nexus_query", pluginless):
+        with po(modops, "nexus_query", _jl('{"all":{"totalCount":5,"nodes":[{"modId":888,"filePath":"t/x.dds"}]},"sel":{"totalCount":0,"nodes":[]}}')):
             manifest = addon.manifest_paths(addon.nexus_file_contents(888, 990))
         ae((True, []), (manifest["known"], manifest["plugins"]))
         empty = _jl('{"all":{"totalCount":0,"nodes":[]},"sel":{"totalCount":0,"nodes":[]}}')

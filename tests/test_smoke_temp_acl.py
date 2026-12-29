@@ -12,8 +12,7 @@ class PrivateChtAclSmoke(FakeMO2, unittest.TestCase):
     def invoke(self, *, protected=True, returncode=0):
         detector = mock.Mock(return_value=protected)
         runner = mock.Mock(return_value=subprocess.CompletedProcess( ["icacls"], returncode, stdout="processed", stderr="denied"))
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout((output := io.StringIO())):
             result = modops.repair_cht_fill_private_acl( self.ctx, windows=True, icacls=self.icacls, detector=detector, runner=runner)
         return result, detector, runner, output.getvalue()
     def test_acl_repair_decisions_and_failures(self):
@@ -33,8 +32,7 @@ class PrivateChtAclSmoke(FakeMO2, unittest.TestCase):
         at(("[cht] warning: private ACL reset failed:") in (text) and ("icacls exit 5") in (text))
         detector = mock.Mock(side_effect=PermissionError("ACL unavailable"))
         runner = mock.Mock()
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
+        with contextlib.redirect_stdout((stdout := io.StringIO())):
             af(modops.repair_cht_fill_private_acl( self.ctx, windows=True, icacls=self.icacls, detector=detector, runner=runner))
         runner.assert_not_called()
         self.assertIn("ACL unavailable", stdout.getvalue())

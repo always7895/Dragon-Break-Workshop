@@ -7,12 +7,10 @@ import modops_vfs_engine as tx
 from modops_vfs_engine import texture_summary as summary, texture_qa, texture_slots
 
 def fake_bsa(folder, members):
-    directory = folder.replace("/", "\\").encode("utf-8") + b"\0"
     names = b"".join(m.encode("utf-8") + b"\0" for m in members)
-    cursor = 36 + 24 + 1 + len(directory) + 16 * len(members) + len(names)
-    payload = [b"file-content"] * len(members)
+    cursor = 36 + 24 + 1 + len((directory := folder.replace("/", "\\").encode("utf-8") + b"\0")) + 16 * len(members) + len(names)
     records = []
-    for blob in payload:
+    for blob in (payload := [b"file-content"] * len(members)):
         records.append(struct.pack("<QII", 0, len(blob), cursor))
         cursor += len(blob)
     return struct.pack("<4s8I", b"BSA\0", 105, 36, 3, 1, len(members), 0, len(names), 0) + struct.pack("<QIIQ", 0, len(members), 0, 0) + bytes([len(directory)]) + directory + b"".join(records) + names + b"".join(payload)
@@ -30,20 +28,15 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         super().setUp()
         md(self.ctx.profile_dir)
     def add(self, mod, mesh="meshes/clutter/bucket02b.nif", raw=None):
-        path = self.mp(mod) / mesh
-        put(path, proper_nif_fixture(raw if raw is not None else b"BSShaderTextureSet\0textures\\clutter\\Bucket02.dds\0"))
+        put((self.mp(mod) / mesh), proper_nif_fixture(raw if raw is not None else b"BSShaderTextureSet\0textures\\clutter\\Bucket02.dds\0"))
         return self.entry(mod)
     def _qa(self, *a, **k): return texture_qa(self.ctx, *a, **k)
     def _put(self, mod, rel, data=b"x"):
-        f = self.mp(mod) / rel
-        put(f, data)
+        put((f := self.mp(mod) / rel), data)
         return f
     def test_allowlists_and_exact_mod_mesh_matching(self):
-        _ad = self.add
-        qa = self._qa
-        mesh = "meshes/photomode/fullscreen01.nif"
         allowed = b"textures\\screenshots\\screenshot_0.dds"
-        r1 = qa([_ad("Photo Mode 3.0.4 1.7.99+", mesh=mesh, raw=allowed)])
+        r1 = (qa := self._qa)([(_ad := self.add)("Photo Mode 3.0.4 1.7.99+", mesh=(mesh := "meshes/photomode/fullscreen01.nif"), raw=allowed)])
         at((0, 0, 1, "ALLOWED", ["textures/screenshots/screenshot_0.dds"]) == (r1["missing_count"], r1["purple_count"], r1["allowed_count"],
             r1["rows"][0]["status"], r1["rows"][0]["textures"]) and "runtime-generated screenshot" in r1["rows"][0]["reason"])
         wrong = qa([_ad("Wrong Photo Mod", mesh=mesh, raw=allowed)])
@@ -71,15 +64,13 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         put(self.game / 'Data/Skyrim - Textures.bsa', fake_bsa("textures/clutter", ["bucket02.dds"]))
         rep = qa([self.add("Shader", raw=b"textures\\clutter\\bucket02.dds\0")])
         ae((0, []), (rep["missing_count"], rep["archive_unverified"]))
-        r_act = self.add("Shader2", raw=b"textures\\clutter\\shiny.dds\\0")
-        r_act["plugins"] = ["Shader.esp"]
+        (r_act := self.add("Shader2", raw=b"textures\\clutter\\shiny.dds\\0"))["plugins"] = ["Shader.esp"]
         put(self.mp('Shader2/Shader.bsa'), fake_bsa("textures/clutter", ["shiny.dds"]))
         for ptxt, exp in (("Shader.esp\n", 1), ("*Shader.esp\n", 0)):
             put(self.pf("plugins.txt"), ptxt)
             ae(exp, qa([r_act])["missing_count"])
         row2 = self.add("Shader3", raw=b"textures\\clutter\\unknown.dds\0")
-        alien = self.mp('Shader3/Alien.ba2')
-        put(alien, b"BTDX" + bytes(50))
+        put((alien := self.mp('Shader3/Alien.ba2')), b"BTDX" + bytes(50))
         r1 = qa([row2])
         ae((0, 1, "BA2_UNVERIFIED"), (r1["missing_count"], r1["unverified_count"], r1["archive_unverified"][0]["reason"]))
         alien.unlink()
@@ -94,9 +85,8 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
             ["textures/clutter/bucket02.dds", "textures/clutter/bucket02_n.dds"], "meshes/clutter/bucket02b.nif", "PURPLE") and
             "exclude_files" in rep2["rows"][0]["suggestion"] and "[textures] purple 1" in summary(rep2))
     def test_time_budget_winner_overwrite_and_slot_detection(self):
-        _ad = self.add
         qa = self._qa
-        high = _ad("High", raw=b"textures\\clutter\\missing.dds")
+        high = (_ad := self.add)("High", raw=b"textures\\clutter\\missing.dds")
         mid = _ad("Mid", mesh="meshes/clutter/mid.nif", raw=b"textures\\clutter\\fine.dds")
         low = _ad("Low", mesh="meshes/clutter/low.nif", raw=b"textures\\clutter\\other.dds")
         put(self.pf("modlist.txt"), "+High\n+Mid\n+Low\n")
@@ -115,18 +105,15 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         r = qa([lower, upper])
         ae((1, 1, 1, ["High"], ["textures/clutter/high_missing.dds"]), (r["winner_count"], r["loser_count"], r["scanned_meshes"],
             [x["mod"] for x in r["rows"]], r["rows"][0]["textures"]))
-        ov = self.mo2 / 'overwrite/meshes/clutter/bucket02b.nif'
-        md(ov.parent)
+        md((ov := self.mo2 / 'overwrite/meshes/clutter/bucket02b.nif').parent)
         put(ov, length_prefixed(b"textures\\clutter\\overwrite_n.dds"))
         lat = qa([lower, upper])
         ae(("OVERWRITE", "DEGRADED", False), (lat["rows"][0]["mod"], lat["rows"][0]["severity"], "suggestion" in lat["rows"][0]))
         self.setUp()
         nif = lambda slots: b"BSShaderTextureSet\0" + struct.pack("<I", len(slots)) + b"".join(struct.pack("<I", len(s)) + s for s in slots)
-        dn = nif([b"textures\\clutter\\bucket_n.dds", b"textures\\clutter\\missing_normal.dds"])
-        slots = texture_slots(dn)
+        slots = texture_slots((dn := nif([b"textures\\clutter\\bucket_n.dds", b"textures\\clutter\\missing_normal.dds"])))
         at([r["slot"] for r in slots] == [0, 1] and all(r["method"] == "NISTRING" for r in slots))
-        entry = _ad("Slots", raw=dn)
-        ae("PURPLE", qa([entry])["rows"][0]["severity"])
+        ae("PURPLE", qa([(entry := _ad("Slots", raw=dn))])["rows"][0]["severity"])
         put(self.mp('Slots/meshes/clutter/bucket02b.nif'), nif([b"", b"textures\\clutter\\only_n.dds"]))
         sec = qa([entry])
         ae(("DEGRADED", [1]), (sec["rows"][0]["severity"], [s["slot"] for s in sec["rows"][0]["texture_details"]]))
@@ -140,17 +127,16 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         put(self.pf("plugins.txt"), "*ccAsvsse001.esm\n")
         ae("PURPLE", qa([cc])["rows"][0]["severity"])
     def test_pgpatcher_source_provenance_and_allowlist(self):
-        _qa, _ad, _pf = self._qa, self.add, self.pf
-        base = _ad("Original", raw=b"textures\\clutter\\one.dds")
+        _qa = self._qa
+        _pf = self.pf
+        base = (_ad := self.add)("Original", raw=b"textures\\clutter\\one.dds")
         gen = _ad("PGPatcher Output", raw=b"textures\\clutter\\two.dds")
         put(_pf("modlist.txt"), "+PGPatcher Output\n+Original\n")
         r = _qa([base, gen])
         ae(("PGPatcher Output", "Original", False), (r["rows"][0]["mod"], r["rows"][0]["source_mod"], "suggestion" in r["rows"][0]))
         self.setUp()
-        mesh = "meshes/photomode/fullscreen01.nif"
-        raw = b"textures\\screenshots\\screenshot_0.dds"
         photo = "Photo Mode 3.0.4 1.7.99+"
-        gen2 = _ad("PGPatcher Output", mesh=mesh, raw=raw)
+        gen2 = _ad("PGPatcher Output", mesh=(mesh := "meshes/photomode/fullscreen01.nif"), raw=(raw := b"textures\\screenshots\\screenshot_0.dds"))
         src = self.entry(photo, plugins=["PhotoMode.esp"])
         put(_pf("modlist.txt"), f"+PGPatcher Output\n+{photo}\n")
         folder = self.mp(photo)
@@ -275,9 +261,10 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 row, = self._qa(rows[packer == "BodySlide Output":])["rows"]
                 ae(want, (row["severity"], row.get("unreachable_reason")))
     def test_n1_unreadable_shader_cache_and_generated_manifest(self):
-        qa, p_ = self._qa, self._put
-        entry, folder = self.entry("ACL", kind="nexus", exclude_files=["meshes/optional.nif"]), self.mp('ACL')
-        md(folder)
+        qa = self._qa
+        p_ = self._put
+        entry = self.entry("ACL", kind="nexus", exclude_files=["meshes/optional.nif"])
+        md((folder := self.mp('ACL')))
         modops.write_json(folder / ".modops-install.json", {"excluded": entry["exclude_files"], "fileid": entry.get("fileid")})
         orig = Path.iterdir
         with po(Path, "iterdir",
@@ -311,8 +298,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
             "PATH_ABSOLUTE" in rep3["rows"][0]["note"] and any(i.get("absolute") for i in rep3["rows"][0]["texture_details"]))
         ae(([], [], ["textures/effects/valid.dds"]), (texture_slots(b"garbage.dds\0"), texture_slots(b"textures/d9\x91\xb6b\xf7.dds\0"),
             [i["path"] for i in texture_slots(length_prefixed(b"textures\\effects\\valid.dds"))]))
-        full = b"textures\\!_rudy_misc\\candle02.dds"
-        nif_r = b"BSShaderTextureSet\0" + struct.pack("<I", 1) + length_prefixed(full)
+        nif_r = b"BSShaderTextureSet\0" + struct.pack("<I", 1) + length_prefixed((full := b"textures\\!_rudy_misc\\candle02.dds"))
         p_("Rudy", "textures/!_rudy_misc/candle02.dds", b"present")
         r_ru = qa([self.add("Rudy", mesh="meshes/clutter/luxlantern.nif", raw=nif_r)])
         ae((0, []), (r_ru["missing_count"], r_ru["rows"]))
@@ -352,8 +338,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 wjson(cache, saved)
                 ae((1, 4), (qa([row], cache_path=cache)["cache_misses"], wrapped.call_count))
         ro = self.add("ReadOnlyProbe")
-        target = self.pf("modops-textures-cache.json")
-        target.unlink(missing_ok=True)
+        (target := self.pf("modops-textures-cache.json")).unlink(missing_ok=True)
         with po(modops, "write_json", se=AssertionError("unexpected cache write")):
             rep_ro = texture_qa(SimpleNamespace(mo2=self.ctx.mo2, game=self.ctx.game, profile_dir=self.ctx.profile_dir, profile=self.ctx.profile), [ro])
         ae(("COMPLETE", "READ_ONLY", False), (rep_ro["status"], rep_ro["cache_status"], target.exists()))
@@ -365,8 +350,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
             "unreachable_reason" not in rep_v["rows"][0] and "exclude_files" in rep_v["rows"][0]["suggestion"])
         self.setUp()
         m_ref = "meshes/armor/knightsofthenine/refit.nif"
-        r_bs = self.add("BodySlide Output", mesh=m_ref, raw=b"textures\\armor\\knightsofthenine\\missing.dds")
-        rep_o = qa([r_bs])
+        rep_o = qa([(r_bs := self.add("BodySlide Output", mesh=m_ref, raw=b"textures\\armor\\knightsofthenine\\missing.dds"))])
         ae(("UNREACHABLE", "GENERATED_REFIT_ORPHAN", False), (rep_o["rows"][0]["severity"], rep_o["rows"][0]["unreachable_reason"],
             "suggestion" in rep_o["rows"][0]))
         parent = self.add("Installed Armour", mesh=m_ref, raw=b"textures\\armor\\knightsofthenine\\provided.dds")

@@ -14,8 +14,7 @@ def real_tes4(masters=(), records=(), grouped=False):
 
 class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
     def make_mod(self, name, filename, body):
-        path = self.mo2 / "mods" / name / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
+        (path := self.mo2 / "mods" / name / filename).parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
         return path
 
@@ -45,18 +44,18 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         shutil.rmtree(self.mo2 / "mods/SKSE Scripts")  # it has a note for Mod Organizer by now
         for n, m in (("A", []), ("B", []), ("C", []), ("D", ["A.esp"])):
             self.make_mod(n, n + ".esp", tes4(m))
-        ents, pfile = [self.entry(n) for n in ("A", "B", "C", "D")], self.ctx.profile_dir / "plugins.txt"
+        ents = [self.entry(n) for n in ("A", "B", "C", "D")]
+        pfile = self.ctx.profile_dir / "plugins.txt"
         modops.write_profile(self.ctx, ents)
         order = lambda: [l.lstrip("*") for l in pfile.read_text("utf-8").splitlines() if l and not l.startswith("#")]
-        comp = order()
-        loot = ["C.esp", "D.esp", "B.esp", "A.esp"]
-        self.assertNotEqual(comp, loot)
+        self.assertNotEqual((comp := order()), (loot := ["C.esp", "D.esp", "B.esp", "A.esp"]))
         pfile.write_text("".join(f"*{p}\n" for p in loot), "utf-8")
         modops.write_profile(self.ctx, ents, keep_plugin_order=True)
         self.assertEqual(["C.esp", "B.esp", "A.esp", "D.esp"], order())
         modops.write_profile(self.ctx, ents)
         self.assertEqual(comp, order())
-        p_ents, rels = [self.entry("Disabled"), self.entry("Patch", dependencies=["Base"]), self.entry("Base")], ("Shared.esp", "SKSE/Plugins/EngineFixes.toml", "SKSE/Plugins/Shared.dll")
+        p_ents = [self.entry("Disabled"), self.entry("Patch", dependencies=["Base"]), self.entry("Base")]
+        rels = ("Shared.esp", "SKSE/Plugins/EngineFixes.toml", "SKSE/Plugins/Shared.dll")
         for e in p_ents:
             for rel in rels:
                 self.make_mod(e["name"], rel, tes4() if rel.endswith(".esp") else e["name"].encode())
@@ -70,16 +69,13 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.make_mod("Source", "Source.esm", real_tes4(records=[(0x00001234, 0)]))
         self.make_mod("Override", "Override.esp", real_tes4(masters=["Source.esm"], records=[(0x00001234, 0), (0x00001235, 0x00040000)], grouped=True))
         self.setup_profile(["Source", "Override"], ["Source.esm", "Override.esp"])
-        rep = scan_plugins(self.mo2, self.game, self.ctx.profile_dir, ["Source", "Override"])
-        rc = rep["record_conflicts"][0]
+        rc = (rep := scan_plugins(self.mo2, self.game, self.ctx.profile_dir, ["Source", "Override"]))["record_conflicts"][0]
         self.assertEqual((1, "Override.esp", ["Source.esm"], "source.esm", "001234", 1, []),
                          (len(rep["record_conflicts"]), rc["winner"], rc["losers"], rc["origin"], rc["formid"], rep["record_counts"]["Override.esp"]["compressed_records_skipped"], rep["issues"]))
         self.make_mod("Broken", "Broken.esp", real_tes4(masters=["Lost.esm"]))
         (self.ctx.profile_dir / "plugins.txt").write_text("*Broken.esp\n", "utf-8")
         self.assertTrue(any(x["issue"] == "MISSING_MASTER" for x in scan_plugins(self.mo2, self.game, self.ctx.profile_dir, ["Broken"])["issues"]))
-        a = self.entry("Patch", priority=0, after=["Base"])
-        b = self.entry("Base", priority=1)
-        for e in (a, b):
+        for e in ((a := self.entry("Patch", priority=0, after=["Base"])), (b := self.entry("Base", priority=1))):
             self.make_mod(e["name"], "textures/test.dds", e["name"].encode())
             self.make_mod(e["name"], "shared.dds", e["name"].encode())
         modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [a, b], "file_winners": {"textures/test.dds": "Base"}})
@@ -98,8 +94,7 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
 
     def test_scale_capacity_esl_boundaries_and_3000_mod_sort(self):
         info = scan_formids(self.make_mod("Good", "Good.esp", real_tes4(records=[(0x800, 0), (0xfff, 0)], grouped=True)))
-        esm_b = bytearray(real_tes4(records=[(0x800, 0)]))
-        struct.pack_into("<I", esm_b, 8, 1)
+        struct.pack_into("<I", (esm_b := bytearray(real_tes4(records=[(0x800, 0)]))), 8, 1)
         mk_i = lambda cnt, ids, hedr=1.71: {"flags": 0, "new_records": cnt, "new_ids": ids, "hedr_version": hedr}
         self.assertEqual(["NEW_FORMID_OUT_OF_RANGE"] * 3 + ["ELIGIBLE"], [eligibility(mk_i(1, [i], 1.7))[1] for i in (0x000, 0x100, 0x7FF, 0x800)])
         self.assertEqual(((2, (True, "ELIGIBLE")), "NEW_FORMID_OUT_OF_RANGE", "TOO_MANY_NEW_RECORDS", "ESM_MASTER",
@@ -119,14 +114,12 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue("A.esp" in fixed["flagged"] and fixed["snapshot"] and (struct.unpack_from("<I", pa.read_bytes(), 8)[0] & 0x200) == 0x200)
         modops.restore(Path(fixed["snapshot"]))
         self.assertEqual(0, struct.unpack_from("<I", pa.read_bytes(), 8)[0] & 0x200)
-        p255 = [f"Plugin{i:03d}.esp" for i in range(255)]
-        for i, n in enumerate(p255):
+        for i, n in enumerate((p255 := [f"Plugin{i:03d}.esp" for i in range(255)])):
             self.make_mod("Many255", n, real_tes4(records=[(0x1000 + i, 0)]))
         self.setup_profile(["Many255"], p255)
         ov = capacity(self.ctx)
         self.assertTrue(ov["over_capacity"] and ov["counts"]["full"] == 255 and ov["merge_candidates"])
         with self.assertRaisesRegex(ValueError, "merge candidates"):
             capacity(self.ctx, fix=True)
-        rows = [self.entry(f"Mod-{i:04d}", priority=i, dependencies=[f"Mod-{i-1:04d}"] if i else []) for i in range(3000)]
-        actual = modops.sort_mods(rows)
+        actual = modops.sort_mods((rows := [self.entry(f"Mod-{i:04d}", priority=i, dependencies=[f"Mod-{i-1:04d}"] if i else []) for i in range(3000)]))
         self.assertEqual((3000, "Mod-2999", "Mod-0000", actual), (len(actual), actual[0], actual[-1], modops.sort_mods(rows)))

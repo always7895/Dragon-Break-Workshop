@@ -13,19 +13,16 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
                           plugins=["Main.esp"], required_files=["SKSE/Plugins/Engine.dll", "Scripts/Start.pex"], **kwargs)
 
     def archive(self, *paths):
-        archive = self.ctx.downloads / "Browser archive without meta.zip"
-        with zipfile.ZipFile(archive, "w") as z:
+        with zipfile.ZipFile((archive := self.ctx.downloads / "Browser archive without meta.zip"), "w") as z:
             for path in paths:
                 z.writestr(path, b"payload")
         return archive
 
     def test_own_payload_case_insensitive_and_reports_local_incomplete(self):
-        row = self.row()
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.row())["name"])
         md(folder / 'SkSe/plugins')
         put(folder / 'SkSe/plugins/ENGINE.DLL', b"dll")
-        overlay = self.mp('Overlay')
-        overlay.mkdir()
+        (overlay := self.mp('Overlay')).mkdir()
         put(overlay / "Main.esp", b"esp")
         local = self.entry("Local", plugins=["Local.esp"])
         (self.mp('Local')).mkdir()
@@ -40,8 +37,7 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
         ae(2, out.getvalue().count("INCOMPLETE"))
 
     def test_missing_then_verified_archive_repairs_under_snapshot(self):
-        row = self.row()
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.row())["name"])
         folder.mkdir()
         put(folder / "old.txt", "old")
         with po(modops, "nexus_hash_batch", {}), self.assertRaises(modops.ModopsError):
@@ -61,8 +57,7 @@ class PayloadRepairSmoke(FakeMO2, unittest.TestCase):
 
     def test_reinstall_token_and_split_layout(self):
         row = self.row(reinstall="repair-1")
-        archive = self.archive("Main.esp", "SKSE/Plugins/Engine.dll", "Scripts/Start.pex")
-        self.ctx.verified_nexus_md5 = {row["name"]: modops.md5(archive)}
+        self.ctx.verified_nexus_md5 = {row["name"]: modops.md5((archive := self.archive("Main.esp", "SKSE/Plugins/Engine.dll", "Scripts/Start.pex")))}
         modops.install_one(self.ctx, row, archive)
         self.assertFalse(modops.requires_install(self.ctx, row))
         row["reinstall"] = "repair-2"

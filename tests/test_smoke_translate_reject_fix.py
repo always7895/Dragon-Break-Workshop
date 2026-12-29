@@ -15,8 +15,7 @@ class KeptSourceValidationSmoke(unittest.TestCase):
             src = f"<font face='${face}'>\r\nEFT HAVPCMRNMODI\r\n</font>"
             with self.subTest(face=face):
                 at(tr.keep_source_text(src) and tr.batch_problems(src, src) is None and mt.check_answer({"en": src, "terms": []}, src) is None)
-                prose = src + " The Jarl returned."
-                af(tr.keep_source_text(prose))
+                af(tr.keep_source_text((prose := src + " The Jarl returned.")))
                 ae("value is not Traditional Chinese", mt.check_answer({"en": prose, "terms": []}, prose))
         at(
             not (tr.keep_source_text("<font face='$HandwrittenFont'>A lengthy message</font>"))
@@ -70,8 +69,7 @@ class GlossaryContextSmoke(unittest.TestCase):
             mt.check_answer({'en': 'Fury_Rampage Stack Enemy', 'terms': []}, '狂怒_暴走疊層（敵人）')))
 class KeptSourceQueueSmoke(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="kept-source-queue-")
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup((tmp := tempfile.TemporaryDirectory(prefix="kept-source-queue-")).cleanup)
         self.root = Path(tmp.name)
         self.profile = self.root / "profile"
         self.profile.mkdir()
@@ -83,8 +81,7 @@ class KeptSourceQueueSmoke(unittest.TestCase):
         gaps = [{"text": s, "class": "EN", "mod": "Fixture", "surface": "plugin_text", "parsed": 0, "record": "BOOK", "subrecord": "DESC", "formid": "01000100", "plugin": "Fixture.esp"} for s in sources]
         return SimpleNamespace(ctx=self.ctx, gaps=gaps, parsed=[{"record": {"localized": False}}])
     def test_kept_source_queue_corpus_and_two_strike_import(self):
-        mage = "<font face='$MageScriptFont'>ABC XYZ</font>"
-        scan = self.scan("BFCO", mage, "Junk It", "Iron Sword")
+        scan = self.scan("BFCO", (mage := "<font face='$MageScriptFont'>ABC XYZ</font>"), "Junk It", "Iron Sword")
         pending = tr.cht_todo(scan)
         ae(
             (((2, 2), {"strings": 2, "unique": 2}, {"Iron Sword", "Junk It"}), {"Junk It", "Iron Sword"}, {"BFCO", mage, "Junk It", "Iron Sword"},),
@@ -104,10 +101,8 @@ class KeptSourceQueueSmoke(unittest.TestCase):
         with po(tr, "harvest_dictionary", {"entries": {}}), po(tr, "keep_source_text", False):
             exp = mt.export_translation_queue(self.ctx, queue, scan=sc3, official_loader=lambda *_: self.official, report=lambda _m: None)
         ae(1, exp["strings"])
-        rec = rjson(queue / "manifest.json")["batches"][0]
-        (queue / "out" / rec["file"]).write_text('{"BFCO": "BFCO"}', "utf-8")
-        sp = self.profile / mt.STATE_FILE
-        st = rjson(sp)
+        (queue / "out" / (rec := rjson(queue / "manifest.json")["batches"][0])["file"]).write_text('{"BFCO": "BFCO"}', "utf-8")
+        st = rjson((sp := self.profile / mt.STATE_FILE))
         st["rejected_runs"] = {mt._digest("BFCO"): {"source_sha256": exp["rules_id"], "runs": 2, "reason": "value is not Traditional Chinese"}}
         mt._save(sp, st)
         with po(tr, "harvest_dictionary", {"entries": {}}):

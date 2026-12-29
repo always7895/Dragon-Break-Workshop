@@ -27,8 +27,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def req(c, **kw): return native.request(c, guard=sender.guard, **kw)
     def ask(cmd, *, must_ok=True):
         checked()
-        r = req(cmd)
-        _must_rt(is_dict(r) and _T(r, "ready"), "NATIVE_STATE_UNVERIFIED")
+        _must_rt(is_dict((r := req(cmd))) and _T(r, "ready"), "NATIVE_STATE_UNVERIFIED")
         _must_rt(_T(r, "protected"), "QA_PROTECTION_LOST")
         _must_rt(not must_ok or _T(r, "ok"), 'NATIVE_%s_REFUSED' % cmd.upper())
         if calmed := r.get("ambient_aggressors"): result["ambient_aggressors"] = calmed
@@ -238,9 +237,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     sleep(0.5)
                     ensure_drawn()
                 before = settle_input()
-                st0, ev0, pos0 = before.get("stamina_current"), gnum(before, "tk_dodge_events"), gg(before, 'pos_x pos_y')
-                sent = ask0("combat_dodge")
-                accepted = _T(sent, "ok") and geq(sent, "dodge_notify", 1)
+                st0 = before.get("stamina_current")
+                ev0 = gnum(before, "tk_dodge_events")
+                pos0 = gg(before, 'pos_x pos_y')
+                accepted = _T((sent := ask0("combat_dodge")), "ok") and geq(sent, "dodge_notify", 1)
                 dodg = False
                 mst = st0
                 mvd = 0.0
@@ -430,8 +430,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         samples = []
         after = r
         ev0 = 0
-        ev = False
-        swung = False
+        ev = swung = False
         for attempt in range(3):
             if attempt:
                 sleep(0.35)
@@ -444,8 +443,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                        **pick_g(after, _QT103), attack_event_seen=bool(ev), attack_events=(ev0, gnum(after, "attack_events")))
     try:
         for name in _ROW_ORDER:
-            row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
-            vapp(result, "groups", row)
+            vapp(result, "groups", (row := {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}))
             t0 = clock()
             fatal = False
             for attempt in range(2):
@@ -472,16 +470,17 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     except _CombatStop: pass
     finally:
         cleanup = {}
-        def send(c):
-            r = req(c)
-            if c == "combat_remove" and is_dict(r) and _T(r, "mounted"):
-                sender.key(ck("activate"), 360)
-                cleanup["dismount"] = any((sleep(0.3), gfl(req("state"), "mounted"))[1] for _ in range(12))
-                r = req(c)
-            return is_dict(r) and _T(r, "ok")
         def do_cleanup():
             for c in _CLEANUP_CMDS:
-                if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: send(cmd), None, Exception, lambda exc: ename(exc))
+                if c in cleanup: continue
+                try:
+                    r = req(c)
+                    if c == "combat_remove" and is_dict(r) and _T(r, "mounted"):
+                        sender.key(ck("activate"), 360)
+                        cleanup["dismount"] = any((sleep(0.3), gfl(req("state"), "mounted"))[1] for _ in range(12))
+                        r = req(c)
+                    cleanup[c] = is_dict(r) and _T(r, "ok")
+                except Exception as exc: cleanup[c] = ename(exc)
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()
@@ -524,17 +523,17 @@ def face_fix_check(profile_dir):
                     **pick_g(item, _QT107), "effective": eff, "log_status": g2(item, "log_evidence", "status")}
     return {"status": "FAIL", "reason": "FACE_FIX_DLL_MISSING", "dll": FACE_FIX_DLL}
 def nvidia_smi_used_mib(run=subprocess.run):
-    def _q():
+    try:
         vals = [int(ln.strip()) for ln in out.stdout.splitlines() if ln.strip().isdigit()] if (out := run(_NVIDIA_CMD, capture_output=True, text=True,
                 timeout=10)).returncode == 0 else []
         return max(vals) if vals else None
-    return _try_or(_q, None, Exception)
+    except Exception: return
 def dxgi_used_mib():
-    def _q():
+    try:
         import modops_hardware as hw
-        used = hw.pdh_dedicated_vram_bytes(hw.select_primary_gpu(hw.probe_dxgi_adapters()).get("luid"))
-        return int(used // (1024 * 1024)) if used is not None else None
-    return _try_or(_q, None, Exception)
+        return int(used >> 20) if (used :=
+                hw.pdh_dedicated_vram_bytes(hw.select_primary_gpu(hw.probe_dxgi_adapters()).get("luid"))) is not None else None
+    except Exception: return
 def gpu_vram_used_mib(run=subprocess.run):
     return v if (v := nvidia_smi_used_mib(run) if run is not subprocess.run else dxgi_used_mib()) is not None else (
         dxgi_used_mib() if run is not subprocess.run else nvidia_smi_used_mib(run)
@@ -585,9 +584,8 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
         gates=mk('median_fps_min p1_low_fps_min max_frame_ms vram_delta_max_mib', mmin, lmin, PERF_HITCH_MAX_MS, vram_cap),
     )
     if frames is None or ng(frames, "frames"): return {**out, 'reason': "PERF_SAMPLE_UNAVAILABLE"}
-    base = monitor.baseline_mib
     peak = monitor.peak_mib
-    delta = (peak - base) if base is not None and peak is not None else None
+    delta = (peak - base) if (base := monitor.baseline_mib) is not None and peak is not None else None
     upd_k(out, 'frame_time vram', dict(frames), mk('baseline_mib peak_mib samples delta_mib', base, peak, monitor.samples, delta))
     if g0(frames, "seconds") < PERF_MIN_SECONDS: return {**out, 'reason': "PERF_SAMPLE_TOO_SHORT"}
     median = frames["median_fps"]
@@ -603,7 +601,8 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
     if failure: upd_k(out, 'status reason', "FAIL", failure)
     elif delta is None: out["reason"] = "PERF_VRAM_UNAVAILABLE"
     elif delta >= vram_cap:
-        upd_k(out, 'status reason', "FAIL", "PERF_VRAM_DELTA_ABOVE_27GB" if vram_cap == PERF_VRAM_DELTA_MAX_MIB else ('PERF_VRAM_DELTA_ABOVE_%sMIB' % vram_cap))
+        upd_k(out, 'status reason', "FAIL", "PERF_VRAM_DELTA_ABOVE_27GB" if vram_cap == PERF_VRAM_DELTA_MAX_MIB
+                else ('PERF_VRAM_DELTA_ABOVE_%sMIB' % vram_cap))
     else: upd_k(out, 'status reason', "PASS", "PERF_GATES_MET")
     return out
 def evaluate_vista_perf(frames, locked, frame_generation=None):
@@ -633,17 +632,16 @@ def face_dark_ratio(png_path, head_xy, neck_xy):
     w, h, bpp, rows = __import__("modops_uiqa")._decode_png_rgb(Path(png_path), min_w=1, min_h=1)
     if not rows: return
     def _sm(pt):
-        cx, cy = (int(v * (l - 1)) if isinstance(v, float) and 0 <= v <= 1 else int(v) for v, l in zip(pt, (w, h)))
+        cx, cy = (min(l - 1, max(0, int(v * (l - 1)) if isinstance(v, float) and 0 <= v <= 1 else int(v))) for v, l in zip(pt, (w, h)))
         pts = [rows[y][x * bpp:x * bpp + 3] for y in range(max(0, cy - 2), min(h, cy + 3)) for x in range(max(0, cx - 2), min(w, cx + 3))]
-        r, g, b = (((v / 255 + 0.055) / 1.055) ** 2.4 if v > 10.31475 else v / 3294.6 for v in (sum(c) / len(pts) for c in zip(*pts)))
+        rgb = [((v / 255 + 0.055) / 1.055) ** 2.4 if v > 10.31475 else v / 3294.6 for v in (sum(c) / len(pts) for c in zip(*pts))]
         fx, fy, fz = (t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
-                      for t in (0.43395 * r + 0.37621 * g + 0.18984 * b, 0.21267 * r + 0.71515 * g + 0.07218 * b, 0.01776 * r + 0.10947 * g + 0.87277 * b))
+                      for t in (sum(a * b for a, b in zip(rgb, rw)) for rw in (
+                          (0.43395, 0.37621, 0.18984), (0.21267, 0.71515, 0.07218), (0.01776, 0.10947, 0.87277))))
         return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
-    hl = _sm(head_xy)
-    nl = _sm(neck_xy)
-    de = math.dist(hl, nl)
-    rat = hl[0] / max(nl[0], 1.0)
-    return mk('dark_face delta_e luma_ratio head_l neck_l', rat < 0.55 or (de >= 22 and vlt(hl, 0, nl[0] - 18)), r2(de), r2(rat), r2(hl[0]), r2(nl[0]))
+    de = math.dist((hl := _sm(head_xy)), (nl := _sm(neck_xy)))
+    return mk('dark_face delta_e luma_ratio head_l neck_l', (rat := hl[0] / max(nl[0], 1.0)) < 0.55 or (de >= 22 and vlt(hl, 0, nl[0] - 18)), r2(de),
+            r2(rat), r2(hl[0]), r2(nl[0]))
 def world_gate(res, *, combat_vision=None):
     combat, perf, fix = gg(res, 'combat_qa perf face_discoloration_fix')
     vision = combat_vision if is_dict(combat_vision) else gmap(res, "combat_vision")

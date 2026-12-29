@@ -32,11 +32,9 @@ class _TuneSmokeMix(FakeMO2):
             {"winner": {"preset": {"cs": {"Upscaling": {"frameGenerationMode": 1}}}}})  # a measured winner: ultra defaults, FG on
         self.hardware = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607, "cpu_cores": 8, "ram_bytes": 192 * 2**30}
     def add_mod(self, name, files=None, *, skse=True):
-        base = self.mp(name) / ("SKSE/Plugins" if skse else "")
-        md(base)
+        md((base := self.mp(name) / ("SKSE/Plugins" if skse else "")))
         for rel, data in (files or {}).items():
-            p = base / rel
-            put(p, data if isinstance(data, bytes) else data.encode("utf-8"))
+            put((base / rel), data if isinstance(data, bytes) else data.encode("utf-8"))
         ml = self.pf("modlist.txt")
         put(ml, f"+{name}\n" + rtxt(ml))
         return base
@@ -58,8 +56,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         dev = mock.Mock(description="Intel(R) UHD Graphics")
         gpus = [{"description": d, "vendor_id": v, "device_id": i, "vram_bytes": gib << 30} for d, v, i, gib in ((dev.description, 0x8086, 0x9A60, 1), ("NVIDIA GeForce RTX 4070 Laptop GPU", 0x10DE, 0x2820, 8))]
         import modops_win32
-        u32 = mock.Mock()
-        u32.EnumDisplaySettingsW.side_effect = settings
+        (u32 := mock.Mock()).EnumDisplaySettingsW.side_effect = settings
         with po(modops_stability, "_primary_display_device", dev), po(modops_win32, "dll", u32), po(modops_stability, "_nvsmi_lines",
             []), pm("modops_hardware.probe_dxgi_adapters", se=[gpus, OSError("no DXGI")]):
             hw = modops_stability._tune_hardware()
@@ -89,8 +86,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         af((self.mo2 / 'overwrite/SKSE/Plugins/GrassControl.ini').exists())
         self.add_ngio()
         self.assertRaisesRegex(OSError, "snapshot denied", lambda: tune(self.ctx, hardware=self.hardware, snapshot_fn=mock.Mock(side_effect=OSError("snapshot denied"))))
-        ow = self.mo2 / 'overwrite/SKSE/Plugins/GrassControl.ini'
-        af(ow.exists())
+        af((ow := self.mo2 / 'overwrite/SKSE/Plugins/GrassControl.ini').exists())
         res = tune(self.ctx, hardware=self.hardware)
         at(b"Asked-Enable-Raycast-Warning = true" in rbytes(ow) and b"Ray-cast-error-message" not in rbytes(ow))
         manifest = json.loads((Path(res["snapshot"]) / "manifest.json").read_text())
@@ -112,8 +108,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
                     self.assertNotEqual(raw, upd)
                     modops.restore(Path(r2["snapshot"]))
                     ae(raw, rbytes(target))
-        raw_bom = b"\xef\xbb\xbf[Debug]\r\n; owner comment\r\n[RayCastConfig]\r\nRay-cast-error-message = false\r\n"
-        put(target, raw_bom)
+        put(target, (raw_bom := b"\xef\xbb\xbf[Debug]\r\n; owner comment\r\n[RayCastConfig]\r\nRay-cast-error-message = false\r\n"))
         r3 = tune(self.ctx, hardware=self.hardware)
         upd3 = rbytes(target)
         at(upd3.startswith(b"\xef\xbb\xbf") and b"; owner comment\r\n" in upd3 and b"Ray-cast-error-message = false\r\n" in upd3
@@ -122,8 +117,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         ae(raw_bom, rbytes(target))
         put(target, "[Debug]\n")
         md(ow.parent)
-        raw_ow = b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"
-        put(ow, raw_ow)
+        put(ow, (raw_ow := b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"))
         r4 = tune(self.ctx, hardware=self.hardware)
         ae(("[Debug]\n", True), (rtxt(target), b"Asked-Enable-Raycast-Warning = true\n" in rbytes(ow)))
         modops.restore(Path(r4["snapshot"]))
@@ -161,14 +155,12 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         at(b'"logFlush": "warn"' in rbytes(tgt_ql) and b'"logLevel": "info"' in rbytes(tgt_ql))
     def test_ultra_ini_readback_plugin_quality_and_vrr(self):
         tune(self.ctx, hardware=self.hardware)
-        prefs = self.pf("SkyrimPrefs.ini")
-        ptxt = rtxt(prefs)
+        ptxt = rtxt((prefs := self.pf("SkyrimPrefs.ini")))
         for key in ("bUsePrecipitationOcclusion", "bEnableImprovedSnow", "bEnableProjecteUVDiffuseNormals", "bToggleSparkles"):
             ain(key + " = 1", ptxt)
         ae(("PASS", True), (modops_stability.readback(self.ctx, hardware=self.hardware)["status"],
             "LogLevel = message" in rtxt(self.base_display)))
-        shadow = self.mo2 / 'overwrite/SKSE/Plugins/SSEDisplayTweaks_Custom.ini'
-        md(shadow.parent)
+        md((shadow := self.mo2 / 'overwrite/SKSE/Plugins/SSEDisplayTweaks_Custom.ini').parent)
         put(shadow, "[Render]\nFramerateLimit=60\n")
         res = modops_stability.readback(self.ctx, hardware=self.hardware)
         at(res["status"] == "FAIL" and any(str(shadow) in d and "FramerateLimit" in d and "'60'" in d for d in res["differences"]), res["differences"])
@@ -199,8 +191,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
                     next(x for x in res["changes"] if x["key"] == "Resolution")["file"], next(x for x in res["changes"] if x["key"] == "EnableVSync")["new"]))
         at("FramerateLimit=237" in rtxt(self.custom) and "FramerateLimit=55" in rtxt(self.lower_custom))
         self.catalog([])
-        cat = modops.load_json(self.ctx.catalogue)
-        cat["scale"] = {"frame_limit": "auto", "vrr": True}
+        (cat := modops.load_json(self.ctx.catalogue))["scale"] = {"frame_limit": "auto", "vrr": True}
         modops.write_json(self.ctx.catalogue, cat)
         for cli, exp, src, cap in _jl('[[null,null,"probe",120],["off",false,"cli",120],["unknown",null,"cli",120],["on",true,"cli",117]]'):
             rep = tune(self.ctx, hardware=self.hardware, vrr=cli, dry_run=True)
@@ -227,8 +218,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         at((({"Upscaling": False, "Other": "繁體", "Effects11": True}, 3, 0, 1)) == ((upd["Disable at Boot"], upd["Upscaling"]["upscaleMethod"],
             upd["Upscaling"]["qualityMode"], upd["Upscaling"]["frameGenerationMode"])) and ("繁體") in (rtxt(self.cs)))
         self.setUp()
-        d2 = rjson(self.cs)
-        d2["Disable at Boot"] = {"UnifiedWater": True, "Effects11": False}
+        (d2 := rjson(self.cs))["Disable at Boot"] = {"UnifiedWater": True, "Effects11": False}
         wjson(self.cs, d2, indent=1)
         res = tune(self.ctx, hardware=self.hardware)
         at(({"UnifiedWater": True, "Effects11": True}) == (json.loads(self.cs.read_text())["Disable at Boot"]) and (("Disable at Boot", "Effects11", False,
@@ -239,8 +229,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         self.assertNotIn("Disable at Boot", rjson(self.cs))
         tune(self.ctx, hardware=self.hardware)
         ae({"Effects11": True}, rjson(self.cs)["Disable at Boot"])
-        d3 = rjson(self.cs)
-        d3["Disable at Boot"] = ["not", "an", "object"]
+        (d3 := rjson(self.cs))["Disable at Boot"] = ["not", "an", "object"]
         wjson(self.cs, d3)
         before = rbytes(self.cs)
         self.assertRaisesRegex(ValueError, "Disable at Boot' is not an object", lambda: tune(self.ctx, hardware=self.hardware))
@@ -259,11 +248,9 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         at((rep_unk["framerate_limit"], rep_unk["frame_generation"]) == (None, None) and any("refresh unknown" in n for n in rep_unk["notes"]))
         after = rjson(self.cs)
         at(after["Upscaling"] == orig["Upscaling"] and after["Disable at Boot"]["Effects11"] is True and b"FramerateLimit=237" in self.custom.read_bytes())
-        d60 = rjson(self.cs)
-        d60["Upscaling"]["frameGenerationMode"] = 1
+        (d60 := rjson(self.cs))["Upscaling"]["frameGenerationMode"] = 1
         wjson(self.cs, d60)
-        r60 = tune(self.ctx, hardware=dict(self.hardware, refresh_hz=60))
-        ae((60, 0), (r60["framerate_limit"], rjson(self.cs)["Upscaling"]["frameGenerationMode"]))
+        ae((60, 0), (tune(self.ctx, hardware=dict(self.hardware, refresh_hz=60))["framerate_limit"], rjson(self.cs)["Upscaling"]["frameGenerationMode"]))
         self.cs.unlink()
         for refresh, vrr, exp in _jl(
             '[[60,false,60],[144,true,141],[240,true,235],[240,false,240],[240,null,240]]'):  # FG off on 200 Hz+ VRR keeps 5 fps of headroom
@@ -286,22 +273,19 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         s = rjson(self.cs)["Upscaling"]
         ae((3, 0, 1, 0, True, True, True, False), (s["upscaleMethod"], s["qualityMode"], s["frameGenerationMode"], s["frameLimitMode"],
             s["reflexLowLatencyMode"], s["reflexLowLatencyBoost"], s["reflexUseMarkersToOptimize"], s["reflexUseFPSLimit"]))
-        receipt = self.pf("modops-tune.json")
-        receipt.unlink()
-        r_rec = tune(self.ctx, hardware=self.hardware)
-        ae(([], True, self.hardware), (r_rec["changes"], receipt.is_file(), rjson(receipt)["hardware"]))
+        (receipt := self.pf("modops-tune.json")).unlink()
+        ae(([], True, self.hardware), (tune(self.ctx, hardware=self.hardware)["changes"], receipt.is_file(), rjson(receipt)["hardware"]))
         self.setUp()
-        ow = self.mo2 / 'overwrite/SKSE/Plugins/SSEDisplayTweaks_Custom.ini'
-        md(ow.parent)
-        orig_ow = b"[Render]\nFramerateLimit=90\n"
-        put(ow, orig_ow)
+        md((ow := self.mo2 / 'overwrite/SKSE/Plugins/SSEDisplayTweaks_Custom.ini').parent)
+        put(ow, (orig_ow := b"[Render]\nFramerateLimit=90\n"))
         r_ow = tune(self.ctx, hardware=self.hardware)
         at(b"FramerateLimit = 120" in rbytes(ow) and "FramerateLimit=237" in rtxt(self.custom))
         modops.restore(Path(r_ow["snapshot"]))
         ae(orig_ow, rbytes(ow))
         ow.unlink()
         paths = (self.engine, self.custom, self.base_display, self.cs)
-        snap_before, orig_replace = {p: rbytes(p) for p in paths}, modops_stability.os.replace
+        snap_before = {p: rbytes(p) for p in paths}
+        orig_replace = modops_stability.os.replace
         with po(modops_stability.os, "replace", se=lambda s,
             d: (_ for _ in ()).throw(OSError("injected replace failure")) if Path(d) == self.custom else orig_replace(s,
             d)),  self.assertRaisesRegex(OSError, "injected replace failure"):
@@ -344,11 +328,9 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
             ae([v], game[k], k)
         at(not (any("tk-dodge" in c["file"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"])) and ([]) == (tune(self.ctx,
             hardware=self.hardware)["changes"]))
-        presets = modops.load_json(modops.ROOT / 'config/mcm-presets.json')
-        modops_mcm._validate(presets)
+        modops_mcm._validate((presets := modops.load_json(modops.ROOT / 'config/mcm-presets.json')))
         at("uTargetLockKey" not in presets["TrueDirectionalMovement"]["Keys"] and presets["Precision"]["Hitstop"]["bEnableHitstop"] == 1)
-        d2 = rjson(self.cs)
-        d2.update(_jl('{"Image Based Lighting":{"EnableIBL":false},"Extended Materials":{"EnableTerrain":false}}'))
+        (d2 := rjson(self.cs)).update(_jl('{"Image Based Lighting":{"EnableIBL":false},"Extended Materials":{"EnableTerrain":false}}'))
         wjson(self.cs, d2, indent=1)
         snapped = []
         tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda ps: snapped.extend(ps) or self.base)
@@ -370,8 +352,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         tune(self.ctx, hardware=self.hardware)
         s = rjson(self.cs)["Upscaling"]
         ae((3, 0), (s["upscaleMethod"], s["qualityMode"]))
-        d = rjson(self.cs)
-        d["Upscaling"].update(upscaleMethod=2, qualityMode=1)
+        (d := rjson(self.cs))["Upscaling"].update(upscaleMethod=2, qualityMode=1)
         wjson(self.cs, d, indent=1)
         tune(self.ctx, hardware=dict(self.hardware, gpu="AMD Radeon RX 7900 XTX"))
         s2 = rjson(self.cs)["Upscaling"]
@@ -412,8 +393,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
             root_receipt={"dxgi.dll": dig})["found"][0]["owner"])) and ("FAIL") == (modops_stability.dxgi_proxy_report(self.ctx,
             root_receipt={"dxgi.dll": "0" * 64})["status"]))
         (self.game / "dxgi.dll").unlink()
-        cs_dir = self.mp('CommunityShaders')
-        md(cs_dir)
+        md((cs_dir := self.mp('CommunityShaders')))
         for name in _jl('["nvngx_dlss.dll","sl.dlss.dll","sl.interposer.dll","sl.common.dll","sl.reflex.dll","sl.pcl.dll","nvngx_dlssg.dll"]'):
             put(self.game / name, b"streamline or dlss")
             put(cs_dir / name, b"streamline or dlss")
@@ -435,8 +415,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         at("iShadowMapResolution = 4096" in (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8")
             and json.loads(self.cs.read_text("utf-8"))["Upscaling"]["frameGenerationMode"] == 1)
     def cs206(self, display, plugins="*Skyrim.esm\n*Azurite Weathers III.esp\n", trp=True):
-        data = rjson(self.cs)
-        data["Version"] = "2-0-6-0"
+        (data := rjson(self.cs))["Version"] = "2-0-6-0"
         wjson(self.cs, data, indent=1)
         wjson(self.pf("modops-hardware-report.json"), {"display": display})
         modops.write_text(self.pf("plugins.txt"), plugins)
@@ -474,8 +453,8 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
         af([c for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["section"] == "HDR Display"])
     def test_cs206_autohdr_self_heal_only_on_apply(self):
         import modops_hardware as hw
-        key, exe = hw.AUTOHDR_KEY, str(self.game / "SkyrimSE.exe")
-        reg = {exe.casefold(): "SwapEffectUpgradeEnable=1;AutoHDREnable=1;"}
+        key = hw.AUTOHDR_KEY
+        reg = {(exe := str(self.game / "SkyrimSE.exe")).casefold(): "SwapEffectUpgradeEnable=1;AutoHDREnable=1;"}
         read = lambda hive, k, n: reg.get(n.casefold()) if (hive, k) == ("HKCU", key) else None  # noqa: E731
         write = lambda hive, k, n, v: reg.__setitem__(n.casefold(), v) if (hive, k) == ("HKCU", key) else self.fail(f"host write {k}")  # noqa: E731
         self.cs206({"hdr_active": True, "peak_nits": 1000.0}, trp=False)

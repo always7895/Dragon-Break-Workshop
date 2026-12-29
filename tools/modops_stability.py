@@ -8,8 +8,9 @@ def _u32(): return wdll("user32")
 def _ps_json(cmd, *, runner=None, timeout=12): return ps_json(cmd, runner=runner, timeout=timeout)
 def _nvsmi_lines(query, exe=None, runner=None):
     if not (bin_ := exe or shutil.which("nvidia-smi")): return []
-    r = _try(lambda: (runner or subprocess.run)([bin_, f"--query-gpu={query}", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=8, check=False, creationflags=NO_WINDOW), None, (OSError, ValueError, _SubErr))
-    return r.stdout.splitlines() if r and r.returncode == 0 else []
+    return r.stdout.splitlines() if (r := _try(lambda: (runner or subprocess.run)([bin_, f"--query-gpu={query}", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=8, check=False, creationflags=NO_WINDOW), None, (OSError, ValueError,
+            _SubErr))) and r.returncode == 0 else []
 def _swap_dir(staged, target, previous):
     moved = False
     try:
@@ -36,9 +37,7 @@ _HEADER_CACHE = _HEADER_MEMO
 def _read_header(path):
     def _parse(p):
         with Path(p).open("rb") as f:
-            try: sz = os.fstat(f.fileno()).st_size
-            except _E_AO: sz = fsz(p)
-            header = read_tes4(f, sz)
+            header = read_tes4(f, _try(lambda: os.fstat(f.fileno()).st_size, fsz(p), _E_AO))
         return header["start"] - 24, header["flags"]
     return _HEADER_MEMO.get_or_compute(path, _parse)
 def scan_formids(path, *, strict=True):
@@ -46,13 +45,11 @@ def scan_formids(path, *, strict=True):
     formids = []
     bad_idx = total_records = 0
     with path.open("rb") as f:
-        header = read_tes4(f, size)
-        masters = header["masters"]
+        masters = (header := read_tes4(f, size))["masters"]
         for pos, _kind, _flags, formid, _end, _dial in iter_records(f, size, header["start"]):
             if not formid: continue
-            index = formid >> 24
             total_records += 1
-            if llt(masters, index):
+            if llt(masters, (index := formid >> 24)):
                 if strict:
                     raise ValueError('MALFORMED_MASTER_INDEX: cannot safely flag {}: unresolved FormID master index {} at offset {}'.format(pn_of(path), index, pos))
                 bad_idx += 1
@@ -76,10 +73,8 @@ def plugin_light_rules_hash(rules, entries):
     for entry in entries:
         if (values := pick_in(_modops().install_rule_inputs(rules, {"name": "", **entry}), PLUGIN_LIGHT_RULE_FIELDS)): vapp(keyed, plugin_owner_id(entry),
                 values)
-    canonical = {}
-    for owner, values in keyed.items():
-        canonical[owner] = ordered[0] if leq((ordered := sk(values, lambda value: jdump(value, sort_keys=True, separators=_QT105))), 1) else ordered
-    return sha256_bytes(jdump(canonical, sort_keys=True, separators=_QT105).encode())
+    return sha256_bytes(enc_u(jdump({owner: ordered[0] if leq((ordered := sk(values, lambda value: jdump(value, sort_keys=True, separators=_QT105))), 1)
+            else ordered for owner, values in keyed.items()}, sort_keys=True, separators=_QT105)))
 def plugin_light_path(): return Path(env("MODOPS_PLUGIN_LIGHT") or _modops().ROOT / 'config/plugin-light.json')
 def _plugin_light_name(name): return (is_text(name) and bool(name) and "/" not in name and chr(92) not in name and cfin(Path(name).suffix,
         PLUGIN_LIGHT_SUFFIXES))
@@ -87,9 +82,9 @@ def load_plugin_light_table(path=None):
     if ndict((rows := og(read_json_or(Path(path or plugin_light_path())), "plugins"))): return {}
     occ = defaultdict(int)
     for name in rows:
-        if _plugin_light_name(name): occ[name.casefold()] += 1
-    return {name.casefold(): mkd('name light owners rules', name, v["light"], list(v["owners"]), v["rules"]) for name,
-            v in rows.items() if (_plugin_light_name(name) and veq(occ, name.casefold(),
+        if _plugin_light_name(name): occ[cf(name)] += 1
+    return {cf(name): mkd('name light owners rules', name, v["light"], list(v["owners"]), v["rules"]) for name,
+            v in rows.items() if (_plugin_light_name(name) and veq(occ, cf(name),
                     1) and is_dict(v) and is_bool(v.get("light")) and gt_l(v, "owners") and allm(is_text, v["owners"]) and gt_s(v, "rules"))}
 def _mod_plugin_files(folder):
     if nisd(folder): return
@@ -103,11 +98,11 @@ def installed_plugin_sources(ctx, entries):
     for row in entries:
         if ng(row, "plugins") or not gt1(row, "enabled") or ntext(gnm(row)) or (present := _mod_plugin_files(ent_dir(ctx, row))) is None: continue
         for plugin in gl(row, "plugins"):
-            if (found := present.get(plugin.casefold()) if is_text(plugin) else None) is not None:
+            if (found := present.get(cf(plugin)) if is_text(plugin) else None) is not None:
                 ap(obs, plugin, row["name"], found)
-                visible.setdefault(plugin.casefold(), {"name": found.name, "path": found, "provider": row["name"]})
+                visible.setdefault(cf(plugin), {"name": found.name, "path": found, "provider": row["name"]})
     if (overwrite := m2(ctx, 'overwrite')).is_dir(): visible.update({ncf(p): {"name": p.name, "path": p,
-            "provider": "<overwrite>"} for p in sdir(overwrite) if p.is_file() and extl(p) in PLUGIN_LIGHT_SUFFIXES})
+            "provider": "<overwrite>"} for p in sdir(overwrite) if isf(p) and extl(p) in PLUGIN_LIGHT_SUFFIXES})
     return visible, obs
 def plugin_light_inventory(ctx, entries):
     visible, obs = installed_plugin_sources(ctx, entries)
@@ -119,9 +114,9 @@ def plugin_light_inventory(ctx, entries):
         if is_dict(row) and gt1(row, "enabled"):
             for name in gl(row, "plugins"):
                 if _plugin_light_name(name):
-                    vapp(owners, name.casefold(), row)
-                    names.setdefault(name.casefold(), name)
-    for name, _prov, path in obs: vapp(installed, name.casefold(), path)
+                    vapp(owners, cf(name), row)
+                    names.setdefault(cf(name), name)
+    for name, _prov, path in obs: vapp(installed, cf(name), path)
     counts = mkd('light full not_found unreadable left_out', 0, 0, 0, 0, 0)
     plugins = {}
     def pending_owner(row):
@@ -143,14 +138,15 @@ def plugin_light_inventory(ctx, entries):
                     in [winner["path"]] + installed[key]}.values()}, None, (OSError, ValueError, _serr))): counts["unreadable"] += 1
             elif lne(classes, 1): counts["left_out"] += 1
             else:
-                light = next(iter(classes))
-                plugins[names[key]] = {"light": light, "owners": sorted(map(plugin_owner_id, owners[key])), "rules": plugin_light_rules_hash(ctx.rules, owners[key])}
+                plugins[names[key]] = {"light": (light := next(iter(classes))), "owners": sorted(map(plugin_owner_id, owners[key])),
+                        "rules": plugin_light_rules_hash(ctx.rules, owners[key])}
                 counts["light" if light else "full"] += 1
-    cm = _try(lambda: head.lower() if (dn := run_hidden(["git", "-C", str(_modops().ROOT), "rev-parse", "HEAD"],
-              timeout=5)).returncode == 0 and _QR106.fullmatch(head := dn.stdout.strip()) else "unknown", "unknown", (OSError, _SubErr))
-    return {"__policy__": {"generated_by": "modops.py plugin-light", "commit": cm, "profile": ctx.profile}, "plugins": plugins}, counts
+    return {"__policy__": {"generated_by": "modops.py plugin-light", "commit": _try(
+        lambda: head.lower() if (dn := run_hidden(["git", "-C", str(_modops().ROOT), "rev-parse", "HEAD"],
+                timeout=5)).returncode == 0 and _QR106.fullmatch(head := dn.stdout.strip()) else "unknown",
+        "unknown", (OSError, _SubErr)), "profile": ctx.profile}, "plugins": plugins}, counts
 def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
-    idents = {n.casefold(): {"name": n, "light": False, "unknown": False} for n in _modops().BASE_MASTERS}
+    idents = {cf(n): {"name": n, "light": False, "unknown": False} for n in _modops().BASE_MASTERS}
     owners = defaultdict(list)
     pending_repl = set()
     for row in entries:
@@ -159,7 +155,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
         if ctx is not None and gin(row, "kind", _QT300) and _try(lambda: _modops().requires_install(ctx, row), True,
             (OSError, ValueError)): pending_repl.add(gcf(row, "name"))
         for name in gl(row, "plugins"):
-            k = name.casefold()
+            k = cf(name)
             vapp(owners, k, row)
             idents[k] = {"name": sub2(idents, k, "name") if k in idents else name,
                     "light": (sub2(idents, k, "light") if k in idents else True) and (ml is True), "unknown": (sub2(idents, k,
@@ -167,35 +163,35 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
     visible = {}
     inst_obs = []
     if ctx is not None:
-        for name in _modops().implicit_game_plugins(ctx): idents.setdefault(name.casefold(), {"name": name, "light": False, "unknown": False})
+        for name in _modops().implicit_game_plugins(ctx): idents.setdefault(cf(name), {"name": name, "light": False, "unknown": False})
         visible, inst_obs = installed_plugin_sources(ctx, entries)
-        for name in active_plugins_list(ctx.profile_dir): idents.setdefault(name.casefold(), {"name": name, "light": False, "unknown": True})
+        for name in active_plugins_list(ctx.profile_dir): idents.setdefault(cf(name), {"name": name, "light": False, "unknown": True})
     recorded_table = load_plugin_light_table() if ctx is not None else {}
-    result = {k: 0 for k in _QT34}
-    result.update({k: [] for k in _QT33})
+    (result := {k: 0 for k in _QT34}).update({k: [] for k in _QT33})
     result["installed_headers_observed"] = [_try(lambda p=path: {"plugin": plugin, "provider": provider,
             "light": extl(p) == ".esl" or bool(_read_header(p)[1] & LIGHT_FLAG)}, exc=(OSError, ValueError,
                     _serr), on_err=lambda e, pl=plugin, pr=provider: {"plugin": pl, "provider": pr,
                             "unreadable": ename(e)}) for plugin, provider, path in inst_obs]
     def oname(r): return cfn(r) if gt_s(r, "name") else ""
-    def ptargets(r): return {t.casefold() for t in gl(r, "patch_for") if is_text(t)} if gt_l(r, "patch_for") else set()
+    def ptargets(r): return {cf(t) for t in gl(r, "patch_for") if is_text(t)} if gt_l(r, "patch_for") else set()
     for key, identity in idents.items():
         item = visible.get(key)
+        ow = owners[key]
         pending = []
         if item is not None and item["provider"]:
             prov = cfk(item, "provider")
-            cands = owners[key]
-            reached = {cfk(item, "provider")}
-            while (desc := {oname(r) for r in cands if oname(r) and oname(r) not in reached and ptargets(r) & reached}): reached.update(desc)
-            pending = [r for r in cands if oname(r) in reached - {prov} and nany((oname(r) in ptargets(o) for o in cands if oname(o) in reached))]
-        if pending or any(oname(r) in pending_repl for r in owners[key]): item, pending = None, pending or owners[key]
+            reached = {prov}
+            while (desc := {n for r in ow if (n := oname(r)) and n not in reached and ptargets(r) & reached}): reached.update(desc)
+            pending = [r for r in ow if (rn := oname(r)) in reached - {prov} and nany((rn in ptargets(o) for o in ow if oname(o) in reached))]
+        if pending or any(oname(r) in pending_repl for r in ow):
+            item = None
+            pending = pending or ow
         if item is None:
-            explicit_full = any(gfl(r, "light") for r in owners[key])
-            cand = recorded_table.get(key) if owners[key] and not explicit_full else None
-            record = cand if cand is not None and veq(cand, "owners", sorted(map(plugin_owner_id, owners[key]))) and veq(cand, "rules",
-                    plugin_light_rules_hash(ctx.rules, owners[key])) else None
-            kind = "recorded" if record is not None else "assumed"
-            result[kind] += 1
+            explicit_full = any(gfl(r, "light") for r in ow)
+            cand = recorded_table.get(key) if ow and not explicit_full else None
+            record = cand if cand is not None and veq(cand, "owners", sorted(map(plugin_owner_id, ow))) and veq(cand, "rules",
+                    plugin_light_rules_hash(ctx.rules, ow)) else None
+            result[(kind := "recorded" if record is not None else "assumed")] += 1
             light = record["light"] if record is not None else (not explicit_full and (all(gis(r, "light") for r in pending) if pending
                     else identity["light"]))
             if record is None and (any(gno(r, "light") for r in pending) if pending else identity["unknown"]): vapp(result, "provisional_plugins",
@@ -204,14 +200,13 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
         else:
             try: _, flags = _read_header(path := item["path"])
             except _E_OVS as exc:
-                result["unreadable"] = result["unreadable"] + 1
+                result["unreadable"] += 1
                 light = False
                 vapp(result, "unreadable_headers", {"plugin": identity["name"], "detail": str(exc)})
             else:
-                result["measured"] = result["measured"] + 1
+                result["measured"] += 1
                 light = extl(path) == ".esl" or bool(flags & LIGHT_FLAG)
-                _c0 = identity["name"]
-                vapp(result, "measured_plugin_classes", {"plugin": _c0, "light": light})
+                vapp(result, "measured_plugin_classes", {"plugin": (_c0 := identity["name"]), "light": light})
                 result["measured_" + ("light" if light else "full")] += 1
                 if (not light and not flags & 1 and extl(path) == ".esp"
                         and item["provider"] and not _capacity_generated_provider(ctx, item["provider"])):
@@ -226,8 +221,7 @@ def measure_plugin_budget(ctx, entries, *, pre_scanned=None):
     return result
 def plugin_light_mismatches(measurement):
     ban(ndict(measurement) or nlist(measurement.get("measured_plugin_classes")), "plugin budget measurement unavailable")
-    if not (table := load_plugin_light_table()): return []
-    return sk([{"plugin": r["plugin"], "recorded": "light" if saved["light"] else "full",
+    return [] if not (table := load_plugin_light_table()) else sk([{"plugin": r["plugin"], "recorded": "light" if saved["light"] else "full",
             "measured": "light" if r["light"] else "full"} for r in measurement["measured_plugin_classes"] if (saved := table.get(cfk(r,
                     "plugin"))) is not None and vne(saved, "light", r["light"])], kcf("plugin"))
 def _capacity_generated_provider(ctx, provider):
@@ -239,37 +233,35 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     visible = _pp(ctx)
     seen_act = cfs(raw_active)
     dependencies = defaultdict(set)
-    details = {}
+    _a0 = (details := {}).items
     problems = []
     notes = []
     for name in [*raw_active, *(n for n in _modops().implicit_game_plugins(ctx) if cfnin(n, seen_act) and cfin(n, visible))]:
-        if not (item := visible.get(name.casefold())):
+        if not (item := visible.get(cf(name))):
             ap_d(problems, 'plugin reason', name, "ACTIVE_PLUGIN_MISSING")
             continue
-        p = item["path"]
-        cand = extl(p) == ".esp" and bool(item["provider"])
+        cand = extl((p := item["path"])) == ".esp" and bool(item["provider"])
         try:
             with p.open("rb") as f: header = read_tes4(f, fsz(p))
             hdr_light = extl(p) == ".esl" or bool(header["flags"] & LIGHT_FLAG)
-            scanned = _try(
+            info = ({**scanned, "scanned": True} if (scanned := _try(
                 lambda p=p: scan_formids(p), exc=(ValueError, _serr),
                 on_err=lambda e, n=name: ap_d(notes, 'plugin reason detail', n, "FORMID_SCAN_FAILED", str(e)) and None,
-            ) if cand and not hdr_light else None
-            info = ({**scanned, "scanned": True} if scanned is not None else
+            ) if cand and not hdr_light else None) is not None else
                     mkd('flags masters new_records new_ids all_records unscannable scanned',
                         header["flags"], header["masters"], 0, [], 0, cand and not hdr_light, False,
                     ))
         except _E_OVS as exc:
             ap_d(problems, 'plugin reason detail', name, "HEADER_INVALID", str(exc))
             continue
-        for master in info["masters"]: vadd(dependencies, master.casefold(), name)
+        for master in info["masters"]: vadd(dependencies, cf(master), name)
         details[name] = mkd('name path provider light info', name, p, item["provider"], extl(p) == ".esl" or bool(info["flags"] & LIGHT_FLAG), info)
     dep_failed = bool(_try(lambda: [vupd(dependencies, p, d) for p, d in all_dependents(ctx, gl(_modops().load_json(ctx.catalogue),
-            "entries") if ctx.catalogue.is_file() else []).items()] and False, True, (CompactSkip, OSError, ValueError)))
+            "entries") if isf(ctx.catalogue) else []).items()] and False, True, (CompactSkip, OSError, ValueError)))
     totals = {"full": sum(nv(d, "light") for d in details.values()), "light": sum_p(details.values(), "light")}
     cands = []
     generated = {}
-    for name, d in details.items():
+    for name, d in _a0():
         if extl(d["path"]) != ".esp" or not (prov := d["provider"]): continue
         info = d["info"]
         ok, reason = eligibility(info)
@@ -278,7 +270,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         elif info.get("unscannable"): ok, reason = _QT108
         if reason == "NEW_FORMID_OUT_OF_RANGE" and dep_failed: reason = "DEPENDENCY_SCAN_UNVERIFIED"
         if nv(d, "light"): ap_d(cands, 'plugin mod eligible reason dependents new_records', name, prov, ok, reason,
-                                sorted(gt(dependencies, name.casefold())), info["new_records"])
+                                sorted(gt(dependencies, cf(name))), info["new_records"])
     wanted = [c for c in cands if c["eligible"]]
     merge = [c["plugin"] for c in cands if nv(c, "eligible") and vnin(c, "reason", _QT31) and nv(c, "dependents") and vlt(c, "new_records", 4096)]
     _c0 = len(wanted)
@@ -291,8 +283,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     if isf(ctx.catalogue):
         try:
             pre = {_pnc(vs(d, "path")): d["info"] for d in details.values() if vget(d, "info", "scanned")}
-            m = measure_plugin_budget(ctx, _modops().read_catalogue(ctx), pre_scanned=pre)
-            result["budget_measurement"] = m
+            result["budget_measurement"] = (m := measure_plugin_budget(ctx, _modops().read_catalogue(ctx), pre_scanned=pre))
             for k in _QT30: result[k] = {"total": m[k], "full": m[f"{k}_full"], "light": m[f"{k}_light"]}
         except _E_OV as exc: result["budget_measurement_error"] = _err(exc)
     if fix:
@@ -304,14 +295,13 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         need_pot = bool(gaf(ctx, "compact")) or _c1 > rel.FULL_PRESSURE
         pack_est = len(gseq(rel.pack_loose_asset_packs(ctx, force=True, dry_run=True), "packs")) if gaf(ctx, "pack_assets") else 0
         may_l4 = bool(gaf(ctx, "esmify"))
-        raw_idx = [
-            *wanted, *(potential if need_pot else ()),
-            *([mkd("plugin mod", n, d["provider"]) for n, d in details.items() if d["light"] and d["provider"]] if (bool(gaf(ctx, "merge_patches"))
-                    or (_c2 + len(wanted) + (len(potential) if need_pot else 0) + pack_est) > rel.LIGHT_MERGE_TRIGGER) else ()),
-            *([mkd("plugin mod", n, d["provider"]) for n, d in details.items() if d["provider"] and extl(d["path"]) == ".esp"] if may_l4 else ()),
-        ]
         seen_idx = set()
-        idx_cands = [c for c in raw_idx if (k := cfk(c, "plugin")) not in seen_idx and not seen_idx.add(k)]
+        idx_cands = [c for c in ([
+            *wanted, *(potential if need_pot else ()),
+            *([{'plugin': n, 'mod': d["provider"]} for n, d in _a0() if d["light"] and d["provider"]] if (bool(gaf(ctx, "merge_patches"))
+                    or (_c2 + len(wanted) + (len(potential) if need_pot else 0) + pack_est) > rel.LIGHT_MERGE_TRIGGER) else ()),
+            *([{'plugin': n, 'mod': d["provider"]} for n, d in _a0() if d["provider"] and extl(d["path"]) == ".esp"] if may_l4 else ()),
+        ]) if (k := cfk(c, "plugin")) not in seen_idx and not seen_idx.add(k)]
         ref_idx = None
         if idx_cands:
             from modops_vfs_engine import build_reference_index
@@ -319,12 +309,10 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             result.update(pick_k(ref_idx, _QT301), reference_index={"candidates": ref_idx["candidate_count"], "files": ref_idx["scanned_files"],
                 "archives": ref_idx["scanned_archives"]})
         l1_ok, l1_pre_skip, _ = rel.apply_layer1(ctx, wanted, reference_index=ref_idx, allow_save_loss=allow_sl, dry_run=True) if wanted else ([], [], None)
-        _c0_real = len(l1_ok)
-        pressure_l2 = (_c1 - _c0_real) > rel.FULL_PRESSURE
-        allow = bool(gaf(ctx, "compact")) or pressure_l2
+        pressure_l2 = (_c1 - (_c0_real := len(l1_ok))) > rel.FULL_PRESSURE
         proven = []
         pre_skipped = []
-        if allow:
+        if (allow := bool(gaf(ctx, "compact")) or pressure_l2):
             need_l2 = max(0, (_c1 - _c0_real) - rel.FULL_PRESSURE) if pressure_l2 and not gaf(ctx, "compact") else None
             for c in sk(potential, lambda x: g0(x, "new_records")):
                 if ng(c, "mod"): continue
@@ -332,34 +320,35 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                 ok, reason = preview_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"),
                                          reference_index=ref_idx, allow_hedr_upgrade=pressure_l2)
                 (proven if ok else pre_skipped).append(c if ok else mkd('plugin mod status reason', c["plugin"], c["mod"], "SKIPPED", reason))
-        will_l3 = bool(gaf(ctx, "merge_patches")) or (_c2 + _c0_real + len(proven) + pack_est) > rel.LIGHT_MERGE_TRIGGER
         forecast = {'full': _c1 - _c0_real - len(proven),
                 'light': _c2 + _c0_real + len(proven) + pack_est - (rel.estimate_layer3_savings(ctx, reference_index=ref_idx, allow_save_loss=allow_sl,
-                force=True, assumed_light=cfs(plki(l1_ok + proven, 'plugin')), assumed_compacted=cfs(plki(proven, 'plugin'))) if will_l3 else 0)}
+                force=True, assumed_light=cfs(plki(l1_ok + proven, 'plugin')), assumed_compacted=cfs(plki(proven, 'plugin'))) if (will_l3 := bool(gaf(ctx,
+                        "merge_patches")) or (_c2 + _c0_real + len(proven) + pack_est) > rel.LIGHT_MERGE_TRIGGER) else 0)}
         result["preflight"] = {"allow_compact": allow, "verified": plk(proven, "plugin"), "forecast": forecast}
         if vgt(forecast, "full", FULL_LIMIT) or vgt(forecast, "light",
                 LIGHT_LIMIT): raise ValueError(
                         'plugin capacity still over limits BEFORE writes; projected full={}, light={}; merge candidates={}'.format(forecast['full'],
                                 forecast['light'], merge[:25]))
+        def _md(d): return (d / ".modops-compact", d / ".modops-relief")
         files = [mp(ctx, c["mod"], c["plugin"]) for c in l1_ok + proven]
         mods_root = m2(ctx, "mods")
         for c in proven:
-            files.extend((mp(ctx, c["mod"], ".modops-compact"), mp(ctx, c["mod"], ".modops-relief")))
+            cm, cp_ = gv(c, "mod plugin")
+            files.extend(_md(mp(ctx, cm)))
             for pfx in ("Sound/Voice/", "Meshes/Actors/Character/FaceGenData/FaceGeom/", "Textures/Actors/Character/FaceGenData/FaceTint/"):
-                if isd(ad := mp(ctx, c["mod"], pfx + c["plugin"])): files.append(ad)
+                if isd(ad := mp(ctx, cm, pfx + cp_)): files.append(ad)
             for dep in gseq(c, "dependents"):
-                if (dv := visible.get(dcf := dep.casefold())) and (dp := dv.get("provider")):
-                    files.extend((dv["path"], mp(ctx, dp, ".modops-compact"), mp(ctx, dp, ".modops-relief")))
+                if (dv := visible.get(dcf := cf(dep))) and (dp := dv.get("provider")):
+                    files.extend((dv["path"], *_md(mp(ctx, dp))))
                 elif isd(mods_root):
                     for md_d in mods_root.iterdir():
                         if isd(md_d) and isf(dp_f := nx((q for q in md_d.iterdir() if isf(q) and ncf(q) == dcf))):
-                            files.extend((dp_f, md_d / ".modops-compact", md_d / ".modops-relief"))
+                            files.extend((dp_f, *_md(md_d)))
         snap_files = uniq(files + ([mp(ctx, c["mod"], ".modops-relief") for c in l1_ok] if snapshot_fn is None else []))
         snap = None
         if (snap := (snapshot_fn or (lambda paths: _modops().snapshot(ctx, mod_files=paths)))(snap_files) if bool(snap_files or will_l3 or may_l4
                 or gaf(ctx, "pack_assets")) else None):
-            _c3 = str(snap)
-            result["snapshot"] = _c3
+            result["snapshot"] = (_c3 := str(snap))
             if proven: result["compact_snapshot"] = _c3
             ctx._extra_snapshots = [*getattr(ctx, "_extra_snapshots", ()), _c3]
         prev_tids = plks(rel._act_txs(ctx), "tx_id")
@@ -372,12 +361,12 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                 vapp(result, "flagged", fn)
             result["compacted"], result["skipped"] = compact_capacity(ctx, proven, allow=allow, reference_index=ref_idx, allow_hedr_upgrade=pressure_l2)
             vext(result, "skipped", l1_pre_skip + l1_skip)
-            if not allow: result["skipped"].extend(mkd('plugin mod status reason', c["plugin"], c.get("mod"), "SKIPPED",
-                    "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT") for c in potential)
+            if not allow: vext(result, "skipped", (mkd('plugin mod status reason', c["plugin"], c.get("mod"), "SKIPPED",
+                    "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT") for c in potential))
             seen_sk = plks(result["skipped"], "plugin")
             vext(result, "skipped", (r for r in pre_skipped if vnin(r, "plugin", seen_sk)))
-            actual = cnt_veq(result["compacted"], "status", "COMPACTED")
-            result["counts"] = {"full": _c1 - (l1_cnt := len(l1_flag)) - actual, "light": _c2 + l1_cnt + actual}
+            result["counts"] = {"full": _c1 - (l1_cnt := len(l1_flag)) - (actual := cnt_veq(result["compacted"], "status", "COMPACTED")),
+                    "light": _c2 + l1_cnt + actual}
             if gaf(ctx, "pack_assets"):
                 ap_r = result["asset_packs"] = rel.pack_loose_asset_packs(ctx, force=True)
                 if geq(ap_r, "status", "PACKED"): result["counts"]["light"] += len(gseq(ap_r, "packs"))
@@ -400,7 +389,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             raise
     result["projected_after_compaction"] = dict(result["counts"])
     comp_set = {x["plugin"] for x in result["compacted"] if veq(x, "status", "COMPACTED")}
-    result["remaining_full"] = sk([{"plugin": n, "new_records": g0(d["info"], "new_records")} for n, d in details.items() if nv(d,
+    result["remaining_full"] = sk([{"plugin": n, "new_records": g0(d["info"], "new_records")} for n, d in _a0() if nv(d,
             "light") and n not in result["flagged"] and n not in comp_set], lambda r: (-r["new_records"], cfk(r, "plugin")))
     result["over_capacity"] = sub2(result, "counts", "full") > FULL_LIMIT or sub2(result, "counts", "light") > LIGHT_LIMIT
     return result
@@ -424,15 +413,19 @@ def baseline_status(ctx, entries):
         name = item["name"]
         status = "READY"
         problem = ""
-        expected = str(g2(selected, name.casefold(), "version") or item["version"])  # the selected row is what gets installed
+        expected = str(g2(selected, cf(name), "version") or item["version"])  # the selected row is what gets installed
         if veq(item, "install_kind", "root"):
             if (missing := [f for f in gl(item,
-                    "root_files") if not ctx.game or nisf(gm(ctx, f))]): status, problem = "MISSING", "game-root files: " + jc(missing)
-        elif gno(selected, name.casefold()): status, problem = _QT110
+                    "root_files") if not ctx.game or nisf(gm(ctx, f))]):
+                        status = "MISSING"
+                        problem = "game-root files: " + jc(missing)
+        elif gno(selected, cf(name)): status, problem = _QT110
         elif nisd(mp(ctx, name)) or cfnin(name, installed): status, problem = _QT111
         else:
             if (seen := _installed_version(mp(ctx,
-                    name))) and seen != expected: status, problem = "VERSION_MISMATCH", 'installed {}, required {}'.format(seen, expected)
+                    name))) and seen != expected:
+                        status = "VERSION_MISMATCH"
+                        problem = 'installed {}, required {}'.format(seen, expected)
             elif not seen: status, problem = _QT112
         ap_d(results, 'name version source_page verification status detail', name, expected, item["source_page"], item.get("verification",
                 "UNVERIFIED"), status, problem)
@@ -441,19 +434,17 @@ def baseline_status(ctx, entries):
                     _QT1009) or vin(r, "status", _QT1010)])
 def _section_values(text, settings):
     nl = "\r\n" if "\r\n" in text else "\n"
-    wanted = {(s.casefold(), k.casefold()): (s, k, str(v)) for (s, k), v in settings.items()}
+    wanted = {(cf(s), cf(k)): (s, k, str(v)) for (s, k), v in settings.items()}
     found = set()
     section = ""
     out = []
     for line in slines(text):
         if (hdr := _QR115.match(line)): section = scf(hdr[1])
-        match = _INI_KV_RE.match(line)
-        if (ident := (section, scf(match[2])) if match else None) not in wanted:
+        if (ident := (section, scf(match[2])) if (match := _INI_KV_RE.match(line)) else None) not in wanted:
             out.append(line)
             continue
         _, key, value = wanted[ident]
-        _c0 = match[4]
-        suffix = comment[1] if (comment := _QR116.search(_c0)) else ""
+        suffix = comment[1] if (comment := _QR116.search((_c0 := match[4]))) else ""
         old = _c0[:comment.start()].strip() if comment else _c0.strip()
         if ident in found and suffix: out.append(match[1] + suffix.lstrip() + (match[5] or nl))
         if ident in found: continue
@@ -469,8 +460,8 @@ def _section_values(text, settings):
         if (marker := nx((i for i, l in enumerate(lines) if _rmatch(r"^\s*\[" + _resc(sec) + r"\]\s*(?:[;#].*)?$", l.rstrip("\r\n"), _RI)))) is None:
             text = (text + nl if text and new(text, _QT29) else text) + (nl if text else "") + '[{}]{}{} = {}{}'.format(sec, nl, key, value, nl)
         else:
-            end = next((i for i in range(marker + 1, len(lines)) if _QR117.match(lines[i])), len(lines))
-            if end and new(lines[end - 1], _QT29): lines[end - 1] += nl
+            if (end := next((i for i in range(marker + 1, len(lines)) if _QR117.match(lines[i])), len(lines))) and new(lines[end - 1],
+                    _QT29): lines[end - 1] += nl
             text = j0(lines[:end] + ['{} = {}{}'.format(key, value, nl)] + lines[end:])
     return text
 def _tune_text(path):
@@ -478,7 +469,7 @@ def _tune_text(path):
     data = path.read_bytes()
     for bom, enc in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
         if data.startswith(bom): return data[len(bom):].decode(enc), enc, bom
-    try: return data.decode(), "utf-8", b""
+    try: return dec_u(data), "utf-8", b""
     except UnicodeDecodeError:
         enc = "latin-1"  # any byte, back unchanged
         return data.decode(enc), enc, b""
@@ -494,9 +485,8 @@ def _tune_values(text):
 def parse_engine_fixes_toml(text):
     secs = {}
     seen_secs = set()
-    errs = []
-    raw_sec = ""
-    sec = ""
+    _a0 = (errs := []).append
+    raw_sec = sec = ""
     for i, line in enumerate(text.splitlines(), 1):
         q = ""
         esc = False
@@ -514,41 +504,41 @@ def parse_engine_fixes_toml(text):
             elif ch == ";":
                 bad = True
                 break
-        if s is None and not bad: s, bad = line.strip(), bool(q)
+        if s is None and not bad:
+            s = line.strip()
+            bad = bool(q)
         if bad:
-            errs.append('line {}: invalid TOML syntax: {}'.format(i, line.strip()[:80]))
+            _a0('line {}: invalid TOML syntax: {}'.format(i, line.strip()[:80]))
             continue
         if not s: continue
         if hdr := _QR118.match(s):
             raw_sec = vstrip(hdr, 1)
-            if (sec := raw_sec.casefold()) in seen_secs: errs.append('line {}: duplicate [{}]'.format(i, raw_sec))
+            if (sec := cf(raw_sec)) in seen_secs: _a0('line {}: duplicate [{}]'.format(i, raw_sec))
             seen_secs.add(sec)
             sdd(secs, sec)
         elif m := _QR9040.match(s):
             rk = vstrip(m, 1)
-            if (kcf := scf(m[1])) in (bucket := sdd(secs, sec)): errs.append('line {}: duplicate {}.{}'.format(i, raw_sec, rk))
+            if (kcf := scf(m[1])) in (bucket := sdd(secs, sec)): _a0('line {}: duplicate {}.{}'.format(i, raw_sec, rk))
             bucket[kcf] = (raw_sec, rk, vstrip(m, 2))
-        else: errs.append('line {}: {}'.format(i, s[:80]))
+        else: _a0('line {}: {}'.format(i, s[:80]))
     p = gd(secs, "patches")
     t = qa_table("tune")
-    v6_exp = any(nsw(k, _QT4069) for k in gd(secs, "experimental"))
-    v6 = "enginefixes" in secs or any_in(t["ef_v6_keys"], p) or v6_exp or any_in(gd(secs, "fixes"), _QT4068)
     v7_core = "memorymanager" in secs or any_in(t["ef_v7_keys"], p)
-    if v6 and (v7_core or "beslcellloadbug" in gd(secs, "fixes")): errs.append("mixed v6 and v7 EngineFixes.toml schema")
+    if (v6 := "enginefixes" in secs or any_in(t["ef_v6_keys"], p) or any(nsw(k, _QT4069) for k in gd(secs, "experimental")) or any_in(gd(secs, "fixes"),
+            _QT4068)) and (v7_core or "beslcellloadbug" in gd(secs, "fixes")): _a0("mixed v6 and v7 EngineFixes.toml schema")
     return mkd('schema_version sections errors', "v6" if v6 and not v7_core else "v7", secs, errs)
 def check_engine_fixes(ctx):
     if (path := _find_config(ctx, "SKSE/Plugins/EngineFixes.toml")) is None:
         return mkd('path schema_version ok bESLCellLoadBug missing wrong', None, "missing", False, False, ["EngineFixes.toml"], [])
-    doc = parse_engine_fixes_toml(_tune_text(path)[0])
-    ver, secs = gv(doc, 'schema_version sections')
+    ver, secs = gv((doc := parse_engine_fixes_toml(_tune_text(path)[0])), 'schema_version sections')
     miss = []
     wrong = []
     for sec_c, key_c, want, mode in sub2(qa_table("tune"), "ef_checks", ver):
-        if (row := gd(secs, sec_c.casefold()).get(key_c.casefold())) is None: miss.append(f"{sec_c}.{key_c}")
+        if (row := gd(secs, cf(sec_c)).get(cf(key_c))) is None: miss.append(f"{sec_c}.{key_c}")
         elif vne(row, 0, sec_c) or vne(row, 1, key_c): wrong.append(f"{row[0]}.{row[1]}")
         elif (not mode and vne(row, 2, want)) or (mode and _try(lambda g=row[2]: int(g), -1, ValueError) < want): wrong.append('{}.{}={}'.format(sec_c, key_c, row[2]))
     return mkd('path schema_version ok bESLCellLoadBug missing wrong', str(path), ver, not (miss or wrong or doc["errors"]), ver == "v7"
-            and not doc["errors"] and geq(gd(secs, "fixes"), "beslcellloadbug", _QT4067), miss, wrong)
+            and nv(doc, "errors") and geq(gd(secs, "fixes"), "beslcellloadbug", _QT4067), miss, wrong)
 def _find_config(ctx, relative):
     rel = Path(relative)
     return nx((r / rel for r in ([m2(ctx, "overwrite")] + [mp(ctx, n) for n, on in profile_mods(ctx.profile_dir) if on]) if isf(r / rel)))
@@ -557,8 +547,7 @@ def _primary_display_device():
     user32 = __import__("modops_win32").dll("user32")
     index = 0
     while True:
-        dev = DisplayDevice()
-        dev.cb = _csz(dev)
+        dev.cb = _csz((dev := DisplayDevice()))
         if not user32.EnumDisplayDevicesW(None, index, _byr(dev), 0): return
         if dev.flags & 4: return dev
         index += 1
@@ -566,27 +555,24 @@ def _tune_hardware():
     facts = dict.fromkeys(_QT28)
     if not_nt(): return facts
     facts["vrr"] = _hw.nvapi_vrr()
-    DevMode = __import__("modops_win32").struct_t(
-        "DevMode", "device:WC*32,spec:W2*2,size:W2,extra:W2,fields:D*5,print:SH*5,form:WC*32,logpixels:W2,bpp:D,width:D,height:D,flags:D,frequency:D,tail:D*8",
-    )
     try:
         if dev := _primary_display_device():
-            mode = DevMode()
-            mode.size = _csz(mode)
+            mode.size = _csz((mode := __import__("modops_win32").struct_t(
+                "DevMode", "device:WC*32,spec:W2*2,size:W2,extra:W2,fields:D*5,print:SH*5,form:WC*32,"
+                "logpixels:W2,bpp:D,width:D,height:D,flags:D,frequency:D,tail:D*8",
+            )()))
             if __import__("modops_win32").dll("user32").EnumDisplaySettingsW(dev.name, -1, _byr(mode)):
                 upd_k(facts, 'width height refresh_hz gpu', mode.width, mode.height, mode.frequency, dev.description)
     except (AttributeError, OSError): pass
     if gpu := _try(lambda: _hw.select_primary_gpu(_hw.probe_dxgi_adapters())):  # hybrid: dGPU, not display iGPU
         facts.update(gpu=gpu["description"], vram_mib=gpu["vram_bytes"] >> 20, **{k: v for k in _GPU_EXTRA_KEYS if (v := gpu.get(k)) is not None})
-    rows_ = (row.rpartition(",") for row in _nvsmi_lines("name,memory.total")) if facts["gpu"] and not gpu else ()
-    facts["vram_mib"] = facts["vram_mib"] or nx((int(m) for n, _, m in rows_ if scf(n) == scf(facts["gpu"]) and m.strip().isdigit()))
+    facts["vram_mib"] = facts["vram_mib"] or nx((int(m) for n, _, m in (
+        (row.rpartition(",") for row in _nvsmi_lines("name,memory.total")) if facts["gpu"] and not gpu else ()
+    ) if scf(n) == scf(facts["gpu"]) and m.strip().isdigit()))
     return facts
 def _physical_cores():
-    query = _k32().GetLogicalProcessorInformationEx
-    size = DWORD(0)
-    query(0, None, _byr(size))
-    _v1 = size.value
-    if not _v1 or not query(0, buf := ctypes.create_string_buffer(_v1), _byr(size)): return
+    (query := _k32().GetLogicalProcessorInformationEx)(0, None, _byr((size := DWORD(0))))
+    if not (_v1 := size.value) or not query(0, buf := ctypes.create_string_buffer(_v1), _byr(size)): return
     offset = count = 0
     while offset + 8 <= _v1:
         rel, rec_size = _upf("<II", buf, offset)
@@ -615,9 +601,8 @@ def planning_hardware(ctx):
             return facts
     with _sup(ImportError, AttributeError, OSError, ValueError):
         import winreg
-        dev = _primary_display_device()
         prefix = "\\Registry\\Machine\\"
-        if dev and scf(dev.description) == scf(gpu) and cf_start(dev.device_key, prefix.casefold()):
+        if (dev := _primary_display_device()) and scf(dev.description) == scf(gpu) and cf_start(dev.device_key, cf(prefix)):
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, dev.device_key[len(prefix):]) as key: value, _ = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")
             if is_by(value) and leq(value, 8): value = int.from_bytes(value, "little")
             if is_int(value) and value > 0: facts["vram_bytes"] = value
@@ -648,8 +633,7 @@ def _tune_snapshot(ctx, changed, snapshot_fn):
     if (overwrite := [p for p in changed if p.resolve().is_relative_to(ow_root)]):
         manifest = read_json(manifest_path := snap / "manifest.json")
         manifest["roots"]["mods"] = str(ctx.mo2.resolve())
-        _c0 = manifest["records"]
-        for record in _c0:
+        for record in (_c0 := manifest["records"]):
             if veq(record, "root", "mods"): record["rel"] = "mods/" + record["rel"]
         for path in overwrite:
             (payload := Path(snap, "payload", str(len(_c0)))).parent.mkdir(exist_ok=True)
@@ -679,8 +663,7 @@ def _render_dll_hashes(ctx):
 def c1_stale(ctx):
     path = pf(ctx, "modops-c1.json")
     def bare(p): return {**p, 'cs': {**gd(p, 'cs'), 'Upscaling': {k: v for k, v in gmit(gmap(p, 'cs'), 'Upscaling') if k != 'frameGenerationMode'}}}
-    rec = read_json_dict(path)
-    if ndict(won := g2(rec, "winner", "preset")): return ""
+    if ndict(won := g2((rec := read_json_dict(path)), "winner", "preset")): return ""
     if (card := rec.get("card")) and card != graphics_card(ctx): return "another graphics card or video memory size"
     if (disp := rec.get("display")) and any(cur := lmap(gmap(_hwr(ctx), "display").get, _QT23)) and disp != cur:
         return "display resolution or refresh rate changed"
@@ -689,8 +672,8 @@ def c1_stale(ctx):
     if is_dict(saved_dlls := rec.get("render_dlls")):
         cur_dlls = _render_dll_hashes(ctx)
         return next((f"{n}.dll changed since the measurement" for n in cur_dlls if gne(saved_dlls, n, cur_dlls[n])), "")
-    dlls = [p for n in _QT22 if (p := _find_config(ctx, 'SKSE/Plugins/%s.dll' % n))]
-    return next((f"{p.name} was installed after the measurement" for p in dlls if fmtime(p) > fmtime(path)), "")
+    return next((f"{p.name} was installed after the measurement" for n in _QT22
+                 if (p := _find_config(ctx, 'SKSE/Plugins/%s.dll' % n)) and fmtime(p) > fmtime(path)), "")
 def c1_winner_preset(ctx):
     if "another graphics card" in c1_stale(ctx): return {}
     won = _try(lambda: gmap(gmap(read_json(pf(ctx, 'modops-c1.json')), 'winner'), 'preset'), {}, (OSError, ValueError, AttributeError))
@@ -719,12 +702,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     _hdr_keys = _QT2000
     def _has_hdr(d): return is_dict(d) and any_in(_hdr_keys, d)
     rep_d = gmap(_hwr(ctx), "display")
-    probe_d = ({} if explicit_hw or not_nt() or any(k in hardware or k in rep_d for k in _QT2001)
-               else _try(_hw.probe_hdr_display, {}))
-    hdr_disp = {**(rep_d if _has_hdr(rep_d) else {}), **(as_dict(probe_d)), **(hardware if _has_hdr(hardware) else {})}
+    _a1 = (hdr_disp := {**(rep_d if _has_hdr(rep_d) else {}), **(as_dict(
+        {} if explicit_hw or not_nt() or any(k in hardware or k in rep_d for k in _QT2001) else _try(_hw.probe_hdr_display, {})
+    )), **(hardware if _has_hdr(hardware) else {})}).get
     scale = gd(_modops().load_json(ctx.catalogue), "scale") if isf(ctx.catalogue) else {}
-    settings = _modops().read_local_settings()
-    saved = dict(old) if is_dict(old := settings.get("tune")) else {}
+    saved = dict(old) if is_dict(old := (settings := _modops().read_local_settings()).get("tune")) else {}
     if ga(ctx, "command") == "go": fps = None  # go passes the catalogue default, not an owner choice
     for k, v in (("fps", fps), ("vrr", vrr)):
         if v == "auto": saved.pop(k, None)
@@ -737,32 +719,26 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         ban(vrr not in _QT21, "vrr must be on, off, or unknown")
         vrr_value = _QT1015[vrr]
         vrr_source = "cli" if cli_vrr else "local-settings"
-    else: vrr_value, vrr_source = (hardware.get("vrr") if "vrr" in hardware else hardware.get("vrr_active")), "probe"
+    else:
+        vrr_value = hardware.get("vrr") if "vrr" in hardware else hardware.get("vrr_active")
+        vrr_source = "probe"
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
     gpu = gs_o(hardware, "gpu")
-    vendor = gcf(hardware, "vendor") or (
-        "nvidia" if "nvidia" in gpu.casefold() else "amd" if _AMD_RE.search(gpu) else "intel" if _INTEL_RE.search(gpu) else ""
-    )
-    nvidia = vendor == "nvidia"
-    nvidia_rtx = nvidia and (geq(hardware, "upscale_method", 3) or gno(hardware, "upscale_method") and rx_b(_RTX_RE, gpu))
+    nvidia_rtx = (nvidia := (vendor := gcf(hardware, "vendor") or (
+        "nvidia" if "nvidia" in cf(gpu) else "amd" if _AMD_RE.search(gpu) else "intel" if _INTEL_RE.search(gpu) else ""
+    )) == "nvidia") and (geq(hardware, "upscale_method", 3) or gno(hardware, "upscale_method") and rx_b(_RTX_RE, gpu))
     nvidia_dlssg = nvidia_rtx and (geq(hardware, "fg_family", "dlss_g") or gno(hardware, "fg_family") and rx_b(_DLSSG_RE, gpu))
-    vram_b = int(gnum(hardware, "vram_bytes") or (gnum(hardware, "vram_mib") * (1 << 20)) or (gnum(hardware, "vram_gb") * _hw.GIB))
+    vgb = _har_vram_class_gib(vram_b) if (vram_b := int(gnum(hardware, "vram_bytes") or (gnum(hardware, "vram_mib") * (1 << 20)) or (gnum(hardware,
+            "vram_gb") * _hw.GIB))) else 0
     def fc(p): return _find_config(ctx, 'SKSE/Plugins/' + p)
     def tv(p): return _tune_values(_tune_text(p)[0])
     def f3(xs): return {(s, k): v for s, k, v in xs}
     def cfk2(k): return m_tup(str.casefold, k)
-    tp = "TheosRenderPipeline"
-    trp_dll = fc(tp + ".dll")
-    if "trp_eligible" in hardware:
-        trp_hw = bool(hardware.get("trp_eligible") and not gfl(hardware, "trp_enabled") and not gis(hardware, "trp_suppressed"))
-    else:
-        v12_ok = (_har_vram_class_gib(vram_b) >= 12) if vram_b else (explicit_hw and nrx(_QR9042, gpu))
-        trp_hw = bool(nvidia_dlssg and v12_ok)
-    trp = bool(trp_dll and trp_hw)
-    intel_xess = vendor == "intel" and (
-        geq(hardware, "upscale_method", 1) or gno(hardware, "upscale_method") and bool(vram_b and _har_vram_class_gib(vram_b) >= _har_INTEL_FG_MIN_GIB)
-    )
-    engine, base, custom, cs = (fc(p) for p in _QT20)
+    trp_dll = fc((tp := "TheosRenderPipeline") + ".dll")
+    trp = bool(trp_dll and (bool((hardware.get("trp_eligible") and not gfl(hardware, "trp_enabled") and not gis(hardware, "trp_suppressed"))
+                  if "trp_eligible" in hardware else (nvidia_dlssg and (vgb >= 12 if vram_b else (explicit_hw and nrx(_QR9042, gpu)))))))
+    intel_xess = vendor == "intel" and (geq(hardware, "upscale_method", 1) or gno(hardware, "upscale_method") and vgb >= _har_INTEL_FG_MIN_GIB)
+    engine, base, custom, cs = map(fc, _QT20)
     ban(not engine or not base, "tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
     if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError(
             "; ".join(
@@ -771,53 +747,42 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if not cs and fc("CommunityShaders.dll"): cs = mp(ctx, __import__("modops_mcm").MOD_NAME) / "SKSE/Plugins/CommunityShaders/SettingsUser.json"
     cs_text, cs_encoding, cs_bom = _tune_text(cs) if cs else ("", "utf-8", b"")
     cs_data = _jloads(cs_text.strip() or '{"Version": "2-0-6-0", "Upscaling": {}}') if cs else {}  # first run: seed the file
-    upscale = og(cs_data, "Upscaling")
-    ban(upscale is not None and ndict(upscale), "Community Shaders Upscaling settings are not an object")
+    ban((upscale := og(cs_data, "Upscaling")) is not None and ndict(upscale), "Community Shaders Upscaling settings are not an object")
     cs_v2 = is_dict(cs_data) and (v0 := _rsplit(r"[-.]", gs_o(cs_data, "Version"), maxsplit=1)[0]).isdigit() and int(v0) >= 2
-    adv_en = hdr_disp.get("advanced_color_enabled")
+    adv_en = _a1("advanced_color_enabled")
     wide_enf = gb(hdr_disp, "wide_color_enforced")
-    hdr10 = hdr_disp.get("hdr10_active")
-    hdr = (
-        (bool(hdr10 and not wide_enf) if hdr10 is not None
-         else bool(adv_en and not wide_enf) if adv_en is not None
-         else (False if wide_enf else hdr_disp.get("hdr_active")))
-        if (cs_v2 and hdr_disp) else None
-    )
-    low_vram_fg = bool(vram_b and _har_vram_class_gib(vram_b) < _har_INTEL_FG_MIN_GIB)
-    gpu_fg = (hardware.get("fg_supported") if gok(hardware, "fg_supported")
-              else (gne(hardware, "fg_family", "none")) if gok(hardware, "fg_family")
-              else bool(_hw.FG_GPU_RE.search(gpu) or _RTX23_RE.search(gpu)))
-    fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and gpu_fg and not low_vram_fg and ng(preset, "fallback"))
+    hdr10 = _a1("hdr10_active")
+    hdr = (False if wide_enf else bool(hdr10) if hdr10 is not None else bool(adv_en) if adv_en is not None else _a1("hdr_active")
+           ) if (cs_v2 and hdr_disp) else None
     preset_fg = g2(gmap(preset, "cs"), "Upscaling", "frameGenerationMode", 1)
-    fg_opt_out = gfl(saved, "fg")
-    if trp:
-        c1_doc = c1_raw if is_dict(c1_raw := read_json_or(pf(ctx, "modops-c1.json"), {})) else {}
-        fg = bool(fg_ok and not fg_opt_out and not bool(gfl(c1_doc, "fg") or (c1_doc.get("fg_ab") and preset_fg == 0) or gfl(preset,
-                "trp_fg"))) if refresh else None
-    else:
-        fg = bool(fg_ok and not fg_opt_out and (upscale is not None if cs_v2 else bool(upscale and "frameGenerationMode" in upscale)) and preset_fg
-                != 0) if refresh else None
-    notes = (
-        (["Community Shaders SettingsUser.json not found, upscaling and frame generation skipped"]
+    c1_doc = c1_raw if trp and is_dict(c1_raw := read_json_or(pf(ctx, "modops-c1.json"), {})) else {}
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and (
+        hardware.get("fg_supported") if gok(hardware, "fg_supported")
+        else gne(hardware, "fg_family", "none") if gok(hardware, "fg_family")
+        else bool(_hw.FG_GPU_RE.search(gpu) or _RTX23_RE.search(gpu))
+    ) and not (vram_b and vgb < _har_INTEL_FG_MIN_GIB) and ng(preset, "fallback") and not gfl(saved, "fg") and (
+        not (gfl(c1_doc, "fg") or (c1_doc.get("fg_ab") and preset_fg == 0) or gfl(preset, "trp_fg")) if trp
+        else (upscale is not None if cs_v2 else bool(upscale and "frameGenerationMode" in upscale)) and preset_fg != 0
+    )) if refresh else None
+    _a0 = (notes := (["Community Shaders SettingsUser.json not found, upscaling and frame generation skipped"]
          if not cs and not trp else
          ["Community Shaders Upscaling settings missing or empty, skipped"]
          if cs and not trp and (upscale is None if cs_v2 else not upscale) else [])
         + (["display refresh unknown, frame limit and Community Shaders upscaling skipped"]
            if not refresh else
            [('frame generation disabled below %s Hz' % TUNE_FG_MIN_HZ)]
-           if refresh < TUNE_FG_MIN_HZ else [])
-    )
+           if refresh < TUNE_FG_MIN_HZ else [])).append
     if refresh and refresh >= 120 and vrr_value is False and vrr_source == "probe":
-        notes.append(
+        _a0(
             "NVIDIA G-Sync/VRR probed off on >=120 Hz display, enable G-Sync for Windowed and Fullscreen or run `tune --vrr on`"
             if nvidia else
             "VRR probed off on >=120 Hz display, enable FreeSync/AdaptiveSync or run `tune --vrr on`"
         )
-    if preset.get("fallback"): notes.append("hardware report missing or unusable; medium preset, frame generation off")
+    if preset.get("fallback"): _a0("hardware report missing or unusable; medium preset, frame generation off")
     frame_limit = None if not refresh else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     if refresh and fps is not None:
         frame_limit = min(int(fps), frame_limit if fg else refresh)
-        if int(fps) > frame_limit: notes.append('requested {} fps is above the {} Hz display{}; capped at {}'.format(fps, refresh,
+        if int(fps) > frame_limit: _a0('requested {} fps is above the {} Hz display{}; capped at {}'.format(fps, refresh,
                 ' with frame generation' if fg else '', frame_limit))
     _TT = qa_table("tune")
     def _flat(d): return {(s, k): v for s, m in d.items() for k, v in m.items()}
@@ -832,7 +797,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if width and height:
         render[_QT127] = f"{int(width)}x{int(height)}"
         vupd(ini_set, "SkyrimPrefs.ini", {_QT128: str(int(width)), _QT129: str(int(height))})
-    else: notes.append("display resolution unknown; existing resolution retained")
+    else: _a0("display resolution unknown; existing resolution retained")
     for fn, secs in gmit(preset, "ini"):
         upd_d(ini_set, fn, {(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]:
@@ -849,8 +814,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             'mcm_unlocked_en' if getattr(ctx, 'lang', 'zh') == 'en' else 'mcm_unlocked').items()))):
         if fc(dll) or fc(rel):
             t = fc(rel) or m2(ctx, "overwrite/SKSE/Plugins", rel)
-            if sec or ("", k.casefold()) in tv(t): updates[t][(sec, k)] = v
+            if sec or ("", cf(k)) in tv(t): updates[t][(sec, k)] = v
     # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
+    trp_out = mp(ctx, "ModOps_Output/SKSE/Plugins", tp + ".ini") if trp_dll else None
     trp_ini = (fc(tp + ".ini") or (trp_dll.with_suffix(".ini") if trp else None)) if trp_dll else None
     trp_user = fc(tp + ".User.ini") if trp_dll else None
     qm = g0(preset_cs, _QT133)
@@ -858,6 +824,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     trp_opt = f3(_TT["trp_opt"]) | ({_QT134: "2"} if has_cs or qm == 0 else {})
     trp_base = f3(_TT["trp_base"])
     if trp:
+        if trp_out and isf(trp_out):
+            if not dry_run: unlink_ok(trp_out)
+            if trp_ini == trp_out: trp_ini = trp_dll.with_suffix(".ini")
         for t in filter(None, (trp_ini, trp_user)):
             trp_vals = tv(t)
             vupd(updates, t, {**({_QT136: str(bool(fg)).lower()} if (fg is not None and (t == trp_ini or _QT19 in trp_vals)) else {}), **trp_base,
@@ -865,22 +834,20 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                 **{k: v for k, v in trp_opt.items() if (not trp_vals) or (cfk(k, 0), cfk(k, 1)) in trp_vals},
                 _QT135: "zh-TW" if getattr(ctx, "lang", "zh") != "en" and fc(tp + "/Lang/zh-TW.ini") else "en"})
     elif trp_dll:
-        for t in filter(None, (trp_ini, trp_user, mp(ctx, "ModOps_Output/SKSE/Plugins", tp + ".ini"))):
+        for t in uniq(filter(None, (trp_ini, trp_user, trp_out if trp_ini is None or isf(trp_out) else None))):
             if t != trp_user or _QT19 in tv(t): updates[t][_QT136] = "false"
             updates[t][_QT137] = "3"
             updates[t][("Settings", "Enable")] = "false"
-    ef_doc = parse_engine_fixes_toml(_tune_text(engine)[0])
-    if not (ef_v7 := veq(ef_doc, "schema_version", "v7")):
+    if not (ef_v7 := veq((ef_doc := parse_engine_fixes_toml(_tune_text(engine)[0])), "schema_version", "v7")):
         engine_values = _flat(gd(_TT, "engine_v6"))
-        notes.append("ENGINE_FIXES_LEGACY_V6: EngineFixes.toml uses legacy v6 schema on 1.7.104")
+        _a0("ENGINE_FIXES_LEGACY_V6: EngineFixes.toml uses legacy v6 schema on 1.7.104")
     for k, v in engine_values.items():
-        ck = cfk2(k)
-        if (row := gd(ef_doc['sections'], ck[0]).get(ck[1])) is None and (not (ef_v7 and ck == _QT4066 and bool(ef_doc['sections']))): continue
+        if (row := gd(ef_doc['sections'],
+                (ck := cfk2(k))[0]).get(ck[1])) is None and (not (ef_v7 and ck == _QT4066 and bool(ef_doc['sections']))): continue
         updates[engine][k] = row[2] if row and ck in _QT4065 and _try(lambda g=row[2]: int(g), 0, ValueError) >= int(v) else v
     custom_values = tv(custom) if custom else {}
     for k, v in render.items(): updates[custom if custom and cfk2(k) in custom_values else base][k] = v
-    profile_custom = pf(ctx, "SkyrimCustom.ini")
-    custom_ini_values = tv(profile_custom)
+    custom_ini_values = tv((profile_custom := pf(ctx, "SkyrimCustom.ini")))
     for fn, values in ini_set.items():
         for k, v in values.items(): updates[profile_custom if fn != "settings.ini" and cfk2(k) in custom_ini_values else pf(ctx, fn)][k] = v
     if nisf(profile_custom): sdd(updates, profile_custom)
@@ -895,7 +862,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         old = _tune_values(text)
         content = bom + _section_values(text, values).encode(enc)
         if (path.read_bytes() if isf(path) else None) != content: outputs[path] = content
-        entries = [mkd('section key old new', sec, k, gl(old, (sec.casefold(), k.casefold())), v) for (sec, k), v in values.items()]
+        entries = [mkd('section key old new', sec, k, gl(old, (cf(sec), cf(k))), v) for (sec, k), v in values.items()]
         changes.extend({"file": str(path), **row} for row in entries if vne(row, "old", [row["new"]]))
         ap_d(files, 'path settings changed', str(path), entries, path in outputs)
     if (quickloot := fc("QuickLootIE.json")):
@@ -911,11 +878,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             ap_d(files, 'path settings changed', str(target), rows, True)
     cs_entries = []
     def cs_set(sec, k, new):
-        block = sdd(cs_data, sec) if cs_v2 and sec not in cs_data else cs_data.get(sec)
-        ban(ndict(block) or (not cs_v2
+        ban(ndict((block := sdd(cs_data, sec) if cs_v2 and sec not in cs_data else cs_data.get(sec))) or (not cs_v2
                 and k not in block), 'Community Shaders {}/{} missing from SettingsUser.json; tune cannot set owned keys'.format(sec, k))
-        old = block.get(k)
-        new = bool(new) if is_bool(old) else new
+        new = bool(new) if is_bool((old := block.get(k))) else new
         ap_d(cs_entries, 'section key old new', sec, k, old, new)
         if old != new or type(old) is not type(new): block[k] = new
     if cs and (upscale is not None if cs_v2 else upscale) and refresh:
@@ -934,31 +899,27 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and is_dict(cs_data):
         active_pl = active_plugins_list(ctx.profile_dir)
-        has_weather = cs_v2 and amap(_WEATHER_RE.search, active_pl)
-        has_lux = cs_v2 and amap(_LUX_ESP_RE.match, active_pl)
-        boot_keys = ("Effects11", *(_QT139 if has_weather else ()),
+        boot_keys = ("Effects11", *(_QT139 if (has_weather := cs_v2 and amap(_WEATHER_RE.search, active_pl)) else ()),
                      *(("UnifiedWater",) if (cs_v2 and (lge(active_pl, 200) or amap(_BIG_WORLDS_RE.match, active_pl))) else ()))
         cs_overrides = {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if vne(k, 0, "Upscaling")}}
         if cs_v2: cs_overrides[_QT140] = 0
-        if cs_v2 and vram_b and _har_vram_class_gib(vram_b) >= 24 and gin(preset, "name", _QT16): cs_overrides.update(f3(_TT["cs_ultra_24g"]))
-        if has_lux: cs_overrides.update(f3(_TT["cs_lux"]))
+        if cs_v2 and vgb >= 24 and gin(preset, "name", _QT16): cs_overrides.update(f3(_TT["cs_ultra_24g"]))
+        if (cs_v2 and amap(_LUX_ESP_RE.match, active_pl)): cs_overrides.update(f3(_TT["cs_lux"]))
         for (sec, k), v in cs_overrides.items():
             if not (sec == "Disable at Boot" and k in boot_keys): cs_set(sec, k, v)
-        boot = gd(cs_data, "Disable at Boot")
-        ban(ndict(boot), "Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
+        ban(ndict((boot := gd(cs_data, "Disable at Boot"))), "Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
         for bk in boot_keys:  # CS default packs rely on vanilla weathers; UnifiedWater hangs >820s on Vicn mega-worlds
             ap_d(cs_entries, 'section key old new', "Disable at Boot", bk, old := boot.get(bk), True)
             if old is not True:
                 boot[bk] = True
                 cs_data["Disable at Boot"] = boot
         if cs_v2 and hdr is True:
-            pn = pn if type(pn := hdr_disp.get("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
-            sw = sw if type(sw := hdr_disp.get("sdr_white_nits")) in (int, float) and sw > 0 else 203
+            pn = pn if type(pn := _a1("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
+            sw = sw if type(sw := _a1("sdr_white_nits")) in (int, float) and sw > 0 else 203
             for k, v in mk('dontShowHDRWarning enableHDR hdrAutoDetected hdrPaperWhite hdrPeakNits hdrUIBrightness', True, True, True, round(max(80,
                     min(480, sw))), max(400, min(10000, round(pn))), 1.0).items(): cs_set("HDR Display", k, v)
         elif cs_v2 and hdr is False: cs_set("HDR Display", "enableHDR", False)
-        cs_p = gmap(cs_data, "Presets")
-        seen = lflt(is_text, gseq(cs_p, "defaultPacksSeen"))
+        seen = lflt(is_text, gseq((cs_p := gmap(cs_data, "Presets")), "defaultPacksSeen"))
         for k, v in (_QT141, ("defaultPacksSeen", [*seen, *(x for x in _CS_PACKS if x not in seen)])) if has_weather else (): cs_set("Presets", k, v)
         if has_weather or (cs_v2 and trp) or (cs_v2 and "Theos Render Pipeline" in gseq(cs_p, "baselinePackIds")):
             cur = [x for x in gseq(cs_p, "baselinePackIds") if is_text(x) and not (has_weather and x in _CS_PACKS)]
@@ -976,7 +937,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                     "fps_override": int(fps) if fps is not None else None}, fg, bool(trp), frame_limit, files, changes, notes, dry_run, None)
     if dry_run: return result
     if not measured and (why := c1_stale(ctx)):
-        notes.append("C1 measurement is stale: " + why)
+        _a0("C1 measurement is stale: " + why)
         write_json(c1 := pf(ctx, "modops-c1.json"), {**read_json(c1), "status": "UNVERIFIED", "reason": "C1_STALE: " + why})
     receipt = pf(ctx, "modops-tune.json")
     if outputs or nisf(receipt) or gne(prev := _modops().load_json(receipt), "hardware", hardware) or gne(prev, "policy", result["policy"]):
@@ -999,16 +960,16 @@ def optimize_game_audit(ctx):
     try: plan = tune(ctx, dry_run=True)
     except ValueError as exc: return {"status": "UNVERIFIED", "error": str(exc)}
     sb = _find_config(ctx, "SKSE/Plugins/ScrambledBugs.json")
-    scrambled = sb and {"path": str(sb), "valid_json": _try(lambda: is_dict(_jloads(_rsub(r'("(?:\\.|[^"\\])*")|/\*.*?\*/|//[^\r\n]*',
-        lambda m: m[1] or "", rtext_s(sb), flags=re.S))), False, (OSError, ValueError))}
     return mkd('status pending notes scrambled_bugs engine_fixes', "CHANGE" if (pending := [pick_k(c, _QT15) for c in plan["changes"]]) else "OPTIMAL",
-            pending, plan["notes"], scrambled or None, check_engine_fixes(ctx))
+            pending, plan["notes"], (sb and {"path": str(sb), "valid_json": _try(lambda: is_dict(_jloads(_rsub(r'("(?:\\.|[^"\\])*")|/\*.*?\*/|//[^\r\n]*',
+        lambda m: m[1] or "", rtext_s(sb), flags=re.S))), False, (OSError, ValueError))}) or None, check_engine_fixes(ctx))
 def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
     execute = execute or subprocess.run
     mem = {"free_ram_gb": None, "free_vram_gb": None}
     if (status := _try(_hw.memory_status)): mem["free_ram_gb"] = r2(status.q0 / GIB)  # q0: ullAvailPhys
     need = __import__("modops_elevate").pagefile_target(status.total_phys >> 20 if status else 0)[1] / 1024  # RAM + pagefile >= 48 GB
-    if (rows := _nvsmi_lines("memory.free", nvidia or shutil.which("nvidia-smi"), runner=execute)): mem["free_vram_gb"] = [round(int(x.strip()) / 1024, 2) for x in rows if x.strip().isdigit()]
+    if (rows := _nvsmi_lines("memory.free", nvidia or shutil.which("nvidia-smi"), execute)): mem["free_vram_gb"] = [round(int(x.strip()) / 1024, 2) for x
+            in rows if x.strip().isdigit()]
     disks = {}
     for key, path in (("mo2", ctx.mo2), ("game", ctx.game)):
         if path is None: continue
@@ -1045,8 +1006,7 @@ def _wer_localdumps():
         except OSError: continue
     return
 def crash_capture_preflight(ctx, *, wer_reader=None):
-    problems = []
-    _b0 = problems.append
+    _b0 = (problems := []).append
     if not (wer := (wer_reader or _wer_localdumps)()
             or {}): _b0(
                 r"WER LocalDumps\SkyrimSE.exe not set: add HKCU\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe "
@@ -1081,14 +1041,10 @@ def _rva_location(data, rva, sections, headers_end):
 def _pe_export(path, name=b"SKSEPlugin_Version", size=0):
     n_s = dec_a(name)
     ban(fsz(path) > 128 << 20, "SKSE DLL too large to inspect")
-    data = path.read_bytes()
-    ban(llt(data, 512) or data[:2] != b"MZ", "not a PE executable")
-    pe = u32(data, 0x3c)
-    ban(llt(data, pe + 24) or data[pe:pe + 4] != b"PE\0\0", "PE signature missing")
+    ban(llt((data := path.read_bytes()), 512) or data[:2] != b"MZ", "not a PE executable")
+    ban(llt(data, (pe := u32(data, 0x3c)) + 24) or data[pe:pe + 4] != b"PE\0\0", "PE signature missing")
     n_sections = u16(data, pe + 6)
-    opt_size = u16(data, pe + 20)
-    opt = pe + 24
-    ban(llt(data, opt + opt_size) or vne(_upf("<H", data, opt), 0, 0x20b), "not a PE32+ DLL")
+    ban(llt(data, (opt := pe + 24) + (opt_size := u16(data, pe + 20))) or vne(_upf("<H", data, opt), 0, 0x20b), "not a PE32+ DLL")
     ban(opt_size < 120, "PE optional header too small")
     headers_end, (exports_rva, exports_size) = u32(data, opt + 60), _upf("<II", data, opt + 112)
     ban(not exports_rva or not exports_size, n_s + " export absent")
@@ -1103,24 +1059,19 @@ def _pe_export(path, name=b"SKSEPlugin_Version", size=0):
         if llt(data, names_at + i * 4 + 4): break
         if (end := data.find(b"\x00", (start := tr(u32(data, names_at + i * 4))), min(len(data), start + 100))) < 0 or data[start:end] != name: continue
         ban((ordinal := u16(data, ords + 2 * i)) >= functions, "invalid exported ordinal")
-        export_rva = u32(data, funcs + 4 * ordinal)
-        ban(exports_rva <= export_rva < exports_rva + exports_size, "forwarded %s export" % n_s)
+        ban(exports_rva <= (export_rva := u32(data, funcs + 4 * ordinal)) < exports_rva + exports_size, "forwarded %s export" % n_s)
         if size <= 0: return data, tr(export_rva)
         for va, vs, ra, rs in ((0, headers_end, 0, min(headers_end, len(data))), *sections):
             if va <= export_rva < va + max(vs, rs):
-                rel = export_rva - va
-                end_raw = ra + min(rs, rel + size)
+                end_raw = ra + min(rs, (rel := export_rva - va) + size)
                 ban((vs or rs) - rel < size or (rel < rs and end_raw > len(data)), n_s + " truncated")
                 return data, (data[ra + rel:end_raw] if rel < rs else b"").ljust(size, b"\x00")
         raise ValueError("PE RVA does not resolve to on-disk data")
     raise ValueError(n_s + " export absent")
 def parse_skse_version(path, runtime=RUNTIME):
     path = Path(path)
-    info = (
-        mkd('name plugin_version runtime_versions address_library_independent signature_independent exact_runtime_match skse_required '
-            'compatible status source', path.stem, None, [], False, False, False, None, None, "UNKNOWN", str(path))
-    )
-    _b0 = info.update
+    _b0 = (info := mkd('name plugin_version runtime_versions address_library_independent signature_independent exact_runtime_match skse_required '
+            'compatible status source', path.stem, None, [], False, False, False, None, None, "UNKNOWN", str(path))).update
     if runtime is None: return {**info, 'reason': "installed game runtime is unavailable"}
     try: data, blob = _pe_export(path, size=848)
     except PermissionError as exc: return {**info, 'status': "UNREADABLE", 'reason': _err(exc)}
@@ -1137,8 +1088,8 @@ def parse_skse_version(path, runtime=RUNTIME):
     info["data_version"] = version
     if version != 1: return {**info, 'reason': "unsupported SKSEPlugin_Version data version"}
     name, (indep_ex, indep), raw_vers = dec_a(blob[8:264].split(b"\0", 1)[0]), _upf("<II", blob, 772), _upf("<16I", blob, 780)
-    versions = raw_vers[:raw_vers.index(0)] if 0 in raw_vers else raw_vers
-    exact = ((runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | (runtime[3] if lgt(runtime, 3) else 0)) in versions
+    exact = ((runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | (runtime[3] if lgt(runtime,
+            3) else 0)) in (versions := raw_vers[:raw_vers.index(0)] if 0 in raw_vers else raw_vers)
     _b0(name=name, plugin_version=plugin_version, runtime_versions=lmap('0x{:08X}'.format, versions), version_independence_ex=indep_ex,
             version_independence=indep, build_timestamp=u32(data, u32(data, 0x3c) + 8), exact_runtime_match=exact, skse_required=u32(blob, 844))
     if not name or (indep & ~7) or (indep_ex & ~3):
@@ -1149,8 +1100,7 @@ def parse_skse_version(path, runtime=RUNTIME):
     ng_minor6_bad = bool(indep & 1) and tuple(runtime[:3]) >= _QT1020 and b"Data/SKSE/Plugins/versionlib-{}.bin" in data and bool(
             _rsearch(rb"\x66[\x40-\x4f]?\x83[\xf8-\xff]\x06([\x40-\x4f]?)\x0f\x95([\xc0-\xc7])\1\xfe\2", data))  # pre-1.7 CommonLibSSE-NG setne: minor != 6 -> SE
     addr_bad = bool(indep & 1) and tuple(runtime[:3]) >= _QT1020 and not (indep_ex & 2)
-    independent = bool(indep & 3) and not (addr_bad or ng_minor6_bad)
-    struct_bad = independent and tuple(runtime[:3]) >= _QT13 and not (indep & 4 or indep_ex & 1)
+    struct_bad = (independent := bool(indep & 3) and not (addr_bad or ng_minor6_bad)) and tuple(runtime[:3]) >= _QT13 and not (indep & 4 or indep_ex & 1)
     _b0(address_library_independent=bool(independent and indep & 1 and not struct_bad),
             signature_independent=bool(independent and indep & 2 and not struct_bad))
     if ng_minor6_bad: _b0(status="HEADER_BAD", compatible=False, reason="pre-1.7 CommonLibSSE-NG minor!=6 check crashes on 1.7+")
@@ -1162,8 +1112,7 @@ def parse_skse_version(path, runtime=RUNTIME):
     return info
 def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
     from modops_vfs_engine import disable_mods, inspect_dlls
-    inspection = inspect_dlls(ctx, parser=parser)
-    unreadable = inspection["unreadable"]
+    unreadable = (inspection := inspect_dlls(ctx, parser=parser))["unreadable"]
     denied_mods = set(inspection["unreadable_mods"])
     problems = [mkd('mod dll status reason', r["mod"], r["dll"], r["status"], r["reason"]) for r in inspection["dlls"] if r["effective"] and vin(r,
             "status", {"HEADER_BAD", "REJECTED"})]
@@ -1193,7 +1142,7 @@ def ensure_loot_data(ctx, game_path=None, local_path=None):
             "master = 'Skyrim.esm'", f"masterlistSource = {_jdumps(LOOT_MASTERLIST_PIN['url'])}", 'minimumHeaderVersion = 1.7',
             "name = 'TES V: Skyrim Special Edition'",
             f'path = {_jdumps(str(game_path or ctx.game), ensure_ascii=False)}']) + '\n' + (f'local_path = {_jdumps(str(local_path),
-            ensure_ascii=False)}\n' if local_path else ''))), (data / 'games/Skyrim Special Edition/userlist.yaml', LOOT_USERLIST.encode()))):
+            ensure_ascii=False)}\n' if local_path else ''))), (data / 'games/Skyrim Special Edition/userlist.yaml', enc_u(LOOT_USERLIST)))):
         if nisf(path) or path.read_bytes() != want: atomic_replace_bytes(path, want, make_parents=True, durable=True)
     return data
 def _loot_qt_dialog(win):
@@ -1202,16 +1151,14 @@ def _loot_qt_dialog(win):
     return gis(win, "visible") and title and cfne(title, "loot") and gcf(win, "exe") == "loot.exe" and klass.startswith("qt") and "qwindow" in klass
 def _loot_tail_bytes(log, nbytes):
     with log.open("rb") as s:
-        size = s.seek(0, 2)
-        s.seek(start := max(0, size - nbytes))
+        s.seek(start := max(0, (size := s.seek(0, 2)) - nbytes))
         return size, start, s.read()
 def _loot_stop_signal(data, windows, state=None):
     log = data / "LOOTDebugLog.txt"
     ambig = None
-    tail = _try(lambda: _loot_tail_bytes(log, 512 * 1024), None, OSError) if isf(log) else None
-    lines = dec_sr(tail[2]).splitlines() if tail else []
-    for l in reversed(lines):
-        if LOOT_CANCEL_TEXT in l.casefold(): return {"source": "log", "message": l[:500]}
+    for l in reversed((lines := dec_sr(tail[2]).splitlines() if (tail := _try(lambda: _loot_tail_bytes(log, 512 * 1024), None,
+            OSError) if isf(log) else None) else [])):
+        if LOOT_CANCEL_TEXT in cf(l): return {"source": "log", "message": l[:500]}
     for win in windows:
         if LOOT_CANCEL_TEXT in (title := gs_o(win, "title")).casefold(): return {"source": "window", "message": title[:500]}
         if (_c0 := win.get)("visible") and (_c0("modal") or _loot_qt_dialog(win)):
@@ -1219,9 +1166,8 @@ def _loot_stop_signal(data, windows, state=None):
             if scf(title) != "ambiguous load order detected": return sig
             ambig = ambig or sig  # LOOT 0.29 --auto-sort sorts behind it, applies, quits
     if state is not None and (tail or ambig):  # LOOT 0.29 cancels silently: a quiet log is a stall
-        checked = gb(state, "checked") or any(cfin(LOOT_INSTALL_CHECK, l.casefold()) for l in lines)  # latched: a 512 KB tail can roll past it
-        done = gb(state, "sorted") or any(m in l for m in LOOT_SORT_COMPLETE_MARKERS for l in lines)
-        upd_k(state, 'checked sorted', checked, done)
+        checked = gb(state, "checked") or any(cfin(LOOT_INSTALL_CHECK, cf(l)) for l in lines)  # latched: a 512 KB tail can roll past it
+        upd_k(state, 'checked sorted', checked, (done := gb(state, "sorted") or any(m in l for m in LOOT_SORT_COMPLETE_MARKERS for l in lines)))
         tag = (sz := tail[0] if tail else -1, checked and not done)
         upd_k(state, 'idle size tag', (g0(state, "idle") + 1 if geq(state, "tag", tag) else 1) if (tag[1] or ambig) else 0, sz, tag)
         if vge(state, "idle", LOOT_STALL_POLLS): return ambig or {"source": "log_no_sort",
@@ -1236,13 +1182,13 @@ def _enum_windows(fn):
 def _hwnd_text(u, hwnd, api, size):
     _apis(u, f"{api}:I H W I")[0](hwnd, buf := _cub(size), size)
     return buf.value
+def _vis(u, hwnd): return _apis(u, "IsWindowVisible:B H")[0](hwnd)
 def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
     if nint(mo2_pid) or mo2_pid <= 0 or (not_nt() and enum_fn is None): return 0
     closed = []
     def visit(u, hwnd):
         u = user32 or u
-        if (pid_fn or _window_pid)(hwnd) != mo2_pid: return True
-        if not _apis(u, "IsWindowVisible:B H")[0](hwnd): return True
+        if (pid_fn or _window_pid)(hwnd) != mo2_pid or not _vis(u, hwnd): return True
         t = _hwnd_text(u, hwnd, "GetWindowTextW", 256)
         if (((cl := cf(_hwnd_text(u, hwnd, "GetClassNameW", 256))) == "#32770" or ("qt" in cl and "qwindow" in cl))
                 and cf(t.strip()) in MO2_ERR_TITLES and _apis(u, "PostMessageW:B H U Z Z")[0](hwnd, 0x0010, 0, 0)):
@@ -1290,7 +1236,7 @@ def _loot_windows(mo2_pid):
                 klass = _hwnd_text(u, hwnd, "GetClassNameW", 128)
                 if title or klass == "#32770":
                     win = mkd('pid exe title class modal visible', pid.value, processes.get(pid.value, _QT1021)[1], title[:300], klass, klass == '#32770',
-                            bool(_apis(u, 'IsWindowVisible:B H')[0](hwnd)))
+                            bool(_vis(u, hwnd)))
                     win["modal"] = win["modal"] or _loot_qt_dialog(win)
                     result.append(win)
         _enum_windows(visit)
@@ -1323,25 +1269,22 @@ def _loot_link(source, target):
 def _loot_seed(ctx):
     visible = _pp(ctx)
     listed = _loot_plugin_lines(pf(ctx, "plugins.txt"))
-    active = {n.casefold() for on, n in listed if on}
+    active = {cf(n) for on, n in listed if on}
     order = [n for _, n in _loot_plugin_lines(pf(ctx, "loadorder.txt"))] + [n for _, n in listed]
-    implicit = cf_keep(_modops().implicit_game_plugins(ctx), visible)
-    seen = cfs(implicit) | {"dyndolod.esm", "dyndolod.esp", "occlusion.esp"}
+    seen = cfs((implicit := cf_keep(_modops().implicit_game_plugins(ctx), visible))) | {"dyndolod.esm", "dyndolod.esp", "occlusion.esp"}
     names = []
     for n in order:
-        if (k := n.casefold()) in visible and k not in seen and nsw(k, "modops - "):
+        if (k := cf(n)) in visible and k not in seen and nsw(k, "modops - "):
             seen.add(k)
             names.append(sub2(visible, k, "name"))
     return visible, active, implicit, names
 def _loot_build_view(ctx, root):
     _loot_remove_view(root)
     game = root / "game"
-    data = root / 'game/Data'
-    appdata = root / "appdata"
-    data.mkdir(parents=True)
-    appdata.mkdir(parents=True)
+    (data := root / 'game/Data').mkdir(parents=True)
+    (appdata := root / "appdata").mkdir(parents=True)
     visible, active, implicit, names = _loot_seed(ctx)
-    copied = sum(_loot_link((f := visible[n.casefold()])["path"], data / f["name"]) for n in [*implicit, *names])
+    copied = sum(_loot_link((f := visible[cf(n)])["path"], data / f["name"]) for n in [*implicit, *names])
     for fn in _QT11:
         if ctx.game and isf(src := gm(ctx, fn)): _loot_link(src, game / fn)
     def plain(p): return isf(p) and nsym(p)
@@ -1361,27 +1304,27 @@ def _loot_build_view(ctx, root):
                         _chmod(dest, _S_IREAD | _S_IWRITE)
                         dest.unlink()
                 copied += _loot_link(p, dest)
-    seed = j0((("*" if cfin(n, active) else "") + n + "\r\n" for n in names)).encode("cp1252", "replace")
-    atomic_replace_bytes(appdata / "plugins.txt", seed, durable=True)
+    atomic_replace_bytes(appdata / "plugins.txt", (seed := j0((("*" if cfin(n, active) else "") + n + "\r\n" for n in names)).encode("cp1252",
+            "replace")), durable=True)
     return mkd('root game appdata names seed implicit copied_instead_of_linked', root, game, appdata, names, seed, implicit, copied)
-def _loot_is_tail(name): return (k := name.casefold()) in _LOOT_TAIL_EXCL or k.startswith("modops - ")
+def _loot_is_tail(name): return (k := cf(name)) in _LOOT_TAIL_EXCL or k.startswith("modops - ")
 def _loot_order_texts(ctx, implicit_names, result, *, skip_tail=False):
-    profile = ctx.profile_dir
-    rows = _loot_plugin_lines(profile / "plugins.txt")
-    flags = {n.casefold(): on for on, n in rows}
+    rows = _loot_plugin_lines((profile := ctx.profile_dir) / "plugins.txt")
+    flags = {cf(n): on for on, n in rows}
     placed = cfs(result) | cfs(implicit_names)
     rest = [(on, n) for on, n in rows if cfnin(n, placed) and not (skip_tail and _loot_is_tail(n))]
-    seen_rest = placed | {n.casefold() for _, n in rest}
+    seen_rest = placed | {cf(n) for _, n in rest}
     tail_rows = [*rest, *[(False, n) for _, n in _loot_plugin_lines(profile / "loadorder.txt") if cfnin(n, seen_rest) and not (skip_tail
             and _loot_is_tail(n))]]
-    plug_text = "# Generated by Dragon Break Workshop\n" + j0((("*" if gt1(flags,
-            n.casefold()) else "") + n + "\n" for n in implicit_names)) + j0((("*" if flags.get(n.casefold()) else "") + n + "\n"
-                    for n in result)) + j0((("*" if on else "") + n + "\n" for on, n in tail_rows))
-    return plug_text, j0((n + "\n" for n in [*implicit_names, *result, *(n for _, n in tail_rows)]))
+    return ("# Generated by Dragon Break Workshop\n" + j0((("*" if gt1(flags,
+            cf(n)) else "") + n + "\n" for n in implicit_names)) + j0((("*" if flags.get(cf(n)) else "") + n + "\n"
+                    for n in result)) + j0((("*" if on else "") + n + "\n" for on, n in tail_rows)),
+            j0((n + "\n" for n in [*implicit_names, *result, *(n for _, n in tail_rows)])))
 def _loot_write_order(ctx, plugins_text, order_text):
-    ord_file = pf(ctx, "loadorder.txt")
     plug_file = pf(ctx, "plugins.txt")
-    if ord_file.is_file() and ord_file.read_bytes() == enc_u(order_text) and plug_file.is_file() and plug_file.read_bytes() == enc_u(plugins_text): return False
+    if (ord_file := pf(ctx,
+            "loadorder.txt")).is_file() and ord_file.read_bytes() == enc_u(order_text) and isf(plug_file) and plug_file.read_bytes() == enc_u(
+            plugins_text): return False
     before = plug_file.read_bytes() if isf(plug_file) else None
     _modops().write_text(plug_file, plugins_text)
     try: _modops().write_text(ord_file, order_text)
@@ -1403,30 +1346,27 @@ def _loot_receipt_entries(ctx):
 def _loot_inputs(ctx, visible, active, names):
     return modops_rules.inputs(ctx, 'loot',
             data=[LOOT_MASTERLIST_PIN['sha256'], LOOT_PRELUDE_PIN['sha256'], LOOT_USERLIST, LOOT_RECEIPT_SCHEMA,
-            sorted(([n.casefold(), hash_file(sub2(visible, n.casefold(), 'path'))] for n in names if cfnin(n, active) and cfin(n, visible)))])
+            sorted(([cf(n), hash_file(sub2(visible, cf(n), 'path'))] for n in names if cfnin(n, active) and cfin(n, visible)))])
 def loot_reuse(ctx):
     (visible, active, implicit, names), entries = _loot_seed(ctx), _loot_receipt_entries(ctx)
     rows_ = _loot_inputs(ctx, visible, active, names)
     known = modops_rules.listed(ctx, "loot")
-    last = nx(reversed(entries))
     state = {"fingerprint": modops_rules.digest(rows_), "names": cfs(names)}
     ref = min(cands, key=lambda k: sum(gne(known[k], x, rows_.get(x)) for x in {**known[k], **rows_})) if (cands := [k for k in entries if gt_d(known,
-            k)]) else last
+            k)]) else nx(reversed(entries))
     _rul_keep_list(ctx, "loot", known, ref, rows_)
     if ndict(entry := entries.get(state["fingerprint"])):
         state["reason"] = modops_rules.why_changed(known, ref, rows_)
         return None, state
-    _c0 = entry.get
-    order = _c0("order")
+    order = (_c0 := entry.get)("order")
     if nlist(order) or ndict(_c0("result")) or lne(order, len(names)) or smap(cf, order) != state["names"]:
         state["reason"] = "receipt order does not fit the plugin set"
         return None, state
     plug_text, order_text = _loot_order_texts(ctx, implicit, order)
     core_plug, core_order = _loot_order_texts(ctx, implicit, order, skip_tail=True)
-    def h(s): return sha256_bytes(s.encode())
-    core_ok = h(core_plug) == _c0("plugins_sha256") and h(core_order) == _c0("loadorder_sha256")
-    full_ok = h(plug_text) == _c0("plugins_sha256") and h(order_text) == _c0("loadorder_sha256")
-    if not (core_ok or full_ok):
+    def h(s): return sha256_bytes(enc_u(s))
+    if not ((h(core_plug) == _c0("plugins_sha256") and h(core_order) == _c0("loadorder_sha256"))
+            or (h(plug_text) == _c0("plugins_sha256") and h(order_text) == _c0("loadorder_sha256"))):
         state["reason"] = "profile rows differ from the receipted output"
         return None, state
     _loot_write_order(ctx, plug_text, order_text)
@@ -1438,7 +1378,7 @@ def loot_remember(ctx, state, result):
         vis, act, imp, nms = _loot_seed(ctx)
         core_plug, core_order = _loot_order_texts(ctx, imp, order, skip_tail=True)
         rec = mkd('order plugins_sha256 loadorder_sha256 result',
-            order, sha256_bytes(core_plug.encode()), sha256_bytes(core_order.encode()),
+            order, sha256_bytes(enc_u(core_plug)), sha256_bytes(enc_u(core_order)),
             {k: v for k, v in result.items() if k != "reused_receipt"},
         )
         entries = _loot_receipt_entries(ctx)
@@ -1460,12 +1400,9 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
     real_file = Path(local, 'Skyrim Special Edition/plugins.txt') if (local := env("LOCALAPPDATA")) else None
     real_before = real_file.read_bytes() if real_file is not None and isf(real_file) else None
     try:
-        view = _loot_build_view(ctx, root)
-        data = ensure_loot_data(ctx, game_path=view["game"], local_path=view["appdata"])
+        data = ensure_loot_data(ctx, game_path=(view := _loot_build_view(ctx, root))["game"], local_path=view["appdata"])
         command = [str(exe), f"--loot-data-path={data}", f"--game-path={view['game']}", "--game", "Skyrim Special Edition", "--auto-sort"]
-        digest = order_digest or (lambda p: hash_file(p) if isf(p) else None)
-        ord_file = pf(ctx, "loadorder.txt")
-        before = digest(ord_file)
+        before = (digest := order_digest or (lambda p: hash_file(p) if isf(p) else None))((ord_file := pf(ctx, "loadorder.txt")))
         hint = "LOOT cancels auto-sort on any error message; inspect the isolated LOOT log"
         meta = mkd('version args timeout_seconds view masterlist prelude loadorder_sha256_before dirty_plugins missing_requirements diagnostics_available',
                 LOOT_PIN["tag"], command, LOOT_TIMEOUT_SECONDS, {"plugins": vl(view, "names") + vl(view, "implicit"),
@@ -1503,8 +1440,8 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
         if nisf(log_p := data / "LOOTDebugLog.txt"): ev = {"log_tail": [], "log_errors": []}
         else:
             try:
-                lns = dec_sr(_loot_tail_bytes(log_p, 256 * 1024)[2]).splitlines()
-                ev = {"log_tail": lns[-60:], "log_errors": [l for l in lns if "[error]" in l.casefold()][-60:]}
+                ev = {"log_tail": (lns := dec_sr(_loot_tail_bytes(log_p, 256 * 1024)[2]).splitlines())[-60:], "log_errors": [l for l in lns if "[error]"
+                        in cf(l)][-60:]}
             except OSError as exc: ev = {"log_tail": [f"LOOT log unreadable: {ename(exc)}"], "log_errors": []}
         if signal is None: signal = _loot_stop_signal(data, windows)
         if signal and not failure: failure = 'LOOT auto-sort completion cancelled/blocked ({}): {}'.format(signal['source'], signal['message'])
@@ -1523,8 +1460,8 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
         if nisf(out_file): return unverified("view plugins.txt missing")
         if out_file.read_bytes() == view["seed"]: return sorted_ok if markers else unverified("view plugins.txt unchanged")
         try:
-            res_n = [n for _, n in _loot_plugin_lines(out_file, "cp1252") if cfnin(n, cfs(view["implicit"]))]
-            ban(lne(res_n, vl(view, "names")) or cfs(res_n) != cfs(view["names"]), "LOOT plugins.txt readback does not match the seeded plugin set")
+            ban(lne((res_n := [n for _, n in _loot_plugin_lines(out_file, "cp1252") if cfnin(n, cfs(view["implicit"]))]), vl(view,
+                    "names")) or cfs(res_n) != cfs(view["names"]), "LOOT plugins.txt readback does not match the seeded plugin set")
             applied = _loot_write_order(ctx, *_loot_order_texts(ctx, view["implicit"], res_n))
         except _E_OV as exc: return {**result, "status": "FALLBACK", "reason": str(exc)}
         if not applied: return sorted_ok if markers else unverified("profile left as it was")
@@ -1541,8 +1478,7 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
             _try(fn, exc=OSError, on_err=lambda e, l=label, a=arg: pfm('[loot] {} failed ({}): {}', l, ename(e), a))
 class GrassSafetyError(OSError): """Grass backup or rollback failed; recover manually."""
 def _grass_config(ctx):
-    config = gd(_modops().load_json(ctx.catalogue), "grass_generator")
-    ban(gne(config, "backend", "fasterngio"), "grass_generator requires FasterNGIO")
+    ban(gne((config := gd(_modops().load_json(ctx.catalogue), "grass_generator")), "backend", "fasterngio"), "grass_generator requires FasterNGIO")
     ban(gne(config, "output_mod", "Grass Cache") or gne(config, "reject", "cpu") or gne(config, "placement", "vanilla") or gne(config, "empty_cells",
             "write") or gnin(config, "seasons",
                     _QT1022), "grass_generator requires Grass Cache, CPU, vanilla and explicit empty/season policy")
@@ -1550,8 +1486,8 @@ def _grass_config(ctx):
         16) for w in worlds}, len(worlds)))), "grass_generator worlds must be ['all'] or unique hex FormIDs")
     return config
 def _grass_roots(ctx, *, replacement=None):
-    roots = [("<game>", gm(ctx, "Data"))]
-    roots.extend((n, mp(ctx, n)) for n in ordered_mods(ctx.profile_dir) if replacement is None or cfne(n, "grass cache"))
+    (roots := [("<game>", gm(ctx, "Data"))]).extend((n, mp(ctx, n)) for n in ordered_mods(ctx.profile_dir) if replacement is None or cfne(n,
+            "grass cache"))
     if replacement is not None: ap(roots, "Grass Cache", replacement)
     return roots + [("<overwrite>", m2(ctx, "overwrite"))]
 GRASS_CONSUMER = vt(_SKSE_INI, "grass_consumer")
@@ -1563,8 +1499,8 @@ def _grass_winner(ctx, relative):
     return gm(ctx, 'Data', relative) if (path := _find_config(ctx, relative)) is None and ctx.game is not None and isf(gm(ctx, 'Data', relative)) else path
 def _grass_consumer(ctx):
     sec, key = GRASS_CONSUMER
-    path = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
-    val = _grass_ini_values(_tune_text(path)[0]).get((sec.casefold(), key.casefold())) if path is not None else None
+    val = _grass_ini_values(_tune_text(path)[0]).get((cf(sec), cf(key))) if (path := _grass_winner(ctx,
+            "SKSE/Plugins/GrassControl.ini")) is not None else None
     return mkd('file target key value enabled',
         str(path) if path else None, str(path or m2(ctx, "overwrite/SKSE/Plugins/GrassControl.ini")), GRASS_CONSUMER_EDIT, val,
         val is not None and cfin(val, _QT302),
@@ -1592,7 +1528,7 @@ def prepare_xedit(path=None, today=None):
 def set_grass_lod_mode(ctx, mode):
     path, (section, key) = vp(_grass_consumer(ctx), "target"), GRASS_LOD_KEY
     if nisf(path): return
-    if geq(_grass_ini_values(_tune_text(path)[0]), (section.casefold(), key.casefold()), str(mode)): return
+    if geq(_grass_ini_values(_tune_text(path)[0]), (cf(section), cf(key)), str(mode)): return
     _tune_snapshot(ctx, [path], None)
     write_ini_values(path, section, {key: mode})
 def grass_apply_policy(ctx, status):
@@ -1605,13 +1541,12 @@ def grass_apply_policy(ctx, status):
         fval = GRASS_FADE if (ready or any(nx((Path(root, "Grass")).glob("*.cgid")) for _, root in _grass_roots(ctx))) else "7000"
         fade = []
         for fn_, sec, key in GRASS_FADE_KEYS:
-            fp_ = pf(ctx, fn_)
-            ft, fe, fb = _tune_text(fp_ if isf(fp_) else ctx.ini / fn_)
-            if geq(_tune_values(ft), (sec.casefold(), key.casefold()), [fval]): continue
+            ft, fe, fb = _tune_text(fp_ if isf((fp_ := pf(ctx, fn_))) else ctx.ini / fn_)
+            if geq(_tune_values(ft), (cf(sec), cf(key)), [fval]): continue
             _tune_snapshot(ctx, [fp_], None)
             atomic_replace_bytes(fp_, fb + _section_values(ft, {(sec, key): fval}).encode(fe))
             fade.append(fn_)
-        if not (todo := [(s, k, v) for s, k, v in (list(GRASS_POLICY_KEYS) if ready else [_QT9]) if cfne(gstr(have, (s.casefold(), k.casefold())), v)]):
+        if not (todo := [(s, k, v) for s, k, v in (list(GRASS_POLICY_KEYS) if ready else [_QT9]) if cfne(gstr(have, (cf(s), cf(k))), v)]):
             return mkd('applied ready changed fade', True, ready, [], fade)
         text = _section_values(text, {(s, k): v for s, k, v in todo})
         _tune_snapshot(ctx, [path], None)
@@ -1623,8 +1558,8 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
     ban(ctx.game is None or nisd(gm(ctx, "Data")), "grass precache requires game Data")
     ban(missing := nx((n for n in _QT8 if nisf(pf(ctx, n)))), f"grass precache requires profile {missing}")
     ini_dir = ctx.profile_dir if cfin(_tune_values(_tune_text(pf(ctx, "settings.ini"))[0]).get(_QT153, [""])[-1], _QT7) else ctx.ini
-    fades = {k.casefold() for _, _, k in GRASS_FADE_KEYS}
-    policy = {(s.casefold(), k.casefold()) for s, k, *_ in (*GRASS_POLICY_KEYS, GRASS_LOD_KEY)}
+    fades = {cf(k) for _, _, k in GRASS_FADE_KEYS}
+    policy = {(cf(s), cf(k)) for s, k, *_ in (*GRASS_POLICY_KEYS, GRASS_LOD_KEY)}
     engine = [sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(p)[0]).items() if veq(k, 0, "grass") and vnin(k, 1,
             fades) or k == _QT1023) for p in (ini_dir / "Skyrim.ini", ini_dir / "SkyrimCustom.ini", gm(ctx, "Skyrim.ini"))]
     plugin_inis = {}
@@ -1674,8 +1609,7 @@ def _grass_files(root):
         else: fresh[name] = (path, sz, mt, ino)
     def one(item):
         nm, (p, _sz, mt, ino) = item
-        raw = rbytes(p)
-        _c0 = len(raw)
+        _c0 = len((raw := rbytes(p)))
         ban(_c0 < 4 or ((raw[:4] == b"\0" * 4) != (_c0 == 4)), f"truncated or invalid empty grass cache: {nm}")
         return nm, {"sha256": sha256_bytes(raw), "size": _c0}, (p, _c0, mt, ino)
     if llt(fresh, 256): ran = lmap(one, fresh.items())
@@ -1733,17 +1667,15 @@ def _grass_completion(folder, log, config, empty=()):
     ban(vne(final, 0, len(worlds)) or final[2] or final[4], "grass run skipped or failed files/worlds")
     ban((lne(worlds, selected)) if veq(config, "worlds",
             ["all"]) else (plks(worlds.values(), "formid") != smap(i16, config["worlds"])), "grass run did not complete all requested worlds")
-    outputs = {**dict.fromkeys(empty, {"size": 4}), **_grass_files(folder)}
     cells = defaultdict(set)
     expected = 0
-    for name in outputs:
+    for name in (outputs := {**dict.fromkeys(empty, {"size": 4}), **_grass_files(folder)}):
         ban(not (m := _QR159.fullmatch(name)) or vnin(m, 1, worlds), f"unexpected grass cache filename: {name}")
         ban((coord := (vi(m, 2), vi(m, 3))) in cells[(key := (m[1], m[4] or "plain"))], "duplicate grass cell coordinates")
         vadd(cells, key, coord)
     for key, world in worlds.items():
-        passes = world.pop("passes")
-        ban(lne(passes, world.pop("pass_count")), "missing grass season pass")
-        seasons = [s.casefold() for p in passes for s in p] if passes else ["plain"]
+        ban(lne((passes := world.pop("passes")), world.pop("pass_count")), "missing grass season pass")
+        seasons = [cf(s) for p in passes for s in p] if passes else ["plain"]
         ban("plain" not in seasons or lne(seasons, len(set(seasons))) or set(seasons) - {"plain", "win", "spr", "sum",
                 "aut"} or (veq(config, "seasons", "off") and seasons != ["plain"]), "invalid grass season coverage")
         world["seasons"] = seasons
@@ -1790,9 +1722,8 @@ def _toolhelp_processes(*, strict=False):
     return table
 def _windows_process_parents(): return {pid: ppid for pid, (ppid, _) in _toolhelp_processes(strict=True).items()}
 def _windows_process_api():
-    k = _k32()
     _apis(
-        k, "OpenProcess:H D B D,CloseHandle:B H,WaitForSingleObject:D H D,"
+        (k := _k32()), "OpenProcess:H D B D,CloseHandle:B H,WaitForSingleObject:D H D,"
         "TerminateProcess:B H U,GetProcessTimes:B H F F F F,QueryFullProcessImageNameW:B H D W P",
     )
     return k
@@ -1802,8 +1733,7 @@ def _process_times(kernel, handle):
 def _process_lifetime(kernel, handle): return _process_times(kernel, handle)[:2]
 def _process_start_time(kernel, handle): return _process_lifetime(kernel, handle)[0]
 def _process_image_path(kernel, handle):
-    name = _cub(32768)
-    if not kernel.QueryFullProcessImageNameW(handle, 0, name, _byr(DWORD(len(name)))): raise win_err()
+    if not kernel.QueryFullProcessImageNameW(handle, 0, (name := _cub(32768)), _byr(DWORD(len(name)))): raise win_err()
     return pres(name.value)
 class ManagedSkyrimProcess:
     def __init__(self, mo2, game_dir):
@@ -1929,18 +1859,18 @@ def _grass_wait(proc, out, deadline):
         try: return proc.communicate(timeout=max(0.1, min(_GRASS_POLL_S if out else deadline, deadline - mono())))[0]
         except _SubTimeout:
             if (now := mono()) >= deadline or out is None: raise
-            if (n := sum(len(f) for _, _, f in os.walk(out))) != last: last, since = n, now
+            if (n := sum(len(f) for _, _, f in os.walk(out))) != last:
+                last = n
+                since = now
             elif now - since >= (limit := _GRASS_STALL_S if n <= 0
                     else _GRASS_STALL_S * .4): raise _GrassStall('FasterNGIO hung {:.0f}s at {} file(s)'.format(limit,
                             n))  # it writes hundreds of files a second once it has begun
 def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     import sys
-    shim = run / "grass-shim.py"
-    log = run / "fasterngio.log"
-    status = run / "fasterngio.exit"
-    wtext(shim, _GRASS_SHIM)
+    wtext((shim := run / "grass-shim.py"), _GRASS_SHIM)
     command = [str(m2(ctx, 'ModOrganizer.exe')), "-p", ctx.profile, "run", "--arguments",
-            subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]), sys.executable]
+            subprocess.list2cmdline([str(shim), str((log := run / "fasterngio.log")), str((status := run / "fasterngio.exit")), str(exe), *arguments]),
+                    sys.executable]
     options = {} if is_nt() else {"start_new_session": True}
     deadline = mono() + timeout_seconds
     out = vp(arguments, arguments.index("--out") + 1) if "--out" in arguments else None
@@ -1964,13 +1894,14 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     ban(code, 'FasterNGIO exited {}: {}'.format(code, output[-500:]))
     return output
 def _grass_insert_modlist(before):
-    kept = [l for l in slines(dec_s(before)) if not (l[:1] in _QT5 and scf(l[1:]) == "grass cache")]
     gen_rx = r"^(?:modops - |(?:dyndolod|texgen|xlodgen(?:[ _]terrain)?|pgpatcher|easynpc|pandora|bodyslide)[ _]output)"
     at = 0
     seen_gen = False
-    for i, l in enumerate(kept):
+    for i, l in enumerate((kept := [l for l in slines(dec_s(before)) if not (l[:1] in _QT5 and scf(l[1:]) == "grass cache")])):
         if not (s := l.strip()) or s.startswith("#") or (l[:1] in _QT5 and s[1:].strip().endswith("_separator")): continue
-        if l[:1] in _QT5 and _rmatch(gen_rx, l[1:].strip(), _RI): seen_gen, at = True, i + 1
+        if l[:1] in _QT5 and _rmatch(gen_rx, l[1:].strip(), _RI):
+            seen_gen = True
+            at = i + 1
         else: break
     kept.insert(at if seen_gen else 0, "+Grass Cache\n")
     return j0(kept)
@@ -1979,11 +1910,10 @@ def _grass_save_stamp(ctx, root, fingerprint, config, cgid_count):
     with _sup(OSError, ValueError):
         rec_st = (root / ".modops-grass.json").stat()
         log_st = (root / ".modops-grass.log").stat()
-        gd_st = (root / "Grass").stat()
         write_json(m2(ctx, "modops", _GRASS_STAMP), mk(
             'schema root fingerprint config cgid_count receipt_mtime_ns receipt_size log_mtime_ns log_size grass_dir_mtime_ns',
             "modops.grass-verified.v1", str(root), fingerprint, config, cgid_count,
-            rec_st.st_mtime_ns, rec_st.st_size, log_st.st_mtime_ns, log_st.st_size, gd_st.st_mtime_ns,
+            rec_st.st_mtime_ns, rec_st.st_size, log_st.st_mtime_ns, log_st.st_size, (root / "Grass").stat().st_mtime_ns,
         ))
 def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
     if execute:
@@ -1991,54 +1921,42 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
         try: restore_stale_overrides(ctx.profile_dir)
         except OSError as exc: raise GrassSafetyError(f"stale override not restored: {exc}") from exc
     try:
-        config = _grass_config(ctx)
-        fingerprint, _, ini_dir = _grass_inputs(ctx, config, nx((r["input_fingerprint"] for n in reversed(_om(ctx))
+        fingerprint, _, ini_dir = _grass_inputs(ctx, (config := _grass_config(ctx)), nx((r["input_fingerprint"] for n in reversed(_om(ctx))
                 if is_dict(r := read_json_or(mp(ctx, n) / ".modops-grass.json")) and r.get("input_fingerprint"))), "RAN" if execute else "DUE")
         ban(fingerprint is None, 'a grass input is unreadable', OSError)
     except _E_OV as exc:
         if execute: raise ValueError(f"grass precache unavailable: {exc}") from exc
         return {"status": "NEEDS_PRECACHE", "note": str(exc)}
     for name in reversed(_om(ctx)):
-        root = mp(ctx, name)
-        receipt = root / ".modops-grass.json"
+        receipt = (root := mp(ctx, name)) / ".modops-grass.json"
         try:
-            old = _modops().load_json(receipt)
-            if gne(old, "schema", "modops.grass-cache.v1") or gne(old, "status", "COMPLETE") or gne(old, "input_fingerprint", fingerprint): continue
+            if gne((old := _modops().load_json(receipt)), "schema", "modops.grass-cache.v1") or gne(old, "status", "COMPLETE") or gne(old,
+                    "input_fingerprint", fingerprint): continue
             fast_ok = False
             if (is_dict(files := g2(old, "completeness", "files")) and lge(files, _GRASS_FAST_MIN)
                     and is_dict(stamp := read_json_or(m2(ctx, "modops", _GRASS_STAMP)))
-                    and geq(stamp, "schema", "modops.grass-verified.v1") and geq(stamp, "root", str(root))
-                    and geq(stamp, "fingerprint", fingerprint) and geq(stamp, "config", config) and geq(stamp, "cgid_count", len(files))):
-                gd = root / "Grass"
-                if not (gd.is_symlink() or (gaf(gd_st := gd.lstat(), "st_file_attributes") & 0x400 and gd.is_junction())):
-                    rec_st = (root / ".modops-grass.json").lstat()
+                    and gg(stamp, "schema root fingerprint config cgid_count") == ("modops.grass-verified.v1", str(root), fingerprint, config, len(files))):
+                if not ((gd := root / "Grass").is_symlink() or (gaf(gd_st := gd.lstat(), "st_file_attributes") & 0x400 and gd.is_junction())):
+                    rec_st = receipt.lstat()
                     log_st = (root / ".modops-grass.log").lstat()
-                    sg = stamp.get
-                    if (rec_st.st_mtime_ns == sg("receipt_mtime_ns") and rec_st.st_size == sg("receipt_size")
-                            and log_st.st_mtime_ns == sg("log_mtime_ns") and log_st.st_size == sg("log_size")
-                            and gd_st.st_mtime_ns == sg("grass_dir_mtime_ns") and gd_st.st_mtime_ns <= time.time_ns() - 60_000_000_000):
-                        cnt = 0
-                        bad = False
-                        with os.scandir(gd) as it:
-                            for e in it:
-                                if e.is_symlink() or isd_ns(e) or new(nm := ncf(e), ".cgid") or nm == ".cgid":
-                                    bad = True
-                                    break
-                                cnt += 1
-                        if not bad and leq(files, cnt):
+                    if (gg(stamp, "receipt_mtime_ns receipt_size log_mtime_ns log_size grass_dir_mtime_ns") == (
+                            rec_st.st_mtime_ns, rec_st.st_size, log_st.st_mtime_ns, log_st.st_size, gd_st.st_mtime_ns)
+                            and gd_st.st_mtime_ns <= time.time_ns() - 60_000_000_000):
+                        with os.scandir(gd) as it: es = list(it)
+                        if leq(files, len(es)) and nany(e.is_symlink() or isd_ns(e) or new(nm := ncf(e), ".cgid") or nm == ".cgid" for e in es):
                             skip_cf = cf(root.resolve())
                             fast_ok = True
                             for _, r2_ in _grass_roots(ctx):
-                                if nisd(gd2 := Path(r2_, "Grass")) or cf(pres(r2_)) == skip_cf: continue
-                                with os.scandir(gd2) as it:
-                                    if any(isd_ns(e) or cf_end(e.name, ".cgid") for e in it):
-                                        fast_ok = False
-                                        break
+                                if isd(gd2 := Path(r2_, "Grass")) and cf(pres(r2_)) != skip_cf:
+                                    with os.scandir(gd2) as it:
+                                        if any(isd_ns(e) or cf_end(e.name, ".cgid") for e in it):
+                                            fast_ok = False
+                                            break
             if fast_ok:
                 cgid_count = len(files)
             else:
-                actual = _grass_completion(root / "Grass", rtext(root / ".modops-grass.log"), config, gt(gmap(old, "completeness"), "empty"))
-                if actual != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
+                if (actual := _grass_completion(root / "Grass", rtext(root / ".modops-grass.log"), config, gt(gmap(old, "completeness"),
+                        "empty"))) != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
                 cgid_count = vl(actual, "files")
                 _grass_save_stamp(ctx, root, fingerprint, config, cgid_count)
             report = mkd('status receipt cgid_count runtime_evidence', "ALREADY_DONE" if cfeq(name, "grass cache") else "PREGENERATED", str(receipt),
@@ -2047,7 +1965,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
         if nv(consumer := _grass_consumer(ctx), "enabled"):
             if not execute: return mkd('status cache_status receipt cgid_count consumer_config runtime_evidence note', "NEEDS_CONSUMER_CONFIG",
                     report["status"], report["receipt"], report["cgid_count"], consumer, "UNVERIFIED",
-                    f"NGIO ignores the cache until {GRASS_CONSUMER_EDIT}; run grass --execute to set it")
+                    ('NGIO ignores the cache until %s; run grass --execute to set it' % GRASS_CONSUMER_EDIT))
             _grass_idle(ctx)
             _grass_enable_consumer(ctx, consumer)
             ban(nv(consumer := _grass_consumer(ctx), "enabled"), 'could not enable NGIO cache loading (%s)' % GRASS_CONSUMER_EDIT)
@@ -2062,8 +1980,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
     try:
         with inherited_temp_dir(work, "grass-") as run:
             staged = run / "Grass Cache"
-            out = run / 'Grass Cache/Grass'
-            out.mkdir(parents=True)
+            (out := run / 'Grass Cache/Grass').mkdir(parents=True)
             try: snapshot = _modops().snapshot(ctx, mods=["Grass Cache"])
             except Exception as exc: raise GrassSafetyError(f"grass snapshot failed: {exc}") from exc
             log = _grass_run(ctx, _modops().ensure_registry_tool(ctx, 'fasterngio'),
@@ -2071,15 +1988,13 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                     '--reject', 'cpu', '--placement', 'vanilla', '--game-ini-dir', str(ini_dir), '--write-empty-cells', '--seasons', config['seasons']],
                     timeout_seconds, run)
             await_helpers_exit(timeout_s=30.0)
-            complete = _grass_completion(out, log, config)
             # NGIO 2.0.3 Hooks.cpp:628: with Only-load-from-cache a missing cell is an empty cell
-            for name in complete["empty"]: (out / name).unlink()
+            for name in (complete := _grass_completion(out, log, config))["empty"]: (out / name).unlink()
             _, moved, _ = _grass_inputs(ctx, config, fingerprint)
             ban(moved, ('grass inputs changed during generation; old cache retained (%s)' % moved))
             _grass_idle(ctx)
-            _c0 = complete["files"]
-            ban(_grass_visible(ctx, replacement=staged,
-                    known=((staged, _c0),)) != _c0, "other enabled/Overwrite caches would pollute the generated cache")
+            ban(_grass_visible(ctx, staged, ((staged, (_c0 := complete["files"])),)) != _c0,
+                    "other enabled/Overwrite caches would pollute the generated cache")
             _modops().write_text(staged / ".modops-grass.log", log)
             consumer = _grass_consumer(ctx)
             _modops().write_json(staged / ".modops-grass.json",
@@ -2089,8 +2004,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                                             "target"], consumer["value"], nv(consumer, "enabled"))))
             target = m2(ctx, 'mods/Grass Cache')
             previous = run / "previous"
-            modlist = pf(ctx, "modlist.txt")
-            before = modlist.read_bytes()
+            before = (modlist := pf(ctx, "modlist.txt")).read_bytes()
             config_undo = None
             try:
                 _swap_dir(staged, target, previous)
@@ -2135,12 +2049,9 @@ def _set_mods(ctx, enabled):
             '# Dragon Break Workshop QA isolation\n' + j0((('+' if cfin(name, keep) else '-') + name + '\n' for name, _ in profile_mods(ctx.profile_dir))))
 def _sync_active_plugins_after_isolation(ctx):
     from modops_vfs_engine import _inventory, _text
-    inventory = _inventory(ctx)
-    path = pf(ctx, "plugins.txt")
-    lines = _text(path, inventory["unreadable"]).splitlines()
+    lines = _text((path := pf(ctx, "plugins.txt")), (inventory := _inventory(ctx))["unreadable"]).splitlines()
     if any(vin(e, "scope", _QT4) or veq(e, "mod", "<profile evidence>") for e in inventory["unreadable"]): return 0
     visible = inventory["plugins"]
-    output = []
     output = [l[1:] if l.startswith("*") and scf(l[1:]) not in visible else l for l in lines]
     if (changed := sum(a != b for a, b in zip(lines, output))): _modops().write_text(path, jn(output) + "\n")
     return changed
@@ -2153,10 +2064,10 @@ def _tasklist_pids(names, *, runner=None, windows=None):
     runner = runner or subprocess.run
     found = set()
     for name in names:
-        info = runner(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15, check=False, creationflags=NO_WINDOW)
-        ban(info.returncode, 'unable to enumerate %s process IDs' % name)
+        ban((info := runner(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15, check=False,
+                creationflags=NO_WINDOW)).returncode, 'unable to enumerate %s process IDs' % name)
         for row in csv.reader((info.stdout or "").splitlines()):
-            if lge(row, 2) and cfeq(row[0], name.casefold()) and row[1].isdigit(): found.add(vi(row, 1))
+            if lge(row, 2) and cfeq(row[0], cf(name)) and row[1].isdigit(): found.add(vi(row, 1))
     return found
 def skyrim_pids(*, runner=None, windows=None):
     return _tasklist_pids(("SkyrimSE.exe",), runner=runner, windows=windows)
@@ -2177,16 +2088,14 @@ def await_helpers_exit(names=("FasterNGIO.exe",), *, timeout_s=20.0, runner=None
         sleep(0.5)
     return True
 def _win_terminate_pid(pid):
-    kernel = _windows_process_api()
-    if not (h := kernel.OpenProcess(0x00100001, False, pid)): return False
+    if not (h := (kernel := _windows_process_api()).OpenProcess(0x00100001, False, pid)): return False
     try:
         if kernel.WaitForSingleObject(h, 0) == 0x102: kernel.TerminateProcess(h, 1)
         return kernel.WaitForSingleObject(h, 15000) == 0
     finally: kernel.CloseHandle(h)
 def stop_owned_skyrim(started_after, *, runner=None, windows=None):
     if not ((is_nt()) if windows is None else windows): return []
-    live = runner is None and windows is None
-    pids = sorted((skyrim_pids() if live else skyrim_pids(runner=runner, windows=True)) - set(started_after))
+    pids = sorted((skyrim_pids() if (live := runner is None and windows is None) else skyrim_pids(runner=runner, windows=True)) - set(started_after))
     run = runner or subprocess.run
     out = []
     for pid in pids:
@@ -2200,15 +2109,11 @@ def _skyrim_dialog_match():
     pids = set(skyrim_pids())
     found = []
     def visit(u, hwnd):
-        pid = DWORD()
-        u.GetWindowThreadProcessId(hwnd, _byr(pid))
+        u.GetWindowThreadProcessId(hwnd, _byr((pid := DWORD())))
         if not found and pid.value in pids and u.IsWindowVisible(hwnd):
-            buf = _cub(260)
-            cls = _cub(64)
-            u.GetWindowTextW(hwnd, buf, 260)
-            u.GetClassNameW(hwnd, cls, 64)
-            if (low := buf.value.lower()).endswith(".dll") or low.startswith("skse plugin loader") or cls.value == "#32770": ap(found, hwnd,
-                    buf.value or "(untitled dialog)")
+            txt = _hwnd_text(u, hwnd, "GetWindowTextW", 260)
+            if (low := txt.lower()).endswith(".dll") or low.startswith("skse plugin loader") or _hwnd_text(u, hwnd, "GetClassNameW", 64) == "#32770":
+                ap(found, hwnd, txt or "(untitled dialog)")
     _enum_windows(visit)
     return found[0] if found else _QT165
 def skyrim_dll_dialog():
@@ -2239,7 +2144,7 @@ def _dialog_dlls(ctx, title, body=""):
         return suniq(_QR166.findall(text))
     if (body_dlls := uniq(re.findall(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+\.dll)\b", body or "", _RI))): return body_dlls
     if new(title.lower(), ".dll") and text:
-        want = _QR167.sub("", title.casefold())
+        want = _QR167.sub("", cf(title))
         loaded = _QR168.findall(text)
         if want and (hits := [d for d in dict.fromkeys(loaded) if _QR167.sub("", stcf(d)) == want]):
             return hits
@@ -2265,13 +2170,9 @@ def _skyrim_hwnd(pid):
     if not_nt() or nint(pid) or pid <= 0: return
     found = []
     def visit(u, hwnd):
-        if _window_pid(hwnd) != pid: return
-        if _apis(u, "IsWindowVisible:B H")[0](hwnd):
-            cls = _cub(64)
+        if _window_pid(hwnd) == pid and _vis(u, hwnd) and (cl := _hwnd_text(u, hwnd, "GetClassNameW", 64)) and cl != "#32770":
             rect = W.RECT()
-            if (_apis(u, "GetClassNameW:I H W I")[0](hwnd, cls, len(cls)) and cls.value != "#32770"
-                    and wapi(u, "GetWindowRect", BOOL, HWND, _cptr(W.RECT))(hwnd, _byr(rect))
-                    and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0):
+            if wapi(u, "GetWindowRect", BOOL, HWND, _cptr(W.RECT))(hwnd, _byr(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0:
                 ap(found, area, int(hwnd))
     _enum_windows(visit)
     return max(found)[1] if found else None
@@ -2305,8 +2206,7 @@ def process_ancestry(pid, *, table=None, depth=3, limit=12):
                 if llt(info["children"], limit): vapp(info, "children", {"pid": child, "ppid": cparent, "exe": cexe})
                 ap(frontier, child, level + 1)
     if live:
-        lines = _process_cmdlines([pid] + plk(info["children"], "pid"))
-        info["cmdline"] = lines.get(pid)
+        info["cmdline"] = (lines := _process_cmdlines([pid] + plk(info["children"], "pid"))).get(pid)
         for child in info["children"]: child["cmdline"] = lines.get(child["pid"])
     return info
 def _process_cmdlines(pids, timeout=6.0): return ps_cmdlines(pids, timeout=timeout, limit=500)
@@ -2322,8 +2222,8 @@ def display_awake(*, kernel32=None):
     if not_nt() and kernel32 is None:
         yield False
         return
-    fn = _try(lambda: _apis((nn(kernel32, _k32())), "SetThreadExecutionState:U U")[0], None, _E_OATV)
-    prev = _try(lambda: fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 0, _E_OATV) if fn is not None else 0
+    prev = _try(lambda: fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 0, _E_OATV) if (fn := _try(lambda: _apis((nn(kernel32, _k32())),
+            "SetThreadExecutionState:U U")[0], None, _E_OATV)) is not None else 0
     try: yield bool(prev)
     finally:
         if prev and fn is not None: _try(lambda: fn(prev | ES_CONTINUOUS), 0, _E_OATV)
@@ -2347,7 +2247,7 @@ def desktop_isolation_status(*, user32=None, kernel32=None):
         finally:
             if inp_h: _try(lambda: close_d(inp_h), False, _E_OATV)
     except _E_OATV: pass
-    return {"thread_desktop": td, "input_desktop": inp, "isolated": (cfne(td, inp.casefold())) if (td and inp) else None}
+    return {"thread_desktop": td, "input_desktop": inp, "isolated": (cfne(td, cf(inp))) if (td and inp) else None}
 def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     if trace is not None: trace["activation_input"] = "none"
     if not_nt() and user32 is None: return _QT170
@@ -2390,18 +2290,17 @@ class FocusRecovery:
         del self.events[:-50]
         return event
     def wait(self, *, check=None, limit_s=RETURN_SECONDS, stamp=None, phase="walk", owner_input_at_loss=False, injected_tick=None):
-        clock = self._clock
+        _a0 = self.pid
         sleep = self._sleep
-        now = clock()
+        now = (clock := self._clock)()
         mark = stamp or clock
-        target = self._main(self.pid)
+        target = self._main(_a0)
         foreign = self._front()
         tick0 = self._input()
         uptime = self._tick()
         _c0 = foreign.get
-        event = mkd('lost_t back_t phase thief_pid thief_exe thief_hwnd owner_input action reason activation_input', mark(), None, phase, _c0("pid"),
-                _c0("exe"), _c0("hwnd"), False, "refused", None, "none")
-        _b0 = event.update
+        _b0 = (event := mkd('lost_t back_t phase thief_pid thief_exe thief_hwnd owner_input action reason activation_input', mark(), None, phase, _c0("pid"),
+                _c0("exe"), _c0("hwnd"), False, "refused", None, "none")).update
         if is_int(_c0("pid")): event["thief_owner"] = _try(lambda: process_ancestry(foreign["pid"]), exc=Exception,
                 on_err=lambda e: {"error": ename(e)})
         failure = None
@@ -2410,7 +2309,7 @@ class FocusRecovery:
             return {"back": True, "failure": None, "event": self._record(event)}
         age = ((uptime - tick0) & 0xffffffff if uptime is not None and tick0 is not None else None)
         owner = bool(owner_input_at_loss or age is None or (age <= 2000 and tick0 != injected_tick))
-        unsafe = not target or ng(foreign, "pid") or _unsafe_fg(foreign, self.pid)
+        unsafe = not target or ng(foreign, "pid") or _unsafe_fg(foreign, _a0)
         if (rapidly_lost := self._recovered_at is not None and 0 <= now - self._recovered_at < 2.0): self.disabled = True
         over_limit = lge(self.events, self.MAX_VERIFY_INCIDENTS)
         can_fix = not (unsafe or owner or self.disabled or over_limit)
@@ -2421,7 +2320,7 @@ class FocusRecovery:
             if check and (failure := check()):
                 reason = "health_failure"
                 break
-            if not self._alive(self.pid):
+            if not self._alive(_a0):
                 reason = "game_exited"
                 failure = failure or "PROCESS_EXIT"
                 break
@@ -2432,16 +2331,18 @@ class FocusRecovery:
                     or (tick0 is not None and last != tick0 and last != injected_tick)): owner, can_fix, reason = _QT1027
             if can_fix and not attempted and clock() - now >= self.SETTLE_SECONDS:
                 attempted = True
-                if gne(self._front(), "hwnd", _c0("hwnd")) or self._main(self.pid) != target or self._input() not in (tick0,
+                if gne(self._front(), "hwnd", _c0("hwnd")) or self._main(_a0) != target or self._input() not in (tick0,
                         injected_tick): reason, can_fix = _QT1028
                 else:
                     trace = {"activation_input": "none"}
                     try:
-                        if self._activate is _foreground_skyrim: accepted, error = self._activate(self.pid, trace=trace, allow_alt=True)
+                        if self._activate is _foreground_skyrim: accepted, error = self._activate(_a0, trace=trace, allow_alt=True)
                         else:
-                            accepted, error, *rest = self._activate(self.pid)
+                            accepted, error, *rest = self._activate(_a0)
                             if rest: trace["activation_input"] = rest[0]
-                    except Exception as exc: accepted, error = False, ename(exc)
+                    except Exception as exc:
+                        accepted = False
+                        error = ename(exc)
                     event["activation_input"] = trace["activation_input"]
                     if (after_tick := self._input()) is not None: injected_tick = after_tick
                     if accepted and self.is_front():
@@ -2465,18 +2366,16 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
         import msvcrt
         k32 = _k32()
         dbg = wdll("dbghelp")
-        vp = _cvp
         open_p = wapi(k32, "OpenProcess", HANDLE, DWORD, BOOL, DWORD)
         close_h = wapi(k32, "CloseHandle", BOOL, HANDLE)
-        dump_fn = wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, vp, vp, vp)
+        dump_fn = wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, (vp := _cvp), vp, vp)
         if not (handle := open_p(0x0410, False, pid)): raise win_err()
         try:
             if expected_start is not None:
                 ban(_process_start_time(_windows_process_api(), handle) != expected_start, 'Minidump process identity changed', SkyrimOwnershipError)
                 authorize()
             mkdirs(folder := bk_p(ctx, "dumps"))
-            path = folder / 'skyrim-{}-{}-{}.dmp'.format(pid, time.time_ns(), os.urandom(3).hex())
-            with path.open("xb") as output:
+            with (path := folder / 'skyrim-{}-{}-{}.dmp'.format(pid, time.time_ns(), os.urandom(3).hex())).open("xb") as output:
                 if not dump_fn(handle, pid, HANDLE(msvcrt.get_osfhandle(output.fileno())), 0x1000, None, None, None): raise win_err()
             return {"path": str(path), "size": fsz(path)}
         finally: close_h(handle)
@@ -2544,8 +2443,10 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     def _m1(d, f): return lambda k: d[k] if k in d else d.setdefault(k, f(k))
     _fso = _m1({}, lambda fs: tuple(sorted(fs)))
     def _s2(a): return sum((vl(x, 2) for x in a))
+    def _s0(a): return sum_p(a, 0)
     def _isg(s): return veq(s, 0, 'G')
     def _pl(x): return not (x[2] or x[3])
+    def _dec1(ap_, lo, hi, ts, se): return amf(ap_, max(1, lo - 1), hi - 1, ts, se)
     def norm(it):
         if lle(it := tuple(dict.fromkeys(it)), 1): return it
         if (hit := norm_memo.get(it)) is not None: return hit
@@ -2586,13 +2487,11 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             if nany((all(vle(y, 2, x[2]) and vle(y, 3, x[3]) and vle(y, 0, x[0]) and vle(x, 1, y[1])
                          for x, y in zip(a, b)) for b in kd.get(la, ()))):
                 push(kd, la, a)
-                if la == 1:
-                    a0 = a[0]
-                    push(b1, (a0[2], a0[3]), (a0[0], a0[1]))
+                if la == 1: push(b1, ((a0 := a[0])[2], a0[3]), (a0[0], a0[1]))
         if kd2: kd[2] = kd2
         one = gl(kd, 0) + [a for a in gl(kd, 1) if lle(sub2(a, 0, 2), 1)]
         if lgt(mul := [a for k, v in kd.items() for a in v if k > 1 or (k and lgt(sub2(a, 0, 2), 1))], 512):
-            mul = (ms := sk(mul, lambda a: (sum_p(a, 3), _s2(a), sum_p(a, 0),
+            mul = (ms := sk(mul, lambda a: (sum_p(a, 3), _s2(a), _s0(a),
                 tuple((lo, hi, _fso(ts), se) for lo, hi, ts, se in a))))[:384] + ms[-128:]
         res = tuple(sk(one + mul, lambda a: (len(a), tuple((lo, hi, len(ts), _fso(ts), se) for lo, hi, ts, se in a))))
         if llt(norm_memo, 65536): norm_memo[it] = res
@@ -2600,17 +2499,16 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     def amf(a, lo, hi, ts, se):
         return a[:-1] + ((sub2(a, -1, 0) + lo, sub2(a, -1, 1) + hi, E, False),
                 ) if not ts and (not se) and a and _pl(a[-1]) else a + ((lo, hi, ts, se),)
-    slo = _m1({}, lambda s: 1 if not _isg(s) else 0 if () in s[2] else min((sum_p(a, 0) for a in s[2])))
+    slo = _m1({}, lambda s: 1 if not _isg(s) else 0 if () in s[2] else min(map(_s0, s[2])))
     shi = _m1({}, lambda s: 1 if not _isg(s) else max((sum_p(a, 1) for a in s[2])))
     dlo = _m1({}, lambda sh: sum(map(slo, sh)))
     dhi = _m1({}, lambda sh: sum(map(shi, sh)))
     def has8(sh): return any(veq(s, 0, "T") or (vin(s, 0, "PB") and s[2]) for s in sh)
     def se8(sh): return any((veq(s, 0, "T") and s[2]) or (veq(s, 0, "B") and s[3]) for s in sh)
     def pushg(sh, t, al):
-        if not al or al == _QT1029: return sh
-        return sh[:-1] + (('G', t, norm((b if not a else a if not b else amf(a, *b[0]) + b[1:] for a in p for b in al))),
-                ) if sh and _isg((top := sh[-1])) and veq(top, 1, t) and (len((p := top[2])) == 1 == len(al) and p[0] and al[0] and _pl(p[0][-1])
-                and _pl(al[0][0]) or max(map(len, p)) + max(map(len, al)) <= 2) else sh + (('G', t, al),)
+        return sh if not al or al == _QT1029 else (sh[:-1] + (('G', t, norm((b if not a else a if not b else amf(a, *b[0]) + b[1:] for a in p for b in al))),
+                ) if sh and _isg((top := sh[-1])) and veq(top, 1, t) and (len((p := top[2])) == 1 == len(al) and p[0] and al[0] and _pl(sub2(p, 0, -1))
+                and _pl(sub2(al, 0, 0)) or max(map(len, p)) + max(map(len, al)) <= 2) else sh + (('G', t, al),))
     def rebuild(sh, lt, lv, r_e, full):  # drop handles and types not sent again below their frame
         if not full and lgt(sh, 8):
             if (tsh := rebuild(sh[-8:], lt, lv, r_e, True)) == sh[-8:]: return sh
@@ -2624,11 +2522,9 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             if veq(s, 0, "T"): out += (("T", frozenset(h for h in s[1] if lv.get(("8", h), mx + 1) <= mx), s[2]),)
             elif _isg(s):
                 na = []
-                _c0 = s[1]
-                dt = _c0 not in _QT1 and lt.get(_c0, mx + 1) > mx
-                _c1 = s[2]
-                for a in _c1:
-                    if a and dt: a = ((sum_p(a, 0), sum_p(a, 1), E, False),)
+                dt = (_c0 := s[1]) not in _QT1 and lt.get(_c0, mx + 1) > mx
+                for a in (_c1 := s[2]):
+                    if a and dt: a = ((_s0(a), sum_p(a, 1), E, False),)
                     elif a:
                         cur = a
                         a = ()
@@ -2670,10 +2566,9 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             mx = r_e - tl + slo(s)
             na = []
             for a in s[2]:
-                if sum_p(a, 0) > mx: continue
+                if _s0(a) > mx: continue
                 ex = sum_p(a, 1) - mx
-                ca = list(a)
-                for k in range(len(ca) - 1, -1, -1):
+                for k in range(len((ca := list(a))) - 1, -1, -1):
                     if ex > 0 and (cut := min(ex, (ck := ca[k])[1] - ck[0])):
                         ca[k] = (ck[0], ck[1] - cut) + ck[2:]
                         ex -= cut
@@ -2684,9 +2579,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     def _ins_t(S, X, sh):
         o = None
         if sh and sub2(sh, 0, 0) == "T" and (o := X.get(("T", sh[1:]))) in S:
-            os0 = o[0]
-            ss0 = sh[0]
-            if (le := os0[1] <= ss0[1] and os0[2] <= ss0[2]) or (ss0[1] <= os0[1] and ss0[2] <= os0[2]):
+            if (le := (os0 := o[0])[1] <= (ss0 := sh[0])[1] and os0[2] <= ss0[2]) or (ss0[1] <= os0[1] and ss0[2] <= os0[2]):
                 sh = o if le else sh
             else: o = None
         else: o = None
@@ -2753,8 +2646,8 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             for sh2, er in [(sh, False)] + ([(sh[:-1], sub2(sh, -1, 1))] if _isp(sh) and not sub2(sh, -1, 2) else []):
                 if not _okq(sh2) or (kind in _QT185 and (sh2 := _clm(sh2)) is None): continue
                 std2 = std if er is False else 3 if std == 4 else 1 if std == 2 and er == "8" else std
-                top2 = sh2[-1] if sh2 else None
-                if kind == 1 and not (top2 and veq(top2, 0, "P")):
+                is_p = bool((top2 := sh2[-1] if sh2 else None)) and veq(top2, 0, "P")
+                if kind == 1 and not is_p:
                     if sh2 and dlo(sh2) == 0 and ((t == "8" and not d8) or wt == 1):
                         put((("P", t, t == "8" and not d8),), (d8, l8, 2 if t == "8" and not d8 and not std2 else 0 if wt == 1 else wt, std2, dp))
                         for j, sj in enumerate(sh2):
@@ -2765,7 +2658,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                         emit(capsh(sh2 + (("P", t, top8),), cap), d8, l8, 2 if top8 and not std2 else 0 if z and wt == 1 else wt, std2, dp)
                 elif kind == 2 and sh2:
                     h, hl, lv, lt = arg
-                    if veq(top2, 0, "P"):
+                    if is_p:
                         if vne(top2, 1, t): continue
                         ns = frozenset({h}) if hl else E
                         p_sh = sh2[:-1]
@@ -2818,24 +2711,21 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                                 if not ts and not ns and not se and not nse: g.append(a)
                                 else:
                                     ap_ = a[:-1]
-                                    g += ([amf(ap_, 1, 1, ns, nse)] * (lo == 1)
-                                          + [amf(amf(ap_, max(1, lo - 1), hi - 1, ts, se), 1, 1, ns, nse)] * (hi > 1))
+                                    g += ([amf(ap_, 1, 1, ns, nse)] * (lo == 1) + [amf(_dec1(ap_, lo, hi, ts, se), 1, 1, ns, nse)] * (hi > 1))
                             for (dp2, nw, std3, only), al in grp.items():
                                 sh_c = (pre[:1] if only else pre) + (("G", t, tuple(al) if R is None else norm(al)),)
                                 if R is None or (sh_c := clamp(sh_c, R)) is not None: emit(sh_c, d8, l8, nw, std3, dp2)
                         if not (_isg(sj) and () in sj2): break
                 elif kind == 3 and sh2:
-                    if veq(top2, 0, "P"):
-                        p8 = top2[2]
-                        emit(sh3 := sh2[:-1], p8 or d8, l8, max(wt, 2 if p8 or (er is not False and not d8) else 0),
+                    if is_p:
+                        emit(sh3 := sh2[:-1], (p8 := top2[2]) or d8, l8, max(wt, 2 if p8 or (er is not False and not d8) else 0),
                                 (1 if std2 and (d8 or has8(sh3[:1])) else 0) if veq(top2, 1, "8") and not p8 else std2, dp)
                         continue
                     for idx in range(len(sh2) - 1, -1, -1):
                         sj = sh2[idx]
                         pre = sh2[:idx]
-                        _c2 = sj[0]
                         sj2 = sj[2]
-                        if _c2 == "T": emit(pre, True, l8, max(wt, 2 if er is not False else 1 if sj2 else 0), std2, dp)
+                        if (_c2 := sj[0]) == "T": emit(pre, True, l8, max(wt, 2 if er is not False else 1 if sj2 else 0), std2, dp)
                         elif _c2 == "G":
                             grp = {}
                             h8 = has8(pre[:1])  # T and B slots only sit at the bottom, P only on top
@@ -2844,12 +2734,12 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                                 g = sdl(grp, (((1 if se else 2) if std2 > 1 else 1) if std2 and (d8 or h8) else 0) if veq(sj, 1, '8') else std2)
                                 ap_ = a[:-1]
                                 if lo == 1: g.append(ap_)
-                                if hi > 1: g.append(amf(ap_, max(1, lo - 1), hi - 1, ts, se))
+                                if hi > 1: g.append(_dec1(ap_, lo, hi, ts, se))
                             for std3, al in grp.items():
                                 emit(pre if nany(al) else pre + (("G", sj[1], tuple(al)),),
                                      d8, l8, max(wt, 2 if er is not False and not d8 else 0), std3, dp)
                         if not (_c2 == "G" and () in sj2): break
-                elif kind == 4 and not (top2 and veq(top2, 0, "P")): put(sh2, (d8, l8, wt, std2, dp))
+                elif kind == 4 and not is_p: put(sh2, (d8, l8, wt, std2, dp))
         if bk:
             ns_map = {}
             for meta, (S, X, G) in bk.items():
@@ -2863,10 +2753,9 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             states = ns_map
         if lgt(states, 192):  # shortcut: stratified beam keeps each class's cleanest and deepest stacks
             grp = {}
-            c0 = _m1(c0_c, lambda s: min((sum_p(a, 0), sum_p(a, 3), _s2(a)) for a in s[2] if a))
+            c0 = _m1(c0_c, lambda s: min((_s0(a), sum_p(a, 3), _s2(a)) for a in s[2] if a))
             for k in states:
-                k0 = k[0]
-                push(grp, (k[1], has8(k0[:1]), k[2], k[3], se8(k0[:1]), k[4], k[5], min(dlo(k0), 2), min(slo(k0[-1]), 2) if k0 else 0,
+                push(grp, (k[1], has8((k0 := k[0])[:1]), k[2], k[3], se8(k0[:1]), k[4], k[5], min(dlo(k0), 2), min(slo(k0[-1]), 2) if k0 else 0,
                            k0[-1][:2] if k0 else ()), k)
             states = dict.fromkeys(
                 x for g in grp.values()
@@ -2888,13 +2777,13 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
         best = []
         for i, sj in enumerate(sh):
             if vin(sj, 0, "TP"): return min(best + [1 + dlo(sh[i + 1:])])
-            if vne(sj, 1, "8") and (ne := [sum_p(a, 0) for a in sj[2] if a]): best.append(min(ne) + dlo(sh[i + 1:]))
+            if vne(sj, 1, "8") and (ne := [_s0(a) for a in sj[2] if a]): best.append(min(ne) + dlo(sh[i + 1:]))
             if () not in sj[2]: return min(best, default=None)
         return 0
     if cf := sk(((md, std < 3, l8) for (sh, d8, l8, wt, std, _) in pool if d8 and wt == 0 and (md := cfmin(sh)) is not None),
             lambda x: (x[0], x[1], vno(x, 2))): return True, sub2(cf, 0, 2)
-    if op := sk(((has8(k[0]), vgt(k, 4, 2), not se8(k[0]), dhi(k[0]), k[2]) for k in pool if nv(k, 1)
-            and (dhi(k[0]) or k[4] or nany(x[1] and x[2] for x in pool))), lambda x: x[:4] + (vok(x, 4),), rev=True):
+    if op := sk(((has8(sh), std > 2, not se8(sh), dhi(sh), l8) for (sh, d8, l8, _, std, _) in pool if not d8
+            and (dhi(sh) or std or nany(x[1] and x[2] for x in pool))), lambda x: x[:4] + (vok(x, 4),), rev=True):
         return False, sub2(op, 0, 4)
     return (True,
             sub2(ad, 0, 3)) if (ad := sk(((wt, dlo(sh), std < 3, l8) for (sh, d8, l8, wt, std, _) in pool if d8), lambda x: (x[0], x[1], x[2],
@@ -2924,8 +2813,7 @@ def _data_loaded_stall(log_text, skyline_text=""):
             return {"plugin": busy[-1], "handle": None, "source": "SkyLine.log"}
     return
 def _skse_pre_menu_stall(ctx, since):
-    skse_dir = ini_p(ctx, "SKSE")
-    skse_log = skse_dir / "skse64.log"
+    skse_log = (skse_dir := ini_p(ctx, "SKSE")) / "skse64.log"
     sky_log = skse_dir / "SkyLine.log"
     skse_txt = _try(lambda: rtext(skse_log) if fmtime(skse_log) >= since else "", "", OSError)
     sky_txt = _try(lambda: rtext(sky_log) if fmtime(sky_log) >= since else "", "", OSError)

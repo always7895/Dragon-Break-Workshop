@@ -4210,15 +4210,17 @@ def generate_conflict_patch(ctx, entries=None):
         if isd(output): _rmtree(output)
         _conflict_patch_rows(ctx, [])
         return _log_ret("[conflict-patch] disabled by scale.conflict_patch", {"status": "DISABLED"})
-    visible = conflicts.plugin_paths(ctx.mo2, ctx.game, (enabled := [m for m in conflicts.ordered_mods(ctx.profile_dir) if cfne(m, cp.MOD_NAME.casefold())]))
+    skip_mods = {cp.MOD_NAME.casefold(), modops_lod.LOD_PATCH_MOD.casefold()}
+    visible = conflicts.plugin_paths(ctx.mo2, ctx.game, (enabled := [m for m in conflicts.ordered_mods(ctx.profile_dir) if cf(m) not in skip_mods]))
     ours = {cp.part_name(n).casefold() for n in range(1, 33)}
-    active = cf_excl(tr.active_plugins(ctx.profile_dir), ours)
+    skip_own = ours | {modops_lod.LOD_PATCH_ESP.casefold()}
+    active = cf_excl(tr.active_plugins(ctx.profile_dir), skip_own)
     names = []
     seen = set()
     for plugin in (plugin for plugin in [*BASE_MASTERS, *active] if cfnin(plugin, seen)):
         seen.add(plugin.casefold())
         names.append(plugin)
-    order = [p for p in conflicts.effective_load_order(names, visible, implicit=tr._implicit_plugins(ctx)) if cfin(p, visible) and cfnin(p, ours)]
+    order = [p for p in conflicts.effective_load_order(names, visible, implicit=tr._implicit_plugins(ctx)) if cfin(p, visible) and cfnin(p, skip_own)]
     masterlist = masterlist_sha = None
     pin_info = {}
     pin = modops_stability.LOOT_MASTERLIST_PIN
@@ -6035,13 +6037,17 @@ def go_patch(go):
     go_conflict_patch(go.ctx, go.entries)
 def go_lod_patch(go):
     ctx = go.ctx
+    if _dry(ctx): return
     if any(geq(r, "kind", "lod") for r in ga(ctx, "_autogen_fresh") or ()):
         before = ctx._go_report.get("conflict_patch")
         if geq(go_conflict_patch(ctx, go.entries) or {}, "status", "CURRENT") and before: ctx._go_report["conflict_patch"] = before
     vis = conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(ctx.profile_dir))
     eff = conflicts.effective_load_order([*BASE_MASTERS, *tr.active_plugins(ctx.profile_dir)], vis, implicit=tr._implicit_plugins(ctx))
-    if geq(modops_lod.build_lod_patch(ctx, [p for p in eff if cfin(p, vis)], vis), "status", "GENERATED"):
-        _conflict_patch_rows(ctx, [lp := modops_lod.LOD_PATCH_ESP], mod=modops_lod.LOD_PATCH_MOD, own={cf(lp)})
+    ctx._go_report["lod_patch"] = (res := modops_lod.build_lod_patch(ctx, [p for p in eff if cfin(p, vis)], vis))
+    lp = modops_lod.LOD_PATCH_ESP
+    if geq(res, "status", "EMPTY"): _conflict_patch_rows(ctx, [], mod=modops_lod.LOD_PATCH_MOD, own={cf(lp)})
+    elif gin(res, "status", ("GENERATED", "CURRENT")) and g0(res, "records") > 0:
+        _conflict_patch_rows(ctx, [lp], mod=modops_lod.LOD_PATCH_MOD, own={cf(lp)})
         lock_lod_order(ctx)
 def go_chinese(go):
     ctx = go.ctx
@@ -6049,7 +6055,7 @@ def go_chinese(go):
     localize(ctx, go.entries)
     print("[cht] generate Traditional Chinese fill")
     repair_cht_fill_private_acl(ctx)
-    go_cht_fill(ctx, lstring=g2(ctx._go_report, "conflict_patch", "status") == "GENERATED")  # the generators' own repair pass covered everything else
+    go_cht_fill(ctx, lstring=any(g2(ctx._go_report, k, "status") == "GENERATED" for k in ("conflict_patch", "lod_patch")))
     if ctx.lang != "en": __import__("modops_model_translate").go_model_translation(ctx, refill=lambda: go_cht_fill(ctx, lstring=False))
 def go_faces(go):
     print("[face-forward] repair winning NPCs whose head parts no longer exist")

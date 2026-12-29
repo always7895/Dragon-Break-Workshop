@@ -33,16 +33,14 @@ class XeditConsumerSmoke(FakeMO2, unittest.TestCase):
         exe = xedit.ensure_xedit(self.ctx)
         at((exe, rbytes(exe), rbytes(exe.parent / "LICENSE.txt"), rbytes(exe.parent / 'Edit Scripts/Other.pas'), xedit.ensure_xedit(self.ctx))
                         == (self.ctx.tools / xedit.PIN["path"], self.exe_bytes, b"synthetic distribution notice\n", b"other packaged asset\n", exe) and all(p.is_relative_to(self.ctx.tools / "downloads") for p in self.downloads))
-        cache = self.ctx.tools / "downloads" / xedit.PIN["asset"]
-        put(cache, b"tampered cached package")
+        put((self.ctx.tools / "downloads" / xedit.PIN["asset"]), b"tampered cached package")
         with self.assertRaises(modops.ModopsError): xedit.ensure_xedit(self.ctx)
         ae(self.exe_bytes, rbytes(exe))
         put(exe, b"tampered native executable")
         with self.assertRaises(modops.ModopsError): xedit.ensure_xedit(self.ctx)
         ae(b"tampered native executable", rbytes(exe))
         self.setUp()
-        cache2 = self.ctx.tools / "downloads" / xedit.PIN["asset"]
-        md(cache2.parent)
+        md((cache2 := self.ctx.tools / "downloads" / xedit.PIN["asset"]).parent)
         put(cache2, b"corrupt cache")
         with self.assertRaises(modops.ModopsError): xedit.ensure_xedit(self.ctx)
         at(not (self.ctx.tools / xedit.PIN["path"]).exists() and rbytes(cache2) == b"corrupt cache")

@@ -12,8 +12,7 @@ def read_minidump(path, *, max_hits=40):
         _de(os.fstat(f.fileno()).st_size == 0, "invalid minidump header")
         blob = rd_mmap(f)
     try:
-        _c0 = len(blob)
-        _de(not 32 <= _c0 <= MAX_DUMP_BYTES or blob[:4] != b"MDMP", "invalid minidump header")
+        _de(not 32 <= (_c0 := len(blob)) <= MAX_DUMP_BYTES or blob[:4] != b"MDMP", "invalid minidump header")
         def u(f, o): return _upf(f, blob, o)
         _, _, count, directory = u("<4I", 0)
         _de(count > 1000 or directory + 12 * count > _c0, "invalid minidump directory")
@@ -25,14 +24,12 @@ def read_minidump(path, *, max_hits=40):
         _de(4 not in streams or 6 not in streams, "minidump lacks module or exception stream")
         mod_pos, mod_len = streams[4]
         _de(mod_len < 4, "truncated module list")
-        n = u32(blob, mod_pos)
-        _de(n > 10000 or 4 + n * 108 > mod_len, "invalid module count")
+        _de((n := u32(blob, mod_pos)) > 10000 or 4 + n * 108 > mod_len, "invalid module count")
         modules = []
         for i in range(n):
             b, sz, _, ts, sp = u("<QIIII", mod_pos + 4 + i * 108)
             _de(llt(blob, sp + 4), "invalid module name offset")
-            cnt = u32(blob, sp)
-            _de(cnt > 1 << 16 or llt(blob, sp + 4 + cnt) or cnt % 2, "invalid UTF-16 module name")
+            _de((cnt := u32(blob, sp)) > 1 << 16 or llt(blob, sp + 4 + cnt) or cnt % 2, "invalid UTF-16 module name")
             ap(modules, b, sz, blob[sp + 4:sp + 4 + cnt].decode("utf-16le", "replace").replace("/", "\\").split("\\")[-1], ts)
         modules.sort()
         bases = plk(modules, 0)
@@ -47,33 +44,24 @@ def read_minidump(path, *, max_hits=40):
         _de(ctx_pos + ctx_size > _c0 or ctx_size < 0x100, "faulting thread context missing")
         rsp = u64(blob, ctx_pos + 0x98)
         memory = []
-        if 9 in streams:
-            pos, length = streams[9]
-            _de(length < 16, "truncated Memory64List")
-            ranges, ptr = u("<QQ", pos)
-            _de(ranges > 100000 or 16 + 16 * ranges > length, "bad memory64 range count")
+        if (m64 := 9 in streams) or 5 in streams:
+            pos, length = streams[9 if m64 else 5]
+            _de(length < (hsz := 16 if m64 else 4), "truncated memory list")
+            ranges, ptr = u("<QQ", pos) if m64 else (u32(blob, pos), 0)
+            _de(ranges > 100000 or hsz + 16 * ranges > length, "bad memory range count")
             for i in range(ranges):
-                start, amt = u("<QQ", pos + 16 + 16 * i)
-                _de(ptr + amt > _c0, "memory64 bytes out of file")
-                ap(memory, start, amt, ptr)
-                ptr += amt
-        elif 5 in streams:
-            pos, length = streams[5]
-            _de(length < 4, "truncated memory list")
-            ranges = u32(blob, pos)
-            _de(ranges > 100000 or 4 + 16 * ranges > length, "invalid memory count")
-            for i in range(ranges):
-                start, amt, ptr = u("<QII", pos + 4 + i * 16)
+                if m64: start, amt = u("<QQ", pos + hsz + 16 * i)
+                else: start, amt, ptr = u("<QII", pos + hsz + 16 * i)
                 _de(ptr + amt > _c0, "memory range outside dump")
                 ap(memory, start, amt, ptr)
+                if m64: ptr += amt
         memory.sort()
         starts = plk(memory, 0)
         hits = []
         counts = collections.Counter()
         seen = set()
         for step in range(6000):
-            slot = rsp + step * 8
-            idx = bisect.bisect_right(starts, slot) - 1
+            idx = bisect.bisect_right(starts, (slot := rsp + step * 8)) - 1
             if idx < 0 or slot + 8 > (m := memory[idx])[0] + m[1]: break
             if (mapped := where(u64(blob, m[2] + slot - m[0]))) is None: continue
             counts[mapped.split("+", 1)[0]] += 1
@@ -91,25 +79,19 @@ def newest_dump(after, *, root=None):
     return max(files, key=lambda p: fmtime(p)) if files else None
 def event_evidence(after, *, runner=subprocess.run):
     if not_nt(): return
-    ps = (
-        f"$t=[datetime]::Parse('{dt.datetime.fromtimestamp(after).strftime('%Y-%m-%dT%H:%M:%S')}'); "
-        "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$t;"
-        "ProviderName=@('Application Error','Windows Error Reporting')} -ErrorAction SilentlyContinue | "
-        "Where-Object {$_.Message -match 'SkyrimSE[.]exe'} | "
-        "Select-Object -First 1 TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress -Depth 3"
-    )
     try:
-        if (out := runner(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, timeout=20,
-                creationflags=NO_WINDOW)).returncode == 0 and out.stdout.strip(): return json.loads(out.stdout)
+        if (out := runner(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", (
+            f"$t=[datetime]::Parse('{dt.datetime.fromtimestamp(after).strftime('%Y-%m-%dT%H:%M:%S')}'); "
+            "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$t;"
+            "ProviderName=@('Application Error','Windows Error Reporting')} -ErrorAction SilentlyContinue | "
+            "Where-Object {$_.Message -match 'SkyrimSE[.]exe'} | "
+            "Select-Object -First 1 TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress -Depth 3"
+        )], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)).returncode == 0 and out.stdout.strip(): return json.loads(out.stdout)
     except (OSError, TypeError, ValueError, subprocess.SubprocessError): pass
     return
 def _safe_lines(path, n):
     try: return lmap(repr, rbytes(path).splitlines()[-n:])
     except OSError: return []
-def _skse_logs(ctx, since):
-    try: files = [p for p in (ini_p(ctx, "SKSE")).glob("*.log") if isf(p) and fmtime(p) >= since]
-    except OSError: return []
-    return [{"file": p.name, "last_line": (t[-1] if (t := _safe_lines(p, 1)) else None)} for p in sk(files, lambda x: fmtime(x), rev=True)[:5]]
 def _providers(ctx):
     from modops_conflicts import ordered_mods
     lookup = {}
@@ -127,9 +109,8 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
         return p[pos - k:pos] if n is not None else _upf(f, p, pos - k)[0]
     try:
         ver = num("<h")
-        _fmt = num("<h")
-        count = num("<H")
-        for _ in range(count if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
+        num("<h")
+        for _ in range(num("<H") if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
             names.append(dec_l(num("", num("<H"))))
             for _ in range(num("<xH")):
                 num("", num("<H"))
@@ -148,8 +129,7 @@ def _cs_incompat_dlls(ctx, since):
     return []
 def _match_provider(token, providers, by_stem, by_mod):
     if not (low := scf(text_of(token))): return
-    dll = low if low.endswith(".dll") else low + ".dll"
-    if dll in providers and dll not in SYSTEM_DLLS: return providers[dll]
+    if (dll := low if low.endswith(".dll") else low + ".dll") in providers and dll not in SYSTEM_DLLS: return providers[dll]
     if lge((stem := _NORM_STEM.sub("", dll[:-4])), 4):
         if stem in by_stem: return by_stem[stem]
         if stem in by_mod: return by_mod[stem]
@@ -167,10 +147,9 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     def _mp(tok): return _match_provider(tok, providers, by_stem, by_mod)
     def _ar(k, m): return (k, m) not in reasons and ap(reasons, k, m)
     triage["ignored_modules"] = [m for m in gl(triage, "stack_hits") if (d := cfk(m.split("+", 1), 0)) in SYSTEM_DLLS or d.startswith(_QT2)]
-    fault = cfk((gstr(triage, "faulting_module")).split("+", 1), 0)
-    if fault in providers and fault not in SYSTEM_DLLS: ap(reasons, "SKSE_DLL_FAULT", providers[fault])
-    gate = gate_report or {}
-    deact = smap(cf, gl(gate, "disabled"))
+    if (fault := cfk((gstr(triage, "faulting_module")).split("+", 1), 0)) in providers and fault not in SYSTEM_DLLS: ap(reasons, "SKSE_DLL_FAULT",
+            providers[fault])
+    deact = smap(cf, gl((gate := gate_report or {}), "disabled"))
     active = cfs(_active_plugin_names(ctx))
     for row in gl(gate, "scanned"):
         plug = gcf(row, "plugin")
@@ -206,15 +185,14 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
             if isf(slp := ini_p(ctx, 'SKSE/SkyLine.log')) and fmtime(slp) >= gf0(triage, "after") and (sh := _SKYLINE_BUSY.findall(rtext(slp))):
                 if mod := _mp(cfk(sh, -1)): ap(reasons, "SKYLINE_MAIN_THREAD_BUSY", mod)
         except OSError: pass
-    names = {n for _, n in reasons}
-    upd_k(triage, 'probable_mod probable_reasons', next(iter(names)) if leq(names, 1) else "unknown", [{"type": t, "mod": m} for t, m in reasons])
+    upd_k(triage, 'probable_mod probable_reasons', next(iter(names)) if leq((names := {n for _, n in reasons}), 1) else "unknown", [{"type": t,
+            "mod": m} for t, m in reasons])
     if veq(triage, "probable_mod", "unknown") and fault in _QT1 and (gnum(triage, "audio_sample_rate_hz")) > 48000:
         triage["audio_hint"] = "Audio sample rate >48 kHz may crash XAudio2 at startup; set Windows default format to 48 kHz."
     if lgt(names, 1):  # below the threshold the culprit stays unknown
-        got = __import__('modops_systemone').ask('crash_culprit',
-                pick_g(triage, _QT946) | {'reasons': json.dumps(triage['probable_reasons']),
-                'papyrus': ' | '.join(map(str, glist(triage, 'papyrus_tail')[:2]))}, choices=[*sorted(names)[:8], 'Ambiguous or core engine fault'])
-        if got and vin(got, "choice", names):
+        if (got := __import__('modops_systemone').ask('crash_culprit', pick_g(triage, _QT946) | {'reasons': json.dumps(triage['probable_reasons']),
+                'papyrus': ' | '.join(map(str, glist(triage,
+                        'papyrus_tail')[:2]))}, choices=[*sorted(names)[:8], 'Ambiguous or core engine fault'])) and vin(got, "choice", names):
             upd_k(triage, 'probable_mod decision_arbitrated', got["choice"], {"mod": got["choice"], "confidence": got["confidence"], "by": got["by"]})
     return triage["probable_mod"]
 def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=(), dialog_text=""):
@@ -225,7 +203,11 @@ def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_rep
         try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
         except (ValueError, OSError, _serr, MemoryError) as exc: out["dump_error"] = _err(exc)
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
-    upd_k(out, 'papyrus_tail skse_logs', (papyrus_reader or _safe_lines)(ini_p(ctx, 'Logs/Script/Papyrus.0.log'), 5), (skse_reader or _skse_logs)(ctx, launched_at))
+    upd_k(out, 'papyrus_tail skse_logs', (papyrus_reader or _safe_lines)(ini_p(ctx, 'Logs/Script/Papyrus.0.log'), 5),
+          skse_reader(ctx, launched_at) if skse_reader else [
+              {"file": p.name, "last_line": t[-1] if (t := _safe_lines(p, 1)) else None}
+              for p in sk(try_or(lambda: [q for q in ini_p(ctx, "SKSE").glob("*.log")
+                                          if isf(q) and fmtime(q) >= launched_at], [], OSError), fmtime, rev=True)[:5]])
     select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls, dialog_text=dialog_text)
     pfm('[triage] dump: {} fault {}', out.get('exception_code', 'unavailable'), gor(out, 'faulting_module', 'unknown'))
     pfm('[triage] stack modules: {}; Application event: {}', vl(out, 'stack_hits'), 'found' if out['event'] else 'unavailable')
@@ -293,8 +275,7 @@ def quarantine(ctx, culprit, entries):
     before = _active_plugin_names(ctx)
     modops.repair_active_masters(ctx)
     if (dropped := cf_excl(before, cfs(_active_plugin_names(ctx)))): print("[triage] active plugins removed by master safety net: " + jc(dropped))
-    cmd = restore_command(snap)
-    pfm('[triage] auto-disabled {}; snapshot: {}; restore: {}', jc(off), snap, cmd)
+    pfm('[triage] auto-disabled {}; snapshot: {}; restore: {}', jc(off), snap, (cmd := restore_command(snap)))
     return mk('status mod mods reason dropped_plugins snapshot restore_command', "QUARANTINED", culprit, off, reason, dropped, str(snap), cmd)
 def auto_quarantine_crash_dll(ctx, dx, entries=()):
     if ndict(dx) or dx.get("stale") or gaf(ctx, "dry"): return
@@ -330,24 +311,24 @@ def attribute_crash_offline(ctx, dx, *, papyrus_log=None, skse_dir=None):
     if m := _match_provider(gs(dx, "module"), *_provider_index(ctx)): add(m, 5, "module:" + m)
     vis = __import__("modops_vfs_engine").profile_winners(ctx)[1] if (pd := ga(ctx, "profile_dir")) and isd(pf(ctx)) else {}
     for p in gseq(dx, "plugins"):
-        if (it := vis.get(cf(p))) and vne(it, "provider", "GAME_DATA"): add(pr := it["provider"], 3, f'plugin:{p}->{pr}')
+        if (it := vis.get(cf(p))) and vne(it, "provider", "GAME_DATA"): add(pr := it["provider"], 3, 'plugin:{}->{}'.format(p, pr))
     em = enabled_mods(pd) if pd and ga(ctx, "mo2") else ()
     for a in gseq(dx, "assets"):
-        if m := nx(m for m in em if isf(mp(ctx, m, r := slcf(a).lstrip("/")))): add(m, 2, f'asset:{r}->{m}')
+        if m := nx(m for m in em if isf(mp(ctx, m, r := slcf(a).lstrip("/")))): add(m, 2, 'asset:{}->{}'.format(r, m))
     mt = dx.get("mtime")
-    corr = [{'log': p.name, 'lines': tl[:3]} for p in [*([Path(papyrus_log)] if papyrus_log else ()),
-            *(sorted(pglob(Path(skse_dir), '*.log')) if skse_dir else ())] if isf(p) and (mt is None or abs(fmtime(p) - mt) <= 2.5)
-            and (tl := [l.strip()[:200] for l in rtext_s(p).splitlines()[-10:] if any_in(('error', 'fatal', 'crash', 'stack'), cf(l))])]
-    rk = plk(sc.most_common(), 0)
-    return mk("probable_mod candidates evidence correlated_logs", rk[0] if rk else "unknown", rk, ev, corr)
+    return mk("probable_mod candidates evidence correlated_logs", rk[0] if (rk := plk(sc.most_common(), 0)) else "unknown", rk, ev, [
+        {'log': p.name, 'lines': tl[:3]} for p in [*([Path(papyrus_log)] if papyrus_log else ()),
+        *(sorted(pglob(Path(skse_dir), '*.log')) if skse_dir else ())] if isf(p) and (mt is None or abs(fmtime(p) - mt) <= 2.5)
+        and (tl := [l.strip()[:200] for l in rtext_s(p).splitlines()[-10:] if any_in(('error', 'fatal', 'crash', 'stack'), cf(l))])])
 def recover_bisect_journal(ctx):
     if nisf(jp := pf(ctx, BISECT_JOURNAL)): return False
-    for fn, raw in read_json_or(jp, {}).items():
+    for fn, raw in (jb.items() if is_dict(jb := read_json_or(jp, {})) else ()):
         if fn in ("modlist.txt", "plugins.txt") and is_text(raw): arb_p(pf(ctx, fn), enc_u(raw))
     unlink_ok(jp)
     return True
 def reverse_mast_bisect(ctx, delta_mods, *, probe_fn, max_launches=3):
     from modops_conflicts import read_tes4
+    recover_bisect_journal(ctx)
     pdir = pf(ctx)
     orig = {fn: rtext_s(p) if isf(p := pdir / fn) else "" for fn in ("modlist.txt", "plugins.txt")}
     write_json(pdir / BISECT_JOURNAL, orig)
@@ -358,28 +339,30 @@ def reverse_mast_bisect(ctx, delta_mods, *, probe_fn, max_launches=3):
     for plg in active:
         if (it := vis.get(pk := cf(plg))) is None: continue
         p_mod[pk] = pr = it["provider"]
-        vadd(mod_p, pr, pk)
+        vadd(mod_p, cf(pr), pk)
         try:
             with (pp := vp(it, "path")).open("rb") as f:
                 for m in gt(read_tes4(f, fsz(pp)), "masters"): vadd(rev, cf(m), pk)
         except _E_OV: pass
-    dset = set(delta_mods)
+    dcf = {cf(m): m for m in delta_mods}
     pool = list(delta_mods)
     hist = []
     ml0 = orig["modlist.txt"].splitlines()
     pl0 = orig["plugins.txt"].splitlines()
     try:
         while lgt(pool, 1) and llt(hist, max_launches):
-            left = pool[:(mid := len(pool) // 2)]
-            stk = list(off_p := {p for m in left for p in mod_p[m]})
-            while stk:
-                if nx_ := rev.get(stk.pop(), set()) - off_p: (off_p.update(nx_), stk.extend(nx_))
-            om_cf = cfs((off_m := (set(left) | {p_mod[p] for p in off_p if gin(p_mod, p, dset)})))
+            for s in (pool[:(mid := len(pool) // 2)], pool[mid:], *([m] for m in reversed(pool))):
+                om_cf = cfs(s)
+                off_p = set()
+                while np := ({p for mc in om_cf for p in gt(mod_p, mc)} | {d for p in off_p for d in gt(rev, p)}) - off_p:
+                    off_p |= np
+                    om_cf |= {mc for p in np if (mc := cf(gs(p_mod, p))) in dcf}
+                if 0 < len(hit := [m for m in pool if cfin(m, om_cf)]) < len(pool): break
+            else: break
             arb_p(pdir / "modlist.txt", enc_u(jn("-" + l[1:] if l.startswith("+") and scf(l[1:]) in om_cf else l for l in ml0) + "\n"))
             arb_p(pdir / "plugins.txt", enc_u(jn(l for l in pl0 if scf(l.lstrip("*")) not in off_p) + "\n"))
-            ap_d(hist, "disabled_mods disabled_plugins crashed", sm := sorted(off_m), sp := sorted(off_p), cr := bool(probe_fn(sm, sp)))
-            pool = pool[mid:] if cr else left
-    finally:
-        for fn, raw in orig.items(): arb_p(pdir / fn, enc_u(raw))
-        unlink_ok(pdir / BISECT_JOURNAL)
+            ap_d(hist, "disabled_mods disabled_plugins crashed",
+                 sm := sorted({dcf[mc] for mc in om_cf if mc in dcf} | set(s)), sp := sorted(off_p), cr := bool(probe_fn(sm, sp)))
+            pool = [m for m in pool if cfnin(m, om_cf)] if cr else hit
+    finally: recover_bisect_journal(ctx)
     return mk("culprit candidates launches steps", pool[0] if leq(pool, 1) else None, pool, len(hist), hist)

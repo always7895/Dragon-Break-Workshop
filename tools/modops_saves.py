@@ -21,11 +21,9 @@ def own_saves(ctx):
     return sk(found, lambda p: (fmns(p), p.name), rev=True)
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
-    raw = rbytes(path)
-    head = 17 + u32(raw, 13)
+    head = 17 + u32((raw := rbytes(path)), 13)
     width, height, packing = _upf("<IIH", raw, head - 10)
-    start = head + width * height * 4
-    size, packed = _upf("<II", raw, start)
+    size, packed = _upf("<II", raw, (start := head + width * height * 4))
     body = (vfs._lz4_decode if packing == 2 else vfs._inflate)(raw[start + 8:start + 8 + packed], size)
     at = u32(body, 25 + u32(body, 1)) - start  # third table of global data
     while vne(row := _upf("<II", body, at), 0, 1001): at += 8 + row[1]
@@ -63,8 +61,7 @@ class Files:
     def loose(self): return self._table(lambda f: [(stemcf(p), p) for p in (f / "scripts").glob("*.pex")])
     @cached_property
     def packed(self):
-        def rows(bsa): return ((m[1], (bsa, r)) for r in vfs.bsa_inventory(bsa) if (m := _QR103.fullmatch(cfn(r))))
-        return self._table(lambda f: [row for bsa in sorted(f.glob("*.bsa")) for row in rows(bsa)])
+        return self._table(lambda f: [(m[1], (bsa, r)) for bsa in sorted(f.glob("*.bsa")) for r in vfs.bsa_inventory(bsa) if (m := _QR103.fullmatch(cfn(r)))])
     def winner(self, key, leaving=()):
         for table in ("plugins",) if key.endswith(_vfs_PLUGIN_EXTS) else _QT104:
             for folder, item in reversed(gt(getattr(self, table), key)):
@@ -72,12 +69,6 @@ class Files:
 def _bytes(item):
     if isinstance(item, Path): return item.read_bytes()
     with item[0].open("rb") as f: return vfs.bsa_member_data(f, item[1], fsz(item[0]))
-def _keeps(before, after, held):
-    if held is None:
-        from modops_size import own_records
-        (was_light, was), (light, now) = own_records(_bytes(before)), own_records(_bytes(after))
-        return was_light == light and was <= now
-    return (held if before is None else held & pex_variables(_bytes(before))) <= pex_variables(_bytes(after))
 def unsafe(save, old, new, active, leaving=()):
     if nv(save, "plugins"): return ["SAVE_UNREADABLE"]
     why = []
@@ -85,13 +76,19 @@ def unsafe(save, old, new, active, leaving=()):
     now = Files(new)
     leaving = {*leaving, *(ncf(Path(f)) for f in old)}
     try:
-        have = {k for files in (was, now) for table in (files.loose, files.packed) for k in table}
-        scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if have else {}
+        scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if (have := {k for files in (was, now) for table in (files.loose,
+                files.packed) for k in table}) else {}
         for key in sorted((was.plugins.keys() | now.plugins.keys()) & save["plugins"]) + sorted(have & scripts.keys()):
             before = active.winner(key)
             if None not in (before, (mine := was.winner(key))) and before != mine: continue  # another mod's copy is in use, before and after
             if (after := now.winner(key) or active.winner(key, leaving)) is None: why.append(key)
-            elif before != after and (before or key in have) and not _keeps(before, after, scripts.get(key)): why.append(key)
+            elif before != after and (before or key in have):
+                if (held := scripts.get(key)) is None:
+                    from modops_size import own_records
+                    (wl, wb), (nl, nb) = own_records(_bytes(before)), own_records(_bytes(after))
+                    kept = wl == nl and wb <= nb
+                else: kept = (held if before is None else held & pex_variables(_bytes(before))) <= pex_variables(_bytes(after))
+                if not kept: why.append(key)
     except (*vfs.READ_ERRORS, IndexError) as exc: why.append(ename(exc))  # not proven safe
     return why
 def playthrough(ctx):
@@ -106,8 +103,7 @@ def _playthrough(ctx, state):
         path = saves[0]
         detail = {"full": [], "light": []}  # none can be read: nothing about them is known, so every change waits
     key = _key(path)
-    plugins = cfs(detail["full"] + detail["light"])
-    missing = plugins - cfs((*modops.implicit_game_plugins(ctx), *active_plugins_list(ctx.profile_dir)))
+    missing = (plugins := cfs(detail["full"] + detail["light"])) - cfs((*modops.implicit_game_plugins(ctx), *active_plugins_list(ctx.profile_dir)))
     tested = modops_audit._last_clean_run(ctx)
     if key == state.get("accepted") or missing and key != state.get("playing") and not (tested and fmtime(path) >= tested): return
     return mk('path key plugins missing ours', path, key, plugins, missing, Files(mp(ctx, n) for n in _installed(ctx)).plugins.keys() & plugins - missing)
@@ -242,11 +238,9 @@ def fall_back(ctx):
 def notice(ctx):
     state = load(ctx)
     saves = own_saves(ctx)
-    said = []
-    _b0 = said.append
+    _b0 = (said := []).append
     if "fell_back" in state: _b0(_say(ctx, "fell_back"))
-    _c0 = state.get
-    if row := _c0("repaired"):
+    if row := (_c0 := state.get)("repaired"):
         _b0(_say(ctx, "kept" if row.get("kept") else "repaired", row["mod"]) + _say(ctx, "urgent") * gb(row, "in_save"))
     done = _mtime(pf(ctx, "modops-done.json"))
     if saves and (key := _key(saves[0])) != _c0("playing") and (key == _c0("accepted") or _mtime(saves[0]) < done):
@@ -257,13 +251,12 @@ def backup(ctx):
     root = bk_p(ctx, "played")
     today = time.time()
     index = read_json_or(root / "index.json", {})
-    wanted = {}
-    for path in own_saves(ctx): wanted[time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem] = path
+    wanted = {time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem: path for path in own_saves(ctx)}
     both = srev({*index, *wanted})  # the name starts with the time
-    keep = {*both[:KEEP_LAST],
-            *{name[:8]: name for name in reversed(both) if today - time.mktime(time.strptime(name[:8], '%Y%m%d')) < KEEP_DAYS * 86400}.values()}
     new = 0
-    for name in sorted(keep & wanted.keys() - index.keys()):
+    for name in sorted((keep := {*both[:KEEP_LAST],
+            *{name[:8]: name for name in reversed(both) if today - time.mktime(time.strptime(name[:8],
+                    '%Y%m%d')) < KEEP_DAYS * 86400}.values()}) & wanted.keys() - index.keys()):
         mkdirs(root)
         sources = lflt(isf, (wanted[name], wanted[name].with_suffix(".skse")))
         staged = []
@@ -287,22 +280,6 @@ def backup(ctx):
         for suffix in index[name]: unlink_ok(root / (name + suffix))
     if index.keys() - keep: write_json(root / "index.json", {k: v for k, v in index.items() if k in keep}, durable=True)
     return new
-def _session_end(ctx, state, since):
-    import modops_autodebug as debug, modops_loggates as lg
-    from modops_stability import latest_crash
-    from modops_worldqa import map_crash_to_mods
-    if (found := latest_crash(ctx, after=since)) is None:
-        return ("GAME_HUNG" if _QR106.search(json.dumps(event)) else "CRASH_UNCLEAR") if (event := debug.event_evidence(since)) else "PLAYED", None
-    log = vp(found, "log")
-    crash = map_crash_to_mods(ctx, rtext(log))
-    name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
-    mods = {m for m in (*vvals(crash, "modules"), *vvals(crash, "plugins")) if m and m != "overwrite" and nsw(m, "ModOps")}
-    mods = {m for m in mods if not debug.protected_framework(m)}
-    if name == "unknown":  # the one mod that this crash and an earlier one both name
-        name = next((min(both) for old in gseq(state, "crashes") if leq(both := mods & set(old), 1)), "unknown")
-    if name != "unknown": return "CRASH_FOUND", name
-    state["crashes"] = [*(glist(state, "crashes"))[-4:], sorted(mods)]
-    return _QT107
 def catch_up(ctx):
     return after_play(ctx)["zh"] if (saves := own_saves(ctx)) and _mtime(saves[0]) > (gnum(load(ctx), "played_until")) else ""
 def after_play(ctx):
@@ -311,7 +288,22 @@ def after_play(ctx):
     try: said = _say(ctx, "backed_up", new) if (new := backup(ctx)) else ""
     except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", ename(exc))}
     for told in _QT108: state.pop(told, None)
-    reason, mod = _session_end(ctx, state, max(gnum(state, "played_until"), _mtime(pf(ctx, "modops-verify.json"))))
+    import modops_autodebug as debug, modops_loggates as lg
+    from modops_stability import latest_crash
+    from modops_worldqa import map_crash_to_mods
+    if (found := latest_crash(ctx, after=(since := max(gnum(state, "played_until"), _mtime(pf(ctx, "modops-verify.json")))))) is None:
+        reason = ("GAME_HUNG" if _QR106.search(json.dumps(ev)) else "CRASH_UNCLEAR") if (ev := debug.event_evidence(since)) else "PLAYED"
+        mod = None
+    else:
+        crash = map_crash_to_mods(ctx, rtext((log := vp(found, "log"))))
+        name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
+        mods = {m for m in (*vvals(crash, "modules"), *vvals(crash, "plugins"))
+                if m and m != "overwrite" and nsw(m, "ModOps") and not debug.protected_framework(m)}
+        if name == "unknown": name = next((min(both) for old in gseq(state, "crashes") if leq(both := mods & set(old), 1)), "unknown")
+        if name != "unknown": reason, mod = "CRASH_FOUND", name
+        else:
+            state["crashes"] = [*(glist(state, "crashes"))[-4:], sorted(mods)]
+            reason, mod = _QT107
     if mod: state["repair"] = mod
     _store(ctx, {**state, "played_until": now})
     return {"action": "WAIT", "reason": reason, "zh": said + gs(sub2(words(ctx), "saves", "ended"), reason).format(mod)}
@@ -325,6 +317,6 @@ def repair(ctx, entries):
     save = playthrough(ctx)
     row = quarantine(ctx, name, entries)
     held = bool(save and Files([mp(ctx, name)]).plugins.keys() & save["plugins"])
-    done = veq(row, "status", "QUARANTINED")
-    _store(ctx, {**state, "repaired": {"mod": name, "in_save": done and held, "kept": not done and row.get("reason")}})
+    _store(ctx, {**state, "repaired": {"mod": name, "in_save": (done := veq(row, "status", "QUARANTINED")) and held,
+            "kept": not done and row.get("reason")}})
     return name if done else None

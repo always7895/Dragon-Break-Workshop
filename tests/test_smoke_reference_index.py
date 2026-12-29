@@ -36,28 +36,24 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
             idx["hits"]["other.esp"], idx["candidate_count"], idx["symlink_blocks"]))
         (self.folder / "Config.ini").unlink()
         (self.folder / "Indexed.bsa").unlink()
-        f = self.folder / 'SKSE/Plugins/Pack.esp.notes.txt'
-        md(f.parent)
+        md((f := self.folder / 'SKSE/Plugins/Pack.esp.notes.txt').parent)
         put(f, "file contents contain no target identifier")
         idx = build_reference_index(self.ctx, self.candidates())
         ae(("PATH_FILENAME_REFERENCE", True, "PATH_FILENAME_REFERENCE"), (idx["hits"]["pack.esp"], bool(idx["path_name_blocks"]),
             compact.external_blocker(self.ctx, self.folder / "Pack.esp", "Provider")))
         f.unlink()
-        arc = self.folder / "Padded.bsa"
-        put(arc, bsa105([("harmless.pex", b"irrelevant")], trailing=b"Pack.esp\0stale filename"))
+        put((arc := self.folder / "Padded.bsa"), bsa105([("harmless.pex", b"irrelevant")], trailing=b"Pack.esp\0stale filename"))
         idx = build_reference_index(self.ctx, self.candidates())
         ae(("ARCHIVE_FILENAME_REFERENCE", 1, []), (idx["hits"]["pack.esp"], idx["scanned_archives"], idx["archive_blocks"]))
         arc.unlink()
         for name, raw, frag in (("Broken.bsa", b"BSA\0truncated", "ArchiveUnverified"), ("Alien.ba2", b"BTDX" + bytes(30), "BA2")):
-            bad = self.folder / name
-            put(bad, raw)
+            put((bad := self.folder / name), raw)
             r = build_reference_index(self.ctx, self.candidates())
             ae(("ARCHIVE_UNVERIFIED", [str(bad)], True), (r["hits"]["pack.esp"], [b["path"] for b in r["archive_blocks"]],
                 frag in r["archive_blocks"][0]["reason"]))
             bad.unlink()
         path = self.folder / "linked.ini"
-        target = self.folder / "actual.ini"
-        put(target, "no content")
+        put((target := self.folder / "actual.ini"), "no content")
         try: path.symlink_to(target)
         except OSError: self.skipTest("Windows symlink creation disabled for this account")
         idx2 = build_reference_index(self.ctx, self.candidates())
@@ -70,13 +66,11 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         ba2 = self.folder / "Alien.ba2"
         rpath = self.pf("modops-capacity.json")
         put(ba2, b"BTDX" + bytes(30))
-        res = capacity(self.ctx, fix=True)
-        modops.write_json(rpath, res)
+        modops.write_json(rpath, (res := capacity(self.ctx, fix=True)))
         ae((str(ba2), "BA2 archive unsupported for Skyrim SE", original, str(ba2)), (res["archive_blocks"][0]["path"],
             res["archive_blocks"][0]["reason"], rbytes(self.folder / "Pack.esp"), modops.load_json(rpath)["archive_blocks"][0]["path"]))
         ba2.unlink()
-        blocked = self.folder / "Locked.dat"
-        put(blocked, b"not readable during indexing")
+        put((blocked := self.folder / "Locked.dat"), b"not readable during indexing")
         orig_read = Path.read_bytes
         with po(Path, "read_bytes", new=lambda p: (_ for _ in ()).throw(PermissionError("synthetic locked file")) if p == blocked else orig_read(p)):
             res2 = capacity(self.ctx, fix=True)
@@ -85,8 +79,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
             modops.load_json(rpath)["unreadable_blocks"][0]["path"]))
 
     def test_save_blockers_subfolders_symlinks_and_other_profiles(self):
-        saves = self.ini / "Saves"
-        md(saves)
+        md((saves := self.ini / "Saves"))
         for p_fn, extra in ((saves / "Original.ess", ()), (saves / 'Custom/OtherCharacter.ess', ("save_check",))):
             put(p_fn, make_sse_save(full=["Pack.esp"], light=["Other.esl"]))
             idx = build_reference_index(self.ctx, self.candidates() if not extra else self.candidates()[:1])
@@ -95,8 +88,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
             if extra:
                 ae((True, []), ("pack.esp" in idx["saves"][0], idx["saves"][1]))
             p_fn.unlink()
-        ext = saves / "External"
-        md(ext)
+        md((ext := saves / "External"))
         put(ext / "save.ess", make_sse_save(full=["Pack.esp"]))
         real_sym = Path.is_symlink
         with po(Path, "is_symlink", new=lambda p: p == ext or real_sym(p)):
@@ -104,8 +96,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         ae((False, True, "SAVE_PLUGIN_LIST_UNVERIFIED"), ("pack.esp" in plugins, any(str(ext) in i and "SAVE_DIRECTORY_UNVERIFIED" in i for i in unknown),
             sr.save_blocker(self.ctx, "Pack.esp", inventory=(plugins, unknown, []))))
         (ext / "save.ess").unlink()
-        other = self.mo2 / 'profiles/OtherProfile/saves'
-        md(other)
+        md((other := self.mo2 / 'profiles/OtherProfile/saves'))
         put(other / "OtherHero.ess", make_sse_save(full=["Pack.esp"], light=["Extra.esl"]))
         used_cur, unk_cur = sr.newest_save_plugin_sets(self.ctx)
         idx3 = build_reference_index(self.ctx, self.candidates()[:1])
@@ -113,16 +104,14 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         ae((False, [], [], True, (False, "SAVE_REFERENCES_PLUGIN"), "SAVE_REFERENCES_PLUGIN", ("SKIPPED", "SAVE_REFERENCES_PLUGIN")),
                          ("pack.esp" in used_cur, unk_cur, idx3["saves"][1], "pack.esp" in idx3["saves"][0], compact.preview_one(self.ctx, "Pack.esp", provider="Provider", reference_index=idx3), compact.preview_one(self.ctx, "Pack.esp", provider="Provider")[1], (c_one["status"], c_one["reason"])))
         (other / "OtherHero.ess").unlink()
-        unv = self.mo2 / 'profiles/UnverifiedProfile/saves'
-        md(unv)
+        md((unv := self.mo2 / 'profiles/UnverifiedProfile/saves'))
         put(unv / "Unreadable.ess", b"TESV_SAVEGAME" + bytes(30))
         idx4 = build_reference_index(self.ctx, self.candidates()[:1])
         ae((True, (False, "SAVE_PLUGIN_LIST_UNVERIFIED")), (bool(idx4["saves"][1]), compact.preview_one(self.ctx, "Pack.esp", provider="Provider",
             reference_index=idx4)))
 
     def test_large_sparse_unreadable_overcap_and_progress(self):
-        blob = self.folder / "LargeDebugSymbols.pdb"
-        with blob.open("wb") as h:
+        with (blob := self.folder / "LargeDebugSymbols.pdb").open("wb") as h:
             sparse(h).truncate((129 << 20) + 111)
             h.seek((128 << 20) + 45)
             h.write(b"\x00Pack.esp\x00")
@@ -134,8 +123,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         cleared = build_reference_index(self.ctx, self.candidates()[:1])
         ae((None, []), (cleared["hits"]["pack.esp"], cleared["unreadable_blocks"]))
         blob.unlink()
-        unr = self.folder / "Unreadable.txt"
-        put(unr, "no reference")
+        put((unr := self.folder / "Unreadable.txt"), "no reference")
         orig_open = Path.open
         with po(Path, "open", new=lambda t, *a, **kw: (_ for _ in ()).throw(PermissionError("synthetic sharing violation")) if t == unr else orig_open(t, *a,
             **kw)):
@@ -143,14 +131,12 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         ae(("CONFIG_UNREADABLE", str(unr), True), (idx_u["hits"]["pack.esp"], idx_u["unreadable_blocks"][0]["path"],
             "PermissionError" in idx_u["unreadable_blocks"][0]["reason"]))
         unr.unlink()
-        cap = self.folder / "OverHardCap.pdb"
-        with cap.open("wb") as h:
+        with (cap := self.folder / "OverHardCap.pdb").open("wb") as h:
             sparse(h).truncate((4 << 30) + 1)
         idx_c = build_reference_index(self.ctx, self.candidates()[:1])
         ae(("CONFIG_UNREADABLE", str(cap), True), (idx_c["hits"]["pack.esp"], idx_c["unreadable_blocks"][0]["path"],
             "4_GIB" in idx_c["unreadable_blocks"][0]["reason"]))
         cap.unlink()
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout((out := io.StringIO())):
             idx_p = build_reference_index(self.ctx, self.candidates()[:1], progress_every=1)
         self.assertTrue("[capacity-index] scanned 1 files" in out.getvalue() and "candidates=1" in out.getvalue() and idx_p["scanned_files"] >= 2)

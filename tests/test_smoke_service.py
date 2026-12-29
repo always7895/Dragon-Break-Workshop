@@ -24,8 +24,7 @@ class VerificationServiceSmoke(unittest.TestCase):
             ae((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)
 
     def test_settings_example_and_source_gates(self):
-        settings = rjson(REPO / 'config/local-settings.example.json')
-        ae({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])
+        ae({"profile": "ModOps-Main", "wait_seconds": 900}, rjson(REPO / 'config/local-settings.example.json')["service"])
         source = rtxt(REPO / 'tools/launcher/Service.cs')
         program = rtxt(REPO / 'tools/launcher/Program.cs')
         # Behaviour runs in --service-self-test; these need Windows itself.
@@ -68,8 +67,7 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
         ae((7, ["go"], True, False), (guarded(self.args), called, lock.is_file(), (self.pf(".modops-go.lock")).exists()))
 
     def test_stale_json_foreign_empty_and_dry_run_guards(self):
-        dry = copy(self.args)
-        dry.dry_run = True
+        (dry := copy(self.args)).dry_run = True
         lock, info = self.modops._go_lock_paths(self.ctx)
         ae(("DRY", False, False, False), (self.modops._exclusive_go_profile(lambda args: "DRY")(dry), lock.exists(), info.exists(),
             (self.pf(".modops-go.lock")).exists()))
@@ -77,15 +75,13 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
         ae((True, []), (lock.exists(), list(self.ctx.profile_dir.iterdir())))
-        foreign = self.pf("foreign-owner.txt")
-        put(foreign, "not owned by modops")
+        put((foreign := self.pf("foreign-owner.txt")), "not owned by modops")
         orig = rbytes(foreign)
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
         ae((orig, False, True), (rbytes(foreign), (self.pf(".modops-go.lock")).exists(), lock.exists()))
         put(lock, b"")
         put(info, "{malformed")
-        guarded = self.modops._exclusive_go_profile(lambda args: 11)
-        ae((11, True), (guarded(self.args), lock.exists()))
+        ae((11, True), ((guarded := self.modops._exclusive_go_profile(lambda args: 11))(self.args), lock.exists()))
         wjson(info, {"pid": 99999999, "process_start": "unknown"})
         ae((11, True, False), (guarded(self.args), lock.exists(), (self.pf(".modops-go.lock")).exists()))

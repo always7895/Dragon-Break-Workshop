@@ -7,11 +7,11 @@ OVERRIDES_MOD = "ModOps_OAR_Overrides"
 STATE = ".modops-animation-order.json"
 FALLBACK = 10  # below 10 the author wants every other mod to win
 _IN = _QR4001
-def submods(trees):
+def submods(trees, exclude=(MOD_NAME, OVERRIDES_MOD)):
     clips = {}
     out = []
-    won = {r[0]: (owner, r[1]) for owner, rows in trees if owner != MOD_NAME for r in rows if "/openanimationreplacer/" in r[0]}
-    for name in won:
+    ex = cfs(x for x in exclude if x)
+    for name in (won := {r[0]: (owner, r[1]) for owner, rows in trees if cf(owner) not in ex for r in rows if "/openanimationreplacer/" in r[0]}):
         if new(name, ".hkx") or not (m := _IN.fullmatch(name)): continue
         add_s(clips, (m[1], m[2]), m[1] + _rsub(r"(?:^|(?<=/))_variants_([^/]+)/.*", r"\1.hkx", m[3]))
     for name, (owner, path) in won.items():
@@ -44,8 +44,7 @@ def order(rows):
     return moved, silent
 def equal_priority_ties(rows, *, moved=None):
     n = len(rows)
-    orig = [(moved or {}).get(r["folder"], r["priority"]) for r in rows]
-    prio = list(orig)
+    prio = list((orig := [(moved or {}).get(r["folder"], r["priority"]) for r in rows]))
     by_f = {}
     ov_c = [set() for _ in rows]
     ov_a = [set() for _ in rows]
@@ -57,9 +56,8 @@ def equal_priority_ties(rows, *, moved=None):
             vupd(ov_c, a, (b for b in idxs if vne(rows[b], "owner", sub2(rows, a, "owner"))))
     comps = []
     for p in sorted({orig[i] for i in range(n) if ov_c[i]}):
-        gset = {i for i in range(n) if ov_c[i] and veq(orig, i, p)}
         seen = set()
-        for i in sorted(gset):
+        for i in sorted((gset := {i for i in range(n) if ov_c[i] and veq(orig, i, p)})):
             if i in seen: continue
             comp = []
             stk = [i]
@@ -74,9 +72,8 @@ def equal_priority_ties(rows, *, moved=None):
                     sub2(rows, b, "owner"))))): ap(comps, p, oc, len(sh))
     def _shift(start, d, allow_p=False):
         if sub2(rows, start, "player") and not allow_p: return False
-        cand = list(prio)
         q = [start]
-        cand[start] += d
+        (cand := list(prio))[start] += d
         while q:
             pu = cand[u := q.pop()]
             ru = rows[u]
@@ -99,8 +96,8 @@ def equal_priority_ties(rows, *, moved=None):
                 "folder"): prio[i] for i in oc if vne(prio, i, orig[i])},
     ) for p, oc, ns in comps], {sub2(rows, i, "folder"): prio[i] for i in range(n) if vne(prio, i, orig[i])}
 def apply(ctx, trees=None, *, resolve_ties=False, out_mod=None):
-    rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees)
-    (moved, silent), folder = order(rows), mp(ctx, out_mod or MOD_NAME)
+    rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees, (MOD_NAME, OVERRIDES_MOD, (target := out_mod or MOD_NAME)))
+    (moved, silent), folder = order(rows), mp(ctx, target)
     ties, tie_offsets = equal_priority_ties(rows, moved=moved)
     effective = {**moved, **tie_offsets} if resolve_ties else moved
     old = gd(read_json_or(folder / STATE, {}), "files")
@@ -109,16 +106,14 @@ def apply(ctx, trees=None, *, resolve_ties=False, out_mod=None):
         at + "/user.json": jdump({**r["data"], "priority": effective[at]}, indent=1).encode()
         for r in rows if (at := r["folder"]) in effective
     }
-    shadows = sorted((r['folder'] for r in rows if r['player'] and vin(r, 'folder', effective)))
     result = mk('moved silenced ties changed overwrite_shadows',
-        sorted(effective), {f"{a} < {b}": n for (a, b), n in sitems(silent)}, ties, 0, shadows,
+        sorted(effective), {f"{a} < {b}": n for (a, b), n in sitems(silent)}, ties, 0, sorted((r['folder'] for r in rows if r['player'] and vin(r, 'folder',
+                effective))),
     )
     if gaf(ctx, "dry") or not files and not old: return result
     for rel in sorted({*old, *files}):
         at = folder / rel
-        want = sha256_bytes(files[rel]) if rel in files else None
-        now = hash_file(at) if isf(at) else None
-        yours = now not in (None, old.get(rel), want)
+        yours = (now := hash_file(at) if isf(at) else None) not in (None, old.get(rel), (want := sha256_bytes(files[rel]) if rel in files else None))
         if want or yours: state[rel] = old.get(rel) if yours else want
         if yours or now == want: continue
         if want: arb_p(at, files[rel])

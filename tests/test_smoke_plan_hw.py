@@ -30,8 +30,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             '{"2k":101,"4k":{"fileid":102,"file_name":"new"}}'
         ))])
         before = rbytes(cat)
-        out = self.base / "report.json"
-        args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str(out)]
+        args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str((out := self.base / "report.json"))]
         with po(modops_stability, "planning_hardware", self.facts()), contextlib.redirect_stdout(io.StringIO()):
             ae((0, before, 102), (modops.main(args), rbytes(cat), rjson(out)["changes"][0]["planned_fileid"]))
             with po(modops.os, "replace", wraps=modops.os.replace) as replace:
@@ -59,8 +58,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             ensure_ascii=False) + "\n"), (saved["fileid"], saved["fomod_choice_fileid"], tuple(saved[k] for k in ("file_name", "file_version", "version",
             "archive")), rtxt(self.ctx.catalogue)))
     def test_changed_receipt_fileid_triggers_acquisition_despite_complete_state(self):
-        row = self.entry("Texture", kind="nexus", modid=1, fileid=102)
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.entry("Texture", kind="nexus", modid=1, fileid=102))["name"])
         folder.mkdir()
         modops.write_json(folder / ".modops-install.json", {"fileid": 101})
         ident = modops.hashlib.sha256(row["name"].casefold().encode()).hexdigest()[:20]
@@ -76,8 +74,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             with self.subTest(fail=fail):
                 self.setUp()
                 self.catalog([self.entry("Source MCM", priority=0), self.entry("ModOps - MCM Presets", kind="generated", category="Generated", priority=-1)])
-                defaults = self.mp('Source MCM/MCM/Config/BetterThirdPersonSelection/settings.ini')
-                md(defaults.parent)
+                md((defaults := self.mp('Source MCM/MCM/Config/BetterThirdPersonSelection/settings.ini')).parent)
                 real_presets = modops.load_json(modops.ROOT / 'config/mcm-presets.json')
                 put(defaults, "\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k,
                     v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()))

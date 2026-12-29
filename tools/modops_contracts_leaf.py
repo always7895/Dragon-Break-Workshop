@@ -8,8 +8,9 @@ import re
 # sha256 of the sorted candidate names joined by "\n" (UTF-8).
 FOMOD_KEY_FIELDS = ("archive_sha256", "step_idx", "group_name", "candidates_sha256")
 _MARKUP = (
-    r"(?i:</?(?:(?:font|br|p|img|mag|dur|area|textformat|span|li|b|i|u)\b"
-    r"|a(?=\s+href\s*=|\s*>)|(?:Alias|Global)(?:\.[A-Za-z0-9_]+)?\s*=|[^\s<>=0-9][^\s<>=]*=)[^>]*>)"
+    r"(?i:</?(?:(?:font|br|p|img|mag|dur|area|textformat|span|li|b|i|u)\b[^>]*>"
+    r"|a(?=\s+href\s*=|\s*>)[^>]*>|(?:Alias|Global)(?:\.[A-Za-z0-9_]+)?\s*=[^>]*>"
+    r"|[A-Za-z_][A-Za-z0-9_.-]*=[^>]*>|[\u4e00-\u9fff][^\s<>=，。、；：！？,;:!?]*=[^\s<>，。、；：！？,;:!?]*>))"
 )
 TAG = re.compile(_MARKUP + r"|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 PAGEBREAK = re.compile(r"\[pagebreak\]", re.I)
@@ -29,8 +30,7 @@ def leak_counts(strings, simplified_only=frozenset(), jp_shinjitai=frozenset()):
     counts = dict.fromkeys(COUNT_KEYS.values(), 0)
     for s in strings:
         if (kind := script_class(s, simplified_only, jp_shinjitai)):
-            k = "cyrillic_left" if kind == "RU" else COUNT_KEYS[kind]
-            counts[k] = counts.get(k, 0) + 1
+            counts[k] = counts.get((k := "cyrillic_left" if kind == "RU" else COUNT_KEYS[kind]), 0) + 1
     return counts
 def missing_glyphs(text, glyphs):
     return sorted({ch for ch in body(text) if ord(ch) > 0x7F and ch not in glyphs})

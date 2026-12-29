@@ -33,8 +33,7 @@ class Base(unittest.TestCase):
         self.game = self.base / "Game"
         md(self.game / "Data")
     def put_exe(self, name, version):
-        path = self.game / name
-        put(path, _smoke.pe_dll(file_version=version))
+        put((path := self.game / name), _smoke.pe_dll(file_version=version))
         return path
     def report(self, order, files=(), catalogue=None, enabled=None, descriptions=None, masters=None, providers=None):
         visible = {name.casefold(): {"name": name, "path": self.base / name, "provider": (providers or {}).get(name)} for name in order}
@@ -216,7 +215,8 @@ class CompatPatchesTests(Base):
         fomod = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "REVIEW", "file_id": 55, "manifest": _jl(
             '{"known":true,"plugins":["Target - Other Patch.esp"],"fomod":true}'
         ), "entry": _jl('{"name":"Other Patch","kind":"nexus","modid":777,"fileid":55,"archive":"o.zip"}')}
-        ctx_cls, c2 = type("Ctx", (), {"rules": {}}), []
+        ctx_cls = type("Ctx", (), {"rules": {}})
+        c2 = []
         out_f1 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k))
         ae(([], [], [(777, 55)]), (c2, out_f1["selected"], [(i["modid"], i["fileid"]) for i in out_f1["needs_fomod_pin"]]))
         ctx_cls.rules = {"fomod_choices": {"777:55": {"option": 1}}}
@@ -224,8 +224,7 @@ class CompatPatchesTests(Base):
         ae((1, []), (len(c2), out_f2["needs_fomod_pin"]))
         a = self.report(["Target.esp", "Other.esp"])
         b = self.report(["Target.esp", "Other.esp"])
-        path = cpp.write_report(self.base / "profile", a)
-        loaded = rjson(path)
+        loaded = rjson((path := cpp.write_report(self.base / "profile", a)))
         ae((json.dumps(b, sort_keys=True), "modops-compat-patches.json", a["counts"], 1, []),
                          (json.dumps(a, sort_keys=True), path.name, loaded["counts"], loaded["schema"], [p.name for p in path.parent.iterdir() if p.name != path.name]))
 # P3-T12c-1: a patch file on the page of an installed mod is its own catalogue entry.
@@ -248,8 +247,7 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         return add.screen_one(f"{URL}?tab=files&file_id={file_id}", self.catalogue, nexus=lambda m: meta, github=lambda *a: {}, rules={}, ctx=self.ctx, **kw)
     def test_screening_and_apply_rules(self):
         ain(self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"])["verdict"], ("ALREADY_INSTALLED", "UPDATE_AVAILABLE"))
-        row = self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"], additional_file=True)
-        e = row["entry"]
+        e = (row := self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"], additional_file=True))["entry"]
         ae(("ACCEPT", (52130, 200), True, True, ["Apothecary - Rare Curios Patch.esp"]),
                          (row["verdict"], (e["modid"], e["fileid"]), e["name"] != "Apothecary 1.3.9", "Rare Curios Patch" in e["name"], e["plugins"]))
         ae("ALREADY_INSTALLED", self.screen(100, ["Data/Apothecary.esp"], additional_file=True)["verdict"])
@@ -272,8 +270,7 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
             r = add.screen_one(f"{URL}?file_id={fid}", self.catalogue, nexus=lambda m, meta=meta: meta, github=lambda *a: {}, rules={}, ctx=self.ctx, additional_file=True)
             r["url"], r["entry"]["patch_for"] = URL, ["Apothecary 1.3.9"]
             rows.append(r)
-        keys = [add.selection_key(r) for r in rows]
-        res = add.apply_selected(self.ctx, self.catalogue, rows, selected_keys=keys)
+        res = add.apply_selected(self.ctx, self.catalogue, rows, selected_keys=(keys := [add.selection_key(r) for r in rows]))
         page = rtxt(self.ctx.downloads / "modops-nexus-click.html")
         ae((2, 2, True, True), (len(set(keys)), len(res["applied"]), "file_id=200" in page, "file_id=300" in page))
         main = self.entry("Apothecary 1.3.9", kind="nexus", modid=52130, fileid=100, file_name="Apothecary", version="1.3.9")
@@ -317,8 +314,7 @@ class RealCatalogue(unittest.TestCase):
                 for key in ("requires", "dependencies", "patch_for"):
                     af(off & {str(x).casefold() for x in row.get(key, ())}, (row["name"], key))
         ae([], add.exclusive_conflicts(self.rules, self.catalog["entries"]))
-        rows = [dict(e, **({"enabled": True} if e["name"] == LAL else {})) for e in self.catalog["entries"]]
-        found = add.exclusive_conflicts(self.rules, rows)
+        found = add.exclusive_conflicts(self.rules, [dict(e, **({"enabled": True} if e["name"] == LAL else {})) for e in self.catalog["entries"]])
         at([g for g, _, _ in found] == ["alternate-start"] and LAL in found[0][2] and AP in found[0][2] and "inc" in found[0][1])
         pair = [{"name": "AP fixes", "modid": 112709, "enabled": True}, {"name": "NB", "modid": 4939, "enabled": True}]
         ae(
@@ -345,8 +341,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
                 '_full":254,"reserve_full":10,"light":3800}}'
             )})
     def plugin_file(self, mod, name, masters=(), text=None):
-        path = self.mp(mod) / name
-        md(path.parent)
+        md((path := self.mp(mod) / name).parent)
         payload = [group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E" + name[:3])), sub("FULL", z(text))]))] if text else []
         put(path, plugin_bytes(payload, masters=masters))
         return path
@@ -359,8 +354,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.catalogue([self.entry("Base", plugins=["Base.esp"], category="2 UI, HUD, QoL", priority=0),
                         self.entry(LAL, modid=272, kind="nexus", enabled=False, keep_installed=True, plugins=[LAL_PLUGINS[0]], category="2 UI, HUD, QoL", priority=1)])
         self.plugin_file("Base", "Base.esp")
-        lal = self.plugin_file(LAL, LAL_PLUGINS[0])
-        receipt = lal.parent / ".modops-install.json"
+        receipt = (lal := self.plugin_file(LAL, LAL_PLUGINS[0])).parent / ".modops-install.json"
         put(receipt, "{}")
         self.plugin_file("ModOps - CHT Fill", "ModOps - CHT Fill - alternate start - live another life.esp", masters=(LAL_PLUGINS[0],))
         self.plugin_file("Base", "Needs LAL.esp", masters=(LAL_PLUGINS[0],))
@@ -395,8 +389,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         consumer = self.entry("NB Consumer", kind="local", requires=[NB])
         for keep in (True, False):
             (self.pf("modops-requirements-cache.json")).unlink(missing_ok=True)
-            nb = self.entry(NB, kind="local", modid=4939, enabled=False, **({"keep_installed": True} if keep else {}))
-            self.catalog([ap, nb, consumer])
+            self.catalog([ap, self.entry(NB, kind="local", modid=4939, enabled=False, **({"keep_installed": True} if keep else {})), consumer])
             rows, rep = requirements.audit(self.ctx, adapter=mock.Mock())
             at((0) == (rep["summary"]["reenabled"]) and ("NB Consumer") not in ([r["name"] for r in rows]))
             if keep: self.assertIs(False, {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}[NB]["enabled"])

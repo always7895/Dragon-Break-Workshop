@@ -15,8 +15,7 @@ class HashSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "HOST"):  # hosts outside DOWNLOAD_HOSTS never connect
             modops.download_verified("https://example.com/x.zip", file, "0" * 64)
         af(file.exists() or (self.base / "incoming.zip.part").exists())
-        archive = self.base / "evil.zip"
-        with zipfile.ZipFile(archive, "w") as z:
+        with zipfile.ZipFile((archive := self.base / "evil.zip"), "w") as z:
             z.writestr("../outside.txt", b"bad")
         with self.assertRaises(modops.ModopsError):
             modops.extract(archive, self.base / "extract")

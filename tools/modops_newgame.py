@@ -1,4 +1,3 @@
-import mmap
 from pathlib import PurePosixPath
 from modops_shared import use_shared
 use_shared(globals(), 'newgame_c')
@@ -16,12 +15,11 @@ MENU_STEPS = _NG["menu_steps"]
 DEFAULT_STEPS = lmap(dict, MENU_STEPS)
 class NewGameError(RuntimeError): pass
 def _must_ng(ok, msg):
-    if not ok: raise NewGameError(msg)
+    ban(not ok, msg, NewGameError)
 def _hook(fn, tag, pid):
     if callable(fn): fn(tag, pid)
 def _safe_relative(value):
-    s = str(value)
-    path = PurePosixPath(sl(s))
+    path = PurePosixPath(sl((s := str(value))))
     _must_ng(bool(s) and not path.is_absolute() and ".." not in path.parts and ":" not in s and nany((p in _QT993 for p in path.parts)),
             "unsafe relative path: " + s)
     return path
@@ -36,8 +34,7 @@ def plan(spec, mods_installed):
     classic = []
     has_recorder = any(cf(n).startswith("mcm recorder") for n in mods_installed)
     for item in glist(spec, "classic_mcm"):
-        mode = item.get("mode", "defaults")
-        row = {"name": gs(item, "name"), "mod": gs(item, "mod"), "mode": mode}
+        row = {"name": gs(item, "name"), "mod": gs(item, "mod"), "mode": (mode := item.get("mode", "defaults"))}
         if (mode == "recording" and has_recorder) or mode == "file":
             rel = item.get("target", "McmRecorder/" + row["name"] + ".json") if mode == "recording" else item["target"]
             files[_safe_relative(rel).as_posix()] = render_file(item)
@@ -50,8 +47,7 @@ def plan(spec, mods_installed):
 def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     resolved = plan(spec, set(installed_names))
     target = mp(ctx, spec.get("defaults_mod", DEFAULTS_MOD))
-    _c0 = resolved["files"]
-    result = {"status": "CURRENT", "files": len(_c0), "classic": resolved["classic"]}
+    result = {"status": "CURRENT", "files": len((_c0 := resolved["files"])), "classic": resolved["classic"]}
     if not _c0: return result
     digest = {rel: sha256_bytes(data) for rel, data in sitems(_c0)}
     receipt_path = target / RECEIPT
@@ -60,14 +56,13 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in _c0.items():
-            path = target.joinpath(*sp_s(rel))
-            mkdirp(path)
+            mkdirp((path := target.joinpath(*sp_s(rel))))
             path.write_bytes(data)
         wtext(receipt_path, _jdumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n")
     except BaseException:
         restore(snap)
         raise
-    return mku(result, 'status snapshot', 'WRITTEN', str(snap))
+    return {**result, 'status': 'WRITTEN', 'snapshot': str(snap)}
 def resolve_saves_dir(ctx):
     if (profile := ga(ctx, "profile_dir")) is not None and isf(settings := Path(profile, "settings.ini")):
         if amap(_QR104.match, rtext(settings, "utf-8-sig").splitlines()):
@@ -79,7 +74,9 @@ def resolve_steps(spec, *,
         saves_dir): return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if geq(s, "repeat",
                 "saves_exist") else dict(s) for s in (gor(spec, "steps", DEFAULT_STEPS))]
 class KeySender:
-    def __init__(self, hwnd_for_pid, closes=lambda: 0): self.hwnd_for_pid, self.closes = hwnd_for_pid, closes
+    def __init__(self, hwnd_for_pid, closes=lambda: 0):
+        self.hwnd_for_pid = hwnd_for_pid
+        self.closes = closes
     def send(self, pid, key):
         import ctypes
         from modops_worldqa import _input_types
@@ -112,23 +109,24 @@ def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
     if type(sender) is KeySender and ga(sender.send, "__func__") is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep,
         lease=False)  # CapsLock shifts digits too
     for char in text.lower():
-        key = "space" if char == " " else "period" if char == "." else char
-        _must_ng((leq(key, 1) or key in _QT106) and key in SCANCODES, "cannot type: " + repr(char))
+        _must_ng((leq((key := "space" if char == " " else "period" if char == "." else char), 1) or key in _QT106) and key in SCANCODES,
+                "cannot type: " + repr(char))
         sender.send(pid, key)
         sleep(0.05)
 def _in_console(sender, pid, sleep, *cmds, hold_s=0.0):
+    _a0 = sender.send
     closes = getattr(sender, "closes", lambda: 0)()
-    sender.send(pid, "grave")
+    _a0(pid, "grave")
     sleep(1.0)
     if getattr(sender, "closes", lambda: 0)() > closes:  # a loading screen reopened the console, so that grave closed it
-        sender.send(pid, "grave")
+        _a0(pid, "grave")
         sleep(1.0)
     for cmd in cmds:
         type_text(sender, pid, cmd, sleep=sleep)
-        sender.send(pid, "enter")
+        _a0(pid, "enter")
         sleep(1.0)
     if hold_s: sleep(hold_s)
-    sender.send(pid, "grave")
+    _a0(pid, "grave")
 def _console_slot(sender, pid, verb, slot, sleep, post_s=0.0):
     _must_ng(bool(_QR107.fullmatch(slot)), "unsafe save slot: " + slot)
     _in_console(sender, pid, sleep, f"{verb} {slot}", hold_s=post_s)
@@ -147,13 +145,15 @@ def cosave_status(saves_dir, slot=SAVE_SLOT, *, strict_binary=False):
     skse = Path(saves_dir, slot + ".skse")
     try:
         ess_size = fsz(ess) if isf(ess) else 0
-        skse_size = fsz(skse) if isf(skse) else None
+        has_skse = isf(skse)
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
     if not ess_size: return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"}
-    if skse_size is None or skse_size == 0: return {"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}
+    if not has_skse: return {"status": "FAIL", "reason": "COSAVE_MISSING"}
     try: raw = skse.read_bytes()
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
-    if strict_binary or raw[:4] == b"ESKS" or ((skse_size >= 20 or raw[:4] == b"SKSE") and any(raw[4:])):
+    if not (skse_size := len(raw)): return {"status": "FAIL", "reason": "COSAVE_ZERO_BYTES"}
+    if (strict_binary or raw[:4] == b"ESKS" or (skse_size >= 20 and not (raw[:4] == b"SKSE" and nany(raw[4:])))
+            or (raw[:4] == b"SKSE" and (skse_size < 5 or any(raw[4:])))):
         from modops_vfs_engine import SaveFormatError, parse_skse_cosave
         try: parse_skse_cosave(raw)
         except SaveFormatError as exc: return {"status": "FAIL", "reason": "COSAVE_CORRUPT", "detail": str(exc)}
@@ -163,29 +163,32 @@ def cosave_log_gate(log_text):
     except ImportError: return _unverified("SKSE_COSAVE_GATE_UNAVAILABLE", problems=[])
     return {"status": "FAIL" if (problems := lmap(str, skse_cosave_problems(log_text))) else "PASS", "reason": "COSAVE_LOG", "problems": problems}
 def runtime_formid(load_order, plugin, local, is_light=False):
-    names = lmap(str, load_order)
-    folded = cfl(names)
+    folded = cfl((names := lmap(str, load_order)))
     _must_ng(cfin(plugin, folded), plugin + " is not in the load order")
     light = is_light if callable(is_light) else (lambda _name: bool(is_light))
-    prefix = names[:folded.index(plugin.casefold())]
+    prefix = names[:folded.index(cf(plugin))]
     if light(plugin): return "FE%03X%03X" % (sum(1 for n in prefix if light(n)), local & 0xFFF)
-    slot = sum(not light(n) for n in prefix)
-    _must_ng(slot <= 0xFD, "plugin index out of range")
+    _must_ng((slot := sum(not light(n) for n in prefix)) <= 0xFD, "plugin index out of range")
     return "%02X%06X" % (slot, local & 0xFFFFFF)
 def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN):
     from modops_conflicts import COMPRESSED, PluginError, iter_records, iter_subrecords, read_tes4
     from modops_lstring import entry_text, table_entries
     from modops_vfs_engine import _decompress
-    (path, wanted), (direct, bases, refrs, cells, cell_name) = (Path(plugin_path), {"menu": AP_MENU_SCRIPT.encode(), "trigger": AP_TRIGGER_SCRIPT.encode()}), ({"menu": set(), "trigger": set()}, {"menu": set(), "trigger": set()}, [], {}, None)
+    path = Path(plugin_path)
+    wanted = {"menu": enc_u(AP_MENU_SCRIPT), "trigger": enc_u(AP_TRIGGER_SCRIPT)}
+    direct = {"menu": set(), "trigger": set()}
+    bases = {"menu": set(), "trigger": set()}
+    refrs = []
+    cells = {}
+    cell_name = None
     try:
         size = fsz(path)
         with path.open("rb") as handle:
-            header = read_tes4(handle, size)
-            own = vl(header, "masters")
-            loc = bool(header["flags"] & 0x80)
+            own = vl((header := read_tes4(handle, size)), "masters")
             strings = {sid: dec_r(entry_text("strings", raw)) for sd in lflt(isd, (path.with_name("Strings"),
-                    path.with_name("strings")))[:1] for sf in sd.iterdir() if sf.is_file() and cfeq(sf.name,
-                            f"{path.stem}_english.strings".casefold()) for sid, raw in table_entries(sf.read_bytes(), "strings")} if loc else {}
+                    path.with_name("strings")))[:1] for sf in sd.iterdir() if isf(sf) and cfeq(sf.name,
+                            cf(f"{path.stem}_english.strings")) for sid, raw in table_entries(sf.read_bytes(),
+                                    "strings")} if (loc := bool(header["flags"] & 0x80)) else {}
             with rd_mmap(handle) as mm:
                 for pos, kind, flags, formid, end, _ in iter_records(mm, size, header["start"]):
                     if kind in _QT4046 or formid >> 24 != own: continue
@@ -208,8 +211,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
     result = {}
     names = set()
     for label in wanted:
-        found = direct[label] | {f for f, base in refrs if base in bases[label]}
-        _must_ng(bool(found), 'AP %s reference not found in the plugin' % label)
+        _must_ng(bool((found := direct[label] | {f for f, base in refrs if base in bases[label]})), 'AP %s reference not found in the plugin' % label)
         result[label] = [runtime_formid(load_order, plugin, f & 0xFFFFFF, is_light) for f in sorted(found)]
         names |= {cells.get(f) for f in found if cells.get(f)}
     result["start_cells"] = sorted(names)
@@ -217,7 +219,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
 def save_header(path):
     from modops_vfs_engine import SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as handle:
-        if handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC: raise SaveFormatError("invalid TESV_SAVEGAME magic")
+        ban(handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC, "invalid TESV_SAVEGAME magic", SaveFormatError)
         cursor = Cursor(handle.read(_upk("<I", handle.read(4))[0]))
     cursor.number("<I")
     cursor.number("<I")
@@ -227,13 +229,11 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     try: header = save_header(path)
     except (OSError, ValueError, ImportError, struct.error): return _unverified("ESS_UNREADABLE")
     if ng((detail := save_details(path)), "verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
-    table = detail["full"] + detail["light"]
-    missing = cf_excl(table, smap(cf, active))
+    missing = cf_excl((table := detail["full"] + detail["light"]), smap(cf, active))
     result = {**header, "plugins": len(table), "missing_masters": missing}
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
     if cfnin(plugin, cfs(table)): return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
-    location = vstrip(header, "location")
-    folded = location.casefold()
+    folded = (location := vstrip(header, "location")).casefold()
     return ({**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}) if (not location or set(location) <= {"?"} or folded in smap(cf, exact) or any_in(markers, folded)) else ({**result, "status": "PASS", "reason": "LANDED"})
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
                   slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
@@ -275,19 +275,16 @@ def _unlink_save_pair(saves, stem):
     for suffix in _QT111: unlink_ok(saves / (stem + suffix))
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
-    _c0 = spec.get
-    markers = tuple(_c0("start_location_markers") or START_MARKERS)
+    markers = tuple((_c0 := spec.get)("start_location_markers") or START_MARKERS)
     exact = tuple(gseq(refs, "start_cells"))
     saves = Path(saves_dir)
     budget = int(_c0("timeout_seconds", 900))
-    evidence = {"status": "UNVERIFIED", "steps": []}
-    _b0 = evidence.update
+    _b0 = (evidence := {"status": "UNVERIFIED", "steps": []}).update
     open_pids = []
     _unlink_save_pair(saves, slot)
     before = snapshot_saves(saves)
     def start():
-        pid = launch()
-        open_pids.append(pid)
+        open_pids.append((pid := launch()))
         return pid
     def shut(pid):
         if pid in open_pids:
@@ -300,8 +297,8 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         sleep(float(_c0("ap_start_wait", 30)))
         drive_ap(sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
         vapp(evidence, "steps", "ap_driven")
-        first = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
-        upd_k(evidence, 'landing cosave', first, cosave_status(saves, slot))
+        upd_k(evidence, 'landing cosave', (first := prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep,
+                now=now, slot=slot, markers=markers, exact=exact)), cosave_status(saves, slot))
         shut(pid)
         if vne(first, "status", "PASS") or vne(evidence["cosave"], "status", "PASS"):
             evidence["status"] = "FAIL" if "FAIL" in (first["status"], sub2(evidence, "cosave", "status")) else "UNVERIFIED"
@@ -313,12 +310,11 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             console_load(sender, pid, slot, sleep=sleep)
             sleep(float(_c0("load_wait", 45)))
             _hook(on_hook, "after_load", pid)
-            second = prove_landing(
+            _b0(
+                reload=(second := prove_landing(
                 sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
                 sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact,
-            )
-            _b0(
-                reload=second, reload_cosave=cosave_status(saves, slot),
+            )), reload_cosave=cosave_status(saves, slot),
                 autosave=prove_autosave(sender, pid, saves, sleep=sleep, slot=slot), cosave_log=cosave_log_gate(read_skse_log()),
             )
             shut(pid)
@@ -329,10 +325,8 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         from modops_worldqa import _try_or
         for pid in list(open_pids): _try_or(lambda p=pid: shut(p), None, Exception,
                 lambda exc: (push(evidence, "close_errors", _err(exc)), _b0(status="FAIL")))
-    after = snapshot_saves(saves)
-    untouched = owner_saves_untouched(before, after, slot)
-    created = new_cycle_saves(before, after, slot)
-    _b0(owner_saves_untouched=untouched, cycle_saves=created)
+    untouched = owner_saves_untouched(before, (after := snapshot_saves(saves)), slot)
+    _b0(owner_saves_untouched=untouched, cycle_saves=(created := new_cycle_saves(before, after, slot)))
     for name in (*created, slot + ".ess"): _unlink_save_pair(saves, name.rsplit(".", 1)[0])
     if not untouched: _b0(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if veq(evidence, "status", "PASS") else {}))
     return evidence

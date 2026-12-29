@@ -9,8 +9,7 @@ class ChtProfileRetentionSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         self.fill = self.mo2 / "mods" / tr.FILL_MOD
         self.fill.mkdir()
-        light = bytearray(real_tes4())
-        struct.pack_into("<I", light, 8, 0x200)
+        struct.pack_into("<I", (light := bytearray(real_tes4())), 8, 0x200)
         (self.fill / "AA-Fill.esp").write_bytes(light)
         modops.write_json(self.fill / ".modops-cht-fill.json", {"schema": "modops.cht-fill-receipt.v1", "mod": tr.FILL_MOD, "plugins": ["AA-Fill.esp"]})
         (self.mo2 / "mods/Provider").mkdir()

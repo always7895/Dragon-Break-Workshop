@@ -42,8 +42,9 @@ def dry_judges(ctx):
     models.detect(profile_dir=ctx.profile_dir)
     return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
 def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and names them
-    kept = _dict(lock.lock_path().with_name("gpu-kept.json"))
-    return _say(ctx, "gpu_kept", _sep(ctx).join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""
+    return _say(ctx, "gpu_kept",
+            _sep(ctx).join(kept["names"])) if (kept :=
+            _dict(lock.lock_path().with_name("gpu-kept.json"))).get("names") and time.time() - kept["at"] < DAY_S else ""
 def low_disk(ctx):
     drives = {Path(p).drive: p for p in (ctx.mo2, ctx.ini) if isd(p)}
     return j0((_say(ctx, "low_disk", d) for d in sorted(drives) if shutil.disk_usage(drives[d]).free < MIN_FREE))
@@ -108,10 +109,9 @@ def _newest_save(ctx, s):
     def _skse_bad(sk):
         if nisf(sk): return False
         try:
-            if not (sz := fsz(sk)): return True
-            if sz >= 20 or (raw := sk.read_bytes())[:4] in (b"SKSE", b"ESKS"): parse_skse_cosave(sk.read_bytes() if sz >= 20 else raw)
-        except SaveFormatError: return True
-        except OSError: pass
+            if not (sz := len(raw := sk.read_bytes())): return True
+            if sz >= 20 or raw[:4] in (b"SKSE", b"ESKS"): parse_skse_cosave(raw)
+        except (SaveFormatError, OSError): return True
         return False
     bad = ""
     try: _ess_header(new)
@@ -188,8 +188,7 @@ def due(ctx, *, count=True):
     nt = time.time()
     def _hold(): return lock.hold(_c0, ctx.mo2, growing)
     if not why:  # a hold or a failed weekly look never hides READY
-        checked = gor(memo, 'checked', nt)
-        if ((weekly := (nt - checked > WEEK_S and nv(_hold(), 0))) or ng(memo, 'checked')):
+        if ((weekly := (nt - (checked := gor(memo, 'checked', nt)) > WEEK_S and nv(_hold(), 0))) or ng(memo, 'checked')):
             store(checked=nt if weekly else checked, run="WEEKLY_CHECK" if weekly else "")
         if weekly: return say("RUN", "WEEKLY_CHECK")
         if sum(veq(r, 1, "TOUR") and nt - r[0] < TRY_FOR_S for r in runs) < MAX_TRIES and nv(_hold(), 0) and tour.wanted(ctx):
