@@ -1,10 +1,10 @@
 from copy import copy
 import json, os, pathlib, subprocess, sys, tempfile, time, unittest
 from unittest import mock
-from fixture import CHILD_LIMIT, FakeMO2, modops, ROOT as REPO
+from fixture import CHILD_LIMIT, FakeMO2, modops, ROOT as REPO, pm, put, rbytes, rjson, rtxt, wjson, md, ae, ain, at
 
 CSC = pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
-BUILD = REPO / "tools" / "launcher" / "build.ps1"
+BUILD = REPO / 'tools/launcher/build.ps1'
 
 class VerificationServiceSmoke(unittest.TestCase):
     @unittest.skipUnless(CSC.is_file(), "Framework64 C# 5 compiler unavailable")
@@ -13,27 +13,27 @@ class VerificationServiceSmoke(unittest.TestCase):
             app = pathlib.Path(temp) / "DragonBreak.exe"
             built = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(app), "-NoManifest"],
                                    cwd=REPO, text=True, capture_output=True, timeout=CHILD_LIMIT)
-            self.assertEqual((0, True), (built.returncode, app.is_file()), built.stdout + built.stderr)
+            ae((0, True), (built.returncode, app.is_file()), built.stdout + built.stderr)
             tested = subprocess.run([str(app), "--service-self-test"], cwd=temp, env=dict(os.environ, DRAGONBREAK_SELFTEST="1"), text=True, capture_output=True, timeout=CHILD_LIMIT)
-            self.assertEqual((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)
+            ae((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)
 
     def test_settings_example_and_source_gates(self):
-        settings = json.loads((REPO / "config" / "local-settings.example.json").read_text("utf-8"))
-        self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])
-        source = (REPO / "tools" / "launcher" / "Service.cs").read_text("utf-8")
-        program = (REPO / "tools" / "launcher" / "Program.cs").read_text("utf-8")
+        settings = rjson(REPO / 'config/local-settings.example.json')
+        ae({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])
+        source = rtxt(REPO / 'tools/launcher/Service.cs')
+        program = rtxt(REPO / 'tools/launcher/Program.cs')
         # Behaviour runs in --service-self-test; these need Windows itself.
         for s in ("new OwnedJob(process)", "message.Msg == 0x0011", "message.WParam != IntPtr.Zero", "Environment.SpecialFolder.Startup", "TestRunner(temp)"):
-            self.assertIn(s, source)
+            ain(s, source)
         main = program[program.index("private static int Main"):program.index("class LauncherSettings")]
         self.assertLess(main.index("CleanStart.Needed("), main.index("new TrayApp("))  # no foreign job or elevated token ever reaches MO2
-        self.assertIn('local["service_autostart"] = ServiceAutostart', program)
+        ain('local["service_autostart"] = ServiceAutostart', program)
 
 class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.modops = modops
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
 
     def test_second_process_refused_and_killed_holder_releases_lock(self):
         lock, info = self.modops._go_lock_paths(self.ctx)
@@ -48,37 +48,38 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
             deadline = time.monotonic() + CHILD_LIMIT
             while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(.05)
-            self.assertTrue(ready.is_file(), proc.stderr.read().decode("utf-8", "replace") if proc.poll() is not None else "timeout")
-            self.assertTrue(lock.is_file() and info.is_file())
+            at(ready.is_file(), proc.stderr.read().decode("utf-8", "replace") if proc.poll() is not None else "timeout")
+            at(lock.is_file() and info.is_file())
             called = []
             guarded = self.modops._exclusive_go_profile(lambda args: called.append("go") or 7)
-            with mock.patch("builtins.print") as messages, self.assertRaisesRegex(self.modops.ModopsError, "another go is running for profile"):
+            with pm("builtins.print") as messages, self.assertRaisesRegex(self.modops.ModopsError, "another go is running for profile"):
                 guarded(self.args)
-            self.assertEqual(([], True), (called, any("[go] another go is running" in str(m) for m in messages.call_args_list)))
+            ae(([], True), (called, any("[go] another go is running" in str(m) for m in messages.call_args_list)))
         finally:
             proc.kill()
             proc.wait(timeout=10)
             proc.stderr.close()
-        self.assertEqual((7, ["go"], True, False), (guarded(self.args), called, lock.is_file(), (self.ctx.profile_dir / ".modops-go.lock").exists()))
+        ae((7, ["go"], True, False), (guarded(self.args), called, lock.is_file(), (self.pf(".modops-go.lock")).exists()))
 
     def test_stale_json_foreign_empty_and_dry_run_guards(self):
         dry = copy(self.args)
         dry.dry_run = True
         lock, info = self.modops._go_lock_paths(self.ctx)
-        self.assertEqual(("DRY", False, False, False), (self.modops._exclusive_go_profile(lambda args: "DRY")(dry), lock.exists(), info.exists(), (self.ctx.profile_dir / ".modops-go.lock").exists()))
+        ae(("DRY", False, False, False), (self.modops._exclusive_go_profile(lambda args: "DRY")(dry), lock.exists(), info.exists(),
+            (self.pf(".modops-go.lock")).exists()))
         guarded_own = self.modops._exclusive_go_profile(lambda args: self.modops.require_owned_profile(self.modops.Context(args)))
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
-        self.assertEqual((True, []), (lock.exists(), list(self.ctx.profile_dir.iterdir())))
-        foreign = self.ctx.profile_dir / "foreign-owner.txt"
-        foreign.write_text("not owned by modops", "utf-8")
-        orig = foreign.read_bytes()
+        ae((True, []), (lock.exists(), list(self.ctx.profile_dir.iterdir())))
+        foreign = self.pf("foreign-owner.txt")
+        put(foreign, "not owned by modops")
+        orig = rbytes(foreign)
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
-        self.assertEqual((orig, False, True), (foreign.read_bytes(), (self.ctx.profile_dir / ".modops-go.lock").exists(), lock.exists()))
-        lock.write_bytes(b"")
-        info.write_text("{malformed", "utf-8")
+        ae((orig, False, True), (rbytes(foreign), (self.pf(".modops-go.lock")).exists(), lock.exists()))
+        put(lock, b"")
+        put(info, "{malformed")
         guarded = self.modops._exclusive_go_profile(lambda args: 11)
-        self.assertEqual((11, True), (guarded(self.args), lock.exists()))
-        info.write_text(json.dumps({"pid": 99999999, "process_start": "unknown"}), "utf-8")
-        self.assertEqual((11, True, False), (guarded(self.args), lock.exists(), (self.ctx.profile_dir / ".modops-go.lock").exists()))
+        ae((11, True), (guarded(self.args), lock.exists()))
+        wjson(info, {"pid": 99999999, "process_start": "unknown"})
+        ae((11, True, False), (guarded(self.args), lock.exists(), (self.pf(".modops-go.lock")).exists()))

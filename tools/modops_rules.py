@@ -2,28 +2,30 @@ import contextlib, fnmatch, io, json, marshal, os, re, struct, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait as _wait_futures
 from pathlib import Path
 from modops_shared import (
-    _err, active_plugins_list, atomic_replace_bytes, cf, ga, gmap, hash_cache, hash_file, is_dict, load_consts, read_json,
-    read_json_dict, read_json_or, sha256_bytes, sha256_json, write_json,
+    _err, active_plugins_list, atomic_replace_bytes, cf, ga, gmap, hash_cache, hash_file, is_dict, load_consts, read_json, read_json_dict, read_json_or,
+    sha256_bytes, sha256_json, write_json, glist, pf, uniq, REPO_ROOT, gd, gt, m2, mp, scf, gs, isd, isf, ncf, push, fmns, g2, gaf, rbytes,
 )
+from contextlib import suppress as _sup
+from re import compile as _rc
 load_consts(globals(), "rules_c")
 from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, PluginError, bsa_inventory, iter_subrecords, ordered_mods, read_tes4
-ROOT, SCHEMA, HASH_MAX, MARKS = Path(__file__).resolve().parents[1], "modops.tool-inputs.v2", 1 << 20, "modops-tool-marks.json"
-TABLE = read_json(ROOT / "config" / "tool-rules.json")
-RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in _QT100)
+ROOT, SCHEMA, HASH_MAX, MARKS = REPO_ROOT, "modops.tool-inputs.v2", 1 << 20, "modops-tool-marks.json"
+TABLE = read_json(ROOT / 'config/tool-rules.json')
+RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(_rc(TABLE[k]) for k in _QT100)
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
-_LOD_SWAP = re.compile(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
+_LOD_SWAP = _rc(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
 _PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
-_CACHE_SIG = sha256_json([SCHEMA, "v3-wrld-land", sorted({t for rule in RULES.values() for t in rule.get("types", ())})])[:12]
-def _disk_path(ctx): return Path(ctx.mo2) / "modops" / f"rules-parsed-{_CACHE_SIG}.marshal" if ga(ctx, "mo2") else None
+_CACHE_SIG = sha256_json([SCHEMA, "v3-wrld-land", sorted({t for rule in RULES.values() for t in gt(rule, "types")})])[:12]
+def _disk_path(ctx): return m2(ctx, "modops", f"rules-parsed-{_CACHE_SIG}.marshal") if ga(ctx, "mo2") else None
 def _disk_load(ctx):
     if not (p := _disk_path(ctx)) or str(p) in _DISK_LOADED: return
     _DISK_LOADED.add(str(p))
-    if not p.is_file(): return
-    with contextlib.suppress(OSError, ValueError, TypeError, EOFError):
+    if not isf(p): return
+    with _sup(OSError, ValueError, TypeError, EOFError):
         if is_dict(raw := marshal.loads(p.read_bytes())): _PARSED.update(raw)
 def _disk_save(ctx):
-    if not (p := _disk_path(ctx)) or not _DISK_DIRTY.pop(str(p), False) or getattr(ctx, "dry", False): return
-    with contextlib.suppress(OSError, ValueError, TypeError): atomic_replace_bytes(p, marshal.dumps(_PARSED), make_parents=True)
+    if not (p := _disk_path(ctx)) or not _DISK_DIRTY.pop(str(p), False) or gaf(ctx, "dry"): return
+    with _sup(OSError, ValueError, TypeError): atomic_replace_bytes(p, marshal.dumps(_PARSED), make_parents=True)
 def _once(kind, path, size, mtime, parse, ctx=None, ino=0):
     if time.time_ns() - mtime < 60_000_000_000: return parse(path)
     if ctx is not None: _disk_load(ctx)
@@ -42,7 +44,7 @@ def _tree(root, overwrite):
         except FileNotFoundError: continue
         with entries:
             for e in entries:
-                name = rel + e.name.casefold()
+                name = rel + ncf(e)
                 if e.is_dir(follow_symlinks=False): todo.append((e.path, name + "/"))
                 elif e.is_symlink(): raise OSError(f"linked file or folder cannot be tracked: {e.path}")
                 elif name != "meta.ini" and not name.startswith(".modops-") and not name.endswith(never_end):
@@ -60,21 +62,21 @@ def shared_scan(ctx):
         if not had and hasattr(ctx, "_scan_trees"): delattr(ctx, "_scan_trees")
 def scan(ctx):
     if ga(ctx, "_scan_trees") is not None: return ctx._scan_trees
-    roots = [("<game>", Path(game) / "Data")] if (game := ga(ctx, "game")) else []
-    roots += [(n, Path(ctx.mo2) / "mods" / n) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
+    roots = [("<game>", Path(game, "Data"))] if (game := ga(ctx, "game")) else []
+    roots += [(n, mp(ctx, n)) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", m2(ctx, "overwrite"))]
     res = [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
     if hasattr(ctx, "_scan_trees"): ctx._scan_trees = res
     return res
 def winners(rule, trees):
-    pat, bsa, ignore, found = rule.get("files", "(?!)"), rule.get("bsa"), rule.get("ignore", ()), {}
+    pat, bsa, ignore, found = rule.get("files", "(?!)"), rule.get("bsa"), gt(rule, "ignore"), {}
     all_files = pat == "."
-    wanted = None if all_files else re.compile(pat).match
+    wanted = None if all_files else _rc(pat).match
     for owner, rows in trees:
         if ignore and _owned(owner, ignore): continue
         if all_files: found.update((r[0], r[1:]) for r in rows)
         else: found.update((r[0], r[1:]) for r in rows if wanted(r[0]) or "/" not in r[0] and (r[0].endswith(PLUGIN_EXTS) or bsa and r[0].endswith(".bsa")))
     return found
-_TYPES = {t for rule in RULES.values() for t in rule.get("types", ())}
+_TYPES = {t for rule in RULES.values() for t in gt(rule, "types")}
 def _wrld_sig(body, flags):
     import zlib
     try:
@@ -98,14 +100,14 @@ def _overrides(data, pos, end, names, *, want_land=False):
             pos += 24 + size
     return found, land, wrld_sigs
 def _groups(path):
-    data, sums, over, wrld_sigs = Path(path).read_bytes(), {}, {}, {}
+    data, sums, over, wrld_sigs = rbytes(path), {}, {}, {}
     try:
         head = read_tes4(io.BytesIO(data), len(data))
         pos, names = head["start"], [m.casefold() for m in (*head["masters"], Path(path).name)]
         while pos < len(data):
             tag, size, label = struct.unpack_from("<4sI4s", data, pos)
             if tag != b"GRUP" or size < 24 or pos + size > len(data): raise ValueError("not a top-level group")
-            sums[key] = sums.get(key := label.decode("latin-1"), "") + sha256_bytes(memoryview(data)[pos + 24:pos + size])
+            sums[key] = gs(sums, key := label.decode("latin-1")) + sha256_bytes(memoryview(data)[pos + 24:pos + size])
             if head["masters"] and key in _TYPES:
                 ov, land, ws = _overrides(data, pos + 24, pos + size, names, want_land=(key == "WRLD" and "LAND" in _TYPES))
                 over.setdefault(key, set()).update(ov)
@@ -115,23 +117,23 @@ def _groups(path):
         return [head["flags"], head["masters"], sha256_bytes(memoryview(data)[:head["start"]])], sums, over, wrld_sigs
     except (ValueError, struct.error): return [sha256_bytes(data)], None, {}, {}
 def _sums(ctx, files, trees):
-    if (store := Path(ctx.mo2) / "modops" / "tool-inputs" / "content.json") not in _SUMS: _SUMS[store] = read_json_dict(store)
+    if (store := m2(ctx, 'modops/tool-inputs/content.json')) not in _SUMS: _SUMS[store] = read_json_dict(store)
     known, old = _SUMS[store], time.time_ns() - 60_000_000_000  # a younger file may change again in the same clock tick
-    fresh = [f for f in files if (known.get(f[0]) or [])[:3] != [f[1], f[2], f[3]]]
+    fresh = [f for f in files if (glist(known, f[0]))[:3] != [f[1], f[2], f[3]]]
     sums = dict(zip([f[0] for f in fresh], _POOL.map(lambda f: hash_file(f[0]), fresh)))
     known.update(settled := {path: [size, mtime, ino, sums[path]] for path, size, mtime, ino in fresh if mtime <= old})
-    if settled and not getattr(ctx, "dry", False):
+    if settled and not gaf(ctx, "dry"):
         alive = {row[1] for _, rows in trees for row in rows}
         with contextlib.suppress(OSError): atomic_replace_bytes(store, json.dumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"), make_parents=True)
     return [sums.get(f[0]) or known[f[0]][3] for f in files]
 def _archive_names(path):
     try: return "\n".join(sorted(r["name"].casefold() for r in bsa_inventory(path)))
-    except (OSError, ValueError, struct.error): return None
+    except (OSError, ValueError, struct.error): return
 def code_files(names):
     seen = {}
     todo = list(names)
     for name in todo:
-        if name in seen or not (path := ROOT / "tools" / (name + ".py")).is_file(): continue
+        if name in seen or not isf(path := ROOT / "tools" / (name + ".py")): continue
         seen[name], text = hash_file(path), path.read_text("utf-8")
         todo += _QR104.findall(text) + [m for line in _QR105.findall(text) for m in _QR106.findall(line)]
     return {f"~tools/{n}.py": seen[n] for n in sorted(seen)}
@@ -140,36 +142,36 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
     vals = {}
     ini_paths = []
     if (game := ga(ctx, "game")):
-        ini_paths.append(Path(game) / "Skyrim_Default.ini")
+        ini_paths.append(Path(game, "Skyrim_Default.ini"))
     if (prof := ga(ctx, "profile_dir")):
         for fn in _QT107:
-            ini_paths.append(Path(prof) / fn)
+            ini_paths.append(Path(prof, fn))
     if (ini_d := ga(ctx, "ini")):
         for fn in _QT108:
-            ini_paths.append(Path(ini_d) / fn)
+            ini_paths.append(Path(ini_d, fn))
     for _, rows in trees:
         for rel, path, *_ in rows:
             if "/" not in rel and rel.endswith(".ini") and rel[:-4] in active_stems:
                 ini_paths.append(Path(path))
     for p in ini_paths:
-        if not p.is_file(): continue
-        with contextlib.suppress(OSError):
+        if not isf(p): continue
+        with _sup(OSError):
             sec = ""
             for ln in p.read_bytes().decode("utf-8-sig", "replace").splitlines():
                 s = ln.strip()
                 if not s or s.startswith(_QT109): continue
-                if s.startswith("[") and "]" in s: sec = s[1:s.index("]")].strip().casefold()
+                if s.startswith("[") and "]" in s: sec = scf(s[1:s.index("]")])
                 elif sec == "archive" and "=" in s:
                     k, v = s.split("=", 1)
-                    if (kl := k.strip().casefold()) in _QT110:
-                        vals[kl] = [x.strip().casefold() for x in v.split(",") if x.strip()]
+                    if (kl := scf(k)) in _QT110:
+                        vals[kl] = [scf(x) for x in v.split(",") if x.strip()]
     return {a for items in vals.values() for a in items}, bool(vals)
-_LOOT_DLL_CACHE, _LOOT_DLL_RE = {}, re.compile(r"skse/plugins/([^/'\"\s)]+\.dll)", re.I)
+_LOOT_DLL_CACHE, _LOOT_DLL_RE = {}, _rc(r"skse/plugins/([^/'\"\s)]+\.dll)", re.I)
 def _loot_masterlist_dlls(ctx):
-    if not (mo2 := ga(ctx, "mo2")): return None
-    ml = Path(mo2) / "modops" / "loot-data" / "Skyrim Special Edition" / "masterlist.yaml"
-    if not ml.is_file(): return None
-    with contextlib.suppress(OSError):
+    if not (mo2 := ga(ctx, "mo2")): return
+    ml = Path(mo2, 'modops/loot-data/Skyrim Special Edition/masterlist.yaml')
+    if not isf(ml): return
+    with _sup(OSError):
         st = ml.stat()
         key = (str(ml), st.st_mtime_ns, st.st_size)
         if key not in _LOOT_DLL_CACHE:
@@ -177,7 +179,7 @@ def _loot_masterlist_dlls(ctx):
             txt = ml.read_text(encoding="utf-8", errors="ignore")
             _LOOT_DLL_CACHE[key] = frozenset(m.casefold() for m in _LOOT_DLL_RE.findall(txt))
         return _LOOT_DLL_CACHE[key]
-    return None
+    return
 def inputs(ctx, tool, trees=None, **facts):
     rule = tool if is_dict(tool) else RULES[tool]
     rows = {}
@@ -185,13 +187,13 @@ def inputs(ctx, tool, trees=None, **facts):
         found = winners(rule, trees := trees or scan(ctx))
         names = {}
         implicit = __import__("modops").implicit_game_plugins(ctx) if ga(ctx, "game") else BASE_PLUGINS
-        wanted = re.compile("(?m)^(?:" + rule.get("files", "(?!)") + ")")
-        active = list(dict.fromkeys(n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir))))
+        wanted = _rc("(?m)^(?:" + rule.get("files", "(?!)") + ")")
+        active = uniq((n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir))))
         active_set = set(active)
         active_stems = {n.rsplit(".", 1)[0] for n in active if "." in n}
         inactive_stems = {n.rsplit(".", 1)[0] for n in found if n.endswith(PLUGIN_EXTS) and n not in active_set and "." in n}
         ini_bsas, has_ini_arc = _ini_loaded_bsas(ctx, trees, active_stems) if rule.get("bsa") and rule.get("files") != "." else (set(), False)
-        game_data = cf((Path(ctx.game) / "Data").resolve()) if ga(ctx, "game") else ""
+        game_data = cf((Path(ctx.game, "Data")).resolve()) if ga(ctx, "game") else ""
         touched = {}
         touched_sigs = {}
         whole = rule.get("types") == ["*"]
@@ -203,13 +205,13 @@ def inputs(ctx, tool, trees=None, **facts):
                 if types == ["*"] or sums is None or (hits := [sums[t] for t in types if t in sums]): names[name] = 0
                 else: continue
                 whole |= sums is None
-                for key in {k for t in types for k in over.get(t, ())}:
-                    touched.setdefault(key, []).append(name)
-                    if key in wsigs: touched_sigs.setdefault(key, []).append(wsigs[key])
+                for key in {k for t in types for k in gt(over, t)}:
+                    push(touched, key, name)
+                    if key in wsigs: push(touched_sigs, key, wsigs[key])
                 rows[name] = sha256_json([head, sorted(sums.items()) if types == ["*"] and sums else hits if sums else ""])
         order_items = [
             (k, v) for k, v in sorted(touched.items())
-            if len(v) > 1 and not (len(touched_sigs.get(k, ())) == len(v) and len(set(touched_sigs[k])) == 1)
+            if len(v) > 1 and not (len(gt(touched_sigs, k)) == len(v) and len(set(touched_sigs[k])) == 1)
         ]
         rows["~plugin order"] = sha256_json(list(names) if whole else order_items)  # order matters only when overrides differ
         ml_dlls = _loot_masterlist_dlls(ctx) if rule is RULES.get("loot") else None
@@ -231,21 +233,22 @@ def inputs(ctx, tool, trees=None, **facts):
         read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
         rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
         for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
-            rows[name] = sha256_bytes(b"\n".join(l for l in Path(found[name][0]).read_bytes().splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
+            rows[name] = sha256_bytes(b"\n".join(l for l in rbytes(found[name][0]).splitlines() if l.strip() and l[:1] != b";" and not _LOD_SWAP.search(l)))
         for name in (n for n in read if n in _QT111):
-            rows[name] = sha256_bytes(Path(found[name][0]).read_bytes().removeprefix(b"\xef\xbb\xbf"))
+            rows[name] = sha256_bytes(rbytes(found[name][0]).removeprefix(b"\xef\xbb\xbf"))
     for key, folder in (("root", ga(ctx, "game")), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := rule.get(key)): continue
-        for p in [*(sorted(folder.iterdir()) if (folder := Path(folder)).is_dir() else ()), *[Path(ctx.mo2) / "ModOrganizer.ini"] * (key == "profile")]:
+        for p in [*(sorted(folder.iterdir()) if isd(folder := Path(folder)) else ()), *[m2(ctx, "ModOrganizer.ini")] * (key == "profile")]:
             if p.is_file() and re.match(pattern, p.name.casefold()): rows[f"~{key}/{p.name.casefold()}"] = sha256_bytes(_MO2_UI.sub(b"", p.read_bytes())) if p.name == "ModOrganizer.ini" else hash_file(p)
-    rows.update(code_files(rule.get("code", ())))
+    rows.update(code_files(gt(rule, "code")))
     if pins := rule.get("pins"): rows.update({f"~pin {n}": sha256_json(__import__("modops_toolpins").TOOL_PINS[n]) for n in pins})
-    for name, (file, *keys) in rule.get("facts", {}).items():  # one value from a receipt in the profile folder
-        value = read_json_or(Path(ctx.profile_dir) / file, {})
+    for name, (file, *keys) in gd(rule, "facts").items():  # one value from a receipt in the profile folder
+        value = read_json_or(pf(ctx, file), {})
         for k in keys: value = value.get(k) if is_dict(value) else None
         rows[f"~{name}"] = sha256_json(value)
-    if keys := rule.get("catalogue"): rows.update({f"~catalogue {k}": sha256_json((read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) else {}).get(k)) for k in keys})
-    if _DISK_DIRTY and not getattr(ctx, "dry", False): _disk_save(ctx)
+    if keys := rule.get("catalogue"): rows.update({f"~catalogue {k}": sha256_json((read_json_or(ctx.catalogue, {}) if ga(ctx,
+        "catalogue") else {}).get(k)) for k in keys})
+    if _DISK_DIRTY and not gaf(ctx, "dry"): _disk_save(ctx)
     return {**rows, "~rule": sha256_json([SCHEMA, rule]), **{f"~fact {k}": sha256_json(v) for k, v in facts.items()}}
 digest = sha256_json
 def changed(was, now):
@@ -255,9 +258,9 @@ def damaged(folder, files, *, ctx=None):
     if not is_dict(files) or not files: return "its receipt lists no files"
     root = Path(folder)
     mo2 = Path(ctx.mo2) if ctx is not None and ga(ctx, "mo2") else (
-        root.parent.parent if root.parent.name.casefold() == "mods" else None
+        root.parent.parent if ncf(root.parent) == "mods" else None
     )
-    cp = mo2 / "modops" / "tool-inputs" / "stat-hashes.marshal" if mo2 is not None else None
+    cp = mo2 / 'modops/tool-inputs/stat-hashes.marshal' if mo2 is not None else None
     if cp is not None: hash_cache(cp)
     files = {rel: d for rel, d in files.items() if not re.match(TABLE["moved_outputs"], rel.casefold())}
     stop = threading.Event()
@@ -280,12 +283,12 @@ def damaged(folder, files, *, ctx=None):
         stop.set()
         for fut in futs: fut.cancel()
         _wait_futures(futs)
-    if cp is not None and ctx is not None and not getattr(ctx, "dry", False): hash_cache(cp, save=True)
+    if cp is not None and ctx is not None and not gaf(ctx, "dry"): hash_cache(cp, save=True)
     return hit_rel
-def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (_QR112.sub("-", tool).casefold() + ".json")
+def _lists(ctx, tool): return m2(ctx, 'modops/tool-inputs', _QR112.sub("-", tool).casefold() + ".json")
 def listed(ctx, tool): return k if is_dict(k := read_json_or(_lists(ctx, tool), {})) else {}
 def keep_list(ctx, tool, known, stored, rows):  # the list only explains the next start, so a failed write is no failure
-    with contextlib.suppress(OSError):
+    with _sup(OSError):
         if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if stored in (None, k)}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
 def why_changed(known, stored, rows, drop="~none"):
     if not stored: return "no receipt"
@@ -296,7 +299,7 @@ def why_changed(known, stored, rows, drop="~none"):
     return changed(kept_old, kept_new)
 def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", **facts):
     known = listed(ctx, tool)
-    label = RULES.get(tool, {}).get("label", tool)
+    label = gd(RULES, tool).get("label", tool)
     try: fp = digest(rows := inputs(ctx, rule or tool, trees, **facts))
     except (OSError, ValueError, TypeError, AttributeError) as exc: fp, why = None, "inputs unreadable: " + _err(exc)
     else:
@@ -304,14 +307,14 @@ def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", 
         keep_list(ctx, tool, known, stored, rows)
     status = start if why else "CURRENT"
     reason = why or "inputs and output unchanged"
-    last = ((ga(ctx, "_go_report") or {}).get("tools", {}).get(label) or [{}])[-1]
+    last = (gd(ga(ctx, "_go_report") or {}, "tools").get(label) or [{}])[-1]
     if start and (status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason)): __import__("modops").record_tool(ctx, label, status, reason)
     return fp, why
 def mark(ctx):
-    path = Path(ctx.profile_dir) / MARKS
+    path = pf(ctx, MARKS)
     marks = {}
     trees = scan(ctx)
-    for tool in (t for t, rule in RULES.items() if rule.get("receipt", {}).get("file") == MARKS and t not in getattr(ctx, "_tools_failed", ())):
+    for tool in (t for t, rule in RULES.items() if gd(rule, "receipt").get("file") == MARKS and t not in getattr(ctx, "_tools_failed", ())):
         marks[tool] = digest(rows := inputs(ctx, tool, trees))
         keep_list(ctx, tool + "-mark", listed(ctx, tool + "-mark"), None, rows)
     write_json(path, marks)
@@ -323,19 +326,19 @@ def pending(ctx):
     for tool, rule in RULES.items():
         if not (at := rule.get("receipt")): continue
         mods = [n for n in enabled if _owned(n, [at["mod"]])] if "mod" in at else []
-        if not _at(catalogue, at.get("enabled", ())) or "enabled" not in at and "mod" in at and not mods: continue
-        receipt = read_json_or((Path(ctx.mo2) / "mods" / mods[-1] if mods else Path(ctx.profile_dir)) / at["file"], {}) if mods or "mod" not in at else {}
-        stored = receipt.get(at["field"]) if all(receipt.get(k) == v for k, v in at.get("ok", {}).items()) else None
+        if not _at(catalogue, gt(at, "enabled")) or "enabled" not in at and "mod" in at and not mods: continue
+        receipt = read_json_or((mp(ctx, mods[-1]) if mods else Path(ctx.profile_dir)) / at["file"], {}) if mods or "mod" not in at else {}
+        stored = receipt.get(at["field"]) if all(receipt.get(k) == v for k, v in gd(at, "ok").items()) else None
         extra_facts = (
             {"lang": getattr(ctx, "lang", "zh")} if tool == "final_scan"
             else {"generator": catalogue["grass_generator"]}
             if tool == "grass" and is_dict(catalogue.get("grass_generator")) else {}
         )
         rows, (tried, *keys) = inputs(ctx, tool, trees, **extra_facts), at.get("failed", [""])
-        failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
+        failed = _at(read_json_or(pf(ctx, tried), {}), keys) if tried else None
         if tool == "easynpc" and not mods:
-            if (gmap(read_json_or(Path(ctx.profile_dir) / "modops-autogen.json", {}) or {}, "easynpc")).get("status") == "DISABLED": continue
-            en_auto = read_json_or(Path(ctx.profile_dir) / "modops-easynpc-auto.json", {}) or {}
+            if g2(read_json_dict(pf(ctx, "modops-autogen.json")), "easynpc", "status") == "DISABLED": continue
+            en_auto = read_json_dict(pf(ctx, "modops-easynpc-auto.json"))
             if en_auto.get("status") in ("REJECTED", "OUTPUT_INCOMPLETE", "GENERATION_FAILURE", "OUTPUT_EMPTY") or (en_auto.get("status") == "FAILED" and BLAMES_INPUTS.search(str(en_auto.get("error") or ""))): failed = en_auto.get("input_fingerprint")
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
         if stored and stored == digest(rows): continue
@@ -346,7 +349,8 @@ def terrain_lod_stale(ctx, trees=None):
     trees, rule = trees or scan(ctx), RULES["xlodgen"]
     times = [row[3] for owner, rows in trees if _owned(owner, [rule["output"]]) for row in rows if row[0].endswith(".dds")]
     if not times: return ""
-    times.extend(rec.stat().st_mtime_ns for owner, _ in trees if _owned(owner, [rule["output"]]) and (rec := Path(ctx.mo2) / "mods" / owner / ".modops-autogen.json").is_file() and read_json_or(rec, {}).get("tool_inputs"))
+    times.extend(fmns(rec) for owner, _ in trees if _owned(owner, [rule["output"]]) and isf(rec := Path(ctx.mo2, "mods", owner,
+        ".modops-autogen.json")) and read_json_or(rec, {}).get("tool_inputs"))
     built = max(times)
     ground = {name: max(row[2], os.stat(row[0]).st_ctime_ns) for name, row in winners(rule, trees).items() if "/" in name}  # an archive keeps old file times, so the creation time shows the install
     newer = sorted(n for n, at in ground.items() if at > built)

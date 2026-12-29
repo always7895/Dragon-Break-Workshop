@@ -1,9 +1,10 @@
 import math,time
+from modops_shared import gseq, is_dict, ga
 _NON_MSGBOX=('book_menu_open','inventory_menu_open','magic_menu_open','map_menu_open','stats_menu_open',
  'journal_menu_open','container_menu_open','dialogue_menu_open','crafting_menu_open','wait_menu_open')
 def _is_msgbox_block(reply):
- if not isinstance(reply,dict)or reply.get('menu_blocked')is not True or not all(reply.get(k)is True for k in('ok','ready','protected')):return False
- if any(reply.get(k)is True for k in _NON_MSGBOX)or any(m!='MessageBoxMenu' for m in(reply.get('open_menus')or())):return False
+ if not is_dict(reply)or reply.get('menu_blocked')is not True or not all(reply.get(k)is True for k in('ok','ready','protected')):return False
+ if any(reply.get(k)is True for k in _NON_MSGBOX)or any(m!='MessageBoxMenu' for m in(gseq(reply, 'open_menus'))):return False
  return reply.get('messagebox_open')is True or(reply.get('messagebox_open')is not False and all(reply.get(k)is False for k in _NON_MSGBOX)and isinstance(reply.get('open_menus'),list))
 def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,health_check,clock=None,sleep=None,min_settle_s=25.0,quiet_s=10.0,max_wait_s=155.0,max_reply_s=0.9,fast_samples=4,sample_interval_s=1.0,background_log_rate_bps=2048.0,passive_focus_return_s=0.0,recover_combat=None,combat_recovery_after_s=12.0,combat_recovery_cooldown_s=25.0,max_combat_recoveries=3,recover_menu=None,menu_recovery_cooldown_s=5.0,max_menu_recoveries=5):
  clock,sleep= (clock or time.monotonic,sleep or time.sleep)
@@ -12,10 +13,10 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
  consecutive=combat_streak=menu_streak=0
  samples,focus_pauses,combat_recoveries,menu_recoveries= ([], [], [], [])
  status,reason= ('UNVERIFIED','STARTUP_QUIET_DEADLINE')
- focus_loss_reason=lambda exc,fallback:'OWNER_FOREGROUND_INPUT' if type(exc).__name__=='ForegroundLost' and getattr(exc,'owner_input_at_loss',None)is True else fallback
+ focus_loss_reason=lambda exc,fallback:'OWNER_FOREGROUND_INPUT' if type(exc).__name__=='ForegroundLost' and ga(exc, 'owner_input_at_loss')is True else fallback
  def recover_focus(exc):
   nonlocal last_error,reason,consecutive,quiet_since
-  if passive_focus_return_s<=0 or type(exc).__name__!='ForegroundLost' or getattr(exc,'owner_input_at_loss',None)is not False:return False
+  if passive_focus_return_s<=0 or type(exc).__name__!='ForegroundLost' or ga(exc, 'owner_input_at_loss')is not False:return False
   from_t,until,consecutive= (clock(),min(started+max_wait_s,clock() +passive_focus_return_s),0)
   while clock() <until:
    if health_check():
@@ -85,7 +86,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   elapsed = clock() -started
   quiet_elapsed = max(0.0,clock() -quiet_since)if quiet_since is not None else 0.0
   samples.append({'t_s':round(elapsed,3),'latency_s':round(latency,3),'native_fast_ready':allowed,'quiet_s':round(quiet_elapsed,3),'consecutive_fast':consecutive,'papyrus_rate_bytes_s':log_bps,'papyrus_startup_burst':log_burst})
-  combat_streak=combat_streak+1 if isinstance(reply,dict)and reply.get('in_combat')is True else 0
+  combat_streak=combat_streak+1 if is_dict(reply)and reply.get('in_combat')is True else 0
   menu_streak=menu_streak+1 if _is_msgbox_block(reply)else 0
   if recover_menu is not None and menu_streak>=3 and len(menu_recoveries)<max_menu_recoveries and(last_menu_recovery_at is None or clock()-last_menu_recovery_at>=menu_recovery_cooldown_s)and(max_wait_s-(clock()-started))>(1.0+quiet_s):
    last_menu_recovery_at=clock()
@@ -94,7 +95,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     recover_menu(len(menu_recoveries)+1)
     sleep(min(1.0,max(0.0,max_wait_s-(clock()-started))))
     rec=probe_state()
-    if not isinstance(rec,dict)or rec.get('ok')is not True:
+    if not is_dict(rec)or rec.get('ok')is not True:
      reason='GAME_HEALTH_FAILED' if health_check()else 'MENU_RECOVERY_UNVERIFIED'
      break
     last_reply=rec
@@ -116,8 +117,8 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
    try:
     guard()
     rec=recover_combat()
-    accepted=isinstance(rec,dict)and rec.get('command') =='combat_quiet' and all((rec.get(k)is True for k in('ok','ready','protected')))
-    combat_recoveries.append({'t_s':round(clock() -started,3),'accepted':accepted,'in_combat_after_request':rec.get('in_combat')if isinstance(rec,dict)else None})
+    accepted=is_dict(rec)and rec.get('command') =='combat_quiet' and all((rec.get(k)is True for k in('ok','ready','protected')))
+    combat_recoveries.append({'t_s':round(clock() -started,3),'accepted':accepted,'in_combat_after_request':rec.get('in_combat')if is_dict(rec)else None})
     if not accepted:
      reason='COMBAT_QUIET_REFUSED'
      break
@@ -133,7 +134,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
    need=max(min_settle_s-elapsed,quiet_s-quiet_elapsed)if quiet_since is not None and consecutive>=fast_samples else sample_interval_s
    sleep(min(sample_interval_s,remaining,need)if need>0 else min(sample_interval_s,remaining))
  if status!='PASS' and reason=='STARTUP_QUIET_DEADLINE':
-  if menu_recoveries and isinstance(last_reply,dict)and last_reply.get('menu_blocked')is True:reason='MENU_QUIET_NOT_VERIFIED'
+  if menu_recoveries and is_dict(last_reply)and last_reply.get('menu_blocked')is True:reason='MENU_QUIET_NOT_VERIFIED'
   elif combat_recoveries:reason='COMBAT_QUIET_NOT_VERIFIED' if isinstance(last_reply,dict)and last_reply.get('in_combat')is True else 'POST_COMBAT_NATIVE_STATE_UNVERIFIED'
   elif menu_recoveries:reason='POST_MENU_NATIVE_STATE_UNVERIFIED'
  return{'status':status,'reason':reason,'elapsed_s':round(clock() -started,3),'requirements': {'min_settle_s':min_settle_s,'quiet_s':quiet_s,'max_wait_s':max_wait_s,'max_reply_s':max_reply_s,'fast_samples':fast_samples,'background_log_rate_bps':background_log_rate_bps,'passive_focus_return_s':passive_focus_return_s},'last_error':last_error,'samples':samples[-80:],'sample_count':len(samples),'focus_pauses':focus_pauses,'combat_recoveries':combat_recoveries,**({'menu_recoveries':menu_recoveries}if menu_recoveries else{})}

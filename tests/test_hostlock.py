@@ -2,7 +2,7 @@ import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import CHILD_LIMIT, modops  # noqa: F401
+from fixture import CHILD_LIMIT, modops, pn, po, put, rjson, wjson, ae, af, at  # noqa: F401
 import modops_hostlock as hl
 from modops_shared import owner_record
 
@@ -15,48 +15,48 @@ class HostLockTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         os.environ.pop(hl.TOKEN_ENV, None)
-        floor = mock.patch.object(hl, "launch_floor", return_value=(hl.RAM_MIN_BYTES, hl.VRAM_MIN_MIB))  # the PC running the tests must not decide
+        floor = po(hl, "launch_floor", (hl.RAM_MIN_BYTES, hl.VRAM_MIN_MIB))  # the PC running the tests must not decide
         floor.start()
         self.addCleanup(floor.stop)
 
     def test_lock_holders_and_child_inheritance(self):
-        self.path.write_text(json.dumps({**owner_record(), "purpose": "other", "token": "t1"}))
+        wjson(self.path, {**owner_record(), "purpose": "other", "token": "t1"})
         with self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("second", timeout=0.1, poll=0.02):
             self.fail("second holder must not enter")
-        self.assertTrue(self.path.exists())
+        at(self.path.exists())
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait()
-        self.path.write_text(json.dumps({"pid": dead.pid, "start": None, "purpose": "gone", "token": "old"}))
+        wjson(self.path, {"pid": dead.pid, "start": None, "purpose": "gone", "token": "old"})
         with hl.held("fresh", timeout=5, poll=0.02) as token:
-            self.assertEqual(json.loads(self.path.read_text())["token"], token)
-        self.assertFalse(self.path.exists())
+            ae(rjson(self.path)["token"], token)
+        af(self.path.exists())
         with hl.held("suite") as token:
             os.environ[hl.TOKEN_ENV] = token
             try:
                 with hl.held("child", timeout=0.1, poll=0.02) as inner:
-                    self.assertEqual(inner, token)
+                    ae(inner, token)
             finally:
                 os.environ.pop(hl.TOKEN_ENV, None)
-        self.assertFalse(self.path.exists())
+        af(self.path.exists())
 
     def test_empty_lock_is_dead_after_grace_and_live_lock_survives_takeover(self):
-        self.path.write_bytes(b"")  # owner died between O_EXCL create and the JSON dump
+        put(self.path, b"")  # owner died between O_EXCL create and the JSON dump
         with self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("young", timeout=0.1, poll=0.02):
             self.fail("an empty lock younger than the grace stays")
         os.utime(self.path, (1, 1))
         with hl.held("after-empty", timeout=2, poll=0.02) as token:
-            self.assertEqual(token, json.loads(self.path.read_text())["token"])
+            ae(token, rjson(self.path)["token"])
         live = {**owner_record(), "purpose": "live", "token": "t2"}
-        self.path.write_text(json.dumps(live))
-        with mock.patch.object(hl, "_dead_record", side_effect=[{"pid": 1}, False, False]), \
+        wjson(self.path, live)
+        with po(hl, "_dead_record", se=[{"pid": 1}, False, False]), \
                 self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("racer", timeout=0, poll=0.01):
             self.fail("a waiter that judged an older record dead must not take a live lock")
-        self.assertEqual((live, [self.path]), (json.loads(self.path.read_text()), list(self.dir.iterdir())))
+        ae((live, [self.path]), (rjson(self.path), list(self.dir.iterdir())))
 
     @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
     def test_third_creator_waits_out_the_takeover_rename_gap(self):
         import threading
-        self.path.write_text(json.dumps({"pid": 2**31 - 7, "start": "gone", "token": "dead"}))
+        wjson(self.path, {"pid": 2**31 - 7, "start": "gone", "token": "dead"})
         os.utime(self.path, (1, 1))
         real_replace = os.replace
         seen = []
@@ -69,38 +69,38 @@ class HostLockTests(unittest.TestCase):
             seen.append((t.is_alive(), self.path.exists()))  # blocked on the guard while path is missing
             self.thread = t
         try:
-            with mock.patch.object(hl.os, "replace", side_effect=replace), hl.held("taker", timeout=0, poll=0.01) as token:
+            with po(hl.os, "replace", se=replace), hl.held("taker", timeout=0, poll=0.01) as token:
                 self.thread.join(5)
                 won = token == json.loads(self.path.read_text())["token"]
         except hl.HostLockError: won = False  # the third creator got the guard first: it holds, the taker is refused
         self.thread.join(5)
-        self.assertEqual([(True, False), not won], seen)  # exactly one holder, and nobody saw the gap
-        self.assertEqual([], list(self.dir.glob("*.stale")))
+        ae([(True, False), not won], seen)  # exactly one holder, and nobody saw the gap
+        ae([], list(self.dir.glob("*.stale")))
 
     def test_default_paths_share_the_lock_but_not_the_basalt_marker(self):
-        self.assertEqual(self.dir / "resume-basalt.json", hl.basalt_resume_path())
+        ae(self.dir / "resume-basalt.json", hl.basalt_resume_path())
         with mock.patch.dict(os.environ, {"PUBLIC": str(self.dir / "pub"), "LOCALAPPDATA": str(self.dir / "user")}):
             del os.environ[hl.LOCK_ENV]
-            self.assertEqual((self.dir / ('pub' if os.name == 'nt' else 'user') / 'Skyrim-ModOps' / 'host.lock',
-                self.dir / 'user' / 'Skyrim-ModOps' / 'resume-basalt.json'),
+            ae((self.dir / ('pub' if os.name == 'nt' else 'user') / 'Skyrim-ModOps/host.lock',
+                self.dir / 'user/Skyrim-ModOps/resume-basalt.json'),
                 (hl.lock_path(), hl.basalt_resume_path()))
             if os.name == "nt":
                 del os.environ["PUBLIC"]
-                self.assertEqual(Path(r"C:\Users\Public\Skyrim-ModOps\host.lock"), hl.lock_path())
+                ae(Path(r"C:\Users\Public\Skyrim-ModOps\host.lock"), hl.lock_path())
 
     def test_lock_from_before_this_boot_is_dead_even_when_its_pid_is_in_use(self):
         record = {**owner_record(), "start": "unknown", "token": "crashed"}  # the PID runs, its start time cannot be compared
-        self.path.write_text(json.dumps(record))
+        wjson(self.path, record)
         self.assertIs(False, hl._dead_record(self.path))
         now = self.path.stat().st_mtime
-        with mock.patch.object(hl, "_boot_time", return_value=now + 1): self.assertIs(False, hl._dead_record(self.path))
-        with mock.patch.object(hl, "_boot_time", return_value=now + 3):
-            self.assertEqual(record, hl._dead_record(self.path))
+        with po(hl, "_boot_time", now + 1): self.assertIs(False, hl._dead_record(self.path))
+        with po(hl, "_boot_time", now + 3):
+            ae(record, hl._dead_record(self.path))
         if os.name == "nt":
             self.assertLess(hl._boot_time(), now)
             os.utime(self.path, (hl._boot_time() - 60,) * 2)
-            with hl.held("after-reboot", timeout=2, poll=0.02) as token: self.assertEqual(token, json.loads(self.path.read_text())["token"])
-            self.assertEqual([], list(self.dir.iterdir()))
+            with hl.held("after-reboot", timeout=2, poll=0.02) as token: ae(token, rjson(self.path)["token"])
+            ae([], list(self.dir.iterdir()))
 
     @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
     def test_global_mutex_opens_twice_with_the_shared_sddl_and_synchronizes(self):
@@ -109,7 +109,7 @@ class HostLockTests(unittest.TestCase):
         k32, name = ctypes.WinDLL("kernel32", use_last_error=True), f"Global\\DBW-HostLock-test-{os.getpid()}"
         wait = hl.wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
         release, close = (hl.wapi(k32, n, wintypes.BOOL, wintypes.HANDLE) for n in ("ReleaseMutex", "CloseHandle"))
-        self.assertEqual({"0x100001"}, {ace.split(";")[2] for ace in hl.MUTEX_SDDL.split("(")[1:]})
+        ae({"0x100001"}, {ace.split(";")[2] for ace in hl.MUTEX_SDDL.split("(")[1:]})
         first = hl._create_mutex(k32, name)
         self.addCleanup(close, first)
         # a second process cannot enter until this one releases
@@ -117,74 +117,75 @@ class HostLockTests(unittest.TestCase):
                 "k = ctypes.WinDLL('kernel32', use_last_error=True); h = hl._create_mutex(k, sys.argv[2])\n" \
                 "print(hl.wapi(k, 'WaitForSingleObject', w.DWORD, w.HANDLE, w.DWORD)(h, 50))"
         run = lambda: subprocess.run([sys.executable, "-B", "-c", child, str(Path(hl.__file__).parent), name], capture_output=True, text=True, timeout=CHILD_LIMIT).stdout.strip()
-        self.assertEqual(0, wait(first, 0))
-        try: self.assertEqual("258", run())  # WAIT_TIMEOUT
-        finally: self.assertTrue(release(first))
-        self.assertEqual("0", run())
+        ae(0, wait(first, 0))
+        try: ae("258", run())  # WAIT_TIMEOUT
+        finally: at(release(first))
+        ae("0", run())
 
     @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
     def test_guard_is_global_and_fails_closed(self):
         real = hl._create_mutex
         names = []
-        with mock.patch.object(hl, "_create_mutex", side_effect=lambda k, n: names.append(n) or real(k, n)), hl._guard(self.path): pass
+        with po(hl, "_create_mutex", se=lambda k, n: names.append(n) or real(k, n)), hl._guard(self.path): pass
         self.assertRegex(names[0], r"^Global\\DBW-HostLock-[0-9a-f]{32}$")
-        with mock.patch.object(hl, "MUTEX_SDDL", "D:P"), self.assertRaisesRegex(hl.HostLockError, "CreateMutexExW error 5"), hl._guard(self.path):  # a held handle keeps the name alive
+        with pn(hl, "MUTEX_SDDL", "D:P"), self.assertRaisesRegex(hl.HostLockError,
+            "CreateMutexExW error 5"), hl._guard(self.path):  # a held handle keeps the name alive
             import ctypes
             hl._create_mutex(ctypes.WinDLL("kernel32", use_last_error=True), names[0])
-        with mock.patch.object(hl, "MUTEX_SDDL", "bad"), self.assertRaisesRegex(hl.HostLockError, "SDDL error"), hl.held("x", timeout=0):
+        with pn(hl, "MUTEX_SDDL", "bad"), self.assertRaisesRegex(hl.HostLockError, "SDDL error"), hl.held("x", timeout=0):
             self.fail("no guard, no lock")
-        self.assertFalse(self.path.exists())
+        af(self.path.exists())
 
     def test_cli_timeout_reaches_held(self):
         for argv, want in ((["run", "suite", "--", "x"], 600), (["run", "--timeout", "1800", "suite", "--", "x", "--timeout", "5"], 1800)):
-            with self.subTest(argv=argv), mock.patch.object(hl, "held") as held, mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=7)) as run:
-                self.assertEqual(7, hl._main(argv))
+            with self.subTest(argv=argv), po(hl, "held") as held, po(hl.subprocess, "run", mock.Mock(returncode=7)) as run:
+                ae(7, hl._main(argv))
                 held.assert_called_once_with("suite", timeout=want)
-                self.assertEqual(argv[argv.index("--") + 2:], run.call_args.args[0][1:])
+                ae(argv[argv.index("--") + 2:], run.call_args.args[0][1:])
 
     def test_llm_servers_and_ram_headroom_guards(self):
         listing = '"abyss.exe","101","Console","1","131,000 K"\n"llama-server.exe","202","Console","1","9 K"\n"Delta-Inference.exe","303","Console","1","4 K"\n"explorer.exe","404","Console","1","1 K"\n'
-        self.assertEqual(hl.llm_pids_from_tasklist(listing), [101, 202, 303])
-        with mock.patch.object(hl, "LLM_RECLAIM_WAIT_S", 0), mock.patch.object(hl, "stop_llm_servers", return_value=[101]), \
-             mock.patch.object(hl, "free_ram_bytes", return_value=10 * 1024**3), mock.patch.object(hl, "free_vram_mib", return_value=30 * 1024):
+        ae(hl.llm_pids_from_tasklist(listing), [101, 202, 303])
+        with pn(hl, "LLM_RECLAIM_WAIT_S", 0), po(hl, "stop_llm_servers", [101]), \
+             po(hl, "free_ram_bytes", 10 * 1024**3), po(hl, "free_vram_mib", 30 * 1024):
             with self.assertRaisesRegex(hl.HostLockError, "free RAM 10.0 GB"):
                 hl.guard_game_launch()
-        with mock.patch.object(hl, "stop_llm_servers", return_value=[]), mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), mock.patch.object(hl, "free_vram_mib", return_value=24 * 1024):
+        with po(hl, "stop_llm_servers", []), po(hl, "free_ram_bytes", 70 * 1024**3), po(hl, "free_vram_mib", 24 * 1024):
             hl.guard_game_launch()
-        with mock.patch.object(hl, "stop_llm_servers", return_value=[101]), mock.patch.object(hl, "free_ram_bytes", side_effect=[20 * 1024**3, 120 * 1024**3]) as ram, \
-             mock.patch.object(hl, "free_vram_mib", return_value=30 * 1024), mock.patch.object(hl.time, "sleep") as sleep:
+        with po(hl, "stop_llm_servers", [101]), po(hl, "free_ram_bytes", se=[20 * 1024**3, 120 * 1024**3]) as ram, \
+             po(hl, "free_vram_mib", 30 * 1024), po(hl.time, "sleep") as sleep:
             hl.guard_game_launch()
-        self.assertEqual(ram.call_count, 2)
+        ae(ram.call_count, 2)
         sleep.assert_called_once_with(2)
         abyss_row = '"abyss.exe","101","Console","1","131,000 K"\n'
         llama_row = '"llama-server.exe","202","Console","1","9 K"\n'
-        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row, ""]), mock.patch.object(hl, "_cpu_only_llm_pids", return_value=set()), \
-             mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa, mock.patch.object(hl, "terminate_tree") as tm:
-            self.assertEqual(hl.stop_llm_servers(), [101])
+        with po(hl, "_tasklist_csv", se=[abyss_row, ""]), po(hl, "_cpu_only_llm_pids", set()), \
+             po(hl, "stop_abyss", "stopped abyss") as sa, po(hl, "terminate_tree") as tm:
+            ae(hl.stop_llm_servers(), [101])
         sa.assert_called_once()
         tm.assert_not_called()
-        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row + llama_row, llama_row]), mock.patch.object(hl, "_cpu_only_llm_pids", return_value=set()), \
-             mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa2, mock.patch.object(hl, "terminate_tree") as tm2:
-            self.assertEqual(hl.stop_llm_servers(), [101, 202])
+        with po(hl, "_tasklist_csv", se=[abyss_row + llama_row, llama_row]), po(hl, "_cpu_only_llm_pids", set()), \
+             po(hl, "stop_abyss", "stopped abyss") as sa2, po(hl, "terminate_tree") as tm2:
+            ae(hl.stop_llm_servers(), [101, 202])
         import modops_stability as _st
-        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(_st, "_toolhelp_processes", return_value={101: (1, "abyss.exe"), 202: (1, "llama-server.exe")}) as th:
-            self.assertEqual([101, 202], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
+        with pn(hl.os, "name", "nt"), po(_st, "_toolhelp_processes", {101: (1, "abyss.exe"), 202: (1, "llama-server.exe")}) as th:
+            ae([101, 202], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
             th.assert_called_once_with(strict=True)
-        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("fail")), mock.patch.object(hl, "run_hidden", return_value=mock.Mock(stdout=abyss_row)) as rh:
-            self.assertEqual([101], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
+        with pn(hl.os, "name", "nt"), po(_st, "_toolhelp_processes", se=OSError("fail")), po(hl, "run_hidden", mock.Mock(stdout=abyss_row)) as rh:
+            ae([101], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
             rh.assert_called_once()
         sa2.assert_called_once()
         tm2.assert_called_once_with(202, timeout=30)
         rows = '"basalt.exe","303","Console","1","9 K"\n' + llama_row
         cim = mock.Mock(stdout="303 basalt.exe --gpu\n202 llama-server.exe -m nemotron-decision.gguf -ngl 0 --port 9931\n")
-        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(hl, "_tasklist_csv", return_value=rows), mock.patch.object(hl, "run_hidden", return_value=cim) as rh, \
-             mock.patch.object(hl, "terminate_tree") as tm3:
-            self.assertEqual([303], hl.stop_llm_servers())  # GPU basalt evicted, CPU Nemotron (-ngl 0) spared
+        with pn(hl.os, "name", "nt"), po(hl, "_tasklist_csv", rows), po(hl, "run_hidden", cim) as rh, \
+             po(hl, "terminate_tree") as tm3:
+            ae([303], hl.stop_llm_servers())  # GPU basalt evicted, CPU Nemotron (-ngl 0) spared
         tm3.assert_called_once_with(303, timeout=30)
         self.assertIn("ProcessId=303 OR ProcessId=202", rh.call_args[0][0][-1])
-        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(hl, "run_hidden", side_effect=OSError("no powershell")):
-            self.assertEqual(set(), hl._cpu_only_llm_pids([101, 202]))
-        self.assertEqual(set(), hl._cpu_only_llm_pids([]))
+        with pn(hl.os, "name", "nt"), po(hl, "run_hidden", se=OSError("no powershell")):
+            ae(set(), hl._cpu_only_llm_pids([101, 202]))
+        ae(set(), hl._cpu_only_llm_pids([]))
 
     def test_unreadable_process_list_counts_as_a_live_game(self):
         import modops_stability as st
@@ -193,34 +194,34 @@ class HostLockTests(unittest.TestCase):
 
     def test_comfy_vram_reclaim_retry_and_missing_settings(self):
         settings = self.dir / "local-settings.json"
-        settings.write_text(json.dumps({"studio_root": "D:/studio", "studio_python": "py.exe"}))
-        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), mock.patch.object(hl, "stop_llm_servers", return_value=[]), \
-             mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), mock.patch.object(hl, "free_vram_mib", side_effect=[5800, 5800, 24 * 1024]), \
-             mock.patch.object(hl.time, "sleep"), mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+        wjson(settings, {"studio_root": "D:/studio", "studio_python": "py.exe"})
+        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), po(hl, "stop_llm_servers", []), \
+             po(hl, "free_ram_bytes", 70 * 1024**3), po(hl, "free_vram_mib", se=[5800, 5800, 24 * 1024]), \
+             po(hl.time, "sleep"), po(hl.subprocess, "run", mock.Mock(returncode=0)) as run:
             hl.guard_game_launch()
-        self.assertEqual((run.call_args.args[0], run.call_args.kwargs["cwd"], run.call_args.kwargs["timeout"]),
+        ae((run.call_args.args[0], run.call_args.kwargs["cwd"], run.call_args.kwargs["timeout"]),
                          (["py.exe", "-X", "utf8", "-m", "studio.services", "stop", "comfy"], "D:/studio", 120))
-        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), mock.patch.object(hl, "stop_llm_servers", return_value=[]), \
-             mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), mock.patch.object(hl, "free_vram_mib", return_value=5800), \
-             mock.patch.object(hl.time, "sleep"), mock.patch.object(hl.time, "monotonic", side_effect=[0, 0, 31]), \
-             mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=0)), self.assertRaisesRegex(hl.HostLockError, "free VRAM 5.7 GB.*stopped comfy"):
+        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), po(hl, "stop_llm_servers", []), \
+             po(hl, "free_ram_bytes", 70 * 1024**3), po(hl, "free_vram_mib", 5800), \
+             po(hl.time, "sleep"), po(hl.time, "monotonic", se=[0, 0, 31]), \
+             po(hl.subprocess, "run", mock.Mock(returncode=0)), self.assertRaisesRegex(hl.HostLockError, "free VRAM 5.7 GB.*stopped comfy"):
             hl.guard_game_launch()
-        with mock.patch.object(hl, "stop_llm_servers", return_value=[]), mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), \
-             mock.patch.object(hl, "free_vram_mib", side_effect=[5800, 24 * 1024]), mock.patch.object(hl.time, "sleep") as sleep, \
-             mock.patch.object(hl, "stop_comfy", side_effect=["comfy stop exit 1", "comfy stop exit 1", "stopped comfy"]) as stop:
+        with po(hl, "stop_llm_servers", []), po(hl, "free_ram_bytes", 70 * 1024**3), \
+             po(hl, "free_vram_mib", se=[5800, 24 * 1024]), po(hl.time, "sleep") as sleep, \
+             po(hl, "stop_comfy", se=["comfy stop exit 1", "comfy stop exit 1", "stopped comfy"]) as stop:
             hl.guard_game_launch()
-        self.assertEqual((stop.call_count, [c.args[0] for c in sleep.call_args_list[:2]]), (3, [hl.COMFY_BUSY_RETRY_S] * 2))
-        with mock.patch.object(hl, "stop_llm_servers", return_value=[]), mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), \
-             mock.patch.object(hl, "free_vram_mib", return_value=900), mock.patch.object(hl.time, "sleep"), \
-             mock.patch.object(hl, "stop_comfy", return_value="comfy stop exit 1") as stop2, self.assertRaisesRegex(hl.HostLockError, "comfy stop exit 1"):
+        ae((stop.call_count, [c.args[0] for c in sleep.call_args_list[:2]]), (3, [hl.COMFY_BUSY_RETRY_S] * 2))
+        with po(hl, "stop_llm_servers", []), po(hl, "free_ram_bytes", 70 * 1024**3), \
+             po(hl, "free_vram_mib", 900), po(hl.time, "sleep"), \
+             po(hl, "stop_comfy", "comfy stop exit 1") as stop2, self.assertRaisesRegex(hl.HostLockError, "comfy stop exit 1"):
             hl.guard_game_launch()
-        self.assertEqual(stop2.call_count, hl.COMFY_BUSY_WAIT_S // hl.COMFY_BUSY_RETRY_S + 1)
+        ae(stop2.call_count, hl.COMFY_BUSY_WAIT_S // hl.COMFY_BUSY_RETRY_S + 1)
         partial = self.dir / "partial.json"
-        partial.write_text(json.dumps({"studio_root": "D:/studio"}))
+        wjson(partial, {"studio_root": "D:/studio"})
         for st in (self.dir / "missing.json", partial):
             with self.subTest(settings=st.name), mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(st)}), \
-                 mock.patch.object(hl, "stop_llm_servers", return_value=[]), mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024**3), \
-                 mock.patch.object(hl, "free_vram_mib", return_value=5800), mock.patch.object(hl.subprocess, "run") as run2:
+                 po(hl, "stop_llm_servers", []), po(hl, "free_ram_bytes", 70 * 1024**3), \
+                 po(hl, "free_vram_mib", 5800), po(hl.subprocess, "run") as run2:
                 with self.assertRaisesRegex(hl.HostLockError, "need 24") as ctx:
                     hl.guard_game_launch()
                 run2.assert_not_called()

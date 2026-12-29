@@ -1,7 +1,7 @@
 import collections, datetime, hashlib, json, os, struct, tempfile, unittest, zlib
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, ROOT, put
+from fixture import FakeMO2, ROOT, put, pn, po, rbytes, rjson, rtxt, wjson, md, ae, af, ain
 import fixture, modops, modops_bashtags as bt, modops_conflict_patch as cp
 import modops_conflict_rules as R, modops_conflicts as conflicts, modops_faceforward as ff
 import modops_leveled as lv, modops_translate as tr
@@ -17,13 +17,13 @@ def lvli(form_id, entries, chance=0, flags=0, lvlg=None, edid='TestList'):
 def plugin(records, masters=()): return plugin_bytes([group('LVLI', b''.join(records))], masters=masters)
 class Env(FakeMO2):
  def mod(self, name, plugins):
-  for file, data in plugins.items(): put(self.mo2 / 'mods' / name / file, data)
- def game_plugin(self, name, data): (self.game / 'Data' / name).write_bytes(data)
+  for file, data in plugins.items(): put(self.mp(name) / file, data)
+ def game_plugin(self, name, data): put(self.game / 'Data' / name, data)
  def profile(self, mods_high_first, plugins):
   for fn, body in (('modlist.txt', '# header\n' + ''.join(f'+{m}\n' for m in mods_high_first)),
                    ('plugins.txt', '# header\n' + ''.join(f'*{p}\n' for p in plugins)),
                    ('loadorder.txt', ''.join(f'{p}\n' for p in plugins))):
-   put(self.ctx.profile_dir / fn, body)
+   put(self.pf(fn), body)
  def plan(self, mods_high_first, plugins):
   self.profile(mods_high_first, plugins)
   visible = conflicts.plugin_paths(self.mo2, self.game, conflicts.ordered_mods(self.ctx.profile_dir))
@@ -37,7 +37,7 @@ class LeveledListTests(Env, unittest.TestCase):
  def written(self, plan, order, visible):
   data, info = cp.build_plugin([('lvl', r) for r in plan], order, visible)
   out = self.base / 'merge.esp'
-  out.write_bytes(data)
+  put(out, data)
   cp.validate_plugin(out, info, order, visible)
   return data, info, lv.read_lists(out)['lists']
  def test_merge_caps_remapping_semantics_and_fingerprints(self):
@@ -46,19 +46,21 @@ class LeveledListTests(Env, unittest.TestCase):
   res, order, visible = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   _, info, lists = self.written(res['plan'], order, visible)
   rec = lists['skyrim.esm', BASE_FORM]
-  self.assertEqual(((1, 'B.esp', {'A.esp': 1}), [(('skyrim.esm', 2304), 1, 1), (('skyrim.esm', 2305), 2, 1), (('skyrim.esm', 2306), 3, 2)], bytes([25]), ['Skyrim.esm']), ((len(res['plan']), res['plan'][0]['winner'], res['plan'][0]['added_by']), [tuple(e[:3]) for e in rec['entries']], dict(rec['subs'])[b'LVLD'], info['masters']))
+  ae(((1, 'B.esp', {'A.esp': 1}), [(('skyrim.esm', 2304), 1, 1), (('skyrim.esm', 2305), 2, 1), (('skyrim.esm', 2306), 3, 2)], bytes([25]), ['Skyrim.esm']),
+      ((len(res['plan']), res['plan'][0]['winner'], res['plan'][0]['added_by']), [tuple(e[:3]) for e in rec['entries']], dict(rec['subs'])[b'LVLD'],
+      info['masters']))
   sky2 = [(1, 2304, 1), (1, 2305, 1)]
   self.two_mods(sky2, [(1, 2304, 1), (1, 2306, 1)], sky2 + [(1, 2307, 1)])
-  self.assertEqual({2304, 2305, 2306, 2307}, {e[0][1] for e in self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'][0]['entries']})
+  ae({2304, 2305, 2306, 2307}, {e[0][1] for e in self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'][0]['entries']})
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(2, 2305, 1)])
-  self.assertEqual(([], []), (self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'], self.plan(['ModA'], ['A.esp'])[0]['plan']))
+  ae(([], []), (self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'], self.plan(['ModA'], ['A.esp'])[0]['plan']))
   sky250 = [(1, 4096 + i, 1) for i in range(250)]
   self.two_mods(sky250, sky250 + [(1, 8192 + i, 1) for i in range(4)], sky250 + [(1, 12288 + i, 1) for i in range(4)])
   over, *_ = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   self.assertTrue((over['plan'], len(over['skipped'])) == ([], 1) and '258 entries' in over['skipped'][0]['reason'])
   self.two_mods(sky250, sky250 + [(1, 8192 + i, 1) for i in range(2)], sky250 + [(1, 12288 + i, 1) for i in range(3)])
   exact, o255, v255 = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  self.assertEqual((255, 1), (len(exact['plan'][0]['entries']), len(self.written(exact['plan'], o255, v255)[2])))
+  ae((255, 1), (len(exact['plan'][0]['entries']), len(self.written(exact['plan'], o255, v255)[2])))
   self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
   self.mod('Extra', {'Extra.esp': plugin([lvli(2560, [])], [SKY])})
   self.mod('ModA', {'A.esp': plugin([lvli(BASE_FORM, [(1, 2304, 1), (4, 16779776, 3)])], [SKY, 'Extra.esp'])})
@@ -71,32 +73,32 @@ class LeveledListTests(Env, unittest.TestCase):
   self.mod('ModB', {'B.esp': plugin_bytes([group('LVLI', comp)], masters=[SKY])})
   rc_p, oc, vc = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   fl_c, fid_c = struct.unpack_from('<II', (drc := self.written(rc_p['plan'], oc, vc)[0])[drc.index(b'GRUP') + 24:], 8)
-  self.assertEqual((0, BASE_FORM), (fl_c & 262144, fid_c))
+  ae((0, BASE_FORM), (fl_c & 262144, fid_c))
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky)], [SKY, 'A.esp'])})
   self.mod('ModC', {'C.esp': plugin([lvli(BASE_FORM, sky + [(3, 2306, 1)])], [SKY])})
-  self.assertEqual([], self.plan(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])[0]['plan'])
+  ae([], self.plan(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])[0]['plan'])
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky)], [SKY])})
-  self.assertIn(2305, {e[0][1] for e in self.plan(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])[0]['plan'][0]['entries']})
+  ain(2305, {e[0][1] for e in self.plan(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])[0]['plan'][0]['entries']})
   self.two_mods(sky, [(3, 2304, 1), (2, 2305, 1)], sky + [(2, 2306, 1)])
   rel = [tuple(e[:3]) for e in self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'][0]['entries']]
   self.assertTrue((('skyrim.esm', 2304), 3, 1) not in rel and (('skyrim.esm', 2305), 2, 1) in rel)
   s5 = [(5, 2304, 1), (1, 2305, 1), (1, 2306, 1)]
   self.two_mods(s5, s5 + [(3, 2307, 1), (1, 2308, 1)], s5)
   ents = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]['plan'][0]['entries']
-  self.assertEqual(([1, 1, 1, 3, 5], [2305, 2306, 2308]), ([e[1] for e in ents], [e[0][1] for e in ents[:3]]))
+  ae(([1, 1, 1, 3, 5], [2305, 2306, 2308]), ([e[1] for e in ents], [e[0][1] for e in ents[:3]]))
   self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
   odd = sub('LVLO', struct.pack('<HHIHBB', 2, 4660, 2305, 1, 86, 120))
   self.mod('ModA', {'A.esp': plugin_bytes([group('LVLI', record('LVLI', BASE_FORM, [sub('EDID', z('L')), sub('LLCT', b' '), lvlo(1, 2304), odd]))], masters=[SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky)], [SKY])})
   rp, op, vp = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  self.assertIn(struct.pack('<HHIHBB', 2, 4660, 2305, 1, 86, 120), self.written(rp['plan'], op, vp)[0])
+  ain(struct.pack('<HHIHBB', 2, 4660, 2305, 1, 86, 120), self.written(rp['plan'], op, vp)[0])
   coed = record('LVLI', BASE_FORM, [sub('EDID', z('L')), sub('LLCT', b' '), lvlo(1, 2304), lvlo(2, 2305), sub('COED', struct.pack('<III', 2304, 0, 0))])
   self.mod('ModA', {'A.esp': plugin_bytes([group('LVLI', coed)], masters=[SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky + [(3, 2306, 1)])], [SKY])})
   rcoed = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])[0]
   self.assertTrue(rcoed['plan'] == [] and 'COED' in rcoed['skipped'][0]['reason'])
   self.mod('ModA', {'A.esp': plugin_bytes([group('LVLN', record('LVLN', 2048, [sub('EDID', z('N')), sub('MODS', bytes(8))]))], masters=[SKY])})
-  self.assertTrue(lv.read_lists(self.mo2 / 'mods/ModA/A.esp')['lists']['skyrim.esm', 2048]['problems'])
+  self.assertTrue(lv.read_lists(self.mp('ModA/A.esp'))['lists']['skyrim.esm', 2048]['problems'])
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 1)])
   _, ofp, vfp = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   fp1 = cp.fingerprint(ofp, vfp)
@@ -107,35 +109,35 @@ class LeveledListTests(Env, unittest.TestCase):
   self.two_mods(sky, sky + [(2, 2305, 1)], sky)
   self.mod('Gen', {'ModOps - Face Forward.esp': plugin([lvli(BASE_FORM, sky + [(4, 2309, 1)])], [SKY])})
   rg = self.plan(['Gen', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'ModOps - Face Forward.esp'])[0]
-  self.assertEqual((1, 'B.esp'), (len(rg['plan']), rg['plan'][0]['winner']))
+  ae((1, 'B.esp'), (len(rg['plan']), rg['plan'][0]['winner']))
  def test_generate_idempotence_retire_and_ownership(self):
   sky = [(1, 2304, 1)]
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 1)])
   self.profile(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  target = self.mo2 / 'mods' / cp.MOD_NAME / cp.OUTPUT_NAME
-  folder = self.mo2 / 'mods' / cp.MOD_NAME
+  target = self.mp(cp.MOD_NAME) / cp.OUTPUT_NAME
+  folder = self.mp(cp.MOD_NAME)
   def rm():
-   with mock.patch.object(modops, 'BASE_MASTERS', (SKY,)): return modops.generate_conflict_patch(self.ctx)
-  folder.mkdir(parents=True)
-  (folder / 'other.esp').write_bytes(b'x')
+   with pn(modops, 'BASE_MASTERS', (SKY,)): return modops.generate_conflict_patch(self.ctx)
+  md(folder)
+  put(folder / 'other.esp', b'x')
   with self.assertRaises(modops.ModopsError): rm()
   (folder / 'other.esp').unlink()
   folder.rmdir()
   self.assertEqual(('GENERATED', True, '*' + cp.OUTPUT_NAME, cp.OUTPUT_NAME, '+' + cp.MOD_NAME, []), (rm()['status'], target.is_file(), (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8').splitlines()[-1], (self.ctx.profile_dir / 'loadorder.txt').read_text('utf-8').splitlines()[-1], (self.ctx.profile_dir / 'modlist.txt').read_text('utf-8').splitlines()[1], conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.ctx.profile_dir))))
-  self.assertIn(cp.MOD_NAME, conflicts.generator_owners(self.mo2 / 'mods')[cp.OUTPUT_NAME.casefold()])
-  before = target.read_bytes()
-  with mock.patch.object(cp, 'run', side_effect=AssertionError('must not rerun')): self.assertEqual(('CURRENT', before), (rm()['status'], target.read_bytes()))
+  ain(cp.MOD_NAME, conflicts.generator_owners(self.mo2 / 'mods')[cp.OUTPUT_NAME.casefold()])
+  before = rbytes(target)
+  with po(cp, 'run', se=AssertionError('must not rerun')): ae(('CURRENT', before), (rm()['status'], rbytes(target)))
   names = ('ModOps - CHT Fill.esp', 'ModOps - Face Forward.esp', 'ModOps - CHT Lstring Repair.esp')
   for n in names: self.mod(n[:-4], {n: plugin([])})
-  (self.ctx.profile_dir / 'plugins.txt').write_text((self.ctx.profile_dir / 'plugins.txt').read_text() + ''.join((f'*{n}\n' for n in names)), 'utf-8')
-  (self.ctx.profile_dir / 'modlist.txt').write_text((self.ctx.profile_dir / 'modlist.txt').read_text() + ''.join((f'+{n[:-4]}\n' for n in names)), 'utf-8')
-  with mock.patch.object(cp, 'run', side_effect=AssertionError('must not rerun')): self.assertEqual('CURRENT', rm()['status'])
+  put(self.pf('plugins.txt'), rtxt(self.pf('plugins.txt')) + ''.join((f'*{n}\n' for n in names)))
+  put(self.pf('modlist.txt'), rtxt(self.pf('modlist.txt')) + ''.join((f'+{n[:-4]}\n' for n in names)))
+  with po(cp, 'run', se=AssertionError('must not rerun')): ae('CURRENT', rm()['status'])
   self.mod('ModC', {'C.esp': plugin([lvli(BASE_FORM, [(1, 2304, 1), (5, 2307, 1)])], [SKY])})
   self.profile(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])
-  self.assertEqual(('GENERATED', {2304, 2305, 2306, 2307}), (rm()['status'], {e[0][1] for e in lv.read_lists(target)['lists']['skyrim.esm', BASE_FORM]['entries']}))
-  self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}', 'utf-8')
-  self.assertEqual(('DISABLED', False, False), (rm()['status'], folder.exists(), cp.OUTPUT_NAME in (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8')))
-  with mock.patch.object(modops, 'generate_conflict_patch', side_effect=ValueError('boom')): self.assertEqual('FAILED', modops.go_conflict_patch(self.ctx)['status'])
+  ae(('GENERATED', {2304, 2305, 2306, 2307}), (rm()['status'], {e[0][1] for e in lv.read_lists(target)['lists']['skyrim.esm', BASE_FORM]['entries']}))
+  put(self.ctx.catalogue, '{"entries": [], "scale": {"conflict_patch": false}}')
+  ae(('DISABLED', False, False), (rm()['status'], folder.exists(), cp.OUTPUT_NAME in rtxt(self.pf('plugins.txt'))))
+  with po(modops, 'generate_conflict_patch', se=ValueError('boom')): ae('FAILED', modops.go_conflict_patch(self.ctx)['status'])
 EXTRA = 'Extra.esp'
 u32 = lambda *values: struct.pack('<%dI' % len(values), *values)
 edid = lambda text: sub('EDID', z(text))
@@ -175,7 +177,7 @@ class T12ConflictPatchEnv(Env):
  def written(self, result, order, visible, number=0):
   data, info = cp.build_plugin(result['parts'][number], order, visible, number + 1)
   path = self.base / info['name']
-  path.write_bytes(data)
+  put(path, data)
   cp.validate_plugin(path, info, order, visible, cp.type_lookup(result['analysis']['meta']), result['analysis']['meta'])
   return (path, info, data)
  def read_back(self, path):
@@ -203,7 +205,8 @@ class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
   res, order, vis = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2304])), {'a.esp': {'Keywords'}})
   path, info, _ = self.written(res, order, vis)
   subs = self.read_back(path)['skyrim.esm', 2048, b'ARMO']
-  self.assertEqual(({'FORWARD_TAGGED': 1}, [self.sky_key(2304), self.sky_key(2305)], [u32(2)], [z('Winner')], [SKY]), (res['analysis']['classes'], self.keys(subs, 'KWDA'), self.raw(subs, 'KSIZ'), self.raw(subs, 'EDID'), info['masters']))
+  ae(({'FORWARD_TAGGED': 1}, [self.sky_key(2304), self.sky_key(2305)], [u32(2)], [z('Winner')], [SKY]), (res['analysis']['classes'], self.keys(subs, 'KWDA'),
+      self.raw(subs, 'KSIZ'), self.raw(subs, 'EDID'), info['masters']))
   res2, o2, v2 = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Base', [2304])), {})
   an = res2['analysis']
   recs = res2['analysis']['records']
@@ -217,12 +220,14 @@ class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
   refr = lambda t: [group_of('REFR', [record('REFR', 2304, [edid(t)])])]
   res_n, _, _ = self.three(ag(armo(2048, 'Base', [], full('Old'))), ag(armo(2048, 'Base', [], full('New'))), ag(armo(2048, 'Base', [], full('Old'))), {})
   res_u, _, _ = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2304], [sub('ZZZZ', b'\x01\x02\x03\x04')])), {'a.esp': {'Keywords'}})
-  self.assertEqual((([], {'NEEDS_PATCH': 1}), ([], True), (0, []), ([], 'UNKNOWN_LAYOUT ARMO.ZZZZ', 1)), ((res_b['items'], res_b['analysis']['classes']), (res_n['items'], 'KEPT|NAMES_TEXT_WITHOUT_TAG' in res_n['analysis']['row_reasons']), (lambda r: (r['analysis']['conflict_records'], r['items']))(self.three(refr('Base'), refr('A'), refr('B'), {'a.esp': {'Keywords'}})[0]), (res_u['items'], res_u['skipped'][0]['reason'], res_u['skip_reasons']['UNKNOWN_LAYOUT ARMO.ZZZZ'])))
+  ae((([], {'NEEDS_PATCH': 1}), ([], True), (0, []), ([], 'UNKNOWN_LAYOUT ARMO.ZZZZ', 1)), ((res_b['items'], res_b['analysis']['classes']), (res_n['items'],
+      'KEPT|NAMES_TEXT_WITHOUT_TAG' in res_n['analysis']['row_reasons']), (lambda r: (r['analysis']['conflict_records'], r['items']))(self.three(refr('Base'),
+      refr('A'), refr('B'), {'a.esp': {'Keywords'}})[0]), (res_u['items'], res_u['skipped'][0]['reason'], res_u['skip_reasons']['UNKNOWN_LAYOUT ARMO.ZZZZ'])))
   self.game_plugin(SKY, t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304])), masters=()))
   self.mod('ModA', {'A.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304, 2305])))})
   self.mod('ModB', {'B.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304])), (SKY, 'A.esp'))})
   r1, _, _ = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})
-  self.assertEqual(([], [], {'RESOLVED': 1}), (r1['analysis']['plans'], r1['items'], r1['analysis']['classes']))
+  ae(([], [], {'RESOLVED': 1}), (r1['analysis']['plans'], r1['items'], r1['analysis']['classes']))
   self.mod('ModB', {'B.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304, 2306])))})
   self.mod('ModC', {'C.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304])), (SKY, 'A.esp'))})
   r2, o2, v2 = self.execute(['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'], {'a.esp': {'Keywords'}, 'b.esp': {'Keywords'}})
@@ -233,22 +238,23 @@ class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
   self.mod('ModG', {'Gen.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Gen', [2304])))})
   r1g, o1g, v1g = self.execute(['ModG', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'Gen.esp'], {'a.esp': {'Keywords'}}, generated=['Gen.esp'])
   subsg = self.back(r1g, o1g, v1g, ('skyrim.esm', 2048, b'ARMO'))
-  self.assertEqual(([z('Gen')], [self.sky_key(2304), self.sky_key(2305)], 'gen.esp'), (self.raw(subsg, 'EDID'), self.keys(subsg, 'KWDA'), r1g['items'][0][1]['source']))
+  ae(([z('Gen')], [self.sky_key(2304), self.sky_key(2305)], 'gen.esp'), (self.raw(subsg, 'EDID'), self.keys(subsg, 'KWDA'), r1g['items'][0][1]['source']))
   fill_name = 'ModOps - CHT Fill - ModOps - Conflict Patch.esp'
   self.mod('Fill', {fill_name: t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304])), (SKY, 'A.esp', 'B.esp'))})
   plain, _, _ = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})
   wf, o2g, v2g = self.execute(['Fill', 'ModB', 'ModA'], ['A.esp', 'B.esp', fill_name], {'a.esp': {'Keywords'}}, generated=[fill_name])
-  self.assertEqual((plain['analysis']['classes'], [self.sky_key(2304), self.sky_key(2305)]), (wf['analysis']['classes'], self.keys(self.back(wf, o2g, v2g, ('skyrim.esm', 2048, b'ARMO')), 'KWDA')))
+  ae((plain['analysis']['classes'], [self.sky_key(2304), self.sky_key(2305)]), (wf['analysis']['classes'], self.keys(self.back(wf, o2g, v2g, ('skyrim.esm',
+      2048, b'ARMO')), 'KWDA')))
   self.mod('ModG', {'Gen.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Gen', [2304, 2309])))})
   r3g, _, _ = self.execute(['ModG', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'Gen.esp'], {'a.esp': {'Keywords'}}, generated=['Gen.esp'])
-  self.assertEqual(([], 'GENERATOR_CHANGED_GROUP'), (r3g['items'], r3g['group_notes'][0]['reason']))
+  ae(([], 'GENERATOR_CHANGED_GROUP'), (r3g['items'], r3g['group_notes'][0]['reason']))
   self.mod('ModG', {'NPC Appearances Merged.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Gen1', [2304])))})
   self.profile(['ModG'], ['NPC Appearances Merged.esp'])
   vis = conflicts.plugin_paths(self.mo2, self.game, ['ModG'])
   order = conflicts.effective_load_order([SKY, 'NPC Appearances Merged.esp'], vis)
   before = cp.fingerprint(order, vis, 'm', True)
   p = vis['npc appearances merged.esp']['path']
-  p.write_bytes(p.read_bytes().replace(b'Gen1', b'Gen2'))
+  put(p, rbytes(p).replace(b'Gen1', b'Gen2'))
   self.assertNotEqual(before, cp.fingerprint(order, vis, 'm', True))
   arma = lambda fid: sub('MODL', u32(fid))
   self.game_plugin(SKY, t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304], [arma(2305)])), masters=()))
@@ -267,21 +273,23 @@ class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
   cp.SINGLE_SUBS = frozenset()
   try: self.assertNotEqual(first, cp.rules_digest())
   finally: cp.SINGLE_SUBS = old
-  self.assertEqual(first, cp.rules_digest())
+  ae(first, cp.rules_digest())
   r_val, o_val, v_val = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2304])), {'a.esp': {'Keywords'}})
   p_val, i_val, d_val = self.written(r_val, o_val, v_val)
-  p_val.write_bytes(d_val.replace(z('Winner'), z('Wonner')))
+  put(p_val, d_val.replace(z('Winner'), z('Wonner')))
   with self.assertRaises(ValueError): cp.validate_plugin(p_val, i_val, o_val, v_val, cp.type_lookup(r_val['analysis']['meta']), r_val['analysis']['meta'])
-  self.assertEqual(([], []), (self.three(ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Base', [2305, 2304])), ag(armo(2048, 'Winner', [2304, 2305])), {'a.esp': {'Keywords'}})[0]['items'], self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2305, 2304])), {'a.esp': {'Keywords'}})[0]['items']))
+  ae(([], []), (self.three(ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Base', [2305, 2304])), ag(armo(2048, 'Winner', [2304, 2305])),
+      {'a.esp': {'Keywords'}})[0]['items'], self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2305,
+      2304])), {'a.esp': {'Keywords'}})[0]['items']))
   r_m, o_m, v_m = self.three(ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Base', [2304, 2306])), ag(armo(2048, 'Winner', [2304, 2305, 2307])), {'a.esp': {'Keywords'}})
   subs_m = self.back(r_m, o_m, v_m, ('skyrim.esm', 2048, b'ARMO'))
-  self.assertEqual(([self.sky_key(k) for k in (2304, 2307, 2306)], [u32(3)]), (self.keys(subs_m, 'KWDA'), self.raw(subs_m, 'KSIZ')))
+  ae(([self.sky_key(k) for k in (2304, 2307, 2306)], [u32(3)]), (self.keys(subs_m, 'KWDA'), self.raw(subs_m, 'KSIZ')))
   self.setUp()
   self.game_plugin(SKY, t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304])), masters=()))
   self.mod('ModA', {'A.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304, 2305])))})
   self.mod('ModB', {'B.esp': plugin_bytes(ag(armo(2048, 'Winner', [2304], [sub('FULL', u32(4660))])), masters=[SKY], localized=True)})
   r_loc, _, _ = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})
-  self.assertEqual(([], 'LOCALIZED_STRINGS_NOT_FOUND'), (r_loc['items'], r_loc['skipped'][0]['reason']))
+  ae(([], 'LOCALIZED_STRINGS_NOT_FOUND'), (r_loc['items'], r_loc['skipped'][0]['reason']))
 class ListsAndCells(T12ConflictPatchEnv, unittest.TestCase):
  FIELDS, TAGS = (('XCLL', 'LTMP', 'XCIM', 'XCCM', 'XLCN', 'XCAS', 'XEZN', 'XCMO', 'XILL', 'XCLR'), {'C.Light', 'C.ImageSpace', 'C.Climate', 'C.Location', 'C.Acoustic', 'C.Encounter', 'C.Music', 'C.LockList', 'C.Regions'})
  def base_fields(self): return dict(XCLL=bytes(92), LTMP=u32(2304), XCIM=u32(2305), XCCM=u32(2306), XLCN=u32(2307), XCAS=u32(2308), XEZN=u32(2309), XCMO=u32(2310), XILL=u32(2311), XCLR=u32(2312))
@@ -301,7 +309,10 @@ class ListsAndCells(T12ConflictPatchEnv, unittest.TestCase):
   r3, o3, v3 = self.three(ng(npc(2064, 'N', items=[(2304, 1)]), npc(2080, 'Owner')), ng(npc(2064, 'N', items=[(2304, 1), (2306, 1)])), ng(npc(2064, 'N', items=[(2304, 1), (2307, 1)], coed=(2080, 0))), {'a.esp': {'Invent.Add'}})
   coed = [p for t, p in self.back(r3, o3, v3, ('skyrim.esm', 2064, b'NPC_')) if t == 'COED']
   r4, _, _ = self.three([group_of('NPC_', [npc(2064, 'N', items=[(2304, 1)])]), group_of('FACT', [record('FACT', 2081, [edid('F')])])], ng(npc(2064, 'N', items=[(2304, 1), (2306, 1)])), ng(npc(2064, 'N', items=[(2304, 1), (2307, 1)], coed=(2081, 3))), {'a.esp': {'Invent.Add'}})
-  self.assertEqual((([self.sky_key(k) for k in (2304, 2307, 2306)], [u32(3)], [1, 2, 4]), [self.sky_key(k) for k in (2304, 2305, 2306)], (1, self.sky_key(2080), None), ([], 'COED_OWNER_NOT_NPC')), ((self.keys(s1, 'CNTO'), self.raw(s1, 'COCT'), [struct.unpack('<I', p[1])[0] for t, p in s1 if t == 'CNTO']), self.keys(self.back(r2, o2, v2, ('skyrim.esm', 2064, b'NPC_')), 'CNTO'), (len(coed), coed[0][0].key, coed[0][1].key), (r4['items'], r4['skipped'][0]['reason'])))
+  ae((([self.sky_key(k) for k in (2304, 2307, 2306)], [u32(3)], [1, 2, 4]), [self.sky_key(k) for k in (2304, 2305, 2306)], (1, self.sky_key(2080), None), ([],
+      'COED_OWNER_NOT_NPC')), ((self.keys(s1, 'CNTO'), self.raw(s1, 'COCT'), [struct.unpack('<I', p[1])[0] for t,
+      p in s1 if t == 'CNTO']), self.keys(self.back(r2, o2, v2, ('skyrim.esm', 2064,
+      b'NPC_')), 'CNTO'), (len(coed), coed[0][0].key, coed[0][1].key), (r4['items'], r4['skipped'][0]['reason'])))
   r5, o5, v5 = self.three(ng(npc(2064, 'N', spells=[2304], packages=[2320], factions=[(2336, 0)])), ng(npc(2064, 'N', spells=[2304, 2305], packages=[2320, 2321], factions=[(2336, 0), (2337, 2)])), ng(npc(2064, 'N', spells=[2304, 2306], packages=[2320, 2322], factions=[(2336, 0), (2338, 1)])), {'a.esp': {'Actors.Spells', 'Actors.AIPackages', 'Actors.Factions.Add'}})
   s5 = self.back(r5, o5, v5, ('skyrim.esm', 2064, b'NPC_'))
   fac = [(p[0].key, p[1]) for t, p in s5 if t == 'SNAM']
@@ -315,17 +326,18 @@ class ListsAndCells(T12ConflictPatchEnv, unittest.TestCase):
   self.mod('ModA', {'A.esp': plugin([lvli(2048, [(1, 2304, 1)])], [SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(2048, sky + [(2, 2306, 1)])], [SKY])})
   rl1, ol1, vl1 = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Delev'}})
-  self.assertEqual(({2304, 2306}, {2304, 2306}), ({e[0][1] for e in rl1['items'][0][1]['entries']}, {e[0][1] for e in lv.read_lists(self.written(rl1, ol1, vl1)[0])['lists']['skyrim.esm', 2048]['entries']}))
+  ae(({2304, 2306}, {2304, 2306}), ({e[0][1] for e in rl1['items'][0][1]['entries']}, {e[0][1] for e in lv.read_lists(self.written(rl1, ol1,
+      vl1)[0])['lists']['skyrim.esm', 2048]['entries']}))
   self.mod('ModA', {'A.esp': plugin([lvli(2048, [(3, 2304, 1), (1, 2305, 1)])], [SKY])})
-  self.assertEqual([], self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {})[0]['items'])
+  ae([], self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {})[0]['items'])
   rl2, _, _ = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Relev'}})
   entries = {e[0][1]: e[1] for e in rl2['items'][0][1]['entries']}
-  self.assertEqual((3, [2, 3]), (entries[2304], sorted((v for k, v in entries.items() if k in (2306, 2304)))))
+  ae((3, [2, 3]), (entries[2304], sorted((v for k, v in entries.items() if k in (2306, 2304)))))
   self.game_plugin(SKY, plugin([lvli(2048, [(1, 2304, 1)])]))
   self.mod('ModA', {'A.esp': plugin([lvli(2048, [(1, 2304, 1), (2, 2305, 1)])], [SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(2048, [(1, 2304, 1), (3, 2306, 1)])], [SKY])})
   rl3, ol3, vl3 = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {})
-  self.assertEqual(({'t11_records': 1, 't11_entries': 1, 'records': 1, 'tag_driven_records': 0, 'entries': 3}, 'LVLI'), (rl3['leveled'], rl3['items'][0][1]['type']))
+  ae(({'t11_records': 1, 't11_entries': 1, 'records': 1, 'tag_driven_records': 0, 'entries': 3}, 'LVLI'), (rl3['leveled'], rl3['items'][0][1]['type']))
   self.written(rl3, ol3, vl3)
   base = self.base_fields()
   cid = 2066
@@ -338,7 +350,7 @@ class ListsAndCells(T12ConflictPatchEnv, unittest.TestCase):
   subb = top[48:]
   self.assertTrue((len(rc1['items']), infoc['masters'], self.raw(subsc, 'XCLL'), self.keys(subsc, 'LTMP'), self.keys(subsc, 'XCLR'), self.raw(subsc, 'EDID'), top[8:12], (struct.unpack_from('<I', blk, 12)[0], struct.unpack_from('<I', blk, 8)[0]), (struct.unpack_from('<I', subb, 12)[0], struct.unpack_from('<I', subb, 8)[0])) == (1, [SKY, EXTRA], [bytes([7]) * 40], [('extra.esp', 2560)], [self.sky_key(2328), self.sky_key(2329)], [z('Winner')], b'CELL', (2, 6), (3, 6)) and all((self.keys(subsc, tag) == [self.sky_key(val)] for tag, val in (('XCIM', 2321), ('XCCM', 2322), ('XLCN', 2323), ('XCAS', 2324), ('XEZN', 2325), ('XCMO', 2326), ('XILL', 2327)))))
   r_nw, _, _ = self.three([cell_group([(cid, cell(cid, 'C', False, **base))])], [cell_group([(cid, cell(cid, 'C', False, **dict(base, XCIM=u32(2321))))])], [cell_group([(cid, cell(cid, 'W', False, **base))])], {'a.esp': self.TAGS})
-  self.assertEqual(([], 'EXTERIOR_CELL_WORLD_UNKNOWN'), (r_nw['items'], r_nw['skipped'][0]['reason']))
+  ae(([], 'EXTERIOR_CELL_WORLD_UNKNOWN'), (r_nw['items'], r_nw['skipped'][0]['reason']))
   r_ex, o_ex, v_ex = self.three(*self.exterior((-5, 39), XCIM=u32(2321)), {'a.esp': {'C.ImageSpace'}})
   p_ex, i_ex, _ = self.written(r_ex, o_ex, v_ex)
   got = self.read_back(p_ex)
@@ -352,16 +364,18 @@ class ListsAndCells(T12ConflictPatchEnv, unittest.TestCase):
   r_fam, o_fam, v_fam = self.three(ng(npc(2064, 'N')), ng(npc(2064, 'N', spells=[2304])), ng(npc(2064, 'N', items=[(2320, 1)])), {'a.esp': {'Actors.Spells'}})
   t_fam = [t for t, _ in self.back(r_fam, o_fam, v_fam, ('skyrim.esm', 2064, b'NPC_'))]
   a_flag = record('CELL', cid, [edid('C'), sub('DATA', bytes([33, 0])), *[sub(k, v) for k, v in base.items()]])
-  self.assertEqual((['EDID', 'DATA', 'XCLL', 'XCCM', 'XCIM'], ['EDID', 'ACBS', 'SPCT', 'SPLO', 'COCT', 'CNTO'], []), (t_ins, t_fam, self.three([cell_group([(cid, cell(cid, 'C', **base))])], [cell_group([(cid, a_flag)])], [cell_group([(cid, cell(cid, 'C', **base))])], {'a.esp': self.TAGS | {'C.Water'}})[0]['items']))
+  ae((['EDID', 'DATA', 'XCLL', 'XCCM', 'XCIM'], ['EDID', 'ACBS', 'SPCT', 'SPLO', 'COCT', 'CNTO'], []), (t_ins, t_fam, self.three([cell_group([(cid, cell(cid,
+      'C', **base))])], [cell_group([(cid, a_flag)])], [cell_group([(cid, cell(cid, 'C', **base))])], {'a.esp': self.TAGS | {'C.Water'}})[0]['items']))
 class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
  def _old_mod(self, owned=True):
-  folder = self.mo2 / 'mods' / lv.MOD_NAME
+  folder = self.mp(lv.MOD_NAME)
   prof = self.ctx.profile_dir
-  folder.mkdir(parents=True)
-  (folder / lv.OUTPUT_NAME).write_bytes(b'old')
-  if owned: (folder / lv.RECEIPT_NAME).write_text(json.dumps({'schema': lv.RECEIPT_SCHEMA, 'mod': lv.MOD_NAME, 'fingerprint': 'x', 'plugins': [lv.OUTPUT_NAME], 'files': {}}), 'utf-8')
-  for n, row in (('modlist.txt', '+' + lv.MOD_NAME), ('plugins.txt', '*' + lv.OUTPUT_NAME), ('loadorder.txt', lv.OUTPUT_NAME)): (prof / n).write_text((prof / n).read_text('utf-8') + row + '\n', 'utf-8')
-  (prof / 'modops-leveled-hashes.json').write_text('{}', 'utf-8')
+  md(folder)
+  put(folder / lv.OUTPUT_NAME, b'old')
+  if owned: wjson(folder / lv.RECEIPT_NAME, {'schema': lv.RECEIPT_SCHEMA, 'mod': lv.MOD_NAME, 'fingerprint': 'x', 'plugins': [lv.OUTPUT_NAME], 'files': {}})
+  for n, row in (('modlist.txt', '+' + lv.MOD_NAME), ('plugins.txt', '*' + lv.OUTPUT_NAME), ('loadorder.txt', lv.OUTPUT_NAME)): put(prof / n,
+      rtxt(prof / n) + row + '\n')
+  put(prof / 'modops-leveled-hashes.json', '{}')
   return folder
  def test_migration_fingerprint_partition_and_tags(self):
   sky = [(1, 2304, 1)]
@@ -369,14 +383,14 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   self.profile(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   folder = self._old_mod()
   prof = self.ctx.profile_dir
-  run_patch = lambda: mock.patch.object(modops, 'BASE_MASTERS', (SKY,))
-  with run_patch(): self.assertEqual(('GENERATED', False), (modops.generate_conflict_patch(self.ctx)['status'], folder.exists()))
+  run_patch = lambda: pn(modops, 'BASE_MASTERS', (SKY,))
+  with run_patch(): ae(('GENERATED', False), (modops.generate_conflict_patch(self.ctx)['status'], folder.exists()))
   snaps = [p for p in self.ctx.backup.iterdir() if p.name.startswith('snapshot-')]
   self.assertTrue(all(('Leveled List Merge' not in (prof / n).read_text('utf-8') and 'Conflict Patch' in (prof / n).read_text('utf-8') for n in ('modlist.txt', 'plugins.txt', 'loadorder.txt'))) and (not (prof / 'modops-leveled-hashes.json').exists()) and (len(snaps) == 1) and any((r['root'] == 'mods' and r['rel'] == lv.MOD_NAME for r in json.loads((snaps[0] / 'manifest.json').read_text('utf-8'))['records'])) and (self.mo2 / 'mods' / cp.MOD_NAME / cp.OUTPUT_NAME).is_file())
-  with run_patch(): self.assertEqual('CURRENT', modops.generate_conflict_patch(self.ctx)['status'])
+  with run_patch(): ae('CURRENT', modops.generate_conflict_patch(self.ctx)['status'])
   self.assertTrue(cp.MOD_NAME in conflicts.generator_owners(self.mo2 / 'mods')[cp.OUTPUT_NAME.casefold()] and all((cp.part_name(n).casefold() in conflicts.GENERATOR_PLUGIN_NAMES for n in (2, 9, 32))) and (conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(prof)) == []))
-  with mock.patch.object(modops, 'generate_conflict_patch', side_effect=ValueError('boom')): self.assertEqual('FAILED', modops.go_conflict_patch(self.ctx)['status'])
-  pt = (prof / 'plugins.txt').read_text('utf-8')
+  with po(modops, 'generate_conflict_patch', se=ValueError('boom')): ae('FAILED', modops.go_conflict_patch(self.ctx)['status'])
+  pt = rtxt(prof / 'plugins.txt')
   self.assertTrue(cp.OUTPUT_NAME in pt and '*' + cp.OUTPUT_NAME not in pt)
   self.setUp()
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 1)])
@@ -391,14 +405,14 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   order = conflicts.effective_load_order([SKY, 'A.esp', 'B.esp'], visible)
   base = cp.fingerprint(order, visible, 'm1', True)
   p = visible['a.esp']['path']
-  orig = p.read_bytes()
+  orig = rbytes(p)
   self.assertTrue(base == cp.fingerprint(order, visible, 'm1', True, cache={}) and base != cp.fingerprint(order, visible, 'm2', True) and (base != cp.fingerprint(order, visible, 'm1', False)) and (base != cp.fingerprint(order[:-1], visible, 'm1', True)))
-  p.write_bytes(orig.replace(struct.pack('<I', 2305), struct.pack('<I', 2307)))
+  put(p, orig.replace(struct.pack('<I', 2305), struct.pack('<I', 2307)))
   self.assertNotEqual(base, cp.fingerprint(order, visible, 'm1', True))
-  p.write_bytes(orig)
+  put(p, orig)
   self.mod('Gen', {'ModOps - CHT Fill - X.esp': plugin([])})
   vis = conflicts.plugin_paths(self.mo2, self.game, ['Gen', 'ModB', 'ModA'])
-  self.assertEqual((base, base), (cp.fingerprint(order, visible, 'm1', True), cp.fingerprint([*order, 'ModOps - CHT Fill - X.esp'], vis, 'm1', True)))
+  ae((base, base), (cp.fingerprint(order, visible, 'm1', True), cp.fingerprint([*order, 'ModOps - CHT Fill - X.esp'], vis, 'm1', True)))
   first = cp.rules_digest()
   old = bt.TAG_FACTS['Keywords']['phase1']
   bt.TAG_FACTS['Keywords']['phase1'] = 'CHANGED'
@@ -407,26 +421,27 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   vis_p = {f'p{i}.esp': {'name': f'P{i}.esp', 'path': Path('x')} for i in range(300)}
   items = [('rec', {'rk': (f'p{i}.esp', 2048, b'ARMO'), 'type': 'ARMO', 'header': bytes(24), 'flags': 0, 'subs': [('EDID', [b'x\x00'])], 'applied': [], 'notes': [], 'winner': 'w'}) for i in range(300)]
   parts, dropped = cp.partition(items, [f'P{i}.esp' for i in range(300)], vis_p)
-  self.assertEqual(([253, 47], [], 'ModOps - Conflict Patch.esp', 'ModOps - Conflict Patch 2.esp'), ([len(p) for p in parts], dropped, cp.part_name(1), cp.part_name(2)))
+  ae(([253, 47], [], 'ModOps - Conflict Patch.esp', 'ModOps - Conflict Patch 2.esp'), ([len(p) for p in parts], dropped, cp.part_name(1), cp.part_name(2)))
   res, o, v = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Base', [2304])), {})
   path, info, data = self.written(res, o, v)
-  self.assertEqual(512, struct.unpack_from('<I', data, 8)[0] & 512)
+  ae(512, struct.unpack_from('<I', data, 8)[0] & 512)
   for bad_info in ({**info, 'records': 2}, {**info, 'masters': [SKY, EXTRA]}):
    with self.assertRaises(ValueError): cp.validate_plugin(path, bad_info, o, v)
-  d2 = bytearray(path.read_bytes())
+  d2 = bytearray(rbytes(path))
   d2[d2.index(b'KSIZ') + 6] ^= 255
-  path.write_bytes(bytes(d2))
+  put(path, bytes(d2))
   cp.validate_plugin(path, info, o, v)
-  d3 = bytearray(path.read_bytes())
+  d3 = bytearray(rbytes(path))
   struct.pack_into('<H', d3, d3.index(b'KWDA') + 4, 7)
-  path.write_bytes(bytes(d3))
+  put(path, bytes(d3))
   with self.assertRaises((ValueError, cp.Skip)): cp.validate_plugin(path, info, o, v)
   ml = bt.Masterlist(bt.parse_yaml('plugins:\n  - name: A.esp\n    tag:\n      - Keywords\n'), 'sha')
   self.profile(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   vis2 = conflicts.plugin_paths(self.mo2, self.game, conflicts.ordered_mods(self.ctx.profile_dir))
   ord2 = conflicts.effective_load_order([SKY, 'A.esp', 'B.esp'], vis2)
   tagger = cp.Tagger(ord2, vis2, ml, None)
-  self.assertEqual(({'Keywords'}, set(), {'FORWARD_TAGGED': 1}), (set(tagger.tags('a.esp')), set(tagger.tags('b.esp')), cp.run(ord2, vis2, set(), tagger.tags)['analysis']['classes']))
+  ae(({'Keywords'}, set(), {'FORWARD_TAGGED': 1}), (set(tagger.tags('a.esp')), set(tagger.tags('b.esp')), cp.run(ord2, vis2, set(),
+      tagger.tags)['analysis']['classes']))
  def test_renewal_noop_updates_tags_cleanup_and_chain(self):
   import modops_faceforward as ff, modops_translate as tr
   text = ['plugins:\n  - name: A.esp\n    tag:\n      - Keywords\n']
@@ -435,62 +450,63 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   self.mod('ModA', {'A.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304, 2305])))})
   self.mod('ModB', {'B.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304])))})
   self.profile(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  mp = self.ctx.tools / 'loot-data' / 'games' / 'Skyrim Special Edition' / 'masterlist.yaml'
-  mp.parent.mkdir(parents=True, exist_ok=True)
-  mp.write_text(text[0], 'utf-8')
-  output = self.mo2 / 'mods' / cp.MOD_NAME
+  mp = self.ctx.tools / 'loot-data/games/Skyrim Special Edition/masterlist.yaml'
+  put(mp, text[0])
+  output = self.mp(cp.MOD_NAME)
   def assertRebuilds(expected=True):
-   with mock.patch.object(modops, 'BASE_MASTERS', (SKY,)), mock.patch.object(bt, 'load_masterlist', side_effect=lambda _p, _s: bt.Masterlist(bt.parse_yaml(text[0]), sha[0])), mock.patch.object(cp, 'run', wraps=cp.run) as run: res = modops.generate_conflict_patch(self.ctx)
-   self.assertEqual(1 if expected else 0, run.call_count, res)
+   with pn(modops, 'BASE_MASTERS', (SKY,)), po(bt, 'load_masterlist', se=lambda _p, _s: bt.Masterlist(bt.parse_yaml(text[0]), sha[0])), po(cp, 'run',
+       wraps=cp.run) as run: res = modops.generate_conflict_patch(self.ctx)
+   ae(1 if expected else 0, run.call_count, res)
    return res
-  self.assertEqual('GENERATED', assertRebuilds()['status'])
+  ae('GENERATED', assertRebuilds()['status'])
   again = assertRebuilds(False)
-  receipt = json.loads((output / cp.RECEIPT_NAME).read_text('utf-8'))
+  receipt = rjson(output / cp.RECEIPT_NAME)
   self.assertTrue('age_days' in receipt['masterlist'] and 'age_days' in receipt['summary']['masterlist'] and ((again['status'], again['masterlist']) == ('CURRENT', receipt['masterlist'])))
   self.mod('ModC', {'C.esp': t12_conflict_patch_plugin(ag(armo(2049, 'Other', [2304])))})
   for mods, pls in ((['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp']), (['ModB', 'ModA'], ['A.esp', 'B.esp']), (['ModC', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'C.esp'])): (self.profile(mods, pls), assertRebuilds(), assertRebuilds(False))
-  path = self.mo2 / 'mods' / 'ModB' / 'B.esp'
+  path = self.mp('ModB/B.esp')
   b_ns = path.stat().st_mtime_ns
-  path.write_bytes(path.read_bytes().replace(b'Winner', b'Winnes'))
+  put(path, rbytes(path).replace(b'Winner', b'Winnes'))
   if path.stat().st_mtime_ns == b_ns: os.utime(path, ns=(path.stat().st_atime_ns, b_ns + 1000000000))
   (assertRebuilds(), assertRebuilds(False))
-  path.write_bytes(t12_conflict_patch_plugin(ag(armo(2048, 'Winner2', [2304, 2306]))))
+  put(path, t12_conflict_patch_plugin(ag(armo(2048, 'Winner2', [2304, 2306]))))
   (assertRebuilds(), assertRebuilds(False))
   st = path.stat()
   os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5000000000))
   assertRebuilds(False)
-  self.assertEqual(st.st_mtime_ns + 5000000000, json.loads((self.ctx.profile_dir / 'modops-conflict-patch-hashes.json').read_text('utf-8'))[str(path)][1])
-  with mock.patch.object(cp, 'VERSION', cp.VERSION + 1000): assertRebuilds()
+  ae(st.st_mtime_ns + 5000000000, rjson(self.pf('modops-conflict-patch-hashes.json'))[str(path)][1])
+  with pn(cp, 'VERSION', cp.VERSION + 1000): assertRebuilds()
   (assertRebuilds(), assertRebuilds(False))
-  with mock.patch.object(cp, 'load_vmad_fixes', return_value=[{'id': 't', 'plugin': 'Nope.esp', 'type': 'NPC_', 'object_id': 1, 'script': 'S', 'properties': [{'name': 'P', 'type': 'Object', 'target': {'plugin': 'Nope.esp', 'object_id': 2, 'type': 'ARMO', 'edid': 'E'}}]}]): assertRebuilds()
+  with po(cp, 'load_vmad_fixes', [{'id': 't', 'plugin': 'Nope.esp', 'type': 'NPC_', 'object_id': 1, 'script': 'S', 'properties': [{'name': 'P',
+      'type': 'Object', 'target': {'plugin': 'Nope.esp', 'object_id': 2, 'type': 'ARMO', 'edid': 'E'}}]}]): assertRebuilds()
   assertRebuilds()
   sha[0] = 'sha-2'
   (assertRebuilds(), assertRebuilds(False))
-  with mock.patch.object(conflicts, 'GENERATOR_PLUGIN_NAMES', frozenset(conflicts.GENERATOR_PLUGIN_NAMES | {'b.esp'})): (assertRebuilds(), assertRebuilds(False))
+  with pn(conflicts, 'GENERATOR_PLUGIN_NAMES', frozenset(conflicts.GENERATOR_PLUGIN_NAMES | {'b.esp'})): (assertRebuilds(), assertRebuilds(False))
   assertRebuilds()
   text[0] = 'plugins:\n  - name: A.esp\n    tag:\n      - Keywords\n  - name: B.esp\n    tag:\n      - Names\n'
   (assertRebuilds(), assertRebuilds(False))
   mods = conflicts.ordered_mods(self.ctx.profile_dir)
-  vis, fill = (conflicts.plugin_paths(self.mo2, self.game, mods), self.mo2 / 'mods' / tr.FILL_MOD)
-  fill.mkdir(parents=True, exist_ok=True)
-  (fill / 'ModOps - CHT Fill.esp').write_bytes(b'fill')
+  vis, fill = (conflicts.plugin_paths(self.mo2, self.game, mods), self.mp(tr.FILL_MOD))
+  md(fill)
+  put(fill / 'ModOps - CHT Fill.esp', b'fill')
   like = {'mods_dir': self.mo2 / 'mods', 'mods_lowest_first': [*mods, tr.FILL_MOD], 'plugin_names': [SKY, 'A.esp', 'B.esp', 'ModOps - CHT Fill.esp', cp.OUTPUT_NAME]}
   chain = lambda: (tr.conflict_patch_inputs(vis, [SKY, 'A.esp', 'B.esp', cp.OUTPUT_NAME]), ff.fingerprint(like, self.mo2, self.ctx.profile_dir))
   ca = chain()
   assertRebuilds(False)
-  self.assertEqual(ca, chain())
-  (self.mo2 / 'mods' / 'ModB' / 'B.esp').write_bytes(t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304, 2306]))))
+  ae(ca, chain())
+  put(self.mp('ModB/B.esp'), t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304, 2306]))))
   assertRebuilds()
   cc = chain()
   self.assertTrue(ca[0] != cc[0] and ca[1] == cc[1])  # armour is no input of the face tool
   (output / cp.part_name(2)).write_bytes(b'stale')
   assertRebuilds()
-  self.assertFalse((output / cp.part_name(2)).exists())
+  af((output / cp.part_name(2)).exists())
   self.mod('ModA', {'A.esp': t12_conflict_patch_plugin(ag(armo(2048, 'Base', [2304])))})
   self.assertTrue(assertRebuilds()['status'] == 'EMPTY' and (not (output / cp.OUTPUT_NAME).exists()) and (cp.OUTPUT_NAME not in (self.ctx.profile_dir / 'plugins.txt').read_text('utf-8')))
   assertRebuilds(False)
   info = cp.masterlist_pin_info({'commit': 'c', 'sha256': 's', 'pinned': '2026-01-01'}, today=datetime.date(2026, 11, 12))
-  self.assertEqual(((315, True), None), ((info['age_days'], info['stale']), cp.masterlist_pin_info({})['age_days']))
+  ae(((315, True), None), ((info['age_days'], info['stale']), cp.masterlist_pin_info({})['age_days']))
 FID = 16779776
 def fp(size, offsets, fid):
  data = bytearray(size)
@@ -527,16 +543,16 @@ class Layouts(T12ConflictPatchEnv, unittest.TestCase):
     plain = body(rtype, 2304)
     rich = body(rtype, FID)
     res, order, visible = self.three([group_of(rtype, [make(rtype, 2048, 'Base', plain, base_f)])], [group_of(rtype, [make(rtype, 2048, 'Base', plain, lose_f)])], [group_of(rtype, [make(rtype, 2048, 'Winner', rich, win_f)])], {'a.esp': set(tags)} if tags else {}, b_masters=(SKY, EXTRA), extra=True)
-    self.assertEqual([], res['skipped'], rtype)
+    ae([], res['skipped'], rtype)
     path, info, _ = self.written(res, order, visible)
-    self.assertEqual([SKY, EXTRA], info['masters'])
+    ae([SKY, EXTRA], info['masters'])
     subs = self.read_back(path)['skyrim.esm', 2048, rtype.encode()]
     for tag, _p, count in rich:
-     if count: self.assertEqual([('extra.esp', 2560)] * count, self.keys(subs, tag), f'{rtype}.{tag}')
-    self.assertEqual([z('Winner')], self.raw(subs, 'EDID'))
-    if kind == 'obnd': self.assertEqual([struct.pack('<6h', 1, 2, 3, 4, 5, 6)], self.raw(subs, 'OBND'))
-    elif kind == 'kwda': self.assertEqual(([self.sky_key(2304), self.sky_key(2305)], [u32(2)]), (self.keys(subs, 'KWDA'), self.raw(subs, 'KSIZ')))
-    else: self.assertEqual(([('extra.esp', 2560), self.sky_key(2305)], [u32(2)]), (self.keys(subs, 'CNTO'), self.raw(subs, 'COCT')))
+     if count: ae([('extra.esp', 2560)] * count, self.keys(subs, tag), f'{rtype}.{tag}')
+    ae([z('Winner')], self.raw(subs, 'EDID'))
+    if kind == 'obnd': ae([struct.pack('<6h', 1, 2, 3, 4, 5, 6)], self.raw(subs, 'OBND'))
+    elif kind == 'kwda': ae(([self.sky_key(2304), self.sky_key(2305)], [u32(2)]), (self.keys(subs, 'KWDA'), self.raw(subs, 'KSIZ')))
+    else: ae(([('extra.esp', 2560), self.sky_key(2305)], [u32(2)]), (self.keys(subs, 'CNTO'), self.raw(subs, 'COCT')))
  def test_insert_position_unsupported_counter_and_deferred_groups(self):
   plain = body('ALCH', 2304)
   res, order, vis = self.three([group_of('ALCH', [record('ALCH', 2048, [edid('B')] + [sub(t, p) for t, p, _ in plain])])], [group_of('ALCH', [make('ALCH', 2048, 'B', plain, ('kwda', [2304]))])], [group_of('ALCH', [record('ALCH', 2048, [edid('W'), sub('OBND', bytes(12)), sub('FULL', z('Name'))] + [sub(t, p) for t, p, _ in plain])])], {'a.esp': {'Keywords'}})
@@ -544,45 +560,50 @@ class Layouts(T12ConflictPatchEnv, unittest.TestCase):
   self.assertTrue(tags.index('FULL') < tags.index('KSIZ') and tags.index('KWDA') < tags.index('DEST'))
   self.setUp()
   ammo = lambda n, w: record('AMMO', 2048, [edid(n), sub('KSIZ', u32(len(w))), sub('KWDA', u32(*w))])
-  self.assertEqual('UNSUPPORTED_TYPE AMMO', self.three([group_of('AMMO', [ammo('B', [2304])])], [group_of('AMMO', [ammo('B', [2304, 2305])])], [group_of('AMMO', [ammo('B', [2304])])], {})[0]['skipped'][0]['reason'])
+  ae('UNSUPPORTED_TYPE AMMO', self.three([group_of('AMMO', [ammo('B', [2304])])], [group_of('AMMO', [ammo('B', [2304, 2305])])], [group_of('AMMO', [ammo('B',
+      [2304])])], {})[0]['skipped'][0]['reason'])
   self.setUp()
   ammo_c = lambda n, c: record('AMMO', 2048, [edid(n), sub('KSIZ', u32(c)), sub('KWDA', u32(2304))])
   r_c, _, _ = self.three([group_of('AMMO', [ammo_c('B', 1)])], [group_of('AMMO', [ammo_c('B', 2)])], [group_of('AMMO', [ammo_c('B', 1)])], {})
-  self.assertEqual(('NO_WHITELISTED_GROUP:AMMO', 'KEPT'), (r_c['skipped'][0]['reason'], r_c['skipped'][0]['class']))
+  ae(('NO_WHITELISTED_GROUP:AMMO', 'KEPT'), (r_c['skipped'][0]['reason'], r_c['skipped'][0]['class']))
   self.setUp()
   base, loser = ([('DATA', struct.pack('<IfH', n, 1.0, 5), 0)] for n in (10, 99))
   r_d, _, _ = self.three([group_of('WEAP', [make('WEAP', 2048, 'B', base, ('obnd', (0,) * 6))])], [group_of('WEAP', [make('WEAP', 2048, 'B', loser, ('obnd', (0,) * 6))])], [group_of('WEAP', [make('WEAP', 2048, 'B', base, ('obnd', (0,) * 6))])], {'a.esp': {'Stats'}})
-  self.assertEqual((loser[0][1], []), (b''.join(dict(r_d['items'][0][1]['subs'])['DATA']), r_d['skipped']))  # one-sided: the whole field moves although its tag covers only parts of it
+  ae((loser[0][1], []), (b''.join(dict(r_d['items'][0][1]['subs'])['DATA']),
+      r_d['skipped']))  # one-sided: the whole field moves although its tag covers only parts of it
 class SubrecordKinds(unittest.TestCase):
  MASTERS = [SKY, EXTRA]
  decode = lambda self, rtype, tag, payload, **kw: cp.decode_sub(rtype, tag, payload, self.MASTERS, 'P.esp', **kw)
  keys = lambda self, parts: [p.key for p in parts if isinstance(p, cp.F)]
  def test_vmad_ctda_alttex_book_crdt_lstring_and_orders(self):
-  self.assertEqual(([('extra.esp', 2560)], [('extra.esp', 2560)]), (self.keys(self.decode('NPC_', 'VMAD', vmad(FID))), self.keys(self.decode('NPC_', 'VMAD', vmad(FID, 1)))))
-  for of in (1, 2): self.assertEqual(vmad(FID, of), cp.encode_parts(self.decode('ARMO', 'VMAD', vmad(FID, of)), lambda k: 1 << 24 | k[1] if k[0] == 'extra.esp' else k[1]))
+  ae(([('extra.esp', 2560)], [('extra.esp', 2560)]), (self.keys(self.decode('NPC_', 'VMAD', vmad(FID))), self.keys(self.decode('NPC_', 'VMAD', vmad(FID, 1)))))
+  for of in (1, 2): ae(vmad(FID, of), cp.encode_parts(self.decode('ARMO', 'VMAD', vmad(FID, of)), lambda k: 1 << 24 | k[1] if k[0] == 'extra.esp' else k[1]))
   props = [(2, lenstr(b'text')), (3, struct.pack('<i', 7)), (4, struct.pack('<f', 1.5)), (5, b'\x01'), (11, struct.pack('<I', 2) + struct.pack('<HhI', 0, -1, FID) * 2), (12, struct.pack('<I', 1) + lenstr(b'x')), (13, struct.pack('<I', 2) + bytes(8)), (14, struct.pack('<I', 1) + bytes(4)), (15, struct.pack('<I', 3) + bytes(3)), (0, b'')]
   pl = struct.pack('<hhH', 5, 2, 1) + lenstr(b'S') + b'\x00' + struct.pack('<H', len(props)) + b''.join((lenstr(b'p') + bytes([k, 1]) + v for k, v in props))
-  self.assertEqual([('extra.esp', 2560)] * 2, self.keys(self.decode('CONT', 'VMAD', pl)))
+  ae([('extra.esp', 2560)] * 2, self.keys(self.decode('CONT', 'VMAD', pl)))
   for bad in (vmad(FID) + b'\x00', vmad(FID)[:-1], struct.pack('<hhH', 5, 3, 0)):
    with self.assertRaises(cp.Skip): self.decode('NPC_', 'VMAD', bad)
   self.assertEqual(('rn', [('extra.esp', 2560)], [], [], [('extra.esp', 2560)] * 3, [('extra.esp', 2560)]), (cp.CTDA_FUNCTIONS[1], self.keys(self.decode('COBJ', 'CTDA', ctda(FID))), self.keys(self.decode('COBJ', 'CTDA', ctda(FID, kind=2))), self.keys(self.decode('COBJ', 'CTDA', ctda(FID, kind=8))), self.keys(self.decode('COBJ', 'CTDA', ctda(FID, kind=4, comp=FID, run_on=2, ref=FID))), self.keys(self.decode('COBJ', 'CTDA', ctda(FID, size=28)))))
   cpay = ctda(FID, kind=4, comp=FID, run_on=2, ref=FID)
-  self.assertEqual(cpay, cp.encode_parts(self.decode('MGEF', 'CTDA', cpay), lambda k: 16779776))
+  ae(cpay, cp.encode_parts(self.decode('MGEF', 'CTDA', cpay), lambda k: 16779776))
   for bad_c in (ctda(FID, function=9999), ctda(FID)[:30]):
    with self.assertRaises(cp.Skip): self.decode('COBJ', 'CTDA', bad_c)
   base_v = bytearray(ctda(0, function=next((i for i, c in cp.CTDA_FUNCTIONS.items() if 'v' in c))))
   struct.pack_into('<Ii', base_v, 16, FID, 0)
   struct.pack_into('<i', base_v, 12, 0)
-  self.assertEqual([('extra.esp', 2560)], self.keys(self.decode('COBJ', 'CTDA', bytes(base_v))))
+  ae([('extra.esp', 2560)], self.keys(self.decode('COBJ', 'CTDA', bytes(base_v))))
   struct.pack_into('<i', base_v, 12, 5)
-  self.assertEqual([], self.keys(self.decode('COBJ', 'CTDA', bytes(base_v))))
+  ae([], self.keys(self.decode('COBJ', 'CTDA', bytes(base_v))))
   flags = lambda v: bytes([v, 0, 0, 0]) + u32(FID) + bytes(8)
-  self.assertEqual(([('extra.esp', 2560)], [('extra.esp', 2560)], [], [('extra.esp', 2560)], [('extra.esp', 2560)]), (self.keys(self.decode('WEAP', 'MO3S', alttex(FID))), self.keys(self.decode('BOOK', 'DATA', flags(4))), self.keys(self.decode('BOOK', 'DATA', flags(1))), self.keys(self.decode('WEAP', 'CRDT', fp(24, (16,), FID))), self.keys(self.decode('WEAP', 'CRDT', fp(16, (12,), FID)))))
+  ae(([('extra.esp', 2560)], [('extra.esp', 2560)], [], [('extra.esp', 2560)], [('extra.esp', 2560)]), (self.keys(self.decode('WEAP', 'MO3S', alttex(FID))),
+      self.keys(self.decode('BOOK', 'DATA', flags(4))), self.keys(self.decode('BOOK', 'DATA', flags(1))), self.keys(self.decode('WEAP', 'CRDT', fp(24, (16,),
+      FID))), self.keys(self.decode('WEAP', 'CRDT', fp(16, (12,), FID)))))
   for rt, tg, pay in (('WEAP', 'MO3S', alttex(FID) + b'\x00'), ('WEAP', 'CRDT', bytes(20))):
    with self.assertRaises(cp.Skip): self.decode(rt, tg, pay)
   seen = []
-  self.assertEqual(([b'Name\x00'], [b'Text\x00'], [('WEAP', 'FULL', u32(5))]), (self.decode('WEAP', 'FULL', b'Name\x00'), self.decode('WEAP', 'FULL', u32(5), strings=lambda r, t, p: seen.append((r, t, p)) or b'Text\x00'), seen))
-  for rt in FORWARD: self.assertEqual([], [t for t in cp.LAYOUT[rt] if t not in cp.ORDER[rt]], rt)
+  ae(([b'Name\x00'], [b'Text\x00'], [('WEAP', 'FULL', u32(5))]), (self.decode('WEAP', 'FULL', b'Name\x00'), self.decode('WEAP', 'FULL', u32(5),
+      strings=lambda r, t, p: seen.append((r, t, p)) or b'Text\x00'), seen))
+  for rt in FORWARD: ae([], [t for t in cp.LAYOUT[rt] if t not in cp.ORDER[rt]], rt)
 class Localized(T12ConflictPatchEnv, unittest.TestCase):
  armo_loc = lambda self, n, ids: plugin_bytes([group_of('ARMO', [armo(2048, n, [2304], [sub('FULL', u32(ids[0])), sub('DESC', u32(ids[1]))])])], masters=[SKY], localized=True)
  tables = lambda self, full=((1, 'Iron Name'),), desc=((2, 'Long text'),): {'Strings/B_english.STRINGS': strings_file(list(full)), 'Strings/B_english.DLSTRINGS': strings_file(list(desc), 'dlstrings')}
@@ -593,34 +614,34 @@ class Localized(T12ConflictPatchEnv, unittest.TestCase):
  def test_localized_winner_empty_id_missing_and_generator_base(self):
   self.setup_world({'B.esp': self.armo_loc('Winner', (1, 2)), **self.tables()})
   res, order, vis = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})
-  self.assertEqual([], res['skipped'])
+  ae([], res['skipped'])
   p1, _, _ = self.written(res, order, vis)
-  self.assertFalse(cp.scan_plugin(p1, p1.name)['flags'] & 128)
+  af(cp.scan_plugin(p1, p1.name)['flags'] & 128)
   s1 = self.read_back(p1)['skyrim.esm', 2048, b'ARMO']
-  self.assertEqual(([z('Iron Name')], [z('Long text')], [self.sky_key(2304), self.sky_key(2305)]), (self.raw(s1, 'FULL'), self.raw(s1, 'DESC'), self.keys(s1, 'KWDA')))
+  ae(([z('Iron Name')], [z('Long text')], [self.sky_key(2304), self.sky_key(2305)]), (self.raw(s1, 'FULL'), self.raw(s1, 'DESC'), self.keys(s1, 'KWDA')))
   self.setup_world({'B.esp': self.armo_loc('Winner', (0, 2)), **self.tables()})
   r2, o2, v2 = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})
-  self.assertEqual([b'\x00'], self.raw(self.read_back(self.written(r2, o2, v2)[0])['skyrim.esm', 2048, b'ARMO'], 'FULL'))
+  ae([b'\x00'], self.raw(self.read_back(self.written(r2, o2, v2)[0])['skyrim.esm', 2048, b'ARMO'], 'FULL'))
   self.setUp()
   self.setup_world({'B.esp': self.armo_loc('Winner', (1, 2))})
-  self.assertEqual('LOCALIZED_STRINGS_NOT_FOUND', self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})[0]['skipped'][0]['reason'])
+  ae('LOCALIZED_STRINGS_NOT_FOUND', self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})[0]['skipped'][0]['reason'])
   self.setup_world({'B.esp': self.armo_loc('Winner', (1, 2)), **self.tables(full=((7, 'Other'),))})
-  self.assertEqual('LOCALIZED_STRING_MISSING ARMO.FULL', self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})[0]['skipped'][0]['reason'])
+  ae('LOCALIZED_STRING_MISSING ARMO.FULL', self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {'a.esp': {'Keywords'}})[0]['skipped'][0]['reason'])
   self.setUp()
   self.setup_world({'B.esp': t12_conflict_patch_plugin([group_of('ARMO', [armo(2048, 'Winner', [2304])])])})
   self.mod('ModG', {'Gen.esp': plugin_bytes([group_of('ARMO', [armo(2048, 'Gen', [2304], [sub('FULL', u32(3))])])], masters=[SKY], localized=True), 'Strings/Gen_english.STRINGS': strings_file([(3, 'Generated Name')])})
   rg, og, vg = self.execute(['ModG', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'Gen.esp'], {'a.esp': {'Keywords'}}, generated=['Gen.esp'])
   sg = self.read_back(self.written(rg, og, vg)[0])['skyrim.esm', 2048, b'ARMO']
-  self.assertEqual(([], [z('Generated Name')], [self.sky_key(2304), self.sky_key(2305)]), (rg['skipped'], self.raw(sg, 'FULL'), self.keys(sg, 'KWDA')))
+  ae(([], [z('Generated Name')], [self.sky_key(2304), self.sky_key(2305)]), (rg['skipped'], self.raw(sg, 'FULL'), self.keys(sg, 'KWDA')))
  def test_english_fallback_and_fingerprint(self):
-  folder = self.mo2 / 'mods' / 'ModB'
-  (folder / 'Strings').mkdir(parents=True)
+  folder = self.mp('ModB')
+  md(folder / 'Strings')
   pp = folder / 'B.esp'
-  pp.write_bytes(b'')
-  (folder / 'Strings' / 'B_chinese.STRINGS').write_bytes(strings_file([(1, 'Chinese')]))
-  self.assertEqual(b'Chinese', cp.StringTables(pp).table('strings')[1])
-  (folder / 'Strings' / 'B_english.STRINGS').write_bytes(strings_file([(1, 'English')]))
-  self.assertEqual(b'English', cp.StringTables(pp).table('strings')[1])
+  put(pp, b'')
+  put(folder / 'Strings/B_chinese.STRINGS', strings_file([(1, 'Chinese')]))
+  ae(b'Chinese', cp.StringTables(pp).table('strings')[1])
+  put(folder / 'Strings/B_english.STRINGS', strings_file([(1, 'English')]))
+  ae(b'English', cp.StringTables(pp).table('strings')[1])
   with self.assertRaises(cp.Skip): cp.StringTables(pp).table('ilstrings')
   self.setUp()
   self.setup_world({'B.esp': self.armo_loc('Winner', (1, 2)), **self.tables()})
@@ -628,7 +649,7 @@ class Localized(T12ConflictPatchEnv, unittest.TestCase):
   vis = conflicts.plugin_paths(self.mo2, self.game, ['ModB', 'ModA'])
   order = conflicts.effective_load_order([SKY, 'A.esp', 'B.esp'], vis)
   before = cp.fingerprint(order, vis, 'm', True)
-  (self.mo2 / 'mods' / 'ModB' / 'Strings' / 'B_english.STRINGS').write_bytes(strings_file([(1, 'Iron Nome')]))
+  put(self.mp('ModB/Strings/B_english.STRINGS'), strings_file([(1, 'Iron Nome')]))
   self.assertNotEqual(before, cp.fingerprint(order, vis, 'm', True))
 class LeveledRuleA(T12ConflictPatchEnv, unittest.TestCase):
  lvl = staticmethod(lambda form_id, entries, lvlf=1, llct=None, edid_text='L', chance=0: record('LVLI', form_id, [edid(edid_text), sub('LVLD', bytes([chance])), sub('LVLF', bytes([lvlf])), sub('LLCT', bytes([len(entries) if llct is None else llct]))] + [lvlo(*e) for e in entries]))
@@ -639,20 +660,21 @@ class LeveledRuleA(T12ConflictPatchEnv, unittest.TestCase):
   res, order, vis = self.execute(['ModB', 'ModA'], ['A.esp', 'B.esp'], {})
   data, info = cp.build_plugin(res['parts'][0], order, vis, 1)
   path = self.base / info['name']
-  path.write_bytes(data)
+  put(path, data)
   cp.validate_plugin(path, info, order, vis, cp.type_lookup(res['analysis']['meta']), res['analysis']['meta'])
   return (res, lv.read_lists(path)['lists']['skyrim.esm', 2048])
  def test_leveled_rule_a_and_unsupported_group(self):
   sky1 = [(1, 2304, 1)]
   sky2 = [(1, 2304, 1), (5, 2305, 1)]
   r1, rec1 = self.run_case(self.lvl(2048, sky1, lvlf=0), self.lvl(2048, sky1, lvlf=3), self.lvl(2048, sky1, lvlf=0, edid_text='Winner'))
-  self.assertEqual((b'\x03', b'Winner\x00', 1), (next((p for t, p in rec1['subs'] if t == b'LVLF')), next((p for t, p in rec1['subs'] if t == b'EDID')), r1['leveled']['records']))
+  ae((b'\x03', b'Winner\x00', 1), (next((p for t, p in rec1['subs'] if t == b'LVLF')), next((p for t, p in rec1['subs'] if t == b'EDID')),
+      r1['leveled']['records']))
   self.setUp()
   r2, rec2 = self.run_case(self.lvl(2048, sky2), self.lvl(2048, [(3, 2304, 1), (5, 2305, 1)]), self.lvl(2048, sky2))
-  self.assertEqual(([3, 5], 2, 1), ([e[1] for e in rec2['entries']], len(rec2['entries']), r2['leveled']['tag_driven_records']))
+  ae(([3, 5], 2, 1), ([e[1] for e in rec2['entries']], len(rec2['entries']), r2['leveled']['tag_driven_records']))
   self.setUp()
   r3, rec3 = self.run_case(self.lvl(2048, sky2), self.lvl(2048, sky2, llct=9), self.lvl(2048, sky2))
-  self.assertEqual((sky2, 0), ([(e[1], e[0][1], e[2]) for e in rec3['entries']], r3['leveled']['tag_driven_records']))
+  ae((sky2, 0), ([(e[1], e[0][1], e[2]) for e in rec3['entries']], r3['leveled']['tag_driven_records']))
   self.setUp()
   _, rec4 = self.run_case(self.lvl(2048, sky1), record('LVLI', 2048, [edid('L'), sub('LVLD', bytes(1)), sub('LLCT', bytes([1])), lvlo(1, 2304, 1)]), self.lvl(2048, sky1))
   self.assertNotIn(b'LVLF', [t for t, _ in rec4['subs']])
@@ -664,7 +686,7 @@ class Versioning(unittest.TestCase):
   cp.CTDA_FUNCTIONS[1] = 'nn'
   try: self.assertNotEqual(first, cp.rules_digest())
   finally: cp.CTDA_FUNCTIONS[1] = 'rn'
-  self.assertEqual(first, cp.rules_digest())
+  ae(first, cp.rules_digest())
   old, cp.LAYOUT['WEAP']['CRDT'] = (cp.LAYOUT['WEAP']['CRDT'], ('raw', None))
   try: self.assertNotEqual(first, cp.rules_digest())
   finally: cp.LAYOUT['WEAP']['CRDT'] = old
@@ -676,31 +698,32 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
  def setUp(self):
   super().setUp()
   self.root = self.base / 'root'
-  (self.root / 'config').mkdir(parents=True)
-  (self.root / 'config/cht-dictionary.json').write_text(json.dumps({'entries': {'Iron Sword': '鐵劍', 'Steel Sword': '鋼劍'}}, ensure_ascii=False), 'utf-8')
-  p = mock.patch.object(modops, 'ROOT', self.root)
+  md(self.root / 'config')
+  wjson(self.root / 'config/cht-dictionary.json', {'entries': {'Iron Sword': '鐵劍', 'Steel Sword': '鋼劍'}}, ensure_ascii=False)
+  p = pn(modops, 'ROOT', self.root)
   p.start()
   self.addCleanup(p.stop)
   self.ctx.profile_dir.mkdir()
-  self.output = self.mo2 / 'mods' / tr.FILL_MOD
+  self.output = self.mp(tr.FILL_MOD)
   self.write('A', 'A.esp', t12_final_winner_plugin(weap(2048, 'Iron Sword'), weap(2049, 'Steel Sword')))
   self.write('B', 'B.esp', t12_final_winner_plugin(weap(2048, 'Steel Sword')))
   self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), masters=['A.esp']))
-  modops.write_json(self.mo2 / 'mods' / PATCH_MOD / '.modops-generate.json', {'schema': 'modops.conflict-patch-receipt.v1', 'mod': PATCH_MOD})
+  modops.write_json(self.mp(PATCH_MOD) / '.modops-generate.json', {'schema': 'modops.conflict-patch-receipt.v1', 'mod': PATCH_MOD})
   self.profile(f'+{PATCH_MOD}\n+B\n+A\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n')
  def profile(self, mods, plugins):
-  (self.ctx.profile_dir / 'modlist.txt').write_text(mods, 'utf-8')
-  (self.ctx.profile_dir / 'plugins.txt').write_text(plugins, 'utf-8')
-  (self.ctx.profile_dir / 'loadorder.txt').write_text(plugins.replace('*', ''), 'utf-8')
+  put(self.pf('modlist.txt'), mods)
+  put(self.pf('plugins.txt'), plugins)
+  put(self.pf('loadorder.txt'), plugins.replace('*', ''))
  def write(self, mod, name, data):
-  (self.mo2 / 'mods' / mod).mkdir(exist_ok=True)
-  (self.mo2 / 'mods' / mod / name).write_bytes(data)
+  md(self.mp(mod))
+  put(self.mp(mod) / name, data)
  def texts(self, path): return {(t[1], t[3]): t[5].rstrip(b'\x00').decode() for t in tr.read_plugin_text(Path(path))['texts']}
  def fills(self, dictionary=None, scan=None): return tr.build_cht_fill(self.ctx, {'Iron Sword': '鐵劍', 'Steel Sword': '鋼劍'} if dictionary is None else dictionary, self.base / 'out' / tr.FILL_NAME, scan=scan or tr.scan_profile(self.ctx))
  def test_skip_set_fill_order_and_fingerprints(self):
   built = self.fills()
   by_src = {r['source']: self.texts(r['path']) for r in built['files']}
-  self.assertEqual(({(2049, 'FULL'): '鋼劍'}, {(2048, 'FULL'): '鐵劍'}, {(2048, 'FULL'): '鋼劍'}, {('a.esp', 2048)}), (by_src['A.esp'], by_src[PATCH_PLUGIN], by_src['B.esp'], tr.scan_profile(self.ctx).patch_skip))
+  ae(({(2049, 'FULL'): '鋼劍'}, {(2048, 'FULL'): '鐵劍'}, {(2048, 'FULL'): '鋼劍'}, {('a.esp', 2048)}), (by_src['A.esp'], by_src[PATCH_PLUGIN], by_src['B.esp'],
+      tr.scan_profile(self.ctx).patch_skip))
   scan = tr.scan_profile(self.ctx)
   scan.refill_gaps = [{**next((g for g in scan.gaps if g['plugin'] == PATCH_PLUGIN)), 'plugin': 'A.esp', 'parsed': next((i for i, p in enumerate(scan.parsed) if p['name'] == 'A.esp'))}]
   b_ref = self.fills(scan=scan)
@@ -711,39 +734,42 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   self.assertTrue(by_no['A.esp'] == {(2048, 'FULL'): '鐵劍', (2049, 'FULL'): '鋼劍'} and PATCH_PLUGIN not in by_no)
   self.write('Late', 'Late.esp', t12_final_winner_plugin(weap(2048, 'Iron Sword'), masters=['A.esp']))
   self.profile(f'+Late\n+{PATCH_MOD}\n+B\n+A\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n*Late.esp\n')
-  self.assertEqual(set(), tr.scan_profile(self.ctx).patch_skip)
+  ae(set(), tr.scan_profile(self.ctx).patch_skip)
   self.write('Z', 'Z.esp', t12_final_winner_plugin(weap(2304, 'Iron Sword')))
   self.profile(f'+Z\n+{PATCH_MOD}\n+B\n+A\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n*Z.esp\n')
-  self.assertEqual(['A.esp', 'B.esp', 'Z.esp', PATCH_PLUGIN], [r['source'] for r in self.fills()['files']])
+  ae(['A.esp', 'B.esp', 'Z.esp', PATCH_PLUGIN], [r['source'] for r in self.fills()['files']])
   self.profile(f'+{PATCH_MOD}\n+B\n+A\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n')
   first = modops.generate_cht_fill(self.ctx)
-  rows = [r.lstrip('*') for r in (self.ctx.profile_dir / 'plugins.txt').read_text().splitlines()]
+  rows = [r.lstrip('*') for r in rtxt(self.pf('plugins.txt')).splitlines()]
   rec = modops.load_json(self.output / '.modops-cht-fill.json')['inputs']['conflict_patch']
-  self.assertEqual((PATCH_PLUGIN, 'ModOps - CHT Fill - ModOps - Conflict Patch.esp', [PATCH_PLUGIN], 1, True), (tr.plugin_header(self.output / first['plugins'][-1])['masters'][-1], first['plugins'][-1], [n for n, _ in rec['plugins']], rec['records'], modops.generate_cht_fill(self.ctx)['cached']))
+  ae((PATCH_PLUGIN, 'ModOps - CHT Fill - ModOps - Conflict Patch.esp', [PATCH_PLUGIN], 1, True),
+      (tr.plugin_header(self.output / first['plugins'][-1])['masters'][-1], first['plugins'][-1], [n for n, _ in rec['plugins']], rec['records'],
+      modops.generate_cht_fill(self.ctx)['cached']))
   self.assertTrue(rows.index(PATCH_PLUGIN) < rows.index(first['plugins'][0]) and rows[-len(first['plugins']):] == first['plugins'])
   self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), weap(2049, 'Steel Sword'), masters=['A.esp']))
   sec = modops.generate_cht_fill(self.ctx)
   chg = modops.load_json(self.output / '.modops-cht-fill.json')['inputs']['conflict_patch']
   self.assertTrue(not sec['cached'] and chg['records'] == 2 and (rec['skip_sha256'] != chg['skip_sha256']) and (rec['plugins'] != chg['plugins']) and (sec['plugins'] == ['ModOps - CHT Fill - B.esp', 'ModOps - CHT Fill - ModOps - Conflict Patch.esp']) and (first['plugins'] != sec['plugins']))
   self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Swore'), masters=['A.esp']))
-  self.assertFalse(modops.generate_cht_fill(self.ctx)['cached'])
+  af(modops.generate_cht_fill(self.ctx)['cached'])
   self.profile('+B\n+A\n', '*A.esp\n*B.esp\n')
   modops.generate_cht_fill(self.ctx)
-  self.assertEqual({'plugins': [], 'records': 0, 'skip_sha256': tr.conflict_patch_digest(set())}, modops.load_json(self.output / '.modops-cht-fill.json')['inputs']['conflict_patch'])
+  ae({'plugins': [], 'records': 0, 'skip_sha256': tr.conflict_patch_digest(set())},
+      modops.load_json(self.output / '.modops-cht-fill.json')['inputs']['conflict_patch'])
   self.write('A', 'A.esp', t12_final_winner_plugin(weap(2048, 'Zorkblade of Quux'), weap(2049, 'Steel Sword')))
   self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Zorkblade of Quux'), masters=['A.esp']))
   self.write('ATr', 'A.esp', t12_final_winner_plugin(weap(2048, '佐克刃之奎'), weap(2049, '鋼劍')))
   self.profile(f'+{PATCH_MOD}\n+B\n+A\n+ATr\n', f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n')
-  self.assertEqual({(2048, 'FULL'): '佐克刃之奎'}, {r['source']: self.texts(r['path']) for r in self.fills(dictionary={})['files']}.get(PATCH_PLUGIN))
+  ae({(2048, 'FULL'): '佐克刃之奎'}, {r['source']: self.texts(r['path']) for r in self.fills(dictionary={})['files']}.get(PATCH_PLUGIN))
   self.write(PATCH_MOD, '.modops-generate.json', b'{}')
   self.write("Someone's mod", PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), masters=['A.esp']))
   self.profile("+Someone's mod\n+B\n+A\n", f'*A.esp\n*B.esp\n*{PATCH_PLUGIN}\n')
-  self.assertEqual(set(), tr.scan_profile(self.ctx).patch_skip)
-  rows_fn = lambda fn: [r.lstrip('*') for r in (self.ctx.profile_dir / fn).read_text().splitlines()]
+  ae(set(), tr.scan_profile(self.ctx).patch_skip)
+  rows_fn = lambda fn: [r.lstrip('*') for r in rtxt(self.pf(fn)).splitlines()]
   for initial, expected in ((['A.esp', 'B.esp', 'ModOps - CHT Fill - A.esp', 'ModOps - CHT Fill - B.esp', ff.PLUGIN], ['A.esp', 'B.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - A.esp', 'ModOps - CHT Fill - B.esp', ff.PLUGIN]), (['A.esp', 'ModOps - CHT Fill - A.esp', 'B.esp', 'C.esp', 'ModOps - CHT Fill - B.esp', ff.PLUGIN], ['A.esp', 'ModOps - CHT Fill - A.esp', 'B.esp', 'C.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - B.esp', ff.PLUGIN]), (['A.esp', 'B.esp'], ['A.esp', 'B.esp', PATCH_PLUGIN]), (['A.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - A.esp'], ['A.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - A.esp'])):
    self.profile('+B\n+A\n', ''.join((f'*{n}\n' for n in initial)))
    modops._conflict_patch_rows(self.ctx, [PATCH_PLUGIN])
-   self.assertEqual((expected, expected), (rows_fn('plugins.txt'), rows_fn('loadorder.txt')))
+   ae((expected, expected), (rows_fn('plugins.txt'), rows_fn('loadorder.txt')))
   mods = self.mo2 / 'mods'
   for names in (['A.esp', 'ModOps - CHT Fill - A.esp', PATCH_PLUGIN], ['A.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - A.esp']):
    self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), masters=['A.esp']))
@@ -756,7 +782,7 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   self.profile('+Late\n+A\n', ''.join(f'*{n}\n' for n in like_np['plugin_names']))
   b_np = ff.fingerprint(like_np, self.mo2, self.ctx.profile_dir)
   self.write('Late', 'Late.esp', t12_final_winner_plugin(weap(2304, 'x')))
-  self.assertEqual(b_np, ff.fingerprint(like_np, self.mo2, self.ctx.profile_dir))
+  ae(b_np, ff.fingerprint(like_np, self.mo2, self.ctx.profile_dir))
  def test_patch_won_parent_borrowed_not_reasserted(self):
   u32 = lambda n: struct.pack('<I', n)
   world = record('WRLD', 2048, [sub('FULL', z('World'))])
@@ -764,7 +790,7 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   self.write('A', 'A.esp', plugin_bytes([group('WRLD', world + group(u32(2048), cell, 1))]))
   self.write('X', 'X.esp', plugin_bytes([group('WRLD', world + group(u32(2048), cell + group(u32(2049), group(u32(2049), record('REFR', 16779267, [sub('FULL', z('Marker'))]), 8), 6), 1))], masters=['A.esp']))
   self.write(PATCH_MOD, PATCH_PLUGIN, plugin_bytes([group('WRLD', world)], masters=['A.esp']))
-  modops.write_json(self.mo2 / 'mods' / PATCH_MOD / '.modops-generate.json', {'schema': 'modops.conflict-patch-receipt.v1', 'mod': PATCH_MOD})
+  modops.write_json(self.mp(PATCH_MOD) / '.modops-generate.json', {'schema': 'modops.conflict-patch-receipt.v1', 'mod': PATCH_MOD})
   self.profile(f'+{PATCH_MOD}\n+X\n+A\n', f'*A.esp\n*X.esp\n*{PATCH_PLUGIN}\n')
   def kinds(p):
    with open(p, 'rb') as f:
@@ -775,35 +801,37 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
    after = tr.scan_profile(self.ctx, extra=[(Path(r['path']).name, r['path']) for r in built['files']])
    return (built, {r['source']: Path(r['path']) for r in built['files']}, Path(after.record_winners['a.esp', 2048]).name)
   built, by_src, winner = run({'Marker': '標記'})
-  self.assertEqual((['X.esp'], True, tr.FILL_NAME), ([r['source'] for r in built['files']], ('WRLD', 2048) in kinds(by_src['X.esp']), winner))
+  ae((['X.esp'], True, tr.FILL_NAME), ([r['source'] for r in built['files']], ('WRLD', 2048) in kinds(by_src['X.esp']), winner))
   built, by_src, winner = run({'Marker': '標記', 'World': '世界'})
-  self.assertEqual((['X.esp', PATCH_PLUGIN], {('WRLD', 2048)}, by_src[PATCH_PLUGIN].name, '世界'), ([r['source'] for r in built['files']], kinds(by_src[PATCH_PLUGIN]), winner, self.texts(by_src['X.esp']).get((2048, 'FULL'))))
+  ae((['X.esp', PATCH_PLUGIN], {('WRLD', 2048)}, by_src[PATCH_PLUGIN].name, '世界'), ([r['source'] for r in built['files']], kinds(by_src[PATCH_PLUGIN]),
+      winner, self.texts(by_src['X.esp']).get((2048, 'FULL'))))
   self.write('X', 'X.esp', t12_final_winner_plugin(weap(2304, 'Marker')))
-  self.assertEqual(['X.esp'], [r['source'] for r in self.fills(dictionary={'Marker': '標記'})['files']])
+  ae(['X.esp'], [r['source'] for r in self.fills(dictionary={'Marker': '標記'})['files']])
  def test_conflict_patch_rows_preserves_modlist_position_and_state(self):
-  mods = lambda: (self.ctx.profile_dir / 'modlist.txt').read_text('utf-8').splitlines()
-  plugs = lambda fn: (self.ctx.profile_dir / fn).read_text('utf-8').splitlines()
+  mods = lambda: rtxt(self.pf('modlist.txt')).splitlines()
+  plugs = lambda fn: rtxt(self.pf(fn)).splitlines()
   for initial, expected, plugins in ((['# header', '+A', f'+{PATCH_MOD}', '+B'], ['# header', '+A', f'+{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'-{PATCH_MOD}', '+B'], ['# header', '+A', f'-{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'+{PATCH_MOD}', '+B', f'-{PATCH_MOD}'], ['# header', '+A', f'+{PATCH_MOD}', '+B'], [PATCH_PLUGIN]), (['# comment', '+A', '+B'], ['# comment', f'+{PATCH_MOD}', '+A', '+B'], [PATCH_PLUGIN]), (['# header', '+A', f'+{PATCH_MOD}', '+B'], ['# header', '+A', '+B'], [])):
    self.profile('\n'.join(initial) + '\n', f'*A.esp\n*{PATCH_PLUGIN}\n')
    modops._conflict_patch_rows(self.ctx, plugins)
-   self.assertEqual(expected, mods())
+   ae(expected, mods())
    if plugins and f'+{PATCH_MOD}' in expected:
-    self.assertIn(f'*{PATCH_PLUGIN}', plugs('plugins.txt'))
-    self.assertIn(PATCH_PLUGIN, plugs('loadorder.txt'))
-   else: self.assertFalse(any((PATCH_PLUGIN in r for r in plugs('plugins.txt') + plugs('loadorder.txt'))))
+    self.assertTrue((f'*{PATCH_PLUGIN}') in (plugs('plugins.txt')) and (PATCH_PLUGIN) in (plugs('loadorder.txt')))
+   else: af(any((PATCH_PLUGIN in r for r in plugs('plugins.txt') + plugs('loadorder.txt'))))
 POS = {'base': 0, 'a': 1, 'b': 2, 'c': 3, 'd': 4}
 HOLDERS = ['base', 'a', 'b', 'c', 'd']
 masters = lambda **kw: {k: frozenset(v) for k, v in kw.items()}
 class BaseDefinition(unittest.TestCase):
  def test_base_and_untagged_kind(self):
   m = masters(a={'base'}, b={'base', 'a'}, c={'base'}, d={'base', 'a', 'c'})
-  self.assertEqual(('c', 'a', 'base', 'a', 'base'), (R.base_plugin('d', HOLDERS, m, POS), R.base_plugin('b', HOLDERS, m, POS), R.base_plugin('c', HOLDERS, m, POS), R.base_plugin('c', HOLDERS, masters(c={'base', 'a', 'd'}), POS), R.base_plugin('c', HOLDERS, masters(c=set()), POS)))
-  for a, b, kw, exp in (((1,), (1,), {}, 'A'), ((2,), (1,), {}, 'B'), (None, None, {}, 'A'), (None, (1,), {}, 'B'), (1, 2, {'equal': lambda x, y: True}, 'A')): self.assertEqual(exp, R.untagged_kind(a, b, **kw))
+  ae(('c', 'a', 'base', 'a', 'base'), (R.base_plugin('d', HOLDERS, m, POS), R.base_plugin('b', HOLDERS, m, POS), R.base_plugin('c', HOLDERS, m, POS),
+      R.base_plugin('c', HOLDERS, masters(c={'base', 'a', 'd'}), POS), R.base_plugin('c', HOLDERS, masters(c=set()), POS)))
+  for a, b, kw, exp in (((1,), (1,), {}, 'A'), ((2,), (1,), {}, 'B'), (None, None, {}, 'A'), (None, (1,), {}, 'B'), (1, 2, {'equal': lambda x, y: True},
+      'A')): ae(exp, R.untagged_kind(a, b, **kw))
 class RuleA(unittest.TestCase):
  def test_resolve_a_cases(self):
   for name, losers, m, want in (('winner_masters', ['b'], masters(d={'base', 'b'}), None), ('skipped_no_block', ['a', 'b'], masters(d={'base', 'b'}), ('a', 'SINGLE_LOSER')), ('last', ['b', 'c'], masters(d={'base'}), ('c', 'LAST_IN_LOAD_ORDER')),
                                 ('mastering_loser', ['b', 'c'], masters(d={'base'}, c={'base', 'b'}), ('c', 'LAST_IN_LOAD_ORDER'))):
-   with self.subTest(name=name): self.assertEqual(want or (None, 'SINGLE_LOSER'), R.resolve_a('d', losers, m, POS))
+   with self.subTest(name=name): ae(want or (None, 'SINGLE_LOSER'), R.resolve_a('d', losers, m, POS))
 class GroupClassification(unittest.TestCase):
  ROW_TAG = {'tagged': True, 'tag_whitelisted': True}
  ROW_PLAIN = {'tagged': False, 'pure_add': False}
@@ -812,17 +840,17 @@ class GroupClassification(unittest.TestCase):
   row = {'tagged': False, 'pure_add': True}
   out = self.classify('KWDA', 'A', {'b': dict(self.ROW_PLAIN), 'c': dict(self.ROW_PLAIN)}, masters(d={'base'}), rtype='ARMO')
   self.assertEqual(((R.KEPT, 'WINNER_MASTERS_LOSER'), (R.FORWARD_TAGGED, 'TAG'), (R.NEEDS_PATCH, 'TAG_GROUP_DEFERRED'), (R.FORWARD_A, 'LAST_IN_LOAD_ORDER'), (R.KEPT, 'SUPERSEDED_BY_OTHER_LOSER'), (R.NEEDS_PATCH, 'A_GROUP_NOT_WHITELISTED'), (R.FORWARD_A, 'B_PURE_ADDITION'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'VMAD_REPORT_ONLY')), (self.classify('KWDA', 'A', {'b': dict(self.ROW_TAG)}, masters(d={'base', 'b'}), rtype='ARMO')['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_TAG)}, rtype='ARMO')['b'], self.classify('DNAM', 'B', {'b': {'tagged': True, 'tag_whitelisted': False}})['b'], out['c'], out['b'], self.classify('DNAM', 'A', {'b': dict(self.ROW_PLAIN)})['b'], self.classify('KWDA', 'B', {'b': row}, rtype='ARMO')['b'], self.classify('DATA', 'B', {'b': row}, rtype='ARMO', group_whitelisted=True)['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_PLAIN)}, rtype='ARMO')['b'], self.classify('VMAD', 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b']))
-  for sub in ('FULL', 'DESC'): self.assertEqual((R.KEPT, 'NAMES_TEXT_WITHOUT_TAG'), self.classify(sub, 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b'])
+  for sub in ('FULL', 'DESC'): ae((R.KEPT, 'NAMES_TEXT_WITHOUT_TAG'), self.classify(sub, 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b'])
  def test_whitelist_and_partial_tag_invariants(self):
   for rtype, sub, exp in (('ARMO', 'KWDA', True), ('CELL', 'XCLR', True), ('CELL', 'XCCM', True), ('CELL', 'XCLL', True), ('CELL', 'LTMP', True), ('CELL', 'DATA', False), ('CELL', 'XCLW', False), ('CELL', 'XCWT', False), ('NPC_', 'DNAM', False), ('NPC_', '~FLAGS', False)): self.assertEqual(exp, R.whitelisted(rtype, sub), (rtype, sub))
   self.assertTrue(not R.whitelisted('CELL', 'XCCM', ['Keywords']) and 'C.Water' not in R.WHITELIST_TAGS and ('C.Light' in R.WHITELIST_TAGS))
   for tag in R.WHITELIST_TAGS:
-   self.assertIn(bt.TAG_FACTS[tag]['phase1'], ('SAFE', 'SAFE_IF'), tag)
+   ain(bt.TAG_FACTS[tag]['phase1'], ('SAFE', 'SAFE_IF'), tag)
    if bt.TAG_FACTS[tag]['partial_subrecord']:
     whole = R.PARTIAL_TAG_WHOLE_SUBRECORDS[tag]
     for types, subs in bt.TAG_COVERAGE[tag]:
      for rtype in types:
-      for sub in subs: self.assertEqual(sub in whole, R.whitelisted(rtype, sub, [tag]), (tag, rtype, sub))
+      for sub in subs: ae(sub in whole, R.whitelisted(rtype, sub, [tag]), (tag, rtype, sub))
   allowed = {('CELL', n) for names in R.PARTIAL_TAG_WHOLE_SUBRECORDS.values() for n in names}
   seen = 0
   for tag, rows in bt.TAG_COVERAGE.items():
@@ -832,17 +860,18 @@ class GroupClassification(unittest.TestCase):
     for rtype in types:
      for sub in subs:
       seen += 1
-      self.assertEqual((rtype, sub) in allowed, R.whitelisted(rtype, sub), (tag, rtype, sub))
+      ae((rtype, sub) in allowed, R.whitelisted(rtype, sub), (tag, rtype, sub))
   self.assertGreater(seen, 100)
  def test_deletion_pure_addition_and_record_class(self):
-  self.assertEqual((R.FORWARD_A, R.FORWARD_TAGGED, R.NEEDS_PATCH, R.KEPT), (R.record_class([R.KEPT, R.FORWARD_A]), R.record_class([R.FORWARD_A, R.FORWARD_TAGGED]), R.record_class([R.KEPT, R.NEEDS_PATCH, R.FORWARD_TAGGED]), R.record_class([])))
+  ae((R.FORWARD_A, R.FORWARD_TAGGED, R.NEEDS_PATCH, R.KEPT), (R.record_class([R.KEPT, R.FORWARD_A]), R.record_class([R.FORWARD_A, R.FORWARD_TAGGED]),
+      R.record_class([R.KEPT, R.NEEDS_PATCH, R.FORWARD_TAGGED]), R.record_class([])))
   self.assertTrue(R.pure_addition({1, 2}, {1}, {1}) and (not R.pure_addition({1, 2}, {1}, {1, 2})) and (not R.pure_addition({2}, {1}, {1})) and (not R.pure_addition({1}, {1}, {1})))
 class CleaningReaders(unittest.TestCase):
  def test_file_crc32(self):
   with tempfile.TemporaryDirectory() as tmp:
    p = Path(tmp) / 'x.bin'
-   p.write_bytes(b'hello world' * 1000)
-   self.assertEqual(zlib.crc32(b'hello world' * 1000) & 4294967295, bt.file_crc32(p))
+   put(p, b'hello world' * 1000)
+   ae(zlib.crc32(b'hello world' * 1000) & 4294967295, bt.file_crc32(p))
 FIXTURE = '# header comment\nprelude:\n  common:\n    - &patchProvided {type: say, content: \'A patch for {0} is available: {1}\'}\n    - &alreadyInX {type: error, content: \'Delete. Already included in {0}.\'}\nbash_tags: [Delev, Relev, Names]\nplugins:\n  - name: \'Base.esm\'\n    tag:\n      - Delev\n      - -Names\n      - {name: Stats, condition: \'active("Extra.esp")\'}\n      - {name: Text, condition: \'version("Extra.esp", >=, "9.0")\'}\n  - name: \'Mod A.esp\'\n    tag: [ Relev, Names ]\n    req: [ \'Base.esm\' ]\n    inc: [{name: \'Mod B.esp\', display: \'[Mod B](https://www.nexusmods.com/skyrimspecialedition/mods/4242/)\'}]\n    after: [ \'Base.esm\' ]\n    msg:\n      - <<: *patchProvided\n        subs: [\'Mod A\', \'[Mod A - Mod B Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)\']\n        condition: \'active("Mod B.esp") and not active("Mod A - Mod B Patch.esp")\'\n      - *alreadyInX\n  - name: \'Mod C(Fix)?\\.esp\'\n    tag: [ Invent.Add ]\n    msg:\n      - type: warn\n        content: \'a long message\n          that continues on the next line\'\n        condition: \'file("SKSE/Plugins/c.dll")\'\n  - name: \'Mod C.esp\'\n    tag: [ -Invent.Add, Keywords ]\n'
 def tes4_with_snam(text, localized=False):
  desc = b'SNAM' + struct.pack('<H', len(text) + 1) + text.encode() + b'\x00'
@@ -851,27 +880,33 @@ def tes4_with_snam(text, localized=False):
 class YamlSubset(unittest.TestCase):
  def setUp(self): self.ml = bt.Masterlist(bt.parse_yaml(FIXTURE))
  def test_plugins_tags_messages_and_metadata(self):
-  self.assertEqual((['Delev', 'Relev', 'Names'], ['Base.esm', 'Mod A.esp', 'Mod C(Fix)?\\.esp', 'Mod C.esp'], [False, False, True, False]), (self.ml.bash_tags, [p.name for p in self.ml.plugins], [p.regex for p in self.ml.plugins]))
+  ae((['Delev', 'Relev', 'Names'], ['Base.esm', 'Mod A.esp', 'Mod C(Fix)?\\.esp', 'Mod C.esp'], [False, False, True, False]), (self.ml.bash_tags,
+      [p.name for p in self.ml.plugins], [p.regex for p in self.ml.plugins]))
   tags = {t.name: t for t in self.ml.plugins[0].tags}
-  self.assertTrue(tags['Names'].remove and (not tags['Delev'].remove))
-  self.assertEqual(('active("Extra.esp")', ['Relev', 'Names']), (tags['Stats'].condition, [t.name for t in self.ml.plugins[1].tags]))
+  self.assertTrue(
+      (tags['Names'].remove and (not tags['Delev'].remove))
+      and (('active("Extra.esp")', ['Relev', 'Names'])) == ((tags['Stats'].condition, [t.name for t in self.ml.plugins[1].tags]))
+  )
   a = self.ml.plugins[1]
   first, second = a.messages
   urls = bt.message_urls(first.text)
   self.assertEqual(('say', 'error', 'Delete. Already included in {0}.', 'A patch for Mod A is available: [Mod A - Mod B Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)', 1, 777, 'skyrimspecialedition', 'Base.esm', 'Base.esm', 'Mod B.esp', 'a long message that continues on the next line'), (first.kind, second.kind, second.text, first.text, len(urls), urls[0]['nexus_mod_id'], urls[0]['nexus_game'], a.req[0]['name'], a.after[0]['name'], a.inc[0]['name'], self.ml.plugins[2].messages[0].content))
-  self.assertIn('nexusmods.com', a.inc[0]['display'])
+  ain('nexusmods.com', a.inc[0]['display'])
  def test_matching_tags_for(self):
   names = lambda n: [e.name for e in self.ml.entries_for(n)]
-  self.assertEqual((['Mod C(Fix)?\\.esp', 'Mod C.esp'], ['Mod C(Fix)?\\.esp'], [], ['Base.esm']), (names('mod c.esp'), names('Mod CFix.esp'), names('Mod CFix.esp.bak'), names('BASE.ESM')))
+  ae((['Mod C(Fix)?\\.esp', 'Mod C.esp'], ['Mod C(Fix)?\\.esp'], [], ['Base.esm']), (names('mod c.esp'), names('Mod CFix.esp'), names('Mod CFix.esp.bak'),
+      names('BASE.ESM')))
   got = bt.tags_for(self.ml, 'Mod C.esp', bt.ConditionContext(active=['Extra.esp'], files=lambda _p: False))
   on = bt.tags_for(self.ml, 'Base.esm', bt.ConditionContext(active=['Extra.esp']))
   off = bt.tags_for(self.ml, 'Base.esm', bt.ConditionContext(active=[]))
-  self.assertEqual((({'Keywords'}, {'Invent.Add'}), ({'Delev', 'Stats'}, {'Names'}, {'Text'}), {'Delev'}), ((got['add'], got['remove']), (on['add'], on['remove'], on['unknown']), off['add']))
+  ae((({'Keywords'}, {'Invent.Add'}), ({'Delev', 'Stats'}, {'Names'}, {'Text'}), {'Delev'}), ((got['add'], got['remove']), (on['add'], on['remove'],
+      on['unknown']), off['add']))
   self.assertNotIn('Stats', off['unknown'])
   got2 = bt.tags_for(bt.Masterlist(bt.parse_yaml('plugins:\n  - name: \'O.esp\'\n    tag:\n      - Names\n      - Text\n      - name: -Names\n        condition: \'version("X.esp", >=, "9")\'\n')), 'O.esp', bt.ConditionContext(active=[]))
-  self.assertEqual(({'Text'}, {'Names'}, set()), (got2['add'], got2['unknown'], got2['remove']))
+  ae(({'Text'}, {'Names'}, set()), (got2['add'], got2['unknown'], got2['remove']))
  def test_flow_mapping_and_errors(self):
-  self.assertEqual({'a': {'x': 1, 'y': 'two', 'z': ['p', 'q']}, 'b': True, 'c': [1, None]}, bt.parse_yaml("a: { x: 1, y: 'two', z: [ 'p', q ] }\nb: true\nc:\n  - 1\n  - ~\n"))
+  ae({'a': {'x': 1, 'y': 'two', 'z': ['p', 'q']}, 'b': True, 'c': [1, None]},
+      bt.parse_yaml("a: { x: 1, y: 'two', z: [ 'p', q ] }\nb: true\nc:\n  - 1\n  - ~\n"))
   for bad in ('a: |\n  text\n', "a: 'open\n"):
    with self.assertRaises(bt.MasterlistError): bt.parse_yaml(bad)
 class Conditions(unittest.TestCase):
@@ -879,7 +914,7 @@ class Conditions(unittest.TestCase):
  def test_boolean_regex_and_unknown_logic(self):
   c = self.ctx()
   for expr, exp in (('active("a.esp")', True), ('not active("zz.esp")', True), ('active("zz.esp") or active("b.esp") and active("a.esp")', True), ('(active("zz.esp") or active("b.esp")) and active("zz.esp")', False), ('', True), (None, True), ('active("cc[A-Z]{3}\\d{3}\\.es[lm]")', True), ('many_active("[AB]\\.esp")', True), ('many_active("ccXYZ.*")', False), ('file("x.dll")', UNKNOWN), ('frobnicate("x")', UNKNOWN), ('active("a.esp" and', UNKNOWN), ('checksum("a.esp", ABCD1234)', UNKNOWN), ('is_master("a.esp")', UNKNOWN), ('file("x.dll") and active("zz.esp")', False), ('file("x.dll") or active("a.esp")', True), ('file("x.dll") and active("a.esp")', UNKNOWN), ('not file("x.dll")', UNKNOWN)): self.assertIs(bt.evaluate(expr, c), exp, expr)
-  self.assertFalse(UNKNOWN)
+  af(UNKNOWN)
  def test_file_version_checksum_master_and_listing(self):
   c1 = self.ctx(files=lambda p: p.casefold() in {'skse/plugins/a.dll', '../skse64_loader.exe'})
   for expr, exp in (('file("SKSE/Plugins/A.dll")', True), ('readable("../skse64_loader.exe")', True), ('file("nope.dll")', False), ('file("A.esp")', True), ('version("nope.esp", >=, "1.0")', False), ('version("nope.esp", <, "1.0")', True)): self.assertIs(bt.evaluate(expr, c1), exp, expr)
@@ -887,64 +922,67 @@ class Conditions(unittest.TestCase):
   for expr, exp in (('version("A.esp", >=, "4.3")', True), ('version("A.esp", <, "4.3.1")', False), ('version("A.esp", ==, "4.3.1")', True), ('checksum("A.esp", ABCD1234)', True), ('checksum("A.esp", 11111111)', False), ('is_master("A.esp")', True), ('is_master("B.esp")', False), ('product_version("../SkyrimSE.exe", >=, "1.6.640.0")', True)): self.assertIs(bt.evaluate(expr, c2), exp, expr)
   c3 = self.ctx(files=lambda _p: None, list_dir=lambda d: ['Bashed Patch, 0.esp', 'x.esp'] if d == '' else None)
   for expr, exp in (('file("Bashed Patch.*\\.esp")', True), ('file("Other.*\\.esp")', False), ('file("sub/Other.*\\.esp")', UNKNOWN), ('many("[a-z]\\.esp|Bashed.*")', True)): self.assertIs(bt.evaluate(expr, c3), exp, expr)
-  for a, b, exp in (('1.10', '1.9', 1), ('4.3.1', '4.3.1', 0), ('4.3', '4.3.0', 0), ('4.3.1', '4.3', 1), ('1.0a', '1.0', -1), ('2', '10', -1)): self.assertEqual(exp, bt.compare_versions(a, b))
+  for a, b, exp in (('1.10', '1.9', 1), ('4.3.1', '4.3.1', 0), ('4.3', '4.3.0', 0), ('4.3.1', '4.3', 1), ('1.0a', '1.0', -1), ('2', '10', -1)): ae(exp,
+      bt.compare_versions(a, b))
 class DescriptionTags(unittest.TestCase):
  def test_markers_and_tes4_snam(self):
-  self.assertEqual((['Names', 'Stats', 'Delev'], []), (bt.parse_bash_tags('x {{BASH:Names, Stats}} y {{bash:Delev,Names}}'), bt.parse_bash_tags('no tags')))
+  ae((['Names', 'Stats', 'Delev'], []), (bt.parse_bash_tags('x {{BASH:Names, Stats}} y {{bash:Delev,Names}}'), bt.parse_bash_tags('no tags')))
   with tempfile.TemporaryDirectory() as tmp:
    p = Path(tmp) / 'a.esp'
-   p.write_bytes(tes4_with_snam('Patch for X. {{BASH:Invent.Add,Relev}}'))
-   self.assertEqual(['Invent.Add', 'Relev'], bt.read_description_tags(p))
-   p.write_bytes(tes4_with_snam('plain description'))
-   self.assertEqual([], bt.read_description_tags(p))
-   p.write_bytes(tes4_with_snam('A mod.\r\n\r\nVersion: 4.3.8a\r\nRequires 1.6'))
-   self.assertEqual('4.3.8a', bt.description_version(p))
-   p.write_bytes(tes4_with_snam('no number here {{BASH:Names}}'))
+   put(p, tes4_with_snam('Patch for X. {{BASH:Invent.Add,Relev}}'))
+   ae(['Invent.Add', 'Relev'], bt.read_description_tags(p))
+   put(p, tes4_with_snam('plain description'))
+   ae([], bt.read_description_tags(p))
+   put(p, tes4_with_snam('A mod.\r\n\r\nVersion: 4.3.8a\r\nRequires 1.6'))
+   ae('4.3.8a', bt.description_version(p))
+   put(p, tes4_with_snam('no number here {{BASH:Names}}'))
    self.assertIsNone(bt.description_version(p))
-   p.write_bytes(b'NOPE' + b'\x00' * 40)
+   put(p, b'NOPE' + b'\x00' * 40)
    with self.assertRaises(ValueError): bt.read_description_tags(p)
 class Coverage(unittest.TestCase):
  def test_tags_covering_and_corrected_entries(self):
   cover = bt.tags_covering
   three = ['Actors.Factions.Add', 'Actors.Factions.Change', 'Actors.Factions.Remove']
   cases = ((b'NPC_', b'SPLO', ['Actors.Spells', 'Names', 'Relev'], ['Actors.Spells']), ('LVLI', 'LVLO', ['Relev', 'Delev', 'Keywords'], ['Relev', 'Delev']), ('WEAP', 'FULL', ['Names'], ['Names']), ('WEAP', 'KWDA', ['Names', 'NoMerge', 'Unknown.Tag'], []), ('CELL', 'XCLL', ['C.Light', 'C.Water'], ['C.Light']), ('NPC_', 'SNAM', ['Actors.Factions'], three), ('NPC_', 'SNAM', ['Factions'], three), ('CONT', 'CNTO', ['Invent'], ['Invent.Add', 'Invent.Remove']), ('NPC_', 'PRKR', ['Actors.Perks.Add'], ['NPC.Perks.Add']), ('CELL', 'XCLC', ['C.GridFlags'], ['C.ForceHideLand']), ('FACT', 'XNAM', ['Relations'], ['Relations.Add', 'Relations.Change']), ('CELL', 'XCLL', ['C.SkyLighting'], []), ('CELL', 'DATA', ['C.SkyLighting'], ['C.SkyLighting']), ('CELL', 'DATA', ['C.RecordFlags'], []), ('CELL', bt.HEADER_FLAGS, ['C.RecordFlags'], ['C.RecordFlags']), ('CELL', 'DATA', ['C.Owner', 'C.Climate', 'C.Water', 'C.MiscFlags'], ['C.Owner', 'C.Climate', 'C.Water', 'C.MiscFlags']), ('CELL', 'LNAM', ['C.Light'], []), ('CELL', 'LTMP', ['C.Light'], ['C.Light']), ('SNDR', 'GNAM', ['Sound'], ['Sound']), ('MUSC', 'SNAM', ['Sound'], []), ('COBJ', 'DATA', ['Stats'], []), ('WEAP', 'DATA', ['Stats'], ['Stats']), ('NPC_', 'VMAD', list(bt.TAG_COVERAGE), []), ('COBJ', 'CNTO', ['Invent.Add'], ['Invent.Add']), ('OTFT', 'INAM', ['Invent.Add', 'Outfits.Add'], ['Outfits.Add']), ('NPC_', 'SOFT', ['NPC.DefaultOutfit'], []))
-  for rt, sub, tags, exp in cases: self.assertEqual(exp, cover(rt, sub, tags), (rt, sub, tags))
-  for sub in ('CTDA', 'CNAM', 'SNAM', 'FNAM'): self.assertEqual([], cover('SNDR', sub, ['Sound']), sub)
+  for rt, sub, tags, exp in cases: ae(exp, cover(rt, sub, tags), (rt, sub, tags))
+  for sub in ('CTDA', 'CNAM', 'SNAM', 'FNAM'): ae([], cover('SNDR', sub, ['Sound']), sub)
   self.assertNotIn('Scripts', bt.TAG_COVERAGE)
   for tag in ('NPC.Eyes', 'NPC.Hair', 'R.Eyes', 'R.Head', 'NpcFacesForceFullImport'): self.assertNotIn(tag, bt.TAG_COVERAGE)
  def test_partial_facts_phase1_and_layout(self):
   partial = {t for t, f in bt.TAG_FACTS.items() if f['partial_subrecord']}
   for tag in ('Stats', 'Sound', 'Graphics', 'EffectStats', 'EnchantmentStats', 'Actors.ACBS', 'Actors.AIData', 'Actors.Stats', 'C.Owner', 'C.Climate', 'C.Water', 'C.SkyLighting', 'C.MiscFlags', 'C.ForceHideLand', 'R.Stats', 'R.Skills', 'R.Body-Size-F', 'R.Body-Size-M', 'R.Voice-F', 'R.Voice-M'): self.assertIn(tag, partial, tag)
   for tag in ('C.RecordFlags', 'Actors.RecordFlags', 'Keywords', 'ObjectBounds', 'C.Light', 'C.Regions', 'C.ImageSpace', 'Outfits.Add'): self.assertNotIn(tag, partial, tag)
-  self.assertEqual(set(bt.TAG_COVERAGE), set(bt.TAG_FACTS))
+  ae(set(bt.TAG_COVERAGE), set(bt.TAG_FACTS))
   for tag, facts in bt.TAG_FACTS.items():
    self.assertTrue(facts['merge'] in ('attr', 'entries', 'cell') and facts['phase1'] in (None, 'SAFE', 'SAFE_IF', 'UNSAFE') and isinstance(facts['partial_subrecord'], bool) and facts['note'] and facts['src'], tag)
    if facts['phase1'] == 'SAFE':
-    self.assertFalse(facts['partial_subrecord'], tag)
+    af(facts['partial_subrecord'], tag)
     for types, subs in bt.TAG_COVERAGE[tag]:
      for sub in subs: self.assertTrue(any((k in bt.FORMID_LAYOUT for k in [(t, sub) for t in sorted(types or [])] + [('*', sub)])), (tag, sub))
   for alias, targets in bt.TAG_ALIASES.items(): self.assertTrue(all((t in bt.TAG_COVERAGE for t in targets)), alias)
   wanted = {'Keywords', 'C.ImageSpace', 'C.Acoustic', 'C.Encounter', 'C.Location', 'C.Music', 'C.LockList', 'C.Regions', 'C.Water', 'C.Climate', 'C.Light', 'Invent.Add', 'Invent.Remove', 'Actors.Spells', 'Actors.AIPackages', 'Factions', 'Outfits', 'Relev', 'Delev', 'ObjectBounds'}
-  self.assertEqual((wanted, {t for tags in bt.PHASE1_TAGS.values() for t in tags}, 'UNSAFE', 'SAFE'), (set(bt.PHASE1_TAGS), {t for t, f in bt.TAG_FACTS.items() if f['phase1']}, bt.TAG_FACTS['C.Water']['phase1'], bt.TAG_FACTS['Keywords']['phase1']))
+  ae((wanted, {t for tags in bt.PHASE1_TAGS.values() for t in tags}, 'UNSAFE', 'SAFE'), (set(bt.PHASE1_TAGS), {t for t,
+      f in bt.TAG_FACTS.items() if f['phase1']}, bt.TAG_FACTS['C.Water']['phase1'], bt.TAG_FACTS['Keywords']['phase1']))
   lay = bt.FORMID_LAYOUT
-  self.assertEqual(((4,), 12, (0,), (4,), (), ()), (lay['LVLI', 'LVLO']['fids'], lay['LVLI', 'LVLO']['size'], lay['NPC_', 'SNAM']['fids'], lay['*', 'COED']['conditional_fids'], lay['*', 'OBND']['fids'], lay['CELL', 'XCLL']['fids']))
+  ae(((4,), 12, (0,), (4,), (), ()), (lay['LVLI', 'LVLO']['fids'], lay['LVLI', 'LVLO']['size'], lay['NPC_', 'SNAM']['fids'], lay['*',
+      'COED']['conditional_fids'], lay['*', 'OBND']['fids'], lay['CELL', 'XCLL']['fids']))
   for key, item in lay.items():
    self.assertTrue(item['src'] and all((off % 4 == 0 for off in item['fids'])), key)
-   if 'element' in item: self.assertEqual(4, item['element'], key)
+   if 'element' in item: ae(4, item['element'], key)
 class LoadAndResolver(unittest.TestCase):
  def test_pin_and_data_file_resolver(self):
   with tempfile.TemporaryDirectory() as tmp:
    root = Path(tmp)
    p = root / 'masterlist.yaml'
    p.write_text(FIXTURE, encoding='utf-8', newline='\n')
-   digest = hashlib.sha256(p.read_bytes()).hexdigest()
-   self.assertEqual(4, len(bt.load_masterlist(p, digest).plugins))
+   digest = hashlib.sha256(rbytes(p)).hexdigest()
+   ae(4, len(bt.load_masterlist(p, digest).plugins))
    with self.assertRaises(bt.MasterlistError): bt.load_masterlist(p, '0' * 64)
-   (root / 'mod' / 'SKSE' / 'Plugins').mkdir(parents=True)
-   (root / 'mod' / 'SKSE' / 'Plugins' / 'A.DLL').write_bytes(b'abc')
-   (root / 'mod' / 'B.esp').write_bytes(b'x')
+   md(root / 'mod/SKSE/Plugins')
+   put(root / 'mod/SKSE/Plugins/A.DLL', b'abc')
+   put(root / 'mod/B.esp', b'x')
    (root / 'game').mkdir()
-   (root / 'game' / 'skse64_loader.exe').write_bytes(b'x')
+   put(root / 'game/skse64_loader.exe', b'x')
    res = bt.DataFileResolver([root / 'mod'], root / 'game')
    c = bt.ConditionContext(files=res.files, list_dir=res.list_dir, checksums=res.checksums)
    for expr, exp in (('file("skse/plugins/a.dll")', True), ('file("../skse64_loader.exe")', True), ('file("SKSE/Plugins/([^\\.]+\\.dll)")', True), ('file("missing.dll")', False), ('checksum("SKSE/Plugins/A.dll", 352441C2)', True)): self.assertIs(bt.evaluate(expr, c), exp, expr)

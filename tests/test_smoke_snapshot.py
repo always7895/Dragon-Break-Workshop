@@ -1,24 +1,24 @@
 import unittest
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put, rtxt
 
 class SnapshotSmoke(FakeMO2, unittest.TestCase):
     def test_snapshot_restore_profile_ini_and_game_root(self):
-        profile = self.mo2 / "profiles" / "Smoke"
-        mod = self.mo2 / "mods" / "Replace"
+        profile = self.mo2 / 'profiles/Smoke'
+        mod = self.mp('Replace')
         profile.mkdir()
         mod.mkdir()
-        (profile / "plugins.txt").write_text("*Old.esp\n", "utf-8")
-        (self.ini / "Skyrim.ini").write_text("before\n", "utf-8")
-        (self.game / "skse64_loader.exe").write_bytes(b"old")
-        (mod / "old.txt").write_text("original", "utf-8")
+        put(profile / "plugins.txt", "*Old.esp\n")
+        put(self.ini / "Skyrim.ini", "before\n")
+        put(self.game / "skse64_loader.exe", b"old")
+        put(mod / "old.txt", "original")
         snap = modops.snapshot(self.ctx, mods=["Replace", "Added"], game_files=["skse64_loader.exe", "new_skse.dll"])
-        (profile / "plugins.txt").write_text("replaced", "utf-8")
-        (self.ini / "Skyrim.ini").write_text("changed", "utf-8")
-        (self.game / "skse64_loader.exe").write_bytes(b"new")
-        (self.game / "new_skse.dll").write_bytes(b"added")
-        (mod / "old.txt").write_text("changed", "utf-8")
-        (self.mo2 / "mods" / "Added").mkdir()
+        put(profile / "plugins.txt", "replaced")
+        put(self.ini / "Skyrim.ini", "changed")
+        put(self.game / "skse64_loader.exe", b"new")
+        put(self.game / "new_skse.dll", b"added")
+        put(mod / "old.txt", "changed")
+        (self.mp('Added')).mkdir()
         self.assertGreaterEqual(modops.restore(snap), 6)
         self.assertEqual(("*Old.esp\n", "before\n", b"old", False, False, "original"),
-                         ((profile / "plugins.txt").read_text("utf-8"), (self.ini / "Skyrim.ini").read_text("utf-8"),
+                         (rtxt(profile / "plugins.txt"), rtxt(self.ini / "Skyrim.ini"),
                           (self.game / "skse64_loader.exe").read_bytes(), (self.game / "new_skse.dll").exists(), (self.mo2 / "mods" / "Added").exists(), (mod / "old.txt").read_text("utf-8")))

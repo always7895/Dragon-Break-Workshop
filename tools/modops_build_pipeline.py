@@ -3,44 +3,46 @@ import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.El
 from pathlib import Path
 from modops_shared import (
     active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, is_dict, is_text, mkdirs, qa_table, read_json_or,
-    sha256_json as _digest, unlink_ok,
+    sha256_json as _digest, unlink_ok, cf, gseq, is_list, is_int, pf, read_json_dict, load_consts, gl, gt, m2, mp, exi, extcf, gs, isd, isf, relp, fsz,
 )
 from modops_size import _bare, _cf, _linked
-from modops_shared import load_consts
 load_consts(globals(), "build_pipeline_c")
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
-def _plain(path): return (p := Path(path)).is_file() and not _linked(p)
-def _plain_dir(p): return p.is_dir() and not _linked(p)
+def _plain(path): return isf(p := Path(path)) and not _linked(p)
+def _plain_dir(p): return isd(p) and not _linked(p)
 def _at(root, rel): return root.joinpath(*rel.split("/"))
-def _slider_dir(ctx, mod): return ctx.mo2 / "mods" / mod / "CalienteTools" / "BodySlide"
-def _nif_count(rels): return sum(Path(rel).suffix.casefold() == ".nif" for rel in rels)
+def _slider_dir(ctx, mod): return mp(ctx, mod) / 'CalienteTools/BodySlide'
+def _nif_count(rels): return sum(extcf(Path(rel)) == ".nif" for rel in rels)
 def _safe_tree(root):
     _need(_plain_dir(root), f"not a plain directory: {root}")
     files = {}
     for base, dirs, names in os.walk(root, followlinks=False):
-        for n in dirs + names: _need(not _linked(p := Path(base) / n), f"linked build input/output is forbidden: {p}")
+        for n in dirs + names: _need(not _linked(p := Path(base, n)), f"linked build input/output is forbidden: {p}")
         for n in names:
-            _need((p := Path(base) / n).is_file(), f"not a regular file: {p}")
-            _need((folded := (rel := p.relative_to(root).as_posix()).casefold()) not in files, f"case-colliding path: {rel}")
+            _need(isf(p := Path(base, n)), f"not a regular file: {p}")
+            _need((folded := (rel := relp(p, root)).casefold()) not in files, f"case-colliding path: {rel}")
             files[folded] = (rel, p)
     return {k: files[k] for k in sorted(files)}
 def _idle(): require_idle("offline build or game-root deployment")
 def _valid_groups(groups): return isinstance(groups, list) and bool(groups) and len(set(groups)) == len(groups) and not any(not isinstance(i, str) or not i or any(c in i for c in "\n\r;,|") for i in groups)
 def _body_config(config):
-    if not is_dict(config) or not config.get("enabled", False): return None
+    if not is_dict(config) or not config.get("enabled", False): return
     required = {"tool_mod", "source_mods", "preset", "groups", "output_mod", "tool_sha256"}
     optional = {"enabled", "timeout_seconds", "trimorphs", "merge_missing", "receipt", "cold_install_groups", "cold_install_all_groups"}
     _need(not (set(config) - (required | optional)) and required.issubset(config), "Invalid or incomplete BodySlide configuration")
     modops = _modops()
     for key in _QT1: _need(modops.simple_name(config[key]) == config[key], f"unsafe BodySlide {key}")
     src, groups, cold_groups, rname = config["source_mods"], config["groups"], config.get("cold_install_groups"), config.get("receipt", BODY_ADDITIONS)
-    _need(isinstance(src, list) and src and len({str(x).casefold() for x in src}) == len(src) and all(modops.simple_name(n) == n for n in src), "BodySlide requires unique safe ordered source mods")
+    _need(is_list(src) and src and len({cf(x) for x in src}) == len(src) and all(modops.simple_name(n) == n for n in src),
+        "BodySlide requires unique safe ordered source mods")
     _need(is_text(config["preset"]) and config["preset"] and "\n" not in config["preset"], "invalid BodySlide preset")
     _need(_valid_groups(groups) and (cold_groups is None or _valid_groups(cold_groups)), "BodySlide groups must be unique plain group names")
     _need(is_text(config["tool_sha256"]) and _QR100.fullmatch(config["tool_sha256"]), "BodySlide executable SHA256 pin missing")
-    _need(isinstance(rname, str) and rname == Path(rname).name and rname.startswith(".modops-bodyslide-additions") and rname.endswith(".json"), "invalid BodySlide receipt name")
-    _need(all(isinstance(config.get(k, False), bool) for k in ("merge_missing", "trimorphs", "cold_install_all_groups")) and type(t := config.get("timeout_seconds", 1800)) is int and 1 <= t <= 10800, "Invalid BodySlide boolean or timeout")
+    _need(is_text(rname) and rname == Path(rname).name and rname.startswith(".modops-bodyslide-additions") and rname.endswith(".json"),
+        "invalid BodySlide receipt name")
+    _need(all(isinstance(config.get(k, False), bool) for k in ("merge_missing", "trimorphs",
+        "cold_install_all_groups")) and is_int(t := config.get("timeout_seconds", 1800)) and 1 <= t <= 10800, "Invalid BodySlide boolean or timeout")
     return config
 def _body_files(ctx, config):
     tool = _slider_dir(ctx, config["tool_mod"])
@@ -53,7 +55,7 @@ def _body_files(ctx, config):
         root = _slider_dir(ctx, mod)
         rows = {}
         for part in BODY_PARTS:
-            if (directory := root / part).is_dir():
+            if isd(directory := root / part):
                 for rel, p in _safe_tree(directory).values():
                     dest = part + "/" + rel
                     rows[dest] = {"sha256": _hash(p), "path": str(p)}
@@ -61,7 +63,7 @@ def _body_files(ctx, config):
         _need(bool(rows), f"BodySlide source has no slider files: {mod}")
         manifest["sources"][mod] = {k: r["sha256"] for k, r in sorted(rows.items())}
     from modops_shared import generator_modlist_sha256
-    _need(_plain(order := ctx.profile_dir / "modlist.txt"), "BodySlide requires a current MO2 modlist.txt")
+    _need(_plain(order := pf(ctx, "modlist.txt")), "BodySlide requires a current MO2 modlist.txt")
     manifest["modlist_sha256"] = generator_modlist_sha256(order, config["output_mod"])
     return tool, tool_files, data, manifest, _digest(manifest)
 def _xml_names(folder, tag): return {n.attrib["name"] for f in folder.glob("*.xml") for n in ET.parse(f).getroot().iter(tag) if n.attrib.get("name")}
@@ -79,15 +81,15 @@ def _body_output_files(output):
     files = {}
     for rel, path in _safe_tree(output).values():  # _safe_tree already refuses case collisions
         if rel in (BODY_RECEIPT, BODY_LOG): continue
-        _need(Path(rel).suffix.casefold() in _QT0, f"unexpected BodySlide output file: {rel}")
-        _need(path.stat().st_size > 0, f"empty BodySlide output: {rel}")
+        _need(extcf(Path(rel)) in _QT0, f"unexpected BodySlide output file: {rel}")
+        _need(fsz(path) > 0, f"empty BodySlide output: {rel}")
         files[rel] = _hash(path)
     _need(_nif_count(files), "BodySlide output has 0 .nif meshes")
     return dict(sorted(files.items()))
 def _body_existing(target):
-    if not target.exists(): return None
+    if not exi(target): return
     _need(_plain_dir(target), "BodySlide output target is not a plain directory")
-    if not any(target.iterdir()): return None
+    if not any(target.iterdir()): return
     receipt = target / BODY_RECEIPT
     _need(_plain(receipt), "BodySlide output is owner-managed, not receipt-owned; refusing overwrite")
     old = _modops().load_json(receipt)
@@ -97,10 +99,10 @@ def _run_logged(args, runner, timeout, **opts):
     if os.name == "nt": opts["creationflags"] = subprocess.CREATE_NO_WINDOW
     return runner(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False, **opts)
 def _body_workdir(ctx):
-    mkdirs(work := ctx.mo2 / "modops")
+    mkdirs(work := m2(ctx, "modops"))
     return tempfile.TemporaryDirectory(prefix="bodyslide-", dir=work)
 def _run_bodyslide_stage(temp, tool, data, config, runner=None):
-    stage = temp / "CalienteTools" / "BodySlide"
+    stage = temp / 'CalienteTools/BodySlide'
     game_data = temp / "Data"
     output = temp / "output"
     shutil.copytree(tool, stage)
@@ -123,12 +125,12 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True, runner=None, evid
     if (config := _body_config(config)) is None: return {"status": "NOT_CONFIGURED"}
     if config.get("merge_missing"): return _run_bodyslide_merge(ctx, config, execute=execute, runner=runner)
     tool, _, data, manifest, fingerprint = _body_files(ctx, config)
-    target = ctx.mo2 / "mods" / config["output_mod"]
+    target = mp(ctx, config["output_mod"])
     try: old = _body_existing(target) if publish else None
     except ValueError as exc:
         if execute: raise
         return {"status": "UNOWNED_OR_TAMPERED_OUTPUT", "note": str(exc), "modlist_sha256": manifest["modlist_sha256"]}
-    mark_bs = read_json_or(Path(ctx.profile_dir) / "modops-tool-marks.json", {})
+    mark_bs = read_json_or(pf(ctx, "modops-tool-marks.json"), {})
     stale_mark = is_dict(mark_bs) and bool(mark_bs) and not mark_bs.get("bodyslide")
     if old is not None and not stale_mark and old.get("input_fingerprint") == fingerprint:
         return {"status": "CURRENT", "receipt": str(target / BODY_RECEIPT), "mesh_count": old["mesh_count"], "modlist_sha256": manifest["modlist_sha256"]}
@@ -178,15 +180,15 @@ def _cold_config(ctx, config, *, cold=True):
 def _merge_current(target, receipt, fingerprint):
     files = receipt.get("files")
     if receipt.get("schema") != "modops.bodyslide-additions.v1" or receipt.get("input_fingerprint") != fingerprint: return False
-    if not is_dict(files) or receipt.get("owner_stale") or not _target_has_nifs(target): return False
-    return all(_plain(p := _at(target, rel)) and _hash(p) == d for rel, d in files.items())
+    return False if not is_dict(files) or receipt.get("owner_stale") or not _target_has_nifs(target) else all(_plain(p := _at(target,
+        rel)) and _hash(p) == d for rel, d in files.items())
 def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
     tool, _, data, base_manifest, _ = _body_files(ctx, config)
-    target = ctx.mo2 / "mods" / config["output_mod"]
+    target = mp(ctx, config["output_mod"])
     had_target = False
     try:
-        _need(not target.exists() or _plain_dir(target), "BodySlide output target is not a plain directory")
-        had_target = target.exists()
+        _need(not exi(target) or _plain_dir(target), "BodySlide output target is not a plain directory")
+        had_target = exi(target)
         has_nifs, receipt_path = had_target and _target_has_nifs(target), target / config.get("receipt", BODY_ADDITIONS)
         receipt = r if _plain(receipt_path) and is_dict(r := read_json_or(receipt_path, {})) else {}
         recorded, known = (r if is_dict(r := receipt.get("source_fingerprints")) else {}), receipt.get("schema") == "modops.bodyslide-additions.v1"
@@ -196,7 +198,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         manifest = {k: v for k, v in {**base_manifest, "config": active_cfg}.items() if k != "modlist_sha256"}
         fingerprint, source_fp = _digest(manifest), {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
         changed = sorted(mod for mod in source_fp if known and recorded.get(mod) != source_fp[mod])
-        mark_bs = read_json_or(Path(ctx.profile_dir) / "modops-tool-marks.json", {})
+        mark_bs = read_json_or(pf(ctx, "modops-tool-marks.json"), {})
         stale_mark = is_dict(mark_bs) and bool(mark_bs) and not mark_bs.get("bodyslide")
         if has_nifs and not stale_mark and _merge_current(target, receipt, fingerprint):
             _clear_body_failure_evidence(ctx)
@@ -205,7 +207,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         _idle()
         with _body_workdir(ctx) as tmp:
             output, _ = _run_bodyslide_stage(Path(tmp), tool, data, active_cfg, runner=runner)
-            files, tree = _body_output_files(output), (_safe_tree(target) if target.is_dir() else {})
+            files, tree = _body_output_files(output), (_safe_tree(target) if isd(target) else {})
             previous = r if is_dict(r := receipt.get("files")) else {}
             prev_cf, files_cf = {k.casefold(): v for k, v in previous.items()}, _cf(files)
             added = {rel: d for rel, d in files.items() if rel.casefold() not in tree}
@@ -224,11 +226,11 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
                     for rel in obsolete: _at(target, rel).unlink()
                 advanced = recorded if owner_stale else source_fp
                 kept = {rel: d for rel, d in files.items() if rel in added or rel.casefold() in prev_cf}
-                if target.is_dir(): _modops().write_json(receipt_path, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": fingerprint,
+                if isd(target): _modops().write_json(receipt_path, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": fingerprint,
                     "preset": active_cfg["preset"], "groups": list(active_cfg["groups"]), **extra, "files": kept, "source_fingerprints": advanced,
                     "rebuilt": sorted(rebuilt), "removed": obsolete, "owner_stale": sorted(owner_stale), "snapshot": str(snapshot) if snapshot else None})
             except BaseException:
-                if not had_target and target.is_dir(): shutil.rmtree(target, ignore_errors=True)
+                if not had_target and isd(target): shutil.rmtree(target, ignore_errors=True)
                 raise
             _clear_body_failure_evidence(ctx)
             res = {"status": "GENERATED" if (added or rebuilt or obsolete) else "CURRENT", "mesh_count": _nif_count(files), "added_count": len(added),
@@ -240,20 +242,20 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         failed, reason = isinstance(exc, subprocess.SubprocessError), "SUBPROCESS_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__
         if failed: _write_body_failure_evidence(ctx, config, reason, str(exc))
         return {"status": "FAILED" if failed else "UNVERIFIED", "reason": f"{reason}: {exc}", "mesh_count": 0, "added_count": 0}
-def _body_failure_path(ctx): return ctx.mo2 / "modops" / "bodyslide-merge-failed.json"
+def _body_failure_path(ctx): return m2(ctx, 'modops/bodyslide-merge-failed.json')
 def _clear_body_failure_evidence(ctx): _try(lambda: unlink_ok(_body_failure_path(ctx)), None, OSError)
 def _write_body_failure_evidence(ctx, config, reason, detail): _try(lambda: _modops().write_json(_body_failure_path(ctx), {"status": "FAILED", "reason": reason, "detail": detail, "output_mod": config.get("output_mod"), "preset": config.get("preset"), "timeout_seconds": config.get("timeout_seconds", 1800)}), None, OSError)
 SKELETON_REQUIRED, SKELETON_ALLOWED, BEHAVIOUR_OWNER, BEHAVIOUR_MASTER = (SKELETON_FILES[0], SKELETON_FILES[2]), ("XP32 Maximum Skeleton Special Extended - XPMSSE",), "Pandora Output", "0_master.hkx"
 def _is_behaviour(relative): return (low := relative.casefold()).startswith("meshes/actors/") and ((low.endswith(".hkx") and "/behaviors/" in low) or low.endswith("/" + BEHAVIOUR_MASTER))
 def loose_winner_check(mo2, ordered, *, skeleton_allowed=SKELETON_ALLOWED, behaviour_owner=BEHAVIOUR_OWNER):
     from modops_conflicts import scan_files
-    mods = Path(mo2) / "mods"
+    mods = Path(mo2, "mods")
     allowed = _cf(skeleton_allowed)
     conflicts = scan_files(mods, list(ordered))
     by_key = {r["file"].casefold(): r for r in conflicts}
     skeleton = []
     for rel in SKELETON_FILES:
-        owners = hit["losers"] + [hit["winner"]] if (hit := by_key.get(rel.casefold())) else [n for n in ordered if (mods / n / rel).is_file()]
+        owners = hit["losers"] + [hit["winner"]] if (hit := by_key.get(rel.casefold())) else [n for n in ordered if isf(mods / n / rel)]
         if owners: skeleton.append({"file": rel, "winner": owners[-1], "owners": owners, "status": "PASS" if owners[-1].casefold() in allowed else "FAIL"})
         elif rel in SKELETON_REQUIRED: skeleton.append({"file": rel, "winner": None, "owners": [], "status": "FAIL", "reason": "no loose provider for required skeleton"})
     behaviour = [{"file": hit["file"], "winner": hit["winner"], "losers": hit["losers"],
@@ -263,29 +265,29 @@ def loose_winner_check(mo2, ordered, *, skeleton_allowed=SKELETON_ALLOWED, behav
 def sliderset_coverage(ctx, body, *, himbo=None):
     from modops_conflicts import ordered_mods
     enabled = ordered_mods(ctx.profile_dir)
-    sources = [str(n) for n in body.get("source_mods", [])]
-    built_rec = read_json_or(ctx.mo2 / "mods" / str(body.get("output_mod", "")) / str(body.get("receipt", BODY_ADDITIONS)), {}) or {}
-    sources += [str(n) for n in (built_rec.get("source_fingerprints") or ()) if str(n).casefold() not in _cf(sources)]
+    sources = [str(n) for n in gl(body, "source_mods")]
+    built_rec = read_json_dict(mp(ctx, str(gs(body, "output_mod"))) / str(body.get("receipt", BODY_ADDITIONS)))
+    sources += [str(n) for n in (gseq(built_rec, "source_fingerprints")) if cf(n) not in _cf(sources)]
     himbo_status = None
     himbo_sources = []
     if is_dict(himbo) and himbo.get("enabled"):
         picked = __import__("modops_autogen").resolve_himbo(ctx, body, himbo)
         himbo_status = picked["status"]
-        himbo_sources = list(picked.get("source_mods", [])) if picked["status"] == "OK" else []
+        himbo_sources = list(gl(picked, "source_mods")) if picked["status"] == "OK" else []
     source_cf, himbo_cf, enabled_cf, rows, uncovered, groups_found, errors = _cf(sources), _cf(himbo_sources), _cf(enabled), [], [], set(), []
     for mod in enabled:
-        if not (sets := _slider_dir(ctx, mod) / "SliderSets").is_dir(): continue
-        count = sum(p.is_file() for p in sets.iterdir())
+        if not isd(sets := _slider_dir(ctx, mod) / "SliderSets"): continue
+        count = sum(isf(p) for p in sets.iterdir())
         low = mod.casefold()
         covered = "empty" if not count else "source_mods" if low in source_cf else "himbo" if low in himbo_cf else None
         if covered is None: uncovered.append(mod)
         rows.append({"mod": mod, "sets": count, "covered_by": covered})
     for name in sources:
-        if name.casefold() in enabled_cf and (root := _slider_dir(ctx, name)).is_dir():
+        if name.casefold() in enabled_cf and isd(root := _slider_dir(ctx, name)):
             try: groups_found.update(_body_xml_names(root)[1])
             except (ET.ParseError, OSError) as exc: errors.append(f"{name}: {type(exc).__name__}")
     from modops_loggates import bodyslide_uncovered_rows
-    missing_groups = sorted(set(body.get("groups", [])) - groups_found)
+    missing_groups = sorted(set(gl(body, "groups")) - groups_found)
     not_enabled = sorted(n for n in sources if n.casefold() not in enabled_cf)
     return {"enabled_with_sets": rows, "uncovered": uncovered, "uncovered_rows": bodyslide_uncovered_rows(ctx.mo2, uncovered),
         "missing_groups": missing_groups, "configured_not_enabled": not_enabled, "errors": errors, "himbo_status": himbo_status,
@@ -310,10 +312,10 @@ def topo_order(stages=None):
     return order
 def merge_registry_stages(stages, reg):
     dags = {tid: e["dag"] for tid, e in reg.items() if e["enabled"] and "dag" in e}
-    new = {tid: (tuple(dag.get("after", ())), tuple(dag["tags"])) for tid, dag in dags.items()}
+    new = {tid: (tuple(gt(dag, "after")), tuple(dag["tags"])) for tid, dag in dags.items()}
     _need(not (set(new) & set(stages)) and all(t and set(t) <= set(TAGS) for _, t in new.values()), "registry stage: duplicate id or missing/unknown impact tag")
-    _need({b for dag in dags.values() for b in dag.get("before", ())} <= set(out := {**stages, **new}), "registry stage: unknown downstream stage")
-    out = {s: (tuple(dict.fromkeys((*deps, *(t for t, dag in dags.items() if s in dag.get("before", ()))))), tags) for s, (deps, tags) in out.items()}
+    _need({b for dag in dags.values() for b in gt(dag, "before")} <= set(out := {**stages, **new}), "registry stage: unknown downstream stage")
+    out = {s: (tuple(dict.fromkeys((*deps, *(t for t, dag in dags.items() if s in gt(dag, "before"))))), tags) for s, (deps, tags) in out.items()}
     return {s: out[s] for s in topo_order(out)} if dags else stages
 STAGES = merge_registry_stages(STAGES, load_tool_registry())
 def plan_incremental_tools(_prev_digests, mod_deltas, **_identity):

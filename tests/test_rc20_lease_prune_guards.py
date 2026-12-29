@@ -4,7 +4,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import CHILD_LIMIT, TOOLS as TOOLS_DIR
+from fixture import CHILD_LIMIT, TOOLS as TOOLS_DIR, pm, pn, po, put, rbytes, rtxt, wjson, md, ae, af, at
 import modops, modops_shared, modops_stability, modops_worldqa
 
 class _LiveLoopbackLease:
@@ -26,7 +26,7 @@ class _LiveLoopbackLease:
         self._thread = threading.Thread(target=self._serve, daemon=True)
     def write_state(self, state, fence):
         self.state = state
-        for p, d in ((self.state_path, state), (self.fence_path, fence)): p.write_text(json.dumps(d), "utf-8")
+        for p, d in ((self.state_path, state), (self.fence_path, fence)): wjson(p, d)
     env = lambda self: {"DBW_LEASE_STATE_PATH": str(self.state_path), "DBW_LEASE_RUN_ID": self.run_id, "DBW_LEASE_ATTEMPT_ID": self.attempt_id,
                         "DBW_LEASE_SESSION_ID": str(self.session_id), "DBW_LEASE_FENCE_PATH": str(self.fence_path),
                         "DBW_LEASE_HOLDER_PID": str(os.getpid()), "DBW_LEASE_START_FILETIME": str(self.start_filetime)}
@@ -55,8 +55,8 @@ class _LiveLoopbackLease:
         return (self.session_id if session == 0 and pid == os.getpid() else session), created, user, alive
     def __enter__(self):
         self._overrides = ExitStack()
-        self._overrides.enter_context(mock.patch.object(modops_shared, "_desktop_fence_path", return_value=self.fence_path))
-        self._overrides.enter_context(mock.patch.object(modops_shared, "_lease_process_info", side_effect=self._process_info))
+        self._overrides.enter_context(po(modops_shared, "_desktop_fence_path", self.fence_path))
+        self._overrides.enter_context(po(modops_shared, "_lease_process_info", se=self._process_info))
         self._thread.start()
         return self
     def __exit__(self, *_):
@@ -68,7 +68,7 @@ class _LiveLoopbackLease:
 _clear_dbw_env = lambda: {k: v for k, v in os.environ.items() if not k.startswith("DBW_")}
 
 def _patch_many(stack, pairs):
-    for mod, attr, kw in pairs: stack.enter_context(mock.patch.object(mod, attr, **kw) if isinstance(kw, dict) else mock.patch.object(mod, attr, kw))
+    for mod, attr, kw in pairs: stack.enter_context(mock.patch.object(mod, attr, **kw) if isinstance(kw, dict) else pn(mod, attr, kw))
 
 class LeaseGuardTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows account folders")
@@ -77,10 +77,10 @@ class LeaseGuardTests(unittest.TestCase):
         fence = lambda env: Path(json.loads(subprocess.check_output([sys.executable, "-B", "-I", "-c", code, str(TOOLS_DIR)], env=env, encoding="utf-8", timeout=CHILD_LIMIT)))
         original = fence(os.environ)
         with tempfile.TemporaryDirectory() as directory:
-            local = Path(directory) / "sandbox-user" / "AppData" / "Local"
-            local.mkdir(parents=True)
+            local = Path(directory) / 'sandbox-user/AppData/Local'
+            md(local)
             redirected = {**os.environ, "USERPROFILE": str(local.parents[1]), "LOCALAPPDATA": str(local), "APPDATA": str(local.parent / "Roaming")}
-            self.assertTrue(fence(redirected) == original and original.parents[2] != local)
+            at(fence(redirected) == original and original.parents[2] != local)
     def test_inert_partial_and_blank_lease_env(self):
         with mock.patch.dict(os.environ, _clear_dbw_env(), clear=True): self.assertIsNone(modops_shared.require_desktop_lease("noop"))
         for key, val, pat in (("partial", "only-one", "DESKTOP_LEASE_LOST:partial"), ("blank", " ", "incomplete")):
@@ -88,16 +88,16 @@ class LeaseGuardTests(unittest.TestCase):
                 modops_shared.require_desktop_lease(key)
     def test_live_loopback_lease_and_revocation_failures(self):
         with tempfile.TemporaryDirectory() as tmp, _LiveLoopbackLease(Path(tmp)) as lease, mock.patch.dict(os.environ, _clear_dbw_env() | lease.env(), clear=True):
-            self.assertEqual(modops_shared.require_desktop_lease("live_ok")["run_id"], "run-rc20")
+            ae(modops_shared.require_desktop_lease("live_ok")["run_id"], "run-rc20")
             with mock.patch.dict(os.environ, {"DBW_LEASE_SESSION_ID": "0"}), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "Invalid DBW_LEASE_SESSION_ID"): modops_shared.require_desktop_lease("service_session_refused")
             lease.bad_mac = True
             with self.assertRaises(modops_shared.DesktopLeaseError): modops_shared.require_desktop_lease("bad_mac")
             lease.bad_mac = False
-            lease.fence_path.write_text(json.dumps(dict(lease.state, attempt_id="other")), "utf-8")
+            wjson(lease.fence_path, dict(lease.state, attempt_id="other"))
             with self.assertRaises(modops_shared.DesktopLeaseError): modops_shared.require_desktop_lease("fence_mismatch")
-            lease.fence_path.write_text(json.dumps(lease.state), "utf-8")
+            wjson(lease.fence_path, lease.state)
             false_fence = Path(tmp) / "other-fence.json"
-            false_fence.write_bytes(lease.fence_path.read_bytes())
+            put(false_fence, rbytes(lease.fence_path))
             for env_over, ctx_name, pat in (({"DBW_LEASE_FENCE_PATH": str(false_fence)}, "foreign_fence", "authoritative session fence"), ({"DBW_LEASE_START_FILETIME": "1"}, "wrong_generation", "env identity mismatch")):
                 with mock.patch.dict(os.environ, env_over), self.assertRaisesRegex(modops_shared.DesktopLeaseError, pat): modops_shared.require_desktop_lease(ctx_name)
             good = dict(lease.state)
@@ -122,42 +122,44 @@ class LeaseGuardTests(unittest.TestCase):
                                                       (("WinSta0", wrong, wrong), True, None, "no longer active"), (("WinSta0", wrong, wrong), True, wrong, "no longer active"),
                                                       (("WinSta0", desktop, desktop), False, None, "session is disconnected")):
                 sup = env if override is None else env | {"DBW_LEASE_INPUT_DESKTOP": override}
-                with self.subTest(names=names, override=override, connected=connected), mock.patch.dict(os.environ, sup, clear=True), mock.patch.object(modops_shared, "_lease_desktop_names", return_value=names), mock.patch.object(modops_shared, "_lease_session_active", return_value=connected):
-                    if refusal is None: self.assertEqual(modops_shared.require_desktop_lease("isolated")["input_desktop"], desktop)
+                with self.subTest(names=names, override=override, connected=connected), mock.patch.dict(os.environ, sup, clear=True), po(modops_shared,
+                    "_lease_desktop_names", names), po(modops_shared, "_lease_session_active", connected):
+                    if refusal is None: ae(modops_shared.require_desktop_lease("isolated")["input_desktop"], desktop)
                     else:
                         with self.assertRaisesRegex(modops_shared.DesktopLeaseError, refusal): modops_shared.require_desktop_lease("isolated")
 
 class PrePruneBarrierTests(unittest.TestCase):
     def setUp(self):  # these trees prove barrier mechanics on two snapshot victims, not the retention count (INV11 covers that)
-        import modops_lean
-        self.enterContext(mock.patch.object(modops_lean, "backup_victims", lambda ctx: (sorted(p for p in ctx.backup.iterdir() if p.name.startswith("snapshot-"))[:2], {})))
+        import modops_vfs_engine as vfs_ln
+        self.enterContext(pn(vfs_ln, "backup_victims", lambda ctx: (sorted(p for p in ctx.backup.iterdir() if p.name.startswith("snapshot-"))[:2], {})))
     def _build_prune_tree(self, root):
         mo2 = root / "mo2"
-        profile_dir, mods, states, downloads, backup = mo2 / "profiles" / "ModOps-Main", mo2 / "mods", mo2 / "modops" / "states", mo2 / "downloads", root / "backups"
-        for d in (profile_dir, mods, states, downloads, backup, mods / "KeepMod", mods / "ExtraMod"): d.mkdir(parents=True, exist_ok=True)
-        (states / "keep.json").write_text(json.dumps({"name": "KeepMod"}), "utf-8")
-        (states / "extra.json").write_text(json.dumps({"name": "ExtraMod"}), "utf-8")
-        (mods / "ExtraMod" / ".modops-install.json").write_text("{}", "utf-8")
-        (downloads / "extra.zip").write_bytes(b"zipdata")
-        modops.record_provenance(mo2 / "modops" / "modops-provenance.json", "installed", {"name": "Extra", "kind": "github", "repo": "a/b", "archive": "extra.zip", "sha256": hashlib.sha256(b"zipdata").hexdigest()})
+        profile_dir, mods, states, downloads, backup = mo2 / 'profiles/ModOps-Main', mo2 / "mods", mo2 / 'modops/states', mo2 / "downloads", root / "backups"
+        for d in (profile_dir, mods, states, downloads, backup, mods / "KeepMod", mods / "ExtraMod"): md(d)
+        wjson(states / "keep.json", {"name": "KeepMod"})
+        wjson(states / "extra.json", {"name": "ExtraMod"})
+        put(mods / 'ExtraMod/.modops-install.json', "{}")
+        put(downloads / "extra.zip", b"zipdata")
+        modops.record_provenance(mo2 / 'modops/modops-provenance.json', "installed", {"name": "Extra", "kind": "github", "repo": "a/b",
+            "archive": "extra.zip", "sha256": hashlib.sha256(b"zipdata").hexdigest()})
         os.utime(downloads / "extra.zip", (time.time() - 100,) * 2)
-        (downloads / "extra.zip.meta").write_text("meta", "utf-8")
+        put(downloads / "extra.zip.meta", "meta")
         for i in range(1, 6):
             for prefix in ("snapshot-", "saves-"):
                 d = backup / f"{prefix}2026111{i}T000000Z-a{i}"
                 d.mkdir()
-                (d / "payload.bin").write_bytes(f"{prefix}-{i}".encode("utf-8"))
-                (d / "manifest.json").write_text(json.dumps({"root": d.name, "seq": i}), "utf-8")
+                put(d / "payload.bin", f"{prefix}-{i}".encode("utf-8"))
+                wjson(d / "manifest.json", {"root": d.name, "seq": i})
         ctx = SimpleNamespace(mo2=mo2, profile_dir=profile_dir, downloads=downloads, backup=backup, catalogue=root / "catalogue.json", download_cache=None, tools=root / "tools", game=root / "game", ini=root / "ini")
         entries = [{"name": "KeepMod", "kind": "github"}]
-        ctx.catalogue.write_text(json.dumps({"entries": entries}), "utf-8")
-        (profile_dir / "modops-size.json").write_text(json.dumps({"schema": "modops.size.v1", "size": 1000}), "utf-8")
+        wjson(ctx.catalogue, {"entries": entries})
+        wjson(profile_dir / "modops-size.json", {"schema": "modops.size.v1", "size": 1000})
         return ctx, entries
     def _barrier_script(self, path, body):
         path.write_text(body, encoding="utf-8", newline="\n")
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashlib.sha256(rbytes(path)).hexdigest()
     def _assert_nothing_deleted(self, ctx):
-        self.assertTrue((ctx.mo2 / "mods" / "ExtraMod").is_dir() and (ctx.mo2 / "modops" / "states" / "extra.json").is_file()
+        at((ctx.mo2 / 'mods/ExtraMod').is_dir() and (ctx.mo2 / 'modops/states/extra.json').is_file()
                         and (ctx.downloads / "extra.zip").is_file() and (ctx.downloads / "extra.zip.meta").is_file()
                         and len([p for p in ctx.backup.iterdir() if p.name.startswith("snapshot-")]) == 5 and len([p for p in ctx.backup.iterdir() if p.name.startswith("saves-")]) == 5)
     def test_managed_backup_completion_and_preserved_prune(self):
@@ -168,8 +170,9 @@ class PrePruneBarrierTests(unittest.TestCase):
             with _LiveLoopbackLease(root) as lease:
                 env = _clear_dbw_env() | lease.env()
                 with mock.patch.dict(os.environ, env, clear=True): targets = (modops.snapshot(ctx), modops.backup_saves(ctx))
-            self.assertEqual(set(ctx._backup_completions), {t.name for t in targets})
-            for t in targets: self.assertEqual(ctx._backup_completions[t.name], {**modops_shared.backup_completion_identity(t), "run_id": env["DBW_LEASE_RUN_ID"], "attempt_id": env["DBW_LEASE_ATTEMPT_ID"], "product_sha256": modops_shared.hash_file(Path(modops.__file__))})
+            ae(set(ctx._backup_completions), {t.name for t in targets})
+            for t in targets: ae(ctx._backup_completions[t.name], {**modops_shared.backup_completion_identity(t), "run_id": env["DBW_LEASE_RUN_ID"],
+                "attempt_id": env["DBW_LEASE_ATTEMPT_ID"], "product_sha256": modops_shared.hash_file(Path(modops.__file__))})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ctx, entries = self._build_prune_tree(root)
@@ -184,8 +187,9 @@ class PrePruneBarrierTests(unittest.TestCase):
                 "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), 'utf-8')\n")
             with _LiveLoopbackLease(root) as lease, mock.patch.dict(os.environ, _clear_dbw_env() | lease.env() | {"DBW_PRUNE_BARRIER_SCRIPT": str(script), "DBW_PRUNE_BARRIER_SHA256": sha, "DBW_PRUNE_BARRIER_REQUIRED": "1"}, clear=True):
                 report = modops.prune(ctx, entries, archives=True)
-            self.assertEqual((["ExtraMod"], ["extra.json"], ["extra.zip"], 2, 10), (report["mods"], report["states"], report["archives"], len(report["backups"]), len(list(preserved.iterdir()))))
-            for name in report["backups"]: self.assertTrue(not (ctx.backup / name).exists() and (preserved / name / "payload.bin").is_file())
+            ae((["ExtraMod"], ["extra.json"], ["extra.zip"], 2, 10), (report["mods"], report["states"], report["archives"], len(report["backups"]),
+                len(list(preserved.iterdir()))))
+            for name in report["backups"]: at(not (ctx.backup / name).exists() and (preserved / name / "payload.bin").is_file())
     def test_barrier_failure_and_drift_leave_zero_deletions(self):
         hdr = "import hashlib, json, sys\nfrom pathlib import Path\nreq = json.loads(Path(sys.argv[1]).read_text('utf-8'))\n"
         ftr = "Path(sys.argv[2]).write_text(json.dumps({'status': 'PRESERVED_AND_VERIFIED', 'request_sha256': hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()}), 'utf-8')\n"
@@ -194,9 +198,9 @@ class PrePruneBarrierTests(unittest.TestCase):
                 root = Path(tmp)
                 ctx, entries = self._build_prune_tree(root)
                 if kind == "nested_victim_changed":
-                    (ctx.mo2 / "mods" / "ExtraMod" / "nested").mkdir()
-                    (ctx.mo2 / "mods" / "ExtraMod" / "nested" / "owner.txt").write_bytes(b"original")
-                if kind == "changed_catalogue": ctx.catalogue.write_text(json.dumps({"entries": entries + [{"name": "ExtraMod", "kind": "nexus", "enabled": 0}]}), "utf-8")
+                    (ctx.mo2 / 'mods/ExtraMod/nested').mkdir()
+                    put(ctx.mo2 / 'mods/ExtraMod/nested/owner.txt', b"original")
+                if kind == "changed_catalogue": wjson(ctx.catalogue, {"entries": entries + [{"name": "ExtraMod", "kind": "nexus", "enabled": 0}]})
                 with _LiveLoopbackLease(root) as lease:
                     script = root / f"barrier_{kind}.py"
                     env = {"DBW_PRUNE_BARRIER_REQUIRED": "1"}
@@ -218,7 +222,7 @@ class PrePruneBarrierTests(unittest.TestCase):
     def test_pinned_victim_handshake_and_replacement_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            victim = ctx.mo2 / "mods" / "ExtraMod"
+            victim = ctx.mo2 / 'mods/ExtraMod'
             pin = modops._pinned_prune_targets
             revoked = False
             @contextmanager
@@ -233,33 +237,35 @@ class PrePruneBarrierTests(unittest.TestCase):
         for context in ("prune_delete", "prune_pinned_delete"):
             with self.subTest(context=context), tempfile.TemporaryDirectory() as tmp:
                 ctx, entries = self._build_prune_tree(Path(tmp))
-                victim = ctx.mo2 / "mods" / "ExtraMod"
+                victim = ctx.mo2 / 'mods/ExtraMod'
                 with mock.patch.object(modops, "require_desktop_lease", side_effect=lambda w, t=context, v=victim: ((v / "added-during-handshake.txt").write_bytes(b"owner data") if w == t else None, {})[1]), mock.patch.object(modops, "run_pre_prune_barrier", return_value={}), mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test"), self.assertRaisesRegex(RuntimeError, "Pinned prune path changed|Unpreserved file"):
                     modops.prune(ctx, entries)
                 self._assert_nothing_deleted(ctx)
-                self.assertEqual(b"owner data", (victim / "added-during-handshake.txt").read_bytes())
+                ae(b"owner data", rbytes(victim / "added-during-handshake.txt"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ctx, entries = self._build_prune_tree(root)
-            victim = ctx.mo2 / "mods" / "ExtraMod"
+            victim = ctx.mo2 / 'mods/ExtraMod'
             (victim / "nested").mkdir()
-            (victim / "nested" / "owner.txt").write_bytes(b"preserved contents")
-            source = victim / "nested" / "fixture.exe"
+            put(victim / 'nested/owner.txt', b"preserved contents")
+            source = victim / 'nested/fixture.exe'
             preserved = root / "preserved-copy.exe"
             replacement = root / "replacement.txt"
             attempts = []
-            source.write_bytes(b"disposable executable-named file")
+            put(source, b"disposable executable-named file")
             os.link(source, preserved)
-            os.link(source, victim / "nested" / "another-approved-link.exe")
+            os.link(source, victim / 'nested/another-approved-link.exe')
             source.chmod(0o400)
-            replacement.write_bytes(b"owner replacement")
+            put(replacement, b"owner replacement")
             def req_rep(where):
                 if where == "prune_pinned_delete" and not attempts:
-                    with self.assertRaises(PermissionError): replacement.replace(victim / "nested" / "owner.txt")
+                    with self.assertRaises(PermissionError): replacement.replace(victim / 'nested/owner.txt')
                     attempts.append(where)
                 return {}
-            with mock.patch.object(modops, "require_desktop_lease", side_effect=req_rep), mock.patch.object(modops, "run_pre_prune_barrier", return_value={}), mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test"): report = modops.prune(ctx, entries)
-            self.assertTrue((attempts, report["mods"], replacement.read_bytes(), preserved.read_bytes(), victim.exists()) == (["prune_pinned_delete"], ["ExtraMod"], b"owner replacement", b"disposable executable-named file", False) and (preserved.stat().st_file_attributes & 1))
+            with po(modops, "require_desktop_lease", se=req_rep), po(modops, "run_pre_prune_barrier", {}), po(modops, "pre_prune_barrier_script",
+                b"test"): report = modops.prune(ctx, entries)
+            at((attempts, report["mods"], rbytes(replacement), rbytes(preserved), victim.exists()) == (["prune_pinned_delete"], ["ExtraMod"],
+                b"owner replacement", b"disposable executable-named file", False) and (preserved.stat().st_file_attributes & 1))
     def test_preserved_prune_controls_and_crt_slots_and_partial_barrier(self):
         for name in ("catalogue.json", "modops-size.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -271,11 +277,11 @@ class PrePruneBarrierTests(unittest.TestCase):
                 self._assert_nothing_deleted(ctx)
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            victim = ctx.mo2 / "mods" / "ExtraMod"
+            victim = ctx.mo2 / 'mods/ExtraMod'
             for n in range(550): (victim / f"{n}.txt").write_bytes(b"disposable payload")
-            with mock.patch.object(modops, "require_desktop_lease", return_value={}), mock.patch.object(modops, "run_pre_prune_barrier", return_value={}), mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test"):
-                self.assertEqual(["ExtraMod"], modops.prune(ctx, entries)["mods"])
-            self.assertFalse(victim.exists())
+            with po(modops, "require_desktop_lease", {}), po(modops, "run_pre_prune_barrier", {}), po(modops, "pre_prune_barrier_script", b"test"):
+                ae(["ExtraMod"], modops.prune(ctx, entries)["mods"])
+            af(victim.exists())
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ctx, entries = self._build_prune_tree(root)
@@ -283,14 +289,15 @@ class PrePruneBarrierTests(unittest.TestCase):
             sha = self._barrier_script(script, "raise AssertionError('must not run')")
             keys = {"DBW_PRUNE_BARRIER_REQUIRED": "1", "DBW_PRUNE_BARRIER_SCRIPT": str(script), "DBW_PRUNE_BARRIER_SHA256": sha}
             for values in ([{k: v for k, v in keys.items() if k != m} for m in keys] + [dict(keys, DBW_PRUNE_BARRIER_REQUIRED="0"), {"DBW_PRUNE_BARRIER_SCRIPT": " "}]):
-                with self.subTest(keys=sorted(values)), mock.patch.dict(os.environ, _clear_dbw_env() | values, clear=True), mock.patch.object(modops, "run_pre_prune_barrier") as run:
+                with self.subTest(keys=sorted(values)), mock.patch.dict(os.environ, _clear_dbw_env() | values, clear=True), po(modops,
+                    "run_pre_prune_barrier") as run:
                     with self.assertRaisesRegex(RuntimeError, "invalid DBW_PRUNE_BARRIER"): modops.prune(ctx, entries)
                     run.assert_not_called()
                     self._assert_nothing_deleted(ctx)
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            with mock.patch.dict(os.environ, _clear_dbw_env(), clear=True), mock.patch.object(modops, "direct_backup_manifests", side_effect=PermissionError) as manifests:
-                self.assertEqual(2, len(modops.prune(ctx, entries)["backups"]))
+            with mock.patch.dict(os.environ, _clear_dbw_env(), clear=True), po(modops, "direct_backup_manifests", se=PermissionError) as manifests:
+                ae(2, len(modops.prune(ctx, entries)["backups"]))
                 manifests.assert_not_called()
     @unittest.skipUnless(os.name == "nt", "Windows junction")
     def test_preserved_prune_refuses_control_through_junction(self):
@@ -308,7 +315,7 @@ class PrePruneBarrierTests(unittest.TestCase):
     def test_revocation_during_pinned_control_hash_refuses_deletion(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            ctx.catalogue.write_text('{"entries":[]}', "utf-8")
+            put(ctx.catalogue, '{"entries":[]}')
             pin = modops._pin_prune_controls
             identity = modops._prune_optional_identity
             controls_pinned = False
@@ -329,13 +336,13 @@ class PrePruneBarrierTests(unittest.TestCase):
             with mock.patch.object(modops, "_pin_prune_controls", side_effect=pin_controls), mock.patch.object(modops, "_prune_optional_identity", side_effect=hash_control), mock.patch.object(modops, "require_desktop_lease", side_effect=lambda w: (_ for _ in ()).throw(modops_shared.DesktopLeaseError(f"{w}: revoked")) if revoked else {}), mock.patch.object(modops, "run_pre_prune_barrier", return_value={}), mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test"), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "prune_pinned_delete: revoked"):
                 modops.prune(ctx, entries)
             self._assert_nothing_deleted(ctx)
-            self.assertEqual('{"entries":[]}', ctx.catalogue.read_text("utf-8"))
+            ae('{"entries":[]}', rtxt(ctx.catalogue))
 
 class LaunchInputAndFocusLeaseTests(unittest.TestCase):
     _revoked_env = lambda self: _clear_dbw_env() | {"DBW_LEASE_RUN_ID": "revoked"}
     def _ctx(self, root):
         ctx = SimpleNamespace(mo2=root / "mo2", profile="ModOps-Main", profile_dir=root / "profile", ini=root / "ini", backup=root / "backup", game=root / "game", downloads=root / "downloads", catalogue=root / "cat.json", download_cache=None, _last_game_launch={})
-        for d in (ctx.mo2, ctx.profile_dir, ctx.ini, ctx.backup, ctx.game, ctx.downloads): d.mkdir(parents=True, exist_ok=True)
+        for d in (ctx.mo2, ctx.profile_dir, ctx.ini, ctx.backup, ctx.game, ctx.downloads): md(d)
         return ctx
     def test_launch_and_input_lease_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,64 +351,67 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             with mock.patch.dict(os.environ, self._revoked_env(), clear=True):
                 with mock.patch.object(modops, "game_save_backup"), mock.patch.object(modops, "game_launch_claim") as claim, mock.patch.object(modops_worldqa, "restore_stale_overrides"), mock.patch.object(modops_worldqa, "prepare_plain_launch_qa", return_value={}), mock.patch.object(modops_stability, "skyrim_pids", return_value=set()), mock.patch.object(modops, "skyrim_running", return_value=False), mock.patch("subprocess.Popen") as popen:
                     with self.assertRaises(modops_shared.DesktopLeaseError): modops.launch(ctx)
-                    self.assertFalse(claim.called or popen.called)
+                    af(claim.called or popen.called)
                 with mock.patch.object(modops, "game_launch_claim") as claim2, mock.patch.object(modops_stability, "skyrim_pids", side_effect=[set(), set(), {98}]), mock.patch.object(modops_stability, "stop_owned_skyrim") as stop, mock.patch.object(modops_worldqa, "await_go_skyrim_close") as close, mock.patch.object(modops_stability, "latest_crash", return_value=None), mock.patch("subprocess.Popen") as popen2:
                     ctx._go_launch_budget = mock.Mock()
                     with self.assertRaises(modops_shared.DesktopLeaseError): modops_stability._grass_run(ctx, root / "grass.exe", [], 10, root)
                     res = modops_worldqa._base_result()
                     modops_worldqa._run(ctx, modops_stability, res, walk_seconds=1, idle_seconds=1, screenshots=False, run_dir=root)
-                    self.assertTrue(res["reason"] == "DESKTOP_LEASE_LOST" and not any(m.called for m in (claim2, popen2, stop, close)))
+                    at(res["reason"] == "DESKTOP_LEASE_LOST" and not any(m.called for m in (claim2, popen2, stop, close)))
         sender = modops_worldqa.InputSender(99, foreground_pid=lambda: 99, send_scan=mock.Mock(), send_button=mock.Mock(), send_mouse=mock.Mock())
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, self._revoked_env(), clear=True):
             client = modops_worldqa.NativeQAControl(SimpleNamespace(ini=Path(tmp)), pid=99)
             for attempt in (lambda: sender.key("W"), lambda: sender.mouse(5, 0), lambda: sender.button("left")):
                 with self.assertRaises(modops_shared.DesktopLeaseError): attempt()
-            self.assertFalse(any(m.called for m in (sender._send_scan, sender._send_mouse, sender._send_button)))
-            with mock.patch.object(modops_worldqa, "atomic_replace_bytes") as arb, self.assertRaises(modops_shared.DesktopLeaseError): client.request("state")
+            af(any(m.called for m in (sender._send_scan, sender._send_mouse, sender._send_button)))
+            with po(modops_worldqa, "atomic_replace_bytes") as arb, self.assertRaises(modops_shared.DesktopLeaseError): client.request("state")
             arb.assert_not_called()
         front = [99]
         sent = []
         s2 = modops_worldqa.InputSender(99, foreground_pid=lambda: front[0], sleep=lambda _: None, send_scan=lambda code, up: sent.append((code, up)))
-        with mock.patch.object(modops_worldqa, "require_desktop_lease", side_effect=lambda _: front.__setitem__(0, 98)), self.assertRaises(modops_worldqa.ForegroundLost): s2.key("W")
-        self.assertEqual([], sent)
+        with po(modops_worldqa, "require_desktop_lease", se=lambda _: front.__setitem__(0, 98)), self.assertRaises(modops_worldqa.ForegroundLost): s2.key("W")
+        ae([], sent)
         front[0] = 99
-        with mock.patch.object(modops_worldqa, "require_desktop_lease", side_effect=[{}, modops_shared.DesktopLeaseError("lost")]), self.assertRaises(modops_shared.DesktopLeaseError): s2.chord(["W", "A"], 100)
-        self.assertEqual([(modops_worldqa.SCAN["W"], False), (modops_worldqa.SCAN["W"], True)], sent)
+        with po(modops_worldqa, "require_desktop_lease", se=[{},
+            modops_shared.DesktopLeaseError("lost")]), self.assertRaises(modops_shared.DesktopLeaseError): s2.chord(["W", "A"], 100)
+        ae([(modops_worldqa.SCAN["W"], False), (modops_worldqa.SCAN["W"], True)], sent)
     def test_loot_and_focus_recovery_lease_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "modops").mkdir()
             ctx, runner = SimpleNamespace(mo2=root, profile_dir=root, profile="Smoke", game=root, tools=root / "tools"), mock.Mock()
             with mock.patch.dict(os.environ, self._revoked_env(), clear=True):
-                with mock.patch.object(modops_stability, "ensure_loot_data", return_value=root), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "loot_launch"):
+                with po(modops_stability, "ensure_loot_data", root), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "loot_launch"):
                     modops.go_loot(ctx, lambda c: modops_stability.loot_sort(c, exe=root / "LOOT.exe", runner=runner, order_digest=lambda p: ""))
                 runner.assert_not_called()
         st = mock.Mock()
         st.skyrim_pids.return_value = {99}
-        with mock.patch.object(modops, "game_pid_observed"): r = modops_worldqa.await_go_skyrim_close(SimpleNamespace(), st, set(), launched_pid=98, timeout_s=0, managed=True)
-        self.assertTrue((False, [99]) == (r["game_closed"], r["remaining_pids"]) and not st.stop_owned_skyrim.called)
+        with po(modops, "game_pid_observed"): r = modops_worldqa.await_go_skyrim_close(SimpleNamespace(), st, set(), launched_pid=98, timeout_s=0, managed=True)
+        at((False, [99]) == (r["game_closed"], r["remaining_pids"]) and not st.stop_owned_skyrim.called)
         u32 = SimpleNamespace(ShowWindow=mock.Mock(), SetForegroundWindow=mock.Mock(), keybd_event=mock.Mock(), GetForegroundWindow=mock.Mock(return_value=123), GetWindowThreadProcessId=mock.Mock(side_effect=lambda h, out: setattr(out._obj, "value", 99) or 1))
         with mock.patch.dict(os.environ, self._revoked_env(), clear=True):
             with ExitStack() as stack:
                 _patch_many(stack, [(modops_stability, k, {"return_value": v}) for k, v in (("_skyrim_hwnd", 123), ("_window_pid", 99), ("_foreground_hwnd", 456), ("_last_input_tick", 10))])
-                stack.enter_context(mock.patch("ctypes.WinDLL", return_value=u32))
-                self.assertTrue(modops_stability._foreground_skyrim(99, allow_alt=True) == (False, "desktop_lease_lost") and not any(m.called for m in (u32.ShowWindow, u32.SetForegroundWindow, u32.keybd_event)))
+                stack.enter_context(pm("ctypes.WinDLL", u32))
+                at(modops_stability._foreground_skyrim(99, allow_alt=True) == (False, "desktop_lease_lost") and not any(m.called for m in (u32.ShowWindow,
+                    u32.SetForegroundWindow, u32.keybd_event)))
             rec = modops_stability.FocusRecovery(99, main_hwnd=lambda p: 123, foreground=lambda: {"hwnd": 456, "pid": 88, "title": "other"}, last_input=lambda: 10, tick_ms=lambda: 100,
                                                 activate=mock.Mock(side_effect=AssertionError("activate must not run")), alive=lambda p: True, clock=lambda: 1.0, sleep=lambda s: None)
-            self.assertFalse(rec.wait(check=lambda: True)["back"])
+            af(rec.wait(check=lambda: True)["back"])
     def test_a_changed_window_or_a_lost_lease_stops_before_the_next_input(self):
         for windows, leases, want, shown in (([123, 124], [{}], "owned main Skyrim HWND changed; refusing activation", 0), ([123] * 9, [{}, modops_shared.DesktopLeaseError("lost")], "desktop_lease_lost", 1)):
             u32 = mock.Mock(SwitchToThisWindow=None)
             with ExitStack() as stack:
                 _patch_many(stack, [(modops_stability, "_skyrim_hwnd", {"side_effect": windows}), (modops_stability, "_window_pid", {"return_value": 99}), (modops_stability, "_foreground_hwnd", {"return_value": 456}), (modops_stability, "_last_input_tick", {"return_value": 10}),
                                     (modops_stability, "require_desktop_lease", {"side_effect": leases}), (modops_stability, "wapi", {})])
-                self.assertEqual((False, want), modops_stability._foreground_skyrim(99, user32=u32, allow_alt=True))
-            self.assertEqual((shown, 0), (u32.ShowWindow.call_count, u32.keybd_event.call_count))
+                ae((False, want), modops_stability._foreground_skyrim(99, user32=u32, allow_alt=True))
+            ae((shown, 0), (u32.ShowWindow.call_count, u32.keybd_event.call_count))
     def test_no_dump_of_a_process_that_took_over_the_number(self):
         calls = {"OpenProcess": mock.Mock(return_value=1), "CloseHandle": mock.Mock(), "MiniDumpWriteDump": mock.Mock(return_value=1)}
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(modops_stability, "wapi", side_effect=lambda _dll, name, *_a: calls[name]), mock.patch.object(modops_stability, "_process_start_time", return_value=6), mock.patch.object(modops_stability, "_windows_process_api"):
+        with tempfile.TemporaryDirectory() as tmp, po(modops_stability, "wapi", se=lambda _dll, name, *_a: calls[name]), po(modops_stability,
+            "_process_start_time", 6), po(modops_stability, "_windows_process_api"):
             with self.assertRaises(modops_stability.SkyrimOwnershipError): modops_stability._write_minidump(SimpleNamespace(backup=tmp), 99, expected_start=5, authorize=mock.Mock())
-        self.assertEqual((1, 0), (calls["CloseHandle"].call_count, calls["MiniDumpWriteDump"].call_count))
+        ae((1, 0), (calls["CloseHandle"].call_count, calls["MiniDumpWriteDump"].call_count))
     def test_worldqa_finally_cleans_up_when_native_restore_hits_lease_loss(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -410,7 +420,7 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             fake_native.restore.side_effect = modops_shared.DesktopLeaseError("DESKTOP_LEASE_LOST:restore")
             pids_seq, fake_watch = iter([set(), {99}, {99}, {99}, {99}, {99}, {99}, {99}]), SimpleNamespace(done=True, poll=mock.Mock(return_value=True), evidence=mock.Mock(return_value={}))
             with ExitStack() as stack:
-                stop_game = stack.enter_context(mock.patch.object(modops_stability, "stop_owned_skyrim"))
+                stop_game = stack.enter_context(po(modops_stability, "stop_owned_skyrim"))
                 _patch_many(stack, (
                     (modops_stability, "skyrim_pids", {"side_effect": lambda: next(pids_seq, {99})}), (modops, "skyrim_running", {"return_value": True}), (modops, "game_launch_claim", {}), (modops, "game_pid_observed", {}), (modops_worldqa, "mo2_running", {"return_value": False}),
                     (modops_stability, "latest_crash", {"return_value": None}), (modops_stability, "skyrim_dll_dialog", {"return_value": None}), (modops_stability, "_data_loaded", {"return_value": True}),
@@ -418,9 +428,11 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
                     (modops_worldqa, "capture_window", {"return_value": {"path": str(root / "shot.png")}}), (modops_worldqa, "NativeQAControl", {"return_value": fake_native}),
                     (modops_worldqa, "protect_qa_player", {"side_effect": modops_shared.DesktopLeaseError("DESKTOP_LEASE_LOST:prepare")}), (modops_worldqa, "await_go_skyrim_close", {"return_value": {"game_closed": True, "polls": 1, "wait_seconds": 0.0, "late_game_pids": []}}),
                 ))
-                for p in (mock.patch("modops_ime.GameImeGuard", return_value=mock.Mock(last={"status": "IME_CLOSED"})), mock.patch("subprocess.Popen", return_value=fake_mo2), mock.patch("time.sleep", return_value=None)): stack.enter_context(p)
+                for p in (pm("modops_ime.GameImeGuard", mock.Mock(last={"status": "IME_CLOSED"})), pm("subprocess.Popen", fake_mo2), pm("time.sleep",
+                    None)): stack.enter_context(p)
                 modops_worldqa._run(ctx, modops_stability, res, walk_seconds=1, idle_seconds=1, screenshots=False, run_dir=root)
-            self.assertTrue((res["reason"], res["qa_player_restore"]["status"]) == ("DESKTOP_LEASE_LOST", "UNVERIFIED") and stop_game.called and fake_native.cleanup.called and fake_mo2.terminate.called)
+            at((res["reason"], res["qa_player_restore"]["status"]) == ("DESKTOP_LEASE_LOST",
+                "UNVERIFIED") and stop_game.called and fake_native.cleanup.called and fake_mo2.terminate.called)
 
 class ManagedSkyrimProcessTests(unittest.TestCase):
     def _run_lineage(self, lifetimes, game_dir, has_image):
@@ -431,7 +443,7 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
             game = modops_stability.ManagedSkyrimProcess(SimpleNamespace(pid=10, _handle=100), game_dir)
             try:
                 game._capture_lineage()
-                if has_image: self.assertEqual({20: 200}, game._descendants)
+                if has_image: ae({20: 200}, game._descendants)
                 live.pop(20)
                 live[30], lifetimes[200] = 20, (2, 4)
                 if has_image:
@@ -440,10 +452,10 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
                     self.assertIsNone(game.pid)
                     img.return_value = (game_dir / "SkyrimSE.exe").resolve()
                     game.observe({30})
-                    self.assertEqual((30, True), (game.pid, game._watch_stop.is_set()))
+                    ae((30, True), (game.pid, game._watch_stop.is_set()))
                 else:
                     game.observe({30})
-                    self.assertTrue(game.pid is None and mock.call(0x101001, False, 30) not in kernel.OpenProcess.call_args_list)
+                    at(game.pid is None and mock.call(0x101001, False, 30) not in kernel.OpenProcess.call_args_list)
             finally: game.close()
         return kernel
     def test_lineage_ownership_and_exited_parent_rejection(self):
@@ -454,7 +466,7 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
 
 class LauncherBuildSmokeTests(unittest.TestCase):
     def test_launcher_compiles_with_csharp5_and_reports_commit_sha(self):
-        build_ps1 = TOOLS_DIR / "launcher" / "build.ps1"
+        build_ps1 = TOOLS_DIR / 'launcher/build.ps1'
         sha = "86aaca5ca6d69cfab7a0a9fa7b41a0bb331d46ce"
         ps = lambda f, *a, env=None: subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(f), *a], env=env, capture_output=True, text=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         with tempfile.TemporaryDirectory() as tmp:
@@ -463,4 +475,4 @@ class LauncherBuildSmokeTests(unittest.TestCase):
             build = ps(build_ps1, "-CommitSha", sha, "-OutputFile", str(exe))
             self.assertEqual(build.returncode, 0, msg=build.stderr + "\n" + build.stdout)
             ver = subprocess.run([str(exe), "--version"], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self.assertEqual(ver.stdout.strip(), sha)
+            ae(ver.stdout.strip(), sha)

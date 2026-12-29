@@ -1,7 +1,7 @@
 import contextlib, copy, hashlib, io, json, random, struct, unittest, urllib.error
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, pn, rbytes, rtxt, md, ae, at
 import modops_catalog as cat, modops_nexus_api as nx
 SHIPPED = {"schema": "s", "profile": "p", "scale": {"size": 1000, "tier_status": {"1500": "VERIFIED"}}, "stability_baseline": [], "patches": [], "entries": []}
 
@@ -28,16 +28,16 @@ class TwoFiles(unittest.TestCase):
             mine = {**ship, "patches": ["own"], "entries": [{**r, "priority": i} for i, r in enumerate(mine)]}
             changes = json.loads(json.dumps(cat.changes_of(mine, ship)))
             bare = lambda c: [{k: v for k, v in r.items() if k != "priority"} for r in cat.in_order(c["entries"])]
-            with self.subTest(seed=seed): self.assertEqual((bare(mine), ["own"]), (bare(got := cat.merged(ship, changes)), got["patches"]))
+            with self.subTest(seed=seed): ae((bare(mine), ["own"]), (bare(got := cat.merged(ship, changes)), got["patches"]))
             new = {**ship, "entries": [{**r, "fileid": 150, "priority": r["priority"] + 7} for r in ship["entries"]] + rows(rng, 3, 900)}
             now = {r["name"]: r for r in cat.merged(new, changes)["entries"]}
             had = {r["name"]: r for r in mine["entries"]}
             for name, row in now.items():
                 own = had.get(name)
                 with self.subTest(seed=seed, name=name):
-                    if name.startswith("M005"): self.assertEqual(own["fileid"], row["fileid"])
-                    elif own: self.assertEqual((own["enabled"], max(150, own["fileid"])), (row["enabled"], row["fileid"]))
-                    else: self.assertTrue(name.startswith("M009"))
+                    if name.startswith("M005"): ae(own["fileid"], row["fileid"])
+                    elif own: ae((own["enabled"], max(150, own["fileid"])), (row["enabled"], row["fileid"]))
+                    else: at(name.startswith("M009"))
 
 class CatalogueOnThisPC(FakeMO2, unittest.TestCase):
     def test_every_size_of_the_shipped_list_installs_on_a_pc_that_tested_none(self):
@@ -50,36 +50,36 @@ class CatalogueOnThisPC(FakeMO2, unittest.TestCase):
         repo = self.base / "shipped.json"
         settings = {"mo2_root": str(self.mo2)}
         modops.write_catalogue(repo, {**SHIPPED, "entries": rows(random.Random(1), 9)})
-        with mock.patch.object(cat, "REPO", repo.resolve()):
+        with pn(cat, "REPO", repo.resolve()):
             path = cat.own_list(repo, self.mo2, settings)
-            before = repo.read_bytes()
-            first = path.read_bytes()
-            self.assertEqual(self.mo2 / "modops", path.parent)
+            before = rbytes(repo)
+            first = rbytes(path)
+            ae(self.mo2 / "modops", path.parent)
             mine = modops.load_json(path)
             mine["entries"].append({"name": "Mine", "kind": "nexus", "enabled": True, "priority": 99})
             modops.write_catalogue(path, mine)
             path.write_bytes(first)  # a rollback that does not go through write_catalogue
             cat.own_list(repo, self.mo2, settings)
-            self.assertEqual({}, modops.load_json(path.with_name(cat.CHANGES))["changes"]["rows"])
+            ae({}, modops.load_json(path.with_name(cat.CHANGES))["changes"]["rows"])
             modops.write_catalogue(path, mine)
-            self.assertEqual(before, repo.read_bytes())
+            ae(before, rbytes(repo))
             modops.write_catalogue(repo, {**SHIPPED, "entries": rows(random.Random(1), 12)})
             self.assertLessEqual({"Mine", "M00011"}, {e["name"] for e in modops.load_json(cat.own_list(repo, self.mo2, settings))["entries"]})
 
     def test_a_mod_leaves_the_list_only_when_all_its_plugins_need_a_missing_creation(self):
         for name, files in (("All", {"a.esp": plugin("Skyrim.esm", "ccBGSSSE001-Fish.esm")}), ("Some", {"a.esp": plugin("ccBGSSSE001-Fish.esm"), "b.esp": plugin("Skyrim.esm")})):
-            (folder := self.mo2 / "mods" / name).mkdir(parents=True)
+            (folder := self.mp(name)).mkdir(parents=True)
             for n, raw in files.items(): (folder / n).write_bytes(raw)
-        need = {n: cat.game_files(self.mo2 / "mods" / n) for n in ("All", "Some")}
-        self.assertEqual({"All": ["ccbgssse001-fish.esm"], "Some": []}, need)
+        need = {n: cat.game_files(self.mp(n)) for n in ("All", "Some")}
+        ae({"All": ["ccbgssse001-fish.esm"], "Some": []}, need)
         self.catalog([self.entry(n, kind="local", priority=i, game_files=f) for i, (n, f) in enumerate(need.items())] + [self.entry("Child", kind="local", priority=5, requires=["All"])])
         (data := self.ctx.game / "Data").mkdir(parents=True, exist_ok=True)
         read = lambda: [e["name"] for e in modops.read_catalogue(self.ctx)]
-        self.assertEqual(["All", "Some", "Child"], read())  # not a real game folder: no answer
+        ae(["All", "Some", "Child"], read())  # not a real game folder: no answer
         (self.ctx.game / "Skyrim.ccc").write_text("ccBGSSSE001-Fish.esm\n", "utf-8")
-        self.assertEqual(["Some"], read())
+        ae(["Some"], read())
         (data / "ccBGSSSE001-Fish.esm").write_bytes(b"x")
-        self.assertEqual(["All", "Some", "Child"], read())
+        ae(["All", "Some", "Child"], read())
 
 class OwnerInMO2(FakeMO2, unittest.TestCase):
     def run_go(self, body=lambda: None):  # as main() does it: look at MO2, work, leave a record
@@ -97,13 +97,13 @@ class OwnerInMO2(FakeMO2, unittest.TestCase):
         for i, n in enumerate(ours): put(n, plugin("Skyrim.esm") if i % 3 == 0 else None)
         self.catalog([self.entry(n, priority=i, requires=[ours[i - 1]] if i % 4 == 1 else []) for i, n in enumerate(ours)])
         self.ctx.lang = "en"
-        (self.game / "Data" / "Skyrim.esm").write_bytes(plugin())
+        (self.game / 'Data/Skyrim.esm').write_bytes(plugin())
         put("Listed 3 0.9.1")
-        lists.mkdir(parents=True, exist_ok=True)
+        md(lists)
         write(["+Listed 3 0.9.1"])  # an old version from before the record existed is not the owner's
         rows, own, off = self.run_go(), [], set()
         plain = [r for r in rows if not r.endswith("_separator")]
-        self.assertEqual(sorted("+" + n for n in ours), sorted(plain))
+        ae(sorted("+" + n for n in ours), sorted(plain))
         rng = random.Random(7)
         for turn in range(12):
             for _ in range(rng.randint(0, 2)):
@@ -120,18 +120,18 @@ class OwnerInMO2(FakeMO2, unittest.TestCase):
             names = [f"{r[1:]}.esp" for r in theirs if r[0] == "+"]
             rng.shuffle(names)
             ticks = [rng.choice(("*", "*", "")) + n for n in names]
-            kept = [l for l in (lists / "plugins.txt").read_text("utf-8").splitlines() if "Mine" not in l]
+            kept = [l for l in rtxt(lists / "plugins.txt").splitlines() if "Mine" not in l]
             (lists / "plugins.txt").write_text("\n".join([*kept, *ticks]) + "\n", "utf-8")
             def ours_off():  # the run itself switches a mod off, as after a crash
                 now = [("-" if r[1:] == crash else r[0]) + r[1:] for r in modops.read_modlist_lines(lists)]
                 write(now)
             rows = self.run_go(ours_off if turn % 3 == 0 else lambda: None)
             with self.subTest(turn=turn):
-                self.assertEqual((theirs, off),
+                ae((theirs, off),
                     ([r for r in rows if r[1:] in own], {e['name'] for e in modops.load_json(self.ctx.catalogue)['entries'] if e.get('owner_off')}))
-                if turn % 3: self.assertEqual({n: "-" if n in off else "+" for n in ours}, {r[1:]: r[0] for r in rows if r[1:] in ours})
-                self.assertEqual([r[1:] for r in plain], [r[1:] for r in rows if r[1:] in ours])  # our own order
-                self.assertEqual(ticks, [l for l in (lists / "plugins.txt").read_text("utf-8").splitlines() if "Mine" in l])
+                if turn % 3: ae({n: "-" if n in off else "+" for n in ours}, {r[1:]: r[0] for r in rows if r[1:] in ours})
+                ae([r[1:] for r in plain], [r[1:] for r in rows if r[1:] in ours])  # our own order
+                ae(ticks, [l for l in rtxt(lists / "plugins.txt").splitlines() if "Mine" in l])
 
 class Export(unittest.TestCase):
     def test_levels_hold_what_they_say_and_the_export_is_a_fixed_point_without_private_text(self):
@@ -142,15 +142,15 @@ class Export(unittest.TestCase):
         live[0].update(enabled=False, exclude_reason="T16 2026-12-14 (T15 audit): too old. Owner decision: off.", archive_evidence="note")
         sync = {"obtain": {"Folder": {"kind": "nexus", "modid": 9999, "fileid": 1}}, "gone": {}, "tools": [777777], "votes": {str(i): rng.randint(0, 9) for i in range(3000)}}
         for r in live: r["requires"] = [n for n in r.get("requires") or () if n != live[0]["name"]]
-        with mock.patch.object(cat, "smoke_names", lambda: frozenset()):
+        with pn(cat, "smoke_names", lambda: frozenset()):
             made, left = cat.export({"entries": live}, copy.deepcopy(SHIPPED), sync)
-            self.assertEqual((made, {}), cat.export(made, made, sync))
+            ae((made, {}), cat.export(made, made, sync))
             with self.assertRaisesRegex(SystemExit, "Child needs only here"): cat.export({"entries": live + [{"name": "Child", "kind": "nexus", "requires": ["Only here"]}]}, SHIPPED, sync)
         on = {e["name"]: e for e in made["entries"] if e.get("enabled") is not False}
-        self.assertEqual((({'Only here': 'local'}, 'too old.'), ['nexus', 'generated', 'nexus'], [1000, 1500, 2000, 2500, len(on)], 1000),
+        ae((({'Only here': 'local'}, 'too old.'), ['nexus', 'generated', 'nexus'], [1000, 1500, 2000, 2500, len(on)], 1000),
             ((left, next((e for e in made['entries'] if e['name'] == 'M00000'))['exclude_reason']), [on[n]['kind'] for n in ('Folder', 'Made', 'Refits')],
             [sum((e['tier'] <= n for e in on.values())) for n in (1000, 1500, 2000, 2500, 3000)], on['Tool']['tier']))
-        self.assertTrue(all(on[n]["tier"] <= e["tier"] for e in on.values() for n in e["requires"]))
+        at(all(on[n]["tier"] <= e["tier"] for e in on.values() for n in e["requires"]))
         self.assertNotRegex(json.dumps(made), "owner|audit|archive_evidence|tier_status")
 
 class GoneRepository(unittest.TestCase):
@@ -160,9 +160,10 @@ class GoneRepository(unittest.TestCase):
             def fetch(headers, **kw):
                 if code: raise urllib.error.HTTPError(url, code, "x", {}, None)
                 return {}
-            with mock.patch.object(nx, "GITHUB_ETAGS", cache), mock.patch.object(nx, "_gh_cli_token", lambda: ""), contextlib.suppress(urllib.error.HTTPError): nx.github_fetch(url, {}, fetch)
+            with pn(nx, "GITHUB_ETAGS", cache), pn(nx, "_gh_cli_token", lambda: ""), contextlib.suppress(urllib.error.HTTPError): nx.github_fetch(url, {},
+                fetch)
             return cache.get("gone:a/b")
-        self.assertEqual([None, None, True, True, False], [ask(c) for c in (0, 500, 404, 403, 0)])
+        ae([None, None, True, True, False], [ask(c) for c in (0, 500, 404, 403, 0)])
 
 class Premium(FakeMO2, unittest.TestCase):
     def fetch(self, *, premium=True, body=b"mod", trouble=()):
@@ -177,18 +178,21 @@ class Premium(FakeMO2, unittest.TestCase):
         opener = SimpleNamespace(open=lambda req, timeout: self.sent.append(req) or contextlib.closing(io.BytesIO(body)))
         clock = [0.0]
         br = nx.Breaker(clock=lambda: clock[0], sleep=lambda s: self.slept.append(s) or clock.__setitem__(0, clock[0] + s))
-        with mock.patch.object(nx, "read_credential", lambda: nx.SecretBuffer(bytearray(b"K" * 40))), contextlib.redirect_stdout(out := io.StringIO()), contextlib.redirect_stderr(out):
+        with pn(nx, "read_credential",
+            lambda: nx.SecretBuffer(bytearray(b"K" * 40))), contextlib.redirect_stdout(out := io.StringIO()), contextlib.redirect_stderr(out):
             got = list(nx.premium_files(self.ctx, {(1, 2): {"name": "Mod"}}, breaker=br, transport=api, opener=opener))
-        self.assertFalse([w for w in ("SECRET", "K" * 40) if w in out.getvalue()])
-        self.assertFalse(any("apikey" in {k.lower() for k in {**r.headers, **r.unredirected_hdrs}} for r in self.sent))
-        self.assertEqual([p.name for _, p, _ in got], [p.name for p in self.ctx.downloads.glob("*")])
-        return [p.read_bytes() for _, p, _ in got]
+        at(
+            not ([w for w in ("SECRET", "K" * 40) if w in out.getvalue()])
+            and not (any("apikey" in {k.lower() for k in {**r.headers, **r.unredirected_hdrs}} for r in self.sent))
+        )
+        ae([p.name for _, p, _ in got], [p.name for p in self.ctx.downloads.glob("*")])
+        return [rbytes(p) for _, p, _ in got]
 
     def test_only_a_premium_account_and_only_the_exact_file(self):
-        self.ctx.downloads.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.downloads)
         for case, want in (({"premium": False}, []), ({"body": b"other"}, []), ({"trouble": [(403, {}, b"")] * 2}, []), ({}, [b"mod"])):
-            with self.subTest(case=case): self.assertEqual(want, self.fetch(**case))
+            with self.subTest(case=case): ae(want, self.fetch(**case))
 
     def test_a_used_up_hour_is_waited_out(self):
-        self.ctx.downloads.mkdir(parents=True, exist_ok=True)
-        self.assertEqual(([b"mod"], [1800.0]), (self.fetch(trouble=[(429, {"Retry-After": "1800"}, b"")]), self.slept))
+        md(self.ctx.downloads)
+        ae(([b"mod"], [1800.0]), (self.fetch(trouble=[(429, {"Retry-After": "1800"}, b"")]), self.slept))

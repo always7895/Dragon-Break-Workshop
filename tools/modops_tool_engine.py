@@ -1,7 +1,7 @@
 """Shared tool helpers: manifests, declarative tool registry, lazy modops import, guards and the idle check."""
 import functools, json, re, subprocess
 from pathlib import Path
-from modops_shared import read_json, read_json_or
+from modops_shared import read_json, read_json_or, gmap, is_dict, is_list, is_text, gt, m2
 ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
@@ -26,19 +26,20 @@ def require_idle(task):
     from modops_worldqa import mo2_running
     need(not (mo2_running() or modops().skyrim_running()), f"close MO2 and Skyrim before {task}")
 def _ok(v, rule):
-    if isinstance(rule, str): return isinstance(v, str) and re.fullmatch(rule, v, re.A) is not None
-    if isinstance(rule, list): return isinstance(v, list) and all(_ok(x, rule[0]) for x in v)
+    if is_text(rule): return is_text(v) and re.fullmatch(rule, v, re.A) is not None
+    if is_list(rule): return is_list(v) and all(_ok(x, rule[0]) for x in v)
     if isinstance(rule, tuple): return any(_ok(v, r) for r in rule)
-    if isinstance(rule, dict): return isinstance(v, dict) and set(v) <= {k.rstrip("!") for k in rule} and all(_ok(v[n], r) if (n := k.rstrip("!")) in v else n == k for k, r in rule.items())
+    if is_dict(rule): return is_dict(v) and set(v) <= {k.rstrip("!") for k in rule} and all(_ok(v[n], r) if (n := k.rstrip("!")) in v else n == k for k,
+        r in rule.items())
     return type(v) is rule and (rule is not int or v > 0)
 def _pin(entry):  # the entry's pin record and its SHA-256 values
-    if "lock" in entry: row = manifest("bootstrap-lock", "")["artifacts"].get(entry["lock"]) or {}
-    else: row = (manifest(entry["manifest"]) if "manifest" in entry else entry).get("pin") or {}
-    return row, [sha] if isinstance(sha := row.get("sha256"), str) else list(sha or ())
+    row = gmap(manifest("bootstrap-lock", "")["artifacts"],
+        entry["lock"]) if "lock" in entry else gmap(manifest(entry["manifest"]) if "manifest" in entry else entry, "pin")
+    return row, [sha] if is_text(sha := row.get("sha256")) else list(sha or ())
 def validate_tool_entry(tid, entry):
     where = f"tool registry {tid!r}"
-    need(_ok(tid, _ID) and isinstance(entry, dict), f"{where}: invalid id or entry")
-    need(_ok(entry, _ENTRY), f"{where}: invalid, missing or unknown key; see {[k for k in entry if not _ok(entry[k], _ENTRY.get(k, _ENTRY.get(k + '!', ())))]}")
+    need(_ok(tid, _ID) and is_dict(entry), f"{where}: invalid id or entry")
+    need(_ok(entry, _ENTRY), f"{where}: invalid, missing or unknown key; see {[k for k in entry if not _ok(entry[k], _ENTRY.get(k, gt(_ENTRY, k + '!')))]}")
     host = "." + entry["source"].get("url", "//").split("/")[2].rstrip(".")
     need(not host.endswith(tuple(manifest("network-closure", "")["nexus_cdn_suffixes"])), f"{where}: Nexus CDN URL")
     need(len({"manifest", "lock", "pin"} & set(entry)) <= 1, f"{where}: more than one pin source")
@@ -56,10 +57,10 @@ def render_tool_argv(entry, *, output, data, profile):
 def registry_supersedes(reg=None):
     return {t: list(e["supersedes"]) for t, e in (load_tool_registry() if reg is None else reg).items() if e["enabled"] and e.get("supersedes")}
 def tool_registry_status(ctx, reg=None):
-    cached = read_json_or(Path(ctx.mo2) / "modops" / "tool-updates.json", {})
+    cached = read_json_or(m2(ctx, 'modops/tool-updates.json'), {})
     out = []
-    ups = cached.get("updates") if isinstance(cached, dict) else None  # a malformed cache means "no update known"
-    newer = {k: r.get("available") for r in (ups if isinstance(ups, list) else ()) if isinstance(r, dict)
+    ups = cached.get("updates") if is_dict(cached) else None  # a malformed cache means "no update known"
+    newer = {k: r.get("available") for r in (ups if is_list(ups) else ()) if is_dict(r)
              for k in (r.get("name"), r.get("repo")) if isinstance(k, (str, int))}
     for tid, e in (load_tool_registry() if reg is None else reg).items():
         (row, shas), src = _pin(e), e["source"]

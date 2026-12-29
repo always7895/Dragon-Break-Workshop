@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json
 from modops_tool_engine import ROOT
-SOURCE, DLL, POLICY = ROOT / "tools" / "first_run" / "ModOpsFirstRun.cpp", ROOT / "tools" / "first_run" / "dist" / "ModOpsFirstRun.dll", ROOT / "config" / "first-run-policy.json"
+from modops_shared import mp
+SOURCE, DLL, POLICY = ROOT / 'tools/first_run/ModOpsFirstRun.cpp', ROOT / 'tools/first_run/dist/ModOpsFirstRun.dll', ROOT / 'config/first-run-policy.json'
 MOD_NAME, REL, RECEIPT, SCHEMA = "ModOps - First Run", "SKSE/Plugins/ModOpsFirstRun.dll", ".modops-first-run.json", "modops.first-run.v1"
 sha256 = hash_file
 class FirstRunError(RuntimeError): pass
@@ -20,11 +21,11 @@ def _no_links(path):
     if path.is_symlink() or getattr(path, "is_junction", lambda: False)(): raise FirstRunError(f"first-run destination is a link: {path}")
 def install(ctx):
     policy = verify_pin()
-    mods = Path(ctx.mo2) / "mods"
+    mods = mp(ctx)
     folder = mods / MOD_NAME
     target = folder / REL
     receipt = folder / RECEIPT
-    for comp in (mods, folder, folder / "SKSE", folder / "SKSE" / "Plugins", target, receipt): _no_links(comp)
+    for comp in (mods, folder, folder / "SKSE", folder / 'SKSE/Plugins', target, receipt): _no_links(comp)
     if folder.exists() and not folder.is_dir(): raise FirstRunError("first-run managed folder is not a directory")
     if folder.is_dir():
         if not receipt.is_file(): raise FirstRunError("first-run mod folder exists without owned receipt")

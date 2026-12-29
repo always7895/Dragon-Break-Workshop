@@ -10,7 +10,7 @@ class WinImeApi:
         self.imm32 = ctypes.WinDLL("imm32", use_last_error=True)
         for dll, name, res, args in ((self.user32, "GetWindowThreadProcessId", w.DWORD, (w.HWND, ctypes.POINTER(w.DWORD))), (self.user32, "SendMessageTimeoutW", w.LPARAM, (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))), (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,))): _wapi(dll, name, res, *args)
     def pid_of(self, hwnd):
-        if not hwnd: return None
+        if not hwnd: return
         pid = self.w.DWORD()
         self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(pid.value) or None

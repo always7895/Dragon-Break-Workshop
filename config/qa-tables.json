@@ -1575,6 +1575,18 @@
       "_QT157": [
         null,
         "PASS"
+      ],
+      "_QT304": [
+        "pos_x",
+        "pos_y",
+        "pos_z",
+        "yaw"
+      ],
+      "_QT305": [
+        0,
+        0.015,
+        0.22,
+        0.065
       ]
     },
     "sets": {
@@ -4185,6 +4197,17 @@
       "_QT134": [
         "WIDGET_CLIPPED_BY_LETTERBOX",
         "WIDGET_CLIPPED_AT_EDGE"
+      ],
+      "_QT300": [
+        "w",
+        "warn",
+        "warning",
+        "e",
+        "error",
+        "c",
+        "critical",
+        "f",
+        "fatal"
       ]
     },
     "consts": {
@@ -5090,6 +5113,13 @@
       "_QT148": [
         null,
         false
+      ],
+      "_QT301": [
+        "surface",
+        "plugin",
+        "formid",
+        "record",
+        "subrecord"
       ]
     },
     "consts": {
@@ -5397,6 +5427,13 @@
       "_QT114": [
         false,
         0
+      ],
+      "_QT301": [
+        "prompt_sha256",
+        "batch_id",
+        "mod",
+        "count",
+        "kind"
       ]
     },
     "ntuples": {
@@ -5535,6 +5572,19 @@
       "_QT118": [
         "UNVERIFIED",
         "Nexus file list unavailable (offline or no API access)"
+      ],
+      "_QT300": [
+        "regex",
+        "file(",
+        "many(",
+        "not active("
+      ],
+      "_QT301": [
+        "fileId",
+        "name",
+        "version",
+        "category",
+        "sizeInBytes"
       ]
     },
     "consts": {
@@ -6217,6 +6267,18 @@
       "_QT158": [
         true,
         false
+      ],
+      "_QT301": [
+        "mod",
+        "mesh",
+        "texture",
+        "reason"
+      ],
+      "_QT304": [
+        "",
+        ".unfinished",
+        ".part",
+        ".tmp"
       ]
     },
     "ntuples": {
@@ -6242,6 +6304,34 @@
           "tint",
           "textures/actors/character/facegendata/facetint",
           ".dds"
+        ]
+      ],
+      "_QT300": [
+        [
+          "mtime_ns",
+          "st_mtime_ns"
+        ],
+        [
+          "ctime_ns",
+          "st_ctime_ns"
+        ],
+        [
+          "size",
+          "st_size"
+        ]
+      ],
+      "_QT302": [
+        [
+          "VisualDebugger",
+          "bEnabled"
+        ],
+        [
+          "VisualDebugger",
+          "bShowStatusBanner"
+        ],
+        [
+          "StartupScan",
+          "bNotifyHud"
         ]
       ]
     },
@@ -6905,6 +6995,12 @@
       "_QT137": [
         "harness:pi",
         "pi"
+      ],
+      "_QT300": [
+        "omp",
+        "claude-cli",
+        "agy",
+        "codex-cli"
       ]
     }
   },
@@ -7416,6 +7512,24 @@
       "_QT185": [
         1,
         2
+      ],
+      "_QT300": [
+        "nexus",
+        "github",
+        "https",
+        "direct"
+      ],
+      "_QT301": [
+        "symlink_blocks",
+        "path_name_blocks",
+        "archive_blocks",
+        "unreadable_blocks"
+      ],
+      "_QT302": [
+        "true",
+        "1",
+        "yes",
+        "on"
       ]
     },
     "ntuples": {
@@ -9260,6 +9374,55 @@
       "_QT190": [
         "archive",
         ""
+      ],
+      "_QT301": [
+        "uid",
+        "sha256",
+        "md5",
+        "modid",
+        "fileid"
+      ],
+      "_QT302": [
+        "repo",
+        "tag",
+        "archive",
+        "url",
+        "sha256"
+      ],
+      "_QT303": [
+        "name",
+        "modid",
+        "fileid",
+        "archive",
+        "version"
+      ],
+      "_QT304": [
+        "kind",
+        "modid",
+        "fileid",
+        "url",
+        "repo",
+        "sha256",
+        "version"
+      ],
+      "_QT305": [
+        "after",
+        "before",
+        "requires",
+        "patch_for",
+        "dependencies"
+      ],
+      "_QT308": [
+        4,
+        8,
+        2,
+        1
+      ],
+      "_QT309": [
+        "go",
+        "grow",
+        "requirements",
+        "lean"
       ]
     },
     "rx": {
@@ -9530,6 +9693,24 @@
         [
           "loadorder.txt",
           ""
+        ]
+      ],
+      "_QT300": [
+        [
+          "sha256",
+          "[0-9a-f]{64}"
+        ],
+        [
+          "md5",
+          "[0-9a-f]{32}"
+        ],
+        [
+          "uid",
+          ".+:.+"
+        ],
+        [
+          "archive",
+          ".+"
         ]
       ]
     }
@@ -10009,6 +10190,12 @@
       "_QT101": [
         "English",
         "---"
+      ],
+      "_QT301": [
+        "of",
+        "the",
+        "and",
+        "in"
       ]
     }
   },
@@ -10349,6 +10536,12 @@
       "_QT103": [
         0,
         ""
+      ],
+      "_QT300": [
+        "english_left",
+        "japanese_left",
+        "raw_keys",
+        "translation_file_problems"
       ]
     }
   },
@@ -10613,6 +10806,21 @@
       "_QT102": [
         null,
         null
+      ],
+      "_QT300": [
+        "menuName",
+        "top",
+        "left",
+        "right",
+        "bottom"
+      ],
+      "_QT301": [
+        "ui",
+        "book",
+        "handwritten",
+        "smf",
+        "cs_en",
+        "cs"
       ]
     },
     "ntuples": {
@@ -10694,6 +10902,12 @@
       "_QT102": [
         true,
         "ComfyUI queue empty"
+      ],
+      "_QT300": [
+        4,
+        8,
+        16,
+        32
       ]
     }
   },
@@ -11406,6 +11620,22 @@
       "_QT114": [
         "1 Fixes, engine and SKSE frameworks",
         "1.1"
+      ],
+      "_QT300": [
+        "update",
+        "compat",
+        "conflicts",
+        "capacity",
+        "generate",
+        "skse-scan",
+        "grass",
+        "tune"
+      ],
+      "_QT301": [
+        ".esp",
+        ".esm",
+        ".esl",
+        ".bsa"
       ]
     },
     "rx": {
@@ -11572,6 +11802,12 @@
       "_QT4": [
         "size_bytes",
         "archive_size_bytes"
+      ],
+      "_QT300": [
+        "purpose",
+        "purpose_zh",
+        "why",
+        "replaces"
       ]
     },
     "rx": {

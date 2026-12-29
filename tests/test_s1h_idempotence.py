@@ -1,6 +1,6 @@
 import contextlib, io, unittest
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, po, put, rbytes, rtxt, ae, at
 import modops_requirements, modops_stability, modops_worldqa
 def fake_launch(ctx, **_kwargs):
     modops.game_save_backup(ctx)
@@ -31,14 +31,16 @@ class GoIdempotenceTests(FakeMO2, unittest.TestCase):
             code = modops.run_go(self.args)
         return code, out.getvalue()
     def profile_bytes(self):
-        return {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt") if (self.ctx.profile_dir / n).is_file()}
+        return {n: rbytes(self.pf(n)) for n in ("modlist.txt", "plugins.txt") if (self.pf(n)).is_file()}
     def test_second_go_on_current_install_changes_nothing(self):
-        self.assertEqual(0, self.go()[0])
+        ae(0, self.go()[0])
         before = self.profile_bytes()
-        self.assertEqual({"modlist.txt", "plugins.txt"}, set(before))
+        ae({"modlist.txt", "plugins.txt"}, set(before))
         second_code, output = self.go()
-        self.assertEqual((0, before), (second_code, self.profile_bytes()))
-        self.assertTrue(('[requirements] audited' in output) and ('INSTALLED' not in output) and ('[acquire] FETCH' not in output))
+        at(
+            ((0, before)) == ((second_code, self.profile_bytes()))
+            and (('[requirements] audited' in output) and ('INSTALLED' not in output) and ('[acquire] FETCH' not in output))
+        )
 class MissingArchiveTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -49,29 +51,27 @@ class MissingArchiveTests(FakeMO2, unittest.TestCase):
         cli = ["go", "--acquire-only", "--profile", "Smoke", "--catalog", str(self.ctx.catalogue), "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--downloads", str(self.ctx.downloads), "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools)]
         audit_res = lambda ctx: (modops.read_catalogue(ctx), { "summary": {"satisfied": 1, "auto_added": 0, "waiting_for_download": 0, "blocked": 0}, "parents": [], "fallback": False})
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(modops_requirements, "audit", side_effect=audit_res))
-            stack.enter_context(mock.patch.object(modops_requirements, "print_summary", return_value="[requirements] audited"))
-            stack.enter_context(mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda digests: {d: matches.get(d, []) for d in digests}))
-            stack.enter_context(mock.patch.object(modops, "download_verified", side_effect=modops.ModopsError("offline test fetch")))
+            stack.enter_context(po(modops_requirements, "audit", se=audit_res))
+            stack.enter_context(po(modops_requirements, "print_summary", "[requirements] audited"))
+            stack.enter_context(po(modops, "nexus_hash_batch", se=lambda digests: {d: matches.get(d, []) for d in digests}))
+            stack.enter_context(po(modops, "download_verified", se=modops.ModopsError("offline test fetch")))
             for name in ("install_one", "ensure_7zip", "ensure_skse", "snapshot", "write_profile", "launch", "go_loot"):
-                stack.enter_context(mock.patch.object(modops, name, side_effect=AssertionError(name + " forbidden")))
-            stack.enter_context(mock.patch.object(modops, "require_job_breakaway", side_effect=AssertionError("no game job")))
+                stack.enter_context(po(modops, name, se=AssertionError(name + " forbidden")))
+            stack.enter_context(po(modops, "require_job_breakaway", se=AssertionError("no game job")))
             stack.enter_context(contextlib.redirect_stdout(out))
             code = modops.main(cli)
         return code, out.getvalue()
     def test_missing_and_mismatched_archives_write_click_page_and_exit_3(self):
         row = self.entry("Gated Nexus", kind="nexus", modid=303, fileid=404, archive="gated.zip", plugins=["GatedNexus.esp"])
         code, output = self.run_inventory(row, {})
-        self.assertEqual(3, code)
-        self.assertIn("MISSING 303:404", output)
-        page = (self.ctx.downloads / "modops-nexus-click.html").read_text("utf-8")
-        self.assertIn("mods/303?tab=files&amp;file_id=404", page)
-        self.assertEqual([], list((self.mo2 / "mods").iterdir()))
+        at((3) == (code) and ("MISSING 303:404") in (output))
+        page = rtxt(self.ctx.downloads / "modops-nexus-click.html")
+        at(("mods/303?tab=files&amp;file_id=404") in (page) and ([]) == (list((self.mo2 / "mods").iterdir())))
         archive = self.ctx.downloads / "gated.zip"
-        archive.write_bytes(b"PK corrupted download")
+        put(archive, b"PK corrupted download")
         code, output = self.run_inventory(row, {"f" * 32: [{"modId": 303, "fileId": 404}]})
-        self.assertEqual(3, code)
-        self.assertTrue(
+        ae(3, code)
+        at(
             ('MISSING 303:404' in output) and ('FOUND entry=Gated Nexus' not in output) and ((self.ctx.downloads / 'modops-nexus-click.html').is_file())
         )
-        self.assertEqual(([], b'PK corrupted download'), (list((self.mo2 / 'mods').iterdir()), archive.read_bytes()))
+        ae(([], b'PK corrupted download'), (list((self.mo2 / 'mods').iterdir()), rbytes(archive)))

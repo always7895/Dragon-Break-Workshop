@@ -1,6 +1,9 @@
 import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
-from modops_shared import _err, _unverified, is_dict, load_consts, mkdirs, qa_table, read_json_or, rtext, sha256_bytes, unlink_ok
+from modops_shared import (
+    _err, _unverified, is_dict, load_consts, mkdirs, qa_table, read_json_or, rtext, sha256_bytes, unlink_ok, cf, ga, gmap, gseq, glist, mp, gs, isf,
+    fmns, fsz,
+)
 load_consts(globals(), "newgame_c")
 _NG = qa_table("newgame")
 DEFAULTS_MOD, RECEIPT, SCHEMA = _QT100
@@ -30,12 +33,12 @@ def render_file(spec):
     if "text" in spec: return str(spec["text"]).encode("utf-8")
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
-    files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (spec.get("files") or {}).items()}
+    files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (gmap(spec, "files")).items()}
     classic = []
-    has_recorder = any(str(n).casefold().startswith("mcm recorder") for n in mods_installed)
-    for item in spec.get("classic_mcm") or []:
+    has_recorder = any(cf(n).startswith("mcm recorder") for n in mods_installed)
+    for item in glist(spec, "classic_mcm"):
         mode = item.get("mode", "defaults")
-        row = {"name": item.get("name", ""), "mod": item.get("mod", ""), "mode": mode}
+        row = {"name": gs(item, "name"), "mod": gs(item, "mod"), "mode": mode}
         if (mode == "recording" and has_recorder) or mode == "file":
             rel = item.get("target", "McmRecorder/" + row["name"] + ".json") if mode == "recording" else item["target"]
             files[_safe_relative(rel).as_posix()] = render_file(item)
@@ -47,13 +50,13 @@ def plan(spec, mods_installed):
     return {"files": files, "classic": classic, "notes": []}
 def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     resolved = plan(spec, set(installed_names))
-    target = ctx.mo2 / "mods" / spec.get("defaults_mod", DEFAULTS_MOD)
+    target = mp(ctx, spec.get("defaults_mod", DEFAULTS_MOD))
     result = {"status": "CURRENT", "files": len(resolved["files"]), "classic": resolved["classic"]}
     if not resolved["files"]: return result
     digest = {rel: sha256_bytes(data) for rel, data in sorted(resolved["files"].items())}
     receipt_path = target / RECEIPT
     previous = read_json_or(receipt_path, {}, encoding="utf-8")
-    if is_dict(previous) and previous.get("files") == digest and all((target / rel).is_file() for rel in digest): return result
+    if is_dict(previous) and previous.get("files") == digest and all(isf(target / rel) for rel in digest): return result
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in resolved["files"].items():
@@ -66,11 +69,11 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
         raise
     return dict(result, status="WRITTEN", snapshot=str(snap))
 def resolve_saves_dir(ctx):
-    profile = getattr(ctx, "profile_dir", None)
-    if profile is not None and (settings := Path(profile) / "settings.ini").is_file():
+    profile = ga(ctx, "profile_dir")
+    if profile is not None and isf(settings := Path(profile, "settings.ini")):
         if any(_QR104.match(ln) for ln in rtext(settings, "utf-8-sig").splitlines()):
-            return Path(profile) / "saves"
-    return Path(ctx.ini) / "Saves"
+            return Path(profile, "saves")
+    return Path(ctx.ini, "Saves")
 def saves_exist(saves_dir):
     from modops_worldqa import _try_or
     return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
@@ -108,7 +111,8 @@ def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, 
                 if step.get("wait_between") and idx + 1 < repeats: sleep(float(step["wait_between"]))
 def ini_overrides(): return {"SkyrimPrefs.ini": dict(AP_AUTOSAVE_OFF)}
 def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
-    if type(sender) is KeySender and getattr(sender.send, "__func__", None) is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep, lease=False)  # CapsLock shifts digits too
+    if type(sender) is KeySender and ga(sender.send, "__func__") is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep,
+        lease=False)  # CapsLock shifts digits too
     for char in text.lower():
         key = "space" if char == " " else "period" if char == "." else char
         _must_ng((len(key) == 1 or key in _QT106) and key in SCANCODES, "cannot type: " + repr(char))
@@ -134,7 +138,7 @@ def console_save(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slo
 def console_load(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "load", slot, sleep)
 def snapshot_saves(saves_dir):
     from modops_worldqa import _try_or
-    return _try_or(lambda: {p.name: (s.st_size, s.st_mtime_ns) for p in Path(saves_dir).iterdir() if p.is_file() and (s := p.stat())}, {})
+    return _try_or(lambda: {p.name: (s.st_size, s.st_mtime_ns) for p in Path(saves_dir).iterdir() if isf(p) and (s := p.stat())}, {})
 def owner_saves_untouched(before, after, slot=SAVE_SLOT):
     mine = slot.lower() + "."
     return all(after.get(name) == value for name, value in before.items() if not name.lower().startswith(mine))
@@ -142,10 +146,10 @@ def new_cycle_saves(before, after, slot=SAVE_SLOT):
     mine = slot.lower() + "."
     return sorted(name for name in after if name not in before and not name.lower().startswith(mine))
 def cosave_status(saves_dir, slot=SAVE_SLOT):
-    ess = Path(saves_dir) / (slot + ".ess")
-    skse = Path(saves_dir) / (slot + ".skse")
+    ess = Path(saves_dir, slot + ".ess")
+    skse = Path(saves_dir, slot + ".skse")
     try:
-        (ess_size), (skse_size) = (ess.stat().st_size if ess.is_file() else 0), (skse.stat().st_size if skse.is_file() else None)
+        (ess_size), (skse_size) = (fsz(ess) if isf(ess) else 0), (fsz(skse) if isf(skse) else None)
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
     if not ess_size: return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"}
     if skse_size is None or skse_size == 0: return {"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}
@@ -168,10 +172,10 @@ def runtime_formid(load_order, plugin, local, is_light=False):
 def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN):
     from modops_conflicts import COMPRESSED, PluginError, iter_records, iter_subrecords, read_tes4
     from modops_lstring import entry_text, table_entries
-    from modops_plugincheck import _decompress
+    from modops_vfs_engine import _decompress
     (path, wanted), (direct, bases, refrs, cells, cell_name) = (Path(plugin_path), {"menu": AP_MENU_SCRIPT.encode(), "trigger": AP_TRIGGER_SCRIPT.encode()}), ({"menu": set(), "trigger": set()}, {"menu": set(), "trigger": set()}, [], {}, None)
     try:
-        size = path.stat().st_size
+        size = fsz(path)
         with path.open("rb") as handle:
             header = read_tes4(handle, size)
             own, loc = len(header["masters"]), bool(header["flags"] & 0x80)
@@ -204,7 +208,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
     result["start_cells"] = sorted(names)
     return result
 def save_header(path):
-    from modops_saverefs import SAVE_MAGIC, Cursor, SaveFormatError
+    from modops_vfs_engine import SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as handle:
         if handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC: raise SaveFormatError("invalid TESV_SAVEGAME magic")
         cursor = Cursor(handle.read(struct.unpack("<I", handle.read(4))[0]))
@@ -212,30 +216,30 @@ def save_header(path):
     cursor.number("<I")
     return {"player": cursor.wstring(header=True), "level": cursor.number("<I"), "location": cursor.wstring(header=True), "date": cursor.wstring(header=True)}
 def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, exact=()):
-    from modops_saverefs import save_details
+    from modops_vfs_engine import save_details
     try: header = save_header(path)
     except (OSError, ValueError, ImportError, struct.error): return _unverified("ESS_UNREADABLE")
     detail = save_details(path)
     if not detail.get("verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
     table = detail["full"] + detail["light"]
-    active_folded = {str(n).casefold() for n in active}
+    active_folded = {cf(n) for n in active}
     missing = [p for p in table if p.casefold() not in active_folded]
     result = {**header, "plugins": len(table), "missing_masters": missing}
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
     if plugin.casefold() not in {p.casefold() for p in table}: return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
     location = header["location"].strip()
     folded = location.casefold()
-    if not location or set(location) <= {"?"} or folded in {str(m).casefold() for m in exact} or any(m in folded for m in markers):
+    if not location or set(location) <= {"?"} or folded in {cf(m) for m in exact} or any(m in folded for m in markers):
         return {**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}
     return {**result, "status": "PASS", "reason": "LANDED"}
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
                   slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
-    ess = Path(saves_dir) / (slot + ".ess")
+    ess = Path(saves_dir, slot + ".ess")
     result = _unverified("NO_SAVE_BEFORE_DEADLINE")
     while True:
         console_save(sender, pid, slot, sleep=sleep)
         sleep(2.0)
-        if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
+        if isf(ess) and fmns(ess) > newer_than_ns:
             result = landing_from_ess(ess, active, markers=markers, exact=exact)
             if result["status"] in _QT108: return result
         if now() >= deadline: return result
@@ -270,7 +274,7 @@ def _unlink_save_pair(saves, stem):
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log,
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple(spec.get("start_location_markers") or START_MARKERS)
-    exact = tuple(refs.get("start_cells") or ())
+    exact = tuple(gseq(refs, "start_cells"))
     saves = Path(saves_dir)
     budget = int(spec.get("timeout_seconds", 900))
     evidence, open_pids = {"status": "UNVERIFIED", "steps": []}, []
@@ -297,7 +301,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         if first["status"] != "PASS" or evidence["cosave"]["status"] != "PASS":
             evidence["status"] = "FAIL" if "FAIL" in (first["status"], evidence["cosave"]["status"]) else "UNVERIFIED"
         else:
-            stamp = (saves / (slot + ".ess")).stat().st_mtime_ns
+            stamp = fmns(saves / (slot + ".ess"))
             pid = start()
             sleep(6.0)
             _hook(on_hook, "reload_menu", pid)

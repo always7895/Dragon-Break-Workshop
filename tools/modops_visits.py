@@ -1,5 +1,5 @@
 import datetime as _dt
-from modops_shared import is_dict, is_text, load_consts
+from modops_shared import is_dict, is_text, load_consts, gmap, gseq
 load_consts(globals(), "visits_c")
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
     {"key": "dungeon", "command": "coc bleakfallsbarrow01", "editor_id": "BleakFallsBarrow01", "form_id": 0x000371DE, "kind": "interior"},)
@@ -7,7 +7,7 @@ VISIT_COMMANDS = tuple(spec["command"] for spec in VISITS)
 def _hex_id(value):
     try:
         return int(value, 16) if is_text(value) and len(value) == 8 else None
-    except ValueError: return None
+    except ValueError: return
 def observe(sample):
     if not is_dict(sample) or sample.get("loaded") is not True or not is_dict(sample.get("cell")):
         return {"loaded": False, "reason": str((sample if is_dict(sample) else {}).get("reason") or "WORLD_STATE_UNAVAILABLE")[:200]}
@@ -84,8 +84,9 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
     return visits, failure, aborted
 def lighting_report(frames):
     frames = [f for f in frames if is_dict(f)]
-    lumas = [0.0 if f.get("error") == "SCREENSHOT_BLANK" else m for f in frames if f.get("error") == "SCREENSHOT_BLANK" or type(m := (f.get("image") or {}).get("mean_luma")) in (int, float)]
-    clipped = any("SKY_WHITE_CLIPPED" in (((f.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ()) for f in frames)
+    lumas = [0.0 if f.get("error") == "SCREENSHOT_BLANK" else m for f in frames if f.get("error") == "SCREENSHOT_BLANK" or type(m := (gmap(f,
+        "image")).get("mean_luma")) in (int, float)]
+    clipped = any("SKY_WHITE_CLIPPED" in (gseq(gmap(gmap(f, "image"), "visual_fidelity"), "warnings")) for f in frames)
     status, reason = _QT100 if not lumas else _QT101 if max(lumas) < PITCH_BLACK_LUMA else _QT102 if clipped or max(lumas) > OVEREXPOSED_LUMA else _QT103
     return {"status": status, "reason": reason, "mean_luma": lumas, "screenshots": [f["path"] for f in frames if f.get("path")]}
 def failure_reason(failure): return f"VISIT_{failure[0].upper()}_{str(failure[1]).upper()}"

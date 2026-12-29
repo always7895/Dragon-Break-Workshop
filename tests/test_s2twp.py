@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from fixture import ROOT as REPO
+from fixture import ROOT as REPO, put, rjson, ae, at
 
 import fixture  # noqa: F401  a quiet PC
 import modops_model_translate as model_translate  # noqa: E402
@@ -15,11 +15,11 @@ import modops_translate as translate  # noqa: E402
 
 class S2TwpTests(unittest.TestCase):
     def test_vendored_assets_and_conversions(self):
-        root = REPO / "config" / "opencc"
-        lock = json.loads((root / "opencc-s2twp-lock.json").read_text("utf-8"))
-        self.assertEqual(("ver.1.2.0", "907bfcbbd3aae86ff04bc8eaca67c8af03108ddf"), (lock["tag"], lock["commit"]))
+        root = REPO / 'config/opencc'
+        lock = rjson(root / "opencc-s2twp-lock.json")
+        ae(("ver.1.2.0", "907bfcbbd3aae86ff04bc8eaca67c8af03108ddf"), (lock["tag"], lock["commit"]))
         for entry in lock["files"]:
-            self.assertEqual(entry["sha256"], hashlib.sha256((root / entry["path"]).read_bytes()).hexdigest(), entry["path"])
+            ae(entry["sha256"], hashlib.sha256((root / entry["path"]).read_bytes()).hexdigest(), entry["path"])
         cases = (
             ("头发", "頭髮"), ("发生", "發生"), ("干部", "幹部"), ("干净", "乾淨"), ("干涉", "干涉"),
             ("后面", "後面"), ("皇后", "皇后"), ("里面", "裡面"), ("姓范", "姓范"), ("姓余", "姓余"),
@@ -27,52 +27,52 @@ class S2TwpTests(unittest.TestCase):
         )
         for source, expected in cases:
             with self.subTest(source=source):
-                self.assertEqual(expected, s2twp.convert(source))
+                ae(expected, s2twp.convert(source))
         simp = s2twp.simplified_only_characters()
-        self.assertTrue(
+        at(
             ({'发', '头'}.issubset(simp) and '干' not in simp) and ('发' in translate.SIMPLIFIED_ONLY) and ('雇' not in translate.SIMPLIFIED_ONLY)
             and (('发型', '髮型') in s2twp.one_to_many_expectations('发型')) and ('发' in s2twp._tables()['one_to_many'])
         )
-        self.assertEqual(("CHS", "CHT", "CHT"),
+        ae(("CHS", "CHT", "CHT"),
                          (translate.classify_source("干部门"), translate.classify("干涉"), translate.classify("一群")))
 
     def test_classification_prompt_and_resources(self):
         for source in ("信息", "屏幕", "硬件", "我支持你。", "黑檀岩長劍", "竹筐後背包：鮮花", "遠征", "薩里克", "那卷軸", "家具"):
             with self.subTest(cht=source):
-                self.assertEqual("CHT", translate.classify_source(source))
+                ae("CHT", translate.classify_source(source))
         for source in ("发型", "黑檀岩长剑", "干部门"):
             with self.subTest(chs=source):
-                self.assertEqual("CHS", translate.classify_source(source))
+                ae("CHS", translate.classify_source(source))
         trad = "我發現，如果人們以為你是個神秘法師，那他們就會對你睜一隻眼閉一隻眼。"
-        self.assertEqual((trad, "CHT", None),
+        ae((trad, "CHT", None),
                          (s2twp.convert(trad), translate.classify_source(trad), translate._translation_for(trad, {})))
-        self.assertEqual(('頭髮', '手工譯名'), (translate._translation_for('头发', {}), translate._translation_for('头发', {'头发': '手工譯名'})))
-        self.assertIsNone(translate._translation_for("Plain English", {}))
-        self.assertEqual("<色彩=红>頭髮 {0}", translate._s2twp_output("<色彩=红>头发 {0}"))
+        at(
+            (('頭髮', '手工譯名')) == ((translate._translation_for('头发', {}), translate._translation_for('头发', {'头发': '手工譯名'})))
+            and (translate._translation_for("Plain English", {})) is None and ("<色彩=红>頭髮 {0}") == (translate._s2twp_output("<色彩=红>头发 {0}"))
+        )
         prompt = json.loads(model_translate._batch_prompt([{"en": "发型", "class": "CHS", "where": "audit"}]))
-        self.assertEqual("髮型", prompt["items"][0]["s2twp_baseline"])
-        self.assertIn("Preserve any s2twp_baseline exactly", prompt["task"])
+        at(("髮型") == (prompt["items"][0]["s2twp_baseline"]) and ("Preserve any s2twp_baseline exactly") in (prompt["task"]))
         body = "头发\0".encode("utf-8")
         _, changed = translate.fill_strings(struct.pack("<II", 1, len(body)) + struct.pack("<II", 0x100, 0) + body,
                                             "strings", {"unrelated": "詞"})
-        self.assertEqual({0x100: "頭髮"}, changed)
+        ae({0x100: "頭髮"}, changed)
         filled_mcm, changed_mcm = translate.fill_mcm_config(
             json.dumps({"text": "头发"}, ensure_ascii=False).encode("utf-8"), {"unrelated": "詞"})
-        self.assertEqual(({"头发": "頭髮"}, "頭髮"), (changed_mcm, json.loads(filled_mcm)["text"]))
+        ae(({"头发": "頭髮"}, "頭髮"), (changed_mcm, json.loads(filled_mcm)["text"]))
         txt = lambda v: b"\xff\xfe" + f"$Phrase\t{v}\r\n".encode("utf-16-le")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             src = root / "source_english.txt"
             prev = root / "previous_english.txt"
-            src.write_bytes(txt("信息"))
-            prev.write_bytes(txt("資訊"))
+            put(src, txt("信息"))
+            put(prev, txt("資訊"))
             rel = "interface/translations/source_english.txt"
             sc = SimpleNamespace(parsed=[], winners={rel: (translate.FILL_MOD, prev)},
                                  providers={rel: [("Source CHT", src), (translate.FILL_MOD, prev)]})
             prepared = translate._resource_fills(sc, {"Unrelated": "詞"})
-        self.assertEqual((1, {"$phrase": "資訊"}, "$Phrase\t資訊\r\n"),
+        ae((1, {"$phrase": "資訊"}, "$Phrase\t資訊\r\n"),
                          (len(prepared), prepared[0][3], prepared[0][2][2:].decode("utf-16-le")))
-        self.assertEqual("", s2twp.convert(""))
+        ae("", s2twp.convert(""))
         with self.assertRaises(TypeError):
             s2twp.convert(None)
         self.assertIs(s2twp._tables(), s2twp._tables())

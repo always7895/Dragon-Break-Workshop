@@ -5,8 +5,12 @@ from datetime import datetime
 from pathlib import Path
 from modops_autodebug import section_header
 from types import SimpleNamespace
-from modops_shared import _err, active_plugins_list, enabled_mods, is_dict, is_seq, load_consts, qa_table, read_json, read_json_or, rtext
-ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", 16_000_000, 40
+from modops_shared import (
+    _err, active_plugins_list, enabled_mods, is_dict, is_seq, load_consts, qa_table, read_json, read_json_or, rtext, cf, gmap, gseq, gstr, is_list,
+    text_of, glist, uniq, gnum, gt, m2, mp, exi, extcf, isd, isf, ncf, push, fmtime,
+)
+from re import compile as _rc
+ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / 'config/log-gate-allowlists.json', 16_000_000, 40
 load_consts(globals(), "loggates_rx")
 def load_allowlists(path=None): return data if is_dict(data := read_json(path or ALLOWLIST_FILE)) else {}
 def _severity(line): return m.group(1).lower() if (m := _LEVEL.search(line)) else None
@@ -32,7 +36,8 @@ def gate_oar(text):
         "replacement_blocks": blocks, "status": "UNVERIFIED" if bad else "PASS",
         "reason": "OAR_LOG_GATE" if bad else "OAR_LOG_CLEAN", "blocking": bad,
         **({"detail": "errors" if errors else "no Creating replacement animations block"} if bad else {})}
-def bdi_baseline_pairs(allow): return {(str(p.get("kind", "event")).casefold(), str(p["name"] if "name" in p else p["event"]).casefold(), str(p["graph"]).casefold()): g.get("reason") for g in allow.get("bdi_baseline") or [] for p in g.get("pairs") or []}
+def bdi_baseline_pairs(allow): return {(cf(p.get("kind", "event")), cf(p["name"] if "name" in p else p["event"]),
+    cf(p["graph"])): g.get("reason") for g in glist(allow, "bdi_baseline") for p in glist(g, "pairs")}
 def gate_bdi(text, allow):
     baseline, seen, regressions, known = bdi_baseline_pairs(allow), set(), [], 0
     for line in text.splitlines():
@@ -58,19 +63,19 @@ _LG = qa_table("loggates")
 _JBO_ANIMS = tuple(n.encode() for n in _LG["jbo_anims"])
 _JBO_HKX = tuple(_LG["jbo_hkx"])
 def jbo_verified(output):
-    try: blobs = [(Path(output) / "meshes" / "actors" / "character" / rel).read_bytes().lower() for rel in _JBO_HKX]
+    try: blobs = [(Path(output, 'meshes/actors/character', rel)).read_bytes().lower() for rel in _JBO_HKX]
     except OSError: return False
     return all(name in blob for blob in blobs for name in _JBO_ANIMS)
 def fnis_folder_patched(line, roots, codes):
     if not (m := _FNIS_SCAN.match(line)): return False
-    rel = Path("meshes/actors/character") / (m[1] or "") / "animations" / m[2]
-    holders = [Path(r) for r in roots if (Path(r) / rel).is_dir()]
+    rel = Path("meshes/actors/character", m[1] or "", "animations", m[2])
+    holders = [Path(r) for r in roots if isd(Path(r, rel))]
     if any(_QR105.fullmatch(f.name) for h in holders for f in (h / rel).iterdir()): return False
-    return bool(holders) and all(any((h / engine / "mod" / str(c) / "info.ini").is_file() for engine in _QT15 for c in codes) for h in holders)
+    return bool(holders) and all(any(isf(h / engine / "mod" / str(c) / "info.ini") for engine in _QT15 for c in codes) for h in holders)
 def gate_pandora(text, allow, patch_codes=(), output=None, roots=()):
-    rules = [re.compile(i["pattern"]) for i in allow.get("pandora_warn_allowlist") or []]
+    rules = [_rc(i["pattern"]) for i in glist(allow, "pandora_warn_allowlist")]
     warns = [l.rstrip() for l in text.splitlines() if l.startswith(_QT14)]
-    codes = [re.compile(r"\b" + re.escape(str(c)) + r"\b", re.I) for c in patch_codes]
+    codes = [_rc(r"\b" + re.escape(str(c)) + r"\b", re.I) for c in patch_codes]
     unlisted = []
     blocking = []
     listed = 0
@@ -87,8 +92,10 @@ def gate_pandora(text, allow, patch_codes=(), output=None, roots=()):
         "reason": "PANDORA_LOG_GATE" if blocking else ("PANDORA_WARN_ALLOWLISTED" if not unlisted else "PANDORA_WARN_UNLISTED"),
         "blocking": bool(blocking)}
 def gate_tdm(text, allow, plugins=None):
-    ignore = [re.compile(re.escape(str(i["pattern"])), re.I) for i in allow.get("tdm_ignore") or [] if not i.get("absent_dll") or (plugins is not None and str(i["absent_dll"]).casefold() not in plugins)]
-    unique = sorted({re.sub(r"^\[[^\]]*\] \[[^\]]*\] ", "", l)[:300] for l in text.splitlines() if _severity(l) in ("w", "warn", "warning", "e", "error", "c", "critical", "f", "fatal") and re.search(r"\bAPI\b|Failed to", l) and not any(r.search(l) for r in ignore)})
+    ignore = [_rc(re.escape(str(i["pattern"])),
+        re.I) for i in glist(allow, "tdm_ignore") if not i.get("absent_dll") or (plugins is not None and cf(i["absent_dll"]) not in plugins)]
+    unique = sorted({re.sub(r"^\[[^\]]*\] \[[^\]]*\] ", "", l)[:300] for l in text.splitlines() if _severity(l) in _QT300 and re.search(r"\bAPI\b|Failed to",
+        l) and not any(r.search(l) for r in ignore)})
     return {"status": "PASS" if not unique else "REPORTED", "reason": "TDM_API_CLEAN" if not unique else "TDM_API_ERRORS",
         "api_errors": unique[:MAX_LISTED], "blocking": False}
 def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes=(), oar=True, bdi=True, tdm=True, plugins=None, roots=()):
@@ -114,25 +121,27 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
     return {**out, "blockers": blockers, "status": "UNVERIFIED" if blockers else "PASS",
         "reason": blockers[0] if blockers else "LOG_GATES_CLEAN"}
 def summary_lines(gates):
-    lines = [f"[world] 規則檔的每一條規則都失效：{ini}" for ini in (gates.get("rule_triage") or {}).get("dead_inis") or ()]
-    lines += [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" + (f" ({r['detail']})" if r.get("detail") else "") for n in ("oar", "bdi", "pandora", "tdm") for r in [gates.get(n) or {}] if r.get("status") not in ("PASS", "N/A", None)]
-    return lines + [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" for n, r in sorted((gates.get("e4") or {}).items()) if isinstance(r, dict) and r.get("status") not in ("PASS", "N/A")]
+    lines = [f"[world] 規則檔的每一條規則都失效：{ini}" for ini in gseq(gmap(gates, "rule_triage"), "dead_inis")]
+    lines += [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" + (f" ({r['detail']})" if r.get("detail") else "") for n in ("oar", "bdi",
+        "pandora", "tdm") for r in [gmap(gates, n)] if r.get("status") not in ("PASS", "N/A", None)]
+    return lines + [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" for n, r in sorted((gmap(gates,
+        "e4")).items()) if is_dict(r) and r.get("status") not in ("PASS", "N/A")]
 def enabled_plugin_dlls(ctx):
     from modops_conflicts import profile_mods
-    roots = [Path(ctx.mo2) / "mods" / n for n, on in profile_mods(ctx.profile_dir) if on] + [Path(ctx.mo2) / "overwrite",
-        Path(ctx.game) / "Data"]
-    return {p.name.casefold() for r in roots for p in (r / "SKSE" / "Plugins").glob("*.dll")}
+    roots = [mp(ctx, n) for n, on in profile_mods(ctx.profile_dir) if on] + [m2(ctx, "overwrite"),
+        Path(ctx.game, "Data")]
+    return {ncf(p) for r in roots for p in (r / 'SKSE/Plugins').glob("*.dll")}
 def evaluate_run(ctx, launched_at, *, allow=None):
     try:
-        plugins, output = enabled_plugin_dlls(ctx), Path(ctx.mo2) / "mods" / "Pandora Output"
-        rows = read_json_or(output / "Pandora_Engine" / "ActiveMods.json", [])
-        codes = [r["code"] for r in rows if is_dict(r) and r.get("active") and r.get("code")] if isinstance(rows, list) else []
+        plugins, output = enabled_plugin_dlls(ctx), m2(ctx, 'mods/Pandora Output')
+        rows = read_json_or(output / 'Pandora_Engine/ActiveMods.json', [])
+        codes = [r["code"] for r in rows if is_dict(r) and r.get("active") and r.get("code")] if is_list(rows) else []
         engine = output / "Engine.log"
-        return evaluate(Path(ctx.ini) / "SKSE", launched_at,
-            pandora_log=engine if engine.parent.is_dir() else None, allow=allow,
+        return evaluate(Path(ctx.ini, "SKSE"), launched_at,
+            pandora_log=engine if isd(engine.parent) else None, allow=allow,
             patch_codes=codes, oar="openanimationreplacer.dll" in plugins,
             bdi="behaviordatainjector.dll" in plugins, tdm="truedirectionalmovement.dll" in plugins, plugins=plugins,
-            roots=[*(Path(ctx.mo2) / "mods" / n for n in enabled_mods(ctx.profile_dir)), Path(ctx.mo2) / "overwrite"])
+            roots=[*(mp(ctx, n) for n in enabled_mods(ctx.profile_dir)), m2(ctx, "overwrite")])
     except Exception as exc: return {"status": "UNVERIFIED",
         "reason": "LOG_GATES_UNVERIFIED", "error": _err(exc),
         "blockers": ["LOG_GATES_UNVERIFIED"]}
@@ -163,7 +172,8 @@ def _papyrus_listed(entry, rules):
     return any(msg.search(entry["message"]) and scope.fullmatch(script) and (owner is None or (quest and owner.fullmatch(quest))) for msg, scope, owner in rules)
 def _papyrus_signature(entry): return f"{_papyrus_script(entry['frames'])}: " + _QR115.sub("#", entry["message"])[:200]
 def gate_papyrus(text, allow=None, since=None):
-    rules = [(re.compile(i["pattern"]), re.compile(i["script"], re.I), re.compile(i["quest"], re.I) if i.get("quest") else None) for i in (allow or {}).get("papyrus_stack_allowlist") or [] if i.get("script")]
+    rules = [(_rc(i["pattern"]), _rc(i["script"], re.I), _rc(i["quest"], re.I) if i.get("quest") else None) for i in glist(allow or {},
+        "papyrus_stack_allowlist") if i.get("script")]
     if not (entries := _papyrus_entries(text)): return _e4_unverified("PAPYRUS_FORMAT_UNKNOWN")
     if not (entries := [e for e in entries if _papyrus_in_window(e["stamp"], since)]): return _e4_unverified("PAPYRUS_NO_ENTRIES_IN_WINDOW")
     blocks = [e for e in entries if e["stack"]]
@@ -198,7 +208,7 @@ def _cs_expect_fg(ctx):
         import modops_stability as st
         p = st._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json") if hasattr(ctx,
             "mo2") and hasattr(ctx, "profile_dir") else None
-        up = (read_json(p).get("Upscaling") or {}) if p else {}
+        up = (gmap(read_json(p), "Upscaling")) if p else {}
         return up.get("frameGenerationMode", 1) != 0
     except Exception: return True
 def _cs_rows(text): return [m.groups() for m in map(_CS_LINE.match, _last_session(text, "CommunityShaders v").splitlines()) if m]
@@ -243,16 +253,17 @@ def gate_trp(text):
     nr = any(_TRP_NR_ACTIVE.search(m) for _, m in rows)
     fg = any(_TRP_FRAMEGEN.search(m) for _, m in rows)
     ev = [f"loaded={loaded} nr_active={nr} dlssg_active={fg} errors={len(errors)}", *errors[:MAX_LISTED]]
-    if errors: return {"status": "FAIL", "reason": "TRP_RUNTIME_ERROR", "blocking": True, "evidence": ev, "errors": len(errors), "nr_active": nr, "dlssg_active": fg}
-    return {"status": "PASS", "reason": "TRP_CLEAN_ACTIVE", "blocking": False, "evidence": ev, "nr_active": nr, "dlssg_active": fg} if loaded else _e4_unverified("TRP_INIT_NOT_CONFIRMED", evidence=ev)
+    return {"status": "FAIL", "reason": "TRP_RUNTIME_ERROR", "blocking": True, "evidence": ev, "errors": len(errors), "nr_active": nr,
+        "dlssg_active": fg} if errors else ({"status": "PASS", "reason": "TRP_CLEAN_ACTIVE", "blocking": False, "evidence": ev, "nr_active": nr,
+        "dlssg_active": fg} if loaded else _e4_unverified("TRP_INIT_NOT_CONFIRMED", evidence=ev))
 def frame_generation_enabled(ctx, launched_at):
-    text, _ = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
+    text, _ = read_run_log(Path(ctx.ini, 'SKSE/CommunityShaders.log'), launched_at)
     if text and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None: return True
-    trp, _ = read_run_log(Path(ctx.ini) / "SKSE" / "TheosRenderPipeline.log", launched_at)
+    trp, _ = read_run_log(Path(ctx.ini, 'SKSE/TheosRenderPipeline.log'), launched_at)
     return bool(trp) and _TRP_FRAMEGEN.search(_last_session(trp, "TheosRenderPipeline v")) is not None
 def _skse_plugin_map(log_text):
     lines = log_text.splitlines()
-    if not (starts := [i for i, l in enumerate(lines) if _SKSE_PLUGIN_LIST.match(l.strip())]): return None
+    if not (starts := [i for i, l in enumerate(lines) if _SKSE_PLUGIN_LIST.match(l.strip())]): return
     rows = []
     for l in lines[starts[-1] + 1:]:
         if not (m := _SKSE_PLUGIN_MAP.match(l)): break
@@ -284,7 +295,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     try:
         allow, since, ini_skse = (allow if allow is not None else load_allowlists()), (datetime.fromtimestamp(launched_at) if launched_at is not None else None), Path(ctx.ini) / "SKSE"
         specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)),
-            ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload),
+            ("engine_fixes_preload", Path(ctx.game, "d3dx9_42.log"), "D3DX9_42", gate_d3dx9_preload),
             ("community_shaders", ini_skse / "CommunityShaders.log", "CS", lambda t: gate_community_shaders(t, expect_fg=_cs_expect_fg(ctx))),
             ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave),
             ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht if getattr(ctx, "lang", "zh") != "en" else lambda _t: {"status": "PASS", "reason": "CS_EN_MODE", "blocking": False, "evidence": []}),
@@ -321,8 +332,8 @@ def parse_crashlogger_log(src):
     cur = "HEAD"
     for line in text.splitlines():
         cur = section_header(line) or (m.group(1) if (m := _STACK_HEAD.match(line)) else cur)
-        sections.setdefault(cur, []).append(line)
-    regs = "\n".join((*sections.get("REGISTERS", ()), *sections.get("POSSIBLE RELEVANT OBJECTS", ())))
+        push(sections, cur, line)
+    regs = "\n".join((*gt(sections, "REGISTERS"), *gt(sections, "POSSIBLE RELEVANT OBJECTS")))
     stack = "\n".join(l for name, rows in sections.items() if name.endswith("CALL STACK") and "RECONSTRUCTED" not in name  # that one is all stack scan
                       for l in rows if not _SCAN_FRAME.match(l))
     exc = _EXC.search(text)
@@ -331,12 +342,12 @@ def parse_crashlogger_log(src):
             "formids": _QR124.findall(regs), "files": ["".join(q) for q in _QR125.findall(regs)],
             "assets": _QR126.findall(regs), "device_removed": "DXGI_ERROR_DEVICE_REMOVED" in text}
 TOP_N_FRAMES = 5
-def _base(module): return ntpath.basename(str(module or "")).lower()
+def _base(module): return ntpath.basename(text_of(module)).lower()
 def _top_frames(frames): return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
 CRASH_HINTS = tuple(map(tuple, read_json(ALLOWLIST_FILE.with_name("crash-hints.json"))))
-def _uniq(items, limit): return list(dict.fromkeys(items))[:limit]
+def _uniq(items, limit): return uniq(items)[:limit]
 def _mtime(p):
-    try: return p.stat().st_mtime
+    try: return fmtime(p)
     except OSError: return -1
 def _crash_focus(text):
     keep = []
@@ -346,7 +357,7 @@ def _crash_focus(text):
     return "\n".join(keep)
 def diagnose_crash_log(path_or_dir, *, since=None):
     src = Path(path_or_dir) if path_or_dir else None
-    if src is not None and src.is_dir(): src = max(filter(Path.is_file, src.glob("crash-*.log")), key=_mtime, default=None)
+    if src is not None and isd(src): src = max(filter(Path.is_file, src.glob("crash-*.log")), key=_mtime, default=None)
     text, prob = read_run_log(src) if src is not None else _QT103
     if text is None: return {"schema": "modops.crash-diagnosis.v1",
         "status": "ABSENT", "reason": prob, "log": str(src) if src else None}
@@ -371,24 +382,24 @@ def _rule_bucket(line, active):
     return "active_plugin_error" if all(map(known, names)) else "missing_plugin"
 def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
     from modops import implicit_game_plugins
-    ini = _try(lambda: rtext(Path(mo2_root) / "ModOrganizer.ini", "utf-8-sig"), "", OSError)
+    ini = _try(lambda: rtext(Path(mo2_root, "ModOrganizer.ini"), "utf-8-sig"), "", OSError)
     game = _QR128.search(ini)
     if active := {p.casefold() for p in active_plugins_list(profile_dir)}:  # no plugins.txt: nothing can be attributed
         active |= {p.casefold() for p in implicit_game_plugins(SimpleNamespace(game=Path(game[1]) if game else None))}
     total = dict.fromkeys(_QT10, 0)
     logs = {}
     for name in _QT9:
-        text, prob = read_run_log(path := Path(skse_log_dir) / E4X_LOGS[name])
+        text, prob = read_run_log(path := Path(skse_log_dir, E4X_LOGS[name]))
         logs[name] = row = {"status": prob or "READ", "path": str(path), **dict.fromkeys(total, 0), "samples": {}}
         for line in (text or "").splitlines():
             if "MergeMapper" in line or not any(rx.search(line) for rx in (_RULE_FAIL, _E4X_BENIGN, _E4X_ERR, _E4X_WARN)): continue
             bucket = _rule_bucket(_QR129.sub("", line), active)
             row[bucket], total[bucket] = row[bucket] + 1, total[bucket] + 1
             if len(kept := row["samples"].setdefault(bucket, [])) < 5: kept.append(line.strip()[:300])
-    failed = Counter(_QR130.findall(read_run_log(Path(skse_log_dir) / E4X_LOGS["spid"])[0] or ""))
+    failed = Counter(_QR130.findall(read_run_log(Path(skse_log_dir, E4X_LOGS["spid"]))[0] or ""))
     dead = []
     for ini, count in sorted(failed.items()):
-        if path := next((p for mod in enabled_mods(profile_dir) if (p := Path(mo2_root) / "mods" / mod / ini).is_file()), None):
+        if path := next((p for mod in enabled_mods(profile_dir) if isf(p := Path(mo2_root, "mods", mod, ini))), None):
             rules = len(_QR131.findall(path.read_text("utf-8-sig", "replace")))
             if 0 < rules <= count: dead.append(f"{ini} ({path.parent.name}, {rules}/{rules})")
     return {**total, "logs": logs, "dead_inis": dead}
@@ -400,18 +411,18 @@ def dead_rule_file(text, ids_of):
     return bool(rules)
 def dead_rule_files(mo2_root, profile_dir, hidden=()):
     from modops_stability import scan_formids
-    mods, active, cache = [Path(mo2_root) / "mods" / n for n in enabled_mods(profile_dir)], {p.casefold() for p in active_plugins_list(profile_dir)}, {}
+    mods, active, cache = [Path(mo2_root, "mods", n) for n in enabled_mods(profile_dir)], {p.casefold() for p in active_plugins_list(profile_dir)}, {}
     def ids_of(name):
         if name not in cache:
-            copies = [p for m in mods if (p := m / name).is_file()] if name in active else []
+            copies = [p for m in mods if isf(p := m / name)] if name in active else []
             found = [_try(lambda: set(scan_formids(p)["new_ids"]), None, Exception) for p in copies]
             cache[name] = None if not found or None in found else set().union(*found)  # any copy may win
         return cache[name]
     dead = lambda p: _try(lambda: dead_rule_file(p.read_text("utf-8-sig"), ids_of), False, (OSError, ValueError))
-    away = [(p, h) for p in map(Path, hidden) if (h := p.with_name(p.name + ".mohidden")).is_file() and not p.exists()]
+    away = [(p, h) for p in map(Path, hidden) if isf(h := p.with_name(p.name + ".mohidden")) and not exi(p)]
     return [p for m in mods for p in sorted(m.glob("*_DISTR.ini")) if dead(p)], [p for p, h in away if not dead(h)]
 def bodyslide_uncovered_rows(mo2_root, uncovered):
-    built = lambda mod: any(p.suffix.casefold() == ".nif" for p in (Path(mo2_root) / "mods" / mod / "meshes").rglob("*"))
+    built = lambda mod: any(extcf(p) == ".nif" for p in (Path(mo2_root, "mods", mod, "meshes")).rglob("*"))
     return [{"mod": m, "status": "INFO" if _JEWELRY.search(m) and built(m) else "WARN"} for m in uncovered]
 def _ess_header(path):
     from modops_vfs_engine import MAX_HEADER, SAVE_MAGIC, Cursor, SaveFormatError
@@ -428,19 +439,19 @@ def classify_live_failures(res, *, tour_receipt=None):
     _d = lambda m, k: v if is_dict(m) and is_dict(v := m.get(k)) else {}
     gates, tour, findings, seen = _d(res, "log_gates"), tour_receipt or {}, [], set()
     e4 = _d(gates, "e4")
-    shots = res.get("screenshots") or ()
+    shots = gseq(res, "screenshots")
     def add(fc, sev, why, culprit=None, tool=None, act="inspect", ev=()):
         if (k := (fc, str(why), culprit or "", tool or "", act)) not in seen:
             seen.add(k)
             findings.append({"failure_class": fc, "severity": sev, "reason": str(why), "culprit": culprit,
                 "tool": tool, "action": act, "evidence": [str(x)[:240] for x in list(ev)[:8]]})
-    if dlls := list(res.get("dlls") or ()):
+    if dlls := list(gseq(res, "dlls")):
         add("skse_dll_failure", "blocking", "DLL_DIALOG", res.get("probable_mod"), None, "skse_dll_quarantine", dlls)
     for k, dft in _QT7:
         if (g := _d(e4, k)).get("status") == "FAIL":
-            add("skse_dll_failure", "blocking", g.get("reason") or dft, act="skse_scan", ev=g.get("evidence") or ())
+            add("skse_dll_failure", "blocking", g.get("reason") or dft, act="skse_scan", ev=gseq(g, "evidence"))
     if (g := _d(e4, "skse_inactive")).get("status") == "REPORTED":
-        add("skse_dll_failure", "warning", "SKSE_PLUGIN_INACTIVE", act="skse_scan", ev=[r.get("line") for r in (g.get("inactive") or ())[:4]])
+        add("skse_dll_failure", "warning", "SKSE_PLUGIN_INACTIVE", act="skse_scan", ev=[r.get("line") for r in (gseq(g, "inactive"))[:4]])
     if rej := _d(_d(res, "evidence"), "coc_on_load").get("rejected_lines"):
         add("skse_dll_failure", "blocking", "COC_PLUGIN_REJECTED", act="skse_scan", ev=rej)
     cmap = _d(_d(res, "crash"), "mapping")
@@ -449,25 +460,25 @@ def classify_live_failures(res, *, tour_receipt=None):
         _d(res, "triage").get("probable_mod"), res.get("probable_mod")) if m and m != "unknown"), None)
     if res.get("status") == "CRASH" or dx.get("status") == "DIAGNOSED":
         add("crash_attribution", "blocking", res.get("reason") or dx.get("exception") or "CRASH", culp, None,
-            "crash_quarantine" if culp else "crash_triage", [x for x in (cmap.get("via"), dx.get("module"), *(dx.get("top_frames") or ())[:3]) if x])
-        for h in dx.get("hints") or ():
-            if r := _HINT_ROUTES.get(h.get("code")): add(r[0], "warning", "CRASH_HINT_" + h["code"], culp, r[1], r[2], [h.get("hint") or ""])
-    for d in res.get("blocking_defects") or ():
-        if r := _DEFECT_ROUTES.get(d.get("code")): add(r[0], "blocking", d["code"], None, r[1], r[2], d.get("captures") or ())
-    if purp := [s.get("label") or s.get("path") for s in shots if (_d(s, "image").get("purple_share") or 0) > 0.01]:
+            "crash_quarantine" if culp else "crash_triage", [x for x in (cmap.get("via"), dx.get("module"), *(gseq(dx, "top_frames"))[:3]) if x])
+        for h in gseq(dx, "hints"):
+            if r := _HINT_ROUTES.get(h.get("code")): add(r[0], "warning", "CRASH_HINT_" + h["code"], culp, r[1], r[2], [gstr(h, "hint")])
+    for d in gseq(res, "blocking_defects"):
+        if r := _DEFECT_ROUTES.get(d.get("code")): add(r[0], "blocking", d["code"], None, r[1], r[2], gseq(d, "captures"))
+    if purp := [s.get("label") or s.get("path") for s in shots if (gnum(_d(s, "image"), "purple_share")) > 0.01]:
         add("texture_pbr_error", "blocking", "PURPLE_TEXTURE_SHARE", None, "pgpatcher", "texture_qa", purp)
     if (cs := _d(e4, "community_shaders")).get("status") == "FAIL":
-        ev = cs.get("evidence") or ()
+        ev = gseq(cs, "evidence")
         add("render_display_config", "blocking", cs.get("reason") or "CS_INIT_OR_COMPILE_ERROR", act="display_tune", ev=ev)
         if any(_PBR_RX.search(str(ln)) for ln in ev): add("texture_pbr_error", "blocking", "PBR_SHADER_ERROR", None, "pgpatcher", "texture_qa", ev)
     if (cht := _d(e4, "cs_cht")).get("status") in _QT4 and cht.get("reason") not in _QT6:
-        ev = cht.get("evidence") or ()
+        ev = gseq(cht, "evidence")
         add("cht_glyph_leak", "blocking" if cht["status"] == "FAIL" else "warning", cht.get("reason") or "CS_CHT_ERROR",
             None, "cht_fill", "fonts" if "atlas" in str(ev) else "cht_fill", ev)
-    for chk in _d(res, "ui_qa").get("checks") or ():
+    for chk in gseq(_d(res, "ui_qa"), "checks"):
         if chk.get("status") != "FAIL": continue
-        nm = str(chk.get("name") or "")
-        rsn = str(chk.get("reason") or "")
+        nm = text_of(chk.get("name"))
+        rsn = text_of(chk.get("reason"))
         if rsn == "LANGUAGE_FAIL" or _d(_d(_d(chk, "verdict"), "parts"), "language").get("status") == "FAIL":
             add("cht_glyph_leak", "blocking", f"UI_CHT_{nm.upper()}", None, "cht_fill", "cht_fill", [chk.get("screenshot") or nm])
         if rsn in _QT134:
@@ -483,10 +494,10 @@ def classify_live_failures(res, *, tour_receipt=None):
             add("animation_spell_papyrus", "blocking", g.get("reason") or k.upper(), None, "pandora", "tool_rebuild",
                 g.get("error_lines") or g.get("blocking_lines") or g.get("regressions") or ())
     if (g := _d(gates, "tdm")).get("status") == "REPORTED":
-        add("animation_spell_papyrus", "warning", "TDM_API_ERRORS", None, "pandora", "tool_rebuild", g.get("api_errors") or ())
+        add("animation_spell_papyrus", "warning", "TDM_API_ERRORS", None, "pandora", "tool_rebuild", gseq(g, "api_errors"))
     if (pap := _d(e4, "papyrus")).get("status") == "FAIL":
         add("animation_spell_papyrus", "blocking", pap.get("reason") or "PAPYRUS_STACK_DUMP",
-            None, "conflict_patch", "papyrus_script_triage", pap.get("evidence") or ())
+            None, "conflict_patch", "papyrus_script_triage", gseq(pap, "evidence"))
     if ub := pap.get("unbound_scripts"):
         add("animation_spell_papyrus", "warning", "PAPYRUS_UNBOUND_SCRIPTS", None, "conflict_patch", "papyrus_script_triage", ub)
     if dead := _d(gates, "rule_triage").get("dead_inis"):
@@ -495,23 +506,23 @@ def classify_live_failures(res, *, tour_receipt=None):
         if k.startswith("tpose-") and is_dict(v) and v.get("status") == "FAIL":
             add("animation_spell_papyrus", "blocking", f"COMBAT_{k.upper()}", None, "pandora", "tool_rebuild", [v.get("reason") or k])
     if (trp := _d(e4, "trp")).get("status") in _QT4 and trp.get("blocking"):
-        add("render_display_config", "blocking", trp.get("reason") or "TRP_ERROR", act="trp_reconfigure", ev=trp.get("evidence") or ())
+        add("render_display_config", "blocking", trp.get("reason") or "TRP_ERROR", act="trp_reconfigure", ev=gseq(trp, "evidence"))
     perf = _d(res, "perf")
-    if perf.get("status") == "FAIL" or str(res.get("reason") or "").startswith(_QT3):
+    if perf.get("status") == "FAIL" or text_of(res.get("reason")).startswith(_QT3):
         add("render_display_config", "blocking", perf.get("reason") or res.get("reason") or "PERF_FLOOR_FAIL",
-            act="c1_demote", ev=[str(perf.get("frame_time") or "")])
+            act="c1_demote", ev=[text_of(perf.get("frame_time"))])
     if (fq := _d(res, "focus_qa")).get("status") == "FAIL":
-        add("render_display_config", "blocking", fq.get("reason") or "FOCUS_LOSS_FREEZES_THE_GAME", act="display_tune", ev=[fq.get("error") or ""])
-    if vfw := sorted({w for s in shots for w in _d(_d(s, "image"), "visual_fidelity").get("warnings") or ()}):
+        add("render_display_config", "blocking", fq.get("reason") or "FOCUS_LOSS_FREEZES_THE_GAME", act="display_tune", ev=[gstr(fq, "error")])
+    if vfw := sorted({w for s in shots for w in gseq(_d(_d(s, "image"), "visual_fidelity"), "warnings")}):
         add("render_display_config", "warning", "VISUAL_FIDELITY_DRIFT", act="display_tune", ev=vfw)
     smap = _d(tour, "stops") or _d(tour, "rows")
     for sid, row in smap.items():
         if not is_dict(row) or row.get("status") not in _QT2: continue
-        for df in row.get("defects") or ():
+        for df in gseq(row, "defects"):
             fc, tn, act = _TOUR_DEFECT_CLASS.get(df, _QT1)
-            mods = _d(row, "mods").get(df) or ()
+            mods = gseq(_d(row, "mods"), df)
             add(fc, "blocking" if row["status"] in _QT0 else "warning", f"TOUR_{df.upper()}", mods[0] if mods else None, tn, act, [f"{sid}: {df}"])
     if (end := _d(tour, "endurance")).get("status") == "FAIL":
-        add("tour_visual_defect", "blocking", "TOUR_ENDURANCE_FAIL", act="endurance_triage", ev=end.get("bad") or ())
+        add("tour_visual_defect", "blocking", "TOUR_ENDURANCE_FAIL", act="endurance_triage", ev=gseq(end, "bad"))
     return {"schema": "modops.live-diagnosis.v1", "status": "DEFECTS_FOUND" if findings else "CLEAN",
         "failure_classes": sorted({f["failure_class"] for f in findings}), "findings": findings}

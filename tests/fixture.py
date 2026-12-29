@@ -117,8 +117,60 @@ def put(path, data=b"x", newline=None):
     """Write bytes or UTF-8 text to path, creating its folders; return the path."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data, encoding="utf-8", newline=newline)
+    path.write_bytes(data) if isinstance(data, (bytes, bytearray)) else path.write_text(data, encoding="utf-8", newline=newline)
     return path
+
+def md(path):
+    p = Path(path)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+_UNSET = object()
+
+def wjson(path, obj, **kw):
+    return put(path, json.dumps(obj, **kw))
+
+def rtxt(path, enc="utf-8"):
+    return path.read_text(encoding=enc) if hasattr(path, "read_text") else Path(path).read_text(encoding=enc)
+
+def rbytes(path):
+    return path.read_bytes() if hasattr(path, "read_bytes") else Path(path).read_bytes()
+
+def rjson(path, enc="utf-8"):
+    return json.loads(rtxt(path, enc))
+
+def po(target, attr, rv=_UNSET, *, se=_UNSET, **kw):
+    if rv is not _UNSET:
+        kw["return_value"] = rv
+    if se is not _UNSET:
+        kw["side_effect"] = se
+    return mock.patch.object(target, attr, **kw)
+
+def pn(target, attr, new):
+    return mock.patch.object(target, attr, new)
+
+def pm(target, rv=_UNSET, *, se=_UNSET, **kw):
+    if rv is not _UNSET:
+        kw["return_value"] = rv
+    if se is not _UNSET:
+        kw["side_effect"] = se
+    return mock.patch(target, **kw)
+
+def ae(a, b, msg=None):
+    if a != b:
+        raise AssertionError(f"{a!r} != {b!r}" if msg is None else f"{a!r} != {b!r}: {msg}")
+
+def at(cond, msg=None):
+    if not cond:
+        raise AssertionError("False is not true" if msg is None else str(msg))
+
+def af(cond, msg=None):
+    if cond:
+        raise AssertionError(f"{cond!r} is not false" if msg is None else str(msg))
+
+def ain(a, b, msg=None):
+    if a not in b:
+        raise AssertionError(f"{a!r} not found in {b!r}" if msg is None else f"{a!r} not in {b!r}: {msg}")
 
 def quiet(fn, *a, **kw):
     with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
@@ -248,12 +300,12 @@ class FakeMO2:
                               ("critical_outcome", lambda report, outcome: outcome)):
             self.enterContext(mock.patch.object(modops, target, value))
         if not getattr(self, "REAL_HOST_PROBES", False):
-            import modops_autodebug, modops_models, modops_plugincheck, modops_stability
+            import modops_autodebug, modops_models, modops_stability, modops_vfs_engine
             for tgt, attr, fn in (
                 (modops_stability, "hardware_report", _synthetic_hw),
                 (modops_stability, "planning_hardware", _synthetic_plan_hw),
                 (modops_models, "detect", _offline_models),
-                (modops_plugincheck.time, "sleep", lambda *_a, **_k: None),
+                (modops_vfs_engine.time, "sleep", lambda *_a, **_k: None),
                 (modops, "build_identity", _cached_build_identity),
                 (modops_autodebug, "event_evidence", lambda *_a, **_k: None),
                 (os, "fsync", lambda fd: os.fstat(fd) and None),
@@ -302,6 +354,12 @@ class FakeMO2:
     def catalog(self, entries):
         modops.write_json(self.base / "catalog.json",
                           {"schema": "modops.modlist-catalog.v1", "entries": entries})
+
+    def pf(self, *parts):
+        return self.ctx.profile_dir.joinpath(*parts)
+
+    def mp(self, *parts):
+        return self.mo2.joinpath("mods", *parts)
 
     def profile_files(self, **texts):
         """profile_files(modlist="+A\n", plugins="*A.esp\n") writes those .txt files of the Smoke profile."""

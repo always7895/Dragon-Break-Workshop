@@ -2,9 +2,9 @@
 import os, shutil
 from pathlib import Path
 from types import SimpleNamespace
-import modops_conflict_patch as cp, modops_easynpc_check as chk
+import modops_conflict_patch as cp, modops_vfs_engine as chk
 from modops_decision_engine import compact_masters, read_record
-from modops_shared import qa_table, read_json_or, sha256_bytes, write_json
+from modops_shared import qa_table, read_json_or, sha256_bytes, write_json, gseq, is_dict, mkdirs, add_s
 from modops_vfs_engine import (
     GAME_FACEGEN_DIRS, _origin, _pk, _plugin, _ranks, _tes4,
     iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord as _sub, read_tes4,
@@ -33,17 +33,17 @@ def _raw_npcs(path, keys):
     return found
 def _load_order(ctx_like):
     mods = [m for m in ctx_like["mods_lowest_first"] if m.casefold() != MOD.casefold()]
-    names = [n for n in (ctx_like.get("plugin_names") or ()) if n.casefold() != PLUGIN.casefold()]
+    names = [n for n in (gseq(ctx_like, "plugin_names")) if n.casefold() != PLUGIN.casefold()]
     model = chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None, implicit=ctx_like.get("implicit_plugins"))
-    model.roots = [Path(ctx_like["mods_dir"]) / m for m in reversed(mods)]
+    model.roots = [Path(ctx_like["mods_dir"], m) for m in reversed(mods)]
     return model
 def _strings(model, win):
-    if not _localized(path := Path(model.plugins[win])): return None
+    if not _localized(path := Path(model.plugins[win])): return
     root = next((d for d in (*model.roots, path.parent) if cp.string_files(d / path.name)), None)
     return cp.StringTables(root / path.name).resolve if root else False
 def _raw_by_plugin(model, pairs):
     wanted = {}
-    for plugin, key in pairs: wanted.setdefault(plugin, set()).add(key)
+    for plugin, key in pairs: add_s(wanted, plugin, key)
     return {plugin: _raw_npcs(model.plugins[plugin], keys) for plugin, keys in wanted.items()}
 def _decode(model, names, subs, strings=None):
     owner = lambda k: "NPC_" if k and any((k[0], f"{k[1]:08x}") in rows for rows in model.records.values()) else None
@@ -153,10 +153,10 @@ def fingerprint(ctx_like, mo2, profile_dir):
     import modops_rules as rules
     ctx = SimpleNamespace(mo2=Path(mo2), profile_dir=Path(profile_dir), game=Path(game).parent if (game := ctx_like.get("game_data")) else None)
     try: return rules.digest(rules.inputs(ctx, rules.RULES["face_forward"]))
-    except OSError: return None
-def owned(folder): return isinstance(r := read_json_or(Path(folder) / RECEIPT), dict) and r.get("schema") == SCHEMA and r.get("mod") == MOD
+    except OSError: return
+def owned(folder): return is_dict(r := read_json_or(Path(folder, RECEIPT))) and r.get("schema") == SCHEMA and r.get("mod") == MOD
 def run(ctx_like, mo2, state_path, *, enabled=True):
-    folder = Path(mo2) / "mods" / MOD
+    folder = Path(mo2, "mods", MOD)
     state = read_json_or(Path(state_path), {})
     ours = lambda n: n == PLUGIN + ".tmp" or n.startswith(RECEIPT + ".") and n.endswith(".modops-tmp")
     if folder.exists() and not owned(folder) and not all(ours(p.name) for p in folder.iterdir()):
@@ -166,9 +166,9 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         return {"status": "DISABLED", "changed": removed}
     digest = fingerprint(ctx_like, mo2, Path(state_path).parent)
     mark = read_json_or(Path(state_path).parent / "modops-tool-marks.json", {})
-    stale_mark = isinstance(mark, dict) and bool(mark) and not mark.get("face_forward")
+    stale_mark = is_dict(mark) and bool(mark) and not mark.get("face_forward")
     rec = read_json_or(folder / RECEIPT, {})
-    bad_out = bool(state.get("npcs")) and bool(__import__("modops_rules").damaged(folder, rec.get("files") if isinstance(rec, dict) else None))
+    bad_out = bool(state.get("npcs")) and bool(__import__("modops_rules").damaged(folder, rec.get("files") if is_dict(rec) else None))
     if (digest and not stale_mark and not bad_out and state.get("fingerprint") == digest
             and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs"))):
         return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
@@ -182,7 +182,7 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
             changed = True
         result = {"status": "NONE_FLAGGED" if not flagged else "UNFIXABLE", "changed": changed, "npcs": [], "unfixed": unfixed}
     else:
-        folder.mkdir(parents=True, exist_ok=True)
+        mkdirs(folder)
         (temp := folder / (PLUGIN + ".tmp")).write_bytes(data)
         if problems := validate(temp, model, kept, flagged):
             temp.unlink()

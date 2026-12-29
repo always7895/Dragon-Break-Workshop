@@ -1,3 +1,4 @@
+from fixture import pm, pn, po, ae, at
 import contextlib, io, unittest
 from unittest import mock
 
@@ -26,7 +27,7 @@ class CriticalGateExit(unittest.TestCase):
 
     def prelaunch(self, overrides=None):
         self.h.write_profile(overrides)
-        with mock.patch.object(modops_done, "_cs_dry_run", return_value=e9.CS_OK), mock.patch.object(modops_done, "REPO_ROOT", self.h.allow_root):
+        with po(modops_done, "_cs_dry_run", e9.CS_OK), pn(modops_done, "REPO_ROOT", self.h.allow_root):
             modops.require_critical_gates(self.ctx)
 
     def easynpc(self, status, **extra):
@@ -35,46 +36,47 @@ class CriticalGateExit(unittest.TestCase):
     def test_clean_open_missing_and_easynpc_gates(self):
         self.prelaunch()
         rep0 = self.h.run_report()
-        self.assertEqual(([], 0), (modops_done.critical_open(rep0), modops.critical_outcome(rep0, 0)))
+        ae(([], 0), (modops_done.critical_open(rep0), modops.critical_outcome(rep0, 0)))
         for name, (rid, overrides) in OPEN_GATES.items():
             with self.subTest(gate=name):
                 with self.assertRaises(modops.ModopsError) as caught:
                     self.prelaunch(overrides)
-                self.assertTrue("game not launched" in str(caught.exception) and rid in str(caught.exception))
+                at("game not launched" in str(caught.exception) and rid in str(caught.exception))
                 report = self.h.run_report(overrides)
                 self.h.assert_row(report, rid, "NOT_DONE")
-                self.assertEqual(([rid], 1, 1), ([r["id"] for r in modops_done.critical_open(report)], modops.critical_outcome(report, 0), modops.critical_outcome(report, 1)))
+                ae(([rid], 1, 1), ([r["id"] for r in modops_done.critical_open(report)], modops.critical_outcome(report, 0), modops.critical_outcome(report,
+                    1)))
         for name in ("modops-generator-ownership.json", "modops-skse-scan.json", "modops-refcount.json", "modops-masters.json"):
             with self.subTest(report=name):
                 with self.assertRaises(modops.ModopsError):
                     self.prelaunch({name: None})
-                self.assertEqual(1, modops.critical_outcome(self.h.run_report({name: None}), 0))
+                ae(1, modops.critical_outcome(self.h.run_report({name: None}), 0))
         for status, extra in (("REJECTED", {"reason": "OUTPUT_INCOMPLETE: easynpc: 3 plugins", "disabled": ["EasyNPC Output"]}),
                               ("TOOL_MISSING", {"note": "EasyNPC executable not found"})):
             with self.subTest(status=status):
                 self.prelaunch(self.easynpc(status, **extra))
                 report = self.h.run_report(self.easynpc(status, **extra))
                 row = next(r for r in report["rows"] if r["id"] == "generators")
-                self.assertEqual(("DONE", [], 0, True), (row["status"], modops_done.critical_open(report), modops.critical_outcome(report, 0), "警告" in report["summary_zh"]))
-                self.assertTrue(status in row["warning"] and ("外掛組合改變" if status == "REJECTED" else "安裝 EasyNPC") in row["warning"])
+                ae(("DONE", [], 0, True), (row["status"], modops_done.critical_open(report), modops.critical_outcome(report, 0), "警告" in report["summary_zh"]))
+                at(status in row["warning"] and ("外掛組合改變" if status == "REJECTED" else "安裝 EasyNPC") in row["warning"])
         for status, extra in (("FAILED", {"error": "OUTPUT_INCOMPLETE: easynpc"}), ("RUNNING", {}), ("NEEDS_GENERATION", {}), ("SURPRISE", {})):
             with self.subTest(status=status), self.assertRaises(modops.ModopsError):
                 self.prelaunch(self.easynpc(status, **extra))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.prelaunch(self.easynpc("REJECTED", reason="ROLLED_BACK: crash"))
-        self.assertTrue("[critical] WARN generators: EasyNPC REJECTED: ROLLED_BACK: crash;" in out.getvalue() and "外掛組合改變" in out.getvalue())
+        at("[critical] WARN generators: EasyNPC REJECTED: ROLLED_BACK: crash;" in out.getvalue() and "外掛組合改變" in out.getvalue())
 
     def test_refcount_error_and_dry_run(self):
         self.h.write_profile()
-        with mock.patch("modops_refcount.count_refs", side_effect=ValueError("bad plugin header")):
+        with pm("modops_vfs_engine.count_refs", se=ValueError("bad plugin header")):
             rep = modops.go_refcount_report(self.ctx)
-        self.assertEqual(("FAIL", "ValueError: bad plugin header", rep), (rep["status"], rep["error"], modops.load_json(self.ctx.profile_dir / "modops-refcount.json")))
-        with mock.patch.object(modops_done, "_cs_dry_run", return_value=e9.CS_OK), mock.patch.object(modops_done, "REPO_ROOT", self.h.allow_root):
+        ae(("FAIL", "ValueError: bad plugin header", rep), (rep["status"], rep["error"], modops.load_json(self.ctx.profile_dir / "modops-refcount.json")))
+        with po(modops_done, "_cs_dry_run", e9.CS_OK), pn(modops_done, "REPO_ROOT", self.h.allow_root):
             row = next(r for r in modops_done.critical_rows(self.ctx, go_started=None) if r["id"] == "refcount")
-        self.assertEqual(("NOT_DONE", True), (row["status"], "bad plugin header" in row["reason"]))
+        ae(("NOT_DONE", True), (row["status"], "bad plugin header" in row["reason"]))
         self.ctx.dry = True
-        self.assertEqual([], modops.critical_gate_failures(self.ctx))
+        ae([], modops.critical_gate_failures(self.ctx))
 
 class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
     test_second_go_on_current_install_changes_nothing = None
@@ -85,9 +87,9 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
         self.args.no_world_qa = False
 
     def real_gates(self, rows):
-        return [mock.patch.object(modops, "critical_gate_failures", REAL_GATE_FAILURES),
-                mock.patch.object(modops, "critical_outcome", REAL_OUTCOME),
-                mock.patch.object(modops_done, "critical_rows", lambda *a, **k: list(rows))]
+        return [pn(modops, "critical_gate_failures", REAL_GATE_FAILURES),
+                pn(modops, "critical_outcome", REAL_OUTCOME),
+                pn(modops_done, "critical_rows", lambda *a, **k: list(rows))]
 
     def go_with(self, extra):
         out = io.StringIO()
@@ -103,19 +105,20 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
 
     def test_normal_and_fast_path_gates_and_readback(self):
         stage = mock.Mock(return_value=0)
-        code, _ = self.go_with(self.real_gates(self.OPEN) + [mock.patch.object(modops, "run_one_game_stage", stage)])
-        self.assertTrue(isinstance(code, modops.ModopsError) and "critical gate FAIL, game not launched" in str(code) and "purple NOT_DONE" in str(code))
+        code, _ = self.go_with(self.real_gates(self.OPEN) + [pn(modops, "run_one_game_stage", stage)])
+        at(isinstance(code, modops.ModopsError) and "critical gate FAIL, game not launched" in str(code) and "purple NOT_DONE" in str(code))
         stage.assert_not_called()
         sealed = [mock.patch("modops_fastpath.final_blockers", lambda *a: [])]
-        self.assertEqual(0, self.go_with(sealed)[0])
-        code2, out2 = self.go_with(self.real_gates(self.OPEN) + [mock.patch.object(modops, "run_one_game_stage", stage)])
-        self.assertTrue("[fastpath] critical gate open (purple): full prelaunch pipeline required" in out2 and "SHA-256 receipt current" not in out2 and isinstance(code2, modops.ModopsError))
+        ae(0, self.go_with(sealed)[0])
+        code2, out2 = self.go_with(self.real_gates(self.OPEN) + [pn(modops, "run_one_game_stage", stage)])
+        at("[fastpath] critical gate open (purple): full prelaunch pipeline required" in out2 and "SHA-256 receipt current" not in out2 and isinstance(code2,
+            modops.ModopsError))
         stage.assert_not_called()
-        code3, out3 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "go_done_report", lambda *a, **k: {"rows": list(self.OPEN)})])
-        self.assertEqual(((True, 1, False), 0),
+        code3, out3 = self.go_with(self.real_gates([]) + [pn(modops, "go_done_report", lambda *a, **k: {"rows": list(self.OPEN)})])
+        ae(((True, 1, False), 0),
             (('SHA-256 receipt current' in out3, code3, (self.ctx.profile_dir / modops_fastpath.RECEIPT).exists()), self.go_with(sealed)[0]))
         readback = mock.Mock(return_value={"status": "FAIL", "differences": ["x"]})
         failed = mock.Mock()
-        code4, out4 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "run_one_game_stage", mock.Mock(return_value=0)),
-                                                          mock.patch.object(modops, "go_readback", readback), mock.patch.object(modops, "post_verify_failed", failed)])
-        self.assertEqual((True, 1, 1, 1), ("SHA-256 receipt current" in out4, code4, readback.call_count, failed.call_count))
+        code4, out4 = self.go_with(self.real_gates([]) + [pn(modops, "run_one_game_stage", mock.Mock(return_value=0)),
+                                                          pn(modops, "go_readback", readback), pn(modops, "post_verify_failed", failed)])
+        ae((True, 1, 1, 1), ("SHA-256 receipt current" in out4, code4, readback.call_count, failed.call_count))

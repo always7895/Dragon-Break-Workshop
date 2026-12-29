@@ -3,7 +3,7 @@ clock and file times, letter case, order of mods and plugins, a cut at any step,
 import contextlib, errno, io, json, os, random, re, shutil, unittest
 from unittest import mock
 from _helpers import group, plugin_bytes, record, sub, z
-from fixture import FakeMO2, modops, put
+from fixture import FakeMO2, modops, put, pn, po, rbytes, rtxt, md, ae, ain, at
 import modops_autodebug as autodebug, modops_fastpath as fastpath, modops_hostlock as hostlock, modops_newgame, modops_ready, modops_rules as rules, modops_stability as stability
 import test_smoke_tune as smoke, test_w20_go as w20
 FOREIGN = ("Größe".encode("cp1252") + b" ", "設定".encode("cp950"), b"\x81\xff")
@@ -28,34 +28,37 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
                     ran += [e for e in events if e in w20.TOOLS]
                     self.assertLessEqual(max(events.count(e) for e in ("PROFILE", "GAME", "FIRST")), limit, out[-1500:])
                     if code == 0: break
-                self.assertEqual((0, sorted(w20.TOOLS)), (code, sorted(ran)), out[-1500:])
-                self.assertEqual((0, []), self.go()[:2])
+                ae((0, sorted(w20.TOOLS)), (code, sorted(ran)), out[-1500:])
+                ae((0, []), self.go()[:2])
     def test_a_list_that_never_starts_is_given_up_before_the_long_steps(self):
         self.start_crash = [["Armour"]] * 99
         self.assertLessEqual(modops.CRASH_RELAUNCHES, 5)
-        code, events, _ = self.go(mock.patch.object(modops, "CRASH_RELAUNCHES", 2))
+        code, events, _ = self.go(pn(modops, "CRASH_RELAUNCHES", 2))
         self.assertIsInstance(code, modops.ModopsError)
-        self.assertEqual((3, set()), (events.count("FIRST"), {"grass", "dyndolod", "GAME"} & set(events)))
-        self.assertFalse((self.ctx.profile_dir / modops.FIRST_START).exists())  # the list has not met the game: the next go looks again
+        at(
+            ((3, set())) == ((events.count("FIRST"), {"grass", "dyndolod", "GAME"} & set(events)))
+            and not ((self.ctx.profile_dir / modops.FIRST_START).exists())
+        )  # the list has not met the game: the next go looks again
     def test_only_what_a_tool_reads_starts_it(self):
         self.go()
         dds, esp, rng = self.mo2 / "mods/Textures/textures/armor/steel.dds", self.mo2 / "mods/World/World.esp", random.Random(1)
         older = lambda p: os.utime(p, ns=(1, p.stat().st_mtime_ns - 7_200_000_000_000))
         for change in (lambda: older(esp), lambda: spelled(rng, dds), lambda: put(esp.with_name("meta.ini"), b"[General]"), lambda: put(self.mo2 / "mods/World/skse/plugins/x.log", b"line")): change()
         code, events, out = self.go()
-        self.assertEqual((0, []), (code, events), out[-1500:])
+        ae((0, []), (code, events), out[-1500:])
         older(dds := next(dds.parent.iterdir()))  # a texture is known by size and time (nobody reads 300 GB each time): the game looks once more, no tool starts
-        self.assertEqual((0, set(), 1), (lambda c, e, _: (c, self.ran(e), e.count("GAME")))(*self.go()))
+        ae((0, set(), 1), (lambda c, e, _: (c, self.ran(e), e.count("GAME")))(*self.go()))
         old = dds.stat()
         put(dds, bytes(old.st_size)), os.utime(dds, ns=(1, old.st_mtime_ns + 100))  # other bytes of the same size in the same second
-        self.assertEqual({"pgpatcher"}, self.ran(self.go()[1]))
+        ae({"pgpatcher"}, self.ran(self.go()[1]))
     def test_an_archive_that_arrives_in_the_middle_starts_nothing_again(self):
         def generate(ctx, entries): return put(self.mo2 / "downloads/Middle-98-1-0.7z", b"7z") or self.generate(ctx, entries)
-        self.assertEqual((0, (0, [])), (self.go(mock.patch.object(modops, 'generate', generate))[0], self.go()[:2]))
-        self.assertTrue((self.mo2 / "downloads/Middle-98-1-0.7z").is_file())
+        at(
+            ((0, (0, []))) == ((self.go(pn(modops, 'generate', generate))[0], self.go()[:2])) and ((self.mo2 / "downloads/Middle-98-1-0.7z").is_file())
+        )
     def test_an_extra_start_leaves_evidence_and_budget_of_the_test_alone(self):
         world = self.ctx.profile_dir / "modops-world.json"
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
         for seed in range(24):
             rng = random.Random(seed)
             budget = object()
@@ -66,25 +69,25 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
                 self.assertIsNone(self.ctx._go_launch_budget)  # the extra start must not count
                 rng.choice((lambda: put(world, b"menu"), lambda: world.unlink(missing_ok=True), lambda: None))()
                 if stop: raise stop("cut")
-            self.assertEqual((proof, budget), (world.read_bytes() if world.is_file() else None, self.ctx._go_launch_budget), seed)
+            ae((proof, budget), (rbytes(world) if world.is_file() else None, self.ctx._go_launch_budget), seed)
     def test_a_go_killed_during_an_extra_start_finds_the_evidence_of_the_test_again(self):
-        world, seen = self.ctx.profile_dir / "modops-world.json", lambda: world.read_bytes() if world.is_file() else None
+        world, seen = self.ctx.profile_dir / "modops-world.json", lambda: rbytes(world) if world.is_file() else None
         self.go()
         for proof in (None, b"", b"the last test"):
             world.unlink(missing_ok=True) if proof is None else put(world, proof)
             self.ctx._go_launch_budget = None
-            with mock.patch.object(modops, "evidence_back"), modops.beside_the_test(self.ctx): put(world, b"menu")  # gone in the middle: nothing puts it back
-            self.assertEqual((b"menu", 0, proof), (seen(), self.go()[0], seen()))
+            with po(modops, "evidence_back"), modops.beside_the_test(self.ctx): put(world, b"menu")  # gone in the middle: nothing puts it back
+            ae((b"menu", 0, proof), (seen(), self.go()[0], seen()))
             modops.evidence_back(self.ctx)
-            self.assertEqual(proof, seen())
+            ae(proof, seen())
     def test_a_freeze_switches_off_the_mod_it_names_for_good_and_without_a_name_nobody(self):
         self.go()
-        enabled = lambda: {l[1:] for l in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines() if l[:1] == "+"}
+        enabled = lambda: {l[1:] for l in rtxt(self.ctx.profile_dir / "modlist.txt").splitlines() if l[:1] == "+"}
         for world, off in (({"status": "UNVERIFIED", "reason": "GAME_FROZEN"}, None), ({"status": "CRASH", "reason": "GAME_FROZEN", "probable_mod": "Armour"}, ["Armour"])):
-            self.assertIn("Armour", enabled())
+            ain("Armour", enabled())
             with mock.patch.multiple(modops, verify_crash_diagnosis=mock.DEFAULT, first_unnamed_crash=lambda *a: False, rollback_fresh_autogen=lambda *a: []), contextlib.redirect_stdout(io.StringIO()): modops.name_crash(self.ctx, report := {}, world, 0)
-            self.assertEqual((off, off is None), (report.get("switched_off"), "Armour" in enabled()))
-        self.assertEqual((0, False, True), (self.go()[0], "Armour" in enabled(), "World" in enabled()))  # the next go leaves it off
+            ae((off, off is None), (report.get("switched_off"), "Armour" in enabled()))
+        ae((0, False, True), (self.go()[0], "Armour" in enabled(), "World" in enabled()))  # the next go leaves it off
     def test_a_disk_that_fills_up_on_the_way_stops_there_and_costs_no_tool_twice(self):
         ran = []
         names = modops_ready.TEXT["go"]
@@ -92,15 +95,15 @@ class Flow(w20._GoFlowMix, unittest.TestCase):
             for stop, _ in getattr(modops, part)[1::3]:
                 with self.subTest(stop=stop):
                     full = mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
-                    code, events, out = self.go(mock.patch.object(modops, part, tuple((n, full if n == stop else fn) for n, fn in getattr(modops, part))))
-                    self.assertTrue(code != 0 and f"停在「{names[stop]}」" in out, (code, out[-900:]))
+                    code, events, out = self.go(pn(modops, part, tuple((n, full if n == stop else fn) for n, fn in getattr(modops, part))))
+                    at(code != 0 and f"停在「{names[stop]}」" in out, (code, out[-900:]))
                     ran += [e for e in events if e in w20.TOOLS]
         code, events, out = self.go()
-        self.assertEqual((0, sorted(w20.TOOLS)), (code, sorted(ran + [e for e in events if e in w20.TOOLS])), out[-900:])
+        ae((0, sorted(w20.TOOLS)), (code, sorted(ran + [e for e in events if e in w20.TOOLS])), out[-900:])
 class Inputs(FakeMO2, unittest.TestCase):
     def test_the_plugin_order_counts_exactly_where_two_plugins_change_one_record(self):
         kind, mods, seen = "NPC_", self.mo2 / "mods", set()
-        self.assertIn(kind, rules._TYPES)
+        ain(kind, rules._TYPES)
         for seed in range(24):
             rng, names = random.Random(seed), [f"P{seed}{c}.esp" for c in "abcd"]
             touch = {n: rng.sample(range(0x800, 0x806), rng.randint(0, 2)) for n in names}
@@ -109,9 +112,9 @@ class Inputs(FakeMO2, unittest.TestCase):
                 self.profile_files(modlist="+All\n", plugins="".join(f"*{mixed(rng, n)}\n" for n in order))
                 return rules.digest(rules.inputs(self.ctx, {"types": [kind]})), {f: [n for n in order if f in touch[n]] for f in range(0x800, 0x806) if sum(f in touch[n] for n in names) > 1}
             (one, fight), (two, fight2) = look(names), look(rng.sample(names, 4))
-            self.assertEqual(fight == fight2, one == two, (seed, touch))
+            ae(fight == fight2, one == two, (seed, touch))
             seen.add(fight == fight2)
-        self.assertEqual({True, False}, seen)  # both halves were met
+        ae({True, False}, seen)  # both halves were met
     def test_a_tool_sees_the_winning_bytes_and_nothing_else(self):
         seen = set()
         for seed in range(24):
@@ -121,23 +124,23 @@ class Inputs(FakeMO2, unittest.TestCase):
                 shutil.rmtree(self.mo2 / "mods")
                 for n in names:
                     for rel, data in {**files[n], "meta.ini": rng.randbytes(3), "readme.txt": rng.randbytes(3)}.items():
-                        put(p := self.mo2 / "mods" / n / mixed(rng, rel), data)
+                        put(p := self.mp(n) / mixed(rng, rel), data)
                         os.utime(p, ns=(1, rng.randrange(10**18, 2 * 10**18)))  # an archive keeps any time, the future included
                 self.profile_files(modlist="".join(f"+{n}\n" for n in order), plugins="")
                 return rules.digest(rules.inputs(self.ctx, {"files": "skse/"})), {r: d for n in reversed(order) for r, d in files[n].items()}
             (one, wins), (two, wins2) = look(names), look(rng.sample(names, rng.randint(2, 3)))
-            self.assertEqual(wins == wins2, one == two, (seed, files))
+            ae(wins == wins2, one == two, (seed, files))
             seen.add(wins == wins2)
-        self.assertEqual({True, False}, seen)
+        ae({True, False}, seen)
     def test_a_young_file_is_read_again_even_when_size_and_time_are_the_same(self):
         self.profile_files(modlist="+A\n", plugins="")
-        path = self.mo2 / "mods/A/skse/a.ini"
+        path = self.mp('A/skse/a.ini')
         seen = []
         now = __import__("time").time_ns()
         for data in (b"one", b"two", b"one"):
             put(path, data), os.utime(path, ns=(now, now))
             seen.append(rules.digest(rules.inputs(self.ctx, {"files": "skse/"})))
-        self.assertTrue(seen[0] == seen[2] != seen[1])
+        at(seen[0] == seen[2] != seen[1])
     def test_the_error_rule_of_each_tool_knows_a_note_from_a_failure(self):
         def rule(tool, node=None):
             node = json.loads((modops.ROOT / "config/tools" / f"{tool}.json").read_text("utf-8")) if node is None else node
@@ -172,23 +175,23 @@ class Settings(smoke._TuneSmokeMix, unittest.TestCase):
             self.tune(hw)
             tree = lambda: {f: f.read_bytes() for f in [*files, self.cs, self.engine, self.custom]}
             after = tree()
-            self.assertEqual(([], after), (self.tune(hw)["changes"], tree()), seed)
+            ae(([], after), (self.tune(hw)["changes"], tree()), seed)
             for path, rows in foreign.items():
                 now = self.values(path)
-                self.assertEqual({k: [v] for k, v in rows.items()}, {k: now.get(k) for k in rows}, (seed, path.name))
+                ae({k: [v] for k, v in rows.items()}, {k: now.get(k) for k in rows}, (seed, path.name))
             net = [v for f in ("Skyrim.ini", "SkyrimCustom.ini") for v in self.values(p / f).get(self.NET, ())]
-            self.assertEqual("0", net[-1], seed)  # the last file wins in the game
-            if "NVIDIA" in gpu: self.assertEqual([["1"], ["1"]], [self.values(i).get(self.TRP) for i in inis], seed)
+            ae("0", net[-1], seed)  # the last file wins in the game
+            if "NVIDIA" in gpu: ae([["1"], ["1"]], [self.values(i).get(self.TRP) for i in inis], seed)
         self.tune(self.hardware)
         for path, (section, key), bad in ((inis[0], ("FrameGeneration", "VSync"), 2), (inis[1], ("FrameGeneration", "VSync"), 0)):  # the wrong half: a value put back by hand is seen and named
             stability.write_ini_values(path, section, {key: bad})
-            self.assertEqual([(str(path), key, [str(bad)], "1")], [(c["file"], c["key"], c["old"], c["new"]) for c in self.tune(self.hardware, dry_run=True)["changes"]])
+            ae([(str(path), key, [str(bad)], "1")], [(c["file"], c["key"], c["old"], c["new"]) for c in self.tune(self.hardware, dry_run=True)["changes"]])
             self.tune(self.hardware)
     def test_an_ini_in_the_letters_of_another_country_does_not_stop_tune(self):
         for word in FOREIGN:
             put(self.base_display, b"; " + word + b"\r\n[Render]\r\nFramerateLimit=60\r\n")
             self.tune(self.hardware)
-            self.assertTrue(self.base_display.read_bytes().startswith(b"; " + word + b"\r\n[Render]"), word)
+            at(rbytes(self.base_display).startswith(b"; " + word + b"\r\n[Render]"), word)
     def test_xedit_is_answered_once_and_keeps_its_other_settings(self):
         import datetime as dt
         for seed in range(12):
@@ -198,9 +201,12 @@ class Settings(smoke._TuneSmokeMix, unittest.TestCase):
             kept = {k: v for k, v in self.values(path).items() if k[1] in ("theme", "font")}
             once, twice = (stability.prepare_xedit(path, day).read_bytes() for _ in range(2))
             now = self.values(path)
-            self.assertEqual((once, kept), (twice, {k: now[k] for k in kept}))
-            self.assertEqual([["1"], ["0"], ["0"], [str((day - dt.date(1899, 12, 30)).days)]], [now[k] for k in (("init", "firststart"), ("init", "first64start"), ("options", "showtip"), ("developermessage", "lastshownon"))])
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}), mock.patch.object(stability, "write_ini_values") as write: stability.prepare_xedit()
+            ae(
+                ((once, kept), [["1"], ["0"], ["0"], [str((day - dt.date(1899, 12, 30)).days)]],),
+                ((twice, {k: now[k] for k in kept}),
+                 [now[k] for k in (("init", "firststart"), ("init", "first64start"), ("options", "showtip"), ("developermessage", "lastshownon"))],),
+            )
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}), po(stability, "write_ini_values") as write: stability.prepare_xedit()
         write.assert_not_called()  # an account without the folder: nothing lands in the working directory
 class Keeps(FakeMO2, unittest.TestCase):
     OURS = ("ModOps - CHT Sources", "ModOps - CHT Fill", "ModOps - CHT Fonts", "ModOps - Face Forward", "ModOps - Conflict Patch", "ModOps - Classic MCM Globals", "ModOps - CHT Lstring Repair", "ModOps - Cleaned Vanilla Masters", "ModOps - First Run")
@@ -211,15 +217,15 @@ class Keeps(FakeMO2, unittest.TestCase):
             rows = [self.entry(n) for n in ("Alpha", "Beta", "Gamma")]
             self.catalog(rows)
             keep, gone, foreign = [mixed(rng, n) for n in ("Alpha", "Beta", "Gamma", *self.OURS)], [f"Old {seed}", "ModOps - Gone"], ["Made by hand"]
-            for n in (*keep, *gone, *foreign): put(self.mo2 / "mods" / n / ("a.txt" if n in foreign else ".modops-install.json"), b"{}")
-            self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+            for n in (*keep, *gone, *foreign): put(self.mp(n) / ("a.txt" if n in foreign else ".modops-install.json"), b"{}")
+            md(self.ctx.profile_dir)
             victims = modops._owned_prune_plan(self.ctx, rng.sample(rows, 3), False)[1]["mods"]
-            self.assertEqual(sorted(gone), sorted(v.name for v in victims), seed)
+            ae(sorted(gone), sorted(v.name for v in victims), seed)
     def test_prune_keeps_the_new_game_defaults_in_use(self):
-        put(self.mo2 / "mods" / modops_newgame.DEFAULTS_MOD / modops_newgame.RECEIPT, b"{}")
+        put(self.mp(modops_newgame.DEFAULTS_MOD) / modops_newgame.RECEIPT, b"{}")
         self.catalog(rows := [self.entry("Alpha")])
         self.profile_files(modlist=f"+{modops_newgame.DEFAULTS_MOD}\n+Alpha\n", plugins="")
-        self.assertEqual([], modops._owned_prune_plan(self.ctx, rows, False)[1]["mods"])
+        ae([], modops._owned_prune_plan(self.ctx, rows, False)[1]["mods"])
     def test_what_goes_with_a_crashing_mod_is_all_that_needs_it(self):
         for seed in range(60):
             rng = random.Random(seed)
@@ -230,13 +236,13 @@ class Keeps(FakeMO2, unittest.TestCase):
             with_it = {"M0"}
             for n in names[1:]: with_it |= {n} if n in on and needs[n] & with_it else set()
             got = autodebug.add_ons("m0", rng.sample(rows, 9))
-            self.assertEqual(None if len(with_it) > 6 else with_it - {"M0"}, None if got is None else {e["name"] for e in got}, seed)
+            ae(None if len(with_it) > 6 else with_it - {"M0"}, None if got is None else {e["name"] for e in got}, seed)
         self.assertIsNone(autodebug.add_ons("M0", [{"name": "F", "requires": ["M0"], "framework": True}]))
     def test_a_note_is_said_once_for_each_mod_and_run(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             for name in ("Mod", "MOD", "Other", "mod"): modops._notify_once(self.ctx, "_flow_note", name, f"note {name}")
-        self.assertEqual(["note Mod", "note Other"], out.getvalue().split("\n")[:-1])
+        ae(["note Mod", "note Other"], out.getvalue().split("\n")[:-1])
 class Machine(FakeMO2, unittest.TestCase):
     def test_a_live_lock_is_never_taken_whatever_the_clock_says_and_a_dead_one_is(self):
         path = self.base / "lock/host.lock"
@@ -247,8 +253,8 @@ class Machine(FakeMO2, unittest.TestCase):
                 for record_, taken in ((live, False), ({**live, "start": live["start"] - 1}, True)):
                     put(path, json.dumps(record_).encode()), os.utime(path, (1, max(1, path.stat().st_mtime + shift)))
                     with self.subTest(shift=shift, taken=taken), contextlib.nullcontext() if taken else self.assertRaises(hostlock.HostLockBusy):
-                        with hostlock.held("go", timeout=0, poll=0): self.assertTrue(taken)
-                    self.assertEqual(not taken, path.is_file())
+                        with hostlock.held("go", timeout=0, poll=0): at(taken)
+                    ae(not taken, path.is_file())
                     path.unlink(missing_ok=True)
     def test_ci_runs_beside_a_go_but_never_beside_the_game_and_never_unasked(self):
         busy = hostlock.HostLockBusy("x")
@@ -256,11 +262,11 @@ class Machine(FakeMO2, unittest.TestCase):
         for error, words, game, code, waits in ((busy, ["--beside"], [True, True, False], 0, 2), (busy, [], [False], 3, 0), (broken, ["--beside"], [False], 3, 0)):
             p = mock.patch.object
             with self.subTest(words=words, error=type(error).__name__), p(hostlock, "held", side_effect=error), p(hostlock, "skyrim_live", side_effect=game), p(hostlock.time, "sleep") as sleep, p(hostlock.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual((code, waits, code == 0), (hostlock._main(["run", "--timeout", "0", *words, "suite", "--", "python"]), sleep.call_count, run.called))
+                ae((code, waits, code == 0), (hostlock._main(["run", "--timeout", "0", *words, "suite", "--", "python"]), sleep.call_count, run.called))
     def test_no_pc_is_asked_for_more_memory_than_it_has(self):
         for seed in range(200):
             rng = random.Random(seed)
             ram = sorted(rng.randrange(1 << 32, 1 << 38) for _ in range(2))
             vram = sorted(rng.randrange(1024, 100_000) for _ in range(2))
             low, high = (hostlock.launch_floor(r, v) for r, v in zip(ram, vram))
-            self.assertTrue(low[0] < ram[0] and low[1] < vram[0] and low[0] <= high[0] <= hostlock.RAM_MIN_BYTES and low[1] <= high[1] <= hostlock.VRAM_MIN_MIB, seed)
+            at(low[0] < ram[0] and low[1] < vram[0] and low[0] <= high[0] <= hostlock.RAM_MIN_BYTES and low[1] <= high[1] <= hostlock.VRAM_MIN_MIB, seed)

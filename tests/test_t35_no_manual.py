@@ -2,7 +2,7 @@ import json, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, click_page, easynpc_launch, fake_xedit, make_hooks, put  # noqa: E402
+from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, click_page, easynpc_launch, fake_xedit, make_hooks, put, md, po, wjson  # noqa: E402
 import modops, modops_autogen as ag, modops_build_pipeline as bp, modops_gui_run as gr, modops_newgame as ng, modops_size, modops_uia as uia  # noqa: E402
 
 class UiaGuardAndGuiToolTests(unittest.TestCase):
@@ -64,24 +64,24 @@ class InstallOutputTests(FakeMO2, unittest.TestCase):
         snaps = []
         restored = []
         produced = self.base / "produced"
-        (produced / "meshes").mkdir(parents=True)
+        md(produced / "meshes")
         (produced / "meshes/a.nif").write_bytes(b"new")
         snap_fn = lambda ctx, mods=(): (snaps.append(list(mods)), self.base / "snap")[1]
-        old = self.mo2 / "mods/DynDOLOD Output"
+        old = self.mp('DynDOLOD Output')
         put(old / "stale.txt", "old")
         res = gr.install_output(self.ctx, snap_fn, restored.append, produced, "DynDOLOD Output", schema="s", fingerprint="fp")
         receipt = json.loads((old / ".modops-autogen.json").read_text())
         self.assertEqual((1, False, "fp", True, [["DynDOLOD Output"]], False),
                          (res["files"], (old / "stale.txt").exists(), receipt["input_fingerprint"], "meshes/a.nif" in receipt["files"],
-                          snaps, (self.mo2 / "mods/DynDOLOD Output.modops-old").exists()))
+                          snaps, (self.mp('DynDOLOD Output.modops-old')).exists()))
         snaps.clear()
         empty = self.base / "empty"
         empty.mkdir()
         with self.assertRaisesRegex(gr.AutogenError, "OUTPUT_EMPTY"):
             gr.install_output(self.ctx, snap_fn, restored.append, empty, "X", schema="s", fingerprint="f")
         self.assertEqual([], snaps)
-        (self.mo2 / "mods/TexGen Output").mkdir()
-        with mock.patch.object(gr.os, "replace", side_effect=OSError("locked")), self.assertRaises(OSError):
+        (self.mp('TexGen Output')).mkdir()
+        with po(gr.os, "replace", se=OSError("locked")), self.assertRaises(OSError):
             gr.install_output(self.ctx, snap_fn, restored.append, produced, "TexGen Output", schema="s", fingerprint="f")
         self.assertEqual([self.base / "snap"], restored)
 
@@ -108,11 +108,11 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
                          (ag.resolve_output_mod(self.mo2 / "mods", "DynDOLOD Output"), ag.resolve_output_mod(self.mo2 / "mods", "TexGen Output"),
                           (ag.choose_preset({}, 8), ag.choose_preset({}, 64), ag.choose_preset({"preset": "Medium"}, 64), ag.choose_preset({}, None))))
         import shutil
-        shutil.rmtree(self.mo2 / "mods/DynDOLOD Output - E115")
+        shutil.rmtree(self.mp('DynDOLOD Output - E115'))
         before = ag.lod_fingerprint(self.ctx)
         self.add_mod("DynDOLOD Output", plugin="DynDOLOD.esm")
         self.assertEqual(before, ag.lod_fingerprint(self.ctx))
-        shutil.rmtree(self.mo2 / "mods/DynDOLOD Output")
+        shutil.rmtree(self.mp('DynDOLOD Output'))
         self.tools_installed()
         h0 = self.hooks_for_success()
         self.assertEqual(("NEEDS_GENERATION", []), (self.run_lod(h0, execute=False)["status"], h0.started))
@@ -123,7 +123,7 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
         r1 = self.run_lod(h1, free_ram_gb=64)
         self.assertEqual(("CURRENT", "High", ["TexGen.exe", "xLODGenx64.exe", "DynDOLOD.exe"], True),
                          (r1["status"], r1["preset"], h1.started, json.loads((self.profile / "modops-lod-auto.json").read_text())["tools"]["xlodgen"]["mod"] == "xLODGen Terrain Output"))
-        self.assertTrue(all((self.mo2 / "mods" / m / ".modops-autogen.json").is_file() for m in ("TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output")))
+        self.assertTrue(all((self.mp(m) / ".modops-autogen.json").is_file() for m in ("TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output")))
         h2 = self.hooks_for_success()
         self.assertEqual(("CURRENT", []), (self.run_lod(h2)["status"], h2.started))
         self.add_mod("Newmod", plugin="New.esp")
@@ -158,8 +158,8 @@ class EasyNpcTests(LodAutomationTests):
         hooks.launch = launch
         res = ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual(("CURRENT", [], True, False, ("CURRENT", 1)),
-                         (res["status"], started[0][1], (self.mo2 / "mods/EasyNPC Output/NPC Appearances Merged.esp").is_file(),
-                          (self.mo2 / "mods/NPC Merge 2026-11-24").exists(),
+                         (res["status"], started[0][1], (self.mp('EasyNPC Output/NPC Appearances Merged.esp')).is_file(),
+                          (self.mp('NPC Merge 2026-11-24')).exists(),
                           (ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)["status"], len(started))))
         self.add_mod("NewNpcMod", plugin="Npc.esp")
         (self.profile / "modlist.txt").write_text("+NewNpcMod\n+Lux\n", "utf-8"), (self.profile / "plugins.txt").write_text("*Npc.esp\n", "utf-8")
@@ -170,18 +170,18 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
     BODY = {"enabled": True, "merge_missing": True, "trimorphs": True, "tool_mod": "BodySlide Tool", "tool_sha256": "0" * 64,
             "source_mods": ["CBBE", "HIMBO"], "preset": "CBBE Curvy", "groups": ["CBBE 3BA - Welkynar Hussar"], "output_mod": "BodySlide Output"}
     def test_himbo_grass_newgame_and_go_hooks(self):
-        himbo = self.mo2 / "mods/HIMBO/CalienteTools/BodySlide"
-        (himbo / "SliderPresets").mkdir(parents=True)
-        (himbo / "SliderGroups").mkdir(parents=True)
+        himbo = self.mp('HIMBO/CalienteTools/BodySlide')
+        md(himbo / "SliderPresets")
+        md(himbo / "SliderGroups")
         (himbo / "SliderPresets/HIMBO.xml").write_text("<SliderPresets><Preset name='HIMBO Default'/><Preset name='HIMBO Muscular'/></SliderPresets>", "utf-8")
         (himbo / "SliderGroups/HIMBO.xml").write_text("<SliderGroups><Group name='HIMBO - KSA Male Sets'/><Group name='Other'/></SliderGroups>", "utf-8")
-        tool = self.mo2 / "mods/BodySlide Tool/CalienteTools/BodySlide"
-        tool.mkdir(parents=True)
+        tool = self.mp('BodySlide Tool/CalienteTools/BodySlide')
+        md(tool)
         picked = ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})
         self.assertEqual(("OK", "HIMBO Default", "documented-default", ["HIMBO - KSA Male Sets"]),
                          (picked["status"], picked["preset"], picked["source"], picked["groups"]))
-        out = self.mo2 / "mods/BodySlide Output"
-        put(out / ".modops-bodyslide-additions.json", json.dumps({"preset": "HIMBO Muscular"}))
+        out = self.mp('BodySlide Output')
+        wjson(out / ".modops-bodyslide-additions.json", {"preset": "HIMBO Muscular"})
         self.assertEqual(("HIMBO Muscular", "output-metadata"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
         (tool / "Config.xml").write_text("<Config><LastPreset>HIMBO Muscular</LastPreset></Config>", "utf-8")
         self.assertEqual(("HIMBO Muscular", "config"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
@@ -201,7 +201,7 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
             f.unlink()
         hcalls = []
         self.assertEqual(("UNVERIFIED", []), (ag.run_himbo(self.ctx, self.BODY, {"enabled": True}, run_bodyslide=lambda *a, **k: hcalls.append(a))["status"], hcalls))
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
         ghooks, g1, g2, g3, gst = make_hooks(FakeClock()), [], [], [], iter(["NEEDS_PRECACHE", "ALREADY_DONE"])
         self.assertEqual(("CURRENT", [False]),
                          (ag.grass_after_verify(self.ctx, {"grass_precache": True}, ghooks, grass_precache=lambda ctx, execute=False, timeout_seconds=None: g1.append(execute) or {"status": "PASS"}, fingerprint="a")["status"], g1))
@@ -226,15 +226,15 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         rec_s = {"classic_mcm": [{"name": "Profile", "mode": "recording", "json": {"a": 1}, "target": "McmRecorder/Profile.json"}]}
         self.assertEqual(("WRITTEN", {"a": 1}, "CURRENT", 1),
                          (ng.apply_defaults(self.ctx, rec_s, snapshot=snap_fn, restore=None, installed_names=["MCM Recorder 1.0.7"])["status"],
-                          json.loads((self.mo2 / "mods" / ng.DEFAULTS_MOD / "McmRecorder/Profile.json").read_text()),
+                          json.loads((self.mp(ng.DEFAULTS_MOD) / "McmRecorder/Profile.json").read_text()),
                           ng.apply_defaults(self.ctx, rec_s, snapshot=snap_fn, restore=None, installed_names=["MCM Recorder 1.0.7"])["status"], len(snaps)))
         ng.apply_defaults(self.ctx, {"files": {"MCM/Settings/x.ini": {"ini": {"Main": {"bOn": "1"}}}, "SKSE/Plugins/StorageUtilData/y.json": {"json": {"k": 2}}, "z.txt": {"text": "hi"}}}, snapshot=snap_fn, restore=None)
-        self.assertIn("bOn=1", (self.mo2 / "mods" / ng.DEFAULTS_MOD / "MCM/Settings/x.ini").read_text())
+        self.assertIn("bOn=1", (self.mp(ng.DEFAULTS_MOD) / "MCM/Settings/x.ini").read_text())
         for bad in ("../x", "/abs", "C:/x", "a/../b"):
             with self.assertRaises(ng.NewGameError):
                 ng.plan({"files": {bad: {"text": "x"}}}, set())
         rest = []
-        with mock.patch.object(Path, "write_bytes", side_effect=OSError("disk")), self.assertRaises(OSError):
+        with po(Path, "write_bytes", se=OSError("disk")), self.assertRaises(OSError):
             ng.apply_defaults(self.ctx, {"files": {"a2.txt": {"text": "x"}}}, snapshot=snap_fn, restore=rest.append)
         self.assertEqual([self.base / "snap"], rest)
         saves = self.base / "Saves"
@@ -246,7 +246,7 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         self.ctx.dry = True
         self.assertFalse(modops.run_autogen(self.ctx, []))
         self.ctx.dry = False
-        with mock.patch.object(ag, "default_hooks", return_value=make_hooks(FakeClock())):
+        with po(ag, "default_hooks", make_hooks(FakeClock())):
             self.assertEqual("CURRENT", ag.grass_after_verify(self.ctx, {"grass_precache": True}, ag.default_hooks(self.ctx), grass_precache=lambda ctx, execute=False, timeout_seconds=None: {"status": "PASS"}, fingerprint="")["status"])
 class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
     def test_catalogue_invariants_and_subset_assembly(self):
@@ -295,7 +295,7 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
                           modops.install_rule_inputs({"fomod_plugins": {"A": ["a.esp"]}}, ent("B"))))
         psrc = self.base / "plain-src"
         pout = self.base / "plain-out"
-        (psrc / "Data").mkdir(parents=True)
+        md(psrc / "Data")
         pout.mkdir()
         for plug in ("Env - Lux Patch.esp", "Env - Lux Orbis Patch.esp", "Env - 3DNPCs Patch.esp"):
             (psrc / "Data" / plug).write_bytes(b"x")

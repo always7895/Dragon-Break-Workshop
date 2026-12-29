@@ -1,8 +1,7 @@
 import contextlib, os, re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
-from modops_shared import is_dict, is_text, read_json, sha256_bytes
-from modops_shared import load_consts
+from modops_shared import is_dict, is_text, read_json, sha256_bytes, cf, is_list, uniq, load_consts, REPO_ROOT, gd, gl, gs, ncf, rbytes, strip_s
 load_consts(globals(), "bashtags_c")
 class Unknown:
     _instance = None
@@ -34,10 +33,8 @@ def _scan(text, flow=False):
 def _flow_complete(text): return _scan(text, flow=True)
 def _plain(text):
     t = text.strip()
-    if t in _QT12: return None
-    if t in _QT11: return True
-    if t in _QT10: return False
-    return int(t) if _QR100.fullmatch(t) else t
+    if t in _QT12: return
+    return True if t in _QT11 else (False if t in _QT10 else (int(t) if _QR100.fullmatch(t) else t))
 def _quoted(text, pos):
     quote = text[pos]
     out = []
@@ -96,13 +93,13 @@ class _Flow:
         raw = self.s[start:self.i].strip()
         return raw if raw.startswith("*") else _plain(raw)
 def _find_key(text):
-    if not text: return None
+    if not text: return
     if text[0] in _QT7:
         try: key, pos = _quoted(text, 0)
-        except MasterlistError: return None
+        except MasterlistError: return
         rest = text[pos:].lstrip()
         return (key, rest[1:].strip()) if rest.startswith(":") and (len(rest) == 1 or rest[1] == " ") else None
-    if text[0] in "[{*&": return None
+    if text[0] in "[{*&": return
     m = _QR101.match(text)
     return (m.group(1).strip(), (m.group(2) or "").strip()) if m and not text.startswith("- ") else None
 def parse_yaml(text):
@@ -176,15 +173,15 @@ def _mapping(lines, pos, indent, anchors):
         else: val = None
         if anchor is not None: anchors[anchor] = val
         merges.append(val) if key == "<<" else out.__setitem__(key, val)
-    merged = {k: v for src in merges for item in (src if isinstance(src, list) else [src]) if is_dict(item) for k, v in item.items()}
+    merged = {k: v for src in merges for item in (src if is_list(src) else [src]) if is_dict(item) for k, v in item.items()}
     return {**merged, **out}, pos
 def is_regex_name(name): return any(c in REGEX_CHARS for c in str(name))
-def _list(value): return [] if value is None else (value if isinstance(value, list) else [value])
+def _list(value): return [] if value is None else (value if is_list(value) else [value])
 def _text(content):
     if is_text(content): return content
-    if isinstance(content, list):
+    if is_list(content):
         for r in content:
-            if is_dict(r) and str(r.get("lang", "")).lower().startswith("en"): return str(r.get("text", ""))
+            if is_dict(r) and str(gs(r, "lang")).lower().startswith("en"): return str(gs(r, "text"))
         for r in content:
             if is_dict(r) and "text" in r: return str(r["text"])
             if is_text(r): return r
@@ -215,19 +212,21 @@ class Message:
     def __repr__(self): return f"Message({self.kind}, {self.text[:50]!r})"
 class PluginEntry:
     def __init__(self, raw):
-        self.raw, self.name, self.regex, self._pattern, self.position = raw, str(raw.get("name", "")), is_regex_name(str(raw.get("name", ""))), None, 0
+        self.raw, self.name, self.regex, self._pattern, self.position = raw, str(gs(raw, "name")), is_regex_name(str(gs(raw, "name"))), None, 0
         self.tags = [t for t in (self._tag(x) for x in _list(raw.get("tag"))) if t is not None]
-        self.messages = [Message(str(m.get("type", "say")), m.get("content"), _list(m.get("subs")), m.get("condition"), m) for m in _list(raw.get("msg")) if isinstance(m, dict)]
+        self.messages = [Message(str(m.get("type", "say")), m.get("content"), _list(m.get("subs")), m.get("condition"),
+            m) for m in _list(raw.get("msg")) if is_dict(m)]
         self.inc, self.req, self.after = [self._file(x) for x in _list(raw.get("inc"))], [self._file(x) for x in _list(raw.get("req"))], [self._file(x) for x in _list(raw.get("after"))]
     @staticmethod
     def _tag(item):
         if is_text(item): return Tag(item[1:], True) if item.startswith("-") else Tag(item)
         if is_dict(item) and "name" in item: return Tag((n := str(item["name"])).removeprefix("-"), n.startswith("-"), item.get("condition"))
-        return None
+        return
     @staticmethod
-    def _file(item): return {"name": str(item.get("name", "")), "display": item.get("display"), "condition": item.get("condition")} if isinstance(item, dict) else {"name": str(item), "display": None, "condition": None}
+    def _file(item): return {"name": str(gs(item, "name")), "display": item.get("display"),
+        "condition": item.get("condition")} if is_dict(item) else {"name": str(item), "display": None, "condition": None}
     def matches(self, plugin_name):
-        if not self.regex: return self.name.casefold() == str(plugin_name).casefold()
+        if not self.regex: return ncf(self) == cf(plugin_name)
         if self._pattern is None:
             try: self._pattern = re.compile(self.name, re.I)
             except re.error: self._pattern = False
@@ -239,11 +238,11 @@ class Masterlist:
         self.sha256, self.bash_tags, self.plugins, self._exact, self.regexes = sha256, [str(t) for t in _list(data.get("bash_tags"))], [PluginEntry(p) for p in _list(data.get("plugins")) if isinstance(p, dict)], {}, []
         for pos, entry in enumerate(self.plugins):
             entry.position = pos
-            (self.regexes if entry.regex else self._exact.setdefault(entry.name.casefold(), [])).append(entry)
+            (self.regexes if entry.regex else self._exact.setdefault(ncf(entry), [])).append(entry)
     def entries_for(self, plugin_name):
-        return sorted(list(self._exact.get(str(plugin_name).casefold(), [])) + [e for e in self.regexes if e.matches(plugin_name)], key=lambda e: e.position)
+        return sorted(list(gl(self._exact, cf(plugin_name))) + [e for e in self.regexes if e.matches(plugin_name)], key=lambda e: e.position)
 def load_masterlist(path, expected_sha256=None):
-    raw = Path(path).read_bytes()
+    raw = rbytes(path)
     if expected_sha256 and (digest := sha256_bytes(raw)).casefold() != str(expected_sha256).casefold(): raise MasterlistError(f"masterlist sha256 {digest} does not match the pin {expected_sha256}")
     return Masterlist(parse_yaml(raw.decode("utf-8-sig")), sha256_bytes(raw))
 def _tokens(text):
@@ -271,7 +270,7 @@ def compare_versions(left, right):
 _OPS = {"==": lambda c: c == 0, "!=": lambda c: c != 0, "<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0}
 class ConditionContext:
     def __init__(self, active=(), files=None, list_dir=None, versions=None, checksums=None, is_master=None, product_versions=None):
-        self.active = {str(n).casefold() for n in active}
+        self.active = {cf(n) for n in active}
         self.files, self.list_dir, self.versions, self.checksums, self.is_master, self.product_versions, self._regex = files, list_dir, versions, checksums, is_master, product_versions, {}
     def regex(self, pattern):
         if pattern not in self._regex:
@@ -350,7 +349,7 @@ class _Parser:
             return _OPS[op](compare_versions(have, args[2][1]))
         return UNKNOWN
 def evaluate(condition, ctx):
-    if condition is None or not str(condition).strip(): return True
+    if condition is None or not strip_s(condition): return True
     try: return val if (p := _Parser(_tokens(str(condition)), ctx)) and ((val := p.expr()) or True) and p.i == len(p.t) else UNKNOWN
     except (ValueError, IndexError, KeyError, re.error): return UNKNOWN
 def tags_for(masterlist, plugin_name, ctx):
@@ -362,7 +361,7 @@ def tags_for(masterlist, plugin_name, ctx):
                 if tag.remove: urem.add(tag.name)
             elif st: (remove if tag.remove else add).add(tag.name)
     return {"add": (add := add - remove - urem), "remove": remove, "unknown": unknown - add - remove}
-def parse_bash_tags(text): return list(dict.fromkeys(p.strip() for g in _BASH.findall(text or "") for p in g.split(",") if p.strip()))
+def parse_bash_tags(text): return uniq((p.strip() for g in _BASH.findall(text or "") for p in g.split(",") if p.strip()))
 def read_description(path):
     with (path := Path(path)).open("rb") as s:
         if len(head := s.read(24)) != 24 or head[:4] != b"TES4": raise ValueError(f"{path.name} does not start with TES4")
@@ -386,7 +385,7 @@ class DataFileResolver:
                 dkey = prefix[:-1]
                 with contextlib.suppress(PermissionError), os.scandir(folder) as it:
                     for entry in it:
-                        low = entry.name.casefold()
+                        low = ncf(entry)
                         rel = prefix + low
                         if entry.is_dir(follow_symlinks=False): stack.append((entry.path, rel + "/"))
                         elif entry.is_file():
@@ -400,17 +399,17 @@ class DataFileResolver:
     def files(self, path): return None if (found := self._resolve(path)) is None else bool(found)
     def list_dir(self, directory):
         if (d := str(directory).replace("\\", "/").strip("/")).startswith(".."):
-            if self.game_root is None: return None
+            if self.game_root is None: return
             try: return [p.name for p in (self.game_root / d[3:].strip("/")).iterdir() if p.is_file()]
             except OSError: return []
         if self._index is None: self._build()
-        return list(self._dirs.get(d.casefold(), {}).values())
+        return list(gd(self._dirs, d.casefold()).values())
     def checksums(self, path):
-        if not (found := self._resolve(path)): return None
+        if not (found := self._resolve(path)): return
         return self._crc.setdefault(str(found), file_crc32(found))
 HEADER_FLAGS = "~FLAGS"
-def _f(partial, merge, phase1, src, note): return dict(partial_subrecord=partial, merge=merge, phase1=phase1, src=src, note=note)
-_TAG_DATA = read_json(Path(__file__).resolve().parents[1] / "config" / "bash-tag-facts.json")
+def _f(partial, merge, phase1, src, note): return {"partial_subrecord": partial, "merge": merge, "phase1": phase1, "src": src, "note": note}
+_TAG_DATA = read_json(REPO_ROOT / 'config/bash-tag-facts.json')
 TAG_COVERAGE = {tag: [(set(types.split()), set(subs.split())) for types, subs in rows] for tag, rows in _TAG_DATA["coverage"].items()}
 TAG_FACTS = {r[0]: _f(*r[1:]) for r in _TAG_DATA["facts"]}
 FORMID_LAYOUT = {(t, s): {k: tuple(v) if k.endswith("fids") else v for k, v in row.items()} for t, s, row in _TAG_DATA["formid_layout"]}

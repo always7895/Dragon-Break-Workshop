@@ -2,7 +2,7 @@ import base64, contextlib, copy, hashlib, io, itertools, shutil, subprocess, uni
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops, put
+from fixture import FakeMO2, modops, put, pn, po, rbytes, ae
 import modops_rules, modops_selfupdate, modops_stability, modops_toolpins as pins
 sha, git_sha = lambda data: hashlib.sha256(data).hexdigest(), lambda data: hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 FLAGS = " ".join("--" + f for f in "data plugins out world reject placement game-ini-dir seasons write-empty-cells".split())
@@ -35,7 +35,7 @@ class Publisher(FakeMO2, unittest.TestCase):
     def ran(self, tid, reason="exe changed"): self.ctx._go_report = {"tools": {modops_rules.RULES[pins._rule(tid)]["label"]: [{"decision": "RAN", "reason": reason}]}}
     def test_every_source_is_taken_only_after_hash_scan_and_trial_and_the_real_run_decides(self):
         tools = [t for t in pins.SOURCES if t not in pins.LISTS and t != "sevenzip"]  # 7-Zip has no real run of its own: its trial is complete
-        self.assertEqual({"fasterngio", "pandora", "loot", "pgpatcher", "xlodgen", "easynpc"}, set(tools))
+        ae({"fasterngio", "pandora", "loot", "pgpatcher", "xlodgen", "easynpc"}, set(tools))
         for tid, how in itertools.product(tools, ("good", "bad run", "virus", "silent")):
             if how == "silent" and not pins.manifest(pins.pin_id(tid)).get("trial"): continue
             with self.subTest(tool=tid, how=how):
@@ -45,7 +45,7 @@ class Publisher(FakeMO2, unittest.TestCase):
                 before, self.latest[repo], self.threat, self.said = self.latest[repo], "v999.0", "virus" if how == "virus" else None, "" if how == "silent" else None
                 self.quiet(pins.renew)
                 if how in ("good", "bad run"):
-                    self.assertEqual((({sha(self.body('v999.0', exe))}, 'v999.0'), self.body('v999.0', exe)),
+                    ae((({sha(self.body('v999.0', exe))}, 'v999.0'), self.body('v999.0', exe)),
                         ((set(pins.TOOL_PINS[pid]['sha256']), pins.REGISTRY[tid]['source']['tag']), modops.ensure_registry_tool(self.ctx, tid).read_bytes()
                         ))
                     self.quiet(pins.settle)  # the tool did not run in this go: nothing is decided
@@ -54,13 +54,15 @@ class Publisher(FakeMO2, unittest.TestCase):
                     self.due = {pins._rule(tid): "still due"} if how == "bad run" or tid == "loot" else {}
                     self.quiet(pins.settle)
                 kept = pins._state(self.ctx.tools)
-                self.assertEqual((how == "good", how != "good"), (tid in kept["raised"], kept["refused"].get(tid) == ["v999.0"]))
+                ae((how == "good", how != "good"), (tid in kept["raised"], kept["refused"].get(tid) == ["v999.0"]))
                 if how != "good":
-                    self.assertEqual((was, []), ((pins.SOURCES[tid], pins.TOOL_PINS[pid]), list((self.ctx.tools / pid).glob("*/"))))
-                    self.assertEqual("", self.quiet(pins.renew))  # refused once, not tried again
+                    ae(
+                        ((was, []), "",),
+                        (((pins.SOURCES[tid], pins.TOOL_PINS[pid]), list((self.ctx.tools / pid).glob("*/"))), self.quiet(pins.renew),),
+                    )  # refused once, not tried again
                     self.latest[repo], self.threat, self.said = "v999.1", None, None
                     self.quiet(pins.renew)
-                    self.assertEqual("v999.1", pins.SOURCES[tid]["tag"])
+                    ae("v999.1", pins.SOURCES[tid]["tag"])
                 self.latest[repo] = before
     def test_the_loot_list_follows_the_loot_version_and_the_hash_git_states(self):
         target = self.ctx.tools / "loot-data" / pins.LISTS["masterlist"]["path"]
@@ -71,20 +73,22 @@ class Publisher(FakeMO2, unittest.TestCase):
         self.assertIn("hash mismatch", self.quiet(pins.renew))
         self.damage = b""
         self.quiet(pins.renew)
-        self.assertEqual(("c" * 40, "v0.29", sha(self.list_text), self.list_text), (*(modops_stability.LOOT_MASTERLIST_PIN[k] for k in ("commit", "branch", "sha256")), target.read_bytes()))
+        ae(("c" * 40, "v0.29", sha(self.list_text), self.list_text), (*(modops_stability.LOOT_MASTERLIST_PIN[k] for k in ("commit", "branch",
+            "sha256")), rbytes(target)))
         self.ran("masterlist", "no PASS, no receipt"), self.quiet(pins.settle)
-        self.assertEqual((old["commit"], ["c" * 12], ""), (pins.LISTS["masterlist"]["commit"], pins._state(self.ctx.tools)["refused"]["masterlist"], self.quiet(pins.renew)))
+        ae((old["commit"], ["c" * 12], ""), (pins.LISTS["masterlist"]["commit"], pins._state(self.ctx.tools)["refused"]["masterlist"], self.quiet(pins.renew)))
     def test_a_clicked_tool_counts_beside_the_old_one_and_a_newer_program_version_wins(self):
         entry = {"name": "BodySlide", "modid": 201, "version": "6.2.0"}
-        put(self.mo2 / "mods/BodySlide/CalienteTools/BodySlide/BodySlide.exe", b"new BodySlide")
+        put(self.mp('BodySlide/CalienteTools/BodySlide/BodySlide.exe'), b"new BodySlide")
         old = set(pins.TOOL_PINS["bodyslide"]["sha256"])
         pins.adopt(self.ctx, entry), pins.adopt(self.ctx, {"name": "Any mod", "modid": 5})
-        self.assertEqual((old | {sha(b"new BodySlide")}, "6.2.0"), (set(pins.TOOL_PINS["bodyslide"]["sha256"]), pins.TOOL_PINS["bodyslide"]["version"]))
+        ae((old | {sha(b"new BodySlide")}, "6.2.0"), (set(pins.TOOL_PINS["bodyslide"]["sha256"]), pins.TOOL_PINS["bodyslide"]["version"]))
         pins._SHIPPED[1]["bodyslide"]["version"] = "6.3.0"
         self.addCleanup(pins._SHIPPED[1]["bodyslide"].update, version="6.1.0")
         pins.apply(self.ctx.tools)
-        self.assertEqual((old, "6.3.0"), (set(pins.TOOL_PINS["bodyslide"]["sha256"]), pins.TOOL_PINS["bodyslide"]["version"]))
+        ae((old, "6.3.0"), (set(pins.TOOL_PINS["bodyslide"]["sha256"]), pins.TOOL_PINS["bodyslide"]["version"]))
     def test_a_failed_build_judges_the_tools_before_the_profile_goes_back(self):
         go, calls = SimpleNamespace(ctx=self.ctx, snap="snapshot", tuning=None, waiting_parents=[], open=[]), []
-        with mock.patch.object(modops, "go_run_steps", side_effect=ValueError), mock.patch.object(pins, "settle", lambda ctx: calls.append("settle")), mock.patch.object(modops, "restore_go_failure", lambda *a: calls.append("restore")), self.assertRaises(ValueError): modops.go_build(go)
-        self.assertEqual(["settle", "restore"], calls)
+        with po(modops, "go_run_steps", se=ValueError), pn(pins, "settle", lambda ctx: calls.append("settle")), pn(modops, "restore_go_failure",
+            lambda *a: calls.append("restore")), self.assertRaises(ValueError): modops.go_build(go)
+        ae(["settle", "restore"], calls)

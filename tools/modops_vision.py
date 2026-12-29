@@ -1,8 +1,8 @@
 import base64, inspect, json, math, subprocess, tempfile, threading, time
 from pathlib import Path
 import modops_models as models, modops_systemone as systemone
-from modops_shared import _unverified, is_dict, is_text
-from modops_shared import load_consts
+from modops_shared import _unverified, is_dict, is_text, ga, gmap, is_list, text_of, load_consts, gd, gl, gt, isf, extl, fsz, g2
+from json import loads as _jl
 load_consts(globals(), "vision_c")
 VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 _AGY_SEMAPHORE = threading.BoundedSemaphore(6)
@@ -17,26 +17,26 @@ def _is_tripped(backend, model_name=""):
     with _TRIPPED_LOCK: return backend in _TRIPPED_BACKENDS or _trip_key(backend, model_name) in _TRIPPED_BACKENDS
 def _is_quota_failure(response):
     if not is_dict(response): return False
-    err = str(response.get("error") or "")
+    err = text_of(response.get("error"))
     return response.get("status") == "QUOTA_EXHAUSTED" or "QUOTA_EXHAUSTED" in err.upper() or models._classify_limit_text(err) == "QUOTA_EXHAUSTED"
 def _stable_native_executable(name, *, backend=None, settings=None):
     fresh = models._resolve_cli_executable(backend or name, name, models._settings(settings))
     if isinstance(fresh, tuple): return fresh  # node + pi-launcher.js, already link-checked by _unwrap_pi_wrapper
-    if fresh and (p := Path(fresh)).is_file() and not p.is_symlink():
+    if fresh and isf(p := Path(fresh)) and not p.is_symlink():
         st = p.stat()
         _VERIFIED_DIRECT[name] = (str(p), st.st_size, st.st_mtime_ns)
         return str(p)
     old = _VERIFIED_DIRECT.get(name)
-    if old is not None and (p := Path(old[0])).is_file() and not p.is_symlink() and (st := p.stat()) and (st.st_size, st.st_mtime_ns) == old[1:]: return old[0]
-    return None
+    if old is not None and isf(p := Path(old[0])) and not p.is_symlink() and (st := p.stat()) and (st.st_size, st.st_mtime_ns) == old[1:]: return old[0]
+    return
 def _must_v(ok, code):
     if not ok: raise ValueError(code)
 def normalize(answer, choices):
-    if is_text(answer): answer = json.loads(answer)
+    if is_text(answer): answer = _jl(answer)
     _must_v(is_dict(answer), "VISION_NOT_OBJECT")
     _must_v({"choice", "confidence", "reason"} <= set(answer) <= _QT4, "VISION_JSON_SCHEMA")
     choice, confidence, reason, english = answer["choice"], answer["confidence"], answer["reason"], answer.get("english_text")
-    _must_v(english is None or (isinstance(english, list) and all(is_text(t) for t in english)), "VISION_ENGLISH_TEXT")
+    _must_v(english is None or (is_list(english) and all(is_text(t) for t in english)), "VISION_ENGLISH_TEXT")
     _must_v(is_text(choice) and choice in choices, "VISION_UNKNOWN_CHOICE")
     _must_v(type(confidence) in (float, int) and math.isfinite(confidence) and 0 <= confidence <= 1, "VISION_CONFIDENCE")
     _must_v(is_text(reason) and len(reason) <= 400, "VISION_REASON")
@@ -53,10 +53,10 @@ def parse_systemone(answer, choices):
 def _prompt(question, choices): return models._bounded(f"{INJECTION_GUARD}\nQuestion: {question}\nPermitted choices:\n" + "\n".join(f"- {k}: {v}" for k, v in choices.items()))
 def _image(image_path):
     p = Path(image_path)
-    _must_v(not p.is_symlink() and p.is_file() and p.suffix.lower() in _QT3, "VISION_IMAGE_NOT_REGULAR")
-    _must_v(100 <= p.stat().st_size <= MAX_IMAGE, "VISION_IMAGE_SIZE")
+    _must_v(not p.is_symlink() and isf(p) and extl(p) in _QT3, "VISION_IMAGE_NOT_REGULAR")
+    _must_v(100 <= fsz(p) <= MAX_IMAGE, "VISION_IMAGE_SIZE")
     data = p.read_bytes()
-    kind = "png" if p.suffix.lower() == ".png" else "jpeg"
+    kind = "png" if extl(p) == ".png" else "jpeg"
     _must_v((kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n")) or (kind == "jpeg" and data.startswith(b"\xff\xd8")), f"VISION_{kind.upper()}_HEADER")
     return p, data, "image/" + kind
 def _apply_subs(text, subs):
@@ -85,7 +85,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
         elif backend == "omp":
             agent = models._ensure_omp_profile(models._ext(config))
             listing = models.detect(settings=settings, profile_dir=profile_dir)
-            rows = next((r.get("models", []) for r in listing["backends"] if r["name"] == "omp"), [])
+            rows = next((gl(r, "models") for r in listing["backends"] if r["name"] == "omp"), [])
             selection = next((r for r in rows if r.get("id") == model_name and r.get("status") == "AVAILABLE"), None)
             _must_v(selection is not None, "VISION_OMP_ROUTE_UNVERIFIED")
             models._omp_model_guard(model_name, selection.get("provider"), config, provider_urls=models._omp_provider_urls(agent / "models.yml"))
@@ -138,7 +138,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             try:
                 return {"ok": True, "answer": models._parse_answer(result["stdout"], "agy")}
             except ValueError:
-                doc = json.loads(result["stdout"].decode("utf-8-sig", errors="strict"))
+                doc = _jl(result["stdout"].decode("utf-8-sig", errors="strict"))
                 return {"ok": True, "answer": _extract_json((doc.get("response") or doc.get("result") or "") if is_dict(doc) else "")}
         if pi_text_mode:
             raw_s = result["stdout"].decode("utf-8-sig", errors="strict").strip()
@@ -152,11 +152,11 @@ _REAL_LLM_RESULT = _llm_result
 def _extract_json(text):
     _must_v(is_text(text), "VISION_ANSWER_NOT_TEXT")
     try:
-        return json.loads(text)
+        return _jl(text)
     except ValueError:
         start, end = text.find("{"), text.rfind("}")
         _must_v(start >= 0 and end > start and text.count("{") == text.count("}"), "VISION_ANSWER_NOT_JSON")
-        return json.loads(text[start:end + 1])
+        return _jl(text[start:end + 1])
 def _parse_claude_events(stdout):
     _must_v(isinstance(stdout, (bytes, bytearray)), "VISION_CLAUDE_STDOUT_TYPE")
     from modops_worldqa import _try_or
@@ -171,25 +171,25 @@ def _later_runnable(entries, status_by_name):
     for entry in entries:
         name = entry["backend"] if is_dict(entry) else entry
         if name == "none": return False
-        row = status_by_name.get(name, {})
+        row = gd(status_by_name, name)
         m = _entry_model(entry, name, row)
         if name == "agy": m = models._pick_agy_model(m, row.get("models"))
         if row.get("status") == "AVAILABLE" and not _is_tripped(name, m): return True
     return False
 def _can_autostart(backend, row):  # a bare PC reports SERVICE_DOWN too: require a launcher
     return ((backend == "piccolo-vl" or backend.startswith("systemone:")) and row.get("reason") == "LOCAL_CPU_SERVICE_DOWN"
-        and not _is_tripped("autostart") and isinstance(models._launch_argv("piccolo-vl", 0, None, None), list))
+        and not _is_tripped("autostart") and is_list(models._launch_argv("piccolo-vl", 0, None, None)))
 def _systemone(client, image_path, question, choices, *, deadline=None):
     if client.state() != "ready": return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NOT_READY"}
     with _SYSTEMONE_LOCK:  # waiters behind the lock must not start a CPU pass after their verdict budget expired
         if deadline is not None and deadline - time.monotonic() < MIN_ATTEMPT_S: return {"ok": False, "status": "UNVERIFIED", "error": "VERDICT_BUDGET_SPENT"}
         answers = client.evaluate({"job": "vision", "readonly": True}, {"answer": {"type": "choice", "instructions": INJECTION_GUARD + "\n" + question, "criteria": choices}}, [str(image_path)])
-    if not is_dict(answers) or "answer" not in answers: return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NO_ANSWER"}
-    return {"ok": True, "answer": parse_systemone(answers["answer"], choices)}
+    return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NO_ANSWER"} if not is_dict(answers) or "answer" not in answers else {"ok": True,
+        "answer": parse_systemone(answers["answer"], choices)}
 _REAL_SYSTEMONE = _systemone
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None, client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT, http_post=None):
     look = {"image": image_path, "question": INJECTION_GUARD + "\n" + question, "choices": choices}  # a clear pass ends here, all else goes on to the stronger models
-    if is_dict(choices) and Path(image_path).is_file() and (got := systemone.ask("picture_ok", {}, **look)) and got["choice"] == expected:
+    if is_dict(choices) and isf(image_path) and (got := systemone.ask("picture_ok", {}, **look)) and got["choice"] == expected:
         return {"status": "PASS", "reason": "VISION_EXPECTED", "backend": "piccolo-vl", "model": got["by"], "answer": {**got, "reason": "first look"}, "attempts": [], "threshold": THRESHOLD, "screenshot": str(image_path)}
     t_start = time.monotonic()
     result = _unverified("VISION_NOT_STARTED", backend=None, model=None, answer=None, attempts=[], threshold=THRESHOLD, screenshot=str(image_path))
@@ -199,13 +199,13 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
         path, data, mime = _image(image_path)
         prompt = _prompt(question, choices)
         job_listing = listing if listing is not None else models.detect(settings=settings, profile_dir=profile_dir)
-        entries = list((job_listing.get("jobs") or {}).get("vision") or models._job_order({})["vision"])
-        status_by_name = {r.get("name"): r for r in job_listing.get("backends", ())}
+        entries = list(g2(job_listing, "jobs", "vision") or models._job_order({})["vision"])
+        status_by_name = {r.get("name"): r for r in gt(job_listing, "backends")}
         best_unverified = None
         for position, entry in enumerate(entries):
             backend = entry["backend"] if is_dict(entry) else entry
             if backend == "none": break
-            row = status_by_name.get(backend, {})
+            row = gd(status_by_name, backend)
             model_name = _entry_model(entry, backend, row)
             if backend == "agy": model_name = models._pick_agy_model(model_name, row.get("models"))
             starting = _can_autostart(backend, row)
@@ -230,12 +230,12 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                 elif backend == "piccolo-vl" or backend.startswith("systemone:"):
                     response = _systemone((client_factory or (lambda: systemone.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
                 elif backend.startswith("provider:"):
-                    pcfg = row.get("provider_config") or {}
+                    pcfg = gmap(row, "provider_config")
                     response = {"ok": True, "answer": models.call_provider(pcfg, prompt, model=model_name or pcfg.get("model"), image_bytes=data, mime=mime, timeout=left, http_post=http_post or models._http_json)}
                 elif _llm_result is _REAL_LLM_RESULT:
                     response = _llm_result(backend, model_name, data, mime, prompt, timeout=left, settings=settings, profile_dir=profile_dir, harness_config=row.get("harness_config"))
                 else:
-                    side = getattr(_llm_result, "side_effect", None)
+                    side = ga(_llm_result, "side_effect")
                     sig = inspect.signature(side if callable(side) else _llm_result)
                     has_var = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
                     extra = {k: v for k, v in (("settings", settings), ("profile_dir", profile_dir), ("harness_config", row.get("harness_config"))) if has_var or k in sig.parameters}

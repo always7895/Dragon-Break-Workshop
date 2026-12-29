@@ -29,7 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fixture import ROOT
+from fixture import ROOT, pn, po, put, rjson, rtxt, wjson, md, ae, at
 
 import fixture
 from _helpers import (
@@ -90,13 +90,13 @@ class FormalInvariantProofTests(unittest.TestCase):
                 group = dict(zip(low, themes))
                 blocks = msort._blocks(low, above, group)
                 flat = [m for _, blk in blocks for m in blk]
-                self.assertEqual((set(low), len(low)), (set(flat), len(flat)))
+                ae((set(low), len(low)), (set(flat), len(flat)))
                 pos = {m: i for i, m in enumerate(flat)}
                 for u, outs in above.items():
                     for v in outs:
                         self.assertLess(pos[u], pos[v], f"edge {u}->{v} broken in {blocks} (themes={themes})")
                 checked += 1
-        self.assertEqual(216, checked)
+        ae(216, checked)
 
     def test_inv_f2_effective_load_order_and_hoisting_exhaustive_with_cycles(self):
         names = ["A.esp", "B.esp", "C.esp"]
@@ -119,7 +119,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                         ck = (i, is_m, tuple(adj[keys[i]]))
                         if (p := file_cache.get(ck)) is None:
                             p = root / f"c{len(file_cache)}_{n}"
-                            p.write_bytes(_tes4(flags=(1 if is_m else 0), masters=adj[keys[i]]))
+                            put(p, _tes4(flags=(1 if is_m else 0), masters=adj[keys[i]]))
                             file_cache[ck] = p
                         visible[keys[i]] = {"path": p}
                     # Exact reference BFS closure from master-flagged nodes
@@ -135,9 +135,9 @@ class FormalInvariantProofTests(unittest.TestCase):
                                 q.append(mk)
                     expected_hoisted = reach - master_set
                     got_hoisted = vfs.hoisted_plugins(names, visible)
-                    self.assertEqual(expected_hoisted, got_hoisted)
+                    ae(expected_hoisted, got_hoisted)
                     eff = vfs.effective_load_order(names, visible, implicit=())
-                    self.assertEqual(sorted(names), sorted(eff))
+                    ae(sorted(names), sorted(eff))
                     # Partition property: all reach before all non-reach
                     eff_keys = [n.casefold() for n in eff]
                     r_idx = [i for i, k in enumerate(eff_keys) if k in reach]
@@ -145,39 +145,30 @@ class FormalInvariantProofTests(unittest.TestCase):
                     if r_idx and o_idx:
                         self.assertLess(max(r_idx), min(o_idx))
                     # Strict idempotence
-                    self.assertEqual(eff, vfs.effective_load_order(eff, visible, implicit=()))
+                    ae(eff, vfs.effective_load_order(eff, visible, implicit=()))
                     checked += 1
-            self.assertEqual(512, checked)
+            ae(512, checked)
 
     def test_inv_f3_plugins_loadorder_parity_and_capacity_boundaries(self):
-        self.assertEqual((254, 4096), (mstab.FULL_LIMIT, mstab.LIGHT_LIMIT))
+        ae((254, 4096), (mstab.FULL_LIMIT, mstab.LIGHT_LIMIT))
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td)
-            (prof / "plugins.txt").write_text(
-                "*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n*A.esp\n*B.esp\n",
-                encoding="utf-8",
-            )
-            (prof / "loadorder.txt").write_text(
-                "Skyrim.esm\nB.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n",
-                encoding="utf-8",
-            )
+            put(prof / "plugins.txt", "*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n*A.esp\n*B.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nB.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n")
             write_fn = lambda p, txt: Path(p).write_text(txt, encoding="utf-8", newline="\n")
             is_m = lambda n: n.casefold().endswith(".esm")
             changed1 = mlod.lock_lod_order(prof, is_m, write_fn)
-            self.assertTrue(changed1)
-            plugs = [l.lstrip("*") for l in (prof / "plugins.txt").read_text("utf-8").splitlines() if l.strip()]
-            lo = [l.strip() for l in (prof / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
-            self.assertEqual(plugs, lo, "plugins.txt and loadorder.txt diverged after lock_lod_order")
-            self.assertEqual(len(set(plugs)), len(plugs), "duplicate plugins remained after lock_lod_order")
+            at(changed1)
+            plugs = [l.lstrip("*") for l in rtxt(prof / "plugins.txt").splitlines() if l.strip()]
+            lo = [l.strip() for l in rtxt(prof / "loadorder.txt").splitlines() if l.strip()]
+            ae(plugs, lo, "plugins.txt and loadorder.txt diverged after lock_lod_order")
+            ae(len(set(plugs)), len(plugs), "duplicate plugins remained after lock_lod_order")
             # Idempotent second pass
-            self.assertEqual([], mlod.lock_lod_order(prof, is_m, write_fn))
+            ae([], mlod.lock_lod_order(prof, is_m, write_fn))
 
             # Capacity gate boundary checks via post_lod_report
             ctx = SimpleNamespace(profile_dir=prof, mo2=prof, game=None)
-            (prof / "modops-lod-auto.json").write_text(
-                json.dumps({"status": "CURRENT", "input_fingerprint": "fp1"}),
-                encoding="utf-8",
-            )
+            wjson(prof / "modops-lod-auto.json", {"status": "CURRENT", "input_fingerprint": "fp1"})
             ok_refs = lambda *a, **kw: {"spec_count": 100, "total": 200, "plugins": 10}
             for full, light, expect_fail in [(254, 4096, False), (255, 100, True), (100, 4097, True)]:
                 rep = mlod.post_lod_report(
@@ -190,7 +181,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                     count_refs=ok_refs,
                 )
                 has_budget_fail = any(p.startswith("PLUGIN_BUDGET:") for p in rep["problems"])
-                self.assertEqual(expect_fail, has_budget_fail, f"capacity boundary wrong for ({full}, {light})")
+                ae(expect_fail, has_budget_fail, f"capacity boundary wrong for ({full}, {light})")
 
     def test_inv_f4_fomod_deps_boolean_algebra_exhaustive(self):
         for op in ("And", "Or"):
@@ -205,13 +196,13 @@ class FormalInvariantProofTests(unittest.TestCase):
             for bits in itertools.product((0, 1), repeat=3):
                 flags = {f"f{i}": str(b) for i, b in enumerate(bits)}
                 expected = all(bits) if op == "And" else any(bits)
-                self.assertEqual(expected, modops._fomod_deps(node, flags, lambda r: False))
+                ae(expected, modops._fomod_deps(node, flags, lambda r: False))
         # File state tri-state table: Active / Inactive / Missing
         for active, installed in [(True, True), (False, True), (False, False)]:
             for state, expect in [("Active", active), ("Inactive", installed and not active), ("Missing", not installed)]:
                 node = ET.fromstring(f"<dependencies><fileDependency file='Foo.esp' state='{state}'/></dependencies>")
                 got = modops._fomod_deps(node, {}, lambda r: active, lambda r: installed)
-                self.assertEqual(expect, got, f"fileDependency wrong for active={active}, installed={installed}, state={state}")
+                ae(expect, got, f"fileDependency wrong for active={active}, installed={installed}, state={state}")
 
     def test_inv_f5_overwrite_dominance_grass_index_and_pbr_aio_bsa(self):
         with tempfile.TemporaryDirectory() as td:
@@ -219,8 +210,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             # 1. Grass Cache stays below HighMod and above LowMod even with disjoint files and Grass in generated theme
             for m, rel in [("HighMod", "h.txt"), ("Grass Cache", "grass/a.cgid"), ("LowMod", "l.txt")]:
                 p = mods / m / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text("x", "utf-8")
+                put(p, "x")
             made = len(msort.LABELS["themes"]) - 1
             out = msort.group_mods(
                 mods,
@@ -229,13 +219,13 @@ class FormalInvariantProofTests(unittest.TestCase):
                 {"HighMod": (2, ""), "Grass Cache": (made, ""), "LowMod": (0, "")},
             )
             flat = [m for _, grp in out for m in grp]
-            self.assertTrue((flat.index('LowMod') < flat.index('Grass Cache')) and (flat.index('Grass Cache') < flat.index('HighMod')))
+            at((flat.index('LowMod') < flat.index('Grass Cache')) and (flat.index('Grass Cache') < flat.index('HighMod')))
 
             # 2. Vanaheimr AIO / Skurkbro AIO with BSAs stay below specialized PBR packs across arbitrary themes
             for base_name in ("Vanaheimr - Landscapes - AIO", "Skurkbro's Retexture Project AIO"):
-                (mods / base_name).mkdir(parents=True, exist_ok=True)
+                md(mods / base_name)
                 _write_bsa_v105(mods / base_name / "Base.bsa", {"textures/landscape/dirt01.dds": b"DDS "})
-            (mods / "Tomato's Solitude PBR").mkdir(parents=True, exist_ok=True)
+            md(mods / "Tomato's Solitude PBR")
             _write_bsa_v105(mods / "Tomato's Solitude PBR/Tomato.bsa", {"textures/landscape/dirt01.dds": b"DDS "})
             rng = random.Random(505)
             for _ in range(20):
@@ -243,7 +233,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 places = {n: (rng.randrange(0, made), "") for n in high}
                 g = msort.group_mods(mods, high, set(), places)
                 lf = [m for _, grp in g for m in grp]
-                self.assertTrue(
+                at(
                     (lf.index('Vanaheimr - Landscapes - AIO') < lf.index("Tomato's Solitude PBR"))
                     and (lf.index("Skurkbro's Retexture Project AIO") < lf.index("Tomato's Solitude PBR"))
                 )
@@ -256,59 +246,60 @@ class FormalInvariantProofTests(unittest.TestCase):
             prof = root / "mo2/profiles/P"
             mods = mo2 / "mods"
             ow = mo2 / "overwrite"
-            prof.mkdir(parents=True)
-            gd.mkdir(parents=True)
+            md(prof)
+            md(gd)
             fg = "meshes/actors/character/facegendata/facegeom/skyrim.esm/00000800.nif"
             fg2 = "meshes/actors/character/facegendata/facegeom/skyrim.esm/00000801.nif"
-            (gd / fg).parent.mkdir(parents=True)
-            (gd / fg).write_bytes(b"loose-gd")
-            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
-            (gd / "Update.esm").write_bytes(_tes4(flags=1, masters=["Skyrim.esm"], recs=_stat(0x01000801, "u.nif")))
-            (ow / fg).parent.mkdir(parents=True)
-            (ow / fg).write_bytes(b"loose-ow")
+            md((gd / fg).parent)
+            put(gd / fg, b"loose-gd")
+            put(gd / "Skyrim.esm", _tes4(flags=1))
+            put(gd / "Update.esm", _tes4(flags=1, masters=["Skyrim.esm"], recs=_stat(0x01000801, "u.nif")))
+            md((ow / fg).parent)
+            put(ow / fg, b"loose-ow")
             # Shadowed BSA (ModLow/Foo.bsa overridden by ModHigh/Foo.bsa) + cross-mod BSA (BarAssets)
-            (mods / "ModLow").mkdir(parents=True)
-            (mods / "ModLow/Foo.esp").write_bytes(_tes4(masters=["Skyrim.esm"], recs=_stat(0x01000800, "a.nif")))
+            md(mods / "ModLow")
+            put(mods / "ModLow/Foo.esp", _tes4(masters=["Skyrim.esm"], recs=_stat(0x01000800, "a.nif")))
             _write_bsa_v105(mods / "ModLow/Foo.bsa", {fg: b"bsa-low", "textures/x/missing.dds": b"DDS "})
-            (mods / "ModHigh/meshes").mkdir(parents=True)
-            (mods / "ModHigh/Foo.esp").write_bytes(_tes4(masters=["Skyrim.esm"], recs=_stat(0x01000800, "a.nif")))
+            md(mods / "ModHigh/meshes")
+            put(mods / "ModHigh/Foo.esp", _tes4(masters=["Skyrim.esm"], recs=_stat(0x01000800, "a.nif")))
             _write_bsa_v105(mods / "ModHigh/Foo.bsa", {"textures/x/other.dds": b"DDS "})
-            (mods / "ModHigh/meshes/a.nif").write_bytes(_nif_with_tex(r"textures\x\missing.dds"))
-            (mods / "BarPlugin").mkdir(parents=True)
-            (mods / "BarPlugin/Bar.esp").write_bytes(_tes4(masters=["Skyrim.esm"]))
-            (mods / "BarAssets").mkdir(parents=True)
+            put(mods / "ModHigh/meshes/a.nif", _nif_with_tex(r"textures\x\missing.dds"))
+            md(mods / "BarPlugin")
+            put(mods / "BarPlugin/Bar.esp", _tes4(masters=["Skyrim.esm"]))
+            md(mods / "BarAssets")
             _write_bsa_v105(mods / "BarAssets/Bar - Textures.bsa", {fg2: b"bsa-cross"})
             # Implicit Update.esm BSA in mod + plugin-order BSA ownership (P2.esp > P1.esp)
-            (mods / "ModUpdate/meshes").mkdir(parents=True)
+            md(mods / "ModUpdate/meshes")
             _write_bsa_v105(mods / "ModUpdate/Update.bsa", {"textures/x/upd.dds": b"DDS "})
-            (mods / "ModUpdate/meshes/u.nif").write_bytes(_nif_with_tex(r"textures\x\upd.dds"))
-            (mods / "ModP1").mkdir(parents=True)
-            (mods / "ModP1/P1.esp").write_bytes(_tes4(masters=["Skyrim.esm"], recs=_stat(0x01000802, "p.nif")))
+            put(mods / "ModUpdate/meshes/u.nif", _nif_with_tex(r"textures\x\upd.dds"))
+            md(mods / "ModP1")
+            put(mods / "ModP1/P1.esp", _tes4(masters=["Skyrim.esm"], recs=_stat(0x01000802, "p.nif")))
             _write_bsa_v105(mods / "ModP1/P1.bsa", {"meshes/p.nif": _nif_with_tex(r"textures\x\other.dds")})
-            (mods / "ModP2").mkdir(parents=True)
-            (mods / "ModP2/P2.esp").write_bytes(_tes4(masters=["Skyrim.esm"], recs=_stat(0x01000802, "p.nif")))
+            md(mods / "ModP2")
+            put(mods / "ModP2/P2.esp", _tes4(masters=["Skyrim.esm"], recs=_stat(0x01000802, "p.nif")))
             _write_bsa_v105(mods / "ModP2/P2.bsa", {"meshes/p.nif": _nif_with_tex(r"textures\x\other.dds")})
-            (mods / "PGPatcher Output/meshes").mkdir(parents=True)
-            (mods / "PGPatcher Output/meshes/p.nif").write_bytes(_nif_with_tex(r"textures\x\absent_for_pg.dds"))
+            md(mods / "PGPatcher Output/meshes")
+            put(mods / "PGPatcher Output/meshes/p.nif", _nif_with_tex(r"textures\x\absent_for_pg.dds"))
 
             # 1. FaceModel: overwrite loose beats BSA & game loose; cross-mod BSA resolved
             fm = vfs.FaceModel(mods, ["ModLow", "ModHigh", "BarPlugin", "BarAssets"], gd, ["Skyrim.esm", "Foo.esp", "Bar.esp"])
             p0 = fm.provider("geom", ("skyrim.esm", "00000800"))
-            self.assertEqual(("loose", "overwrite"), p0[1], f"overwrite loose did not win: {p0}")
+            ae(("loose", "overwrite"), p0[1], f"overwrite loose did not win: {p0}")
             p1 = fm.provider("geom", ("skyrim.esm", "00000801"))
             self.assertIsNotNone(p1, "cross-mod Bar - Textures.bsa was missed")
-            self.assertEqual(("bsa", "BarAssets", "bar.esp"), p1[1])
+            ae(("bsa", "BarAssets", "bar.esp"), p1[1])
 
             # 2. texture_qa: shadowed BSA never hides missing texture; implicit Update.bsa loads; P2.esp BSA owns p.nif
             order = ["PGPatcher Output", "ModP1", "ModP2", "ModUpdate", "ModHigh", "ModLow"]
-            (prof / "modlist.txt").write_text("\n".join("+" + m for m in order) + "\n", "utf-8")
-            (prof / "plugins.txt").write_text("*Foo.esp\n*P1.esp\n*P2.esp\n", "utf-8")
+            put(prof / "modlist.txt", "\n".join("+" + m for m in order) + "\n")
+            put(prof / "plugins.txt", "*Foo.esp\n*P1.esp\n*P2.esp\n")
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", catalogue=None, dry=True)
             res = vfs.texture_qa(ctx, [{"name": m} for m in order])
             by_mesh = {r["mesh"]: r for r in res["rows"]}
-            self.assertEqual("MISSING_TEXTURE", (by_mesh.get("meshes/a.nif") or {}).get("status"))
-            self.assertNotIn("meshes/u.nif", by_mesh)
-            self.assertEqual("ModP2", (by_mesh.get("meshes/p.nif") or {}).get("source_mod"))
+            at(
+                ("MISSING_TEXTURE") == ((by_mesh.get("meshes/a.nif") or {}).get("status")) and ("meshes/u.nif") not in (by_mesh)
+                and ("ModP2") == ((by_mesh.get("meshes/p.nif") or {}).get("source_mod"))
+            )
 
     def test_inv_f7_tool_trigger_soundness_and_fastpath_equivalence(self):
         with tempfile.TemporaryDirectory() as td:
@@ -316,40 +307,39 @@ class FormalInvariantProofTests(unittest.TestCase):
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
             game = root / "game"
-            (mo2 / "mods/Grass Cache/grass").mkdir(parents=True)
-            (mo2 / "mods/Grass Cache/grass/tamrielx0000y0000.cgid").write_bytes(b"CGID")
-            (mo2 / "mods/ModA").mkdir(parents=True)
-            (mo2 / "mods/ModA/ModA.esp").write_bytes(_tes4())
+            md(mo2 / "mods/Grass Cache/grass")
+            put(mo2 / "mods/Grass Cache/grass/tamrielx0000y0000.cgid", b"CGID")
+            md(mo2 / "mods/ModA")
+            put(mo2 / "mods/ModA/ModA.esp", _tes4())
             _write_bsa_v105(mo2 / "mods/ModA/Orphan.bsa", {"meshes/rock.nif": b"NIF1"})
-            prof.mkdir(parents=True)
-            (game / "Data").mkdir(parents=True)
-            (prof / "Skyrim.ini").write_text("[Archive]\nsResourceArchiveList=Skyrim - Misc.bsa\n", "utf-8")
-            (prof / "modlist.txt").write_text("+ModA\n+Grass Cache\n", "utf-8")
-            (prof / "plugins.txt").write_text("*ModA.esp\n", "utf-8")
+            md(prof)
+            md(game / "Data")
+            put(prof / "Skyrim.ini", "[Archive]\nsResourceArchiveList=Skyrim - Misc.bsa\n")
+            put(prof / "modlist.txt", "+ModA\n+Grass Cache\n")
+            put(prof / "plugins.txt", "*ModA.esp\n")
             cat = root / "cat.json"
             entries = [{"name": "ModA"}, {"name": "Grass Cache"}]
-            cat.write_text(json.dumps({"entries": entries}), "utf-8")
+            wjson(cat, {"entries": entries})
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=game, catalogue=cat, dry=False)
 
             # 1. Unloaded orphan BSA mutation must NOT invalidate pgpatcher when Archive list is configured
             d1 = mrules.digest(mrules.inputs(ctx, "pgpatcher"))
             _write_bsa_v105(mo2 / "mods/ModA/Orphan.bsa", {"meshes/rock.nif": b"NIF2_CHANGED"})
             d2 = mrules.digest(mrules.inputs(ctx, "pgpatcher"))
-            self.assertEqual(d1, d2, "unloaded orphan BSA caused spurious pgpatcher rerun")
+            ae(d1, d2, "unloaded orphan BSA caused spurious pgpatcher rerun")
 
             # 2. Fastpath seal -> current() True, untested() ""
             fp.seal(ctx, entries, tested=True)
-            self.assertTrue(fp.current(ctx, entries, requires_install=lambda c, e: False))
-            self.assertEqual("", fp.untested(ctx))
+            at((fp.current(ctx, entries, requires_install=lambda c, e: False)) and ("") == (fp.untested(ctx)))
 
             # 3. Deleting a Grass Cache .cgid MUST invalidate both current() and untested()
             (mo2 / "mods/Grass Cache/grass/tamrielx0000y0000.cgid").unlink()
-            self.assertTrue((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
+            at((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
 
             # 4. Re-seal then append missing *Ghost.esp to plugins.txt -> MUST invalidate both
             fp.seal(ctx, entries, tested=True)
-            (prof / "plugins.txt").write_text("*ModA.esp\n*Ghost.esp\n", "utf-8")
-            self.assertTrue((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
+            put(prof / "plugins.txt", "*ModA.esp\n*Ghost.esp\n")
+            at((not (fp.current(ctx, entries, requires_install=lambda c, e: False))) and (fp.untested(ctx)))
 
     def test_inv_f8_cht_binary_safety_damage_inline4_and_formid_clamping(self):
         with tempfile.TemporaryDirectory() as td:
@@ -357,16 +347,16 @@ class FormalInvariantProofTests(unittest.TestCase):
             # 1. _damage catches TES4 LOCALIZED_FLAG diff
             p1 = root / "loc.esp"
             p2 = root / "nonloc.esp"
-            p1.write_bytes(_tes4(flags=0x80))
-            p2.write_bytes(_tes4(flags=0x00))
-            self.assertTrue(msort._damage(p1, p2), "_damage missed LOCALIZED_FLAG drop")
+            put(p1, _tes4(flags=0x80))
+            put(p2, _tes4(flags=0x00))
+            at(msort._damage(p1, p2), "_damage missed LOCALIZED_FLAG drop")
 
             # 2. _damage catches numeric GMST.DATA mutation (fDiffMultHPByPC)
             g1 = root / "gmst1.esp"
             g2 = root / "gmst2.esp"
-            g1.write_bytes(_tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 1.0))))))
-            g2.write_bytes(_tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 999.0))))))
-            self.assertTrue(msort._damage(g1, g2), "_damage missed numeric GMST.DATA mutation")
+            put(g1, _tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 1.0))))))
+            put(g2, _tes4(recs=_grup(b"GMST", _rec(b"GMST", 0x800, _sub(b"EDID", b"fDiffMultHPByPC\0") + _sub(b"DATA", struct.pack("<f", 999.0))))))
+            at(msort._damage(g1, g2), "_damage missed numeric GMST.DATA mutation")
 
             # 3. _damage catches INFO relocated across DIAL GRUPs
             m1 = root / "dial1.esp"
@@ -374,26 +364,24 @@ class FormalInvariantProofTests(unittest.TestCase):
             info = _rec(b"INFO", 0x802, _sub(b"NAM1", b"hi\0"))
             d0 = _rec(b"DIAL", 0x800, _sub(b"EDID", b"D0\0"))
             d1 = _rec(b"DIAL", 0x801, _sub(b"EDID", b"D1\0"))
-            m1.write_bytes(_tes4(recs=_grup(b"DIAL", d0 + _grup(0x800, info, 7) + d1)))
-            m2.write_bytes(_tes4(recs=_grup(b"DIAL", d0 + d1 + _grup(0x801, info, 7))))
-            self.assertTrue(msort._damage(m1, m2), "_damage missed INFO GRUP parent relocation")
+            put(m1, _tes4(recs=_grup(b"DIAL", d0 + _grup(0x800, info, 7) + d1)))
+            put(m2, _tes4(recs=_grup(b"DIAL", d0 + d1 + _grup(0x801, info, 7))))
+            at(msort._damage(m1, m2), "_damage missed INFO GRUP parent relocation")
 
             # 4. _looks_inline4 / classify: valid uint32 ID 0x00313031 stays ok; inline 'a\nb\0' detected
             p_id = root / "id.esp"
             p_nl = root / "nl.esp"
-            p_id.write_bytes(_tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", struct.pack("<I", 0x00313031))))))
-            p_nl.write_bytes(_tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", b"a\nb\0")))))
-            self.assertEqual(('ok', 'all_inline_localized'), (vfs.classify(vfs.ls_scan_plugin(p_id)), vfs.classify(vfs.ls_scan_plugin(p_nl))))
+            put(p_id, _tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", struct.pack("<I", 0x00313031))))))
+            put(p_nl, _tes4(flags=0x80, recs=_grup(b"MISC", _rec(b"MISC", 0x800, _sub(b"FULL", b"a\nb\0")))))
+            ae(('ok', 'all_inline_localized'), (vfs.classify(vfs.ls_scan_plugin(p_id)), vfs.classify(vfs.ls_scan_plugin(p_nl))))
 
             # 5. _clamp_record_formids clamps WEAP.CNAM and NPC_.SNAM out-of-range master indices
             weap_body = _sub(b"CNAM", struct.pack("<I", 0x02000999))
             clamped_w = mtr._clamp_record_formids(weap_body, b"WEAP", 1)
-            self.assertNotEqual(weap_body, clamped_w)
-            self.assertEqual(0x01000999, struct.unpack_from("<I", clamped_w, 6)[0])
+            at((weap_body) != (clamped_w) and (0x01000999) == (struct.unpack_from("<I", clamped_w, 6)[0]))
             npc_body = _sub(b"SNAM", struct.pack("<Ib3x", 0x02000777, 1))
             clamped_n = mtr._clamp_record_formids(npc_body, b"NPC_", 1)
-            self.assertNotEqual(npc_body, clamped_n)
-            self.assertEqual(0x01000777, struct.unpack_from("<I", clamped_n, 6)[0])
+            at((npc_body) != (clamped_n) and (0x01000777) == (struct.unpack_from("<I", clamped_n, 6)[0]))
 
     def test_inv_f9_conflict_patch_relev_delev_multilevel_and_determinism(self):
         with tempfile.TemporaryDirectory() as td:
@@ -401,9 +389,9 @@ class FormalInvariantProofTests(unittest.TestCase):
             base_p = root / "Skyrim.esm"
             loser_p = root / "Loser.esp"
             win_p = root / "Winner.esp"
-            base_p.write_bytes(_tes4(flags=1, recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1)])))
-            loser_p.write_bytes(_tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (10, 0x900, 1)])))
-            win_p.write_bytes(_tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1), (2, 0x902, 1)])))
+            put(base_p, _tes4(flags=1, recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1)])))
+            put(loser_p, _tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (10, 0x900, 1)])))
+            put(win_p, _tes4(masters=["Skyrim.esm"], recs=_lvli(0x800, [(1, 0x900, 1), (5, 0x900, 1), (2, 0x902, 1)])))
             meta = {
                 "skyrim.esm": {"path": base_p, "name": "Skyrim.esm"},
                 "loser.esp": {"path": loser_p, "name": "Loser.esp"},
@@ -416,9 +404,9 @@ class FormalInvariantProofTests(unittest.TestCase):
                 "forwards": [{"class": cr.FORWARD_TAGGED, "loser": "loser.esp", "base": "skyrim.esm", "tags": ["Relev", "Delev"], "sub": "LVLO"}],
             }]
             rows, skipped, tagged = cp.leveled_rows(plan, {"plan": []}, meta, pos)
-            self.assertEqual(([], 1, 1), (skipped, tagged, len(rows)))
+            ae(([], 1, 1), (skipped, tagged, len(rows)))
             got = [(e[0][1], e[1], e[2]) for e in rows[0]["entries"]]
-            self.assertEqual([(0x900, 1, 1), (0x902, 2, 1), (0x900, 10, 1)], got)
+            ae([(0x900, 1, 1), (0x902, 2, 1), (0x900, 10, 1)], got)
 
     def test_inv_f10_sources_wrong_build_4k_monotonicity_and_mcm_owner_edit_readback(self):
         # 1. wrong_build rejects 1.5.97 only even when description mentions "2 or higher"
@@ -429,7 +417,7 @@ class FormalInvariantProofTests(unittest.TestCase):
             "category": "MAIN",
             "description": "1.5.97 only! Requires Address Library 2 or higher.",
         }
-        self.assertTrue(msrc.wrong_build(f_1597))
+        at(msrc.wrong_build(f_1597))
 
         # 2. 4K tier variant selection monotonicity: 4K-2K and 4K (1K normals) beat plain 2K
         for hi_name in ("Mod - 4K-2K", "Mod - 4K (1K normals)"):
@@ -438,7 +426,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 {"fileId": 20, "name": "Mod - 2K", "version": "1.0", "category": "MAIN"},
             ]
             picked = msrc._pick_main(files, "4K")
-            self.assertEqual(hi_name, picked["name"], f"4K tier picked 2K over {hi_name}")
+            ae(hi_name, picked["name"], f"4K tier picked 2K over {hi_name}")
 
         # 2b. _safe_name never leaves a Windows reserved DOS device stem before a dot
         safe_lpt = msrc._safe_name("LPT9.esp", 76504, set())
@@ -449,26 +437,26 @@ class FormalInvariantProofTests(unittest.TestCase):
             root = Path(td)
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
-            prof.mkdir(parents=True)
-            (mo2 / "mods/DemoMod/MCM/Config/Demo").mkdir(parents=True)
-            (mo2 / "mods/DemoMod/MCM/Config/Demo/settings.ini").write_text("[Display]\nfScale=1.0\nbExtra=0\n", "utf-8")
-            (prof / "modlist.txt").write_text(f"+{mcm.MOD_NAME}\n+DemoMod\n", "utf-8")
+            md(prof)
+            md(mo2 / "mods/DemoMod/MCM/Config/Demo")
+            put(mo2 / "mods/DemoMod/MCM/Config/Demo/settings.ini", "[Display]\nfScale=1.0\nbExtra=0\n")
+            put(prof / "modlist.txt", f"+{mcm.MOD_NAME}\n+DemoMod\n")
             r1 = mcm.apply(mo2, prof, {"Demo": {"Display": {"fScale": 1.0}}})
-            self.assertEqual("APPLIED", r1["presets"]["Demo"]["outcome"])
+            ae("APPLIED", r1["presets"]["Demo"]["outcome"])
             ini = mo2 / "mods" / mcm.MOD_NAME / "MCM/Settings/Demo.ini"
-            ini.write_text("[Display]\nfScale=2.5\n", "utf-8")
+            put(ini, "[Display]\nfScale=2.5\n")
             r2 = mcm.apply(mo2, prof, {"Demo": {"Display": {"fScale": 1.0, "bExtra": 1}}})
-            self.assertEqual(('APPLIED', ['Display.fScale'], []), (r2['presets']['Demo']['outcome'], r2['presets']['Demo']['owner_kept'], r2['blockers']))
+            ae(('APPLIED', ['Display.fScale'], []), (r2['presets']['Demo']['outcome'], r2['presets']['Demo']['owner_kept'], r2['blockers']))
 
     def test_inv_f11_repo_and_live_4000_catalog_formal_invariants(self):
-        catalogs = [(ROOT / "config/modlist-catalog.json", json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8")))]
+        catalogs = [(ROOT / "config/modlist-catalog.json", rjson(ROOT / "config/modlist-catalog.json"))]
         with fixture.real_host():
             if LIVE_4000_CATALOG.is_file():
-                catalogs.append((LIVE_4000_CATALOG, json.loads(LIVE_4000_CATALOG.read_text("utf-8"))))
+                catalogs.append((LIVE_4000_CATALOG, rjson(LIVE_4000_CATALOG)))
         for cat_path, cat in catalogs:
             entries = cat.get("entries", [])
             names_cf = [e["name"].casefold() for e in entries if isinstance(e, dict) and e.get("name")]
-            self.assertEqual(len(names_cf), len(set(names_cf)), f"duplicate names in {cat_path.name}")
+            ae(len(names_cf), len(set(names_cf)), f"duplicate names in {cat_path.name}")
             enabled = [e for e in entries if isinstance(e, dict) and e.get("enabled", True) and not e.get("profile_disabled")]
             by_cf = {e["name"].casefold(): e for e in enabled}
             deps = {e["name"]: set() for e in enabled}
@@ -526,17 +514,17 @@ class FormalInvariantProofTests(unittest.TestCase):
             )
             stall = mstab._data_loaded_stall(skse_log)
             self.assertIsNotNone(stall, f"missed SKSE stall for message type {mtype}")
-            self.assertEqual(('BakedGoods.dll', 25), (stall.get('plugin'), stall.get('handle')))
+            ae(('BakedGoods.dll', 25), (stall.get('plugin'), stall.get('handle')))
 
         # CE-LIVE-6: _backend_status tolerates minimal listing rows without 'reason'
         st, rsn = mmod._backend_status({"backends": [{"name": "agy", "status": "AVAILABLE"}]}, "agy", "gemini")
-        self.assertEqual(("AVAILABLE", ""), (st, rsn))
+        ae(("AVAILABLE", ""), (st, rsn))
 
         # CE-LIVE-8: _unused_locals catches nested-scope shadow false negative and skips comprehension target false positive
         t_shadow = ast.parse("def outer():\n    x = 123\n    def inner(x):\n        return x\n    return inner(1)\n")
-        self.assertEqual([("outer", "x", 2)], tde._unused_locals(t_shadow))
+        ae([("outer", "x", 2)], tde._unused_locals(t_shadow))
         t_comp = ast.parse("def comp():\n    return [1 for item in range(3)]\n")
-        self.assertEqual([], tde._unused_locals(t_comp))
+        ae([], tde._unused_locals(t_comp))
 
     def test_inv_f13_ce_live_1_2_3_5_counterexample_proofs(self):
         # CE-LIVE-1A: AfterDyn.esl mastering DynDOLOD.esp stays after DynDOLOD.esp; DynDOLOD.esm stays before Normal.esp
@@ -556,12 +544,12 @@ class FormalInvariantProofTests(unittest.TestCase):
         # CE-LIVE-1B: lock_lod_order prunes orphan GhostOrphan.esp from loadorder.txt for strict parity
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td)
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text("Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n", "utf-8")
+            put(prof / "plugins.txt", "*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nGhostOrphan.esp\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n")
             mlod.lock_lod_order(prof, lambda n: n.endswith(".esm"), lambda p, s: Path(p).write_text(s, encoding="utf-8", newline="\n"))
-            pl = [l.lstrip("*") for l in (prof / "plugins.txt").read_text("utf-8").splitlines() if l.strip()]
-            lo = [l.strip() for l in (prof / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
-            self.assertEqual(pl, lo, f"CE-LIVE-1B orphan leaked into loadorder.txt: {lo}")
+            pl = [l.lstrip("*") for l in rtxt(prof / "plugins.txt").splitlines() if l.strip()]
+            lo = [l.strip() for l in rtxt(prof / "loadorder.txt").splitlines() if l.strip()]
+            ae(pl, lo, f"CE-LIVE-1B orphan leaked into loadorder.txt: {lo}")
 
         # CE-LIVE-2: xlodgen digest is invariant to swapping REFR-only ESLs under identical WRLD 0x3C stub (0 LAND),
         # while STILL detecting real LAND collisions on the same FormID
@@ -570,9 +558,9 @@ class FormalInvariantProofTests(unittest.TestCase):
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
             gd = root / "game/Data"
-            prof.mkdir(parents=True)
-            gd.mkdir(parents=True)
-            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
+            md(prof)
+            md(gd)
+            put(gd / "Skyrim.esm", _tes4(flags=1))
 
             def _wrld_stub_plugin(cell_fid, refr_fid, land_fid=None, land_byte=b"\x01"):
                 wrld = _rec(b"WRLD", 0x0000003C, _sub(b"EDID", b"Tamriel\0"))
@@ -590,18 +578,18 @@ class FormalInvariantProofTests(unittest.TestCase):
                 ("LandA", "LandA.esp", _wrld_stub_plugin(0x00000900, 0x01000901, land_fid=0x00000902, land_byte=b"\x01")),
                 ("LandB", "LandB.esp", _wrld_stub_plugin(0x00000900, 0x01000911, land_fid=0x00000902, land_byte=b"\x02")),
             ]:
-                (mo2 / "mods" / nm).mkdir(parents=True)
-                (mo2 / "mods" / nm / plg).write_bytes(data)
-            (prof / "modlist.txt").write_text("+LandB\n+LandA\n+ArmorB\n+ArmorA\n", "utf-8")
+                md(mo2 / "mods" / nm)
+                put(mo2 / "mods" / nm / plg, data)
+            put(prof / "modlist.txt", "+LandB\n+LandA\n+ArmorB\n+ArmorA\n")
             ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", catalogue=None, dry=True)
-            (prof / "plugins.txt").write_text("*ArmorA.esl\n*ArmorB.esl\n", "utf-8")
+            put(prof / "plugins.txt", "*ArmorA.esl\n*ArmorB.esl\n")
             d_ab = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            (prof / "plugins.txt").write_text("*ArmorB.esl\n*ArmorA.esl\n", "utf-8")
+            put(prof / "plugins.txt", "*ArmorB.esl\n*ArmorA.esl\n")
             d_ba = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            self.assertEqual(d_ab, d_ba, "CE-LIVE-2 false xlodgen rerun on WRLD 0x3C stub swap")
-            (prof / "plugins.txt").write_text("*LandA.esp\n*LandB.esp\n", "utf-8")
+            ae(d_ab, d_ba, "CE-LIVE-2 false xlodgen rerun on WRLD 0x3C stub swap")
+            put(prof / "plugins.txt", "*LandA.esp\n*LandB.esp\n")
             dl_ab = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            (prof / "plugins.txt").write_text("*LandB.esp\n*LandA.esp\n", "utf-8")
+            put(prof / "plugins.txt", "*LandB.esp\n*LandA.esp\n")
             dl_ba = mrules.digest(mrules.inputs(ctx, "xlodgen"))
             self.assertNotEqual(dl_ab, dl_ba, "CE-LIVE-2 missed real LAND collision swap")
 
@@ -611,21 +599,21 @@ class FormalInvariantProofTests(unittest.TestCase):
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
             gd = root / "game/Data"
-            prof.mkdir(parents=True)
-            gd.mkdir(parents=True)
-            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
+            md(prof)
+            md(gd)
+            put(gd / "Skyrim.esm", _tes4(flags=1))
             for nm, plg in [("ModA", "ModA.esp"), ("ModOps - CHT Fill", "ModOps - CHT Fill - ModA.esp")]:
-                (mo2 / "mods" / nm).mkdir(parents=True)
-                (mo2 / "mods" / nm / plg).write_bytes(_tes4(masters=["Skyrim.esm"]))
-            (prof / "modlist.txt").write_text("+ModOps - CHT Fill\n+ModA\n", "utf-8")
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*ModA.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text("Skyrim.esm\nModA.esp\n", "utf-8")
+                md(mo2 / "mods" / nm)
+                put(mo2 / "mods" / nm / plg, _tes4(masters=["Skyrim.esm"]))
+            put(prof / "modlist.txt", "+ModOps - CHT Fill\n+ModA\n")
+            put(prof / "plugins.txt", "*Skyrim.esm\n*ModA.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nModA.esp\n")
             ctx = SimpleNamespace(mo2=mo2, profile="P", profile_dir=prof, game=root / "game", catalogue=None, dry=False)
             _, st0 = mstab.loot_reuse(ctx)
             mstab.loot_remember(ctx, st0, {"status": "PASS"})
             # Post-sort stage appends CHT Fill tail plugin
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*ModA.esp\n*ModOps - CHT Fill - ModA.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text("Skyrim.esm\nModA.esp\nModOps - CHT Fill - ModA.esp\n", "utf-8")
+            put(prof / "plugins.txt", "*Skyrim.esm\n*ModA.esp\n*ModOps - CHT Fill - ModA.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nModA.esp\nModOps - CHT Fill - ModA.esp\n")
             reused, st1 = mstab.loot_reuse(ctx)
             self.assertIsNotNone(reused, f"CE-LIVE-3 loot_reuse invalidated by CHT Fill tail: {st1}")
 
@@ -663,7 +651,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 return {"ok": True, "status": "OK", "answer": {txt: "合成燈籠 1 柔和發光。"}}
 
             ctx_t = SimpleNamespace(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json")
-            with mock.patch.object(mmt, "DEFAULT_BATCH_SIZE", 1), mock.patch.object(mtr, "load_dictionary", return_value={}):
+            with pn(mmt, "DEFAULT_BATCH_SIZE", 1), po(mtr, "load_dictionary", {}):
                 res = mmt.translate_profile(
                     ctx_t,
                     scan=scan,
@@ -675,7 +663,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                     report=lambda *_: None,
                 )
             self.assertNotEqual("TIMEOUT", res.get("breaker"), f"CE-LIVE-5 aborted on 1st timeout: {res}")
-            self.assertEqual(1, res.get("accepted_batches"))
+            ae(1, res.get("accepted_batches"))
 
     def test_inv_f14_round2_counterexample_proofs(self):
         # R2-CE-1A / 1B: modops_add.accept allow_replace gate polarity
@@ -683,12 +671,12 @@ class FormalInvariantProofTests(unittest.TestCase):
             root = Path(td)
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
-            prof.mkdir(parents=True)
-            (mo2 / "mods/OldMod").mkdir(parents=True)
+            md(prof)
+            md(mo2 / "mods/OldMod")
             cat_path = root / "cat.json"
             old_entry = {"name": "OldMod", "kind": "nexus", "modid": 92001, "fileid": 1, "enabled": True, "plugins": ["Old.esp"], "tier": 1000}
             modops.write_json(cat_path, {"scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000}, "entries": [old_entry]})
-            (prof / "modlist.txt").write_text("+OldMod\n", "utf-8")
+            put(prof / "modlist.txt", "+OldMod\n")
             ctx = SimpleNamespace(
                 mo2=mo2, profile_dir=prof, catalogue=cat_path, downloads=root / "dl",
                 dry=False, game=None, rules={}, size=1000, command="add", lang="zh",
@@ -716,7 +704,7 @@ class FormalInvariantProofTests(unittest.TestCase):
                 else:
                     with self.assertRaises(modops.ModopsError):
                         madd.accept(ctx, tok)
-                    self.assertTrue((mo2 / "mods/OldMod").is_dir())
+                    at((mo2 / "mods/OldMod").is_dir())
 
         # R2-CE-2A / 2B: LOD_MASTER_HOIST detection + lock_lod_order third-party .esl/.esm orphan pruning
         names = ["Skyrim.esm", "Normal.esp", "DynDOLOD.esm", "DynDOLOD.esp", "AfterDyn.esl"]
@@ -727,26 +715,24 @@ class FormalInvariantProofTests(unittest.TestCase):
         }
         placed = mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])
         probs = mlod.placement_problems(placed, lambda n: mf[n], masters_of=lambda n: ms[n])
-        self.assertTrue(any(p.startswith("LOD_MASTER_HOIST:") for p in probs), probs)
+        at(any(p.startswith("LOD_MASTER_HOIST:") for p in probs), probs)
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td)
             vis = {n.casefold(): {"path": prof / n} for n in placed}
             for n in placed:
-                (prof / n).write_bytes(_tes4(flags=1 if mf[n] else 0, masters=ms[n]))
+                put(prof / n, _tes4(flags=1 if mf[n] else 0, masters=ms[n]))
             eff = vfs.effective_load_order(placed, vis, implicit=())
             self.assertLess(eff.index("DynDOLOD.esp"), eff.index("Normal.esp"))
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text(
-                "Skyrim.esm\nDawnguard.esm\nccBGSSSE001-Fish.esm\nGhostOrphan.esl\nGhostOrphan.esm\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n",
-                encoding="utf-8",
-            )
+            put(prof / "plugins.txt", "*Skyrim.esm\n*A.esp\n*DynDOLOD.esm\n*DynDOLOD.esp\n")
+            put(prof / "loadorder.txt",
+                "Skyrim.esm\nDawnguard.esm\nccBGSSSE001-Fish.esm\nGhostOrphan.esl\nGhostOrphan.esm\nA.esp\nDynDOLOD.esp\nDynDOLOD.esm\n")
             mlod.lock_lod_order(prof, lambda n: n.lower().endswith((".esm", ".esl")), lambda p, s: Path(p).write_text(s, encoding="utf-8", newline="\n"))
-            lo = [l.strip() for l in (prof / "loadorder.txt").read_text("utf-8").splitlines() if l.strip()]
-            self.assertTrue(('GhostOrphan.esl' not in lo) and ('GhostOrphan.esm' not in lo) and ('Dawnguard.esm' in lo) and ('ccBGSSSE001-Fish.esm' in lo))
+            lo = [l.strip() for l in rtxt(prof / "loadorder.txt").splitlines() if l.strip()]
+            at(('GhostOrphan.esl' not in lo) and ('GhostOrphan.esm' not in lo) and ('Dawnguard.esm' in lo) and ('ccBGSSSE001-Fish.esm' in lo))
 
         # R2-CE-4: _unused_locals subscript slice comprehension has zero false positives
         t_sub = ast.parse("def f(new):\n    new[(h := next((idx for idx, l in enumerate(new) if l), 0)):h] = []\n    return new\n")
-        self.assertEqual([], tde._unused_locals(t_sub))
+        ae([], tde._unused_locals(t_sub))
 
         # R2-CE-5A: cht-fill-cache survives unrelated early plugin insert AND invalidates on code hash change
         with tempfile.TemporaryDirectory() as td:
@@ -754,26 +740,26 @@ class FormalInvariantProofTests(unittest.TestCase):
             mo2 = root / "mo2"
             prof = root / "mo2/profiles/P"
             gd = root / "game/Data"
-            (mo2 / "modops").mkdir(parents=True)
-            prof.mkdir(parents=True)
-            gd.mkdir(parents=True)
-            (gd / "Skyrim.esm").write_bytes(_tes4(flags=1))
-            (prof / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=\n", "utf-8")
+            md(mo2 / "modops")
+            md(prof)
+            md(gd)
+            put(gd / "Skyrim.esm", _tes4(flags=1))
+            put(prof / "Skyrim.ini", "[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=\n")
             weap = _tes4(masters=["Skyrim.esm"], recs=_grup(b"WEAP", _rec(b"WEAP", 0x01000800, _sub(b"EDID", b"Sw\0") + _sub(b"FULL", b"Iron Blade\0"))))
-            (mo2 / "mods/LateMod").mkdir(parents=True)
-            (mo2 / "mods/LateMod/Late.esp").write_bytes(weap)
-            (prof / "modlist.txt").write_text("+LateMod\n", "utf-8")
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*Late.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text("Skyrim.esm\nLate.esp\n", "utf-8")
+            md(mo2 / "mods/LateMod")
+            put(mo2 / "mods/LateMod/Late.esp", weap)
+            put(prof / "modlist.txt", "+LateMod\n")
+            put(prof / "plugins.txt", "*Skyrim.esm\n*Late.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nLate.esp\n")
             ctx = SimpleNamespace(mo2=mo2, profile="P", profile_dir=prof, game=root / "game", catalogue=None, dry=False)
             mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out1/ModOps - CHT Fill.esp")
             # Insert unrelated Early.esl before Late.esp -> 0 _fill_one calls!
-            (mo2 / "mods/EarlyMod").mkdir(parents=True)
-            (mo2 / "mods/EarlyMod/Early.esl").write_bytes(_tes4(flags=0x200, masters=["Skyrim.esm"]))
-            (prof / "modlist.txt").write_text("+LateMod\n+EarlyMod\n", "utf-8")
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*Early.esl\n*Late.esp\n", "utf-8")
-            (prof / "loadorder.txt").write_text("Skyrim.esm\nEarly.esl\nLate.esp\n", "utf-8")
-            with mock.patch.object(mtr, "_fill_one", side_effect=AssertionError("R2-CE-5A: early plugin insert busted cache")):
+            md(mo2 / "mods/EarlyMod")
+            put(mo2 / "mods/EarlyMod/Early.esl", _tes4(flags=0x200, masters=["Skyrim.esm"]))
+            put(prof / "modlist.txt", "+LateMod\n+EarlyMod\n")
+            put(prof / "plugins.txt", "*Skyrim.esm\n*Early.esl\n*Late.esp\n")
+            put(prof / "loadorder.txt", "Skyrim.esm\nEarly.esl\nLate.esp\n")
+            with po(mtr, "_fill_one", se=AssertionError("R2-CE-5A: early plugin insert busted cache")):
                 mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out2/ModOps - CHT Fill.esp")
             # Altering modops_translate.py code digest MUST invalidate cache and invoke _fill_one!
             calls = []
@@ -784,6 +770,6 @@ class FormalInvariantProofTests(unittest.TestCase):
                 return real_fill(plugin, *a, **kw)
             def alt_hash(p):
                 return "deadbeef" * 8 if Path(p).resolve() == Path(mtr.__file__).resolve() else real_hash(p)
-            with mock.patch.object(mtr, "_fill_one", side_effect=spy_fill), mock.patch.object(mtr, "hash_file", side_effect=alt_hash):
+            with po(mtr, "_fill_one", se=spy_fill), po(mtr, "hash_file", se=alt_hash):
                 mtr.build_cht_fill(ctx, {"Iron Blade": "鐵刃"}, root / "out3/ModOps - CHT Fill.esp")
-            self.assertEqual(["Late.esp"], calls)
+            ae(["Late.esp"], calls)

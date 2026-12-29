@@ -1,10 +1,11 @@
+from fixture import pm, pn, po, rbytes, rjson, wjson, ae, at
 import itertools, json, os, random, struct, tempfile, unittest, zlib
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 import test_f11_deleted_records as F, test_p3_conflict_patch as P, test_p3_order_faces_textures as O
-import modops_conflict_patch as cp, modops_deleted_records as dr, modops_faceforward as ff, modops_oar as oar, modops_sort as sort, modops_vfs_engine as v
+import modops_conflict_patch as cp, modops_vfs_engine as dr, modops_faceforward as ff, modops_oar as oar, modops_sort as sort, modops_vfs_engine as v
 from _helpers import group, record, sub, z
 SKY, u32 = "Skyrim.esm", lambda *n: struct.pack(f"<{len(n)}I", *n)
 
@@ -33,19 +34,19 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
             with self.subTest(linked=linked, tags=tags):
                 _res, got = self.run_all((SKY, "Middle.esp") if linked else (SKY,), tags)
                 for case, (damage, keyword) in zip(self.CASES, got):
-                    self.assertEqual(want(case, linked), damage, case)
-                    if not tags or linked and case[1] and case[2] is None: self.assertEqual(want(case, linked), keyword, case)
+                    ae(want(case, linked), damage, case)
+                    if not tags or linked and case[1] and case[2] is None: ae(want(case, linked), keyword, case)
     def test_groups_move_whole_and_the_rest_is_counted(self):
         for rtype, atoms in cp.ATOMS.items():
             order = " ".join(cp.ORDER[rtype])
-            for tags in atoms.values(): self.assertTrue(" ".join(tags) in order and all(cp.layout(rtype, t) for t in tags), (rtype, tags))
+            for tags in atoms.values(): at(" ".join(tags) in order and all(cp.layout(rtype, t) for t in tags), (rtype, tags))
         weap = lambda i, enchant, charge, crit=b"": record("WEAP", i, [sub("EDID", z("W")), sub("EITM", u32(enchant)), sub("EAMT", struct.pack("<H", charge)), *([sub("CRIT", crit)] if crit else [])])
         self.setUp()
         rows = lambda *r: [group("WEAP", b"".join(r))]
         res, *_ = self.three(rows(weap(0x800, 0x900, 1), weap(0x801, 0x900, 1), weap(0x802, 0x900, 1, b"a")), rows(weap(0x800, 0x901, 1), weap(0x801, 0x901, 7), weap(0x802, 0x900, 1, b"b")),
                              rows(weap(0x800, 0x900, 9), weap(0x801, 0x900, 1), weap(0x802, 0x900, 1, b"a")), {})
-        self.assertEqual([0x801], [i["rk"][1] for _k, i in res["items"]])  # 0x800: the winner changed the charge of the same enchantment
-        self.assertEqual({"one_sided": 1, "both_changed": 1, "references_shown_again": 0}, cp.summarize(res)["unpatched"])
+        ae([0x801], [i["rk"][1] for _k, i in res["items"]])  # 0x800: the winner changed the charge of the same enchantment
+        ae({"one_sided": 1, "both_changed": 1, "references_shown_again": 0}, cp.summarize(res)["unpatched"])
     def test_repeated_leveled_entries_keep_their_weight(self):
         rnd = random.Random(20)
         pick = lambda: [(rnd.randint(1, 2), 0x900 + rnd.randint(2, 4), 1) for _ in range(rnd.randint(0, 6))]
@@ -59,7 +60,7 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
             res, *_ = self.execute(["ModB", "ModA"], ["A.esp", "B.esp"], tags)
             got = {i["key"][1] - 0x800: Counter((e[1], e[0][1], e[2]) for e in i["entries"]) for k, i in res["items"] if k == "lvl"}
             for i, (a, b) in enumerate(cases):
-                with self.subTest(tags=tags, a=a, b=b): self.assertEqual(Counter(base) + (Counter(a) | Counter(b)), got.get(i, Counter(base + b)))
+                with self.subTest(tags=tags, a=a, b=b): ae(Counter(base) + (Counter(a) | Counter(b)), got.get(i, Counter(base + b)))
     def test_removed_on_purpose_template_flags_and_deleted_losers_stay(self):
         weap = lambda n, flags=0: [group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W")), sub("DATA", struct.pack("<IfH", n, 1, 5))], flags=flags))]
         npc = lambda flags, template, health: [group("NPC_", P.npc(0x800, "N", acbs=struct.pack("<I14xHhh", flags, template, health, 0)))]
@@ -70,7 +71,7 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
                 self.game_plugin(SKY, P.t12_conflict_patch_plugin(game, masters=()))
                 for name, body, own in (("A", lose, (SKY,)), ("Fix", fix, (SKY, "A.esp")), ("B", win, (SKY,))):
                     if body: self.mod(name, {name + ".esp": P.t12_conflict_patch_plugin(body, own)})
-                self.assertEqual(want, len(self.execute(["B", *["Fix"] * bool(fix), "A"], ["A.esp", *["Fix.esp"] * bool(fix), "B.esp"])[0]["items"]))
+                ae(want, len(self.execute(["B", *["Fix"] * bool(fix), "A"], ["A.esp", *["Fix.esp"] * bool(fix), "B.esp"])[0]["items"]))
     def test_hidden_references(self):
         ref = lambda i, flags=0, x=0.0, parent=None: record("REFR", i, [sub("NAME", u32(0x20)), *([sub("XESP", u32(parent, 1))] if parent else []), sub("DATA", struct.pack("<6f", x, 0, 0, 0, 0, 0))], flags=flags)
         plug = lambda own, *r: P.t12_conflict_patch_plugin([group("CELL", group(b"\0" * 4, group(b"\0" * 4, b"".join(r), 9), 6))], masters=own)
@@ -79,20 +80,21 @@ class WinnerNeverGetsWorse(P.T12ConflictPatchEnv, unittest.TestCase):
         self.mod("Later", {"Later.esp": plug((SKY,), ref(0x800), ref(0x801, 0, 500), ref(0x802), ref(0x803, 0x20))})
         self.mod("Friend", {"Friend.esp": plug((SKY, "Hider.esp"), ref(0x804))})
         res, *_ = self.execute(["Friend", "Later", "Hider"], ["Hider.esp", "Later.esp", "Friend.esp"])
-        self.assertEqual(([{"reference": "Skyrim.esm:000800", "hidden_by": "Hider.esp", "shown_by": "Later.esp"}], 2), (res["hidden"], res["shown_again"]))  # moved or quest-controlled: left alone
-        self.assertEqual("[Properties]\n0x000800~Skyrim.esm|flags(0x800)\n", cp.hidden_ini(res["hidden"]))
+        ae(([{"reference": "Skyrim.esm:000800", "hidden_by": "Hider.esp", "shown_by": "Later.esp"}], 2), (res["hidden"],
+            res["shown_again"]))  # moved or quest-controlled: left alone
+        ae("[Properties]\n0x000800~Skyrim.esm|flags(0x800)\n", cp.hidden_ini(res["hidden"]))
 
 class DeletedAndDirty(F.DeletedRecordsBase):
     def test_persistent_reference_fails_and_a_vetted_navmesh_does_not(self):
         for flags, status in ((F.DELETED | 0x400, "FAIL"), (F.DELETED, "WARN")):
             self.write("A.esp", F.plugin(["Base.esm"], refs=F.record(b"REFR", 0x900, flags)))
             self.order("Base.esm", "A.esp")
-            rep = dr.run(self.ctx)
-            self.assertEqual((status, ["A.esp"] * (status == "FAIL")), (rep["status"], [r["plugin"] for r in rep["blocking"]]))
+            rep = dr.dr_run(self.ctx)
+            ae((status, ["A.esp"] * (status == "FAIL")), (rep["status"], [r["plugin"] for r in rep["blocking"]]))
         self.write("A.esp", F.plugin(["Base.esm"], navm=F.record(b"NAVM", 0x800, F.DELETED)))
         (allow := self.base / "allow.json").write_text(json.dumps({"plugins": [], "vetted_deleted_navmeshes": [{"plugin": "a.esp", "record": "base.esm:000800"}]}), "utf-8")
-        self.assertEqual("FAIL", dr.run(self.ctx)["status"])
-        with mock.patch.object(v, "QAC_ALLOWLIST", allow): self.assertEqual(("WARN", []), ((rep := dr.run(self.ctx))["status"], rep["blocking"]))  # also from the cache
+        ae("FAIL", dr.dr_run(self.ctx)["status"])
+        with pn(v, "QAC_ALLOWLIST", allow): ae(("WARN", []), ((rep := dr.dr_run(self.ctx))["status"], rep["blocking"]))  # also from the cache
     def test_dirty_by_checksum_and_vetted_list(self):
         import modops_bashtags as bt
         self.write("Good.esp", good := F.plugin(["Base.esm"]))
@@ -101,11 +103,11 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         self.order("Base.esm", "Good.esp", "Other.esp", "Changed.esp")
         listed = bt.Masterlist({"plugins": [{"name": n, "dirty": [{"crc": crc, "itm": 1}]} for n, crc in (("Good.esp", hex(zlib.crc32(good))), ("other.esp", zlib.crc32(other)), ("Changed.esp", "0x1"))]})
         self.ctx.tools = self.base
-        with mock.patch.object(bt, "load_masterlist", return_value=listed), mock.patch.object(v, "qac_allowlist", return_value={"good.esp", "changed.esp"}):
-            self.assertEqual({"clean": ["Good.esp"], "left": ["Other.esp"]}, v.dirty_plugins(self.ctx))
-        data = json.loads(v.QAC_ALLOWLIST.read_text("utf-8"))
+        with po(bt, "load_masterlist", listed), po(v, "qac_allowlist", {"good.esp", "changed.esp"}):
+            ae({"clean": ["Good.esp"], "left": ["Other.esp"]}, v.dirty_plugins(self.ctx))
+        data = rjson(v.QAC_ALLOWLIST)
         vetted, refused = ({r["plugin"].casefold() for r in data[k]} for k in ("plugins", "refused"))
-        self.assertTrue(vetted and refused and not vetted & refused and vetted <= v.qac_allowlist() and not any(n.startswith("cc") for n in vetted))
+        at(vetted and refused and not vetted & refused and vetted <= v.qac_allowlist() and not any(n.startswith("cc") for n in vetted))
     def test_overwrite_menu_settings_that_beat_ours_are_moved_out(self):
         put = lambda rel, text: ((p := self.mo2 / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, "utf-8"))
         presets = {"__policy__": {"required": ["Need"], "intentional_owners": {}, "defaults_ok": {"Vetted": "why"}}, "Need": {}, "Ours": {}}
@@ -118,28 +120,30 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         import modops_mcm
         ours = lambda: [modops_mcm.player_choice(self.ctx, p, ours=True) for p in (self.mo2 / "overwrite/MCM/Settings").glob("*.ini")]  # left by our own game session
         ours()
-        with mock.patch("modops_mcm._load_presets", return_value=presets):
-            self.assertEqual(({k: why for k, (_l, why) in want.items() if why}, (3, [])),
+        with pm("modops_mcm._load_presets", presets):
+            ae(({k: why for k, (_l, why) in want.items() if why}, (3, [])),
                 ({r['path'].rsplit('/', 1)[1]: r['reason'] for r in v.scan(self.ctx, [])}, (len(v.quarantine(self.ctx, [])['moved']), v.scan(self.ctx, []))
                 ))
-        self.assertEqual({"Free.ini", "Need.ini", "States.json", "a.ess"}, {p.name for p in (self.mo2 / "overwrite").rglob("*") if p.is_file()})
-        self.assertTrue((self.mo2 / "mods" / v.OW_QUARANTINE_MOD / "MCM/Settings/Gone.ini").is_file())  # kept 30 days with its receipt
+        at(
+            ({"Free.ini", "Need.ini", "States.json", "a.ess"}) == ({p.name for p in (self.mo2 / "overwrite").rglob("*") if p.is_file()})
+            and ((self.mo2 / "mods" / v.OW_QUARANTINE_MOD / "MCM/Settings/Gone.ini").is_file())
+        )  # kept 30 days with its receipt
         put("overwrite/MCM/Settings/Vetted.ini", "[A]\nb=1\nc=2\n")
         ours()
-        with mock.patch("modops_mcm._load_presets", return_value=presets):
-            self.assertEqual([], v.scan(self.ctx, []))
+        with pm("modops_mcm._load_presets", presets):
+            ae([], v.scan(self.ctx, []))
             put("overwrite/MCM/Settings/Ours.ini", "[A]\nb=1\n")
             ours()
             for line, want in (("b=1", ["SETTINGS_BEAT_MANAGED_VALUE"]), ("b=2", []), ("b=1", [])):  # what our own game session left; the owner's change; his choice stays
                 put("overwrite/MCM/Settings/Ours.ini", f"[A]\n{line}\n")
-                self.assertEqual(want, [r["reason"] for r in v.scan(self.ctx, [])])
+                ae(want, [r["reason"] for r in v.scan(self.ctx, [])])
     def test_a_plugin_is_scanned_once_while_its_bytes_stay(self):
         path = self.mod / "Base.esm"
         os.utime(path, (t := path.stat().st_mtime - 5, t))
-        with mock.patch.object(v, "iter_records", wraps=v.iter_records) as walk:
+        with po(v, "iter_records", wraps=v.iter_records) as walk:
             first = v.vmad_scan_plugin(path)
             again = v.vmad_scan_plugin(path)
-            self.assertEqual((first, 1), (again, walk.call_count))
+            ae((first, 1), (again, walk.call_count))
             self.write("Base.esm", F.plugin(esm=True))
             self.assertNotEqual((first["records"], 1), (v.vmad_scan_plugin(path)["records"], walk.call_count))
 
@@ -157,23 +161,23 @@ class Order(unittest.TestCase):
         pex = self.pex
         plug = lambda *own: P.t12_conflict_patch_plugin([], masters=own)
         order, rows, off = self.guard({"Old Mine": {"Scripts/Mine.pex": pex(100)}, "Middle": {"textures/a.dds": b"x"}, "New Mine": {"scripts/mine.pex": pex(900)}})
-        self.assertEqual((["New Mine", "Old Mine", "Middle"], {}), (order, off))
+        ae((["New Mine", "Old Mine", "Middle"], {}), (order, off))
         for name, extra, winner in (("another file would change hands", {"meshes/a.nif": b"x"}, {"Mesh": {"meshes/a.nif": b"y"}}), ("translated copy between", {}, {"CHT - Mine": {"scripts/mine.pex": pex(100, b"zh")}}),
                                     ("another script would become older", {"scripts/b.pex": pex(100)}, {"Newer B": {"scripts/b.pex": pex(500)}})):
             mods = {"Old Mine": {"scripts/mine.pex": pex(100)}, **winner, "New Mine": {"scripts/mine.pex": pex(900), **extra}}
             with self.subTest(name):
                 order, rows, _ = self.guard(mods)
-                self.assertEqual((list(mods), [("Old Mine", "New Mine")]), (order, [(r["winner"], r["expected"]) for r in rows if r["winner"] != r["expected"]]))
+                ae((list(mods), [("Old Mine", "New Mine")]), (order, [(r["winner"], r["expected"]) for r in rows if r["winner"] != r["expected"]]))
         order, rows, _ = self.guard({"Base": {"base.esp": plug(), "scripts/q.pex": pex(900)}, "Addon": {"addon.esp": plug("Base.esp"), "scripts/q.pex": pex(100)}})
-        self.assertEqual((["Addon", "Base"], "ADDON_OF_THE_OTHERS"), (order, rows[0]["rule"]))  # the add-on wins although its build is older
+        ae((["Addon", "Base"], "ADDON_OF_THE_OTHERS"), (order, rows[0]["rule"]))  # the add-on wins although its build is older
         for loader in ({"scripts/menu.pex": pex(900), "MCM/Config/base/settings.ini": b""}, {"scripts/menu.pex": pex(995)}):  # a settings loader wins by its menu folder, or as a mod that only replaces scripts
-            self.assertEqual(["Loader", "Base"], self.guard({"Base": {"base.esp": plug(), "scripts/menu.pex": pex(1000)}, "Loader": loader})[0])
-        self.assertEqual(["Base", "Old Fix"], self.guard({"Base": {"base.esp": plug(), "scripts/menu.pex": pex(1000)}, "Old Fix": {"scripts/menu.pex": pex(500)}})[0])
+            ae(["Loader", "Base"], self.guard({"Base": {"base.esp": plug(), "scripts/menu.pex": pex(1000)}, "Loader": loader})[0])
+        ae(["Base", "Old Fix"], self.guard({"Base": {"base.esp": plug(), "scripts/menu.pex": pex(1000)}, "Old Fix": {"scripts/menu.pex": pex(500)}})[0])
     def test_fix_goes_above_its_base_across_a_translation(self):
         mods = {"BnP Skin 4K": {"textures/a.dds": b"1"}, "CHT - Something": {"interface/a.txt": b""}, "BnP Skin 2.2 Fix": {"textures/a.dds": b"2"}}
-        self.assertEqual(["BnP Skin 2.2 Fix", "BnP Skin 4K", "CHT - Something"], self.guard(mods)[0])
+        ae(["BnP Skin 2.2 Fix", "BnP Skin 4K", "CHT - Something"], self.guard(mods)[0])
         mods["BnP Skin 2.2 Fix"]["skin.esp"] = b""  # its text would hide the translation
-        self.assertEqual(list(mods), self.guard(mods)[0])
+        ae(list(mods), self.guard(mods)[0])
     def test_sharper_pbr_pack_ranks_higher(self):
         with tempfile.TemporaryDirectory() as d:
             def rank(size, *names):
@@ -183,7 +187,7 @@ class Order(unittest.TestCase):
                     p.write_bytes(b"DDS " + u32(124, 0, size if not n.endswith("_n.dds") else 16, size if not n.endswith("_n.dds") else 16))
                 return sort.quality_vfs_rank("Rocks PBR", root=root)
             ranks = [rank(8192), rank(4096, "a.dds", "a_n.dds", "b_n.dds"), rank(2048), rank(512)]
-            self.assertEqual((sorted(set(ranks)), True), (ranks, ranks[0] == 0 and ranks[-1] < sort.quality_vfs_rank("Vanilla PBR AIO")))
+            ae((sorted(set(ranks)), True), (ranks, ranks[0] == 0 and ranks[-1] < sort.quality_vfs_rank("Vanilla PBR AIO")))
 
 class Face(O.Base):
     def test_mesh_that_fits_the_winner_is_left_alone(self):
@@ -200,8 +204,7 @@ class Face(O.Base):
             return len(ff.detect(ff._load_order(like))), ff.fingerprint(like, self.base, self.base)
         old = flagged(b"..OldHair..")
         new = flagged(b"..PlainHair....")
-        self.assertEqual((1, 0), (old[0], new[0]))
-        self.assertNotEqual(old[1], new[1])  # a replaced face mesh is an input
+        at(((1, 0)) == ((old[0], new[0])) and (old[1]) != (new[1]))  # a replaced face mesh is an input
 
 class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
     WORLD = 0x3C
@@ -234,10 +237,12 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
             want = set() if real else {c for c in stand & over if any(hill(x) >= 24 for x in range(c * 4096 + 600, c * 4096 + 4000, 600))}
             for _ in range(3): want |= {c for c in over - want if not real and changed(c) and any(n in want and hill(max(c, n) * 4096) > 16 for n in (c - 1, c + 1))}
             got = {i["land"]["rk"][1] - 0x700: i for _k, i in res["items"] if i.get("land")}
-            with self.subTest(round_=round_, stand=stand, over=over): self.assertEqual((want, [[c, 0, "Hill.esp"] for c in sorted(want)], real and bool(stand & over)), (set(got), res["world"]["ground_moved"], any(r["ground_of"] == "Later.esp" and r["objects_of"] == ["Hill.esp"] for r in res["world"]["landscape"])))
+            with self.subTest(round_=round_, stand=stand, over=over): ae((want, [[c, 0, "Hill.esp"] for c in sorted(want)], real and bool(stand & over)),
+                (set(got), res["world"]["ground_moved"],
+                any(r["ground_of"] == "Later.esp" and r["objects_of"] == ["Hill.esp"] for r in res["world"]["landscape"])))
             if want:  # the whole record, valid, below the winning cell
                 path, info, _data = self.written(res, order, vis)
-                self.assertEqual({0x700 + c for c in want} | {0x600 + c for c in want} | {self.WORLD}, {k[1] for k in info["keys"]})
+                ae({0x700 + c for c in want} | {0x600 + c for c in want} | {self.WORLD}, {k[1] for k in info["keys"]})
     def test_two_mods_at_one_spot(self):
         spots = [300 * i for i in range(1, 7)]
         small = lambda n=6, **kw: {0: [self.ref(0x01000800 + i, x + 9, **kw) for i, x in enumerate(spots[:n])]}
@@ -246,8 +251,10 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
                                           ("already off", small(flags=0x800), 0, None), ("its add-on", self.plug(small(), (SKY, "Big.esp")).replace(u32(0x01000800), u32(0x02000800)), 0, None)):
             with self.subTest(name):
                 res, *_ = self.play({0: []}, Big=big, Small=other)
-                self.assertEqual((hidden, left), (len(res["hidden"]), res["world"]["furniture"][0]["left"] if res["world"]["furniture"] else None))
-                self.assertTrue(all(r["shown_by"] == "Small.esp" for r in res["hidden"]))
+                at(
+                    ((hidden, left)) == ((len(res["hidden"]), res["world"]["furniture"][0]["left"] if res["world"]["furniture"] else None))
+                    and (all(r["shown_by"] == "Small.esp" for r in res["hidden"]))
+                )
     def test_hidden_decoration_leaves_no_hole_and_nothing_floating(self):
         big = {0: [self.ref(0x01000800 + i, 300 * i + 300) for i in range(12)]}
         crates = [self.ref(0x01000800 + i, 300 * i + 309) for i in range(6)]
@@ -255,10 +262,10 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
         for name, more, hidden, left in (("a pile that goes whole", self.ref(0x01000900, 309, 9), 7, 0), ("a scripted cup keeps its crate", self.ref(0x01000900, 309, 9, more=script), 5, 2), ("a cup beside it", self.ref(0x01000900, 309, 9, more=script, y=164.0), 6, 0)):
             with self.subTest(name):
                 res, *_ = self.play({0: []}, Big=big, Small={0: [*crates, more]})
-                self.assertEqual((hidden, left), (len(res["hidden"]), res["world"]["furniture"][0]["left"]))
+                ae((hidden, left), (len(res["hidden"]), res["world"]["furniture"][0]["left"]))
         tree = [self.ref(0x01000880, 312, base=0x902)]  # stands in crate 1 of the smaller mod, which goes anyway
         shown = self.play({0: []}, Big={0: big[0] + tree}, Small={0: crates})[0]["hidden"]
-        self.assertEqual({"Small.esp"}, {r["shown_by"] for r in shown})
+        ae({"Small.esp"}, {r["shown_by"] for r in shown})
     def test_moved_ground_keeps_generated_cell_data(self):
         cell = lambda more: record("CELL", 0x600, [sub("DATA", b"\2\0"), sub("XCLC", struct.pack("<iiI", 0, 0, 0)), *more])
         hill = lambda x: 80 if 1000 < x < 3000 else 0
@@ -266,7 +273,7 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
         self.play({0: [self.land(0, lambda x: 0)]}, Hill={0: [self.land(0, hill), *(self.ref(0x01000800 + i, 1500 + 200 * i, 80) for i in range(5))]}, Later={0: [self.land(0, lambda x: 0)]}, Occlusion=made)
         res, order, vis = self.execute(["Occlusion", "Later", "Hill"], ["Hill.esp", "Later.esp", "Occlusion.esp"], generated=("Occlusion.esp",))
         [item] = [i for _k, i in res["items"] if i.get("land")]
-        self.assertEqual([b"fresh"], self.raw(item["subs"], "TVDT"))
+        ae([b"fresh"], self.raw(item["subs"], "TVDT"))
         before = cp.fingerprint(order, vis)
         vis["occlusion.esp"]["path"].write_bytes(made.replace(b"fresh", b"newer"))
         self.assertNotEqual(before, cp.fingerprint(order, vis))  # new LOD plugins make the patch run again
@@ -276,21 +283,23 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
         small = {0: [self.ref(0x01000800 + i, 300 * i + 309, more=[sub("VMAD", b"")] if i > 4 else []) for i in range(6)]}
         self.play({0: []}, Big=big, Small=small)
         ini = self.mo2 / "mods" / cp.MOD_NAME / "BaseObjectSwapper/ModOps - Conflict Patch_SWAP.ini"
-        with mock.patch.object(modops, "BASE_MASTERS", (SKY,)):
+        with pn(modops, "BASE_MASTERS", (SKY,)):
             run = lambda: modops.generate_conflict_patch(self.ctx)["status"]
-            self.assertEqual(("EMPTY", "CURRENT"), (run(), run()))
-            text = ini.read_bytes()
+            ae(("EMPTY", "CURRENT"), (run(), run()))
+            text = rbytes(ini)
             for damage in (ini.unlink, lambda: ini.write_text("mine", "utf-8")):
                 damage()
-                self.assertEqual(("EMPTY", text), (run(), ini.read_bytes()))
+                ae(("EMPTY", text), (run(), rbytes(ini)))
         for lang, word in (("zh", "擺設重疊 1 組"), ("en", "objects 1,")):
             self.ctx.lang = lang
             line = done._world_conflicts(self.ctx)
-            self.assertTrue(word in line and "Big.esp + Small.esp" in line and line in getattr(done, "_summary_" + lang)([], "DONE", {"world_conflicts": line, "pagefile": {}}), line)
+            at(word in line and "Big.esp + Small.esp" in line and line in getattr(done, "_summary_" + lang)([], "DONE", {"world_conflicts": line,
+                "pagefile": {}}), line)
     def test_navmesh_borders(self):
         nav = lambda i, *links: record("NAVM", i, [sub("NVNM", struct.pack("<4I", 12, 0, self.WORLD, 0) + u32(0) + u32(2) + bytes(32) + u32(len(links)) + b"".join(struct.pack("<IIh", 0, o, t) for o, t in links))])
         res, *_ = self.play({0: [nav(0x500, (0x501, 0)), nav(0x501, (0x500, 1), (0x502, 0)), nav(0x502)]}, A={0: [nav(0x500), nav(0x501, (0x502, 0))]}, B={0: [nav(0x500, (0x501, 5))]})
-        self.assertEqual([{"mods": ["A.esp", "B.esp"], "borders": 1, "triangle": 1, "cells": [(0, 0)], "swap": -1}], res["world"]["navmesh"])  # the official 501-502 border was already broken
+        ae([{"mods": ["A.esp", "B.esp"], "borders": 1, "triangle": 1, "cells": [(0, 0)], "swap": -1}],
+            res["world"]["navmesh"])  # the official 501-502 border was already broken
 
 class AnimationOrder(unittest.TestCase):
     def test_unconditional_means_no_condition_that_is_switched_on(self):
@@ -300,7 +309,7 @@ class AnimationOrder(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 (p := Path(d) / "config.json").write_text(json.dumps({"name": "s", "priority": 5, "conditions": conditions}), "utf-8")
                 folder = "meshes/actors/character/animations/openanimationreplacer/m/s/"
-                self.assertEqual([free], [r["open"] for r in oar.submods([("Mod", [(folder + "config.json", str(p), 1, 1), (folder + "idle.hkx", "", 1, 1)])])], conditions)
+                ae([free], [r["open"] for r in oar.submods([("Mod", [(folder + "config.json", str(p), 1, 1), (folder + "idle.hkx", "", 1, 1)])])], conditions)
     def test_no_silent_submods_and_no_foreign_file_touched(self):
         rnd = random.Random(16)
         for round_ in range(15):
@@ -314,10 +323,10 @@ class AnimationOrder(unittest.TestCase):
                         folder = f"{base}openanimationreplacer/m{n}/s{i}/"
                         doc = {"name": "s", "priority": rnd.choice((3, 100, 100, 500, 900, 68000)), "conditions": rnd.choice(([], [], [{"condition": "IsFemale"}], [{"condition": "IsFemale", "disabled": True}]))}
                         (p := Path(d) / "mods" / mod / folder / "config.json").parent.mkdir(parents=True)
-                        p.write_text(json.dumps(doc), "utf-8")
+                        wjson(p, doc)
                         rows += [(folder + "config.json", str(p), 1, 1)] + [(folder + clip, "", 1, 1) for clip in ("idle.hkx", "run.hkx", "_variants_walk/1.hkx") if rnd.random() < .7]
                     trees.append((mod, rows))
-                before = {p: p.read_bytes() for p in Path(d).rglob("*.json")}
+                before = {p: rbytes(p) for p in Path(d).rglob("*.json")}
                 ctx = SimpleNamespace(mo2=Path(d))
                 rows = oar.submods(trees)
                 (moved, _silent), result = oar.order(rows), oar.apply(ctx, trees)
@@ -329,8 +338,8 @@ class AnimationOrder(unittest.TestCase):
                         if a["open"] and b["open"] and a["priority"] > b["priority"]: self.assertGreater(now(a), now(b))
                 self.assertTrue(all(r["open"] for r in rows if r["folder"] in moved) and before == {p: p.read_bytes() for p in before} and result["changed"] == len(moved) and oar.apply(ctx, trees)["changed"] == 0)
                 made = Path(d) / "mods" / oar.MOD_NAME
-                self.assertEqual(moved, {p.parent.relative_to(made).as_posix(): json.loads(p.read_bytes())["priority"] for p in made.rglob("user.json")})
+                ae(moved, {p.parent.relative_to(made).as_posix(): json.loads(rbytes(p))["priority"] for p in made.rglob("user.json")})
                 for p in (yours := list(made.rglob("user.json"))[:1]): p.write_text('{"priority": 5}', "utf-8")  # the player saved in game
-                self.assertEqual(0, oar.apply(ctx, trees)["changed"])
+                ae(0, oar.apply(ctx, trees)["changed"])
                 oar.apply(ctx, [])
-                self.assertEqual({p: b'{"priority": 5}' for p in yours}, {p: p.read_bytes() for p in made.rglob("user.json")})
+                ae({p: b'{"priority": 5}' for p in yours}, {p: rbytes(p) for p in made.rglob("user.json")})

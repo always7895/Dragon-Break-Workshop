@@ -4,7 +4,7 @@ import contextlib, io, itertools, json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, modops, put, quiet, zip_file
+from fixture import FakeMO2, modops, put, quiet, zip_file, po, rbytes, rtxt, wjson, ae
 import modops_hostlock as hl
 from test_formal_invariants_proofs import _RenewalProof, _env
 
@@ -28,7 +28,7 @@ class Crash:
         finally: Crash.armed = None
         return True
 sys.addaudithook(Crash.hook)
-def files(root): return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+def files(root): return {p.relative_to(root).as_posix(): rbytes(p) for p in root.rglob("*") if p.is_file()}
 
 class INV67KilledRestoreNeverLeavesATornMod(unittest.TestCase):
     def test_every_crash_point_recovers_to_one_whole_version(self):
@@ -52,7 +52,7 @@ class INV68ALiveHolderSurvivesAClockStep(unittest.TestCase):
             with hl.held("go", timeout=1):
                 (lock := hl.lock_path()), os.utime(lock, (1e9, 1e9))  # the wall clock was stepped past the uptime at creation
                 with self.assertRaises(hl.HostLockError), hl.held("ci", timeout=0): pass
-            lock.write_text(json.dumps({**hl.owner_record(), "start": 1}), "utf-8")  # counterexample: the PID was reused
+            wjson(lock, {**hl.owner_record(), "start": 1})  # counterexample: the PID was reused
             with hl.held("ci", timeout=1): pass
 
 class INV69GoSettlesAKilledRenewalFirst(unittest.TestCase):
@@ -66,7 +66,7 @@ class INV69GoSettlesAKilledRenewalFirst(unittest.TestCase):
             quiet(modops.recover_interrupted_go, t.ctx)
             put(t.prof / "modlist.txt", "+Later\n+OldMod\n"), (mine := put(t.mo2 / "overwrite/SKSE/me.jslot", b"mine"))
             quiet(t.renew, {"slots": {}})
-            with self.subTest(at=at): self.assertEqual((True, True), (mine.is_file(), "+Later" in (t.prof / "modlist.txt").read_text("utf-8")))
+            with self.subTest(at=at): ae((True, True), (mine.is_file(), "+Later" in rtxt(t.prof / "modlist.txt")))
         self.assertGreater(kills, 5)
 
 class INV70KilledUpdateRollsForward(unittest.TestCase):
@@ -80,8 +80,8 @@ class INV70KilledUpdateRollsForward(unittest.TestCase):
             t.catalog(rows(1)), (snap := quiet(modops.snapshot, t.ctx, mods=["Base", "Patch"])), pin(2)
             commit = modops._update_committer(t.ctx, rows(2), snap, {}, {})
             done = Crash(at).finishes(lambda: [commit(e, arc[e["name"], 2]) for e in rows(2)])
-            with mock.patch.object(modops, "owner_gone", return_value=True): quiet(modops.recover_interrupted_go, t.ctx)
+            with po(modops, "owner_gone", True): quiet(modops.recover_interrupted_go, t.ctx)
             wanted = [e["archive"] for e in modops.load_json(t.ctx.catalogue)["entries"] if quiet(modops.requires_install, t.ctx, e)]
-            with self.subTest(at=at): self.assertEqual([], [a for a in wanted if a.endswith("-1.zip")])
+            with self.subTest(at=at): ae([], [a for a in wanted if a.endswith("-1.zip")])
             if done: break
         self.assertGreater(at, 30)

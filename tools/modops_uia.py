@@ -1,13 +1,14 @@
 import json, subprocess, tempfile
 from pathlib import Path
 from modops_tool_engine import ROOT
-SCRIPT = ROOT / "tools" / "uia" / "Drive-Window.ps1"
+from modops_shared import gl, gstr, is_dict, is_list
+SCRIPT = ROOT / "tools" / 'uia/Drive-Window.ps1'
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 OPS = frozenset(("wait_window", "check", "select", "click", "set_text", "exists", "close", "dialog"))
 def validate_spec(spec):
-    if not isinstance(spec, dict) or not isinstance(spec.get("steps"), list): raise ValueError("UI spec needs a steps list")
+    if not is_dict(spec) or not is_list(spec.get("steps")): raise ValueError("UI spec needs a steps list")
     for step in spec["steps"]:
-        if not isinstance(step, dict) or step.get("op") not in OPS: raise ValueError("unknown UI op: " + repr(step))
+        if not is_dict(step) or step.get("op") not in OPS: raise ValueError("unknown UI op: " + repr(step))
         if step["op"] not in ("wait_window", "close", "dialog") and not any(step.get(k) for k in ("id", "name", "ids", "names")):
             raise ValueError("UI step needs an element name or AutomationId: " + repr(step))
         if "timeout" in step and (type(step["timeout"]) is not int or step["timeout"] <= 0): raise ValueError("UI step timeout must be a positive int: " + repr(step))
@@ -17,15 +18,15 @@ def task_dialog_text(rows):
     dialogs = []
     current = None
     for row in rows or ():
-        if not isinstance(row, dict): continue
-        if str(row.get("class") or "") == "#32770" and "Window" in str(row.get("type") or "Window"):
-            current = {"title": str(row.get("name") or ""), "instruction": "", "content": [], "buttons": []}
+        if not is_dict(row): continue
+        if str(gstr(row, "class")) == "#32770" and "Window" in str(row.get("type") or "Window"):
+            current = {"title": str(gstr(row, "name")), "instruction": "", "content": [], "buttons": []}
             dialogs.append(current)
             continue
         if current is None: continue
-        kind = str(row.get("type") or "")
-        ident = str(row.get("id") or "")
-        name = str(row.get("name") or "")
+        kind = str(gstr(row, "type"))
+        ident = str(gstr(row, "id"))
+        name = str(gstr(row, "name"))
         if not name or ident == "MainInstructionIcon": continue
         if ident == "MainInstruction": current["instruction"] = name
         elif kind.endswith("Button"): current["buttons"].append(name)
@@ -50,10 +51,10 @@ class UiaPowerShell:
         try: result = self.run(dict(spec, steps=[{"op": "dialog"}], timeout=20))
         except Exception:  # noqa: BLE001
             return ""
-        if not isinstance(result, dict) or result.get("ok"): return ""
-        for step in result.get("steps", []):
-            error = str(step.get("error") or "") if isinstance(step, dict) else ""
-            if isinstance(step, dict) and step.get("op") == "dialog" and error.startswith(prefix):
+        if not is_dict(result) or result.get("ok"): return ""
+        for step in gl(result, "steps"):
+            error = str(gstr(step, "error")) if is_dict(step) else ""
+            if is_dict(step) and step.get("op") == "dialog" and error.startswith(prefix):
                 text = task_dialog_text(step.get("dialog_rows"))
                 return prefix + text if text else error
         return ""

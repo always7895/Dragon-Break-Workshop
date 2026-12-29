@@ -3,7 +3,11 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 import modops, modops_vfs_engine as v
-from modops_shared import _err, enabled_mods, is_dict, is_text, load_consts, qa_table, read_json, read_json_or as _read_json, sha256_bytes
+from modops_shared import (
+    _err, enabled_mods, is_dict, is_text, load_consts, qa_table, read_json, read_json_or as _read_json, sha256_bytes, cf, ga, gmap, gseq, is_list,
+    text_of, pf, uniq, gnum, m2, mp, cf_end, extcf, g0, gt1, isd, isf, ncf, relp, add_s, fmns, fmtime, fsz, g2, is_num, stemcf,
+)
+from contextlib import suppress as _sup
 load_consts(globals(), "audit_c")
 _A = qa_table("audit")
 CLOSURE_SCHEMA, GATEWAY = _A["closure_schema"], _A["gateway"]
@@ -18,18 +22,18 @@ _is_str = lambda n: isinstance(n, ast.Constant) and is_text(n.value)
 def _child(folder, relative):
     cur = Path(folder)
     for part in relative.replace("\\", "/").split("/"):
-        if not cur.is_dir() or cur.is_symlink() or (cur := v._child(cur, part)) is None: return None
-    return cur if cur.is_file() and not cur.is_symlink() else None
+        if not isd(cur) or cur.is_symlink() or (cur := v._child(cur, part)) is None: return
+    return cur if isf(cur) and not cur.is_symlink() else None
 def mod_order(ctx, rows):
     names = {r["name"].casefold(): r["name"] for r in rows}
-    if (Path(ctx.profile_dir) / "modlist.txt").is_file():
+    if isf(pf(ctx, "modlist.txt")):
         if ordered := [n for n in modops.ordered_mods(ctx.profile_dir) if n.casefold() in names]: return ordered
-    return [r["name"] for r in sorted(rows, key=lambda r: r.get("priority", 0))]
+    return [r["name"] for r in sorted(rows, key=lambda r: g0(r, "priority"))]
 def winning_file(ctx, order, relative, *, include_overwrite=True):
     found = None
     for name in order:
-        if (p := _child(Path(ctx.mo2) / "mods" / name, relative)) is not None: found = (name, p)
-    ow = _child(Path(ctx.mo2) / "overwrite", relative) if include_overwrite else None
+        if (p := _child(mp(ctx, name), relative)) is not None: found = (name, p)
+    ow = _child(m2(ctx, "overwrite"), relative) if include_overwrite else None
     return ("<overwrite>", ow) if ow is not None else found
 def load_closure(path):
     data = read_json(path)
@@ -37,17 +41,16 @@ def load_closure(path):
     return data
 def host_status(host, closure):
     host = (host or "").casefold().strip("[]")
-    if host in closure["hosts"] or any(map(host.endswith, closure["nexus_cdn_suffixes"])): return "STATIC_ALLOWED"
-    return "STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED"
+    return "STATIC_ALLOWED" if host in closure["hosts"] or any(map(host.endswith,
+        closure["nexus_cdn_suffixes"])) else ("STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED")
 def url_host(text):
     try: return urlsplit(text).hostname if URL_RE.match(text) else None
-    except ValueError: return None
+    except ValueError: return
 def literal(node, consts):
     if _is_str(node): return node.value
     if isinstance(node, ast.Name): return consts.get(node.id)
-    if isinstance(node, ast.JoinedStr) and node.values: return literal(node.values[0], consts)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add): return literal(node.left, consts)
-    return None
+    return literal(node.values[0], consts) if isinstance(node, ast.JoinedStr) and node.values else (literal(node.left, consts) if isinstance(node,
+        ast.BinOp) and isinstance(node.op, ast.Add) else None)
 def module_consts(tree):
     out = {}
     for node in tree.body:
@@ -59,7 +62,7 @@ def module_consts(tree):
     return out
 def call_name(node):
     f = node.func
-    return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+    return f.attr if isinstance(f, ast.Attribute) else ga(f, "id")
 def _reads(node, mods): return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} - mods
 def guarded(scope, consts, closure, arg, mods=frozenset()):
     names = _reads(arg, mods)
@@ -120,17 +123,17 @@ def audit_pins(rel, data):
     def walk(obj, path, key, pending=False):
         if is_dict(obj):
             for k, val in obj.items(): walk(val, f"{path}/{k}", k, obj.get("pin_status") == "OWNER_PIN_REQUIRED")
-        elif isinstance(obj, list):
+        elif is_list(obj):
             for i, val in enumerate(obj): walk(val, f"{path}/{i}", key, pending)
-        elif str(key).casefold().replace("-", "_").endswith("sha256"):
-            val = str(obj or "")
+        elif cf(key).replace("-", "_").endswith("sha256"):
+            val = text_of(obj)
             st = ("VALID" if HEX64.fullmatch(val) else "PENDING_OWNER_PIN" if "OWNER_PIN_REQUIRED" in val or (pending and not val)
                   else "MISSING_PIN" if obj is None else "INVALID_PIN")
             rows.append({"file": rel, "pointer": path, "status": st})
     walk(data, "", "")
     return rows
 def remediate(row, closure):
-    plan = closure.get("remediation") or {}
+    plan = gmap(closure, "remediation")
     what = row.get("pointer") or row.get("call") or row.get("module") or row.get("host")
     note = plan.get(f"{row['file']}#{what}") or (None if row["status"] == "DYNAMIC_UNGUARDED" else plan.get(row["status"]))
     if note: row["remediation"] = note
@@ -143,13 +146,13 @@ def verify(tools_dir, config_dir, closure=None):
     if not pys or not jss: raise FileNotFoundError(f"nothing to scan in {tools_dir} / {config_dir}")
     sites, literals, pins, imports = [], [], [], []
     for py in pys:
-        s, l, i = scan_source(py.relative_to(tools_dir.parent).as_posix(), py.read_text("utf-8-sig"), closure)
+        s, l, i = scan_source(relp(py, tools_dir.parent), py.read_text("utf-8-sig"), closure)
         sites.extend(s)
         literals.extend(l)
         imports.extend(i)
     for js in jss:
         if js != config_dir / "network-closure.json":
-            pins.extend(audit_pins(js.relative_to(config_dir.parent).as_posix(), read_json(js)))
+            pins.extend(audit_pins(relp(js, config_dir.parent), read_json(js)))
     counts = Counter(r["status"] for r in sites + literals + pins + imports)
     open_lits = [r for r in literals if r["status"] in OPEN]
     open_pins = [r for r in pins if r["status"] != "VALID"]
@@ -164,8 +167,8 @@ def _safe(fn, err=None):
     try: return fn()
     except Exception as exc: return {"status": "ERROR", "error": _err(exc)} if err is None else err
 def _past(val):
-    with contextlib.suppress(ValueError, TypeError, OSError):
-        t = val if isinstance(val, (int, float)) else dt.datetime.fromisoformat(val or "").timestamp()
+    with _sup(ValueError, TypeError, OSError):
+        t = val if is_num(val) else dt.datetime.fromisoformat(val or "").timestamp()
         return t if 0 < t <= time.time() else None
 def _last_clean_run(ctx):
     prof = Path(ctx.profile_dir)
@@ -174,16 +177,16 @@ def _last_clean_run(ctx):
         doc = _read_json(f := prof / f"modops-{name}.json") or {}
         if t := _past(doc.get("last_clean_verify")): out.append(t)
         if doc.get(key) in ok:
-            with contextlib.suppress(OSError): out.append(f.stat().st_mtime)
+            with _sup(OSError): out.append(fmtime(f))
     return max(out, default=None)
 def _vfs_roots(ctx):
-    roots = ([("<game Data>", Path(ctx.game) / "Data")] if getattr(ctx, "game", None) else []) + [
-        (m, Path(ctx.mo2) / "mods" / m) for m in modops.ordered_mods(ctx.profile_dir)
-    ] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
-    return [(m, r) for m, r in roots if r.is_dir() and not r.is_symlink()]
+    roots = ([("<game Data>", Path(ctx.game, "Data"))] if ga(ctx, "game") else []) + [
+        (m, mp(ctx, m)) for m in modops.ordered_mods(ctx.profile_dir)
+    ] + [("<overwrite>", m2(ctx, "overwrite"))]
+    return [(m, r) for m, r in roots if isd(r) and not r.is_symlink()]
 def _dll_removed(ctx, dx, log):
     from modops_autodebug import SYSTEM_DLLS
-    name = str(dx.get("module") or "").replace("/", "\\").rsplit("\\", 1)[-1].casefold()
+    name = text_of(dx.get("module")).replace("/", "\\").rsplit("\\", 1)[-1].casefold()
     if dx.get("faulting") != "skse_plugin" or name in SYSTEM_DLLS or not enabled_mods(ctx.profile_dir): return False
     text = Path(log).read_text("utf-8", "replace").casefold()
     if name not in (text.partition("skse plugins")[2] or name): return False
@@ -201,29 +204,29 @@ def choices(ctx):
     pc = st._try(st._tune_hardware, {})
     ram = st._try(lambda: round(hw.memory_status().total_phys / hw.GIB))
     size = st._try(lambda: modops_size.selected_size(ctx, read_json(ctx.catalogue)))
-    return {"language": getattr(ctx, "lang", None), "size": size, **{"hardware " + k: pc.get(k) for k in _HW_KEYS}, "hardware ram": ram}
+    return {"language": ga(ctx, "lang"), "size": size, **{"hardware " + k: pc.get(k) for k in _HW_KEYS}, "hardware ram": ram}
 def arrived(ctx, since):
-    size = (_read_json(Path(ctx.profile_dir) / "modops-size.json") or {}).get("size")
-    mods = Path(ctx.mo2) / "mods"
+    size = (_read_json(pf(ctx, "modops-size.json")) or {}).get("size")
+    mods = mp(ctx)
     rows = [e for e in read_json(ctx.catalogue)["entries"]
-            if e.get("kind") == "nexus" and e.get("enabled", True) and not (isinstance(size, int) and isinstance(e.get("tier"), int) and e["tier"] > size)]
-    waiting = (_read_json(Path(ctx.profile_dir) / "modops-saves.json") or {}).get("waiting") or {}
-    missing, new, now, growing = [e for e in rows if not (mods / e["name"]).is_dir() and e["name"] not in waiting], [], time.time(), False
-    for path in (Path(e.path) for folder in modops._watch_folders(ctx) for e in os.scandir(folder) if e.is_file() and e.stat().st_mtime > since):
-        if path.name.casefold().endswith((*modops.PARTIAL_SUFFIXES, ".aria2")): growing |= path.stat().st_mtime > now - 600
+            if e.get("kind") == "nexus" and gt1(e, "enabled") and not (isinstance(size, int) and isinstance(e.get("tier"), int) and e["tier"] > size)]
+    waiting = gmap(_read_json(pf(ctx, "modops-saves.json")) or {}, "waiting")
+    missing, new, now, growing = [e for e in rows if not isd(mods / e["name"]) and e["name"] not in waiting], [], time.time(), False
+    for path in (Path(e.path) for folder in modops._watch_folders(ctx) for e in os.scandir(folder) if isf(e) and fmtime(e) > since):
+        if cf_end(path.name, (*modops.PARTIAL_SUFFIXES, ".aria2")): growing |= fmtime(path) > now - 600
         elif modops._archive_ext(path) and (missing if not path.suffix else any(
             str(e["modid"]) in _QR102.findall(path.stem)
             and str((_read_json(mods / e["name"] / ".modops-install.json") or {}).get("fileid")) != str(e.get("fileid")) for e in rows
         )): new.append(path)
-    return sorted(p.name for p in new), missing, growing or any(p.stat().st_mtime > now - 60 for p in new)
+    return sorted(p.name for p in new), missing, growing or any(fmtime(p) > now - 60 for p in new)
 def files_changed(ctx):
     import modops_fastpath as fastpath
-    memo_path = Path(ctx.profile_dir) / "modops-ready-files.json"
-    seal = Path(ctx.profile_dir) / fastpath.RECEIPT
-    rows = [seal.stat().st_mtime_ns if seal.is_file() else 0]
+    memo_path = pf(ctx, "modops-ready-files.json")
+    seal = pf(ctx, fastpath.RECEIPT)
+    rows = [fmns(seal) if isf(seal) else 0]
     for mod in enabled_mods(ctx.profile_dir):
-        with os.scandir(Path(ctx.mo2) / "mods" / mod) as found:
-            rows.append([mod, sorted([e.name, e.is_file() and (e.stat().st_size, e.stat().st_mtime_ns)] for e in found if e.name != "meta.ini")])
+        with os.scandir(mp(ctx, mod)) as found:
+            rows.append([mod, sorted([e.name, isf(e) and (fsz(e), fmns(e))] for e in found if e.name != "meta.ini")])
     top = sha256_bytes(json.dumps(rows).encode())
     memo = _read_json(memo_path) or {}
     if memo.get("top") != top or not 0 <= time.time() - memo["at"] < 86400:
@@ -231,12 +234,12 @@ def files_changed(ctx):
         modops.write_json(memo_path, memo)
     return memo["why"]
 def receipt_state_hash(mo2_root, profile):
-    prof = Path(mo2_root) / "profiles" / profile
-    ini = Path(mo2_root) / "ModOrganizer.ini"
+    prof = Path(mo2_root, "profiles", profile)
+    ini = Path(mo2_root, "ModOrganizer.ini")
     try:
         (prof / "plugins.txt").stat()
         (prof / "modlist.txt").stat()
-        game = _QR103.search(ini.read_text("utf-8-sig") if ini.is_file() else "")
+        game = _QR103.search(ini.read_text("utf-8-sig") if isf(ini) else "")
         base = v._folded(modops.implicit_game_plugins(argparse.Namespace(game=game and Path(game[1]))))
         plugs = [p for p in modops.active_plugins_list(prof) if p.casefold() not in base]
         return sha256_bytes(json.dumps([plugs, enabled_mods(prof)]).encode())
@@ -245,8 +248,8 @@ def run_doctor(ctx):
     import modops_ready
     qa = _safe(lambda: holistic_qa(ctx))
     play = modops_ready.gate(ctx)
-    done = _read_json(Path(ctx.profile_dir) / "modops-done.json") or {}
-    seen = {w for d in (qa.get("dimensions") or {}).values() for w in d.get("warnings") or ()}
+    done = _read_json(pf(ctx, "modops-done.json")) or {}
+    seen = {w for d in (gmap(qa, "dimensions")).values() for w in gseq(d, "warnings")}
     blockers = play["blockers"] + [c for c in HOLISTIC_BLOCKERS if c in seen]
     return {
         "schema": "modops.doctor.v2", "profile": ctx.profile,
@@ -259,45 +262,45 @@ def quest_script_audit(ctx):
     from modops_sort import script_conflicts
     loose, bsa, where, win, bad = {}, set(), {}, {}, (*v._READ_Z, KeyError)
     for q in (q for _, r in _vfs_roots(ctx) for q in r.iterdir()):
-        if (low := q.name.casefold()) == "scripts" and q.is_dir():
-            loose.update({p.stem.casefold(): p for p in q.iterdir() if p.suffix.casefold() == ".pex"})
-        elif low.endswith(v.PLUGIN_EXTS) and q.is_file(): where[low] = q
+        if (low := ncf(q)) == "scripts" and isd(q):
+            loose.update({stemcf(p): p for p in q.iterdir() if extcf(p) == ".pex"})
+        elif low.endswith(v.PLUGIN_EXTS) and isf(q): where[low] = q
         elif low.endswith(".bsa"):
             bsa.update(n[8:-4] for n in v.bsa_paths(q) if n.startswith("scripts/") and n.endswith(".pex"))
     for name in modops.active_plugins_list(ctx.profile_dir):
-        with contextlib.suppress(*bad), v._plugin(where[name.casefold()]) as (f, size, h):
+        with _sup(*bad), v._plugin(where[name.casefold()]) as (f, size, h):
             for pos, _k, flags, fid, end, _d in v.iter_records(f, size, h["start"], top={b"QUST"}):
                 win[v.resolve_formid(fid, h["masters"], name)] = (name, fid, flags, v._record_body(f, pos, end, flags))
     deleted, scripts, known, missing, corrupt = [f"{n}:{i:08X}" for n, i, fl, _ in win.values() if fl & 0x20], {}, [], [], []
     for (origin, _o), (_n, _i, _fl, body) in win.items():
         if body is None: continue
-        with contextlib.suppress(*bad):
+        with _sup(*bad):
             for n in (n.casefold() for _, vm in v.iter_subrecords(body, wanted={b"VMAD"}) for n in vmad_script_names(vm)):
-                scripts.setdefault(n, set()).add(origin)
+                add_s(scripts, n, origin)
     for n in sorted(scripts):
         if n not in loose and n not in bsa: (known if {(p, n) for p in scripts[n]} <= KNOWN_MISSING_PEX else missing).append(n)
-        with contextlib.suppress(OSError, KeyError), loose[n].open("rb") as f:
+        with _sup(OSError, KeyError), loose[n].open("rb") as f:
             if f.read(4) not in (v.PEX_MAGIC, v.PEX_MAGIC[::-1]): corrupt.append(n)
     older = [f"{r['script']}: {r['winner']} beats {r['expected']} ({r['rule']})"
-             for r in script_conflicts(Path(ctx.mo2) / "mods", modops.ordered_mods(ctx.profile_dir)) if r["winner"] != r["expected"]]
+             for r in script_conflicts(mp(ctx), modops.ordered_mods(ctx.profile_dir)) if r["winner"] != r["expected"]]
     st = "FAIL" if deleted or corrupt else "WARN" if missing or older else "INFO" if known else "PASS"
     return {"status": st, "quests_checked": len(win), "scripts_checked": len(scripts), "deleted_quests": deleted,
             "missing_pex": missing, "known_missing": known, "corrupt_pex": corrupt, "older_scripts": older}
 def vfs_pbr_clobbers(ctx, order=None):
     seen = {}
-    mods_dir = Path(ctx.mo2) / "mods"
+    mods_dir = mp(ctx)
     for m in (m for m in order or modops.ordered_mods(ctx.profile_dir) if not _rx(r"output|^modops - ", m)):
-        pbr = (root := mods_dir / m).is_dir() and (
-            _rx(r"\b(?:true\s*pbr|pbr(?:ed)?)\b", m) or any(q.name.casefold() == "pbrnifpatcher" and q.is_dir() for q in root.iterdir())
+        pbr = isd(root := mods_dir / m) and (
+            _rx(r"\b(?:true\s*pbr|pbr(?:ed)?)\b", m) or any(ncf(q) == "pbrnifpatcher" and isd(q) for q in root.iterdir())
         )
-        for rel in (f.relative_to(root).as_posix().casefold() for f in (root / "textures").rglob("*.dds")):
+        for rel in (relp(f, root).casefold() for f in (root / "textures").rglob("*.dds")):
             if (pbr or rel in seen) and not rel.startswith(_QT105):
                 seen[rel] = None if pbr else m
     by = Counter(filter(None, seen.values()))
     return {"clobbered_files": by.total(), "top_clobberers": [m for m, _ in by.most_common(5)]}
 def holistic_qa(ctx):
     import modops_sort as so, modops_stability as st_mod
-    prof, order, mods_dir = Path(ctx.profile_dir), v.ordered_mods(ctx.profile_dir), Path(ctx.mo2) / "mods"
+    prof, order, mods_dir = Path(ctx.profile_dir), v.ordered_mods(ctx.profile_dir), mp(ctx)
     def st(bad, warn=False, known=True, info=False, **kw):
         return {"status": "FAIL" if bad else "WARN" if warn else "INFO" if info else "PASS" if known else "UNKNOWN", **kw}
     win, rj = lambda rel: winning_file(ctx, order, rel), lambda name: _read_json(prof / f"modops-{name}.json") or {}
@@ -308,7 +311,7 @@ def holistic_qa(ctx):
     opt = lambda k, val: {k: val} if val else {}
     dr, c1, tex, vg = (rj(n) for n in _QT106)
     ds = dr.get("status")
-    udr = (dr.get("udr") or {}).get("by_plugin")
+    udr = g2(dr, "udr", "by_plugin")
     vanilla = ds == "WARN" and udr is not None and v._folded(udr) <= v._folded([*v._implicit(ctx), "ccBGSSSE001-Fish.esm"])
     gfx, trp, pandora, ui = [], mod(r"\btheo.?s render pipeline\b"), mod(r"^pandora output$"), hit(*_UI_CODES)
     if trp:
@@ -321,23 +324,23 @@ def holistic_qa(ctx):
     act_list = _safe(lambda: modops.active_plugins_list(prof), ())
     cs = _read_json(w[1]) if (w := win("skse/plugins/communityshaders/settingsuser.json")) else None
     if is_dict(cs) and _QR109.match(str(cs.get("Version"))):
-        hdr = (rj("hardware-report").get("display") or {}).get("hdr_active")
-        en = (cs.get("HDR Display") or {}).get("enableHDR") is True
+        hdr = g2(rj("hardware-report"), "display", "hdr_active")
+        en = g2(cs, "HDR Display", "enableHDR") is True
         act_txt = "\n" + "\n".join(act_list).casefold() + "\n"
         wx = any(_rx(r"^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\.esp)", p) for p in act_list)
         gfx += pick_on((
             ("CS_HDR_DISABLED_ON_HDR_DISPLAY", hdr is True and not en), ("CS_HDR_ENABLED_ON_SDR_DISPLAY", hdr is False and en),
             ("LUX_HDR_ON_SDR_DISPLAY", hdr is False and "\nlux - hdr.esp\n" in act_txt),
-            ("CS_PHYSICAL_SKY_WEATHER_CONFLICT", wx and (cs.get("Disable at Boot") or {}).get("PhysicalSky") is not True),
+            ("CS_PHYSICAL_SKY_WEATHER_CONFLICT", wx and g2(cs, "Disable at Boot", "PhysicalSky") is not True),
         ))
     wq = rj("world") or rj("worldqa")
     vf = _safe(lambda: next(
-        (x for d in (wq.get("evidence") or {}, wq)
-         for x in ((d.get("frame_metrics") or {}).get("visual_fidelity"),
-                   *((s.get("image") or {}).get("visual_fidelity") for s in reversed(d.get("screenshots") or ()) if is_dict(s)))
+        (x for d in (gmap(wq, "evidence"), wq)
+         for x in (g2(d, "frame_metrics", "visual_fidelity"),
+                   *(g2(s, "image", "visual_fidelity") for s in reversed(gseq(d, "screenshots")) if is_dict(s)))
          if is_dict(x)), {}), {})
     adv = _safe(lambda: [f for f in wq["advisor"]["summary"]["warnings"] if f in _CHAR_V], [])
-    gfx = list(dict.fromkeys([*gfx, *(f for k in _QT110 for f in (vf.get(k) or ()) if is_text(f)), *adv]))
+    gfx = uniq([*gfx, *(f for k in _QT110 for f in (gseq(vf, k)) if is_text(f)), *adv])
     pbr = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []})
     hair = hit("ORPHAN_HAIR_PATCH")
     ca = "meshes/actors/character/character assets/"
@@ -351,11 +354,11 @@ def holistic_qa(ctx):
     aw = pick_on((("OAR_PRELOADING_ENABLED", oar_pre in _FALSY),
                   ("SMP_PHYSICS_DLL_MISSING", bool(mod(r"\b(?:vanilla hair remake smp|hdt[\s-]?smp|fsmp)\b") and not fsmp_dll))))
     def wind_bad():
-        wd = (_read_json(win("skse/plugins/hdtskinnedmeshconfigs/configs.json")[1]) or {}).get("wind") or {}
-        return wd.get("enabled") is True and float(wd.get("windStrength") or 0) > 0.1
+        wd = gmap(_read_json(win("skse/plugins/hdtskinnedmeshconfigs/configs.json")[1]) or {}, "wind")
+        return wd.get("enabled") is True and float(gnum(wd, "windStrength")) > 0.1
     def low_mass():
-        dirs = {x.parent.relative_to(r).as_posix() for m, r in roots if "vanilla hair remake" in m.casefold() for x in r.rglob("*.xml")}
-        won = {(d, x.name.casefold()): x for d in dirs for _, r in roots for x in (r / d).glob("*.xml")}
+        dirs = {relp(x.parent, r) for m, r in roots if "vanilla hair remake" in m.casefold() for x in r.rglob("*.xml")}
+        won = {(d, ncf(x)): x for d in dirs for _, r in roots for x in (r / d).glob("*.xml")}
         xml = _QR113.sub("", "".join(x.read_text("utf-8", "replace") for x in won.values()))
         mass = [float(n) for n in _QR114.findall(xml)]
         return not mass or any(0 < n <= 0.2 for n in mass)
@@ -363,14 +366,14 @@ def holistic_qa(ctx):
     fam = lambda m: _QR115.sub("", m.casefold())
     def skin_bad(g):
         h, b, *sk = (win(f"textures/actors/character/{g}/{g}{p}.dds") for p in _SKIN_PARTS)
-        return h and b and fam(h[0]) != fam(b[0]) or any(s and s[1].stat().st_size <= 256 for s in sk) and any(x and not _rx("bnp", x[0]) for x in (h, b))
-    act, big = v._folded(act_list), lambda w: w and w[1].stat().st_size > 200_000
+        return h and b and fam(h[0]) != fam(b[0]) or any(s and fsz(s[1]) <= 256 for s in sk) and any(x and not _rx("bnp", x[0]) for x in (h, b))
+    act, big = v._folded(act_list), lambda w: w and fsz(w[1]) > 200_000
     tri_hi = lambda w: w and (v._u32(b, 8) > 2000 if len(b := w[1].read_bytes()[:12]) == 12 and b.startswith(b"FRTRI003") else big(w))
     ft, fh = (win(ca + "femalehead." + x) for x in _QT116)
     hph = lambda: ft and (tri_hi(ft) or _rx(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0])) and ("high poly head.esm" not in act and not big(fh))
     want = act - _BASE_OFFICIAL
     pmap = {k: Path(e.path) for _, r in (roots if want else ()) for e in _safe(lambda r=r: list(os.scandir(r)), ())
-            if (k := e.name.casefold()) in want and e.is_file(follow_symlinks=False)}
+            if (k := ncf(e)) in want and e.is_file(follow_symlinks=False)}
     def npc7(p):
         if (fp := pmap.get(p)) is None: return False
         with v._plugin(fp) as (f, n, h):
@@ -382,11 +385,11 @@ def holistic_qa(ctx):
         ("ORPHAN_HPH_ASSET", _safe(hph, False)),
         ("PLAYER_NPC_OVERRIDE", any(_safe(lambda p=p: npc7(p), False) for p in sorted(want))),
     )) + [f for f in gfx if f in _CHAR_V]
-    rules = lambda j: d if isinstance(d := _safe(lambda: _read_json(j)), list) else ([d] if d else ())
+    rules = lambda j: d if is_list(d := _safe(lambda: _read_json(j))) else ([d] if d else ())
     pw = pick_on((
         ("RFR_LEGACY_BOS_TARGET", bool(win("skse/plugins/po3_baseobjectswapper.dll") and _safe(
             lambda: any(is_dict(t) and _QR118.match(str(t.get("target")))
-                        for _, r in roots for d in r.iterdir() if d.is_dir() and d.name.casefold() == "runtimefileresolver"
+                        for _, r in roots for d in r.iterdir() if isd(d) and ncf(d) == "runtimefileresolver"
                         for j in d.glob("*.json") for t in rules(j)), False))),
         ("KNOWN_CTD_DLL_WHEREABOUTS", bool(win("skse/plugins/whereabouts.dll"))),
     ))
@@ -400,7 +403,7 @@ def holistic_qa(ctx):
         "animations": st(False, bool(leaks or aw or pandora and not any(pandora.rglob("*.hkx"))), leaks=leaks, **opt("warnings", aw)),
         "textures": st(tex.get("purple_gate") == "FAIL", (n := pbr["clobbered_files"]), n or tex.get("purple_gate") in _QT120,
                        pbr_clobbered=n, pbr_clobberers=pbr["top_clobberers"]),
-        "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"],
+        "characters": st((kn := bool(order or ga(ctx, "game"))) and not skel["skeleton"],
                          kn and not skel["skeleton_female"] or hair or bool(cw), kn or any(skel.values()),
                          orphan_hair_patches=hair, high_poly_hair=bool(mod(r"\b(?:vanilla hair remake|high poly vanilla hair)\b")
                          or win(ca + "hair/male/hairmaleimperial1.nif")), **skel, **opt("warnings", cw)),
@@ -411,10 +414,10 @@ def holistic_qa(ctx):
 def static_findings(ctx):
     return _findings(_safe(lambda: holistic_qa(ctx)), _safe(lambda: v.live_counterexamples(ctx)))
 def _findings(qa, live):
-    dims = qa.get("dimensions") or {}
+    dims = gmap(qa, "dimensions")
     out = [f"{k} {d.get('status')}: {', '.join(map(str, d.get('warnings') or d.get('missing') or ())) or 'see --json'}"
            for k, d in dims.items() if d.get("status") in _QT121]
-    return out + [f"{r['id']} {r['problem']}" for r in live] if isinstance(live, list) else [f"static checks: {live.get('error')}"]
+    return out + [f"{r['id']} {r['problem']}" for r in live] if is_list(live) else [f"static checks: {live.get('error')}"]
 def doctor_lines(rep):
     from modops_ready import gate_lines
     play = rep["ready_to_play"]

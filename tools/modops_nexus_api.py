@@ -1,6 +1,8 @@
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-from modops_shared import is_dict, load_consts, mkdirs, read_json, unlink_ok
+from modops_shared import is_dict, load_consts, mkdirs, read_json, unlink_ok, cfo, ga, is_list, text_of, uniq, env, gnum, gt, m2, gs, isf, is_num, strip_s
+from contextlib import suppress as _sup
+from ctypes import POINTER as _cptr
 load_consts(globals(), "nexus_api_c")
 REDACTED = f"<REDACTED:{TARGET}>"
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
@@ -19,9 +21,9 @@ def _advapi():
     return a
 def read_credential(*, api=None):
     api = api or (_advapi() if os.name == "nt" else None)
-    if api is None or not api.CredReadW(TARGET, 1, 0, ctypes.byref(p := ctypes.POINTER(CREDENTIALW)())): return None
+    if api is None or not api.CredReadW(TARGET, 1, 0, ctypes.byref(p := _cptr(CREDENTIALW)())): return
     try:
-        if not (c := p.contents).BlobSize or not c.Blob: return None  # NULL/empty blob: nothing to cast or zero
+        if not (c := p.contents).BlobSize or not c.Blob: return  # NULL/empty blob: nothing to cast or zero
         raw, written = bytearray(ctypes.cast(c.Blob, ctypes.POINTER(ctypes.c_ubyte * c.BlobSize)).contents), (c.LastWritten.dwHighDateTime << 32) | c.LastWritten.dwLowDateTime
         ctypes.memset(c.Blob, 0, c.BlobSize)
     finally: api.CredFree(p)
@@ -49,12 +51,12 @@ def default_transport():
     return gateway_transport(modops_net)
 def _num(v): return int(v) if _QR101.fullmatch(str(v)) else None
 def _epoch(v):
-    try: return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
-    except ValueError: return None
+    try: return datetime.datetime.fromisoformat(strip_s(v)).timestamp()
+    except ValueError: return
 def _retry_after(v, now):
     if (n := _num(v)) is not None: return now + n
-    try: return email.utils.parsedate_to_datetime(str(v).strip()).timestamp() if v else None
-    except (TypeError, ValueError, IndexError): return None
+    try: return email.utils.parsedate_to_datetime(strip_s(v)).timestamp() if v else None
+    except (TypeError, ValueError, IndexError): return
 class Breaker:
     def __init__(self, clock=time.time, sleep=time.sleep, max_pause=0, cap=MAX_KEYED_CALLS):
         self.state, self.until, self.faults, self.calls, self.clock, self.sleep, self.limits = "CLOSED", 0.0, 0, 0, clock, sleep, {}
@@ -109,16 +111,17 @@ def _write_json(path, obj):
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try: tmp.write_text(json.dumps(obj, sort_keys=True), "utf-8"), os.replace(tmp, path)
     except OSError:
-        with contextlib.suppress(OSError): unlink_ok(tmp)
+        with _sup(OSError): unlink_ok(tmp)
         raise
 class MetaCache:
     def __init__(self, path, clock=time.time, cap=5000):
         self.path, self.clock, self.rows, self.cap = Path(path) if path else None, clock, {}, cap
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            if self.path and self.path.is_file() and is_dict(raw := read_json(self.path).get("rows")):
-                self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
+        with _sup(OSError, ValueError, KeyError, TypeError, AttributeError):
+            if self.path and isf(self.path) and is_dict(raw := read_json(self.path).get("rows")):
+                self.rows = {k: v for k, v in raw.items() if is_list(v) and len(v) == 3 and all(is_num(v[i]) and not isinstance(v[i],
+                    bool) for i in (0, 1))}
     def save(self):
-        with contextlib.suppress(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
+        with _sup(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
     def get(self, key): return row[2] if (row := self.rows.get(key)) and 0 <= self.clock() - row[0] < row[1] else None
     def put(self, key, ttl, value):
         self.rows[key] = [self.clock(), ttl, value]
@@ -128,12 +131,12 @@ GITHUB_ETAGS = None  # the update run's MetaCache while its GitHub checks run
 @functools.lru_cache(maxsize=1)
 def _gh_cli_token():
     import modops_shared, shutil, subprocess
-    try: return str(modops_shared.run_hidden([gh, "auth", "token"], timeout=10).stdout).strip() if (gh := shutil.which("gh")) else ""
+    try: return strip_s(modops_shared.run_hidden([gh, "auth", "token"], timeout=10).stdout) if (gh := shutil.which("gh")) else ""
     except (OSError, subprocess.SubprocessError): return ""
 def github_fetch(url, headers, fetch):  # the user's token (never logged) and a cached ETag; a rejected token falls back to an anonymous call
     if not url.startswith("https://api.github.com/"): return fetch(headers)
     import modops_net, types
-    token, cache, key, seen, kw = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or _gh_cli_token(), GITHUB_ETAGS, f"etag:{url}", [], {}
+    token, cache, key, seen, kw = env("GITHUB_TOKEN") or env("GH_TOKEN") or _gh_cli_token(), GITHUB_ETAGS, f"etag:{url}", [], {}
     gone = "gone:" + "/".join(url.split("/")[4:6]) if cache and url.endswith("/releases/latest") else None  # modops._last_copy keeps its archive
     if cache:
         opener = modops_net.build_opener(("api.github.com",), redirects=0)
@@ -149,7 +152,7 @@ def github_fetch(url, headers, fetch):  # the user's token (never logged) and a 
     if gone in (cache.rows if cache else ()): cache.rows[gone] = [cache.clock(), 2592000, False]
     if seen and (etag := seen[-1].headers.get("ETag")): cache.rows[key] = [cache.clock(), 2592000, [etag, value]]
     return value
-def update_cache(ctx): return MetaCache(Path(ctx.mo2) / "modops" / "update-meta-cache.json", cap=50000)
+def update_cache(ctx): return MetaCache(m2(ctx, 'modops/update-meta-cache.json'), cap=50000)
 def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's ETags
     global GITHUB_ETAGS
     import concurrent.futures as cf
@@ -162,7 +165,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     import html, modops, modops_add, modops_sources as src
     cur_row = next((f for f in files if str(f.get("fileId")) == str(own)), None)
     raw_title = (cur_row.get("name") if is_dict(cur_row) and cur_row.get("name") else entry.get("file_name")) or ""
-    title, name, epoch = html.unescape(str(raw_title)).casefold(), lambda f: html.unescape(str(f.get("name") or "")).casefold(), modops._upload_epoch
+    title, name, epoch = html.unescape(str(raw_title)).casefold(), lambda f: html.unescape(text_of(f.get("name"))).casefold(), modops._upload_epoch
     clean_title = _ARC_TAIL.sub("", title)
     patch = bool(title and entry.get("patch_for"))
     def bare(s):
@@ -171,7 +174,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         out = _QR106.sub("", s).strip()
         return f"{out} {' '.join(rts)}".strip() if rts else out
     stem = lambda s: _QR107.sub(" ", _RES_TIER.sub(" ", bare(s))).strip()
-    cat = lambda f: str(f.get("category", "")).upper()
+    cat = lambda f: str(gs(f, "category")).upper()
     cur_addon = bool(title and src._ADDON_MAIN.search(title))
     rows = [f for f in files if (cat(f) not in _QT3 if patch else cat(f) in _QT2)
             and not src.wrong_build(f) and not modops_add.foreign(name(f)) and (patch or cur_addon or not src._ADDON_MAIN.search(name(f)))]
@@ -179,7 +182,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
     since = (epoch(cur_row) if is_dict(cur_row) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
     listed = any(str(f.get("fileId")) == str(own) for f in rows)
     res_of = lambda s: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
-    cur_res, tier_l = res_of(title), str(texture_tier or "").casefold()
+    cur_res, tier_l = res_of(title), cfo(texture_tier)
     allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in _QT1)
     pool = list(named) if named or patch else (list(rows) if not title or allow_single else [])
     up_ids = set()
@@ -188,27 +191,27 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         cur_stem = stem(title)
         ref_sz = int(
             (cur_row or {}).get("sizeInBytes") or entry.get("size_bytes")
-            or max((int(x.get("sizeInBytes") or 0) for x in pool if res_of(name(x)) == "2k"), default=0)
+            or max((int(gnum(x, "sizeInBytes")) for x in pool if res_of(name(x)) == "2k"), default=0)
         )
         seen_ids = {f.get("fileId") for f in pool}
         for f in rows:
             fid = f.get("fileId")
             r = res_of(name(f))
-            if fid is not None and stem(name(f)) == cur_stem and (r == "4k" or not r and ref_sz > 0 and int(f.get("sizeInBytes") or 0) >= 1.25 * ref_sz):
+            if fid is not None and stem(name(f)) == cur_stem and (r == "4k" or not r and ref_sz > 0 and int(gnum(f, "sizeInBytes")) >= 1.25 * ref_sz):
                 if fid not in seen_ids: pool.append(f), seen_ids.add(fid)
                 up_ids.add(fid)
     def variant(f):
-        (a, x, *b), (c, y, *d) = modops.version_key(f.get("version", "")), modops.version_key(installed)
+        (a, x, *b), (c, y, *d) = modops.version_key(gs(f, "version")), modops.version_key(installed)
         return listed and not (epoch(f) or since) and bool(x and y) and (a, b) == (c, d)
     ok_ver = lambda f: (
-        bool(v := f.get("version", "")) and not modops.version_newer(installed, v) and not (since and 0 < epoch(f) < since - 86400)
+        bool(v := gs(f, "version")) and not modops.version_newer(installed, v) and not (since and 0 < epoch(f) < since - 86400)
         if f.get("fileId") in up_ids
-        else modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since
+        else modops.version_newer(gs(f, "version"), installed) and not 0 < epoch(f) <= since
     )
     cands = [f for f in pool if ok_ver(f) and not variant(f)]
     has_ft = bool(tier_l) and any(res_of(name(x)) in ("", tier_l) for x in cands)
     has_4k = can_up and any(res_of(name(x)) == "4k" for x in cands)
-    bad_r = {"4k": _QT108, "2k": _QT109, "1k": _QT110}.get(tier_l, ())
+    bad_r = gt({"4k": _QT108, "2k": _QT109, "1k": _QT110}, tier_l)
     def wrong_res(f):
         cand = res_of(name(f))
         if not cur_res: return bool(has_ft and cand in bad_r)
@@ -216,7 +219,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         if cand == "4k": return False
         if not cand: return has_4k
         if cand == "2k" and any(
-            u.get("fileId") in up_ids and not modops.version_newer(f.get("version", ""), u.get("version", ""))
+            u.get("fileId") in up_ids and not modops.version_newer(gs(f, "version"), gs(u, "version"))
             for u in cands
         ): return True
         return cand != cur_res
@@ -239,12 +242,12 @@ def update_lookups(ctx, modids, repos, *, files, latest, query=None):
         if query and not call: cache.put(f"update:{mid}", 86400, rows)
         return rows
     for i in range(0, len(need), 25):
-        with contextlib.suppress(Exception):  # an outage fills down; any other failed batch is asked again mod by mod
+        with _sup(Exception):  # an outage fills down; any other failed batch is asked again mod by mod
             got = nexus(None, lambda: modops_sources._batch_mod_files(need[i:i + 25], query_fn=query, files_fn=None, calls=[0], cap=1))
             cache.rows.update({f"update:{m}": [cache.clock(), 86400, rows] for m, rows in got.items() if rows})
         if down or (end := i + 25) >= len(need) or end % 250 == 0: cache.save()
         if down: break
-    tags = dict(zip(names := list(dict.fromkeys(repos)), pooled(latest, names, cache)))
+    tags = dict(zip(names := uniq(repos), pooled(latest, names, cache)))
     return nexus, lambda repo: tags[repo].result()
 def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     if (hit := cache.get(key)) is not None: return hit
@@ -256,11 +259,11 @@ def md5_search(md5, **kw):
 def _premium_file(ctx, key, row, opener, suffixes, **kw):
     import modops, modops_net
     for link in _get("games/{}/mods/{}/files/{}/download_link.json".format(GAME, *key), kw["secret"], breaker=kw["breaker"], transport=kw["transport"]) or ():
-        with contextlib.suppress(modops_net.NetRefused):
+        with _sup(modops_net.NetRefused):
             modops_net.check_url(url := urllib.parse.quote(str(link["URI"]), safe="%/:=&?~+!$,;'@()*[]"), (), host_suffixes=suffixes)
             break
     else: raise NexusApiError("NO_LINK")
-    name = str(row.get("archive") or "")
+    name = text_of(row.get("archive"))
     sent = urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
     if not name.lower().endswith(_QT0): name = sent
     path = modops._free_path(ctx.downloads / modops.archive_name(name), "-")
@@ -278,7 +281,7 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
     import modops, modops_net
     if not wanted or (secret := read_credential()) is None: return
     br = breaker or Breaker(cap=9 * len(wanted) + 9)
-    suffixes = read_json(modops.ROOT / "config" / "network-closure.json")["nexus_cdn_suffixes"]
+    suffixes = read_json(modops.ROOT / 'config/network-closure.json')["nexus_cdn_suffixes"]
     kw = {"secret": secret, "breaker": br, "transport": transport, "cache": MetaCache(None)}
     opener = opener or modops_net.build_opener((), host_suffixes=suffixes)
     with secret:
@@ -289,7 +292,7 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
                 try: got = _premium_file(ctx, key, row, opener, suffixes, **kw)
                 except Exception as exc:  # one file never stops the others
                     code, wait = getattr(exc, "code", type(exc).__name__), br.until - br.clock()
-                    if getattr(exc, "errno", None) == errno.ENOSPC: raise
+                    if ga(exc, "errno") == errno.ENOSPC: raise
                     if code == "HTTP_403": br.state = "CLOSED"  # this file only: the account was accepted above
                     if br.state == "OPEN_QUOTA" and wait <= 3700:
                         print(f"[acquire] Nexus 每小時額度用完，{wait / 60:.0f} 分鐘後自動繼續。")

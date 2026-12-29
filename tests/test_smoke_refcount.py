@@ -2,7 +2,7 @@ import struct, tempfile, unittest
 from pathlib import Path
 
 from test_smoke_compact import group, plugin, record, sr
-import modops_refcount as rc
+import modops_vfs_engine as rc
 
 refs = lambda kind, start, n: b"".join(record(kind, start + i, sr(b"NAME", struct.pack("<I", 1))) for i in range(n))
 build = lambda records, *, esm=False: plugin(group(0x31, records), esm=esm)

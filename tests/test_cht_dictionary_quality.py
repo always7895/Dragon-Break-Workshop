@@ -3,7 +3,7 @@ import json
 import re
 import unittest
 
-from fixture import ROOT as REPO
+from fixture import ROOT as REPO, rjson, ae, at
 import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr  # noqa: E402
 
@@ -37,14 +37,14 @@ SKIP_PREFIX = ("Scroll of", "Spell Tome", "Staff of", "Wearable Lanterns Warning
 
 class DictionaryQualityTests(unittest.TestCase):
     def test_shipped_dictionary_glossary_tokens_and_harvest_guards(self):
-        entries = json.loads((REPO / "config" / "cht-dictionary.json").read_text("utf-8"))["entries"]
-        overrides = json.loads((REPO / "config" / "cht-glossary-overrides.json").read_text("utf-8"))["overrides"]
+        entries = rjson(REPO / 'config/cht-dictionary.json')["entries"]
+        overrides = rjson(REPO / 'config/cht-glossary-overrides.json')["overrides"]
         official = {r["english"]: r["choose"] for r in overrides}
         for term, exp in (("Cyrodiil", "賽瑞迪爾"), ("Skeever", "惡鼠"), ("Draugr", "諾德亡靈"), ("Forsworn", "棄誓者"),
                           ("Falkreath", "佛克瑞斯"), ("Morthal", "墨索爾"), ("Winterhold", "冬堡"), ("Miraak", "秘拉克"),
                           ("Dawnguard", "暮光守衛"), ("Helgen", "聖地鎮"), ("Kynareth", "凱娜瑞絲"), ("Chaurus", "巢蟻"),
                           ("Mammoth", "長毛象"), ("Atronach", "元素"), ("Magicka", "法力"), ("Stamina", "精力")):
-            self.assertEqual(exp, official.get(term), term)
+            ae(exp, official.get(term), term)
         active = [
             (row["english"], row["choose"], re.compile(r"(?<![A-Za-z])" + re.escape(row["english"]) + r"(?![A-Za-z])"))
             for row in overrides
@@ -67,22 +67,22 @@ class DictionaryQualityTests(unittest.TestCase):
             for k, v, kh in cands
             if choose not in v and pat.search(k) and (term, kh) not in EXEMPT_KEYS
         ]
-        self.assertEqual([], probs)
-        self.assertEqual([], [(t, k[:40]) for k, v in entries.items() for t, t_re, bad_re, lim in NON_CANON_RE
+        ae([], probs)
+        ae([], [(t, k[:40]) for k, v in entries.items() for t, t_re, bad_re, lim in NON_CANON_RE
                               if (lim is None or len(k) < lim) and t_re.search(k) and bad_re.search(v)])
-        self.assertEqual([], [k[:40] for k, v in entries.items() if tr.batch_problems(k, v)])
+        ae([], [k[:40] for k, v in entries.items() if tr.batch_problems(k, v)])
         idx = tr.glossary_index({"Master ({})": "大師 ({})", "Master Wizard": "大師級巫師"})
-        self.assertTrue("master" not in idx and "master wizard" in idx)
-        self.assertEqual(([], []),
+        at("master" not in idx and "master wizard" in idx)
+        ae(([], []),
             ([k[:40] for k, v in entries.items() if '({})' in v and (not k.endswith('({})'))], [k[:40] for k, v in entries.items() if ALREADY_RE.search(v)]
             ))
         for k in ("黑檀岩長劍", "竹筐後背包：鮮花", "薩里克"):
-            self.assertEqual("CHT", tr.classify_source(k))
-        self.assertEqual("CHS", tr.classify_source("我万分感激"))
-        self.assertTrue(
+            ae("CHT", tr.classify_source(k))
+        ae("CHS", tr.classify_source("我万分感激"))
+        at(
             (tr.broken_cht_copy('BLABLA', 'AudioTemplate奶牛') and tr.broken_cht_copy('Fortify Magic Resist', 'AudioTemplateAtronach風暴'))
             and (not (any((tr.broken_cht_copy(a, b) for a, b in (('SkyUI Settings', 'SkyUI設定'), ('Iron Sword', '鐵劍'), ('NPC Name', 'NPC名稱'))))))
         )
         for k in ("BLABLA", "Animal Strength", "Completionist: Tracker (Misc Handler)", "Fortify Magic Resist",
                   "Grahl Eyeballs", "Hirstaang Forest", "Rotfiend Abilities", "SprigganFX Ability"):
-            self.assertTrue(k in entries and not re.search(r"AudioTemplate|[A-Za-z]{4,}[一-鿿]", entries[k]) and "奶牛" not in entries[k], k)
+            at(k in entries and not re.search(r"AudioTemplate|[A-Za-z]{4,}[一-鿿]", entries[k]) and "奶牛" not in entries[k], k)

@@ -2,7 +2,7 @@ import contextlib, copy, io, json, re, unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, po, rbytes, wjson, ae, ain
 
 class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
     def candidate(self, name, ident, **fields):
@@ -18,7 +18,7 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         res, _, _, bud = self.plan([self.candidate("Patch", 10, patch_for=["bASE"])], [base])
         pos = {r["name"]: r["priority"] for r in res["entries"]}
         self.assertLess(pos["Patch"], pos["Base"])
-        self.assertEqual(self.plan([self.candidate("Other", 11, plugins=[])], [base])[3]["full"], bud["full"])
+        ae(self.plan([self.candidate("Other", 11, plugins=[])], [base])[3]["full"], bud["full"])
         b2 = self.entry("Base", plugins=["Shared.esp"], priority=0)
         mid = self.candidate("Middle", 10, patch_for=["base"])
         top = self.candidate("Top", 11, patch_for=["BASE", "middle"])
@@ -39,33 +39,33 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
             modops.grow_plan(cat, batch)
         for t in ("duplicate mod name", "duplicate Nexus", "missing requires target", "cyclic dependencies",
                   "light must", "version must", "plugins must", "GitHub repo required", "entry must be an object"):
-            self.assertIn(t, str(c1.exception))
-        self.assertEqual(snap, (cat, batch))
+            ain(t, str(c1.exception))
+        ae(snap, (cat, batch))
         with self.assertRaises(modops.ModopsError) as c2:
             self.plan([self.candidate("Large", 10, plugins=[f"Plugin{i}.esp" for i in range(245)], requires=["Missing"], light=False), None])
         for t in ("plugin budget exceeded", "partial invalid input", "missing requires target", "entry must be an object"):
-            self.assertIn(t, str(c2.exception))
+            ain(t, str(c2.exception))
 
     def test_partial_report_and_no_writes_on_invalid_run(self):
         catalog = self.ctx.catalogue
         batch = self.base / "batch.json"
-        catalog.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}}), "utf-8")
-        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]}), "utf-8")
-        before = catalog.read_bytes()
+        wjson(catalog, {"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}})
+        wjson(batch, {"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]})
+        before = rbytes(catalog)
         out = io.StringIO()
-        with mock.patch.object(modops, "Context", return_value=self.ctx), contextlib.redirect_stdout(out):
+        with po(modops, "Context", self.ctx), contextlib.redirect_stdout(out):
             with self.assertRaises(modops.ModopsError):
                 modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=True))
         rep = out.getvalue()
-        self.assertEqual(((7, 6, 0, 2), {'UnknownA.esp', 'UnknownB.esp'}, before),
+        ae(((7, 6, 0, 2), {'UnknownA.esp', 'UnknownB.esp'}, before),
             (tuple(map(int, re.search('\\bfull\\s+(\\d+)/(\\d+),\\s+light\\s+(\\d+)/(\\d+)', rep).groups())),
-            {l.partition('PROVISIONAL:')[2].strip() for l in rep.splitlines() if 'PROVISIONAL:' in l}, catalog.read_bytes()))
-        catalog.write_text(json.dumps({"entries": []}), "utf-8")
-        batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), "utf-8")
-        b_raw = catalog.read_bytes()
+            {l.partition('PROVISIONAL:')[2].strip() for l in rep.splitlines() if 'PROVISIONAL:' in l}, rbytes(catalog)))
+        wjson(catalog, {"entries": []})
+        wjson(batch, {"entries": [self.candidate("Bad", 1, requires=["Missing"])]})
+        b_raw = rbytes(catalog)
         for dry in (True, False):
-            with mock.patch.object(modops, "Context", return_value=self.ctx), \
-                 mock.patch.object(modops.shutil, "copy2") as bk, mock.patch.object(modops, "write_text") as wr:
+            with po(modops, "Context", self.ctx), \
+                 po(modops.shutil, "copy2") as bk, po(modops, "write_text") as wr:
                 with self.assertRaises(modops.ModopsError):
                     modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=dry))
-                self.assertEqual((0, 0, b_raw), (bk.call_count, wr.call_count, catalog.read_bytes()))
+                ae((0, 0, b_raw), (bk.call_count, wr.call_count, rbytes(catalog)))

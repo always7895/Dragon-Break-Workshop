@@ -2,7 +2,7 @@ import json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import TOOLS
+from fixture import TOOLS, pm, pn, po, put, rjson, rtxt, wjson, md, ae, ain, at
 import fixture  # noqa: F401  a quiet PC
 import modops_done, modops_loggates, modops_conflict_patch, modops_ready  # noqa: E402
 PG_BODY = {"BodySlide.receipt":"fp1"}
@@ -50,18 +50,17 @@ class DoneReportTests(unittest.TestCase):
   self.root = Path(self._tmp.name)
   self.profile, self.mo2, self.catalogue, self.allow_root = self.root / "profile", self.root / "mo2", self.root / "catalogue.json", self.root / "repo"
   self.profile.mkdir()
-  for d in ("PGPatcher Output", "ModOps - Conflict Patch"): (self.mo2 / "mods" / d).mkdir(parents=True)
-  self.catalogue.write_text("{}", "utf-8")
+  for d in ("PGPatcher Output", "ModOps - Conflict Patch"): md(self.mo2 / "mods" / d)
+  put(self.catalogue, "{}")
   self.ctx = SimpleNamespace(profile_dir=self.profile, mo2=self.mo2, catalogue=self.catalogue, ini=self.root / "ini", game=self.root / "game")
   self.reports = good_reports()
   for rel, data in ALLOWLISTS.items():
    p = self.allow_root / rel
-   p.parent.mkdir(parents=True, exist_ok=True)
-   p.write_text(json.dumps(data), "utf-8")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), "utf-8")
+   wjson(p, data)
+  wjson(self.mo2 / PGPATCHER_RECEIPT, {"body_inputs":PG_BODY})
   self.write_conflict_receipt(conflict_summary())
  def tearDown(self): self._tmp.cleanup()
- def write_conflict_receipt(self, summary): (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":summary}), "utf-8")
+ def write_conflict_receipt(self, summary): wjson(self.mo2 / CONFLICT_RECEIPT, {"schema":"r","summary":summary})
  def write_profile(self, overrides=None):
   for name, data in {**self.reports,**(overrides or {})}.items():
    p = self.profile / name
@@ -70,53 +69,53 @@ class DoneReportTests(unittest.TestCase):
   go_started=None, pipeline_started=None, from_go=False, cs=CS_OK, grass_fp="grassfp", grass_cache="ALREADY_DONE", write=False, pending=(), grass_off=False, gate=lambda ctx, **kw: {"ready":True,"blockers":[],"checks":[]}):
   if write_reports: self.write_profile(overrides)
   if go_report == "good": go_report = good_go_report()
-  with mock.patch.object(modops_done, "_current_lod_fingerprint", return_value=lod_fp), \
-   mock.patch.object(modops_done, "_current_body_fingerprints", return_value=body), \
-   mock.patch.object(modops_done, "_current_grass_fingerprint", return_value=grass_fp), \
-   mock.patch.object(modops_done, "_grass_cache_status", return_value=grass_cache), mock.patch.object(modops_done, "grass_off", return_value=grass_off), \
-   mock.patch.object(modops_done, "_cs_dry_run", return_value=cs), \
-   mock.patch.object(modops_done, "_rules", lambda name, ctx: dict(pending) if name == "pending" and pending is not None else None), \
-   mock.patch.object(modops_ready, "inputs", return_value={}), mock.patch.object(modops_ready, "gate", gate), \
-   mock.patch.object(modops_done, "REPO_ROOT", self.allow_root):
+  with po(modops_done, "_current_lod_fingerprint", lod_fp), \
+   po(modops_done, "_current_body_fingerprints", body), \
+   po(modops_done, "_current_grass_fingerprint", grass_fp), \
+   po(modops_done, "_grass_cache_status", grass_cache), po(modops_done, "grass_off", grass_off), \
+   po(modops_done, "_cs_dry_run", cs), \
+   pn(modops_done, "_rules", lambda name, ctx: dict(pending) if name == "pending" and pending is not None else None), \
+   po(modops_ready, "inputs", {}), pn(modops_ready, "gate", gate), \
+   pn(modops_done, "REPO_ROOT", self.allow_root):
    return modops_done.done_report(self.ctx, go_report, go_started=go_started, pipeline_started=pipeline_started, from_go=from_go, write=write)
  def row(self, report, rid):
   matches = [r for r in report["rows"] if r["id"] == rid]
-  self.assertEqual(len(matches), 1, rid)
+  ae(len(matches), 1, rid)
   return matches[0]
  def assert_row(self, report, rid, status):
   row = self.row(report, rid)
-  self.assertEqual(row["status"], status, f"{rid}: {row['reason']}")
-  self.assertEqual(report["status"], "DONE" if all(r["status"] == "DONE" for r in report["rows"]) else "NOT_DONE")
+  ae(row["status"], status, f"{rid}: {row['reason']}")
+  ae(report["status"], "DONE" if all(r["status"] == "DONE" for r in report["rows"]) else "NOT_DONE")
   return row
  def test_all_criteria_done_json_write_summary_and_shown_fields(self):
   rep = self.run_report(write=True)
-  self.assertEqual(rep["status"], "DONE", [r for r in rep["rows"] if r["status"] != "DONE"])
-  self.assertTrue(all(s in rep["summary_zh"] for s in ("全部完成", "關鍵項目", "GB", "可以從 MO2 直接玩")) and all(r["criterion"] not in rep["summary_zh"] for r in rep["rows"]))
-  written = json.loads((self.profile / "modops-done.json").read_text("utf-8"))
-  self.assertEqual((rep["status"], "modops.done.v1", 96.0), (written["status"], written["schema"], rep["shown"]["pagefile"]["commit_limit_gb"]))
-  with mock.patch.object(modops_done, "_catalogue", return_value={"scale":{"tier_status":{"1500":"VERIFIED"}}}):
-   self.assertEqual("VERIFIED", self.run_report()["shown"]["tier_status"]["1500"])
+  ae(rep["status"], "DONE", [r for r in rep["rows"] if r["status"] != "DONE"])
+  at(all(s in rep["summary_zh"] for s in ("全部完成", "關鍵項目", "GB", "可以從 MO2 直接玩")) and all(r["criterion"] not in rep["summary_zh"] for r in rep["rows"]))
+  written = rjson(self.profile / "modops-done.json")
+  ae((rep["status"], "modops.done.v1", 96.0), (written["status"], written["schema"], rep["shown"]["pagefile"]["commit_limit_gb"]))
+  with po(modops_done, "_catalogue", {"scale":{"tier_status":{"1500":"VERIFIED"}}}):
+   ae("VERIFIED", self.run_report()["shown"]["tier_status"]["1500"])
  def test_verify_and_freshness_criteria(self):
   self.ctx._go_report = dict(good_go_report(), result="VERIFY_UNVERIFIED")
   self.assert_row(self.run_report(go_report=None), "verify", "NOT_DONE")
   del self.ctx._go_report
   for go in (dict(good_go_report(), result="VERIFY_UNVERIFIED"), dict(good_go_report(), new_game_e3="FAIL", post_verify_failure="E3_FAIL"), dict(good_go_report(), mode="PLAY")):
    self.assert_row(self.run_report(go_report=go), "verify", "NOT_DONE")
-  self.assertIn("沿用 2026-12-20", self.assert_row(self.run_report(go_report=dict(good_go_report(), reused_from="2026-12-20T10:00:00+00:00")), "verify", "DONE")["reason"])
+  ain("沿用 2026-12-20", self.assert_row(self.run_report(go_report=dict(good_go_report(), reused_from="2026-12-20T10:00:00+00:00")), "verify", "DONE")["reason"])
   shown = self.run_report(go_report=dict(good_go_report(), stopped_at="建立遠景 LOD", crash_relaunches=[{"switched_off":["Bad Mod"]}]))["summary_zh"]
-  self.assertTrue("這次停在「建立遠景 LOD」" in shown and "已自動關閉「Bad Mod」" in shown)
+  at("這次停在「建立遠景 LOD」" in shown and "已自動關閉「Bad Mod」" in shown)
   self.assert_row(self.run_report({"modops-verify.json":good_go_report()}, go_report=None), "verify", "DONE")
   (self.profile / "modops-verify.json").unlink()
   self.assert_row(self.run_report(go_report=None, write_reports=False), "verify", "MISSING")
-  self.assertEqual("DONE", self.run_report(go_started=time.time() - 60)["status"])
+  ae("DONE", self.run_report(go_started=time.time() - 60)["status"])
   self.write_profile()
   old = time.time() - 3600
   for name in ("modops-loot.json", "modops-newgame-e3.json", "modops-e5.json", "modops-mcm-verify.json", "modops-world.json", "modops-textures.json", "modops-finalscan.json", "modops-deleted-records.json"):
    os.utime(self.profile / name, (old, old))
   stale = self.run_report(write_reports=False, go_started=time.time() - 60)
   for rid in ("loot", "newgame_e3", "bodyslide", "xpmsse", "mcm", "world", "combat", "performance", "log_papyrus", "purple", "english_scan", "visits", "deleted_records"):
-   self.assertIn(modops_done.STALE, self.assert_row(stale, rid, "NOT_DONE")["reason"], rid)
-  self.assertIn("舊報告", stale["summary_zh"])
+   ain(modops_done.STALE, self.assert_row(stale, rid, "NOT_DONE")["reason"], rid)
+  ain("舊報告", stale["summary_zh"])
  def test_lod_grass_loot_deleted_world_and_finalscan_rows(self):
   for st in ("FAIL", "UNVERIFIED"): self.assert_row(self.run_report({"modops-deleted-records.json":{"status":st}}), "deleted_records", "NOT_DONE")
   self.assert_row(self.run_report({"modops-deleted-records.json":None}), "deleted_records", "MISSING")
@@ -130,19 +129,19 @@ class DoneReportTests(unittest.TestCase):
    ):
    self.assert_row(self.run_report(ov, **kw), "lod", exp)
   for state in ({"status":"ROLLED_BACK","input_fingerprint":"lodfp"}, {"status":"CURRENT","input_fingerprint":"older"}):
-   self.assertIn("LOD 產生流程", self.assert_row(self.run_report({"modops-lod-auto.json":state}), "lod", "NOT_DONE")["reason"])
+   ain("LOD 產生流程", self.assert_row(self.run_report({"modops-lod-auto.json":state}), "lod", "NOT_DONE")["reason"])
   self.write_profile()
-  (self.profile / "modops-autogen-fresh.json").write_text("{}", "utf-8")
-  self.assertIn("pending", self.assert_row(self.run_report(write_reports=False), "lod", "NOT_DONE")["reason"])
+  put(self.profile / "modops-autogen-fresh.json", "{}")
+  ain("pending", self.assert_row(self.run_report(write_reports=False), "lod", "NOT_DONE")["reason"])
   (self.profile / "modops-autogen-fresh.json").unlink()
   for off, want in ((False, "NOT_DONE"), (True, "DONE")): self.assert_row(self.run_report(grass_fp="newer", grass_cache="NEEDS_PRECACHE", grass_off=off), "grass", want)  # off: a list without a grass cache
   for st in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG"):
-   self.assertIn(st, self.assert_row(self.run_report(grass_cache=st), "grass", "NOT_DONE")["reason"])
+   ain(st, self.assert_row(self.run_report(grass_cache=st), "grass", "NOT_DONE")["reason"])
   for ov, gc, exp in ((None, None, "MISSING"), (None, "PASS", "DONE"),
    ({"modops-grass-auto.json":{"status":"FAILED","fingerprint":"grassfp"}}, "NEEDS_PRECACHE", "NOT_DONE"),
    ({"modops-grass-auto.json":None}, "PREGENERATED", "DONE")):
    self.assert_row(self.run_report(ov, grass_cache=gc), "grass", exp)
-  self.assertIn("FALLBACK", self.assert_row(self.run_report({"modops-loot.json":{"status":"FALLBACK","reason":"TimeoutExpired"}}), "loot", "NOT_DONE")["reason"])
+  ain("FALLBACK", self.assert_row(self.run_report({"modops-loot.json":{"status":"FALLBACK","reason":"TimeoutExpired"}}), "loot", "NOT_DONE")["reason"])
   self.assert_row(self.run_report({"modops-loot.json":None}), "loot", "MISSING")
   w = lambda **kw: {**good_reports()["modops-world.json"],**kw}
   w_no_v = {k:v for k,v in w().items() if k != "visits"}
@@ -180,9 +179,9 @@ class DoneReportTests(unittest.TestCase):
   self.assert_row(self.run_report(write_reports=False), "conflict_patch", "DONE")
   (self.profile / "modops-conflict-report.json").unlink()
   self.assert_row(self.run_report(body={"BodySlide.receipt":"fp2"}), "bodyslide", "NOT_DONE")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":{}}), "utf-8")
+  wjson(self.mo2 / PGPATCHER_RECEIPT, {"body_inputs":{}})
   self.assert_row(self.run_report(body={}), "bodyslide", "NOT_DONE")
-  (self.mo2 / PGPATCHER_RECEIPT).write_text(json.dumps({"body_inputs":PG_BODY}), "utf-8")
+  wjson(self.mo2 / PGPATCHER_RECEIPT, {"body_inputs":PG_BODY})
   self.assert_row(self.run_report({"modops-e5.json":{"merge_status":"UNVERIFIED","winners":{"status":"PASS","skeleton":[{"winner":"XPMSSE"}]}}}), "bodyslide", "NOT_DONE")
   self.assert_row(self.run_report({"modops-e5.json":{"merge_status":"CURRENT","winners":{"status":"FAIL","skeleton":[{"winner":"Other"}]}}}), "xpmsse", "NOT_DONE")
   self.assert_row(self.run_report({"modops-mcm-verify.json":{"status":"FAIL"}}), "mcm", "NOT_DONE")
@@ -190,16 +189,17 @@ class DoneReportTests(unittest.TestCase):
   for bad_cs in ({"changes":[{"file":CS_FILE,"key":"k"}],"notes":[]}, {"changes":[],"notes":["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"]}, "ValueError: foreign dxgi proxy"):
    self.assert_row(self.run_report(cs=bad_cs), "cs", "NOT_DONE")
   self.assert_row(self.run_report({"modops-newgame-e3.json":{"status":"PASS","cosave":{"status":"PASS"},"reload_cosave":{"status":"FAIL"},"cosave_log":{"status":"PASS"}}}), "newgame_e3", "NOT_DONE")
-  self.assertIn("LOD", self.assert_row(self.run_report(pending={"LOD":"1 input(s) changed"}), "second_go", "NOT_DONE")["reason"])
+  ain("LOD", self.assert_row(self.run_report(pending={"LOD":"1 input(s) changed"}), "second_go", "NOT_DONE")["reason"])
   self.assert_row(self.run_report(pending=None), "second_go", "MISSING")
   al_path = self.allow_root / "config/texture-qa-allowlist.json"
-  orig_al = al_path.read_text("utf-8")
+  orig_al = rtxt(al_path)
   for bad_al in ([{"mod":"m","reason":""}], ["just a string"]):
-   al_path.write_text(json.dumps({"schema":"s","entries":bad_al}), "utf-8")
+   wjson(al_path, {"schema":"s","entries":bad_al})
    self.assert_row(self.run_report(), "allowlists", "NOT_DONE")
-  al_path.write_text(orig_al, "utf-8")
+  put(al_path, orig_al)
   tot_only = self.run_report({"modops-refcount.json":{"status":"REPORT","total":900000,"spec_count":99,"missing":[],"unreadable":[]}})
-  self.assertTrue((tot_only["status"], tot_only["shown"]["tier_status"]["1500"]) == ("DONE", "UNVERIFIED") and "reference_count" not in tot_only["shown"] and not any(r["id"] == "tier_status" for r in tot_only["rows"]))
+  at((tot_only["status"], tot_only["shown"]["tier_status"]["1500"]) == ("DONE",
+      "UNVERIFIED") and "reference_count" not in tot_only["shown"] and not any(r["id"] == "tier_status" for r in tot_only["rows"]))
   for spec, st in ((799_999, "DONE"), (800_000, "NOT_DONE")):
    self.assert_row(self.run_report({"modops-refcount.json":{"status":"REPORT","total":spec,"spec_count":spec,"missing":[],"unreadable":[]}}), "refcount", st)
   self.assert_row(self.run_report({"modops-refcount.json":{"status":"REPORT","total":1,"spec_count":1,"missing":["Gone.esp"],"unreadable":[]}}), "refcount", "NOT_DONE")
@@ -216,21 +216,22 @@ class DoneReportTests(unittest.TestCase):
    for ov in cases:
     rep = self.run_report(ov)
     self.assert_row(rep, rid, "NOT_DONE")
-    self.assertEqual([rid], [r["id"] for r in modops_done.critical_open(rep)])
+    ae([rid], [r["id"] for r in modops_done.critical_open(rep)])
   harmless = self.run_report({"modops-autogen.json":{"himbo":{"status":"CURRENT"}},"modops-skse-scan.json":{"dlls":[
    {"mod":"C","dll":"msdia140.dll","status":"NON_PLUGIN","effective":True,"winner":"C"},{"mod":"C","dll":"c.dll","status":"LOADED","effective":True,"winner":"C"},
    {"mod":"H","dll":"h.dll","status":"UNKNOWN","effective":True,"winner":"H","header":{"skse_exports_absent":True}},
    {"mod":"Old","dll":"a.dll","status":"HEADER_BAD","effective":False,"winner":"SKSE"}]}})
   for rid in modops_done.CRITICAL_ROWS: self.assert_row(harmless, rid, "DONE")
-  self.assertEqual([], modops_done.critical_open(harmless))
-  self.assertTrue(all(modops_done.critical_open(self.run_report({fn:None})) for fn in ("modops-generator-ownership.json", "modops-autogen.json", "modops-skse-scan.json", "modops-refcount.json", "modops-masters.json")))
+  ae([], modops_done.critical_open(harmless))
+  at(all(modops_done.critical_open(self.run_report({fn:None})) for fn in ("modops-generator-ownership.json", "modops-autogen.json", "modops-skse-scan.json",
+      "modops-refcount.json", "modops-masters.json")))
 class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
  def write_receipt(self, **extra):
-  (self.mo2 / CONFLICT_RECEIPT).write_text(json.dumps({"schema":"r","summary":conflict_summary(),"plugins":["Patch1.esp"],"fingerprint":"fp1",**extra}), "utf-8")
- def write_plugins(self, lines): (self.profile / "plugins.txt").write_text("\n".join(lines) + "\n", "utf-8")
+  wjson(self.mo2 / CONFLICT_RECEIPT, {"schema":"r","summary":conflict_summary(),"plugins":["Patch1.esp"],"fingerprint":"fp1",**extra})
+ def write_plugins(self, lines): put(self.profile / "plugins.txt", "\n".join(lines) + "\n")
  def test_two_time_base_fastpath_and_stale_rules(self):
   self.assert_row(self.run_report(from_go=True), "freshness", "NOT_DONE")
-  self.assertTrue(self.run_report(from_go=True, go_started=time.time() - 60)["status"] == "DONE" and not [r for r in self.run_report()["rows"] if r["id"] == "freshness"])
+  at(self.run_report(from_go=True, go_started=time.time() - 60)["status"] == "DONE" and not [r for r in self.run_report()["rows"] if r["id"] == "freshness"])
   self.write_profile()
   now = time.time()
   full_start, go2, pipe = now - 1000, now - 100, ("modops-loot.json", "modops-textures.json", "modops-e5.json", "modops-mcm-verify.json")
@@ -239,7 +240,7 @@ class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
    os.utime(self.profile / n, (s, s))
   strict = self.run_report(write_reports=False, go_started=go2, from_go=True)
   for rid in ("loot", "purple", "bodyslide", "xpmsse", "mcm"): self.assert_row(strict, rid, "NOT_DONE")
-  self.assertEqual("DONE", self.run_report(write_reports=False, go_started=go2, pipeline_started=full_start, from_go=True)["status"])
+  ae("DONE", self.run_report(write_reports=False, go_started=go2, pipeline_started=full_start, from_go=True)["status"])
   self.write_profile()
   for n in os.listdir(self.profile): os.utime(self.profile / n, (now - 5000, now - 5000) if n == "modops-loot.json" else (now, now))
   self.assert_row(self.run_report(write_reports=False, go_started=now - 100, pipeline_started=now - 1000), "loot", "NOT_DONE")
@@ -248,7 +249,8 @@ class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
   self.write_conflict_receipt({k:v for k,v in conflict_summary().items() if k != "vmad_fix"})
   self.assert_row(self.run_report(), "conflict_patch", "MISSING")
   self.write_conflict_receipt(conflict_summary())
-  self.assertIn("OSError", self.assert_row(self.run_report({"modops-finalscan.json":{"schema":"modops.finalscan.v1","ok":False,"error":"OSError: x"}}), "english_scan", "NOT_DONE")["reason"])
+  ain("OSError", self.assert_row(self.run_report({"modops-finalscan.json":{"schema":"modops.finalscan.v1","ok":False,"error":"OSError: x"}}), "english_scan",
+      "NOT_DONE")["reason"])
  def test_conflict_receipt_binding_and_go_hook(self):
   self.write_receipt()
   self.write_plugins(["*Skyrim.esm", "Patch1.esp"])
@@ -256,20 +258,21 @@ class TwoTimeBaseAndConflictBindingTests(DoneReportTests):
   self.write_plugins(["*Skyrim.esm", "*patch1.esp"])
   self.assert_row(self.run_report(), "conflict_patch", "DONE")
   self.write_plugins(["*Patch1.esp"])
-  self.assertIn("FAILED", self.assert_row(self.run_report(go_report={**good_go_report(),"conflict_patch":{"status":"FAILED","fingerprint":"fp1"}}), "conflict_patch", "NOT_DONE")["reason"])
+  ain("FAILED", self.assert_row(self.run_report(go_report={**good_go_report(),"conflict_patch":{"status":"FAILED","fingerprint":"fp1"}}), "conflict_patch",
+      "NOT_DONE")["reason"])
   self.assert_row(self.run_report(go_report={**good_go_report(),"conflict_patch":{"status":"CURRENT","fingerprint":"other"}}), "conflict_patch", "NOT_DONE")
   self.assert_row(self.run_report(go_report={**good_go_report(),"conflict_patch":{"status":"GENERATED","fingerprint":"fp1"}}), "conflict_patch", "DONE")
   import modops, modops_conflict_patch as cp
   mo2 = self.root / "mo2b"
   out = mo2 / "mods" / cp.MOD_NAME
-  out.mkdir(parents=True)
-  (out / cp.RECEIPT_NAME).write_text(json.dumps({"fingerprint":"fpX"}), "utf-8")
+  md(out)
+  wjson(out / cp.RECEIPT_NAME, {"fingerprint":"fpX"})
   ctx = SimpleNamespace(mo2=mo2, _go_report={"mode":"VERIFY"})
-  with mock.patch.object(modops, "generate_conflict_patch", return_value={"status":"GENERATED"}): modops.go_conflict_patch(ctx)
-  self.assertEqual({"status":"GENERATED","fingerprint":"fpX"}, ctx._go_report["conflict_patch"])
-  with mock.patch.object(modops, "generate_conflict_patch", side_effect=RuntimeError("x")):
+  with po(modops, "generate_conflict_patch", {"status":"GENERATED"}): modops.go_conflict_patch(ctx)
+  ae({"status":"GENERATED","fingerprint":"fpX"}, ctx._go_report["conflict_patch"])
+  with po(modops, "generate_conflict_patch", se=RuntimeError("x")):
    modops.go_conflict_patch(SimpleNamespace(mo2=mo2, profile_dir=self.profile, _go_report=ctx._go_report))
-  self.assertEqual("FAILED", ctx._go_report["conflict_patch"]["status"])
+  ae("FAILED", ctx._go_report["conflict_patch"]["status"])
 class GoHookAndContractTests(unittest.TestCase):
  def setUp(self):
   self._tmp = tempfile.TemporaryDirectory()
@@ -281,31 +284,31 @@ class GoHookAndContractTests(unittest.TestCase):
  def test_go_hooks_markers_fastpath_and_wrapper(self):
   self.ctx._go_launch_budget = SimpleNamespace(record=lambda: {"launch_attempts":1,"game_pids":[202],"wer_clones":[]})
   self.ctx._go_report = {"mode":"VERIFY","game_pids":[101],"result":"VERIFY_PASS"}
-  with mock.patch.object(modops_done, "done_report", return_value={"status":"DONE","rows":[]}) as call: self.modops.go_done_report(self.ctx)
-  self.assertEqual([202], call.call_args.args[1]["game_pids"])
+  with po(modops_done, "done_report", {"status":"DONE","rows":[]}) as call: self.modops.go_done_report(self.ctx)
+  ae([202], call.call_args.args[1]["game_pids"])
   rep = good_go_report()
   self.modops.post_verify_failed(SimpleNamespace(_go_report=rep), "CHT_FILL_RECEIPT")
-  self.assertEqual("POST_VERIFY_FAILED", rep["result"])
+  ae("POST_VERIFY_FAILED", rep["result"])
   import modops_fastpath
   fctx = SimpleNamespace(profile_dir=self.profile)
-  with mock.patch.object(modops_fastpath, "manifest", return_value={"files":{"a":"1","b":"2"},"qa":{}}):
+  with po(modops_fastpath, "manifest", {"files":{"a":"1","b":"2"},"qa":{}}):
    modops_fastpath.seal(fctx, [], pipeline_started=1234.5)
-   self.assertEqual(1234.5, modops_fastpath.stored_pipeline_started(fctx))
+   ae(1234.5, modops_fastpath.stored_pipeline_started(fctx))
    modops_fastpath.seal(fctx, [])
-   self.assertEqual(1234.5, modops_fastpath.stored_pipeline_started(fctx))
+   ae(1234.5, modops_fastpath.stored_pipeline_started(fctx))
   self.assertIsNone(modops_fastpath.stored_pipeline_started(SimpleNamespace(profile_dir=self.profile / "none")))
   def boom(args, writable=True):
    args._go_receipt_context = SimpleNamespace(profile_dir=self.profile, dry=False, _go_started=1.0, _go_report_writable=writable,
     _go_launch_budget=BUDGET, _go_report={"mode":"VERIFY","result":"PRELAUNCH"})
    raise RuntimeError("go failed")
   wrapped = self.modops._record_go_verification(boom)
-  with mock.patch.object(modops_done, "done_report", return_value={"status":"NOT_DONE","rows":[]}) as c1, self.assertRaises(RuntimeError):
+  with po(modops_done, "done_report", {"status":"NOT_DONE","rows":[]}) as c1, self.assertRaises(RuntimeError):
    wrapped(SimpleNamespace())
-  self.assertEqual((1, "FAILED"), (c1.call_count, c1.call_args.args[1]["result"]))
-  with mock.patch.object(modops_done, "done_report", side_effect=OSError("done broke")), self.assertRaises(RuntimeError): wrapped(SimpleNamespace())
-  with mock.patch.object(modops_done, "done_report", return_value={"status":"NOT_DONE","rows":[]}), mock.patch("builtins.print", side_effect=OSError("stdout closed")), self.assertRaises(RuntimeError):
+  ae((1, "FAILED"), (c1.call_count, c1.call_args.args[1]["result"]))
+  with po(modops_done, "done_report", se=OSError("done broke")), self.assertRaises(RuntimeError): wrapped(SimpleNamespace())
+  with po(modops_done, "done_report", {"status":"NOT_DONE","rows":[]}), pm("builtins.print", se=OSError("stdout closed")), self.assertRaises(RuntimeError):
    wrapped(SimpleNamespace())
-  with mock.patch.object(modops_done, "done_report") as c_unowned, self.assertRaises(RuntimeError):
+  with po(modops_done, "done_report") as c_unowned, self.assertRaises(RuntimeError):
    self.modops._record_go_verification(lambda a: boom(a, False))(SimpleNamespace())
   c_unowned.assert_not_called()
   def ok(args):
@@ -313,34 +316,35 @@ class GoHookAndContractTests(unittest.TestCase):
    args._go_receipt_context = ctx
    self.modops.go_done_report(ctx)
    return 0
-  with mock.patch.object(modops_done, "done_report", return_value={"status":"DONE","rows":[]}) as c_ok:
-   self.assertEqual(0, self.modops._record_go_verification(ok)(SimpleNamespace()))
+  with po(modops_done, "done_report", {"status":"DONE","rows":[]}) as c_ok:
+   ae(0, self.modops._record_go_verification(ok)(SimpleNamespace()))
   c_ok.assert_called_once()
   fake = {"status":"NOT_DONE","rows":[{"id":"loot","status":"MISSING"}, {"id":"lod","status":"DONE"}]}
-  with mock.patch.object(modops_done, "done_report", return_value=fake) as c_tb:
+  with po(modops_done, "done_report", fake) as c_tb:
    self.assertIs(fake, self.modops.go_done_report(self.ctx, pipeline_started=500.0))
-  self.assertTrue((c_tb.call_args.kwargs["go_started"], c_tb.call_args.kwargs["pipeline_started"], c_tb.call_args.kwargs["from_go"]) == (1000.0, 500.0, True) and c_tb.call_args.args[1] is self.ctx._go_report)
-  with mock.patch.object(modops_done, "done_report", side_effect=RuntimeError("boom")): self.assertIsNone(self.modops.go_done_report(self.ctx))
+  at((c_tb.call_args.kwargs["go_started"], c_tb.call_args.kwargs["pipeline_started"], c_tb.call_args.kwargs["from_go"]) == (1000.0, 500.0,
+      True) and c_tb.call_args.args[1] is self.ctx._go_report)
+  with po(modops_done, "done_report", se=RuntimeError("boom")): self.assertIsNone(self.modops.go_done_report(self.ctx))
   self.ctx.dry = True
-  with mock.patch.object(modops_done, "done_report") as c_dry: self.assertIsNone(self.modops.go_done_report(self.ctx))
+  with po(modops_done, "done_report") as c_dry: self.assertIsNone(self.modops.go_done_report(self.ctx))
   c_dry.assert_not_called()
  def test_writer_source_contracts(self):
-  src = (TOOLS / "modops.py").read_text("utf-8")
+  src = rtxt(TOOLS / "modops.py")
   s = conflict_summary()
   world = e4_wrap()
-  lg = (TOOLS / "modops_loggates.py").read_text("utf-8")
-  self.assertTrue(all(k in s for k in ("invariant_ok", "errors", "classes_sum", "conflict_records"))
+  lg = rtxt(TOOLS / "modops_loggates.py")
+  at(all(k in s for k in ("invariant_ok", "errors", "classes_sum", "conflict_records"))
    and set(world["e4"]) == {"skse_inactive","papyrus","engine_fixes_preload","community_shaders","skse_cosave"}
    and all(n in lg for n in (*world["e4"], "signatures"))
    and all(n in src for n in ('report["new_game_e3"]', '"game_pids": []',
    '"modops.verify.v1"', "post_verify_failure", "modops-lod-run.json", "modops-e5.json", "modops-mcm-verify.json",
    "modops-newgame-e3.json", "modops-textures.json", "modops-loot.json", "purple_gate")))
-  cp_txt = (TOOLS / "modops_conflict_patch.py").read_text("utf-8")
-  self.assertTrue('"merge_status"' in (TOOLS / "modops_build_pipeline.py").read_text("utf-8")
-   and '"cosave_log"' in (TOOLS / "modops_newgame.py").read_text("utf-8")
-   and "GRASS_READY" in (TOOLS / "modops_autogen.py").read_text("utf-8")
+  cp_txt = rtxt(TOOLS / "modops_conflict_patch.py")
+  at('"merge_status"' in rtxt(TOOLS / "modops_build_pipeline.py")
+   and '"cosave_log"' in rtxt(TOOLS / "modops_newgame.py")
+   and "GRASS_READY" in rtxt(TOOLS / "modops_autogen.py")
    and 'RECEIPT_NAME = ".modops-generate.json"' in cp_txt and 'MOD_NAME = "ModOps - Conflict Patch"' in cp_txt)
   fs_path = TOOLS / "modops_finalscan.py"
   if fs_path.is_file():
-   fs_txt = fs_path.read_text("utf-8")
-   self.assertTrue(all(n in fs_txt for n in ("modops.finalscan.v1", "english_left", "raw_keys", "translation_file_problems", "allowlist_problems", '"ok"')))
+   fs_txt = rtxt(fs_path)
+   at(all(n in fs_txt for n in ("modops.finalscan.v1", "english_left", "raw_keys", "translation_file_problems", "allowlist_problems", '"ok"')))

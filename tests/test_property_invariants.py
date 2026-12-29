@@ -3,14 +3,14 @@ import json, os, random, struct, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, modops, pn, po, put, rbytes, rtxt, wjson, md, ae, af, at
 import modops_bashtags as bt
 import modops_bootstrap as boot
 import modops_build_pipeline as bp
 import modops_conflict_patch as cp
 import modops_done as done_mod
 import modops_fastpath as fp
-import modops_lean as lean
+import modops_vfs_engine as lean
 import modops_lod as lod
 import modops_model_translate as mt
 import modops_models as models
@@ -27,49 +27,48 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.rng = random.Random(20261203)
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        self.ctx.backup.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
+        md(self.ctx.backup)
     def test_c14_tasklist_pids_toolhelp_fast_path_and_fallbacks(self):
         ok = SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","1234","Console","1","100"\n')
         snap = {77: (4, "explorer.exe"), 1234: (4, "skyrimse.exe")}
-        with mock.patch.object(st.os, "name", "nt"), mock.patch.object(st, "_toolhelp_processes", return_value=snap) as th, mock.patch.object(st.subprocess, "run", side_effect=AssertionError("tasklist spawned")):
+        with pn(st.os, "name", "nt"), po(st, "_toolhelp_processes", snap) as th, po(st.subprocess, "run", se=AssertionError("tasklist spawned")):
             st.subprocess.run.__module__ = "subprocess"  # stand-in for the unpatched stdlib function
-            self.assertEqual({1234}, st._tasklist_pids(n for n in ("SkyrimSE.exe",)))
+            ae({1234}, st._tasklist_pids(n for n in ("SkyrimSE.exe",)))
             th.assert_called_once_with(strict=True)
         for case in ("toolhelp_error", "no_windll", "runner", "patched_run"):
-            with self.subTest(case=case), mock.patch.object(st.os, "name", "nt"), mock.patch.object(st, "_toolhelp_processes", side_effect=AttributeError("no WinDLL") if case == "no_windll" else OSError("snap")) as th, mock.patch.object(st.subprocess, "run", return_value=ok) as run:
+            with self.subTest(case=case), pn(st.os, "name", "nt"), po(st, "_toolhelp_processes",
+                se=AttributeError("no WinDLL") if case == "no_windll" else OSError("snap")) as th, po(st.subprocess, "run", ok) as run:
                 if case != "patched_run": run.__module__ = "subprocess"
                 runner = mock.Mock(return_value=ok) if case == "runner" else None
-                self.assertEqual({1234}, st._tasklist_pids((n for n in ("SkyrimSE.exe",)), runner=runner))
-                self.assertEqual((case in ("toolhelp_error", "no_windll"), 1), (th.called, (runner or run).call_count))
+                ae(
+                    ({1234}, (case in ("toolhelp_error", "no_windll"), 1),),
+                    (st._tasklist_pids((n for n in ("SkyrimSE.exe",)), runner=runner), (th.called, (runner or run).call_count),),
+                )
     def test_prop_windows_process_guard_truth_table(self):
         runner = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","1234","Console","1","100"\n"skyrimse.exe","5678","Console","1","100"\n'))
         for os_name in ("nt", "posix"):
             for win_flag, exp_run in ((False, False), (True, True), (None, os_name == "nt")):
-                with mock.patch.object(st.os, "name", os_name):
+                with pn(st.os, "name", os_name):
                     runner.reset_mock()
                     pids = st._tasklist_pids(("SkyrimSE.exe",), runner=runner, windows=win_flag)
-                    self.assertEqual({1234, 5678} if exp_run else set(), pids)
-                    self.assertEqual(int(exp_run), runner.call_count)
-                    self.assertEqual(st.skyrim_pids(runner=runner, windows=win_flag), pids)
-                    self.assertEqual([], st.skyrim_process_details([], runner=runner, windows=win_flag))
-        with mock.patch.object(st, "skyrim_pids", return_value={0, 100, 200, 300}), mock.patch.object(st, "terminate_tree", return_value=SimpleNamespace(returncode=0)) as tk:
+                    ae(({1234, 5678} if exp_run else set(), int(exp_run)), (pids, runner.call_count))
+                    ae((pids, []), (st.skyrim_pids(runner=runner, windows=win_flag), st.skyrim_process_details([], runner=runner, windows=win_flag)))
+        with po(st, "skyrim_pids", {0, 100, 200, 300}), po(st, "terminate_tree", SimpleNamespace(returncode=0)) as tk:
             stopped = st.stop_owned_skyrim({100}, windows=True)
-            self.assertEqual([200, 300], stopped)
-            self.assertEqual([200, 300], [c.args[0] for c in tk.call_args_list])
-            self.assertEqual([], st.stop_owned_skyrim(set(), windows=False))
+            ae(([200, 300], [200, 300], []), (stopped, [c.args[0] for c in tk.call_args_list], st.stop_owned_skyrim(set(), windows=False)))
         for base in ({}, {"__COMPAT_LAYER": "RunAsInvoker"}, {"__COMPAT_LAYER": "highdpiaware"}):
             e1 = sh.game_launch_env(base)
-            self.assertEqual(e1, sh.game_launch_env(e1))
+            ae(e1, sh.game_launch_env(e1))
         good_lease = {"run_id": "r", "attempt_id": "a", "user": "PC\\u", "session_id": 1, "pid": 100, "start_filetime": 9, "issued_at": 100.0, "expires_at": 200.0, "ttl_seconds": 100.0, "port": 1234, "key": "a" * 64}
-        self.assertEqual(100, sh._validate_lease_state(good_lease, 150.0)["pid"])
+        ae(100, sh._validate_lease_state(good_lease, 150.0)["pid"])
         for mut, now in (({**good_lease, "pid": True}, 150.0), ({**good_lease, "ttl_seconds": float("nan")}, 150.0), (good_lease, 200.0), ({**good_lease, "extra": 1}, 150.0)):
             with self.assertRaises(sh.DesktopLeaseError):
                 sh._validate_lease_state(mut, now)
     def test_prop_esp_parent_remap_ofst_cell_and_xxxx(self):
         cp_cell = {t.encode() for t in cp.LAYOUT["CELL"]}
         tr_cell = tr._PARENT_FORM_IDS[b"CELL"] | tr._PARENT_FORM_ID_ARRAYS[b"CELL"] | tr._PARENT_NON_FORM_IDS[b"CELL"]
-        self.assertTrue(cp_cell <= tr_cell)
+        at(cp_cell <= tr_cell)
         for trial in range(12):
             root = self.base / f"esp_{trial}"
             root.mkdir()
@@ -90,15 +89,15 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         for _ in range(15):
             vers.append(".".join(str(self.rng.randint(0, 12)) for _ in range(self.rng.randint(1, 5))) + self.rng.choice(["", "a", "-rc1", ".0"]))
         for a in vers:
-            self.assertEqual(0, bt.compare_versions(a, a))
+            ae(0, bt.compare_versions(a, a))
             for b in vers:
                 ab = bt.compare_versions(a, b)
                 ba = bt.compare_versions(b, a)
-                self.assertEqual(ab, -ba)
+                ae(ab, -ba)
                 for c in vers:
                     bc = bt.compare_versions(b, c)
                     ac = bt.compare_versions(a, c)
-                    if ab == 0: self.assertEqual(bc, ac)
+                    if ab == 0: ae(bc, ac)
                     if ab < 0 and bc < 0: self.assertLess(ac, 0)
     def test_prop_kleene_k3_algebra_exhaustive(self):
         vals, rank = (False, bt.UNKNOWN, True), {bt.UNKNOWN: 0, False: 1, True: 1}
@@ -122,16 +121,14 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         is_m = lambda n: n.lower().endswith(".esm")
         masters_of = lambda n: {"b.esp": ["Occlusion.esp"]}.get(n.casefold(), [])
         ce = ["Skyrim.esm", "DynDOLOD.esm", "ModOps - CHT Fill.esp", "DynDOLOD.esp", "A.esp"]
-        self.assertTrue(lod.placement_problems(ce, is_m))
+        at(lod.placement_problems(ce, is_m))
         for _ in range(300):
             ns = self.rng.sample(pool, self.rng.randint(2, len(pool)))
             m_fn = masters_of if self.rng.random() < 0.5 else None
             p1 = lod.place_lod_plugins(ns, is_m, tail=("synth.esp",), masters_of=m_fn)
-            self.assertEqual(sorted(ns), sorted(p1))
-            self.assertEqual(p1, lod.place_lod_plugins(p1, is_m, tail=("synth.esp",), masters_of=m_fn))
+            ae((sorted(ns), p1), (sorted(p1), lod.place_lod_plugins(p1, is_m, tail=("synth.esp",), masters_of=m_fn)))
             probs = lod.placement_problems(ns, is_m, tail=("synth.esp",), masters_of=m_fn)
-            self.assertEqual(probs == [], p1 == ns)
-            self.assertEqual([], lod.placement_problems(p1, is_m, tail=("synth.esp",), masters_of=m_fn))
+            ae((probs == [], []), (p1 == ns, lod.placement_problems(p1, is_m, tail=("synth.esp",), masters_of=m_fn)))
     def test_prop_topological_and_priority_invariants(self):
         for _ in range(200):
             nodes = [f"m{i}" for i in range(self.rng.randint(2, 16))]
@@ -140,8 +137,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             idx = {x: i for i, x in enumerate(perm)}
             preds = {x: [y for y in nodes if idx[y] < idx[x] and self.rng.random() < 0.3] for x in nodes}
             out = sort.topological(nodes, preds)
-            self.assertEqual(sorted(nodes), sorted(out))
-            self.assertEqual(out, sort.topological(out, preds))
+            ae((sorted(nodes), out), (sorted(out), sort.topological(out, preds)))
             pos = {x: i for i, x in enumerate(out)}
             for u, ps in preds.items():
                 for p in ps: self.assertLess(pos[p], pos[u])
@@ -154,29 +150,31 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             ns = self.rng.sample(mods, self.rng.randint(1, len(mods)))
             p1 = sort.pgpatcher_priority(ns)
             r1 = sort.repair_lowest_priority(ns)
-            self.assertEqual((sorted(ns), p1), (sorted(p1), sort.pgpatcher_priority(p1)))
-            self.assertEqual((sorted(ns), r1), (sorted(r1), sort.repair_lowest_priority(r1)))
-            if sort.REPAIR_MOD in r1: self.assertEqual(sort.REPAIR_MOD, r1[-1])
+            ae(
+                ((sorted(ns), p1), (sorted(ns), r1),),
+                ((sorted(p1), sort.pgpatcher_priority(p1)), (sorted(r1), sort.repair_lowest_priority(r1)),),
+            )
+            if sort.REPAIR_MOD in r1: ae(sort.REPAIR_MOD, r1[-1])
     def test_prop_model_isolation_denial_proof_and_url_guard(self):
         unsafe = self.base / "unsafe-ctx"
-        (unsafe / "Local").mkdir(parents=True)
-        (unsafe / "AGENTS.md").write_text("private instructions", "utf-8")
+        md(unsafe / "Local")
+        put(unsafe / "AGENTS.md", "private instructions")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as exc: models._safe_prompt_root()
-            self.assertEqual("CONTEXT_FILES_IN_TEMP_ANCESTRY", exc.exception.reason)
+            ae("CONTEXT_FILES_IN_TEMP_ANCESTRY", exc.exception.reason)
             tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-carbon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-carbon-high"}]}}
-            with mock.patch.object(models, "_agy_verified", return_value=True), mock.patch.object(models, "_direct_executable", return_value="agy.exe"):
+            with po(models, "_agy_verified", True), po(models, "_direct_executable", "agy.exe"):
                 res = models.run("translate", "tiny", backend="agy", model="gemini-4-carbon-high", listing=tbl, settings=self.base / "absent.json", runner=lambda *a, **kw: {"status": "OK", "stdout": b'{"status":"SUCCESS","response":"{\\"ok\\":true}"}', "stderr": b"", "code": 0, "reason": ""})
-            self.assertTrue(res["ok"])
+            at(res["ok"])
         for tname in ("write_file", "Write_File", "run_command", "browser_open"):
             ev_mix = json.dumps({"events": [{"type": "permission_denied", "tool": "write_file"}, {"type": "tool_call", "id": "x1", "tool": tname}, {"type": "tool_result", "tool_call_id": "x1", "status": "ok"}]}).encode()
-            self.assertEqual((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(ev_mix))
+            ae((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(ev_mix))
             st_mix = (json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": tname, "state": "DONE"}}) + "\n" + json.dumps({"event": "result", "result": {"denied_actions": ["command"]}})).encode()
-            self.assertEqual((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(st_mix))
+            ae((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(st_mix))
         for bad in ("http://example.com/v1", "https://10.0.0.1/v1", "https://[fc00::1]/v1", "http://user:pass@127.0.0.1:1/v1", "http://127.0.0.1:1/v1?x=1", "https://api.example.com/v1"):
             with self.assertRaises(ValueError): models.local_url(bad)
         scrubbed = models.scrub_text(r"path C:\Users\alice\Docs\secret.txt; save AutoSave_1.ess")
-        self.assertTrue("<user>" in scrubbed and "<save>" in scrubbed and not any(s in scrubbed for s in ("alice", "secret.txt", "AutoSave_1")))
+        at("<user>" in scrubbed and "<save>" in scrubbed and not any(s in scrubbed for s in ("alice", "secret.txt", "AutoSave_1")))
     def test_prop_backup_chronological_order_same_second(self):
         import modops_vfs_engine
         for trial in range(25):
@@ -190,7 +188,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                     d = bdir / name
                     if d.exists(): continue
                     d.mkdir()
-                    (d / "manifest.json").write_text("{}", "utf-8")
+                    put(d / "manifest.json", "{}")
                     t = 1700000000.0 + idx * 10.0
                     os.utime(d, (t, t))
                     os.utime(d / "manifest.json", (t, t))
@@ -199,38 +197,38 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                 vnames = {v.name for v in victims if v.name.startswith(prefix)}
                 kept_items = [k for k, d in items if d.name not in vnames]
                 del_items = [k for k, d in items if d.name in vnames]
-                self.assertTrue(not del_items or max(del_items) < min(kept_items))
+                at(not del_items or max(del_items) < min(kept_items))
     def test_prop_bodyslide_cold_guard_and_case_preservation(self):
-        out_mod = self.mo2 / "mods" / "BodySlide Output"
-        self.assertFalse(bp._merge_current(out_mod, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "fp", "files": {}}, "fp"))
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide\n+Src\n+BodySlide Output\n", "utf-8")
-        tool = self.mo2 / "mods" / "BodySlide" / "CalienteTools" / "BodySlide"
-        tool.mkdir(parents=True)
-        (tool / "BodySlide.exe").write_bytes(b"exe")
-        (tool / "Config.xml").write_text("<Config/>", "utf-8")
-        src = self.mo2 / "mods" / "Src" / "CalienteTools" / "BodySlide"
-        (src / "SliderPresets").mkdir(parents=True)
-        (src / "SliderGroups").mkdir(parents=True)
-        (src / "SliderPresets" / "p.xml").write_text("<SliderPresets><Preset name=\"P1\"/></SliderPresets>", "utf-8")
-        (src / "SliderGroups" / "g.xml").write_text("<SliderGroups><Group name=\"G1\"/></SliderGroups>", "utf-8")
-        (out_mod / "meshes").mkdir(parents=True)
-        old_nif = out_mod / "meshes" / "body.nif"
-        old_nif.write_bytes(b"old-nif")
-        (out_mod / bp.BODY_ADDITIONS).write_text(json.dumps({"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "old", "files": {"meshes/body.nif": sh.hash_file(old_nif)}, "source_fingerprints": {"Src": "old"}}), "utf-8")
+        out_mod = self.mp('BodySlide Output')
+        af(bp._merge_current(out_mod, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "fp", "files": {}}, "fp"))
+        put(self.pf("modlist.txt"), "+BodySlide\n+Src\n+BodySlide Output\n")
+        tool = self.mp('BodySlide/CalienteTools/BodySlide')
+        md(tool)
+        put(tool / "BodySlide.exe", b"exe")
+        put(tool / "Config.xml", "<Config/>")
+        src = self.mp('Src/CalienteTools/BodySlide')
+        md(src / "SliderPresets")
+        md(src / "SliderGroups")
+        put(src / 'SliderPresets/p.xml', "<SliderPresets><Preset name=\"P1\"/></SliderPresets>")
+        put(src / 'SliderGroups/g.xml', "<SliderGroups><Group name=\"G1\"/></SliderGroups>")
+        md(out_mod / "meshes")
+        old_nif = out_mod / 'meshes/body.nif'
+        put(old_nif, b"old-nif")
+        wjson(out_mod / bp.BODY_ADDITIONS, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "old",
+            "files": {"meshes/body.nif": sh.hash_file(old_nif)}, "source_fingerprints": {"Src": "old"}})
         cfg = {"enabled": True, "merge_missing": True, "tool_mod": "BodySlide", "source_mods": ["Src"], "preset": "P1", "groups": ["G1"], "output_mod": "BodySlide Output", "tool_sha256": sh.hash_file(tool / "BodySlide.exe")}
         def fake_runner(argv, **_kw):
             td = Path(argv[argv.index("--targetdir") + 1])
-            (td / "Meshes").mkdir(parents=True, exist_ok=True)
-            (td / "Meshes" / "Body.nif").write_bytes(b"new-nif")
+            md(td / "Meshes")
+            put(td / 'Meshes/Body.nif', b"new-nif")
             return SimpleNamespace(returncode=0, stdout="ok")
-        with mock.patch.object(modops, "skyrim_running", return_value=False), mock.patch.object(wq, "mo2_running", return_value=True) as mo2:  # never read the live host
+        with po(modops, "skyrim_running", False), po(wq, "mo2_running", True) as mo2:  # never read the live host
             blocked = bp.run_bodyslide(self.ctx, cfg, execute=True, runner=mock.Mock(side_effect=AssertionError("ran while MO2 was open")))
-            self.assertEqual(("UNVERIFIED", True, b"old-nif"), (blocked["status"], "close MO2 and Skyrim" in blocked["reason"], old_nif.read_bytes()), blocked)
+            ae(("UNVERIFIED", True, b"old-nif"), (blocked["status"], "close MO2 and Skyrim" in blocked["reason"], rbytes(old_nif)), blocked)
             mo2.return_value = False
             res = bp.run_bodyslide(self.ctx, cfg, execute=True, runner=fake_runner)
-        self.assertEqual("GENERATED", res["status"], res)
-        self.assertEqual((1, 0), (res["rebuilt_count"], res["removed_count"]))
-        self.assertEqual(b"new-nif", (out_mod / "Meshes" / "Body.nif").read_bytes())
+        ae("GENERATED", res["status"], res)
+        at(((1, 0)) == ((res["rebuilt_count"], res["removed_count"])) and (b"new-nif") == (rbytes(out_mod / 'Meshes/Body.nif')))
     def test_prop_book_split_roundtrip_and_atom_injection(self):
         atoms = ["<Alias=Player>", "[pagebreak]", "[SURV=Cold water.]", "[emphasis mine]", "%s", "$GOLD", "{0}", "\r\n\r\n", "\n\n"]
         words = ["Skyrim", "Whiterun", "dragon", "chronicle", "winter", "mountain", "valley", "scroll"]
@@ -240,18 +238,19 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                 chunks.append(self.rng.choice(atoms) if self.rng.random() < 0.18 else self.rng.choice(words))
             book = " ".join(chunks)
             sp = mt._split_long_book(book)
-            self.assertTrue(all(0 < len(s) <= mt.MAX_SOURCE_CHARS for s in sp["segments"]))
-            self.assertEqual(book, mt._join_long_book(sp, sp["segments"]))
-        self.assertFalse(mt._book_import_atoms_match("Read [emphasis mine] now.", "閱讀 [pagebreak] 現在。"))
-        self.assertFalse(mt._book_import_atoms_match("Keep [SURV=A] now.", "保留 [SURV=B] 現在。"))
+            at((all(0 < len(s) <= mt.MAX_SOURCE_CHARS for s in sp["segments"])) and (book) == (mt._join_long_book(sp, sp["segments"])))
+        at(
+            not (mt._book_import_atoms_match("Read [emphasis mine] now.", "閱讀 [pagebreak] 現在。"))
+            and not (mt._book_import_atoms_match("Keep [SURV=A] now.", "保留 [SURV=B] 現在。"))
+        )
     def test_prop_bootstrap_onedrive(self):
         for p, want in ((r"C:\Users\u\OneDrive\Docs", True), (r"C:\Users\u\OneDrive - Org\Docs", True), (r"C:/Users/u/onedrive/Docs", True), (r"C:\Users\u\OneDriveBackup\Docs", False), (r"C:\Users\u\MyOneDrive\Docs", False)):
-            self.assertEqual(want, boot.is_onedrive_path(p))
+            ae(want, boot.is_onedrive_path(p))
     def test_prop_done_fastpath_vision_monotonicity(self):
         for bad in (None, True, False, float("nan"), float("inf"), float("-inf"), "bad"):
             self.assertIsNone(done_mod._epoch(bad))
         shot = self.base / "shot.png"
-        shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 120)
+        put(shot, b"\x89PNG\r\n\x1a\n" + b"x" * 120)
         absent = lambda n: {"name": n, "status": "UNAVAILABLE", "reason": "NOT_INSTALLED", "models": []}
         bare = {"backends": [absent("claude-cli"), absent("agy")], "jobs": {"vision": ["claude-cli", {"backend": "agy", "model": "m"}, "none"]}}
         verdict = {"status": "UNVERIFIED", "reason": "VISION_NO_VERIFIED_BACKEND: none", "answer": None, "attempts": [{"status": "UNAVAILABLE"}]}
@@ -259,20 +258,21 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         checks += [{"name": n, "status": "UNVERIFIED", "reason": "MCM_NAVIGATION_UNVERIFIED"} for n in sorted(uiqa.MCM_PHASE_REQUIRED)] + [{"name": "mcm_closed", "status": "PASS"}]
         res = {k: {"status": "PASS"} for k in ("actions", "extra_actions", "combat_qa", "perf", "face_discoloration_fix", "save_check")}
         res.update(main_menu_qa={**verdict, "screenshot": str(shot)}, camera_qa={uiqa.CAMERA_GATING_GROUP: {**verdict, "screenshot": str(shot)}}, ui_qa={"phase": "all", "reason": "UI_SCREEN_OR_NATIVE_UNVERIFIED", "checks": checks, "navigation": [{"step": 0, "verdict": verdict}]})
-        self.assertEqual("DETERMINISTIC_NO_BACKEND", wq.deterministic_vision_fallback(res, bare))
+        ae("DETERMINISTIC_NO_BACKEND", wq.deterministic_vision_fallback(res, bare))
         self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
         self.assertIsNone(wq.deterministic_vision_fallback({**res, "perf": {"status": "FAIL"}}, bare))
         self.assertIsNone(wq.deterministic_vision_fallback(res, {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK"}], "jobs": {"vision": ["agy", "none"]}}))
-        with mock.patch.object(done_mod, "_critical_checks" if hasattr(done_mod, "_critical_checks") else "_check_verify", side_effect=lambda *a: {"id": "verify", "criterion": "c", "status": done_mod.DONE, "evidence": "e", "reason": "ok"}):
+        with po(done_mod, "_critical_checks" if hasattr(done_mod, "_critical_checks") else "_check_verify", se=lambda *a: {"id": "verify", "criterion": "c",
+            "status": done_mod.DONE, "evidence": "e", "reason": "ok"}):
             rep = done_mod.done_report(self.ctx, go_report={"mode": "VERIFY", "result": "VERIFY_FAIL"}, write=False)
-            self.assertEqual(done_mod.NOT_DONE, rep["status"])
-        self.assertTrue(fp.final_blockers(self.ctx, {"rows": [{"id": "loot", "status": "NOT_DONE"}, {"id": "lod", "status": "DONE"}]}))
+            ae(done_mod.NOT_DONE, rep["status"])
+        at(fp.final_blockers(self.ctx, {"rows": [{"id": "loot", "status": "NOT_DONE"}, {"id": "lod", "status": "DONE"}]}))
     def test_prop_uia_ps1_static_invariants(self):
-        ps1 = ROOT / "tools" / "uia" / "Drive-Window.ps1"
-        raw = ps1.read_bytes()
-        self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw)
+        ps1 = ROOT / 'tools/uia/Drive-Window.ps1'
+        raw = rbytes(ps1)
+        at(raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw)
         txt = raw.decode("utf-8-sig")
-        self.assertFalse(any(bad in txt.lower() for bad in ("invoke-expression", "$matches")))
+        af(any(bad in txt.lower() for bad in ("invoke-expression", "$matches")))
         for sym in ("Find-StepScope", "Find-BlockingDialog", "Send-ButtonClick", "Invoke-ClickWithRetry", "0x00F5"):
             self.assertIn(sym, txt)
     def test_prop_lod_lock_preserves_rows_and_syncs_loadorder(self):
@@ -281,7 +281,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         pool = ["X.esm", "Y.esm", "A.esp", "B.esp", "C.esp", "DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp", "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp", "ModOps - Face Forward.esp"]
         for trial in range(150):
             prof = self.base / "lock" / str(trial)
-            prof.mkdir(parents=True)
+            md(prof)
             ns = self.rng.sample(pool, self.rng.randint(3, len(pool)))
             act = {n.casefold(): self.rng.random() < 0.8 for n in ns}
             rows = [("*" if act[n.casefold()] else "") + n for n in ns]
@@ -289,21 +289,21 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                 rows.append(self.rng.choice(rows).lstrip("*"))
             lo_pool = [n for idx, n in enumerate(ns) if trial % 7 != 0 or idx % 2 == 0]
             lo = ["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm", *lo_pool] + (["Dawnguard.esm"] if trial % 3 == 0 else [])
-            (prof / "plugins.txt").write_text("\n".join(rows) + "\n", "utf-8")
-            (prof / "loadorder.txt").write_text("\n".join(lo) + "\n", "utf-8")
+            put(prof / "plugins.txt", "\n".join(rows) + "\n")
+            put(prof / "loadorder.txt", "\n".join(lo) + "\n")
             lod.lock_lod_order(prof, is_m, write)
-            out = [r.strip() for r in (prof / "plugins.txt").read_text("utf-8").splitlines() if r.strip()]
+            out = [r.strip() for r in rtxt(prof / "plugins.txt").splitlines() if r.strip()]
             names = [r.lstrip("*") for r in out]
-            self.assertEqual(len(names), len({n.casefold() for n in names}), trial)
-            self.assertEqual(act, {r.lstrip("*").casefold(): r.startswith("*") for r in out}, trial)
+            ae(len(names), len({n.casefold() for n in names}), trial)
+            ae(act, {r.lstrip("*").casefold(): r.startswith("*") for r in out}, trial)
             keys = {n.casefold() for n in names}
-            lo_out = [r.strip() for r in (prof / "loadorder.txt").read_text("utf-8").splitlines() if r.strip()]
-            self.assertEqual([n.casefold() for n in names], [n.casefold() for n in lo_out if n.casefold() in keys], trial)
+            lo_out = [r.strip() for r in rtxt(prof / "loadorder.txt").splitlines() if r.strip()]
+            ae([n.casefold() for n in names], [n.casefold() for n in lo_out if n.casefold() in keys], trial)
             unlisted = [r.casefold() for r in lo if r.casefold() not in keys]
-            self.assertEqual(unlisted, [r.casefold() for r in lo_out if r.casefold() not in keys], trial)
+            ae(unlisted, [r.casefold() for r in lo_out if r.casefold() not in keys], trial)
             if "A.esp" in keys and "ccBGSSSE001-Fish.esm" not in keys:
                 self.assertLess(lo_out.index("ccBGSSSE001-Fish.esm"), lo_out.index("A.esp"), trial)
-            self.assertEqual([], lod.lock_lod_order(prof, is_m, write), trial)
+            ae([], lod.lock_lod_order(prof, is_m, write), trial)
     def test_prop_display_awake_nesting_and_desktop_tristate(self):
         state = {"cur": 0x80000000}
         def set_state(flags):
@@ -316,15 +316,15 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             with st.display_awake(kernel32=k32):
                 if level > 1:
                     nest(level - 1)
-                self.assertEqual(0x80000003, state["cur"], level)
+                ae(0x80000003, state["cur"], level)
         for depth in range(1, 5):
             nest(depth)
-            self.assertEqual(0x80000000, state["cur"], depth)
+            ae(0x80000000, state["cur"], depth)
         calls_os = []
         oneshot_rec = SimpleNamespace(SetThreadExecutionState=lambda flags: (calls_os.append(flags), 1)[1], GetCurrentThreadId=lambda: 7)
         with st.display_awake(kernel32=oneshot_rec):
             pass
-        self.assertEqual([0x80000003, 0x80000001], calls_os)
+        ae([0x80000003, 0x80000001], calls_os)
         names = {101: "Default"}
         def query(handle, index, buf, size, needed):
             if handle in names:
@@ -333,44 +333,45 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             return False
         locked = SimpleNamespace(GetThreadDesktop=lambda tid: 101, OpenInputDesktop=lambda flags, inherit, access: 0, GetUserObjectInformationW=query, CloseDesktop=lambda h: True)
         res = st.desktop_isolation_status(user32=locked, kernel32=k32)
-        self.assertEqual(("Default", None, None), (res["thread_desktop"], res["input_desktop"], res["isolated"]))
+        ae(("Default", None, None), (res["thread_desktop"], res["input_desktop"], res["isolated"]))
     def test_prop_conflict_patch_input_ignores_modops_tail(self):
         root = self.base / "cpfp"
         root.mkdir()
         paths = {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}
         for p in paths.values():
-            p.write_bytes(b"1111")
+            put(p, b"1111")
         order = list(paths)
         vis = {n.casefold(): {"path": str(p)} for n, p in paths.items()}
         before = cp.fingerprint(order, vis, cache={})
         for _ in range(8):
             paths["ModOps - Face Forward.esp"].write_bytes(self.rng.randbytes(16))
             paths["ModOps - CHT Fill.esp"].write_bytes(self.rng.randbytes(16))
-            self.assertEqual(before, cp.fingerprint(order, vis, cache={}))
+            ae(before, cp.fingerprint(order, vis, cache={}))
         for name in ("Base.esp", "DynDOLOD.esp"):  # the patch is built after the LOD, so it reads both
             paths[name].write_bytes(b"2222")
             self.assertNotEqual(before, before := cp.fingerprint(order, vis, cache={}))
     def test_prop_lod_profile_capture_and_partial_disable_sync_loadorder(self):
         import modops_autogen as ag
-        prof = self.base / "i5" / "prof"
-        mo2 = self.base / "i5" / "mo2"
-        prof.mkdir(parents=True)
-        (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
-        (mo2 / "mods" / "DynDOLOD Output" / "DynDOLOD.esp").write_bytes(b"LOD")
+        prof = self.base / 'i5/prof'
+        mo2 = self.base / 'i5/mo2'
+        md(prof)
+        md(mo2 / 'mods/DynDOLOD Output')
+        put(mo2 / 'mods/DynDOLOD Output/DynDOLOD.esp', b"LOD")
         ml = b"+Base\n+DynDOLOD Output\n"
         pl = b"*Base.esp\n*DynDOLOD.esp\n"
         lo = b"Base.esp\nDynDOLOD.esp\n"
         for name, data in (("modlist.txt", ml), ("plugins.txt", pl), ("loadorder.txt", lo)):
-            (prof / name).write_bytes(data)
+            put(prof / name, data)
         with ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):
-            (prof / "loadorder.txt").write_bytes(b"MUTATED\n")
-        self.assertEqual((ml, pl, lo), tuple((prof / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")))
+            put(prof / "loadorder.txt", b"MUTATED\n")
+        ae((ml, pl, lo), tuple(rbytes(prof / n) for n in ("modlist.txt", "plugins.txt", "loadorder.txt")))
         with self.assertRaises(RuntimeError), ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):
             (prof / "loadorder.txt").write_bytes(b"MUTATED\n")
             raise RuntimeError("boom")
-        self.assertEqual(lo, (prof / "loadorder.txt").read_bytes())
+        ae(lo, rbytes(prof / "loadorder.txt"))
         ctx = SimpleNamespace(mo2=mo2, profile_dir=prof)
         disabled = ag.disable_partial_lod_chain(ctx)
-        self.assertEqual(["DynDOLOD Output"], disabled)
-        self.assertEqual(["*Base.esp"], (prof / "plugins.txt").read_text("utf-8").splitlines())
-        self.assertEqual(["Base.esp"], (prof / "loadorder.txt").read_text("utf-8").splitlines())
+        ae(
+            (["DynDOLOD Output"], ["*Base.esp"], ["Base.esp"],),
+            (disabled, rtxt(prof / "plugins.txt").splitlines(), rtxt(prof / "loadorder.txt").splitlines(),),
+        )

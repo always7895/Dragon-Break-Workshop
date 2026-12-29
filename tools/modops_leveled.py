@@ -1,12 +1,11 @@
 from collections import Counter
 from pathlib import Path
 from modops_decision_engine import read_record
-from modops_shared import _err, cf, pmap
+from modops_shared import _err, cf, pmap, load_consts, g0, push
 from modops_vfs_engine import (
     PluginError, _READ_Z, _folded, _pk, _plugin, _u32, _up,
     iter_records, iter_subrecords, pack_record, pack_subrecord, read_tes4, resolve_formid,
 )
-from modops_shared import load_consts
 load_consts(globals(), "leveled_c")
 TYPES = _QT1
 _HEAD = _QT0
@@ -70,7 +69,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
             continue
         errors.extend(data["errors"])
         masters_of[key] = _folded(data["masters"])
-        for rk, rec in data["lists"].items(): versions.setdefault(rk, []).append((pos, item["name"], rec))
+        for rk, rec in data["lists"].items(): push(versions, rk, (pos, item["name"], rec))
     plan = []
     skipped = []
     for rk, rows in versions.items():
@@ -85,7 +84,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
         for at, (_p, name, rec) in enumerate(overriders):
             if name == winner[1] or any(name.casefold() in masters_of.get(l[1].casefold(), ()) for l in overriders[at + 1:]): continue
             if n := add_entries(merged, [e for e in rec["entries"] if _entry_key(e) not in base and e[0] not in base_refs]):
-                added_by[name] = added_by.get(name, 0) + n
+                added_by[name] = g0(added_by, name) + n
         if not added_by: continue
         merged.sort(key=lambda e: e[1])
         row = {

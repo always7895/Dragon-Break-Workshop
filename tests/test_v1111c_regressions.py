@@ -2,7 +2,7 @@ import datetime as dt, json, os, time, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, ROOT, modops, put, quiet
+from fixture import FakeMO2, ROOT, modops, put, quiet, pm, rtxt
 from _helpers import bsa_file, group, plugin_bytes, record, sub
 import modops_compact as cmp, modops_compat_patches as cpp, modops_conflict_patch as cp, modops_conflicts as conf
 import modops_fastpath as fp, modops_leveled as lv, modops_lod as lod, modops_mcm as mcm, modops_oar as oar
@@ -14,7 +14,7 @@ lj, jd, jl, ME = modops.load_json, json.dumps, json.loads, modops.ModopsError
 
 class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
     def _mods(self, *names):
-        put(self.ctx.profile_dir / "modlist.txt", "".join(f"+{n}\n" for n in names))
+        put(self.pf("modlist.txt"), "".join(f"+{n}\n" for n in names))
         return self.mo2 / "mods"
 
     def test_requirements_batch25_split_budget_cache_and_batched_candidates(self):
@@ -74,15 +74,15 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
 
     def test_damaged_stat_cache_pandora_skip_tool_rules_and_pgpatcher(self):
         eq, ok, mp, c = self.assertEqual, self.assertTrue, mock.patch.object, self.ctx
-        out = self.mo2 / "mods/LODOut"
+        out = self.mp('LODOut')
         f, files = put(out / "meshes/a.nif", b"hello"), {"meshes/a.nif": sh.sha256_bytes(b"hello")}
         dm = lambda: rules.damaged(out, files, ctx=c)
         os.utime(f, (1700000000, 1700000000))
         eq("", dm())
         with mp(sh, "hash_file", side_effect=AssertionError("should use stat cache")): eq("", dm())
-        f.write_bytes(b"tampered!")
+        put(f, b"tampered!")
         ok("changed" in dm())
-        f.write_bytes(b"HELLO")
+        put(f, b"HELLO")
         os.utime(f, (1700000100, 1700000100))
         ok("changed" in dm())
 
@@ -117,8 +117,8 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         done, lp = mods / "PGPatcher Output/PGPatcher.esp", exe.parent / "log/PGPatcher.log"
         proc = mock.Mock(pid=999, returncode=0, poll=mock.Mock(return_value=None))
         spawn = lambda *a, **k: (put(lp, "Finished patching cleanly\n"), put(done, b"esp"), proc)[2]
-        with mock.patch("subprocess.Popen", side_effect=spawn), mp(modops, "terminate_tree") as kill, \
-                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]):
+        with pm("subprocess.Popen", se=spawn), mp(modops, "terminate_tree") as kill, \
+                pm("time.sleep"), pm("time.monotonic", se=[0, 1, 2, 3]):
             modops.run_mo2_generator(c, exe, [], "PGPatcher", done_file=done)
         eq(1, kill.call_count)
         put(lp, "hdr1\nFinished patching cleanly\n")
@@ -161,7 +161,7 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         put(c.profile_dir / "modlist.txt", "+Grass Cache\n")
         ig = lambda: fp.install_digests(c)["install/grass cache"]
         d1 = ig()
-        cg_a.write_bytes(b"1234")
+        put(cg_a, b"1234")
         d1b = ig()
         P("Grass Cache/Grass/b.cgid", b"2")
         ok(d1 != d1b and d1b != ig())
@@ -242,7 +242,7 @@ class V1111cTrackBRegressions(FakeMO2, unittest.TestCase):
         put(ow_sc, jd(custom_d))
         rep2 = quiet(mcm.apply_runtime_settings, c, **kw)
         eq((False, str(ow_sc), True, custom_d), (
-            rep2["smoothcam"]["overwrite_cleared"], rep2["smoothcam"]["path"], "# edited" in wh_m.read_text("utf-8"), lj(ow_sc)))
+            rep2["smoothcam"]["overwrite_cleared"], rep2["smoothcam"]["path"], "# edited" in rtxt(wh_m), lj(ow_sc)))
 
         P("Keys/MCM/Config/StillUndecided/settings.ini", "[A]\nx=1\n")
         ver = mcm.verify_runtime_settings(c, **kw)

@@ -36,7 +36,7 @@ def build_espfe(masters, globs):  # no timestamps, so compile(parse(compile(x)))
         ESL_FLAG,
     )
 def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False):  # FNAM s/l/f comes from the master
-    read_master = read_master or (lambda name: (Path(ctx.data_dir) / name).read_bytes())
+    read_master = read_master or (lambda name: (Path(ctx.data_dir, name)).read_bytes())
     want = {g["master"].casefold() for g in specs["globals"]}
     masters = [p for p in ctx.load_order if p.casefold() in want]
     if len(masters) != len(want): raise ValueError("Q2_MASTER_MISSING")
@@ -54,7 +54,7 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
         out.append(((index[key] << 24) | local, own[0], own[1], value))
     if len({o[0] for o in out}) != len(out): raise ValueError("Q2_DUPLICATE_GLOBAL")
     data = build_espfe(masters, sorted(out))
-    if not dry_run: _commit(Path(ctx.mods_dir) / CLASSIC_MOD_NAME, {CLASSIC_ESP_NAME: data})
+    if not dry_run: _commit(Path(ctx.mods_dir, CLASSIC_MOD_NAME), {CLASSIC_ESP_NAME: data})
     return {"plugin": CLASSIC_ESP_NAME, "bytes": data, "sha256": sha256_bytes(data), "masters": masters}
 def _commit(mod_dir, files):  # swap the whole owned mod in as one unit so the .esp and .pex never diverge (WN-07)
     stage = mod_dir.with_name(mod_dir.name + ".staging")

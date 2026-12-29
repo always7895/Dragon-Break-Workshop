@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fixture import FakeMO2, ROOT, modops, put
+from fixture import FakeMO2, ROOT, modops, put, pm, po, rbytes, rjson, rtxt, wjson, md, ae, at
 from _helpers import bsa_file
 import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, modops_nexus_api as nxapi
 import modops_owner_click as oc, modops_size as size, modops_sources as src, modops_stability as st, modops_systemone as s1
@@ -24,9 +24,9 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         if drop_cs:
             t.cs.unlink()
         else:
-            cs_doc = {**({"Version": cs_ver} if cs_ver else {}), **json.loads(t.cs.read_text("utf-8"))}
+            cs_doc = {**({"Version": cs_ver} if cs_ver else {}), **rjson(t.cs)}
             for sec, vals in (cs_extra or {}).items(): cs_doc.setdefault(sec, {}).update(vals)
-            t.cs.write_text(json.dumps(cs_doc), "utf-8")
+            wjson(t.cs, cs_doc)
         disp = {"display": display} if display is not None else {}
         modops.write_json(t.ctx.profile_dir / "modops-hardware-report.json", {"gpu": {"vram_bytes": 32 << 30}, **disp})
         return t, dict(t.hardware, gpu=gpu, refresh_hz=hz, vrr=vrr, **(extra_hw or {}))
@@ -38,12 +38,12 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         t, h = self._case(trp_user="[Overlay]\nLanguage=en\n")
         res = st.tune(t.ctx, dry_run=False, hardware=h, preset=c1)
         u_txt = (t.mo2 / p_sub / inis[1]).read_text("utf-8")
-        self.assertEqual((True, 0, True, False), (
-            res["frame_generation"], json.loads(t.cs.read_text("utf-8"))["Upscaling"]["frameGenerationMode"],
+        ae((True, 0, True, False), (
+            res["frame_generation"], rjson(t.cs)["Upscaling"]["frameGenerationMode"],
             "Enabled = true" in (t.mo2 / p_sub / inis[0]).read_text("utf-8"), bool(re.search(r"(?m)^Enabled\s*=", u_txt))))
         t_rat, h_rat = self._case(hz=60, trp_user="[Overlay]\nLanguage=en\n")
         st.tune(t_rat.ctx, dry_run=False, hardware=h_rat, preset=c1)
-        self.assertTrue(
+        at(
             (re.search('(?m)^Enabled\\s*=', (t_rat.mo2 / p_sub / inis[1]).read_text('utf-8')) is None)
             and (st.tune(t_rat.ctx, dry_run=False, hardware=dict(h_rat, refresh_hz=240), preset=c1)['frame_generation'])
         )
@@ -54,68 +54,68 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         st.tune(t2u.ctx, dry_run=False, hardware=h2u, preset=c1)
         self.assertRegex((t2u.mo2 / p_sub / inis[1]).read_text("utf-8"), r"(?m)^Enabled\s*=\s*true\b")
         t3, h3 = self._case(trp_user="[FrameGeneration]\nEnabled=true\n")
-        with mock.patch.object(modops, "read_local_settings", return_value={"tune": {"fg": False}}):
+        with po(modops, "read_local_settings", {"tune": {"fg": False}}):
             r3 = st.tune(t3.ctx, dry_run=False, hardware=h3)
         t3b, h3b = self._case()
         modops.write_json(t3b.ctx.profile_dir / "modops-c1.json", {"fg": False})
         t3c, h3c = self._case()
-        (t3c.ctx.profile_dir / "modops-c1.json").write_text("[]", "utf-8")
+        put(t3c.ctx.profile_dir / "modops-c1.json", "[]")
         t4, h4 = self._case(gpu="AMD Radeon RX 7900 XTX", trp_ini="[FrameGeneration]\nEnabled=true\n",
                             trp_user="[FrameGeneration]\nEnabled=true\n")
         st.tune(t4.ctx, dry_run=False, hardware=h4)
-        self.assertEqual((False, True, False, True, True), (
+        ae((False, True, False, True, True), (
             r3["frame_generation"], "Enabled = false" in (t3.mo2 / p_sub / inis[1]).read_text("utf-8"),
             st.tune(t3b.ctx, dry_run=True, hardware=h3b)["frame_generation"],
             st.tune(t3c.ctx, dry_run=True, hardware=h3c)["frame_generation"],
-            all("Enabled = false" in (t4.mo2 / p_sub / fn).read_text("utf-8") for fn in inis)))
+            all("Enabled = false" in rtxt(t4.mo2 / p_sub / fn) for fn in inis)))
 
     def test_non_rtx_cs_v1_v2_hdr_dof_fov_trp_stub_vrr_and_hw_helpers(self):
         eq = self.assertEqual
         for gpu in ("NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX"):
             t1, h1 = self._case(gpu=gpu, trp=False, cs_ver="")
-            d = json.loads(t1.cs.read_text("utf-8"))
+            d = rjson(t1.cs)
             d["Upscaling"].pop("presetDLSS", None)
-            t1.cs.write_text(json.dumps(d), "utf-8")
+            wjson(t1.cs, d)
             st.tune(t1.ctx, dry_run=False, hardware=h1)
-            self.assertNotIn("presetDLSS", json.loads(t1.cs.read_text("utf-8"))["Upscaling"])
+            self.assertNotIn("presetDLSS", rjson(t1.cs)["Upscaling"])
         t, h = self._case(
             gpu="AMD Radeon RX 7900 XTX", hz=144, trp=False, vrr=False,
             display={"hdr_active": True, "peak_nits": 800.0, "sdr_white_nits": 240.0},
             cs_extra={"Upscaling": {"upscaleMethod": 3, "presetDLSS": 4}},
         )
         ov_pre = {"ini": {"SkyrimPrefs.ini": {"Imagespace": {"bDoDepthOfField": "1"}}, "Skyrim.ini": {"Display": {"fDefaultWorldFOV": "80"}}}}
-        with mock.patch("modops_hardware.read_autohdr", return_value=False):
+        with pm("modops_hardware.read_autohdr", False):
             res = st.tune(t.ctx, dry_run=False, hardware=dict(h, width=3440, height=1440), preset=ov_pre)
-        cs = json.loads(t.cs.read_text("utf-8"))
+        cs = rjson(t.cs)
         eq((2, False, 240, 0), (cs["Upscaling"]["upscaleMethod"], "presetDLSS" in cs["Upscaling"],
                                 cs["HDR Display"]["hdrPaperWhite"], cs["Image Based Lighting"]["DisableInInteriors"]))
-        self.assertTrue("bDoDepthOfField = 0" in (t.ctx.profile_dir / "SkyrimPrefs.ini").read_text("utf-8")
-                        and "fDefaultWorldFOV = 95.0" in (t.ctx.profile_dir / "Skyrim.ini").read_text("utf-8")
+        at("bDoDepthOfField = 0" in rtxt(t.ctx.profile_dir / "SkyrimPrefs.ini")
+                        and "fDefaultWorldFOV = 95.0" in rtxt(t.ctx.profile_dir / "Skyrim.ini")
                         and any("VRR" in n for n in res["notes"]))
         t_no, h_no = self._case(gpu="AMD Radeon RX 7900 XTX", trp_ini=None, drop_cs=True)
         st.tune(t_no.ctx, dry_run=False, hardware=h_no)
         self.assertFalse((t_no.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.ini").exists())
         t_up, h_up = self._case(gpu="AMD Radeon RX 7900 XTX", trp_ini="[Settings]\nUpscaleType=0\n", drop_cs=True)
         st.tune(t_up.ctx, dry_run=False, hardware=h_up)
-        self.assertIn("UpscaleType = 3", (t_up.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.ini").read_text("utf-8"))
+        self.assertIn("UpscaleType = 3", rtxt(t_up.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.ini"))
         t_trp, h_trp = self._case(drop_cs=True, extra_hw={"vendor": "NVIDIA"})
         r_trp = st.tune(t_trp.ctx, dry_run=True, hardware=h_trp)
-        self.assertTrue(r_trp["frame_generation"] and not any("SettingsUser.json not found" in n for n in r_trp["notes"]))
-        with mock.patch("modops_hardware.read_autohdr", return_value=False):
+        at(r_trp["frame_generation"] and not any("SettingsUser.json not found" in n for n in r_trp["notes"]))
+        with pm("modops_hardware.read_autohdr", False):
             eq([80, 480, 203], [
-                (st.tune(tc.ctx, dry_run=False, hardware=hc), json.loads(tc.cs.read_text("utf-8"))["HDR Display"]["hdrPaperWhite"])[1]
+                (st.tune(tc.ctx, dry_run=False, hardware=hc), rjson(tc.cs)["HDR Display"]["hdrPaperWhite"])[1]
                 for sw in (50.0, 600.0, None)
                 for tc, hc in [self._case(trp=False, display={"hdr_active": True, "peak_nits": 1000.0, "sdr_white_nits": sw})]])
         amd = [{"vendor_id": 0x1002, "device_id": 0x744C, "vram_bytes": 24 << 30, "description": "AMD RX 7900 XTX", "flags": 0, "luid": (0, 1)}]
         mk_b = lambda hz: mock.Mock(spec=["enum_high_perf_adapters", "supports_tearing", "system_memory_bytes", "query_target_display", "drives"], **{
             "enum_high_perf_adapters.return_value": amd, "supports_tearing.return_value": True, "system_memory_bytes.return_value": 64 << 30,
             "query_target_display.return_value": {"refresh_hz": hz, "width": 2560, "height": 1440, "color_space": 0}, "drives.return_value": []})
-        with mock.patch.object(hw, "_reg_read", side_effect=AssertionError("live HKCU leak")):
+        with po(hw, "_reg_read", se=AssertionError("live HKCU leak")):
             eq((120, True, None, None, None), (
                 hw.FG_MIN_HZ, hw.dxgi_vrr_fallback(backend=mk_b(75), reg_reader=lambda *a: "VRROptimizeEnable=1;"),
                 hw.dxgi_vrr_fallback(backend=mk_b(60), reg_reader=lambda *a: "VRROptimizeEnable=1;"),
                 hw.dxgi_vrr_fallback(backend=mk_b(75)), hw.dxgi_vrr_fallback(backend=mk_b(75), reg_reader=lambda *a: "SwapEffectUpgradeEnable=1;")))
-        with mock.patch("modops_audio.probe_default_audio_format", side_effect=RuntimeError("com")): eq("UNKNOWN", hw.pc_facts(backend=mk_b(75))["audio"])
+        with pm("modops_audio.probe_default_audio_format", se=RuntimeError("com")): eq("UNKNOWN", hw.pc_facts(backend=mk_b(75))["audio"])
         with mock.patch.multiple(hw, probe_dxgi_adapters=lambda: amd, probe_hdr_display=lambda *a: {"width": 3840, "height": 2160, "refresh_hz": 144},
                                  nvapi_vrr=lambda: None, dxgi_vrr_fallback=lambda: True):
             th = st._tune_hardware()
@@ -126,7 +126,7 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         hc = lambda vb, w: size.hardware_ceiling_check(
             {"gpu": {"vram_bytes": vb}, "display": {"width": w, "height": 1440}, "system": {"ram_bytes": 32 * gib}}, target_mods=1500)
         eq(("4K", "2K", "2K"), (hc(20 * gib, 3440)["texture_tier"], hc(16 * gib, 3440)["texture_tier"], hc(int(9.78 * gib), 2560)["texture_tier"]))
-        self.assertEqual(int(23.8 * gib) // 2**20 - 4096, hc(int(23.8 * gib), 3440)["vram_qa_ceiling_mib"])
+        ae(int(23.8 * gib) // 2**20 - 4096, hc(int(23.8 * gib), 3440)["vram_qa_ceiling_mib"])
 
 
 class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
@@ -154,7 +154,7 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
         ent = self.entry("Embers XD", kind="nexus", modid=37085, fileid=900, file_name="Embers XD", version="3.0.0")
         ent_v = self.entry("Embers V", kind="nexus", modid=37086, fileid=900, file_name="Embers XD", version="3.0.0", variants={"2K": {"fileid": 900}})
         self.catalog([ent, ent_v])
-        with mock.patch("modops.tool_engine.tool_registry_status", return_value=[]):
+        with pm("modops.tool_engine.tool_registry_status", []):
             got = {r["name"]: r["fileid"] for r in modops.detect_updates(self.ctx, [ent, ent_v], nexus_lookup=lambda m: f_tier if m == 37086 else [f_un, f_2k])}
         eq({"Embers XD": 1001, "Embers V": 1002}, got)
         no_plg = lambda pairs: {fid: [] for _, fid in pairs}
@@ -179,8 +179,8 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
                     "Mod (TBD)", "Skyrim Mesh Polish", "Combat Animation Polish", "Mod [br] Fix", "SE version", "Nordic UI SkyHUD Preset",
                     "Font 繁體", "Font zh-TW")),
         ):
-            for nm in names: self.assertEqual(code, sc(nm), nm)
-        self.assertEqual(
+            for nm in names: ae(code, sc(nm), nm)
+        ae(
             ("BLOCKED_MOD", "FOREIGN_TRANSLATION", "VR_ONLY", "VR_ONLY", "VR_ONLY", "FONT_FILE", "STANDALONE_FACEGEOM", "UI_CONFLICT",
              "CHEAT_BAT_FILE", "FONT_FILE", "OBSOLETE_OR_EXCLUDED"),
             (sc("QD Inventory SSE", modid=1970), sc("M", file_paths=["interface/translations/f_french.txt"]),
@@ -191,7 +191,7 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
              src.screen_candidate_quality({"name": "BHUNP Font", "file_paths": ["interface/fontconfig.txt"]}, ex, allow_foreign_body=True),
              src.screen_candidate_quality({"name": "Skyrim is Luminous"}, ex, texture_tier="1K", has_pbr_stack=False)))
         tr = [{"name": "Translation"}]
-        self.assertEqual([None] * 14, [sc(nm, **kw) for nm, kw in (
+        ae([None] * 14, [sc(nm, **kw) for nm, kw in (
             ("Japanese Kimono", {"summary": "Armor"}), ("Quest - Traditional Chinese", {"tags": tr}), ("Quest - English Translation", {"tags": tr}),
             ("Mod - English Translation", {"file_name": "Japanese Voice"}),
             ("Multi", {"file_paths": ["interface/translations/m_english.txt", "interface/translations/m_french.txt"]}),
@@ -203,7 +203,7 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
             ("Dev", {"file_paths": ["tools/build.bat"]}), ("Bow", {"tags": [{"name": "VR"}], "summary": "Works on SE, AE, and Skyrim VR"}))])
         self.assertIsNone(src.screen_candidate_quality({"name": "SkyHUD Preset"}, [{"name": "SkyUI", "enabled": True}]))
         ors_need = (".swf", ".bat", ".pex", ".bsa", "fontconfig*", "fonts_*", "skyhud*", "*facegeom/*.nif", "*interface/translations/*.txt")
-        self.assertTrue(src._is_vr_only("YASTM", "YASTM VR (FOMOD)", "Also supports VR", "")
+        at(src._is_vr_only("YASTM", "YASTM VR (FOMOD)", "Also supports VR", "")
                         and src._is_vr_only("Flat Lighting VR Only", "", "", "")
                         and not src._is_vr_only("Mod", "", "Not compatible with Skyrim VR", "")
                         and all(t in src._ORS for t in ors_need))
@@ -215,11 +215,11 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
                                              "status": "published", "adultContent": False, "modCategory": {"name": "User Interface"}}]}}
         ff = lambda m: [{"fileId": 7001, "name": "Sneaky Font Mod", "version": "1.0", "category": "MAIN", "sizeInBytes": 1024, "description": "d" * 600}]
         fc = lambda m, f: [{"modId": m, "filePath": "interface/fontconfig.txt"}]
-        with mock.patch("modops_compat_patches.adds_files", return_value={7001}):
+        with pm("modops_compat_patches.adds_files", {7001}):
             rep = src.curate_tier_batch(self.ctx, 2000, target_count=1, max_calls=10, query_fn=fq, files_fn=ff,
                                         contents_fn=fc, global_first=False, cache_path=cache, click_output=False)
-        saved = json.loads(cache.read_text("utf-8"))["mods"]["90001"]
-        self.assertEqual((0, "FONT_FILE", 500), (rep["count"], saved["rejected_reason"], len(saved["file_description"])))
+        saved = rjson(cache)["mods"]["90001"]
+        ae((0, "FONT_FILE", 500), (rep["count"], saved["rejected_reason"], len(saved["file_description"])))
 
 
 class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
@@ -227,7 +227,7 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
         eq = self.assertEqual
         mk = lambda *ns, tp="SelectExactlyOne", opt=False: {
             "step": "Main", "group_name": "Opt", "group_type": tp, "optional_group": opt, "candidates": [{"name": n} for n in ns]}
-        with mock.patch.object(s1, "ask", side_effect=AssertionError("deterministic")):
+        with po(s1, "ask", se=AssertionError("deterministic")):
             pairs = ((("1K", "2K (Default)", "4K"), "4K"), (("512", "1024", "2048", "4096", "None"), "4096"),
                      (("Vanilla (Default)", "True PBR"), "True PBR"), (("MCO (Recommended)", "BFCO"), "BFCO"),
                      (("BHUNP (Default)", "CBBE 3BA"), "CBBE 3BA"), (("Russian (Default)", "English"), "English"),
@@ -240,7 +240,7 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                s1._active_hits(["RLO - Lighting Patch"], ("Community Shaders - Grass Lighting",)), s1._active_hits(["SKSE"], ("SKSE",))))
             eq([], s1.decide_fomod_choice({"name": "M"}, mk("Random Patch", tp="SelectAtMostOne", opt=True), "4K", active_mods=("SkyUI",)))
             eq(["SkyUI"], s1.decide_fomod_choice({"name": "M"}, mk("SkyUI", tp="SelectAtMostOne", opt=True), "4K", active_mods=("SkyUI",)))
-        with mock.patch.object(s1, "ask", return_value=None):
+        with po(s1, "ask", None):
             eq([], s1.decide_fomod_choice({"name": "M"}, mk("None", "SkyUI", tp="SelectAtMostOne", opt=True), "4K", active_mods=("SkyUI",)))
         saved = dict(s1._SPENT)
         try:
@@ -251,10 +251,10 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             s1._SPENT.clear()
             s1._SPENT.update(saved)
 
-        put(self.mo2 / "mods/Lux/Lux.esp", b"TES4")
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Lux\n", "utf-8")
-        self.assertTrue(modops.fomod_file_active(self.ctx, r"Data\Lux.esp") and modops.fomod_file_installed(self.ctx, "data/Lux.esp"))
+        put(self.mp('Lux/Lux.esp'), b"TES4")
+        md(self.ctx.profile_dir)
+        put(self.pf("modlist.txt"), "+Lux\n")
+        at(modops.fomod_file_active(self.ctx, r"Data\Lux.esp") and modops.fomod_file_installed(self.ctx, "data/Lux.esp"))
 
         with tempfile.TemporaryDirectory() as td:
             src_d = Path(td) / "src"
@@ -312,16 +312,16 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             src_f = put(d / "src.7z", b"7z\xbc\xaf\x27\x1cpayload")
             dst_f = d / "dst.7z"
             os.chmod(src_f, stat.S_IREAD)
-            exp_md5, real_rep, calls = hashlib.md5(src_f.read_bytes()).hexdigest(), os.replace, []
+            exp_md5, real_rep, calls = hashlib.md5(rbytes(src_f)).hexdigest(), os.replace, []
             def exdev(a, b):
                 calls.append(Path(a).name)
                 if len(calls) == 1: raise OSError(errno.EXDEV, "xdev")
                 return real_rep(a, b)
-            with mock.patch.object(modops.os, "replace", side_effect=exdev): eq((dst_f, False), modops._atomic_move_archive(src_f, dst_f, exp_md5))
-            self.assertTrue(dst_f.is_file() and not src_f.exists() and any(c.endswith(".dbw-tmp") for c in calls))
+            with po(modops.os, "replace", se=exdev): eq((dst_f, False), modops._atomic_move_archive(src_f, dst_f, exp_md5))
+            at(dst_f.is_file() and not src_f.exists() and any(c.endswith(".dbw-tmp") for c in calls))
             s2 = put(d / "s2.7z", b"x")
             d2 = d / "d2.7z"
-            with mock.patch.object(modops.os, "replace", side_effect=OSError(errno.EEXIST, "exists")):
+            with po(modops.os, "replace", se=OSError(errno.EEXIST, "exists")):
                 self.assertRaises(OSError, modops._atomic_move_archive, s2, d2, "")
             eq(["37085", "12345", "2347", "9", "37085", "42032", "266", "12604", "266", "37085", "37085"], [modops._arc_modid(d / nm) for nm in (
                 "Embers XD 37085 3-1-1 2026-04-01T12-30Z abc (1).7z", "Cool Mod 12345 2-0 Final PBR 4K Update 2026-04-01T12-30Z abc.7z",
@@ -335,13 +335,13 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             put(d / "m.7z.meta", "[General]\nmodID=777\nfileID=888\n")
             put(d / "StubMod-999-1-0-1700000000.7z.meta", "[General]\nmodID=0\nfileID=0\n")
             self.ctx.downloads, self.ctx.download_cache = d, None
-            cache = {f"{p}|{p.stat().st_size}|{p.stat().st_mtime_ns}": {"md5": hashlib.md5(p.read_bytes()).hexdigest(), "matches": m}
+            cache = {f"{p}|{p.stat().st_size}|{p.stat().st_mtime_ns}": {"md5": hashlib.md5(rbytes(p)).hexdigest(), "matches": m}
                      for p, m in ((ego, [{"modId": 555, "fileId": 666}]), (stub_m, [{"modId": 999, "fileId": 1000}]))}
-            put(d / ".modops-nexus-cache.json", json.dumps(cache))
+            wjson(d / ".modops-nexus-cache.json", cache)
             brow_p = d / "brow_pers"
             put(brow_p / "taxes-2026-04.zip", b"personal")
-            with mock.patch("modops._browser_download_dirs", return_value=[brow_p]), \
-                 mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("no hash")):
+            with pm("modops._browser_download_dirs", [brow_p]), \
+                 po(modops, "nexus_hash_batch", se=AssertionError("no hash")):
                 got_a = oc.arrived(self.ctx, want=(555, 777, 999, 2026), online=False)
             eq({(555, 666): ego, (777, 888): dl_m, (999, 1000): stub_m}, got_a)
             idx = src._dl_index(self.ctx, want=(777,), online=False)
@@ -351,9 +351,9 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             put(ff_p, 'user_pref("browser.download.folderList", 2);\nuser_pref("browser.download.dir", "D:\\\\Old");\n'
                       'user_pref("browser.download.dir", "D:\\\\New\\u0031");\n')
             with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": "", "APPDATA": str(d / "roam"), "LOCALAPPDATA": str(d / "loc")}), \
-                 mock.patch.object(modops.tempfile, "gettempdir", return_value="Z:\\never-matches"):
+                 po(modops.tempfile, "gettempdir", "Z:\\never-matches"):
                 bdirs = modops._browser_download_dirs(SimpleNamespace(downloads=d, mo2=None))
-            self.assertTrue(Path(r"D:\New1") in bdirs and Path(r"D:\Old") not in bdirs)
+            at(Path(r"D:\New1") in bdirs and Path(r"D:\Old") not in bdirs)
 
             proj, dl, brow = (d / n for n in ("proj", "dl", "brow"))
             for p in (proj, dl, brow): p.mkdir()
@@ -378,27 +378,24 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
 
             host = el.NativeHost(SimpleNamespace(project_root=str(proj), mo2_root=r"D:\MO2"))
             ntfs = {"actions": {"ntfs_8dot3": {"status": "APPLIED", "detail": "D:"}}}
-            with mock.patch.object(el, "_reg", return_value=0x80000001): eq("COMPLIANT", host.ntfs_last_access())
-            with mock.patch.object(el, "_reg", return_value=None), mock.patch.object(el.subprocess, "run", side_effect=OSError("no fsutil")):
+            with po(el, "_reg", 0x80000001): eq("COMPLIANT", host.ntfs_last_access())
+            with po(el, "_reg", None), po(el.subprocess, "run", se=OSError("no fsutil")):
                 eq("UNVERIFIED", host.ntfs_last_access())
-            with mock.patch.object(el, "_vol_fs", return_value="REFS"): eq("NOT_APPLICABLE", host.ntfs_8dot3())
-            with mock.patch.object(el, "_vol_fs", return_value="NTFS"), mock.patch.object(
-                el.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="Vol state is 1 (disabled)\nReg state is 0 (enabled all)\n")
-            ):
+            with po(el, "_vol_fs", "REFS"): eq("NOT_APPLICABLE", host.ntfs_8dot3())
+            with po(el, "_vol_fs", "NTFS"), po(el.subprocess, "run", mock.Mock(returncode=0,
+                stdout="Vol state is 1 (disabled)\nReg state is 0 (enabled all)\n")):
                 eq("MISSING", host.ntfs_8dot3())
-            with mock.patch.object(el, "_vol_fs", return_value="NTFS"), mock.patch.object(
-                el.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="Access denied")
-            ):
+            with po(el, "_vol_fs", "NTFS"), po(el.subprocess, "run", mock.Mock(returncode=1, stdout="Access denied")):
                 miss = host.ntfs_8dot3()
                 host._pending_receipt = ntfs
                 eq(("MISSING", "COMPLIANT", "D:"), (miss, host.ntfs_8dot3(), el._carry_prior({"actions": {}}, ntfs)["actions"]["ntfs_8dot3"]["detail"]))
-            p_rb = put(d / "p.json", json.dumps({"schema": el.ROLLBACK_SCHEMA, "actions": ["ntfs_8dot3"], "ntfs_8dot3": 0, "ntfs_8dot3_drive": "D:"}))
-            c_rb = put(d / "c.json", json.dumps({"schema": el.ROLLBACK_SCHEMA, "actions": ["long_paths"], "ntfs_8dot3": None}))
+            p_rb = wjson(d / "p.json", {"schema": el.ROLLBACK_SCHEMA, "actions": ["ntfs_8dot3"], "ntfs_8dot3": 0, "ntfs_8dot3_drive": "D:"})
+            c_rb = wjson(d / "c.json", {"schema": el.ROLLBACK_SCHEMA, "actions": ["long_paths"], "ntfs_8dot3": None})
             el._merge_rollback(p_rb, c_rb)
-            eq(0, json.loads(c_rb.read_text("utf-8"))["ntfs_8dot3"])
+            eq(0, rjson(c_rb)["ntfs_8dot3"])
             ps1 = (ROOT / "tools/bootstrap-elevated.ps1").read_text("utf-8-sig")
-            cs_b = (ROOT / "tools/launcher/Bootstrap.cs").read_text("utf-8")
-            self.assertTrue("function Has-Prop" in ps1 and r"[\uFF08(]" in ps1 and "ALREADY_COMPLIANT" in ps1
+            cs_b = rtxt(ROOT / "tools/launcher/Bootstrap.cs")
+            at("function Has-Prop" in ps1 and r"[\uFF08(]" in ps1 and "ALREADY_COMPLIANT" in ps1
                             and 'EndsWith(":",' in cs_b and "0xFFFF0FFFu" in cs_b and "0x80000021u" in cs_b)
 
 

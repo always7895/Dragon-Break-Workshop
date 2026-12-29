@@ -1,15 +1,17 @@
 """The mod list in two files: config/modlist-catalog.json ships with the program, modlist-changes.json beside MO2's list holds what this PC changed.
 Run it to write the shipped list from the list this PC plays; --check fails when both differ."""
-import argparse, collections, json, re, sys
+import argparse, collections, json, os, re, sys
 from pathlib import Path
 import modops
-from modops_shared import hash_file, is_dict, profile_text, read_json, read_json_or, read_modlist_lines, write_json
+from modops_shared import (
+    hash_file, is_dict, profile_text, read_json, read_json_or, read_modlist_lines, write_json, ga, gmap, gseq, is_list, text_of, pf, load_consts, gnum,
+    gt, mp, scf, g2,
+)
 from modops_size import size_policy, smoke_names
-from modops_shared import load_consts
 load_consts(globals(), "catalog_c")
 REPO, SYNC, CHANGES, BASE = (
-    modops.ROOT / "config" / "modlist-catalog.json",
-    modops.ROOT / "config" / "catalog-sync.json",
+    modops.ROOT / 'config/modlist-catalog.json',
+    modops.ROOT / 'config/catalog-sync.json',
     "modlist-changes.json",
     ".modops-shipped-base.json",
 )
@@ -17,9 +19,9 @@ ON = FILE + """name enabled nexus_alias_modids plugins plugins_unscanned disable
 requires patch_for dependencies after before auto_requirement_of game_files variants fomod_choice_fileid install_transform exclude_files required_files reinstall
 runtime_incompatible_dlls supported_runtimes min_runtime max_runtime protected_framework generated_output generation_policy profile_disabled""".split()
 def key(row): return row["name"].casefold()
-def links(row): return [n.casefold() for k in _QT3 for n in row.get(k) or ()]
-def in_order(rows): return sorted(rows, key=lambda e: (e.get("enabled") is False, e.get("priority") or 0, key(e)))
-def note(text): return " ".join(s for s in _QR100.split(TICKET.sub("", str(text or ""))) if not PRIVATE.search(s))
+def links(row): return [n.casefold() for k in _QT3 for n in gseq(row, k)]
+def in_order(rows): return sorted(rows, key=lambda e: (e.get("enabled") is False, gnum(e, "priority"), key(e)))
+def note(text): return " ".join(s for s in _QR100.split(TICKET.sub("", text_of(text))) if not PRIVATE.search(s))
 def game_files(folder, off=()):
     found = [p for p in folder.glob("*.es[mpl]") if p.name not in off]
     needs = [{m.casefold() for m in modops.plugin_masters(p) if _QR101.match(m)} for p in found]
@@ -39,7 +41,7 @@ def export(live, repo, sync, mods=None):
         name = e["name"]
         if e.get("enabled") is False or name in sync["gone"]:
             why = (sync["gone"].get(name), *(note(e.get(k)) for k in _QT2), "Not part of this list.")
-            by = [n for n in e.get("superseded_by") or () if not n.startswith("evicted-")]
+            by = [n for n in gseq(e, "superseded_by") if not n.startswith("evicted-")]
             e = {**e, "enabled": False, "exclude_reason": next(filter(None, why)), "superseded_by": by}
             off.append({k: e[k] for k in OFF if e.get(k) not in (None, [])})
             continue
@@ -48,9 +50,9 @@ def export(live, repo, sync, mods=None):
         if e["kind"] in _QT1:
             left[name] = e["kind"]
             continue
-        known = (before.get(name) or {}).get("game_files")
+        known = g2(before, name, "game_files")
         here = mods and e["kind"] != "generated" and (mods / name).is_dir()
-        e["game_files"] = game_files(mods / name, e.get("disabled_plugins") or ()) if here else known
+        e["game_files"] = game_files(mods / name, gseq(e, "disabled_plugins")) if here else known
         on.append({k: e[k] for k in ON if e.get(k) not in (None, "", {}) and (e[k] != [] or k in _QT0)})
     names = {key(e) for e in on}
     if lost := sorted({f"{e['name']} needs {n}" for e in on for n in links(e) if n not in names}): raise SystemExit("no source for a required mod: " + "; ".join(lost))
@@ -79,7 +81,7 @@ def merged(shipped, changes):
     out = []
     for e in in_order(shipped["entries"]):
         if (row := own.pop(e["name"], {})) is None: continue
-        newer = "fileid" in row and row.get("was") != e.get("fileid") and (row["fileid"] or 0) <= (e.get("fileid") or 0) and not row.get("pinned")
+        newer = "fileid" in row and row.get("was") != e.get("fileid") and (row["fileid"] or 0) <= (gnum(e, "fileid")) and not row.get("pinned")
         out.append({k: v for k, v in {**e, **{k: v for k, v in row.items() if not (newer and k in FILE)}}.items() if v is not None and k != "was"})
     out = in_order(out)
     for name, row in own.items():
@@ -93,8 +95,8 @@ def remember(path, catalogue, changes=None):
                         "changes": changes or changes_of(catalogue, read_json(REPO))})
         modops.atomic_replace_bytes(path.with_name(BASE), REPO.read_bytes(), make_parents=True)
 def _rebase_local(shipped, local, base_ch, old_shipped=None):
-    if is_dict(old_shipped) and isinstance(old_shipped.get("entries"), list): return changes_of(local, old_shipped)
-    base_rows = base_ch.get("rows") or {}
+    if is_dict(old_shipped) and is_list(old_shipped.get("entries")): return changes_of(local, old_shipped)
+    base_rows = gmap(base_ch, "rows")
     ship_by = {e["name"]: e for e in shipped["entries"]}
     diff = changes_of(local, shipped)
     rows = {k: None for k, v in diff["rows"].items() if v is None}
@@ -104,12 +106,13 @@ def _rebase_local(shipped, local, base_ch, old_shipped=None):
             prev = base_rows.get(name) if is_dict(base_rows.get(name)) else {}
             row = {k: v for k, v in row.items() if v is not None or prev.get(k) is None and k in prev}
             if ("fileid" in row and prev.get("was", row.get("fileid")) != ship_by[name].get("fileid")
-                    and (row["fileid"] or 0) < (ship_by[name].get("fileid") or 0) and not row.get("pinned")):
+                    and (row["fileid"] or 0) < (gnum(ship_by[name], "fileid")) and not row.get("pinned")):
                 row = {k: v for k, v in row.items() if k not in FILE and k != "was"}
         if row: rows[name] = row
-    return {"rows": rows, "top": {**(base_ch.get("top") or {}), **diff["top"]}}
+    return {"rows": rows, "top": {**(gmap(base_ch, "top")), **diff["top"]}}
 def own_list(path, mo2, s):
-    if path.resolve() == REPO and s.get("mo2_root") and mo2.resolve() == Path(s["mo2_root"]).resolve() and (mo2 / "ModOrganizer.exe").is_file():
+    same_mo2 = s.get("mo2_root") and os.path.normcase(os.path.abspath(mo2)) == os.path.normcase(os.path.abspath(s["mo2_root"]))
+    if path.resolve() == REPO and same_mo2 and (mo2 / "ModOrganizer.exe").is_file():
         path = mo2 / "modops" / REPO.name
         doc = read_json_or(path.with_name(CHANGES)) or {"shipped": None, "changes": {"rows": {}, "top": {}}}
     elif not (doc := read_json_or(path.with_name(CHANGES)) if path.resolve() != REPO else None): return path
@@ -124,21 +127,21 @@ def own_list(path, mo2, s):
         remember(path, out, changes_of(out, shipped))
     elif not same: remember(path, read_json(path))  # not same: a rollback put an older list back
     return path
-def _last(ctx): return Path(ctx.profile_dir) / ".modops-last-modlist.json"  # what the last run left in MO2: rows, and which of them are not ours
-def _listed(ctx): return (read_json_or(at) if (at := getattr(ctx, "catalogue", None)) else None) or {}
+def _last(ctx): return pf(ctx, ".modops-last-modlist.json")  # what the last run left in MO2: rows, and which of them are not ours
+def _listed(ctx): return (read_json_or(at) if (at := ga(ctx, "catalogue")) else None) or {}
 def owner_rows(ctx, rows):
     last, base = read_json_or(_last(ctx)) or {}, lambda n: _QR102.split(n)[0]
-    if not rows or not last and "# Generated by Dragon Break" in profile_text(Path(ctx.profile_dir) / "modlist.txt"): return []
-    known = {key(e) for e in _listed(ctx).get("entries", ())}
-    known |= {n.casefold() for n in last.get("rows", ()) if n not in last["owner"]}
+    if not rows or not last and "# Generated by Dragon Break" in profile_text(pf(ctx, "modlist.txt")): return []
+    known = {key(e) for e in gt(_listed(ctx), "entries")}
+    known |= {n.casefold() for n in gt(last, "rows") if n not in last["owner"]}
     bases = () if last else {base(n) for n in known}  # an old version of a listed mod, from before this record existed
     def theirs(n):
         if n.casefold() in known or base(n.casefold()) in bases or n.startswith("ModOps "): return False
-        return (at := ctx.mo2 / "mods" / n).is_dir() and not any(at.glob(".modops*"))
+        return (at := mp(ctx, n)).is_dir() and not any(at.glob(".modops*"))
     return [r for r in rows if theirs(r[1:].strip())]
 def carry(lines, old, own):
     floor = 0
-    name = lambda row: row[1:].strip().casefold()
+    name = lambda row: scf(row[1:])
     for i, row in ((i, r) for i, r in enumerate(old) if r in own):
         at = {name(l): k for k, l in enumerate(lines, 1)}
         floor = max(floor, next((at[name(o)] for o in reversed(old[:i]) if name(o) in at), 0)) + 1
@@ -154,7 +157,7 @@ def owner_switches(ctx):
     now = {r[1:].strip(): r[0] for r in read_modlist_lines(ctx.profile_dir)}
     cat = _listed(ctx)
     was = last["rows"] if last.get("done") else {}  # a killed run may have left switches of its own
-    ours = [e for e in cat.get("entries", ()) if e.get("enabled", True) and e.get("kind") != "generated"]
+    ours = [e for e in gt(cat, "entries") if e.get("enabled", True) and e.get("kind") != "generated"]
     off = [e for e in ours if was.get(e["name"]) == "+" and now.get(e["name"]) == "-"]
     back = [e for e in ours if e.get("owner_off") and now.get(e["name"]) == "+"]
     for e in off: e.update(profile_disabled=True, owner_off=True)
@@ -165,7 +168,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     s = modops.read_local_settings()
     parser.add_argument("--live", type=Path, default=modops.settings_catalog(s))
-    parser.add_argument("--mods", type=Path, default=Path(s["mo2_root"]) / "mods" if s.get("mo2_root") else None)
+    parser.add_argument("--mods", type=Path, default=Path(s["mo2_root"], "mods") if s.get("mo2_root") else None)
     parser.add_argument("--out", type=Path, default=REPO)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)

@@ -1,9 +1,12 @@
 import concurrent.futures, struct, time, zlib
 from pathlib import Path
 import modops_vision
-from modops_shared import _unverified, as_dict as _dict, is_dict, is_text, load_consts, read_json, read_json_or, sha256_bytes
+from modops_shared import (
+    _unverified, as_dict as _dict, is_dict, is_text, load_consts, read_json, read_json_or, sha256_bytes, gmap, gseq, is_list, is_int, REPO_ROOT, gd, gl,
+    g0, gs, rbytes,
+)
 from modops_worldqa import _must, _try_or
-_CFG = Path(__file__).resolve().parents[1] / "config"
+_CFG = REPO_ROOT / "config"
 _PROMPTS, _QT = read_json(_CFG / "uiqa-prompts.json"), load_consts(globals(), "uiqa")
 globals().update({"_" + k.upper(): v for k, v in _QT["prompts"].items()})
 globals().update({k: _PROMPTS[k] for k in _PROMPT_KEYS})
@@ -14,7 +17,7 @@ def _get(d, *ks):
 def _is_num(v): return type(v) in (int, float)
 def _pick(row, *keys): return {k: row.get(k) for k in keys}
 def _fpath(f): return f.get("path") if is_dict(f) else None
-def _grid(frame): return g if isinstance(g := _get(frame, "image", "grid"), list) and len(g) == 144 else None
+def _grid(frame): return g if is_list(g := _get(frame, "image", "grid")) and len(g) == 144 else None
 def _required(phase, mcm_gating):
     return (MENU_PHASE_REQUIRED if phase in _QT2 else set()) | (MCM_PHASE_REQUIRED if mcm_gating and phase != "menus" else set())
 def question_parts(kind):
@@ -27,7 +30,7 @@ def question_parts(kind):
     }
     language = _LANGUAGE_TEMPLATE.format(
         line=LANGUAGE_EXCEPTION_LINE, dyndolod=LANGUAGE_EXCEPTION_DYNDOLOD, mcm=LANGUAGE_EXCEPTION_MCM,
-        max_en=modops_vision.MAX_ENGLISH_TEXT, note=LANGUAGE_KIND_NOTE.get(kind, ""),
+        max_en=modops_vision.MAX_ENGLISH_TEXT, note=gs(LANGUAGE_KIND_NOTE, kind),
     )
     return (
         ("screen", f"{screen} {_PROMPTS['OVERLAP_NOTE']}", screen_choices, "screen_ok"),
@@ -35,8 +38,7 @@ def question_parts(kind):
     )
 def english_strings(verdict):
     ans = _dict(_get(verdict, "answer"))
-    if ans.get("choice") not in _QT11: return []
-    return [t for t in (ans.get("english_text") or ()) if is_text(t) and t.strip()]
+    return [] if ans.get("choice") not in _QT11 else [t for t in (gseq(ans, "english_text")) if is_text(t) and t.strip()]
 def log_english_text(name, verdict):
     if strings := _dict(verdict).get("english_text"):
         print(f"[ui] English text on screen {name}{' (report-only)' if verdict.get('status') == 'PASS' else ''}: " + " | ".join(strings))
@@ -76,7 +78,7 @@ def _map_viewport_blank(frame):
     adj_h = [abs(grid[r * 16 + c] - grid[r * 16 + c + 1]) for r in range(1, 7) for c in range(1, 14)]
     return sum(adj_h) / len(adj_h) < 4.5 and max(adj_h) < 15.0
 def _decode_png_luma(path):
-    try: raw = Path(path).read_bytes()
+    try: raw = rbytes(path)
     except OSError: return 0, 0, []
     if raw[:8] != b"\x89PNG\r\n\x1a\n": return 0, 0, []
     pos, w, h, bit, ctype, idat = 8, 0, 0, 8, 2, bytearray()
@@ -168,11 +170,11 @@ def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, repo
         return {"status": "FAIL", "reason": "WIDGET_CLIPPED_AT_EDGE", "backend": "pixel-grid", "model": None, "screenshot": str(path)}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
 def interior_shadow_crush(frame):
-    if not (path := _fpath(frame)): return None
+    if not (path := _fpath(frame)): return
     w, h, rows = _decode_png_luma(path)
-    if not rows: return None
+    if not rows: return
     flat = sorted(rows[y][x] for y in range(h // 10, h - h // 10, 2) for x in range(0, w, 2))
-    if not flat: return None
+    if not flat: return
     n = len(flat)
     p50 = flat[n // 2]
     p75 = flat[(n * 3) // 4]
@@ -186,7 +188,7 @@ def interior_shadow_crush(frame):
                 "fix": "Enable IBL in interiors and lift SSGI GIStrength / Linear Lighting ambientMult",
             },
         }
-    return None
+    return
 def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge, profile_dir=None):
     if not (path := _fpath(frame)): return _unverified("MOD_HEALTH_SCREENSHOT_MISSING", context=context)
     if any(t in str(context).lower() for t in _QT10) and (crush := interior_shadow_crush(frame)):
@@ -249,8 +251,8 @@ def _recheck_verdict(frame, extra, evaluate, *, time_left=None, deadline_reason=
     if not (low or is_marginal(first)): return first
     if expired(): return dict(first, recheck_skipped=deadline_reason)
     second = evaluate(extra)
-    if not low: return prefer_stronger(first, second, first_shot, extra_path)
-    return dict(second, recheck={first_key: first, "first_screenshot": first_shot, "second_screenshot": extra_path, "threshold": modops_vision.THRESHOLD})
+    return prefer_stronger(first, second, first_shot, extra_path) if not low else dict(second, recheck={first_key: first, "first_screenshot": first_shot,
+        "second_screenshot": extra_path, "threshold": modops_vision.THRESHOLD})
 def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None, gating=False, time_left=None):
     grp = group or {}
     return _recheck_verdict(
@@ -260,7 +262,7 @@ def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None, 
     )
 def camera_gate(camera_qa):
     rows = {k: v or {} for k, v in _dict(camera_qa).items()}
-    blockers = [CAMERA_GATING_GROUP] if rows.get(CAMERA_GATING_GROUP, {}).get("status") != "PASS" else []
+    blockers = [CAMERA_GATING_GROUP] if gd(rows, CAMERA_GATING_GROUP).get("status") != "PASS" else []
     return blockers, [{"group": k, **_pick(v, "status", "reason")} for k, v in rows.items() if k != CAMERA_GATING_GROUP and v.get("status") != "PASS"]
 def _native_state(sender, native, *, blocked=None, timeout=None):
     sender.guard()
@@ -278,12 +280,12 @@ def model_navigation_choice(verdict, choices):
     conf = ans.get("confidence")
     return choice if choice in choices and _is_num(conf) and conf >= modops_vision.THRESHOLD else None
 def merge_ui_results(first, second):
-    joined = lambda key: list(first.get(key) or ()) + list(second.get(key) or ())
-    retried = {r.get("name") for r in second.get("checks") or ()}
-    checks = [r for r in first.get("checks") or () if r.get("name") not in retried] + list(second.get("checks") or ())
+    joined = lambda key: list(gseq(first, key)) + list(gseq(second, key))
+    retried = {r.get("name") for r in gseq(second, "checks")}
+    checks = [r for r in gseq(first, "checks") if r.get("name") not in retried] + list(gseq(second, "checks"))
     merged = dict(
         first, checks=checks, navigation=joined("navigation"), phase="all",
-        elapsed_s=round(first.get("elapsed_s", 0) + second.get("elapsed_s", 0), 3), phases=[first.get("phase"), second.get("phase")],
+        elapsed_s=round(g0(first, "elapsed_s") + g0(second, "elapsed_s"), 3), phases=[first.get("phase"), second.get("phase")],
     )
     s1 = first.get("status")
     s2 = second.get("status")
@@ -310,7 +312,7 @@ def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep, ma
         except Exception as exc: return rep("UNVERIFIED", reason="HUD_WAIT_" + type(exc).__name__)
         polls += 1
         cells = _get(frame, "image", "qa_menu_regions", "notification")
-        if not isinstance(cells, list) or not cells: return rep("UNVERIFIED", reason="HUD_REGION_UNAVAILABLE")
+        if not is_list(cells) or not cells: return rep("UNVERIFIED", reason="HUD_REGION_UNAVAILABLE")
         last = sum(1 for v in cells if _is_num(v) and v >= HUD_TEXT_CELL_LUMA)
         quiet = quiet + 1 if last <= HUD_TEXT_MAX_CELLS else 0
         if quiet >= 2 or clock() - begin >= max_s: return rep("QUIET" if quiet >= 2 else "TIMEOUT", text_cells=last)
@@ -325,10 +327,10 @@ def _mcm_page_list_moved(before, after):
 def apply_ui_verdict(row, verdict):
     row["verdict"], row["status"] = verdict, verdict["status"]
     if english := log_english_text(row.get("name"), verdict): row["english_text"] = english
-    recheck = verdict.get("recheck") or {}
+    recheck = gmap(verdict, "recheck")
     if recheck.get("second_screenshot") and recheck.get("kept", "second") == "second": row["screenshot"] = recheck["second_screenshot"]
 def finalize_ui_result(result, *, mcm_gating=True):
-    checks = result.get("checks", [])
+    checks = gl(result, "checks")
     required = _required(result.get("phase", "all"), mcm_gating)
     required |= {r["name"] for r in checks if r["name"] in MENU_OPTIONAL and r.get("status") == "FAIL"}
     checked = {r["name"] for r in checks if r.get("status") == "PASS" and r["name"] in required}
@@ -340,10 +342,10 @@ def finalize_ui_result(result, *, mcm_gating=True):
     close_checks = [r for r in checks if r["name"].endswith("_closed")]
     report_only = []
     for r in checks:
-        v = r.get("verdict") or {}
+        v = gmap(r, "verdict")
         if (not mcm_gating and r["name"] in MCM_PHASE_REQUIRED) or (r["name"] in MENU_OPTIONAL and r.get("status") == "UNVERIFIED"):
             report_only.append({"name": r["name"], "status": r.get("status"), "reason": r.get("reason") or v.get("reason")})
-        report_only += [{"name": f"{r['name']}.{x.get('part')}", **_pick(x, "status", "reason")} for x in v.get("report_only") or ()]
+        report_only += [{"name": f"{r['name']}.{x.get('part')}", **_pick(x, "status", "reason")} for x in gseq(v, "report_only")]
     if report_only: result["report_only"] = report_only
     if required.issubset(checked) and (close_checks or not required) and all(r["status"] == "PASS" for r in close_checks):
         result.pop("missing", None)
@@ -536,9 +538,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sleep(0.3)
         nreq("spot")
     def next_mcm_row():
-        last = _dict(_get(read_json_or(Path(profile_dir) / "modops-world.json", {}, encoding="utf-8") if profile_dir else None, "ui_qa"))
-        row = next((n["row"] for n in last.get("navigation") or () if n.get("step") == "mcm-row" and type(n.get("row")) is int), 0)
-        return row if row and any(c.get("name") == "mcm_page" and c.get("english_text") for c in last.get("checks") or ()) else row % MCM_ROW_LIMIT + 1
+        last = _dict(_get(read_json_or(Path(profile_dir, "modops-world.json"), {}, encoding="utf-8") if profile_dir else None, "ui_qa"))
+        row = next((n["row"] for n in gseq(last, "navigation") if n.get("step") == "mcm-row" and is_int(n.get("row"))), 0)
+        return row if row and any(c.get("name") == "mcm_page" and c.get("english_text") for c in gseq(last, "checks")) else row % MCM_ROW_LIMIT + 1
     def settled_mcm_page(step, label="mcm_page", **extra):
         previous = frame = None
         settled = False
@@ -548,17 +550,17 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sleep(0.12)
             frame = shot(label)
             path = _fpath(frame)
-            digest = _try_or(lambda: sha256_bytes(Path(path).read_bytes()) if path else None)
+            digest = _try_or(lambda: sha256_bytes(rbytes(path)) if path else None)
             settled = digest is not None and digest == previous
             if settled or digest is None: break
             previous = digest
         navigation.append({"step": step, "native_signal": signal, "settled": settled, **extra})
         return frame
     def next_mcm_page(frame):
-        if not is_open("journal_menu_open"): return None
+        if not is_open("journal_menu_open"): return
         blank = _mcm_right_panel_blank(frame)
         tap("Down", wait_s=0.2)
-        if not blank and not _mcm_page_list_moved(frame, shot("mcm-page-probe")): return None
+        if not blank and not _mcm_page_list_moved(frame, shot("mcm-page-probe")): return
         tap("Enter", wait_s=0.35)
         return settled_mcm_page("mcm-page-retry", "mcm_page_retry", blank=blank)
     def find_mcm_list():

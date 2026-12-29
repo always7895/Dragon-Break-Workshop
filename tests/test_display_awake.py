@@ -1,4 +1,5 @@
 from __future__ import annotations
+from fixture import ae, af, at
 
 import unittest
 
@@ -36,29 +37,29 @@ class DisplayAwakeTests(unittest.TestCase):
     def test_display_awake_sets_and_restores_on_normal_and_exception(self):
         k1 = _fake_k32()
         with st.display_awake(kernel32=k1) as active:
-            self.assertTrue(active)
-        self.assertEqual([0x80000003, 0x80000000], k1.calls)
+            at(active)
+        ae([0x80000003, 0x80000000], k1.calls)
         k2 = _fake_k32()
         with self.assertRaises(RuntimeError):
             with st.display_awake(kernel32=k2) as active:
-                self.assertTrue(active)
+                at(active)
                 raise RuntimeError("boom")
-        self.assertEqual([0x80000003, 0x80000000], k2.calls)
+        ae([0x80000003, 0x80000000], k2.calls)
 
     def test_display_awake_skips_restore_when_zero_or_error(self):
         k_zero = _fake_k32(first=0)
         with st.display_awake(kernel32=k_zero) as active:
-            self.assertFalse(active)
-        self.assertEqual([0x80000003], k_zero.calls)
+            af(active)
+        ae([0x80000003], k_zero.calls)
         k_err = _fake_k32(fail=True)
         with st.display_awake(kernel32=k_err) as active:
-            self.assertFalse(active)
-        self.assertEqual([0x80000003], k_err.calls)
+            af(active)
+        ae([0x80000003], k_err.calls)
 
     def test_desktop_isolation_status_reports_and_closes(self):
         u_iso = _fake_u32("exebox-TEST", "Default")
-        self.assertEqual(({'thread_desktop': 'exebox-TEST', 'input_desktop': 'Default', 'isolated': True}, [202]),
+        ae(({'thread_desktop': 'exebox-TEST', 'input_desktop': 'Default', 'isolated': True}, [202]),
             (st.desktop_isolation_status(user32=u_iso, kernel32=_fake_k32()), u_iso.closed))
         u_same = _fake_u32("Default", "Default")
-        self.assertEqual(({'thread_desktop': 'Default', 'input_desktop': 'Default', 'isolated': False}, [202]),
+        ae(({'thread_desktop': 'Default', 'input_desktop': 'Default', 'isolated': False}, [202]),
             (st.desktop_isolation_status(user32=u_same, kernel32=_fake_k32()), u_same.closed))

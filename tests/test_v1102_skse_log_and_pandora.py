@@ -1,3 +1,4 @@
+from fixture import put, rjson, wjson, md, ae
 import json
 import tempfile
 import unittest
@@ -13,40 +14,40 @@ DRIF = r"E:\mods\Disabled Reference Integrity Fix\SKSE\Plugins\DisabledReference
 def events(text):
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / "SKSE").mkdir()
-        (Path(root) / "SKSE" / "skse64.log").write_text(text, "utf-8")
+        put(Path(root) / 'SKSE/skse64.log', text)
         return [(Path(e["plugin_path"].replace("\\", "/")).name, e["status"]) for e in vfs._read_log(SimpleNamespace(ini=Path(root)), None, [])["events"]]
 
 class SkseLogTests(unittest.TestCase):
     def test_checking_line_with_keyword_in_filename_is_not_rejected(self):
         log = f"SKSE64 runtime: initialize (version = 1.6.1170 01069A00)\nchecking plugin {DRIF}\nchecking plugin E:\\mods\\Typing Mode\\SKSE\\Plugins\\aaaa_TypeMode.dll\n"
-        self.assertEqual([], events(log))
+        ae([], events(log))
 
     def test_real_disabled_line_still_rejected(self):
         log = f"checking plugin {DRIF}\nplugin {DRIF} (00000001 DRIF 00000001) disabled, address library needs to be updated\n"
-        self.assertEqual([("DisabledReferenceIntegrityFix.dll", "REJECTED")], events(log))
+        ae([("DisabledReferenceIntegrityFix.dll", "REJECTED")], events(log))
 
     def test_error_and_failed_filenames_do_not_false_positive(self):
         log = "checking plugin ErrorFix.dll\nchecking plugin FailedQuestFix.dll\nchecking plugin IncompatibleFix.dll\nplugin ErrorFix.dll (00000001 x 00000001) loaded correctly\ncouldn't load plugin FailedQuestFix.dll\n"
-        self.assertEqual([("ErrorFix.dll", "LOADED"), ("FailedQuestFix.dll", "REJECTED")], events(log))
+        ae([("ErrorFix.dll", "LOADED"), ("FailedQuestFix.dll", "REJECTED")], events(log))
 
     def test_only_first_plugin_path_occurrence_is_stripped(self):
         log = "checking plugin Incompatible.dll\nplugin Incompatible.dll (00000001 x 00000001) reported by Incompatible.dll\n"
-        self.assertEqual([("Incompatible.dll", "REJECTED")], events(log))
+        ae([("Incompatible.dll", "REJECTED")], events(log))
 
 class PandoraStaleTests(unittest.TestCase):
     def test_stale_and_deactivated_codes_absent_from_vfs_are_turned_off(self):
         with tempfile.TemporaryDirectory() as root:
             mods = Path(root) / "mods"
             out = Path(root) / "out"
-            folder = mods / "BFCO" / "Nemesis_Engine" / "mod" / "bfco"
-            (folder / "1hm_behavior").mkdir(parents=True)
-            (folder / "info.ini").write_text("name=bfco\nauto=\n", "utf-8")
-            (out / pandora.ACTIVE_FILE).parent.mkdir(parents=True)
+            folder = mods / 'BFCO/Nemesis_Engine/mod/bfco'
+            md(folder / "1hm_behavior")
+            put(folder / "info.ini", "name=bfco\nauto=\n")
+            md((out / pandora.ACTIVE_FILE).parent)
             rows = [{"code": c, "active": True, "priority": i + 1} for i, c in enumerate(("bfco", "bfdodge", "dmac", "SkySA"))]
-            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), "utf-8")
+            wjson(out / pandora.ACTIVE_FILE, rows)
             plan = pandora.prepare_active_mods(out, mods, ["BFCO"], [], {"deactivate": ["bfdodge"]})
-            saved = json.loads((out / pandora.ACTIVE_FILE).read_text("utf-8"))
-            self.assertEqual(((['bfco'], True), {'bfco': True, 'bfdodge': False, 'dmac': False, 'SkySA': False}, ['bfco']),
+            saved = rjson(out / pandora.ACTIVE_FILE)
+            ae(((['bfco'], True), {'bfco': True, 'bfdodge': False, 'dmac': False, 'SkySA': False}, ['bfco']),
                 ((plan['active'], plan['changed']), {r['code']: r['active'] for r in saved},
                 pandora.verify_output(out, plan, {'verify': {'bfco': {'graphs': []}}})))
 
@@ -54,19 +55,21 @@ class PandoraStaleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             mods_dir = Path(root) / "mods"
             out = Path(root) / "out"
-            (mods_dir / "BFCO" / "Nemesis_Engine" / "mod" / "SkySA" / "1hm_behavior").mkdir(parents=True)
-            (out / pandora.ACTIVE_FILE).parent.mkdir(parents=True)
-            (out / pandora.ACTIVE_FILE).write_text(json.dumps(rows), "utf-8")
+            md(mods_dir / 'BFCO/Nemesis_Engine/mod/SkySA/1hm_behavior')
+            md((out / pandora.ACTIVE_FILE).parent)
+            wjson(out / pandora.ACTIVE_FILE, rows)
             plan = pandora.prepare_active_mods(out, mods_dir, list(mods), [], spec or {})
-            return plan, json.loads((out / pandora.ACTIVE_FILE).read_text("utf-8"))
+            return plan, rjson(out / pandora.ACTIVE_FILE)
 
     def test_engine_builtins_stay_active_when_absent_from_mods(self):
         plan, saved = self.run_case([{"code": "pandora", "active": True, "priority": 1}, {"code": "nemesis", "active": True, "priority": 2}, {"code": "dmac", "active": True, "priority": 3}], mods=())
-        self.assertEqual((['nemesis', 'pandora'], {'pandora': True, 'nemesis': True, 'dmac': False}),
+        ae((['nemesis', 'pandora'], {'pandora': True, 'nemesis': True, 'dmac': False}),
             (plan['active'], {r['code']: r['active'] for r in saved}))
 
     def test_mixed_case_none_code_and_explicit_deactivate(self):
         rows = [{"code": "skysa", "active": True, "priority": 1}, {"code": None, "active": True}, {"code": "Nemesis", "active": True, "priority": 3}, {"code": "OldMod", "active": True, "priority": 4}]
         plan, saved = self.run_case(rows, {"deactivate": ["NEMESIS"]})
-        self.assertEqual((['skysa'], {'skysa': True, 'Nemesis': False, 'OldMod': False}), (plan['active'], {r['code']: r['active'] for r in saved}))
-        self.assertNotIn("none", plan["active"])
+        self.assertTrue(
+            ((['skysa'], {'skysa': True, 'Nemesis': False, 'OldMod': False})) == ((plan['active'], {r['code']: r['active'] for r in saved}))
+            and ("none") not in (plan["active"])
+        )

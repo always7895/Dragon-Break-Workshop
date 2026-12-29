@@ -1,3 +1,4 @@
+from fixture import put, rbytes, rjson, wjson, ae, ain, at
 import json
 import unittest
 from pathlib import Path
@@ -26,10 +27,10 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         finally:
             tr.harvest_positional = orig
         fill = Path(first["files"][0]["path"])
-        files = {fill.name: fill.read_bytes()}
+        files = {fill.name: rbytes(fill)}
         sc = fill.parent / tr.SOURCE_RECEIPT_NAME
         if receipt and sc.is_file():
-            files[tr.SOURCE_RECEIPT_NAME] = sc.read_bytes()
+            files[tr.SOURCE_RECEIPT_NAME] = rbytes(sc)
         self.mod(tr.FILL_MOD, files)
         self.profile([tr.FILL_MOD, "Bawbs"], [self.LOSER, fill.name])
         self.fill_name = fill.name
@@ -54,10 +55,12 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         both = {"Bound Axe": "召喚斧", "Own Sword": "自有劍"}
         self.build_installed(both)
         scan = self.install_winner("Bound Axe")
-        self.assertIsNone(scan.fill_source_positions.get(("M.esm", 0x800)))
-        self.assertIn(("Adamant.esp", "Bound Axe"), {(g["plugin"], g["text"]) for g in scan.refill_gaps})
+        at(
+            (scan.fill_source_positions.get(("M.esm", 0x800))) is None
+            and (("Adamant.esp", "Bound Axe")) in ({(g["plugin"], g["text"]) for g in scan.refill_gaps})
+        )
         rebuilt = self.rebuild(both, scan)
-        self.assertTrue(((self.WINNER, "召喚斧")) in (self.texts(rebuilt)) and ([]) == (rebuilt["skipped"]["refill"]))
+        at(((self.WINNER, "召喚斧")) in (self.texts(rebuilt)) and ([]) == (rebuilt["skipped"]["refill"]))
         reb_miss = self.rebuild({"Own Sword": "自有劍"}, scan)
         rows = [r for r in reb_miss["skipped"]["refill"] if r["text"] == "Bound Axe"]
         self.assertTrue(((1, 1)) == ((len(rows), reb_miss["skipped"]["by_reason"][rows[0]["reason"]])) and ("no dictionary, harvested, positional or receipt translation" in rows[0]["reason"] and self.WINNER not in {s for s, _ in self.texts(reb_miss)}))
@@ -73,13 +76,14 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
             reb_ref = self.rebuild({"Bound Axe": "召喚斧"}, scan)
         finally:
             tr._fill_one = orig
-        self.assertEqual(["synthetic refusal"], [r["reason"] for r in reb_ref["skipped"]["refill"] if r["text"] == "Bound Axe"])
+        ae(["synthetic refusal"], [r["reason"] for r in reb_ref["skipped"]["refill"] if r["text"] == "Bound Axe"])
     def test_receipt_reuse_and_invalidation_cases(self):
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
-        data = json.loads((self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).read_text("utf-8"))
-        self.assertEqual([["Bawbs.esp", "m.esm", 0x800, "FULL", 0, "Bound Axe", "召喚斧"]], data["fills"][self.fill_name]["entries"])
+        data = rjson(self.mp(tr.FILL_MOD) / tr.SOURCE_RECEIPT_NAME)
+        ae([["Bawbs.esp", "m.esm", 0x800, "FULL", 0, "Bound Axe", "召喚斧"]], data["fills"][self.fill_name]["entries"])
         reb = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue(((self.LOSER, "召喚斧")) in (self.texts(reb)) and ((1, {"Bawbs.esp": 1})) == ((reb["skipped"]["receipt_reuse"]["used"], reb["skipped"]["receipt_reuse"]["by_plugin"])))
+        at(((self.LOSER, "召喚斧")) in (self.texts(reb)) and ((1, {"Bawbs.esp": 1})) == ((reb["skipped"]["receipt_reuse"]["used"],
+            reb["skipped"]["receipt_reuse"]["by_plugin"])))
         self.mod("Bawbs", {self.LOSER: self.loser(axe="Bound Axe of Doom")})
         reb_upd = self.rebuild({"Own Sword": "自有劍"})
         self.assertTrue((self.LOSER, "召喚斧") not in self.texts(reb_upd) and reb_upd["skipped"]["receipt_reuse"]["used"] == 0 and reb_upd["skipped"]["receipt_reuse"]["rejected"]["source English changed"] == 1 and any(r["text"] == "Bound Axe of Doom" for r in reb_upd["skipped"]["refill"]))
@@ -87,39 +91,41 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
         self.mod("Bawbs", {self.LOSER: self.loser(axe_id=0x802)})
         reb_ren = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue((self.LOSER, "召喚斧") not in self.texts(reb_ren) and reb_ren["skipped"]["receipt_reuse"]["used"] == 0)
+        at((self.LOSER, "召喚斧") not in self.texts(reb_ren) and reb_ren["skipped"]["receipt_reuse"]["used"] == 0)
         self.setUp()
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
         reb_win = self.rebuild({"Own Sword": "自有劍"}, self.install_winner("Bound Axe"))
-        self.assertTrue(self.WINNER not in {s for s, _ in self.texts(reb_win)} and reb_win["skipped"]["receipt_reuse"]["used"] == 0)
+        at(self.WINNER not in {s for s, _ in self.texts(reb_win)} and reb_win["skipped"]["receipt_reuse"]["used"] == 0)
         self.setUp()
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key(), receipt=False)
         reb_no = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue((self.LOSER, "召喚斧") not in self.texts(reb_no) and reb_no["skipped"]["receipt_reuse"]["used"] == 0)
+        at((self.LOSER, "召喚斧") not in self.texts(reb_no) and reb_no["skipped"]["receipt_reuse"]["used"] == 0)
         self.setUp()
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key())
-        rp = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        d = json.loads(rp.read_text("utf-8"))
+        rp = self.mp(tr.FILL_MOD) / tr.SOURCE_RECEIPT_NAME
+        d = rjson(rp)
         d["fills"][self.fill_name]["sha256"] = "0" * 64
-        rp.write_text(json.dumps(d), "utf-8")
+        wjson(rp, d)
         reb_tamp = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue(reb_tamp["skipped"]["receipt_reuse"]["used"] == 0 and reb_tamp["skipped"]["receipt_reuse"]["rejected"])
+        at(reb_tamp["skipped"]["receipt_reuse"]["used"] == 0 and reb_tamp["skipped"]["receipt_reuse"]["rejected"])
     def test_dictionary_precedence_kana_and_owner_term_layer(self):
         self.build_installed({"Bound Axe": "召喚斧", "Own Sword": "自有劍"})
         reb_del = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue((self.LOSER, "召喚斧") not in self.texts(reb_del) and (self.LOSER, "自有劍") in self.texts(reb_del))
+        at((self.LOSER, "召喚斧") not in self.texts(reb_del) and (self.LOSER, "自有劍") in self.texts(reb_del))
         reb_cor = self.rebuild({"Bound Axe": "魔法斧", "Own Sword": "自有劍"})
-        self.assertTrue((self.LOSER, "魔法斧") in self.texts(reb_cor) and (self.LOSER, "召喚斧") not in self.texts(reb_cor))
-        self.assertIsNone(tr.reuse_problem("Bound Axe 5", "召喚斧 5"))
+        at(
+            ((self.LOSER, "魔法斧") in self.texts(reb_cor) and (self.LOSER, "召喚斧") not in self.texts(reb_cor))
+            and (tr.reuse_problem("Bound Axe 5", "召喚斧 5")) is None
+        )
         for src, tgt in (("Bound Axe", "召喚の斧"), ("我らが忘れ去られし兄弟", "我們忘卻的兄弟")):
-            self.assertIn("kana", tr.reuse_problem(src, tgt))
+            ain("kana", tr.reuse_problem(src, tgt))
         for src, tgt in (("Bound Axe 5", "召喚斧 6"), ("Hit <Alias=A>", "擊中"), ("Bound Axe ", "召喚斧"), ("Bound Axe", "Bound Axe")):
             self.assertIsNotNone(tr.reuse_problem(src, tgt))
         usable, rej = tr.usable_dictionary({"Bound Axe": "召喚の斧", "忘卻と夢見": "忘卻與夢見", "Sword": "劍"})
-        self.assertEqual(({"Sword": "劍"}, 2), (usable, len(rej)))
+        ae(({"Sword": "劍"}, 2), (usable, len(rej)))
         self.mod("Jp", {"Jp.esp": self.plugin(self.weap(0x01000800, FULL="我らが忘れ去られし兄弟"))})
         self.profile(["Jp"], ["Jp.esp"])
-        self.assertEqual(0, self.rebuild({})["records"])
+        ae(0, self.rebuild({})["records"])
         self.setUp()
         wrong = "未裝備護甲時，防禦法術效果變為2.5倍。"
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key(cht=wrong))
@@ -128,14 +134,15 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         from unittest import mock as _m
         ot_p = Path(tempfile.mkdtemp(prefix="ot-t6d-")) / "terms.json"
         self.addCleanup(shutil.rmtree, ot_p.parent, True)
-        ot_p.write_text(_j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), "utf-8")
+        put(ot_p, _j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]],
+            "scope": "s", "reason": "r"}]}, ensure_ascii=False))
         tr._T6A.clear()
         self.addCleanup(tr._T6A.clear)
         with _m.patch.object(tr.owner_terms, "DEFAULT_PATH", ot_p):
             tr._T6A.clear()
             self.setUp()
             self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
-            self.assertIn((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
+            ain((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
             self.setUp()
             orig_app = tr.owner_terms.apply
             orig_chk = tr._t6a_problem
@@ -145,7 +152,10 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
             finally:
                 tr.owner_terms.apply, tr._t6a_problem = orig_app, orig_chk
             reb_ot = self.rebuild({"Own Sword": "自有劍"})
-            self.assertTrue(reb_ot["skipped"]["receipt_reuse"]["used"] == 1 and (self.LOSER, "驅逐魔神") in self.texts(reb_ot) and (self.LOSER, "驅逐魔族") not in self.texts(reb_ot))
+            at(reb_ot["skipped"]["receipt_reuse"]["used"] == 1 and (self.LOSER, "驅逐魔神") in self.texts(reb_ot) and (self.LOSER,
+                "驅逐魔族") not in self.texts(reb_ot))
             self.setUp()
             self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Bound Axe", cht="召喚の斧"))
-            self.assertTrue(((self.LOSER, "召喚の斧")) not in (self.texts(self.rebuild({"Own Sword": "自有劍"}))) and ("kana (Japanese) text") == (tr._t6a_problem(self.ctx, {"text": "Bound Axe", "class": "EN"}, "召喚の斧")) and ("owner term") in (tr._t6a_problem(self.ctx, {"text": "Banish Daedra", "class": "EN"}, "驅逐魔族")))
+            at(((self.LOSER, "召喚の斧")) not in (self.texts(self.rebuild({"Own Sword": "自有劍"}))) and ("kana (Japanese) text") == (tr._t6a_problem(self.ctx,
+                {"text": "Bound Axe", "class": "EN"}, "召喚の斧")) and ("owner term") in (tr._t6a_problem(self.ctx, {"text": "Banish Daedra",
+                "class": "EN"}, "驅逐魔族")))

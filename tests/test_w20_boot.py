@@ -2,11 +2,11 @@ import contextlib, datetime, hashlib, io, itertools, json, os, re, ssl, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import ROOT
+from fixture import ROOT, pn, po, put, rjson, rtxt, wjson, md, ae, af, ain, at
 import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, modops_hostlock as hl, test_fresh_bootstrap as fresh
 GIB = 2 ** 30
-SCALE = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))["scale"]
-SMALL = json.loads((ROOT / "config/smoke-tier.json").read_text("utf-8"))["entries"]
+SCALE = rjson(ROOT / "config/modlist-catalog.json")["scale"]
+SMALL = rjson(ROOT / "config/smoke-tier.json")["entries"]
 CARDS = [(v, d, g) for (v, d), sizes in {
     (0x10DE, 0x2B85): (8, 12, 16, 24, 32), (0x10DE, 0x1F82): (4, 6), (0x1002, 0x744C): (8, 16, 24), (0x8086, 0xE20B): (0, 6, 12)}.items() for g in sizes]
 SCREENS = [(1280, 720, 60), (1920, 1080, 60), (2560, 1440, 144), (3440, 1440, 165), (3840, 2160, 240), (5120, 1440, 240), (7680, 4320, 360)]
@@ -20,38 +20,39 @@ def plan(facts): return hw.plan_pc(facts, scale_cfg=SCALE, free_gib=hw.best_driv
 
 class EveryPc(unittest.TestCase):
     def test_every_pc_that_runs_the_game_gets_a_list_it_can_carry(self):
-        presets = {p["name"] for p in json.loads((ROOT / "config/c1-presets.json").read_text("utf-8"))["presets"]}
+        presets = {p["name"] for p in rjson(ROOT / "config/c1-presets.json")["presets"]}
         for ram, card, screen, free, hdd, build, hdr in itertools.product((8, 12, 16, 32, 64, 192), CARDS, SCREENS, (60, 180, 900), (False, True), (19045, 26100), (False, True)):
             facts = pc(ram, card, screen, (("C:", free, hdd),), build, hdr=hdr)
             got, key = plan(facts), (ram, card, screen, free, hdd)
             self.assertIsNone(got["refuse"], key)
             _, need_ram, need_vram, disk = next(r for r in hw.SIZE_LADDER if r[0] == got["size"])
-            self.assertTrue(ram >= need_ram and card[2] >= need_vram and free >= disk == got["disk_gib"], key)
-            self.assertTrue(got["preset"] in presets and got["texture_tier"] in ("1K", "2K", "4K") and got["text"].count("。") == 1, key)
-            self.assertEqual("需要" in got["text"], got["size"] < hw.SIZE_LADDER[0][0], got["text"])
+            at(ram >= need_ram and card[2] >= need_vram and free >= disk == got["disk_gib"], key)
+            at(got["preset"] in presets and got["texture_tier"] in ("1K", "2K", "4K") and got["text"].count("。") == 1, key)
+            ae("需要" in got["text"], got["size"] < hw.SIZE_LADDER[0][0], got["text"])
             floor = hl.launch_floor(int(facts["ram_gib"] * GIB), facts["gpu"]["vram_bytes"] >> 20)
-            self.assertTrue(floor[0] <= facts["ram_gib"] * GIB / 2 and floor[1] < max(1, facts["gpu"]["vram_bytes"] >> 20), key)
+            at(floor[0] <= facts["ram_gib"] * GIB / 2 and floor[1] < max(1, facts["gpu"]["vram_bytes"] >> 20), key)
             fg = facts["gpu"]["fg_supported"] and screen[2] >= hw.FG_MIN_HZ
-            self.assertTrue(30 <= hw.vrr_frame_cap(screen[2], fg) <= screen[2], key)
+            at(30 <= hw.vrr_frame_cap(screen[2], fg) <= screen[2], key)
     def test_more_hardware_never_gets_less(self):
         order = ["low", "medium", "high", "ultra-gi", "ultra"]
         rank = lambda facts: (lambda g: (g["size"], order.index(g["preset"]), g["texture_tier"]))(plan(facts))
         for (a, b), screen in itertools.product(itertools.combinations(sorted(CARDS[:5] + CARDS[-3:-2], key=lambda c: c[2]), 2), SCREENS):
             low = rank(pc(16, a, screen))
             high = rank(pc(64, b, screen))
-            self.assertTrue(all(x <= y for x, y in zip(low, high)), (a, b, screen))
+            at(all(x <= y for x, y in zip(low, high)), (a, b, screen))
         self.assertLess(order.index(plan(pc(card=CARDS[4], screen=SCREENS[6]))["preset"]), order.index(plan(pc(card=CARDS[4]))["preset"]))  # 8K costs four times 4K
     def test_a_pc_that_cannot_run_it_hears_why(self):
-        for facts, why in ((pc(arm64=True), "ARM"), (pc(build=17000), "太舊"), (pc(ram=6), "記憶體只有 6 GB"), (pc(drives=(("C:", 20, False),)), "只剩 20 GB")): self.assertIn(why, plan(facts)["refuse"])
-        self.assertIn("請接上電源", plan(pc(on_battery=True))["text"])
+        for facts, why in ((pc(arm64=True), "ARM"), (pc(build=17000), "太舊"), (pc(ram=6), "記憶體只有 6 GB"), (pc(drives=(("C:", 20, False),)),
+            "只剩 20 GB")): ain(why, plan(facts)["refuse"])
+        ain("請接上電源", plan(pc(on_battery=True))["text"])
     def test_the_largest_fast_drive_wins(self):
         for drives, want in (((("C:", 100, False), ("D:", 900, False)), "D:"), ((("C:", 300, False), ("D:", 4000, True)), "C:"), ((("C:", 60, False), ("D:", 4000, True)), "D:"), ((("C:", 60, None),), "C:")):
-            self.assertEqual(want, hw.best_drive(pc(drives=drives)["drives"])["drive"], drives)
+            ae(want, hw.best_drive(pc(drives=drives)["drives"])["drive"], drives)
         self.assertIsNone(hw.best_drive([]))
     def test_driver_age_and_reasons_to_wait(self):
         read = lambda hive, key, name: {"DriverVersion": "9", "DriverDate": "1-5-2025"}[name] if key.endswith("0001") else None
-        with mock.patch.object(hw, "_reg_read", read):
-            self.assertEqual(({'date': '2025-01-05', 'old': True}, {}), (hw.driver_age('9', today=datetime.date(2026, 1, 6)), hw.driver_age('8')))
+        with pn(hw, "_reg_read", read):
+            ae(({'date': '2025-01-05', 'old': True}, {}), (hw.driver_age('9', today=datetime.date(2026, 1, 6)), hw.driver_age('8')))
         http = lambda code: urllib.error.HTTPError("https://x", code, "", {}, None)
         for exc, want in ((urllib.error.URLError(ssl.SSLCertVerificationError()), "時間"), (urllib.error.URLError("x"), "網路"), (ConnectionResetError(), "網路"), (http(503), "網路"), (PermissionError(), "防毒"), (http(404), None), (OSError(28, "full"), None)):
             self.assertRegex(str(boot.offline_reason(exc)), want or "None")
@@ -78,14 +79,14 @@ class NewPc(fresh.FakeOps):
     def set_clipboard(self, text): self.clipboard = text
     def vcredist_installed(self, minimum): return "vcredist" in self.done
     def snapshot(self, ctx, files): return (path := self.case.base / "snap", path.mkdir(exist_ok=True))[0]
-    def runtime_version(self, exe): return exe.read_text("utf-8")
+    def runtime_version(self, exe): return rtxt(exe)
     def download(self, url, target, sha256=None):
         self.net += 1
         if self.net % 2: raise urllib.error.URLError("cable pulled")
         super().download(url, target)
     def interactive(self): return True
     def elevate(self, ps1, task_path, sha):
-        task = json.loads(Path(task_path).read_text("utf-8"))
+        task = rjson(Path(task_path))
         self.prompts.append(task["actions"])
         self.said.append("UAC")
         if self.other_scanner: return 24
@@ -104,13 +105,13 @@ class NewPc(fresh.FakeOps):
         elif "40%" in line:
             for rel, body in (("SkyrimSE.exe", self.version), ("Skyrim_Default.ini", "[General]\n"), ("Medium.ini", "[Display]\n"), *((f"Data/{m}", "x") for m in (*boot.REQUIRED_MASTERS, boot.VOICES))):
                 (path := self.library / boot.GAME_DIR / rel).parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, "utf-8")
-            (self.library / boot.GAME_DIR / "Data" / boot.TEXTS).write_bytes(b"Skyrim_Chinese.STRINGS")
+                put(path, body)
+            put(self.library / boot.GAME_DIR / "Data" / boot.TEXTS, b"Skyrim_Chinese.STRINGS")
             self.manifest(4, 100)
         elif "主控台" in line:
             self.case.assertRegex(self.clipboard, r"\Adownload_depot 489830 489833 77\Z")
             (part := self.root / "steamapps/content/app_489830/depot_489833").mkdir(parents=True)
-            (part / "SkyrimSE.exe").write_text("1.7.104.0", "utf-8")
+            put(part / "SkyrimSE.exe", "1.7.104.0")
         elif "等待你點擊" in line: self.case.seed_skse()
 
 class FirstRun(unittest.TestCase):
@@ -128,8 +129,9 @@ class FirstRun(unittest.TestCase):
         real = boot.read_json
         slow = lambda path, **kw: {"scale": SCALE, "entries": [{"name": n, "kind": "nexus", "modid": n, "archive_size_bytes": GIB} for n in SMALL]} if path.name == "modlist-catalog.json" else real(path, **kw)
         states = mock.Mock(**host, interactive=lambda: True, pagefile_plan=lambda: (None, []), is_reparse=lambda p: False)
-        for p in (mock.patch.object(el, "NativeHost", return_value=states),
-                  mock.patch.object(el, "launch_elevated", self.ops.elevate), mock.patch.object(el, "check_root", lambda p, host=None: str(p)), mock.patch.object(boot, "ensure_dotnet"), mock.patch.object(boot, "read_json", slow)):
+        for p in (po(el, "NativeHost", states),
+                  pn(el, "launch_elevated", self.ops.elevate), pn(el, "check_root", lambda p, host=None: str(p)), po(boot, "ensure_dotnet"), pn(boot,
+                      "read_json", slow)):
             self.addCleanup(p.stop)
             p.start()
     def run_once(self):
@@ -140,21 +142,23 @@ class FirstRun(unittest.TestCase):
     def test_from_an_empty_windows_with_one_prompt_and_one_sentence_at_a_time(self):
         self.fresh_pc()
         rec, run = self.run_once()
-        self.assertEqual(("PROVISIONED", ["smoke", "1500"], [list(c for c in el.ELEVATED_CHECKS if c != "media_pack")]),
+        ae(("PROVISIONED", ["smoke", "1500"], [list(c for c in el.ELEVATED_CHECKS if c != "media_pack")]),
                          (rec["status"], run.go_sizes(), self.ops.prompts))
         self.assertLessEqual({"steam", "vcredist", "directx"}, set(self.ops.prompts[0]))  # SkyrimSE.exe cannot start without the last two
-        self.assertEqual((1, '1.7.104.0'),
-            (sum((e[0] == 'open_page' for e in self.ops.events)), (self.ops.root / boot.GAME_DIR / 'SkyrimSE.exe').read_text('utf-8')))
-        self.assertTrue((self.ops.fast / "DBW/MO2/ModOrganizer.exe").is_file())
+        ae((1, '1.7.104.0'),
+            (sum((e[0] == 'open_page' for e in self.ops.events)), rtxt(self.ops.root / boot.GAME_DIR / 'SkyrimSE.exe')))
+        at((self.ops.fast / "DBW/MO2/ModOrganizer.exe").is_file())
         lines = [l for l in self.ops.said if l.startswith("[bootstrap]")]
-        self.assertEqual([], [l for l in lines if not re.search("[\u4e00-\u9fff]|Owner download required", l)])
+        ae([], [l for l in lines if not re.search("[\u4e00-\u9fff]|Owner download required", l)])
         order = [next(i for i, l in enumerate(lines) if word in l) for word in ("顯示卡驅動程式", "智慧型", "1500 模組清單", "第一步：基本清單", "網路中斷", "Owner download", "正在開啟 Steam", "登入", "40%", "主控台", "已找到")]
-        self.assertEqual(sorted(order), order)
+        ae(sorted(order), order)
         self.ops.user, self.ops.events[:] = None, []
-        self.assertEqual("PROVISIONED", self.run_once()[0]["status"])
-        self.assertFalse({"download", "extract", "open_page"} & {e[0] for e in self.ops.events})
-        self.assertIn('"AutoUpdateBehavior" "1"', (self.ops.root / "steamapps/appmanifest_489830.acf").read_text("utf-8"))
-        self.assertEqual(1, len(self.ops.prompts))
+        ae("PROVISIONED", self.run_once()[0]["status"])
+        at(
+            not ({"download", "extract", "open_page"} & {e[0] for e in self.ops.events})
+            and ('"AutoUpdateBehavior" "1"') in (rtxt(self.ops.root / "steamapps/appmanifest_489830.acf"))
+        )
+        ae(1, len(self.ops.prompts))
     def test_a_cut_at_any_moment_goes_on_with_the_next_start(self):
         self.fresh_pc()
         self.run_once()
@@ -164,25 +168,25 @@ class FirstRun(unittest.TestCase):
                 self.ops.cut = cut
                 self.assertRaises(Cut, self.run_once)
                 self.ops.user = None  # Windows restarted
-                self.assertEqual(('PROVISIONED', 1), (self.run_once()[0]['status'], len(self.ops.prompts)))
+                ae(('PROVISIONED', 1), (self.run_once()[0]['status'], len(self.ops.prompts)))
     def new_windows(self):
         self.fresh_pc()
         self.ops.driver, self.ops.blocked, self.ops.version = True, False, "1.7.104.0"
         self.ops.library = self.ops.fast / "Games of mine"
-        (self.ops.library / "steamapps").mkdir(parents=True)
+        md(self.ops.library / "steamapps")
         self.ops.said.append("40%")
         self.ops.later(0)  # the game with its manifest
         for name, result, age in (("a/tools of mine/MO2", "VERIFY_PASS", 200), ("b/x", "VERIFY_PASS", 900), ("c/y", "VERIFY_UNVERIFIED", 10)):
-            (prof := self.ops.fast / name / "profiles" / "ModOps-Main").mkdir(parents=True)
+            (prof := self.ops.fast / name / 'profiles/ModOps-Main').mkdir(parents=True)
             for rel, body in (("ModOrganizer.exe", "x"), ("mods/A/a.esp", "x"), ("modops/modlist-catalog-4000.json", "{}"),
                               ("profiles/ModOps-Main/modlist.txt", "+A"), ("profiles/ModOps-Main/modops-size.json", '{"size": 4000}'),
                               ("profiles/ModOps-Main/modops-verify.json", json.dumps({"result": result})),
                               ("ModOrganizer.ini", f"[General]\ngameName=Skyrim Special Edition\ngame_edition=Steam\ngamePath=@ByteArray(X:\\\\Gone\\\\Skyrim)\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=X:/Gone/Skyrim/skse64_loader.exe\n")):
                 (path := self.ops.fast / name / rel).parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, "utf-8")
+                put(path, body)
             os.utime(prof / "modops-verify.json", (10 ** 9 - age, 10 ** 9 - age))
-        (self.ops.fast / "backups" / "snapshot-1").mkdir(parents=True)
-        (self.ops.fast / "a/tools of mine/MO2/profiles/ModOps-Main/modops-tune.json").write_text(json.dumps({"snapshot": str(self.ops.fast / "backups" / "snapshot-1")}), "utf-8")
+        md(self.ops.fast / 'backups/snapshot-1')
+        wjson(self.ops.fast / "a/tools of mine/MO2/profiles/ModOps-Main/modops-tune.json", {"snapshot": str(self.ops.fast / 'backups/snapshot-1')})
         return self.ops.fast / "a/tools of mine/MO2", self.ops.fast / "Games of mine"
     def test_a_new_windows_or_a_moved_program_goes_on_with_the_old_installation(self):
         for settings in ({}, {"mo2_root": "gone/Program/MO2", "backup_dir": "gone/Backups", "language": "zh"}):
@@ -190,43 +194,46 @@ class FirstRun(unittest.TestCase):
                 mo2, library = self.new_windows()
                 settings = {k: v if k == "language" else str(self.base / v) for k, v in settings.items()}
                 (self.project / "config").mkdir()
-                (self.project / "config/local-settings.json").write_text(json.dumps(settings), "utf-8")
+                wjson(self.project / "config/local-settings.json", settings)
                 rec, run = self.run_once()
-                self.assertEqual(((mo2.resolve(), (library / boot.GAME_DIR).resolve(), [None]),
+                ae(((mo2.resolve(), (library / boot.GAME_DIR).resolve(), [None]),
                     (str(mo2 / 'modops/modlist-catalog-4000.json'), str(self.ops.fast / 'backups'))),
                     ((run.context.mo2, run.game, run.go_sizes()), (run.settings['catalog'], run.settings['backup_dir'])))
-                self.assertTrue((library / "steam.exe").is_file())  # the new Steam moves in with its old games
-                self.assertFalse([e for e in self.ops.events if e[0] == "download" and "MO2" in e[1]] or [l for l in self.ops.said if "模組清單" in l or "登入" in l])
-                ini = (mo2 / "ModOrganizer.ini").read_text("utf-8")
-                self.assertTrue(f"binary={(run.game / 'skse64_loader.exe').as_posix()}" in ini and "Gone" not in ini, ini)
-                self.assertEqual(str(self.ops.fast / "backups"), rec["settings"]["backup_dir"])
+                at((library / "steam.exe").is_file())  # the new Steam moves in with its old games
+                af([e for e in self.ops.events if e[0] == "download" and "MO2" in e[1]] or [l for l in self.ops.said if "模組清單" in l or "登入" in l])
+                ini = rtxt(mo2 / "ModOrganizer.ini")
+                at(f"binary={(run.game / 'skse64_loader.exe').as_posix()}" in ini and "Gone" not in ini, ini)
+                ae(str(self.ops.fast / "backups"), rec["settings"]["backup_dir"])
     def test_a_missing_drive_changes_nothing_and_a_search_always_ends(self):
-        self.assertFalse(os.path.exists("Q:\\"))
+        af(os.path.exists("Q:\\"))
         for key in ("mo2_root", "backup_dir", "downloads_dir"):
             self.new_windows()
             (path := self.project / "config/local-settings.json").parent.mkdir()
-            path.write_text(kept := json.dumps({key: "Q:\\Modding\\X"}), "utf-8")
+            put(path, kept := json.dumps({key: "Q:\\Modding\\X"}))
             clock = iter(range(0, 10 ** 6, 40))
             run = boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, clock=lambda: next(clock), sleep=lambda s: None, wait_seconds=90)
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(boot.BootstrapError, "磁碟 Q: 現在讀不到"): run.prepare()
-            self.assertEqual((kept, [], False), (path.read_text("utf-8"), self.ops.prompts, (self.ops.fast / "DBW").exists()))
+            ae((kept, [], False), (rtxt(path), self.ops.prompts, (self.ops.fast / "DBW").exists()))
         defaults = boot.scan_drives.__kwdefaults__
         with mock.patch.dict(defaults, {"clock": iter(range(0, 10 ** 6, 100)).__next__} if "clock" in defaults else {}):  # a disk so slow that every look takes minutes
-            self.assertEqual((3, 1), tuple(map(len, boot.scan_drives([self.ops.fast], "ModOps-Main"))))
+            ae((3, 1), tuple(map(len, boot.scan_drives([self.ops.fast], "ModOps-Main"))))
     def test_steam_is_there_the_game_is_not(self):
         for scanner in (False, True):
             self.fresh_pc()
             ops = self.ops
             ops.driver, ops.blocked, ops.version, ops.other_scanner, ops.root, ops.library = True, False, "1.7.104.0", scanner, self.base / "small/Steam", ops.fast / "SteamLibrary"
-            (ops.root / "steamapps").mkdir(parents=True)
-            (ops.root / "steam.exe").write_bytes(b"x")
-            (ops.root / "steamapps/libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t{json.dumps(str(ops.root))}\n\t\t"contentid"\t\t"42"\n\t}}\n}}\n', "utf-8")
+            md(ops.root / "steamapps")
+            put(ops.root / "steam.exe", b"x")
+            put(ops.root / "steamapps/libraryfolders.vdf",
+                f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t{json.dumps(str(ops.root))}\n\t\t"contentid"\t\t"42"\n\t}}\n}}\n')
             ops.done.add("steam")
             rec, run = self.run_once()
-            self.assertEqual(("PROVISIONED", (ops.library / boot.GAME_DIR).resolve(), 1), (rec["status"], run.game, len(ops.prompts)))
-            self.assertLess(ops.said.index("UAC"), next(i for i, l in enumerate(ops.said) if "正在開啟 Steam" in l))
-            self.assertIn('"42"', (ops.root / "steamapps/libraryfolders.vdf").read_text("utf-8"))
-            self.assertEqual(([], scanner),
+            at(
+                (("PROVISIONED", (ops.library / boot.GAME_DIR).resolve(), 1)) == ((rec["status"], run.game, len(ops.prompts)))
+                and (ops.said.index("UAC")) < (next(i for i, l in enumerate(ops.said) if "正在開啟 Steam" in l))
+                and ('"42"') in (rtxt(ops.root / "steamapps/libraryfolders.vdf"))
+            )
+            ae(([], scanner),
                 ([l for l in ops.said if '再試一次' in l],
                 {boot.INSTALL_PAGES[n] for n in ('vcredist', 'directx')} <= {e[1] for e in ops.events if e[0] == 'uri'}))
     def test_missing_english_voices_come_from_steam(self):
@@ -234,34 +241,35 @@ class FirstRun(unittest.TestCase):
             self.setUp()
             acf = self.library / "steamapps/appmanifest_489830.acf"
             voices = self.game / "Data" / boot.VOICES
-            acf.write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "UserConfig" { "language" "japanese" } }', "utf-8")
+            put(acf, '"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "UserConfig" { "language" "japanese" } }')
             voices.unlink()
             self.ops.user = user
-            with contextlib.redirect_stdout(out := io.StringIO()): self.assertTrue(boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, sleep=lambda s: voices.write_bytes(b"x")).discover())
-            self.assertEqual(((uris, user is None), user is not None),
-                (([e[1] for e in self.ops.events if e[0] == 'uri'], '"language" "english"' in acf.read_text('utf-8')), 'English' in out.getvalue()
+            with contextlib.redirect_stdout(out := io.StringIO()): at(boot.Bootstrap(self.project, ops=self.ops, pins=self.pins,
+                sleep=lambda s: voices.write_bytes(b"x")).discover())
+            ae(((uris, user is None), user is not None),
+                (([e[1] for e in self.ops.events if e[0] == 'uri'], '"language" "english"' in rtxt(acf)), 'English' in out.getvalue()
                 ))
     def test_the_first_evening_starts_small_and_grows(self):
-        catalogue = json.loads((ROOT / "config/modlist-catalog.json").read_text("utf-8"))
+        catalogue = rjson(ROOT / "config/modlist-catalog.json")
         costs = [boot.click_cost(catalogue, n) for n in (0, 1000, 1500)]
-        self.assertTrue(costs == sorted(costs) and costs[0][0] <= 15 and costs[0][1] < 1, costs)  # one short sitting before the first game
+        at(costs == sorted(costs) and costs[0][0] <= 15 and costs[0][1] < 1, costs)  # one short sitting before the first game
         with contextlib.redirect_stdout(io.StringIO()): (run := boot.Bootstrap(self.project, ops=self.ops, pins=self.pins)).prepare()
         size = run.context.profile_dir / "modops-size.json"
-        size.parent.mkdir(parents=True, exist_ok=True)
+        md(size.parent)
         for saved, want in ((None, ["smoke", "1500"]), ("smoke", ["1500"]), (1500, [None])):  # a cut after the base list still grows
-            size.write_text(json.dumps({"size": saved}), "utf-8")
-            self.assertEqual(want, run.go_sizes())
+            wjson(size, {"size": saved})
+            ae(want, run.go_sizes())
     def test_a_game_update_is_undone_without_anybody(self):
         exe = self.game / "SkyrimSE.exe"
-        self.ops.runtime_version = lambda path: path.read_text("utf-8")
+        self.ops.runtime_version = lambda path: rtxt(path)
         self.ops.attended = lambda: False
-        exe.write_text("1.7.110.0", "utf-8")
+        put(exe, "1.7.110.0")
         repair = lambda: boot.repair_game_version(mock.Mock(profile="ModOps-Main", game=self.game), project=self.project, ops=self.ops, pins=self.pins)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertRegex(repair(), "1.7.110.0.*1.7.104")
-            exe.write_text("1.7.104.0", "utf-8")
+            put(exe, "1.7.104.0")
             boot.Bootstrap(self.project, ops=self.ops, pins=self.pins).prepare()
-            exe.write_text("1.7.110.0", "utf-8")
-            self.assertEqual(("", ""), (repair(), repair()))
-        self.assertEqual(("1.7.104.0", "1.7.110.0"),
-                         (exe.read_text("utf-8"), (self.project / ".bootstrap/game-before/1.7.110.0/SkyrimSE.exe").read_text("utf-8")))
+            put(exe, "1.7.110.0")
+            ae(("", ""), (repair(), repair()))
+        ae(("1.7.104.0", "1.7.110.0"),
+                         (rtxt(exe), rtxt(self.project / ".bootstrap/game-before/1.7.110.0/SkyrimSE.exe")))

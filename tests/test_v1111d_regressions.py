@@ -7,7 +7,7 @@ from _helpers import group, plugin_bytes, record, sub, z
 import modops_actions_extra as aex, modops_autodebug as ad, modops_contracts_leaf as cl
 import modops_finalscan as fs, modops_loggates as lg, modops_mcm as mcm
 import modops_model_translate as mt, modops_ready as ready, modops_s2twp as s2twp, modops_shared as sh
-import modops_textures as tex, modops_tour as tour, modops_translate as tr
+import modops_vfs_engine as tex, modops_tour as tour, modops_translate as tr
 import modops_uiqa as uiqa, modops_vfs_engine as vfs, modops_worldqa as wq
 
 
@@ -43,7 +43,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         eq([], mt._mod_todo(NS(gaps=[], japanese_gaps=None, accent_gaps=None, winners={}, parsed=[]), set(), {}))
 
     def test_p1_surfaces_skypatcher_and_desc_finalscan(self):
-        eq, ok, m, fsu = self.assertEqual, self.assertTrue, self.mo2 / "mods/SurfMod", tr.fill_skse_ui
+        eq, ok, m, fsu = self.assertEqual, self.assertTrue, self.mp('SurfMod'), tr.fill_skse_ui
         cases = jl(
             '[["SKSE/Plugins/dmenu/customSettings/w.json","{\\"name\\": \\"Quick Wheel\\"}",null],'
             '["SKSE/Plugins/DynamicStringDistributor/Atlas/a.json","[{\\"string\\": \\"Mystic Bazaar\\"}]","神秘市集"],'
@@ -84,7 +84,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
             {x[0]: x[1]["relative"] for x in tr._resource_fills(sc, d)}["interface/ingredientdescriptions.txt"],
             [r["text"] for r in tr.skypatcher_fullname_rows(sc)], fs._desc_ini_values(sc)[0][2]["surface"]))
         ok("Iron Guard" in {r["en"] for r in mt._mod_todo(sc, set(), {})})
-        put(self.mo2 / "mods/ModOps - CHT SkyPatcher Name Preserve/SKSE/Plugins/SkyPatcher/npc/a.ini", "filterByNpcs=0x1:fullName=~鐵衛~\n")
+        put(self.mp('ModOps - CHT SkyPatcher Name Preserve/SKSE/Plugins/SkyPatcher/npc/a.ini'), "filterByNpcs=0x1:fullName=~鐵衛~\n")
         sc.enabled = ["SurfMod", "ModOps - CHT SkyPatcher Name Preserve"]
         eq([], tr.skypatcher_fullname_rows(sc))
         al = fs._allowlist_matcher(jl('[{"text":"Exact","reason":"1"},{"plugin":"A.esp","reason":"2"},{"surface":"skse_ui","reason":"3"}]'))
@@ -120,7 +120,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
 
     def test_p3_missing_mesh_compat_repairs_and_hardening(self):
         eq, ok, mp, md, E, c = self.assertEqual, self.assertTrue, mock.patch.object, self.mo2 / "mods", self.entry, self.ctx
-        pr, tq, pg, ms, mc, ga = self.profile_files, vfs.texture_qa, vfs.purple_gate, modops.modops_stability, modops.modops_compat, modops.go_again
+        pr, tq, pg, ms, mc, ga = self.profile_files, vfs.texture_qa, vfs.purple_gate, modops.modops_stability, modops.modops_vfs_engine, modops.go_again
         P = lambda r, d: put(md / r, d)
         R = lambda i, *ss, k="ARMA", f=0: record(k, 0x01000800 + i, [sub(t, z(s)) for t, s in ss], flags=f)
         esp1 = plugin_bytes([group("ARMA", [
@@ -164,7 +164,7 @@ class V1111dRegressions(FakeMO2, unittest.TestCase):
         go_g = NS(ctx=c, entries=[E(n) for n in names3], payload=[{"name": n} for n in names3], open=[], lod=False, retexture=False)
         with mp(ms, "baseline_status", return_value=jl('{"ready":true,"blockers":[],"unverified":[]}')), \
              mp(modops, "post_cht_capacity_gate", return_value={}), mp(mc, "compat", side_effect=fcomp), \
-             mp(mc, "summary", return_value="ok"), mp(modops, "require_compatible_plugins"):
+             mp(mc, "compat_summary", return_value="ok"), mp(modops, "require_compatible_plugins"):
             quiet(modops.go_gates, go_g)
         ml = (c.profile_dir / "modlist.txt").read_text("utf-8")
         ok(len(calls) == 3 and "-BadDll" in ml and "-BadDll2" in ml and {"BadDll", "BadDll2"} <= getattr(c, "_go_disable", set())

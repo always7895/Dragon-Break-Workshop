@@ -5,6 +5,7 @@ from modops_vfs_engine import (
     BASE_PLUGINS, COMPRESSED, _4SIII, _folded, _origin, _pk, _ranks, _u32, _up,
     decompress_record, iter_records, iter_subrecords, read_tes4,
 )
+from modops_shared import gt, push
 OFFICIAL, OFF, FULL = frozenset(_folded(BASE_PLUGINS)), 0x820, 4096
 STEP, NEAR, CLOSE, LARGE = 24, 150, 48, 512
 SOLID, PLAIN = (b"STAT", b"TREE", b"FLOR", b"CONT", b"FURN"), {b"EDID", b"NAME", b"DATA", b"XSCL"}
@@ -36,7 +37,7 @@ class World:
                 row = lambda: (pk, pos, end, flags, cell and key(cell))
                 if tag == b"REFR":
                     if (k := key(form))[0] not in OFFICIAL: self.refs[k] = row()
-                elif tag in (b"LAND", b"NAVM"): (self.lands if tag == b"LAND" else self.navs).setdefault(key(form), []).append(row())
+                elif tag in (b"LAND", b"NAVM"): push(self.lands if tag == b"LAND" else self.navs, key(form), row())
                 elif tag == b"CELL" and world and (grid := self.subs(row()).get(b"XCLC")): self.cells[key(form)] = key(world), _up("<ii", grid)
         self.grid = {self.cells[rows[-1][4]]: k for k, rows in self.lands.items() if rows[-1][4] in self.cells}
     def __enter__(self): return self
@@ -126,7 +127,7 @@ def furniture(w):
         near[cells[row[4]][0], *(int(p // CLOSE) for p in at)].append(thing)
     for (world, *at), here in near.items():
         for step in itertools.product((-1, 0, 1), repeat=3):
-            for a, b in itertools.product(here, near.get((world, *map(sum, zip(at, step))), ())):
+            for a, b in itertools.product(here, gt(near, (world, *map(sum, zip(at, step))))):
                 if a[0][0] < b[0][0] and not rel(a[0][0], b[0][0]) and max(abs(p - q) for p, q in zip(a[3], b[3])) < CLOSE:
                     pairs[a[0][0], b[0][0]].append((a, b))
     wanted = {o[2] for both in pairs.values() for pair in both for o in pair}
@@ -177,7 +178,7 @@ def navmesh(w):
                     out[k, other] = "missing" if not size else "one way" if 0 <= tri < size else "triangle"
         return out
     win = lambda k: navs.get(k, (None,))[-1]
-    first = lambda k: next((r for r in reversed(navs.get(k, ())) if r[0] in OFFICIAL), None)
+    first = lambda k: next((r for r in reversed(gt(navs, k)) if r[0] in OFFICIAL), None)
     around = lambda keys, *picks: {*keys, *(o for k in keys for pick in picks for o, _t in links(pick(k))[1] if o in navs)}
     ours = around({k for k in navs if win(k)[0] not in OFFICIAL}, win, first)
     pairs = defaultdict(dict)

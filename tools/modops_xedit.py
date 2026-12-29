@@ -2,7 +2,7 @@
 import contextlib, os, shutil
 from pathlib import Path
 import modops
-from modops_shared import inherited_temp_dir
+from modops_shared import inherited_temp_dir, mkdirs, extl
 from modops_tool_engine import manifest
 PIN = manifest("xedit_check")["release"]
 def ensure_xedit(ctx):
@@ -13,18 +13,18 @@ def ensure_xedit(ctx):
     if archive.exists(): modops.check_hash(archive, PIN["sha256"])
     if exe.exists(): modops.check_hash(exe, PIN["exe_sha256"])
     else:
-        tools.mkdir(parents=True, exist_ok=True)
+        mkdirs(tools)
         modops.download_verified(PIN["url"], archive, PIN["sha256"])
         modops.check_hash(archive, PIN["sha256"])
         with contextlib.ExitStack() as stages:
             staging = stages.enter_context(inherited_temp_dir(tools, ".xedit-stage-"))
-            modops.extract(archive, staging, None if archive.suffix.lower() == ".zip" else modops.ensure_7zip(ctx))
+            modops.extract(archive, staging, None if extl(archive) == ".zip" else modops.ensure_7zip(ctx))
             cands = [p for p in staging.rglob("*") if p.is_file() and p.name.casefold() == PIN["archive_executable"].casefold()]
             if len(cands) != 1: raise modops.ModopsError("xEdit archive must contain exactly one pinned executable")
             modops.check_hash(cands[0], PIN["exe_sha256"])
             published = staging / exe.name
             if cands[0] != published: os.replace(cands[0], published)
-            exe.parent.mkdir(parents=True, exist_ok=True)
+            mkdirs(exe.parent)
             for item in staging.iterdir():
                 if item != published:
                     dest = exe.parent / item.name

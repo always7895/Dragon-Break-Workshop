@@ -2,8 +2,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 import modops_owner_terms as owner_terms, modops_translate as tr
-from modops_shared import is_dict, is_text, qa_table
-from modops_shared import load_consts
+from modops_shared import is_dict, is_text, qa_table, uniq, suniq, load_consts, gd, gt, g0
 load_consts(globals(), "closure_c")
 _CL = qa_table("closure")
 MAINLAND_EXTRA, _INTERJECTIONS = tuple(_CL["mainland_extra"]), frozenset(_CL["interjections"])
@@ -35,7 +34,7 @@ class Rules:
             out = {}
             for v, n in vs.items():
                 u = tr.taiwan_unify(owner_terms.apply(en, v, self.owner), include_owner=False)
-                out[u] = out.get(u, 0) + n
+                out[u] = g0(out, u) + n
             return out
         overrides = unify(owner_terms.apply_table(mt._overrides(overrides_path), self.owner))
         official, ambig_off, case_counts, lowercase = {}, {}, None, ()
@@ -43,9 +42,9 @@ class Rules:
             data = mt._json(official_cache, {})
             if is_dict(data) and is_dict(data.get("entries")):
                 official = unify(owner_terms.apply_table({k: v for k, v in data["entries"].items() if is_text(k) and is_text(v)}, self.owner))
-                ambig_off = {en: unify_amb(en, vs) for en, vs in (data.get("ambiguous", {}) or {}).items()}
+                ambig_off = {en: unify_amb(en, vs) for en, vs in (gd(data, "ambiguous") or {}).items()}
                 case_counts = data.get("case_counts")
-                lowercase = frozenset(data.get("lowercase_words", ()) or ())
+                lowercase = frozenset(gt(data, "lowercase_words") or ())
         for en, vs in ambig_off.items():
             if is_dict(vs) and len(vs) == 1: official.setdefault(en, next(iter(vs)))
         blob = "\n".join(official.values())
@@ -68,7 +67,7 @@ class Rules:
             if " " not in en and en not in ALT_FORMS and self._common_word(en):
                 self.whole_text_only.add(en)
                 continue
-            forms = {zh, *ALT_FORMS.get(en, ())} | (set(ambig_off.get(en, ())) if is_dict(ambig_off) else set())
+            forms = {zh, *gt(ALT_FORMS, en)} | (set(gt(ambig_off, en)) if is_dict(ambig_off) else set())
             for r in self.owner:
                 if r.matches(en): forms.update(r.forms())
             self.terms[en] = frozenset(forms)
@@ -98,17 +97,18 @@ class Rules:
         if not (3 <= len(en) <= 40 and 1 <= len(words) <= 4 and en[0].isupper() and re.fullmatch(r"[A-Za-z' -]+", en) and 1 <= len(zh) <= 12 and _CJK.search(zh) and not re.search(r"[，。？！：；、「」…<>%$\[\]{}\d]", zh) and words[0] not in VERB_STARTS):
             return False
         if len(words) == 1: return len(en) >= 5 and en in self.proper and en.casefold() not in self._ordinary
-        if any(w == "the" and (i == 0 or words[i - 1] != "of") for i, w in enumerate(words)): return False
-        return all(w[0].isupper() or w in _QT1 for w in words) and any(w in self.proper for w in words if w not in _QT1)
+        return False if any(w == "the" and (i == 0 or words[i - 1] != "of") for i,
+            w in enumerate(words)) else all(w[0].isupper() or w in _QT1 for w in words) and any(w in self.proper for w in words if w not in _QT1)
     def _term_problem(self, en, cht, surf="plugin"):
         visible = _mask_hidden(en)
         for word in {w.casefold() for w in _WORDS.findall(visible)}:
-            for phrase, zh in self._phrases.get(word, ()):
+            for phrase, zh in gt(self._phrases, word):
                 if phrase in visible and (zh in cht or _surface_form(zh, surf) in cht): visible = visible.replace(phrase, " " * len(phrase))
         folded = {w.casefold() for w in _WORDS.findall(visible)}
         folded |= {w[:-2] for w in folded if w.endswith("'s") and len(w) > 3}
-        found = [(m.start(), m.end(), term) for word in folded for term in self._by_word.get(word, ()) for m in _occurrences(term, visible, re.I if " " in term else 0) if all(w[0].isupper() or w in ("of", "the", "and", "in") for w in m.group().split()) or not term[0].isupper()]
-        for start, end, term in sorted(set(found)):
+        found = [(m.start(), m.end(), term) for word in folded for term in gt(self._by_word, word) for m in _occurrences(term, visible,
+            re.I if " " in term else 0) if all(w[0].isupper() or w in _QT301 for w in m.group().split()) or not term[0].isupper()]
+        for start, end, term in suniq(found):
             if _inside_longer(start, end, found): continue
             forms = {_surface_form(f, surf) for f in self.terms[term]}
             if any(f in cht or (len(f) >= 3 and f[:-1] in cht) for f in forms): continue
@@ -116,7 +116,7 @@ class Rules:
             lead = visible[:start].rstrip(" \"'(")
             if " " not in term and (not lead or lead[-1] in ".!?:\n") and term.casefold() in self._ordinary: continue
             return f"glossary term not preserved: {term} ({' or '.join(sorted(forms))})"
-        return None
+        return
     def _name_problem(self, en, cht, surf="plugin"):
         visible = _mask_hidden(en)
         hits = []
@@ -131,9 +131,9 @@ class Rules:
             if _inside_longer(start, end, hits): continue
             zh_s = _surface_form(zh, surf)
             if zh_s not in cht and (len(zh_s) < 3 or zh_s[:-1] not in cht): return f"official name not preserved: {name} ({zh_s})"
-        return None
+        return
     def _english_left(self, en, cht):
-        if en == cht: return None
+        if en == cht: return
         allowed = set(_WORDS.findall(tr._GLOSSARY_HIDDEN.sub(" ", en)))
         folded = {w.casefold() for w in allowed}
         visible = tr._GLOSSARY_HIDDEN.sub(" ", cht)
@@ -141,7 +141,7 @@ class Rules:
             words = _WORDS.findall(m.group())
             if words and all(w.casefold() in folded for w in words): visible = visible.replace(m.group(), " ")
         left = [w for w in _WORDS.findall(visible) if len(w) > 1 and not (w.isupper() and w.casefold() in folded) and not (w in allowed and w[0].isupper() and w.casefold() not in self._ordinary)]
-        return ("English words left: " + ", ".join(list(dict.fromkeys(left))[:5])) if left else None
+        return ("English words left: " + ", ".join(uniq(left)[:5])) if left else None
     def problem(self, row, cht):
         en = row["en"]
         surf = "vmad" if row.get("surface") in _QT0 else "plugin"

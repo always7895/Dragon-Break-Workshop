@@ -1,10 +1,11 @@
 from functools import lru_cache
 from pathlib import Path
-_DATA = Path(__file__).resolve().parents[1] / "config" / "opencc"
+from modops_shared import REPO_ROOT, gt, is_text
+_DATA = REPO_ROOT / 'config/opencc'
 _VALUE = object()
 _CONTEXT_ST_PHRASES = {"姓范": ("姓范",), "姓余": ("姓余",)}
 def _str(text):
-    if not isinstance(text, str): raise TypeError("s2twp input must be a string")
+    if not is_text(text): raise TypeError("s2twp input must be a string")
     return text
 def _read_dictionary(name):
     entries = {}
@@ -82,7 +83,7 @@ def _poly_tw_walk(text, t):
 def unmatched_polysemy_chars(text): return tuple(dict.fromkeys(s for p, s, _ in _poly_tw_walk(text, _tables()) if p))
 def polysemy_candidates(ch):
     t = _tables()
-    return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in t["st_characters"].get(_str(ch), ())))
+    return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in gt(t["st_characters"], _str(ch))))
 def poly_template(text, slots):
     return "".join(f"\ufdd0{len(slots) - 1}\ufdd1" if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables()))
 def one_to_many_expectations(text):

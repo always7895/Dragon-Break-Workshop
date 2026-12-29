@@ -1,3 +1,4 @@
+from fixture import rbytes, af, at
 import json
 import re
 import time
@@ -5,13 +6,13 @@ import unittest
 from pathlib import Path
 import fixture  # noqa: F401  a quiet PC
 
-CFG = Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json"
+CFG = Path(__file__).resolve().parents[1] / 'config/renewal-slots.json'
 
 
 class RenewalExcludes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        raw = CFG.read_bytes()
+        raw = rbytes(CFG)
         assert b"\r\n" not in raw, "renewal-slots.json must use LF"
         cls.pats = [re.compile(p, re.I) for p in json.loads(raw.decode("utf-8"))["exclude_patterns"]]
 
@@ -30,7 +31,7 @@ class RenewalExcludes(unittest.TestCase):
                   "Sovngarde\nA Nordic Font", "SkyUI - Traduzione Italiana", "SkyUI - Traduction Française",
                   "USSEP - Traducción al Español", "SkyUI - Deutsche Übersetzung", "SkyUI - Dutch vertaal",
                   "SkyUI - Dutch vertaling"):
-            self.assertTrue(self.hit(s), s)
+            at(self.hit(s), s)
 
     def test_negative_counterexamples(self):
         for s in ("For Honor in Skyrim (MCO I SCAR I BFCO)", "Moveset (MCO | SCAR | BFCO)",
@@ -52,7 +53,7 @@ class RenewalExcludes(unittest.TestCase):
                   "Combat Pathing VR\nSupports SE and AE", "For Honor MCO\nIncludes official BFCO conversion",
                   "Animated Armoury icons. Unfortunately, Animated Armoury conflicts with MCO, and the",
                   "Vanargand Sneak Thrust Attacks. Standard version and SkySA version."):
-            self.assertFalse(self.hit(s), s)
+            af(self.hit(s), s)
 
     def test_no_redos(self):
         evil = ["a " * 5000 + "VR", "MCO " * 3000, "Sovngarde " * 3000, ("x" * 20000) + " 21:9", "Font " * 3000 + "Sovngarde",
@@ -69,15 +70,15 @@ class RenewalExcludes(unittest.TestCase):
         sys.path.insert(0, str(CFG.parents[1] / "tools"))
         import modops_sources
         blocked = modops_sources.blocked_fn()
-        self.assertTrue(blocked({"modid": 77285, "name": "SCAR AE Support"}) and self.hit("SCAR AE Support"))
+        at(blocked({"modid": 77285, "name": "SCAR AE Support"}) and self.hit("SCAR AE Support"))
         for s in ("BFCO - elden rim moveset collection (SCAR)", "For Honor in Skyrim (MCO I SCAR I BFCO)"):
-            self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
+            af(self.hit(s) or blocked({"modid": 1, "name": s}), s)
 
     def test_run29e_dtry_plugin_updates_orphan_hitstop_dll(self):
         import sys
         sys.path.insert(0, str(CFG.parents[1] / "tools"))
         import modops_sources
         blocked = modops_sources.blocked_fn()
-        self.assertTrue(blocked({"modid": 85740, "name": "dTry Plugin Updates"}) and self.hit("dTry Plugin Updates"))
+        at(blocked({"modid": 85740, "name": "dTry Plugin Updates"}) and self.hit("dTry Plugin Updates"))
         for s in ("Precision", "BFCO - Attack Behavior Framework", "dTry Key Utils"):
-            self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
+            af(self.hit(s) or blocked({"modid": 1, "name": s}), s)

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from fixture import ROOT
+from fixture import ROOT, pm, put, rbytes, rjson, rtxt, ae, at
 import fixture  # noqa: F401  a quiet PC, before the program copies names of the real one
 import modops  # noqa: E402
 from modops_size import TIER_EXPANSION_FILE, VERIFIED_MAX, tier_expansion_readiness  # noqa: E402
@@ -24,58 +24,66 @@ class TierExpansionReadiness(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
     def policy(self, raw=None, **over):
         path = Path(self.tmp.name) / f"policy{len(list(Path(self.tmp.name).iterdir()))}.json"
-        path.write_text(raw if raw is not None else json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text("utf-8")), **over}), "utf-8")
+        put(path, raw if raw is not None else json.dumps({**rjson(TIER_EXPANSION_FILE), **over}))
         return path
     def test_shipped_policy_matches_m4_phase_d(self):
-        self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 5001, 500)), "max_tier_step": 500,
+        ae({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 5001, 500)), "max_tier_step": 500,
                           "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": GATES},
-                         json.loads(TIER_EXPANSION_FILE.read_text("utf-8")))
-        self.assertEqual(1500, VERIFIED_MAX)
-        self.assertNotIn(b"\r", TIER_EXPANSION_FILE.read_bytes())
+                         rjson(TIER_EXPANSION_FILE))
+        at((1500) == (VERIFIED_MAX) and (b"\r") not in (rbytes(TIER_EXPANSION_FILE)))
     def test_ready_only_when_static_and_all_live_gates_pass(self):
         rep = tier_expansion_readiness(cat(ready_rows()), 2000, evidence={**PASS, "ref_handles": 799999})
-        self.assertEqual(("modops.tier-readiness.v1", 2000, "READY", 100.0, [], [], []),
+        ae(("modops.tier-readiness.v1", 2000, "READY", 100.0, [], [], []),
                          (rep["schema"], rep["target_tier"], rep["status"], rep["esl_bias_pct"], rep["missing_dependencies"], rep["open_gates"], rep["blockers"]))
-        self.assertEqual((4, 6, 2, False), (rep["budget"]["entries"], rep["budget"]["full"], rep["budget"]["light"], rep["budget"]["over"]))
+        ae((4, 6, 2, False), (rep["budget"]["entries"], rep["budget"]["full"], rep["budget"]["light"], rep["budget"]["over"]))
     def test_unverified_when_only_live_gates_open(self):
         rep = tier_expansion_readiness(cat(ready_rows()), 2000)
-        self.assertEqual(("UNVERIFIED", GATES, []), (rep["status"], rep["open_gates"], rep["blockers"]))
+        ae(("UNVERIFIED", GATES, []), (rep["status"], rep["open_gates"], rep["blockers"]))
         rep = tier_expansion_readiness(cat(ready_rows()), 2000, evidence={**PASS, "papyrus_zero_dumps": "FAIL", "crowded_city_ui_stress": True})
-        self.assertEqual(("UNVERIFIED", ["papyrus_zero_dumps", "crowded_city_ui_stress"]), (rep["status"], rep["open_gates"]))
+        ae(("UNVERIFIED", ["papyrus_zero_dumps", "crowded_city_ui_stress"]), (rep["status"], rep["open_gates"]))
     def test_blocked_on_cross_tier_or_disabled_dependency(self):
         rows = ready_rows([entry("E", 2000, requires=["Later"]), entry("Later", 2500), entry("F", 1500, patch_for=["Off"]), entry("Off", enabled=False)])
         rep = tier_expansion_readiness(cat(rows), 2000, evidence=PASS)
-        self.assertEqual(("BLOCKED", ["E -> Later", "F -> Off"], ["missing_dependencies"]), (rep["status"], rep["missing_dependencies"], rep["blockers"]))
-        self.assertEqual("READY", tier_expansion_readiness(cat(rows[:-1] + [entry("Off")], tier_status={"2000": "VERIFIED"}), 2500, evidence=PASS)["status"])
+        ae(
+            (("BLOCKED", ["E -> Later", "F -> Off"], ["missing_dependencies"]), "READY",),
+            ((rep["status"], rep["missing_dependencies"], rep["blockers"]),
+             tier_expansion_readiness(cat(rows[:-1] + [entry("Off")], tier_status={"2000": "VERIFIED"}), 2500, evidence=PASS)["status"],),
+        )
     def test_blocked_on_low_esl_bias_of_delta_entries(self):
         rows = ready_rows([entry("Full1", 2000, ["F1.esp"], light=False), entry("Unknown", 2000, ["U.esp"])] + [entry(f"L{i}", 2000, [f"L{i}.esp"], light=True) for i in range(6)])
         rep = tier_expansion_readiness(cat(rows), 2000, evidence=PASS)
-        self.assertEqual(("BLOCKED", 80.0, ["esl_bias"]), (rep["status"], rep["esl_bias_pct"], rep["blockers"]))
-        self.assertIsNone(tier_expansion_readiness(cat(ready_rows()[:2]), 2000, evidence=PASS)["esl_bias_pct"])
-        self.assertEqual("READY", tier_expansion_readiness(cat(rows), 2000, evidence=PASS, policy_path=self.policy(esl_bias_min_pct=80))["status"])
+        at(
+            (("BLOCKED", 80.0, ["esl_bias"])) == ((rep["status"], rep["esl_bias_pct"], rep["blockers"]))
+            and (tier_expansion_readiness(cat(ready_rows()[:2]), 2000, evidence=PASS)["esl_bias_pct"]) is None
+            and ("READY") == (tier_expansion_readiness(cat(rows), 2000, evidence=PASS, policy_path=self.policy(esl_bias_min_pct=80))["status"])
+        )
     def test_blocked_over_plugin_caps(self):
         heavy = ready_rows([entry("Heavy", 1500, [f"H{i}.esp" for i in range(239)], light=False)])
         rep = tier_expansion_readiness(cat(heavy), 2000, evidence=PASS)
-        self.assertEqual(("BLOCKED", ["plugin_budget"], 245, True), (rep["status"], rep["blockers"], rep["budget"]["full"], rep["budget"]["over"]))
+        ae(("BLOCKED", ["plugin_budget"], 245, True), (rep["status"], rep["blockers"], rep["budget"]["full"], rep["budget"]["over"]))
         tight = self.policy(max_full_plugins=5, max_light_plugins=100)
-        self.assertEqual(["plugin_budget"], tier_expansion_readiness(cat(ready_rows()), 2000, evidence=PASS, policy_path=tight)["blockers"])
+        ae(["plugin_budget"], tier_expansion_readiness(cat(ready_rows()), 2000, evidence=PASS, policy_path=tight)["blockers"])
         lights = self.policy(max_light_plugins=1)
-        self.assertEqual(["plugin_budget"], tier_expansion_readiness(cat(ready_rows()), 2000, evidence=PASS, policy_path=lights)["blockers"])
+        ae(["plugin_budget"], tier_expansion_readiness(cat(ready_rows()), 2000, evidence=PASS, policy_path=lights)["blockers"])
     def test_blocked_when_intermediate_tier_skipped(self):
         rows = ready_rows([entry("G", 2500, ["G.esl"], light=True)])
-        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows), 2500, evidence=PASS)["blockers"])
-        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows, tier_status={"2000": "UNVERIFIED"}), 2500, evidence=PASS)["blockers"])
-        self.assertEqual("READY", tier_expansion_readiness(cat(rows, tier_status={"2000": "VERIFIED"}), 2500, evidence=PASS)["status"])
-        self.assertEqual("READY", tier_expansion_readiness(cat(rows), 2500, evidence=PASS, policy_path=self.policy(verified_tiers=[1000, 1500, 2000]))["status"])
-        self.assertEqual("READY", tier_expansion_readiness(cat(rows[:2]), 1500, evidence=PASS)["status"])
+        ae(
+            (["staging"], ["staging"], "READY", "READY", "READY",),
+            (tier_expansion_readiness(cat(rows), 2500, evidence=PASS)["blockers"],
+             tier_expansion_readiness(cat(rows, tier_status={"2000": "UNVERIFIED"}), 2500, evidence=PASS)["blockers"],
+             tier_expansion_readiness(cat(rows, tier_status={"2000": "VERIFIED"}), 2500, evidence=PASS)["status"],
+             tier_expansion_readiness(cat(rows), 2500, evidence=PASS, policy_path=self.policy(verified_tiers=[1000, 1500, 2000]))["status"],
+             tier_expansion_readiness(cat(rows[:2]), 1500, evidence=PASS)["status"],),
+        )
     def test_blocked_on_ref_handles_at_or_over_cap(self):
         for refs, status in ((800000, "BLOCKED"), (900000, "BLOCKED"), (799999, "READY"), (None, "READY"), ("800000", "BLOCKED"), (True, "BLOCKED"), (900000.0, "BLOCKED"), (-1, "BLOCKED")):
             with self.subTest(refs=refs):
                 rep = tier_expansion_readiness(cat(ready_rows()), 2000, evidence={**PASS, "ref_handles": refs})
-                self.assertEqual((status, ["ref_handles"] if status == "BLOCKED" else []), (rep["status"], rep["blockers"]))
+                ae((status, ["ref_handles"] if status == "BLOCKED" else []), (rep["status"], rep["blockers"]))
         rows_3k = ready_rows([entry("G", 2500, ["G.esl"], light=True), entry("H", 3000, ["H.esl"], light=True), entry("I", 3500, ["I.esl"], light=True)])
-        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "UNVERIFIED", "2500": "VERIFIED"}), 3000, evidence=PASS)["blockers"])
-        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "VERIFIED", "2500": "VERIFIED", "3000": "VERIFIED"}), 3500, evidence=PASS, policy_path=self.policy(staged_targets=[2000, 2500, 3000]))["blockers"])
+        ae(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "UNVERIFIED", "2500": "VERIFIED"}), 3000, evidence=PASS)["blockers"])
+        ae(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "VERIFIED", "2500": "VERIFIED", "3000": "VERIFIED"}), 3500, evidence=PASS,
+            policy_path=self.policy(staged_targets=[2000, 2500, 3000]))["blockers"])
         from fixture import FakeMO2
         fake = type("F", (FakeMO2, unittest.TestCase), {})("runTest")
         fake.setUp()
@@ -93,9 +101,9 @@ class TierExpansionReadiness(unittest.TestCase):
                self.policy(max_tier_step=0), self.policy(max_full_plugins="244"), self.policy(max_ref_handles=True), self.policy(esl_bias_min_pct="x"),
                self.policy(verified_tiers="1000"), self.policy(verified_tiers=[True]), self.policy(required_live_gates=[]), self.policy(required_live_gates="PASS"),
                self.policy(required_live_gates=[""]), self.policy(esl_bias_min_pct=True), self.policy(esl_bias_min_pct=101),
-               self.policy(raw=json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text("utf-8")), "esl_bias_min_pct": "NaN"})),
-               self.policy(raw=TIER_EXPANSION_FILE.read_text("utf-8").replace("90.0", "NaN"))]
-        raw = json.loads(TIER_EXPANSION_FILE.read_text("utf-8"))
+               self.policy(raw=json.dumps({**rjson(TIER_EXPANSION_FILE), "esl_bias_min_pct": "NaN"})),
+               self.policy(raw=rtxt(TIER_EXPANSION_FILE).replace("90.0", "NaN"))]
+        raw = rjson(TIER_EXPANSION_FILE)
         del raw["required_live_gates"]
         bad.append(self.policy(raw=json.dumps(raw)))
         for path in bad:
@@ -107,19 +115,20 @@ class TierExpansionReadiness(unittest.TestCase):
             with self.subTest(bad_ev=bad_ev), self.assertRaisesRegex(modops.ModopsError, "evidence must be an object"):
                 tier_expansion_readiness(cat(ready_rows()), 2000, evidence=bad_ev)
     def test_real_catalogue_static_audit_at_2000(self):
-        catalogue = modops.load_json(ROOT / "config" / "modlist-catalog.json")
+        catalogue = modops.load_json(ROOT / 'config/modlist-catalog.json')
         rep = tier_expansion_readiness(catalogue, 2000)
-        self.assertEqual(([], GATES), (rep["missing_dependencies"], rep["open_gates"]))
-        self.assertNotEqual("READY", rep["status"])
-        self.assertLessEqual(set(rep["blockers"]), {"plugin_budget"})
+        at(
+            (([], GATES)) == ((rep["missing_dependencies"], rep["open_gates"])) and ("READY") != (rep["status"])
+            and (set(rep["blockers"])) <= ({"plugin_budget"})
+        )
         # Offline (no ctx) unknown-light plugins count as full; an over-budget verdict must stem from those assumptions.
         if rep["budget"]["over"]: self.assertGreater(rep["budget"]["provisional"], rep["budget"]["full"] - rep["budget"]["full_limit"])
     def test_null_dep_lists_and_implicit_esl_extension_bias(self):
         rows = ready_rows([entry("NullDeps", 2000, ["N.esl"], light=None, requires=None, patch_for=None)])
         rep = tier_expansion_readiness(cat(rows), 2000, evidence=PASS)
-        self.assertEqual((100.0, [], "READY"), (rep["esl_bias_pct"], rep["missing_dependencies"], rep["status"]))
+        ae((100.0, [], "READY"), (rep["esl_bias_pct"], rep["missing_dependencies"], rep["status"]))
         rep2 = tier_expansion_readiness(cat(rows + [entry("ExplicitFullEsl", 2000, ["E.esl"], light=False)]), 2000, evidence=PASS)
-        self.assertEqual((75.0, ["esl_bias"], "BLOCKED"), (rep2["esl_bias_pct"], rep2["blockers"], rep2["status"]))
+        ae((75.0, ["esl_bias"], "BLOCKED"), (rep2["esl_bias_pct"], rep2["blockers"], rep2["status"]))
     def test_enforce_budget_tier_light_cap_and_go_cht_fill_finally_guard(self):
         from fixture import FakeMO2
         fake = type("F", (FakeMO2, unittest.TestCase), {})("runTest")
@@ -132,9 +141,9 @@ class TierExpansionReadiness(unittest.TestCase):
                 modops.enforce_install_budget(fake.ctx, [])
             with mock.patch("modops_size.TIER_EXPANSION_FILE", self.policy(max_light_plugins=2)), self.assertRaisesRegex(modops.ModopsError, r"unsafe go:.*light 3/2"):
                 modops.enforce_install_budget(fake.ctx, [entry(f"E{i}", plugins=[f"X{i}.esl"], light=True) for i in range(3)])
-            with mock.patch("modops.go_lstring_repair"), mock.patch("modops.generate_cht_fill", return_value={"cached": True, "plugins": []}), \
-                 mock.patch("modops_translate.localize_overwrite_ui_files", side_effect=RuntimeError("boom")):
-                self.assertEqual({"cached": True, "plugins": []}, modops.go_cht_fill(fake.ctx))
+            with pm("modops.go_lstring_repair"), pm("modops.generate_cht_fill", {"cached": True, "plugins": []}), \
+                 pm("modops_translate.localize_overwrite_ui_files", se=RuntimeError("boom")):
+                ae({"cached": True, "plugins": []}, modops.go_cht_fill(fake.ctx))
         finally:
             fake.tearDown()
             fake.doCleanups()

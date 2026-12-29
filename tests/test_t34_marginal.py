@@ -1,3 +1,4 @@
+from fixture import ae, at
 import unittest
 from pathlib import Path
 
@@ -16,17 +17,18 @@ class MarginalAndSlowCloseTests(unittest.TestCase):
     group = {"screenshot": {"path": "a.png"}, "camera_extra_screenshot": {"path": "b.png"}}
 
     def test_marginal_rechecks_and_slow_native_close(self):
-        self.assertEqual(.81, uiqa.min_confidence({"answer": {"confidence": .9}, "parts": {"x": {"answer": {"confidence": .81}}}}))
+        ae(.81, uiqa.min_confidence({"answer": {"confidence": .9}, "parts": {"x": {"answer": {"confidence": .81}}}}))
         o_sec = uiqa.camera_group_verdict(self.group, judge=judge_by_path({"a.png": .82}))
-        self.assertTrue(o_sec["status"] == "PASS" and o_sec["recheck"]["kept"] == "second" and uiqa.min_confidence(o_sec) >= .85)
+        at(o_sec["status"] == "PASS" and o_sec["recheck"]["kept"] == "second" and uiqa.min_confidence(o_sec) >= .85)
         o_fst = uiqa.camera_group_verdict(self.group, judge=judge_by_path({"a.png": .84, "b.png": .81}))
-        self.assertEqual(("PASS", "first"), (o_fst["status"], o_fst["recheck"]["kept"]))
+        ae(("PASS", "first"), (o_fst["status"], o_fst["recheck"]["kept"]))
         o_bad = uiqa.camera_group_verdict(self.group, judge=lambda p, pr, ch, ex, **kw: (
             {"status": "PASS", "answer": {"choice": ex, "confidence": .8}} if Path(p).name == "a.png"
             else {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": next(k for k in ch if k != ex), "confidence": .95}}))
-        self.assertEqual("FAIL", o_bad["status"])
-        self.assertNotIn("recheck", uiqa.camera_group_verdict(self.group, judge=judge_by_path({})))
-        self.assertEqual("PASS", uiqa.camera_group_verdict({"screenshot": {"path": "a.png"}}, judge=judge_by_path({"a.png": .8}))["status"])
+        at(
+            ("FAIL") == (o_bad["status"]) and ("recheck") not in (uiqa.camera_group_verdict(self.group, judge=judge_by_path({})))
+            and ("PASS") == (uiqa.camera_group_verdict({"screenshot": {"path": "a.png"}}, judge=judge_by_path({"a.png": .8}))["status"])
+        )
         sender = FakeSender()
         native = FakeNative()
         sender.native = native
@@ -43,5 +45,5 @@ class MarginalAndSlowCloseTests(unittest.TestCase):
         native.request = req
         res = uiqa.run_ui_checks(sender, native, lambda l: {"path": "fake/" + l + ".png"}, judge=judge_by_path({}),
                                  health_check=lambda: False, sleep=lambda s: None, phase="menus")
-        self.assertEqual("PASS", res["status"], res)
-        self.assertTrue(all(c["attempt"] == 1 for c in res["checks"] if c["name"].endswith("_closed")))
+        ae("PASS", res["status"], res)
+        at(all(c["attempt"] == 1 for c in res["checks"] if c["name"].endswith("_closed")))

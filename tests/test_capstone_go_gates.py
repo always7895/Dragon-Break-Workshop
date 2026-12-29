@@ -1,22 +1,22 @@
 import contextlib, errno, io, json, os, struct, time, unittest, zipfile, xml.etree.ElementTree as ET
 from unittest import mock
-from fixture import FakeClock, FakeMO2, easynpc_launch, make_hooks, modops, put
+from fixture import FakeClock, FakeMO2, easynpc_launch, make_hooks, modops, put, pn, po, rjson, rtxt, md, wjson, ain, at
 import test_smoke_install as _smoke
 import modops_autogen as _ag
-import modops_compat_patches, modops_deleted_records, modops_fastpath, modops_size, modops_stability
+import modops_compat_patches, modops_vfs_engine as vfs_dr, modops_fastpath, modops_size, modops_stability
 class Stop(Exception): pass
 class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.calls = []
     def own_profile(self):
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        modops.write_json(self.ctx.profile_dir / ".modops-minimal-profile.json", {"schema": "modops.minimal-profile.v1", "profile": self.ctx.profile})
+        md(self.ctx.profile_dir)
+        modops.write_json(self.pf(".modops-minimal-profile.json"), {"schema": "modops.minimal-profile.v1", "profile": self.ctx.profile})
     def nexus(self, name, **kw): return self.entry(name, kind="nexus", modid=100 + len(name), fileid=200 + len(name), archive=f"{name}.7z", **kw)
     def go(self, rows, *, progressive=True, acquire=None, texture=None, deleted=None, extra=()):
         self.catalog(rows)
         for r in rows:
-            if r["kind"] == "local": (self.mo2 / "mods" / r["name"]).mkdir(exist_ok=True)
+            if r["kind"] == "local": (self.mp(r["name"])).mkdir(exist_ok=True)
         def tex(ctx, entries, changed_mods=()):
             self.calls.append("texture")
             return texture or {"status": "COMPLETE", "purple_gate": "PASS"}
@@ -25,7 +25,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             if deleted: raise modops.ModopsError(deleted)
         def stop(go):
             self.calls.append("generate")
-            self.size_doc = json.loads((go.ctx.profile_dir / "modops-size.json").read_text("utf-8"))  # the failed go's rollback removes it
+            self.size_doc = rjson(go.ctx.profile_dir / "modops-size.json")  # the failed go's rollback removes it
             raise Stop()
         build = (*(s for s in modops.GO_BUILD if s[0] in ("profile", "texture_qa")), ("generate", stop))
         with contextlib.ExitStack() as st:
@@ -39,25 +39,24 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertEqual(("", "meshes", "a/../b"), (modops._fomod_path("."), modops._fomod_path("./meshes"), modops._fomod_path("a/../b")))
         root = self.base / "fomod"
         target = self.base / "target"
-        (root / "core" / "meshes").mkdir(parents=True), target.mkdir()
-        (root / "core" / "meshes" / "x.nif").write_bytes(b"nif")
+        (root / 'core/meshes').mkdir(parents=True), target.mkdir()
+        put(root / 'core/meshes/x.nif', b"nif")
         for dest, want in (('.', target), ('./meshes', target / 'meshes')):
             self.assertEqual([(root / "core", want)], modops._source_mappings(ET.fromstring(f'<files><folder source="core" destination="{dest}"/></files>'), root, target))
         modops.install_sources(ET.fromstring('<files><folder source="core" destination="."/></files>'), root, target)
-        self.assertTrue((target / "meshes" / "x.nif").is_file())
+        at((target / 'meshes/x.nif').is_file())
         for dest in ('..', '../x', 'a/../../x'):
             with self.subTest(dest), self.assertRaisesRegex(modops.ModopsError, 'unsafe archive entry'):
                 modops._source_mappings(ET.fromstring(f'<files><folder source="core" destination="{dest}"/></files>'), root, target)
     def test_winning_deleted_navmesh_fails_before_texture_qa(self):
         exc, _ = self.go([self.entry("A")], progressive=False, deleted="winning deleted navmesh: ELAF POI.esl 0001A2B3 (see modops-deleted-records.json)")
         self.assertIsInstance(exc, modops.ModopsError)
-        self.assertIn("ELAF POI.esl", str(exc))
-        self.assertEqual(["deleted"], self.calls)
+        at(("ELAF POI.esl") in (str(exc)) and (["deleted"]) == (self.calls))
     def test_udr_warn_only_does_not_stop_go(self):
-        warn = {"schema": modops_deleted_records.SCHEMA, "status": "WARN", "navmesh": {"winning_deleted": []}}
+        warn = {"schema": vfs_dr.DR_SCHEMA, "status": "WARN", "navmesh": {"winning_deleted": []}}
         self.catalog([self.entry("A")])
         self.own_profile()
-        with mock.patch.object(modops_deleted_records, 'run', return_value=warn), mock.patch.object(modops_deleted_records, 'summary', return_value='[deleted] WARN'), contextlib.redirect_stdout(io.StringIO()):
+        with po(vfs_dr, 'dr_run', warn), po(vfs_dr, 'dr_summary', '[deleted] WARN'), contextlib.redirect_stdout(io.StringIO()):
             self.assertIs(warn, modops.go_deleted_records_gate(self.ctx))
         exc, _ = self.go([self.entry("A")], progressive=False)
         self.assertIsInstance(exc, Stop)
@@ -65,7 +64,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_purple_gate_fail_stops_before_the_generators(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": 7})
         self.assertIsInstance(exc, modops.ModopsError)
-        self.assertTrue(('purple texture gate FAIL (7 winning meshes' in str(exc)) and ('generate' not in self.calls))
+        at(('purple texture gate FAIL (7 winning meshes' in str(exc)) and ('generate' not in self.calls))
     def test_purple_gate_pass_continues(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "PASS"})
         self.assertIsInstance(exc, Stop)
@@ -75,7 +74,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         def run(rows, outside, pg, found):
             self.calls = []
             tex = {"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": outside, "purple_pgpatcher": pg}
-            exc, _ = self.go(rows, progressive=False, texture=tex, extra=(mock.patch.object(modops, "find_pgpatcher", return_value=self.base / "PGPatcher.exe" if found else None),))
+            exc, _ = self.go(rows, progressive=False, texture=tex, extra=(po(modops, "find_pgpatcher", self.base / "PGPatcher.exe" if found else None),))
             return exc
         exc = run([self.entry("A"), pgo], 7, 7, True)
         self.assertIsInstance(exc, Stop)
@@ -87,28 +86,28 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
                 self.assertIsInstance(exc, modops.ModopsError)
                 self.assertNotIn("generate", self.calls)
     def compat(self, rows):
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
         stage = lambda ctx, entries: modops.write_json(ctx.profile_dir / modops_compat_patches.REPORT_NAME, {"rows": rows}) or {"status": "OK"}
-        with mock.patch.object(modops_compat_patches, 'go_stage', stage), mock.patch.object(modops_compat_patches, 'summary_line', lambda s: 'OK'), contextlib.redirect_stdout(io.StringIO()) as out:
+        with pn(modops_compat_patches, 'go_stage', stage), pn(modops_compat_patches, 'summary_line',
+            lambda s: 'OK'), contextlib.redirect_stdout(io.StringIO()) as out:
             modops.go_compat_patches(self.ctx, [])
         return out.getvalue()
     def test_obsolete_error_mod_is_forced_off(self):
         out = self.compat([{"plugin": "Old.esp", "mod": "Old Mod", "class": "OBSOLETE", "kind": "error", "state": "TRUE", "text": "obsolete"}])
-        self.assertIn("auto-disabled obsolete error mod: Old Mod (Old.esp)", out)
-        self.assertEqual({"Old Mod"}, self.ctx._go_disable)
-        for n in ("Old Mod", "Keep"): (self.mo2 / "mods" / n).mkdir()
+        at(("auto-disabled obsolete error mod: Old Mod (Old.esp)") in (out) and ({"Old Mod"}) == (self.ctx._go_disable))
+        for n in ("Old Mod", "Keep"): (self.mp(n)).mkdir()
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Old Mod"), self.entry("Keep", priority=1)])
-        lines = (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
-        self.assertTrue("-Old Mod" in lines and "+Keep" in lines)
-        (self.mo2 / "mods" / "Orphan").mkdir()  # installed folder with no catalogue row
+        lines = rtxt(self.pf("modlist.txt")).splitlines()
+        at("-Old Mod" in lines and "+Keep" in lines)
+        (self.mp('Orphan')).mkdir()  # installed folder with no catalogue row
         self.ctx._go_disable.add("Orphan")
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Keep", priority=1)])
-        self.assertIn("-Orphan", (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines())
+        ain("-Orphan", rtxt(self.pf("modlist.txt")).splitlines())
     def test_case_mismatched_report_mod_still_disables_the_entry(self):
         self.compat([{"plugin": "Old.esp", "mod": "vAnIlLa sCrIpT fIx", "class": "OBSOLETE", "kind": "error", "state": "TRUE"}])
-        (self.mo2 / "mods" / "Vanilla Script Fix").mkdir()
+        (self.mp('Vanilla Script Fix')).mkdir()
         with contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Vanilla Script Fix")])
-        self.assertIn("-Vanilla Script Fix", (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines())
+        ain("-Vanilla Script Fix", rtxt(self.pf("modlist.txt")).splitlines())
     def test_warn_or_false_obsolete_rows_disable_nothing(self):
         self.compat([{'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'OBSOLETE', 'kind': 'warn', 'state': 'TRUE'}, {'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'OBSOLETE', 'kind': 'error', 'state': 'FALSE'}, {'plugin': 'Old.esp', 'mod': 'Old Mod', 'class': 'INCOMPATIBLE', 'kind': 'warn', 'state': 'TRUE'}])
         self.assertFalse(getattr(self.ctx, "_go_disable", None))
@@ -116,21 +115,23 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, 'incompatible error on Bad.esp: Bad is incompatible'):
             self.compat([{"plugin": "Bad.esp", "mod": "Bad", "class": "INCOMPATIBLE", "kind": "error", "state": "TRUE", "text": "Bad is incompatible"}])
     def test_stale_report_from_an_earlier_go_is_ignored(self):
-        self.ctx.profile_dir.mkdir(parents=True)
-        modops.write_json(self.ctx.profile_dir / modops_compat_patches.REPORT_NAME, {"rows": [{"plugin": "Bad.esp", "class": "INCOMPATIBLE", "kind": "error", "state": "TRUE"}]})
+        md(self.ctx.profile_dir)
+        modops.write_json(self.pf(modops_compat_patches.REPORT_NAME), {"rows": [{"plugin": "Bad.esp", "class": "INCOMPATIBLE", "kind": "error",
+            "state": "TRUE"}]})
         self.ctx._go_started = time.time() + 60
-        with mock.patch.object(modops_compat_patches, 'go_stage', lambda c, e: {'status': 'DISABLED'}), mock.patch.object(modops_compat_patches, 'summary_line', lambda s: 'x'), contextlib.redirect_stdout(io.StringIO()):
+        with pn(modops_compat_patches, 'go_stage', lambda c, e: {'status': 'DISABLED'}), pn(modops_compat_patches, 'summary_line',
+            lambda s: 'x'), contextlib.redirect_stdout(io.StringIO()):
             modops.go_compat_patches(self.ctx, [])
     def progressive_rows(self):
         return [self.entry("A"), self.nexus("Unclicked"), self.entry("Dependent", requires=["Unclicked"]), self.nexus("Chooser"), self.entry("Late", requires=["Dependent"])]
     def acquire_with(self, error):
         def acquire(ctx, entries, *, wait_seconds=None, on_ready=None, **_):
             self.calls.append(("wait", wait_seconds))
-            arc = put(self.mo2 / "downloads" / "Chooser.7z", b"7z")
+            arc = put(self.mo2 / 'downloads/Chooser.7z', b"7z")
             ctx.verified_nexus_md5 = {"Chooser": "x"}
             on_ready(next(e for e in entries if e["name"] == "Chooser"), arc)
             raise modops.ModopsError("waiting for 1 manually clicked Nexus downloads; open page and rerun")
-        return acquire, mock.patch.object(modops, "install_one", side_effect=error)
+        return acquire, po(modops, "install_one", se=error)
     def test_progressive_defers_unready_rows_and_records_them(self):
         esc = modops.FomodEscalation({"step": "S", "group_name": "G", "candidates": [{"name": "a"}, {"name": "b"}]})
         for error, tag in ((esc, 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: FOMOD yielded no files'), 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: unrelated install failure'), 'DEFERRED'), (zipfile.BadZipFile('Chooser: not a zip'), 'DEFERRED')):
@@ -139,7 +140,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
                 acquire, install = self.acquire_with(error)
                 exc, out = self.go(self.progressive_rows(), acquire=acquire, extra=(install,))
                 self.assertIsInstance(exc, Stop, out)
-                self.assertTrue(
+                at(
                     (('wait', 0) in self.calls) and (f'[install] {tag} Chooser' in out) and ('[acquire] DEFERRED 4 entry(s) pending download/FOMOD' in out)
                 )
                 self.assertEqual(((4, ['Chooser', 'Dependent', 'Late', 'Unclicked']), {'Chooser': f'{type(error).__name__}: {error}'}),
@@ -168,13 +169,16 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         rows = [r for r in self.progressive_rows() if r["name"] != "Chooser"]
         self.catalog(rows)
         since = time.time() + 1000
-        receipt = put(self.ctx.profile_dir / modops_fastpath.RECEIPT, json.dumps({"schema": modops_fastpath.SCHEMA, "prelaunch_complete": True, "manifest": {"files": {"a": "b"}}, "pipeline_started": since}))
+        receipt = wjson(self.pf(modops_fastpath.RECEIPT), {"schema": modops_fastpath.SCHEMA, "prelaunch_complete": True,
+            "manifest": {"files": {"a": "b"}}, "pipeline_started": since})
         os.utime(receipt, ((since + 1000,) if started else (since,)) * 2)  # started: sealed long after the go began
-        modops.write_json(self.ctx.profile_dir / "modops-size.json", size_doc if size_doc is not None else {"schema": "modops.size.v1", "size": modops_size.selected_size(self.ctx, modops.load_json(self.ctx.catalogue)), "deferred": 3, "deferred_names": ["Unclicked", "Dependent", "Late"]})
-        old = put(self.mo2 / "downloads" / "Old.7z", b"7z")
+        modops.write_json(self.pf("modops-size.json"), size_doc if size_doc is not None else {"schema": "modops.size.v1",
+            "size": modops_size.selected_size(self.ctx, modops.load_json(self.ctx.catalogue)), "deferred": 3, "deferred_names": ["Unclicked", "Dependent",
+            "Late"]})
+        old = put(self.mo2 / 'downloads/Old.7z', b"7z")
         os.utime(old, (since - 100,) * 2)
         if new_archive:
-            (new := self.mo2 / "downloads" / "Unclicked.7z").write_bytes(b"7z")
+            (new := self.mo2 / 'downloads/Unclicked.7z').write_bytes(b"7z")
             os.utime(new, (since + 100,) * 2)  # with started=1000: arrived mid-go, before the seal
         seen = {}
         def current(ctx, entries, *, requires_install):
@@ -187,14 +191,14 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         def catalog(r):
             real_catalog(r)
             os.utime(self.ctx.catalogue, (since + (50 if touch == "catalogue" else -50),) * 2)
-        with mock.patch.object(self, 'catalog', catalog):
-            exc, out = self.go(rows, extra=(mock.patch.object(modops_fastpath, "current", current), mock.patch.object(modops, "needs_pandora", pandora)))
+        with pn(self, 'catalog', catalog):
+            exc, out = self.go(rows, extra=(pn(modops_fastpath, "current", current), pn(modops, "needs_pandora", pandora)))
         self.assertIsInstance(exc, expect, out)
         return {**seen, "exc": exc}
     def test_second_go_fastpath_skips_last_deferred_rows_when_nothing_arrived(self):
         seen = self.fastpath_seen(new_archive=False)
-        self.assertEqual(["A"], seen["fastpath"])
-        self.assertEqual(["A", "Dependent", "Late", "Unclicked"], seen["pipeline"])  # a missed fastpath restores the rows for the click page
+        self.assertEqual((["A"], ["A", "Dependent", "Late", "Unclicked"]), (seen["fastpath"],
+            seen["pipeline"]))  # a missed fastpath restores the rows for the click page
     def test_new_archive_invalidates_the_fastpath_prefilter(self):
         self.assertEqual(["A", "Dependent", "Late", "Unclicked"], self.fastpath_seen(new_archive=True)["fastpath"])
     def test_archive_arriving_during_the_previous_go_invalidates_the_prefilter(self):
@@ -202,7 +206,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             (self.fastpath_seen(new_archive=False, started=True)['fastpath'], self.fastpath_seen(new_archive=True, started=True)['fastpath']))
     def test_non_dict_size_doc_skips_the_prefilter_without_crashing(self):
         seen = self.fastpath_seen(new_archive=False, size_doc=["Unclicked"], expect=modops.ModopsError)  # truthy non-dict: the size-state validator, not an AttributeError
-        self.assertTrue("fastpath" not in seen and "invalid profile size state" in str(seen["exc"]))
+        at("fastpath" not in seen and "invalid profile size state" in str(seen["exc"]))
     def test_a_list_the_go_wrote_itself_keeps_the_prefilter(self):  # its content is in the seal, its time says nothing
         self.assertEqual(["A"], self.fastpath_seen(new_archive=False, touch="catalogue")["fastpath"])
     def test_batch_provenance_writes_once_even_on_error(self):
@@ -210,7 +214,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         writes = []
         real = modops.atomic_replace_bytes
         rows = [{"kind": "local", "name": f"M{i}", "sha256": f"{i:064x}"} for i in range(3)]
-        with mock.patch.object(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
+        with pn(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
             with self.assertRaises(RuntimeError), modops.batch_provenance():
                 for r in rows: modops.record_provenance(path, "installed", r)
                 self.assertEqual([], writes)
@@ -225,7 +229,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         writes = []
         real = modops.atomic_replace_bytes
         rows = [{"kind": "local", "name": f"M{i}", "sha256": f"{i:064x}"} for i in range(2)]
-        with mock.patch.object(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
+        with pn(modops, 'atomic_replace_bytes', lambda p, *a, **k: writes.append(p) or real(p, *a, **k)):
             with modops.batch_provenance():
                 modops.record_provenance(path, "installed", rows[0])
                 modops.flush_provenance()
@@ -241,7 +245,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         row = {"kind": "local", "name": "M0", "sha256": "0" * 64}
         with modops.batch_provenance():
             modops.record_provenance(path, "installed", row)
-            with mock.patch.object(modops, "_write_provenance", side_effect=OSError("disk full")), self.assertRaises(OSError): modops.flush_provenance()
+            with po(modops, "_write_provenance", se=OSError("disk full")), self.assertRaises(OSError): modops.flush_provenance()
             self.assertEqual([str(path)], list(modops._PROV_BATCH[-1]))
         self.assertEqual(["M0"], [r["name"] for r in modops.provenance_rows(path)])
     def test_pre17_commonlib_setne_runtime_check_is_header_bad_on_1_7(self):
@@ -262,19 +266,19 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_fresh_easynpc_install_lifts_its_own_quarantine_only(self):
         mods = self.mo2 / "mods"
         prof = self.ctx.profile_dir
-        prof.mkdir(parents=True, exist_ok=True)
-        put(mods / "Lux" / "Lux.esp", b"x")
-        put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
-        appdata = self.base / "localappdata" / "EasyNPC"
-        appdata.mkdir(parents=True)
+        md(prof)
+        put(mods / 'Lux/Lux.esp', b"x")
+        put(self.mo2 / 'tools/EasyNPC/EasyNPC.exe', b"x")
+        appdata = self.base / 'localappdata/EasyNPC'
+        md(appdata)
         clock = FakeClock()
         for run in range(2):
-            (prof / "modlist.txt").write_text(f"+Lux\n{'-' if run else '+'}EasyNPC Output\n", "utf-8")
+            put(prof / "modlist.txt", f"+Lux\n{'-' if run else '+'}EasyNPC Output\n")
             if run:
                 _ag.quarantine_outputs(self.ctx, ["EasyNPC Output"])
-                modops.write_json(prof / "modops-quarantine.json", {**json.loads((prof / "modops-quarantine.json").read_text("utf-8")), "Other Quarantined Mod": "abc"})
+                modops.write_json(prof / "modops-quarantine.json", {**rjson(prof / "modops-quarantine.json"), "Other Quarantined Mod": "abc"})
                 (prof / "modops-easynpc-auto.json").unlink()
             hooks = make_hooks(clock)
             hooks.launch = easynpc_launch(mods, appdata, hooks, clock, "2026-12-15 [INF] All tasks completed\n", forms=(0x100,))
             self.assertEqual("CURRENT", _ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)}, hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)["status"])
-        self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text("utf-8")))
+        self.assertEqual({"Other Quarantined Mod": "abc"}, rjson(prof / "modops-quarantine.json"))

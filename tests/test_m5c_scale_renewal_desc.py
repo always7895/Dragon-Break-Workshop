@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest import mock
 import contextlib, json, os, re, struct, unittest
-from fixture import FakeMO2, ROOT, put, quiet
+from fixture import FakeMO2, ROOT, put, quiet, pm, pn, po, rbytes, rjson, ae, at
 from _helpers import group, plugin_bytes, record
 import modops, modops_hardware as hw, modops_size as size, modops_sources as src, modops_translate as tr
 # Every slot modid was checked against live Nexus GraphQL (gameId 1704); ids in the catalogue match it too.
@@ -15,7 +15,7 @@ LIVE_NEXUS_SE = set(map(int, (
     "33261 33411 34549 37085 37737 39359 41252 43532 45249 46311 46546 49490 51073 52130 52313 54099 56361 57138 70478 76567 "
     "77530 83330 83340 87085 93212 93962 96876 97345 119571 135489 141818 152196 167380 193447 194402 68656 189511 189534"
 ).split()))
-SHA, jd, jl, jls = "ab" * 32, json.dumps, (lambda p: json.loads(p.read_text("utf-8"))), json.loads
+SHA, jd, jl, jls = "ab" * 32, json.dumps, (lambda p: rjson(p)), json.loads
 REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": "sha256:" + SHA,
        "browser_download_url": "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.4.0/po3_SPID-7.4.0.7z"}]}
 
@@ -49,13 +49,13 @@ class ExclusiveGroupPeers(FakeMO2, unittest.TestCase):
                       E("Twin", modid=0, enabled=False, quality_tier=4), E("twin", modid=0, enabled=False, quality_tier=4)])
         self.ctx.rules = jls('{"exclusive_groups":[{"group":"behaviour-engine","modids":[3038,60033,777,888],"mod_names":["Twin"]}]}')
         cands = src.discover_renewal_spec(self.ctx, slots_path=slots)["slots"]["exclusive-behaviour-engine"]["candidates"]
-        self.assertEqual([("inst-3038", 1), ("cat-60033", 3), ("cat-twin", 4)], [(c["id"], c["quality_tier"]) for c in cands])
+        ae([("inst-3038", 1), ("cat-60033", 3), ("cat-twin", 4)], [(c["id"], c["quality_tier"]) for c in cands])
 
 class ReclaimRetired(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         E, mods, self.dl = self.entry, self.mo2 / "mods", self.mo2 / "downloads"
-        put(self.ctx.profile_dir / "modlist.txt", "+Keep\n-Old\n+Enabled\n+Sub\n")
+        put(self.pf("modlist.txt"), "+Keep\n-Old\n+Enabled\n+Sub\n")
         put(self.mo2 / "profiles/Backup/modlist.txt", "+OtherProf\n")
         for name, arc in jls('[["Old","Old Shared, v1.7z"],["Old2","Keep.7z"],["Old3","Pinned.7z"],["Old4","Fomod.7z"],["Keep","Keep.7z"],'
                              '["Sub","Fomod.7z"],["Enabled",""],["Referenced",""],["Staged",""],["OtherProf",""]]'):
@@ -70,38 +70,40 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
         self.names = "Old Old2 Old3 Old4 Enabled OtherProf Referenced Staged ..\\Keep Missing".split()
     def test_dry_run_reports_without_deleting_and_refuses_unsafe(self):
         rep = size.reclaim_retired_mods(self.ctx, self.names)
-        self.assertEqual(({"Old": str(self.dl / "Old Shared, v1.7z"), "Old2": None, "Old3": None, "Old4": None}, jls(
+        ae(({"Old": str(self.dl / "Old Shared, v1.7z"), "Old2": None, "Old3": None, "Old4": None}, jls(
             '{"Enabled":"ENABLED_IN_MODLIST","OtherProf":"ENABLED_IN_MODLIST","Referenced":"REFERENCED_BY_CATALOGUE",'
             '"Staged":"REFERENCED_BY_CATALOGUE","..\\\\Keep":"UNSAFE_NAME","Missing":"NOT_A_PLAIN_DIR"}'), (None, 0, [])),
             ({r["mod"]: r["archive"] for r in rep["candidates"]}, {r["mod"]: r["reason"] for r in rep["refused"]},
              (rep["snapshot"], rep["freed_bytes"], rep["reclaimed_mods"])))
-        self.assertTrue((self.mo2 / "mods/Old").is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
+        at((self.mp('Old')).is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
     def test_execute_guards_then_snapshots_then_removes_dirs_and_archive(self):
         seen, md, dl = [], self.mo2 / "mods", self.dl
-        with mock.patch.object(modops, "require_owned_profile", lambda ctx: seen.append("owned")), \
+        with pn(modops, "require_owned_profile", lambda ctx: seen.append("owned")), \
                 mock.patch("modops_tool_engine.require_idle", lambda task: seen.append("idle")):
             rep = size.reclaim_retired_mods(self.ctx, self.names, dry_run=False, snapshot_fn=lambda: seen.append((md / "Old").is_dir()) or "SNAP")
-        self.assertEqual((["owned", "idle", True], "SNAP", ["Old", "Old2", "Old3", "Old4"], ["Old Shared, v1.7z"],
+        ae((["owned", "idle", True], "SNAP", ["Old", "Old2", "Old3", "Old4"], ["Old Shared, v1.7z"],
                           sum(r["bytes"] + r["archive_bytes"] for r in rep["candidates"])),
                          (seen, rep["snapshot"], rep["reclaimed_mods"], rep["reclaimed_archives"], rep["freed_bytes"]))
-        self.assertTrue(not any(p.exists() for p in (md / "Old", dl / "Old Shared, v1.7z", dl / "Old Shared, v1.7z.meta"))
+        at(not any(p.exists() for p in (md / "Old", dl / "Old Shared, v1.7z", dl / "Old Shared, v1.7z.meta"))
                         and all((md / n).is_dir() for n in "Keep Enabled Referenced Sub".split())
                         and all((dl / a).is_file() for a in "Keep.7z Pinned.7z Fomod.7z".split()))
     def test_busy_or_foreign_profile_deletes_nothing(self):
         for target in ("modops.require_owned_profile", "modops_tool_engine.require_idle"):
-            with self.subTest(target), mock.patch.object(modops, "require_owned_profile"), mock.patch(target, side_effect=modops.ModopsError("busy")):
+            with self.subTest(target), po(modops, "require_owned_profile"), pm(target, se=modops.ModopsError("busy")):
                 with self.assertRaises(modops.ModopsError): size.reclaim_retired_mods(self.ctx, ["Old"], dry_run=False, snapshot_fn=self.fail)
-            self.assertTrue((self.mo2 / "mods/Old").is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
+            at((self.mp('Old')).is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
     @unittest.skipUnless(os.name == "nt", "NTFS junction")
     def test_junction_is_never_followed_even_nested(self):
         import _winapi
         outside = put(self.base / "outside/keep.txt", "x").parent
-        _winapi.CreateJunction(str(outside), str(self.mo2 / "mods/Junction"))
-        (deep := self.mo2 / "mods/Nested/a/b").mkdir(parents=True)
+        _winapi.CreateJunction(str(outside), str(self.mp('Junction')))
+        (deep := self.mp('Nested/a/b')).mkdir(parents=True)
         _winapi.CreateJunction(str(outside), str(deep / "link"))
         rep = size.reclaim_retired_mods(self.ctx, ["Junction", "Nested"], dry_run=False, snapshot_fn=self.fail)
-        self.assertEqual(jls('[{"mod":"Junction","reason":"NOT_A_PLAIN_DIR"},{"mod":"Nested","reason":"CONTAINS_REPARSE_POINT"}]'), rep["refused"])
-        self.assertTrue((outside / "keep.txt").is_file() and (deep / "link").exists())
+        at(
+            (jls('[{"mod":"Junction","reason":"NOT_A_PLAIN_DIR"},{"mod":"Nested","reason":"CONTAINS_REPARSE_POINT"}]')) == (rep["refused"])
+            and ((outside / "keep.txt").is_file() and (deep / "link").exists())
+        )
 
 class RenewPrune(FakeMO2, unittest.TestCase):
     def test_execute_prune_reclaims_only_rows_whose_replacement_is_enabled_and_keeps_the_receipt(self):
@@ -115,7 +117,7 @@ class RenewPrune(FakeMO2, unittest.TestCase):
             reclaim = mock.Mock(return_value={"dry_run": dry, "snapshot": "SNAP"})
             with self.subTest(results), mp(size, "execute_renewal", return_value={"executed": executed, "results": results}), \
                     mp(size, "reclaim_retired_mods", reclaim): rc = quiet(modops.main, argv)
-            self.assertEqual((int(dry), ["Old"], dry, {"dry_run": dry, "snapshot": "SNAP"}),
+            ae((int(dry), ["Old"], dry, {"dry_run": dry, "snapshot": "SNAP"}),
                              (rc, reclaim.call_args.args[1], reclaim.call_args.kwargs["dry_run"], jl(prof / "modops-renew-receipt.json")["reclaim"]))
 
 class CurateScale(FakeMO2, unittest.TestCase):
@@ -130,7 +132,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
                             "tier_expansion_categories": [{"nexus_category": c, "category": "Core", "quota": q} for c, q in cats]}))
     def query(self, q, _v=None):
         self.queries.append(q)
-        self.assertEqual((0, q.count("{")), (q.count("{{"), q.count("}")))
+        ae((0, q.count("{")), (q.count("{{"), q.count("}")))
         cat = re.search(r'categoryName: \[\{ value: "(\w+)"', q)[1]
         off, n = int((re.search(r"offset: (\d+)", q) or [0, 0])[1]), int(re.search(r"count: (\d+)", q)[1])
         base = {"Alpha": 100000, "Beta": 200000, "Gamma": 300000}.get(cat) or 400000 + 1000 * int(cat[1:])
@@ -145,22 +147,22 @@ class CurateScale(FakeMO2, unittest.TestCase):
         first = self.run_curate(cache_path=cache)
         self.files_calls.clear()
         again = self.run_curate(cache_path=cache)
-        self.assertEqual((jls('{"Alpha":5,"Beta":2,"Gamma":1}'), jls('{"Alpha":10,"Beta":3,"Gamma":3}'),
+        ae((jls('{"Alpha":5,"Beta":2,"Gamma":1}'), jls('{"Alpha":10,"Beta":3,"Gamma":3}'),
                           0, [], [e["modid"] for e in first["entries"]], True),
                          (first["by_category"], jl(cache)["offsets"], again["api_calls"], self.files_calls,
                           [e["modid"] for e in again["entries"]], all("offset" not in q for q in self.queries[:3])))
     def test_bare_dry_run_writes_nothing_and_tier_ladder(self):
         before = sorted(self.base.rglob("*"))
-        self.assertEqual([(t, None) for t in (2000, 2500, 3000)] + [before],
+        ae([(t, None) for t in (2000, 2500, 3000)] + [before],
                          [(r["target_tier"], r["cache_file"]) for t in (2000, 2500, 3000) for r in (self.run_curate(tier=t),)] + [sorted(self.base.rglob("*"))])
         with self.assertRaisesRegex(ValueError, "target_tier"): self.run_curate(tier=1500)
     def test_max_calls_lifts_the_tier1_cap(self):
         self.cfg(*[(f"C{i}", 1) for i in range(70)])
         rep = self.run_curate(target_count=40, max_calls=200)
-        with mock.patch.object(src, "curate_tier_batch", return_value={"applied": False}) as cur:
+        with po(src, "curate_tier_batch", {"applied": False}) as cur:
             quiet(modops.main, ["tier-expand", "--curate", "--max-calls", "200", "--cache", str(self.base / "c.json"),
                                 "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json")])
-        self.assertEqual((True, 200, str(self.base / "c.json")),
+        ae((True, 200, str(self.base / "c.json")),
                          (src.TIER_1_CALL_CAP < rep["api_calls"] <= 200, cur.call_args.kwargs["max_calls"], cur.call_args.kwargs["cache_path"]))
     def test_resume_pages_on_and_stops_at_exhausted_categories(self):
         cache, rc = self.base / "cur.cache.json", self.run_curate
@@ -171,7 +173,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
         doc, q3 = jl(cache), {cat(q): int(re.search(r"offset: (\d+)", q)[1]) for q in self.queries[3:]}
         self.queries.clear()
         rc(cache_path=cache, target_count=40, query_fn=gamma_end)
-        self.assertEqual((jls('{"Alpha":10,"Beta":3,"Gamma":3}'), ["Gamma"], 3, True, ["Alpha", "Beta"]),
+        ae((jls('{"Alpha":10,"Beta":3,"Gamma":3}'), ["Gamma"], 3, True, ["Alpha", "Beta"]),
                          (q3, doc["exhausted"], doc["offsets"]["Gamma"], doc["offsets"]["Alpha"] > 10, sorted(map(cat, self.queries))))
     def test_corrupt_cache_rows_and_negative_offsets_are_dropped(self):
         cache, row = self.base / "cur.cache.json", jls('{"name":"X","summary":"SE","category":"Core","nexus_category":"Alpha","rank":0.0}')
@@ -181,7 +183,7 @@ class CurateScale(FakeMO2, unittest.TestCase):
             put(cache, jd(bad))
             self.queries.clear()
             rep = self.run_curate(cache_path=cache)
-            self.assertEqual((jls('{"Alpha":5,"Beta":2,"Gamma":1}'), [], set()),
+            ae((jls('{"Alpha":5,"Beta":2,"Gamma":1}'), [], set()),
                              (rep["by_category"], [q for q in self.queries if "offset:" in q and "categoryName" in q],
                               {"abc", "-5", "7", "8"} & set(jl(cache)["mods"])))
     def test_poisoned_cached_pin_never_auto_downloads(self):
@@ -191,19 +193,19 @@ class CurateScale(FakeMO2, unittest.TestCase):
             '{"name":"Poisoned","summary":"SE","category":"Core","nexus_category":"Alpha","rank":0.0,'
             '"fileid":5550,"file_name":"P.7z","has_contents":true,"plugins":["P.esl"],"dlls":false}'), "preferred_source": poison}}}))
         e0 = self.run_curate(cache_path=cache, target_count=1)["entries"][0]
-        self.assertEqual((mid, "nexus", None, False),
+        ae((mid, "nexus", None, False),
                          (e0["modid"], e0["kind"], e0.get("auto_download"), "preferred_source" in jl(cache)["mods"][str(mid)]))
     def test_max_calls_bounds_and_short_budget(self):
         for bad in (0, -1, src.CURATE_CALL_MAX + 1):
             with self.assertRaisesRegex(ValueError, "max_calls"): self.run_curate(max_calls=bad)
         rep = self.run_curate(max_calls=3)
-        self.assertEqual(((3, 3, "INSUFFICIENT_CALL_BUDGET"), "OK"),
+        ae(((3, 3, "INSUFFICIENT_CALL_BUDGET"), "OK"),
                          ((rep["api_calls"], rep["effective_max_calls"], rep["call_budget"]), self.run_curate()["call_budget"]))
     def test_pinned_mirror_is_auto_and_leaves_the_click_card(self):
         self.cfg(("Alpha", 1))
         q = lambda qs, _v=None: jls('{"mods":{"nodes":[{"modId":36869,"name":"Spell Perk Item Distributor","summary":"SE","version":"7.3.3"}]}}')
         e0 = (rep := self.run_curate(target_count=1, query_fn=q, github_fn=lambda r: REL))["entries"][0]
-        self.assertEqual(("github", True, SHA, 0), (e0["kind"], e0["auto_download"], e0["sha256"], rep["click_count"]))
+        ae(("github", True, SHA, 0), (e0["kind"], e0["auto_download"], e0["sha256"], rep["click_count"]))
 
 def esp(new_ids, masters=("Skyrim.esm",), kind="MISC", flags=0, hedr=1.7):
     data = plugin_bytes([group(kind, b"".join(record(kind, fid, []) for fid in new_ids))], masters=masters).replace(struct.pack("<f", 1.7), struct.pack("<f", hedr), 1)
@@ -218,7 +220,7 @@ class DescIniDictionary(unittest.TestCase):
         usable, rejected = tr.usable_dictionary(rows)
         tags = lambda t: re.findall(r"</?font[^>]*>", t)
         out, changed = tr.translate_desc_ini("".join(f"0x{i:X}~Test.esp|{k}|1\n" for i, k in enumerate(rows, 1)), usable)
-        self.assertEqual((193, [], {}, {}, [], None, len(rows), []),
+        ae((193, [], {}, {}, [], None, len(rows), []),
                          (len(rows), rejected, {k: (v, usable[k]) for k, v in rows.items() if usable[k] != v},
                           {k: p for k, v in rows.items() if (p := tr.batch_problems(k, v))},
                           [k for k, v in rows.items() if re.search(r"[\r\n|]", k + v) or tr.classify(v) != "CHT" or tags(k) != tags(v)],
@@ -233,17 +235,17 @@ class DescIniDictionary(unittest.TestCase):
         usable, _ = tr.usable_dictionary(jl(ROOT / "config/cht-dictionary.json")["entries"])
         roots = [LIVE_DESC / "mods" / m for m in ordered_mods(LIVE_DESC / "profiles/ModOps-Main")] + [LIVE_DESC / "overwrite"]
         win = {p.name.casefold(): p for r in roots for p in r.glob("*_DESC.ini")}
-        left = {n: [r["text"] for r in tr.parse_desc_ini(tr.translate_desc_ini(tr._decode_data(p.read_bytes()), usable)[0])
+        left = {n: [r["text"] for r in tr.parse_desc_ini(tr.translate_desc_ini(tr._decode_data(rbytes(p)), usable)[0])
                     if r.get("text") and tr.classify_source(r["text"]) == "EN"] for n, p in win.items()}
-        self.assertTrue(len(win) >= 7 and not {n: t for n, t in left.items() if t})
+        at(len(win) >= 7 and not {n: t for n, t in left.items() if t})
 
 class M5bCarbonP3(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "winreg")
     def test_zero_length_reg_binary_reads_as_bytes_and_audits_unknown(self):
         import winreg
-        with mock.patch.object(winreg, "OpenKey", return_value=contextlib.nullcontext()), \
-                mock.patch.object(winreg, "QueryValueEx", return_value=(None, winreg.REG_BINARY)):
-            self.assertEqual(b"", hw._reg_read("HKCU", r"Software\x", "v"))
+        with po(winreg, "OpenKey", contextlib.nullcontext()), \
+                po(winreg, "QueryValueEx", (None, winreg.REG_BINARY)):
+            ae(b"", hw._reg_read("HKCU", r"Software\x", "v"))
         row = hw.audit_os_optimization(None, runner=lambda cmd: mock.Mock(returncode=1, stdout=b"", stderr=b""),
                                        reg_reader=lambda h, k, n: b"" if n == "AutoGameModeEnabled" else None, cache_dirs=[])["checks"]["game_mode"]
-        self.assertEqual(("UNKNOWN", None), (row["status"], row["current"]))
+        ae(("UNKNOWN", None), (row["status"], row["current"]))

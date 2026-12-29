@@ -1,3 +1,4 @@
+from fixture import po, put, rbytes, md, ae, af, at
 import os, struct, sys, tempfile, time, types, unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +27,7 @@ def make_ap_plugin(path):
     menu = record(b"REFR", own | 0x801, subrec(b"NAME", struct.pack("<I", own | 0x800)))
     trig = record(b"REFR", own | 0x802, subrec(b"NAME", struct.pack("<I", 0x10)) + subrec(b"VMAD", vmad("APEnterGameTrigger")))
     cell = record(b"CELL", own | 0x7FF, subrec(b"FULL", b"???\0"))
-    path.write_bytes(tes4 + group(b"ACTI", [acti]) + group(b"CELL", [cell, menu, trig]))
+    put(path, tes4 + group(b"ACTI", [acti]) + group(b"CELL", [cell, menu, trig]))
 class E3(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -38,69 +39,72 @@ class E3(unittest.TestCase):
         self._tick = getattr(self, "_tick", 0) + 1
         stamp = time.time_ns() + self._tick * 10_000_000
         for p in self.saves.glob(name + ".*"): os.utime(p, ns=(stamp, stamp))
-    def owner(self, name, size=7): (self.saves / name).write_bytes(b"o" * size)
+    def owner(self, name, size=7): put(self.saves / name, b"o" * size)
     def test_resolve_ap_refs_and_missing(self):
         esp = self.saves / "AlternatePerspective.esp"
         make_ap_plugin(esp)
         order = ["Skyrim.esm", "Update.esm", "Other.esp", "AlternatePerspective.esp"]
         refs = ng.resolve_ap_refs(esp, order)
-        self.assertEqual((["03000801"], ["03000802"], "FE000456", "02000801"), (refs["menu"], refs["trigger"], ng.runtime_formid(order, "Other.esp", 0x123456, lambda n: n == "Other.esp"), ng.runtime_formid(order, "AlternatePerspective.esp", 0x801, lambda n: n == "Other.esp")))
-        esp.write_bytes(esp.read_bytes().replace(b"APEnterGameTrigger", b"apentergametrigger"))
+        ae((["03000801"], ["03000802"], "FE000456", "02000801"), (refs["menu"], refs["trigger"], ng.runtime_formid(order, "Other.esp", 0x123456,
+            lambda n: n == "Other.esp"), ng.runtime_formid(order, "AlternatePerspective.esp", 0x801, lambda n: n == "Other.esp")))
+        put(esp, rbytes(esp).replace(b"APEnterGameTrigger", b"apentergametrigger"))
         refs2 = ng.resolve_ap_refs(esp, ACTIVE)
-        self.assertEqual((["02000802"], ["???"]), (refs2["trigger"], refs2["start_cells"]))
+        ae((["02000802"], ["???"]), (refs2["trigger"], refs2["start_cells"]))
         import modops_lstring as _ls
         loc_dir = self.saves / "loc_ap"
-        (loc_dir / "Strings").mkdir(parents=True)
-        (loc_dir / "Strings" / "AlternatePerspective_English.STRINGS").write_bytes(_ls.build_table([(0x207, "Localized Start".encode("utf-8") + b"\0")]))
+        md(loc_dir / "Strings")
+        put(loc_dir / 'Strings/AlternatePerspective_English.STRINGS', _ls.build_table([(0x207, "Localized Start".encode("utf-8") + b"\0")]))
         loc_esp = loc_dir / "AlternatePerspective.esp"
-        loc_data = bytearray(esp.read_bytes())
+        loc_data = bytearray(rbytes(esp))
         loc_data[8:12] = struct.pack("<I", 0x80)
-        loc_esp.write_bytes(bytes(loc_data).replace(subrec(b"FULL", b"???\0"), subrec(b"FULL", struct.pack("<I", 0x207))))
-        self.assertEqual(["Localized Start"], ng.resolve_ap_refs(loc_esp, ACTIVE)["start_cells"])
-        esp.write_bytes(esp.read_bytes().replace(b"apentergametrigger", b"APEnterGameTriggxx"))
+        put(loc_esp, bytes(loc_data).replace(subrec(b"FULL", b"???\0"), subrec(b"FULL", struct.pack("<I", 0x207))))
+        ae(["Localized Start"], ng.resolve_ap_refs(loc_esp, ACTIVE)["start_cells"])
+        put(esp, rbytes(esp).replace(b"apentergametrigger", b"APEnterGameTriggxx"))
         with self.assertRaises(ng.NewGameError): ng.resolve_ap_refs(esp, ACTIVE)
     def test_landing_from_ess_cases(self):
         self.ess()
         r = ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)
-        self.assertEqual(("PASS", "Whiterun"), (r["status"], r["location"]))
+        ae(("PASS", "Whiterun"), (r["status"], r["location"]))
         for loc in ("", "AP Start Cell", "???"):
             self.ess(location=loc)
             r = ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)
-            self.assertEqual(("UNVERIFIED", "STILL_IN_START_CELL"), (r["status"], r["reason"]))
+            ae(("UNVERIFIED", "STILL_IN_START_CELL"), (r["status"], r["reason"]))
         self.ess(location="Hall of Beginnings")
-        self.assertEqual("STILL_IN_START_CELL", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE, exact=["Hall of Beginnings"])["reason"])
+        ae("STILL_IN_START_CELL", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE, exact=["Hall of Beginnings"])["reason"])
         self.ess(plugins=ACTIVE + ["Gone.esp"])
         r2 = ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)
-        self.assertEqual(("FAIL", ["Gone.esp"]), (r2["status"], r2["missing_masters"]))
+        ae(("FAIL", ["Gone.esp"]), (r2["status"], r2["missing_masters"]))
         self.ess(plugins=["Skyrim.esm"])
-        self.assertEqual("AP_NOT_IN_PLUGIN_TABLE", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)["reason"])
-        (self.saves / "modopsng.ess").write_bytes(b"junk")
-        self.assertEqual("UNVERIFIED", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)["status"])
+        ae("AP_NOT_IN_PLUGIN_TABLE", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)["reason"])
+        put(self.saves / "modopsng.ess", b"junk")
+        ae("UNVERIFIED", ng.landing_from_ess(self.saves / "modopsng.ess", ACTIVE)["status"])
     def test_drive_console_and_prove_landing(self):
         sender, hooks = Sender(), []
         ng.drive_ap(sender, 1, {"menu": ["03000801"], "trigger": ["03000802"]}, sleep=lambda _s: None, on_hook=lambda tag, p: hooks.append((tag, p)))
         lines = sender.typed()
-        self.assertEqual(((['prid 03000801', 'activate player'], '<down>'), [('before_ap_menu', 1), ('ap_menu', 1), ('after_moveto', 1)]),
+        ae(((['prid 03000801', 'activate player'], '<down>'), [('before_ap_menu', 1), ('ap_menu', 1), ('after_moveto', 1)]),
             ((lines[:2], lines[2]), hooks))
         self.assertLess(lines.index("prid 03000801"), lines.index("player.moveto 03000802"))
         r_idx = next(i for i, s in enumerate(ng.MENU_STEPS) if s.get("key") == "r")
         chargen = ng.MENU_STEPS[r_idx:]
-        self.assertTrue(any(s.get("hook") == "before_chargen" for s in ng.MENU_STEPS[:r_idx]))
-        self.assertEqual(["r", "left", "enter", "p", "enter", "left", "enter"], [s["key"] for s in chargen if "key" in s])
+        at(
+            (any(s.get("hook") == "before_chargen" for s in ng.MENU_STEPS[:r_idx]))
+            and (["r", "left", "enter", "p", "enter", "left", "enter"]) == ([s["key"] for s in chargen if "key" in s])
+        )
         ctx_local = types.SimpleNamespace(ini=self.saves / "docs", profile_dir=self.saves / "prof")
-        self.assertEqual(self.saves / "docs" / "Saves", ng.resolve_saves_dir(ctx_local))
+        ae(self.saves / 'docs/Saves', ng.resolve_saves_dir(ctx_local))
         (self.saves / "prof").mkdir()
-        (self.saves / "prof" / "settings.ini").write_bytes(b"\xef\xbb\xbf[General]\nname=%s@ByteArray(\\x00)\nLocalSaves=true ; enabled\n")
-        self.assertEqual(self.saves / "prof" / "saves", ng.resolve_saves_dir(ctx_local))
-        (self.saves / "prof" / "settings.ini").write_text("local_saves = 1 # comment\n", "utf-8")
-        self.assertEqual(self.saves / "prof" / "saves", ng.resolve_saves_dir(ctx_local))
-        (self.saves / "prof" / "settings.ini").write_text("LocalSaves=false\n", "utf-8")
-        self.assertEqual(self.saves / "docs" / "Saves", ng.resolve_saves_dir(ctx_local))
+        put(self.saves / 'prof/settings.ini', b"\xef\xbb\xbf[General]\nname=%s@ByteArray(\\x00)\nLocalSaves=true ; enabled\n")
+        ae(self.saves / 'prof/saves', ng.resolve_saves_dir(ctx_local))
+        put(self.saves / 'prof/settings.ini', "local_saves = 1 # comment\n")
+        ae(self.saves / 'prof/saves', ng.resolve_saves_dir(ctx_local))
+        put(self.saves / 'prof/settings.ini', "LocalSaves=false\n")
+        ae(self.saves / 'docs/Saves', ng.resolve_saves_dir(ctx_local))
         with self.assertRaises(ng.NewGameError): ng.drive_ap(Sender(), 1, {"menu": ["1"], "trigger": ["2"]}, judge=lambda _s: False, sleep=lambda _s: None)
         s2 = Sender()
         ng.console_save(s2, 1, sleep=lambda _s: None)
         ng.console_load(s2, 1, sleep=lambda _s: None)
-        self.assertEqual(["save modopsng", "load modopsng"], s2.typed())
+        ae(["save modopsng", "load modopsng"], s2.typed())
         with self.assertRaises(ng.NewGameError): ng.console_save(s2, 1, "../x")
         s3, clock, locs, seen = Sender(), [0], ["AP Start Cell", "AP Start Cell", "Whiterun"], [0]
         def sleep(sec):
@@ -110,7 +114,7 @@ class E3(unittest.TestCase):
                 self.ess(location=locs[min(seen[0], 2)])
                 seen[0] += 1
         res = ng.prove_landing(s3, 1, saves_dir=self.saves, active=ACTIVE, deadline=1000, sleep=sleep, now=lambda: clock[0])
-        self.assertEqual(("PASS", 3), (res["status"], seen[0]))
+        ae(("PASS", 3), (res["status"], seen[0]))
         for p in self.saves.glob("modopsng.*"): p.unlink()
         s4, c4, con_open, buf, closes, stray = Sender(), [0], [True], [[]], [0], []
         orig_send = s4.send
@@ -129,7 +133,7 @@ class E3(unittest.TestCase):
                 else: buf[0].append(" " if key == "space" else "." if key == "period" else key)
         s4.send = parity_send
         res4 = ng.prove_landing(s4, 1, saves_dir=self.saves, active=ACTIVE, deadline=1000, sleep=lambda s: c4.__setitem__(0, c4[0] + s), now=lambda: c4[0])
-        self.assertEqual(("PASS", "Helgen Inn", [], False), (res4["status"], res4["location"], stray, con_open[0]))
+        ae(("PASS", "Helgen Inn", [], False), (res4["status"], res4["location"], stray, con_open[0]))
         for p in self.saves.glob("modopsng.*"): p.unlink()
         c2 = [0]
         self.assertEqual(("UNVERIFIED", True, 30), (ng.prove_landing(Sender(), 1, saves_dir=self.saves, active=ACTIVE, deadline=30, sleep=lambda s: c2.__setitem__(0, c2[0] + s), now=lambda: c2[0])["status"], all(0 <= code <= 0x7F for code, _ in ng.SCANCODES.values()), (ng.SCANCODES["up"], ng.SCANCODES["down"], ng.SCANCODES["left"], ng.SCANCODES["right"]) == ((0x48, True), (0x50, True), (0x4B, True), (0x4D, True)) and 30))
@@ -141,40 +145,40 @@ class E3(unittest.TestCase):
             ShowWindow = staticmethod(lambda h, n: calls.append(("show", h, n)) or True)
             SetForegroundWindow = staticmethod(lambda h: calls.append(("fg", h)) or True)
             SendInput = staticmethod(lambda n, p, sz: sent.append((p._obj.ki.wVk, p._obj.ki.wScan, p._obj.ki.dwFlags)) or 1)
-        with mock.patch.object(ctypes, "WinDLL", return_value=U32), mock.patch.object(ng.time, "sleep"): ng.KeySender(lambda _pid: 777).send(1, "up")
-        self.assertEqual(([("iconic", 777), ("show", 777, 9), ("fg", 777)], [(0, 0x48, 0x0009), (0, 0x48, 0x000B)]), (calls, sent))
+        with po(ctypes, "WinDLL", U32), po(ng.time, "sleep"): ng.KeySender(lambda _pid: 777).send(1, "up")
+        ae(([("iconic", 777), ("show", 777, 9), ("fg", 777)], [(0, 0x48, 0x0009), (0, 0x48, 0x000B)]), (calls, sent))
     def test_saves_cosave_ini_and_close_on_error(self):
         self.owner("owner1.ess")
         self.owner("Autosave1.ess")
-        self.assertTrue(ng.saves_exist(self.saves))
+        at(ng.saves_exist(self.saves))
         before = ng.snapshot_saves(self.saves)
         self.ess()
-        self.assertTrue(ng.owner_saves_untouched(before, ng.snapshot_saves(self.saves)))
+        at(ng.owner_saves_untouched(before, ng.snapshot_saves(self.saves)))
         self.owner("Save1_X.ess")
-        (self.saves / "Save1_X.skse").write_bytes(b"c")
-        self.assertEqual(["Save1_X.ess", "Save1_X.skse"], ng.new_cycle_saves(before, ng.snapshot_saves(self.saves)))
+        put(self.saves / "Save1_X.skse", b"c")
+        ae(["Save1_X.ess", "Save1_X.skse"], ng.new_cycle_saves(before, ng.snapshot_saves(self.saves)))
         self.owner("Autosave1.ess", 9)
-        self.assertFalse(ng.owner_saves_untouched(before, ng.snapshot_saves(self.saves)))
+        af(ng.owner_saves_untouched(before, ng.snapshot_saves(self.saves)))
         for p in self.saves.glob("modopsng.*"): p.unlink()
         self.ess(skse=None)
-        self.assertEqual("COSAVE_MISSING", ng.cosave_status(self.saves)["reason"])
+        ae("COSAVE_MISSING", ng.cosave_status(self.saves)["reason"])
         self.ess(skse=0)
-        self.assertEqual("COSAVE_ZERO_BYTES", ng.cosave_status(self.saves)["reason"])
+        ae("COSAVE_ZERO_BYTES", ng.cosave_status(self.saves)["reason"])
         self.ess(skse=5)
-        self.assertEqual("PASS", ng.cosave_status(self.saves)["status"])
+        ae("PASS", ng.cosave_status(self.saves)["status"])
         stub = types.ModuleType("modops_loggates")
-        with mock.patch.dict(sys.modules, {"modops_loggates": stub}): self.assertEqual("UNVERIFIED", ng.cosave_log_gate("")["status"])
+        with mock.patch.dict(sys.modules, {"modops_loggates": stub}): ae("UNVERIFIED", ng.cosave_log_gate("")["status"])
         stub.skse_cosave_problems = lambda text: [l for l in text.splitlines() if "cosave" in l]
         with mock.patch.dict(sys.modules, {"modops_loggates": stub}):
-            self.assertEqual(("PASS", "FAIL"), (ng.cosave_log_gate("ok")["status"], ng.cosave_log_gate("bad cosave")["status"]))
+            ae(("PASS", "FAIL"), (ng.cosave_log_gate("ok")["status"], ng.cosave_log_gate("bad cosave")["status"]))
         ini = ng.ini_overrides()["SkyrimPrefs.ini"]
-        self.assertEqual(("0", "9999"), (ini[("MAIN", "bSaveOnTravel")], ini[("SaveGame", "fAutosaveEveryXMins")]))
+        ae(("0", "9999"), (ini[("MAIN", "bSaveOnTravel")], ini[("SaveGame", "fAutosaveEveryXMins")]))
         closed = []
         closed2 = []
         r1 = ng.run_ap_cycle({"timeout_seconds": 60}, saves_dir=self.saves, active=ACTIVE, refs={"menu": ["1"], "trigger": ["2"]}, launch=lambda: 7, close=closed.append, sender=Sender(), read_skse_log=lambda: "", judge=lambda _s: False, sleep=lambda _s: None)
         boom = type("Boom", (Sender,), {"send": lambda _s, _p, _k: (_ for _ in ()).throw(RuntimeError("boom"))})()
         r2 = ng.run_ap_cycle({}, saves_dir=self.saves, active=ACTIVE, refs={"menu": ["1"], "trigger": ["2"]}, launch=lambda: 3, close=closed2.append, sender=boom, read_skse_log=lambda: "", sleep=lambda _s: None)
-        self.assertEqual(("FAIL", [7], "FAIL", [3]), (r1["status"], closed, r2["status"], closed2))
+        ae(("FAIL", [7], "FAIL", [3]), (r1["status"], closed, r2["status"], closed2))
     def run_cycle(self, *, skse_after=5, location="Whiterun", gate="ok", touch_owner=False, ap_save=False, hooks=None, autosave=5):
         sender, clock, launches, seen = Sender(), [0], [], [0]
         self.owner("owner1.ess")
@@ -183,14 +187,14 @@ class E3(unittest.TestCase):
             saves = [l for l in sender.typed() if l == "save modopsng"]
             if autosave is not None and len(launches) == 2 and sender.keys[-2:] == ["t", "enter"] and not (self.saves / "Autosave1_NEW.ess").exists():  # the wait menu: the game writes it once
                 self.owner("Autosave1_NEW.ess")
-                (self.saves / "Autosave1_NEW.skse").write_bytes(b"c" * autosave)
+                put(self.saves / "Autosave1_NEW.skse", b"c" * autosave)
             while seen[0] < len(saves):
                 seen[0] += 1
                 self.ess(location=location, skse=5 if len(launches) < 2 else skse_after)
                 if touch_owner: self.owner("owner1.ess", 99)
                 if ap_save:
                     self.owner("Save1_X.ess")
-                    (self.saves / "Save1_X.skse").write_bytes(b"c")
+                    put(self.saves / "Save1_X.skse", b"c")
         stub = types.ModuleType("modops_loggates")
         if gate == "ok": stub.skse_cosave_problems = lambda _t: []
         with mock.patch.dict(sys.modules, {"modops_loggates": stub}):
@@ -199,24 +203,27 @@ class E3(unittest.TestCase):
     def test_newgame_data_loaded_wait_floor_is_menu_timeout(self):  
         import inspect, modops, modops_stability as st
         src = inspect.getsource(modops.go_ap_cycle)
-        self.assertTrue(
+        at(
             ('max(MENU_TIMEOUT, int(spec.get("launch_timeout", 180)))' in src) and ('max(180,' not in src)
             and ('launch(ctx, timeout=int(spec.get("launch_timeout", 180))' in src)
         )
-        self.assertEqual(900, st.MENU_TIMEOUT)
+        ae(900, st.MENU_TIMEOUT)
     def test_cycle_outcomes(self):
         r_ap, _ = self.run_cycle(ap_save=True)
-        self.assertEqual(("PASS", ["Autosave1_NEW.ess", "Autosave1_NEW.skse", "Save1_X.ess", "Save1_X.skse"], False, True), (r_ap["status"], r_ap["cycle_saves"], (self.saves / "Save1_X.ess").exists() or (self.saves / "Save1_X.skse").exists(), (self.saves / "owner1.ess").exists()))
+        ae(("PASS", ["Autosave1_NEW.ess", "Autosave1_NEW.skse", "Save1_X.ess", "Save1_X.skse"], False, True), (r_ap["status"], r_ap["cycle_saves"],
+            (self.saves / "Save1_X.ess").exists() or (self.saves / "Save1_X.skse").exists(), (self.saves / "owner1.ess").exists()))
         r_ok, l_ok = self.run_cycle(hooks=(hooks := []))
-        self.assertEqual(("PASS", 2, True, "Autosave1_NEW"), (r_ok["status"], len(l_ok), r_ok["owner_saves_untouched"], r_ok["autosave"]["save"]))
-        self.assertEqual(["owner1.ess"], sorted(p.name for p in self.saves.iterdir()))  # nothing of the test stays
-        self.assertEqual([("reload_menu", ["save modopsng"]), ("after_load", ["load modopsng"])], hooks)
+        ae(
+            (("PASS", 2, True, "Autosave1_NEW"), ["owner1.ess"],),
+            ((r_ok["status"], len(l_ok), r_ok["owner_saves_untouched"], r_ok["autosave"]["save"]), sorted(p.name for p in self.saves.iterdir()),),
+        )  # nothing of the test stays
+        ae([("reload_menu", ["save modopsng"]), ("after_load", ["load modopsng"])], hooks)
         for name, kw, exp_status, exp_launches in (("zero_cosave", {"skse_after": 0}, "FAIL", None), ("owner_touch", {"touch_owner": True}, "FAIL", None), ("missing_gate", {"gate": "missing"}, "UNVERIFIED", None), ("never_landed", {"location": "AP Start Cell"}, "UNVERIFIED", 1), ("no_autosave", {"autosave": None}, "UNVERIFIED", 2), ("broken_autosave", {"autosave": 0}, "FAIL", 2)):
             with self.subTest(name=name):
                 res, launches = self.run_cycle(**kw)
-                self.assertEqual(exp_status, res["status"])
-                if kw.get("touch_owner"): self.assertFalse(res["owner_saves_untouched"])
-                if exp_launches is not None: self.assertEqual(exp_launches, len(launches))
+                ae(exp_status, res["status"])
+                if kw.get("touch_owner"): af(res["owner_saves_untouched"])
+                if exp_launches is not None: ae(exp_launches, len(launches))
 class TeardownAndRetryTests(unittest.TestCase):
     def setUp(self):
         import fixture as _fx
@@ -230,49 +237,50 @@ class TeardownAndRetryTests(unittest.TestCase):
         import modops_worldqa as wq
         case = self._fx
         case.catalog([])
-        case.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(case.ctx.profile_dir)
         t = [0.0]
         def advance(dt): t[0] += dt
         seq1 = iter([["ModOrganizer.exe", "usvfs_proxy_x64.exe"], ["usvfs_proxy_x64.exe"], []])
         sleeps1 = []
-        with mock.patch.object(modops, "terminate_tree") as kill_fn:
+        with po(modops, "terminate_tree") as kill_fn:
             res1 = modops._wait_mo2_teardown(888, 1234, timeout=5.0, processes=lambda: next(seq1, []), start_fn=lambda _p: 1234, sleep=lambda s: (sleeps1.append(s), advance(s)), monotonic=lambda: t[0])
-        self.assertEqual(([], [0.5, 0.5]), (res1, sleeps1))
+        ae(([], [0.5, 0.5]), (res1, sleeps1))
         kill_fn.assert_not_called()
         t[0] = 0.0
         killed = [False]
-        with mock.patch.object(modops, "terminate_tree", side_effect=lambda *_a, **_kw: killed.__setitem__(0, True)) as kill_fn:
+        with po(modops, "terminate_tree", se=lambda *_a, **_kw: killed.__setitem__(0, True)) as kill_fn:
             res2 = modops._wait_mo2_teardown(888, 1234, timeout=1.0, processes=lambda: [] if killed[0] else ["ModOrganizer.exe"], start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0])
-        self.assertEqual([], res2)
+        ae([], res2)
         kill_fn.assert_called_once_with(888, timeout=15)
         for label, st_val, fn_val, procs in ( ("pid_reuse", 1234, 9999, lambda: ["ModOrganizer.exe"]), ("none_start", None, 1234, lambda: ["ModOrganizer.exe"]), ("unknown_start", "unknown", "unknown", lambda: ["ModOrganizer.exe"]), ("no_mo2", 1234, 1234, lambda: ["usvfs_proxy_x64.exe"]), ):
-            with self.subTest(case=label), mock.patch.object(modops, "terminate_tree") as kill_fn:
+            with self.subTest(case=label), po(modops, "terminate_tree") as kill_fn:
                 t[0] = 0.0
                 res = modops._wait_mo2_teardown(888, st_val, timeout=0.5, processes=procs, start_fn=lambda _p, v=fn_val: v, sleep=advance, monotonic=lambda: t[0])
-                self.assertTrue(res)
+                at(res)
                 kill_fn.assert_not_called()
         t[0] = 0.0
-        with mock.patch.object(modops, "terminate_tree") as kill_fn:
-            self.assertEqual(["process_probe_error"], modops._wait_mo2_teardown(888, 1234, timeout=0.5, processes=lambda: (_ for _ in ()).throw(OSError("busy")), start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0]))
+        with po(modops, "terminate_tree") as kill_fn:
+            ae(["process_probe_error"], modops._wait_mo2_teardown(888, 1234, timeout=0.5, processes=lambda: (_ for _ in ()).throw(OSError("busy")),
+                start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0]))
         kill_fn.assert_not_called()
         for exc in (OSError("denied"), subprocess.TimeoutExpired("taskkill", 15)):
             t[0] = 0.0
-            with self.subTest(exc=type(exc).__name__), mock.patch.object(modops, "terminate_tree", side_effect=exc) as kill_fn:
+            with self.subTest(exc=type(exc).__name__), po(modops, "terminate_tree", se=exc) as kill_fn:
                 res = modops._wait_mo2_teardown(888, 1234, timeout=0.5, processes=lambda: ["ModOrganizer.exe"], start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0])
-                self.assertEqual(["modorganizer.exe"], res)
+                ae(["modorganizer.exe"], res)
                 kill_fn.assert_called_once_with(888, timeout=15)
         ctx = case.ctx
         b_e3 = ctx.backup / "saves-e3"
-        b_e3.mkdir(parents=True, exist_ok=True)
-        (b_e3 / "manifest.json").write_text('{"schema": "modops.minimal-save-backup.v1", "count": 0}', "utf-8")
+        md(b_e3)
+        put(b_e3 / "manifest.json", '{"schema": "modops.minimal-save-backup.v1", "count": 0}')
         verify_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget = verify_budget
         ctx._go_report = modops._go_verify_record(argparse.Namespace(play=False, no_world_qa=False))
         cat_spec = {"enabled": True, "launch_timeout": 10}
         prefs_path = ctx.profile_dir / "SkyrimPrefs.ini"
-        prefs_path.write_text("[MAIN]\nbSaveOnPause=1\n", "utf-8")
+        put(prefs_path, "[MAIN]\nbSaveOnPause=1\n")
         ap = case.base / "AlternatePerspective.esp"
-        ap.write_bytes(b"")
+        put(ap, b"")
         wait_calls = []
         close_order = []
         wait_seq = [[]]
@@ -311,10 +319,13 @@ class TeardownAndRetryTests(unittest.TestCase):
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "stop_owned_skyrim", side_effect=fake_stop), mock.patch.object(st, "skyrim_pids", side_effect=[{901}, {902}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch.object(st, "latest_crash", return_value=None), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops, "launch", side_effect=launch_two_stage) as launch_mock, mock.patch.object(modops.time, "sleep") as sleep_fn:
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
             ev = modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-        self.assertEqual(('PASS', 3), (ev['status'], launch_mock.call_count))
+        ae(('PASS', 3), (ev['status'], launch_mock.call_count))
         self.assertIs(ctx._go_launch_budget, verify_budget)
-        self.assertEqual({"launch_attempts": 3, "game_pids": [901, 902], "retries": 1}, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"})
-        self.assertEqual([("wait", None, None), ("stop", set()), ("wait", 701, 101), ("wait", None, None), ("wait", 702, None), ("stop", set()), ("wait", 703, 103)], close_order)
+        ae(
+            ({"launch_attempts": 3, "game_pids": [901, 902], "retries": 1},
+             [("wait", None, None), ("stop", set()), ("wait", 701, 101), ("wait", None, None), ("wait", 702, None), ("stop", set()), ("wait", 703, 103)],),
+            ({k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"}, close_order,),
+        )
         self.assertIn(mock.call(3.0), sleep_fn.call_args_list)
         def fail_once_assert(fn, *, crash_val=None, blocked=False):
             (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)  # a PASS on the same inputs is reused
@@ -322,7 +333,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             wait_seq[:] = [[], ["usvfs_proxy_x64.exe"]] if blocked else []
             with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=crash_val), mock.patch.object(modops, "launch", side_effect=fn) as lm, mock.patch.object(modops.time, "sleep"):
                 res = modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-            self.assertEqual(('FAIL', 1), (res['status'], lm.call_count))
+            ae(('FAIL', 1), (res['status'], lm.call_count))
             self.assertIs(ctx._go_launch_budget, verify_budget)
             return res
         fail_once_assert(lambda c, **_kw: (setattr(c, "_last_game_launch", {"mo2_pid": 703, "mo2_start": None, "booted": False, "game_pids": [903]}), (_ for _ in ()).throw(modops.ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: crash"))))
@@ -337,8 +348,9 @@ class TeardownAndRetryTests(unittest.TestCase):
             raise modops.ModopsError("[launch] SkyrimSE.exe not observed; crash: none")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=None), mock.patch.object(modops, "launch", side_effect=launch_always_missed) as launch_miss, mock.patch.object(modops.time, "sleep"):
             ev_miss = modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-        self.assertEqual(("FAIL", 2, {"launch_attempts": 2, "game_pids": [], "retries": 1}), (ev_miss["status"], launch_miss.call_count, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"}))
-        self.assertTrue(((711, None, 30.0) in wait_calls) and ((712, None, 30.0) in wait_calls))
+        ae(("FAIL", 2, {"launch_attempts": 2, "game_pids": [], "retries": 1}), (ev_miss["status"], launch_miss.call_count, {k: v for k,
+            v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"}))
+        at(((711, None, 30.0) in wait_calls) and ((712, None, 30.0) in wait_calls))
         def launch_claim_then_preclaim_fail(c, **_kw):
             if launch_pre.call_count == 1:
                 c._go_launch_budget.backup = b_e3
@@ -348,7 +360,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             raise modops.ModopsError("[launch] SkyrimSE.exe already running; refusing second launch")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=None), mock.patch.object(modops, "launch", side_effect=launch_claim_then_preclaim_fail) as launch_pre, mock.patch.object(modops.time, "sleep"):
             modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-        self.assertEqual({"launch_attempts": 1, "game_pids": [], "retries": 1}, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"})
+        ae({"launch_attempts": 1, "game_pids": [], "retries": 1}, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"})
         events = []
         orig_restore = wq.restore_stale
         def watch_restore(path):
@@ -364,7 +376,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch.object(modops, "launch", side_effect=launch_lease_err):
             with self.assertRaises(modops.DesktopLeaseError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
-        self.assertTrue(
+        at(
             (('drain', 730, 600) in events) and (events.index(('drain', 730, 600)) < next((i for i, e in enumerate(events) if e[0] == 'restore')))
         )
         events.clear()
@@ -375,7 +387,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             with self.assertRaises(ValueError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
-        self.assertTrue(events.index(("stop", set())) < events.index(("drain", 740, 700)) < restore_idx)
+        at(events.index(("stop", set())) < events.index(("drain", 740, 700)) < restore_idx)
         events.clear()
         def post_launch_raise(_s, *, launch, **_kw):
             launch()
@@ -385,7 +397,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             with self.assertRaises(modops.DesktopLeaseError): modops.go_ap_cycle(ctx, cycle=post_launch_raise, spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
-        self.assertTrue(events.index(("stop", set())) < events.index(("drain", 741, 701)) < restore_idx)
+        at(events.index(("stop", set())) < events.index(("drain", 741, 701)) < restore_idx)
         events.clear()
         stop_attempts = [0]
         def flaky_stop(orig):
@@ -396,10 +408,10 @@ class TeardownAndRetryTests(unittest.TestCase):
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(st, "stop_owned_skyrim", side_effect=flaky_stop), mock.patch.object(st, "skyrim_pids", side_effect=[{942}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops.time, "sleep"), mock.patch.object(modops, "launch", side_effect=lambda c, **_kw: setattr(c, "_last_game_launch", {"mo2_pid": 742, "mo2_start": 702, "booted": True, "game_pids": [942]}) or True):
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
             with self.assertRaises(ValueError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, close, **_kw: close(launch()), spec=cat_spec)
-        self.assertEqual(2, stop_attempts[0])
+        ae(2, stop_attempts[0])
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
-        self.assertTrue(events.index(("stop", set(), 2)) < events.index(("drain", 742, 702)) < restore_idx)
+        at(events.index(("stop", set(), 2)) < events.index(("drain", 742, 702)) < restore_idx)
         events.clear()
         reenter_n = [0]
         def launch_reenter(c, **_kw):
@@ -417,8 +429,9 @@ class TeardownAndRetryTests(unittest.TestCase):
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(st, "stop_owned_skyrim", side_effect=stop_record), mock.patch.object(st, "skyrim_pids", side_effect=[{943}, {945}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops.time, "sleep"), mock.patch.object(modops, "launch", side_effect=launch_reenter):
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
             ev_reenter = modops.go_ap_cycle(ctx, cycle=reenter_cycle, spec=cat_spec)
-        self.assertEqual("PASS", ev_reenter["status"])
-        self.assertTrue(events.index(("launch_call", 1)) < events.index(("stop", set())) < events.index(("drain", 743, 703)) < events.index(("launch_call", 2)) < events.index(("drain", 745, 705)))
+        ae("PASS", ev_reenter["status"])
+        at(events.index(("launch_call", 1)) < events.index(("stop", set())) < events.index(("drain", 743, 703)) < events.index(("launch_call",
+            2)) < events.index(("drain", 745, 705)))
         events.clear()
         wait_n = [0]
         (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)
@@ -433,7 +446,7 @@ class TeardownAndRetryTests(unittest.TestCase):
                 modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, close, **_kw: close(launch()), spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
-        self.assertTrue(events.index(("drain", 744, 704, 2)) < events.index(("drain", 744, 704, 3)) < restore_idx)
+        at(events.index(("drain", 744, 704, 2)) < events.index(("drain", 744, 704, 3)) < restore_idx)
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         fake_mo2 = mock.Mock(pid=4321)
@@ -461,7 +474,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         kill_still.assert_called_once_with(4324, timeout=15)
         still_mo2.kill.assert_called_once_with()
         still_mo2.wait.assert_called_once_with(timeout=10)
-        self.assertEqual(9991, ctx._last_game_launch["mo2_start"])
+        ae(9991, ctx._last_game_launch["mo2_start"])
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         exited_mo2 = mock.Mock(pid=4322)

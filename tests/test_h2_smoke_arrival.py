@@ -1,20 +1,19 @@
 import datetime as dt, time, unittest
 from unittest import mock
-from fixture import FakeMO2
+from fixture import FakeMO2, po, put, md
 import modops_worldqa as wq
 
 class SmokeArrivalTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
         self.since = float(int(time.time()) - 100)
         self.command_at = self.since + 17
 
     def write_papyrus(self, counts):
         lines = [f"[{dt.datetime.fromtimestamp(self.command_at + off):%m/%d/%Y - %I:%M:%S%p}] a script initialized" for off, cnt in sorted(counts.items()) for _ in range(cnt)]
-        log = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("\n".join(lines) + "\n", "utf-8")
+        log = self.ctx.ini / 'Logs/Script/Papyrus.0.log'
+        put(log, "\n".join(lines) + "\n")
 
     @staticmethod
     def native_state(pid=4321):
@@ -27,8 +26,8 @@ class SmokeArrivalTests(FakeMO2, unittest.TestCase):
     def run_followup(self, reply, now_offset):
         read = mock.Mock(return_value=reply)
         b = self.command_at
-        with mock.patch.object(wq, "coc_command_rows", return_value=[self.coc_row()]), mock.patch.object(wq, "require_desktop_lease", return_value=None), \
-             mock.patch.object(wq.time, "time", side_effect=[b + now_offset, b + now_offset + 0.5]):
+        with po(wq, "coc_command_rows", [self.coc_row()]), po(wq, "require_desktop_lease", None), \
+             po(wq.time, "time", se=[b + now_offset, b + now_offset + 0.5]):
             return wq._smoke_papyrus_followup(self.ctx, self.since, read, mock.Mock(), 4321), read
 
     def test_burst_acceptance_pid_mismatch_and_line_floor(self):
@@ -42,6 +41,6 @@ class SmokeArrivalTests(FakeMO2, unittest.TestCase):
         self.assertIsNone(res2)
         self.write_papyrus({0: 10, 1: 14})
         read3 = mock.Mock()
-        with mock.patch.object(wq, "coc_command_rows", return_value=[self.coc_row()]), mock.patch.object(wq, "require_desktop_lease", return_value=None):
+        with po(wq, "coc_command_rows", [self.coc_row()]), po(wq, "require_desktop_lease", None):
             self.assertIsNone(wq._smoke_papyrus_followup(self.ctx, self.since, read3, mock.Mock(), 4321))
         read3.assert_not_called()

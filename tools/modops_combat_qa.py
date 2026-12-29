@@ -1,9 +1,9 @@
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import _unverified, is_dict, is_seq, load_consts, read_json_or
+from modops_shared import _unverified, is_dict, is_seq, load_consts, read_json_or, ga, gmap, gseq, is_list, is_int, gnum, g0, gs, push, g2
 from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
-globals().update({"_" + k.upper(): tuple(v) if isinstance(v, list) else v for k, v in _CT["meta"].items()})
+globals().update({"_" + k.upper(): tuple(v) if is_list(v) else v for k, v in _CT["meta"].items()})
 POSES = {k: (q, {**TPOSE_CHOICES, **ec}) for k, (q, ec) in _CT["poses"].items()}
 _NEED_DUMMY = frozenset(_QT5)
 class _CombatStop(Exception): pass
@@ -12,7 +12,7 @@ def _num(v): return type(v) in (int, float) and math.isfinite(v)
 def flag(name, want=True): return lambda s: s.get(name) is want
 def _T(s, *ks): return all(s.get(k) is True for k in ks)
 def _F(s, k): return s.get(k) is False
-def _N(s, k): return s.get(k) or 0
+def _N(s, k): return gnum(s, k)
 def _must_rt(ok, code):
     if not ok: raise RuntimeError(code)
 def _pick(d, ks): return {k: d.get(k) for k in ks}
@@ -66,7 +66,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             sleep(0.4)
             if (c := quiet().get("in_combat")) is False: break
         if c is False and _T(ask0("draw"), "ok") and (d := wait_f("weapon_drawn", 2.5))[1]: return d[0]
-        result.setdefault("draw_stuck", []).append(_pick(state(), _DRAW_STUCK_KEYS))
+        push(result, "draw_stuck", _pick(state(), _DRAW_STUCK_KEYS))
         raise RuntimeError("WEAPON_NOT_DRAWN")
     def equip(cmd, pred):
         with pause():
@@ -112,10 +112,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def at_spot():
         with pause():
             if not _T(r := ask0("spot"), "ok"):
-                result.setdefault("spot_misses", []).append({"refused": True, **_pick(r, _SPOT_KEYS + _SPOT_REFUSED_EXTRA)})
+                push(result, "spot_misses", {"refused": True, **_pick(r, _SPOT_KEYS + _SPOT_REFUSED_EXTRA)})
                 return verdict(False, "", "QA_SPOT_REFUSED")
             r, ok = until(qa_at_spot, 4.0)
-            if not ok: result.setdefault("spot_misses", []).append(_pick(r, _SPOT_KEYS))
+            if not ok: push(result, "spot_misses", _pick(r, _SPOT_KEYS))
             return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
     def recenter_spot():
         if at_spot()["status"] != "PASS": at_spot()
@@ -173,7 +173,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return (before, h0, *engage(tries, act, lambda s: _T(s, "dummy_dead") or hurt(s, h0), timeout, DUMMY_MELEE_REACH))
     def shot_angle(label, *, extra=False):
         n = 1 + sum(f["label"] == label for f in result["frames"])
-        if extra and n < 2: return None
+        if extra and n < 2: return
         with pause():
             if extra: ask0("yaw_step")
             return frame(label, label if n == 1 else f"{label}-{n}")
@@ -289,7 +289,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ev0 = _N(settle_input(), "attack_events")
             samples.extend(cur := swing())
             after, ev = until(lambda s: _N(s, "attack_events") > ev0, 1.5)
-            if swung := any(type(v) is int and v > 0 for v in cur) or _N(after, "attack_events") - ev0 >= 2: break
+            if swung := any(is_int(v) and v > 0 for v in cur) or _N(after, "attack_events") - ev0 >= 2: break
         return verdict(swung, ok_code, bad_code, weapon_type=r.get("right_weapon_type"), attack_states=samples,
                        **_pick(after, _QT103), attack_event_seen=bool(ev), attack_events=(ev0, _N(after, "attack_events")))
     def kill():
@@ -396,7 +396,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             until(lambda s: not _F(s, "sitting"), 2.5)
             sleep(0.8)
             tpose_path = frame("mounted")
-            if callable(getattr(sender, "mouse", None)):
+            if callable(ga(sender, "mouse")):
                 for n in _QT106:
                     sender.mouse(900, 0)
                     sleep(0.25)
@@ -404,7 +404,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         def unmount(n):
             if _F(quiet(), "mounted"): return True
             if n:
-                if n == 3 and callable(getattr(sender, "mouse", None)): sender.mouse(900, 0)
+                if n == 3 and callable(ga(sender, "mouse")): sender.mouse(900, 0)
                 if n == 4:
                     sender.key("Space", 150)
                     sleep(0.9)
@@ -483,7 +483,7 @@ def _frame_verdict(path, question, choices, expected, judge, profile_dir):
 def _shots(path): return path if is_seq(path) else [path]
 def _clear_verdict(*args):
     out = _frame_verdict(*args)
-    return dict(out, status="UNVERIFIED", reason="NOT_IN_VIEW") if (out.get("answer") or {}).get("choice") == "unclear" else out
+    return dict(out, status="UNVERIFIED", reason="NOT_IN_VIEW") if g2(out, "answer", "choice") == "unclear" else out
 def judge_face(path, judge, profile_dir=None):
     first = None
     for one in _shots(path):
@@ -502,16 +502,16 @@ def judge_tpose(path, judge, profile_dir=None, label=""):
 def tpose_frames(frames):
     groups = {}
     for i in frames or ():
-        if i.get("label") in _TPOSE_LABELS: groups.setdefault(i["label"], []).append(i["path"])
+        if i.get("label") in _TPOSE_LABELS: push(groups, i["label"], i["path"])
     return {k: v if len(v) > 1 else v[0] for k, v in groups.items()}
 def face_fix_check(profile_dir):
-    if not is_dict(scan := read_json_or(Path(profile_dir) / "modops-skse-scan.json", encoding="utf-8")):
+    if not is_dict(scan := read_json_or(Path(profile_dir, "modops-skse-scan.json"), encoding="utf-8")):
         return _unverified("SKSE_SCAN_MISSING", dll=FACE_FIX_DLL)
-    for item in scan.get("dlls") or ():
-        if is_dict(item) and str(item.get("dll", "")).lower() == FACE_FIX_DLL:
+    for item in gseq(scan, "dlls"):
+        if is_dict(item) and str(gs(item, "dll")).lower() == FACE_FIX_DLL:
             eff = _T(item, "effective")
             return {"status": "PASS" if eff else "FAIL", "reason": "FACE_FIX_DLL_EFFECTIVE" if eff else "FACE_FIX_DLL_NOT_EFFECTIVE",
-                    **_pick(item, _QT107), "effective": eff, "log_status": (item.get("log_evidence") or {}).get("status")}
+                    **_pick(item, _QT107), "effective": eff, "log_status": g2(item, "log_evidence", "status")}
     return {"status": "FAIL", "reason": "FACE_FIX_DLL_MISSING", "dll": FACE_FIX_DLL}
 def nvidia_smi_used_mib(run=subprocess.run):
     def _q():
@@ -563,7 +563,7 @@ def perf_floors(fg): return (PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN) if 
 def _frame_failure(frames, median, fg, *, avg=None):
     mmin, lmin = perf_floors(fg)
     if median < mmin: return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}"
-    if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > mmin: return None
+    if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > mmin: return
     if frames["p1_low_fps"] < lmin: return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}"
     if frames["max_frame_ms"] > PERF_HITCH_MAX_MS: return f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS"
     return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None
@@ -581,7 +581,7 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
     peak = monitor.peak_mib
     delta = (peak - base) if base is not None and peak is not None else None
     out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": delta})
-    if frames.get("seconds", 0) < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
+    if g0(frames, "seconds") < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
     median = frames["median_fps"]
     avg = frames.get("avg_fps")
     if is_dict(active) and active.get("frames"):
@@ -604,7 +604,7 @@ def evaluate_vista_perf(frames, locked, frame_generation=None):
     out.update(weather=locked.get("vista_weather"), game_hour=locked.get("vista_hour"))
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_VISTA_SAMPLE_UNAVAILABLE")
     out["frame_time"] = dict(frames)
-    if frames.get("seconds", 0) < PERF_VISTA_MIN_SECONDS: return dict(out, reason="PERF_VISTA_SAMPLE_TOO_SHORT")
+    if g0(frames, "seconds") < PERF_VISTA_MIN_SECONDS: return dict(out, reason="PERF_VISTA_SAMPLE_TOO_SHORT")
     failure = _frame_failure(frames, frames["median_fps"], frame_generation)
     if _spike_exempt(frames, failure, frame_generation): out["spike_exempted"] = True
     out.update(status="FAIL" if failure else "PASS", reason=failure.replace("PERF_", "PERF_VISTA_", 1) if failure else "PERF_VISTA_GATES_MET")
@@ -628,9 +628,9 @@ def world_gate(res, *, combat_vision=None):
     if not is_dict(perf): reasons.append("PERF_MISSING")
     elif perf.get("status") != "PASS": reasons.append(str(perf.get("reason") or "PERF_MISSING"))
     if not is_dict(fix) or fix.get("status") != "PASS": reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
-    vision = combat_vision if is_dict(combat_vision) else res.get("combat_vision") or {}
+    vision = combat_vision if is_dict(combat_vision) else gmap(res, "combat_vision")
     reasons += [
-        f"COMBAT_{((v.get('answer') or {}).get('choice') or 't_pose').upper()}_DETECTED_{k[6:].upper()}"
+        f"COMBAT_{(g2(v, 'answer', 'choice') or 't_pose').upper()}_DETECTED_{k[6:].upper()}"
         for k, v in vision.items() if k.startswith("tpose-") and (v or {}).get("status") == "FAIL"
     ]
     return ";".join(reasons) or None

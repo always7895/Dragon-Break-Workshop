@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fixture import ROOT
 import fixture  # noqa: F401  a quiet PC
-import modops_autogen as ag, modops_easynpc_check as chk, modops_gui_run as gr, modops_worldqa as wq, test_t35_no_manual as _t35  # noqa: E402
+import modops_autogen as ag, modops_vfs_engine as chk, modops_gui_run as gr, modops_worldqa as wq, test_t35_no_manual as _t35  # noqa: E402
 
 CHT_NAME = "寒霜\0".encode("utf-8")
 _sub = lambda tag, payload: tag + struct.pack("<H", len(payload)) + payload

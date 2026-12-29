@@ -4,71 +4,70 @@ import shutil
 import unittest
 from unittest import mock
 
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, modops, po, put, rbytes, rjson, rtxt, wjson, md, ae, ain, at
 import modops_first_run as first_run
 from modops_stability import parse_skse_version
 
 class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True)
+        md(self.ctx.profile_dir)
         self.catalog([])
-        self.folder = self.mo2 / "mods" / first_run.MOD_NAME
+        self.folder = self.mp(first_run.MOD_NAME)
 
     def _older(self, raw=b"older pinned dll"):
         shutil.rmtree(self.folder, ignore_errors=True)
         first_run.install(self.ctx)
-        (self.folder / first_run.REL).write_bytes(raw)
+        put(self.folder / first_run.REL, raw)
         rec = self.folder / first_run.RECEIPT
-        saved = json.loads(rec.read_text("utf-8"))
+        saved = rjson(rec)
         saved["dll_sha256"] = hashlib.sha256(raw).hexdigest()
-        rec.write_text(json.dumps(saved), "utf-8")
+        wjson(rec, saved)
 
     def test_pin_install_ownership_tamper_and_upgrades(self):
         pol = first_run.verify_pin()
         hdr = parse_skse_version(first_run.DLL)
-        self.assertEqual(("ModOpsFirstRun", hashlib.sha256(first_run.SOURCE.read_bytes()).hexdigest(),
-                          hashlib.sha256(first_run.DLL.read_bytes()).hexdigest(), "HEADER_OK", True),
+        ae(("ModOpsFirstRun", hashlib.sha256(rbytes(first_run.SOURCE)).hexdigest(),
+                          hashlib.sha256(rbytes(first_run.DLL)).hexdigest(), "HEADER_OK", True),
                          (pol["plugin"], pol["source_sha256"], pol["dll_sha256"], hdr["status"], hdr["compatible"]))
         self.folder.mkdir()
-        (self.folder / "owner.ini").write_text("retain", "utf-8")
+        put(self.folder / "owner.ini", "retain")
         with self.assertRaisesRegex(first_run.FirstRunError, "owned receipt"):
             first_run.install(self.ctx)
-        self.assertTrue((self.folder / "owner.ini").read_text("utf-8") == "retain" and not (self.folder / first_run.REL).exists())
+        at(rtxt(self.folder / "owner.ini") == "retain" and not (self.folder / first_run.REL).exists())
         shutil.rmtree(self.folder)
-        with mock.patch.object(first_run, "sha256", return_value="0" * 64), self.assertRaisesRegex(first_run.FirstRunError, "pin mismatch"):
+        with po(first_run, "sha256", "0" * 64), self.assertRaisesRegex(first_run.FirstRunError, "pin mismatch"):
             first_run.install(self.ctx)
-        self.assertFalse(self.folder.exists())
-        self.assertEqual("INSTALLED", first_run.install(self.ctx)["status"])
+        at(not (self.folder.exists()) and ("INSTALLED") == (first_run.install(self.ctx)["status"]))
         dll = self.folder / first_run.REL
         rec_p = self.folder / first_run.RECEIPT
-        b_dll = dll.read_bytes()
-        b_rec = rec_p.read_bytes()
-        self.assertEqual(("EXACT", b_dll, b_rec, pol["dll_sha256"]),
-                         (first_run.install(self.ctx)["status"], dll.read_bytes(), rec_p.read_bytes(), first_run.sha256(dll)))
+        b_dll = rbytes(dll)
+        b_rec = rbytes(rec_p)
+        ae(("EXACT", b_dll, b_rec, pol["dll_sha256"]),
+                         (first_run.install(self.ctx)["status"], rbytes(dll), rbytes(rec_p), first_run.sha256(dll)))
         modops.write_profile(self.ctx, [self.entry("Other")])
-        self.assertIn("+" + first_run.MOD_NAME, (self.ctx.profile_dir / "modlist.txt").read_text("utf-8-sig").splitlines())
-        dll.write_bytes(b"unexpected")
+        ain("+" + first_run.MOD_NAME, (self.pf("modlist.txt")).read_text("utf-8-sig").splitlines())
+        put(dll, b"unexpected")
         with self.assertRaisesRegex(first_run.FirstRunError, "modified"):
             first_run.install(self.ctx)
-        self.assertEqual(b"unexpected", dll.read_bytes())
+        ae(b"unexpected", rbytes(dll))
         self._older()
-        self.assertEqual("UPGRADED", first_run.install(self.ctx)["status"])
-        self.assertEqual((first_run.DLL.read_bytes(), pol["dll_sha256"], "EXACT"),
-                         (dll.read_bytes(), json.loads(rec_p.read_text("utf-8"))["dll_sha256"], first_run.install(self.ctx)["status"]))
+        ae("UPGRADED", first_run.install(self.ctx)["status"])
+        ae((rbytes(first_run.DLL), pol["dll_sha256"], "EXACT"),
+                         (rbytes(dll), rjson(rec_p)["dll_sha256"], first_run.install(self.ctx)["status"]))
         self._older()
-        dll.write_bytes(b"user edited")
+        put(dll, b"user edited")
         with self.assertRaisesRegex(first_run.FirstRunError, "modified"):
             first_run.install(self.ctx)
-        self.assertEqual(b"user edited", dll.read_bytes())
+        ae(b"user edited", rbytes(dll))
 
     def test_native_source_safety_and_go_wiring(self):
-        src = first_run.SOURCE.read_text("utf-8")
+        src = rtxt(first_run.SOURCE)
         for tok in ("kNewGame", "kDataLoaded", "kPostLoadGame", "ccQDRSSE001-SurvivalMode.esl", "0x8DF", "0x826",
                     "0x828", "prompted->value = 1.0f", "enabled->value != 0.0f", "toggle->value != 0.0f",
                     "AddTask(", "FIRST_RUN_PLUGIN_INITIALIZED_NORMAL_GO_PLAY"):
-            self.assertIn(tok, src)
-        self.assertTrue(all(u not in src for u in ("SendInput(", "MessageBox(", "ShowMenu(", "WinExec(")))
-        msrc = (ROOT / "tools/modops.py").read_text("utf-8")
-        self.assertIn('"ModOps - First Run"]', inspect.getsource(modops.go_snapshot))  # backed up before it is replaced
-        self.assertIn("ModOps - First Run", msrc.split("def write_profile(", 1)[1])
+            ain(tok, src)
+        at(all(u not in src for u in ("SendInput(", "MessageBox(", "ShowMenu(", "WinExec(")))
+        msrc = rtxt(ROOT / "tools/modops.py")
+        ain('"ModOps - First Run"]', inspect.getsource(modops.go_snapshot))  # backed up before it is replaced
+        ain("ModOps - First Run", msrc.split("def write_profile(", 1)[1])

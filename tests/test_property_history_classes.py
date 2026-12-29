@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fixture import FakeMO2, modops, put
+from fixture import FakeMO2, modops, put, pn, rbytes, rtxt, ae
 from _helpers import group, plugin_bytes, record, sub
 import modops_autogen as ag, modops_combat_qa as cq, modops_conflict_patch as cp, modops_gui_run as gr, modops_leveled as lv
 import modops_lod as lod, modops_loggates as lg, modops_shared as shared, modops_stability as st
@@ -31,10 +31,10 @@ class TransientFailureNeverLatches(unittest.TestCase):
                 hooks = ag.Hooks(now=lambda: 0.0, sleep=lambda _s: None, lease=lease, fetch_json=lambda _u: {"queue_running": [1] if why == "gpu" and not free[0] else []})
                 go = lambda budget: ag.grass_after_verify(ctx, {"grass_precache": True, "grass_timeout_seconds": budget, "grass_idle_wait_seconds": 0}, hooks, grass_precache=precache, fingerprint="f")["status"]
                 budget = r.randint(60, 9999)
-                self.assertEqual("FAILED", go(budget))
+                ae("FAILED", go(budget))
                 free[0] = True
-                self.assertEqual("ALREADY_TRIED" if why == "tool" else "DONE", go(budget))
-                if why == "tool": self.assertEqual(("ALREADY_TRIED", "FAILED"), (go(budget - r.randint(0, 50)), go(budget + r.randint(1, 50))))
+                ae("ALREADY_TRIED" if why == "tool" else "DONE", go(budget))
+                if why == "tool": ae(("ALREADY_TRIED", "FAILED"), (go(budget - r.randint(0, 50)), go(budget + r.randint(1, 50))))
 
 class LogGatesReadOnlyThisSession(unittest.TestCase):
     CS = "[00:00:01.000] [ 12] [I] "
@@ -61,23 +61,25 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
             alone = gate(now)
             after = gate("".join(map(session, older)) + now)
             with self.subTest(seed=SEED, i=i, gate=name, last=last, older=older):
-                self.assertEqual(({'good': 'PASS', 'bad': 'FAIL', 'empty': 'UNVERIFIED'}[last], (alone['status'], alone['reason']), 'UNVERIFIED'),
+                ae(({'good': 'PASS', 'bad': 'FAIL', 'empty': 'UNVERIFIED'}[last], (alone['status'], alone['reason']), 'UNVERIFIED'),
                     (alone['status'], (after['status'], after['reason']), gate(''.join((ln + '\n' for ln in ('noise', word(r)))))['status']))
                 if name == "cs":  # frame generation switched off on purpose
-                    self.assertEqual("PASS" if last == "good" else alone["status"], gate(now.replace(body[0], "x"), expect_fg=False)["status"])
-                    if last == "good": self.assertEqual("UNVERIFIED", gate(now.replace(body[r.randint(0, 1)], "x"))["status"])
+                    ae("PASS" if last == "good" else alone["status"], gate(now.replace(body[0], "x"), expect_fg=False)["status"])
+                    if last == "good": ae("UNVERIFIED", gate(now.replace(body[r.randint(0, 1)], "x"))["status"])
                     with tempfile.TemporaryDirectory() as d:
                         put(Path(d) / "SKSE/CommunityShaders.log", "".join(map(session, older)) + now)
-                        self.assertEqual("Generation enabled" in now, lg.frame_generation_enabled(SimpleNamespace(ini=Path(d)), None))
-                if name == "cht" and last == "good": self.assertEqual(("PASS", "UNVERIFIED"), tuple(gate(now + pre + f"[I18n] Switched to locale '{x}'\n")["status"] for x in ("zh_TW", "en")))
+                        ae("Generation enabled" in now, lg.frame_generation_enabled(SimpleNamespace(ini=Path(d)), None))
+                if name == "cht" and last == "good": ae(("PASS", "UNVERIFIED"),
+                    tuple(gate(now + pre + f"[I18n] Switched to locale '{x}'\n")["status"] for x in ("zh_TW", "en")))
     def test_a_log_older_than_the_launch_or_empty_is_never_evidence(self):
         r = rng("OLDLOG")
         with tempfile.TemporaryDirectory() as t:
             for i in range(40):
                 p, launch, at, text = Path(t) / "x.log", 1_700_000_000.0, 1_700_000_000 + r.randint(-3, 3), r.choice(("", " \n", "[I] ok"))
-                p.write_text(text, "utf-8")
+                put(p, text)
                 os.utime(p, (at, at))
-                with self.subTest(seed=SEED, i=i, at=at, text=text): self.assertEqual((None, "STALE_LOG") if at < launch else (text, None) if text.strip() else (None, "EMPTY_LOG"), lg.read_run_log(p, launch))
+                with self.subTest(seed=SEED, i=i, at=at, text=text): ae((None, "STALE_LOG") if at < launch else (text, None) if text.strip() else (None,
+                    "EMPTY_LOG"), lg.read_run_log(p, launch))
 
 class ToolCompletionIsNeverGuessed(unittest.TestCase):
     def test_log_wait_equals_the_event_oracle(self):
@@ -94,7 +96,7 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
                 hit = next((n for k, n in (("bad", "FAILURE"), ("ok", "SUCCESS"), ("exit", "EXITED")) if at[k] is not None and t >= at[k]), "TIMEOUT" if t >= limit else "")
                 if hit: break
                 t += poll
-            with self.subTest(seed=SEED, i=i, at=at, limit=limit, poll=poll): self.assertEqual(hit, got)
+            with self.subTest(seed=SEED, i=i, at=at, limit=limit, poll=poll): ae(hit, got)
     def test_only_the_completion_prompt_gets_a_click_and_never_an_unsafe_button(self):
         r = rng("DIALOG")
         for i in range(300):
@@ -107,7 +109,7 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
             got = gr.completion_button(tool, f"{text} [buttons: {', '.join(buttons)}]")
             with self.subTest(seed=SEED, i=i, text=text, buttons=buttons):
                 if got: self.assertTrue(got.casefold() in {b.casefold() for b in spec["buttons"]} and got in buttons and not gr._UNSAFE_BUTTON.search(got))
-                if text != real: self.assertEqual("", got)
+                if text != real: ae("", got)
                 elif set(spec["buttons"]) & set(buttons): self.assertTrue(got)
 
 class NamesAreCaseInsensitive(unittest.TestCase):
@@ -123,12 +125,13 @@ class NamesAreCaseInsensitive(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as t:
                     p = Path(t)
                     is_master = lambda n: str(n).casefold().endswith((".esm", ".esl"))
-                    (p / "plugins.txt").write_text("".join(("*" if n in active else "") + spell(n) + "\n" for n in names), "utf-8")
-                    (p / "loadorder.txt").write_text("".join(spell(n) + "\n" for n in names), "utf-8")
+                    put(p / "plugins.txt", "".join(("*" if n in active else "") + spell(n) + "\n" for n in names))
+                    put(p / "loadorder.txt", "".join(spell(n) + "\n" for n in names))
                     out = [low(shared.enable_plugin_lines(p, [spell(n) for n in want], drop=[spell(n) for n in drop]))]
                     lod.lock_lod_order(p, is_master, lambda q, text: q.write_text(text, "utf-8"), tail=[spell(n) for n in tail])
-                    return out + [low((p / f).read_text("utf-8").splitlines()) for f in ("plugins.txt", "loadorder.txt")] + [low(vfs.effective_load_order([spell(n) for n in names], implicit=[spell(names[-1])]))]
-            with self.subTest(seed=SEED, i=i, names=names): self.assertEqual(run(str), run(lambda n: mix(r, n)))
+                    return out + [low(rtxt(p / f).splitlines()) for f in ("plugins.txt",
+                        "loadorder.txt")] + [low(vfs.effective_load_order([spell(n) for n in names], implicit=[spell(names[-1])]))]
+            with self.subTest(seed=SEED, i=i, names=names): ae(run(str), run(lambda n: mix(r, n)))
 
 class EngineLoadOrder(unittest.TestCase):
     def test_masters_and_what_they_need_load_first_and_nothing_else_moves(self):
@@ -148,7 +151,7 @@ class EngineLoadOrder(unittest.TestCase):
                 while todo: todo += [m for m in needs[todo.pop()] if m not in early and not early.add(m)]
                 pinned = r.sample(names, r.randint(0, 2))
                 want = pinned + [n for n in names if n in early and n not in pinned] + [n for n in names if n not in early and n not in pinned]
-                with self.subTest(seed=SEED, i=i, needs=needs, flag=flag): self.assertEqual(want, vfs.effective_load_order(names, visible, implicit=pinned))
+                with self.subTest(seed=SEED, i=i, needs=needs, flag=flag): ae(want, vfs.effective_load_order(names, visible, implicit=pinned))
 
 class ProcessTreeStopsOnlyRealDescendants(unittest.TestCase):
     def test_a_reused_parent_pid_never_adopts_an_older_process(self):
@@ -161,9 +164,10 @@ class ProcessTreeStopsOnlyRealDescendants(unittest.TestCase):
                 parents[pid], start[pid] = r.choice([*start, 77]), r.randint(1, 300)  # 77 is a dead parent; an older child kept a reused number
                 if parents[pid] in real and start[pid] >= start[parents[pid]]: real.add(pid)
             kernel = SimpleNamespace(OpenProcess=lambda _a, _i, pid: pid, CloseHandle=lambda _h: True)
-            with mock.patch.object(st, "_windows_process_api", lambda: kernel), mock.patch.object(st, "_windows_process_parents", lambda: dict(parents)), mock.patch.object(st, "_process_start_time", lambda _k, h: start[h]):
+            with pn(st, "_windows_process_api", lambda: kernel), pn(st, "_windows_process_parents", lambda: dict(parents)), pn(st, "_process_start_time",
+                lambda _k, h: start[h]):
                 got = st._grass_windows_descendant_handles(1)[1]
-            with self.subTest(seed=SEED, i=i, parents=parents, start=start): self.assertEqual(sorted(real - {1}), sorted(got))
+            with self.subTest(seed=SEED, i=i, parents=parents, start=start): ae(sorted(real - {1}), sorted(got))
 
 class FomodFileStates(unittest.TestCase):
     def test_every_file_is_in_exactly_one_state_and_groups_follow_boolean_logic(self):
@@ -196,10 +200,10 @@ class FomodFileStates(unittest.TestCase):
                 name = "Caf\u00e9 " + ("" if real == "cp1252" else r.choice(("", "\u4e2d\u6587"))) + word(r)
                 xml = (f'<?xml version="1.0" encoding="{declared}"?>' if declared else "") + f"<config><moduleName>{name}</moduleName></config>"
                 if real == "cp1252" and declared == "UTF-16": continue  # no reader can tell these apart
-                p.write_bytes(xml.encode(real))
-                with self.subTest(seed=SEED, i=i, real=real, declared=declared): self.assertEqual(name, modops.read_fomod_xml(p).findtext("moduleName"))
+                put(p, xml.encode(real))
+                with self.subTest(seed=SEED, i=i, real=real, declared=declared): ae(name, modops.read_fomod_xml(p).findtext("moduleName"))
                 evil = r.choice((xml[:-r.randint(1, 9)], '<!DOCTYPE l [<!ENTITY a "x">]>' + xml.split("?>")[-1], ""))
-                p.write_bytes(evil.encode("utf-8" if real == "cp1252" else real))
+                put(p, evil.encode("utf-8" if real == "cp1252" else real))
                 with self.subTest(seed=SEED, i=i, evil=evil), self.assertRaises(modops.ModopsError): modops.read_fomod_xml(p)
 
 class ArchiveFolderCase(unittest.TestCase):
@@ -216,12 +220,13 @@ class ArchiveFolderCase(unittest.TestCase):
                 else:
                     modops.extract(Path(t) / "a.zip", Path(t) / "out")
                     got = {p.relative_to(Path(t) / "out").as_posix(): p for p in (Path(t) / "out").rglob("*")}
-                    self.assertEqual({k.casefold(): v for k, v in rows.items()}, {k.casefold(): p.read_text() for k, p in got.items() if p.is_file()})
-                    self.assertEqual(len(got), len({k.casefold() for k in got}))
+                    ae({k.casefold(): v for k, v in rows.items()}, {k.casefold(): rtxt(p) for k, p in got.items() if p.is_file()})
+                    ae(len(got), len({k.casefold() for k in got}))
                     options = [Path(t) / "o0", Path(t) / "o1"]  # the same files spread over two FOMOD option folders
                     for name, text in rows.items(): put(options[r.randint(0, 1)] / name, text)
                     modops._copy_payloads([(o, Path(t) / "in") for o in options if o.is_dir()], Path(t) / "in")
-                    self.assertEqual({k.casefold(): v for k, v in rows.items()}, {p.relative_to(Path(t) / "in").as_posix().casefold(): p.read_text() for p in (Path(t) / "in").rglob("*") if p.is_file()})
+                    ae({k.casefold(): v for k, v in rows.items()},
+                        {p.relative_to(Path(t) / "in").as_posix().casefold(): rtxt(p) for p in (Path(t) / "in").rglob("*") if p.is_file()})
 
 class WinnerIsIndependentOfReadOrder(unittest.TestCase):
     def test_race_and_head_parts_come_from_the_last_plugin_in_the_load_order(self):
@@ -251,8 +256,9 @@ class WinnerIsIndependentOfReadOrder(unittest.TestCase):
                 norm = lambda ref: ref.casefold()
                 with self.subTest(seed=SEED, i=i):
                     key = next(iter(heads.races))
-                    self.assertEqual([x[-6:] for x in want["race"]], [x[-6:].casefold() for x in heads.race_defaults(key, False)])
-                    for ref in heads.defined: self.assertEqual((want[int(ref[-6:], 16)][0], [x[-6:] for x in want[int(ref[-6:], 16)][1]]), (heads.head_type(ref), [x[-6:].casefold() for x in heads.extra_parts(ref)]))
+                    ae([x[-6:] for x in want["race"]], [x[-6:].casefold() for x in heads.race_defaults(key, False)])
+                    for ref in heads.defined: ae((want[int(ref[-6:], 16)][0], [x[-6:] for x in want[int(ref[-6:], 16)][1]]), (heads.head_type(ref),
+                        [x[-6:].casefold() for x in heads.extra_parts(ref)]))
 
 class MergesLoseNothing(unittest.TestCase):
     def test_three_way_list_merge_equals_the_set_oracle(self):
@@ -268,7 +274,7 @@ class MergesLoseNothing(unittest.TestCase):
             want = {k: (l[k] if change and k in b and k in l and l[k] != b[k] else v) for k, v in w.items() if not (remove and k in b and k not in l)}
             want |= {k: v for k, v in l.items() if add and k not in b and k not in want}
             with self.subTest(seed=SEED, i=i, base=base, win=win, lose=lose, flags=(add, remove, change, ordered)):
-                self.assertEqual(((want, len(got)), got),
+                ae(((want, len(got)), got),
                     ((dict(got), len(dict(got))), cp.merge_items(got, base, lose, add=add, remove=remove, change=change, ordered=ordered)))
 
 class PassNeedsEveryPieceOfEvidence(unittest.TestCase):
@@ -309,9 +315,9 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
         clock = [1_700_000_000]
         def flip(rel):
             p = mods / rel
-            raw = bytearray(p.read_bytes())
+            raw = bytearray(rbytes(p))
             raw[-2] ^= 1  # same size, new bytes
-            p.write_bytes(raw)
+            put(p, raw)
             stamp(p)
         def stamp(p): clock[0] += 5; os.utime(p, (clock[0], clock[0]))
         def swap(): a, b = map(plugins.index, ("Land.esp", "Armour.esp")); plugins[a], plugins[b] = plugins[b], plugins[a]; self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
@@ -330,7 +336,8 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
             name = r.choice(sorted(ops))
             ops[name][0]()
             now = {k: f() for k, f in prints.items()}
-            with self.subTest(seed=SEED, i=i, op=name): self.assertEqual(ops[name][1].split(), [k for k in ("lod", "grass", "loot")[:2 if "MO2" in name else 3] if now[k] != before[k]])  # go writes the base rows back before LOOT
+            with self.subTest(seed=SEED, i=i, op=name): ae(ops[name][1].split(), [k for k in ("lod", "grass",
+                "loot")[:2 if "MO2" in name else 3] if now[k] != before[k]])  # go writes the base rows back before LOOT
             if "MO2" in name: self.profile_files(plugins="".join(f"*{p}\n" for p in base + plugins))
             else: before = now
 
@@ -346,7 +353,7 @@ class MergedLeveledListsKeepTheirWeights(unittest.TestCase):
             got = lv.analyse(names, {n: {"path": n, "name": n} for n in names}, reader=lambda n: {"masters": ["m0.esp"], "lists": {key: rec(lists[n])}, "errors": []})
             count = lambda rows: collections.Counter(map(lv._entry_key, rows))
             want = sum((count(lists[n][2:]) for n in names[1:]), count(base))
-            with self.subTest(seed=SEED, i=i, lists=lists): self.assertEqual(want, count(got["plan"][0]["entries"]) if got["plan"] else count(lists[names[-1]]))
+            with self.subTest(seed=SEED, i=i, lists=lists): ae(want, count(got["plan"][0]["entries"]) if got["plan"] else count(lists[names[-1]]))
 
 class HungToolIsToldFromASlowOne(unittest.TestCase):
     def test_only_a_stretch_without_new_files_counts_as_a_stall(self):
@@ -357,17 +364,18 @@ class HungToolIsToldFromASlowOne(unittest.TestCase):
                 clock[0] += timeout
                 files[0] += plan[min(int(clock[0] // 30), 79)]
                 raise subprocess.TimeoutExpired("tool", timeout)
-            with mock.patch.object(st.time, "monotonic", lambda: clock[0]), mock.patch.object(st.os, "walk", lambda _d: [("", [], range(files[0]))]), self.subTest(seed=SEED, i=i, limit=limit, plan=plan):
+            with pn(st.time, "monotonic", lambda: clock[0]), pn(st.os, "walk", lambda _d: [("", [], range(files[0]))]), self.subTest(seed=SEED, i=i,
+                limit=limit, plan=plan):
                 try: st._grass_wait(SimpleNamespace(communicate=communicate), "out", limit)
                 except st._GrassStall: stalled = True
                 except subprocess.TimeoutExpired: stalled = False
                 quiet = lambda k: k - max([j for j in range(1, k + 1) if plan[min(j, 79)]] or [1])  # polls since the last new file
                 hangs = lambda k: quiet(k) >= (4 if any(plan[1:k + 1]) else 10)  # noqa: B023  a start may take long, a pause after the first file may not
                 end = int(clock[0] // 30)
-                self.assertEqual((stalled, (stalled, False)), (clock[0] < limit, (hangs(end), any(map(hangs, range(1, end))))))
+                ae((stalled, (stalled, False)), (clock[0] < limit, (hangs(end), any(map(hangs, range(1, end))))))
         with self.assertRaises(subprocess.TimeoutExpired) as late: st._grass_wait(SimpleNamespace(communicate=lambda timeout: self.fail() if timeout < 500 else (_ for _ in ()).throw(subprocess.TimeoutExpired("tool", timeout))), None, st.time.monotonic() + 600)  # nothing to count: one wait to the deadline
         self.assertGreater(late.exception.timeout, 500)
-        self.assertEqual("log", st._grass_wait(SimpleNamespace(communicate=lambda timeout: ("log", None)), "out", st.time.monotonic() + 9))
+        ae("log", st._grass_wait(SimpleNamespace(communicate=lambda timeout: ("log", None)), "out", st.time.monotonic() + 9))
 
 class ActionPassMeansTheActionsHappened(unittest.TestCase):
     def test_random_lost_inputs_and_late_states_never_give_a_false_pass(self):
@@ -394,10 +402,10 @@ class ActionPassMeansTheActionsHappened(unittest.TestCase):
                     if (name, seen[name]) in drop: return s.action(name, ms, during)
                     did[name if name == "left" else "cast" if s.bridge.state["flames_left"] else "block"] += 1
                     super().button(name, ms, during=during)
-            with mock.patch.object(_aq, "Sender", Lossy): res, _snd, br = _aq.ActionQAOffline().run_actions(bridge_factory=Outage)
+            with pn(_aq, "Sender", Lossy): res, _snd, br = _aq.ActionQAOffline().run_actions(bridge_factory=Outage)
             with self.subTest(seed=SEED, i=i, drop=sorted(drop), off=off, did=dict(did)):
-                self.assertEqual(0, did["blind"])
-                if lost is not None: self.assertEqual("PASS" if lost < 3 else "UNVERIFIED", res["status"], res.get("reason"))
+                ae(0, did["blind"])
+                if lost is not None: ae("PASS" if lost < 3 else "UNVERIFIED", res["status"], res.get("reason"))
                 if res["status"] == "PASS": self.assertTrue(all(did[k] for k in ("draw", "sheathe", "block", "cast")) and did["left"] >= 2 and not br.state["weapon_drawn"], did)
                 else: self.assertTrue(res["status"] == "UNVERIFIED" and (drop or off) and res["failed_group"], res.get("reason"))
                 self.assertLessEqual(res["elapsed_s"], wq.ACTION_QA_BUDGET_S + 5)
@@ -424,7 +432,7 @@ class HarvestedTranslationBelongsToItsRecord(unittest.TestCase):
             got = tr.harvest_positional(SimpleNamespace(cache={"copies": {"a.esp": [base, old]}}))
             good = kind == "CHT" and same and digits == "5" and holder == "%s"
             clean += good
-            with self.subTest(seed=SEED, i=i, old=old): self.assertEqual({("a.esp", "WEAP", *field): ("Iron Sword 5 %s", old["texts"][field][1])} if good else {}, got)
+            with self.subTest(seed=SEED, i=i, old=old): ae({("a.esp", "WEAP", *field): ("Iron Sword 5 %s", old["texts"][field][1])} if good else {}, got)
         self.assertGreater(clean, 20)
 
 class TemporaryProfileEditsAreAlwaysUndone(unittest.TestCase):
@@ -436,13 +444,13 @@ class TemporaryProfileEditsAreAlwaysUndone(unittest.TestCase):
                 nl = r.choice(("\n", "\r\n"))
                 mods = [r.choice("+-") + n for n in r.sample(["DynDOLOD Output", "dyndolod output - old", "TexGen Output", "Lux", "SkyUI", "DynDOLOD Output X"], r.randint(1, 6))]
                 files = {"modlist.txt": mods, "plugins.txt": [r.choice(("*", "")) + n for n in ("Lux.esp", "Fill.esp")], "loadorder.txt": ["Lux.esp", "Fill.esp"]}
-                for name, rows in files.items(): (p / name).write_bytes((r.choice(("", "\ufeff")) + nl.join(rows) + nl).encode("utf-8"))
+                for name, rows in files.items(): put(p / name, (r.choice(("", "\ufeff")) + nl.join(rows) + nl).encode("utf-8"))
                 dep = put(p / "mods/Fill/Fill.esp", b"plugin")
-                before = {q: q.read_bytes() for q in p.rglob("*") if q.is_file()}
+                before = {q: rbytes(q) for q in p.rglob("*") if q.is_file()}
                 boom = r.choice((None, OSError, KeyboardInterrupt, gr.AutogenError))
                 with contextlib.suppress(*((boom,) if boom else ())), ag.LodOutputsHidden(p, ["DynDOLOD Output", "TexGen Output"], [dep]) as box:
-                    self.assertEqual([m[1:] for m in mods if m[0] == "+" and any(lod._matches(m[1:], b) for b in box.bases)], box.hidden)
+                    ae([m[1:] for m in mods if m[0] == "+" and any(lod._matches(m[1:], b) for b in box.bases)], box.hidden)
                     rows = (p / "modlist.txt").read_text("utf-8-sig").splitlines()
                     self.assertFalse(dep.exists() or any(x[0] == "+" and any(lod._matches(x[1:], b) for b in ("DynDOLOD Output", "TexGen Output")) for x in rows) or "*Fill.esp" in (p / "plugins.txt").read_text("utf-8-sig"))
                     if boom: raise boom("stop")
-                self.assertEqual(before, {q: q.read_bytes() for q in p.rglob("*") if q.is_file()})
+                ae(before, {q: rbytes(q) for q in p.rglob("*") if q.is_file()})

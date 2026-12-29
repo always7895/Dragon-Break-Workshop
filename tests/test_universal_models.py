@@ -1,4 +1,5 @@
 from __future__ import annotations
+from fixture import po, put, wjson, ae
 import json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +16,7 @@ class UniversalModelsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.settings, self.img = self.root / "local-settings.json", self.root / "frame.png"
-        self.img.write_bytes(_TINY_PNG)
+        put(self.img, _TINY_PNG)
 
     _write_cfg = lambda self, models_cfg: (self.settings.write_text(json.dumps({"models": models_cfg}), "utf-8"), self.settings)[-1]
 
@@ -27,31 +28,33 @@ class UniversalModelsTests(unittest.TestCase):
         def fake_http(url, *, payload=None, timeout=15):
             calls.append((url, payload))
             return {"message": {"content": ans}} if url.endswith("/api/chat") else {"choices": [{"message": {"content": ans}}]}
-        with mock.patch.object(models, "skyrim_live", return_value=False), mock.patch.object(models, "probe_local_models", return_value=[]):
+        with po(models, "skyrim_live", False), po(models, "probe_local_models", []):
             listing = models.detect(settings=cfg, include_models=False, port_probe=lambda p: p in (1234, 11434))
             for pid, tail, image in (("provider:oai", "/v1/chat/completions", "image_url"), ("provider:oll", "/api/chat", "images")):
                 res = models.run("screen", "check json", backend=pid, settings=cfg, listing=listing, http_post=fake_http)
                 vis = vision.judge(self.img, "Menu legible?", {"ok": "Yes", "bad": "No"}, "ok", settings=cfg, listing={**listing, "jobs": {**listing["jobs"], "vision": [{"backend": pid}]}}, http_post=fake_http)
-                self.assertEqual((True, "ok", True, "PASS", pid, True), (res["ok"], res["answer"]["choice"], calls[-1][0].endswith(tail), vis["status"], vis["backend"], image in json.dumps(calls[-1][1])))
+                ae((True, "ok", True, "PASS", pid, True), (res["ok"], res["answer"]["choice"], calls[-1][0].endswith(tail), vis["status"], vis["backend"],
+                    image in json.dumps(calls[-1][1])))
         cloud = next(r for r in listing["backends"] if r["name"] == "provider:cloud")  # a paid cloud is reached through a harness only
-        self.assertEqual(("UNAVAILABLE", "UNSAFE_PROVIDER_URL"), (cloud["status"], cloud["reason"]))
+        ae(("UNAVAILABLE", "UNSAFE_PROVIDER_URL"), (cloud["status"], cloud["reason"]))
 
     def test_custom_harness_and_dict_cache(self):
         fake_exe = self.root / "custom_cli.exe"
-        fake_exe.write_bytes(b"MZ")
+        put(fake_exe, b"MZ")
         cfg = self._write_cfg({"executables": {"my-safe": str(fake_exe)}, "harnesses": [{"name": "my-unsafe", "executable": str(fake_exe), "argv": [str(fake_exe), "--print"]},
                                {"name": "my-safe", "executable": "my-safe", "tool_isolation": "documented_no_tools", "context_disabled": True, "supports_vision": False, "argv": ["my-safe", "--no-tools", "@{prompt_file}"], "models": ["m1"]}]})
         listing = models.detect(settings=cfg, include_models=False)
         by_name = {r["name"]: r for r in listing["backends"]}
         res = models.run("screen", "hello", backend="harness:my-safe", settings=cfg, listing=listing, runner=lambda argv, **kw: {"status": "OK", "stdout": b'{"ok":true}', "stderr": b""})
         vis = vision.judge(self.img, "Menu?", {"ok": "Yes", "bad": "No"}, "ok", settings=cfg, listing={**listing, "jobs": {"vision": [{"backend": "harness:my-safe", "model": "m1"}]}})
-        self.assertEqual(("UNSAFE_TOOLS", "AVAILABLE", True, {"ok": True}, "UNVERIFIED", True), (by_name["harness:my-unsafe"]["status"], by_name["harness:my-safe"]["status"], res["ok"], res["answer"], vis["status"], "VISION_ATTACHMENT_UNSUPPORTED" in vis["reason"]))
+        ae(("UNSAFE_TOOLS", "AVAILABLE", True, {"ok": True}, "UNVERIFIED", True), (by_name["harness:my-unsafe"]["status"],
+            by_name["harness:my-safe"]["status"], res["ok"], res["answer"], vis["status"], "VISION_ATTACHMENT_UNSUPPORTED" in vis["reason"]))
         dic = self.root / "cht-dictionary.json"
-        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍"}}), "utf-8")
+        wjson(dic, {"entries": {"Iron Sword": "鐵劍"}})
         first = tr.load_dictionary(dic)
-        self.assertEqual({"Iron Sword": "鐵劍"}, first)
+        ae({"Iron Sword": "鐵劍"}, first)
         first["Iron Sword"] = "MUTATED"
-        with mock.patch.object(Path, "read_text", side_effect=AssertionError("should hit cache")):
-            self.assertEqual({"Iron Sword": "鐵劍"}, tr.load_dictionary(dic))
-        dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}), "utf-8")
-        self.assertEqual({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, tr.load_dictionary(dic))
+        with po(Path, "read_text", se=AssertionError("should hit cache")):
+            ae({"Iron Sword": "鐵劍"}, tr.load_dictionary(dic))
+        wjson(dic, {"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}})
+        ae({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, tr.load_dictionary(dic))

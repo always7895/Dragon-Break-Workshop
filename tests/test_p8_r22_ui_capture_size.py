@@ -1,4 +1,5 @@
 from __future__ import annotations
+from fixture import pn, po, ain, at
 
 import inspect
 import random
@@ -23,50 +24,46 @@ class UiCaptureSizeTests(unittest.TestCase):
     def capture(self, rgb, label, max_b=wq.VISION_MAX_B):
         encoded = []
         real = wq.encode_png
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(wq.os, "name", "nt"), \
-                mock.patch.object(wq, "_thread_dpi_aware"), mock.patch.object(wq, "_skyrim_hwnd", return_value=1), \
-                mock.patch.object(wq, "_print_window", return_value=(W4K, H4K, rgb)), \
-                mock.patch.object(wq, "encode_png", side_effect=lambda w, h, b: encoded.append((w, h)) or real(w, h, b)):
+        with tempfile.TemporaryDirectory() as tmp, pn(wq.os, "name", "nt"), \
+                po(wq, "_thread_dpi_aware"), po(wq, "_skyrim_hwnd", 1), \
+                po(wq, "_print_window", (W4K, H4K, rgb)), \
+                po(wq, "encode_png", se=lambda w, h, b: encoded.append((w, h)) or real(w, h, b)):
             out_png = Path(tmp) / f"{label}.png"
             out = wq.capture_window(4242, out_png, max_width=wq.VISION_MAX_W, max_bytes=max_b)
             size = out_png.stat().st_size if out_png.exists() else None
         return out, encoded, size
 
     def test_one_readable_size_within_the_vision_limit(self):
-        self.assertEqual((1280, 2_500_000), (wq.VISION_MAX_W, wq.VISION_MAX_B))
-        self.assertLessEqual(wq.VISION_MAX_B, vision.MAX_IMAGE)
+        at(((1280, 2_500_000)) == ((wq.VISION_MAX_W, wq.VISION_MAX_B)) and (wq.VISION_MAX_B) <= (vision.MAX_IMAGE))
 
     def test_ui_cap_routes_by_label_and_keeps_explicit_overrides(self):
         src = inspect.getsource(wq._run)
-        self.assertTrue(
+        at(
             ('ui_cap = lambda label, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B:' in src) and ('with pause_perf(): return ui_cap(label)' in src)
             and ('capture=lambda lbl: ui_cap(lbl, max_w=640, max_b=1_000_000)' in src)
             and ('ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)' in src)
         )
         ui_src = inspect.getsource(uiqa.run_ui_checks)
-        self.assertTrue('capture("ui-" + label)' in ui_src and 'capture("hud-wait")' in inspect.getsource(uiqa))
+        at('capture("ui-" + label)' in ui_src and 'capture("hud-wait")' in inspect.getsource(uiqa))
 
     def test_4k_frame_becomes_1280x720_in_one_pass(self):
         for label in ("ui-inventory", "combat-mounted"):
             out, encoded, size = self.capture(gradient_4k(), label)
-            self.assertIn("path", out, out)
-            self.assertEqual(([1280, 720], [(1280, 720)]), (out['size'], encoded))
-            self.assertLessEqual(size, wq.VISION_MAX_B)
+            ain("path", out, out)
+            at((([1280, 720], [(1280, 720)])) == ((out['size'], encoded)) and (size) <= (wq.VISION_MAX_B))
 
     def test_incompressible_4k_frame_steps_down_within_budget(self):
         out, encoded, size = self.capture(random.Random(20261211).randbytes(W4K * H4K * 3), "ui-book", 1_500_000)
-        self.assertIn("path", out, out)
-        self.assertEqual((1280, 720), encoded[0])
-        self.assertTrue((len(encoded) > 1) and (size <= 1500000))
+        ain("path", out, out)
+        at(((1280, 720)) == (encoded[0]) and ((len(encoded) > 1) and (size <= 1500000)))
 
 class LanguagePromptTests(unittest.TestCase):
     def test_keycaps_exempt_but_english_and_tofu_still_fail(self):
         name, prompt, choices, expected = uiqa.question_parts("inventory")[1]
         self.assertEqual(("language", "all_zh"), (name, expected))
         for key in ("Tab", "Esc", "Enter", "Space", "Shift", "Ctrl", "Alt", "Wheel", "LMB", "RMB", "F1-F12", "single letters"):
-            self.assertIn(key, prompt)
+            ain(key, prompt)
         for rule in ("If even ONE label contains an English word", "a mixed Chinese-English label, choose some_english",
                      "Every other English", "no squares or missing glyphs", "english_text"):
-            self.assertIn(rule, prompt)
-        self.assertEqual({"all_zh", "some_english", "english", "missing", "error_notification"}, set(choices))
-        self.assertIn("squares", choices["missing"])
+            ain(rule, prompt)
+        at(({"all_zh", "some_english", "english", "missing", "error_notification"}) == (set(choices)) and ("squares") in (choices["missing"]))

@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, modops, po, ae
 import modops_audit
 
-DEFAULT = ROOT / "config" / "modlist-catalog.json"
+DEFAULT = ROOT / 'config/modlist-catalog.json'
 
 
 class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
@@ -20,9 +20,9 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
             return {"schema": "modops.doctor.v1"}
         out = io.StringIO()
         err = io.StringIO()
-        with mock.patch.object(modops_audit, "run_doctor", side_effect=doctor), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with po(modops_audit, "run_doctor", se=doctor), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = modops.main(["doctor", "--json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
-        self.assertEqual((0, "modops.doctor.v1"), (rc, json.loads(out.getvalue())["schema"]))
+        ae((0, "modops.doctor.v1"), (rc, json.loads(out.getvalue())["schema"]))
         self.assertIn("rule change pending archive", err.getvalue())
 
     def resolve(self, settings, catalog=None):
@@ -32,32 +32,32 @@ class DoctorJsonCatalogTests(FakeMO2, unittest.TestCase):
 
     def test_catalog_precedence(self):
         custom = str(self.base / "cat-4000.json")
-        self.assertEqual(((Path(custom), DEFAULT, DEFAULT), (DEFAULT, Path('cli.json'))),
+        ae(((Path(custom), DEFAULT, DEFAULT), (DEFAULT, Path('cli.json'))),
             ((self.resolve({'catalog': custom}), self.resolve({}), self.resolve({'catalog': '  '})),
             (self.resolve({'catalog': 4000}), self.resolve({'catalog': custom}, 'cli.json'))))
 
     def test_cli_default_reads_settings_catalog(self):
         custom = str(self.base / "cat-4000.json")
         (path := self.base / "settings.json").write_text(json.dumps({"catalog": custom}), "utf-8")
-        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}), mock.patch.object(modops, "run_health_command", return_value=0) as run:
+        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}), po(modops, "run_health_command", 0) as run:
             modops.main(["doctor", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
             modops.main(["doctor", "--catalog", "cli.json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
-        self.assertEqual([custom, "cli.json"], [c.args[0].catalog for c in run.call_args_list])
+        ae([custom, "cli.json"], [c.args[0].catalog for c in run.call_args_list])
 
     def test_settings_catalog_strips_anchors_and_guards(self):
         custom = str(self.base / "cat-4000.json")
-        self.assertEqual((str(ROOT / 'config' / 'custom.json'), custom),
+        ae((str(ROOT / 'config/custom.json'), custom),
             (modops.settings_catalog({'catalog': ' config/custom.json '}), modops.settings_catalog({'catalog': f'  {custom}\n'})))
         for bad in (None, [], 123, "x", {"catalog": None}):
-            self.assertEqual(str(DEFAULT), modops.settings_catalog(bad))
+            ae(str(DEFAULT), modops.settings_catalog(bad))
 
     def test_corrupt_settings_do_not_break_parser(self):
         (path := self.base / "settings.json").write_text("{corrupt", "utf-8")
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(path)}):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 modops.main(["--help"])
-            self.assertEqual(0, cm.exception.code)
-            with mock.patch.object(modops, "run_health_command", return_value=0) as run:
+            ae(0, cm.exception.code)
+            with po(modops, "run_health_command", 0) as run:
                 modops.main(["doctor", "--catalog", "cli.json", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
                 modops.main(["doctor", "--mo2", str(self.mo2), "--profile", self.ctx.profile])
-        self.assertEqual(["cli.json", str(DEFAULT)], [c.args[0].catalog for c in run.call_args_list])
+        ae(["cli.json", str(DEFAULT)], [c.args[0].catalog for c in run.call_args_list])

@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from fixture import FakeMO2, modops, put as _put
+from fixture import FakeMO2, modops, put as _put, po, rbytes, rtxt, md, ae, at
 import modops_repair
 from modops_sort import repair_lowest_priority
 
@@ -13,21 +13,23 @@ class RepairSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         for n in ("Real Hair", REPAIR):
-            (self.mo2 / "mods" / n).mkdir(exist_ok=True)
-        self.real, self.repair = self.mo2 / "mods" / "Real Hair", self.mo2 / "mods" / REPAIR
+            md(self.mp(n))
+        self.real, self.repair = self.mp('Real Hair'), self.mp(REPAIR)
         put(self.repair, "textures/a/hair.dds", b"repair")
         put(self.repair, "textures/a/only.dds", b"only")
         put(self.real, "Textures/A/Hair.dds", b"real")
 
     def test_overlap_dropped_missing_kept_and_rebuild(self):
         row = modops_repair.plan(self.mo2, ["Real Hair", REPAIR])["drop"][0]
-        self.assertEqual((('Real Hair', False), 'PRUNED'),
+        ae((('Real Hair', False), 'PRUNED'),
             ((row['provider'], row['same_hash']), modops_repair.prune(self.mo2, ['Real Hair', REPAIR])['status']))
-        self.assertTrue((not ((self.repair / 'textures/a/hair.dds').exists())) and ((self.repair / 'textures/a/only.dds').exists()))
-        self.assertEqual("CURRENT", modops_repair.prune(self.mo2, ["Real Hair", REPAIR])["status"])
+        at(
+            ((not ((self.repair / 'textures/a/hair.dds').exists())) and ((self.repair / 'textures/a/only.dds').exists()))
+            and ("CURRENT") == (modops_repair.prune(self.mo2, ["Real Hair", REPAIR])["status"])
+        )
         (self.real / "Textures/A/Hair.dds").unlink()
-        self.assertEqual(('PRUNED', b'repair'),
-            (modops_repair.prune(self.mo2, ['Real Hair', REPAIR])['status'], (self.repair / 'textures/a/hair.dds').read_bytes()))
+        ae(('PRUNED', b'repair'),
+            (modops_repair.prune(self.mo2, ['Real Hair', REPAIR])['status'], rbytes(self.repair / 'textures/a/hair.dds')))
 
     def test_bsa_loading_rules(self):
         cases = (
@@ -40,13 +42,13 @@ class RepairSmoke(FakeMO2, unittest.TestCase):
             with self.subTest(name=name):
                 self.setUp()
                 prof = self.ctx.profile_dir
-                prof.mkdir(parents=True, exist_ok=True)
+                md(prof)
                 put(self.real, "Real.bsa", b"")
                 (prof / "plugins.txt").write_text(plugins, "utf-8")
                 (prof / "Skyrim.ini").write_text(ini, "utf-8")
-                with mock.patch.object(modops_repair, "_bsa_paths", return_value={"textures/a/only.dds"}):
+                with po(modops_repair, "_bsa_paths", {"textures/a/only.dds"}):
                     modops_repair.prune(self.mo2, ["Real Hair", REPAIR], profile_dir=prof)
-                self.assertEqual(expected, (self.repair / "textures/a/only.dds").exists())
+                ae(expected, (self.repair / "textures/a/only.dds").exists())
 
     def test_deep_loss_disabled_sort_and_write_profile(self):
         put(self.real, "Textures/Deep/x/y/z.dds", b"1")
@@ -56,15 +58,13 @@ class RepairSmoke(FakeMO2, unittest.TestCase):
         stamp = self.real.stat().st_mtime_ns
         (self.real / "Textures/Deep/x/y/z.dds").unlink()
         os.utime(self.real, ns=(stamp, stamp))
-        self.assertEqual(('PRUNED', b'r'), (modops_repair.prune(self.mo2, mods)['status'], (self.repair / 'textures/deep/x/y/z.dds').read_bytes()))
+        ae(('PRUNED', b'r'), (modops_repair.prune(self.mo2, mods)['status'], rbytes(self.repair / 'textures/deep/x/y/z.dds')))
         self.setUp()
-        self.assertEqual("DISABLED", modops_repair.prune(self.mo2, ["Real Hair"])["status"])
-        self.assertTrue((self.repair / "textures/a/hair.dds").exists())
-        self.assertEqual((['A', 'B', REPAIR.lower()], (['A', 'B', REPAIR], ['A'])),
+        at(("DISABLED") == (modops_repair.prune(self.mo2, ["Real Hair"])["status"]) and ((self.repair / "textures/a/hair.dds").exists()))
+        ae((['A', 'B', REPAIR.lower()], (['A', 'B', REPAIR], ['A'])),
             (repair_lowest_priority([REPAIR.lower(), 'A', 'B']), (repair_lowest_priority([REPAIR, 'A', 'B']), repair_lowest_priority(['A']))))
         entries = [self.entry("Real Hair", priority=5), self.entry(REPAIR, priority=900, kind="local")]
         modops.write_profile(self.ctx, entries)
-        rows = [l[1:].strip() for l in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
+        rows = [l[1:].strip() for l in rtxt(self.pf("modlist.txt")).splitlines()
                 if l[:1] in "+-" and l[1:].strip() in ("Real Hair", REPAIR)]
-        self.assertEqual(["Real Hair", REPAIR], rows)
-        self.assertFalse((self.repair / "textures/a/hair.dds").exists())
+        at((["Real Hair", REPAIR]) == (rows) and not ((self.repair / "textures/a/hair.dds").exists()))

@@ -2,7 +2,7 @@
 import heapq, os
 from collections import defaultdict
 from pathlib import Path
-from modops_shared import hash_file
+from modops_shared import hash_file, cf, is_text, glist, uniq
 from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, GENERATOR_PLUGIN_NAMES, GENERATOR_RECEIPTS, MAX_GROUP_DEPTH, PluginError, _plugin_masters, decompress_record,
     effective_load_order, generator_owners, hoisted_plugins, is_foreign_generator_output, is_master_plugin, iter_records, iter_subrecords, load_order_problems,
     ordered_mods, pack_grup, pack_record, pack_subrecord, plugin_paths, plugin_records, profile_mods, read_plugin_list, read_tes4, resolve_formid, scan_plugins,
@@ -13,11 +13,11 @@ def priority_order(names, rules):
     predecessors = {n: set() for n in names}
     pos = {n: i for i, n in enumerate(names)}
     for row in rules:
-        if (target := identities.get(str(row.get("name", "")).casefold())) is None: continue
+        if (target := identities.get(cf(row.get("name", "")))) is None: continue
         for key in ("after", "before"):
-            if isinstance(declared := row.get(key) or [], str): raise ValueError("after/before must be a list")
+            if is_text(declared := glist(row, key)): raise ValueError("after/before must be a list")
             for nb in declared:
-                if (ref := identities.get(str(nb).casefold())) is None: skipped.append({"name": target, "reference": nb, "rule": key})
+                if (ref := identities.get(cf(nb))) is None: skipped.append({"name": target, "reference": nb, "rule": key})
                 else: predecessors[target if key == "after" else ref].add(ref if key == "after" else target)
     indeg = {n: len(needs) for n, needs in predecessors.items()}
     succ = defaultdict(list)
@@ -50,13 +50,14 @@ def scan_files(mods, ordered, expected_winners=None):
                 elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json", "meta.ini"): seen[rel.casefold()].append((name, rel))
     conflicts = []
     for key, owners in sorted(seen.items()):
-        if len(distinct := list(dict.fromkeys(n for n, _ in owners))) < 2: continue
+        if len(distinct := uniq((n for n, _ in owners))) < 2: continue
         expected = expected_winners.get(key)
         winner = distinct[-1]
-        conflicts.append({"file": owners[-1][1], "winner": winner, "losers": distinct[:-1], "expected_winner": expected, "unexpected": bool(expected and str(expected).casefold() != winner.casefold())})
+        conflicts.append({"file": owners[-1][1], "winner": winner, "losers": distinct[:-1], "expected_winner": expected,
+            "unexpected": bool(expected and cf(expected) != winner.casefold())})
     return conflicts
 def generator_ownership_problems(mo2, enabled_lowest_first, generated=()):
-    owners = generator_owners(Path(mo2) / "mods", generated=generated)
+    owners = generator_owners(Path(mo2, "mods"), generated=generated)
     enabled_keys = {m.casefold() for m in enabled_lowest_first}
     problems = []
     for key, winner in sorted(plugin_paths(Path(mo2), None, enabled_lowest_first).items()):

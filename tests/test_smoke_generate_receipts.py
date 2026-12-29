@@ -1,31 +1,30 @@
 import unittest
 from unittest import mock
-from fixture import FakeMO2, modops, put
+from fixture import FakeMO2, modops, put, pm, po, rbytes, md, ae, at
 class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
     def exercise(self, tool, change):
         self.setUp()
-        self.ctx.profile_dir.mkdir(exist_ok=True)
-        modlist = put(self.ctx.profile_dir / "modlist.txt", "+First\n+Second\n-Disabled\n")
+        md(self.ctx.profile_dir)
+        modlist = put(self.pf("modlist.txt"), "+First\n+Second\n-Disabled\n")
         for i, name in enumerate(("First", "Second", "Disabled")):  # one shared file per generator, plus one only the disabled mod ships
-            for rel in ("meshes/a.hkx", "meshes/a.nif", *(("meshes/b.hkx", "meshes/b.nif") if i == 2 else ())): put(self.mo2 / "mods" / name / rel, b"x" * (i + 1))
+            for rel in ("meshes/a.hkx", "meshes/a.nif", *(("meshes/b.hkx", "meshes/b.nif") if i == 2 else ())): put(self.mp(name) / rel, b"x" * (i + 1))
         exe = put(self.base / (tool + ".exe"), b"tool version one")
         if tool == "Pandora":
             self.ctx.pandora = exe
             entries = [self.entry("Pandora Engine")]
-            output = self.mo2 / "mods" / "Pandora Output"
+            output = self.mp('Pandora Output')
         else:
             entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
-            output = self.mo2 / "mods" / "PGPatcher Output"
+            output = self.mp('PGPatcher Output')
         def run_generator(ctx, executable, arguments, label, done_file=None):
             if done_file:
-                done_file.write_bytes(b"TES4")
-        with mock.patch.object(modops, "find_pgpatcher", return_value=exe),  mock.patch.object(modops, "run_mo2_generator", side_effect=run_generator) as run,  mock.patch.object(modops, "write_profile"):
-            self.assertTrue((modops.generate(self.ctx, entries)) and (not (modops.generate(self.ctx, entries))))
-            self.assertEqual(1, run.call_count)
+                put(done_file, b"TES4")
+        with po(modops, "find_pgpatcher", exe),  po(modops, "run_mo2_generator", se=run_generator) as run,  po(modops, "write_profile"):
+            at(((modops.generate(self.ctx, entries)) and (not (modops.generate(self.ctx, entries)))) and (1) == (run.call_count))
             if change == "reorder":
-                modlist.write_text("+Second\n+First\n-Disabled\n", "utf-8")
+                put(modlist, "+Second\n+First\n-Disabled\n")
             elif change == "disabled":
-                modlist.write_text("+First\n+Second\n+Disabled\n", "utf-8")
+                put(modlist, "+First\n+Second\n+Disabled\n")
             elif change == "old":
                 receipt = output / ".modops-generate.json"
                 data = modops.load_json(receipt)
@@ -34,13 +33,11 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
             elif change == "version":
                 if tool == "Pandora":
                     with mock.patch.dict(modops.toolpins.TOOL_PINS["pandora"], version="changed"):
-                        self.assertTrue(modops.generate(self.ctx, entries))
-                    self.assertEqual(2, run.call_count)
+                        at(modops.generate(self.ctx, entries))
+                    ae(2, run.call_count)
                     return
-                exe.write_bytes(b"tool version two")
-            self.assertTrue(modops.generate(self.ctx, entries))
-            self.assertEqual(2, run.call_count)
-            self.assertFalse(modops.generate(self.ctx, entries))
+                put(exe, b"tool version two")
+            at((modops.generate(self.ctx, entries)) and (2) == (run.call_count) and not (modops.generate(self.ctx, entries)))
     def test_invalidation_causes_for_both_generators(self):
         for change in ("reorder", "disabled", "old", "version"):
             for tool in ("Pandora", "PGPatcher"):
@@ -48,29 +45,30 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
                     self.exercise(tool, change)
     def test_missing_pgpatcher_behavior(self):
         self.ctx.profile_dir.mkdir()
-        modlist = put(self.ctx.profile_dir / "modlist.txt", "+First\n+Second\n")
-        for name in ("First", "Second"): put(self.mo2 / "mods" / name / "textures/a.dds", name.encode())
+        modlist = put(self.pf("modlist.txt"), "+First\n+Second\n")
+        for name in ("First", "Second"): put(self.mp(name) / "textures/a.dds", name.encode())
         exe = put(self.base / "PGPatcher.exe", b"generator")
         entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
-        output = self.mo2 / "mods" / "PGPatcher Output"
-        with mock.patch.object(modops, "find_pgpatcher", return_value=exe) as find,  mock.patch.object(modops, "run_mo2_generator", side_effect=lambda c, e, a, l, done_file=None: done_file.write_bytes(b"TES4")) as run,  mock.patch.object(modops, "write_profile"), mock.patch("builtins.print") as printed:
-            self.assertTrue(modops.generate(self.ctx, entries))
+        output = self.mp('PGPatcher Output')
+        with po(modops, "find_pgpatcher", exe) as find,  po(modops, "run_mo2_generator", se=lambda c, e, a, l,
+            done_file=None: done_file.write_bytes(b"TES4")) as run,  po(modops, "write_profile"), pm("builtins.print") as printed:
+            at(modops.generate(self.ctx, entries))
             find.return_value = None
             self.assertFalse(modops.generate(self.ctx, entries))
             printed.assert_any_call("[generate] retaining current PGPatcher output; executable not configured")
-            self.assertEqual(1, run.call_count)
-            modlist.write_text("+Second\n+First\n", "utf-8")
+            ae(1, run.call_count)
+            put(modlist, "+Second\n+First\n")
             self.assertRaisesRegex(modops.ModopsError, "not current", lambda: modops.generate(self.ctx, entries))
-            modlist.write_text("+First\n+Second\n", "utf-8")
+            put(modlist, "+First\n+Second\n")
             receipt = output / ".modops-generate.json"
             old = modops.load_json(receipt)
             del old["exe_sha256"]
             modops.write_json(receipt, old)
             self.assertRaisesRegex(modops.ModopsError, "not current", lambda: modops.generate(self.ctx, entries))
-        self.assertEqual(b"TES4", (output / "PGPatcher.esp").read_bytes())
+        ae(b"TES4", rbytes(output / "PGPatcher.esp"))
         self.setUp()
-        output = self.mo2 / "mods" / "PGPatcher Output"
+        output = self.mp('PGPatcher Output')
         put(output / "PGPatcher.esp", b"old")
-        with mock.patch.object(modops, "find_pgpatcher", return_value=None),  self.assertRaisesRegex(modops.ModopsError, "not current"):
+        with po(modops, "find_pgpatcher", None),  self.assertRaisesRegex(modops.ModopsError, "not current"):
             modops.generate(self.ctx, [self.entry("PGPatcher Output", kind="generated")])
-        self.assertEqual(b"old", (output / "PGPatcher.esp").read_bytes())
+        ae(b"old", rbytes(output / "PGPatcher.esp"))

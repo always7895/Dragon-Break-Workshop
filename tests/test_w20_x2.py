@@ -2,7 +2,7 @@ import contextlib, io, json, os, random, struct, subprocess, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeLod, FakeMO2, fake_xedit, put  # noqa: E402
+from fixture import FakeLod, FakeMO2, fake_xedit, put, pm, pn, po, rbytes, rjson, rtxt, md, wjson, ae, af, ain, at  # noqa: E402
 import modops, modops_autogen as ag, modops_fastpath as fp, modops_gui_run as gr, modops_rules as rules, modops_stability as st  # noqa: E402
 
 GAME = {"final_scan", "new_game"}  # every script and menu
@@ -35,9 +35,9 @@ class Table(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.rng, self.clock = random.Random(20), 1_000_000_000
         self.ctx = SimpleNamespace(mo2=self.root / "mo2", game=self.root / "game", profile_dir=self.root / "mo2/profiles/P", profile="P", catalogue=self.root / "c.json", dry=False)
-        for d in (self.ctx.game / "Data", self.ctx.profile_dir, self.ctx.mo2 / "overwrite"): d.mkdir(parents=True)
-        put(self.ctx.catalogue, json.dumps({"scale": {"grass_precache": False}}))
-        self.enterContext(mock.patch.object(rules, "ROOT", put(self.root / "repo/config/none").parents[1])), self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        for d in (self.ctx.game / "Data", self.ctx.profile_dir, self.ctx.mo2 / "overwrite"): md(d)
+        wjson(self.ctx.catalogue, {"scale": {"grass_precache": False}})
+        self.enterContext(pn(rules, "ROOT", put(self.root / "repo/config/none").parents[1])), self.enterContext(contextlib.redirect_stdout(io.StringIO()))
     def write(self, mod, rel, data):
         path = put((self.ctx.mo2 / "mods" / mod if mod else self.ctx.mo2 / "overwrite") / rel, data)
         self.clock += 1_000_000_000
@@ -52,7 +52,7 @@ class Table(unittest.TestCase):
         before = self.last or self.prints()
         _ = act()
         self.last = after = self.prints()
-        self.assertEqual({*want}, {t for t in TOOLS if before[t] != after[t]}, label)
+        ae({*want}, {t for t in TOOLS if before[t] != after[t]}, label)
     def test_random_edits_start_exactly_the_tools_of_the_impact_matrix(self):
         rng = self.rng
         mods = ["PGPatcher Output", "TexGen Output - E114", "Top", "Mid", "Low"]  # highest first
@@ -92,53 +92,55 @@ class Table(unittest.TestCase):
         self.last = None
         def rewrite():  # a generator run or a reinstall: every file again, same bytes, new times
             for path in [*(self.ctx.mo2 / "mods").rglob("*")]:
-                if path.is_file(): self.write("", path, path.read_bytes())
+                if path.is_file(): self.write("", path, rbytes(path))
         self.expect({"install"}, rewrite, "same bytes, new times")  # the fast path goes by time and only asks the tools again
         self.last, ini = None, self.write("Mid", "skse/plugins/r.ini", b"[a]\nb=1\n")
-        self.expect((), lambda: self.write("Mid", "skse/plugins/r.ini", ini.read_bytes()), "the game rewrote an INI unchanged")
+        self.expect((), lambda: self.write("Mid", "skse/plugins/r.ini", rbytes(ini)), "the game rewrote an INI unchanged")
         self.expect(RECORD | {"install"} | {t for t in TOOLS if rules.RULES[t].get("types")}, lambda: self.write("Low", "p2.esp", b"not a plugin"), "an unreadable plugin counts whole")
     def test_decisions_name_the_change_and_old_receipts_only_start(self):
         self.ctx._go_report = {}
         self.write("A", "meshes/a.nif", b"1"), self.profile(["A"], [])
         good, why = rules.decide(self.ctx, "pgpatcher", None)
-        self.assertEqual((('no receipt', (good, '')), 'output files changed'),
+        ae((('no receipt', (good, '')), 'output files changed'),
             ((why, rules.decide(self.ctx, 'pgpatcher', good)), rules.decide(self.ctx, 'pgpatcher', good, 'output files changed')[1]))
-        for old in ("0" * 64, {"mods": []}, 7, ["x"]): self.assertIn("another rule set", rules.decide(self.ctx, "pgpatcher", json.dumps(old))[1])
+        for old in ("0" * 64, {"mods": []}, 7, ["x"]): ain("another rule set", rules.decide(self.ctx, "pgpatcher", json.dumps(old))[1])
         self.write("A", "meshes/b.nif", b"1")
         fresh, why = rules.decide(self.ctx, "pgpatcher", good)
-        self.assertEqual(((True, '1 input(s) changed, first: meshes/b.nif'), '1 input(s) changed, first: fact exe'),
+        ae(((True, '1 input(s) changed, first: meshes/b.nif'), '1 input(s) changed, first: fact exe'),
             ((fresh != good, why), rules.decide(self.ctx, 'pgpatcher', fresh, exe='new')[1]))
-        self.assertIn({"decision": "RAN", "reason": why}, self.ctx._go_report["tools"]["PGPatcher"])
-        with mock.patch.object(rules.os, "scandir", side_effect=PermissionError("locked")): self.assertEqual((None, True), ((r := rules.decide(self.ctx, "pgpatcher", fresh))[0], r[1].startswith("inputs unreadable")))
+        ain({"decision": "RAN", "reason": why}, self.ctx._go_report["tools"]["PGPatcher"])
+        with po(rules.os, "scandir", se=PermissionError("locked")): ae((None, True), ((r := rules.decide(self.ctx, "pgpatcher", fresh))[0],
+            r[1].startswith("inputs unreadable")))
     def test_content_is_read_once_and_a_same_size_edit_still_counts(self):
         self.write("A", "textures/a.dds", b"1"), self.profile(["A"], [])
         first, calls, real = rules.decide(self.ctx, "pgpatcher", None)[0], [], rules.hash_file
         rules._SUMS.clear()  # a new process
-        with mock.patch.object(rules, "hash_file", lambda path: calls.append(path) or real(path)):
-            self.assertEqual((first, []), (rules.decide(self.ctx, "pgpatcher", first)[0], calls))
+        with pn(rules, "hash_file", lambda path: calls.append(path) or real(path)):
+            ae((first, []), (rules.decide(self.ctx, "pgpatcher", first)[0], calls))
             self.write("A", "textures/a.dds", b"2")
-            self.assertEqual("1 input(s) changed, first: textures/a.dds", rules.decide(self.ctx, "pgpatcher", first)[1])
+            ae("1 input(s) changed, first: textures/a.dds", rules.decide(self.ctx, "pgpatcher", first)[1])
     def test_pending_lists_only_enabled_tools_whose_inputs_moved(self):
         self.write("A", "meshes/a.nif", b"1"), self.profile(["PGPatcher Output", "A"], [])
         first, _ = rules.decide(self.ctx, "pgpatcher", None, exe="e")
         scan, _ = rules.decide(self.ctx, "final_scan", None, lang="zh")
-        self.write("PGPatcher Output", ".modops-generate.json", json.dumps({"input_fingerprint": first})), put(self.ctx.profile_dir / "modops-finalscan.json", json.dumps({"ok": True, "input_fingerprint": scan}))
-        self.assertEqual({t: "no receipt" for t in ("loot", "conflict_patch", "cht_fill", "face_forward")}, rules.pending(self.ctx))
+        self.write("PGPatcher Output", ".modops-generate.json",
+            json.dumps({"input_fingerprint": first})), wjson(self.ctx.profile_dir / "modops-finalscan.json", {"ok": True, "input_fingerprint": scan})
+        ae({t: "no receipt" for t in ("loot", "conflict_patch", "cht_fill", "face_forward")}, rules.pending(self.ctx))
         rules.mark(self.ctx)
-        self.assertEqual({}, rules.pending(self.ctx))
+        ae({}, rules.pending(self.ctx))
         self.write("A", "scripts/a.pex", b"1")
-        self.assertEqual(dict.fromkeys(("cht_fill", "final_scan"), "1 input(s) changed, first: scripts/a.pex"), rules.pending(self.ctx))
+        ae(dict.fromkeys(("cht_fill", "final_scan"), "1 input(s) changed, first: scripts/a.pex"), rules.pending(self.ctx))
         rules.mark(self.ctx)
-        put(self.ctx.profile_dir / "modops-finalscan.json", json.dumps({"ok": False, "input_fingerprint": scan}))
-        self.assertEqual({"final_scan": "no receipt"}, rules.pending(self.ctx))
+        wjson(self.ctx.profile_dir / "modops-finalscan.json", {"ok": False, "input_fingerprint": scan})
+        ae({"final_scan": "no receipt"}, rules.pending(self.ctx))
         self.ctx.catalogue.unlink()
         with self.assertRaises(OSError): rules.pending(self.ctx)
     def test_a_cache_depends_only_on_the_code_that_computes_it(self):
         rules.ROOT = modops.ROOT
         for tool, own in (("final_scan", "modops_finalscan"), ("new_game", "modops_newgame"), ("cht_priority", "modops_sort")):
             files = rules.code_files(rules.RULES[tool]["code"])
-            self.assertTrue(f"~tools/{own}.py" in files and "~tools/modops_shared.py" in files, tool)
-            self.assertFalse({f"~tools/{m}.py" for m in ("modops_combat_qa", "modops_owner_click", "modops")} & {*files}, tool)
+            at(f"~tools/{own}.py" in files and "~tools/modops_shared.py" in files, tool)
+            af({f"~tools/{m}.py" for m in ("modops_combat_qa", "modops_owner_click", "modops")} & {*files}, tool)
     def test_fast_path_sees_every_edit_inside_a_mod(self):  # A17 F1, A19 #6
         self.write("A", "meshes/a.nif", b"1"), self.write("A", "A.esp", plugin({"WEAP": b"1"})), self.write("PGPatcher Output", "meshes/p.nif", b"1")
         self.profile(["PGPatcher Output", "A"], ["A.esp"])
@@ -146,49 +148,49 @@ class Table(unittest.TestCase):
         never = lambda *_: False
         edits = (lambda: self.write("A", "A.esp", plugin({"WEAP": b"2"})), lambda: self.write("A", "meshes/a.nif", b"2"), lambda: self.write("A", "textures/t.dds", b"2"),
                  (self.ctx.mo2 / "mods/PGPatcher Output/meshes/p.nif").unlink, lambda: self.write("", "Scripts/x.pex", b"2"), lambda: put(self.ctx.game / "SkyrimSE.exe", b"x"))
-        with mock.patch("modops_done._grass_cache_status", return_value="ALREADY_DONE"), mock.patch("modops_overwrite.pending", return_value=[]):
+        with pm("modops_done._grass_cache_status", "ALREADY_DONE"), pm("modops_vfs_engine.pending", []):
             for i, edit in enumerate(edits):
                 fp.seal(self.ctx, rows)
-                self.assertTrue(fp.current(self.ctx, rows, requires_install=never), i)
+                at(fp.current(self.ctx, rows, requires_install=never), i)
                 edit()
-                self.assertFalse(fp.current(self.ctx, rows, requires_install=never), i)
+                af(fp.current(self.ctx, rows, requires_install=never), i)
     def test_old_terrain_lod_is_named(self):  # A09 F5
         lod = self.write("xLODGen Terrain Output - E113", "textures/terrain/t.dds", b"1")
         ground = self.write("A", "textures/landscape/grass01.dds", b"1")
         self.profile(["xLODGen Terrain Output - E113", "A"], [])
-        self.assertIn("older than 1 of 1 winning landscape textures, first: textures/landscape/grass01.dds", rules.terrain_lod_stale(self.ctx))
+        ain("older than 1 of 1 winning landscape textures, first: textures/landscape/grass01.dds", rules.terrain_lod_stale(self.ctx))
         now = ground.stat().st_ctime_ns + 10**9
         os.utime(lod, ns=(now, now))
-        self.assertEqual("", rules.terrain_lod_stale(self.ctx))
+        ae("", rules.terrain_lod_stale(self.ctx))
     def test_a_plugin_that_only_loads_an_archive_counts_and_download_statistics_do_not(self):
         for name in ("a.esp", "b.esp"): self.write("Low", name, plugin({})), self.write("Low", name[0] + ".bsa", b"no archive")  # unreadable = always counted
         ini = put(self.ctx.mo2 / "ModOrganizer.ini", "[General]\ngame=1\n[Servers]\n1\\lastSeen=1\n[Settings]\nx=1\n")
         self.profile(["Low"], ["a.esp"]); one = self.prints()
         self.profile(["Low"], ["a.esp", "b.esp"]); two = self.prints()
         self.profile(["Low"], ["b.esp", "a.esp"]); three = self.prints()
-        for tool in ("pgpatcher", "grass"): self.assertEqual(3, len({one[tool], two[tool], three[tool]}), tool)
-        ini.write_text(ini.read_text().replace("lastSeen=1", "lastSeen=2")); self.assertEqual(three["new_game"], self.prints()["new_game"])
-        ini.write_text(ini.read_text().replace("x=1", "x=2")); self.assertNotEqual(three["new_game"], self.prints()["new_game"])
+        for tool in ("pgpatcher", "grass"): ae(3, len({one[tool], two[tool], three[tool]}), tool)
+        put(ini, rtxt(ini).replace("lastSeen=1", "lastSeen=2")); ae(three["new_game"], self.prints()["new_game"])
+        put(ini, rtxt(ini).replace("x=1", "x=2")); self.assertNotEqual(three["new_game"], self.prints()["new_game"])
     def test_a_failure_on_the_same_inputs_is_known_and_a_failed_step_is_never_recorded(self):
-        put(self.ctx.catalogue, json.dumps({"lod_generation": {"automation": {"enabled": True}}})); self.profile([], [])
+        wjson(self.ctx.catalogue, {"lod_generation": {"automation": {"enabled": True}}}); self.profile([], [])
         state = self.ctx.profile_dir / "modops-lod-auto.json"
-        self.assertIn("xlodgen", rules.pending(self.ctx))
+        ain("xlodgen", rules.pending(self.ctx))
         for tried, open_ in ((rules.digest(rules.inputs(self.ctx, "xlodgen")), False), (rules.decide(self.ctx, "xlodgen", "", options={"worlds": 5})[0], False), ("older inputs", True)):  # autogen_lod adds its options as a fact
-            put(state, json.dumps({"tools": {"xlodgen": {"status": "KEPT", "tried": tried}}}))
-            self.assertEqual(open_, "xlodgen" in rules.pending(self.ctx))
+            wjson(state, {"tools": {"xlodgen": {"status": "KEPT", "tried": tried}}})
+            ae(open_, "xlodgen" in rules.pending(self.ctx))
         self.ctx._tools_failed = {"face_forward"}; rules.mark(self.ctx)
-        self.assertNotIn("face_forward", json.loads((self.ctx.profile_dir / rules.MARKS).read_text())); self.assertIn("face_forward", rules.pending(self.ctx))
+        at(("face_forward") not in (rjson(self.ctx.profile_dir / rules.MARKS)) and ("face_forward") in (rules.pending(self.ctx)))
 
 class Generators(FakeLod, unittest.TestCase):
     def lod(self, hooks): return ag.autogen_lod(self.ctx, {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel", "DLC2SolstheimWorld"]}}, hooks, snapshot=lambda *a, **k: self.base / "snap", restore=self.restores.append, free_ram_gb=64)
     def test_a_ground_texture_reruns_texgen_and_dyndolod_only_when_texgen_output_moved(self):
         self.tools_installed(), put(self.profile / "modlist.txt", "+Ground\n+Lux\n+TexGen Output\n+DynDOLOD Output\n")
-        started = lambda: (h := self.hooks_for_success(), self.assertEqual("CURRENT", self.lod(h)["status"]), [t for t in h.started if t != "xLODGenx64.exe"])[2]
-        self.assertEqual((["TexGen.exe", "DynDOLOD.exe"], []), (started(), started()))
-        put(self.mo2 / "mods/Ground/textures/landscape/a.dds", b"1")
-        self.assertEqual((["TexGen.exe"], []), (started(), started()))
-        next(p for p in (self.mo2 / "mods/DynDOLOD Output").rglob("*") if p.is_file() and not p.name.startswith(".modops")).write_bytes(b"damaged")
-        self.assertEqual((["DynDOLOD.exe"], []), (started(), started()))
+        started = lambda: (h := self.hooks_for_success(), ae("CURRENT", self.lod(h)["status"]), [t for t in h.started if t != "xLODGenx64.exe"])[2]
+        ae((["TexGen.exe", "DynDOLOD.exe"], []), (started(), started()))
+        put(self.mp('Ground/textures/landscape/a.dds'), b"1")
+        ae((["TexGen.exe"], []), (started(), started()))
+        next(p for p in (self.mp('DynDOLOD Output')).rglob("*") if p.is_file() and not p.name.startswith(".modops")).write_bytes(b"damaged")
+        ae((["DynDOLOD.exe"], []), (started(), started()))
     def test_only_a_verdict_on_the_inputs_blocks_a_grass_retry(self):  # A21 #4
         busy = [gr.AutogenError("GPU_BUSY: grass: 1 running"), gr.AutogenError("owner input during the idle wait"), modops.DesktopLeaseError("DESKTOP_LEASE_LOST"), ValueError("close MO2 and Skyrim before offline grass generation"), PermissionError(13, "being used by another process"),
                 OSError("[WinError 32] locked"), modops.urllib.error.URLError("getaddrinfo failed"), TimeoutError("timed out"), ValueError("grass inputs changed during generation; old cache retained"), ValueError("MO2 run failed 1: x"), RuntimeError("anything unknown")]
@@ -200,31 +202,32 @@ class Generators(FakeLod, unittest.TestCase):
                     return {"status": "PASS" if execute else "NEEDS_PRECACHE"}
                 run = lambda: ag.grass_after_verify(self.ctx, {"grass_precache": True}, None, grass_precache=grass, fingerprint=f"{i}{where}")["status"]  # noqa: B023,E731
                 self.fail = True
-                with mock.patch.object(ag, "guard", side_effect=exc if where == "guard" else None): first = run()
+                with po(ag, "guard", se=exc if where == "guard" else None): first = run()
                 self.fail = False
-                with mock.patch.object(ag, "guard"): self.assertEqual(("FAILED", "ALREADY_TRIED") if blocked else ("FAILED", "DONE"), (first, run()), (exc, where))
+                with po(ag, "guard"): ae(("FAILED", "ALREADY_TRIED") if blocked else ("FAILED", "DONE"), (first, run()), (exc, where))
     fail = False
 
 class Settings(FakeMO2, unittest.TestCase):
     def test_frame_generation_c1_and_grass_distance_follow_the_facts(self):  # A11 #3 #6
-        plugins = self.mo2 / "mods/CS/SKSE/Plugins"
+        plugins = self.mp('CS/SKSE/Plugins')
         for n in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "TheosRenderPipeline.ini", "CommunityShaders.dll", "TheosRenderPipeline.dll"): put(plugins / n, "[Main]\nx=1\n")
-        put(self.ctx.profile_dir / "modlist.txt", "+CS\n"), put(self.ctx.profile_dir / "plugins.txt", "")
+        put(self.pf("modlist.txt"), "+CS\n"), put(self.pf("plugins.txt"), "")
         hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"}
         tune = lambda preset: st.tune(self.ctx, dry_run=True, hardware=hw, preset=preset)
         for preset, on, want in (({"cs": {"Upscaling": {"frameGenerationMode": 0}}}, True, "true"), ({"trp_fg": False, "cs": {"Upscaling": {"frameGenerationMode": 0}}}, False, "false")):
             got = {(r["section"], r["key"]): r["new"] for f in tune(preset)["files"] for r in f["settings"]}
-            self.assertEqual((on, want), (tune(preset)["frame_generation"], got[("FrameGeneration", "Enabled")]))
-            self.assertFalse({k for _, k in got} & {"iShadowMapResolutionPrimary", "iMaxAnisotropy", "bUseCombinedObjects", "fInteriorShadowDistance", "EnabledCreator"})
-        ultra = next(p for p in json.loads((modops.ROOT / "config/c1-presets.json").read_text("utf-8"))["presets"] if p["name"] == "ultra")
-        c1 = put(self.ctx.profile_dir / "modops-c1.json", json.dumps({"status": "PASS", "winner": {"preset": ultra}}))
+            ae((on, want), (tune(preset)["frame_generation"], got[("FrameGeneration", "Enabled")]))
+            af({k for _, k in got} & {"iShadowMapResolutionPrimary", "iMaxAnisotropy", "bUseCombinedObjects", "fInteriorShadowDistance", "EnabledCreator"})
+        ultra = next(p for p in rjson(modops.ROOT / "config/c1-presets.json")["presets"] if p["name"] == "ultra")
+        c1 = wjson(self.pf("modops-c1.json"), {"status": "PASS", "winner": {"preset": ultra}})
         os.utime(c1, (c1.stat().st_mtime + 60,) * 2)
-        self.assertEqual("", st.c1_stale(self.ctx))
+        ae("", st.c1_stale(self.ctx))
         os.utime(c1, (1, 1))
-        self.assertIn("was installed after the measurement", st.c1_stale(self.ctx))
-        put(c1, json.dumps({"status": "PASS", "winner": {"preset": {**ultra, "ini": {}}}}))
-        self.assertIn("preset ultra changed", st.c1_stale(self.ctx))
-        fade = lambda: (st.grass_apply_policy(self.ctx, {"status": "SKIPPED"}), st._grass_ini_values((self.ctx.profile_dir / "SkyrimPrefs.ini").read_text())[("grass", "fgrassstartfadedistance")])[1]
-        self.assertEqual("7000", fade())
-        put(self.mo2 / "mods/CS/Grass/tamrielx0y0.cgid", b"\0\0\0\0")
-        self.assertEqual(st.GRASS_FADE, fade())
+        ain("was installed after the measurement", st.c1_stale(self.ctx))
+        wjson(c1, {"status": "PASS", "winner": {"preset": {**ultra, "ini": {}}}})
+        ain("preset ultra changed", st.c1_stale(self.ctx))
+        fade = lambda: (st.grass_apply_policy(self.ctx, {"status": "SKIPPED"}), st._grass_ini_values(rtxt(self.pf("SkyrimPrefs.ini")))[("grass",
+            "fgrassstartfadedistance")])[1]
+        ae("7000", fade())
+        put(self.mp('CS/Grass/tamrielx0y0.cgid'), b"\0\0\0\0")
+        ae(st.GRASS_FADE, fade())

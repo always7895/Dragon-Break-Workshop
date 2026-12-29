@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 from unittest import mock
-from fixture import CHILD_LIMIT, FakeMO2, modops
+from fixture import CHILD_LIMIT, FakeMO2, modops, po, ae, at
 @unittest.skipUnless(os.name == "nt", "Windows process-tree cleanup")
 class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
     def test_timeout_terminates_owned_parent_and_grandchild(self):
@@ -34,17 +34,17 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
                         except PermissionError:
                             pass
                     time.sleep(0.01)
-                self.assertTrue(raw is not None, "authored child did not start")
+                at(raw is not None, "authored child did not start")
                 cpid = int(raw)
                 owned.add(cpid)
                 child_handle = kernel.OpenProcess(0x00100000, False, cpid)
-                self.assertTrue(child_handle)
+                at(child_handle)
                 self.addCleanup(kernel.CloseHandle, ctypes.c_void_p(child_handle))
-                self.assertEqual(258, kernel.WaitForSingleObject(ctypes.c_void_p(child_handle), 0))
+                ae(258, kernel.WaitForSingleObject(ctypes.c_void_p(child_handle), 0))
                 proc.wait = wait
                 raise subprocess.TimeoutExpired(cmd, timeout)
             proc.wait = expire
             return proc
-        with mock.patch.object(modops.subprocess, "Popen", side_effect=popen), self.assertRaises(modops.ModopsError):
+        with po(modops.subprocess, "Popen", se=popen), self.assertRaises(modops.ModopsError):
             modops.run_mo2_generator(self.ctx, self.base / "unused.exe", [], "authored fixture")
-        self.assertEqual(0, kernel.WaitForSingleObject(ctypes.c_void_p(child_handle), 5000), "generator grandchild survived the owned-tree timeout cleanup")
+        ae(0, kernel.WaitForSingleObject(ctypes.c_void_p(child_handle), 5000), "generator grandchild survived the owned-tree timeout cleanup")

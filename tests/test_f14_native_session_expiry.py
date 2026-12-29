@@ -1,3 +1,4 @@
+from fixture import pn, put, md, ae, at
 import concurrent.futures, os, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,17 +76,17 @@ class ExpiryAndRestoreTests(unittest.TestCase):
         lines = QA_LOG.splitlines()
         older = [l.replace("03:52:00.266", "03:45:00.000") for l in lines[6:8]]
         other = "[2026-11-27 03:52:00.266] [tid=38424] [info] event=QA_CONTROL_REQUEST_SEEN request=x command=state tid=38424"
-        self.assertEqual((lines[-3:], None, None, lines[-3:], None),
+        ae((lines[-3:], None, None, lines[-3:], None),
                          (wq.native_session_expiry_restore(lines), wq.native_session_expiry_restore(QA_LOG.replace("QA_NATIVE_STATE_RESTORED_VERIFIED", "QA_NATIVE_STATE_RESTORE_UNVERIFIED").splitlines()),
                           wq.native_session_expiry_restore(lines[:5] + older + [lines[5], lines[8]]), wq.native_session_expiry_restore(lines[:7] + [other] + lines[7:]), wq.native_session_expiry_restore(lines[:-1])))
-        self.log.write_text(QA_LOG, "utf-8")
+        put(self.log, QA_LOG)
         out = self.control().restore(alive=lambda: True)
-        self.assertTrue((out["status"], out["source"]) == ("VERIFIED", "NATIVE_SESSION_EXPIRY_RESTORE") and "QA_NATIVE_SESSION_EXPIRED" in out["evidence"][-1])
-        self.log.write_text("\n".join(lines[:-1]), "utf-8")
-        self.assertEqual({"status": "UNVERIFIED", "error": "NATIVE_REPLY_TIMEOUT"}, self.control().restore(alive=lambda: True))
-        self.log.write_text(QA_LOG, "utf-8")
+        at((out["status"], out["source"]) == ("VERIFIED", "NATIVE_SESSION_EXPIRY_RESTORE") and "QA_NATIVE_SESSION_EXPIRED" in out["evidence"][-1])
+        put(self.log, "\n".join(lines[:-1]))
+        ae({"status": "UNVERIFIED", "error": "NATIVE_REPLY_TIMEOUT"}, self.control().restore(alive=lambda: True))
+        put(self.log, QA_LOG)
         os.utime(self.log, (self.launched - 1000, self.launched - 1000))
-        self.assertEqual("UNVERIFIED", self.control().restore(alive=lambda: True)["status"])
+        ae("UNVERIFIED", self.control().restore(alive=lambda: True)["status"])
 
 class UiBudgetAndMenuCloseTests(unittest.TestCase):
     def run_blocked(self, phase, blocked_label, deadline_s=1.5):
@@ -115,15 +116,15 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
         s2, n2, ticks = _flow.FakeSender(), _flow.FakeNative(), iter(range(0, 10_000))
         s2.native = n2
         r2 = uiqa.run_ui_checks(s2, n2, capture_stub, judge=lambda *a, **k: {"status": "PASS"}, health_check=lambda: False, clock=lambda: float(next(ticks)), sleep=lambda _: None, phase="mcm", deadline_s=2.5)
-        self.assertTrue(r2["budget_s"] == 1.5 and r2["status"] == "UNVERIFIED" and "UI_TIME_BUDGET" in r2["reason"])
+        at(r2["budget_s"] == 1.5 and r2["status"] == "UNVERIFIED" and "UI_TIME_BUDGET" in r2["reason"])
 
     def test_navigation_judges_and_rechecks_are_bounded(self):
         res, sender, native, reached, took = self.run_blocked("menus", "skills-nav")
         tween = next(c for c in res["checks"] if c["name"] == "tween")
-        self.assertTrue(reached.is_set() and took < 8 and res["status"] == "UNVERIFIED" and not native.blocked and tween["verdict"]["reason"] == "JUDGE_UI_BUDGET_EXCEEDED")
+        at(reached.is_set() and took < 8 and res["status"] == "UNVERIFIED" and not native.blocked and tween["verdict"]["reason"] == "JUDGE_UI_BUDGET_EXCEEDED")
         rm, sm, nm, r_m, t_m = self.run_blocked("mcm", "mcm-nav-0")
-        self.assertTrue(r_m.is_set() and t_m < 8 and rm["status"] == "UNVERIFIED" and not nm.blocked and "CLOSE_UNVERIFIED" not in rm["reason"])
-        self.assertEqual(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Down", "Down", "Down", "Down", "Down", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),
+        at(r_m.is_set() and t_m < 8 and rm["status"] == "UNVERIFIED" and not nm.blocked and "CLOSE_UNVERIFIED" not in rm["reason"])
+        ae(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Down", "Down", "Down", "Down", "Down", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),
                          (rm["navigation"][0]["verdict"]["reason"], sm.keys, {c.get("reason") for c in rm["checks"] if c["name"].startswith("mcm_") and not c["name"].endswith("_closed")}))
         calls = []
         now = [0.0]
@@ -136,22 +137,24 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
         o_cam = uiqa.camera_group_verdict(grp, judge=lambda *a, **k: c_cam.append(a) or passing("present"), time_left=lambda: 0.0)
         o_rc = uiqa.camera_group_verdict(grp, judge=lambda p, *a, **k: (c_rc.append(p), left.__setitem__(0, 0.0), {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "other", "confidence": .4}})[2], time_left=lambda: left[0])
         o_late = wq.before_native_deadline(100.0, lambda: c_late.append(1), clock=lambda: 100.0)
-        self.assertEqual((("UNVERIFIED", "JUDGE_NATIVE_SESSION_DEADLINE", []), ("UNVERIFIED", "JUDGE_NATIVE_SESSION_DEADLINE"), ("UNVERIFIED", "JUDGE_NATIVE_SESSION_DEADLINE", []), {"status": "PASS"}),
+        ae((("UNVERIFIED", "JUDGE_NATIVE_SESSION_DEADLINE", []), ("UNVERIFIED", "JUDGE_NATIVE_SESSION_DEADLINE"), ("UNVERIFIED",
+            "JUDGE_NATIVE_SESSION_DEADLINE", []), {"status": "PASS"}),
                          ((o_cam["status"], o_cam["reason"], c_cam), (o_rc["status"], o_rc["recheck_skipped"]), (o_late["status"], o_late["reason"], c_late), wq.before_native_deadline(100.0, lambda: {"status": "PASS"}, clock=lambda: 99.0)))
-        self.assertTrue(c_rc and all(p == "a.png" for p in c_rc))
+        at(c_rc and all(p == "a.png" for p in c_rc))
 
     def test_menu_closed_on_budget_expiry(self):
         for stuck in (False, True):
             s, n = fixture(stuck=stuck)
             r = uiqa.run_ui_checks(s, n, capture_stub, judge=lambda p, q, c, e, **k: passing(e), health_check=lambda: False, sleep=lambda _: None, phase="menus", clock=lambda s=s: 1000.0 if "J" in s.keys else 0.0)
             if not stuck:
-                self.assertTrue((r["reason"], s.keys[-1], n.blocked) == ("TimeoutError:UI_TIME_BUDGET", "Escape", False) and ("cleanup_closed", "PASS") in [(c["name"], c["status"]) for c in r["checks"]])
+                at((r["reason"], s.keys[-1], n.blocked) == ("TimeoutError:UI_TIME_BUDGET", "Escape", False) and ("cleanup_closed", "PASS") in [(c["name"],
+                    c["status"]) for c in r["checks"]])
             else:
-                self.assertTrue("CLOSE_UNVERIFIED" in r["reason"] and r["status"] == "UNVERIFIED")
+                at("CLOSE_UNVERIFIED" in r["reason"] and r["status"] == "UNVERIFIED")
         now, (s3, n3), (s4, n4), ticks = [0.0], fixture(), fixture(), iter(range(0, 10_000))
         r3 = uiqa.run_ui_checks(s3, n3, lambda lbl: (now.__setitem__(0, 1000.0) if lbl == "ui-journal" else None) or capture_stub(lbl), judge=lambda p, q, c, e, **k: passing(e), health_check=lambda: False, sleep=lambda _: None, phase="menus", clock=lambda: now[0])
         r4 = uiqa.run_ui_checks(s4, n4, capture_stub, judge=lambda *a, **k: {"status": "PASS"}, health_check=lambda: False, clock=lambda: float(next(ticks)), sleep=lambda _: None, phase="mcm", deadline_s=2.5)
-        self.assertTrue(("journal_closed", "PASS") in [(c["name"], c["status"]) for c in r3["checks"]] and not n3.blocked and "CLOSE_UNVERIFIED" not in r3["reason"]
+        at(("journal_closed", "PASS") in [(c["name"], c["status"]) for c in r3["checks"]] and not n3.blocked and "CLOSE_UNVERIFIED" not in r3["reason"]
                         and s4.keys[:1] == ["Escape"] and r4["budget_s"] == 1.5 and "UI_TIME_BUDGET" in r4["reason"])
 
 class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
@@ -161,74 +164,75 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         cap = wq.CAPTURE_TIMEOUT_S
         wp = req + wq.NATIVE_OCCLUSION_RECOVERY_S + 5 * cap
         v_cost = wq.console_cost_s("coc bleakfallsbarrow01") + wq.FOCUS_RETURN_S + visits.ARRIVAL_TIMEOUT_S + visits.STABLE_S + visits.POLL_S + 1.0
-        self.assertEqual((req + 12, wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S, wp, wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * req + wq.PERF_EXTENSION_MAX_S + wp,
+        ae((req + 12, wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S, wp,
+            wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * req + wq.PERF_EXTENSION_MAX_S + wp,
                           wq.IDLE_SECONDS + wq.WALK_FOREGROUND_RETURN_S + cap, req + 2.0, v_cost, len(visits.VISITS) * v_cost),
                          (wq.NATIVE_RESTORE_S, wq.NATIVE_TAIL_S, wq.native_step_cost_s("walk_perf") * 0 + wq.native_step_cost_s("walk_post"), wq.native_step_cost_s("walk_perf"),
                           wq.native_step_cost_s("idle"), wq.native_step_cost_s("perf_yaw"), wq.native_step_cost_s("visit"), wq.native_step_cost_s("visits")))
         self.assertTrue(wq.NATIVE_RESERVE_S >= 20.0 and wq.native_step_cost_s("save_check") >= wq.SAVE_CHECK_GATE_SAVE_S + wq.SAVE_CHECK_GATE_LOAD_S + wq.SAVE_CHECK_POST_SECONDS
                         and wq.SAVE_CHECK_GATE_SAVE_S <= wq.SAVE_CHECK_SAVE_TIMEOUT and wq.SAVE_CHECK_GATE_LOAD_S <= wq.SAVE_CHECK_LOAD_TIMEOUT)
-        with mock.patch.object(wq, "PERF_EXTENSION_MAX_S", 0):
-            self.assertEqual(wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * req + wp, wq.native_step_cost_s("walk_perf"))
-        with mock.patch.object(wq, "WALK_MAX_INTERRUPTIONS", 0), mock.patch.object(wq, "WALK_FOREGROUND_RETURN_S", 0.0):
-            self.assertEqual(wq.WALK_SECONDS + 2 * req + wq.PERF_EXTENSION_MAX_S + wp, wq.native_step_cost_s("walk_perf"))
+        with pn(wq, "PERF_EXTENSION_MAX_S", 0):
+            ae(wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * req + wp, wq.native_step_cost_s("walk_perf"))
+        with pn(wq, "WALK_MAX_INTERRUPTIONS", 0), pn(wq, "WALK_FOREGROUND_RETURN_S", 0.0):
+            ae(wq.WALK_SECONDS + 2 * req + wq.PERF_EXTENSION_MAX_S + wp, wq.native_step_cost_s("walk_perf"))
         cmd = "coc whiterunorigin"
         base = wq.console_cost_s(cmd)
         self.assertAlmostEqual(0.6 + 1.5 + 1.0 + 0.04 * (len(cmd) - 1) + 5 * cap, base)
         self.assertAlmostEqual(0.6 + cap, wq.console_cost_s("save x", save=True) - wq.console_cost_s("load x"))
         self.assertGreater(wq.console_cost_s("coc bleakfallsbarrow01"), 4.0)
-        with mock.patch.object(wq, "CAPTURE_TIMEOUT_S", 10.0):
+        with pn(wq, "CAPTURE_TIMEOUT_S", 10.0):
             self.assertAlmostEqual(base + 5 * (10.0 - cap), wq.console_cost_s(cmd))
         read = uiqa.CLOSE_READ_TIMEOUT_S
-        self.assertEqual(4 * (0.2 + uiqa.CLOSE_POLLS * 0.25 + (1 + uiqa.CLOSE_POLLS) * read) + read, wq.native_step_cost_s("menu_close"))
-        with mock.patch.object(uiqa, "CLOSE_READ_TIMEOUT_S", 6.0):
+        ae(4 * (0.2 + uiqa.CLOSE_POLLS * 0.25 + (1 + uiqa.CLOSE_POLLS) * read) + read, wq.native_step_cost_s("menu_close"))
+        with pn(uiqa, "CLOSE_READ_TIMEOUT_S", 6.0):
             self.assertAlmostEqual(105.8, wq.native_step_cost_s("menu_close"))
         end = 10_000.0
         chain = sum(wq.native_step_cost_s(s) for s in ("walk_perf", "idle", "save_check")) + wq.NATIVE_TAIL_S
         self.assertAlmostEqual(end - sum(wq.native_step_cost_s(s) for s in wq.MENUS_LATER_STEPS) - wq.NATIVE_TAIL_S, wq.NativeSessionBudget(end).deadline_before(*wq.MENUS_LATER_STEPS))
-        self.assertTrue("menu_close" in wq.MENUS_LATER_STEPS and wq.native_step_cost_s("save_check") + wq.SAVE_CHECK_SAVE_TIMEOUT < 10_000
+        at("menu_close" in wq.MENUS_LATER_STEPS and wq.native_step_cost_s("save_check") + wq.SAVE_CHECK_SAVE_TIMEOUT < 10_000
                         and chain < wq.NATIVE_SESSION_S and chain + wq.native_step_cost_s("equipment_restore") + wq.native_step_cost_s("menu_close") < wq.NATIVE_SESSION_S)
 
     def test_session_budget_gates_and_replays(self):
         now = [1000.0]
         mk = lambda: wq.NativeSessionBudget(1900.0, clock=lambda: now[0])
         b = mk()
-        self.assertEqual((900.0, 650.0), (b.session_left(), b.session_left(1250.0)))
+        ae((900.0, 650.0), (b.session_left(), b.session_left(1250.0)))
         now[0] += 400
-        self.assertEqual(500.0, b.session_left())
+        ae(500.0, b.session_left())
         b, now[0] = mk(), 1900.0 - wq.native_step_cost_s("save_check") - wq.NATIVE_TAIL_S
-        self.assertTrue(b.fits("save_check"))
+        at(b.fits("save_check"))
         now[0] += 0.5
-        self.assertTrue(not b.fits("save_check") and b.skipped[-1]["step"] == "save_check")
+        at(not b.fits("save_check") and b.skipped[-1]["step"] == "save_check")
         b, now[0] = mk(), 1900.0 - 410.7
-        self.assertTrue(b.fits("save_check") and b.skipped == [] and wq.native_step_cost_s("save_check") + wq.NATIVE_TAIL_S < 310.7)
+        at(b.fits("save_check") and b.skipped == [] and wq.native_step_cost_s("save_check") + wq.NATIVE_TAIL_S < 310.7)
         b, now[0] = mk(), 1243.0
         now[0] += min(420.0, min(1900.0, b.deadline_before(*wq.MENUS_LATER_STEPS)) - now[0]) + wq.native_step_cost_s("equipment_restore") + wq.native_step_cost_s("menu_close")
-        self.assertTrue(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
+        at(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
         now[0] += wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle")
-        self.assertTrue(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S <= 1900.0 - wq.NATIVE_RESERVE_S + 1e-9)
+        at(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S <= 1900.0 - wq.NATIVE_RESERVE_S + 1e-9)
         b = mk()
         step = wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle")
         now[0] = 1900.0 - step - wq.NATIVE_TAIL_S
-        self.assertTrue(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
+        at(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
         now[0] += (wq.WALK_SECONDS + wq.WALK_MAX_INTERRUPTIONS * wq.WALK_FOREGROUND_RETURN_S + 2 * wq.NATIVE_REQUEST_TIMEOUT_S + wq.PERF_EXTENSION_MAX_S
                    + wq.NATIVE_REQUEST_TIMEOUT_S + wq.NATIVE_OCCLUSION_RECOVERY_S + 5 * wq.CAPTURE_TIMEOUT_S + wq.IDLE_SECONDS + wq.WALK_FOREGROUND_RETURN_S + wq.CAPTURE_TIMEOUT_S)
-        self.assertTrue(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S <= 1900.0 + 1e-9)
+        at(not b.fits("save_check") and now[0] + wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S <= 1900.0 + 1e-9)
         b = mk()
         extra = wq.native_step_cost_s("walk_post") + wq.native_step_cost_s("idle")
         now[0] = 1900.0 - (wq.native_step_cost_s("perf_yaw") + extra + wq.NATIVE_TAIL_S)
-        self.assertTrue(b.fits("perf_yaw", extra=extra))
+        at(b.fits("perf_yaw", extra=extra))
         now[0] += 0.5
-        self.assertTrue(not b.fits("perf_yaw", extra=extra) and b.skipped[-1]["step"] == "perf_yaw")
+        at(not b.fits("perf_yaw", extra=extra) and b.skipped[-1]["step"] == "perf_yaw")
         b, now[0] = mk(), 1349.0
-        self.assertTrue(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
+        at(b.fits("walk_perf", extra=wq.native_step_cost_s("idle")))
         now[0] += 66
-        self.assertTrue(b.fits("save_check"))
+        at(b.fits("save_check"))
         now[0] += 45
-        self.assertTrue(b.fits("mcm_min", extra=wq.native_step_cost_s("visits") + wq.native_step_cost_s("menu_close")))
+        at(b.fits("mcm_min", extra=wq.native_step_cost_s("visits") + wq.native_step_cost_s("menu_close")))
         for _ in range(2):
             now[0] += 40
-            self.assertTrue(b.fits("visit"))
-        self.assertEqual([], b.skipped)
+            at(b.fits("visit"))
+        ae([], b.skipped)
 
     def test_session_deadlines_vision_jobs_tdm_and_skse_cosave(self):
         armed = wq.dt.datetime(2026, 11, 27, 3, 37, 0, 227000).timestamp()
@@ -254,21 +258,22 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         failed.set_exception(RuntimeError("backend"))
         b0 = time.monotonic()
         out = wq.settle_vision_jobs({"third_person": pending, "first_person": done, "skip": {"status": "X"}}, deadline=100.0, clock=lambda: 101.0)
-        self.assertTrue(time.monotonic() - b0 < 5 and pending.cancelled())
-        self.assertEqual(({"status": "UNVERIFIED", "reason": "JUDGE_NATIVE_SESSION_DEADLINE:third_person"}, {"status": "PASS"}, {"status": "X"}, "JUDGE_RuntimeError:x"),
+        at(time.monotonic() - b0 < 5 and pending.cancelled())
+        ae(({"status": "UNVERIFIED", "reason": "JUDGE_NATIVE_SESSION_DEADLINE:third_person"}, {"status": "PASS"}, {"status": "X"}, "JUDGE_RuntimeError:x"),
                          (out["third_person"], out["first_person"], out["skip"], wq.settle_vision_jobs({"x": failed}, deadline=1e12)["x"]["reason"]))
         al = gates.load_allowlists()
         r_tdm = gates.gate_tdm(TDM_LOG, al, {"truedirectionalmovement.dll", "tk_dodge_re.dll", "truehud.dll"})
         r_unk = gates.gate_tdm(TDM_LOG, al, None)
-        self.assertEqual(("PASS", "TDM_API_CLEAN", ["[W] Failed to obtain Dodge Framework API"]), (r_tdm["status"], r_tdm["reason"], gates.gate_tdm(TDM_LOG, al, {"dodgeframework.dll"})["api_errors"]))
-        self.assertTrue(r_unk["status"] == "REPORTED" and "[W] Failed to obtain IDRC API" in r_unk["api_errors"])
+        ae(("PASS", "TDM_API_CLEAN", ["[W] Failed to obtain Dodge Framework API"]), (r_tdm["status"], r_tdm["reason"], gates.gate_tdm(TDM_LOG, al,
+            {"dodgeframework.dll"})["api_errors"]))
+        at(r_unk["status"] == "REPORTED" and "[W] Failed to obtain IDRC API" in r_unk["api_errors"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             prof = Path(tmp) / "profiles/P"
-            prof.mkdir(parents=True)
-            (prof / "modlist.txt").write_text("", "utf-8")
-            (root / "overwrite/SKSE/Plugins").mkdir(parents=True)
-            (root / "overwrite/SKSE/Plugins/DodgeFramework.dll").write_bytes(b"")
+            md(prof)
+            put(prof / "modlist.txt", "")
+            md(root / "overwrite/SKSE/Plugins")
+            put(root / "overwrite/SKSE/Plugins/DodgeFramework.dll", b"")
             self.assertIn("dodgeframework.dll", gates.enabled_plugin_dlls(SimpleNamespace(profile_dir=prof, mo2=root, game=root / "game")))
         cs = gates.gate_skse_cosave(SKSE_AUTOSAVE)
-        self.assertEqual(("UNVERIFIED", "SKSE_PLUGIN_LIST_NOT_FOUND", "no co-save was loaded in this run (1 co-save(s) written)"), (cs["status"], cs["reason"], cs["detail"]))
+        ae(("UNVERIFIED", "SKSE_PLUGIN_LIST_NOT_FOUND", "no co-save was loaded in this run (1 co-save(s) written)"), (cs["status"], cs["reason"], cs["detail"]))

@@ -1,5 +1,6 @@
 import time
 from modops_worldqa import _adjust_camera_pitch,_qa_step_guard,qa_input_ready
+from modops_shared import gnum, is_dict, is_num
 EXTRA_BUDGET_S,FOCUS_WAIT_S,HEALING_ATTEMPTS,HEALING_SAMPLES= (95,20,3,12)
 def run_extra(sender,native,capture, *,health_check,window_state,clock=time.monotonic,sleep=time.sleep,trace=None):
  started=clock()
@@ -10,18 +11,18 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   checked()
   reply=native.request(command,guard=sender.guard)
   for retry in range(4 if command!='state' else 0):
-   if not isinstance(reply,dict)or reply.get('ok')is True or reply.get('in_combat')is not True:break
+   if not is_dict(reply)or reply.get('ok')is True or reply.get('in_combat')is not True:break
    native.request('combat_quiet',guard=sender.guard)
    if retry:
     checked()
     sleep(0.4)
    reply=native.request(command,guard=sender.guard)
-  if not isinstance(reply,dict)or reply.get('ok')is not True or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
+  if not is_dict(reply)or reply.get('ok')is not True or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
   return reply
  def view(name):
   checked()
   row=capture('action-'+name)
-  return row.get('path')if isinstance(row,dict)else None
+  return row.get('path')if is_dict(row)else None
  def await_native(command,required, *,timeout_s=3.5):
   current = state(command)
   until = min(started+EXTRA_BUDGET_S,clock() +timeout_s)
@@ -48,7 +49,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
    if cur.get('pitch')is not None and cur.get('aim_actor')is False and(cur.get('aim_known')is True):break
    sender.mouse(0, -1500,steps=8)
   else:return verdict(False,'','SAFE_BOW_AIM_UNVERIFIED')
-  observations,shots= ([],lambda reading:reading.get('bow_fire_events')or 0)
+  observations,shots= ([],lambda reading:gnum(reading, 'bow_fire_events'))
   def watch(done,polls,pause):
    for _ in range(polls):
     observations.append(state())
@@ -59,7 +60,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
    for attempt in range(3):
     watch(qa_input_ready,20,0.15)  # a press right after the draw cancels the nock
     fired=shots(observations[-1])
-    sender.button('left',1400,during=lambda:watch(lambda reading:(reading.get('attack_state')or 0) >0,8,0.1),first_ms=350)
+    sender.button('left',1400,during=lambda:watch(lambda reading:(gnum(reading, 'attack_state')) >0,8,0.1),first_ms=350)
     if exercised:=watch(lambda reading:shots(reading) >fired or reading.get('attack_state')in(11,12,13,14),8,0.12):break  # releasing, released, follow-through
   finally:_adjust_camera_pitch(target,state,lambda step:sender.mouse(0,step,steps=2),err_cls=RuntimeError,bad_target='PITCH_TARGET_UNKNOWN',bad_pitch='PITCH_UNKNOWN',bad_reset='PITCH_NOT_LEVEL')
   screen=view('bow_shot')
@@ -80,7 +81,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
      observations.append(reading)
      if reading.get('casting_healing')is True:
       mp1 = reading.get('magicka_current')
-      if not (isinstance(mp0, (int, float)) and isinstance(mp1, (int, float))) or mp1 < mp0 or (reading.get('spell_cast_events') or 0) > 0:
+      if not (is_num(mp0) and is_num(mp1)) or mp1 < mp0 or (gnum(reading, 'spell_cast_events')) > 0:
        cast=True
        return
      sleep(0.08)
@@ -99,7 +100,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
  def activate():
   checked()
   reply=native.request('activate',guard=sender.guard)
-  if not isinstance(reply,dict)or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
+  if not is_dict(reply)or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
   if reply.get('ok')is not True:return verdict(False,'','NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED')
   if not any(((sleep(0.25),state().get('container_menu_open')is True)[1]for _ in range(16))):return verdict(False,'','ACTIVATE_MENU_NOT_OPEN')
   sleep(0.3)

@@ -2,8 +2,8 @@ import contextlib, hashlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops, put as _put, searches
-import modops_lean as lean, modops_size as size, modops_sources as src
+from fixture import FakeMO2, ROOT, modops, put as _put, searches, pn, po, rbytes, wjson, md, ae, ain, at
+import modops_vfs_engine as lean, modops_size as size, modops_sources as src
 SHA_A = "a" * 64
 SHA_B = "b" * 64
 TEX = "3 Textures: landscape, architecture, clutter"
@@ -21,7 +21,7 @@ class LedgerLookup(unittest.TestCase):
     def test_similar_names_resolve_only_by_exact_codes(self):
         with self.subTest("positive"), tempfile.TemporaryDirectory() as d:
             rows = self.ledger(d)
-            self.assertEqual((101, 100, 101, 100),
+            ae((101, 100, 101, 100),
                 (modops.resolve_provenance({'modid': 10, 'fileid': 101}, rows)['fileid'], modops.resolve_provenance(SHA_A, rows)['fileid'],
                 modops.resolve_provenance('nexus:skyrimspecialedition:10:101', rows)['fileid'],
                 modops.resolve_provenance('bdp-10-1-0-1.7z', modops.provenance_index(rows))['fileid']))
@@ -34,7 +34,8 @@ class LedgerLookup(unittest.TestCase):
         rows = [{"uid": "nexus:skyrimspecialedition:10:100", "name": "A", "modid": 10, "fileid": 100, "sha256": SHA_A}, {"uid": "local:b", "name": "B", "modid": 11, "fileid": 5, "sha256": SHA_A}]
         self.assertIsNone(modops.resolve_provenance({"sha256": SHA_A, "modid": 10, "fileid": 100}, rows))  # ambiguous sha256 never falls through to (modid, fileid)
         for q in ("", "a\nb", {}): self.assertIsNone(modops.resolve_provenance(q, rows), q)
-        self.assertEqual(("nexus:skyrimspecialedition:10:100", "github:o/r:/r.zip"), (modops.prov_uid({"modid": 10, "fileid": 100, "name": "A"}), modops.prov_uid({"repo": "o/r", "archive": "r.zip"})))
+        ae(("nexus:skyrimspecialedition:10:100", "github:o/r:/r.zip"), (modops.prov_uid({"modid": 10, "fileid": 100, "name": "A"}),
+            modops.prov_uid({"repo": "o/r", "archive": "r.zip"})))
 
     def test_g7_sparse_runtime_row_keeps_seed_hashes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -42,58 +43,59 @@ class LedgerLookup(unittest.TestCase):
             seed = next(r for r in modops.provenance_rows(modops.REPO_PROVENANCE) if r.get("sha256"))
             modops.record_provenance(ctx.provenance, "queued", {k: seed[k] for k in ("uid", "name", "kind", "modid", "fileid") if seed.get(k)})
             hit = modops.resolve_provenance({"uid": seed["uid"], "sha256": seed["sha256"]}, modops.provenance_index(ctx))
-            self.assertEqual(("queued", seed["sha256"], seed.get("archive")), (hit["status"], hit["sha256"], hit.get("archive")))
+            ae(("queued", seed["sha256"], seed.get("archive")), (hit["status"], hit["sha256"], hit.get("archive")))
 
     def test_repo_seed_loads_and_indexes_in_constant_time(self):
-        raw = modops.REPO_PROVENANCE.read_bytes()
-        self.assertEqual((0, False), (raw.count(b"\r"), raw.startswith(b"\xef\xbb\xbf")))
+        raw = rbytes(modops.REPO_PROVENANCE)
+        ae((0, False), (raw.count(b"\r"), raw.startswith(b"\xef\xbb\xbf")))
         for needle in (b"C:\\\\Users", b"C:/Users", b"/home/", b"user_id="): self.assertNotIn(needle, raw)
         rows = modops.provenance_rows(modops.REPO_PROVENANCE)
         self.assertGreaterEqual(len(rows), 5417)
         idx = modops.provenance_index(rows)
         shas = [r for r in rows if r.get("sha256")]
         start = time.process_time()
-        self.assertTrue(
+        at(
             (all((modops.resolve_provenance({'sha256': r['sha256'], 'uid': r['uid']}, idx) for r in shas)))
             and ((time.process_time() - start) / len(shas) < 0.005)
         )
 
     def test_runtime_overlay_never_writes_the_tracked_seed(self):
-        before = hashlib.sha256(modops.REPO_PROVENANCE.read_bytes()).hexdigest()
+        before = hashlib.sha256(rbytes(modops.REPO_PROVENANCE)).hexdigest()
         with tempfile.TemporaryDirectory() as d:
             (mo2 := Path(d, "MO2") / "modops").mkdir(parents=True)
             ctx = SimpleNamespace(mo2=mo2.parent, profile_dir=Path(d, "p"))
-            self.assertEqual(mo2 / "modops-provenance.json", modops.prov_path(ctx))
+            ae(mo2 / "modops-provenance.json", modops.prov_path(ctx))
             Path(d, "p").mkdir()
-            self.assertEqual(Path(d, "p", "modops-provenance.json"), modops.prov_path(SimpleNamespace(mo2=Path(d, "none"), profile_dir=Path(d, "p"))))
+            ae(Path(d, "p", "modops-provenance.json"), modops.prov_path(SimpleNamespace(mo2=Path(d, "none"), profile_dir=Path(d, "p"))))
             seed = modops.provenance_rows(modops.REPO_PROVENANCE)[0]
             modops.record_provenance(modops.prov_path(ctx), "archive_pruned", {**seed, "md5": "f" * 32})
             hit = modops.resolve_provenance(seed["uid"], modops.provenance_index(ctx))
-            self.assertEqual(("archive_pruned", "f" * 32), (hit["status"], hit["md5"]))  # the overlay wins over the seed row
+            ae(("archive_pruned", "f" * 32), (hit["status"], hit["md5"]))  # the overlay wins over the seed row
             modops.record_provenance(repo := Path(d, "repo.json"), None, *modops.provenance_rows(modops.prov_path(ctx)))
-            self.assertEqual(["archive_pruned"], [r["status"] for r in modops.provenance_rows(repo)])
-        self.assertEqual(before, hashlib.sha256(modops.REPO_PROVENANCE.read_bytes()).hexdigest())
+            ae(["archive_pruned"], [r["status"] for r in modops.provenance_rows(repo)])
+        ae(before, hashlib.sha256(rbytes(modops.REPO_PROVENANCE)).hexdigest())
 
 class PruneAndAuditProof(unittest.TestCase):
     def case(self, d, *, ledger=None):
         mo2 = Path(d, "mo2")
-        put(mo2 / "mods" / "ModA" / "a.esp")
-        arc = put(mo2 / "downloads" / "ModA-10-1-0-1700000000.7z", b"abc")
-        (mo2 / "mods" / "ModA" / ".modops-install.json").write_text(json.dumps({"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100, "archive": arc.name, "sha256": hashlib.sha256(b"abc").hexdigest()}), "utf-8")
+        put(mo2 / 'mods/ModA/a.esp')
+        arc = put(mo2 / 'downloads/ModA-10-1-0-1700000000.7z', b"abc")
+        wjson(mo2 / 'mods/ModA/.modops-install.json', {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100, "archive": arc.name,
+            "sha256": hashlib.sha256(b"abc").hexdigest()})
         (cache := Path(d, "cache")).mkdir()
         put(cache / arc.name, b"abc")
         Path(d, "p").mkdir()
         ctx = SimpleNamespace(mo2=mo2, downloads=mo2 / "downloads", profile_dir=Path(d, "p"), rules={}, catalogue=Path(d, "none.json"), download_cache=cache, provenance=ledger or Path(d, "ledger.json"))
         ctx._spent, ctx._selected_rows = [(p, {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100}) for p in (arc, cache / arc.name)], []
-        with mock.patch.object(modops, "requires_install", return_value=False), quiet(): modops.discard_spent(ctx)
+        with po(modops, "requires_install", False), quiet(): modops.discard_spent(ctx)
         return ctx, arc
 
     def test_archive_pruned_after_ledger_row_and_cache_copy_removed(self):
         with tempfile.TemporaryDirectory() as d:
             ctx, arc = self.case(d)
-            self.assertEqual((False, False), (arc.exists(), (ctx.download_cache / arc.name).exists()))
+            ae((False, False), (arc.exists(), (ctx.download_cache / arc.name).exists()))
             hit = modops.resolve_provenance(arc.name, modops.provenance_rows(ctx.provenance))
-            self.assertEqual((('archive_pruned', hashlib.md5(b'abc').hexdigest(), 3, 100), hit['uid']),
+            ae((('archive_pruned', hashlib.md5(b'abc').hexdigest(), 3, 100), hit['uid']),
                 ((hit['status'], hit['md5'], hit['size_bytes'], hit['fileid']),
                 modops.resolve_provenance(hit['md5'], modops.provenance_rows(ctx.provenance))['uid']))
 
@@ -101,12 +103,12 @@ class PruneAndAuditProof(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "blocker").write_text("file, not a folder", "utf-8")
             ctx, arc = self.case(d, ledger=Path(d, "blocker", "ledger.json"))
-            self.assertEqual((True, True), (arc.exists(), (ctx.download_cache / arc.name).exists()))
+            ae((True, True), (arc.exists(), (ctx.download_cache / arc.name).exists()))
 
 class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        md(self.ctx.profile_dir)
         self.dl = self.mo2 / "downloads"
 
     def test_prune_records_identity_before_deleting(self):
@@ -114,28 +116,28 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         self.catalog(entries)
         keep = put(self.dl / "Active-1234-1-0-1700000000.7z")
         gone = put(self.dl / "Orphan-777-1-0-1700000000.7z", b"orphan")
-        put(self.mo2 / "mods" / "Leftover" / "l.esp"), put(self.mo2 / "mods" / "Leftover" / ".modops-install.json", b"{}")
+        put(self.mp('Leftover/l.esp')), put(self.mp('Leftover/.modops-install.json'), b"{}")
         self.ctx.provenance = Path(self.base, "blocker", "ledger.json")
         Path(self.base, "blocker").write_text("x", "utf-8")
         with quiet(), self.assertRaises(OSError): modops.prune(self.ctx, entries, archives=True)
-        self.assertTrue(gone.exists() and (self.mo2 / "mods" / "Leftover").is_dir())  # a failed ledger write deletes nothing
+        at(gone.exists() and (self.mp('Leftover')).is_dir())  # a failed ledger write deletes nothing
         self.ctx.provenance = Path(self.base, "ledger.json")
         modops.record_provenance(self.ctx.provenance, "queued", {"name": "Orphan", "kind": "nexus", "modid": 777, "fileid": 1, "archive": gone.name, "sha256": modops.sha256(gone)})
         os.utime(gone, (1, 1))
         with quiet(): rep = modops.prune(self.ctx, entries, archives=True)
-        self.assertEqual((True, False, ["Orphan-777-1-0-1700000000.7z"], ["Leftover"]), (keep.exists(), gone.exists(), rep["archives"], rep["mods"]))
+        ae((True, False, ["Orphan-777-1-0-1700000000.7z"], ["Leftover"]), (keep.exists(), gone.exists(), rep["archives"], rep["mods"]))
         hit = modops.resolve_provenance(hashlib.sha256(b"orphan").hexdigest(), modops.provenance_rows(self.ctx.provenance))
-        self.assertEqual((('archive_pruned', '777', 6), 'evicted'),
+        ae((('archive_pruned', '777', 6), 'evicted'),
             ((hit['status'], str(hit['modid']), hit['size_bytes']),
             modops.resolve_provenance('local:leftover', modops.provenance_rows(self.ctx.provenance))['status']))
 
     def test_g7_skypatcher_overlay_survives_prune_in_zh_only(self):
-        put(self.mo2 / "mods" / modops.SP_NAMES_MOD / "SKSE/Plugins/SkyPatcher/w.ini")
+        put(self.mp(modops.SP_NAMES_MOD) / "SKSE/Plugins/SkyPatcher/w.ini")
         victims = lambda: [p.name for p in modops._prune_plan(self.ctx, [], False)[1]["mods"]]
         self.assertNotIn(modops.SP_NAMES_MOD, victims())
-        with mock.patch.object(self.ctx, "lang", "en", create=True): self.assertIn(modops.SP_NAMES_MOD, victims())
-        (self.mo2 / "mods" / modops.SP_NAMES_MOD / "SKSE/Plugins/SkyPatcher/w.ini").unlink()
-        self.assertIn(modops.SP_NAMES_MOD, victims())
+        with mock.patch.object(self.ctx, "lang", "en", create=True): ain(modops.SP_NAMES_MOD, victims())
+        (self.mp(modops.SP_NAMES_MOD) / "SKSE/Plugins/SkyPatcher/w.ini").unlink()
+        ain(modops.SP_NAMES_MOD, victims())
 
     def test_g7_prune_keeps_the_canonical_uid_of_a_known_archive(self):
         self.catalog([])
@@ -144,74 +146,76 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         os.utime(put(self.dl / "GhOnly-1.0.zip", b"ghonly"), (1, 1))
         modops.record_provenance(led, "installed", {"uid": "github:a/b:v1/GhOnly-1.0.zip", "name": "GhOnly", "kind": "github", "repo": "a/b", "archive": "GhOnly-1.0.zip", "sha256": hashlib.sha256(b"ghonly").hexdigest()})
         with quiet(): modops.prune(self.ctx, [], archives=True)  # known non-Nexus archive alone: no unbound mid NameError
-        self.assertEqual([("github:a/b:v1/GhOnly-1.0.zip", "github", None, "archive_pruned")], [(r["uid"], r["kind"], r["modid"], r["status"]) for r in modops.provenance_rows(led)])
+        ae([("github:a/b:v1/GhOnly-1.0.zip", "github", None, "archive_pruned")], [(r["uid"], r["kind"], r["modid"],
+            r["status"]) for r in modops.provenance_rows(led)])
         put(self.dl / "AA-Unknown-777-1-0-1700000000.7z", b"unk777")
         put(self.dl / "ZZ-GhTwo-999-1-0-1700000000.zip", b"ghtwo")
         modops.record_provenance(led, "installed", {"uid": "github:c/d:v2/ZZ-GhTwo-999-1-0-1700000000.zip", "name": "GhTwo", "kind": "github", "repo": "c/d", "archive": "ZZ-GhTwo-999-1-0-1700000000.zip", "sha256": hashlib.sha256(b"ghtwo").hexdigest()})
         with quiet(): modops.prune(self.ctx, [], archives=True)  # unknown Nexus before known GitHub: no cross-row modid leak
         by_uid = {r["uid"]: r for r in modops.provenance_rows(led)}
-        self.assertIsNone(by_uid["github:c/d:v2/ZZ-GhTwo-999-1-0-1700000000.zip"]["modid"])
-        self.assertTrue((self.dl / "AA-Unknown-777-1-0-1700000000.7z").is_file())  # never recorded: the owner's file
+        at(
+            (by_uid["github:c/d:v2/ZZ-GhTwo-999-1-0-1700000000.zip"]["modid"]) is None and ((self.dl / "AA-Unknown-777-1-0-1700000000.7z").is_file())
+        )  # never recorded: the owner's file
 
     def test_evict_rows_tombstones_custom_catalogue_only(self):
         blocked = int(next(iter(src._slots_cfg()["blocked_modids"])))
         entries = [self.entry("Bad", kind="nexus", modid=blocked, fileid=1), self.entry("Guide", kind="nexus", modid=42, fileid=2),
                    self.entry("Good", kind="nexus", modid=43, fileid=3, plugins=["Good.esp"]), self.entry("Gen", kind="generated")]
         self.catalog(entries)
-        put(self.mo2 / "mods" / "Guide" / "readme.txt")
-        put(self.mo2 / "mods" / "Guide" / "images" / "a.png")
-        (self.mo2 / "mods" / "Gen").mkdir()
-        repo = ROOT / "config" / "modlist-catalog.json"
-        before = repo.read_bytes()
-        with mock.patch.object(self.ctx, "catalogue", repo): self.assertEqual(["bad", "guide"], modops.evict_rows(self.ctx, entries))
-        self.assertEqual((before, ['bad', 'guide']), (repo.read_bytes(), modops.evict_rows(self.ctx, entries)))
+        put(self.mp('Guide/readme.txt'))
+        put(self.mp('Guide/images/a.png'))
+        (self.mp('Gen')).mkdir()
+        repo = ROOT / 'config/modlist-catalog.json'
+        before = rbytes(repo)
+        with pn(self.ctx, "catalogue", repo): ae(["bad", "guide"], modops.evict_rows(self.ctx, entries))
+        ae((before, ['bad', 'guide']), (rbytes(repo), modops.evict_rows(self.ctx, entries)))
         rows = {e["name"]: e for e in modops.load_json(self.base / "catalog.json")["entries"]}
-        self.assertEqual((({'name': 'Bad', 'modid': blocked, 'repo': None, 'enabled': False, 'evicted': 'blocked'}, 'INCOMPLETE', True), {'evicted'}),
+        ae((({'name': 'Bad', 'modid': blocked, 'repo': None, 'enabled': False, 'evicted': 'blocked'}, 'INCOMPLETE', True), {'evicted'}),
             ((rows['Bad'], rows['Guide']['evicted'], rows['Good']['enabled']), {r['status'] for r in modops.provenance_rows(modops.prov_path(self.ctx))}))
-        self.assertIn("Guide", [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[1]["mods"]])
+        ain("Guide", [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[1]["mods"]])
 
 class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
     def update(self, tier, live):
         self.args.expand = True
-        with mock.patch.object(modops, "read_catalogue", return_value=[{"name": f"m{i}"} for i in range(live)]), mock.patch.object(lean, "run"), \
-                mock.patch.object(size, "profile_size", return_value=tier), mock.patch.object(modops, "detect_updates", return_value=[]), \
-                mock.patch.object(src, "check_mirror_updates", return_value=[]), mock.patch.object(src, "curate_tier_batch") as cur, quiet():
+        with po(modops, "read_catalogue", [{"name": f"m{i}"} for i in range(live)]), po(lean, "lean_run"), \
+                po(size, "profile_size", tier), po(modops, "detect_updates", []), \
+                po(src, "check_mirror_updates", []), po(src, "curate_tier_batch") as cur, quiet():
             modops.run_update(self.args)
         return [c.kwargs["target_count"] for c in cur.call_args_list]
 
     def test_vacancy_refill_only_above_verified_tier_with_open_slots(self):
-        self.assertEqual(([10], [], [], [500]), (self.update(2000, 1990), self.update(2000, 2000), self.update(1000, 10), self.update(4000, 1000)))
+        ae(([10], [], [], [500]), (self.update(2000, 1990), self.update(2000, 2000), self.update(1000, 10), self.update(4000, 1000)))
 
     def test_global_refill_fills_the_emptiest_genre_first(self):
         gs = self.base / "gs.json"
-        gs.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
+        wjson(gs, {"schema": "modops.global-sources.v1", "curated_entries": [
             {"name": "Busy Mod", "category": "B", "url": "https://example.invalid/b.7z", "sha256": SHA_A},
-            {"name": "Empty Mod", "category": "A", "url": "https://example.invalid/a.7z", "sha256": SHA_B}]}), encoding="utf-8")
+            {"name": "Empty Mod", "category": "A", "url": "https://example.invalid/a.7z", "sha256": SHA_B}]})
         existing = [{"name": f"b{i}", "category": "B"} for i in range(40)]
         pin = {"kind": "github", "repo": "o/r", "tag": "1", "archive": "a.7z", "url": "https://github.com/o/r/releases/download/1/a.7z", "sha256": SHA_B}
-        with mock.patch.object(src, "resolve_preferred_source", return_value=pin):
+        with po(src, "resolve_preferred_source", pin):
             out, _ = src._curate_global_first(self.ctx, {"entries": existing}, {}, existing, 2000, 1, global_sources_path=gs, excl_pats=[], used_ids=set(),
                                               used_names={e["name"] for e in existing}, used_plugs=set(), calls=[0], cap=5)
-        self.assertEqual(["A"], [o["category"] for o in out])
+        ae(["A"], [o["category"] for o in out])
 
     def spec(self, *, endorse=20000, name="Shiny Textures", needed=False, age_days=900, says="yes"):
         rows = [self.entry("Old Textures", kind="nexus", modid=500, fileid=1, category=TEX, file_date_epoch=int(time.time()) - age_days * 86400)]
         self.catalog(rows + ([self.entry("User", kind="nexus", modid=501, fileid=2, category=TEX, requires=["Old Textures"], file_date_epoch=int(time.time()))] if needed else []))
         (slots := self.base / "slots.json").write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "policy": {"auto_replace_stale_same_category": True, "staleness_months": 18},
                                                                      "tier_expansion_categories": [{"category": TEX, "nexus_category": "Textures"}]}), encoding="utf-8")
-        self.enterContext(mock.patch.object(src, "_says", return_value=says))
+        self.enterContext(po(src, "_says", says))
         node = {"modId": 900, "name": name, "summary": "landscape retexture", "endorsements": endorse}
         return src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=slots, query_fn=searches(lambda *_a, **_k: {"mods": {"nodes": [node]}}),
                                          files_fn=lambda *_a: [{"fileId": 9001, "name": "Main", "category": "MAIN", "version": "1"}], contents_fn=lambda *_a: [])
 
     def test_stale_incumbent_yields_only_to_a_peer_two_tiers_above(self):
         ids = lambda sp: [c["id"] for c in sp["slots"].get("stale-500", {}).get("candidates", ())]
-        self.assertEqual(["inst-500", "nx-900"], ids(self.spec()))
+        ae(["inst-500", "nx-900"], ids(self.spec()))
         for label, kw in (("unsure model", {"says": None}), ("one tier", {"endorse": 5000}), ("patch", {"name": "Shiny Textures - SkyPatcher Patch"}), ("not aged", {"age_days": 100})):
             with self.subTest(label):
                 sp = self.spec(**kw)
-                self.assertEqual(["inst-500"], ids(sp))
-                self.assertEqual(label != "patch", "nx-900" in [p["id"] for p in sp["peers"].get("stale-500", ())])  # advisory; an add-on costs no lookup
+                ae((["inst-500"], label != "patch"), (ids(sp), "nx-900" in [p["id"] for p in sp["peers"].get("stale-500",
+                    ())]))  # advisory; an add-on costs no lookup
         self.assertNotIn("stale-500", self.spec(needed=True)["slots"])  # a depended-upon incumbent is never displaced
 
     def test_community_pulse_weekly_cache_and_advisory_topics(self):
@@ -222,12 +226,14 @@ class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
         gcfg = {"trusted_github_authors": ["trustedguy"], "github_topics": {"skse": "2 UI, HUD, QoL"}}
         gm = {}
         with quiet() as out: names = [r["repo"] for r in src._author_rows(gcfg, gm, [], calls, 10, fn)]
-        self.assertEqual((["trustedguy/Thing"], True), (names, "advisory someone/CoolPlugin" in out.getvalue()))
-        self.assertTrue(all(k.endswith(time.strftime(":%G-%V")) for k in gm))
+        at(
+            ((["trustedguy/Thing"], True)) == ((names, "advisory someone/CoolPlugin" in out.getvalue()))
+            and (all(k.endswith(time.strftime(":%G-%V")) for k in gm))
+        )
         rows = list(src._author_rows({**gcfg, "github_topics_auto_adopt": True}, gm, [], calls, 10, fn))
-        self.assertEqual((2, [("someone/CoolPlugin", "2 UI, HUD, QoL")]), (calls[0], [(r["repo"], r["category"]) for r in rows if r["discovered"].startswith("topic:")]))
-        with mock.patch.object(src.time, "strftime", return_value="2099-01"), quiet(): list(src._author_rows(gcfg, gm, [], calls, 10, fn))
-        self.assertEqual(4, calls[0])  # a new ISO week lists every key again
-        with mock.patch.object(modops, "request_json", return_value={"items": [{"full_name": "a/b"}]}) as rq:
-            self.assertEqual([{"full_name": "a/b"}], src._gh_author_repos("topic:skse"))
-        self.assertIn("/search/repositories?q=topic:skse+stars:>=25+pushed:>", rq.call_args.args[0])
+        ae((2, [("someone/CoolPlugin", "2 UI, HUD, QoL")]), (calls[0], [(r["repo"], r["category"]) for r in rows if r["discovered"].startswith("topic:")]))
+        with po(src.time, "strftime", "2099-01"), quiet(): list(src._author_rows(gcfg, gm, [], calls, 10, fn))
+        ae(4, calls[0])  # a new ISO week lists every key again
+        with po(modops, "request_json", {"items": [{"full_name": "a/b"}]}) as rq:
+            ae([{"full_name": "a/b"}], src._gh_author_repos("topic:skse"))
+        ain("/search/repositories?q=topic:skse+stars:>=25+pushed:>", rq.call_args.args[0])

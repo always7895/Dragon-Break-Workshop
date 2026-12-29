@@ -3,7 +3,7 @@ So an unconditional submod silences every other mod's conditional submod below i
 import json, re
 from collections import Counter
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, gseq, hash_file, is_dict, is_int, read_json_or, sha256_bytes
+from modops_shared import atomic_replace_bytes, gseq, hash_file, is_dict, is_int, read_json_or, sha256_bytes, uniq, gd, gt, mp, isf, push, add_s, gaf
 MOD_NAME, STATE, FALLBACK = "ModOps - MCM Presets", ".modops-animation-order.json", 10  # below 10 the author wants every other mod to win
 _IN = re.compile(r"(meshes/actors/.+/animations/)openanimationreplacer/([^/]+/[^/]+)/(.+)")
 def submods(trees):
@@ -12,7 +12,7 @@ def submods(trees):
     won = {r[0]: (owner, r[1]) for owner, rows in trees if owner != MOD_NAME for r in rows if "/openanimationreplacer/" in r[0]}
     for name in won:
         if not name.endswith(".hkx") or not (m := _IN.fullmatch(name)): continue
-        clips.setdefault((m[1], m[2]), set()).add(m[1] + re.sub(r"(?:^|(?<=/))_variants_([^/]+)/.*", r"\1.hkx", m[3]))
+        add_s(clips, (m[1], m[2]), m[1] + re.sub(r"(?:^|(?<=/))_variants_([^/]+)/.*", r"\1.hkx", m[3]))
     for name, (owner, path) in won.items():
         if not (m := _IN.fullmatch(name)) or m[3] != "config.json": continue
         source, path = won.get(name[:-11] + "user.json", ("", path))
@@ -21,15 +21,15 @@ def submods(trees):
         off = [str(d.get("path")).replace("\\", "/").casefold() for k in ("replacementAnimDatas", "disabledAnimations")
                for d in gseq(data, k) if is_dict(d) and (d.get("disabled") or k[0] == "d")]
         out.append({"folder": name[:-12], "owner": owner, "player": source == "<overwrite>", "data": data, "priority": data["priority"],
-                    "files": {f for f in clips.get((m[1], folder), ()) if not any(p.endswith(f[len(m[1]):]) for p in off)},
+                    "files": {f for f in gt(clips, (m[1], folder)) if not any(p.endswith(f[len(m[1]):]) for p in off)},
                     "open": all(is_dict(c) and c.get("disabled") for c in gseq(data, "conditions"))})
     return out
 def order(rows):
     free, moved, floor, silent = {}, {}, {}, Counter()
     for r in rows:
-        for f in () if r["open"] else r["files"]: free.setdefault(f, []).append(r)
+        for f in () if r["open"] else r["files"]: push(free, f, r)
     for r in sorted((r for r in rows if r["open"]), key=lambda r: -r["priority"]):
-        under = [c for f in r["files"] for c in free.get(f, ()) if c["owner"] != r["owner"] and c["priority"] <= r["priority"]]
+        under = [c for f in r["files"] for c in gt(free, f) if c["owner"] != r["owner"] and c["priority"] <= r["priority"]]
         silent.update((c["owner"], r["owner"]) for c in under)
         below = [c["priority"] for c in under if c["priority"] >= FALLBACK and not r["player"]] + [p for f in r["files"] if (p := floor.get(f, r["priority"] + 1)) <= r["priority"]]
         if below: moved[r["folder"]] = min(below) - 1
@@ -40,7 +40,7 @@ def equal_priority_ties(rows, *, moved=None):
     orig = [(moved or {}).get(r["folder"], r["priority"]) for r in rows]
     prio, by_f, ov_c, ov_a = list(orig), {}, [set() for _ in rows], [set() for _ in rows]
     for i, r in enumerate(rows):
-        for f in r["files"]: by_f.setdefault(f, []).append(i)
+        for f in r["files"]: push(by_f, f, i)
     for idxs in by_f.values():
         for a in idxs:
             ov_a[a].update(b for b in idxs if b != a)
@@ -84,16 +84,16 @@ def equal_priority_ties(rows, *, moved=None):
         lo, hi = pair
         if not (_shift(lo, -1) or _shift(hi, 1, rows[lo]["player"] and rows[hi]["player"]) or _shift(hi, 1, True) or _shift(lo, -1, True)): break
     offsets = {rows[i]["folder"]: prio[i] for i in range(n) if prio[i] != orig[i]}
-    ties = [{"priority": p, "owners": list(dict.fromkeys(rows[i]["owner"] for i in oc)),
+    ties = [{"priority": p, "owners": uniq((rows[i]["owner"] for i in oc)),
              "folders": [rows[i]["folder"] for i in oc], "shared_files": ns,
              "offsets": {rows[i]["folder"]: prio[i] for i in oc if prio[i] != orig[i]}} for p, oc, ns in comps]
     return ties, offsets
 def apply(ctx, trees=None, *, resolve_ties=False):
     rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees)
-    (moved, silent), folder = order(rows), Path(ctx.mo2) / "mods" / MOD_NAME
+    (moved, silent), folder = order(rows), mp(ctx, MOD_NAME)
     ties, tie_offsets = equal_priority_ties(rows, moved=moved)
     effective = {**moved, **tie_offsets} if resolve_ties else moved
-    old = read_json_or(folder / STATE, {}).get("files", {})
+    old = gd(read_json_or(folder / STATE, {}), "files")
     state = {}
     files = {
         at + "/user.json": json.dumps({**r["data"], "priority": effective[at]}, ensure_ascii=False, indent=1).encode()
@@ -103,11 +103,11 @@ def apply(ctx, trees=None, *, resolve_ties=False):
         "moved": sorted(effective), "silenced": {f"{a} < {b}": n for (a, b), n in sorted(silent.items())},
         "ties": ties, "changed": 0,
     }
-    if getattr(ctx, "dry", False) or not files and not old: return result
+    if gaf(ctx, "dry") or not files and not old: return result
     for rel in sorted({*old, *files}):
         at = folder / rel
         want = sha256_bytes(files[rel]) if rel in files else None
-        now = hash_file(at) if at.is_file() else None
+        now = hash_file(at) if isf(at) else None
         yours = now not in (None, old.get(rel), want)
         if want or yours: state[rel] = old.get(rel) if yours else want
         if yours or now == want: continue

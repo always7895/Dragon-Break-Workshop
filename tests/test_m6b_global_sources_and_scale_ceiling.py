@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, ROOT
+from fixture import FakeMO2, ROOT, pn, po, put, rbytes, rjson, wjson, md, ae, at
 import modops_size as size
 import modops_sources as src
 SHA = 'cd' * 32
@@ -16,93 +16,97 @@ def rel(repo, tag='v1.2.0', name=None, digest='sha256:' + SHA):
     return {'tag_name': tag, 'assets': [{'name': name, 'digest': digest, 'browser_download_url': f'https://github.com/{repo}/releases/download/{tag}/{name}'}]}
 class ShippedConfigs(unittest.TestCase):
     def test_tier_expansion_stages_every_500_up_to_5000(self):
-        raw = (CFG / 'tier-expansion.json').read_bytes()
+        raw = rbytes(CFG / 'tier-expansion.json')
         doc = json.loads(raw)
         self.assertNotIn(b'\r', raw)
-        self.assertEqual(list(range(2000, 5001, 500)), doc['staged_targets'])
-        self.assertEqual(([1000, 1500], 500, 800000, 244, 3800, 90.0, 6), (doc['verified_tiers'], doc['max_tier_step'], doc['max_ref_handles'], doc['max_full_plugins'], doc['max_light_plugins'], doc['esl_bias_min_pct'], len(doc['required_live_gates'])))
-        self.assertEqual(1500, size.VERIFIED_MAX)
+        ae(list(range(2000, 5001, 500)), doc['staged_targets'])
+        ae(([1000, 1500], 500, 800000, 244, 3800, 90.0, 6), (doc['verified_tiers'], doc['max_tier_step'], doc['max_ref_handles'], doc['max_full_plugins'],
+            doc['max_light_plugins'], doc['esl_bias_min_pct'], len(doc['required_live_gates'])))
+        ae(1500, size.VERIFIED_MAX)
     def test_global_sources_clean_pinned_kinds_and_no_catalogue_duplicates(self):
-        raw = (CFG / 'global-sources.json').read_bytes()
+        raw = rbytes(CFG / 'global-sources.json')
         self.assertNotIn(b'\r', raw)
         doc = src.load_global_sources()
         pats = [re.compile(p, re.I) for p in doc['non_mod_exclude_patterns']]
         cat = [e for e in json.loads((CFG / 'modlist-catalog.json').read_text(encoding='utf-8-sig'))['entries'] if isinstance(e, dict)]
         taken = {m['repo'].casefold() for m in src.load_direct_mirrors()}  # a candidate that is in the list already is skipped by the curation
         rows = doc['curated_entries']
-        self.assertGreaterEqual(len(rows), 25)
-        self.assertEqual(len(rows), len({r['repo'].casefold() for r in rows}))
+        at((len(rows)) >= (25) and (len(rows)) == (len({r['repo'].casefold() for r in rows})))
         for r in rows:
-            self.assertEqual(('github', 'github'), (r['kind'], r['platform']), r)
-            self.assertTrue(src._valid_gh_repo(r['repo']) and src._rx(r.get('asset_regex')) is not None, r)
+            ae(('github', 'github'), (r['kind'], r['platform']), r)
+            at(src._valid_gh_repo(r['repo']) and src._rx(r.get('asset_regex')) is not None, r)
             self.assertNotIn(r['repo'].casefold(), taken, r)
             self.assertFalse(any((p.search(f"{r['name']} {r['repo']}") for p in pats)), r)
             self.assertNotIn('nexusmods', json.dumps(r).casefold())
-        self.assertTrue(all((re.fullmatch('[A-Za-z0-9-]{1,39}', a) for a in doc['trusted_github_authors'])))
+        at(all((re.fullmatch('[A-Za-z0-9-]{1,39}', a) for a in doc['trusted_github_authors'])))
         by = {r['name']: r for r in rows}
-        self.assertEqual(((['SmoothCam.esl'], True), ([], True)),
+        ae(((['SmoothCam.esl'], True), ([], True)),
             ((by['SmoothCam']['plugins'], by['SmoothCam']['plugins_verified']),
             (by['Wash That Blood Off 2']['plugins'], by['Wash That Blood Off 2']['plugins_verified'])))
         self.assertIn('plugins_unscanned', doc['plugins_note'])
-        for bad in ('SexLab Utility', 'OStim Addon', 'Starfield Tweaks', 'SkyrimVR Fix', 'F4SE plugin'): self.assertTrue(any((p.search(bad) for p in pats)), bad)
+        for bad in ('SexLab Utility', 'OStim Addon', 'Starfield Tweaks', 'SkyrimVR Fix', 'F4SE plugin'): at(any((p.search(bad) for p in pats)), bad)
     def test_direct_mirrors_all_match_catalogue_and_stay_off_nexus(self):
-        raw = (CFG / 'direct-mirrors.json').read_bytes()
+        raw = rbytes(CFG / 'direct-mirrors.json')
         self.assertNotIn(b'\r', raw)
         mirrors = src.load_direct_mirrors()
-        self.assertEqual(len(json.loads(raw)['mirrors']), len(mirrors))
+        ae(len(json.loads(raw)['mirrors']), len(mirrors))
         cat = [e for e in json.loads((CFG / 'modlist-catalog.json').read_text(encoding='utf-8-sig'))['entries'] if isinstance(e, dict)]
         for m in mirrors:
             self.assertNotIn('nexusmods', json.dumps(m).casefold())
-            self.assertTrue(any((src._mirror_for(e, [m]) for e in cat)), m)
+            at(any((src._mirror_for(e, [m]) for e in cat)), m)
 class PreferredSource(unittest.TestCase):
     def rps(self, entry, **kw): return src.resolve_preferred_source(entry, mirrors=kw.pop('mirrors', []), **kw)
     def test_github_latest_release_pinned_and_uppercase_digest(self):
         got = self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/r'}, github_fn=lambda r: rel(r, digest='sha256:' + SHA.upper()))
-        self.assertEqual(('github', 'v1.2.0', SHA), (got['kind'], got['tag'], got['sha256']))
-        self.assertTrue(src._pin_ok(got))
+        at((('github', 'v1.2.0', SHA)) == ((got['kind'], got['tag'], got['sha256'])) and (src._pin_ok(got)))
         bad_rx = self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/r', 'asset_regex': '(['}, github_fn=self.fail)
-        self.assertEqual('BAD_ASSET_REGEX', bad_rx['reason'])
+        ae('BAD_ASSET_REGEX', bad_rx['reason'])
         trav = self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/r'}, github_fn=lambda r: rel(r, name='..\\x.zip'))
-        self.assertEqual(('nexus_fallback', 'nexus_fallback'),
+        ae(('nexus_fallback', 'nexus_fallback'),
             (trav['source_policy'], self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/../r'}, github_fn=self.fail)['source_policy']))
     def test_forge_and_global_direct_pins(self):
         for kind, url in (('gitlab', 'https://gitlab.com/g/p/-/releases/v1/downloads/Mod.zip'), ('codeberg', 'https://codeberg.org/o/p/releases/download/v1/Mod.7z'), ('direct', 'https://www.moddb.com/downloads/mirror/1/Mod.zip'), ('direct', 'https://downloads.sourceforge.net/project/p/Mod.7z')):
             got = self.rps({'name': 'F', 'kind': kind, 'url': url, 'sha256': SHA.upper(), 'tag': '1.0'}, github_fn=self.fail)
-            self.assertEqual(('non_nexus_preferred', 'direct', SHA), (got['source_policy'], got['kind'], got['sha256']), url)
-            self.assertTrue(src._pin_ok(got), url)
+            ae(('non_nexus_preferred', 'direct', SHA), (got['source_policy'], got['kind'], got['sha256']), url)
+            at(src._pin_ok(got), url)
         wrong_host = self.rps({'name': 'F', 'kind': 'gitlab', 'url': 'https://codeberg.org/o/p/Mod.zip', 'sha256': SHA}, github_fn=self.fail)
         unpinned = self.rps({'name': 'F', 'kind': 'codeberg', 'repo': 'o/p', 'url': 'https://codeberg.org/o/p/Mod.zip'}, github_fn=self.fail)
-        self.assertEqual([('nexus_fallback', 'UNPINNED_DIRECT_MIRROR')] * 2, [(g['source_policy'], g['reason']) for g in (wrong_host, unpinned)])
+        ae([('nexus_fallback', 'UNPINNED_DIRECT_MIRROR')] * 2, [(g['source_policy'], g['reason']) for g in (wrong_host, unpinned)])
         mir = [{'name': 'M', 'modid': 7, 'kind': 'codeberg', 'url': 'https://codeberg.org/o/m/Mod.7z', 'sha256': SHA, 'tag': '2.0'}]
         got = self.rps({'name': 'M', 'kind': 'nexus', 'modid': 7, 'fileid': 70}, mirrors=mir, github_fn=self.fail)
-        self.assertEqual(('direct', 'codeberg', 7, 70), (got['kind'], got['platform'], got['modid'], got['fileid']))
+        ae(('direct', 'codeberg', 7, 70), (got['kind'], got['platform'], got['modid'], got['fileid']))
         trav = self.rps({'name': 'F', 'kind': 'direct', 'url': 'https://gitlab.com/g/p/x.zip', 'sha256': SHA, 'archive': '../x.zip'}, github_fn=lambda r: {})
-        self.assertEqual('nexus_fallback', trav['source_policy'])
+        ae('nexus_fallback', trav['source_policy'])
     def test_prefer_fresh_asks_upstream_and_only_release_urls_pin(self):
         pinned = {'name': 'R', 'kind': 'github', 'repo': 'o/r', 'tag': 'v1.0.0', 'sha256': SHA, 'url': 'https://github.com/o/r/releases/download/v1.0.0/r-1.0.zip'}
-        self.assertEqual(('v1.0.0', 'v1.2.0'),
+        ae(('v1.0.0', 'v1.2.0'),
             (self.rps(pinned, github_fn=self.fail)['tag'], self.rps(pinned, github_fn=lambda r: rel(r), prefer_fresh=True)['tag']))
         for url in ('https://github.com/o/r/archive/refs/heads/main.zip', 'https://codeload.github.com/o/r/zip/main', 'https://raw.githubusercontent.com/o/r/main/r.zip'):
             got = self.rps({**pinned, 'url': url}, github_fn=lambda r: {})
-            self.assertEqual(('nexus_fallback', 'NO_SINGLE_RELEASE_ARCHIVE'), (got['source_policy'], got['reason']), url)
+            ae(('nexus_fallback', 'NO_SINGLE_RELEASE_ARCHIVE'), (got['source_policy'], got['reason']), url)
     def test_nexus_urls_and_unpinned_sources_never_auto(self):
         nexus = {'name': 'N', 'kind': 'direct', 'url': 'https://www.nexusmods.com/skyrimspecialedition/mods/1', 'sha256': SHA}
-        self.assertEqual(('nexus_fallback', 'nexus_fallback'),
+        ae(('nexus_fallback', 'nexus_fallback'),
             (self.rps(nexus, github_fn=self.fail)['source_policy'],
             self.rps({'name': 'U', 'kind': 'direct', 'url': 'https://gitlab.com/x.zip'}, github_fn=self.fail)['source_policy']))
-        self.assertFalse(src._pin_ok({'tag': '1', 'archive': 'a.zip', 'url': 'https://www.nexusmods.com/a.zip', 'sha256': SHA, 'kind': 'direct'}))
-        self.assertFalse(src._pin_ok({'tag': '1', 'archive': 'C:a.zip', 'url': 'https://gitlab.com/a.zip', 'sha256': SHA, 'kind': 'direct'}))
+        at(
+            not (src._pin_ok({'tag': '1', 'archive': 'a.zip', 'url': 'https://www.nexusmods.com/a.zip', 'sha256': SHA, 'kind': 'direct'}))
+            and not (src._pin_ok({'tag': '1', 'archive': 'C:a.zip', 'url': 'https://gitlab.com/a.zip', 'sha256': SHA, 'kind': 'direct'}))
+        )
 class GlobalFirstCurate(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True)
+        md(self.ctx.profile_dir)
         self.catalog([self.entry('BaseMod', modid=10, fileid=100), self.entry('Existing Thing', kind='github', repo='auth/ExistingThing')])
         self.slots = self.base / 'slots.json'
-        self.slots.write_text(json.dumps({'schema': 'modops.renewal-slots.v1', 'slots': [], 'exclude_patterns': [], 'tier_expansion_categories': [{'nexus_category': 'Alpha', 'category': 'Core', 'quota': 1}]}), 'utf-8')
+        wjson(self.slots, {'schema': 'modops.renewal-slots.v1', 'slots': [], 'exclude_patterns': [], 'tier_expansion_categories': [{'nexus_category': 'Alpha',
+            'category': 'Core', 'quota': 1}]})
         self.gsrc = self.base / 'global.json'
         self.write_global(['auth/CuratedOne', 'auth/CuratedTwo'], authors=['auth'])
         self.nexus, self.gh, self.listed = ([], [], [])
-    def write_global(self, repos, authors=()): self.gsrc.write_text(json.dumps({'schema': 'modops.global-sources.v1', 'non_mod_exclude_patterns': ['\\bsexlab\\b', '\\bstarfield\\b'], 'trusted_github_authors': list(authors), 'curated_entries': [{'name': r.split('/')[1], 'kind': 'github', 'platform': 'github', 'repo': r, 'category': 'Core', 'plugins': []} for r in repos]}), 'utf-8')
+    def write_global(self, repos, authors=()): wjson(self.gsrc, {'schema': 'modops.global-sources.v1', 'non_mod_exclude_patterns': ['\\bsexlab\\b',
+        '\\bstarfield\\b'], 'trusted_github_authors': list(authors), 'curated_entries': [{'name': r.split('/')[1], 'kind': 'github', 'platform': 'github',
+        'repo': r, 'category': 'Core', 'plugins': []} for r in repos]})
     def query(self, q, _v=None):
         self.nexus.append(q)
         return {'mods': {'nodes': [{'modId': 5000 + i, 'name': f'Nx {i}', 'summary': 'SE', 'version': '1.0'} for i in range(4)]}}
@@ -118,104 +122,105 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         return src.curate_tier_batch(self.ctx, tier, **args)
     def test_global_first_fills_target_with_zero_nexus_calls(self):
         rep = self.run_curate(target_count=2)
-        self.assertEqual((([], ['CuratedOne', 'CuratedTwo'], []), {'global_auto_direct': 2, 'nexus_mirror_auto_direct': 0, 'nexus_fallback_click': 0}),
+        ae((([], ['CuratedOne', 'CuratedTwo'], []), {'global_auto_direct': 2, 'nexus_mirror_auto_direct': 0, 'nexus_fallback_click': 0}),
             ((self.nexus, [e['name'] for e in rep['entries']], self.listed), rep['source_breakdown']))
-        self.assertTrue(all((e['auto_download'] and e['sha256'] == SHA and (e['kind'] == 'github') for e in rep['entries'])))
+        at(all((e['auto_download'] and e['sha256'] == SHA and (e['kind'] == 'github') for e in rep['entries'])))
     def test_trusted_author_discovery_is_filtered_and_cached(self):
         cache = self.base / 'cur.cache.json'
         first = self.run_curate(target_count=3, cache_path=cache)
-        self.assertEqual((['CuratedOne', 'CuratedTwo', 'FoundA'], (['auth'], [], ['auth/CuratedOne', 'auth/CuratedTwo', 'auth/FoundA'])),
+        ae((['CuratedOne', 'CuratedTwo', 'FoundA'], (['auth'], [], ['auth/CuratedOne', 'auth/CuratedTwo', 'auth/FoundA'])),
             ([e['name'] for e in first['entries']], (self.listed, self.nexus, self.gh)))
-        gm = json.loads(cache.read_text('utf-8'))['global_mods']
-        self.assertEqual(['auth/CuratedOne', 'auth/ExistingThing', 'auth/Spell-Perk-Item-Distributor', 'auth/FoundA', 'auth/NoRelease', 'auth/FoundB'], gm['author:auth' + time.strftime(':%G-%V')])
+        gm = rjson(cache)['global_mods']
+        ae(['auth/CuratedOne', 'auth/ExistingThing', 'auth/Spell-Perk-Item-Distributor', 'auth/FoundA', 'auth/NoRelease', 'auth/FoundB'],
+            gm['author:auth' + time.strftime(':%G-%V')])
         self.gh.clear()
         again = self.run_curate(target_count=3, cache_path=cache)
-        self.assertEqual(((0, [], ['auth']), [e['name'] for e in first['entries']]),
+        ae(((0, [], ['auth']), [e['name'] for e in first['entries']]),
             ((again['api_calls'], self.gh, self.listed), [e['name'] for e in again['entries']]))
         more = self.run_curate(target_count=4, cache_path=cache)
-        self.assertEqual((['FoundB'], ['auth/NoRelease', 'auth/FoundB']), ([e['name'] for e in more['entries']][3:], self.gh))
+        ae((['FoundB'], ['auth/NoRelease', 'auth/FoundB']), ([e['name'] for e in more['entries']][3:], self.gh))
         self.gh.clear()
-        self.assertEqual((4, 0, []), (lambda r: (r['count'], r['api_calls'], self.gh))(self.run_curate(target_count=4, cache_path=cache)))
+        ae((4, 0, []), (lambda r: (r['count'], r['api_calls'], self.gh))(self.run_curate(target_count=4, cache_path=cache)))
     def test_poisoned_global_cache_pin_is_resolved_again(self):
         cache = self.base / 'cur.cache.json'
         evil = {**src.resolve_preferred_source({'name': 'x', 'kind': 'github', 'repo': 'evil/x'}, mirrors=[], github_fn=lambda r: rel(r))}
-        cache.write_text(json.dumps({'schema': src.CURATE_CACHE, 'mods': {}, 'offsets': {}, 'exhausted': [], 'global_mods': {'repo:auth/curatedone': evil, 'repo:auth/curatedtwo': {'url': 'https://www.nexusmods.com/x'}}}), 'utf-8')
+        wjson(cache, {'schema': src.CURATE_CACHE, 'mods': {}, 'offsets': {}, 'exhausted': [], 'global_mods': {'repo:auth/curatedone': evil,
+            'repo:auth/curatedtwo': {'url': 'https://www.nexusmods.com/x'}}})
         rep = self.run_curate(target_count=2, cache_path=cache)
-        self.assertEqual((['auth/CuratedOne', 'auth/CuratedTwo'], ['auth/CuratedOne', 'auth/CuratedTwo']), ([e['repo'] for e in rep['entries']], self.gh))
+        ae((['auth/CuratedOne', 'auth/CuratedTwo'], ['auth/CuratedOne', 'auth/CuratedTwo']), ([e['repo'] for e in rep['entries']], self.gh))
     def test_global_plugins_collide_budget_and_unscanned(self):
         rows = [{'name': n, 'kind': 'github', 'platform': 'github', 'repo': f'auth/{n}', 'category': 'Core', 'plugins': p, **kw} for n, p, kw in (('Dup', ['BaseMod.esp'], {}), ('FullA', ['A.esp'], {'plugins_verified': True}), ('FullB', ['B.esp'], {}), ('Lite', ['L.esl'], {}), ('Dll', [], {}))]
-        self.gsrc.write_text(json.dumps({'schema': 'modops.global-sources.v1', 'curated_entries': rows}), 'utf-8')
+        wjson(self.gsrc, {'schema': 'modops.global-sources.v1', 'curated_entries': rows})
         self.catalog([self.entry('BaseMod', modid=10, fileid=100, plugins=['BaseMod.esp'])])
         rep = self.run_curate(target_count=10, discover=False)
         got = {e['name']: e for e in rep['entries']}
-        self.assertEqual(((['FullA', 'Lite', 'Dll'], (False, True, None)), [False, True, True]),
+        ae(((['FullA', 'Lite', 'Dll'], (False, True, None)), [False, True, True]),
             ((list(got), tuple((got[n]['light'] for n in got))), [got[n].get('plugins_unscanned', False) for n in got]))
         seen = []
         rep = self.run_curate(target_count=10, discover=False, inspect_plugins_fn=lambda row, pref: seen.append(pref['repo']) or ['X.esl'] if row['name'] == 'Dll' else None)
         dll = {e['name']: e for e in rep['entries']}['Dll']
-        self.assertEqual((['X.esl'], True, None), (dll['plugins'], dll['light'], dll.get('plugins_unscanned')))
-        self.assertIn('auth/Dll', seen)
+        at(((['X.esl'], True, None)) == ((dll['plugins'], dll['light'], dll.get('plugins_unscanned'))) and ('auth/Dll') in (seen))
     def test_transient_author_listing_error_is_retried(self):
         import modops
         cache = self.base / 'cur.cache.json'
-        with mock.patch.object(modops, 'request_json', side_effect=modops.ModopsError('403')):
+        with po(modops, 'request_json', se=modops.ModopsError('403')):
             self.assertIsNone(src._gh_author_repos('auth'))
             self.run_curate(target_count=3, cache_path=cache, author_repos_fn=None)
-        self.assertNotIn('author:auth' + time.strftime(':%G-%V'), json.loads(cache.read_text('utf-8'))['global_mods'])
+        self.assertNotIn('author:auth' + time.strftime(':%G-%V'), rjson(cache)['global_mods'])
         self.run_curate(target_count=3, cache_path=cache)
-        self.assertEqual(['auth'], self.listed)
-        self.assertIn('author:auth' + time.strftime(':%G-%V'), json.loads(cache.read_text('utf-8'))['global_mods'])
+        at((['auth']) == (self.listed) and ('author:auth' + time.strftime(':%G-%V')) in (rjson(cache)['global_mods']))
     def test_any_500_tier_up_to_size_max(self):
-        for tier in (2000, 3500, 5000): self.assertEqual(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
+        for tier in (2000, 3500, 5000): ae(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
         for tier in (1500, 2250, 5500, '3000', True):
             with self.assertRaisesRegex(ValueError, 'target_tier'): self.run_curate(tier=tier)
-        self.assertEqual([], self.nexus)
+        ae([], self.nexus)
     def test_locally_cached_nexus_archive_ranks_before_click_candidates(self):
         self.write_global([])
         dl = Path(self.ctx.downloads)
-        (dl / 'Nx3.7z').write_bytes(b'7z')
-        (dl / 'Nx3.7z.meta').write_text('modID=5003\nfileID=50030\n', 'utf-8')
+        put(dl / 'Nx3.7z', b'7z')
+        put(dl / 'Nx3.7z.meta', 'modID=5003\nfileID=50030\n')
         rep = self.run_curate(target_count=1, files_fn=lambda m: [{'fileId': m * 10, 'name': f'Nx{m}.7z', 'category': 'MAIN', 'version': '1.0'}])
-        self.assertEqual(([(5003, 'Nx3.7z')], 0), ([(e['modid'], e['archive']) for e in rep['entries']], rep['click_count']))
+        ae(([(5003, 'Nx3.7z')], 0), ([(e['modid'], e['archive']) for e in rep['entries']], rep['click_count']))
     def test_deficit_over_unit_runs_more_waves_until_tier_is_full(self):
         self.catalog([self.entry(f'Old{i}', modid=100 + i, fileid=1, tier=1000) for i in range(3100)] + [self.entry(f'Retired{i}', modid=9000 + i, fileid=1, tier=4000, enabled=False) for i in range(900)])
         seen = []
         def fake_batch(ctx, tier, *, target_count, output_path, click_output, **_kw):
             n = min(target_count, 300)  # a short pool: each wave yields at most 300
             seen.append((tier, target_count, n))
-            doc = json.loads(Path(ctx.catalogue).read_text('utf-8'))
+            doc = rjson(Path(ctx.catalogue))
             base = len(doc['entries'])
             doc['entries'] += [self.entry(f'New{base + i}', modid=20000 + base + i, fileid=1, tier=tier) for i in range(n)]
-            Path(ctx.catalogue).write_text(json.dumps(doc), 'utf-8')
-            Path(output_path).write_text('{}', 'utf-8')
+            wjson(Path(ctx.catalogue), doc)
+            put(Path(output_path), '{}')
             return {'count': n, 'auto_direct': n, 'click_count': 0, 'click_rows': [], 'grow_ok': True, 'grow_error': None, 'api_calls': 0, 'call_budget': 'OK', 'source_breakdown': {'global_auto_direct': n}}
-        with mock.patch.object(src, 'curate_tier_batch', fake_batch): rep = src.curate_to_tier(self.ctx, 4000, apply=True)
-        self.assertEqual(([(3500, 400, 300), (3500, 100, 100), (4000, 500, 300), (4000, 200, 200)], ({'1000': 3100, '3500': 400, '4000': 500}, 900, True)),
-            (seen, (size.counts(json.loads(self.ctx.catalogue.read_text('utf-8'))), rep['total_curated'], rep['applied'])))
-        self.assertTrue((self.ctx.mo2 / 'modops' / 'tier-4000-w2-batch.json').is_file())
+        with pn(src, 'curate_tier_batch', fake_batch): rep = src.curate_to_tier(self.ctx, 4000, apply=True)
+        ae(([(3500, 400, 300), (3500, 100, 100), (4000, 500, 300), (4000, 200, 200)], ({'1000': 3100, '3500': 400, '4000': 500}, 900, True)),
+            (seen, (size.counts(rjson(self.ctx.catalogue)), rep['total_curated'], rep['applied'])))
+        at((self.ctx.mo2 / 'modops/tier-4000-w2-batch.json').is_file())
         seen.clear()
         self.catalog([self.entry(f'Old{i}', modid=100 + i, fileid=1, tier=1000) for i in range(3100)])
-        with mock.patch.object(src, 'curate_tier_batch', fake_batch): src.curate_to_tier(self.ctx, 4000, step_budget=500)
-        self.assertEqual([(3500, 400, 300), (4000, 500, 300)], seen)  # an explicit step_budget keeps one wave a tier
+        with pn(src, 'curate_tier_batch', fake_batch): src.curate_to_tier(self.ctx, 4000, step_budget=500)
+        ae([(3500, 400, 300), (4000, 500, 300)], seen)  # an explicit step_budget keeps one wave a tier
 class MirrorUpdates(unittest.TestCase):
     MIR = [{'name': 'Mirrored', 'modid': 5, 'kind': 'github', 'repo': 'o/mirrored'}]
     def test_newer_pinned_mirror_release_becomes_update_observation(self):
         e = {'name': 'Mirrored', 'kind': 'nexus', 'modid': 5, 'fileid': 50, 'version': '1.0.0'}
         obs = src.check_mirror_updates([e, {'name': 'Plain', 'kind': 'nexus', 'modid': 6, 'version': '1.0'}, {'name': 'Mirrored', 'kind': 'github', 'repo': 'o/mirrored', 'version': '0.1'}], mirrors=self.MIR, github_fn=lambda r: rel(r, tag='v1.2.0'))
-        self.assertEqual(1, len(obs))
+        ae(1, len(obs))
         o = obs[0]
-        self.assertEqual((('github', '1.0.0', 'v1.2.0', 'v1.2.0', e), ('github', 'non_nexus_preferred', 5, 50, SHA)),
+        ae((('github', '1.0.0', 'v1.2.0', 'v1.2.0', e), ('github', 'non_nexus_preferred', 5, 50, SHA)),
             ((o['source'], o['installed'], o['available'], o['tag'], o['entry']),
             tuple((o['mirror'][k] for k in ('kind', 'source_policy', 'modid', 'fileid', 'sha256')))))
     def test_installed_mirror_pin_still_checks_upstream(self):
         url = 'https://github.com/o/mirrored/releases/download/v1.0.0/m.zip'
         e = {'name': 'Mirrored', 'kind': 'direct', 'modid': 5, 'version': 'v1.0.0', 'url': url, 'sha256': SHA, 'repo': 'o/mirrored'}
         obs = src.check_mirror_updates([e], mirrors=self.MIR, github_fn=lambda r: rel(r, tag='v1.3.0'))
-        self.assertEqual([('github', 'v1.3.0')], [(o['source'], o['available']) for o in obs])
+        ae([('github', 'v1.3.0')], [(o['source'], o['available']) for o in obs])
     def test_never_downgrades_or_takes_unpinned(self):
         e = {'name': 'Mirrored', 'kind': 'nexus', 'modid': 5, 'version': '1.2.0'}
-        for fn in (lambda r: rel(r, tag='v1.2.0'), lambda r: rel(r, tag='v1.1.9'), lambda r: rel(r, tag='v9.0', digest=''), lambda r: {}): self.assertEqual([], src.check_mirror_updates([e], mirrors=self.MIR, github_fn=fn))
-        self.assertEqual([], src.check_mirror_updates([{**e, 'modid': 99}], mirrors=self.MIR, github_fn=self.fail))
+        for fn in (lambda r: rel(r, tag='v1.2.0'), lambda r: rel(r, tag='v1.1.9'), lambda r: rel(r, tag='v9.0', digest=''), lambda r: {}): ae([],
+            src.check_mirror_updates([e], mirrors=self.MIR, github_fn=fn))
+        ae([], src.check_mirror_updates([{**e, 'modid': 99}], mirrors=self.MIR, github_fn=self.fail))
 class ScaleCeiling(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -225,68 +230,73 @@ class ScaleCeiling(unittest.TestCase):
         self.cat = {'scale': {'size': 1000}, 'entries': []}
     def report(self, entries=1000, full=0, light=0, cat=None, **kw):
         row = [{'size': 1000, 'entries': entries, 'full': full, 'light': light, 'over': False}]
-        with mock.patch.object(size, 'tier_budget_table', return_value=row): return size.scale_ceiling_report(self.ctx, cat or self.cat, **kw)
-    def write(self, name, doc): (self.prof / name).write_text(json.dumps(doc), 'utf-8')
+        with po(size, 'tier_budget_table', row): return size.scale_ceiling_report(self.ctx, cat or self.cat, **kw)
+    def write(self, name, doc): wjson(self.prof / name, doc)
     def test_abundant_headroom_reaches_size_max_and_never_beyond(self):
         rep = self.report()
-        self.assertEqual(('modops.scale-ceiling.v1', 1000, 1500, 1500, 3000, 'full_plugins'), tuple((rep[k] for k in ('schema', 'current_tier', 'next_tier', 'effective_verified_max', 'safe_auto_max_tier', 'binding_limit'))))
-        self.assertEqual(((244, 3800, None), 4), ((rep['full_headroom'], rep['light_headroom'], rep['ref_handles']), rep['steps_left']['full_plugins']))
+        ae(
+            (('modops.scale-ceiling.v1', 1000, 1500, 1500, 3000, 'full_plugins'), ((244, 3800, None), 4),),
+            (tuple((rep[k] for k in ('schema', 'current_tier', 'next_tier', 'effective_verified_max', 'safe_auto_max_tier', 'binding_limit'))),
+             ((rep['full_headroom'], rep['light_headroom'], rep['ref_handles']), rep['steps_left']['full_plugins']),),
+        )
         pol = self.prof / 'policy.json'
-        pol.write_text(json.dumps({'esl_bias_min_pct': 100.0}), 'utf-8')
-        self.assertEqual((5000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
+        wjson(pol, {'esl_bias_min_pct': 100.0})
+        ae((5000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
         small = self.report(cat={'scale': {'size': 1000, 'size_max': 3000}, 'entries': []}, policy_path=pol)
-        self.assertEqual(3000, small['safe_auto_max_tier'])
+        ae(3000, small['safe_auto_max_tier'])
     def test_tight_ref_handles(self):
         self.write('modops-refcount.json', {'spec_count': 700000})
         rep = self.report()
-        self.assertEqual((700.0, 1142, 100000, 1000, 'ref_handles'), tuple((rep[k] for k in ('refs_per_mod', 'ref_handle_max_mods', 'ref_handles_headroom', 'safe_auto_max_tier', 'binding_limit'))))
+        ae((700.0, 1142, 100000, 1000, 'ref_handles'), tuple((rep[k] for k in ('refs_per_mod', 'ref_handle_max_mods', 'ref_handles_headroom',
+            'safe_auto_max_tier', 'binding_limit'))))
         self.write('modops-refcount.json', {'spec_count': 300000})
-        self.assertEqual(2500, self.report()['safe_auto_max_tier'])
+        ae(2500, self.report()['safe_auto_max_tier'])
     def test_tight_full_slots_and_compactable_relief(self):
         rep = self.report(full=240, light=100)
-        self.assertEqual((4, 1000, 'full_plugins'), (rep['full_headroom'], rep['safe_auto_max_tier'], rep['binding_limit']))
+        ae((4, 1000, 'full_plugins'), (rep['full_headroom'], rep['safe_auto_max_tier'], rep['binding_limit']))
         rep = self.report(full=240, light=100, compact_audit={'potential_slots_freed': 100})
-        self.assertEqual((100, 2000, 'full_plugins'), (rep['compactable_full_slots_freed'], rep['safe_auto_max_tier'], rep['binding_limit']))
+        ae((100, 2000, 'full_plugins'), (rep['compactable_full_slots_freed'], rep['safe_auto_max_tier'], rep['binding_limit']))
         over = self.report(full=300)
-        self.assertEqual(((1000, -1, 'full_plugins'), -1),
+        ae(((1000, -1, 'full_plugins'), -1),
             ((over['safe_auto_max_tier'], over['steps_left']['full_plugins'], over['binding_limit']),
             self.report(light=3900)['steps_left']['light_plugins']))
         heavy = self.report(entries=1000, full=200, light=0)
-        self.assertEqual((0, 3800 // 50), (heavy['steps_left']['full_plugins'], heavy['steps_left']['light_plugins']))
+        ae((0, 3800 // 50), (heavy['steps_left']['full_plugins'], heavy['steps_left']['light_plugins']))
     def test_tight_light_slots(self):
         rep = self.report(light=3500)
-        self.assertEqual((300, 1000, 'light_plugins'), (rep['light_headroom'], rep['safe_auto_max_tier'], rep['binding_limit']))
+        ae((300, 1000, 'light_plugins'), (rep['light_headroom'], rep['safe_auto_max_tier'], rep['binding_limit']))
     def test_ref_steps_from_the_larger_of_tier_and_entries(self):
         self.write('modops-size.json', {'schema': 'modops.size.v1', 'size': 1500})
         self.write('modops-refcount.json', {'spec_count': 300000})
         rep = self.report(cat={'scale': {'size': 1000}, 'entries': []})
-        self.assertEqual((2, 2500), (rep['steps_left']['ref_handles'], rep['safe_auto_max_tier']))
+        ae((2, 2500), (rep['steps_left']['ref_handles'], rep['safe_auto_max_tier']))
     def test_hardware_cap_below_base_still_binds(self):
         self.write('modops-hardware-report.json', {'recommendations': {'recommended_max_tier': 500}})
         rep = self.report()
-        self.assertEqual((500, 500, 'hardware'), (rep['hardware_recommended_max_tier'], rep['safe_auto_max_tier'], rep['binding_limit']))
+        ae((500, 500, 'hardware'), (rep['hardware_recommended_max_tier'], rep['safe_auto_max_tier'], rep['binding_limit']))
     def test_live_capacity_wins_over_smaller_static_counts(self):
         self.write('modops-capacity.json', {'counts': {'full': 240, 'light': 10}, 'full': 244, 'light': 3800})
         rep = self.report(full=5)
-        self.assertEqual((240, 10, 1000, 'full_plugins'), (rep['full'], rep['light'], rep['safe_auto_max_tier'], rep['binding_limit']))
+        ae((240, 10, 1000, 'full_plugins'), (rep['full'], rep['light'], rep['safe_auto_max_tier'], rep['binding_limit']))
         rep = self.report(full=5, live_capacity={'full': 1, 'light': 3700, 'ref_handles': 700000})
-        self.assertEqual((5, 3700, 700000, 1000), (rep['full'], rep['light'], rep['ref_handles'], rep['safe_auto_max_tier']))
+        ae((5, 3700, 700000, 1000), (rep['full'], rep['light'], rep['ref_handles'], rep['safe_auto_max_tier']))
     def test_hardware_cap_and_profile_size(self):
         self.write('modops-size.json', {'schema': 'modops.size.v1', 'size': 1500})
         self.write('modops-hardware-report.json', {'recommendations': {'recommended_max_tier': 2000}})
         rep = self.report(cat={'scale': {'size': 1000}, 'entries': []})
-        self.assertEqual((1500, 2000, 2000, 'hardware'), tuple((rep[k] for k in ('current_tier', 'next_tier', 'safe_auto_max_tier', 'binding_limit'))))
+        ae((1500, 2000, 2000, 'hardware'), tuple((rep[k] for k in ('current_tier', 'next_tier', 'safe_auto_max_tier', 'binding_limit'))))
     def test_global_first_entries_include_grow_plan_file_fields(self):
         import modops, modops_sources as src
         sha = 'c' * 64
         gcfg = self.prof / 'global.json'
-        gcfg.write_text(json.dumps({'schema': 'modops.global-sources.v1', 'curated_entries': [{'name': 'Global Tool', 'kind': 'github', 'platform': 'github', 'repo': 'author/tool', 'category': '1 Fixes, engine and SKSE frameworks', 'plugins': [], 'plugins_verified': True}]}), 'utf-8')
+        wjson(gcfg, {'schema': 'modops.global-sources.v1', 'curated_entries': [{'name': 'Global Tool', 'kind': 'github', 'platform': 'github',
+            'repo': 'author/tool', 'category': '1 Fixes, engine and SKSE frameworks', 'plugins': [], 'plugins_verified': True}]})
         rel = {'tag_name': 'v2.0.0', 'assets': [{'name': 'Tool-2.0.7z', 'browser_download_url': 'https://github.com/author/tool/releases/download/v2.0.0/Tool-2.0.7z', 'digest': f'sha256:{sha}'}]}
         cat = {'scale': {'size': 1000, 'size_unit': 500, 'size_min': 1000, 'size_max': 5000}, 'entries': []}
-        (self.prof / 'cat.json').write_text(json.dumps(cat), 'utf-8')
-        (self.prof / 'rules.json').write_text('{}', 'utf-8')
+        wjson(self.prof / 'cat.json', cat)
+        put(self.prof / 'rules.json', '{}')
         ctx = SimpleNamespace(catalogue=self.prof / 'cat.json', profile_dir=self.prof, mo2=self.prof, game=None, rules={}, downloads=self.prof)
         rep = src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=5, global_first=True, global_sources_path=gcfg, github_fn=lambda _r: rel, query_fn=lambda *a, **kw: {})
-        self.assertTrue(rep['grow_ok'], rep.get('grow_error'))
+        at(rep['grow_ok'], rep.get('grow_error'))
         row = rep['entries'][0]
-        self.assertEqual(('Tool-2.0.7z', 'v2.0.0'), (row['file_name'], row['file_version']))
+        ae(('Tool-2.0.7z', 'v2.0.0'), (row['file_name'], row['file_version']))

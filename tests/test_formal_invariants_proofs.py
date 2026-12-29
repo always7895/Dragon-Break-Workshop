@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fixture import CHILD_LIMIT, ROOT, FakeClock, FakeMO2, FakeRenewal, modops, put, zip_file, TOOLS
+from fixture import CHILD_LIMIT, ROOT, FakeClock, FakeMO2, FakeRenewal, modops, put, zip_file, TOOLS, pn, po, rbytes, rjson, rtxt, wjson, ae, af, ain
 import modops_audit as audit, modops_autodebug as ad, modops_bashtags as bt, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import modops_build_pipeline as bp, modops_conflict_patch as cp, modops_faceforward as ff, modops_requirements as rq, modops_sources as src, modops_tool_engine as te
@@ -16,7 +16,7 @@ from _helpers import group, plugin_bytes, record, sub, z
 
 SEED = _p.SEED
 @functools.lru_cache(maxsize=None)
-def tree(name): return ast.parse((TOOLS / name).read_text("utf-8"))
+def tree(name): return ast.parse(rtxt(TOOLS / name))
 def all_trees(): return [(p.name, tree(p.name)) for p in sorted(TOOLS.glob("*.py"))]
 def func(name, fn): return next(n for n in ast.walk(tree(name)) if isinstance(n, ast.FunctionDef) and n.name == fn)
 @functools.lru_cache(maxsize=None)
@@ -28,28 +28,28 @@ class INV1SaveBackupBeforeLaunch(unittest.TestCase):
     def test_every_launch_site_is_enumerated_and_guarded(self):
         sites = set()
         for name, t in all_trees():
-            if "moshortcut://:SKSE" not in (TOOLS / name).read_text("utf-8"): continue
+            if "moshortcut://:SKSE" not in rtxt(TOOLS / name): continue
             for fn in (n for n in ast.walk(t) if isinstance(n, ast.FunctionDef)):
                 inner = [g for g in ast.walk(fn) if isinstance(g, ast.FunctionDef) and g is not fn]
                 if any(isinstance(c, ast.Constant) and c.value == "moshortcut://:SKSE" for c in ast.walk(fn)) and not any(
                         isinstance(c, ast.Constant) and c.value == "moshortcut://:SKSE" for g in inner for c in ast.walk(g)): sites.add((name, fn.name))  # innermost function
-        self.assertEqual({("modops.py", "launch"), ("modops_worldqa.py", "_run")}, sites)  # a new site must be proven here
+        ae({("modops.py", "launch"), ("modops_worldqa.py", "_run")}, sites)  # a new site must be proven here
         launch = func("modops.py", "launch")
         lit = next(c.lineno for c in ast.walk(launch) if isinstance(c, ast.Constant) and c.value == "moshortcut://:SKSE")
         self.assertLess(first_line(launch, "game_save_backup"), lit)
         wq = tree("modops_worldqa.py")
-        self.assertEqual(["live_world_probe"], sorted({f.name for f in ast.walk(wq) if isinstance(f, ast.FunctionDef) and f.name != "_run" and calls(f, "_run")}))
+        ae(["live_world_probe"], sorted({f.name for f in ast.walk(wq) if isinstance(f, ast.FunctionDef) and f.name != "_run" and calls(f, "_run")}))
         named = lambda f: min((n.lineno for n in ast.walk(f) if "live_world_probe" in (getattr(n, "id", ""), getattr(n, "attr", ""))), default=None)  # `(probe or live_world_probe)(...)` is a launch too
         users = {(name, f.name): f for name, t in all_trees() for f in ast.walk(t) if isinstance(f, ast.FunctionDef) and named(f)}
-        self.assertEqual({("modops_worldqa.py", "world_qa"), ("modops_tour.py", "run")}, set(users))
+        ae({("modops_worldqa.py", "world_qa"), ("modops_tour.py", "run")}, set(users))
         for f in users.values(): self.assertLess(first_line(f, "game_save_backup"), named(f))
 
     def test_launch_budget_refuses_without_a_backup_manifest(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(modops, "backup_saves", return_value=d):
+        with tempfile.TemporaryDirectory() as d, po(modops, "backup_saves", d):
             ctx = SimpleNamespace(_go_launch_budget=modops.GameLaunchBudget())
             self.assertRaisesRegex(modops.ModopsError, "manifest missing", modops.game_save_backup, ctx)
-            (Path(d) / "manifest.json").write_text("{}", "utf-8")
-            self.assertEqual(Path(d), modops.game_save_backup(ctx))
+            put(Path(d) / "manifest.json", "{}")
+            ae(Path(d), modops.game_save_backup(ctx))
 
 class INV2AtomicGameRoot(unittest.TestCase):
     def test_root_copies_are_durable_and_atomic(self):
@@ -57,46 +57,46 @@ class INV2AtomicGameRoot(unittest.TestCase):
         self.assertTrue(any(k.arg == "durable" and getattr(k.value, "value", None) is True for c in calls(root_copy, "atomic_replace_bytes") for k in c.keywords))
         for fn in ("ensure_skse", "ensure_engine_part2"):
             node = func("modops.py", fn)
-            self.assertEqual([], calls(node, "copy", "copy2", "copyfile", "copyfileobj", "write_bytes"), fn)
+            ae([], calls(node, "copy", "copy2", "copyfile", "copyfileobj", "write_bytes"), fn)
             self.assertTrue(calls(node, "_root_copy"), fn)
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / "s.dll"
             dst = Path(d) / "d.dll"
-            src.write_bytes(b"MZ" + os.urandom(64))
-            dst.write_bytes(b"MZ")  # truncated by a killed copy
-            with mock.patch.object(modops.shutil, "copy2", side_effect=AssertionError("non-atomic copy")): modops._root_copy(src, dst)
-            self.assertEqual(src.read_bytes(), dst.read_bytes())
+            put(src, b"MZ" + os.urandom(64))
+            put(dst, b"MZ")  # truncated by a killed copy
+            with po(modops.shutil, "copy2", se=AssertionError("non-atomic copy")): modops._root_copy(src, dst)
+            ae(rbytes(src), rbytes(dst))
 
 class INV3HashBeforeInstall(unittest.TestCase):
     def test_renew_install_refuses_every_archive_without_a_matching_pin(self):
-        self.assertEqual(1, len(calls(tree("modops_size.py"), "_unpack_candidate")))  # the only renew --execute install path
+        ae(1, len(calls(tree("modops_size.py"), "_unpack_candidate")))  # the only renew --execute install path
         with tempfile.TemporaryDirectory() as d:
             arc = Path(d) / "m.zip"
             with zipfile.ZipFile(arc, "w") as z: z.writestr("a.esp", b"TES4")
-            sha = hashlib.sha256(arc.read_bytes()).hexdigest()
-            md5 = hashlib.md5(arc.read_bytes()).hexdigest()
+            sha = hashlib.sha256(rbytes(arc)).hexdigest()
+            md5 = hashlib.md5(rbytes(arc)).hexdigest()
             pins = {"sha256": (None, "", "0" * 64, sha, sha.upper()), "md5": (None, "", "0" * 32, md5)}
             for n, (s, m) in enumerate(itertools.product(*pins.values())):
                 cand = {k: v for k, v in (("id", "x"), ("sha256", s), ("md5", m)) if v is not None}
                 dest = Path(d) / f"out{n}"
                 ok = bool(s or m) and (not s or s.lower() == sha) and (not m or m == md5)  # every present pin must match: a good md5 never excuses a wrong sha256
-                with self.subTest(sha256=s, md5=m), mock.patch.object(size, "_locate_archive", return_value=arc):
+                with self.subTest(sha256=s, md5=m), po(size, "_locate_archive", arc):
                     if ok:
                         size._unpack_candidate(cand, dest, SimpleNamespace())
                         self.assertTrue((dest / "a.esp").is_file())
                     else:
                         self.assertRaisesRegex(ValueError, "UNVERIFIED_ARCHIVE_REFUSED", size._unpack_candidate, cand, dest, SimpleNamespace())
-                        self.assertFalse(dest.exists())
+                        af(dest.exists())
 
 class INV4NoAutomatedNexusDownload(unittest.TestCase):
     def test_no_tool_downloads_from_the_nexus_website(self):
-        texts = {p.name: p.read_text("utf-8") for p in (ROOT / "tools").glob("*.py")}
-        self.assertEqual(["modops_nexus_api.py"], [n for n, s in texts.items() if "download_link" in s])  # the official API, Premium accounts only (test_w20_cat)
-        self.assertEqual([], [n for n, s in texts.items() if "Core/Libs/Common/" in s])  # never the website's own download calls
+        texts = {p.name: rtxt(p) for p in (ROOT / "tools").glob("*.py")}
+        ae(["modops_nexus_api.py"], [n for n, s in texts.items() if "download_link" in s])  # the official API, Premium accounts only (test_w20_cat)
+        ae([], [n for n, s in texts.items() if "Core/Libs/Common/" in s])  # never the website's own download calls
 
 class INV5CapacityOrderIdempotency(unittest.TestCase):
     def test_limits_and_esl_hedr_ranges(self):
-        self.assertEqual((254, 4096), (st.FULL_LIMIT, st.LIGHT_LIMIT))
+        ae((254, 4096), (st.FULL_LIMIT, st.LIGHT_LIMIT))
         r = random.Random(f"{SEED}:INV5e")
         for i in range(200):
             hedr = r.choice((1.7, 1.71, None, 0.94, 1.705))
@@ -104,7 +104,7 @@ class INV5CapacityOrderIdempotency(unittest.TestCase):
             low = 0 if (hedr or 0) >= 1.705 else 0x800
             with self.subTest(seed=SEED, i=i, hedr=hedr, ids=ids):
                 ok, why = st.eligibility({"flags": 0, "new_records": len(ids), "new_ids": ids, "hedr_version": hedr})
-                self.assertEqual(all(low <= x <= 0xFFF for x in ids), ok, why)
+                ae(all(low <= x <= 0xFFF for x in ids), ok, why)
 
     def test_topological_sort_respects_edges_and_is_idempotent_on_200_dags(self):
         r = random.Random(f"{SEED}:INV5s")
@@ -117,9 +117,10 @@ class INV5CapacityOrderIdempotency(unittest.TestCase):
             with self.subTest(seed=SEED, i=i):
                 out = sort.topological(nodes, pred, rank)
                 at = {n: k for k, n in enumerate(out)}
-                self.assertEqual(sorted(nodes), sorted(out))
-                self.assertTrue(all(at[m] < at[n] for n in nodes for m in pred[n]))
-                self.assertEqual(out, sort.topological(out, pred, rank))
+                self.assertTrue(
+                    (sorted(nodes)) == (sorted(out)) and (all(at[m] < at[n] for n in nodes for m in pred[n]))
+                    and (out) == (sort.topological(out, pred, rank))
+                )
         self.assertRaisesRegex(ValueError, "cycle", sort.topological, ["a", "b"], {"a": {"b"}, "b": {"a"}})
 
     def test_dyndolod_esm_precedes_every_plugin_that_masters_it(self):
@@ -132,9 +133,10 @@ class INV5CapacityOrderIdempotency(unittest.TestCase):
             is_master = lambda n: n.casefold().endswith(".esm")
             with self.subTest(seed=SEED, i=i):
                 out = lod.place_lod_plugins(names, is_master, masters_of=masters_of)
-                self.assertEqual(sorted(names), sorted(out))
-                self.assertTrue(all(out.index("DynDOLOD.esm") < out.index(n) for n in needs))
-                self.assertEqual(out, lod.place_lod_plugins(out, is_master, masters_of=masters_of))
+                self.assertTrue(
+                    (sorted(names)) == (sorted(out)) and (all(out.index("DynDOLOD.esm") < out.index(n) for n in needs))
+                    and (out) == (lod.place_lod_plugins(out, is_master, masters_of=masters_of))
+                )
 
 # INV6 (playable is never claimed without evidence): test_w20_x7.GateTests, over every subset of the checks
 
@@ -156,23 +158,22 @@ class INV8HostLock(unittest.TestCase):
 
     def test_empty_and_dead_locks_recover_fast_live_locks_refuse(self):
         for body in (b"", b"{", json.dumps({"pid": 2**31 - 7, "start": "gone", "token": "x"}).encode()):
-            self.lock.write_bytes(body)
+            put(self.lock, body)
             os.utime(self.lock, (time.time() - 60, time.time() - 60))
             t = time.monotonic()
             with self.subTest(body=body), hl.held("proof", timeout=2, poll=0.01) as token:
-                self.assertEqual(token, json.loads(self.lock.read_text("utf-8"))["token"])
-            self.assertLess(time.monotonic() - t, 2)
-            self.assertEqual([], list(self.lock.parent.glob("*.stale")))
-        self.lock.write_text(json.dumps({**hl.owner_record(), "token": "live"}), "utf-8")
+                ae(token, rjson(self.lock)["token"])
+            self.assertTrue((time.monotonic() - t) < (2) and ([]) == (list(self.lock.parent.glob("*.stale"))))
+        wjson(self.lock, {**hl.owner_record(), "token": "live"})
         with self.assertRaises(hl.HostLockError), hl.held("proof", timeout=0.05, poll=0.01): pass
-        self.assertEqual("live", json.loads(self.lock.read_text("utf-8"))["token"])
+        ae("live", rjson(self.lock)["token"])
 
     def test_takeover_renames_before_it_deletes(self):
         held = func("modops_hostlock.py", "held")
         self.assertLess(first_line(held, "replace"), first_line(held, "unlink"))  # os.replace(path, grave) moves the lock aside first
-        self.assertEqual(["grave.unlink", "path.unlink"], sorted(ast.unparse(c.func) for c in calls(held, "unlink")))
+        ae(["grave.unlink", "path.unlink"], sorted(ast.unparse(c.func) for c in calls(held, "unlink")))
         own = next(n for n in ast.walk(held) if isinstance(n, ast.If) and any(ast.unparse(c.func) == "path.unlink" for c in calls(n, "unlink")))
-        self.assertIn("== token", ast.unparse(own.test))  # the live lock is deleted only by its own holder
+        ain("== token", ast.unparse(own.test))  # the live lock is deleted only by its own holder
 
 _REGEX_KEY = r"(?i)(pattern|patterns|regex|_re|allowlist|legacy|successor|_words|trigger|log_errors)$"
 _CHILD = r'''
@@ -202,7 +203,7 @@ print(json.dumps({"regexes": len(rx), "worst_s": worst}))
 class INV9ConfigRegexLinear(unittest.TestCase):
     def test_every_config_regex_is_fast_on_adversarial_5000_char_inputs(self):
         out = subprocess.run([sys.executable, "-I", "-c", _CHILD, str(ROOT / "config"), _REGEX_KEY], capture_output=True, text=True, timeout=CHILD_LIMIT)
-        self.assertEqual(0, out.returncode, out.stderr)
+        ae(0, out.returncode, out.stderr)
         res = json.loads(out.stdout)
         self.assertGreaterEqual(res["regexes"], 100)
         self.assertLess(res["worst_s"], 0.25, res)
@@ -222,15 +223,16 @@ class Inv11SafeInstalledArchivePruning(FakeMO2, unittest.TestCase):
         os.utime(path := put(self.mo2 / "downloads" / arc, b"abc"), (time.time() - age,) * 2)
         row = {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 20}
         sha = hashlib.sha256(b"abc").hexdigest()
-        for f in files: put(self.mo2 / "mods/ModA" / f)
-        put(self.mo2 / "mods/ModA/.modops-install.json", json.dumps({**row, "archive": arc, "sha256": sha} if receipt else {}))
+        for f in files: put(self.mp('ModA') / f)
+        wjson(self.mp('ModA/.modops-install.json'), {**row, "archive": arc, "sha256": sha} if receipt else {})
         modops.record_provenance(modops.prov_path(self.ctx), "installed", {**row, "archive": arc, "sha256": sha if known else "0" * 64, "size_bytes": 3})
-        with mock.patch.object(modops, "requires_install", side_effect=lambda ctx, e: needs or e["name"] != "ModA"): return [a for a, _ in modops.archive_victims(self.ctx, [row, *extra])[0]] == [path]
+        with po(modops, "requires_install", se=lambda ctx, e: needs or e["name"] != "ModA"): return [a for a, _ in modops.archive_victims(self.ctx, [row,
+            *extra])[0]] == [path]
     def test_only_an_installed_archive_goes(self):
         self.assertTrue(self.case() and self.case(arc="renamed (1).7z") and self.case(arc="SKSE64 2.2.6.7z"))
         for label, kw in (("partial", {"arc": "ModA.7z.crdownload"}), ("recent", {"age": 5}), ("unknown bytes", {"known": False}), ("requires install", {"needs": True}), ("metadata only", {"files": ()}),
                           ("no receipt", {"receipt": False}), ("shared with an uninstalled entry", {"extra": ({"name": "ModB", "kind": "nexus", "modid": 10, "fileid": 20},)})):
-            with self.subTest(label): self.assertFalse(self.case(**kw))
+            with self.subTest(label): af(self.case(**kw))
 
 def _vmad_obj(fid):  # VMAD v5, one script with one object property (u16, alias, FormID)
     w = lambda s: struct.pack("<H", len(s)) + s
@@ -256,31 +258,31 @@ class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
                 want += sub(tag.decode(), struct.pack("<I", (own << 24) | (f & 0xFFFFFF)) + p[4:] if f is not None and own < (f >> 24) < 0xFE else p)
             out = tr._clamp_record_formids(body, kind, own)
             with self.subTest(seed=SEED, i=i, kind=kind, own=own):  # an extra parent master K >= 1 can never rebind a pinned self-reference
-                self.assertEqual(None if vm_bad else want, out)
-                if out is not None: self.assertEqual(out, tr._clamp_record_formids(out, kind, own))
+                ae(None if vm_bad else want, out)
+                if out is not None: ae(out, tr._clamp_record_formids(out, kind, own))
     def test_cht_fill_skips_out_of_range_vmad_record_instead_of_dangling_override(self):
         recs = [record("WEAP", 0x800 + n, [sub("EDID", z(f"W{n}")), sub("VMAD", _vmad_obj(v)), sub("FULL", z(en))]) for n, (v, en) in enumerate(((0x05000801, "Iron Sword"), (0x00000800, "Steel Sword")))]
         self.mod("B", {"B.esp": plugin_bytes([group("WEAP", b"".join(recs))])})
         self.profile(["B"], ["B.esp"])
         res = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, self.base / "out" / tr.FILL_NAME)
-        self.assertEqual(([{"formid": "b.esp:000800", "record": "WEAP", "reason": "corrupted out-of-range VMAD FormID"}], 1),
+        ae(([{"formid": "b.esp:000800", "record": "WEAP", "reason": "corrupted out-of-range VMAD FormID"}], 1),
                          ([{k: s.get(k) for k in ("formid", "record", "reason")} for s in res["skipped"]["records"]], res["records"]))
     def test_clamped_fill_passes_final_verify_and_unclamped_tamper_fails(self):
         import modops_finalscan as fs
         self.mod("Skyrim", {"Skyrim.esm": plugin_bytes([])})
         self.mod("A", {"A.esp": plugin_bytes([group("ARMO", record("ARMO", 0x01000800, [sub("EDID", z("AR")), sub("FULL", z("Iron Helmet")), sub("MODL", struct.pack("<I", 0x02000A2D))]))], masters=["Skyrim.esm"])})
         self.profile(["Skyrim", "A"], ["Skyrim.esm", "A.esp"])
-        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": (d := {"Iron Helmet": "鐵頭盔"})}, ensure_ascii=False), "utf-8")
+        wjson(self.ctx.profile_dir / "modops-translate-dictionary.json", {"entries": (d := {"Iron Helmet": "鐵頭盔"})}, ensure_ascii=False)
         res = tr.build_cht_fill(self.ctx, d, self.base / "out" / tr.FILL_NAME)
         fill = Path(res["files"][0]["path"])
-        self.mod(tr.FILL_MOD, {tr.SOURCE_RECEIPT_NAME: (fill.parent / tr.SOURCE_RECEIPT_NAME).read_bytes()})
-        for raw in ((data := fill.read_bytes()), data.replace(struct.pack("<I", 0x01000A2D), struct.pack("<I", 0x02000A2D))):
+        self.mod(tr.FILL_MOD, {tr.SOURCE_RECEIPT_NAME: rbytes(fill.parent / tr.SOURCE_RECEIPT_NAME)})
+        for raw in ((data := rbytes(fill)), data.replace(struct.pack("<I", 0x01000A2D), struct.pack("<I", 0x02000A2D))):
             with self.subTest(tampered=raw is not data):
-                self.assertEqual(1, data.count(struct.pack("<I", 0x01000A2D)))  # TESFile pins byte 02 to A.esp (index 01 in the fill)
+                ae(1, data.count(struct.pack("<I", 0x01000A2D)))  # TESFile pins byte 02 to A.esp (index 01 in the fill)
                 self.mod(tr.FILL_MOD, {fill.name: raw})
                 self.profile([tr.FILL_MOD, "Skyrim", "A"], ["Skyrim.esm", "A.esp", fill.name])
                 fin = fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
-                if raw is data: self.assertEqual((True, []), (fin["ok"], fin["gate_problems"]))
+                if raw is data: ae((True, []), (fin["ok"], fin["gate_problems"]))
                 else: self.assertTrue(not fin["ok"] and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), fin["gate_problems"])
 
 class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
@@ -320,7 +322,7 @@ class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
                 order, off, moves = sort.vfs_ui_map_guard(d, avail, off_list)
                 again = sort.vfs_ui_map_guard(d, order, [*off_list, *off])
                 with self.subTest(seed=SEED, i=i, state=state):
-                    self.assertEqual(((want, avail, []), (order, {}, [])), ((off, order, moves), again))
+                    ae(((want, avail, []), (order, {}, [])), ((off, order, moves), again))
 
 class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
     @staticmethod
@@ -346,10 +348,10 @@ class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
                     name = r.choice("Ff") + _p.word(r, 5) + r.choice(("", ".DDS", ".nif", ".Hkx"))
                     if name.casefold() in {c.name.casefold() for c in parent.iterdir()}: continue
                     if r.random() < 0.35: (sub_dir := parent / name).mkdir(), dirs.append(sub_dir)
-                    else: (parent / name).write_bytes(b"x")
+                    else: put(parent / name, b"x")
                 deadline = r.choice((float("inf"), r.randrange(0, 40)))
                 got = vfs._walk_files(root, clock=itertools.count().__next__, deadline=deadline)
-                with self.subTest(seed=SEED, i=i, deadline=deadline): self.assertEqual((*self.oracle(root, deadline), []), (got[0], got[2], got[1]))
+                with self.subTest(seed=SEED, i=i, deadline=deadline): ae((*self.oracle(root, deadline), []), (got[0], got[2], got[1]))
     def test_read_header_follows_every_flag_or_size_change(self):
         r = random.Random(f"{SEED}:INV14h")
         old = time.time_ns() - 60_000_000_000
@@ -362,9 +364,9 @@ class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
                 else: ns += 1000  # same size, new mtime (NTFS keeps 100 ns ticks)
                 flags = r.choice((0, 1, st.LIGHT_FLAG, st.LIGHT_FLAG | 1, 0x80, 0x280))
                 hdr = sub("HEDR", struct.pack("<fII", 1.71, 0, 0x800)) + sub("CNAM", b"a" * n + b"\0")
-                p.write_bytes(b"TES4" + struct.pack("<IIIIHH", len(hdr), flags, 0, 0, 44, 0) + hdr)
+                put(p, b"TES4" + struct.pack("<IIIIHH", len(hdr), flags, 0, 0, 44, 0) + hdr)
                 os.utime(p, ns=(ns, ns))
-                with self.subTest(seed=SEED, i=i): self.assertEqual(((len(hdr), flags), (len(hdr), flags)), (st._read_header(p), st._read_header(p)))
+                with self.subTest(seed=SEED, i=i): ae(((len(hdr), flags), (len(hdr), flags)), (st._read_header(p), st._read_header(p)))
             self.assertTrue(st._HEADER_CACHE)  # the cache was warm throughout
 
 class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
@@ -377,11 +379,11 @@ class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
                 for m in mods:
                     for rel, raw in ((f"meshes/{m}.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("meshes/shared.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("textures/x/shared.dds", b"DDS ")):
                         (f := Path(d) / "mods" / m / rel).parent.mkdir(parents=True, exist_ok=True), f.write_bytes(raw)
-                (ctx.profile_dir / "modlist.txt").write_text("".join(f"{'+' if s == 'on' else '-'}{m}\n" for m, s in zip(mods, states) if s != "absent"), "utf-8")
+                put(ctx.profile_dir / "modlist.txt", "".join(f"{'+' if s == 'on' else '-'}{m}\n" for m, s in zip(mods, states) if s != "absent"))
                 rep = vfs.texture_qa(ctx, [{"name": m, "enabled": True} for m in mods], cache_path=Path(d) / "c.json")
                 active = [m for m, s in zip(mods, states) if s == "on"] + [m for m, s in zip(mods, states) if s == "absent"]
                 with self.subTest(states=states):
-                    self.assertEqual((set(active), active[:1]),
+                    ae((set(active), active[:1]),
                         ({r['mod'] for r in rep['rows']}, [r['mod'] for r in rep['rows'] if r['mesh'] == 'meshes/shared.nif']))
 
 class INV16StepIndexedFomodLockBijection(unittest.TestCase):
@@ -390,12 +392,12 @@ class INV16StepIndexedFomodLockBijection(unittest.TestCase):
         got = {}
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
             for pair in pairs: got[pair] = _p.fomod_run(d, {"fomod_locks": {"1:2": _p.fomod_locks(pair)}})
-        self.assertEqual({pair: [f"{_p.LANG} / {c}" for c in pair] for pair in pairs}, got)
+        ae({pair: [f"{_p.LANG} / {c}" for c in pair] for pair in pairs}, got)
         for want, seen in itertools.product(pairs, pairs):
             exp = modops.install_rule_inputs({"fomod_locks": {"1:2": _p.fomod_locks(want)}}, {"name": "Lang", "modid": 1, "fileid": 2})
             with self.subTest(want=want, seen=seen): self.assertIs(want == seen, modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": got[seen]}, exp))
         exp = modops.install_rule_inputs({"fomod_locks": {"1:2": _p.fomod_locks(("English", "Default"))}}, {"name": "Lang", "modid": 1, "fileid": 2})
-        self.assertFalse(modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": [f"{_p.LANG} / Default", f"{_p.LANG} / English"]}, exp))
+        af(modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": [f"{_p.LANG} / Default", f"{_p.LANG} / English"]}, exp))
 
 class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
     OUTCOMES = {"valid_high_conf": ("c0", 0.9), "valid_low_conf": ("c0", 0.6), "none_choice": (None, 0.99), "out_of_domain_choice": ("Evil.esp", 0.99), "exception": None,
@@ -405,11 +407,12 @@ class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
         for det, (outcome, ans) in itertools.product(range(4), self.OUTCOMES.items()):
             names, prov, tri, dlg = _p.culprit_world(r, det)
             run = lambda *a, **k: {"ok": True, "backend": "m", "answer": {"choice": ans[0] or f"c{len(names)}", "confidence": ans[1]}} if ans else {"ok": False}
-            with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(ad, "_active_plugin_names", return_value=[]), \
-                    mock.patch.object(systemone, "_memo", lambda key, make: make()), mock.patch.object(systemone, "_listing", dict), mock.patch.object(models, "run", run), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}):
+            with po(ad, "_providers", prov), po(ad, "_active_plugin_names", []), \
+                    pn(systemone, "_memo", lambda key, make: make()), pn(systemone, "_listing", dict), pn(models, "run", run), mock.patch.dict(os.environ,
+                        {"MODOPS_NO_MODEL_CONFIG": "0"}):
                 got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg)
             with self.subTest(det=det, outcome=outcome):
-                if len(names) < 2: self.assertEqual(names[0] if names else "unknown", got)
+                if len(names) < 2: ae(names[0] if names else "unknown", got)
                 else: self.assertTrue(got in {*names, "unknown"} and (got != "unknown") == (outcome == "valid_high_conf"))
 
 class INV21VisualFidelityAndQualityRankBounds(unittest.TestCase):
@@ -432,11 +435,10 @@ class INV21VisualFidelityAndQualityRankBounds(unittest.TestCase):
     def test_quality_rank_bounds_and_strict_material_monotonicity(self):
         templates = ("TruePBR", "Vanilla PBR AIO", "Complex Material", "4K Pack", "Plain Pack", "2K Pack", "1K Legacy")
         observed = [sort.quality_vfs_rank(name) for name in templates]
-        self.assertEqual(list(range(7)), observed)
-        self.assertTrue(all(a < b for a, b in zip(observed, observed[1:])))
+        self.assertTrue((list(range(7))) == (observed) and (all(a < b for a, b in zip(observed, observed[1:]))))
         for i in range(100):
             rank = sort.quality_vfs_rank(name := f"{templates[i % 7]} {i}", {"name": name, "kind": "nexus"})
-            self.assertEqual((int, True, i % 7), (type(rank), rank in range(7), rank))
+            ae((int, True, i % 7), (type(rank), rank in range(7), rank))
 
 class INV22VfsMaterialRankTopologicalSoundness(unittest.TestCase):
     def test_seeded_dags_preserve_edges_and_cross_component_vfs_rank(self):
@@ -461,7 +463,7 @@ class INV22VfsMaterialRankTopologicalSoundness(unittest.TestCase):
                     field = r.choice(("requires", "patch_for", "after"))
                     if parent not in by[child][field]: by[child][field].append(parent)
             ordered = modops.sort_mods([by[name] for name in load[::-1]])[::-1]
-            self.assertEqual((len(entries), {e["name"] for e in entries}), (len(ordered), set(ordered)))
+            ae((len(entries), {e["name"] for e in entries}), (len(ordered), set(ordered)))
             for e in entries:
                 for field in ("requires", "patch_for", "after"):
                     for parent in e[field]: self.assertLess(ordered.index(parent), ordered.index(e["name"]), (case, field, parent, e["name"]))
@@ -490,11 +492,11 @@ class INV23HeadPartExtraClosureTerminationAndMonotonicity(unittest.TestCase):
             T = cl(S)
             closed = [{v for i, v in enumerate(V) if mask >> i & 1} for mask in range(1 << n)]
             closed = [U for U in closed if S <= U and all(u not in U or v in U for u, v in E)]
-            self.assertIn(T, closed); self.assertTrue(all(T <= U for U in closed)); self.assertEqual(T, cl(T))
+            self.assertTrue(((T) in (closed) and (all(T <= U for U in closed))) and (T) == (cl(T)))
             for u, e in E:
-                if u in S: self.assertEqual(T, cl(S | {e})); redundant += 1
+                if u in S: ae(T, cl(S | {e})); redundant += 1
             for w in set(V) - T: U = cl(S | {w}); self.assertTrue(T < U); separations += 1
-        self.assertGreater(redundant, 0); self.assertGreater(separations, 0)
+        self.assertTrue((redundant) > (0) and (separations) > (0))
 class INV24DisabledDllSelfHealAndBosBatchPayloadConservation(unittest.TestCase):
     def test_disabled_dll_self_heal_and_bos_batch_payload_conservation(self):
         import modops_mcm as mcm, test_smoke_mcm as sm; r = random.Random(f"{SEED}:INV24")
@@ -513,26 +515,26 @@ class INV24DisabledDllSelfHealAndBosBatchPayloadConservation(unittest.TestCase):
                 entry = {"sha256": hashlib.sha256(b"x").hexdigest()}
                 if receipt != "absent": sm._w(f / ".modops-install.json", json.dumps([] if receipt == "invalid" else {"sha256": entry["sha256"]}))
                 expected = receipt != "invalid" and all(stem in active for stem in disabled)
-                with self.subTest(i=i, receipt=receipt): self.assertEqual(expected, modops.github_folder_intact(f, entry))
+                with self.subTest(i=i, receipt=receipt): ae(expected, modops.github_folder_intact(f, entry))
         for i in range(25):
             c = sm.RuntimeSettingsAuditSmoke("test_bos4_root_swap_ini_migration_is_snapshot_backed")
             c.setUp(); self.addCleanup(c.doCleanups); c._seed_stack()
-            prof = c.ctx.profile_dir; sm._w(prof / "modlist.txt", (prof / "modlist.txt").read_text("utf-8") + "+Swaps\n+BOS\n")
+            prof = c.ctx.profile_dir; sm._w(prof / "modlist.txt", rtxt(prof / "modlist.txt") + "+Swaps\n+BOS\n")
             sm._w(c.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", b"dll")
             roots = [c.mo2 / "overwrite", c.mo2 / "mods/Swaps"]; rels = ["overwrite/ov_SWAP.ini", "mods/Swaps/a_SWAP.ini", "mods/Swaps/a__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/a_SWAP.ini"]
             rels += [r.choice(("mods/Swaps/b_SWAP.ini", "mods/Swaps/b__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/b_SWAP.ini", "overwrite/extra_SWAP.ini")) for _ in range(r.randint(0, 4))]
             payloads = [r.randbytes(16) for _ in rels]
             if i % 2: payloads[3] = payloads[1]
             for rel, pay in zip(rels, payloads): sm._w(c.mo2 / rel, pay)
-            snap = lambda root: {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            snap = lambda root: {p.relative_to(root): rbytes(p) for p in root.rglob("*") if p.is_file()}
             before = {root: snap(root) for root in roots}
             payloads_before = {root: set(before[root].values()) for root in roots}
             with contextlib.redirect_stdout(io.StringIO()): rep = mcm.apply_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)
-            self.assertEqual((payloads_before, []),
+            ae((payloads_before, []),
                 ({root: set(snap(root).values()) for root in roots}, [p for root in roots for p in root.glob('*_SWAP.ini')]))
-            with contextlib.redirect_stdout(io.StringIO()): self.assertEqual("PASS", mcm.verify_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)["status"])
+            with contextlib.redirect_stdout(io.StringIO()): ae("PASS", mcm.verify_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)["status"])
             with contextlib.redirect_stdout(io.StringIO()): modops.restore(Path(rep["snapshot"]))
-            self.assertEqual(before, {root: snap(root) for root in roots})
+            ae(before, {root: snap(root) for root in roots})
 class INV25CharacterSkinFsmpAndRfrBosCoherence(unittest.TestCase):
     def test_codes_fire_iff_an_invariant_is_violated(self):
         r, bnp, fams, sfx = random.Random(f"{SEED}:INV25"), "BnP Male Skin", ("Males of Skyrim by zzjay", "Tempered Skins for Males"), ("", " 4K", " 2.2 fix", " Update", " v1.3")
@@ -558,7 +560,7 @@ class INV25CharacterSkinFsmpAndRfrBosCoherence(unittest.TestCase):
             if kw["bos"] and kw["rfr"] and "BaseObjectSwapper" not in kw["rfr"][0]: broken.add("rfr_bos4_subdir_target")
             want = sorted({"skin_family_match": "SKIN_HEAD_BODY_MISMATCH", "sk_dummy_match": "SKIN_HEAD_BODY_MISMATCH", "hph_mesh_morph_match": "ORPHAN_HPH_ASSET",
                            "no_player_000007_override": "PLAYER_NPC_OVERRIDE", "fsmp_wind_safe_for_low_mass": "FSMP_WIND_EXPLOSION", "rfr_bos4_subdir_target": "RFR_LEGACY_BOS_TARGET"}[k] for k in broken)
-            with self.subTest(seed=SEED, i=i, kw=kw), tempfile.TemporaryDirectory() as d: self.assertEqual(want, _p.v141_stack(d, **kw)[1])
+            with self.subTest(seed=SEED, i=i, kw=kw), tempfile.TemporaryDirectory() as d: ae(want, _p.v141_stack(d, **kw)[1])
 class INV26Npc7ScandirEquivalenceAndTriHeaderSoundness(unittest.TestCase):
     def test_scandir_verdict_matches_winning_file_and_tri_threshold(self):
         r, names = random.Random(f"{SEED}:INV26"), ("A.esp", "B.esm", "C.esl", "Skyrim.esm", "Dawnguard.esm")
@@ -578,7 +580,7 @@ class INV26Npc7ScandirEquivalenceAndTriHeaderSoundness(unittest.TestCase):
                 _p.put(root / "p/modlist.txt", "".join(f"{'+' if m == 'mods/M0' or r.random() < .8 else '-'}{m[5:]}\n" for m in roots[:-1])), _p.put(root / "p/plugins.txt", "".join(f"*{n}\n" for n in (*names[3:], *active)))
                 ctx = SimpleNamespace(profile_dir=root / "p", mo2=root, game=None)
                 want, got = any((w := audit.winning_file(ctx, vfs.ordered_mods(ctx.profile_dir), n)) and w[1].read_bytes() == bad for n in active), audit.holistic_qa(ctx)["dimensions"]["characters"].get("warnings") or ()
-                with self.subTest(seed=SEED, i=i, verts=verts): self.assertEqual((want, verts > 2000), ("PLAYER_NPC_OVERRIDE" in got, "ORPHAN_HPH_ASSET" in got))
+                with self.subTest(seed=SEED, i=i, verts=verts): ae((want, verts > 2000), ("PLAYER_NPC_OVERRIDE" in got, "ORPHAN_HPH_ASSET" in got))
 
 class INV27ToolRegistryDAGPinAndHostBoundarySoundness(unittest.TestCase):
     def test_dag_merge_pins_and_host_boundaries(self):
@@ -590,9 +592,9 @@ class INV27ToolRegistryDAGPinAndHostBoundarySoundness(unittest.TestCase):
             for a, b in zip(on := [n for n in new if new[n]["enabled"]], on[1:]): new[b]["dag"]["after"].append(a)
             pos = dict(zip(out := bp.merge_registry_stages(bp.STAGES, new), itertools.count()))
             with self.subTest(seed=SEED, i=i):
-                self.assertEqual(set(bp.STAGES) | set(on), set(out))
+                ae(set(bp.STAGES) | set(on), set(out))
                 self.assertTrue(all(pos[d] < pos[s] for s, (deps, _t) in out.items() for d in deps) and all(pos[n] < pos[b] for n in on for b in new[n]["dag"]["before"]))
-                self.assertEqual([out] * 2, [bp.merge_registry_stages(out, {}), bp.merge_registry_stages(bp.STAGES, new)])
+                ae([out] * 2, [bp.merge_registry_stages(out, {}), bp.merge_registry_stages(bp.STAGES, new)])
                 if on: self.assertRaises(ValueError, bp.merge_registry_stages, out, new)  # a second merge never duplicates a stage
                 if len(on) > 1: self.assertRaisesRegex(ValueError, "cycle", bp.merge_registry_stages, bp.STAGES, {**new, on[0]: {"enabled": True, "dag": {"tags": ["plugin"], "after": [on[-1]]}}})
         def ok(**e):
@@ -604,7 +606,7 @@ class INV27ToolRegistryDAGPinAndHostBoundarySoundness(unittest.TestCase):
         for check, good, bad in ((direct, ("example.com", "nexus-cdn.com.evil.org"), ("nexus-cdn.com", "cf-files.nexus-cdn.com", "a.nexus-cdn.com.", "www.nexusmods.com")),
                                  (runs, ("Tool Output", "Console", "COM10"), ("NUL", "con", "Aux.txt", "COM1", "lpt9 .x", "..", "a/b")), (repo, ("a/b.c", "a/.github"), ("a/..", "a/.", "../b", "a/../b"))):
             for value in good + bad: self.assertIs(value in good, check(value), value)
-        self.assertFalse(direct("example.com", "0" * 63) or ok(enabled=True))  # enabled needs a pin
+        af(direct("example.com", "0" * 63) or ok(enabled=True))  # enabled needs a pin
 class INV28InstalledModRegistryFileIdDisambiguation(unittest.TestCase):
     def test_modid_and_fileid_pick_one_folder_in_any_order(self):
         r = random.Random(f"{SEED}:INV28")
@@ -612,7 +614,8 @@ class INV28InstalledModRegistryFileIdDisambiguation(unittest.TestCase):
             rows = [{"folder": f"F{m}_{f}", "modid": m, "fileid": f, "enabled": r.random() < .5} for m in r.sample(range(1, 50), 3) for f in r.sample(range(1, 90), r.randint(1, 4))]
             want = r.choice(rows)
             shuffled = r.sample(rows, len(rows))
-            with self.subTest(seed=SEED, i=i): self.assertEqual({want["folder"]}, {rq.match_installed_mod({"mods": m}, modid=want["modid"], fileid=f)["folder"] for m in (rows, shuffled) for f in (want["fileid"], str(want["fileid"]))})
+            with self.subTest(seed=SEED, i=i): ae({want["folder"]}, {rq.match_installed_mod({"mods": m}, modid=want["modid"],
+                fileid=f)["folder"] for m in (rows, shuffled) for f in (want["fileid"], str(want["fileid"]))})
 class _RenewalProof(FakeRenewal):
     CAND = {"id": "nx-9", "name": "NewMod", "modid": 9, "fileid": 90, "quality_tier": 3, "pin_verified": True, "save_safe": True, "plugins": ["NewMod.esp"], "archive": "NewMod-1.0.zip"}
     def spec(self): return {"slots": {"s": {"current": "old", "candidates": [{"id": "old", "name": "OldMod", "catalogue_name": "OldMod", "modid": 1111, "fileid": 2222, "quality_tier": 1, "pin_verified": True, "plugins": ["OldMod.esp"]}, {**self.CAND, "sha256": self.sha}]}}}
@@ -620,7 +623,7 @@ class _RenewalProof(FakeRenewal):
         with contextlib.redirect_stdout(io.StringIO()): return self.renew(self.spec(), stage_hooks=kw)["results"][0]
     def world(self):
         roots = [self.mo2 / "mods", self.mo2 / "overwrite", *(self.prof / n for n in size.SNAPSHOT_FILES), self.ctx.catalogue]
-        return {str(p): p.read_bytes() for root in roots for p in (root.rglob("*") if root.is_dir() else [root]) if p.is_file()}
+        return {str(p): rbytes(p) for root in roots for p in (root.rglob("*") if root.is_dir() else [root]) if p.is_file()}
 class INV29RenewalConservationCrossSlotUniquenessAndForeignDirGuard(_RenewalProof, unittest.TestCase):
     def test_random_slots_never_share_a_mod(self):
         r = random.Random(f"{SEED}:INV29")
@@ -633,22 +636,23 @@ class INV29RenewalConservationCrossSlotUniquenessAndForeignDirGuard(_RenewalProo
             plan = size.plan_slot_renewals(slots)
             for name, row in ((n, w) for n, w in plan.items() if w["decision"] == "UPGRADE_REPLACE"):
                 ups, others = ups + 1, set().union(*(ident(by[s["current"]]) | (ident(by[plan[n]["id"]]) if plan[n]["decision"] == "UPGRADE_REPLACE" else set()) for n, s in slots.items() if n != name))
-                with self.subTest(seed=SEED, i=i, slot=name): self.assertEqual(set(), ident(by[row["id"]]) & others)
+                with self.subTest(seed=SEED, i=i, slot=name): ae(set(), ident(by[row["id"]]) & others)
         self.assertGreater(ups, 100)
     def test_enabled_count_is_conserved_and_a_foreign_folder_is_refused(self):
-        enabled = lambda: ((self.prof / "modlist.txt").read_text("utf-8").count("+"), sum(e["enabled"] for e in modops.load_json(self.ctx.catalogue)["entries"]))
-        foreign, before, world, res = put(self.mo2 / "mods/NewMod/mine.txt", b"owner"), enabled(), self.world(), self.run_renewal()
-        self.assertEqual(("QUARANTINED", True, world), (res["status"], "FOREIGN_MOD_DIR_COLLISION" in res["reason"], self.world()))
+        enabled = lambda: (rtxt(self.prof / "modlist.txt").count("+"), sum(e["enabled"] for e in modops.load_json(self.ctx.catalogue)["entries"]))
+        foreign, before, world, res = put(self.mp('NewMod/mine.txt'), b"owner"), enabled(), self.world(), self.run_renewal()
+        ae(("QUARANTINED", True, world), (res["status"], "FOREIGN_MOD_DIR_COLLISION" in res["reason"], self.world()))
         foreign.unlink(), foreign.parent.rmdir()
-        self.assertEqual((('PROMOTED', before), {'+NewMod', '-OldMod'}),
-            ((self.run_renewal()['status'], enabled()), set((self.prof / 'modlist.txt').read_text('utf-8').split())))
+        ae((('PROMOTED', before), {'+NewMod', '-OldMod'}),
+            ((self.run_renewal()['status'], enabled()), set(rtxt(self.prof / 'modlist.txt').split())))
 class INV30HardwareResolutionMonotonicityAndSeparatorInvariance(unittest.TestCase):
     def test_every_separator_ceiling_and_incumbent(self):
         name = lambda k, a, b: f"Rocks{a}{k}K{b}Parallax" if k else "Rocks Parallax"
         for (tier, cap), new, old, a, b in itertools.product((("1K", 1), ("2K", 2), ("4K", 8)), (0, 1, 2, 4, 8), (0, 1, 2, 4, 8), "_- (", "_- )"):
             with self.subTest(tier=tier, new=new, old=old, a=a, b=b): self.assertIs((not new or new <= cap) and not (old <= cap and 0 < new < old), size.res_fits(tier, name(old, b, a), name(new, a, b)))
         for a, b, tier in itertools.product("_- ", "_- ", ("1K", "2K")):
-            for rows in itertools.permutations({"fileId": k, "name": name(k, a, b), "version": "1", "category": "MAIN"} for k in (4, 8)): self.assertEqual(4, src._pick_main(rows, tier)["fileId"], (a, b, tier))
+            for rows in itertools.permutations({"fileId": k, "name": name(k, a, b), "version": "1", "category": "MAIN"} for k in (4, 8)): ae(4,
+                src._pick_main(rows, tier)["fileId"], (a, b, tier))
 class INV31RenewalRollbackExactStateAndUniqueSnapshotIds(_RenewalProof, unittest.TestCase):
     def test_every_failing_stage_restores_the_exact_bytes(self):
         put(self.mo2 / "overwrite/keep/a.bin", b"\x00\xff"), put(self.prof / "plugins.txt", b"\xef\xbb\xbf*Skyrim.esm\r\n*OldMod.esp\r\n")
@@ -658,28 +662,30 @@ class INV31RenewalRollbackExactStateAndUniqueSnapshotIds(_RenewalProof, unittest
         dirty = lambda: bool(put(self.prof / "modlist.txt", "+Broken\n") and put(self.mo2 / "overwrite/new.bin", b"n") and (self.mo2 / "overwrite/keep/a.bin").unlink())  # damages the live profile, then fails
         for i, (stage, hook) in enumerate(itertools.product(stages, (boom, dirty)), 1):
             res = self.run_renewal(**{stage: hook})  # a failing R8 also undoes the R7 promotion
-            with self.subTest(stage=stage, i=i): self.assertEqual(("QUARANTINED", False, before, i), (res["status"], "SNAPSHOT" in res["reason"], self.world(), len([p for p in (self.base / "snaps").iterdir() if not p.name.startswith(".")])))
-        self.assertEqual("PROMOTED", self.run_renewal()["status"])
+            with self.subTest(stage=stage, i=i): ae(("QUARANTINED", False, before, i), (res["status"], "SNAPSHOT" in res["reason"], self.world(),
+                len([p for p in (self.base / "snaps").iterdir() if not p.name.startswith(".")])))
+        ae("PROMOTED", self.run_renewal()["status"])
 class INV32SnapshotIntegrityTamperRefusal(FakeMO2, unittest.TestCase):
     def test_one_changed_or_injected_file_restores_nothing(self):
         r = random.Random(f"{SEED}:INV32")
-        self.profile_files(modlist="+A\n", plugins="*A.esp\n"), put(self.ctx.profile_dir / "saves/s.ess", b"save"), put(self.mo2 / "mods/A/a/x.bin", b"good"), put(self.ini / "Skyrim.ini", "[General]\n")
-        live = lambda: {str(p): p.read_bytes() for root in (self.ctx.profile_dir, self.mo2 / "mods", self.ini) for p in root.rglob("*") if p.is_file()}
+        self.profile_files(modlist="+A\n", plugins="*A.esp\n"), put(self.pf("saves/s.ess"), b"save"), put(self.mp('A/a/x.bin'),
+            b"good"), put(self.ini / "Skyrim.ini", "[General]\n")
+        live = lambda: {str(p): rbytes(p) for root in (self.ctx.profile_dir, self.mo2 / "mods", self.ini) for p in root.rglob("*") if p.is_file()}
         with contextlib.redirect_stdout(io.StringIO()):
             snap = modops.snapshot(self.ctx, mods=["A"])
             good = live()
-            for path in good: Path(path).write_bytes(b"live")
+            for path in good: put(Path(path), b"live")
             changed = live()
             files = [p for p in (snap / "payload").rglob("*") if p.is_file()]
             for victim in files:
-                at = r.randrange(len(raw := victim.read_bytes()))
-                victim.write_bytes(raw[:at] + bytes([raw[at] ^ 1 << r.randrange(8)]) + raw[at + 1:])
-                with self.subTest(victim=victim.name): self.assertRaises(modops.ModopsError, modops.restore, snap), self.assertEqual(changed, live())
-                victim.write_bytes(raw)
+                at = r.randrange(len(raw := rbytes(victim)))
+                put(victim, raw[:at] + bytes([raw[at] ^ 1 << r.randrange(8)]) + raw[at + 1:])
+                with self.subTest(victim=victim.name): self.assertRaises(modops.ModopsError, modops.restore, snap), ae(changed, live())
+                put(victim, raw)
             for extra in (put(p / "injected.esp") for p in {p.parent for p in files} - {snap / "payload"}):
-                with self.subTest(extra=extra): self.assertRaises(modops.ModopsError, modops.restore, snap), self.assertEqual(changed, live()), extra.unlink()
+                with self.subTest(extra=extra): self.assertRaises(modops.ModopsError, modops.restore, snap), ae(changed, live()), extra.unlink()
             modops.restore(snap)
-        self.assertEqual({**good, str(self.ctx.profile_dir / "saves/s.ess"): b"live"}, live())  # a save made after the snapshot is never taken back
+        ae({**good, str(self.pf("saves/s.ess")): b"live"}, live())  # a save made after the snapshot is never taken back
 class INV33ZeroGeneratorPlayer0x7NonMutation(ts._ProfileBase, unittest.TestCase):
     PEER = ("skyrim.esm", 0x800, b"NPC_")  # the positive control beside the player
     def test_cht_fill_and_conflict_patch_emit_the_peer_never_the_player(self):
@@ -689,14 +695,15 @@ class INV33ZeroGeneratorPlayer0x7NonMutation(ts._ProfileBase, unittest.TestCase)
         visible = {n.casefold(): {"name": n, "path": self.mo2 / "mods" / n[:-4] / n} for n in ("Skyrim.esm", "A.esp", "B.esp")}
         fix = lambda fid: {"id": f"f{fid}", "plugin": "Skyrim.esm", "type": "NPC_", "object_id": fid, "script": "S", "properties": [{"name": "P", "target": {"plugin": "Skyrim.esm", "object_id": 0x800, "type": "NPC_", "edid": "N2048"}}]}
         got = cp.run(order := [v["name"] for v in visible.values()], visible, set(), lambda _k: frozenset({"Names", "Actors.Factions.Add"}), vmad_fixes=[fix(7), fix(0x800)])
-        self.assertEqual(([self.PEER], [self.PEER], True), ([p["rk"] for p in got["analysis"]["plans"]], [i["rk"] for k, i in got["items"] if k == "rec"], "VMAD_FIX VMAD_FIX_PLAYER_REFUSED" in {s["reason"] for s in got["skipped"]}))
+        ae(([self.PEER], [self.PEER], True), ([p["rk"] for p in got["analysis"]["plans"]], [i["rk"] for k, i in got["items"] if k == "rec"],
+            "VMAD_FIX VMAD_FIX_PLAYER_REFUSED" in {s["reason"] for s in got["skipped"]}))
         self.profile(["B", "A", "Skyrim"], order)
         res = tr.build_cht_fill(self.ctx, {"Prisoner": "囚犯", "Iron Man": "鐵人"}, self.base / "out" / tr.FILL_NAME)
-        self.assertEqual({self.PEER}, set().union(*(cp.scan_plugin(f["path"], Path(f["path"]).name)["recs"] for f in res["files"])))
+        ae({self.PEER}, set().union(*(cp.scan_plugin(f["path"], Path(f["path"]).name)["recs"] for f in res["files"])))
     def test_face_forward_repairs_the_peer_never_the_player(self):
         broken, key = (t := _face(self)).subs([0x01000800]), ("skyrim.esm", "00000800")
         for name in ("Patch", "Fill"): pf.write_plugin(t.mods / name / f"{name}.esp", ["Skyrim.esm", "Gone.esp"], {b"NPC_": {7: broken, pf.NPC: broken}})
-        self.assertEqual(([key], (['skyrim.esm:00000800'], {key})),
+        ae(([key], (['skyrim.esm:00000800'], {key})),
             ([row[0] for row in ff.detect(ff._load_order(t.load_order()))],
             (ff.run(t.load_order(), t.base, t.state)['npcs'], set(ff.chk.npc_records(t.mods / ff.MOD / ff.PLUGIN)))))
 def _face(case):  # the P3 face-forward world: broken heads whose FaceGen source is Skyrim.esm
@@ -710,8 +717,8 @@ class INV34FaceForwardBijectiveRemap253CapAndUnicodeMasters(unittest.TestCase):
             used, pos = set(r.sample(pool := [f"m{k}.esp" for k in range(300)], r.randint(1, 253))), {n: k for k, n in enumerate(r.sample(pool, 300))}
             masters, fid = ff.compact_masters(used, pos)
             keys = {(r.choice(masters), r.randrange(1, 1 << 24)) for _ in range(60)}
-            with self.subTest(seed=SEED, i=i): self.assertEqual((sorted(used, key=pos.get), keys), (masters, {(masters[v >> 24], v & 0xFFFFFF) for v in map(fid, keys)}))
-        for name, raw in (("中文臉.esp", "中文臉.esp".encode()), ("é.esp", b"\xe9.esp"), ("A.esp", b"A.esp")): self.assertEqual(raw + b"\0", cp.encode_master(name))
+            with self.subTest(seed=SEED, i=i): ae((sorted(used, key=pos.get), keys), (masters, {(masters[v >> 24], v & 0xFFFFFF) for v in map(fid, keys)}))
+        for name, raw in (("中文臉.esp", "中文臉.esp".encode()), ("é.esp", b"\xe9.esp"), ("A.esp", b"A.esp")): ae(raw + b"\0", cp.encode_master(name))
     def test_build_stops_at_253_masters_and_keeps_every_reference(self):
         t, npcs, face = _face(self), (0x800, 0x801, 0x802), "中文臉.esp"
         t.skyrim = {n: pf.npc() for n in npcs}
@@ -722,33 +729,37 @@ class INV34FaceForwardBijectiveRemap253CapAndUnicodeMasters(unittest.TestCase):
             pf.write_plugin(t.mods / f"P{k}/P{k}.esp", ["Skyrim.esm", *(g.encode().decode("latin-1") for g in ghosts[n])], {b"NPC_": {n: t.subs([0x01000999], [(b"SPLO", pf.u32((j + 1) << 24 | 0xA00 + j)) for j in range(count)])}})
         res = ff.run(t.load_order(), t.base, t.state)
         out = t.mods / ff.MOD / ff.PLUGIN
-        self.assertEqual(("GENERATED", ["skyrim.esm:00000800", "skyrim.esm:00000802"], [("skyrim.esm:00000801", "MORE_THAN_253_MASTERS")]), (res["status"], res["npcs"], [tuple(u) for u in res["unfixed"]]))
-        self.assertTrue(len(masters := ff.read_tes4(io.BytesIO(raw := out.read_bytes()), len(raw))["masters"]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in raw)
+        ae(("GENERATED", ["skyrim.esm:00000800", "skyrim.esm:00000802"], [("skyrim.esm:00000801", "MORE_THAN_253_MASTERS")]), (res["status"], res["npcs"],
+            [tuple(u) for u in res["unfixed"]]))
+        self.assertTrue(len(masters := ff.read_tes4(io.BytesIO(raw := rbytes(out)),
+            len(raw))["masters"]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in raw)
         for n in (0x800, 0x802):
             _head, subs, names = ff._raw_npcs(out, {key := ("skyrim.esm", f"{n:08x}")})[key]
-            self.assertEqual([(g, 0xA00 + j) for j, g in enumerate(ghosts[n])], [(names[v >> 24], v & 0xFFFFFF) for tag, p in subs if tag == b"SPLO" for v in struct.unpack("<I", p)])
+            ae([(g, 0xA00 + j) for j, g in enumerate(ghosts[n])], [(names[v >> 24], v & 0xFFFFFF) for tag,
+                p in subs if tag == b"SPLO" for v in struct.unpack("<I", p)])
 class INV35UniversalTuneBoundsAndOSRestoreIdempotence(FakeMO2, unittest.TestCase):
     def test_framerates_stay_ordered_and_below_refresh(self):
         self.profile_files(modlist="+Core\n")
-        put(self.mo2 / "mods/Core/SKSE/Plugins/EngineFixes.toml", "[Patches]\n"), put(self.mo2 / "mods/Core/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\n"), put(self.mo2 / "mods/Core/SKSE/Plugins/CommunityShaders.dll")
+        put(self.mp('Core/SKSE/Plugins/EngineFixes.toml'), "[Patches]\n"), put(self.mp('Core/SKSE/Plugins/SSEDisplayTweaks.ini'),
+            "[Render]\n"), put(self.mp('Core/SKSE/Plugins/CommunityShaders.dll'))
         r = random.Random(f"{SEED}:INV35")
         for hz, vrr in itertools.product(sorted({24, 30, 48, 60, 144, 199, 200, 240, 360, *r.sample(range(24, 361), 12)}), (True, False, None)):
             fps = r.choice((None, 30, 90, 500))
             gpu = r.choice((None, "NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX", "Intel(R) UHD Graphics"))
             vram = r.choice((None, 6, 8, 12, 24, 32))
-            put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps({"gpu": {"vram_bytes": vram and vram << 30}}))
+            wjson(self.pf("modops-hardware-report.json"), {"gpu": {"vram_bytes": vram and vram << 30}})
             res = st.tune(self.ctx, fps=fps, dry_run=True, hardware={"width": 1920, "height": 1080, "refresh_hz": hz, "vrr": vrr, "gpu": gpu})
             val = {s["key"]: s["new"] for f in res["files"] for s in f["settings"]}
             lo, hi, cap = (int(val[k]) for k in ("MinimumFramerate", "MaximumFramerate", "FramerateLimit"))
             with self.subTest(seed=SEED, hz=hz, vrr=vrr, fps=fps, gpu=gpu, vram=vram):
                 self.assertTrue(0 < lo <= cap <= hz and lo <= hi <= hz, (lo, hi, cap))
-                if vram is None: self.assertEqual(("medium", True, False), (*(st._hw_preset(self.ctx)[k] for k in ("name", "fallback")), res["frame_generation"]))
-                if gpu is None or hz < 200: self.assertFalse(res["frame_generation"])
+                if vram is None: ae(("medium", True, False), (*(st._hw_preset(self.ctx)[k] for k in ("name", "fallback")), res["frame_generation"]))
+                if gpu is None or hz < 200: af(res["frame_generation"])
     def test_os_apply_then_restore_is_the_identity(self):
         r = random.Random(f"{SEED}:INV35os")
         exe = r"C:\Games\Skyrim Special Edition\SkyrimSE.exe"
         ctx = SimpleNamespace(mo2=Path("E:/M"), profile_dir=self.base, game_exe=exe)
-        _ = put(self.base / "modops-hardware-report.json", json.dumps({"system": {"hardware_gpus": 2}}))
+        _ = wjson(self.base / "modops-hardware-report.json", {"system": {"hardware_gpus": 2}})
         for i in range(40):
             fake = _os.FakeOS()
             fake.la, fake.d83, fake.active = r.randrange(4), r.randrange(2), r.choice(sorted(fake.schemes))
@@ -758,10 +769,10 @@ class INV35UniversalTuneBoundsAndOSRestoreIdempotence(FakeMO2, unittest.TestCase
             if r.random() < .7: fake.reg[("HKCU", _os.hw.AUTOHDR_KEY, exe)] = r.choice(("AutoHDREnable=1;", "AppStatus=1;gpupreference=1;", "GpuPreference=2;", ""))
             before = fake.state()
             kw = {"include_mpo": r.random() < .5, "fix_autohdr": r.random() < .5, "reg_reader": fake.read, "cache_dirs": []}
-            with self.subTest(seed=SEED, i=i), mock.patch.object(_os.hw, "has_battery", return_value=r.random() < .5):
+            with self.subTest(seed=SEED, i=i), po(_os.hw, "has_battery", r.random() < .5):
                 res = _os.hw.apply_os_optimization(ctx, dry_run=False, backup_dir=self.base, runner=fake.run, reg_writer=fake.write, **kw)
-                self.assertEqual([], _os.hw.apply_os_optimization(ctx, runner=fake.run, **kw)["steps"])  # a second apply plans nothing
-                for _ in range(2): _os.hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write), self.assertEqual(before, fake.state())
+                ae([], _os.hw.apply_os_optimization(ctx, runner=fake.run, **kw)["steps"])  # a second apply plans nothing
+                for _ in range(2): _os.hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write), ae(before, fake.state())
 class INV36VersionWeakOrderAndUpdateEpistemicHonesty(FakeMO2, unittest.TestCase):
     def test_strict_weak_order_and_zero_padding(self):
         r, newer, core = random.Random(f"{SEED}:INV36"), modops.version_newer, lambda: ".".join(str(r.randrange(3)) for _ in range(r.randint(1, 4)))
@@ -775,10 +786,11 @@ class INV36VersionWeakOrderAndUpdateEpistemicHonesty(FakeMO2, unittest.TestCase)
         for states in itertools.product(("unknown", "same", "newer"), repeat=3):
             modops.write_json(path, {"updates": [{"name": f"T{i}"} for i in range(3)]})
             rows = [{"name": f"T{i}", "source": "tool", "repo": f"o/t{i}", "installed": "1", "available": {"same": "1", "newer": "2"}.get(s, s), "update": s == "newer"} for i, s in enumerate(states)]
-            with self.subTest(states=states), mock.patch.object(modops, "detect_updates", return_value=rows), contextlib.redirect_stdout(io.StringIO()) as out: modops.run_update(self.args)
+            with self.subTest(states=states), po(modops, "detect_updates", rows), contextlib.redirect_stdout(io.StringIO()) as out: modops.run_update(self.args)
             text = out.getvalue()
             kept = {u["name"] for u in modops.load_json(path)["updates"]}
-            self.assertEqual(("unknown" in states, set(states) == {"same"}, {f"T{i}" for i, s in enumerate(states) if s != "same"}), ("UNVERIFIED (unknown)" in text, "up to date" in text, kept), states)
+            ae(("unknown" in states, set(states) == {"same"}, {f"T{i}" for i, s in enumerate(states) if s != "same"}), ("UNVERIFIED (unknown)" in text,
+                "up to date" in text, kept), states)
 def _env(case, base):  # a FakeMO2 environment used as a helper: it is never collected as a TestCase of its own
     t = type("Env", (base, unittest.TestCase), {"runTest": lambda self: None})()
     t.setUp(), case.addCleanup(t.doCleanups)
@@ -795,7 +807,7 @@ class INV37PersistentWorldCellIsNeverPlacedInAnExteriorBlock(unittest.TestCase):
             path, info, _ = t.written(res, order, visible)  # runs validate_plugin
             got = t.read_back(path)
             with self.subTest(flags=flags):
-                self.assertEqual(((forwarded, skipped), {t.sky_key(2321)}),
+                ae(((forwarded, skipped), {t.sky_key(2321)}),
                     (({k[1] for k in got if k[2] == b'CELL'}, {(s['record'], s['reason']) for s in res['skipped']}),
                     {t.keys(got['skyrim.esm', n, b'CELL'], 'XCIM')[0] for n in forwarded}))
 class INV38Utf8MasterRoundTripsEndToEnd(unittest.TestCase):
@@ -808,19 +820,22 @@ class INV38Utf8MasterRoundTripsEndToEnd(unittest.TestCase):
             t.mod("ModA", {"A.esp": plugin_bytes(armo(0x900, 0x01000A00), masters=(cpt.SKY, "@@")).replace(sub("MAST", b"@@\0"), sub("MAST", raw + b"\0"))})
             data = bytearray((path := t.mo2 / "mods/ModA/A.esp").read_bytes())
             struct.pack_into("<I", data, 4, data.index(b"GRUP") - 24), path.write_bytes(data)  # the real name is longer than its placeholder
-            self.assertEqual([cpt.SKY, name], vfs._tes4(path)["masters"])
+            ae([cpt.SKY, name], vfs._tes4(path)["masters"])
             res, order, visible = t.execute(["ModB", "ModA", "Han"], [name, "A.esp", "B.esp"], {"a.esp": {"Keywords"}})
             out, info, built = t.written(res, order, visible)  # runs validate_plugin
             with self.subTest(name=name):
-                self.assertEqual(([cpt.SKY, name], info["masters"], True), (info["masters"], vfs._tes4(out)["masters"], sub("MAST", raw + b"\0") in built))
-                self.assertIn((name.casefold(), 0xA00), t.keys(t.read_back(out)["skyrim.esm", 0x800, b"ARMO"], "KWDA"))
-                out.write_bytes(built.replace(raw, b"x" * len(raw)))  # counterexample: another master of the same length
+                self.assertTrue(
+                    (([cpt.SKY, name], info["masters"], True)) == ((info["masters"], vfs._tes4(out)["masters"], sub("MAST", raw + b"\0") in built))
+                    and ((name.casefold(), 0xA00)) in (t.keys(t.read_back(out)["skyrim.esm", 0x800, b"ARMO"], "KWDA"))
+                )
+                put(out, built.replace(raw, b"x" * len(raw)))  # counterexample: another master of the same length
                 self.assertRaisesRegex(ValueError, "masters not in the load order", cp.validate_plugin, out, info, order, visible)
 class INV39LootLiteralNamesAreNotRegexes(unittest.TestCase):
     def test_literal_metacharacters_and_real_regexes(self):
         active = lambda text, *on: bt.evaluate(f'active("{text}")', bt.ConditionContext(active=on))
         for name, regex_twin in (("Foo+Bar.esp", "FoooBar.esp"), ("Mod (SE).esp", "Mod SE.esp"), ("Patch [1].esp", "Patch 1.esp")):
-            with self.subTest(name=name): self.assertEqual([True, True, False, False], [active(name, name), active(name, name.upper()), active(name, regex_twin), active(name)])
+            with self.subTest(name=name): ae([True, True, False, False], [active(name, name), active(name, name.upper()), active(name, regex_twin),
+                active(name)])
         for text, on, want in ((r"Patch \[\d\]\.esp", "Patch [1].esp", True), (r"Foo.*\.esp", "Foo+Bar.esp", True), (r"(A|B)\.esp", "B.esp", True), (r"Foo.*\.esp", "Bar.esp", False)):
             with self.subTest(text=text, on=on): self.assertIs(want, active(text, on))
 class INV40KilledCompactAndFaceForwardRetryAndCellGuard(unittest.TestCase):
@@ -831,24 +846,25 @@ class INV40KilledCompactAndFaceForwardRetryAndCellGuard(unittest.TestCase):
     def test_a_killed_compact_retries_and_a_foreign_backup_is_kept(self):
         t, orig = self.compact()
         put(orig, t.original), put(t.folder / ".modops-compact-Pack.esp.tmp", b"half")  # killed before the receipt
-        self.assertEqual(("COMPACTED", t.original, "RESTORED", t.original), (t._run_one()["status"], orig.read_bytes(), sc.compact.restore_compacted(t.path)["status"], t.path.read_bytes()))
+        ae(("COMPACTED", t.original, "RESTORED", t.original), (t._run_one()["status"], rbytes(orig),
+            sc.compact.restore_compacted(t.path)["status"], rbytes(t.path)))
         t, orig = self.compact()
         real = os.replace
         def killed(src, dst): return None if Path(dst) == t.path else real(src, dst)  # receipt written, plugin never swapped
-        with mock.patch.object(sc.compact.os, "replace", killed): t._run_one()
-        self.assertEqual((t.original, True, "COMPACTED"), (t.path.read_bytes(), orig.with_name("Pack.esp.json").is_file(), t._run_one()["status"]))
+        with pn(sc.compact.os, "replace", killed): t._run_one()
+        ae((t.original, True, "COMPACTED"), (rbytes(t.path), orig.with_name("Pack.esp.json").is_file(), t._run_one()["status"]))
         t, orig = self.compact()
         put(orig, b"another version")  # counterexample: the only copy of other bytes
-        self.assertEqual(("RECEIPT_CONFLICT", b"another version", t.original), (t._run_one()["reason"], orig.read_bytes(), t.path.read_bytes()))
+        ae(("RECEIPT_CONFLICT", b"another version", t.original), (t._run_one()["reason"], rbytes(orig), rbytes(t.path)))
     def test_a_remapped_interior_cell_is_refused(self):
         t, fid = self.compact()[0], 0x12345
         nest = lambda rec: sc.group(int.from_bytes(b"CELL", "little"), sc.group(fid % 10, sc.group(fid // 10 % 10, rec, 3), 2), 0)
         body = sc.sr(b"EDID", b"Room\0") + sc.sr(b"DATA", b"\1\0")
-        t.path.write_bytes(data := sc.plugin(nest(sc.record(b"CELL", fid, body))))
+        put(t.path, data := sc.plugin(nest(sc.record(b"CELL", fid, body))))
         res = t._run_one()
-        self.assertEqual(("UNSUPPORTED_RECORD", True, data), (res["reason"], "CELL block labels" in res["detail"], t.path.read_bytes()))
-        t.path.write_bytes(sc.plugin(nest(sc.record(b"MISC", fid, sc.sr(b"EDID", b"Room\0")))))  # the same tree without a CELL
-        self.assertEqual("COMPACTED", t._run_one()["status"])
+        ae(("UNSUPPORTED_RECORD", True, data), (res["reason"], "CELL block labels" in res["detail"], rbytes(t.path)))
+        put(t.path, sc.plugin(nest(sc.record(b"MISC", fid, sc.sr(b"EDID", b"Room\0")))))  # the same tree without a CELL
+        ae("COMPACTED", t._run_one()["status"])
     def test_a_killed_face_forward_is_not_foreign(self):
         for left in ((), (ff.PLUGIN + ".tmp",), (ff.PLUGIN + ".tmp", ff.RECEIPT + ".modops-tmp")):
             for foreign in ((), ("owner.txt",), (ff.PLUGIN,)):
@@ -856,38 +872,41 @@ class INV40KilledCompactAndFaceForwardRetryAndCellGuard(unittest.TestCase):
                 (folder := t.mods / ff.MOD).mkdir()
                 for n in left + foreign: put(folder / n, b"mine")
                 with self.subTest(left=left, foreign=foreign):
-                    self.assertEqual(('FOREIGN_FOLDER' if foreign else 'GENERATED', [b'mine'] * len(foreign)),
-                        (ff.run(t.load_order(), t.base, t.state)['status'], [(folder / n).read_bytes() for n in foreign]))
+                    ae(('FOREIGN_FOLDER' if foreign else 'GENERATED', [b'mine'] * len(foreign)),
+                        (ff.run(t.load_order(), t.base, t.state)['status'], [rbytes(folder / n) for n in foreign]))
 class INV41LargeDumpAndUniqueOsBackups(FakeMO2, unittest.TestCase):
     def test_a_bad_or_oversized_dump_is_reported_and_never_read_into_memory(self):
         dump, quiet = self.base / "dumps/SkyrimSE.exe.1.dmp", {"event_reader": lambda *_a, **_k: None, "skse_reader": lambda *_a: []}
         def collect():
-            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(Path, "read_bytes", side_effect=AssertionError("dump read into memory")): return ad.collect(self.ctx, 0, dump_root=dump.parent, papyrus_reader=lambda *_a: [], **quiet)
+            with contextlib.redirect_stdout(io.StringIO()), po(Path, "read_bytes", se=AssertionError("dump read into memory")): return ad.collect(self.ctx, 0,
+                dump_root=dump.parent, papyrus_reader=lambda *_a: [], **quiet)
         put(dump, minidump())
-        self.assertEqual((str(dump), False), (collect()["dump"], "dump_error" in collect()))
-        with mock.patch.object(ad.mmap, "mmap", side_effect=OSError(12, "Not enough memory")): self.assertIn("Not enough memory", collect()["dump_error"])
-        with mock.patch.object(ad, "MAX_DUMP_BYTES", 1 << 20):
+        ae((str(dump), False), (collect()["dump"], "dump_error" in collect()))
+        with po(ad.mmap, "mmap", se=OSError(12, "Not enough memory")): ain("Not enough memory", collect()["dump_error"])
+        with pn(ad, "MAX_DUMP_BYTES", 1 << 20):
             with dump.open("r+b") as f: f.truncate((1 << 20) + 1)
-            self.assertEqual((None, True), ((res := collect())["dump"], "invalid minidump header" in res["dump_error"]))
+            ae((None, True), ((res := collect())["dump"], "invalid minidump header" in res["dump_error"]))
         put(dump, b"")
-        self.assertIn("dump_error", collect())
+        ain("dump_error", collect())
     def test_two_backups_in_one_clock_tick_never_collide(self):
         fake = _os.FakeOS()
         ctx = SimpleNamespace(mo2=Path("E:/M"), profile_dir=self.base, game_exe=None)
         before = fake.state()
         kw = {"dry_run": False, "backup_dir": self.base / "b", "runner": fake.run, "reg_writer": fake.write, "reg_reader": fake.read, "cache_dirs": []}
-        with mock.patch.object(_os.hw.time, "time_ns", return_value=10**18), mock.patch.object(_os.hw.time, "strftime", return_value="20260101-000000"):
+        with po(_os.hw.time, "time_ns", 10**18), po(_os.hw.time, "strftime", "20260101-000000"):
             first, second = (_os.hw.apply_os_optimization(ctx, **kw)["backup"] for _ in range(2))
-        self.assertEqual({Path(first), Path(second)}, set((self.base / "b").glob("os-optimize-backup-*.json")))
-        self.assertTrue(first != second and fake.state() != before)
+        self.assertTrue(
+            ({Path(first), Path(second)}) == (set((self.base / "b").glob("os-optimize-backup-*.json"))) and (first != second and fake.state() != before)
+        )
         _os.hw.restore_os_optimization(first, runner=fake.run, reg_writer=fake.write)
-        self.assertEqual(before, fake.state())  # the second backup did not overwrite the first
+        ae(before, fake.state())  # the second backup did not overwrite the first
 class INV42ReceiptStateHashHairMassAndHolisticPrecision(unittest.TestCase):
     def test_wind_warns_only_on_the_winning_low_mass(self):
         for mass, bad in (("0.01", True), ("50", False), ("<!-- x -->50", False)):
             xml = f"<!-- <mass>0.01</mass> --><mass>{mass}</mass>" if mass == "50" else f"<mass>{mass}</mass>"
             with self.subTest(mass=mass), tempfile.TemporaryDirectory() as d:  # "Extra" wins over the remake's own 0.01
-                self.assertEqual(["FSMP_WIND_EXPLOSION"] if bad else [], _p.v141_stack(d, hair=True, smp_dll=True, wind=(True, 1.0), files=[("meshes/hair/smp/hair.xml", xml)])[1])
+                ae(["FSMP_WIND_EXPLOSION"] if bad else [], _p.v141_stack(d, hair=True, smp_dll=True, wind=(True, 1.0), files=[("meshes/hair/smp/hair.xml",
+                    xml)])[1])
     def test_known_upstream_gaps_are_info_and_new_ones_warn(self):
         vmad = lambda n: struct.pack("<hhHH", 5, 2, 1, len(n)) + n.encode() + b"\0\0\0"
         known = "MAG_JourneymanDistribution_Script"
@@ -899,7 +918,7 @@ class INV42ReceiptStateHashHairMassAndHolisticPrecision(unittest.TestCase):
                     put(ctx.profile_dir / "modlist.txt", "+Q\n"), put(ctx.profile_dir / "plugins.txt", f"*{plugin}\n")
                     modops.write_json(ctx.profile_dir / "modops-deleted-records.json", {"status": "WARN", "udr": {"by_plugin": udr}})
                     dims = audit.holistic_qa(ctx)["dimensions"]
-                    self.assertEqual((want, conflicts), (dims["quests"]["status"], dims["conflicts"]["status"]))
+                    ae((want, conflicts), (dims["quests"]["status"], dims["conflicts"]["status"]))
 class INV43ProgressiveGoDefersOnlyBadArchives(unittest.TestCase):
     def install(self, error):
         t = _env(self, cap.CapstoneGoGates)
@@ -922,52 +941,53 @@ class INV43ProgressiveGoDefersOnlyBadArchives(unittest.TestCase):
             with self.subTest(error=repr(error)):
                 exc, out, t = self.install(error)
                 self.assertIsInstance(exc, cap.Stop, out)
-                self.assertEqual({"Chooser": f"{type(error).__name__}: {error}"}, t.size_doc["deferred_reasons"])
+                ae({"Chooser": f"{type(error).__name__}: {error}"}, t.size_doc["deferred_reasons"])
     def test_a_lost_lease_or_unknown_runtime_error_is_never_swallowed(self):
         self.assertTrue(issubclass(modops.DesktopLeaseError, RuntimeError))
         for error in (modops.DesktopLeaseError("lease lost"), modops.DesktopLeaseError("encrypted password"), RuntimeError("engine bug")):
             with self.subTest(error=repr(error)):
                 exc, out, _ = self.install(error)
-                self.assertEqual((error, False), (exc, "DEFERRED" in out))
+                ae((error, False), (exc, "DEFERRED" in out))
 class INV44ToolExitNeedsTwoConsecutiveAbsentPolls(unittest.TestCase):
     def test_restart_gap_and_unreadable_list_are_not_an_exit(self):
         for seq, want, polls in (([{1}, set(), {1}, set(), set()], True, 5), ([ValueError("bad list"), set(), ValueError("bad list"), set(), set()], True, 5),
                                  ([set(), {1}] * 9, False, 11), ([ValueError("bad list")] * 18, False, 11)):  # counterexamples: never two in a row
             clock = FakeClock()
             probe = mock.Mock(side_effect=seq)
-            with self.subTest(seq=seq[:3]): self.assertEqual((want, polls), (modops._wait_tool_exit("x.exe", timeout=10, pids_fn=probe, sleep=clock.sleep, monotonic=clock.now), probe.call_count))
+            with self.subTest(seq=seq[:3]): ae((want, polls), (modops._wait_tool_exit("x.exe", timeout=10, pids_fn=probe, sleep=clock.sleep,
+                monotonic=clock.now), probe.call_count))
 class INV46ArchivedReceiptMovesJsonFirst(unittest.TestCase):
     def test_a_failure_between_the_moves_heals_itself(self):
         real = os.replace
         for fails, stuck in ((".orig", "COMPACTED"), (".json", "COMPACTED"), ("reversed", "RECEIPT_CONFLICT")):
             t, orig = INV40KilledCompactAndFaceForwardRetryAndCellGuard.compact(self)
-            self.assertEqual("COMPACTED", t._run_one()["status"])
+            ae("COMPACTED", t._run_one()["status"])
             if fails == "reversed": t.path.write_bytes(t.original), orig.unlink()  # counterexample: .orig gone first
             else:
                 def move(src, dst):
                     if str(src).endswith("Pack.esp" + fails): raise PermissionError("locked")
                     return real(src, dst)
-                with mock.patch.object(os, "replace", move), self.assertRaises(PermissionError): sc.compact.restore_compacted(t.path)
-                self.assertEqual((t.original, True, fails == ".json"), (t.path.read_bytes(), orig.is_file(), orig.with_name("Pack.esp.json").is_file()))
-            with self.subTest(fails=fails): self.assertEqual(stuck, (res := t._run_one()).get("reason", res["status"]))
+                with pn(os, "replace", move), self.assertRaises(PermissionError): sc.compact.restore_compacted(t.path)
+                ae((t.original, True, fails == ".json"), (rbytes(t.path), orig.is_file(), orig.with_name("Pack.esp.json").is_file()))
+            with self.subTest(fails=fails): ae(stuck, (res := t._run_one()).get("reason", res["status"]))
 class INV47RestoreIsStagedAndHandlesReadOnly(FakeMO2, unittest.TestCase):
-    def live(self): return [self.mo2 / "mods/M/sub/a.txt", self.ini / "Skyrim.ini"]
+    def live(self): return [self.mp('M/sub/a.txt'), self.ini / "Skyrim.ini"]
     def quiet(self, fn, *args, **kw):
         with contextlib.redirect_stdout(io.StringIO()): return fn(*args, **kw)
     def test_read_only_targets_restore_and_a_failed_copy_keeps_the_target(self):
         for p in self.live(): put(p, b"old")
         snap = self.quiet(modops.snapshot, self.ctx, mods=["M"])
         for p in self.live(): put(p, b"new")
-        put(self.mo2 / "mods/M/extra.txt")
+        put(self.mp('M/extra.txt'))
         for name, only in (("copytree", "mods"), ("copy2", "ini")):  # one item at a time
-            with self.subTest(name=name), mock.patch.object(modops.shutil, name, side_effect=OSError(28, "disk full")), self.assertRaises(OSError):
+            with self.subTest(name=name), po(modops.shutil, name, se=OSError(28, "disk full")), self.assertRaises(OSError):
                 self.quiet(modops.restore, snap, keep=lambda rec, *_: rec["root"] != only)
-            self.assertEqual([b"new"] * 2, [p.read_bytes() for p in self.live()])
+            ae([b"new"] * 2, [rbytes(p) for p in self.live()])
         for p in self.live(): p.chmod(0o444)
-        (self.mo2 / "mods/M/sub").chmod(0o555)
+        (self.mp('M/sub')).chmod(0o555)
         self.quiet(modops.restore, snap)
-        self.assertEqual(([b'old'] * 2, []),
-            ([p.read_bytes() for p in self.live()],
+        ae(([b'old'] * 2, []),
+            ([rbytes(p) for p in self.live()],
             [p for p in self.base.rglob('*') if p.name == 'extra.txt' or p.name.endswith(('.modops-new', '.modops-old'))]))
 class INV48AtomicReplaceTempNamesAreUnique(unittest.TestCase):
     def test_interleaved_writers_never_share_a_temp(self):
@@ -977,12 +997,12 @@ class INV48AtomicReplaceTempNamesAreUnique(unittest.TestCase):
                 temps.append(Path(src).name)
                 if len(temps) == 1: modops.atomic_replace_bytes(path, b"second")  # a second writer between write and replace
                 return real(src, dst)
-            with mock.patch.object(os, "replace", interleave): modops.atomic_replace_bytes(path, b"first")
-            self.assertEqual((b"first", 2, [path]), (path.read_bytes(), len(set(temps)), list(Path(d).iterdir())))
+            with pn(os, "replace", interleave): modops.atomic_replace_bytes(path, b"first")
+            ae((b"first", 2, [path]), (rbytes(path), len(set(temps)), list(Path(d).iterdir())))
         for left, want in ((temps, "GENERATED"), (["owner" + temps[0]], "FOREIGN_FOLDER"), ([temps[0] + ".txt"], "FOREIGN_FOLDER")):
             t = _face(self)
             for n in left: put(t.mods / ff.MOD / n, b"mine")
-            with self.subTest(left=left): self.assertEqual(want, ff.run(t.load_order(), t.base, t.state)["status"])
+            with self.subTest(left=left): ae(want, ff.run(t.load_order(), t.base, t.state)["status"])
 class INV49LockedLedgerIsKeptAndCorruptOneMovesAside(unittest.TestCase):
     def test_provenance_and_cache_index(self):
         row = lambda n: {"uid": f"local:{n}", "name": n}
@@ -992,15 +1012,14 @@ class INV49LockedLedgerIsKeptAndCorruptOneMovesAside(unittest.TestCase):
         for write in (prov, cache):
             with self.subTest(write=write.__name__), tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
                 write(path := Path(d) / modops.CACHE_INDEX, "a"), write(path, "b")
-                self.assertEqual({"a", "b"}, names[write](path))
-                before = path.read_bytes()
-                with mock.patch.object(modops, "read_json", side_effect=PermissionError("locked")), self.assertRaises(PermissionError): write(path, "c")
-                self.assertEqual((before, [path]), (path.read_bytes(), list(Path(d).iterdir())))
+                ae({"a", "b"}, names[write](path))
+                before = rbytes(path)
+                with po(modops, "read_json", se=PermissionError("locked")), self.assertRaises(PermissionError): write(path, "c")
+                ae((before, [path]), (rbytes(path), list(Path(d).iterdir())))
                 for bad in (b'{"rows": [', b"[]"):
                     path.write_bytes(bad), write(path, "c")
-                    self.assertEqual({"c"}, names[write](path))
-                    self.assertIn(bad, [p.read_bytes() for p in Path(d).glob(path.name + ".corrupt*")])
-                self.assertEqual(2, len(list(Path(d).glob(path.name + ".corrupt*"))))  # the second never replaces the first
+                    self.assertTrue(({"c"}) == (names[write](path)) and (bad) in ([rbytes(p) for p in Path(d).glob(path.name + ".corrupt*")]))
+                ae(2, len(list(Path(d).glob(path.name + ".corrupt*"))))  # the second never replaces the first
 class INV50LockedArchiveIsNeverQuarantined(FakeMO2, unittest.TestCase):
     def test_only_a_real_mismatch_quarantines(self):
         sha = hashlib.sha256(b"good").hexdigest()
@@ -1011,28 +1030,33 @@ class INV50LockedArchiveIsNeverQuarantined(FakeMO2, unittest.TestCase):
                 path = put((self.mo2 / "downloads" if where == "downloads" else self.base / "cache") / "A.7z", b"wrong")
                 self.ctx.download_cache = self.base / "cache" if where == "cache" else None
                 if where == "cache": modops._write_cache_index(path.parent, {"A.7z": {"sha256": sha, "size": 5}})
-                with self.subTest(where=where, error=error), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(modops, "sha256", side_effect=error, wraps=None if error else modops.sha256):
+                with self.subTest(where=where, error=error), contextlib.redirect_stdout(io.StringIO()), po(modops, "sha256", se=error,
+                    wraps=None if error else modops.sha256):
                     if where == "cache": self.assertIsNone(modops._verified_cache_archive(self.ctx, "A.7z", sha))
                     else:
-                        with mock.patch.object(modops, "download_verified", side_effect=modops.ModopsError("offline")), self.assertRaisesRegex(modops.ModopsError, "locked or unreadable" if error else "offline"): modops.acquire(self.ctx, [row], force=True)
-                self.assertEqual((error is not None, error is None), (path.is_file(), (path.parent / modops.QUARANTINE_DIR).is_dir()))
+                        with po(modops, "download_verified", se=modops.ModopsError("offline")), self.assertRaisesRegex(modops.ModopsError,
+                            "locked or unreadable" if error else "offline"): modops.acquire(self.ctx, [row], force=True)
+                ae((error is not None, error is None), (path.is_file(), (path.parent / modops.QUARANTINE_DIR).is_dir()))
 class INV51BreakerWaitsForTheLongestLimit(unittest.TestCase):
     def test_retry_after_and_reset_both_bind(self):
         now, inf = 1_800_000_000, float("inf")
         for retry, reset, want in ((7200, 3600, 7200), (30, 3600, 3600), (30, None, inf), (None, 3600, 3600), (None, None, inf)):
             b = nx.Breaker(clock=lambda: now)
             b.record(429, {"X-RL-Hourly-Remaining": "0", **({"Retry-After": str(retry)} if retry else {}), **({"X-RL-Hourly-Reset": datetime.datetime.fromtimestamp(now + reset, datetime.timezone.utc).isoformat()} if reset else {})})
-            with self.subTest(retry=retry, reset=reset): self.assertEqual(("OPEN_QUOTA", now + want, False), (b.state, b.until, b.allow()))
+            with self.subTest(retry=retry, reset=reset): ae(("OPEN_QUOTA", now + want, False), (b.state, b.until, b.allow()))
         b = nx.Breaker(clock=lambda: now)
         b.record(429, {"Retry-After": "30"})  # counterexample: quota left, so only Retry-After binds
-        self.assertEqual(now + 30, b.until)
+        ae(now + 30, b.until)
 class INV52InflateNeverPassesItsCap(unittest.TestCase):
     def test_cap_is_exact_and_a_bomb_stays_small(self):
         data = random.Random(f"{SEED}:INV52").randbytes(5000)
         packed = zlib.compress(data)
         rec = lambda n, body: struct.pack("<I", n) + body
-        self.assertEqual((data, None, None, None), (vfs._inflate(packed, 5000), vfs._inflate(packed, 4999), vfs._inflate(packed[:-1], 5000), vfs._inflate(packed + b"x", 5000)))
-        self.assertEqual(data, vfs.decompress_record(rec(5000, packed), 5000))
+        ae(
+            ((data, None, None, None), data,),
+            ((vfs._inflate(packed, 5000), vfs._inflate(packed, 4999), vfs._inflate(packed[:-1], 5000), vfs._inflate(packed + b"x", 5000)),
+             vfs.decompress_record(rec(5000, packed), 5000),),
+        )
         for body, cap_ in ((rec(5000, packed), 4999), (rec(4999, packed), 5000), (rec(5001, packed), 9999), (rec(5000, packed + b"x"), 5000)):
             with self.subTest(cap=cap_), self.assertRaises(vfs.PluginError): vfs.decompress_record(body, cap_)
         bomb = zlib.compress(bytes(32 << 20))
@@ -1055,16 +1079,16 @@ class INV53SnapshotManifestMustBeComplete(_ProfileSnapshot):
     def test_a_wrong_key_set_touches_nothing(self):
         self.fill("old")
         old, manifest = self.state(), (snap := self.snap("u")) / "manifest.json"
-        doc = json.loads(manifest.read_text("utf-8"))
+        doc = rjson(manifest)
         shutil.rmtree(self.ow), self.fill("new")
         new = self.state()
         files = doc["files"]
         for bad in ({}, *({k: v for k, v in files.items() if k != gone} for gone in files), {**files, "extra.txt": None}, {**files, "plugins.txt": "0" * 64}, {**files, "overwrite": None}, None, []):
             modops.write_json(manifest, {**doc, "files": bad})
             with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "SNAPSHOT_CORRUPT"): self.restore(snap)
-            self.assertEqual(new, self.state())
+            ae(new, self.state())
         modops.write_json(manifest, doc), self.restore(snap)  # the intact manifest does restore
-        self.assertEqual(old, self.state())
+        ae(old, self.state())
 class INV54OverwriteIsStagedPastReadOnlyRemnants(_ProfileSnapshot):
     def test_read_only_remnants_and_a_failed_stage(self):
         self.fill("old")
@@ -1074,62 +1098,65 @@ class INV54OverwriteIsStagedPastReadOnlyRemnants(_ProfileSnapshot):
         new = self.state()
         stale = put(self.d / "overwrite.restore/stale.bin")
         for p in (stale, self.ow / "SKSE/new.bin", self.prof / "plugins.txt"): p.chmod(0o444)
-        with mock.patch.object(size.shutil, "copytree", side_effect=OSError(28, "disk full")), self.assertRaises(OSError): self.restore(snap)
-        self.assertEqual(new, self.state())  # counterexample: no stage, no live change
+        with po(size.shutil, "copytree", se=OSError(28, "disk full")), self.assertRaises(OSError): self.restore(snap)
+        ae(new, self.state())  # counterexample: no stage, no live change
         put(stale).chmod(0o444), self.restore(snap)
-        self.assertEqual((old, False), (self.state(), stale.parent.exists()))
+        ae((old, False), (self.state(), stale.parent.exists()))
 class INV55SkseDialogNamesEveryDll(unittest.TestCase):
     def test_spaces_and_uppercase(self):
         with tempfile.TemporaryDirectory() as d:
             row = "plugin {} (00000001 Name 00000001) {} (handle 0)\n".format
             put(Path(d) / "SKSE/skse64.log", row("My Cool Mod.DLL", "disabled, incompatible") + row("plain.dll", "reported as incompatible") + row("Old One.Dll", "must be recompiled") + row("Good Mod.dll", "loaded correctly") + row("notes.txt", "disabled"))
             ctx = SimpleNamespace(ini=Path(d))
-            self.assertEqual((['My Cool Mod.DLL', 'Old One.Dll', 'plain.dll'], ['Other Title.dll']),
+            ae((['My Cool Mod.DLL', 'Old One.Dll', 'plain.dll'], ['Other Title.dll']),
                 (st._dialog_dlls(ctx, 'SKSE Plugin Loader (2.3.1)'), st._dialog_dlls(ctx, 'Other Title.dll')))
 class INV56PrereleaseRanksBelowRelease(unittest.TestCase):
     def test_total_order_chain(self):
         key = ag._version_key
         for chain in (("3.0-alpha-60", "3.0-Alpha-177", "3.0-beta-1", "3.0-rc1", "3.0", "3.0.1", "3.1-alpha-1", "3.1"), ("1.0-rc1", "1.0"), ("5.3.2", "5.3.2a", "5.3.2b", "5.3.3"), ("Alpha-60", "Alpha-100")):
             for i, j in itertools.combinations(range(len(chain)), 2):
-                with self.subTest(low=chain[i], high=chain[j]): self.assertEqual((True, False), (key(chain[i]) < key(chain[j]), key(chain[j]) < key(chain[i])))
-        self.assertEqual((key("3.0-ALPHA-1"), key("1.0"), ()), (key("3.0_alpha.1"), key("", "Tool 1.0"), key("")))
+                with self.subTest(low=chain[i], high=chain[j]): ae((True, False), (key(chain[i]) < key(chain[j]), key(chain[j]) < key(chain[i])))
+        ae((key("3.0-ALPHA-1"), key("1.0"), ()), (key("3.0_alpha.1"), key("", "Tool 1.0"), key("")))
 class INV57MetaCacheAcceptsOnlyLiveAges(unittest.TestCase):
     def test_age_bounds(self):
         now = [1000.0]
         (cache := nx.MetaCache(None, clock=lambda: now[0])).put("k", 60, "v")
         for age, want in ((-1e6, None), (-0.5, None), (0, "v"), (59.5, "v"), (60, None), (1e6, None)):
             now[0] = 1000.0 + age
-            with self.subTest(age=age): self.assertEqual(want, cache.get("k"))
+            with self.subTest(age=age): ae(want, cache.get("k"))
 class INV59ReportOnlyNeverPassesAndPluginLinesDedupe(unittest.TestCase):
     def test_all_report_only_is_unverified(self):
         parts = [(k, "?", {"ok": "ok"}, "ok") for k in ("screen", "language")]
         verdict = lambda *a, **k: {"status": "PASS", "reason": "VISION_EXPECTED"}
         for only, want in (((), "PASS"), (("language",), "PASS"), (("screen", "language"), "UNVERIFIED")):
-            with self.subTest(only=only): self.assertEqual(want, uiqa.two_part_verdict("x.png", parts, judge=verdict, report_only=only)["status"])
+            with self.subTest(only=only): ae(want, uiqa.two_part_verdict("x.png", parts, judge=verdict, report_only=only)["status"])
     def test_plugin_lines_are_unique_ignoring_case(self):
         with tempfile.TemporaryDirectory() as d:
             put(Path(d) / "plugins.txt", "# note\n*A.esp\na.ESP\nB.esp\n"), put(Path(d) / "loadorder.txt", "A.esp\nb.esp\nB.ESP\n")
-            self.assertEqual(["b.ESP", "New.esp"], modops_shared.enable_plugin_lines(d, ["b.ESP", "New.esp", "NEW.esp", "a.esp"]))
-            self.assertEqual((["# note", "*A.esp", "*B.esp", "*New.esp"], ["A.esp", "b.esp", "New.esp"]), tuple((Path(d) / n).read_text("utf-8").splitlines() for n in ("plugins.txt", "loadorder.txt")))
-            self.assertEqual([], modops_shared.enable_plugin_lines(d, ["NEW.ESP"]))
+            ae(["b.ESP", "New.esp"], modops_shared.enable_plugin_lines(d, ["b.ESP", "New.esp", "NEW.esp", "a.esp"]))
+            ae((["# note", "*A.esp", "*B.esp", "*New.esp"], ["A.esp", "b.esp", "New.esp"]),
+                tuple(rtxt(Path(d) / n).splitlines() for n in ("plugins.txt", "loadorder.txt")))
+            ae([], modops_shared.enable_plugin_lines(d, ["NEW.ESP"]))
 class INV60NoLaunchWithoutASaveBackup(FakeMO2, unittest.TestCase):
     def test_a_failed_backup_never_starts_mo2(self):
         class Started(Exception): pass
         def launch(backup, budget=False):
             self.ctx._go_launch_budget = modops.GameLaunchBudget() if budget else None
             with contextlib.ExitStack() as s:
-                for p in (mock.patch.object(modops, "skyrim_running", return_value=False), mock.patch.object(st, "skyrim_pids", return_value=set()), mock.patch.object(modops.modops_worldqa, "prepare_plain_launch_qa", return_value={}),
+                for p in (po(modops, "skyrim_running", False), po(st, "skyrim_pids", set()), po(modops.modops_worldqa, "prepare_plain_launch_qa", {}),
                           mock.patch.object(modops, "backup_saves", **backup), contextlib.redirect_stdout(io.StringIO())): s.enter_context(p)
-                popen = s.enter_context(mock.patch.object(modops.subprocess, "Popen", side_effect=Started))
+                popen = s.enter_context(po(modops.subprocess, "Popen", se=Started))
                 try: modops.launch(self.ctx)
                 except (Started, OSError, modops.ModopsError) as exc: return type(exc), popen.call_count
         put(self.ini / "Saves/a.ess", b"save")
         for budget in (False, True):
             with self.subTest(budget=budget):
-                self.assertEqual((OSError, 0), launch({"side_effect": OSError(28, "disk full")}, budget))
-                self.assertEqual((Started, 1), launch({"side_effect": modops.backup_saves}, budget))  # the real backup lets it start
-        self.assertEqual((modops.ModopsError, 0), launch({"return_value": self.base}, True))  # a backup without its manifest
-        self.assertEqual({b"save"}, {p.read_bytes() for p in self.ctx.backup.glob("saves-*/formal/a.ess")})
+                ae(
+                    ((OSError, 0), (Started, 1),),
+                    (launch({"side_effect": OSError(28, "disk full")}, budget), launch({"side_effect": modops.backup_saves}, budget),),
+                )  # the real backup lets it start
+        ae((modops.ModopsError, 0), launch({"return_value": self.base}, True))  # a backup without its manifest
+        ae({b"save"}, {rbytes(p) for p in self.ctx.backup.glob("saves-*/formal/a.ess")})
 class INV62NoWriteEscapesItsRoot(unittest.TestCase):
     def test_archive_members_and_links(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1145,9 +1172,9 @@ class INV62NoWriteEscapesItsRoot(unittest.TestCase):
             nested = zip_file(Path(d) / "n.zip", {"sub/evil.txt": b"x"})
             for out in (base, base / "sub"):
                 with self.subTest(out=out.name), self.assertRaises(modops.ModopsError): modops.extract(nested, out)
-            self.assertEqual(([], []), (list(outside.iterdir()), list(Path(d).rglob("evil.txt"))))
+            ae(([], []), (list(outside.iterdir()), list(Path(d).rglob("evil.txt"))))
             modops.extract(nested, base / "plain")  # counterexample: the same member without a link
-            self.assertEqual(b"x", (base / "plain/sub/evil.txt").read_bytes())
+            ae(b"x", rbytes(base / "plain/sub/evil.txt"))
     def test_atomic_replace_swaps_the_link_and_never_writes_through_it(self):
         with tempfile.TemporaryDirectory() as d:
             for i, make in enumerate((os.link, os.symlink)):
@@ -1156,7 +1183,7 @@ class INV62NoWriteEscapesItsRoot(unittest.TestCase):
                 try: make(target, link)
                 except OSError: continue  # Windows without the symlink privilege; the hard link always runs
                 modops_shared.atomic_replace_bytes(link, b"inside")
-                self.assertEqual((b"outside", b"inside", False), (target.read_bytes(), link.read_bytes(), link.is_symlink()))
+                ae((b"outside", b"inside", False), (rbytes(target), rbytes(link), link.is_symlink()))
 class INV63HostLockIsExclusive(unittest.TestCase):
     def test_one_of_six_racing_threads_wins_and_a_second_process_waits(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {hl.LOCK_ENV: str(Path(d) / "host.lock")}):
@@ -1168,11 +1195,11 @@ class INV63HostLockIsExclusive(unittest.TestCase):
                     with hl.held("go", timeout=0): return tried.wait(30) >= 0  # held until every rival was judged
                 except hl.HostLockError: return tried.wait(30) < 0
             for _ in range(10):
-                with ThreadPoolExecutor(6) as pool: self.assertEqual([False] * 5 + [True], sorted(pool.map(go, range(6))))
+                with ThreadPoolExecutor(6) as pool: ae([False] * 5 + [True], sorted(pool.map(go, range(6))))
             child = "import sys; sys.path.insert(0, sys.argv[1]); import modops_hostlock as hl\ntry:\n with hl.held('ci', timeout=0): print('IN')\nexcept hl.HostLockError: print('BUSY')"
             run = lambda **env: subprocess.run([sys.executable, "-B", "-c", child, str(TOOLS)], capture_output=True, text=True, timeout=CHILD_LIMIT, env={**os.environ, **env}).stdout.strip()
-            with hl.held("go", timeout=5) as token: self.assertEqual(("BUSY", "BUSY", "IN"), (run(), run(**{hl.TOKEN_ENV: "forged"}), run(**{hl.TOKEN_ENV: token})))
-            self.assertEqual(("IN", False), (run(), hl.lock_path().exists()))
+            with hl.held("go", timeout=5) as token: ae(("BUSY", "BUSY", "IN"), (run(), run(**{hl.TOKEN_ENV: "forged"}), run(**{hl.TOKEN_ENV: token})))
+            ae(("IN", False), (run(), hl.lock_path().exists()))
 class INV64PromotedMastersPrecedePlugins(unittest.TestCase):
     def test_masters_stay_before_the_first_esp(self):
         r = random.Random(f"{SEED}:INV64")
@@ -1182,26 +1209,26 @@ class INV64PromotedMastersPrecedePlugins(unittest.TestCase):
             with self.subTest(i=i, new=new), tempfile.TemporaryDirectory() as d:
                 put(Path(d) / "modlist.txt", "+Old\n+Keep\n"), put(Path(d) / "plugins.txt", "".join(f"*{p}\n" for p in old)), put(Path(d) / "loadorder.txt", "".join(f"{p}\n" for p in old))
                 size._promote_profile_files(d, ["Old"], ["New"], [], new)
-                self.assertEqual("+New\n-Old\n+Keep\n", (Path(d) / "modlist.txt").read_text("utf-8"))
+                ae("+New\n-Old\n+Keep\n", rtxt(Path(d) / "modlist.txt"))
                 for name in ("plugins.txt", "loadorder.txt"):
-                    rows = [ln.lstrip("*") for ln in (Path(d) / name).read_text("utf-8").splitlines()]
+                    rows = [ln.lstrip("*") for ln in rtxt(Path(d) / name).splitlines()]
                     esp = [p.casefold().endswith(".esp") for p in rows]
-                    self.assertEqual((sorted(esp), old, set(old + new)), (esp, [p for p in rows if p in old], set(rows)))
+                    ae((sorted(esp), old, set(old + new)), (esp, [p for p in rows if p in old], set(rows)))
         with tempfile.TemporaryDirectory() as d:  # counterexample: a plain append breaks the order
             put(Path(d) / "loadorder.txt", "a.esm\nb.esp\n"), modops_shared.enable_plugin_lines(d, ["n.esm"])
-            self.assertEqual("a.esm\nb.esp\nn.esm\n", (Path(d) / "loadorder.txt").read_text("utf-8"))
+            ae("a.esm\nb.esp\nn.esm\n", rtxt(Path(d) / "loadorder.txt"))
 class INV65NetworkIsClosedByDefault(unittest.TestCase):
     def test_gateway_redirects_and_providers(self):
         hosts, good = ("api.nexusmods.com",), "https://api.nexusmods.com/v1"
-        self.assertEqual("api.nexusmods.com", net.check_url(good, hosts).hostname)
+        ae("api.nexusmods.com", net.check_url(good, hosts).hostname)
         hop = lambda url: net.Redirects(hosts).redirect_request(net.urllib.request.Request(good), None, 302, "Found", {}, url)
-        self.assertEqual(good + "/x", hop(good + "/x").full_url)
+        ae(good + "/x", hop(good + "/x").full_url)
         for url, code in (("http://api.nexusmods.com/v1", "HTTPS_REQUIRED"), ("https://evil.com", "HOST_NOT_ALLOWED"), ("https://api.nexusmods.com.evil.com", "HOST_NOT_ALLOWED"), ("https://u@api.nexusmods.com", "USERINFO_REFUSED"),
                           ("https://8.8.8.8", "RAW_IP_REFUSED"), ("https://api.nexusmods.com:444", "PORT_REFUSED"), ("file:///C:/x", "HTTPS_REQUIRED")):
             for fn in (lambda u: net.check_url(u, hosts), hop):
                 with self.subTest(url=url), self.assertRaises(net.NetRefused) as got: fn(url)
-                self.assertEqual(code, got.exception.code)
-        self.assertEqual("http://127.0.0.1:8080/v1", models.local_url("http://127.0.0.1:8080/v1/"))
+                ae(code, got.exception.code)
+        ae("http://127.0.0.1:8080/v1", models.local_url("http://127.0.0.1:8080/v1/"))
         for url in ("https://8.8.8.8/v1", "http://8.8.8.8/v1", "https://10.0.0.1/v1", "https://api.openai.com/v1", "https://127.0.0.1:1/v1", "http://127.0.0.1/v1", "http://k@127.0.0.1:1/v1"):
             with self.subTest(url=url), self.assertRaises(ValueError): models.local_url(url)
 class INV66SnapshotRoundTripIsByteExact(_ProfileSnapshot):
@@ -1216,7 +1243,7 @@ class INV66SnapshotRoundTripIsByteExact(_ProfileSnapshot):
             with self.subTest(names=names):
                 self.assertNotEqual(old, self.state())
                 self.restore(snap)
-                self.assertEqual((old, bool(i % 2)), (self.state(), not self.ow.exists()))
+                ae((old, bool(i % 2)), (self.state(), not self.ow.exists()))
         put(snap / "plugins.txt", b"tampered")  # counterexample: other bytes are refused
         self.assertRaisesRegex(RuntimeError, "SNAPSHOT_CORRUPT", self.restore, snap)
-        self.assertEqual(old, self.state())
+        ae(old, self.state())

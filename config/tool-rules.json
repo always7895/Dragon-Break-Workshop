@@ -138,7 +138,7 @@
    "root": ".*\\.(exe|dll)$",
    "profile": "(skyrim|skyrimprefs|skyrimcustom|settings|modorganizer)\\.ini$",
    "catalogue": ["new_game"],
-   "code": ["modops_newgame", "modops_saverefs"]
+   "code": ["modops_newgame", "modops_vfs_engine"]
   },
   "install": {
    "by_time": true,

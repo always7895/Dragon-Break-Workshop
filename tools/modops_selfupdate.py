@@ -1,20 +1,20 @@
 import os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
-from modops_shared import load_consts, mkdirs, read_json_or, run_hidden, say, unlink_ok
+from modops_shared import load_consts, mkdirs, read_json_or, run_hidden, say, unlink_ok, ga, env, REPO_ROOT, extl, fmtime, fsz
 load_consts(globals(), "selfupdate_c")
-VERSION, REPO, ROOT = "2.0.0", "always7895/Dragon-Break-Workshop", Path(__file__).resolve().parents[1]
+VERSION, REPO, ROOT = "2.0.0", "always7895/Dragon-Break-Workshop", REPO_ROOT
 PARTS = _QT100
-SCANNER = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "Windows Defender" / "MpCmdRun.exe"
+SCANNER = Path(env("ProgramFiles") or r"C:\Program Files", 'Windows Defender/MpCmdRun.exe')
 class Refused(OSError): pass  # this version is broken here: not tried again
 def defender_hit(folder, label, *, run=run_hidden):
-    files = [p for p in Path(folder).rglob("*") if p.suffix.lower() in _QT101 and p.is_file()]
-    if not files or not SCANNER.is_file() or run is run_hidden and "unittest" in sys.modules: return None
+    files = [p for p in Path(folder).rglob("*") if extl(p) in _QT101 and p.is_file()]
+    if not files or not SCANNER.is_file() or run is run_hidden and "unittest" in sys.modules: return
     with tempfile.TemporaryDirectory(prefix="modops-scan-", ignore_cleanup_errors=True) as temp:  # one call per archive, without its textures
-        copies = [Path(temp) / f"{i}-{p.name}" for i, p in enumerate(files)]
+        copies = [Path(temp, f"{i}-{p.name}") for i, p in enumerate(files)]
         try:
             for pair in zip(files, copies): shutil.copyfile(*pair)
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in _QT102: raise  # the live protection already found a virus
+            if ga(exc, "winerror") not in _QT102: raise  # the live protection already found a virus
         # DisableRemediation only reports, and also looks into folders the owner excluded
         try: out = run([str(SCANNER), "-Scan", "-ScanType", "3", "-File", temp, "-DisableRemediation"], text=False, timeout=600).stdout
         except (OSError, subprocess.TimeoutExpired): out = b""
@@ -22,7 +22,7 @@ def defender_hit(folder, label, *, run=run_hidden):
     if re.search(rb"LIST OF DETECTED THREATS|found [1-9]\d* threat", out):
         bad |= {files[int(i)].name for i in re.findall(rb"[\\/](\d+)-", out) if int(i) < len(files)} or {"?"}
     if not bad and b"found no threats" not in out: print(f"[defender] not checked, Windows Defender is off or busy: {label}")
-    if not bad: return None
+    if not bad: return
     for path in files: unlink_ok(path)  # a tool folder without its program counts as not installed
     return say("go", "threat", label, ", ".join(sorted(bad)))
 def newest():
@@ -31,12 +31,12 @@ def newest():
         tag = str(modops.request_json(f"{modops.GITHUB_API}/repos/{REPO}/releases/latest").get("tag_name"))
         if not _QR103.fullmatch(tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]: return None
         return tag, modops.github_asset(REPO, tag, f"DragonBreak-Workshop-{tag}.zip")
-    except (modops.ModopsError, OSError): return None
+    except (modops.ModopsError, OSError): return
 SYSTEM = {"ntfs_last_access", "ntfs_8dot3", "mpo"}
 def undo_windows(root=ROOT, system=False):
     import modops_elevate as el, modops_hardware as hw
-    mo2, note, left, steps = (read_json_or(root / "config" / "local-settings.json") or {}).get("mo2_root") or root / "MO2", root / "undo-left.txt", [], []
-    runs = sorted((p for p in root.glob(".bootstrap/elevate/*/rollback.json") if p.stat().st_size), key=lambda p: p.stat().st_mtime, reverse=True)
+    mo2, note, left, steps = (read_json_or(root / 'config/local-settings.json') or {}).get("mo2_root") or root / "MO2", root / "undo-left.txt", [], []
+    runs = sorted((p for p in root.glob(".bootstrap/elevate/*/rollback.json") if fsz(p)), key=lambda p: fmtime(p), reverse=True)
     for snap in (tuned := sorted(Path(mo2).glob("profiles/*/os-optimize-backup-*.json"), key=lambda p: p.name, reverse=True)):
         try: steps += hw._revert_plan(snap, hw._run)
         except (OSError, ValueError): left.append(snap.name)
@@ -106,7 +106,7 @@ def main(root=ROOT, source=None):
         if not starts(new): raise Refused("the new version does not start")
         with held("self update", timeout=0):  # until the new one runs: no installation begins on a version that may go back
             if skyrim_live(): return 0
-            if (own := root / "config" / "local-settings.json").is_file(): shutil.copy2(own, new / "config" / own.name)  # the one personal file in here
+            if (own := root / 'config/local-settings.json').is_file(): shutil.copy2(own, new / "config" / own.name)  # the one personal file in here
             before, done = launchers(), swap(root, new, old)
             if before and not comes_up(before):
                 undo(done, work / "swapping")

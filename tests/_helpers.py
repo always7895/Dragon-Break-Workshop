@@ -17,12 +17,32 @@ def group(label, content, group_type=0):
     body = bytes(content) if isinstance(content, (bytes, bytearray)) else b"".join(content)
     return b"GRUP" + U32(24 + len(body)) + lbl + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + body
 
-def plugin_bytes(groups, masters=(), localized=False, flags=0, enc="utf-8"):
-    hdr = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub("MAST", m.encode(enc) + b"\0") + sub("DATA", b"\0" * 8) for m in masters)
+def plugin_bytes(groups, masters=(), localized=False, flags=0, enc="utf-8", version=1.7, num_recs=0, next_id=0x800, extra=b""):
+    hdr = (sub("HEDR", struct.pack("<fII", version, num_recs, next_id))
+           + b"".join(sub("MAST", m.encode(enc) + b"\0") + sub("DATA", b"\0" * 8) for m in masters) + extra)
     return b"TES4" + struct.pack("<IIIIHH", len(hdr), (0x80 if localized else 0) | flags, 0, 0, 44, 0) + hdr + b"".join(groups)
 
-def tes4_raw(flags=0, masters=(), recs=b""):
-    return plugin_bytes([recs] if recs else [], masters, flags=flags)
+def tes4_raw(flags=0, masters=(), recs=b"", **kw):
+    return plugin_bytes([recs] if recs else [], masters, flags=flags, **kw)
+
+def wstr(text):
+    raw = text.encode("utf-8")
+    return struct.pack("<H", len(raw)) + raw
+
+def edid(text):
+    return sub("EDID", z(text))
+
+def full(val):
+    return sub("FULL", U32(val) if isinstance(val, int) else z(val))
+
+def weaps(*rows):
+    return group("WEAP", [record("WEAP", fid, [edid(e), sub("FULL", f if isinstance(f, bytes) else z(f))]) for fid, e, f in rows])
+
+def raw_strings(entries):
+    d, body = b"", b""
+    for sid, bval in entries:
+        d, body = d + struct.pack("<II", sid, len(body)), body + (bval if isinstance(bval, bytes) else bval.encode("utf-8")) + b"\0"
+    return struct.pack("<II", len(entries), len(body)) + d + body
 
 def write_bsa(path, files):
     from pathlib import Path
