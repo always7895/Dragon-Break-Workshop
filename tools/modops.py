@@ -2436,6 +2436,16 @@ def _wait_tool_exit(exe_name, *, timeout=600.0, pids_fn=None, sleep=time.sleep, 
 def _stat_sig(p):
     try: return ((st := p.stat()).st_size, st.st_mtime_ns, st.st_mtime) if p.is_file() else None
     except OSError: return None
+def _log_snap(p):
+    if not (s := _stat_sig(p)): return None
+    head = tail = b""
+    with contextlib.suppress(OSError):
+        with p.open("rb") as fh:
+            head = fh.read(min(s[0], 64))
+            n = min(s[0], 192)
+            fh.seek(s[0] - n)
+            tail = fh.read(n)
+    return s[0], s[1], head, tail
 def _done_file_sig(done_file, log_paths, started_wall, pre_logs=None, pre_done=None):
     if not (df := _stat_sig(done_file)) or df[0] <= 0 or df[2] < started_wall - 1 or df[:2] == pre_done:
         return None, False, False
@@ -2454,13 +2464,21 @@ def _done_file_sig(done_file, log_paths, started_wall, pre_logs=None, pre_done=N
         if not (ls := _stat_sig(lp)): continue
         log_sig.append(ls[:2])
         pre = (pre_logs or {}).get(lp)
-        if ls[:2] == pre or ls[2] < started_wall - 1: continue
-        has_log = True
-        pos = max(0 if pre is None or ls[0] < pre[0] else pre[0], ls[0] - 8192)
+        if (pre and ls[:2] == pre[:2]) or ls[2] < started_wall - 1: continue
         with contextlib.suppress(OSError):
             with lp.open("rb") as fh:
+                if not pre or ls[0] <= pre[0]: appended = False
+                elif len(pre) < 4: appended = True
+                else:
+                    appended = fh.read(len(pre[2])) == pre[2]
+                    if appended and pre[3]:
+                        fh.seek(pre[0] - len(pre[3]))
+                        appended = fh.read(len(pre[3])) == pre[3]
+                pos = max(pre[0] if appended else 0, ls[0] - 8192)
                 fh.seek(pos)
-                log_done = log_done or bool(_PG_DONE_RX.search(fh.read(ls[0] - pos).decode("utf-8", "replace")))
+                chunk = fh.read(ls[0] - pos)
+                has_log = True
+                log_done = log_done or bool(_PG_DONE_RX.search(chunk.decode("utf-8", "replace")))
     return (df[:2], tuple(sub_sig), tuple(log_sig)), log_done, has_log
 def run_mo2_generator(ctx, exe, arguments, label, done_file=None, *, timeout=None):
     timeout = (5400 if "pgpatcher" in cf(label) else 1200) if timeout is None else timeout
@@ -2473,7 +2491,7 @@ def run_mo2_generator(ctx, exe, arguments, label, done_file=None, *, timeout=Non
     exe_dir = Path(exe).parent
     log_paths = ((exe_dir / "log" / "PGPatcher.log", exe_dir / "PGPatcher.log", done_file.parent / "PGPatcher.log")
                  if done_file is not None else ())
-    pre_logs = {lp: s[:2] for lp in log_paths if (s := _stat_sig(lp))}
+    pre_logs = {lp: s for lp in log_paths if (s := _log_snap(lp))}
     pre_done = s[:2] if done_file and (s := _stat_sig(done_file)) else None
     started_wall = time.time()
     proc = subprocess.Popen(cmd, cwd=ctx.mo2)
@@ -2516,9 +2534,12 @@ def carry_pgpatcher_settings(ctx, exe):
     cur = read_json_or(target, None) if target.is_file() else None
     if is_dict(cur): cfg = cur
     else:
-        cands = [p for p in _mod(ctx).glob("PGPatcher*/**/cfg/settings.json") if p != target and p.is_file()] + ([saved] if saved.is_file() else [])
-        src_p = max(cands, key=lambda p: s[2] if (s := _stat_sig(p)) else -1.0) if cands else None
-        if is_dict(cfg := read_json_or(src_p, None) if src_p else None): print(f"[generate] PGPatcher settings carried over from {src_p}")
+        cands = sorted([p for p in _mod(ctx).glob("PGPatcher*/**/cfg/settings.json") if p != target and p.is_file()] + ([saved] if saved.is_file() else []),
+                       key=lambda p: s[2] if (s := _stat_sig(p)) else -1.0, reverse=True)
+        hit = next(((p, d) for p in cands if is_dict(d := read_json_or(p, None))), None)
+        if hit:
+            cfg = hit[1]
+            print(f"[generate] PGPatcher settings carried over from {hit[0]}")
         else:
             cfg = qa_table("pgpatcher_default_settings")
             print(f"[generate] PGPatcher settings seeded from clean 4K TruePBR template to {target}")

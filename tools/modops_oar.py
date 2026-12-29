@@ -67,12 +67,11 @@ def equal_priority_ties(rows, *, moved=None):
         cand[start] += d
         while q:
             pu, ru = cand[u := q.pop()], rows[u]
+            if d > 0 and ru["open"] and not ru["player"] and orig[u] < FALLBACK and pu >= FALLBACK: return False
             for j in ov_a[u]:
                 if (cand[j] - pu) * d > 0: continue
                 rj = rows[j]
-                diff_o = rj["owner"] != ru["owner"]
-                if ((orig[j] - orig[u]) * d > 0 or (orig[j] == orig[u] and (j - u) * d > 0 and diff_o)
-                        or (d > 0 and ru["open"] and not ru["player"] and not rj["open"] and diff_o and orig[j] >= FALLBACK)):
+                if (orig[j] - orig[u]) * d > 0 or (orig[j] == orig[u] and (j - u) * d > 0 and rj["owner"] != ru["owner"]):
                     if rj["player"] and not allow_p: return False
                     cand[j] = pu + d
                     q.append(j)
