@@ -227,6 +227,9 @@ class V1112dReliefTests(FakeMO2, unittest.TestCase):
         put(self.pf("plugins.txt"), "*Skyrim.esm\n*A.esp\n*P0.esp\n*P1.esp\n*P2.esp\n*P3.esp\n*P4.esp\n*Heavy.esp\n")
         put(self.pf("loadorder.txt"), "Skyrim.esm\nA.esp\nP0.esp\nP1.esp\nP2.esp\nP3.esp\nP4.esp\nHeavy.esp\n")
         ae(3, relief.estimate_layer3_savings(self.ctx, force=True))
+        with mock.patch.object(relief, "LIGHT_MERGE_TRIGGER", 5):
+            ae((0, 3), (relief.estimate_layer3_savings(self.ctx, assumed_light=("P1.esp", "NoSuch.esp")),
+                        relief.estimate_layer3_savings(self.ctx, assumed_compacted=("A.esp", "a.esp"))))
         # L3 dormant, rollback, merge; L4 dormant, predicates, rollback, esmify
         ae("DORMANT", relief.apply_layer3(self.ctx)["status"])
         ae("ROLLED_BACK", relief.apply_layer3(self.ctx, force=True, loot_fn=lambda _c: (_ for _ in ()).throw(RuntimeError("LOOT_BOOM")))["status"])

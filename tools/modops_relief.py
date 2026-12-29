@@ -402,7 +402,7 @@ def _decode_esl_plugin(name, path):
     for pos, kind, flags, fid, end, _d in iter_records(data, len(data), meta["start"]):
         if flags & 0x1000: continue
         if (idx := fid >> 24) >= len(pm): return None, "NEW_RECORD_FOUND"
-        if (rt := dec_a(kind)) not in cp.LAYOUT: return None, "UNSUPPORTED_TYPE:" + rt
+        if (rt := dec_a(kind)) not in cp.LAYOUT or rt in ("CELL", "WRLD", "DIAL", "QUST", "REFR", "ACHR", "INFO", "NAVM"): return None, "UNSUPPORTED_TYPE:" + rt
         subs = []
         for tag, pl in iter_subrecords(_body(data, pos, end, flags)):
             if tag == b"VMAD": return None, "VMAD_UNSUPPORTED"
@@ -453,7 +453,7 @@ def _l3_windows(ctx, active, vis, mods, reference_index, allow_save_loss, assume
         if cf(prov) in _SKIP_P: continue
         fl = (info := scan_formids(p, strict=False))["flags"]
         if fl & (_ESM | 0x80) or (not (fl & _ESL) and cfnin(n, al_cf)) or info["new_records"] or not info["all_records"] or info.get("malformed_master_index"): continue
-        if _has_bsa(bsas, n) or hits.get(cf(n)) or _sb(ctx, n, allow_save_loss, saves): continue
+        if _has_bsa(bsas, n) or isf(p.with_suffix(".ini")) or hits.get(cf(n)) or _sb(ctx, n, allow_save_loss, saves): continue
         if not gt(deps, cf(n)) and not partition_dependents([n])[1] and (dec := _decode_esl_plugin(n, p)[0]) is not None and dec[1]: elig[i] = (n, p, cfs(info["masters"]))
     wins = []
     cur = []
@@ -469,7 +469,9 @@ def _l3_windows(ctx, active, vis, mods, reference_index, allow_save_loss, assume
     return wins
 def estimate_layer3_savings(ctx, *, reference_index=None, allow_save_loss=False, force=False, assumed_light=(), assumed_compacted=()):
     active, vis, mods = _active_vis(ctx)
-    if not force and _count_light(active, vis) + len(assumed_light) <= LIGHT_MERGE_TRIGGER: return 0
+    ex = cfs(assumed_light) | cfs(assumed_compacted)
+    add = list({cf(n): n for _, n, prov, _ in _esps(active, vis) if cf(n) in ex and cf(prov) not in _SKIP_P}.values())
+    if not force and _count_light(active, vis) + len(add) - _count_light(add, vis) <= LIGHT_MERGE_TRIGGER: return 0
     return sum(len(w) - 1 for w in _l3_windows(ctx, active, vis, mods, reference_index, allow_save_loss, assumed_light=assumed_light))
 def apply_layer3(ctx, *, force=False, reference_index=None, loot_fn=None, allow_save_loss=False):
     active, vis, mods = _active_vis(ctx)
