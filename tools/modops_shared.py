@@ -36,9 +36,19 @@ def inherited_temp_dir(parent, prefix):
         original = sys.exc_info()[1]
         try: shutil.rmtree(stage, onerror=unlock)
         except Exception as exc:
-            message = f"could not clean inherited staging directory {stage}: {exc}"
+            message = 'could not clean inherited staging directory {}: {}'.format(stage, exc)
             if original is not None and hasattr(original, "add_note"): original.add_note(message)
             print(f"[temp] warning: {message}", file=sys.stderr)
+_upf_s = struct.unpack_from
+def u32(b, o=0): return _upf_s("<I", b, o)[0]
+def u16(b, o=0): return _upf_s("<H", b, o)[0]
+def u64(b, o=0): return _upf_s("<Q", b, o)[0]
+def i32(b, o=0): return _upf_s("<i", b, o)[0]
+def f32(b, o=0): return _upf_s("<f", b, o)[0]
+def chk(cond, msg, exc=ValueError):
+    if not cond: raise exc(msg)
+def ban(cond, msg, exc=ValueError):
+    if cond: raise exc(msg)
 def sha256_bytes(data): return hashlib.sha256(data).hexdigest()
 def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO = {}
@@ -55,18 +65,21 @@ _PRIMITIVE_TYPES = (int, float, str, bytes, bool, type(None))
 
 def _lz4_block_into(src, out, limit, floor=0):
     mv = memoryview(src)
-    pos, n = 0, len(mv)
+    pos = 0
+    n = len(mv)
     def _len(v):
         nonlocal pos
         if v == 15:
             while True:
                 if pos >= n: raise ValueError("truncated LZ4 length")
-                extra, pos = mv[pos], pos + 1
+                extra = mv[pos]
+                pos += 1
                 v += extra
                 if extra != 255: break
         return v
     while pos < n:
-        tok, pos = mv[pos], pos + 1
+        tok = mv[pos]
+        pos += 1
         cnt = _len(tok >> 4)
         if pos + cnt > n or len(out) + cnt > limit: raise ValueError("LZ4 literal exceeds bounds")
         out.extend(mv[pos : pos + cnt])
@@ -126,75 +139,73 @@ def lz4_decompress_block(src, uncompressed_size, *, exact=False):
 
 
 def lz4_decompress_frame(data, *, max_size=128 << 20):
-    mv, n, pos, out, up = memoryview(data), len(data), 0, bytearray(), struct.unpack_from
-    def _chk(cond, msg):
-        if not cond: raise ValueError(msg)
-    _chk(n >= 7, "invalid LZ4 frame")
+    mv, n, pos, out = memoryview(data), len(data), 0, bytearray()
+    chk(n >= 7, "invalid LZ4 frame")
     while pos < n:
-        _chk(pos + 4 <= n, "truncated LZ4 frame magic")
-        magic = up("<I", mv, pos)[0]
-        if 0x184D2A50 <= magic <= 0x184D2A5F:
-            _chk(pos + 8 <= n, "truncated LZ4 skippable frame")
-            skip_sz = up("<I", mv, pos + 4)[0]
-            _chk(pos + 8 + skip_sz <= n, "truncated LZ4 skippable payload")
+        chk(pos + 4 <= n, "truncated LZ4 frame magic")
+        if 0x184D2A50 <= (magic := u32(mv, pos)) <= 0x184D2A5F:
+            chk(pos + 8 <= n, "truncated LZ4 skippable frame")
+            chk(pos + 8 + (skip_sz := u32(mv, pos + 4)) <= n, "truncated LZ4 skippable payload")
             pos += 8 + skip_sz
             continue
-        _chk(magic == 0x184D2204 and pos + 7 <= n, "invalid LZ4 frame magic")
+        chk(magic == 0x184D2204 and pos + 7 <= n, "invalid LZ4 frame magic")
         hdr_start = pos + 4
-        flg = mv[hdr_start]
-        bd = mv[hdr_start + 1]
-        _chk(flg >> 6 == 1 and not (flg & 0x03) and not (bd & 0x8F) and (bcode := (bd >> 4) & 7) in _LZ4_BLK_MAX, "unsupported LZ4 frame header")
-        pos = hdr_start + 2
-        declared = None
+        flg, bd = mv[hdr_start], mv[hdr_start + 1]
+        chk(flg >> 6 == 1 and not (flg & 0x03) and not (bd & 0x8F) and (bcode := (bd >> 4) & 7) in _LZ4_BLK_MAX, "unsupported LZ4 frame header")
+        pos, declared = hdr_start + 2, None
         if flg & 0x08:
-            _chk(pos + 9 <= n, "truncated LZ4 content size")
-            declared, pos = up("<Q", mv, pos)[0], pos + 8
-            _chk(len(out) + declared <= max_size, "LZ4 declared content size exceeds limit")
-        _chk(pos < n and ((_xxh32(mv[hdr_start:pos]) >> 8) & 0xFF) == mv[pos], "LZ4 header checksum mismatch")
-        pos, frame_start = pos + 1, len(out)
+            chk(pos + 9 <= n, "truncated LZ4 content size")
+            declared = u64(mv, pos)
+            pos += 8
+            chk(len(out) + declared <= max_size, "LZ4 declared content size exceeds limit")
+        chk(pos < n and ((_xxh32(mv[hdr_start:pos]) >> 8) & 0xFF) == mv[pos], "LZ4 header checksum mismatch")
+        pos += 1
+        frame_start = len(out)
         limit = frame_start + declared if declared is not None else max_size
         b_indep = bool(flg & 0x20)
         b_cksum = bool(flg & 0x10)
-        c_cksum = bool(flg & 0x04)
         bmax = _LZ4_BLK_MAX[bcode]
         while True:
-            _chk(pos + 4 <= n, "truncated LZ4 block header")
-            hdr, pos = up("<I", mv, pos)[0], pos + 4
+            chk(pos + 4 <= n, "truncated LZ4 block header")
+            hdr = u32(mv, pos)
+            pos += 4
             if not hdr: break
-            uncomp = bool(hdr & 0x80000000)
             sz = hdr & 0x7FFFFFFF
-            _chk(sz <= bmax and pos + sz <= n, "LZ4 block exceeds bounds")
-            blk, pos = mv[pos : pos + sz], pos + sz
+            chk(sz <= bmax and pos + sz <= n, "LZ4 block exceeds bounds")
+            blk = mv[pos : pos + sz]
+            pos += sz
             if b_cksum:
-                _chk(pos + 4 <= n and _xxh32(blk) == up("<I", mv, pos)[0], "LZ4 block checksum mismatch")
+                chk(pos + 4 <= n and _xxh32(blk) == u32(mv, pos), "LZ4 block checksum mismatch")
                 pos += 4
-            if uncomp:
-                _chk(len(out) + sz <= limit, "LZ4 raw block exceeds limit")
+            if hdr & 0x80000000:
+                chk(len(out) + sz <= limit, "LZ4 raw block exceeds limit")
                 out.extend(blk)
             else: _lz4_block_into(blk, out, limit, len(out) if b_indep else max(frame_start, len(out) - 65536))
-        if c_cksum:
-            _chk(pos + 4 <= n and _xxh32(memoryview(out)[frame_start:]) == up("<I", mv, pos)[0], "LZ4 content checksum mismatch")
+        if flg & 0x04:
+            chk(pos + 4 <= n and _xxh32(memoryview(out)[frame_start:]) == u32(mv, pos), "LZ4 content checksum mismatch")
             pos += 4
-        _chk(declared is None or len(out) - frame_start == declared, "LZ4 frame size mismatch")
+        chk(declared is None or len(out) - frame_start == declared, "LZ4 frame size mismatch")
     return bytes(out)
 
 
 def _safe_copy(val):
-    t = type(val)
-    if t in _PRIMITIVE_TYPES: return val
-    if t is tuple: return val if all(type(x) in _PRIMITIVE_TYPES for x in val) else tuple(_safe_copy(x) for x in val)
+    if (t := type(val)) in _PRIMITIVE_TYPES: return val
+    if t is tuple: return val if all(type(x) in _PRIMITIVE_TYPES for x in val) else tuple(map(_safe_copy, val))
     if t is dict: return {_safe_copy(k): _safe_copy(v) for k, v in val.items()}
-    if t is list: return [_safe_copy(x) for x in val]
-    if t is set: return {_safe_copy(x) for x in val}
-    return copy.deepcopy(val)
+    return list(map(_safe_copy, val)) if t is list else {_safe_copy(x) for x in val} if t is set else copy.deepcopy(val)
 
 
 class StatMemo:
     """Thread-safe non-reentrant file-stat memo with NTFS ChangeTime, racily-clean SHA, epoch & copy-on-return."""
     def __init__(self, max_entries=4096, *, copy_on_return=True, racy_window_ns=50_000_000, small_sha_bytes=65536):
-        self._lock, self._data, self._inflight, self._epoch = threading.Lock(), {}, {}, 0
-        self._max_entries, self._copy_on_return = max(1, int(max_entries)), bool(copy_on_return)
-        self._racy_window_ns, self._small_sha_bytes = int(racy_window_ns), int(small_sha_bytes)
+        self._lock = threading.Lock()
+        self._data = {}
+        self._inflight = {}
+        self._epoch = 0
+        self._max_entries = max(1, int(max_entries))
+        self._copy_on_return = bool(copy_on_return)
+        self._racy_window_ns = int(racy_window_ns)
+        self._small_sha_bytes = int(small_sha_bytes)
         with _CACHE_REG_LOCK: _REGISTERED_CACHES.append(weakref.WeakMethod(self.clear))
 
     def _rd(self, fn):
@@ -224,11 +235,11 @@ class StatMemo:
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
             racy = abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns)
             if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or racy:
-                if st.st_size > max(self._small_sha_bytes, 4 << 20): return None
+                if st.st_size > max(self._small_sha_bytes, 4 << 20): return
                 with open(path, "rb") as fh: sha = hashlib.file_digest(fh, "sha256").hexdigest()
             else: sha = None
             return (os.path.normcase(os.path.abspath(path)), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, chg_ns, sha)
-        except OSError: return None
+        except OSError: return
 
     def get_or_compute(self, path, factory, *, extra_key=None):
         if (skey := self.stat_key(path)) is None: return factory(path)
@@ -280,7 +291,7 @@ def register_cache(clear_fn):
 def disk_memo(tag, key_obj, build, *, check=None):
     pdir = os.environ.get("PYTHONPYCACHEPREFIX")
     safe_tag = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in str(tag))
-    cp = Path(pdir, f"dbw-{safe_tag}-{sha256_json([sys.implementation.cache_tag, marshal.version, key_obj])[:20]}.marshal") if pdir else None
+    cp = Path(pdir, 'dbw-{}-{}.marshal'.format(safe_tag, sha256_json([sys.implementation.cache_tag, marshal.version, key_obj])[:20])) if pdir else None
     if cp is not None:
         try:
             val = marshal.loads(cp.read_bytes())
@@ -310,50 +321,49 @@ def clear_all_caches():
 
 def iter_tes4_headers(paths, *, strict=False, max_header_bytes=16 << 20, require_hedr=True):
     """Stream ONLY TES4 header bytes for each plugin path (never reads full multi-MB ESP bodies)."""
-    up = struct.unpack_from
     for raw_path in paths:
         p = Path(raw_path)
         try:
             with p.open("rb") as fh:
-                if len(head := fh.read(24)) < 24 or head[:4] != b"TES4": raise ValueError("not a TES4 plugin")
-                size, flags, _fid, _vc1, form_ver, _vc2 = up("<IIIIHH", head, 4)
-                if size > max_header_bytes or len(body := fh.read(size)) != size: raise ValueError("bad TES4 header size")
+                chk(len(head := fh.read(24)) >= 24 and head[:4] == b"TES4", "not a TES4 plugin")
+                size, flags, _fid, _vc1, form_ver, _vc2 = _upf_s("<IIIIHH", head, 4)
+                chk(size <= max_header_bytes and len(body := fh.read(size)) == size, "bad TES4 header size")
             if flags & 0x00040000:
-                if len(body) < 4 or (usz := up("<I", body, 0)[0]) > max_header_bytes: raise ValueError("bad compressed TES4 header")
+                chk(len(body) >= 4 and (usz := u32(body)) <= max_header_bytes, "bad compressed TES4 header")
                 zd = zlib.decompressobj()
-                if len(body := zd.decompress(body[4:], usz + 1)) != usz or zd.unconsumed_tail: raise ValueError("TES4 zlib size mismatch")
+                chk(len(body := zd.decompress(body[4:], usz + 1)) == usz and not zd.unconsumed_tail, "TES4 zlib size mismatch")
             pos, masters, ver, num_recs, next_id, ext_sz = 0, [], None, None, None, None
             while pos + 6 <= len(body):
-                tag, sz, pos = body[pos : pos + 4], up("<H", body, pos + 4)[0], pos + 6
+                tag, sz = body[pos : pos + 4], u16(body, pos + 4)
+                pos += 6
                 if tag == b"XXXX":
-                    if sz != 4 or pos + 4 > len(body) or ext_sz is not None: raise ValueError("invalid TES4 XXXX")
-                    ext_sz, pos = up("<I", body, pos)[0], pos + 4
+                    chk(sz == 4 and pos + 4 <= len(body) and ext_sz is None, "invalid TES4 XXXX")
+                    ext_sz = u32(body, pos)
+                    pos += 4
                     continue
                 if ext_sz is not None: sz, ext_sz = ext_sz, None
-                if pos + sz > len(body): raise ValueError("truncated TES4 subrecord")
-                data, pos = body[pos : pos + sz], pos + sz
+                chk(pos + sz <= len(body), "truncated TES4 subrecord")
+                data = body[pos : pos + sz]
+                pos += sz
                 if tag == b"HEDR":
-                    if len(data) < 12: raise ValueError("truncated TES4 HEDR")
-                    ver, num_recs, next_id = up("<fII", data, 0)
+                    chk(len(data) >= 12, "truncated TES4 HEDR")
+                    ver, num_recs, next_id = _upf_s("<fII", data, 0)
                 elif tag == b"MAST":
                     raw_m = data.split(b"\x00", 1)[0]
                     try: m_name = raw_m.decode("utf-8")
                     except UnicodeDecodeError: m_name = raw_m.decode("cp1252")
-                    if not m_name: raise ValueError("empty TES4 MAST")
+                    chk(m_name, "empty TES4 MAST")
                     masters.append(m_name)
-            if (pos != len(body) or ext_sz is not None or (ver is not None and not math.isfinite(ver))
-                    or (require_hedr and ver is None) or (ver is None and form_ver not in (0, 44))):
-                raise ValueError("incomplete or invalid TES4 header")
-            yield p, {
-                "flags": flags, "form_version": form_ver, "version": ver, "num_records": num_recs, "next_object_id": next_id,
-                "masters": masters, "esm": bool(flags & 0x1), "localized": bool(flags & 0x80), "esl": bool(flags & 0x200), "header_bytes": 24 + size,
-            }
+            chk(pos == len(body) and ext_sz is None and (ver is None or math.isfinite(ver))
+                and (not require_hedr or ver is not None) and (ver is not None or form_ver in (0, 44)),
+                "incomplete or invalid TES4 header")
+            yield p, mk("flags form_version version num_records next_object_id masters esm localized esl header_bytes",
+                        flags, form_ver, ver, num_recs, next_id, masters, bool(flags & 0x1), bool(flags & 0x80), bool(flags & 0x200), 24 + size)
         except (OSError, ValueError, struct.error, zlib.error):
             if strict: raise
             yield p, None
 def is_link(path):
-    p = Path(path)
-    if p.is_symlink(): return True
+    if (p := Path(path)).is_symlink(): return True
     if fn := getattr(p, "is_junction", None): return fn()
     try: return getattr(os.lstat(p), "st_reparse_tag", 0) == 0xA0000003
     except OSError: return False
@@ -411,8 +421,7 @@ def exi(p): return p.exists() if hasattr(p, "exists") else os.path.exists(p)
 def env(k, default=None): return os.environ.get(k, default)
 def pmap(fn, items, threshold=16):
     global _SHARED_POOL
-    items = list(items)
-    if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]
+    if len((items := list(items))) <= threshold or gaf(_IN_PMAP, "active"): return list(map(fn, items))
     from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
     if _SHARED_POOL is None:
         with _POOL_LOCK:
@@ -444,14 +453,15 @@ def hash_cache(path, *, save = False):
         if save:
             with _HASH_LOCK:
                 if not (_HASH_DIRTY and _HASH_MEMO): return
-                snap, _HASH_DIRTY = dict(_HASH_MEMO), False
+                snap = dict(_HASH_MEMO)
+                _HASH_DIRTY = False
             atomic_replace_bytes(Path(path), marshal.dumps(snap), make_parents=True)
         else:
             key = os.path.abspath(path)
             with _HASH_LOCK:
                 if key in _HASH_LOADED or not Path(path).is_file(): return
                 _HASH_LOADED.add(key)
-            if isinstance(raw := marshal.loads(Path(path).read_bytes()), dict):
+            if is_dict(raw := marshal.loads(Path(path).read_bytes())):
                 with _HASH_LOCK: _HASH_MEMO.update(raw)
     except (OSError, ValueError, TypeError, EOFError): pass
 def _hash_algs(path, algs):
@@ -461,11 +471,10 @@ def _hash_algs(path, algs):
         base = (os.path.abspath(path), st.st_size, st.st_mtime_ns, st.st_ino)
         settled = time.time_ns() - st.st_mtime_ns > 2_000_000_000
     except OSError: base, settled = None, False
-    keys = tuple((*base, a) for a in algs) if base is not None else ()
-    if keys:
+    if (keys := tuple((*base, a) for a in algs) if base is not None else ()):
         with _HASH_LOCK:
-            if all((hits := tuple(_HASH_MEMO.get(k) for k in keys))): return hits
-    hs = tuple(hashlib.new(a) for a in algs)
+            if all((hits := tuple(map(_HASH_MEMO.get, keys)))): return hits
+    hs = tuple(map(hashlib.new, algs))
     with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             for h in hs: h.update(chunk)
@@ -496,11 +505,11 @@ def folder_digest(folder, hash_suffixes=None):
             rows.append([rel, None])
         else: rows.append([rel, e.stat(follow_symlinks=False).st_size])
     for (idx, _), dig in zip(to_hash, hash_files_many(p for _, p in to_hash)) if to_hash else (): rows[idx][1] = dig
-    rows.sort(key=lambda r: tuple(p.casefold() for p in r[0].split("/")))
+    rows.sort(key=lambda r: tuple(map(cf, r[0].split("/"))))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path, output_mod):
-    if not (path := Path(path)).is_file(): return None
-    if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
+    if not (path := Path(path)).is_file(): return
+    if not is_text(output_mod) or not output_mod: raise ValueError("generator output mod must be named")
     wanted = output_mod.casefold()
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines(keepends=True)
     return sha256_bytes("".join(ln for ln in lines if not (ln[:1] in ("+", "-") and ln[1:].strip().casefold() == wanted)).encode("utf-8"))
@@ -523,21 +532,33 @@ def file_mtime(path):
 def _qa_tables(): return read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")
 def qa_table(section): return copy.deepcopy(_qa_tables()[section])
 def _deep_tuple(v): return tuple(_deep_tuple(x) for x in v) if isinstance(v, list) else v
+_SHARED_EXPORT = None
+def use_shared(ns, section=None):
+    global _SHARED_EXPORT
+    if _SHARED_EXPORT is None:
+        import types as _types
+        _SHARED_EXPORT = {
+            k: v for k, v in globals().items()
+            if not k.startswith("__") and not isinstance(v, _types.ModuleType)
+            and (getattr(v, "__module__", None) == __name__ or k.startswith("_E_") or k in ("REPO_ROOT", "ANSI", "ag", "ig", "NO_WINDOW", "TRIAL"))
+        }
+    for k, v in _SHARED_EXPORT.items(): ns.setdefault(k, v)
+    return load_consts(ns, section) if section is not None else None
 def load_consts(ns, section):
-    t = qa_table(section) if isinstance(section, str) else copy.deepcopy(section)
-    ns.update(t.get("consts") or ())
+    t = qa_table(section) if is_text(section) else copy.deepcopy(section)
+    ns.update(gseq(t, "consts"))
     for k, fn in (("tuples", tuple), ("ntuples", _deep_tuple), ("frozensets", frozenset), ("sets", set)):
-        ns.update({n: fn(v) for n, v in (t.get(k) or {}).items()})
+        ns.update({n: fn(v) for n, v in (gmap(t, k)).items()})
     for k, fn in (("btuples", tuple), ("bfrozensets", frozenset), ("bsets", set)):
-        ns.update({n: fn(s.encode("latin-1") for s in v) for n, v in (t.get(k) or {}).items()})
-    ns.update({n: re.compile(v) for n, v in (t.get("rx") or {}).items()})
-    ns.update({n: re.compile(v.encode("latin-1")) for n, v in (t.get("brx") or {}).items()})
+        ns.update({n: fn(s.encode("latin-1") for s in v) for n, v in (gmap(t, k)).items()})
+    ns.update({n: re.compile(v) for n, v in (gmap(t, "rx")).items()})
+    ns.update({n: re.compile(v.encode("latin-1")) for n, v in (gmap(t, "brx")).items()})
     return t
 @functools.lru_cache(1)
 def owner_texts(): return read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")
 def say(part, key, *args):
-    settings = os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json"
-    lang = os.environ.get("MODOPS_LANG") or (read_json_or(settings, {}) or {}).get("language")
+    settings = env("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1].joinpath("config", "local-settings.json")
+    lang = env("MODOPS_LANG") or (read_json_or(settings, {}) or {}).get("language")
     return (owner_texts()["en"] if lang == "en" else owner_texts())[part][key].format(*args)
 def _replace(temp, path):
     for wait in (.05, .1, .2, .4, 0):
@@ -547,7 +568,7 @@ def _replace(temp, path):
             time.sleep(wait)
 def atomic_replace_bytes(path, data, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None):
     path = Path(path)
-    if make_parents: path.parent.mkdir(parents=True, exist_ok=True)
+    if make_parents: mkdirs(path.parent)
     if durable:
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
         temp = Path(name)
@@ -558,14 +579,14 @@ def atomic_replace_bytes(path, data, *, make_parents=False, durable=False, suffi
                 os.fsync(handle.fileno())
             (replace or _replace)(temp, path)
         except BaseException:
-            temp.unlink(missing_ok=True)
+            unlink_ok(temp)
             raise
         return
-    temp = path.with_name(f"{path.name}.{os.getpid():x}-{threading.get_ident():x}-{secrets.token_hex(4)}{suffix}")
+    temp = path.with_name('{}.{:x}-{:x}-{}{}'.format(path.name, os.getpid(), threading.get_ident(), secrets.token_hex(4), suffix))
     try:
         temp.write_bytes(data)
         _replace(temp, path)
-    finally: temp.unlink(missing_ok=True)
+    finally: unlink_ok(temp)
 def write_json(path, obj, *, indent=2, sort_keys=True, durable=False):
     atomic_replace_bytes(path, (json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n").encode("utf-8"), make_parents=True, durable=durable)
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
@@ -577,14 +598,13 @@ def terminate_tree(pid, *, runner=None, text=False, timeout=None):
     return (runner or subprocess.run)(["taskkill", "/PID", str(pid), "/T", "/F"], **opts)
 def game_launch_env(base_env=None):
     env = dict(os.environ if base_env is None else base_env)
-    tokens = env.get("__COMPAT_LAYER", "").split()
+    tokens = gs(env, "__COMPAT_LAYER").split()
     if not any(t.casefold() == "highdpiaware" for t in tokens): tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
 ANSI = "mbcs" if os.name == "nt" else "utf-8"
 def profile_text(path):
-    raw = Path(path).read_bytes()
-    if b"\x00" in raw: raise UnicodeDecodeError("utf-8", raw, raw.index(0), raw.index(0) + 1, "null byte in profile text")
+    if b"\x00" in (raw := Path(path).read_bytes()): raise UnicodeDecodeError("utf-8", raw, raw.index(0), raw.index(0) + 1, "null byte in profile text")
     try: return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode(ANSI)
@@ -612,7 +632,7 @@ def enable_plugin_lines(profile_dir, names, drop=()):
     want = {}
     for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        path = Path(profile_dir) / fn
+        path = Path(profile_dir, fn)
         rows = [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone]
         on = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}
         keep = {}
@@ -644,10 +664,8 @@ def _lease_process_info(pid):
         sid = _DW()
         times = [wintypes.FILETIME() for _ in range(4)]
         _checked_win32(pid_sid(pid, _BY(sid)))
-        _checked_win32(get_times(handle, *(_BY(t) for t in times)))
-        start_ft = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-        state = wait_s(handle, 0)
-        if state not in (0, 0x102): raise win_err()
+        _checked_win32(get_times(handle, *(map(_BY, times))))
+        if (state := wait_s(handle, 0)) not in (0, 0x102): raise win_err()
         token = _HD()
         _checked_win32(open_tok(handle, 8, _BY(token)))
         try:
@@ -665,11 +683,11 @@ def _lease_process_info(pid):
             name = ctypes.create_unicode_buffer(nn.value)
             domain = ctypes.create_unicode_buffer(dn.value)
             _checked_win32(lookup(None, user_sid, name, _BY(nn), domain, _BY(dn), _BY(use)))
-            return sid.value, start_ft, f"{domain.value}\\{name.value}", state == 0x102
+            return sid.value, ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime), f"{domain.value}\\{name.value}", state == 0x102
         finally: close_h(token)
     finally: close_h(handle)
 def _lease_listener_pid(port):
-    pids = sorted(__import__("modops_win32").tcp_listening_pids(loopback_only=True).get(port, ()))
+    pids = sorted(gt(__import__("modops_win32").tcp_listening_pids(loopback_only=True), port))
     _req(len(pids) == 1, "Lease endpoint does not have a unique loopback listener")
     return pids[0]
 def _lease_challenge(state):
@@ -696,14 +714,13 @@ def _no_reparse_file(path):
     return abs_path
 def _validate_lease_state(state, now):
     _req(type(state) is dict and state.keys() in (_LEASE_FIELDS, _LEASE_FIELDS | {"input_desktop"}), "Malformed lease state")
-    if "input_desktop" in state:
-        _req(type(state["input_desktop"]) is str and _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"]), "Invalid isolated desktop name")
-    _req(all(type(state[k]) is str and state[k].strip() and len(state[k]) <= 256 for k in ("run_id", "attempt_id", "user"))
+    if "input_desktop" in state: _req(type(state["input_desktop"]) is str and _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"]), "Invalid isolated desktop name")
+    _req(all(type(state[k]) is str and vstrip(state, k) and lle(state[k], 256) for k in ("run_id", "attempt_id", "user"))
          and state["user"].count("\\") == 1, "Malformed lease identity")
-    for field, mx in (("pid", 0xffffffff), ("session_id", 0xffffffff), ("start_filetime", 0xffffffffffffffff), ("port", 65535)):
-        _req(type(state[field]) is int and 0 < state[field] <= mx, f"Invalid lease {field}")
+    for f, mx in (("pid", 0xffffffff), ("session_id", 0xffffffff), ("start_filetime", 0xffffffffffffffff), ("port", 65535)):
+        _req(is_int(state[f]) and 0 < state[f] <= mx, f"Invalid lease {f}")
     _req(type(state["key"]) is str and _HEX64_RE.fullmatch(state["key"]), "Malformed lease key")
-    issued, expires, ttl = (state[k] for k in ("issued_at", "expires_at", "ttl_seconds"))
+    issued, expires, ttl = gv(state, "issued_at expires_at ttl_seconds")
     _req(all(type(n) in (int, float) and math.isfinite(n) for n in (issued, expires, ttl))
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
@@ -715,7 +732,7 @@ def _desktop_fence_path(session_id):
     _checked_win32(open_tok(get_p(), 0x000C, _BY(token)))
     try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
-    return Path(folder.value) / "DragonBreak" / "desktop-leases" / f".desktop-lease-session-{session_id}.json"
+    return Path(folder.value, "DragonBreak", "desktop-leases", f".desktop-lease-session-{session_id}.json")
 def _lease_desktop_names():
     (tid,) = _apis("kernel32", "GetCurrentThreadId:D")
     station, t_desk, open_in, close_d, query = _apis(
@@ -739,8 +756,8 @@ def _lease_session_active(session_id):
         return ctypes.cast(data, _PT(ctypes.c_int)).contents.value == 0
     finally: free(data)
 def require_desktop_lease(context = ""):
-    if not any(k in os.environ for k in _LEASE_ENV_KEYS): return None
-    env = {k: os.environ.get(k, "").strip() for k in _LEASE_ENV_KEYS}
+    if not any(k in os.environ for k in _LEASE_ENV_KEYS): return
+    env = {k: gs(os.environ, k).strip() for k in _LEASE_ENV_KEYS}
     _req(all(env.values()), f"DESKTOP_LEASE_LOST:{context}: incomplete DBW_LEASE_* environment")
     try:
         sid_raw = env["DBW_LEASE_SESSION_ID"]
@@ -774,30 +791,28 @@ def require_desktop_lease(context = ""):
                  "Isolated input desktop is no longer active")
             _req(_lease_session_active(recv_sid), "Isolated Windows session is disconnected")
         return dict(state)
-    except Exception as exc: raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
+    except Exception as exc: raise DesktopLeaseError('DESKTOP_LEASE_LOST:{}: {}'.format(context, exc)) from exc
 def direct_backup_manifests(backup_dir):
-    if not backup_dir.is_dir(): return {}
-    return {
+    return {} if not backup_dir.is_dir() else {
         e.name: hash_file(e / "manifest.json") if (e / "manifest.json").is_file() else ""
         for e in sorted(backup_dir.iterdir(), key=lambda p: p.name)
         if e.is_dir() and e.name.startswith(("snapshot-", "saves-"))
     }
 def backup_directory_identity(backup):
     info = backup.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400:
-        raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
-    return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
+    ban(not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400,
+        f"Backup does not have a stable directory identity: {backup}", RuntimeError)
+    return mk("device file_id birth_ns", info.st_dev, info.st_ino, ga(info, "st_birthtime_ns"))
 def backup_completion_identity(backup):
     before = backup_directory_identity(backup)
     digest = hash_file(_no_reparse_file(backup / "manifest.json"))
-    if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
+    chk(before == backup_directory_identity(backup), f"Backup changed while recording completion: {backup}", RuntimeError)
     return {**before, "manifest_sha256": digest}
 def pre_prune_barrier_script():
-    if not any(k in os.environ for k in _PRUNE_BARRIER_KEYS): return None
-    required, path, digest = (os.environ.get(k, "").strip() for k in _PRUNE_BARRIER_KEYS)
-    if required != "1" or not path or not _HEX64_RE.fullmatch(digest.lower()): raise RuntimeError("Incomplete or invalid DBW_PRUNE_BARRIER_* environment")
-    script = _no_reparse_file(Path(path)).read_bytes()
-    if sha256_bytes(script) != digest.lower(): raise RuntimeError("Pre-prune barrier script SHA-256 mismatch")
+    if not any(k in os.environ for k in _PRUNE_BARRIER_KEYS): return
+    required, path, digest = (gs(os.environ, k).strip() for k in _PRUNE_BARRIER_KEYS)
+    chk(required == "1" and path and _HEX64_RE.fullmatch(digest.lower()), "Incomplete or invalid DBW_PRUNE_BARRIER_* environment", RuntimeError)
+    chk(sha256_bytes((script := _no_reparse_file(Path(path)).read_bytes())) == digest.lower(), "Pre-prune barrier script SHA-256 mismatch", RuntimeError)
     return script
 def run_pre_prune_barrier(ctx, *, script_bytes, keep_mod_names, keep_archive_names, archives, direct_backups, victims):
     require_desktop_lease("prune_pre_barrier")
@@ -808,31 +823,25 @@ def run_pre_prune_barrier(ctx, *, script_bytes, keep_mod_names, keep_archive_nam
             os.fsync(out.fileno())
     with tempfile.TemporaryDirectory(prefix="dbw-prune-barrier-") as tmp:
         tmp_dir = Path(tmp)
-        staged_script = tmp_dir / "barrier.py"
-        req_path = tmp_dir / "request.json"
-        rec_path = tmp_dir / "receipt.json"
+        staged_script, req_path, rec_path = (tmp_dir / n for n in ("barrier.py", "request.json", "receipt.json"))
         write_sync(staged_script, script_bytes)
-        payload = {
-            "schema": "modops.pre-prune-barrier-request.v1",
-            "backup_root": str(ctx.backup), "profile_dir": str(ctx.profile_dir),
-            "prune_context": {
-                "mods_dir": str(ctx.mo2 / "mods"), "states_dir": str(ctx.mo2 / "modops" / "states"),
-                "downloads_dir": str(ctx.downloads), "keep_mod_names": list(keep_mod_names),
-                "keep_archive_names": list(keep_archive_names), "archives": bool(archives), "inputs_verified": True,
-            },
-            "direct_backups": dict(direct_backups),
-            "completed_backups": dict(getattr(ctx, "_backup_completions", {})), "victims": dict(victims),
-        }
-        write_sync(req_path, (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        write_sync(req_path, enc_u(jdump(mk(
+            "schema backup_root profile_dir prune_context direct_backups completed_backups victims",
+            "modops.pre-prune-barrier-request.v1", str(ctx.backup), str(ctx.profile_dir),
+            mk("mods_dir states_dir downloads_dir keep_mod_names keep_archive_names archives inputs_verified",
+               str(m2(ctx, "mods")), str(m2(ctx, "modops", "states")), str(ctx.downloads),
+               list(keep_mod_names), list(keep_archive_names), bool(archives), True),
+            dict(direct_backups), dict(getattr(ctx, "_backup_completions", {})), dict(victims),
+        ), indent=2, sort_keys=True) + "\n"))
         req_sha = hash_file(req_path)
         proc = run_hidden([sys.executable, "-B", str(staged_script), str(req_path), str(rec_path)], stdin=subprocess.DEVNULL, timeout=600)
-        if proc.returncode != 0: raise RuntimeError(f"Pre-prune barrier refused (exit {proc.returncode}): {proc.stderr[-500:]}")
-        if not rec_path.is_file(): raise RuntimeError("Pre-prune barrier did not write receipt.json")
+        chk(proc.returncode == 0, 'Pre-prune barrier refused (exit {}): {}'.format(proc.returncode, proc.stderr[-500:]), RuntimeError)
+        chk(rec_path.is_file(), "Pre-prune barrier did not write receipt.json", RuntimeError)
         receipt = read_json(rec_path, encoding="utf-8")
-        if not isinstance(receipt, dict) or receipt.get("status") != "PRESERVED_AND_VERIFIED" or receipt.get("request_sha256") != req_sha:
-            raise RuntimeError("Invalid pre-prune barrier receipt")
+        chk(is_dict(receipt) and geq(receipt, "status", "PRESERVED_AND_VERIFIED") and geq(receipt, "request_sha256", req_sha),
+            "Invalid pre-prune barrier receipt", RuntimeError)
     require_desktop_lease("prune_post_barrier")
-    if direct_backup_manifests(ctx.backup) != direct_backups: raise RuntimeError("Backup roots changed during pre-prune preservation")
+    chk(direct_backup_manifests(ctx.backup) == direct_backups, "Backup roots changed during pre-prune preservation", RuntimeError)
     return receipt
 def process_start(pid):
     if type(pid) is not int or pid < 1: return "unknown"
@@ -842,30 +851,28 @@ def process_start(pid):
             return None if ctypes.get_last_error() in (87, 1168) else "unknown"
         try:
             times = [wintypes.FILETIME() for _ in range(4)]
-            status = _DW()
-            if not get_e(handle, _BY(status)) or not get_t(handle, *(_BY(t) for t in times)): return "unknown"
+            if not get_e(handle, _BY((status := _DW()))) or not get_t(handle, *(_BY(t) for t in times)): return "unknown"
             return None if status.value != 259 else (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
         finally: close_h(handle)
-    try: return int((Path("/proc") / str(pid) / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19])
-    except FileNotFoundError: return None
+    try: return int((Path("/proc", str(pid), "stat")).read_text(encoding="ascii").rsplit(")", 1)[1].split()[19])
+    except FileNotFoundError: return
     except (OSError, ValueError, IndexError): return "unknown"
 def owner_record(): return {"pid": os.getpid(), "start": process_start(os.getpid())}
 def owner_gone(record):
-    if not isinstance(record, dict): return False
+    if not is_dict(record): return False
     if (cur := process_start(record.get("pid"))) is None: return True
     return cur != record.get("start") if cur != "unknown" and record.get("start") not in (None, "unknown") else False
 @contextmanager
 def aside_owner(target):
     target = Path(target)
     marker = target.with_name(target.name + OWNER_SUFFIX)
-    marker.parent.mkdir(parents=True, exist_ok=True)
+    mkdirs(marker.parent)
     marker.write_text(json.dumps(owner_record()), encoding="utf-8")
     try: yield marker
-    finally: marker.unlink(missing_ok=True)
+    finally: unlink_ok(marker)
 def _win_long_path(p):
     s = os.path.abspath(str(p))
-    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 240: return Path(s)
-    return Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)
+    return Path(s) if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 240 else Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)
 def _reparse_tag_of(p, st=None): return getattr(st, "st_reparse_tag", 0) or __import__("modops_win32").reparse_tag(p)
 def is_cloud_reparse(path, st=None):
     if getattr(st, "st_file_attributes", 0x400) & 0x400 == 0 and not getattr(st, "st_reparse_tag", 0): return False
@@ -885,8 +892,7 @@ def is_unsafe_reparse(path):
     if not (getattr(st, "st_file_attributes", 0) & 0x400): return False
     tag = _reparse_tag_of(p, st)
     if tag == 0 or (tag & 0x20000000) != 0 or tag == 0x8000001B: return True
-    if tag in (0x80000017, 0x80000013): return False
-    return not ((tag & 0xFFFF0FFF) == 0x9000001A or tag == 0x80000021)
+    return False if tag in (0x80000017, 0x80000013) else not ((tag & 0xFFFF0FFF) == 0x9000001A or tag == 0x80000021)
 def mk(ks, *vals): return dict(zip(ks.split(), vals))
 def mku(base, ks, *vals): return {**base, **dict(zip(ks.split(), vals))}
 def gg(d, ks): return tuple(d.get(k) for k in ks.split())
@@ -902,7 +908,7 @@ def gok(d, k): return d.get(k) is not None
 def ng(d, k): return not d.get(k)
 def gb(d, k): return bool(d.get(k))
 def gs_s(d, k): return str(d.get(k))
-def og(d, k): return d.get(k) if isinstance(d, dict) else None
+def og(d, k, fb=None): return d.get(k, fb) if isinstance(d, dict) else fb
 def gf(d, k): return d.get(k, False)
 def cfk(d, k): return d[k].casefold()
 def gcf(d, k): return str(d.get(k) or "").casefold()
@@ -975,6 +981,7 @@ def kcf(k): return lambda x: x[k].casefold()
 _E_OV = (OSError, ValueError)
 _E_OVS = (OSError, ValueError, struct.error)
 _E_OVZ = (OSError, ValueError, zlib.error)
+_E_OVSZ = (OSError, ValueError, struct.error, zlib.error)
 _E_OVT = (OSError, TypeError, ValueError)
 _E_OVTA = (AttributeError, OSError, TypeError, ValueError)
 _E_OVKTA = (AttributeError, KeyError, OSError, TypeError, ValueError)
@@ -983,21 +990,203 @@ _E_VKTA = (AttributeError, KeyError, TypeError, ValueError)
 _E_KTV = (KeyError, TypeError, ValueError)
 _E_AO = (AttributeError, OSError)
 _E_AOV = (AttributeError, OSError, ValueError)
+_E_AOT = (AttributeError, OSError, TypeError)
 _E_OSUB = (OSError, subprocess.SubprocessError)
+_E_OSUBV = (OSError, subprocess.SubprocessError, ValueError)
+_E_OSUBR = (OSError, RuntimeError, subprocess.SubprocessError)
+_E_OSUBT = (OSError, subprocess.TimeoutExpired, ValueError)
+_E_OU = (OSError, UnicodeError)
+_E_VS = (ValueError, struct.error)
 _E_TV = (TypeError, ValueError)
 def ap(xs, *a): xs.append(a[0] if len(a) == 1 else a)
 def ap_d(xs, keys, *vals): xs.append(dict(zip(keys.split(), vals)))
 def nx(it, d=None): return next(it, d)
 def sk(xs, key, *, rev=False): return sorted(xs, key=key, reverse=rev)
 def upd_k(d, keys, *vals): d.update(zip(keys.split(), vals))
-_upf_s = struct.unpack_from
-def u32(b, o=0): return _upf_s("<I", b, o)[0]
-def u16(b, o=0): return _upf_s("<H", b, o)[0]
 def ename(x): return type(x).__name__
+def is_nt(): return os.name == "nt"
+def not_nt(): return os.name != "nt"
 def sitems(d): return sorted(d.items())
+def sdir(p): return sorted(p.iterdir())
 def vp(d, k): return Path(d[k])
 def sfx_p(p, s): return p.with_name(p.name + s)
 def sdict(d): return dict(sorted(d.items()))
 def wraps(s, a, b): return s.startswith(a) and s.endswith(b)
 def mono(): return time.monotonic()
+def since(t): return time.monotonic() - t
+def gor(d, k, fb): return d.get(k) or fb
+def gor2(d, a, b): return d.get(a) or d.get(b)
+def gi(d, k, fb=0): return int(d.get(k, fb))
+def gi0(d, k): return int(d.get(k) or 0)
+def gf0(d, k): return float(d.get(k) or 0)
+def gstrip(d, k): return str(d.get(k) or "").strip()
+def gs_o(d, k): return str(d.get(k) or "")
+def gp(d, k): return Path(d.get(k))
+def gm(ctx, *p): return Path(ctx.game, *p)
+def as_list(val): return val if isinstance(val, list) else []
+def as_str(val): return val if isinstance(val, str) else ""
+def isf_ns(e): return e.is_file(follow_symlinks=False)
+def stat_ns(p): return p.stat(follow_symlinks=False)
+def slines(s): return s.splitlines(keepends=True)
+def cfs(xs): return {x.casefold() for x in xs}
+def cfl(xs): return [x.casefold() for x in xs]
+def cfm(xs): return {x.casefold(): x for x in xs}
+def plk(xs, k): return [x[k] for x in xs]
+def plks(xs, k): return {x[k] for x in xs}
+def plki(xs, k): return (x[k] for x in xs)
+def by_k(xs, k): return {x[k]: x for x in xs}
+def excl(xs, s): return [x for x in xs if x not in s]
+def keep(xs, s): return [x for x in xs if x in s]
+def any_in(xs, s): return any(x in s for x in xs)
+def all_in(xs, s): return all(x in s for x in xs)
+def cf_excl(xs, s): return [x for x in xs if x.casefold() not in s]
+def cf_keep(xs, s): return [x for x in xs if x.casefold() in s]
+def by_veq(xs, k, v): return [x for x in xs if x[k] == v]
+def by_vne(xs, k, v): return [x for x in xs if x[k] != v]
+def by_vin(xs, k, s): return [x for x in xs if x[k] in s]
+def by_geq(xs, k, v): return [x for x in xs if x.get(k) == v]
+def plk_veq(xs, k2, k, v): return [x[k2] for x in xs if x[k] == v]
+def plk_geq(xs, k2, k, v): return [x[k2] for x in xs if x.get(k) == v]
+def plk_g(xs, k): return [x.get(k) for x in xs]
+def has_g(xs, k): return [x for x in xs if x.get(k)]
+def add_cli_args(target, spec, *, types=None, choices=None):
+    tmap = {"int": int, "float": float, "path": Path, **(types or {})}
+    for n in spec.get("flags") or (): target.add_argument(n, action="store_true")
+    for n in spec.get("opts") or (): target.add_argument(n)
+    for n, kw in spec.get("args") or ():
+        kw = dict(kw)
+        if "type" in kw: kw["type"] = tmap[kw["type"]]
+        if kw.get("nargs") == "REMAINDER": kw["nargs"] = __import__("argparse").REMAINDER
+        if choices and is_text(kw.get("choices")) and kw["choices"] in choices: kw["choices"] = choices[kw["choices"]]
+        target.add_argument(n, **kw)
+    for grp in spec.get("mutex") or (): add_cli_args(target.add_mutually_exclusive_group(required=bool(grp.get("required"))), grp, types=types, choices=choices)
+def sw_in(xs, p): return [x for x in xs if x.startswith(p)]
+def inc(d, k, n=1): d[k] = d.get(k, 0) + n
+def arb_d(p, b): return atomic_replace_bytes(p, b, make_parents=True, durable=True)
 def jdump(x, **kw): return json.dumps(x, ensure_ascii=False, **kw)
+def ps_json(cmd, *, runner=None, timeout=12):
+    argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd]
+    try:
+        r = (runner(argv, timeout=timeout) if runner is run_hidden
+             else (runner or subprocess.run)(argv, capture_output=True, text=True, timeout=timeout, check=False, creationflags=_NO_WINDOW))
+        return json.loads(r.stdout) if r and r.returncode == 0 and (r.stdout or "").strip() else None
+    except _E_OSUBV: return
+def ps_cmdlines(pids, *, timeout=15, runner=None, limit=None):
+    if not (want := [int(p) for p in pids if is_int(p)]) or os.name != "nt": return {}
+    q = "Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={p}" for p in want) + "' | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
+    try: r = (runner or run_hidden)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", q], timeout=timeout)
+    except _E_OSUBV: return {}
+    out = {}
+    for ln in (r.stdout or "").splitlines() if r else ():
+        pid_s, sep, txt = ln.partition("\t")
+        if not sep: pid_s, sep, txt = ln.partition(" ")
+        if pid_s.strip().isdigit(): out[int(pid_s)] = txt.strip()[:limit] if limit else txt.strip()
+    return out
+def st_r(s, r, **kw): return {"status": s, "reason": r, **kw}
+def ok_r(o, r, **kw): return {"ok": o, "reason": r, **kw}
+def pfm(s, *a, **kw): print(s.format(*a), **kw)
+def smap(f, xs): return set(map(f, xs))
+def lmap(f, xs): return list(map(f, xs))
+def m_tup(f, xs): return tuple(map(f, xs))
+def amap(f, xs): return any(map(f, xs))
+def allm(f, xs): return all(map(f, xs))
+def lflt(f, xs): return list(filter(f, xs))
+def gt_s(d, k): return isinstance(d.get(k), str)
+def gt_d(d, k): return isinstance(d.get(k), dict)
+def gt_i(d, k): return type(d.get(k)) is int
+def gt_l(d, k): return isinstance(d.get(k), list)
+def gad(d, k): return as_dict(d.get(k))
+def rx_b(r, s): return bool(r.search(s))
+def mkdirp(p): mkdirs(p.parent)
+def cfn(d): return d["name"].casefold()
+def p_ent(e): return Path(e.path)
+def gnm(d): return d.get("name")
+def gmid(d): return d.get("modid")
+def gfid(d): return d.get("fileid")
+def grglob(p): return p.rglob("*")
+def _ess_wstr(buf, pos, end, enc="utf-8", err="replace", strict=False):
+    chk(pos + 2 <= end and (ln := u16(buf, pos)) <= 4096 and pos + 2 + ln <= end, "invalid or truncated save wstring")
+    raw = buf[pos + 2:pos + 2 + ln]
+    chk(not strict or (raw and b"\x00" not in raw), "invalid save plugin/name wstring")
+    try: return raw.decode(enc, err), pos + 2 + ln
+    except UnicodeDecodeError as exc: raise ValueError("invalid save wstring encoding") from exc
+def parse_ess_header(src):
+    if isinstance(src, (bytes, bytearray, memoryview)):
+        head = bytes(src[:17])
+        hsz = u32(head, 13) if leq(head, 17) else 0
+        hdr = bytes(src[17:17 + hsz])
+    else:
+        with Path(src).open("rb") as fh:
+            head = fh.read(17)
+            hsz = u32(head, 13) if leq(head, 17) else 0
+            hdr = fh.read(hsz) if 36 <= hsz <= (1 << 20) else b""
+    chk(leq(head, 17) and head[:13] == b"TESV_SAVEGAME" and 36 <= hsz <= (1 << 20) and leq(hdr, hsz), "invalid save header")
+    ver, num = _upf_s("<II", hdr, 0)
+    player, pos = _ess_wstr(hdr, 8, hsz)
+    chk(pos + 4 <= hsz, "truncated save level")
+    return mk("header_size version save_number player level location", hsz, ver, num, player, u32(hdr, pos), _ess_wstr(hdr, pos + 4, hsz)[0])
+def parse_ess_masters(src, *, strict_v12=False):
+    data = bytes(src) if isinstance(src, (bytes, bytearray, memoryview)) else rbytes(src)
+    chk(lge(data, 25) and data[:13] == b"TESV_SAVEGAME", "invalid TESV_SAVEGAME magic")
+    hsz = u32(data, 13)
+    hend = 17 + hsz
+    chk((36 if strict_v12 else 12) <= hsz <= (1 << 20) and hend <= len(data), "invalid or truncated save header")
+    ver = u32(data, 17)
+    if strict_v12:
+        chk(ver == 12, "unsupported SSE save version")
+        pos = 21
+        for sz in (4, 0, 4, 0, 0, 0, 2, 4, 4, 8):
+            if not sz: _, pos = _ess_wstr(data, pos, hend, "cp1252", "replace")
+            else:
+                chk(pos + sz <= hend, "truncated save header")
+                pos += sz
+        chk(pos + 10 == hend, "unrecognized save header")
+        sw, sh, comp = _upf_s("<IIH", data, pos)
+        chk(comp in (1, 2) and 0 < sw * sh <= 8_388_608, "unrecognized save compression or dimensions")
+    else:
+        chk(ver < 12 or hsz >= 14, "invalid v12 headerSize")
+        sw, sh, comp = (*_upf_s("<IIH", data, hend - 10),) if ver >= 12 else (*_upf_s("<II", data, hend - 8), 0)
+        chk(sw <= 16384 and sh <= 16384, "screenshot dimensions exceed bounds")
+    pos = hend + (4 if ver >= 12 else 3) * sw * sh
+    chk(pos <= len(data), "screenshot dimensions exceed file length")
+    if comp == 0: body = data[pos:]
+    elif comp in (1, 2):
+        chk(pos + 8 <= len(data), "truncated compressed-body sizes")
+        ulen, plen = _upf_s("<II", data, pos)
+        chk((5 < ulen <= (512 << 20) and 1 <= plen <= (256 << 20)) if strict_v12 else (ulen >= 5 and plen > 0), "unreasonable save body lengths")
+        chk(leq(packed := data[pos + 8:pos + 8 + plen], plen), "truncated compressed save body")
+        if strict_v12:
+            if comp == 2:
+                body = lz4_decompress_frame(packed, max_size=ulen) if packed.startswith(b"\x04\x22\x4d\x18") else lz4_decompress_block(packed, ulen, exact=True)
+            else:
+                zd = zlib.decompressobj()
+                body = zd.decompress(packed, ulen + 1)
+                chk(zd.eof and lle(body, ulen) and not zd.unused_data and not zd.unconsumed_tail, "zlib save body is not complete")
+            chk(leq(body, ulen), "uncompressed save length mismatch")
+        else:
+            zd = zlib.decompressobj() if comp == 1 else None
+            probe = zd.decompress(packed, min(ulen, 65536)) if zd else lz4_decompress_block(packed, min(ulen, 65536), exact=False)
+            chk(lge(probe, 5) and (need := 5 + u32(probe, 1)) <= ulen and need <= (16 << 20), "pluginInfoSize exceeds bounds")
+            body = probe if lge(probe, need) else (probe + zd.decompress(zd.unconsumed_tail, need - len(probe))) if zd else lz4_decompress_block(packed, need, exact=False)
+    else: raise ValueError(f"unsupported compression type {comp}")
+    chk(lge(body, 6), "truncated plugin info header")
+    fver = body[0]
+    psiz = u32(body, 1)
+    pend = 5 + psiz
+    chk((not strict_v12 or (70 <= fver <= 100 and psiz >= 1)) and pend <= len(body), "pluginInfoSize exceeds buffer")
+    enc = "cp1252" if strict_v12 else "utf-8"
+    err = "strict" if strict_v12 else "replace"
+    def _rd(cnt, cur):
+        out = []
+        for _ in range(cnt):
+            nm, cur = _ess_wstr(body, cur, pend, enc, err, strict_v12)
+            out.append(nm)
+        return out, cur
+    reg, cur = _rd(body[5], 6)
+    light = []
+    if fver >= 78:
+        chk(cur + 2 <= pend and (lcnt := u16(body, cur)) <= 4096, "invalid light master count")
+        light, cur = _rd(lcnt, cur + 2)
+    chk(not strict_v12 or (cur == pend and leq(cfs(reg + light), len(reg) + len(light))), "pluginInfoSize mismatch or duplicate plugin names")
+    return mk("verified full light regular_masters light_masters all_masters version form_version compression",
+              True, reg, light, reg, light, [*reg, *light], ver, fver, comp)

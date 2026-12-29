@@ -3,24 +3,26 @@ from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from modops_hardware import memory_status, query_dxgi_vram_usage
-from modops_shared import (
-    REPO_ROOT, ap_d, cf, cfeq, cfin, extcf, fmtime, geq, gl, gne, gs, gseq, is_dict, is_int, is_list, is_text, isf,
-    leq, lge, load_consts, mk, mkdirs, ncf, nfm, ng, nrx, nsw, owner_gone, owner_record, process_start, push,
-    read_json_or, run_hidden, stemcf, sub2, terminate_tree, unlink_ok, vin, wapi, write_json,
-)
+from modops_shared import use_shared, wapi
+use_shared(globals(), 'hostlock_c')
 from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
-load_consts(globals(), "hostlock_c")
-RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
-COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
+from ctypes import byref as _byr, get_last_error as _gle
+from io import StringIO as _StringIO
+from os import environ as _env
+RAM_MIN_BYTES = 64 * 1024 ** 3
+VRAM_MIN_MIB = 24 * 1024
+COMFY_BUSY_WAIT_S = 6 * 3600
+COMFY_BUSY_RETRY_S = 15
+LLM_RECLAIM_WAIT_S = 30
 # SYNCHRONIZE | MUTEX_MODIFY_STATE for SYSTEM, Administrators, NETWORK SERVICE (CI) and interactive users
 class HostLockError(RuntimeError): pass
 class HostLockBusy(HostLockError): pass
 def lock_path():
-    if (override := os.environ.get(LOCK_ENV)): return Path(override)
-    if os.name == "nt": return Path(os.environ.get("PUBLIC") or r"C:\Users\Public", 'Skyrim-ModOps/host.lock')  # shared by all sessions
-    return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), 'Skyrim-ModOps/host.lock')
+    if (override := env(LOCK_ENV)): return Path(override)
+    if is_nt(): return Path(gor(_env, "PUBLIC", r"C:\Users\Public"), 'Skyrim-ModOps/host.lock')  # shared by all sessions
+    return Path(env("LOCALAPPDATA") or tempfile.gettempdir(), 'Skyrim-ModOps/host.lock')
 def basalt_resume_path():  # per user: CI in session 0 must never start the user's Basalt
-    return lock_path().with_name("resume-basalt.json") if os.environ.get(LOCK_ENV) else Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
+    return lock_path().with_name("resume-basalt.json") if env(LOCK_ENV) else Path(env("LOCALAPPDATA") or tempfile.gettempdir(),
         'Skyrim-ModOps/resume-basalt.json')
 def vram_handoff_log_path(): return basalt_resume_path().with_name("vram-handoff.json")
 def _dxgi_free_mib():
@@ -42,67 +44,66 @@ def _split_cmdline(cmdline):
 def _extract_port(argv):
     for i, a in enumerate(argv[1:], 1):
         val = None
-        if a in _QT2 and i + 1 < len(argv): val = argv[i + 1]
+        if a in _QT2 and lgt(argv, i + 1): val = argv[i + 1]
         elif a.startswith(_QT1): val = a.partition("=")[2]
         if val and val.isdigit() and 1024 <= int(val) <= 65535: return int(val)
     return
 def _parse_safe_cmdline(cmdline, stem):
-    if any(ch in cmdline for ch in _BAD_CMD_CH): return
+    if any_in(_BAD_CMD_CH, cmdline): return
     argv = _split_cmdline(cmdline)
-    if not argv or any(not is_text(a) or any(ch in a for ch in _BAD_CMD_CH) for a in argv): return
+    if not argv or any(ntext(a) or any_in(_BAD_CMD_CH, a) for a in argv): return
     if any(a.startswith("--type=") or a == "--multiprocessing-fork" for a in argv[1:]): return  # skip child helpers
-    p = Path(argv[0])
-    if stemcf(p) in _SHELL_STEMS or stem in _SHELL_STEMS: return
+    if stemcf((p := vp(argv, 0))) in _SHELL_STEMS or stem in _SHELL_STEMS: return
     return None if p.suffix and extcf(p) != ".exe" else (argv, _extract_port(argv))
 def _resume_cmdline_engine(eng, timeout = 30.0):
     if skyrim_live(): return {"ok": False, "id": eng.get("id", "unknown"), "reason": "RESUME_GATED"}
-    argv, port = eng.get("argv"), eng.get("port")
-    if not is_list(argv) or not argv or not all(is_text(a) for a in argv):
+    argv, port = gg(eng, 'argv port')
+    if nlist(argv) or not argv or nall(map(is_text, argv)):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "UNSAFE_ENGINE_EXE"}
-    if any(any(ch in a for ch in _BAD_CMD_CH) for a in argv):
+    if any(any_in(_BAD_CMD_CH, a) for a in argv):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "UNSAFE_ENGINE_EXE"}
-    raw_exe = Path(argv[0])
-    if os.name == "nt" and raw_exe.is_absolute() and nfm(_QR100, raw_exe.drive):
+    raw_exe = vp(argv, 0)
+    if is_nt() and raw_exe.is_absolute() and nfm(_QR100, raw_exe.drive):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "UNSAFE_ENGINE_EXE"}  # reject UNC paths
-    exe = argv[0] if raw_exe.is_absolute() else (shutil.which(argv[0], path=gs(os.environ, "PATH")) or "")
-    if not exe or not isf(exe):
+    exe = argv[0] if raw_exe.is_absolute() else (shutil.which(argv[0], path=gs(_env, "PATH")) or "")
+    if not exe or nisf(exe):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "ENGINE_EXE_NOT_FOUND"}
     models = __import__("modops_models")
     try:
-        p, resolved = Path(exe), Path(exe).resolve(strict=True)
+        p = Path(exe)
+        resolved = Path(exe).resolve(strict=True)
     except OSError:
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "ENGINE_EXE_NOT_FOUND"}
     if (extcf(resolved) != ".exe" or stemcf(resolved) not in (LLM_NAMES - _SHELL_STEMS)
-            or (os.name == "nt" and nfm(_QR100, resolved.drive)) or not models._no_link_chain(p)):
+            or (is_nt() and nfm(_QR100, resolved.drive)) or not models._no_link_chain(p)):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "UNSAFE_ENGINE_EXE"}
     def ready():
-        return False if not isinstance(port, int) or not models._port_open(port) else bool(models.probe_local_models(f"http://127.0.0.1:{port}/v1", "openai"))
-    if isinstance(port, int) and ready():
+        return False if nis(port, int) or not models._port_open(port) else bool(models.probe_local_models(f"http://127.0.0.1:{port}/v1", "openai"))
+    if is_int(port) and ready():
         return mk('ok id port started', True, eng["id"], port, False)
-    live = [int(r[1]) for r in csv.reader(io.StringIO(_tasklist_csv())) if lge(r, 2) and cfeq(r[0], ncf(resolved)) and r[1].isdigit()]
-    already = bool(live) and (port is None or any(_extract_port(_split_cmdline(c)) == port for c in _llm_cmdlines(live).values()))
-    if not already:
+    live = [vi(r, 1) for r in csv.reader(_StringIO(_tasklist_csv())) if lge(r, 2) and cfeq(r[0], ncf(resolved)) and r[1].isdigit()]
+    if not (already := bool(live) and (port is None or any(_extract_port(_split_cmdline(c)) == port for c in _llm_cmdlines(live).values()))):
         if skyrim_live(): return {"ok": False, "id": eng["id"], "reason": "RESUME_GATED"}
         if models._spawn_detached([str(resolved), *argv[1:]]) is None:
             return {"ok": False, "id": eng["id"], "reason": "SPAWN_FAILED"}
-    if not isinstance(port, int): return {"ok": True, "id": eng["id"], "started": not already}
-    deadline = time.monotonic() + max(1.0, float(timeout))
-    while time.monotonic() < deadline:
+    if nis(port, int): return {"ok": True, "id": eng["id"], "started": not already}
+    deadline = mono() + max(1.0, float(timeout))
+    while mono() < deadline:
         if skyrim_live(): return mk('ok id port reason', False, eng["id"], port, "RESUME_GATED")
         if ready(): return mk('ok id port started', True, eng["id"], port, not already)
         time.sleep(0.5)
     return mk('ok id port reason', False, eng["id"], port, "NOT_HEALTHY_AFTER_START")
 def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 3600, timeout=None, warmup=False):
-    e = os.environ if env is None else env
+    e = nn(env, _env)
     marker = basalt_resume_path()
-    if geq(e, "MODOPS_NO_MODEL_CONFIG", "1") or geq(e, "MODOPS_AUTO_RESUME_BASALT", "0") or skyrim_live(): return {"ok": False, "reason": "RESUME_GATED"}
-    if marker.is_symlink(): return {"ok": False, "reason": "RESUME_MARKER_LINK"}
+    if geq(e, "MODOPS_NO_MODEL_CONFIG", "1") or geq(e, "MODOPS_AUTO_RESUME_BASALT", "0") or skyrim_live(): return ok_r(False, "RESUME_GATED")
+    if marker.is_symlink(): return ok_r(False, "RESUME_MARKER_LINK")
     rec = read_json_or(marker)
     now = time.time()
-    at = rec.get("stopped_at") if is_dict(rec) else None
+    at = og(rec, "stopped_at")
     if not force and not (type(at) in (int, float) and now - max_age_s <= at <= now + 5):  # bool, NaN, infinity, stale and future all fail
         unlink_ok(marker)
-        return {"ok": False, "reason": "NO_MARKER"}
+        return ok_r(False, "NO_MARKER")
     if starter is not None:
         result = starter()
         if result.get("ok") or geq(result, "reason", "LAUNCHER_NOT_FOUND"): unlink_ok(marker)
@@ -110,14 +111,14 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 360
     with _guard(marker):
         rec = read_json_or(marker)
         now = time.time()
-        at = rec.get("stopped_at") if is_dict(rec) else None
+        at = og(rec, "stopped_at")
         if not force and not (type(at) in (int, float) and now - max_age_s <= at <= now + 5):
             unlink_ok(marker)
-            return {"ok": False, "reason": "NO_MARKER"}
-        t0 = time.monotonic()
+            return ok_r(False, "NO_MARKER")
+        t0 = mono()
         vram_0 = _dxgi_free_mib()
         engines = (
-            rec["engines"] if is_dict(rec) and is_list(rec.get("engines")) and rec["engines"]
+            rec["engines"] if is_dict(rec) and gt_l(rec, "engines") and rec["engines"]
             else [{"id": "basalt", "kind": "launcher"}]
         )
         opts = {k: v for k, v in (("env", env), ("timeout", timeout)) if v is not None}
@@ -143,24 +144,24 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 360
                 r = (_resume_cmdline_engine(eng, timeout=timeout or 30)
                      if kind == "cmdline" else {"ok": False, "id": eid, "reason": "UNKNOWN_ENGINE_KIND"})
             results.append(r)
-            if ng(r, "ok") and r.get("reason") not in _TERMINAL_RESUME: failed_engines.append(eng)
+            if ng(r, "ok") and gnin(r, "reason", _TERMINAL_RESUME): failed_engines.append(eng)
         if not failed_engines: unlink_ok(marker)
         elif is_dict(rec): write_json(marker, {**rec, "engines": failed_engines})
         if leq(results, 1): out = results[0]
         else:
             why = next((r.get("reason") for r in results if ng(r, "ok")), "OK")
             out = {"ok": all(r.get("ok") for r in results), "engines": results, "reason": why}
-        _record_handoff(mk('event ok elapsed_s vram_before_mib vram_after_mib results', "RESUME_AFTER_GAME", bool(out.get("ok")),
-                round(time.monotonic() - t0, 3), vram_0, _dxgi_free_mib(), results))
+        _record_handoff(mk('event ok elapsed_s vram_before_mib vram_after_mib results', "RESUME_AFTER_GAME", gb(out, "ok"),
+                round(mono() - t0, 3), vram_0, _dxgi_free_mib(), results))
         return out
 def _try_create(path, purpose, token):
-    mkdirs(path.parent)
+    mkdirp(path)
     try: fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError: return False
-    with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
+    with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump(mku(owner_record(), 'purpose token', purpose, token), h)
     return True
 def _boot_time():
-    return time.time() - wapi(wdll("kernel32"), "GetTickCount64", ctypes.c_uint64)() / 1000.0 if os.name == "nt" else 0.0
+    return time.time() - wapi(wdll("kernel32"), "GetTickCount64", ctypes.c_uint64)() / 1000.0 if is_nt() else 0.0
 def _dead_record(path):
     try: mtime = fmtime(path)
     except OSError: return False
@@ -172,24 +173,24 @@ def _create_mutex(k32, name):
     sd = wintypes.LPVOID()
     (convert,) = _apis(wdll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW:B S D PV V")
     create, free = _apis(k32, "CreateMutexExW:H V S D D,LocalFree:V V")
-    if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None):
-        raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
+    if not convert(MUTEX_SDDL, 1, _byr(sd), None):
+        raise HostLockError(f"host lock guard: SDDL error {_gle()}")
     try:
         sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
-        if not (h := create(ctypes.byref(sa), name, 0, MUTEX_ACCESS)):
-            raise HostLockError(f"host lock guard: CreateMutexExW error {ctypes.get_last_error()}")
+        if not (h := create(_byr(sa), name, 0, MUTEX_ACCESS)):
+            raise HostLockError(f"host lock guard: CreateMutexExW error {_gle()}")
         return h
     finally: free(sd)
 @contextmanager
 def _guard(path):
-    if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
+    if not_nt():  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
         yield
         return
     k32 = wdll("kernel32")
     wait_fn, rel_fn, close_fn = _apis(k32, "WaitForSingleObject:D H D,ReleaseMutex:B H,CloseHandle:B H")
     h = _create_mutex(k32, "Global\\DBW-HostLock-" + hashlib.sha256(cf(path.absolute()).encode()).hexdigest()[:32])
     try:
-        if wait_fn(h, 30_000) not in (0, 0x80): raise HostLockError("host lock guard busy")
+        if wait_fn(h, 30_000) not in _QT3004: raise HostLockError("host lock guard busy")
         try: yield
         finally: rel_fn(h)
     finally: close_fn(h)
@@ -207,7 +208,7 @@ def held(purpose, timeout = 600, poll = 2.0):
         with _guard(path):  # every creator and taker holds the guard, so path cannot be recreated in the rename gap
             if _try_create(path, purpose, token): break
             if (dead := _dead_record(path)) is not False:
-                grave = path.with_name(f"{path.name}.{token}.stale")
+                grave = path.with_name('{}.{}.stale'.format(path.name, token))
                 try: os.replace(path, grave)  # rename, then re-judge the moved file: never delete a lock another waiter just took
                 except OSError: continue
                 if _dead_record(grave) == dead: grave.unlink(missing_ok=True)
@@ -229,25 +230,22 @@ def held(purpose, timeout = 600, poll = 2.0):
                 except PermissionError: time.sleep(0.05)
         if "unittest" not in sys.modules and isf(basalt_resume_path()):
             try: result = resume_llm_servers(timeout=45)
-            except Exception as exc: result = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            except Exception as exc: result = ok_r(False, f"{ename(exc)}: {exc}")
             if ng(result, "ok") and gne(result, "reason", "RESUME_GATED"): print(f"[hostlock] Basalt not resumed: {result.get('reason')}",
                     file=sys.stderr, flush=True)
-def llm_pids_from_tasklist(text): return [int(r[1]) for r in csv.reader(io.StringIO(text)) if lge(r, 2) and cfin(r[0].rsplit(".", 1)[0],
+def llm_pids_from_tasklist(text): return [vi(r, 1) for r in csv.reader(_StringIO(text)) if lge(r, 2) and cfin(r[0].rsplit(".", 1)[0],
         LLM_NAMES) and r[1].isdigit()]
-def _basalt_pids(text): return [int(r[1]) for r in csv.reader(io.StringIO(text)) if lge(r, 2) and cfin(r[0], _QT0) and r[1].isdigit()]
+def _basalt_pids(text): return [vi(r, 1) for r in csv.reader(_StringIO(text)) if lge(r, 2) and cfin(r[0], _QT0) and r[1].isdigit()]
 def _tasklist_csv():
-    if os.name == "nt":
+    if is_nt():
         try:
             from modops_stability import _toolhelp_processes
-            return "".join(f'"{exe}","{pid}"\n' for pid, (_, exe) in _toolhelp_processes(strict=True).items())
+            return j0(('"{}","{}"\n'.format(exe, pid) for pid, (_, exe) in _toolhelp_processes(strict=True).items()))
         except Exception: pass
     return run_hidden(["tasklist", "/FO", "CSV", "/NH"], timeout=30).stdout
-def _llm_cmdlines(pids):  # {pid: CommandLine} for pids via one CIM query
-    if not pids or os.name != "nt": return {}
-    query = "Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={int(p)}" for p in pids) + "' | ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }"
-    try: out = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query], timeout=30).stdout or ""
-    except Exception: return {}
-    return {int(f[0]): f[1] for f in (line.split(None, 1) for line in out.splitlines()) if leq(f, 2) and f[0].isdigit()}
+def _llm_cmdlines(pids):
+    from modops_shared import ps_cmdlines
+    return ps_cmdlines(pids, timeout=30, runner=run_hidden)
 def _cpu_only_llm_pids(pids):  # 0-VRAM CPU System One servers among pids, by command line; empty when unknown
     return {pid for pid, cmd in _llm_cmdlines(pids).items() if CPU_LLM.search(cmd) and nrx(GPU_LAYERS, cmd)}
 _REAL_CPU_ONLY_LLM_PIDS = _cpu_only_llm_pids
@@ -256,9 +254,9 @@ def _under_test(): return "unittest" in sys.modules and (terminate_tree, run_hid
 def _engine_records(listing, stopped, cmdlines):
     by_stem = {}
     want = set(stopped)
-    for r in csv.reader(io.StringIO(listing)):
-        if lge(r, 2) and r[1].isdigit() and (pid := int(r[1])) in want:
-            push(by_stem, r[0].rsplit(".", 1)[0].casefold(), (r[0], pid))
+    for r in csv.reader(_StringIO(listing)):
+        if lge(r, 2) and r[1].isdigit() and (pid := vi(r, 1)) in want:
+            push(by_stem, cfk(r[0].rsplit(".", 1), 0), (r[0], pid))
     out = []
     for stem, pairs in by_stem.items():
         epids = [p for _, p in pairs]
@@ -269,8 +267,7 @@ def _engine_records(listing, stopped, cmdlines):
             seen_keys = set()
             for p in epids:
                 if p not in cmdlines or not (parsed := _parse_safe_cmdline(cmdlines[p], stem)): continue
-                key = (stem, parsed[1], tuple(parsed[0]))
-                if key not in seen_keys:
+                if (key := ((stem, parsed[1], vt(parsed, 0)))) not in seen_keys:
                     seen_keys.add(key)
                     ap_d(out, 'id kind exe pids argv port', stem, "cmdline", exe, [p], parsed[0], parsed[1])
     return out
@@ -285,7 +282,7 @@ def stop_llm_servers(*, spare_refusing=False):
     else:
         cmds = {}
         keep = _cpu_only_llm_pids(pids)
-    if (abyss := {int(r[1]) for r in csv.reader(io.StringIO(listing)) if lge(r, 2) and cfeq(r[0].rsplit(".", 1)[0], "abyss") and r[1].isdigit()}):
+    if (abyss := {vi(r, 1) for r in csv.reader(_StringIO(listing)) if lge(r, 2) and cfeq(r[0].rsplit(".", 1)[0], "abyss") and r[1].isdigit()}):
         if nsw(answer := stop_abyss() or "stopped", "stopped") and spare_refusing: keep |= abyss
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
@@ -293,12 +290,11 @@ def stop_llm_servers(*, spare_refusing=False):
         resumable = {p for e in _engine_records(listing, remaining, cmds) for p in e["pids"]} | {*_basalt_pids(listing)}
         keep |= {*remaining} - resumable  # the owner plays: end only what resume_llm_servers starts again
     for pid in (p for p in remaining if p not in keep): terminate_tree(pid, timeout=30)
-    stopped = [p for p in pids if p not in keep]
-    engines = _engine_records(listing, stopped, cmds)
-    if engines:
+    stopped = excl(pids, keep)
+    if (engines := _engine_records(listing, stopped, cmds)):
         marker = basalt_resume_path()
         now = time.time()
-        old = read_json_or(marker) if not marker.is_symlink() else None
+        old = read_json_or(marker) if nsym(marker) else None
         merged = list(engines)
         if is_dict(old) and type(old.get("stopped_at")) in (int, float) and now - 6 * 3600 <= old["stopped_at"] <= now + 5:
             have = {(e.get("id"), e.get("port")) for e in merged}
@@ -306,25 +302,24 @@ def stop_llm_servers(*, spare_refusing=False):
                 if is_dict(e) and (e.get("id"), e.get("port")) not in have:
                     merged.append(e)
                     have.add((e.get("id"), e.get("port")))
-        basalt = [p for p in _basalt_pids(listing) if p not in keep]
-        write_json(marker, mk('stopped_at pids engines vram_before_mib', now, basalt or stopped, merged, vram_0))
+        write_json(marker, mk('stopped_at pids engines vram_before_mib', now, excl(_basalt_pids(listing), keep) or stopped, merged, vram_0))
     return stopped
 def _ram(field):
-    if not (status := memory_status()): raise HostLockError("cannot read RAM: GlobalMemoryStatusEx failed")
+    chk(status := memory_status(), "cannot read RAM: GlobalMemoryStatusEx failed", HostLockError)
     return getattr(status, field)
 def free_ram_bytes(): return _ram("q0")  # ullAvailPhys
 def _vram_mib(field, index):
     if (dxgi := query_dxgi_vram_usage()) is not None: return dxgi[index] >> 20
-    try: return max(int(l) for l in run_hidden(["nvidia-smi", "--query-gpu=memory." + field, "--format=csv,noheader,nounits"], timeout=30, check=True).stdout.split())
-    except (OSError, subprocess.SubprocessError, ValueError) as exc: raise HostLockError(f"cannot read VRAM via DXGI or nvidia-smi: {exc}") from None
+    try: return max(map(int, run_hidden(["nvidia-smi", "--query-gpu=memory." + field, "--format=csv,noheader,nounits"], timeout=30, check=True).stdout.split()))
+    except _E_OSUBV as exc: raise HostLockError(f"cannot read VRAM via DXGI or nvidia-smi: {exc}") from None
 def free_vram_mib(): return _vram_mib("free", 0)
 def launch_floor(ram=None, vram=None):  # what must be free: 64/24 GB, or the share of a smaller PC a launch can really get
     return min(RAM_MIN_BYTES, (_ram("total_phys") if ram is None else ram) // 2), min(VRAM_MIN_MIB, (_vram_mib("total", 1) if vram is None else vram) * 3 // 4)
-IDLE_S, MIN_FREE = 600, 20 << 30
+IDLE_S = 600
+MIN_FREE = 20 << 30
 def hold(processes, disk, growing=False):
     import modops_hardware as hw, modops_stability as st
-    pids = lambda exe: [pid for pid, (_, name) in processes.items() if cfeq(name, exe)]
-    if pids("skyrimse.exe"): return _QT102
+    if (pids := lambda exe: [pid for pid, (_, name) in processes.items() if cfeq(name, exe)])("skyrimse.exe"): return _QT102
     if pids("modorganizer.exe"): return _QT103
     if (cur_s := hw.session_of(os.getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe")): return _QT104
     if hw.on_battery(): return _QT105
@@ -338,14 +333,13 @@ def hold(processes, disk, growing=False):
     return _QT110 if servers - _cpu_only_llm_pids(servers) else _QT111  # go stops AI servers on the GPU itself
 def _stop_studio_service(service, action="stop"):
     if _under_test(): return
-    path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or REPO_ROOT / 'config/local-settings.json')
-    settings = read_json_or(path)
+    settings = read_json_or(Path(env("MODOPS_LOCAL_SETTINGS") or REPO_ROOT / 'config/local-settings.json'))
     root = (settings or {}).get("studio_root")
     python = (settings or {}).get("studio_python")
     if not (is_text(root) and root.strip() and is_text(python) and python.strip()): return
     try: rc = run_hidden([python, "-X", "utf8", "-m", "studio.services", action, service], cwd=root, text=False, timeout=120).returncode
-    except (OSError, subprocess.SubprocessError) as exc: return f"{service} {action} failed: {exc}"
-    return f"{'stopped' if action == 'stop' else 'started'} {service}" if rc == 0 else f"{service} {action} exit {rc}"
+    except _E_OSUB as exc: return '{} {} failed: {}'.format(service, action, exc)
+    return f"{'stopped' if action == 'stop' else 'started'} {service}" if rc == 0 else '{} {} exit {}'.format(service, action, rc)
 def stop_comfy(): return _stop_studio_service("comfy")
 def stop_abyss(): return _stop_studio_service("abyss")
 def guard_game_launch():
@@ -353,8 +347,8 @@ def guard_game_launch():
     ram = free_ram_bytes()
     vram = free_vram_mib()
     if stopped and (ram < need_ram or vram < need_vram) and LLM_RECLAIM_WAIT_S > 0:
-        deadline = time.monotonic() + LLM_RECLAIM_WAIT_S
-        while (ram < need_ram or vram < need_vram) and time.monotonic() < deadline:
+        deadline = mono() + LLM_RECLAIM_WAIT_S
+        while (ram < need_ram or vram < need_vram) and mono() < deadline:
             time.sleep(2)
             ram = free_ram_bytes()
             vram = free_vram_mib()
@@ -363,20 +357,20 @@ def guard_game_launch():
         comfy = stop_comfy()
         for attempt in range(COMFY_BUSY_WAIT_S // COMFY_BUSY_RETRY_S):
             if nsw(comfy or "", "comfy stop exit"): break
-            if not attempt: print(f"[hostlock] 顯示卡正由 ComfyUI 生產使用，每 {COMFY_BUSY_RETRY_S} 秒再試一次（最多 {COMFY_BUSY_WAIT_S // 3600} 小時）", flush=True)
+            if not attempt: print('[hostlock] 顯示卡正由 ComfyUI 生產使用，每 {} 秒再試一次（最多 {} 小時）'.format(COMFY_BUSY_RETRY_S, COMFY_BUSY_WAIT_S // 3600), flush=True)
             time.sleep(COMFY_BUSY_RETRY_S)
             comfy = stop_comfy()
-        deadline = time.monotonic() + 30
-        while comfy and nsw(comfy, "comfy stop exit") and vram < need_vram and time.monotonic() < deadline:
+        deadline = mono() + 30
+        while comfy and nsw(comfy, "comfy stop exit") and vram < need_vram and mono() < deadline:
             time.sleep(2)
             vram = free_vram_mib()
-    if ram < need_ram or vram < need_vram: raise HostLockError(f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need {need_ram / 1024 ** 3:.0f}), free VRAM {vram / 1024:.1f} GB (need {need_vram / 1024:.0f}); stopped LLM pids {stopped}" + (f"; {comfy}" if comfy else ""))
+    if ram < need_ram or vram < need_vram: raise HostLockError('game launch refused: free RAM {:.1f} GB (need {:.0f}), free VRAM {:.1f} GB (need {:.0f}); stopped LLM pids {}'.format(ram / 1024 ** 3, need_ram / 1024 ** 3, vram / 1024, need_vram / 1024, stopped) + (f"; {comfy}" if comfy else ""))
     if stopped or comfy:
         rec = (read_json_or(basalt_resume_path()) or {}) if stopped else {}
-        v0 = rec.get("vram_before_mib") if is_dict(rec) else None
-        engs = [e.get("id") for e in (gseq(rec, "engines"))] if is_dict(rec) else []
+        v0 = og(rec, "vram_before_mib")
+        engs = plk_g(gseq(rec, "engines"), "id") if is_dict(rec) else []
         _record_handoff(mk('event stopped_pids engines vram_before_mib vram_after_mib reclaimed_vram_mib free_ram_gb comfy', "YIELD_TO_GAME", stopped,
-                engs, v0, vram, (vram - v0) if isinstance(v0, int) else None, round(ram / 1024 ** 3, 2), comfy))
+                engs, v0, vram, (vram - v0) if is_int(v0) else None, round(ram / 1024 ** 3, 2), comfy))
 def comfy_online():
     try: return bool(_loopback_json("http://127.0.0.1:8188/system_stats"))
     except (OSError, ValueError, ModelGuardError): return False
@@ -392,38 +386,42 @@ def guard_play(poll=15):
             with suppress(ModelGuardError, OSError, ValueError): handoff_gpu_to_skyrim(11434)
             busy = (stop_comfy() or "").startswith("comfy stop exit")
             kept = llm_pids_from_tasklist(listing := _tasklist_csv())
-            kept = {str(p) for p in {*kept} - _cpu_only_llm_pids(kept)}
+            kept = smap(str, {*kept} - _cpu_only_llm_pids(kept))
             write_json(lock_path().with_name("gpu-kept.json"),
                     {"at": time.time(), "names": sorted({row[0] for row in csv.reader(io.StringIO(listing)) if vin(row, 1, kept)})})
         time.sleep(poll)
     resume_llm_servers(max_age_s=7 * 86400)
     if comfy and not busy: _stop_studio_service("comfy", "start")
     return 0
-GIB, PROBE_TIMEOUT_S = 1 << 30, 0.8
+GIB = 1 << 30
+PROBE_TIMEOUT_S = 0.8
 class ModelGuardError(Exception):
     def __init__(self, status, reason):
-        self.status, self.reason = status, reason
+        self.status = status
+        self.reason = reason
         super().__init__(reason)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl): raise urllib.error.HTTPError(req.full_url, code, "REDIRECT_REFUSED", headers, fp)
 def _loopback_json(url, payload=None):  # literal 127.0.0.1 only (names can rebind), no env proxy, no redirect
     if urllib.parse.urlsplit(url).hostname != "127.0.0.1": raise ModelGuardError("UNAVAILABLE", "LOCAL_URL_NOT_LOOPBACK")
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    data = None if payload is None else enc_u(json.dumps(payload))
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "Accept": "application/json", "Connection": "close"})
     with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(req, timeout=PROBE_TIMEOUT_S) as resp: return json.loads(resp.read(1 << 20))
 def evict_ollama(port, resident, *, http_post=None):  # keep_alive 0 frees VRAM before a GPU stage
     if http_post is None and _under_test(): return
-    for name in resident: (http_post or _loopback_json)(f"http://127.0.0.1:{int(port)}/api/generate", {"model": name, "keep_alive": 0})
+    for name in resident: (http_post or _loopback_json)('http://127.0.0.1:%s/api/generate' % int(port), {"model": name, "keep_alive": 0})
 def vram_floor_ok(free, total, stage_min): return free >= stage_min + max(2 * GIB, int(0.15 * total))
 def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, http_post=None, timeout_s=HANDOFF_TIMEOUT_S, clock=time.monotonic, sleep=time.sleep):
-    if not 5.0 <= timeout_s <= 8.0: raise ValueError("HANDOFF_TIMEOUT_OUT_OF_RANGE")
-    get, probe, ps_url = http_get or _loopback_json, vram_usage or query_dxgi_vram_usage, f"http://127.0.0.1:{int(port)}/api/ps"
+    chk(5.0 <= timeout_s <= 8.0, "HANDOFF_TIMEOUT_OUT_OF_RANGE")
+    get = http_get or _loopback_json
+    probe = vram_usage or query_dxgi_vram_usage
+    ps_url = 'http://127.0.0.1:%s/api/ps' % int(port)
     def listed():
-        try: return [m["name"] for m in gl(get(ps_url), "models")]
+        try: return plk(gl(get(ps_url), "models"), "name")
         except OSError as exc:  # urllib wraps only connect-phase errors in URLError; Windows loopback refusal outlasts 0.8 s
             if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError) or isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError): return []
             raise
-        except (KeyError, AttributeError, TypeError, ValueError) as exc: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_PS_MALFORMED") from exc
+        except _E_VKTA as exc: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_PS_MALFORMED") from exc
     if not (resident := listed()): return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": []}
     evict_ollama(port, resident, http_post=http_post)
     deadline = clock() + timeout_s
@@ -435,21 +433,16 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
 def _main(argv):
     parser = argparse.ArgumentParser(description="Run a command while holding the host lock.")
     (sub := parser.add_subparsers(dest="cmd", required=True)).add_parser("play", help="free the GPU while the owner plays")
-    run = sub.add_parser("run")
-    run.add_argument("--timeout", type=float, default=600, help="seconds to wait for the lock; goes before the purpose")
-    run.add_argument("--beside", action="store_true", help="after the wait run beside the other job, but never beside the game")
-    run.add_argument("purpose")
-    run.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args(argv)
-    if args.cmd == "play": return guard_play()
+    add_cli_args(sub.add_parser("run"), sub2(qa_table("cli"), "standalone", "hostlock_run"))
+    if (args := parser.parse_args(argv)).cmd == "play": return guard_play()
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
     cmd[0] = shutil.which(cmd[0]) or cmd[0]
     try:
-        with held(args.purpose, timeout=args.timeout) as token: return subprocess.run(cmd, env=dict(os.environ, **{TOKEN_ENV: token}), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
+        with held(args.purpose, timeout=args.timeout) as token: return subprocess.run(cmd, env=dict(_env, **{TOKEN_ENV: token}), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
     except HostLockError as exc:
         if args.beside and isinstance(exc, HostLockBusy):  # a go holds the lock for hours, its game only for minutes
             while skyrim_live(): time.sleep(15)
-            return subprocess.run(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode  # at low priority the LOD tools starve it
+            return subprocess.run(cmd, creationflags=gaf(subprocess, "CREATE_NO_WINDOW")).returncode  # at low priority the LOD tools starve it
         print(f"[hostlock] {exc}", file=sys.stderr)
         return 3
 if __name__ == "__main__": raise SystemExit(_main(sys.argv[1:]))

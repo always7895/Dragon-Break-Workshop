@@ -24,7 +24,9 @@
     "codeload.github.com",
     "builds.dotnet.microsoft.com",
     "download.microsoft.com",
-    "cdn.akamai.steamstatic.com"
+    "cdn.akamai.steamstatic.com",
+    "assets.gitlab-static.net",
+    "cdn.codeberg.org"
   ],
   "hosts_note": "Hosts gitlab.com..drive.usercontent.google.com: Tier-1 community direct HTTPS, fetched only through modops_net with a SHA-256 pin.",
   "nexus_cdn_suffixes": [

@@ -1,12 +1,8 @@
 from modops_stability import _try
 import configparser, os, shutil
 from pathlib import Path
-from modops_shared import (
-    StatMemo, atomic_replace_bytes, cf, cf_end, cf_start, cfeq, cfin, cfne, cfnin, enc_u, extcf, fmns, fmtime, fsz,
-    g2, gl, gmap, gs, hash_file, is_dict, is_list, isd, isf, load_consts, mk, mkdirs, nany, ncf, ndict, nis, nisd,
-    nisf, nsym, nv, push, rbytes, read_json_or, rtext, sitems, sl, stemcf, sub2, vit, write_json,
-)
-load_consts(globals(), "pandora_c")
+from modops_shared import use_shared
+use_shared(globals(), 'pandora_c')
 PANDORA_BASE_PREFIX = "pandora behaviour engine"
 ACTIVE_FILE = Path("Pandora_Engine", "ActiveMods.json")
 NON_GRAPH_DIRS = {"animationdatasinglefile", "defaultfemale", "defaultmale", "_1stperson"}
@@ -27,11 +23,10 @@ def discover_patches(mods_dir, enabled_mods):
     patches = {}
     for mod in enabled_mods:
         for engine in ENGINE_DIRS:
-            if nisd(root := mods_dir / mod / engine / "mod"): continue
-            for folder in sorted(p for p in root.iterdir() if isd(p)):
+            if nisd(root := Path(mods_dir, mod, engine, "mod")): continue
+            for folder in sorted(filter(isd, root.iterdir())):
                 code = ncf(folder)
-                builtin = cf_start(mod, PANDORA_BASE_PREFIX)
-                if builtin and code in patches and not sub2(patches, code, "builtin"): continue
+                if (builtin := cf_start(mod, PANDORA_BASE_PREFIX)) and code in patches and not sub2(patches, code, "builtin"): continue
                 info = _read_info(folder / "info.ini") if isf(folder / "info.ini") else {}
                 patches[code] = mk('code mod name auto hidden builtin graphs folder', code, mod, info.get("name", code), gs(info, "auto"),
                         cfeq(gs(info, "hidden"),
@@ -41,9 +36,10 @@ def _auto_satisfied(auto, plugins, file_exists):
     return False if not (val := (auto or "").strip()) or cfeq(val, "null") else (cfin(val, plugins) if cf_end(val, _QT102) else bool(file_exists(sl(val))))
 def desired_active(patches, spec, plugins, file_exists):
     spec = spec or {}
-    activate = {cf(c) for c in gl(spec, "activate")}
-    deactivate = {cf(c) for c in gl(spec, "deactivate")}
-    plugins, chosen = {cf(p) for p in plugins}, {}
+    activate = smap(cf, gl(spec, "activate"))
+    deactivate = smap(cf, gl(spec, "deactivate"))
+    plugins = smap(cf, plugins)
+    chosen = {}
     for code, p in sitems(patches):
         if code in deactivate or p["hidden"]: continue
         if nv(p, "builtin"): chosen[code] = "shipped by " + p["mod"]
@@ -58,51 +54,51 @@ def check_spec(plan, spec):
         if ndict(rule := rules.get(code)):
             unchecked.append(code)
             continue
-        wanted = [cf(g) for g in gl(rule, "graphs")]
+        wanted = lmap(cf, gl(rule, "graphs"))
         if not (wanted or rule.get("key_strings") or rule.get("no_check")): errors.append(f"{code}: verify rule has no graphs, key_strings or no_check reason")
         if (patch := g2(plan, "patches", code)) is not None: errors.extend('{}: graph {} is not a graph folder of the patch {}'.format(code, g,
                 patch['graphs']) for g in wanted if g not in patch["graphs"])
     return errors, unchecked
 def adopt_overwrite_outputs(overwrite, output):
     moved = []
-    root = overwrite / 'meshes/actors'
-    if nisd(root): return moved
+    if nisd((root := overwrite / 'meshes/actors')): return moved
     for path in sorted(root.rglob("*.hkx")):
         if nsym(path) and isf(path):
-            mkdirs((target := output / (rel := path.relative_to(overwrite))).parent)
+            mkdirp(target := output / (rel := path.relative_to(overwrite)))
             os.replace(path, target)
             moved.append(rel.as_posix())
-    for d in sorted([p for p in root.rglob("*") if isd(p)] + [root], key=lambda p: len(p.parts), reverse=True): _try(lambda: d.rmdir(), None, OSError)
+    for d in sk(lflt(isd, grglob(root)) + [root], lambda p: len(p.parts), rev=True): _try(lambda: d.rmdir(), None, OSError)
     return moved
 def merge_active_mods(existing, codes, off=()):
-    rows = [dict(r) for r in existing if is_dict(r) and r.get("code")]
+    rows = [dict(r) for r in existing if og(r, "code")]
     seen = {}
     for r in rows: push(seen, cf(r["code"]), r)  # every case variant follows its code
-    top = max([p for r in rows if isinstance(p := r.get("priority"), int) and nis(p, bool)] + [0])  # a malformed priority is skipped, not fatal
-    for code in sorted({cf(c) for c in codes}):
+    top = max([p for r in rows if is_int(p := r.get("priority")) and nis(p, bool)] + [0])  # a malformed priority is skipped, not fatal
+    for code in suniq(map(cf, codes)):
         if code not in seen:
             top += 1
             rows.append(row := {"code": code, "active": True, "priority": top})
             seen[code] = [row]
         for row in seen[code]: row["active"] = True
-    for code in {cf(c) for c in off} & seen.keys():
+    for code in smap(cf, off) & seen.keys():
         for row in seen[code]: row["active"] = False
     return rows
-def active_set(rows): return sorted(cf(r["code"]) for r in rows if is_dict(r) and r.get("code") and r.get("active"))
+def active_set(rows): return sorted(cf(r["code"]) for r in rows if og(r, "code") and r.get("active"))
 def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False):
     patches = discover_patches(mods_dir, enabled_mods)
     chosen, off = desired_active(patches, spec, plugins, lambda rel: any(isf(mods_dir / m / rel) for m in enabled_mods))
-    path = output / ACTIVE_FILE
     existing = raw if is_list(raw := read_json_or(output / ACTIVE_FILE, [])) else []
     changed = (rows := merge_active_mods(existing, chosen,
-        set(off) | {cf(r["code"]) for r in existing if is_dict(r) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
-    if changed and not dry: write_json(path, rows, indent=2, sort_keys=False)
+        set(off) | {cf(r["code"]) for r in existing if og(r, "code")} - set(patches) - ENGINE_CODES)) != existing
+    if changed and not dry: write_json((output / ACTIVE_FILE), rows, indent=2, sort_keys=False)
     return mk('active chosen changed patches', act := active_set(rows), chosen, changed, {c: patches[c] for c in act if c in patches})
 _GRAPH_BLOB_MEMO = StatMemo(32, copy_on_return=False)
 def verify_output(output, plan, spec):
-    spec, meshes, graphs = spec or {}, output / "meshes", {}
+    spec = spec or {}
+    meshes = output / "meshes"
+    graphs = {}
     if isd(meshes):
-        for p in (x for x in meshes.rglob("*") if isf(x) and extcf(x) in _QT103): push(graphs, stemcf(p), p)
+        for p in (x for x in grglob(meshes) if isf(x) and extcf(x) in _QT103): push(graphs, stemcf(p), p)
     rules = {cf(c): v for c, v in (gmap(spec, "verify")).items()}
     missing = []
     if is_list(saved := read_json_or(output / ACTIVE_FILE)):
@@ -122,27 +118,27 @@ def keep_originals(mods_dir, enabled_mods, store):
     for mod in (m for m in enabled_mods if cfne(m, OUTPUT_MOD)):
         if nisd(root := mods_dir / mod / WATCH_ROOT): continue
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if cfnin(d, _SKIP_ANIM_DIRS)]
+            dirnames[:] = cf_excl(dirnames, _SKIP_ANIM_DIRS)
             for fn in filenames:
                 if not cf_end(fn, WATCH_SUFFIXES): continue
                 p = Path(dirpath, fn)
                 if nsym(p) and isf(p):
-                    mkdirs((dst := store / p.relative_to(mods_dir)).parent)
+                    mkdirp(dst := store / p.relative_to(mods_dir))
                     shutil.copy2(p, dst)
 def _copy_atomic(src, dst): atomic_replace_bytes(dst, rbytes(src), make_parents=True, suffix=".tmp")
 def put_originals_back(mods_dir, output, store):
     moved = []
     def info(f): return (fsz(f), fmns(f))
     try:
-        for kept in sorted(p for p in store.rglob("*") if isf(p)):
+        for kept in sorted(filter(isf, grglob(store))):
             mod, *parts = kept.relative_to(store).parts
             live = mods_dir.joinpath(mod, *parts)
-            receipt = mods_dir / mod / ".modops-install.json"
+            receipt = Path(mods_dir, mod, ".modops-install.json")
             if nisf(live) or info(live) == info(kept) or (now := _sha(live)) == (want := _sha(kept)): continue
             if isf(receipt) and fmtime(receipt) > kept.stat().st_ctime: continue  # installed again since: the copy is older
             _copy_atomic(live, output.joinpath(*parts))
             _copy_atomic(kept, live)
-            moved.append(mk('mod path generated_sha256 restored_sha256', mod, "/".join(parts), now, want))
+            ap_d(moved, 'mod path generated_sha256 restored_sha256', mod, "/".join(parts), now, want)
         if isd(store): shutil.rmtree(store, onerror=lambda fn, target, _e: (os.chmod(target, 0o700), fn(target)))
     except OSError as exc: raise PandoraInPlaceError(f"restore impossible: {exc}") from exc
     return moved

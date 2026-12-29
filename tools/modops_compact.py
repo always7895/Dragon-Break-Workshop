@@ -1,24 +1,18 @@
 import os
 from pathlib import Path
-from modops_shared import (
-    _E_OV, ap, atomic_replace_bytes, cf, cfeq, exi, extcf, g0, gaf, gcf, geq, gl, gne, gs, gseq, gt, gt1, is_dict,
-    is_text, isd, isf, jc, lne, load_consts, mk, mp, ncf, ndict, new, nexi, nisd, nsym, ntext, read_json,
-    read_json_or, sha256_bytes as digest, unlink_ok, vget, vin, write_json,
-)
-load_consts(globals(), "compact_c")
+from modops_shared import use_shared, sha256_bytes as digest
+use_shared(globals(), 'compact_c')
 from modops_stability import eligibility, scan_formids
 from modops_vfs_engine import (
-    CompactSkip, READ_ERRORS, _folded, all_dependents, allocation, archive_receipt, build_reference_index,
-    hedr_version, prefer_pluginless_variant, restore_compacted, transform, validate_rewrite, verify_no_high_own_formids,
+    CompactSkip, READ_ERRORS, _folded, all_dependents, all_form_version_44, allocation, archive_receipt,
+    build_reference_index, hedr_version, partition_dependents, prefer_pluginless_variant, restore_compacted,
+    transform, validate_rewrite, verify_no_high_own_formids,
 )
 _GEN_MARKERS = _QT100
 def external_blocker(ctx, path, provider, active_mods=None):
-    if nisd(path.parent): return "NO_PROVIDER"
-    if cfeq(provider, "generated") or any(
+    return "NO_PROVIDER" if nisd(path.parent) else "GENERATED_OUTPUT" if cfeq(provider, "generated") or any(
         exi(p := path.parent / m) or p.is_symlink() for m in _GEN_MARKERS
-    ):
-        return "GENERATED_OUTPUT"
-    return vget(build_reference_index(ctx, [{"plugin": path.name, "mod": provider}], progress_every=0), "hits", ncf(path))
+    ) else vget(build_reference_index(ctx, [{"plugin": path.name, "mod": provider}], progress_every=0), "hits", ncf(path))
 def has_cht_translation(ctx, provider):
     try: rows = gt(read_json(ctx.catalogue), "entries")
     except _E_OV: return True
@@ -29,14 +23,17 @@ def has_cht_translation(ctx, provider):
         for e in rows if is_dict(e)
     )
 def _esp_ok(path): return isf(path) and nsym(path) and extcf(path) == ".esp"
-def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_commit=False):
+def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_commit=False, data=None):
     from modops_vfs_engine import save_blocker
     info = scan_formids(path)
     info["hedr_version"] = hedr_version(path)
+    if data is not None: info["all_form_version_44"] = all_form_version_44(data)
     good, reason = eligibility(info)
     if good or reason != "NEW_FORMID_OUT_OF_RANGE": raise CompactSkip("ALREADY_ELIGIBLE" if good else reason)
-    if for_commit and info["new_records"] >= 4096: raise CompactSkip("TOO_MANY_NEW_RECORDS")
-    if dependents: raise CompactSkip("HAS_ACTIVE_DEPENDENTS", jc(dependents) if for_commit else "")
+    if for_commit and vge(info, "new_records", 4096): raise CompactSkip("TOO_MANY_NEW_RECORDS")
+    real_deps, regen_deps = partition_dependents(dependents)
+    if real_deps: raise CompactSkip("HAS_ACTIVE_DEPENDENTS", jc(real_deps) if for_commit else "")
+    info["_regen_deps"] = regen_deps
     if for_commit and g0(info, "flags") & 1: raise CompactSkip("ESM_MASTER")
     if isf(ctx.catalogue) and has_cht_translation(ctx, provider): raise CompactSkip("CHT_TRANSLATION_DEPENDENCY")
     if (blocked := external_blocker(ctx, path, provider) if reference_index is None else vget(reference_index, "hits", ncf(path))): raise CompactSkip(blocked)
@@ -45,28 +42,30 @@ def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_
     if saved := save_blocker(ctx, path.name, owner_override=ncf(path) in explicit, inventory=inv, all_profiles=True):
         raise CompactSkip(saved)
     return info
-def _rewrite(ctx, path, provider, dependents, reference_index, data, *, for_commit=False, verifier=validate_rewrite):
-    mapping = allocation(_check_compactable(ctx, path, provider, dependents, reference_index, for_commit=for_commit))
-    candidate, stats = transform(data, mapping, light=True)
-    verifier(data, candidate, mapping, stats)
-    return mapping, candidate, stats
-def preview_one(ctx, name, *, provider, dependents=(), reference_index=None):
-    path = mp(ctx, provider) / name
-    if not _esp_ok(path): return _QT102
+def _rewrite(ctx, path, provider, dependents, reference_index, data, *, for_commit=False, verifier=validate_rewrite, allow_hedr_upgrade=False):
+    info = _check_compactable(ctx, path, provider, dependents, reference_index, for_commit=for_commit, data=data)
+    mapping = allocation(info, allow_hedr_upgrade=allow_hedr_upgrade)
+    hedr_up = gb(info, "_hedr_upgrade")
+    candidate, stats = transform(data, mapping, light=True, upgrade_hedr=hedr_up)
+    if hedr_up: verifier(data, candidate, mapping, stats, upgrade_hedr=True)
+    else: verifier(data, candidate, mapping, stats)
+    return mapping, candidate, stats, hedr_up, tuple(gor(info, "_regen_deps", ()))
+def preview_one(ctx, name, *, provider, dependents=(), reference_index=None, allow_hedr_upgrade=False):
+    if not _esp_ok((path := mp(ctx, provider, name))): return _QT102
     try:
-        _rewrite(ctx, path, provider, dependents, reference_index, path.read_bytes())
+        _rewrite(ctx, path, provider, dependents, reference_index, path.read_bytes(), allow_hedr_upgrade=allow_hedr_upgrade)
         return _QT103
     except (CompactSkip, *READ_ERRORS) as exc:
         return False, exc.reason if isinstance(exc, CompactSkip) else "VERIFY_FAILED"
 def budget_compaction_projection(ctx, entries):
-    if not bool(gaf(ctx, "compact")): return []
+    if not gaf(ctx, "compact"): return []
     try: depends = all_dependents(ctx, entries)
     except CompactSkip: return []
     import modops
     todo = []
     seen = set()
     for row in entries:
-        if ndict(row) or not gt1(row, "enabled") or ntext(owner := row.get("name")): continue
+        if ndict(row) or not gt1(row, "enabled") or ntext(owner := gnm(row)): continue
         try:
             if modops.requires_install(ctx, row): continue
         except _E_OV: continue
@@ -80,12 +79,12 @@ def budget_compaction_projection(ctx, entries):
         plugin for plugin, owner, key in todo
         if preview_one(ctx, plugin, provider=owner, dependents=gt(depends, key), reference_index=ref_idx)[0]
     ]
-def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=validate_rewrite, reference_index=None):
+def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=validate_rewrite, reference_index=None, allow_hedr_upgrade=False):
     def skip(reason, **extra): return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": reason, **extra}
-    path = mp(ctx, provider) / name
+    path = mp(ctx, provider, name)
     if not allow: return skip("PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT")
     if not _esp_ok(path): return skip("NOT_REGULAR_ESP")
-    rdir = path.parent / ".modops-compact"
+    rdir = path.with_name(".modops-compact")
     orig_file = rdir / (name + ".orig")
     receipt = rdir / (name + ".json")
     before_hash = digest(data := path.read_bytes())
@@ -98,17 +97,19 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
             if geq(prev, "source_sha256", before_hash) and orig_hash == before_hash: archive_receipt(rdir, name)
         if exi(receipt) or exi(orig_file): return skip("RECEIPT_CONFLICT")
     try:
-        mapping, candidate, stats = _rewrite(ctx, path, provider, dependents, reference_index, data, for_commit=True, verifier=verifier)
+        mapping, candidate, stats, hedr_up, regen_deps = _rewrite(
+            ctx, path, provider, dependents, reference_index, data, for_commit=True, verifier=verifier, allow_hedr_upgrade=allow_hedr_upgrade)
     except (CompactSkip, *READ_ERRORS) as exc:
         return skip(exc.reason if isinstance(exc, CompactSkip) else "VERIFY_FAILED", detail=str(exc))
     rdir.mkdir(exist_ok=True)
-    rec = mk('schema plugin provider source_sha256 target_sha256 formids counts',
-        "modops.compact.v1", name, provider, before_hash, digest(candidate), {f"{k:08X}": f"{v:08X}" for k, v in mapping.items()}, stats,
+    rec = mk('schema plugin provider source_sha256 target_sha256 formids counts hedr_upgraded invalidated_generators',
+        "modops.compact.v1", name, provider, before_hash, digest(candidate), {f"{k:08X}": f"{v:08X}" for k, v in mapping.items()},
+        stats, hedr_up, list(regen_deps),
     )
     temp = path.with_name(".modops-compact-" + path.name + ".tmp")  # blocker scans skip .modops-*, so a killed run can retry
     try:
         temp.write_bytes(candidate)
-        atomic_replace_bytes(orig_file, data, make_parents=True, durable=True)
+        arb_d(orig_file, data)
         write_json(receipt, rec, indent=2, sort_keys=False)
         os.replace(temp, path)  # last: a killed run stays restorable
     except BaseException:
@@ -116,16 +117,19 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
         unlink_ok(receipt)
         raise
     finally: unlink_ok(temp)
-    return mk('plugin mod status new_records source_sha256 target_sha256',
-        name, provider, "COMPACTED", len(mapping), before_hash, rec["target_sha256"],
+    if ga(ctx, "profile_dir") and isd(ctx.profile_dir):
+        __import__("modops_relief").sync_l2_receipt(ctx, provider, name, data, candidate, mapping, hedr_upgraded=hedr_up, invalidated=regen_deps)
+    return mk('plugin mod status new_records source_sha256 target_sha256 hedr_upgraded invalidated_generators',
+        name, provider, "COMPACTED", len(mapping), before_hash, rec["target_sha256"], hedr_up, list(regen_deps),
     )
-def compact_capacity(ctx, candidates, *, allow=False, reference_index=None):
+def compact_capacity(ctx, candidates, *, allow=False, reference_index=None, allow_hedr_upgrade=False):
     compacted = []
     skipped = []
     for c in candidates:
         if gne(c, "reason", "NEW_FORMID_OUT_OF_RANGE"): continue
-        res = compact_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"), allow=allow, reference_index=reference_index)
-        print('[compact] {}: {} {}'.format(res['plugin'], res['status'], gs(res, 'reason')))
+        res = compact_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"), allow=allow,
+                          reference_index=reference_index, allow_hedr_upgrade=allow_hedr_upgrade)
+        pfm('[compact] {}: {} {}', res['plugin'], res['status'], gs(res, 'reason'))
         (compacted if vin(res, "status", _QT104) else skipped).append(res)
     return compacted, skipped
 def restore_compact_cli(ctx, plugin, *, provider=None):
@@ -142,4 +146,7 @@ def restore_compact_cli(ctx, plugin, *, provider=None):
         for p in f.iterdir() if isf(p) and ncf(p) == plugin.casefold()
     ]
     if lne(cands, 1): raise ModopsError('restore-compact: expected one installed {}, found {}'.format(plugin, len(cands)))
-    return restore_compacted(cands[0])
+    out = restore_compacted(cands[0])
+    if ga(ctx, "profile_dir") and isd(ctx.profile_dir):
+        __import__("modops_relief").mark_plugin_restored(ctx, plugin, layer=2)
+    return out

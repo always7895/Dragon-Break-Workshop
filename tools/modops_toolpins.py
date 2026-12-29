@@ -1,11 +1,10 @@
-import base64, contextlib, copy, datetime, hashlib, os, re, shutil, subprocess, tempfile
+import base64, contextlib, datetime, hashlib, os, re, subprocess, tempfile
 from pathlib import Path
-from modops_shared import (
-    _E_OVKT, ap, cfnin, dec_r, ename, ga, gd, geq, gl, glist, gmap, gstr, gt, hash_file, is_dict, is_text, isd, isf,
-    j1, jc, lne, load_consts, mk, mku, mp, ng, nisf, ntext, nx, push, read_json, read_json_or, rm_tree, run_hidden,
-    sk, sub2, unlink_ok, veq, vget, vin, vit, vne, vupd, write_json,
-)
-load_consts(globals(), "toolpins_c")
+from modops_shared import use_shared
+use_shared(globals(), 'toolpins_c')
+from copy import deepcopy as _deepcopy
+from os.path import normcase as _op_nc
+from os import environ as _env
 from modops_tool_engine import load_tool_registry, manifest
 class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
 TOOL_PINS = {k: manifest(k)["pin"] for k in _QT100} | {"xedit": manifest("xedit_check")["pin"]}
@@ -21,7 +20,9 @@ def _pin(name):
 def is_pinned(name, sha256): return sha256 in _pin(name)["sha256"]
 def matches(name, path): return isf(path) and is_pinned(name, hash_file(path))
 def require(name, path, *, origin=None):
-    pin, path, where = _pin(name), Path(path), f" ({origin})" if origin else ""
+    pin = _pin(name)
+    path = Path(path)
+    where = f" ({origin})" if origin else ""
     if nisf(path): raise ToolPinError(f"{pin['label']}{where}: {path} is not a file; install {pin['label']} {pin['version']} from {pin['source']}")
     actual = hash_file(path)
     if not is_pinned(name,
@@ -30,12 +31,11 @@ def require(name, path, *, origin=None):
     return path
 def env_override(name, environ=None):
     var = gstr(_pin(name), "env")
-    return require(name, Path(val), origin=f"{var} override") if (val := (os.environ if environ is None else environ).get(var)) else None
+    return require(name, Path(val), origin=f"{var} override") if (val := (nn(environ, _env)).get(var)) else None
 def _version_key(text):
     core, _, pre = str(text).partition("-")
-    parts = ([int(p) for p in _QR102.findall(core)[:3]] + [0, 0, 0])[:3]
-    labels = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split(".")) if pre else ()
-    return (*parts, 0 if pre else 1, labels)
+    parts = (lmap(int, _QR102.findall(core)[:3]) + [0, 0, 0])[:3]
+    return (*parts, 0 if pre else 1, (tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split(".")) if pre else ()))
 def _prerelease(text): return "-" in str(text)
 def roll_forward_accepts(policy, requested, candidate):
     want = _version_key(requested)
@@ -54,16 +54,17 @@ def registered_install_location():
         except OSError: continue
     return
 def dotnet_roots(environ=None):
-    environ, found = os.environ if environ is None else environ, {}
+    environ = nn(environ, _env)
+    found = {}
     for val in (environ.get("DOTNET_ROOT"), registered_install_location(), str(Path(environ.get("ProgramFiles", r"C:\Program Files"), "dotnet"))):
-        if val: found.setdefault(os.path.normcase(os.path.realpath(val)), Path(val))
+        if val: found.setdefault(_op_nc(os.path.realpath(val)), Path(val))
     return list(found.values())
 def _subdirs(path):
-    try: return [p for p in path.iterdir() if isd(p)]
+    try: return lflt(isd, path.iterdir())
     except OSError: return []
 def installed_frameworks(roots):
     found = {}
-    for folder in (p for root in roots for p in _subdirs(Path(root, "shared"))): found.setdefault(folder.name, []).extend(p.name for p in _subdirs(folder))
+    for folder in (p for root in roots for p in _subdirs(Path(root, "shared"))): found.setdefault(folder.name, []).extend(map(ag('name'), _subdirs(folder)))
     return found
 def _download_step(framework, version):
     major = _version_key(version)[0]
@@ -74,10 +75,10 @@ def required_frameworks(runtimeconfig):
     try: opts = read_json(runtimeconfig)["runtimeOptions"]
     except _E_OVKT as exc: raise ToolPinError('{}: unreadable runtimeconfig.json ({})'.format(runtimeconfig, ename(exc))) from None
     default = opts.get("rollForward", "Minor")
-    valid_rf = {p.casefold() for p in ROLL_FORWARD}
+    valid_rf = cfs(ROLL_FORWARD)
     out = []
-    for row in (list(glist(opts, "frameworks")) + ([opts["framework"]] if is_dict(opts.get("framework")) else [])):
-        if not (is_dict(row) and is_text(row.get("name")) and is_text(row.get("version"))): raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
+    for row in (list(glist(opts, "frameworks")) + ([opts["framework"]] if gt_d(opts, "framework") else [])):
+        if not (is_dict(row) and gt_s(row, "name") and gt_s(row, "version")): raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
         policy = row.get("rollForward", default)
         if ntext(policy) or cfnin(policy, valid_rf): raise ToolPinError(f"{runtimeconfig}: unknown rollForward {policy!r}")
         ap(out, row["name"], row["version"], policy)
@@ -87,7 +88,8 @@ def _later(policy, version):
     return mk('disable latestpatch minor latestminor', "exactly this version", 'or a later {}.{}.x'.format(major, minor), f"or a later {major}.x",
             f"or a later {major}.x").get(policy.casefold(), "or any later version")
 def check_dotnet(name, exe, *, environ=None):
-    pin, exe = _pin(name), Path(exe)
+    pin = _pin(name)
+    exe = Path(exe)
     if not (need := pin.get("dotnet")): return {"tool": name, "dotnet": "NOT_REQUIRED"}
     base = exe.parent
     if veq(need, "kind", "bundled"):
@@ -107,14 +109,14 @@ def check_dotnet(name, exe, *, environ=None):
                 _version_key)): raise ToolPinError(
                         '{} {} needs {} {} ({}, rollForward {}), which is not installed; {}, then run go again'.format(pin['label'], pin['version'], fw,
                                 ver, _later(policy, ver), policy, _download_step(fw, ver)))
-        rows.append(mk('framework requested roll_forward found', fw, ver, policy, fits[-1]))
+        ap_d(rows, 'framework requested roll_forward found', fw, ver, policy, fits[-1])
     return {"tool": name, "dotnet": "FRAMEWORK", "frameworks": rows}
 # config/ holds the shipped pins; <tools>/tool-pins.json holds the versions this PC took or refused by itself.
 REGISTRY = load_tool_registry()
 LISTS = manifest("loot")["lists"]
 STATE = "tool-pins.json"
 SOURCES = {t: e["source"] for t, e in REGISTRY.items() if e["enabled"] and "asset" in e["source"]} | LISTS  # renewed without a person
-_SHIPPED = copy.deepcopy((SOURCES, TOOL_PINS))
+_SHIPPED = _deepcopy((SOURCES, TOOL_PINS))
 _raised = False
 def _state(tools): return {"raised": {}, "refused": {}, **(d if is_dict(d := read_json_or(Path(tools, STATE), {})) else {})}
 def _save(ctx, state): write_json(Path(ctx.tools, STATE), state), apply(ctx.tools)
@@ -127,18 +129,18 @@ def apply(tools):
     newer = __import__("modops").version_newer
     _raised = bool(rows)
     for live, shipped in zip((SOURCES, TOOL_PINS), _SHIPPED):
-        for key, value in shipped.items(): live[key].clear(), live[key].update(copy.deepcopy(value))
+        for key, value in shipped.items(): live[key].clear(), vupd(live, key, _deepcopy(value))
     for tid, row in rows.items():
         if tid in LISTS and newer(sub2(row, "source", "pinned"), sub2(LISTS, tid, "pinned")): vupd(LISTS, tid, row["source"])
         elif tid in REGISTRY and newer(sub2(row, "pin", "version"),
-                sub2(TOOL_PINS, pin_id(tid), "version")): TOOL_PINS[pin_id(tid)].update(row["pin"]), gd(SOURCES, tid).update(gd(row, "source"))
+                sub2(TOOL_PINS, pin_id(tid), "version")): vupd(TOOL_PINS, pin_id(tid), row["pin"]), gd(SOURCES, tid).update(gd(row, "source"))
 def _newest(src):
     import modops
     if not modops.version_newer(tag := modops.github_latest(src["repo"]), src["tag"]): return
     old = src["tag"].lstrip("v")
     new = tag.lstrip("v")
     asset = modops.github_asset(src["repo"], tag, src["asset"].replace(old, new).replace(old.replace(".", ""), new.replace(".", "")))
-    return {**src, "tag": tag, "asset": asset["name"], "sha256": asset["sha256"]}
+    return mku(src, 'tag asset sha256', tag, asset["name"], asset["sha256"])
 def _newest_list(src):
     import modops, modops_bashtags
     api = '{}/repos/{}/'.format(modops.GITHUB_API, src['repo'])
@@ -148,7 +150,7 @@ def _newest_list(src):
     if (commit := heads[branch := max(heads, key=modops.version_key)]) == src["commit"]: return
     stated = next(f["sha"] for f in modops.request_json(f"{api}contents?ref={commit}") if veq(f, "name", name))
     data = base64.b64decode(modops.request_json(f"{api}git/blobs/{stated}")["content"])
-    if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != stated: raise ValueError(f"{name}: hash mismatch")
+    ban(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != stated, f"{name}: hash mismatch")
     modops_bashtags.parse_yaml(data.decode("utf-8-sig"))
     return mku(src, 'branch commit pinned sha256 url', branch, commit, str(datetime.date.today()), hashlib.sha256(data).hexdigest(),
             'https://raw.githubusercontent.com/{}/{}/{}'.format(src['repo'], commit, name))
@@ -166,7 +168,7 @@ def _try_out(ctx, tid, folder, version, page):
                     text=False).stdout).replace("\r", "")
             if not re.search(step["says"].replace("{tag}", re.escape(version)),
                     said): raise ToolPinError('unexpected answer to {}: {}'.format(j1(step['argv']), said[-200:]))
-    return {**TOOL_PINS[pid], "version": version, "source": page, "sha256": {hash_file(_c0): f"{_c0.name} {version}"}}
+    return mku(TOOL_PINS[pid], 'version source sha256', version, page, {hash_file(_c0): f"{_c0.name} {version}"})
 def _rule(tid): return nx((n for n, rule in __import__("modops_rules").RULES.items() if pin_id(tid) in gt(rule, "pins")))
 def renew(ctx):
     import modops
@@ -187,7 +189,7 @@ def renew(ctx):
         _save(ctx, state)
 def adopt(ctx, entry):
     folder = mp(ctx, entry["name"])
-    for tid in (t for t, e in REGISTRY.items() if entry.get("modid") and geq(e["source"], "modid", entry["modid"]) and "manifest" in e and t not in SOURCES):
+    for tid in (t for t, e in REGISTRY.items() if gmid(entry) and geq(e["source"], "modid", entry["modid"]) and "manifest" in e and t not in SOURCES):
         if any(matches(pin_id(tid), p) for p in folder.rglob(sub2(REGISTRY, tid, "exe"))): continue
         pin = _try_out(ctx, tid, folder, entry["version"], f"https://www.nexusmods.com/skyrimspecialedition/mods/{entry['modid']}")
         state = _state(ctx.tools)

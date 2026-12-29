@@ -1,6 +1,6 @@
 from modops_vfs_engine import REPAIR_MOD, _active_plugin_stems, _files, _ini_archives, _loaded, _same, fingerprint, prune
 from modops_shared import (
-    isd, cfeq, mk, sub2, nisd,
+    cfeq, mk, nisd, sub2,
 )
 def _bsa_paths(path):
     from modops_vfs_engine import bsa_paths

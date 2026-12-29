@@ -1,10 +1,8 @@
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
-from modops_shared import (
-    REPO_ROOT, _E_OSUB, _E_OV, ap, cfeq, env, extl, fmtime, fsz, ga, gfl, gis, hash_file, is_dict, is_int, is_list,
-    load_consts, mkdirs, nfm, nisf, read_json_or, run_hidden, say, scf, unlink_ok, veq, vin,
-)
-load_consts(globals(), "selfupdate_c")
+from modops_shared import use_shared
+use_shared(globals(), 'selfupdate_c')
+import modops
 VERSION = "2.0.0"
 REPO = "always7895/Dragon-Break-Workshop"
 ROOT = REPO_ROOT
@@ -12,37 +10,29 @@ PARTS = _QT100
 SCANNER = Path(env("ProgramFiles") or r"C:\Program Files", 'Windows Defender/MpCmdRun.exe')
 class Refused(OSError): pass  # this version is broken here: not tried again
 DEFENDER_GUID = "{d68ddc3a-831f-4fae-9e44-da132c1acf46}"
-_AV_THREAT_WINERRORS = (225, 226, 5)
-def _ps_json(cmd, run):
-    try:
-        r = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30)
-        return json.loads(r.stdout) if r.returncode == 0 and (r.stdout or "").strip() else None
-    except (OSError, ValueError, subprocess.SubprocessError): return None
+_AV_THREAT_WINERRORS = _QT2000
+def _ps_json(cmd, run): return ps_json(cmd, runner=run, timeout=30)
 def query_defender_status(*, run=run_hidden):
-    doc = _ps_json(_PS_DEFENDER, run)
-    if not is_dict(doc): return None
-    mode = str(doc.get("mode") or "")
-    running = cfeq(str(doc.get("service") or ""), "running")
-    if running and gfl(doc, "has_status"): return None
+    if ndict((doc := _ps_json(_PS_DEFENDER, run))): return
+    mode = gs_o(doc, "mode")
+    if (running := cfeq(gs_o(doc, "service"), "running")) and gfl(doc, "has_status"): return
     active = bool(running and (cfeq(mode, "normal") or (not mode and doc.get("enabled"))))
     return {"active": active, "mode": mode or ("Running" if running else "Stopped"), "service_running": running}
 def query_securitycenter2_av(*, run=run_hidden):
     data = _ps_json(_PS_SC2, run)
-    return [data] if is_dict(data) else (data if is_list(data) else [])
+    return [data] if is_dict(data) else (as_list(data))
 def has_healthy_third_party_av(products):
     for p in (products or ()):
-        if not is_dict(p): continue
-        guid = scf(str(p.get("instanceGuid") or ""))
-        if guid == DEFENDER_GUID: continue
+        if ndict(p): continue
+        if (guid := scf(gs_o(p, "instanceGuid"))) == DEFENDER_GUID: continue
         state = p.get("productState")
         if is_int(state) and (state & 0xF000) == 0x1000 and (state & 0x00F0) == 0:
             return str(p.get("displayName") or guid or "ThirdPartyAV")
-    return None
+    return
 def _third_party_av_ok(status_fn, av_products_fn, run):
     st = (status_fn or (lambda: query_defender_status(run=run)))()
-    if not is_dict(st) or st.get("active") is not False or cfeq(str(st.get("mode") or ""), "normal"): return st, None
-    av = has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))())
-    return st, av
+    if ndict(st) or st.get("active") is not False or cfeq(gs_o(st, "mode"), "normal"): return st, None
+    return st, has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))())
 def _motw_sync_read(path, expected_sha):
     try:
         got = hash_file(path)
@@ -73,7 +63,7 @@ def verify_payload_av(path, *, expected_sha256=None, run=run_hidden, scanner=Non
         return {"status": "PASS", "code": "CLEAN_THIRD_PARTY_AV", "engine": av} if read_rc == "OK" else fail(read_rc)
     return fail("AV_THREAT_DETECTED" if rc == 2 and is_dict(st) and gis(st, "active") else "AV_THREAT_OR_SCAN_FAILURE")
 def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_fn=None, signed_fn=None):
-    files = [p for p in Path(folder).rglob("*") if extl(p) in _QT101 and p.is_file()]
+    files = [p for p in grglob(Path(folder)) if extl(p) in _QT101 and p.is_file()]
     if not files or run is run_hidden and "unittest" in sys.modules: return
     bad = set()
     src_shas = {}
@@ -100,16 +90,15 @@ def defender_hit(folder, label, *, run=run_hidden, status_fn=None, av_products_f
             rcs = {p: ("AV_THREAT_DETECTED" if nisf(p) else _motw_sync_read(p, src_shas.get(p))) for p in files}
             bad |= {p.name for p, r in rcs.items() if r == "AV_THREAT_DETECTED"}
             if not bad and (signed_fn is None or all(signed_fn(p) for p in files)) and all(r == "OK" for r in rcs.values()):
-                print(f"[defender] passive ({st.get('mode')}); verified via {av}: {label}")
+                print(('[defender] passive (%s); verified via %s: %s' % (st.get('mode'), av, label)))
                 return
         elif rc == 2 and is_dict(st) and gis(st, "active"): bad |= {p.name for p in files}
         if not bad: return say("go", "threat", label, "AV_THREAT_OR_SCAN_FAILURE")
     for path in files: unlink_ok(path)
-    return say("go", "threat", label, ", ".join(sorted(bad)))
+    return say("go", "threat", label, jc(sorted(bad)))
 def newest():
-    import modops
     try:
-        tag = str(modops.request_json(f"{modops.GITHUB_API}/repos/{REPO}/releases/latest").get("tag_name"))
+        tag = gs_s(modops.request_json('{}/repos/{}/releases/latest'.format(modops.GITHUB_API, REPO)), "tag_name")
         return (None) if (nfm(_QR103, tag) or [*map(int, tag[1:].split("."))] <= [*map(int, VERSION.split("."))]) else (tag, modops.github_asset(REPO, tag, f"DragonBreak-Workshop-{tag}.zip"))
     except (modops.ModopsError, OSError): return
 SYSTEM = {"ntfs_last_access", "ntfs_8dot3", "mpo"}
@@ -119,8 +108,8 @@ def undo_windows(root=ROOT, system=False):
     note = root / "undo-left.txt"
     left = []
     steps = []
-    runs = sorted((p for p in root.glob(".bootstrap/elevate/*/rollback.json") if fsz(p)), key=lambda p: fmtime(p), reverse=True)
-    for snap in (tuned := sorted(Path(mo2).glob("profiles/*/os-optimize-backup-*.json"), key=lambda p: p.name, reverse=True)):
+    runs = sk(filter(fsz, root.glob(".bootstrap/elevate/*/rollback.json")), lambda p: fmtime(p), rev=True)
+    for snap in (tuned := sk(Path(mo2).glob("profiles/*/os-optimize-backup-*.json"), ag('name'), rev=True)):
         try: steps += hw._revert_plan(snap, hw._run)
         except _E_OV: left.append(snap.name)
     def undone(step):
@@ -134,14 +123,14 @@ def undo_windows(root=ROOT, system=False):
         names = run.with_name("left.txt")
         if failed: left += names.read_text("utf-8").split() if names.is_file() else ["windows"]
         else: run.replace(run.with_suffix(".undone"))
-    if system: return note.write_text("\n".join(left), "utf-8") * 0
+    if system: return note.write_text(jn(left), "utf-8") * 0
     if runs or any(vin(step, "name", SYSTEM) for step in steps):
         code = el._shell_execute(sys.executable, subprocess.list2cmdline(["-B", str(Path(__file__).resolve()), "--undo-windows", "system"]))
         if code == 22: return 22
         left += note.read_text("utf-8").splitlines() if code == 0 and note.is_file() else ["windows"]
         unlink_ok(note)
     for snap in tuned if not left else (): snap.replace(snap.with_suffix(".undone"))  # a later removal must not bring these values back
-    return print("\n".join(dict.fromkeys(left))) or int(bool(left))
+    return print(jn(dict.fromkeys(left))) or int(bool(left))
 def undo(done, mark):
     mark.touch()
     for src, dst in reversed(done): os.replace(src, dst)
@@ -174,7 +163,6 @@ def starts(new):
     trial = "import runpy, sys; sys.path.insert(0, sys.argv[1]); script = sys.argv[1] + '/modops.py'; sys.argv = [script, '--help']; runpy.run_path(script, run_name='__main__')"
     return not run_hidden([sys.executable, "-B", "-c", trial, str(new / "tools")], timeout=600).returncode
 def main(root=ROOT, source=None):
-    import modops
     from modops_hostlock import HostLockError, held, skyrim_live
     new, old, refused = ((work := root / ".update") / n for n in _QT106)
     if any((root / n).exists() for n in (".git",
@@ -190,7 +178,7 @@ def main(root=ROOT, source=None):
         if not starts(new): raise Refused("the new version does not start")
         with held("self update", timeout=0):  # until the new one runs: no installation begins on a version that may go back
             if skyrim_live(): return 0
-            if (own := root / 'config/local-settings.json').is_file(): shutil.copy2(own, new / "config" / own.name)  # the one personal file in here
+            if (own := root / 'config/local-settings.json').is_file(): shutil.copy2(own, Path(new, "config", own.name))  # the one personal file in here
             before = launchers()
             done = swap(root, new, old)
             if before and not comes_up(before):

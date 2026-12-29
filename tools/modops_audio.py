@@ -1,26 +1,23 @@
 import ctypes, uuid
-from ctypes import wintypes as w
-from modops_shared import (
-    load_consts, cfo, gcf, mk,
-)
-from ctypes import c_int as _cint, c_void_p as _cvp
-from ctypes import POINTER as _cptr, byref as _byr
+from ctypes import wintypes as w, c_int as _cint, c_void_p as _cvp, POINTER as _cptr, byref as _byr
+from modops_shared import use_shared
+use_shared(globals(), "audio_c")
 from modops_win32 import _com as _vt, apis as _apis, dll as wdll
-load_consts(globals(), "audio_c")
 # Headless boxes have no default endpoint; a sleeping or unplugged HDMI sink invalidates the one it had.
 ENDPOINT_ERRORS = {E_NOTFOUND: "NO_DEFAULT_ENDPOINT", AUDCLNT_E_DEVICE_INVALIDATED: "ENDPOINT_INVALIDATED"}
 GUIDS = [uuid.UUID(s).bytes_le for s in _QT0]
 PKEY_FRIENDLY_NAME = uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le + (14).to_bytes(4, "little")
 def _failed(hr, remote): return {"hr": hr, "remote": remote, "endpoint": ENDPOINT_ERRORS.get(hr, "COM_ERROR")}
 def _wasapi(*, ole=None, user32=None):
-    ole, vp, pp = ole or wdll("ole32"), _cvp, _cptr(_cvp)
+    ole = ole or wdll("ole32")
+    vp = _cvp
+    pp = _cptr(_cvp)
     co_i, co_c, co_u, co_f, pv_c = _apis(
         ole, "CoInitializeEx:L V D,CoCreateInstance:L V V D V PV,CoUninitialize:N,CoTaskMemFree:N V,PropVariantClear:L V",
     )
     init, (cls, iid_enum, iid_client), objs, mix, pv = co_i(None, 0) & 0xFFFFFFFF, GUIDS, [vp() for _ in range(4)], vp(), (ctypes.c_ubyte * 24)()
     remote = bool((user32 or wdll("user32")).GetSystemMetrics(0x1000))  # SM_REMOTESESSION
     if init not in (S_OK, S_FALSE, RPC_E_CHANGED_MODE): return {"hr": init, "remote": remote, "endpoint": "COM_UNAVAILABLE"}
-    owns_com = init in (S_OK, S_FALSE)
     en, dev, client, store = objs
     try:
         for call in (
@@ -39,12 +36,11 @@ def _wasapi(*, ole=None, user32=None):
         return mk('hr rate name remote', 0, rate, name, remote)
     finally:
         for o in objs: o.value and _vt(o, 2)(o)
-        if owns_com: co_u()
+        if (init in (S_OK, S_FALSE)): co_u()
 def probe_default_audio_format(*, backend=None, live_launch=False):
     info = (backend or _wasapi)()
     _c0 = info.get
     rate = _c0("rate")
-    name = gcf(info, "name")
     state = ("FAIL_NO_RENDER_ENDPOINT" if live_launch else "WARN_VIRTUAL_OR_RDP") if not rate else "FAIL_UNSAFE_SAMPLE_RATE" if rate > 48000 else \
-        "WARN_VIRTUAL_OR_RDP" if _c0("remote") or rate not in _QT100 or any(v in name for v in VIRTUAL) else "PASS"
+        "WARN_VIRTUAL_OR_RDP" if _c0("remote") or rate not in _QT100 or any_in(VIRTUAL, gcf(info, "name")) else "PASS"
     return {**info, "state": state, "code": CODES.get(state), "reason": _c0("endpoint") or (ENDPOINT_ERRORS.get(_c0("hr")) if not rate else None)}

@@ -1,13 +1,10 @@
-import contextlib, os, re, struct, zlib
+import contextlib, os, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
-from modops_shared import (
-    REPO_ROOT, StatMemo, ag, ap, cf, cfin, cfne, dec_u, gd, gf, gl, gs, gt, is_dict, is_list, is_text, isd_ns, j0,
-    leq, lne, load_consts, mk, nany, ncf, ndict, nsw, rbytes, read_json, sha256_bytes, sk, sl, strip_s, sub2, uniq,
-    veq, vi, vin, vit, vne, vnin, vs, vstrip,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'bashtags_c')
 from re import I as _RI, compile as _rcomp
-load_consts(globals(), "bashtags_c")
+from re import error as _rerr
 class Unknown:
     _instance = None
     def __new__(cls):
@@ -21,7 +18,7 @@ def _scan(text, flow=False):
     quote = None
     depth = 0
     i = 0
-    while i < len(text):
+    while lgt(text, i):
         c = text[i]
         if quote == "'":
             if c == "'" and text[i + 1:i + 2] == "'": i += 1
@@ -37,14 +34,13 @@ def _scan(text, flow=False):
     return (depth <= 0 and quote is None) if flow else (text, quote)
 def _flow_complete(text): return _scan(text, flow=True)
 def _plain(text):
-    t = text.strip()
-    if t in _QT12: return
+    if (t := text.strip()) in _QT12: return
     return True if t in _QT11 else (False if t in _QT10 else (int(t) if _QR100.fullmatch(t) else t))
 def _quoted(text, pos):
     quote = text[pos]
     out = []
     i = pos + 1
-    while i < len(text):
+    while lgt(text, i):
         c = text[i]
         if quote == "'":
             if c == "'" and text[i + 1:i + 2] == "'":
@@ -63,7 +59,7 @@ def _quoted(text, pos):
 class _Flow:
     def __init__(self, text, anchors): self.s, self.i, self.anchors = text, 0, anchors
     def _ws(self):
-        while self.i < len(self.s) and vin(self.s, self.i, " \t\n"): self.i += 1
+        while lgt(self.s, self.i) and vin(self.s, self.i, " \t\n"): self.i += 1
     def _next(self, ch):
         self._ws()
         if self.s[self.i:self.i + 1] == ch:
@@ -72,7 +68,7 @@ class _Flow:
         return False
     def value(self):
         self._ws()
-        if self.i >= len(self.s): raise MasterlistError("empty flow value")
+        if lle(self.s, self.i): raise MasterlistError("empty flow value")
         if (c := self.s[self.i]) in _QT8:
             self.i += 1
             end_ch = "]" if c == "[" else "}"
@@ -92,7 +88,7 @@ class _Flow:
             val, self.i = _quoted(self.s, self.i)
             return val
         start = self.i
-        while self.i < len(self.s) and vnin(self.s, self.i, stop):
+        while lgt(self.s, self.i) and vnin(self.s, self.i, stop):
             self.i += 1
             if veq(self.s, self.i - 1, ":") and ":" in stop and self.s[self.i:self.i + 1] not in _QT9: continue
         raw = self.s[start:self.i].strip()
@@ -114,8 +110,7 @@ def parse_yaml(text):
         if buf is not None: buf[1] += " " + raw.strip()
         else:
             if not raw.strip(): continue
-            buf = [len(raw) - len(raw.lstrip(" ")), raw.strip()]
-            if "\t" in raw[:buf[0] + 1]: raise MasterlistError("tab indentation is not supported")
+            if "\t" in raw[:(buf := [len(raw) - len(raw.lstrip(" ")), raw.strip()])[0] + 1]: raise MasterlistError("tab indentation is not supported")
         line, quote = _scan(buf[1])
         if quote is not None: continue
         if not (line := line.strip()): buf = None
@@ -125,7 +120,7 @@ def parse_yaml(text):
             buf = None
     if buf is not None: raise MasterlistError("unterminated quoted scalar or flow collection")
     result, pos = _block(lines, 0, 0, {})
-    if pos != len(lines): raise MasterlistError('unparsed content at line item {}: {!r}'.format(pos, sub2(lines, pos, 1)[:60]))
+    if lne(lines, pos): raise MasterlistError('unparsed content at line item {}: {!r}'.format(pos, sub2(lines, pos, 1)[:60]))
     return result
 def _is_open_flow(body):
     t = body
@@ -133,7 +128,7 @@ def _is_open_flow(body):
     val = _QR102.sub("", found[1] if (found := _find_key(t)) is not None else t)
     return val[:1] in _QT8 and not _flow_complete(val)
 def _block(lines, pos, indent, anchors):
-    if pos >= len(lines): return None, pos
+    if lle(lines, pos): return None, pos
     ind, body = lines[pos]
     return (_sequence(lines, pos, ind, anchors)) if (body.startswith("- ") or body == "-") else (_mapping(lines, pos, ind, anchors) if _find_key(body) is not None else (_inline(body, anchors), pos + 1))
 def _inline(rest, anchors):
@@ -150,13 +145,13 @@ def _inline(rest, anchors):
     return val
 def _sequence(lines, pos, indent, anchors):
     items = []
-    while pos < len(lines) and sub2(lines, pos, 0) == indent and (sub2(lines, pos, 1).startswith("- ") or sub2(lines, pos, 1) == "-"):
+    while lgt(lines, pos) and sub2(lines, pos, 0) == indent and (sub2(lines, pos, 1).startswith("- ") or sub2(lines, pos, 1) == "-"):
         body = sub2(lines, pos, 1)
         rest = sub2(lines, pos, 1)[1:].lstrip(" ")
         if not rest or _QR104.match(rest):
             anchor = rest[1:] if rest else None
             nxt = pos + 1
-            val, pos = _block(lines, nxt, sub2(lines, nxt, 0), anchors) if nxt < len(lines) and sub2(lines, nxt, 0) > indent else (None, nxt)
+            val, pos = _block(lines, nxt, sub2(lines, nxt, 0), anchors) if lgt(lines, nxt) and sub2(lines, nxt, 0) > indent else (None, nxt)
             if anchor is not None: anchors[anchor] = val
         elif _find_key(rest) is not None:
             lines[pos] = (offset := indent + (len(body) - len(rest)), rest)
@@ -167,32 +162,33 @@ def _sequence(lines, pos, indent, anchors):
 def _mapping(lines, pos, indent, anchors):
     out = {}
     merges = []
-    while pos < len(lines) and sub2(lines, pos, 0) == indent and (found := _find_key(sub2(lines, pos, 1))) is not None:
+    while lgt(lines, pos) and sub2(lines, pos, 0) == indent and (found := _find_key(sub2(lines, pos, 1))) is not None:
         key, rest = found
-        pos, anchor = pos + 1, None
+        pos += 1
+        anchor = None
         if (m := _QR103.match(rest)): anchor, rest = m[1], m[2]
         if rest: val = _inline(rest, anchors)
-        elif pos < len(lines) and (sub2(lines, pos, 0) > indent or (sub2(lines, pos, 0) == indent and (sub2(lines, pos,
+        elif lgt(lines, pos) and (sub2(lines, pos, 0) > indent or (sub2(lines, pos, 0) == indent and (sub2(lines, pos,
                 1).startswith("- ") or sub2(lines, pos, 1) == "-"))): val, pos = _block(lines, pos, sub2(lines, pos, 0), anchors)
         else: val = None
         if anchor is not None: anchors[anchor] = val
         merges.append(val) if key == "<<" else out.__setitem__(key, val)
     return {**{k: v for src in merges for item in (src if is_list(src) else [src]) if is_dict(item) for k, v in item.items()}, **out}, pos
-def is_regex_name(name): return any(c in REGEX_CHARS for c in str(name))
+def is_regex_name(name): return any_in(str(name), REGEX_CHARS)
 def _list(value): return [] if value is None else (value if is_list(value) else [value])
 def _text(content):
     if is_text(content): return content
     if is_list(content):
         for r in content:
-            if is_dict(r) and str(gs(r, "lang")).lower().startswith("en"): return str(gs(r, "text"))
+            if is_dict(r) and gs_o(r, "lang").lower().startswith("en"): return gs_o(r, "text")
         for r in content:
             if is_dict(r) and "text" in r: return vs(r, "text")
             if is_text(r): return r
     return ""
 def format_message(content, subs):
     text = _text(content)
-    parts = [str(s) for s in _list(subs)]
-    return _QR105.sub(lambda m: parts[vi(m, 1)] if vi(m, 1) < len(parts) else m[0], text)
+    parts = lmap(str, _list(subs))
+    return _QR105.sub(lambda m: parts[vi(m, 1)] if lgt(parts, vi(m, 1)) else m[0], text)
 def message_urls(text):
     seen = set()
     rows = []
@@ -216,24 +212,24 @@ class Message:
     def __repr__(self): return 'Message({}, {!r})'.format(self.kind, self.text[:50])
 class PluginEntry:
     def __init__(self, raw):
-        self.raw, self.name, self.regex, self._pattern, self.position = raw, str(gs(raw, "name")), is_regex_name(str(gs(raw, "name"))), None, 0
-        self.tags = [t for t in (self._tag(x) for x in _list(raw.get("tag"))) if t is not None]
+        self.raw, self.name, self.regex, self._pattern, self.position = raw, gs_o(raw, "name"), is_regex_name(gs_o(raw, "name")), None, 0
+        self.tags = [t for t in map(self._tag, _list(raw.get("tag"))) if t is not None]
         self.messages = [Message(str(m.get("type", "say")), m.get("content"), _list(m.get("subs")), m.get("condition"),
             m) for m in _list(raw.get("msg")) if is_dict(m)]
-        self.inc, self.req, self.after = [self._file(x) for x in _list(raw.get("inc"))], [self._file(x) for x in _list(raw.get("req"))], [self._file(x) for x in _list(raw.get("after"))]
+        self.inc, self.req, self.after = lmap(self._file, _list(raw.get("inc"))), lmap(self._file, _list(raw.get("req"))), lmap(self._file, _list(raw.get("after")))
     @staticmethod
     def _tag(item):
         if is_text(item): return Tag(item[1:], True) if item.startswith("-") else Tag(item)
         if is_dict(item) and "name" in item: return Tag((n := vs(item, "name")).removeprefix("-"), n.startswith("-"), item.get("condition"))
         return
     @staticmethod
-    def _file(item): return {"name": str(gs(item, "name")), "display": item.get("display"),
+    def _file(item): return {"name": gs_o(item, "name"), "display": item.get("display"),
         "condition": item.get("condition")} if is_dict(item) else {"name": str(item), "display": None, "condition": None}
     def matches(self, plugin_name):
         if not self.regex: return ncf(self) == cf(plugin_name)
         if self._pattern is None:
             try: self._pattern = _rcomp(self.name, _RI)
-            except re.error: self._pattern = False
+            except _rerr: self._pattern = False
         return bool(self._pattern) and self._pattern.fullmatch(str(plugin_name)) is not None
     def __repr__(self): return f"PluginEntry({self.name!r})"
 class Masterlist:
@@ -252,9 +248,11 @@ def load_masterlist(path, expected_sha256=None):
             cf(expected_sha256)): raise MasterlistError('masterlist sha256 {} does not match the pin {}'.format(digest, expected_sha256))
     return Masterlist(parse_yaml(raw.decode("utf-8-sig")), sha256_bytes(raw))
 def _tokens(text):
-    out, pos, text = [], 0, text.strip()
-    while pos < len(text):
-        if not (m := _TOKEN.match(text, pos)) or m.end() == pos: raise ValueError(f"cannot tokenize at {text[pos:pos + 20]!r}")
+    out = []
+    pos = 0
+    text = text.strip()
+    while lgt(text, pos):
+        ban(not (m := _TOKEN.match(text, pos)) or m.end() == pos, f"cannot tokenize at {text[pos:pos + 20]!r}")
         pos = m.end()
         kind = m.lastgroup
         ap(out, kind, m.group(kind)[1:-1] if kind == "str" else m.group(kind))
@@ -267,29 +265,26 @@ def compare_versions(left, right):
     a = parts(left)
     b = parts(right)
     for i in range(max(len(a), len(b))):
-        x = a[i] if i < len(a) else 0
-        y = b[i] if i < len(b) else 0
-        kx = (1, x) if isinstance(x, int) else (0, x)
-        ky = (1, y) if isinstance(y, int) else (0, y)
-        if kx != ky: return -1 if kx < ky else 1
+        x = a[i] if lgt(a, i) else 0
+        y = b[i] if lgt(b, i) else 0
+        if (kx := (1, x) if is_int(x) else (0, x)) != (ky := (1, y) if is_int(y) else (0, y)): return -1 if kx < ky else 1
     return 0
 _OPS = mk('== != < <= > >=', lambda c: c == 0, lambda c: c != 0, lambda c: c < 0, lambda c: c <= 0, lambda c: c > 0, lambda c: c >= 0)
 class ConditionContext:
     def __init__(self, active=(), files=None, list_dir=None, versions=None, checksums=None, is_master=None, product_versions=None):
-        self.active = {cf(n) for n in active}
+        self.active = smap(cf, active)
         self.files, self.list_dir, self.versions, self.checksums, self.is_master, self.product_versions, self._regex = files, list_dir, versions, checksums, is_master, product_versions, {}
     def regex(self, pattern):
         if pattern not in self._regex:
             try: self._regex[pattern] = _rcomp(pattern, _RI)
-            except re.error: self._regex[pattern] = None
+            except _rerr: self._regex[pattern] = None
         return self._regex[pattern]
     def exists(self, path):
         norm = str(path)
-        last = norm.rsplit("/", 1)[-1]
-        if is_regex_name(last) and self.list_dir is not None:
+        if is_regex_name((last := norm.rsplit("/", 1)[-1])) and self.list_dir is not None:
             names = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else "")
             rx = self.regex(last)
-            return UNKNOWN if names is None or rx is None else any(rx.fullmatch(n) for n in names)
+            return UNKNOWN if names is None or rx is None else amap(rx.fullmatch, names)
         return UNKNOWN if self.files is None or (res := self.files(norm)) is None else bool(res)
     def count_files(self, path):
         if self.list_dir is None: return UNKNOWN
@@ -299,10 +294,10 @@ class ConditionContext:
         return UNKNOWN if names is None or rx is None else sum(1 for n in names if rx.fullmatch(n))
 class _Parser:
     def __init__(self, tokens, ctx): self.t, self.i, self.ctx = tokens, 0, ctx
-    def peek(self): return self.t[self.i] if self.i < len(self.t) else _QT107
+    def peek(self): return self.t[self.i] if lgt(self.t, self.i) else _QT107
     def take(self, kind=None, word=None):
         tok = self.peek()
-        if kind and vne(tok, 0, kind) or word and vne(tok, 1, word): raise ValueError('expected {}, got {}'.format(kind or word, tok))
+        ban(kind and vne(tok, 0, kind) or word and vne(tok, 1, word), 'expected {}, got {}'.format(kind or word, tok))
         self.i += 1
         return tok
     def _bin(self, sub, op, fn):
@@ -328,7 +323,7 @@ class _Parser:
         args = []
         while vne(self.peek(), 0, "rp"):
             kind, val = self.take()
-            if kind not in _QT4: raise ValueError(f"unexpected argument {val!r}")
+            ban(kind not in _QT4, f"unexpected argument {val!r}")
             ap(args, kind, val)
             if veq(self.peek(), 0, "comma"): self.i += 1
         self.take("rp")
@@ -339,7 +334,7 @@ class _Parser:
         def has(p): return True if cfin(p, ctx.active) else ctx.exists(p)
         if name == "active" and leq(args, 1) and strs:
             _c0 = strs[0]
-            return (UNKNOWN if (rx := ctx.regex(_c0)) is None else any(rx.fullmatch(n) for n in ctx.active)) if is_regex_name(_c0) else (cfin(_c0, ctx.active))
+            return (UNKNOWN if (rx := ctx.regex(_c0)) is None else amap(rx.fullmatch, ctx.active)) if is_regex_name(_c0) else (cfin(_c0, ctx.active))
         if name in _QT3 and strs: return UNKNOWN if (rx := ctx.regex(strs[0])) is None else sum(1 for n in ctx.active if rx.fullmatch(n)) > 1
         if name in _QT2 and leq(args, 1) and strs: return has(strs[0])
         if name == "many" and strs: return UNKNOWN if (c := ctx.count_files(strs[0])) is UNKNOWN else c > 1
@@ -349,15 +344,15 @@ class _Parser:
             if (crc := ctx.checksums(strs[0])) is None: return UNKNOWN
             try: return crc == int(sub2(args, 1, 1), 16)
             except ValueError: return UNKNOWN
-        if name in _QT1 and leq(args, 3) and [a[0] for a in args] == ["str", "op", "str"]:
+        if name in _QT1 and leq(args, 3) and plk(args, 0) == ["str", "op", "str"]:
             op = sub2(args, 1, 1)
             src = ctx.versions if name == "version" else ctx.product_versions
             return (op in _QT0) if ((ex := has(strs[0])) is False) else (UNKNOWN if src is None or ex is UNKNOWN or (have := src(strs[0])) is None else _OPS[op](compare_versions(have, sub2(args, 2, 1))))
         return UNKNOWN
 def evaluate(condition, ctx):
     if condition is None or not strip_s(condition): return True
-    try: return val if (p := _Parser(_tokens(str(condition)), ctx)) and ((val := p.expr()) or True) and p.i == len(p.t) else UNKNOWN
-    except (ValueError, IndexError, KeyError, re.error): return UNKNOWN
+    try: return val if (p := _Parser(_tokens(str(condition)), ctx)) and ((val := p.expr()) or True) and leq(p.t, p.i) else UNKNOWN
+    except (ValueError, IndexError, KeyError, _rerr): return UNKNOWN
 def tags_for(masterlist, plugin_name, ctx):
     add = set()
     remove = set()
@@ -373,9 +368,9 @@ def tags_for(masterlist, plugin_name, ctx):
 def parse_bash_tags(text): return uniq((p.strip() for g in _BASH.findall(text or "") for p in g.split(",") if p.strip()))
 def read_description(path):
     with (path := Path(path)).open("rb") as s:
-        if lne(head := s.read(24), 24) or head[:4] != b"TES4": raise ValueError(f"{path.name} does not start with TES4")
+        ban(lne(head := s.read(24), 24) or head[:4] != b"TES4", f"{path.name} does not start with TES4")
         size, flags = struct.unpack_from("<II", head, 4)
-        if lne(body := s.read(size), size): raise ValueError(f"{path.name} TES4 body is truncated")
+        ban(lne(body := s.read(size), size), f"{path.name} TES4 body is truncated")
     for _t, payload in iter_subrecords(decompress_record(body) if flags & COMPRESSED else body, wanted={b"SNAM"}):
         raw = payload.split(b"\0", 1)[0]
         try: return dec_u(raw)
@@ -384,9 +379,11 @@ def read_description(path):
 def description_version(path): return m[1] if (m := _VERSION.search(read_description(path))) else None
 def read_description_tags(path): return parse_bash_tags(read_description(path))
 class DataFileResolver:
-    def __init__(self, data_roots, game_root=None): self.data_roots, self.game_root, self._index, self._dirs, self._crc = [Path(r) for r in data_roots], (Path(game_root) if game_root else None), None, None, {}
+    def __init__(self, data_roots, game_root=None): self.data_roots, self.game_root, self._index, self._dirs, self._crc = lmap(Path, data_roots), (Path(game_root) if game_root else None), None, None, {}
     def _build(self):
-        self._index, self._dirs, stack = {}, {}, []
+        self._index = {}
+        self._dirs = {}
+        stack = []
         for root in self.data_roots:
             if root.is_dir(): ap(stack, root, "")
             while stack:
@@ -398,7 +395,7 @@ class DataFileResolver:
                         rel = prefix + low
                         if isd_ns(entry): ap(stack, entry.path, rel + "/")
                         elif entry.is_file():
-                            self._index[rel] = Path(entry.path)
+                            self._index[rel] = p_ent(entry)
                             self._dirs.setdefault(dkey, {})[low] = entry.name
     def _resolve(self, path):
         norm = sl(str(path)).strip("/")

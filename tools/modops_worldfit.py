@@ -5,9 +5,8 @@ from modops_vfs_engine import (
     BASE_PLUGINS, COMPRESSED, _4SIII, _folded, _origin, _pk, _ranks, _u32, _up,
     decompress_record, iter_records, iter_subrecords, read_tes4,
 )
-from modops_shared import (
-    ap, gt, lge, lgt, llt, mk, nany, nv, nx, push, sk, sub2, vapp, veq, vget, vin, vl, vne, vnin,
-)
+from modops_shared import use_shared
+use_shared(globals())
 OFFICIAL = frozenset(_folded(BASE_PLUGINS))
 OFF = 0x820
 FULL = 4096
@@ -37,7 +36,10 @@ def _exterior(view, start):
 class World:
     def __init__(self, meta, order, masters):
         self.meta, self.masters, self.position, self.views, self.heights = meta, masters, _ranks(order), {}, {}
-        self.cells, self.lands, self.navs, self.refs = {}, {}, {}, {}
+        self.cells = {}
+        self.lands = {}
+        self.navs = {}
+        self.refs = {}
         for pk in order:
             with open(sub2(meta, pk, "path"), "rb") as f: start = read_tes4(f, len(view := mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)))["start"]
             self.views[pk], key = view, self.key(pk)
@@ -52,7 +54,7 @@ class World:
     def __exit__(self, *_exc):
         for view in self.views.values(): view.close()
     def key(self, pk):
-        names = [m.casefold() for m in sub2(self.meta, pk, "masters")] + [pk]
+        names = cfl(sub2(self.meta, pk, "masters")) + [pk]
         return lambda form: (_origin(names, form), form & 0xffffff)
     def name(self, pk): return sub2(self.meta, pk, "name")
     def spots(self, cells): return sorted({sub2(self.cells, c, 1) for c in cells if c in self.cells})
@@ -64,7 +66,7 @@ class World:
         if (k := row[:2]) not in self.heights:
             rows = self.heights[k] = []
             if raw := None if row[3] & 0x20 else self.subs(row).get(b"VHGT"):
-                left = _up("<f", raw)[0]
+                left = f32(raw)
                 steps = _up("<1089b", raw, 4)
                 for y in range(0, 1089, 33):
                     left += steps[y]
@@ -85,8 +87,10 @@ def landscape(w):
         if vin(row, 4, cset) and not row[3] & OFF: vapp(objects, row[4], (k[0], row))
     for key, rows in several.items():
         if not grd(top := rows[-1]) or nv(objects, top[4]) and sum(vnin(r, 0, OFFICIAL) for r in rows) < 2: continue
-        rows, lost, spot = [r for r in rows if grd(r)], Counter(), sub2(cells, top[4], 1)
-        pks = [b[0] for b in rows]
+        rows = lflt(grd, rows)
+        lost = Counter()
+        spot = sub2(cells, top[4], 1)
+        pks = plk(rows, 0)
         def edited(r): return _changed(grd(r), grd(next(b for b in rows if veq(b, 0, base_plugin(r[0], pks, masters, w.position))))) > 10
         edits = [
             r for i, r in enumerate(rows[1:-1], 2)
@@ -105,7 +109,7 @@ def landscape(w):
             report.append(mk('cell ground_of objects_of objects',
                 spot, nm(top[0]), sorted(nm(o) for (land, o), n in lost.items() if n and land == top[0]), wrong(top),
             ))
-    def side(g, n): return ([r[-1] for r in g], [r[0] for r in g], g[-1], g[0])[n]
+    def side(g, n): return (plk(g, -1), plk(g, 0), g[-1], g[0])[n]
     def seams(row):
         world, (x, y) = cells[row[4]]
         for n, near in enumerate(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))):
@@ -119,7 +123,7 @@ def landscape(w):
                 todo.append(other)
     for key, row in list(taken.items()):
         if (gap := max((g for _o, g in seams(row)), default=0)) > max([16, *(g for _o, g in seams(sub2(lands, key, -1)))]):
-            report.append(mk('cell ground_of objects_of gap', sub2(cells, row[4], 1), nm(sub2(lands[key], -1, 0)), [nm(taken.pop(key)[0])], gap))
+            ap_d(report, 'cell ground_of objects_of gap', sub2(cells, row[4], 1), nm(sub2(lands[key], -1, 0)), [nm(taken.pop(key)[0])], gap)
     return taken, report
 def furniture(w):
     nm = w.name
@@ -144,7 +148,7 @@ def furniture(w):
                 if _c0 < _c1 and not rel(_c0, _c1) and max(abs(p - q) for p, q in zip(a[3], b[3])) < CLOSE:
                     vapp(pairs, (_c0, _c1), (a, b))
     wanted = {o[2] for both in pairs.values() for pair in both for o in pair}
-    for origin in {k[0] for k in wanted} & set(w.views):
+    for origin in plks(wanted, 0) & set(w.views):
         view = w.views[origin]
         key = w.key(origin)
         for pos, tag, flags, form, end, _d in iter_records(view, len(view), 24 + _u32(view, 4), top=SOLID):
@@ -152,12 +156,12 @@ def furniture(w):
                 box = _up("<6h", subs.get(b"OBND", _OBND_DEF))
                 kinds[key(form)] = tag, max(box[3] - box[0], box[4] - box[1]), box[5] - box[2]
     pairs = {ns: solid for ns, both in pairs.items() if lge(solid := [pair for pair in both if all(vin(o, 2, kinds) for o in pair)], 5)}
-    def size(o, n): return sub2(kinds, o[2], n) * _up("<f", vget(o, 4, b"XSCL", b"\0\0\x80?"))[0]
+    def size(o, n): return sub2(kinds, o[2], n) * f32(vget(o, 4, b"XSCL", b"\0\0\x80?"))
     todo = []
     for names, both in pairs.items():
         small = min(names, key=lambda m: sum(vl(own, (m, c)) for c in {sub2(o, 1, 4) for pair in both for o in pair}))
         todo.extend(sk(pair, lambda o: (vne(kinds[o[2]], 0, b"TREE"), vne(o[0], 0, small))) for pair in both)
-    for loser, other in sk(todo, lambda pair: veq(kinds[pair[0][2]], 0, b"TREE")):
+    for loser, other in sk(todo, lambda pair: veq(kinds[sub2(pair, 0, 2)], 0, b"TREE")):
         if vnin(other, 0, hide) and vin(kinds[loser[2]], 0, SOLID[:3]) and size(loser, 1) < LARGE and set(loser[4]) <= PLAIN and not sub2(loser, 1, 3) & 0x400:
             hide.setdefault(loser[0], (loser, other))
     carries = lambda o, v: (
@@ -177,7 +181,8 @@ def navmesh(w):
     known = {}
     def links(row):
         if row and row[:2] not in known:
-            raw, known[row[:2]] = b"" if row[3] & 0x20 else w.subs(row).get(b"NVNM", b""), (0, ())
+            raw = b"" if row[3] & 0x20 else w.subs(row).get(b"NVNM", b"")
+            known[row[:2]] = (0, ())
             if raw:
                 at = 20 + 12 * _u32(raw, 16)
                 size = _u32(raw, at)
@@ -204,7 +209,7 @@ def navmesh(w):
     for mods, bad in pairs.items():
         turned = {} if llt(mods, 2) or w.related(*mods) or {*mods} & OFFICIAL else {
             k: next(r for r in reversed(navs[k]) if vin(r, 0, mods) and vne(r, 0, win(k)[0]))
-            for k in ours if vin(win(k), 0, mods) and {*mods} <= {r[0] for r in navs[k]}
+            for k in ours if vin(win(k), 0, mods) and {*mods} <= plks(navs[k], 0)
         }
         def turn(k): return turned.get(k) or win(k)
         scope = around({*turned, *(k for pair in bad for k in pair if k in navs)}, win, turn)

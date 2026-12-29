@@ -1,8 +1,6 @@
 import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
-from modops_shared import (
-    is_text, load_consts, cfin, lgt, nfm,
-)
-load_consts(globals(), "net_c")
+from modops_shared import use_shared
+use_shared(globals(), 'net_c')
 MAX_REDIRECTS, TIMEOUT, MAX_BYTES, MAX_JSON, CHUNK = 5, 60, 4 << 30, 25 << 20, 1 << 20
 class NetRefused(RuntimeError):
     @property
@@ -24,22 +22,20 @@ def check_url(url, hosts, *, loopback=False, host_suffixes=()):
     if u.scheme != "https": raise NetRefused("HTTPS_REQUIRED", host)
     if _is_ip(host): raise NetRefused("RAW_IP_REFUSED", host)
     suffixes = tuple(s.casefold() for s in host_suffixes if s.startswith("."))
-    if host not in {h.casefold() for h in hosts} and not (suffixes and host.endswith(suffixes)): raise NetRefused("HOST_NOT_ALLOWED", host)
+    if host not in cfs(hosts) and not (suffixes and host.endswith(suffixes)): raise NetRefused("HOST_NOT_ALLOWED", host)
     if port not in _QT100: raise NetRefused("PORT_REFUSED", f"{host}:{port}")
     return u
 def require_pin(sha256):
-    value = sha256 if is_text(sha256) else ""
-    if nfm(HEX64, value.lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
+    if nfm(HEX64, (value := as_str(sha256)).lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
     return value.lower()
 class Redirects(urllib.request.HTTPRedirectHandler):
     def __init__(self, hosts, limit=MAX_REDIRECTS, suffixes=()): self.hosts, self.max_redirections, self.suffixes = frozenset(hosts), limit, tuple(suffixes)
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.max_redirections: raise NetRefused("REDIRECT_REFUSED", newurl)
         new_host = check_url(newurl, self.hosts, host_suffixes=self.suffixes).hostname
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and new_host != urllib.parse.urlsplit(req.full_url).hostname:
-            for name in [h for h in new.headers if cfin(h, AUTH_HEADERS)]: del new.headers[name]
-            for name in [h for h in new.unredirected_hdrs if cfin(h, AUTH_HEADERS)]: del new.unredirected_hdrs[name]
+        if (new := super().redirect_request(req, fp, code, msg, headers, newurl)) is not None and new_host != urllib.parse.urlsplit(req.full_url).hostname:
+            for name in cf_keep(new.headers, AUTH_HEADERS): del new.headers[name]
+            for name in cf_keep(new.unredirected_hdrs, AUTH_HEADERS): del new.unredirected_hdrs[name]
         return new
 def build_opener(hosts, *, redirects=MAX_REDIRECTS, host_suffixes=()):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()), Redirects(hosts, redirects, host_suffixes))
@@ -76,3 +72,7 @@ def fetch_json(url, *, hosts, headers=None, data=None, opener=None, timeout=TIME
     check_url(url, hosts)
     req = urllib.request.Request(url, data=data, headers=dict(headers or {}))
     return json.loads(_read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes))
+def fetch_text(url, *, hosts, headers=None, opener=None, timeout=TIMEOUT, max_bytes=65536, redirects=0):
+    check_url(url, hosts)
+    req = urllib.request.Request(url, headers=dict(headers or {}))
+    return _read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes).decode("utf-8", "replace")

@@ -1,19 +1,15 @@
 """The last gate, "playable from MO2", and `due`: may the service start a go now? Starts nothing."""
-import contextlib, ctypes, json, os, re, shutil, time
+import ctypes, re, shutil, time
 from pathlib import Path
 import modops_hostlock as lock
 from modops_hostlock import MIN_FREE
-from modops_shared import (
-    REPO_ROOT, _E_OV, cf_end, cf_start, cfeq, enabled_mods, file_mtime, fsz, ga, geq, gis, gmap, gne, gs, gs_s, gseq,
-    hash_file, is_dict, is_text, isd, isf, j0, jn, lgt, m2, mk, ng, nis, nisf, nsw, nv, nx, pf, process_start,
-    profile_text, read_json, read_json_dict as _dict, relp, sha256_json, sub2, text_of, veq, vget, vgt, vit, vne,
-    vstrip, write_json,
-    ename,
-    jdump,
-)
+from modops_shared import use_shared, read_json_dict as _dict
+use_shared(globals())
 from ctypes import c_void_p as _cvp
 from re import findall as _rfind, search as _rsearch
 from modops_win32 import dll as wdll
+from contextlib import suppress as _sup
+import modops_models as models
 ROOT = REPO_ROOT
 TEXT = read_json(ROOT / 'config/ready-messages.json')
 MAX_TRIES = 2
@@ -36,15 +32,14 @@ def inputs(ctx):
     return {"catalogue": hash_file(ctx.catalogue), "toolkit": sha256_json({relp(p, ROOT): hash_file(p) for p in sorted(files)}),
             **__import__("modops_audit").choices(ctx)}
 def changed(ctx, now=None):
-    was, now = gmap(_receipt(ctx, "modops-done.json"), "inputs"), now or inputs(ctx)
+    was = gmap(_receipt(ctx, "modops-done.json"), "inputs")
+    now = now or inputs(ctx)
     new = {k.split()[0] for k in now if gne(was, k, now[k]) and (k in FILES or None not in (was.get(k), now[k]))}
     return [f"{k.upper()}_CHANGED" for k in ("language", "size", "hardware", *FILES) if k in new]
 def ai_note(ctx):  # the same words until it is solved, so the tray tells it once
-    import modops_models as models
     said = [sub2(words(ctx), "ai", why).format(name) for name, why in models.lacking()]
     return j0(said + [sub2(words(ctx), "ai", "PAID").format(models.PAID_CALLS[0])] * bool(models.PAID_CALLS[0]))
 def dry_judges(ctx):
-    import modops_models as models
     models.detect(profile_dir=ctx.profile_dir)
     return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
 def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and names them
@@ -55,7 +50,7 @@ def low_disk(ctx):
     return j0((_say(ctx, "low_disk", d) for d in sorted(drives) if shutil.disk_usage(drives[d]).free < MIN_FREE))
 def _game_version(ctx, s):
     import modops
-    now = modops.file_version(Path(ctx.game, "SkyrimSE.exe"))
+    now = modops.file_version(gm(ctx, "SkyrimSE.exe"))
     skse = [p.stem[7:].replace("_", ".") for p in Path(ctx.game).glob("skse64_*.dll")]
     return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
 def _done_rows(ctx, s):
@@ -67,8 +62,8 @@ def _tested_set(ctx, s):
     return (_say(ctx, "not_tested")) if (not (tested := vget(s, "verify", "state_hash"))) else (_say(ctx, "set_differs") if tested != state_hash(ctx) else _say(ctx, "files_differ", why) if s["live"] and (why := __import__("modops_audit").files_changed(ctx)) else "")
 def _qa_leftovers(ctx, s):
     import modops_worldqa as wq
-    roots = [m2(ctx, "overwrite"), Path(ctx.game, "Data")]
-    found = [n for n in enabled_mods(ctx.profile_dir) if n.startswith(wq.QA_MOD_PREFIX)] + [p.name for p in Path(ctx.profile_dir).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
+    roots = [m2(ctx, "overwrite"), gm(ctx, "Data")]
+    found = sw_in(enabled_mods(ctx.profile_dir), wq.QA_MOD_PREFIX) + [p.name for p in Path(ctx.profile_dir).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
     return _sep(ctx).join((found + [str(p) for r in roots for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if isf(p := r / d)])[:4])
 def _play_settings(ctx, s):
     fade = read_json(ROOT / "config/settings-surface/skyrim_ini.json")["grass_fade"]
@@ -83,11 +78,11 @@ def _mo2_entry(ctx, s):
     number = _rfind(r"(?m)^(\d+)\\title=SKSE\s*$", text)
     binary, arguments = (j0(_rfind('(?m)^{}\\\\{}=(.*)$'.format(n, key), text)).strip() for n in number[:1] or ["0"] for key in ("binary", "arguments"))
     return "" if cf_end(binary, "skse64_loader.exe") and isf(binary) and not arguments else _say(ctx, "mo2_bad_skse")
-def _base(ctx): return {n.casefold() for n in __import__("modops").implicit_game_plugins(ctx)}
+def _base(ctx): return cfs(__import__("modops").implicit_game_plugins(ctx))
 def _load_order(ctx, s):
     order, plugins = ([line.strip().lstrip("*").casefold() for line in profile_text(_at(ctx, n)).splitlines() if line.strip()[:1] not in ("", "#")] for n in ("loadorder.txt", "plugins.txt"))
     base = _base(ctx)  # MO2 may list the game's own plugins in only one file
-    return "" if [n for n in order if n not in base] == [n for n in plugins if n not in base] else _say(ctx, "order_differs")
+    return "" if excl(order, base) == excl(plugins, base) else _say(ctx, "order_differs")
 def _in_job(pid):
     k32 = wdll("kernel32")
     inside = ctypes.c_int(0)
@@ -99,10 +94,10 @@ def _in_job(pid):
 def _pids(s, exe): return [pid for pid, (_, name) in vit(s, "processes") if cfeq(name, exe)]
 def _mo2_process(ctx, s):
     for pid in _pids(s, "modorganizer.exe"):
-        parent = vget(s, "processes", at := sub2(s["processes"], pid, 0), (0, ""))[1].casefold()
+        parent = cfk(vget(s, "processes", at := sub2(s["processes"], pid, 0), (0, "")), 1)
         born = process_start(pid)
         before = process_start(at) if parent else None
-        if parent != "explorer.exe" and isinstance(before, int) and isinstance(born, int) and before <= born and _in_job(pid): return _say(ctx, "mo2_in_job")
+        if parent != "explorer.exe" and is_int(before) and is_int(born) and before <= born and _in_job(pid): return _say(ctx, "mo2_in_job")
         if nis(born, int) or born / 1e7 - 11644473600 < s["ended"]: return _say(ctx, "mo2_old")
     return ""
 def _newest_save(ctx, s):
@@ -115,7 +110,7 @@ def _newest_save(ctx, s):
     try: _ess_header(new)
     except _E_OV: bad = new.name
     if not bad and isf(sk := new.with_suffix(".skse")):
-        with contextlib.suppress(OSError):
+        with _sup(OSError):
             if not fsz(sk): bad = sk.name
     if bad:
         played = Path(bk, "played") if (bk := ga(ctx, "backup")) else None
@@ -136,28 +131,28 @@ def _install_health(ctx, s):
     s["advice"]["install_health"] = low_disk(ctx) + ai_note(ctx)
     crash = __import__("modops_audit")._latest_crash(ctx)
     return _sep(ctx).join([_say(ctx, "over_capacity")] * (gis(_receipt(ctx, "modops-capacity.json"), "over_capacity")) + [_say(ctx, "crash",
-            crash.get("module") or crash.get("log"))] * (geq(crash, "status", "DIAGNOSED") and ng(crash, "stale")))
+            gor2(crash, "module", "log"))] * (geq(crash, "status", "DIAGNOSED") and ng(crash, "stale")))
 def _world_tour(ctx, s):
     s["advice"]["world_tour"] = _say(ctx, *(tour := __import__("modops_tour")).state(ctx))
     return _sep(ctx, True).join(tour.blockers(ctx)[:3]) if s["live"] else ""  # a go ends before the next look
 CHECKS = {name: globals()["_" + name] for name in TEXT["checks"]}
+import modops_stability
 def gate(ctx, *, done=None, verify=None, deep=True, processes=None):
-    from modops_stability import _toolhelp_processes
     folder = Path(ctx.profile_dir)
     rows = []
     end = sub2(words(ctx), "gate", -1)
     s = mk('done verify deep live advice ended processes',
         done or _receipt(ctx, "modops-done.json"), verify or _receipt(ctx, "modops-verify.json"), deep, not done, {},
         time.time() if done else max(_mtime(folder / "modops-verify.json"), _mtime(folder / "modops-done.json")),
-        _toolhelp_processes() if processes is None else processes,
+        modops_stability._toolhelp_processes() if processes is None else processes,
     )
     for cid, check in CHECKS.items():
         label, wrong, repair = sub2(words(ctx), "checks", cid)
         try: detail = check(ctx, s)
         except Exception as exc: detail = _say(ctx, "unreadable", ename(exc))
-        rows.append(mk('id ok label zh', cid, not detail, label, j0((part + end for part in (wrong.format(detail),
-                repair))).strip() if detail else gs(s["advice"], cid)))
-    return mk('ready blockers checks words', all(r["ok"] for r in rows), [r["id"].upper() for r in rows if nv(r, "ok")], rows, words(ctx)["gate"])
+        ap_d(rows, 'id ok label zh', cid, not detail, label, j0((part + end for part in (wrong.format(detail),
+                repair))).strip() if detail else gs(s["advice"], cid))
+    return mk('ready blockers checks words', all(plki(rows, "ok")), [r["id"].upper() for r in rows if nv(r, "ok")], rows, words(ctx)["gate"])
 def reconfirm(ctx):
     done = _receipt(ctx, "modops-done.json")
     kept = {k: v for k, v in (gmap(done, "inputs")).items() if k not in FILES and v is not None}
@@ -169,13 +164,12 @@ def gate_lines(result):
             "zh")) if r["ok"] else bad + r["zh"] for r in result["checks"]]
 def due(ctx, *, count=True):
     import modops_saves as saves
-    from modops_stability import _toolhelp_processes
     say = lambda action, reason, *details: {"action": action, "reason": reason,
             "zh": (ended + " " * bool(ended and not ended.endswith(" ") and words(ctx) is not TEXT)) + sub2(words(ctx), "due",
                     reason).format(*details) + low_disk(ctx) * (reason != "DISK_SHORT")}
     ended = ""
     if nisf(pf(ctx, "plugins.txt")): return say("WAIT", "NOT_INSTALLED")
-    s = {"processes": _toolhelp_processes(strict=True)}
+    s = {"processes": modops_stability._toolhelp_processes(strict=True)}
     if count and not _pids(s, "skyrimse.exe") and not (isf(lock.lock_path()) and lock._dead_record(lock.lock_path()) is False): ended = saves.catch_up(ctx)
     _c0 = s["processes"]
     done = _receipt(ctx, "modops-done.json")
@@ -185,7 +179,7 @@ def due(ctx, *, count=True):
     def store(**new): return count and write_json(_at(ctx, "modops-due.json"), {**memo, **new})
     new, missing, growing = __import__("modops_audit").arrived(ctx, done.get("go_started") or _mtime(_at(ctx, "modops-done.json")))
     import modops_tour as tour
-    red = [b for b in result["blockers"] if b not in ("MO2_PROCESS", "WORLD_TOUR")] + ["TOUR_REPAIR"] * bool(tour.repairs_pending(ctx))
+    red = excl(result["blockers"], ("MO2_PROCESS", "WORLD_TOUR")) + ["TOUR_REPAIR"] * bool(tour.repairs_pending(ctx))
     why = (["GAME_UPDATED"] * ("GAME_VERSION" in red) + ["NEW_ARCHIVE"] * bool(new) + changed(ctx, now) + red + [""])[0]
     if not why and "MO2_PROCESS" in result["blockers"]: return say("WAIT", "MO2_OLD")
     runs = [r for r in gseq(memo, "runs") if time.time() - r[0] < DAY_S]
@@ -205,9 +199,9 @@ def due(ctx, *, count=True):
     if passing := last and bool(vgt(last, 0, _mtime(_at(ctx, "modops-verify.json"))) or PASSING.search(gs_s(verify, "error"))): last[1] = ""  # that was no try
     back = (used := sum(veq(r, 1, key) and time.time() - r[0] < TRY_FOR_S for r in runs) >= MAX_TRIES) and nv(result, "ready") and saves.can_fall_back(ctx)
     if used and not back:
-        error = text_of(verify.get("error"))
+        error = gs_o(verify, "error")
         if missing and _rsearch(r"(?i)nexus|下載", error):
-            with contextlib.suppress(Exception):
+            with _sup(Exception):
                 if (pg := Path(ctx.downloads, 'modops-nexus-click.html')).is_file() and f'lang="{sub2(words(ctx), "page",
                         "html")}"' not in pg.read_text(encoding="utf-8", errors="ignore")[:256]:
                     import modops_add as ma, modops_owner_click as oc

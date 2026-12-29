@@ -1,36 +1,34 @@
-import collections, operator
+import operator
 import modops_bashtags as bashtags
-from modops_shared import (
-    load_consts, gd, gf, gin, gt, sub2, lgt, nany,
-)
-load_consts(globals(), "conflict_rules_c")
+from modops_shared import use_shared
+use_shared(globals(), 'conflict_rules_c')
+from modops_bashtags import TAG_FACTS as _bas_TAG_FACTS, tags_covering as _bas_tags_covering
 RECORD_CLASS_ORDER = (NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT)
-WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if gin(gd(bashtags.TAG_FACTS, real), "phase1", _QT0)}))
+WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if gin(gd(_bas_TAG_FACTS, real), "phase1", _QT0)}))
 PARTIAL_TAG_WHOLE_SUBRECORDS = {"C.Climate": frozenset({"XCCM"})}
 NEVER_WHOLE = frozenset({_QT100})
 def whitelisted(record_type, subrecord, tag_names=None):
     rtype = record_type.decode() if isinstance(record_type, bytes) else str(record_type)
     sub = subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord)
     if sub.startswith("~") or (rtype, sub) in NEVER_WHOLE: return False
-    wanted = WHITELIST_TAGS if tag_names is None else [t for t in WHITELIST_TAGS if t in {x for n in tag_names for x in bashtags.TAG_ALIASES.get(n, [n])}]
-    for tag in bashtags.tags_covering(rtype, sub, wanted):
-        if sub2(bashtags.TAG_FACTS, tag, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS, tag): continue
-        if nany((sub2(bashtags.TAG_FACTS, o, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS,
-                o) for o in bashtags.tags_covering(rtype, sub, list(bashtags.TAG_COVERAGE)) if o in bashtags.TAG_FACTS)):
+    wanted = WHITELIST_TAGS if tag_names is None else keep(WHITELIST_TAGS, {x for n in tag_names for x in bashtags.TAG_ALIASES.get(n, [n])})
+    for tag in _bas_tags_covering(rtype, sub, wanted):
+        if sub2(_bas_TAG_FACTS, tag, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS, tag): continue
+        if nany((sub2(_bas_TAG_FACTS, o, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS,
+                o) for o in _bas_tags_covering(rtype, sub, list(bashtags.TAG_COVERAGE)) if o in _bas_TAG_FACTS)):
             return True
     return False
 def base_plugin(plugin, holders, masters, position):
     own = masters.get(plugin, frozenset())
-    earlier = [p for p in holders if p != plugin and p in own and position[p] < position[plugin]]
+    earlier = [p for p in holders if p != plugin and p in own and vlt(position, p, position[plugin])]
     return max(earlier, key=position.__getitem__) if earlier else holders[0]
 def untagged_kind(winner_value, winner_base_value, equal=operator.eq): return "A" if equal(winner_value, winner_base_value) else "B"
 def pure_addition(loser_items, loser_base_items, winner_items):
     loser = set(loser_items)
     base = set(loser_base_items)
-    winner = set(winner_items)
-    return loser > base and not (base - loser) and bool((loser - base) - winner)
+    return loser > base and not (base - loser) and bool((loser - base) - set(winner_items))
 def resolve_a(winner, differing, masters, position):
-    pool = [p for p in differing if p not in masters.get(winner, frozenset())]
+    pool = excl(differing, masters.get(winner, frozenset()))
     return max(pool, key=position.__getitem__, default=None), "LAST_IN_LOAD_ORDER" if lgt(pool, 1) else "SINGLE_LOSER"
 def classify_group(record_type, subrecord, winner, kind, rows, masters, position, group_whitelisted=None):
     if group_whitelisted is None: group_whitelisted = whitelisted(record_type, subrecord)

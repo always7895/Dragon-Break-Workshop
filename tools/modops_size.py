@@ -1,39 +1,35 @@
 from os.path import abspath as _op_abspath
-import datetime as dt, hashlib, html, io, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
+import datetime as dt, html, io, math, os, re, shutil, stat, struct, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import (
-    REPO_ROOT, StatMemo, _E_OSUB, _E_OV, _E_OVKTA, _E_TV, ap_d, arb_p, as_dict, atomic_replace_bytes, cf, cf_end,
-    cfeq, cfin, cfk, cfnin, cfo, enable_plugin_lines, ename, enc_u, exi, extcf, fmns, fsz, g0, g2, ga, gb, gcf, gd,
-    geq, gin, gis, gl, glist, gmap, gne, gno, gnum, gok, gs, gs_s, gseq, gstr, gt, gt1, gv, hash_file, ig, is_bool,
-    is_dict, is_int, is_list, is_num, is_text, isd, isd_ns, isf, j0, j1, jc, jn, leq, lg, lgt, lle, llt, lne,
-    load_consts, m2, mk, mkdirs, mp, nany, ncf, ndict, nfm, ng, nint, nis, nisd, nisf, nlist, nrx, nsw, ntext, nv,
-    nx, og, pf, push, rbytes, read_json, read_json_dict, read_json_or, relp, rm_tree, scf, sitems, slcf, sub2, suniq,
-    text_of, u32, unlink_ok, vapp, veq, vge, vget, vgt, vi, vin, vit, vl, vle, vlt, vne, vnin, vno, vp, vs, vstrip,
-    wraps, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'size_c')
 from hashlib import sha256 as _sha256
 from json import dumps as _jdumps
 from struct import unpack_from as _upf
-load_consts(globals(), "size_c")
+from math import ceil as _ceil
+from os.path import join as _op_join
+from modops_sort import entry_category
+from modops_vfs_engine import ordered_mods
+import modops_saves
 SMOKE = 0
 SMOKE_FILE = REPO_ROOT / 'config/smoke-tier.json'
-def _cf(names): return {n.casefold() for n in names}
+def _cf(names): return cfs(names)
 def _linked(p): return p.is_symlink() or p.is_junction()
 def _enabled_rows(catalogue): return [r for r in gl(catalogue, "entries") if is_dict(r) and gt1(r, "enabled")]
 @lru_cache(maxsize=4)
 def _smoke_file(path, mtime_ns, size):
     names = read_json(path)["entries"]
-    if nlist(names) or not names or any(ntext(n) or not n for n in names) or lne(_cf(names), len(names)): raise ValueError("invalid names")
+    ban(nlist(names) or not names or any(ntext(n) or not n for n in names) or lne(_cf(names), len(names)), "invalid names")
     return frozenset(_cf(names))
 def smoke_names(catalogue=None):
     try:
         info = SMOKE_FILE.stat()
         names = _smoke_file(SMOKE_FILE, info.st_mtime_ns, info.st_size)
-        if catalogue is not None and not names <= {gs(r, "name").casefold() for r in catalogue["entries"] if is_dict(r) and r.get("enabled",
-            True)}: raise ValueError("missing or disabled smoke entry")
+        ban(catalogue is not None and not names <= {gcf(r, "name") for r in catalogue["entries"] if is_dict(r) and r.get("enabled",
+            True)}, "missing or disabled smoke entry")
         return names
     except _E_OVKTA as exc: _error(f"invalid smoke tier: {exc}")
 def selected_entry(entry, catalogue, size):
@@ -43,14 +39,13 @@ def parse_size(value):
     if cf(value) == "smoke": return SMOKE
     try: parsed = int(value)
     except _E_TV: parsed = SMOKE
-    if parsed == SMOKE: raise ValueError("size must be smoke or an integer")
+    ban(parsed == SMOKE, "size must be smoke or an integer")
     return parsed
 def _error(message):
     from modops import ModopsError
     raise ModopsError(message)
 def size_policy(catalogue):
-    scale = gd(as_dict(catalogue), "scale")
-    if ndict(scale): _error("catalogue scale must be an object")
+    if ndict((scale := gd(as_dict(catalogue), "scale"))): _error("catalogue scale must be an object")
     policy = {k: scale.get(k, d) for k, d in (_QT100, _QT101, ("size_max", SIZE_MAX), _QT102)}
     for f, v in policy.items():
         if nint(v): _error(f"scale.{f} must be an integer")
@@ -88,7 +83,6 @@ def commit_go_size(ctx, catalogue, *, clock=None):
     return path
 def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
     from modops import read_catalogue
-    import modops_saves
     from modops_vfs_engine import newest_save_plugin_sets
     policy = size_policy(catalogue)
     saved = profile_size(ctx, size_policy(catalogue))
@@ -105,31 +99,30 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
         ctx.size = orig
         for k, v in memo.items():
             if v is not None: setattr(ctx, k, v)
-    older = {cfk(r, "name"): r for r in old_rows}
-    current = {cfk(r, "name"): r for r in selected_rows}
+    older = {cfn(r): r for r in old_rows}
+    current = {cfn(r): r for r in selected_rows}
     enabled = [r["name"] for k, r in current.items() if k not in older]
     disabled = [r["name"] for k, r in older.items() if k not in current]
     print('[size] explicit resize: {} -> {}'.format(before,
             after) + (f" (UNVERIFIED: above the audited {effective_verified_max()} tier)" if size_label(after) == "UNVERIFIED" else ""))
-    for n in sorted(enabled, key=str.casefold): print("[size] enable " + n)
-    for n in sorted(disabled, key=str.casefold): print("[size] disable " + n)
+    for n in sk(enabled, str.casefold): print("[size] enable " + n)
+    for n in sk(disabled, str.casefold): print("[size] disable " + n)
     if disabled and not allow_save_loss and modops_saves.playthrough(ctx) and (lock := resize_save_lock(old_rows, selected_rows,
             *newest_save_plugin_sets(ctx))): _error(
                     'size {} would disable save plugins: {}; use go --size {} --allow-save-loss to proceed'.format(after,
                             lock.partition(': ')[2] or 'unverified save headers', after))
     return mk('previous new enabled disabled', before, after, enabled, disabled)
 def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_save_loss=False, has_saves=True):
-    current = _cf(r["name"] for r in new_rows)
-    gone = [r for r in old_rows if cfnin(r["name"], current)]
-    if not gone or allow_save_loss or not has_saves: return
+    current = _cf(plki(new_rows, "name"))
+    if not (gone := [r for r in old_rows if cfnin(r["name"], current)]) or allow_save_loss or not has_saves: return
     lost = _cf(p for r in gone for p in gl(r, "plugins"))
     return ("QUARANTINED_SAVE_LOCK: " + jc(affected)) if (affected := sorted(lost & _cf(save_plugins))) else ("SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None)
 def load_order_master_digest(masters):
-    return _sha256(enc_u(jn((m.casefold() for m in masters)))).hexdigest()
+    return _sha256(enc_u(jn((map(cf, masters))))).hexdigest()
 def tier_of(row, policy): return validate_tier(row.get("tier", policy["size_base"]), policy, label=f"{row.get('name', 'entry')}.tier")
 def counts(catalogue):
     policy = size_policy(catalogue)
-    return {str(tier): n for tier, n in sorted(Counter(tier_of(r, policy) for r in _enabled_rows(catalogue)).items())}
+    return {str(tier): n for tier, n in sitems(Counter(tier_of(r, policy) for r in _enabled_rows(catalogue)))}
 def sizes_json(catalogue, override=None):
     policy = size_policy(catalogue)
     size = policy["size"] if override is None else _override(override, policy) or "smoke"
@@ -137,15 +130,14 @@ def sizes_json(catalogue, override=None):
     status = {"status": st} if (st := tier_status(catalogue)) else {}
     return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"], "tiers": tiers, "verified_max": effective_verified_max(), "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"], **status}
 def tier_status(catalogue):
-    raw = gd(as_dict(gd(as_dict(catalogue), "scale")), "tier_status")
-    if ndict(raw): _error("scale.tier_status must be an object")
+    if ndict((raw := gd(as_dict(gd(as_dict(catalogue), "scale")), "tier_status"))): _error("scale.tier_status must be an object")
     policy = size_policy(catalogue)
     res = {}
     for key, val in raw.items():
         if not (is_text(key) and key.isdecimal()) or val not in TIER_STATES: _error(f"scale.tier_status.{key} must be VERIFIED or UNVERIFIED")
         validate_tier(int(key), policy, label=f"scale.tier_status.{key}")
         res[str(int(key))] = val
-    return dict(sorted(res.items(), key=lambda i: vi(i, 0)))
+    return dict(sk(res.items(), lambda i: vi(i, 0)))
 def assign_tier(existing, additions, row, batch, policy):
     if (direct := row.get("tier", batch.get("tier"))) is not None: return validate_tier(direct, policy, label=f"{row.get('name', 'entry')}.tier")
     enabled = [e for e in existing + additions if gt1(e, "enabled")]
@@ -156,10 +148,10 @@ def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
     rows = gt(batch, "entries")
     base = policy["size_base"]
     def refs(row): return [cf(ref) for k in _QT21 for ref in gt(row, k)]
-    names = {cfk(r, "name"): i for i, r in enumerate(rows) if is_dict(r) and is_text(r.get("name"))}
-    existing_by_name = {cfk(r, "name"): r for r in existing if is_dict(r) and is_text(r.get("name"))}
+    names = {cfn(r): i for i, r in enumerate(rows) if is_dict(r) and gt_s(r, "name")}
+    existing_by_name = {cfn(r): r for r in existing if is_dict(r) and gt_s(r, "name")}
     pinned = {ref for e in existing if is_dict(e) and tier_of(e, policy) == base for ref in refs(e)}
-    pinned |= _cf(str(gs(i, "name")) if is_dict(i) else str(i) for i in baseline)
+    pinned |= _cf(gs_o(i, "name") if is_dict(i) else str(i) for i in baseline)
     order = []
     states = {}
     def visit(i):
@@ -176,14 +168,13 @@ def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
     explicit_high = base
     for i in order:
         row = rows[i]
-        if ndict(row) or ntext(row.get("name")): continue
+        if ndict(row) or ntext(gnm(row)): continue
         name = row["name"]
         direct = row.get("tier", batch.get("tier"))
         natural = assign_tier(existing, virtual, row, batch, policy)
         needed = [assigned[names[k]] if gin(names, k, assigned) else tier_of(existing_by_name[k], policy) for k in refs(row) if gin(names, k,
                 assigned) or k in existing_by_name]
-        adjusted = validate_tier(max([natural] + needed), policy, label=name + ".tier")
-        if adjusted > natural and reporter: reporter(
+        if (adjusted := validate_tier(max([natural] + needed), policy, label=name + ".tier")) > natural and reporter: reporter(
                 '[grow] raised tier for {}: {} -> {} (requires/patch target must exist at the same size)'.format(name, natural, adjusted))
         if direct is not None and adjusted > explicit_high: explicit_high = adjusted
         elif direct is None and natural >= explicit_high and explicit_high > base and reporter: reporter(
@@ -193,8 +184,7 @@ def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
         ap_d(virtual, 'name tier enabled', name, adjusted, True)
     return assigned
 def future_size_entries(ctx, catalogue):
-    import fnmatch
-    import modops
+    import fnmatch, modops
     size_policy(catalogue)
     chosen = selected_size(ctx, catalogue)
     kd = gl(getattr(ctx, "rules", {}) or {}, "keep_disabled")
@@ -202,8 +192,7 @@ def future_size_entries(ctx, catalogue):
     out = []
     for row in _enabled_rows(catalogue):
         if selected_entry(row, catalogue, chosen): continue
-        name = row.get("name")
-        if ntext(name) or (gok(row, "supported_runtimes") and modops.RUNTIME not in row["supported_runtimes"]): continue
+        if ntext((name := gnm(row))) or (gok(row, "supported_runtimes") and modops.RUNTIME not in row["supported_runtimes"]): continue
         if (row.get("min_runtime") and rt < modops.runtime_tuple(row["min_runtime"])) or (row.get("max_runtime") and rt > modops.runtime_tuple(row["max_runtime"])): continue
         if any(is_dict(x) and "mod_glob" in x and fnmatch.fnmatch(name.casefold(), cfk(x, "mod_glob")) for x in kd): continue
         out.append(row)
@@ -255,7 +244,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
     validate_tier(target_tier, policy, label="target_tier")
     path = Path(policy_path or TIER_EXPANSION_FILE)
     try:
-        if ndict(cfg := read_json(path)): raise ValueError("policy must be an object")
+        ban(ndict(cfg := read_json(path)), "policy must be an object")
         step, raw_ver, raw_st = gv(cfg, 'max_tier_step verified_tiers staged_targets')
         raw_gates, full_cap, light_cap, ref_cap, raw_esl = gv(cfg, 'required_live_gates max_full_plugins max_light_plugins max_ref_handles esl_bias_min_pct')
         if (vne(cfg, "schema", "modops.tier-expansion.v1") or any(nint(v) or v < 1 for v in (step, full_cap, light_cap, ref_cap))
@@ -266,11 +255,11 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
         verified = set(raw_ver)
         gates = list(raw_gates)
     except _E_OVKTA as exc: _error('invalid tier expansion policy {}: {}'.format(path, exc))
-    if ndict(ev := {} if evidence is None else evidence): _error("tier expansion evidence must be an object")
+    if ndict(ev := nn(evidence, {})): _error("tier expansion evidence must be an object")
     rows = cumulative_rows(catalogue, target_tier)
     delta = [r for r in rows if tier_of(r, policy) == target_tier]
-    names = _cf(str(gs(r, "name")) for r in rows)
-    missing = sorted({f"{r.get('name')} -> {t}" for r in rows for k in _QT21 for t in (gseq(r, k)) if cf(t) not in names}, key=str.casefold)
+    names = _cf(gs_o(r, "name") for r in rows)
+    missing = sk({f"{gnm(r)} -> {t}" for r in rows for k in _QT21 for t in (gseq(r, k)) if cf(t) not in names}, str.casefold)
     esl = round(100.0 * sum(1 for r in delta if not (ps := gseq(r, "plugins")) or gis(r, "light") or (r.get("light") is not False and all(cf_end(str(p),
             ".esl") for p in ps))) / len(delta), 2) if delta else None
     budget = budget_row if budget_row is not None else tier_budget_table(catalogue, ctx=ctx, max_size=target_tier)[-1]
@@ -288,7 +277,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
         blockers, budget, {"full": full_cap, "light": light_cap},
     )
 # Renewal: waves R0..R8, promotion receipts, scoring (constants loaded from qa-tables.json size_c).
-def _journal(path, obj): atomic_replace_bytes(path, enc_u(_jdumps(obj, sort_keys=True, indent=1)), make_parents=True, durable=True)
+def _journal(path, obj): arb_d(path, enc_u(_jdumps(obj, sort_keys=True, indent=1)))
 def validate_unit(u):
     if ndict(u): return ["SCHEMA_INVALID:unit"]
     def names(v): return is_list(v) and all(is_text(x) and x for x in v)
@@ -303,14 +292,15 @@ def validate_unit(u):
 def validate_waves(units):
     errors = [f"{u.get('unit_id', '?') if is_dict(u) else '?'}:{e}" for u in units for e in validate_unit(u)]
     good = [u for u in units if not validate_unit(u)]
-    ids = Counter(u["unit_id"] for u in good)
+    ids = Counter(plki(good, "unit_id"))
     waves = Counter((u["tier"], u["wave_index"]) for u in good)
     return errors + [f"DUPLICATE_UNIT:{k}" for k, n in ids.items() if n > 1] + ['DUPLICATE_WAVE:{}:{}'.format(t, w) for (t, w), n in waves.items() if n > 1]
 def tree_digest(root):
-    root, h = Path(root), _sha256()
-    for p in sorted(root.rglob("*"), key=lambda q: relp(q, root)):
-        if _linked(p): raise ValueError(f"STORE_LINK_REFUSED: {p}")
-        if isf(p) and p.stat().st_nlink > 1: raise ValueError(f"STORE_HARDLINK_REFUSED: {p}")
+    root = Path(root)
+    h = _sha256()
+    for p in sk(grglob(root), lambda q: relp(q, root)):
+        ban(_linked(p), f"STORE_LINK_REFUSED: {p}")
+        ban(isf(p) and p.stat().st_nlink > 1, f"STORE_HARDLINK_REFUSED: {p}")
         if isf(p): h.update(enc_u(relp(p, root)) + b"\0" + bytes.fromhex(hash_file(p)))
     return h.hexdigest()
 def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_ARCHIVE_FILES):
@@ -319,14 +309,14 @@ def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_AR
     try:
         with zipfile.ZipFile(archive) as zf:
             infos = zf.infolist()
-            if lgt(infos, max_files) or (written := sum(i.file_size for i in infos)) > max_bytes: raise ValueError("ARCHIVE_CAP_EXCEEDED")
+            ban(lgt(infos, max_files) or (written := sum(map(ag('file_size'), infos))) > max_bytes, "ARCHIVE_CAP_EXCEEDED")
             for info in infos:
-                parts = [x for x in info.filename.replace("\\", "/").split("/") if x not in _QT20]
+                parts = excl(sl(info.filename).split("/"), _QT20)
                 out = root.joinpath(*parts).resolve()
                 if info.filename[:1] in "/\\" or any(":" in x for x in parts) or not parts or stat.S_ISLNK(info.external_attr >> 16) or not out.is_relative_to(root): raise ValueError(f"ARCHIVE_MEMBER_REFUSED: {info.filename!r}")
                 if isd(info): mkdirs(out)
                 else:
-                    mkdirs(out.parent)
+                    mkdirp(out)
                     with zf.open(info) as src, open(out, "xb") as dst: shutil.copyfileobj(src, dst)  # "x": a duplicate member never overwrites
     except BaseException:
         rm_tree(dest)
@@ -334,23 +324,22 @@ def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_AR
     return {"files": len(infos), "bytes": written}
 def save_lock_check(save_masters, new_plugins, *, allow_save_loss=False):
     if save_masters is None: return {"status": "SAVE_PLUGIN_LIST_UNVERIFIED", "missing": None, "load_order_master_digest": None}
-    keep = _cf(new_plugins)
-    missing = [p for p in save_masters if cfnin(p, keep)]
+    missing = cf_excl(save_masters, _cf(new_plugins))
     return {"status": "QUARANTINED_SAVE_LOCK" if missing and not allow_save_loss else "PASS", "missing": missing, "load_order_master_digest": load_order_master_digest(save_masters)}
 def plugin_facts(data):
     try:
-        if data[:4] != b"TES4": raise ValueError("PLUGIN_NOT_TES4")
+        ban(data[:4] != b"TES4", "PLUGIN_NOT_TES4")
         flags = u32(data, 8)
         pos = 24 + u32(data, 4)
         ids = set()
-        while pos < len(data):
+        while lgt(data, pos):
             size = u32(data, pos + 4)
             if data[pos:pos + 4] == b"GRUP": pos += 24
             else:
                 ids.add(u32(data, pos + 12))
                 pos += 24 + size
     except struct.error: raise ValueError("PLUGIN_TRUNCATED") from None
-    if pos != len(data): raise ValueError("PLUGIN_TRUNCATED")
+    ban(lne(data, pos), "PLUGIN_TRUNCATED")
     return bool(flags & ESL_FLAG), frozenset(ids)
 def own_records(data):
     from modops_vfs_engine import read_tes4
@@ -387,13 +376,13 @@ def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
     _c0 = snap / "overwrite"
     real["overwrite"] = tree_digest(_c0) if isd(_c0) else None
     if files != real: raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")  # a missing key must never read as "delete it"
-    stage = overwrite_dir and Path(overwrite_dir).with_name(Path(overwrite_dir).name + ".restore")  # None: newer files in overwrite stay
+    stage = overwrite_dir and sfx_p(Path(overwrite_dir), ".restore")  # None: newer files in overwrite stay
     if stage: _rmtree(stage)
     if stage and real["overwrite"]: shutil.copytree(_c0, stage)  # staged first
     for name in SNAPSHOT_FILES:
         dest = Path(profile_dir, name)
         tmp = Path(profile_dir, name + ".restore")
-        for p in (q for q in (dest, tmp) if exi(q)): p.chmod(0o666)  # Windows never replaces a read-only file
+        for p in filter(exi, (dest, tmp)): p.chmod(0o666)  # Windows never replaces a read-only file
         if real[name]:
             shutil.copy2(snap / name, tmp)
             os.replace(tmp, dest)
@@ -406,7 +395,7 @@ def _quarantine(state_dir, rec, reason):
     if ndict(doc) or gne(doc, "schema", QUARANTINE_SCHEMA): raise RuntimeError(f"QUARANTINE_FILE_CORRUPT: {path}")
     vapp(doc, "units", {k: rec.get(k) for k in _QT19} | {"reason": reason})
     _journal(path, doc)
-    return {"status": "QUARANTINED", "reason": reason, "unit_id": rec.get("unit_id")}
+    return st_r("QUARANTINED", reason, unit_id=rec.get("unit_id"))
 def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snapshot, invariance, allow_save_loss=False):
     if errors := validate_unit(unit): return {"status": "SCHEMA_INVALID", "errors": errors}
     if exi(journal := Path(state_dir, f"renewal-{unit['unit_id']}.journal.json")): raise RuntimeError(f"RENEWAL_JOURNAL_PENDING: {journal}")
@@ -415,8 +404,9 @@ def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snap
             lock["status"])
     try: rec["snapshot"] = snapshot()
     except _E_OV as exc: return _quarantine(state_dir, rec, f"SNAPSHOT_FAILED:{ename(exc)}")
-    rec["lock"], i = lock["load_order_master_digest"], 0
-    while i < len(STAGES):
+    rec["lock"] = lock["load_order_master_digest"]
+    i = 0
+    while lgt(STAGES, i):
         stage = rec["stage"] = STAGES[i]
         _journal(journal, rec)
         block = None
@@ -443,7 +433,7 @@ def reconcile_renewal_journals(state_dir, rollback):
             _c0 = rec['unit_id']
             for p in (*Path(state_dir).glob(f"renew-{_c0}-*"),
                     *(Path(state_dir, '.{}-{}.json'.format(k, _c0)) for k in _QT1003)): _rmtree(p) if isd(p) else unlink_ok(p)
-            out.append({"status": "PROMOTED", "unit_id": _c0})
+            ap_d(out, 'status unit_id', "PROMOTED", _c0)
         else:
             rollback(rec)
             out.append(_quarantine(state_dir, rec, f"INTERRUPTED_AT_{rec.get('stage')}"))
@@ -456,7 +446,7 @@ def _ge(r, **floor): return all(_num(r.get(k)) and vge(r, k, v) for k, v in floo
 def _world_ok(r): return _eq(r, schema="modops.worldqa.v5", status="PASS", crashed=False) and _eq(gmap(r, "save_check"), status="PASS")
 def _c1_ok(r):  # a C1 FG rollback passes on its FG-off winner
     fg_ok = gno(r, "fg_ab") or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25)
-    vistas = as_dict(r.get("vistas"))
+    vistas = gad(r, "vistas")
     return _eq(r, schema="modops.c1.v1") and fg_ok and all(_ge(gmap(vistas, v), median_fps=30.0, p1_low_fps=30.0) for v in _QT17)
 def _cap_ok(r, rd):
     prov = r["provisional"] if "provisional" in r else len(sub2(r, "budget_measurement", "provisional_plugins"))
@@ -473,7 +463,7 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
      and _eq(r, result="VERIFY_PASS", game_closed=True, profile_restored=True) and (_eq(r, launch_attempts=1) or _eq(r, launch_attempts=2) and geq(gmap(r,
          "retry"), "reason", "KDATALOADED_STALL"))),
     ("P-2", "modops-done.json", lambda r, rd: _eq(r, schema="modops.done.v1", status="DONE")
-     and (r["open_rows"] if "open_rows" in r else [x for x in r["rows"] if vne(x, "status", "DONE")]) == [] and gis(rd("modops-finalscan.json"), "ok")),
+     and (r["open_rows"] if "open_rows" in r else by_vne(r["rows"], "status", "DONE")) == [] and gis(rd("modops-finalscan.json"), "ok")),
     ("P-3", "modops-c1.json", lambda r, rd: _c1_ok(r) and r.get("status", "PASS") == "PASS"),
     ("P-3", "modops-readback.json", lambda r, rd: _eq(r, status="PASS") and r.get("differences", r.get("unexpected_overwrite")) == []),
     ("P-4", "modops-world.json", lambda r, rd: _world_ok(r)))
@@ -494,11 +484,11 @@ def gate(cand, runtime=RUNTIME):
     return "BLOCKED_RUNTIME_INCOMPAT" if cand.get("dll") and runtime not in gt(cand,
             "runtimes") else (None if gis(cand, "pin_verified") and cand.get("contents_known") is not False else "BLOCKED_UNVERIFIED_SOURCE")
 def score(cand, current_id=None):
-    quality = min(3, max(0, int(g0(cand, "quality_tier"))))
+    quality = min(3, max(0, gi0(cand, "quality_tier")))
     cht = min(1.0, max(0.0, float(cand.get("cht_coverage", 0.0))))
     return (W_QUALITY * quality + round(W_CHT * cht) + W_ESL * gb(cand, "esl") + W_SUPERSEDE * (current_id in gt(cand, "supersedes"))
-            + W_DEFECT * int(g0(cand, "known_defects")) + W_SLOT * int(g0(cand, "full_slots")))
-def rank(cand, current_id=None): return score(cand, current_id), max(3, int(gnum(cand, "quality_tier")))  # tiers above the score cap break ties
+            + W_DEFECT * gi0(cand, "known_defects") + W_SLOT * gi0(cand, "full_slots"))
+def rank(cand, current_id=None): return score(cand, current_id), max(3, gi0(cand, "quality_tier"))  # tiers above the score cap break ties
 @lru_cache(maxsize=4096)
 def _stems(text): return frozenset(w.rstrip("s") for w in _QR105.findall(cfo(text)))
 @lru_cache(maxsize=4096)
@@ -509,7 +499,7 @@ def same_subject(old, name, summary=""):  # bidirectional subject overlap; an ad
     o = subject(old)
     n = _stems(name)
     ns = subject(name)
-    return bool(not addon and content_class(old) == content_class(name) and o & n and 2 * len(o & (n | _stems(summary))) > len(o) and (o <= _GENERIC or 2 * len(o & ns) > len(ns)))
+    return bool(not addon and content_class(old) == content_class(name) and o & n and llt(o, 2 * len(o & (n | _stems(summary)))) and (o <= _GENERIC or llt(ns, 2 * len(o & ns))))
 def res_fits(tex, old_name, new_text):  # never above the host's tier, nor below what it already holds
     def tier(s): return max((int(k or int(px) // 1024) for k, px in _RES.findall(text_of(s))), default=0)
     cap = _QT1004.get(tex, 8)
@@ -522,11 +512,11 @@ def repick(entries, files, contents, tier):
     entries = [e for e in entries if e.get("kind", "nexus") == "nexus"]
     cap = _QT1005.get(tier, 4)
     picks = {}
-    taken = {(e.get("modid"), e.get("fileid")) for e in entries}
-    single = {m for m, n in Counter(e.get("modid") for e in entries).items() if n == 1}
+    taken = {(gmid(e), gfid(e)) for e in entries}
+    single = {m for m, n in Counter(gmid(e) for e in entries).items() if n == 1}
     def parse(f):  # (resolution, words with SE/AE and part)
-        name = html.unescape(text_of(f.get("name")))
-        words = _QR107.findall(re.sub(r"(?i)\bv?\d+(?:[._]\d+)+\w*", " ", _RES.sub(" ", name)).casefold())
+        name = html.unescape(gs_o(f, "name"))
+        words = _QR107.findall(_QR2000.sub(" ", _RES.sub(" ", name)).casefold())
         return max((int(k or int(px) // 1024) for k, px in _RES.findall(name)), default=0), {*words} - _EDITION
     def plain(f): return {w for w in parse(f)[1] if nfm(FOREIGN, w)}
     def is_main(f): return gs_s(f, "category").upper() in MAIN
@@ -537,27 +527,26 @@ def repick(entries, files, contents, tier):
                         **mk('fileid file_name file_version size_bytes', f["fileId"], f["name"], f.get("version"),
                                 f.get("sizeInBytes")), "code": code, "kind": "repick" if code == "LOWRES" else "fix", "purpose": purpose, "gain": gain})
     for e in entries:
-        cur = nx((f for f in gseq(files, e.get("modid")) if geq(f, "fileId", e.get("fileid"))))
-        if cur is None: continue
+        if (cur := nx((f for f in gseq(files, gmid(e)) if geq(f, "fileId", gfid(e))))) is None: continue
         (res, words), name, old = parse(cur), gs_s(cur, "name"), gs_s(cur, "category").upper() in _QT13
-        mains = [f for f in files[e["modid"]] if is_main(f) and (e["modid"], f["fileId"]) not in taken and foreign(f.get("name")) <= foreign(name) and wrong_build(f) <= wrong_build(cur)]  # what every file says tells nothing
+        mains = [f for f in files[e["modid"]] if is_main(f) and (e["modid"], f["fileId"]) not in taken and foreign(gnm(f)) <= foreign(name) and wrong_build(f) <= wrong_build(cur)]  # what every file says tells nothing
         cur_sz = int(cur.get("sizeInBytes") or e.get("size_bytes") or 0)
         eff_r = lambda f, r: (
             3 if tier == "4K" and res in _QT109 and r == 0
-            and cur_sz > 0 and int(gnum(f, "sizeInBytes")) >= 1.25 * cur_sz else r
+            and cur_sz > 0 and gi0(f, "sizeInBytes") >= 1.25 * cur_sz else r
         )
-        same = [(er, int(gnum(f, "date")), f) for f in mains for r, w in [parse(f)] for er in [eff_r(f, r)] if w == words and res <= er <= max(cap, res)]
-        top = [t for t in same if (vgt(t, 1, int(gnum(cur, "date"))) if old else t[0] > res > 0) and (not res or veq(t, 0, max(t[0] for t in same)))]
+        same = [(er, gi0(f, "date"), f) for f in mains for r, w in [parse(f)] for er in [eff_r(f, r)] if w == words and res <= er <= max(cap, res)]
+        top = [t for t in same if (vgt(t, 1, gi0(cur, "date")) if old else t[0] > res > 0) and (not res or veq(t, 0, max(plki(same, 0))))]
         if lgt(top, 1): top = [t for t in top if _RES.findall(gs_s(t[2], "name")) == _RES.findall(name)]
-        twin = [f for f in mains if plain(f) == plain(cur) and (foreign(f.get("name")) < foreign(name) or wrong_build(f) < wrong_build(cur))]
+        twin = [f for f in mains if plain(f) == plain(cur) and (foreign(gnm(f)) < foreign(name) or wrong_build(f) < wrong_build(cur))]
         if leq(twin, 1): add(e, twin[0], *(("FOREIGN", f"取代外語版檔案「{name}」", 80) if foreign(name) else ("WRONG_BUILD", f"目前的「{name}」是給其他遊戲版本用的", 95)))
         elif leq(top, 1):  # two are a choice
-            if old: add(e, sub2(top, 0, 2), "OUTDATED", f"目前的檔案 {gstr(cur, 'version')} 已被作者標示為舊版", 10)
+            if old: add(e, sub2(top, 0, 2), "OUTDATED", '目前的檔案 %s 已被作者標示為舊版' % gstr(cur, 'version'), 10)
             elif ng(e, "variants"):
                 top_k = 4 if sub2(top, 0, 0) == 3 else sub2(top, 0, 0)
                 add(e, sub2(top, 0, 2), "LOWRES", '提高材質解析度：{}K → {}K'.format(res, top_k), top_k / res)
         elif vin(e, "modid", single) and _ADDON_MAIN.search(name) and nrx(_QR110, name) and nrx(_ADDON_MAIN, e["name"]):
-            whole = [f for f in mains if is_part(f)] if is_part(cur) else [f for f in mains if nrx(_ADDON_MAIN, gs_s(f, "name"))]
+            whole = lflt(is_part, mains) if is_part(cur) else [f for f in mains if nrx(_ADDON_MAIN, gs_s(f, "name"))]
             for f in whole if is_part(cur) or leq(whole, 1) else (): add(e, f, "ADDON_ONLY", f"目前只裝了附加檔「{name}」，缺少這個主檔", 90)
     known = contents([(p["modid"], fid) for p in picks.values() for fid in dict.fromkeys((p["old_fileid"], p["fileid"]))]) if picks else {}
     plugins = {fid: paths and manifest_paths(paths)["plugins"] for fid, paths in known.items()}  # []: a file without plugins
@@ -565,24 +554,23 @@ def repick(entries, files, contents, tier):
         old, new = (plugins.get(p[k], "?") for k in _QT12)
         return "?" not in (old,
                 new) and (veq(p, "code", "ADDON_ONLY") or None in (old, new) or _cf(old) == _cf(new) or veq(p, "code", "OUTDATED") and _cf(old) < _cf(new))
-    for p in (out := [p for p in picks.values() if fits(p)]):
+    for p in (out := lflt(fits, picks.values())):
         old = plugins[p["old_fileid"]]
         new = plugins[p["fileid"]]
         p.update(plugins=new if veq(p, "code", "ADDON_ONLY") or old is not None else None,
-                added=[n for n in new or () if cfnin(n, _cf(new if old is None else old))])
+                added=cf_excl(new or (), _cf(nn(old, new))))
     return out
 def classify_unavailable(entry):
-    keys = {str(k): v.get("fileid") if is_dict(v) else v for k, v in (gmap(entry, "variants")).items()}
+    keys = {str(k): og(v, "fileid", v) for k, v in (gmap(entry, "variants")).items()}
     tags = [tuple(_RES.findall(k)) for k in keys]
-    if llt(set(keys.values()), 2): return "SINGLE_FILE"
-    return ("CONTENT_CHOICE" if llt(set(tags), len(tags)) else "UNKNOWN_RESOLUTION") if (any(tags)) else ("UNKNOWN_RESOLUTION" if _QR111.search(j1(keys)) else "CONTENT_CHOICE")
+    return "SINGLE_FILE" if llt(set(keys.values()), 2) else ("CONTENT_CHOICE" if llt(set(tags), len(tags)) else "UNKNOWN_RESOLUTION") if (any(tags)) else ("UNKNOWN_RESOLUTION" if _QR111.search(j1(keys)) else "CONTENT_CHOICE")
 def dir_matches_cand(d, c):  # an nx-* peer reuses a folder only with the same Nexus id
     if nisd(d): return False
-    if nsw(text_of(c.get("id")), "nx-") or nint(mid := c.get("modid")): return True
+    if nsw(gs_o(c, "id"), "nx-") or nint(mid := gmid(c)): return True
     meta = meta_ids(d)
     rec = read_json_or(d / ".modops-install.json") or {}
     rm, rf = (rec.get(k) or meta.get(k) for k in _QT11)
-    return rm == mid and (not (fid := c.get("fileid")) or rf == fid)
+    return rm == mid and (not (fid := gfid(c)) or rf == fid)
 def stale_round(rows, old, path):  # earlier finds first, then every category in turn, longest unchecked first
     doc = path and read_json_or(path) or {}
     seen = Counter()
@@ -591,12 +579,12 @@ def stale_round(rows, old, path):  # earlier finds first, then every category in
     found = gt(doc, "found")
     order = sorted((t for t in rows if vin(t[1], "modid", found) or now - g0(scan, str(sub2(t, 1, "modid"))) > PAGE_FRESH),
             key=lambda t: (not old(t[1]), g0(scan, str(sub2(t, 1, "modid"))), t[0]))
-    return [t for _, t in sorted(((vnin(t[1], "modid", found) and (seen.update([t[2]]) or seen[t[2]]), t) for t in order), key=ig(0))][:STALE_PER_RUN]
+    return [t for _, t in sk(((vnin(t[1], "modid", found) and (seen.update([t[2]]) or seen[t[2]]), t) for t in order), ig(0))][:STALE_PER_RUN]
 def pin_nexus_md5(slots, cached, **net):  # Nexus must map the md5 to the same file: a .meta proves nothing
     from modops_sources import _batched
     todo = [(c, hash_file(p, "md5")) for s in slots.values() for c in s["candidates"] if vne(c, "id",
-            s["current"]) and c.get("fileid") and not (c.get("sha256") or c.get("md5")) and (p := cached(c.get("modid"), c["fileid"]))]
-    hits = _batched([*{d for _, d in todo}], None, lambda j, d: f'h{j}:fileHash(md5:"{d}"){{gameId modFile{{modId fileId}}}}', lambda res, j: glist(res,
+            s["current"]) and gfid(c) and not (gor2(c, "sha256", "md5")) and (p := cached(gmid(c), c["fileid"]))]
+    hits = _batched([*{d for _, d in todo}], None, lambda j, d: ('h%s:fileHash(md5:"%s"){gameId modFile{modId fileId}}' % (j, d)), lambda res, j: glist(res,
         f"h{j}"), key=str, **net)
     for c, d in todo:
         if any((gs_s(h, "gameId"), gs_s(f, "modId"), gs_s(f, "fileId")) == ("1704", vs(c, "modid"), vs(c, "fileid")) for h in gt(hits,
@@ -604,8 +592,8 @@ def pin_nexus_md5(slots, cached, **net):  # Nexus must map the md5 to the same f
 def score_slot_candidates(slot, runtime=RUNTIME):
     rows = [mk('id score rank gate save_safe', c["id"], score(c, slot.get("current")), rank(c, slot.get("current")), gate(c, runtime), gis(c,
             "save_safe")) for c in slot["candidates"]]
-    if lne({r["id"] for r in rows}, len(rows)): raise ValueError("duplicate candidate id in slot")
-    return sorted(rows, key=lambda r: (*(-x for x in r["rank"]), r["id"]))
+    ban(lne(plks(rows, "id"), len(rows)), "duplicate candidate id in slot")
+    return sk(rows, lambda r: (*(-x for x in r["rank"]), r["id"]))
 def soft_dependencies(files):
     from modops_vfs_engine import pex_strings
     refs = {}
@@ -615,7 +603,7 @@ def soft_dependencies(files):
             names = [x for x in strings if PLUGIN_NAME.fullmatch(x.encode("cp1252", "replace"))] if any(cfeq(x, "getformfromfile") for x in strings) else []
         elif key.startswith("skse/plugins/"): names = [m.decode("cp1252") for m in PLUGIN_NAME.findall(data)]
         else: continue
-        for name in {scf(n) for n in names}: push(refs, name, str(path))
+        for name in smap(scf, names): push(refs, name, str(path))
     return refs
 def _swap_blocker(slot, cur, best, cands, soft_refs):
     def plugs(cid): return _cf(gt(gd(cands, cid), "plugins"))
@@ -627,12 +615,12 @@ def _swap_blocker(slot, cur, best, cands, soft_refs):
 def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
     def keys(slot, cid):
         c = next((c for c in slot["candidates"] if veq(c, "id", cid)), {})
-        return {cid, f"m:{c.get('modid') or cid}", f"r:{cf(c.get('repo') or cid)}"}
+        return {cid, f"m:{gor(c, 'modid', cid)}", f"r:{cf(gor(c, 'repo', cid))}"}
     plan, held = {}, {n: keys(s, s.get("current")) for n, s in slots.items()}  # each slot's current mod, then also its pick
     for name in sorted(slots):
         slot = slots[name]
         ranked = score_slot_candidates(slots[name], runtime)
-        cmap = {c["id"]: c for c in slot["candidates"]}
+        cmap = by_k(slot["candidates"], "id")
         cur = nx((r for r in ranked if veq(r, "id", slot.get("current"))))
         bar = cur["rank"] if cur and vno(cur, "gate") else (-math.inf,)
         top = nx((r for r in ranked if r is not cur))
@@ -653,14 +641,13 @@ def _tier_policy(policy_path=None):
     return read_json_dict(Path(policy_path or TIER_EXPANSION_FILE))
 def effective_verified_max(policy_path=None):
     vt = _tier_policy(policy_path).get("verified_tiers")
-    return max((v for v in (vt if is_list(vt) else ()) if is_int(v)), default=VERIFIED_MAX)
+    return max(filter(is_int, vt if is_list(vt) else ()), default=VERIFIED_MAX)
 def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit=None, live_capacity=None):
     cat = catalogue if catalogue is not None else read_json(ctx.catalogue)
     prof = ga(ctx, "profile_dir")
     pol = size_policy(cat)
     tp = _tier_policy(policy_path)
     def pos(v): return v if is_int(v) and v > 0 else None
-    def as_dict(v): return v if is_dict(v) else {}
     def rd(name): return as_dict(read_json_or(Path(prof, name))) if prof else {}
     unit, base, top = gv(pol, 'size_unit size_base size_max')
     cur = profile_size(ctx, pol) or pol["size"]
@@ -677,10 +664,10 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     rpm = refs / mods if refs else None
     ref_max = int((ref_cap - 1) / rpm) if rpm else None  # strictly below the RefHandle cap
     hcap = pos(g2(rd("modops-hardware-report.json"), "recommendations", "recommended_max_tier"))  # a cap below the base still binds
-    hist = math.ceil(unit * full / mods)
-    cap_step = math.ceil(unit * max(0.0, 100.0 - esl) / 100.0)
+    hist = _ceil(unit * full / mods)
+    cap_step = _ceil(unit * max(0.0, 100.0 - esl) / 100.0)
     full_step = min(hist, cap_step) or (max(1, round(unit * (1.0 - esl / 100.0))) if esl < 100.0 else 0)
-    light_step = math.ceil(unit * light / mods) + max(0, hist - cap_step)  # full plugins past the cap must go light
+    light_step = _ceil(unit * light / mods) + max(0, hist - cap_step)  # full plugins past the cap must go light
     def per(free, step): return -1 if free < 0 else free // step if step else None
     steps = mk('size_max full_plugins light_plugins ref_handles hardware',
         (top - cur) // unit, per((full_cap - full + freed), full_step), per((light_cap - light - freed), light_step),
@@ -702,12 +689,12 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     )
 _TAX_MEMO = StatMemo(16, copy_on_return=False)
 def _compile_tax(doc):
-    subs = tuple((s["category"], s["id"], re.compile(s["pattern"], re.I), int(s.get("min_target", 5))) for s in gseq(doc, "subcategory_taxonomy"))
+    subs = tuple((s["category"], s["id"], re.compile(s["pattern"], re.I), gi(s, "min_target", 5)) for s in gseq(doc, "subcategory_taxonomy"))
     by_cat = {}
     for row in subs: push(by_cat, row[0], row)
     return subs, by_cat, gmap(doc, "category_quotas")
 def _taxonomy_compiled(cfg=None):
-    if is_dict(cfg) and cfg.get("subcategory_taxonomy"): return _compile_tax(cfg)
+    if og(cfg, "subcategory_taxonomy"): return _compile_tax(cfg)
     from modops_sources import RENEWAL_SLOTS_FILE, _slots_cfg
     return _TAX_MEMO.get_or_compute(Path(RENEWAL_SLOTS_FILE), lambda p: _compile_tax(_slots_cfg(p)))
 def _classify_sub(entry, subs, by_cat, entry_category):
@@ -725,19 +712,17 @@ def _classify_sub(entry, subs, by_cat, entry_category):
         if pat.search(text): return cat, sid
     return _QT114
 def classify_subcategory(entry, cfg=None):
-    from modops_sort import entry_category
     subs, by_cat, _ = _taxonomy_compiled(cfg)
     return _classify_sub(entry, subs, by_cat, entry_category)
 def audit_taxonomy_balance(entries, cfg=None):
-    from modops_sort import entry_category
     subs, by_cat, quotas = _taxonomy_compiled(cfg)
     on = [e for e in entries if is_dict(e) and gt1(e, "enabled") and ng(e, "profile_disabled")]
     cats = dict.fromkeys(quotas, 0)
     sc = {row[1]: 0 for row in subs}
     for e in on:
         c, sid = _classify_sub(e, subs, by_cat, entry_category)
-        if c: cats[c] = g0(cats, c) + 1
-        if sid: sc[sid] = g0(sc, sid) + 1
+        if c: inc(cats, c)
+        if sid: inc(sc, sid)
     tot = len(on) or 1
     shares = {c: round(n / tot, 4) for c, n in cats.items()}
     over = {c: {"share": shares[c], "max_share": q["max_share"]} for c, q in quotas.items() if g0(shares, c) > q["max_share"]}
@@ -747,23 +732,24 @@ def audit_taxonomy_balance(entries, cfg=None):
         "modops.taxonomy-balance.v1", len(on), cats, shares, over, under, sc, missing, [row[1] for row in subs if 0 < g0(sc, row[1]) < row[3]],
     )
 def hardware_ceiling_check(hardware, *, current_mods=1000, target_mods=None, full_plugins=0, light_plugins=0,
-                           ref_handles=None, peak_vram_mib=None, added_vram_mib=0, full_cap=244, light_cap=3800, ref_cap=800_000):
+                           ref_handles=None, peak_vram_mib=None, added_vram_mib=0, full_cap=244, light_cap=3800, ref_cap=800_000,
+                           bsas=None, oar_animations=None, commit_gib=None, bsa_cap=BSA_CAP, stdio_cap=STDIO_CAP, oar_cap=OAR_CAP):
     import modops_hardware as _hw
     hw = as_dict(hardware)
     disp = gmap(hw, "display")
-    vram_b = int(gnum(gmap(hw, "gpu"), "vram_bytes"))
-    ram_b = int(gnum(gmap(hw, "system"), "ram_bytes"))
-    height = int(gnum(disp, "height"))
+    vram_b = gi0(gmap(hw, "gpu"), "vram_bytes")
+    ram_b = gi0(gmap(hw, "system"), "ram_bytes")
+    height = gi0(disp, "height")
     vram_g = _hw.vram_gib(vram_b) if vram_b > 0 else 0
     vram_gib = round(vram_b / 2**30, 2) if vram_b > 0 else 0.0
     vram_mib = vram_b // 2**20 if vram_b > 0 else 0
     ram_gib = round(ram_b / 2**30, 1) if ram_b > 0 else 0.0
-    uw_4k = int(gnum(disp, "width")) * height >= _hw.UW_4K_PIXELS and vram_g >= _hw.UW_4K_VRAM_GIB
+    uw_4k = gi0(disp, "width") * height >= _hw.UW_4K_PIXELS and vram_g >= _hw.UW_4K_VRAM_GIB
     tex = "4K" if (vram_g >= 20 and (height == 0 or height >= 2160)) or uw_4k else ("2K" if vram_g >= 10 else "1K")
-    rec_max = 5000 if vram_g >= 28 and (ram_gib == 0.0 or ram_gib >= 64.0) else (
-        4500 if vram_g >= 20 else 4000 if vram_g >= 16 else 3000 if vram_g >= 10 else 2000)
-    os_res = 4096 if vram_g >= 24 else 1536 if vram_g >= 8 else 1024
-    vram_qa_cap = max(0, min(int(vram_mib * 0.86), vram_mib - os_res)) if vram_mib > 0 else 0
+    rec_max = 10000 if vram_g >= 28 and (ram_gib == 0.0 or ram_gib >= 32.0) else (
+        8000 if vram_g >= 24 and (ram_gib == 0.0 or ram_gib >= 24.0) else (
+        6000 if vram_g >= 20 else 4000 if vram_g >= 16 else 3000 if vram_g >= 10 else 2000))
+    vram_qa_cap = max(0, min(int(vram_mib * 0.86), vram_mib - (4096 if vram_g >= 24 else 1536 if vram_g >= 8 else 1024))) if vram_mib > 0 else 0
     proj_vram = (int(peak_vram_mib) + int(added_vram_mib)) if peak_vram_mib is not None else None
     blockers = []
     _b0 = blockers.append
@@ -772,20 +758,32 @@ def hardware_ceiling_check(hardware, *, current_mods=1000, target_mods=None, ful
     if ref_handles is not None and ref_handles >= ref_cap: _b0('REF_HANDLES:{}/{}'.format(ref_handles, ref_cap))
     if proj_vram is not None and vram_qa_cap > 0 and proj_vram > vram_qa_cap: _b0('VRAM_CEILING:{}/{}'.format(proj_vram, vram_qa_cap))
     if target_mods is not None and vram_gib > 0 and target_mods > rec_max: _b0('HARDWARE_TIER:{}>{}'.format(target_mods, rec_max))
-    head = mk('full light ref_handles vram_mib',
+    if target_mods is not None:
+        min_ram = 32.0 if target_mods >= 10000 else (24.0 if target_mods >= 8000 else 0.0)
+        min_com = 64.0 if target_mods >= 10000 else (48.0 if target_mods >= 8000 else 0.0)
+        if min_ram and 0 < ram_gib < min_ram: _b0('RAM_FLOOR:{:.1f}<{:.0f}'.format(ram_gib, min_ram))
+        if min_com and commit_gib is not None and commit_gib < min_com: _b0('COMMIT_FLOOR:{:.1f}<{:.0f}'.format(commit_gib, min_com))
+    if bsas is not None and bsas > bsa_cap: _b0('BSA_CAP:{}/{}'.format(bsas, bsa_cap))
+    if bsas is not None and full_plugins + light_plugins + bsas > stdio_cap: _b0('STDIO_HANDLES:{}/{}'.format(full_plugins + light_plugins + bsas, stdio_cap))
+    if oar_animations is not None and oar_animations >= oar_cap: _b0('OAR_ANIMATIONS:{}/{}'.format(oar_animations, oar_cap))
+    head = mk('full light ref_handles vram_mib bsas stdio_handles oar_animations',
         full_cap - full_plugins, light_cap - light_plugins, (ref_cap - ref_handles) if ref_handles is not None else None,
         (vram_qa_cap - proj_vram) if (proj_vram is not None and vram_qa_cap > 0) else None,
+        (bsa_cap - bsas) if bsas is not None else None,
+        (stdio_cap - full_plugins - light_plugins - bsas) if bsas is not None else None,
+        (oar_cap - oar_animations) if oar_animations is not None else None,
     )
     ratios = {"full": full_plugins / max(1, full_cap), "light": light_plugins / max(1, light_cap)}
     if ref_handles is not None: ratios["ref_handles"] = ref_handles / max(1, ref_cap)
     if proj_vram is not None and vram_qa_cap > 0: ratios["vram"] = proj_vram / vram_qa_cap
+    if bsas is not None: ratios["bsas"], ratios["stdio"] = bsas / max(1, bsa_cap), (full_plugins + light_plugins + bsas) / max(1, stdio_cap)
+    if oar_animations is not None: ratios["oar"] = oar_animations / max(1, oar_cap)
     return (
         mk('schema ok texture_tier vram_gib ram_gib display_height vram_qa_ceiling_mib projected_vram_mib recommended_max_tier target_mods '
             'headroom binding_limit blockers', "modops.hardware-ceiling.v1", not blockers, tex, vram_gib, ram_gib, height, vram_qa_cap, proj_vram,
                 rec_max, target_mods or current_mods, head, max(ratios, key=ratios.get), blockers)
     )
 def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
-    from modops_vfs_engine import ordered_mods
     gates = _QT8
     prof = ga(ctx, "profile_dir")
     def unproven(status, sources): return {"ref_handles": None, **dict.fromkeys(gates, status), "_sources": sources}
@@ -812,7 +810,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     rb = rd("modops-readback.json")
     fs = rd("modops-finalscan.json")
     dn = rd("modops-done.json")
-    refs = rc.get("spec_count") if is_int(rc.get("spec_count")) else None
+    refs = rc.get("spec_count") if gt_i(rc, "spec_count") else None
     c1_ok = _c1_ok(c1) and geq(c1, "status", "PASS") and (c1.get("selected_fg") is not True or _eq(gmap(c1, "fg_ab"), status="PASS"))
     sk_ok = (_eq(sk, schema="modops.skse-scan.v1", unreadable_count=0) and ng(sk, "incompatible") and ng(sk, "unreadable") and g0(gmap(sk,
         "counts"), "UNVERIFIED_UNREADABLE") == 0)
@@ -845,7 +843,7 @@ def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=
         pol["verified_tiers"] = sorted({*pol["verified_tiers"], target_tier})
         catalogue.setdefault("scale", {}).setdefault("tier_status", {})[str(target_tier)] = "VERIFIED"
         bak = _backup_write_catalogue(cat_path, catalogue)
-        try: atomic_replace_bytes(pol_path, enc_u(_jdumps(pol, ensure_ascii=False, indent=2) + "\n"))
+        try: atomic_replace_bytes(pol_path, enc_u(jdump(pol, indent=2) + "\n"))
         except OSError:
             atomic_replace_bytes(cat_path, bak.read_bytes())
             raise
@@ -855,7 +853,6 @@ def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=
         "modops.tier-promotion.v1", st, promoted, target_tier, target_tier if promoted else cur_max, te, rec, ev,
     )
 def scan_profile_soft_refs(ctx, *, exclude_mods=(), max_bytes=16 << 20):
-    from modops_vfs_engine import ordered_mods
     skip = _cf(exclude_mods)
     refs = {}
     warn = []
@@ -880,7 +877,7 @@ def _renew_rollback(state_dir, prof, ow_dir, cat_path, rec):
     if (bak := meta.get("cat_backup")) and cat_path and isf(bak):
         atomic_replace_bytes(Path(cat_path), rbytes(bak))
         unlink_ok(Path(bak))
-    for d in list(gt(meta, "staged_dirs")) + [str(p) for p in Path(state_dir).glob(f"renew-{rec['unit_id']}-*")]: _rmtree(d)
+    for d in list(gt(meta, "staged_dirs")) + lmap(str, Path(state_dir).glob(f"renew-{rec['unit_id']}-*")): _rmtree(d)
     unlink_ok(meta_path)
 def reconcile_renewal(ctx, sdir=None):  # first step of a run: no stage writes overwrite, so what the player put there since stays
     sdir = sdir or m2(ctx, 'modops/renewal-state')
@@ -908,13 +905,12 @@ def _locate_archive(cand, ctx):
     return nx((p for p in hits if p and isf(p) and (ng(cand, "sha256") or hash_file(p) == vs(cand, "sha256").lower())))
 def _unpack_candidate(cand, dest, ctx):
     from modops import DATA_FOLDERS, download_verified, ensure_7zip
-    src = _locate_archive(cand, ctx)
-    if src is None and (url := cand.get("url")) and cand.get("sha256"):
-        if ("." + (urlsplit(url).hostname or "").rstrip(".")).endswith(".nexusmods.com"): raise ValueError("NEXUS_DOWNLOAD_REFUSED: Nexus ToS 11, owner clicks only")
-        if not _bare(fn := cand.get("archive") or Path(urlsplit(url).path).name): raise ValueError(f"UNSAFE_ARCHIVE_NAME: {fn!r}")
+    if (src := _locate_archive(cand, ctx)) is None and (url := cand.get("url")) and cand.get("sha256"):
+        ban(("." + (urlsplit(url).hostname or "").rstrip(".")).endswith(".nexusmods.com"), "NEXUS_DOWNLOAD_REFUSED: Nexus ToS 11, owner clicks only")
+        chk(_bare(fn := cand.get("archive") or p_ent(urlsplit(url)).name), f"UNSAFE_ARCHIVE_NAME: {fn!r}")
         src = download_verified(url, Path(ga(ctx, "downloads") or m2(ctx, "downloads"), fn), cand["sha256"])
     if src is None: raise FileNotFoundError(f"missing verified archive for {cand.get('id')}")
-    sha, md5 = (text_of(cand.get(k)).lower() for k in _QT5)
+    sha, md5 = (gs_o(cand, k).lower() for k in _QT5)
     if not (sha or md5) or (sha and hash_file(src) != sha) or (md5 and hash_file(src, "md5") != md5):  # INV3: every present pin must match
         raise ValueError(f"UNVERIFIED_ARCHIVE_REFUSED: {src} fails its sha256 or Nexus md5 pin")
     if extcf(src) == ".zip": safe_extract(src, dest)
@@ -931,7 +927,7 @@ def _unpack_candidate(cand, dest, ctx):
         tmp.rmdir()
     top = {ncf(p): p for p in dest.iterdir()}
     if "fomod" in top and nany((n in DATA_FOLDERS - {"data",
-        "fomod"} or n.endswith(_QT301) for n in top)): raise ValueError(f"FOMOD_ONLY_ARCHIVE: {src.name} needs FOMOD rules, not a flat unpack")
+        "fomod"} or n.endswith(_QT301) for n in top)): raise ValueError('FOMOD_ONLY_ARCHIVE: %s needs FOMOD rules, not a flat unpack' % src.name)
 def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     ml = Path(prof, "modlist.txt")
     def key(ln): return scf(ln[1:])
@@ -949,28 +945,25 @@ def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
         atomic_replace_bytes(path,
                 enc_u(j0((f"{ln}\n" for ln in rows[:at] + [pfx + n for n in new_plugs if cf_end(n, _QT1006) and cfnin(n, have)] + rows[at:]))))
     enable_plugin_lines(prof, new_plugs, drop=_cf(old_plugs) - _cf(new_plugs))  # a kept name keeps its slot
-def _mod_name(cand): return cand.get("name") or cand["id"]
+def _mod_name(cand): return gnm(cand) or cand["id"]
 def _swap_plugins(active, old, new):  # drop the replaced plugins, append the new names; a kept name keeps its slot
     gone = _cf(old) - _cf(new)
     have = _cf(active)
-    return [p for p in active if cfnin(p, gone)] + [p for p in new if cfnin(p, have)]
+    return cf_excl(active, gone) + cf_excl(new, have)
 def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
                     snap_root=None, stage_hooks=None):
-    import modops_saves
-    if (save_mode := save_mode or modops_saves.mode(ctx)) not in SAVE_MODES: raise ValueError(f"invalid save_mode: {save_mode}")
+    ban((save_mode := save_mode or modops_saves.mode(ctx)) not in SAVE_MODES, f"invalid save_mode: {save_mode}")
     from modops_build_pipeline import plan_incremental_tools
     from modops_shared import active_plugins_list
-    from modops_tool_engine import require_idle
-    from modops_vfs_engine import ordered_mods
     mo2 = Path(ctx.mo2)
     prof = Path(ctx.profile_dir)
     cat_path = ga(ctx, "catalogue")
-    bak_root = Path(getattr(ctx, "backup", mo2.parent / "ModOps-Backups"))
+    bak_root = Path(getattr(ctx, "backup", mo2.with_name("ModOps-Backups")))
     sdir = Path(state_dir or mo2 / 'modops/renewal-state')
     snaps = Path(snap_root or bak_root / "renewal-snapshots")
     def rb_fn(rec): return _renew_rollback(sdir, prof, mo2 / "overwrite", cat_path, rec)
-    pending = sorted(p.name for p in sdir.glob("renewal-*.journal.json"))
-    if execute and stage_hooks is None: require_idle("cross-mod renewal")
+    pending = sorted(map(ag('name'), sdir.glob("renewal-*.journal.json")))
+    if execute and stage_hooks is None: __import__('modops_tool_engine').require_idle("cross-mod renewal")
     if execute: mkdirs(sdir)
     reconciled = reconcile_renewal(ctx, sdir) if execute else []  # a dry run only lists pending journals
     slots = {k: {**v, "save_locked": save_mode == "active_save"} for k, v in (gmap(spec, "slots")).items()}
@@ -978,7 +971,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     tier = validate_tier(spec.get("tier") or profile_size(ctx) or 1000, size_policy({}), label="renewal tier")
     ups = [(s, r) for s, r in sitems(plan) if veq(r, "decision", "UPGRADE_REPLACE")]
     groups = [[g] for g in ups] if lle(ups, MAX_WAVES_PER_TIER) else [ups[i::MAX_WAVES_PER_TIER] for i in range(MAX_WAVES_PER_TIER)]
-    cands = {sl: {c["id"]: c for c in v["candidates"]} for sl, v in slots.items()}
+    cands = {sl: by_k(v["candidates"], "id") for sl, v in slots.items()}
     def plugs_of(sl, cid): return list(gt(gd(cands[sl], cid), "plugins"))
     waves = []
     for i, g in enumerate(groups, 1):
@@ -999,12 +992,12 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     act_masters = sorted(save["plugins"] & now_set) if save else []
     slock = save_lock_check(act_masters, after_plugs, allow_save_loss=(save_mode == "new_game"))
     rep = mk('schema executed save_mode save save_lock reconciled pending_journals plan waves owner_click_needed results',
-        "modops.renew-exec.v1", False, save_mode, save and save["path"].name, slock, reconciled, pending, plan, [w["unit_id"] for w in waves],
+        "modops.renew-exec.v1", False, save_mode, save and save["path"].name, slock, reconciled, pending, plan, plk(waves, "unit_id"),
         gl(spec, "owner_click_needed"), [],
     )
     if not execute: return rep
     if waves and vne(slock, "status", "PASS"): return {**rep, "blocked": slock["status"]}
-    gdata = Path(ctx.game, "Data") if ga(ctx, "game") else None
+    gdata = gm(ctx, "Data") if ga(ctx, "game") else None
     cur_plugs = list(plugins)
     for unit in waves:
         uid, old_mods, new_ents = gv(unit, 'unit_id replaces_mods adds_entries')
@@ -1012,18 +1005,18 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
         new_plugs = [p for e in new_ents for p in gt(e, "plugins")]
         wave_plugs = _swap_plugins(cur_plugs, old_plugs, new_plugs)
         meta_file = sdir / f".rollback-{uid}.json"
-        pre_dirs = [mo2 / "overwrite"] + [mo2 / "mods" / m for m in reversed(ordered_mods(prof)) if isd(mo2 / "mods" / m)]
+        pre_dirs = [mo2 / "overwrite"] + [Path(mo2, "mods", m) for m in reversed(ordered_mods(prof)) if isd(Path(mo2, "mods", m))]
         def read_plugs(names, dirs): return {pn: fp.read_bytes() for pn in names if (fp := nx((q for d in dirs if isf(q := Path(d, pn)))))}
         ctx_run = mk('staged deltas before after impact', {}, {}, read_plugs(cur_plugs, pre_dirs), {}, None)
         def r0():
-            return all(_bare(nm := _mod_name(e)) and bool(dir_matches_cand(mo2 / "mods" / nm, e) or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))) for e in new_ents)
+            return all(_bare(nm := _mod_name(e)) and bool(dir_matches_cand(Path(mo2, "mods", nm), e) or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))) for e in new_ents)
         def r1():
             ctx_run["work"] = tmp = Path(tempfile.mkdtemp(prefix=f"renew-{uid}-", dir=sdir))
             for e in new_ents:
-                if not dir_matches_cand(ex := mo2 / "mods" / (nm := _mod_name(e)), e):
+                if not dir_matches_cand(ex := Path(mo2, "mods", nm := _mod_name(e)), e):
                     _unpack_candidate(e, ex := tmp / _QR120.sub("-", e["id"]), ctx)  # no dots: never . or ..
                 ctx_run["staged"][nm] = (ex, ex.parent == tmp)  # a reused mod dir still feeds R2 its deltas
-                ctx_run["deltas"][nm] = [{"path": relp(p, ex), "hash": hash_file(p)} for p in sorted(ex.rglob("*")) if isf(p)]
+                ctx_run["deltas"][nm] = [{"path": relp(p, ex), "hash": hash_file(p)} for p in sorted(grglob(ex)) if isf(p)]
                 have = _cf(wave_plugs)  # undeclared unpacked plugins still face R5 caps and R7 activation
                 extra = [q.name for q in sorted(ex.iterdir()) if isf(q) and extcf(q) in _QT3 and ncf(q) not in have]
                 e["plugins"] = [*gt(e, "plugins"), *extra]
@@ -1034,10 +1027,10 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             return True
         def r3():
             for nm, (src_d, is_new) in vit(ctx_run, "staged"):
-                dest = mo2 / "mods" / nm
+                dest = Path(mo2, "mods", nm)
                 meta = read_json_or(meta_file) or {}
                 if not is_new: continue
-                if exi(dest) and str(dest) not in gt(meta, "staged_dirs"): raise ValueError(f"FOREIGN_MOD_DIR_COLLISION: {nm}")
+                ban(exi(dest) and str(dest) not in gt(meta, "staged_dirs"), f"FOREIGN_MOD_DIR_COLLISION: {nm}")
                 _rmtree(dest)  # our partial copy from a failed attempt
                 _journal(meta_file, {**meta, "staged_dirs": sorted({*gt(meta, "staged_dirs"), str(dest)})})  # write-ahead: a crash mid-copy still rolls back
                 shutil.copytree(src_d, dest)
@@ -1051,10 +1044,10 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
             cset = _cf(wave_plugs)
             soft = gmap(spec, "soft_refs")
             light = {k for p in wave_plugs if (k := p.casefold()).endswith(".esl") or (plugin_facts(after[p])[0] if p in after else gdata and _esl_header(gdata / p))}
-            return lle(cset - light, 244) and lle(light, 3800) and nany((soft.get(p) for p in _cf(old_plugs) - _cf(new_plugs)))
+            return lle(cset - light, 244) and lle(light, 3800) and nany(map(soft.get, _cf(old_plugs) - _cf(new_plugs)))
         def r7():
             rep_map = {_mod_name(e): e for e in new_ents}
-            _promote_profile_files(prof, old_mods, [_mod_name(e) for e in new_ents], old_plugs, new_plugs)
+            _promote_profile_files(prof, old_mods, lmap(_mod_name, new_ents), old_plugs, new_plugs)
             if cat_path and isf(cat_path):
                 from modops import _backup_write_catalogue
                 cat_old = [e["replaces_catalogue_name"] for e in new_ents if e.get("replaces_catalogue_name")]
@@ -1062,18 +1055,17 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
                 cat_obj = read_json(cat_path)
                 new_k = _cf((*rep_map, *cat_new))
                 old_k = _cf((*old_mods, *cat_old)) - new_k
-                def id_of(r): return (r["modid"], r["fileid"]) if is_int(r.get("modid")) and is_int(r.get("fileid")) else None
+                def id_of(r): return (r["modid"], r["fileid"]) if gt_i(r, "modid") and gt_i(r, "fileid") else None
                 new_ids = {k for e in new_ents if (k := id_of(e))}
                 def row_key(r): return gcf(r, "name") if is_dict(r) else None
-                kept = [{**r, "enabled": False, "superseded_by": list(rep_map)} if row_key(r) in old_k
+                kept = [mku(r, 'enabled superseded_by', False, list(rep_map)) if row_key(r) in old_k
                         else {**r, "enabled": True} if row_key(r) in new_k or id_of(r) in new_ids else r for r in gt(cat_obj, "entries")]
-                seen_rows = set(map(row_key, kept))
+                seen_rows = smap(row_key, kept)
                 seen_ids = {k for r in kept if is_dict(r) and (k := id_of(r))}
                 for nm, ent in rep_map.items():
-                    if not (_cf((nm, ent.get("catalogue_name") or nm)) & seen_rows) and id_of(ent) not in seen_ids:
-                        extra = {k: ent[k] for k in _QT2 if k in ent}
+                    if not (_cf((nm, gor(ent, "catalogue_name", nm))) & seen_rows) and id_of(ent) not in seen_ids:
                         kept.append({"name": nm, "kind": "github" if ent.get("repo") else "nexus", "tier": tier, "enabled": True,
-                                     "plugins": list(gt(ent, "plugins")), "category": ent.get("category") or "Core", **extra})
+                                     "plugins": list(gt(ent, "plugins")), "category": gor(ent, "category", "Core"), **{k: ent[k] for k in _QT2 if k in ent}})
                 cat_obj["entries"] = kept
                 shutil.copy2(cat_path, bak := sdir / f".catalog-{uid}.json")  # journaled before the catalogue changes
                 _journal(meta_file, {**(read_json_or(meta_file) or {}), "cat_backup": str(bak)})
@@ -1103,16 +1095,16 @@ def _nested_reparse(root):
     while stack:
         with os.scandir(stack.pop()) as it:
             for e in it:
-                if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400: return True
+                if e.is_symlink() or gaf(stat_ns(e), "st_file_attributes") & 0x400: return True
                 if isd_ns(e): stack.append(e.path)
     return False
 def _meta_archive(d):  # MO2 meta.ini installationFile or .modops-install.json archive basename
     if isf(q := d / "meta.ini") and not _reparse(q):
         if m := _QR121.search(q.read_text("utf-8-sig", "replace")):
-            if nm := Path(vstrip(m, 1).strip('"').replace("\\", "/")).name: return nm
+            if nm := Path(sl(vstrip(m, 1).strip('"'))).name: return nm
     if isf(j := d / ".modops-install.json") and not _reparse(j):
         if is_dict(doc := read_json_or(j, {})) and is_text(arc := doc.get("archive")) and arc:
-            return Path(arc.replace("\\", "/")).name
+            return Path(sl(arc)).name
     return ""
 def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} without a Skyrim SE mod id
     if nisf(q := d / "meta.ini") or _reparse(q): return {}
@@ -1120,15 +1112,15 @@ def meta_ids(d):  # the Nexus file Mod Organizer recorded for a mod folder; {} w
     ids = {k: v.strip() for k, v in ((k.lower(), v) for k, v in reversed(found))}  # the first line wins
     if cfnin(ids.pop("gamename", ""), _QT1): return {}
     ids = {k: v if k == "version" else int(v) for k, v in ids.items() if v and (k == "version" or v.isdecimal() and int(v))}
-    return ids if ids.get("modid") else {}
+    return ids if gmid(ids) else {}
 def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
     mods = (mp(ctx)).resolve()
-    lists = [q for q in (pf(ctx, "modlist.txt"), *(m2(ctx, "profiles")).glob("*/modlist.txt")) if isf(q)]
+    lists = lflt(isf, (pf(ctx, "modlist.txt"), *(m2(ctx, "profiles")).glob("*/modlist.txt")))
     on = {scf(ln[1:]) for q in lists for ln in q.read_text("utf-8-sig").splitlines() if ln.startswith("+")}
     cat = [e for e in gt(read_json(ctx.catalogue), "entries")
            if is_dict(e) and (gt1(e, "enabled") or ng(e, "superseded_by"))]  # retired rows alone are fair game
-    ref_names = _cf(str(gs(e, "name")) for e in cat)
-    ref_arcs = _cf(text_of(e.get(k)) for e in cat for k in _QT0)
+    ref_names = _cf(gs_o(e, "name") for e in cat)
+    ref_arcs = _cf(gs_o(e, k) for e in cat for k in _QT0)
     dl = Path(ga(ctx, "downloads") or m2(ctx, "downloads"))
     rows = []
     refused = []
@@ -1138,9 +1130,9 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
         why = ("UNSAFE_NAME" if not _bare(name) else "ADOPTED_IMMUTABLE" if __import__("modops_adopt").is_adopted_immutable(name, ctx)
                else "ENABLED_IN_MODLIST" if cfin(name, on) else "REFERENCED_BY_CATALOGUE" if cfin(name, ref_names)
                else "NOT_A_PLAIN_DIR" if nisd(d) or _reparse(d) or d.resolve().parent != mods else "CONTAINS_REPARSE_POINT" if _nested_reparse(d) else None)
-        if why: refused.append({"mod": name, "reason": why})
-        else: ap_d(rows, 'mod path bytes', name, str(d), sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(d) for f in fs))
-    cands = _cf(r["mod"] for r in rows)  # a FOMOD archive shared with a mod that stays keeps its download
+        if why: ap_d(refused, 'mod reason', name, why)
+        else: ap_d(rows, 'mod path bytes', name, str(d), sum(os.lstat(_op_join(r, f)).st_size for r, _, fs in os.walk(d) for f in fs))
+    cands = _cf(plki(rows, "mod"))  # a FOMOD archive shared with a mod that stays keeps its download
     ref_arcs |= _cf(_meta_archive(q) for q in mods.iterdir() if ncf(q) not in cands and isd(q))
     for r in rows:
         an = _meta_archive(vp(r, "path"))
@@ -1151,9 +1143,8 @@ def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
     )
     if dry_run or not rows: return rep
     import modops
-    from modops_tool_engine import require_idle
     modops.require_owned_profile(ctx)
-    require_idle("retired-mod reclaim")  # a USVFS or game lock mid-loop would leave a half-deleted set
+    __import__('modops_tool_engine').require_idle("retired-mod reclaim")  # a USVFS or game lock mid-loop would leave a half-deleted set
     rep["snapshot"] = str((snapshot_fn or (lambda: modops.snapshot(ctx)))())
     for r in rows:
         _rmtree(r["path"])
@@ -1168,11 +1159,11 @@ def parse_dds_header(path_or_bytes):
     if isinstance(path_or_bytes, (bytes, bytearray, memoryview)): raw = bytes(path_or_bytes[:148])
     else:
         with open(path_or_bytes, "rb") as fh: raw = fh.read(148)
-    if llt(raw, 128) or raw[:4] != b"DDS " or vne(_upf("<I", raw, 4), 0, 124): raise ValueError("INVALID_DDS_HEADER")
+    ban(llt(raw, 128) or raw[:4] != b"DDS " or vne(_upf("<I", raw, 4), 0, 124), "INVALID_DDS_HEADER")
     height = u32(raw, 12)
     width = u32(raw, 16)
     mipmaps = u32(raw, 28)
-    if not width or not height: raise ValueError("INVALID_DDS_DIMENSIONS")
+    ban(not width or not height, "INVALID_DDS_DIMENSIONS")
     pf_flags = u32(raw, 80)
     fourcc = raw[84:88]
     caps2 = u32(raw, 112)
@@ -1185,9 +1176,9 @@ def parse_dds_header(path_or_bytes):
     fmt_name = "UNKNOWN"
     is_srgb = False
     if (pf_flags & 4) and fourcc == b"DX10":
-        if llt(raw, 148): raise ValueError("TRUNCATED_DX10_HEADER")
+        ban(llt(raw, 148), "TRUNCATED_DX10_HEADER")
         dxgi_fmt, res_dim, misc_flag, array_size, misc_flags2 = _upf("<IIIII", raw, 128)
-        if not array_size: raise ValueError("INVALID_DDS_ARRAY_SIZE")
+        chk(array_size, "INVALID_DDS_ARRAY_SIZE")
         fmt_name, is_srgb = _DXGI_FORMATS_S.get(str(dxgi_fmt), (f"DXGI_{dxgi_fmt}", False))
     elif pf_flags & 4:
         fmt_name, dxgi_fmt = _FOURCC_MAP_S.get(fc_s) or _LEGACY_FLOAT_FOURCC_S.get(str(u32(fourcc, 0)), ("UNKNOWN", 0))
@@ -1201,17 +1192,17 @@ def parse_dds_header(path_or_bytes):
               bool(misc_flag & 4) or bool(caps2 & 0x200), res_dim == 4 or bool(caps2 & 0x200000), is_srgb)
 def classify_dds_target(rel_path, dds_info, tier):
     tier_u = str(tier).upper()
-    if tier_u not in _VRAM_TIER_CAPS: raise ValueError(f"INVALID_VRAM_TIER: {tier}")
-    rel = rel_path.replace("\\", "/")
-    w = int(dds_info["width"])
-    h = int(dds_info["height"])
-    fmt = str(dds_info["format_name"])
+    ban(tier_u not in _VRAM_TIER_CAPS, f"INVALID_VRAM_TIER: {tier}")
+    rel = sl(rel_path)
+    w = vi(dds_info, "width")
+    h = vi(dds_info, "height")
+    fmt = vs(dds_info, "format_name")
     ret = lambda a, r, f=fmt, tw=w, th=h, sr=False: mk('action reason format target_w target_h srgb_retag', a, r, f, tw, th, sr)
     skip_why = (
         "SKIP_PATH" if _TEX_SKIP_RE.search(rel) else
-        "CUBEMAP_OR_VOLUME" if dds_info.get("is_cubemap") or dds_info.get("is_volume") else
-        "UNSUPPORTED_DIMENSION_OR_ARRAY" if int(dds_info.get("resource_dimension", 3)) != 3 or int(dds_info.get("array_size", 1)) > 1 else
-        "PREMULTIPLIED_ALPHA" if (int(g0(dds_info, "misc_flags2")) & 7) == 2 else
+        "CUBEMAP_OR_VOLUME" if gor2(dds_info, "is_cubemap", "is_volume") else
+        "UNSUPPORTED_DIMENSION_OR_ARRAY" if gi(dds_info, "resource_dimension", 3) != 3 or gi(dds_info, "array_size", 1) > 1 else
+        "PREMULTIPLIED_ALPHA" if (gi0(dds_info, "misc_flags2") & 7) == 2 else
         "UNSUPPORTED_FORMAT" if fmt == "UNKNOWN" or fmt.startswith("DXGI_") else
         "BELOW_2K" if max(w, h) < 2048 else None
     )
@@ -1231,12 +1222,12 @@ def resolve_vfs_loose_texture_winners(mods_dir, active_mods_low_to_high):
         if cf(mod).startswith("dbw_vram_optimized_"): continue
         mod_root = mdir / mod
         try:
-            with os.scandir(mod_root) as it: tdir = nx((Path(e.path) for e in it if ncf(e) == "textures" and isd_ns(e)))
+            with os.scandir(mod_root) as it: tdir = nx((p_ent(e) for e in it if ncf(e) == "textures" and isd_ns(e)))
         except OSError: continue
         if tdir is None: continue
         for dp, _, fns in os.walk(tdir):
             for fn in fns:
-                if not fn.casefold().endswith(".dds"): continue
+                if not cf_end(fn, ".dds"): continue
                 p = Path(dp, fn)
                 try: st = p.stat()
                 except OSError: continue
@@ -1245,17 +1236,15 @@ def resolve_vfs_loose_texture_winners(mods_dir, active_mods_low_to_high):
     return winners
 def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_mods_low_to_high=None, pinned_sha256=None):
     from modops_shared import run_hidden, wtext
-    from modops_vfs_engine import ordered_mods
     tier_u = str(tier).upper()
-    if tier_u not in _VRAM_TIER_CAPS: raise ValueError(f"INVALID_VRAM_TIER: {tier}")
+    ban(tier_u not in _VRAM_TIER_CAPS, f"INVALID_VRAM_TIER: {tier}")
     overlay_mod = f"DBW_VRAM_Optimized_{tier_u}"
     mdir = Path(_op_abspath(str(m2(ctx, "mods"))))
     out_root = mdir / overlay_mod
     man_path = pf(ctx, f"modops-vram-overlay-{tier_u.lower()}.json")
     old_entries = gmap(read_json_dict(man_path), "entries")
-    active = list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir)
-    winners = resolve_vfs_loose_texture_winners(mdir, active)
-    if pinned_sha256 and texconv_exe and hash_file(Path(texconv_exe)) != pinned_sha256.lower(): raise ValueError("TEXCONV_PIN_MISMATCH")
+    winners = resolve_vfs_loose_texture_winners(mdir, (list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir)))
+    ban(pinned_sha256 and texconv_exe and hash_file(Path(texconv_exe)) != pinned_sha256.lower(), "TEXCONV_PIN_MISMATCH")
     run_fn = run or run_hidden
     new_entries = {}
     live_entries = dict(old_entries)
@@ -1273,8 +1262,7 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
             except _E_OV:
                 skip_add(rel, "UNREADABLE_DDS")
                 continue
-            plan = classify_dds_target(rel, info, tier_u)
-            if vne(plan, "action", "CONVERT"):
+            if vne((plan := classify_dds_target(rel, info, tier_u)), "action", "CONVERT"):
                 skip_add(rel, plan["reason"])
                 continue
             dst = out_root / rel
@@ -1285,26 +1273,26 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
                 new_entries[k] = live_entries[k] = prev
                 reused.append(rel)
                 continue
-            if (lgt(str(dst), 255) or lgt(str(dst.parent), 247) or lgt(str(win["src_path"]), 255)
+            if (lgt(str(dst), 255) or lgt(str(dst.parent), 247) or lgt(vs(win, "src_path"), 255)
                     or root_len + 13 > 247 or root_len + 14 + len(dst.name) > 255):
                 skip_add(rel, "MAX_PATH_EXCEEDED")
                 continue
-            if not texconv_exe: raise ValueError("TEXCONV_MISSING")
+            chk(texconv_exe, "TEXCONV_MISSING")
             if prev.get("relpath") and vne(prev, "relpath", rel) and isf(old_f := out_root / prev["relpath"]):
                 unlink_ok(old_f)
                 live_entries.pop(k, None)
-            mkdirs(dst.parent)
-            cmd = [str(texconv_exe), "-w", str(plan["target_w"]), "-h", str(plan["target_h"]), "-f", plan["format"],
+            mkdirp(dst)
+            cmd = [str(texconv_exe), "-w", vs(plan, "target_w"), "-h", vs(plan, "target_h"), "-f", plan["format"],
                    "-sepalpha", *(["-srgbo"] if plan.get("srgb_retag") else []), "-m", "0", "-y"]
             with tempfile.TemporaryDirectory(prefix=".tc-", dir=out_root, ignore_cleanup_errors=True) as tdir:
-                exec_cmd = [*cmd, "-o", tdir, str(win["src_path"])]
+                exec_cmd = [*cmd, "-o", tdir, vs(win, "src_path")]
                 try: res = run_fn(exec_cmd, timeout=300)
                 except _E_OSUB as exc:
                     if isf(dst): unlink_ok(dst)
                     live_entries.pop(k, None)
                     skip_add(rel, f"TEXCONV_ERROR:{ename(exc)}")
                     continue
-                produced = nx((Path(tdir, f) for f in sorted(os.listdir(tdir)) if f.casefold().endswith(".dds"))) if res.returncode == 0 else None
+                produced = nx((Path(tdir, f) for f in sorted(os.listdir(tdir)) if cf_end(f, ".dds"))) if res.returncode == 0 else None
                 if res.returncode != 0 or produced is None or fsz(produced) <= 0:
                     if isf(dst): unlink_ok(dst)
                     live_entries.pop(k, None)
@@ -1325,10 +1313,10 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
             if isd(out_root):
                 with os.scandir(out_root) as it:
                     for e in it:
-                        if e.name.startswith(".tc-") and isd_ns(e): rm_tree(Path(e.path))
+                        if e.name.startswith(".tc-") and isd_ns(e): rm_tree(p_ent(e))
                 for dp, _, fns in os.walk(out_root, topdown=False):
                     for fn in fns:
-                        if fn.casefold().endswith(".dds") and cfnin(relp(fp := Path(dp, fn), out_root), new_entries):
+                        if cf_end(fn, ".dds") and cfnin(relp(fp := Path(dp, fn), out_root), new_entries):
                             unlink_ok(fp)
                             if (rp := relp(fp, out_root)) not in pruned: pruned.append(rp)
                     if Path(dp) != out_root:

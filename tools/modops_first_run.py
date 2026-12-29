@@ -1,11 +1,8 @@
 """Normal GO/PLAY pinned first-run native component (offline, snapshot-owned)."""
 import json
-from pathlib import Path
-from modops_shared import (
-    _E_OV, atomic_replace_bytes, enc_u, geq, gne, hash_file, is_dict, mk, ndict, ng, nisd, nisf, read_json,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from modops_tool_engine import ROOT
-from modops_shared import mp
 SOURCE = ROOT / 'tools/first_run/ModOpsFirstRun.cpp'
 DLL = ROOT / 'tools/first_run/dist/ModOpsFirstRun.dll'
 POLICY = ROOT / 'config/first-run-policy.json'
@@ -53,8 +50,8 @@ def install(ctx):
     _write_component(target, receipt, policy)
     return {"status": "INSTALLED", "path": str(target), "sha256": policy["dll_sha256"]}
 def _write_component(target, receipt, policy):
-    atomic_replace_bytes(target, DLL.read_bytes(), make_parents=True, durable=True)
+    arb_d(target, DLL.read_bytes())
     if sha256(target) != policy["dll_sha256"]: raise FirstRunError("first-run installed DLL verification failed")
     saved = mk('schema name dll_sha256 source_sha256 runtime normal_go_play file', SCHEMA, MOD_NAME, policy["dll_sha256"], policy["source_sha256"],
             policy["runtime"], True, REL)
-    atomic_replace_bytes(receipt, enc_u(json.dumps(saved, sort_keys=True, indent=2) + "\n"), make_parents=True, durable=True)
+    arb_d(receipt, enc_u(json.dumps(saved, sort_keys=True, indent=2) + "\n"))

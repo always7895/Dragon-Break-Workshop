@@ -4,14 +4,13 @@ from pathlib import Path
 from types import SimpleNamespace
 import modops_conflict_patch as cp, modops_vfs_engine as chk
 from modops_decision_engine import compact_masters, read_record
-from modops_shared import (
-    add_s, ap, cfne, dec_u, gb, geq, gl, gseq, ig, is_dict, lgt, lle, mk, mkdirs, nall, ng, nx, qa_table,
-    read_json_or, rm_tree, sha256_bytes, sk, sub2, vin, vit, vne, vnin, vt, wraps, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from modops_vfs_engine import (
     GAME_FACEGEN_DIRS, _origin, _pk, _plugin, _ranks, _tes4,
     iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord as _sub, read_tes4,
 )
+from modops_conflict_patch import MAX_MASTERS as _con_MAX_MASTERS, Skip as _con_Skip
 MOD, PLUGIN, SCHEMA, RECEIPT, STATE = (
     "ModOps - Face Forward", "ModOps - Face Forward.esp",
     "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json",
@@ -29,7 +28,7 @@ def _raw_npcs(path, keys):
     found = {}
     with _plugin(p := Path(path)) as (f, size, tes4):
         names = tes4["masters"] + [p.name]
-        folded = [n.casefold() for n in names]
+        folded = cfl(names)
         for pos, tag, flags, form, end, _d in iter_records(f, size, tes4["start"], top=(b"NPC_",)):
             if tag == b"NPC_" and (key := (_origin(folded, form), f"{form & 0xFFFFFF:08x}")) in keys:
                 hdr, body = read_record(f, pos, end, flags)
@@ -42,7 +41,7 @@ def _load_order(ctx_like):
     model.roots = [Path(ctx_like["mods_dir"], m) for m in reversed(mods)]
     return model
 def _strings(model, win):
-    if not _localized(path := Path(model.plugins[win])): return
+    if not _localized(path := vp(model.plugins, win)): return
     root = nx((d for d in (*model.roots, path.parent) if cp.string_files(d / path.name)))
     return cp.StringTables(root / path.name).resolve if root else False
 def _raw_by_plugin(model, pairs):
@@ -56,7 +55,7 @@ def _decode(model, names, subs, strings=None):
         tag = raw_tag.decode("latin-1")
         if (extra := EXTRA_LAYOUT.get(tag)) is None:
             parts = cp.decode_sub("ACTI" if tag in _DEST_TAGS else "NPC_", tag, payload, names[:-1], names[-1], owner, strings)
-        elif vnin(extra, 0, (None, len(payload))): raise cp.Skip(f"LAYOUT_SIZE NPC_.{tag}")
+        elif vnin(extra, 0, (None, len(payload))): raise _con_Skip(f"LAYOUT_SIZE NPC_.{tag}")
         else: parts = cp._split(payload, extra[1], names[:-1], names[-1], 0)
         ap(out, raw_tag, parts)
     return out
@@ -65,7 +64,7 @@ def _in_mesh(model, key, parts, geom, plugin):
         return False
     try: mesh = (model.mods_dir / geom[1] / sub2(GAME_FACEGEN_DIRS, 0, 1) / key[0] / f"{key[1]}.nif").read_bytes()
     except OSError: return False
-    return all(e in mesh for e in shapes)
+    return all_in(shapes, mesh)
 def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
@@ -86,19 +85,19 @@ def build(model, flagged):
     for key, win, source in rows:
         if key not in raw[win]: continue
         (header, subs, names), (_, s_subs, s_names), opaque = sub2(raw, win, key), sub2(src_raw, source, key), None
-        folded = [n.casefold() for n in names]
+        folded = cfl(names)
         try:
             _c0 = strings[win]
-            if _c0 is False: raise cp.Skip("LOCALIZED_WINNER")
+            if _c0 is False: raise _con_Skip("LOCALIZED_WINNER")
             face = _decode(model, s_names, _split_face(s_subs, True))
             try: body = _decode(model, names, _split_face(subs, False), _c0)
-            except cp.Skip as exc:
+            except _con_Skip as exc:
                 if _c0: raise
                 body = [(t, [p]) for t, p in _split_face(subs, False)]
                 opaque = exc.reason
             needs = cp.origins_of(face + body) | {win, key[0]} | set(folded if opaque else ())
-            if lgt(used | needs, cp.MAX_MASTERS): raise cp.Skip(f"MORE_THAN_{cp.MAX_MASTERS}_MASTERS")
-        except cp.Skip as exc:
+            if lgt(used | needs, _con_MAX_MASTERS): raise _con_Skip(f"MORE_THAN_{_con_MAX_MASTERS}_MASTERS")
+        except _con_Skip as exc:
             ap(skipped, key, exc.reason)
             continue
         used |= needs
@@ -111,7 +110,7 @@ def build(model, flagged):
         spot = next((i for i, (t, _) in enumerate(subs) if t in FACE_TAGS), len(body))
         ap(plans, key, win, source, header, body, face, spot, folded, opaque)
     for full in sk({vt(p, 7) for p in plans}, lambda ns: (-len(ns), ns)):
-        if lle(used | set(full), cp.MAX_MASTERS): used |= set(full)
+        if lle(used | set(full), _con_MAX_MASTERS): used |= set(full)
     masters, fid = compact_masters(used, _ranks(sk(rank, rank.get)))
     records = []
     kept = []
@@ -119,7 +118,7 @@ def build(model, flagged):
         if opaque and (masters[:len(folded)] != folded or (opaque.startswith("FORMID_") and lgt(masters, len(folded)))):
             ap(skipped, key, opaque)
             continue
-        head_part = [r for r in face if vin(r, 0, HEAD_GROUP)]
+        head_part = by_vin(face, 0, HEAD_GROUP)
         skin = [r for r in face if vnin(r, 0, HEAD_GROUP)]
         skin.sort(key=lambda r: SKIN_GROUP.index(r[0]) if vin(r, 0, SKIN_GROUP[:4]) else 4)
         out[spot:spot] = head_part
@@ -152,8 +151,8 @@ def validate(path, model, kept, flagged_rows):
         if order(_decode(model, d_names, _split_face(donor, True))) != order(_decode(model, m_names, _split_face(mine, True))):
             _b0("FACE_CHANGED " + _fmt(key))
         try: same = _decode(model, o_names, _split_face(orig, False), strings[win]) == _decode(model, m_names, _split_face(mine, False))
-        except cp.Skip:
-            same = _split_face(orig, False) == _split_face(mine, False) and [n.casefold() for n in m_names[:len(o_names)]] == [n.casefold() for n in o_names]
+        except _con_Skip:
+            same = _split_face(orig, False) == _split_face(mine, False) and cfl(m_names[:len(o_names)]) == cfl(o_names)
         if not same: _b0("NON_FACE_CHANGED " + _fmt(key))
     return problems
 def fingerprint(ctx_like, mo2, profile_dir):
@@ -173,11 +172,10 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         if removed := folder.is_dir(): shutil.rmtree(folder)
         return {"status": "DISABLED", "changed": removed}
     digest = fingerprint(ctx_like, mo2, _c0.parent)
-    mark = read_json_or(_c0.parent / "modops-tool-marks.json", {})
-    stale_mark = is_dict(mark) and bool(mark) and ng(mark, "face_forward")
+    mark = read_json_or(_c0.with_name("modops-tool-marks.json"), {})
     rec = read_json_or(folder / RECEIPT, {})
-    bad_out = gb(state, "npcs") and bool(__import__("modops_rules").damaged(folder, rec.get("files") if is_dict(rec) else None))
-    if (digest and not stale_mark and not bad_out and geq(state, "fingerprint", digest)
+    bad_out = gb(state, "npcs") and bool(__import__("modops_rules").damaged(folder, og(rec, "files")))
+    if (digest and not (is_dict(mark) and bool(mark) and ng(mark, "face_forward")) and not bad_out and geq(state, "fingerprint", digest)
             and geq(state, "schema", SCHEMA) and (folder / PLUGIN).is_file() == gb(state, "npcs")):
         return {"status": "CURRENT", "changed": False, "npcs": gl(state, "npcs")}
     flagged = detect(model := _load_order(ctx_like))

@@ -144,7 +144,7 @@ class HardwareCeilingAndRenewalGuards(FakeMO2, unittest.TestCase):
             rtx5090, current_mods=4000, target_mods=5000, full_plugins=142,
             light_plugins=3200, ref_handles=650000, peak_vram_mib=25500,
         )
-        ae((('1K', 2000, True), ('2K', 4000, True), ('4K', 5000, True)),
+        ae((('1K', 2000, True), ('2K', 4000, True), ('4K', 10000, True)),
             ((low_r['texture_tier'], low_r['recommended_max_tier'], low_r['ok']), (mid_r['texture_tier'], mid_r['recommended_max_tier'], mid_r['ok']),
             (hi_r['texture_tier'], hi_r['recommended_max_tier'], hi_r['ok'])))
         over_vram = size.hardware_ceiling_check(

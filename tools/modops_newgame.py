@@ -1,13 +1,10 @@
-import json, mmap, re, struct, time
+import mmap, re, struct, time
 from pathlib import Path, PurePosixPath
-from modops_shared import (
-    _err, _unverified, ap, cf, cfeq, cfin, cfnin, ename, fmns, fsz, ga, geq, glist, gmap, gs, gseq, is_dict, isf,
-    leq, load_consts, mk, mkdirs, mp, nany, ng, nsw, qa_table, read_json_or, rtext, sha256_bytes, sitems, sl, sub2,
-    unlink_ok, upd_k, vapp, veq, vin, vit, vl, vne, vs, vstrip, vt,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'newgame_c')
 from json import dumps as _jdumps
 from modops_win32 import dll as wdll
-load_consts(globals(), "newgame_c")
+from modops_worldqa import _try_or
 _NG = qa_table("newgame")
 DEFAULTS_MOD, RECEIPT, SCHEMA = _QT100
 SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = _QT101
@@ -17,7 +14,7 @@ for _row, _start in _QN102:
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {(s, k): v for s, k, v in _NG["ap_autosave_off"]}  # waiting stays on: prove_autosave needs one real autosave
 MENU_STEPS = _NG["menu_steps"]
-DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
+DEFAULT_STEPS = lmap(dict, MENU_STEPS)
 class NewGameError(RuntimeError): pass
 def _must_ng(ok, msg):
     if not ok: raise NewGameError(msg)
@@ -30,10 +27,10 @@ def _safe_relative(value):
             "unsafe relative path: " + s)
     return path
 def render_file(spec):
-    if "json" in spec: return (_jdumps(spec["json"], indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    if "json" in spec: return enc_u(jdump(spec["json"], indent=2, sort_keys=True) + "\n")
     if "ini" in spec:
-        return ("\n".join([ln for sec, pairs in vit(spec, "ini") for ln in ([f"[{sec}]", *(f"{k}={v}" for k, v in pairs.items()), ""])])).encode("utf-8")
-    if "text" in spec: return vs(spec, "text").encode("utf-8")
+        return enc_u(jn([ln for sec, pairs in vit(spec, "ini") for ln in ([f"[{sec}]", *(f"{k}={v}" for k, v in pairs.items()), ""])]))
+    if "text" in spec: return enc_u(vs(spec, "text"))
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
     files = {_safe_relative(rel).as_posix(): render_file(content) for rel, content in (gmap(spec, "files")).items()}
@@ -65,9 +62,9 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     try:
         for rel, data in _c0.items():
             path = target.joinpath(*rel.split("/"))
-            mkdirs(path.parent)
+            mkdirp(path)
             path.write_bytes(data)
-        receipt_path.write_text(_jdumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        wtext(receipt_path, _jdumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n")
     except BaseException:
         restore(snap)
         raise
@@ -75,15 +72,14 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
 def resolve_saves_dir(ctx):
     profile = ga(ctx, "profile_dir")
     if profile is not None and isf(settings := Path(profile, "settings.ini")):
-        if any(_QR104.match(ln) for ln in rtext(settings, "utf-8-sig").splitlines()):
+        if amap(_QR104.match, rtext(settings, "utf-8-sig").splitlines()):
             return Path(profile, "saves")
     return Path(ctx.ini, "Saves")
 def saves_exist(saves_dir):
-    from modops_worldqa import _try_or
     return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
 def resolve_steps(spec, *,
         saves_dir): return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if geq(s, "repeat",
-                "saves_exist") else dict(s) for s in (spec.get("steps") or DEFAULT_STEPS)]
+                "saves_exist") else dict(s) for s in (gor(spec, "steps", DEFAULT_STEPS))]
 class KeySender:
     def __init__(self, hwnd_for_pid, closes=lambda: 0): self.hwnd_for_pid, self.closes = hwnd_for_pid, closes
     def send(self, pid, key):
@@ -108,7 +104,7 @@ def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, 
         if "key" in step:
             key = step["key"]
             _must_ng(not check_key or key in SCANCODES, "unknown key: " + str(key))
-            repeats = int(step.get("repeat", 1))
+            repeats = gi(step, "repeat", 1)
             for idx in range(repeats):
                 if before_key: before_key()
                 sender.send(pid, key)
@@ -142,7 +138,6 @@ def _console_slot(sender, pid, verb, slot, sleep, post_s=0.0):
 def console_save(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "save", slot, sleep, 2.0)
 def console_load(sender, pid, slot=SAVE_SLOT, *, sleep=time.sleep): _console_slot(sender, pid, "load", slot, sleep)
 def snapshot_saves(saves_dir):
-    from modops_worldqa import _try_or
     return _try_or(lambda: {p.name: (s.st_size, s.st_mtime_ns) for p in Path(saves_dir).iterdir() if isf(p) and (s := p.stat())}, {})
 def owner_saves_untouched(before, after, slot=SAVE_SLOT):
     mine = slot.lower() + "."
@@ -157,16 +152,15 @@ def cosave_status(saves_dir, slot=SAVE_SLOT):
         ess_size = fsz(ess) if isf(ess) else 0
         skse_size = fsz(skse) if isf(skse) else None
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
-    if not ess_size: return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"}
-    return ({"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}) if (skse_size is None or skse_size == 0) else (mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size))
+    return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"} if not ess_size else ({"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}) if (skse_size is None or skse_size == 0) else (mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size))
 def cosave_log_gate(log_text):
     try: from modops_loggates import skse_cosave_problems
     except ImportError: return _unverified("SKSE_COSAVE_GATE_UNAVAILABLE", problems=[])
-    problems = [str(p) for p in skse_cosave_problems(log_text)]
+    problems = lmap(str, skse_cosave_problems(log_text))
     return {"status": "FAIL" if problems else "PASS", "reason": "COSAVE_LOG", "problems": problems}
 def runtime_formid(load_order, plugin, local, is_light=False):
-    names = [str(n) for n in load_order]
-    folded = [n.casefold() for n in names]
+    names = lmap(str, load_order)
+    folded = cfl(names)
     _must_ng(cfin(plugin, folded), plugin + " is not in the load order")
     light = is_light if callable(is_light) else (lambda _name: bool(is_light))
     prefix = names[:folded.index(plugin.casefold())]
@@ -185,8 +179,8 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
             header = read_tes4(handle, size)
             own = vl(header, "masters")
             loc = bool(header["flags"] & 0x80)
-            strings = {sid: entry_text("strings", raw).decode("utf-8", "replace") for sd in [p for p in (path.parent / "Strings",
-                    path.parent / "strings") if p.is_dir()][:1] for sf in sd.iterdir() if sf.is_file() and cfeq(sf.name,
+            strings = {sid: dec_r(entry_text("strings", raw)) for sd in lflt(isd, (path.with_name("Strings"),
+                    path.with_name("strings")))[:1] for sf in sd.iterdir() if sf.is_file() and cfeq(sf.name,
                             f"{path.stem}_english.strings".casefold()) for sid, raw in table_entries(sf.read_bytes(), "strings")} if loc else {}
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 for pos, kind, flags, formid, end, _ in iter_records(mm, size, header["start"]):
@@ -228,17 +222,15 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     from modops_vfs_engine import save_details
     try: header = save_header(path)
     except (OSError, ValueError, ImportError, struct.error): return _unverified("ESS_UNREADABLE")
-    detail = save_details(path)
-    if ng(detail, "verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
+    if ng((detail := save_details(path)), "verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
     table = detail["full"] + detail["light"]
-    active_folded = {cf(n) for n in active}
-    missing = [p for p in table if cfnin(p, active_folded)]
+    missing = cf_excl(table, smap(cf, active))
     result = {**header, "plugins": len(table), "missing_masters": missing}
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
-    if cfnin(plugin, {p.casefold() for p in table}): return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
+    if cfnin(plugin, cfs(table)): return {**result, "status": "UNVERIFIED", "reason": "AP_NOT_IN_PLUGIN_TABLE"}
     location = vstrip(header, "location")
     folded = location.casefold()
-    return ({**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}) if (not location or set(location) <= {"?"} or folded in {cf(m) for m in exact} or any(m in folded for m in markers)) else ({**result, "status": "PASS", "reason": "LANDED"})
+    return ({**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}) if (not location or set(location) <= {"?"} or folded in smap(cf, exact) or any_in(markers, folded)) else ({**result, "status": "PASS", "reason": "LANDED"})
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic,
                   slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
     ess = Path(saves_dir, slot + ".ess")
@@ -247,8 +239,7 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
         console_save(sender, pid, slot, sleep=sleep)
         sleep(2.0)
         if isf(ess) and fmns(ess) > newer_than_ns:
-            result = landing_from_ess(ess, active, markers=markers, exact=exact)
-            if vin(result, "status", _QT108): return result
+            if vin((result := landing_from_ess(ess, active, markers=markers, exact=exact)), "status", _QT108): return result
         if now() >= deadline: return result
         sleep(interval)
 def drive_ap(sender, pid, refs, *, choice_keys=_QT109, judge=None, sleep=time.sleep, on_hook=None):
@@ -306,7 +297,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         drive_ap(sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
         vapp(evidence, "steps", "ap_driven")
         first = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
-        evidence["landing"], evidence["cosave"] = first, cosave_status(saves, slot)
+        upd_k(evidence, 'landing cosave', first, cosave_status(saves, slot))
         shut(pid)
         if vne(first, "status", "PASS") or vne(evidence["cosave"], "status", "PASS"):
             evidence["status"] = "FAIL" if "FAIL" in (first["status"], sub2(evidence, "cosave", "status")) else "UNVERIFIED"
@@ -334,7 +325,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
     finally:
         from modops_worldqa import _try_or
         for pid in list(open_pids): _try_or(lambda p=pid: shut(p), None, Exception,
-                lambda exc: (evidence.setdefault("close_errors", []).append(_err(exc)), _b0(status="FAIL")))
+                lambda exc: (push(evidence, "close_errors", _err(exc)), _b0(status="FAIL")))
     after = snapshot_saves(saves)
     untouched = owner_saves_untouched(before, after, slot)
     created = new_cycle_saves(before, after, slot)

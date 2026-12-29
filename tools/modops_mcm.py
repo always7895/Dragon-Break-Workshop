@@ -1,28 +1,21 @@
-import configparser, itertools, json, marshal, os, re, stat
+import configparser, itertools, json, marshal, os, stat
 from itertools import groupby
 from pathlib import Path
 import modops_stability as _stab
-from modops_shared import (
-    _E_OV, ap, as_dict as _dict, atomic_replace_bytes, cfeq, enabled_mods as _shared_enabled_mods, exi, fsz, g2, ga,
-    gaf, gd, geq, gin, gis, gl, gmap, gne, gnin, gnum, gs, gt, gv, ig, is_bool, is_dict, is_link as _is_link,
-    is_list, is_num, is_text, isd, isf, j0, jc, jn, leq, lgt, lle, llt, lne, load_consts, m2, mk, mku, nany, ndict,
-    new, nexi, nfm, nis, nisf, nrx, nsw, nv, nx, pf, push, read_json, read_json_dict, read_json_or, relp,
-    sha256_bytes as _sha256, sub2, suniq, uniq, unlink_ok, upd_d, upd_k, vapp, veq, vget, vit, vl, vne, vstrip,
-    write_json,
-    sitems, vp,
-    sdict,
-)
+from modops_shared import use_shared, as_dict as _dict, enabled_mods as _shared_enabled_mods, is_link as _is_link, sha256_bytes as _sha256
+use_shared(globals(), 'mcm_c')
 from json import dumps as _jdumps
-load_consts(globals(), "mcm_c")
+from modops_stability import active_plugins_list as _sta_active_plugins_list
+from configparser import Error as _CfgErr
 from modops_stability import _section_values, _try, _tune_text, _tune_values
 from modops_tool_engine import manifest, need
 from modops_vfs_engine import _child, _folded
-CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+CONFIG_DIR = Path(__file__).resolve().parent.with_name("config")
 globals().update(read_json(CONFIG_DIR / "mcm-runtime-rules.json")["consts"])
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (
     manifest("mcm_helper_settings", "settings-surface")[k] for k in _MANIFEST_KEYS
 )
-PRESET_ID = re.compile(r"[A-Za-z0-9_ .&-]+")
+PRESET_ID = _QR9035
 PRESETS_FILE, RUNTIME_PRESETS_FILE, HOTKEYS_FILE = (
     CONFIG_DIR / n for n in _QT100
 )
@@ -57,7 +50,7 @@ def _policy(presets):
     _need(is_list(req) and all(is_text(p) and p in known for p in req)
           and leq(set(req), len(req)) and is_dict(owners), "invalid __policy__")
     for pid, names in owners.items():
-        _need(pid in known and is_list(names) and names and all(map(_nonempty_str, names)), f"invalid intentional owner for {pid}")
+        _need(pid in known and is_list(names) and names and allm(_nonempty_str, names), f"invalid intentional owner for {pid}")
     _need(is_dict(ok) and all(is_text(p) and p not in known and _nonempty_str(w) for p, w in ok.items()),
           "invalid __policy__.defaults_ok")
     return set(req), owners
@@ -83,7 +76,7 @@ def _ini_text(pairs):
     for sec, rows in groupby(pairs, key=ig(0)):
         lines.extend(["", f"[{sec}]", *(f"{k}={v}" for _, k, v in rows)])
     return (jn(lines) + "\n").encode()
-def _write_atomic(path, data): atomic_replace_bytes(path, data, make_parents=True, durable=True)
+def _write_atomic(path, data): arb_d(path, data)
 def _json_bytes(data, **opts): return (_jdumps(data, indent=2, **opts) + "\n").encode()
 def _ini_parser(raw):
     p = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
@@ -92,7 +85,7 @@ def _ini_parser(raw):
     return p
 def _written_pairs(text):
     try: p = _ini_parser(text)
-    except configparser.Error as exc: raise MCMPresetError(f"unreadable MCM settings file: {exc}") from exc
+    except _CfgErr as exc: raise MCMPresetError(f"unreadable MCM settings file: {exc}") from exc
     return {s: dict(p.items(s, raw=True)) for s in p.sections()}
 def _ci_pairs(d):
     return {_cf(s): {_cf(k): v for k, v in ks.items()} for s, ks in (d or {}).items() if is_dict(ks)}
@@ -102,22 +95,22 @@ def _payload_name(pid): return _sha256(pid.encode()) + ".ini"
 def _adoption_manifest(path, mo2, problem):
     data = read_json(path)
     _need(geq(data, "schema", OVERWRITE_SNAPSHOT_SCHEMA) and geq(data, "mo2", str(mo2.resolve()))
-          and is_dict(data.get("entries")), problem)
+          and gt_d(data, "entries"), problem)
     return data
 def _safe_overwrite_file(mo2, pid, path):
     root = mo2 / "overwrite"
     try: parts = path.relative_to(root).parts
     except ValueError as exc: raise MCMPresetError("overwrite source is outside MO2 overwrite") from exc
-    _need(leq(parts, 3) and tuple(map(_cf, parts)) == ("mcm", "settings", _cf(f"{pid}.ini")),
+    _need(leq(parts, 3) and m_tup(_cf, parts) == ("mcm", "settings", _cf(f"{pid}.ini")),
           "overwrite source is not the exact required MCM INI")
     _no_links((root, path.parent.parent, path.parent, path), "overwrite source or ancestor is a link: {}")
     try:
-        st = path.stat(follow_symlinks=False)
+        st = stat_ns(path)
         _need(stat.S_ISREG(st.st_mode) and st.st_size <= OVERWRITE_ADOPTION_CAP and lle(raw := path.read_bytes(), OVERWRITE_ADOPTION_CAP),
               f"overwrite source invalid or exceeds 64 KiB: {path}")
         raw.decode("utf-8-sig")
         return raw, _written_pairs(raw)
-    except (OSError, UnicodeError) as exc: raise MCMPresetError(f"overwrite source unreadable: {exc}") from exc
+    except _E_OU as exc: raise MCMPresetError(f"overwrite source unreadable: {exc}") from exc
 def _overrides_match(actual, applied): return all(geq(gd(actual, s), k, v) for s, k, v in applied)
 def _adopt_pairs(applied, owner, current):
     sections = {}
@@ -166,7 +159,7 @@ def _resolve_required_overwrite(mo2, folder, enabled, pid, entry, applied, snaps
             prov, readback = _provider(mo2, mo2 / "mods", enabled, pid)
             _need(prov is not None and _eq(prov, MOD_NAME), f"MCM overlay did not become effective for {pid}")
             _need(_overrides_match(_written_pairs(readback.read_bytes()), applied), f"MCM preset readback differs after adopting {pid}")
-        except (OSError, MCMPresetError) as exc:
+        except _EL1 as exc:
             try:
                 if nisf(path): _write_atomic(path, original)
                 unlink_ok(target) if existing is None else _write_atomic(target, existing)
@@ -211,7 +204,7 @@ def _resolve_defaults(mods_dir, enabled, pid, sections, *, raise_on_bad_ini=Fals
     try:
         p = _ini_parser(raw)
         index = {_cf(s): (s, {_cf(k): k for k in p.options(s)}) for s in p.sections()}
-    except configparser.Error as exc:
+    except _CfgErr as exc:
         if raise_on_bad_ini: raise MCMPresetError(f"{pid}: unreadable defaults: {exc}") from exc
         return source, raw, None, f"unreadable defaults: {exc}"
     applied = []
@@ -247,7 +240,7 @@ def _plan_preset(mo2, mods_dir, enabled, pid, sections, previous, intentional_ow
     upd_k(entry, 'keys skipped_keys owner_kept', ['{}.{}={}'.format(s, k, v) for s, k, v in applied], srows, [])
     if not applied: return {**entry, "reason": "no valid preset keys"}, None
     entry["preset_sha256"] = _sha256(_jdumps(applied, sort_keys=True).encode())
-    if srows: entry["reason"] = "preset keys missing in defaults: " + jc((item["key"] for item in srows))
+    if srows: entry["reason"] = "preset keys missing in defaults: " + jc((plki(srows, "key")))
     provider, path = _provider(mo2, mods_dir, enabled, pid)
     if provider is not None:
         if srows: return entry, None
@@ -291,7 +284,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
                 entry.update(updates)
                 if written is not None:
                     record(pid, rel, entry, applied, written, overwrite_adoption=entry["overwrite_adoption"])
-                    print('[mcm] adopted overwrite {} into {}'.format(entry['provider_path'], MOD_NAME))
+                    pfm('[mcm] adopted overwrite {} into {}', entry['provider_path'], MOD_NAME)
             continue
         target = folder / rel
         expected = applied
@@ -301,7 +294,10 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             if (ev := _try(lambda: _written_pairs(current), None, MCMPresetError)) is not None and any(k not in gd(ev, s) for s, k, _ in applied):
                 merged, baseline, kept = _merge_owner_edits(applied, current, prior.get("written"))
                 pairs, _, extras = _adopt_pairs(merged, ev, {})
-                entry["owner_kept"], entry["file"], writes[rel], expected = uniq(kept + extras), wrote, _ini_text(pairs), merged
+                entry["owner_kept"] = uniq(kept + extras)
+                entry["file"] = wrote
+                writes[rel] = _ini_text(pairs)
+                expected = merged
             else: entry["file"], baseline = "kept", prior.get("written")
         else:
             pairs, baseline, entry["owner_kept"] = _merge_owner_edits(applied, current, prior.get("written"))
@@ -309,7 +305,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             if current == (data := _ini_text(pairs)): entry["file"] = "unchanged"
             else: entry["file"], writes[rel] = wrote, data
         record(pid, rel, entry, expected, baseline)
-    prev_files = previous.get("files") if is_list(previous.get("files")) else ()
+    prev_files = previous.get("files") if gt_l(previous, "files") else ()
     stale = report["removed"] = [r for r in prev_files if is_text(r) and r.startswith("MCM/Settings/")
                                  and r not in report["files"] and isf(folder / r)]
     rbytes = _json_bytes(mk('schema mod presets files', SCHEMA, MOD_NAME, receipt_presets, sorted(report["files"])), sort_keys=True)
@@ -324,17 +320,17 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             provider, eff = _provider(mo2, mods_dir, everything, pid)
             entry["effective_path"] = str(eff) if eff else None
             if provider is None or _cf(provider) != mine:
-                entry["outcome"], entry["reason"] = "FAILED", 'effective {} provider is {}, not {}'.format(rel, provider or 'missing', MOD_NAME)
+                upd_k(entry, 'outcome reason', "FAILED", 'effective {} provider is {}, not {}'.format(rel, provider or 'missing', MOD_NAME))
             else:
                 try:
                     idx = _ci_pairs(_written_pairs(eff.read_bytes()))
                     diffs = ['{}.{}: expected {!r}, got {!r}'.format(s, k, v, got) for s, k, v in expected_pairs[pid]
                              if (got := g2(idx, _cf(s), _cf(k))) is None or not _same_value(v, got)]
-                except (OSError, MCMPresetError) as exc: diffs = [f"effective file unreadable: {exc}"]
+                except _EL1 as exc: diffs = [f"effective file unreadable: {exc}"]
                 if diffs:
                     hint = (f"; value may have been changed in game in {eff}; remove the edited preset line to re-apply it"
                             if geq(entry, "file", "kept") else "")
-                    entry["outcome"], entry["reason"] = "FAILED", "; ".join(diffs) + hint
+                    upd_k(entry, 'outcome reason', "FAILED", "; ".join(diffs) + hint)
                 else: entry["effective_verified"] = True
         elif veq(entry, "outcome", "APPLIED"): entry.setdefault("effective_verified", False)
         outcome = entry["outcome"]
@@ -349,9 +345,9 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
         detail = ('{} ({})'.format(entry['provider'], entry['provider_path']) if outcome == "INTENTIONAL_OWNER"
                   else '{} keys={} skipped={}{}'.format(entry['file'], vl(entry, 'keys'), vl(entry, 'skipped_keys'), kept_s) if veq(entry, "status", "ok")
                   else f"({reason or ''})")
-        print('[mcm] {}: {} {}'.format(pid, outcome, detail))
+        pfm('[mcm] {}: {} {}', pid, outcome, detail)
     for rel in stale: print(f"[mcm] removed stale {rel}")
-    print('[mcm] {} into {} (receipt {}, in profile: {})'.format('would write' if dry_run else 'wrote', folder, report['receipt'], in_profile))
+    pfm('[mcm] {} into {} (receipt {}, in profile: {})', 'would write' if dry_run else 'wrote', folder, report['receipt'], in_profile)
     return report
 def _load_presets(presets=None):
     presets = read_json(PRESETS_FILE) if presets is None else presets
@@ -377,9 +373,9 @@ def verify_applied(ctx, presets=None):
     res = mk('status checked not_applicable differences skipped_keys intentional_owner', "FAIL", [], [], [], {}, [])
     for pid, sections in presets.items():
         if pid == "__policy__": continue
-        def differ(msg): return res["differences"].append(pid + msg)
+        def differ(msg): return vapp(res, "differences", pid + msg)
         try: source, _raw, applied, skipped = _resolve_defaults(mods_dir, enabled, pid, sections, raise_on_bad_ini=True)
-        except (OSError, MCMPresetError) as exc:
+        except _EL1 as exc:
             differ(f": defaults unreadable: {exc}")
             continue
         if source is None:
@@ -398,7 +394,7 @@ def verify_applied(ctx, presets=None):
             vapp(res, "intentional_owner", found)
             continue
         try: index = _ci_pairs(_written_pairs(path.read_bytes()))
-        except (OSError, MCMPresetError) as exc:
+        except _EL1 as exc:
             differ(': {} unreadable: {}'.format(path, exc))
             continue
         for s, k, v in applied:
@@ -412,17 +408,18 @@ def verify_applied(ctx, presets=None):
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
     cores = int(cpu_cores if cpu_cores is not None else _try(_stab._physical_cores) or os.cpu_count() or 4)
     ram = round(ram_gb if ram_gb is not None else _try(lambda: _stab._hw.memory_status().total_phys / _stab.GIB) or 8)
-    threads = max(int(cs_cfg.get("min_threads", 2)), min(cores - 2, ram // 2, int(cs_cfg.get("max_threads", 12))))
+    threads = max(gi(cs_cfg, "min_threads", 2), min(cores - 2, ram // 2, gi(cs_cfg, "max_threads", 12)))
     return {"cpu_cores": cores, "total_ram_gb": ram, "compiler_threads": threads}
 def _repair_controlmap(text, reserved):
-    lines = text.splitlines(keepends=True)
+    lines = slines(text)
     repaired = set()
     begun = False
     start = next((i for i, l in enumerate(lines) if _QR104.match(l)), 0)
     def clash(c): return c in reserved or 0x47 <= c <= 0x53
     for i in range(start, len(lines)):
         if begun and not vstrip(lines, i): break
-        begun, cols = begun or bool(vstrip(lines, i) and nsw(lines[i], "//")), _QR105.split(lines[i])
+        begun = begun or bool(vstrip(lines, i) and nsw(lines[i], "//"))
+        cols = _QR105.split(lines[i])
         if nfm(_QR106, cols[0]) or llt(cols, 9): continue
         keys = [(k, _try(lambda k=k: int(k, 16), -1, ValueError)) for k in cols[2].split(",")]
         if vstrip(cols, 8) != "0" and not (lgt(keys, 1) and any(clash(c) for _, c in keys)): continue
@@ -436,15 +433,16 @@ def _overlay_wins(roots, rivals):
     names = [_cf(o) for o, _ in roots]
     return mine in names and all(names.index(mine) < names.index(r) for r in rivals)
 def _entries(folder): return _try(lambda: list(os.scandir(folder)), [], OSError)
-def _sorted_entries(folder): return sorted(_entries(folder), key=lambda e: _cf(e.name))
+def _sorted_entries(folder): return sk(_entries(folder), lambda e: _cf(e.name))
 def _ini_vals(path): return _tune_values(_tune_text(Path(path))[0])
 def _plugin_inis(prof, tops, overlay_root, managed):
-    managed, out = dict(managed), {}
+    managed = dict(managed)
+    out = {}
     for f in gt(read_json_dict(prof / "modops-tune.json"), "files"):
         if _cf(vp(f, "path").name) in _QT107:
-            managed.update({(r["section"], r["key"]): str(r["new"]) for r in f["settings"]})
+            managed.update({(r["section"], r["key"]): vs(r, "new") for r in f["settings"]})
     others = [top for owner, top in tops.items() if not _eq(owner, MOD_NAME)]
-    for e in filter(None, (nx((top[n] for top in others if n in top)) for n in (_cf(Path(p).stem) + ".ini" for p in _stab.active_plugins_list(prof)))):
+    for e in filter(None, (nx((top[n] for top in others if n in top)) for n in (_cf(Path(p).stem) + ".ini" for p in _sta_active_plugins_list(prof)))):
         theirs = _ini_vals(e.path)
         copy = _ini_vals(overlay_root / e.name)
         for (s, k), v in managed.items():
@@ -457,11 +455,11 @@ def key_problems(ctx):
     seen = set()
     found = {}
     known = reg["sources"]
-    for base, root in itertools.product(_KEY_BASES, ((mo2 / "overwrite", *(mo2 / "mods" / n for n in enabled_mods(Path(ctx.profile_dir)))))):
+    for base, root in itertools.product(_KEY_BASES, ((mo2 / "overwrite", *(Path(mo2, "mods", n) for n in enabled_mods(Path(ctx.profile_dir)))))):
         for e in (*(top := _entries(root / base)), *(x for d in top if isd(d) for x in _entries(d.path))):
-            rel = _cf(relp(Path(e.path), root))
+            rel = _cf(relp(p_ent(e), root))
             if new(rel, _KEY_EXTS) or rel in seen or seen.add(rel) or fsz(e) > 200_000: continue
-            text = _tune_text(Path(e.path))[0]
+            text = _tune_text(p_ent(e))[0]
             name = _QR108.sub(r"\1\2", rel)
             if base == "MCM/Settings": name = name.removesuffix(".ini")
             if (is_json := rel.endswith(".json")):
@@ -471,12 +469,10 @@ def key_problems(ctx):
                 rows = _tune_values(text)
             for (sec, k), v in rows.items():
                 fk = f"{sec}.{k}"
-                sk = f"{name}|{fk}"
-                if sk in found or nrx(_QR110, fk) or _QR111.search(fk): continue
+                if (sk := f"{name}|{fk}") in found or nrx(_QR110, fk) or _QR111.search(fk): continue
                 parsed = []
                 for raw_v in (v if is_json else v[-1:]):
-                    val = raw_v.strip('"')
-                    if _QR112.fullmatch(val): parsed.append(-1)
+                    if _QR112.fullmatch((val := raw_v.strip('"'))): parsed.append(-1)
                     elif (m := _QR113.fullmatch(val)) and (n := int(m[2], 0)) > (0 if m[1] else 1):
                         parsed.append(n if nv(m, 1) else n + (58 if n < 11 else 76))
                 if parsed: found[sk] = suniq(parsed)
@@ -510,8 +506,7 @@ def _hud_coord_warnings(found, acc_bar_1080):
         if hits := found(rel):
             for (sec, k), v in _ini_vals(sub2(hits, 0, 1)).items():
                 if sec != "main": continue
-                fv = _try(lambda x=v[-1]: float(x), None, ValueError)
-                if fv is None: continue
+                if (fv := _try(lambda x=v[-1]: float(x), None, ValueError)) is None: continue
                 if "scale" in k and not (0.0 < fv <= 200.0):
                     _b0('{} [Main] {}={:g} out of (0, 200]'.format(Path(rel).name, k, fv))
                 elif _QR120.search(k) and not (-1000.0 <= fv <= 3840.0):
@@ -524,8 +519,8 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     prof = Path(ctx.profile_dir)
     mine = _cf(MOD_NAME)
     _c0 = mo2 / "overwrite"
-    roots = [("overwrite", _c0)] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)]
-    overlay_root = mo2 / "mods" / MOD_NAME
+    roots = [("overwrite", _c0)] + [(n, Path(mo2, "mods", n)) for n in enabled_mods(prof)]
+    overlay_root = Path(mo2, "mods", MOD_NAME)
     cs_cfg, oar_cfg, ini_cfg = gv(cfg, 'community_shaders oar ini')
     hw, writes, diffs, warnings, blocked = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg), {}, [], [], []
     tops = {name: {_cf(e.name): e for e in _entries(root)} for name, root in roots}
@@ -556,7 +551,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         if cs_changes:
             diffs.extend(f"{cs_path} {c}" for c in cs_changes)
             nl = "\r\n" if "\r\n" in cs_text else "\n"
-            body = _jdumps(cs_data, indent=1, ensure_ascii=False).replace("\n", nl) + (nl if cs_text.endswith(_QT121) else "")
+            body = jdump(cs_data, indent=1).replace("\n", nl) + (nl if cs_text.endswith(_QT121) else "")
             writes[cs_path] = cs_bom + body.encode(cs_enc)
         cs_audit = mk('status path owner compiler_threads first_time_setup_completed changes',
             "DRIFT" if cs_changes else "OK", str(cs_path), cs_owner, hw["compiler_threads"], True, cs_changes,
@@ -574,7 +569,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         oar_owner, oar_path = oar_hits[0]
         oar_tuned = _tune_text(oar_path)
         sec, key = gv(oar_cfg, 'section key')
-        want = str(oar_cfg["value"])
+        want = vs(oar_cfg, "value")
         _need(int(want) <= 65534, "OAR uAnimationLimit must be <= 65534")
         oar_audit.update(path=str(oar_path), owner=oar_owner)
         if signed_ok:
@@ -582,7 +577,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             upd_k(oar_audit, 'status animation_limit increase_animation_limit', plan_ini(oar_path, oar_tuned, oar_pairs), int(want), True)
         else:
             reason = '{} [{}] {} is not {}'.format(oar_cfg['engine_fixes_path'], gate['section'], gate['key'], gate['value'])
-            blocked.append({"component": "oar", "reason": reason})
+            ap_d(blocked, 'component reason', "oar", reason)
             if any(_try(lambda x=v: int(x) > 32767, False, ValueError) for v in gt(_tune_values(oar_tuned[0]), (_cf(sec), _cf(key)))):
                 note('{} [{}] {}: >32767 while {}!=true'.format(oar_path, sec, key, gate['key']))
             oar_audit.update(status="BLOCKED", blocked_reason=reason)
@@ -610,10 +605,8 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         if _cf(p.name) not in ("meta.ini", *_folded(plugin_inis), *_folded(root_overlays)): note(f"{p}: stale copy of a plugin INI", p, None)
     acc_bar_1080 = 0
     if acc_hits := found("SKSE/Plugins/AlternateConversationCamera.ini"):
-        acc_vals = _ini_vals(sub2(acc_hits, 0, 1))
-        if vstrip(acc_vals.get(_QT122, ["0"]), -1).lower() in _QT123:
-            acc_bar_1080 = (max(0, _try(lambda: int(float(acc_vals.get(_QT124, ["175"])[-1])), 175, ValueError)) * 54 + 99) // 100
-            if acc_bar_1080 > 0:
+        if vstrip((acc_vals := _ini_vals(sub2(acc_hits, 0, 1))).get(_QT122, ["0"]), -1).lower() in _QT123:
+            if (acc_bar_1080 := (max(0, _try(lambda: int(float(acc_vals.get(_QT124, ["175"])[-1])), 175, ValueError)) * 54 + 99) // 100) > 0:
                 ini_overlays.setdefault("SKSE/Plugins/DialogueMoreNPCInfo.ini", {}).setdefault("Window", {})["iPosY"] = [str(320 + acc_bar_1080 + 15), "320"]
     for rel, secs in {**ini_overlays, **plugin_inis}.items():
         if not (hits := [h for h in found(rel) if _cf(h[0]) != mine]): continue
@@ -639,7 +632,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     target = overlay_root / cm_rel
     if cm_hits := [h for h in found(cm_rel) if _cf(h[0]) not in (mine, "overwrite")]:
         cm_owner, cm_src = cm_hits[0]
-        reserved = {a["dik"] for a in gt(read_json(HOTKEYS_FILE), "assignments") if isinstance(a.get("dik"), int)}
+        reserved = {a["dik"] for a in gt(read_json(HOTKEYS_FILE), "assignments") if gt_i(a, "dik")}
         text, enc, bom = _tune_text(cm_src)
         fixed, repaired = _repair_controlmap(text, reserved)
         want = bom + fixed.encode(enc)
@@ -660,14 +653,14 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         fs_hits = found(fs_cfg["path"])
         fs_drift = []
         overlay = overlay_root / fs_cfg["path"]
-        skeletons = int(fs_cfg.get("min_skeletons", 20))
+        skeletons = gi(fs_cfg, "min_skeletons", 20)
         rivals = [h for h in fs_hits if _cf(h[0]) not in (mine, "overwrite")]
         base = next((h for h in rivals if _cf(h[0]).startswith("faster hdt-smp")), rivals[0] if rivals else None)
         for tgt, src in ((overlay, base and base[1]), *((p, p) for o, p in fs_hits[:1] if o == "overwrite")):
             data = read_json(src) if src else {}
             _need(is_dict(data) and all(is_dict(gd(data, s)) for s in fs_cfg["ensure"]), f"FSMP config is not an object: {src}")
             for sec, pairs in vit(fs_cfg, "ensure"): upd_d(data, sec, pairs)
-            data["smp"]["maximumActiveSkeletons"] = max(int(gnum(data["smp"], "maximumActiveSkeletons")), skeletons)
+            data["smp"]["maximumActiveSkeletons"] = max(gi0(data["smp"], "maximumActiveSkeletons"), skeletons)
             if read_json_or(tgt) != data:
                 fs_drift.append(str(tgt))
                 note(f"{tgt}: FSMP wind off and maximumActiveSkeletons >= {skeletons}", tgt, _json_bytes(data, ensure_ascii=False))
@@ -677,9 +670,9 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     sc_cfg = gmap(cfg, "smoothcam")
     sc_audit = {"status": "NOT_APPLICABLE", "reason": "SmoothCam.dll or preset not installed"}
     if sc_cfg and found(sc_cfg["dll_gate"]):
-        preset_hit = nx(((o, Path(e.path), d) for o, r in roots[1:] if _cf(o) != mine and (pd := _find(r, _QT125))
+        preset_hit = nx(((o, p_ent(e), d) for o, r in roots[1:] if _cf(o) != mine and (pd := _find(r, _QT125))
              for e in _sorted_entries(pd)
-             if isf(e) and _QR126.fullmatch(e.name) and is_dict(d := read_json_or(Path(e.path), None)) and d))
+             if isf(e) and _QR126.fullmatch(e.name) and is_dict(d := read_json_or(p_ent(e), None)) and d))
         if preset_hit:
             sc_owner, sc_src, sc_data = preset_hit
             _c1 = sc_cfg["target"]
@@ -689,15 +682,13 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                 sc_drift = True
                 note('{}: SmoothCam preset from {} ({})'.format(sc_tgt, sc_owner, sc_src.name), sc_tgt, _json_bytes(sc_data, ensure_ascii=False))
             ow_sc = _find(_c0, Path(_c1).parts)
-            van = gmap(sc_cfg, "vanilla_defaults")
             eff_path = sc_tgt
             if ow_sc is not None and (isf(ow_sc) or _is_link(ow_sc)):
-                ow_d = None if _is_link(ow_sc) else read_json_or(ow_sc, None)
-                if ndict(ow_d):
+                if ndict((ow_d := None if _is_link(ow_sc) else read_json_or(ow_sc, None))):
                     sc_drift = True
                     eff_path = ow_sc
                     note('{}: unreadable SmoothCam.json shadows {} preset'.format(ow_sc, sc_owner))
-                elif ow_d != sc_data and _sc_vanilla_match(ow_d, van):
+                elif ow_d != sc_data and _sc_vanilla_match(ow_d, gmap(sc_cfg, "vanilla_defaults")):
                     sc_drift = ow_cleared = True
                     note('{}: untouched vanilla SmoothCam.json shadows {} preset'.format(ow_sc, sc_owner), ow_sc, None)
                 else:
@@ -705,7 +696,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                     player_override = ow_d != sc_data
             sc_rivals = [_cf(o) for o, _ in found(_c1) if _cf(o) not in (mine, "overwrite")]
             if (sc_miss := (not player_override) and not _overlay_wins(roots, sc_rivals)):
-                note(f"{sc_tgt}: overlay does not win the VFS (needs {MOD_NAME} enabled above SmoothCam.json providers)")
+                note('{}: overlay does not win the VFS (needs {} enabled above SmoothCam.json providers)'.format(sc_tgt, MOD_NAME))
             sc_audit = {"status": "DRIFT" if (sc_drift or sc_miss) else "OK", "path": str(eff_path),
                         "preset_owner": sc_owner, "preset_file": sc_src.name, "overwrite_cleared": ow_cleared,
                         **({"player_override": True} if player_override else {})}
@@ -748,8 +739,9 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             data = read_json_or(jf)
             hit = False
             for d in data if is_list(data) else [data]:
-                if is_dict(d) and is_text(d.get("target")) and (m := _QR127.match(d["target"])):
-                    d["target"], hit = ("Data\\" if m[1] else "") + "BaseObjectSwapper\\" + m[2], True
+                if is_dict(d) and gt_s(d, "target") and (m := _QR127.match(d["target"])):
+                    d["target"] = ("Data\\" if m[1] else "") + "BaseObjectSwapper\\" + m[2]
+                    hit = True
             if hit:
                 writes[jf] = _json_bytes(data, ensure_ascii=False)
                 migrated(jf, "RuntimeFileResolver legacy root _SWAP.ini target", "BaseObjectSwapper")
@@ -774,7 +766,7 @@ _BSA_PEX_VER = "v2"
 def _sc_vanilla_match(d, spec):
     return bool(is_dict(d) and is_dict(spec) and spec) and all(
         k in d and (_sc_vanilla_match(d[k], v) if is_dict(v)
-                    else is_bool(d[k]) and veq(d, k, v) if isinstance(v, bool)
+                    else is_bool(d[k]) and veq(d, k, v) if is_bool(v)
                     else nis(d[k], bool) and is_num(d[k]) and abs(d[k] - v) <= 1e-4
                     if is_num(v) else veq(d, k, v))
         for k, v in spec.items()
@@ -791,7 +783,7 @@ def _bsa_pex_entries(bsa, tr, disk, dirty, live):
     except _E_OV: return ()
     rows = []
     ok = True
-    for p in sorted(res.values(), key=lambda x: _cf(x.name)):
+    for p in sk(res.values(), lambda x: _cf(x.name)):
         if new(_cf(p.name), ".pex"): continue
         try: ap(rows, p.name, _pex_classic(p.read_bytes()))
         except _E_OV: ok = False
@@ -803,24 +795,24 @@ def _bsa_pex_entries(bsa, tr, disk, dirty, live):
     return out
 def undecided_menus(ctx, presets=None):
     tr, presets, left, mo2, prof = __import__("modops_translate"), _load_presets(presets), [], Path(ctx.mo2), Path(ctx.profile_dir)
-    done = _folded((*presets, *sub2(presets, "__policy__", "defaults_ok"), *(r["script"] for r in read_json(RUNTIME_PRESETS_FILE)["classic_papyrus_mcms"])))
+    done = _folded((*presets, *sub2(presets, "__policy__", "defaults_ok"), *(plki(read_json(RUNTIME_PRESETS_FILE)["classic_papyrus_mcms"], "script"))))
     cpath = mo2.joinpath(*_BSA_PEX_CACHE)
     disk = d if is_dict(d := _try(lambda: marshal.loads(cpath.read_bytes()), {}, (OSError, ValueError, EOFError, TypeError))) else {}
     dirty = []
     live = set()
-    mod_roots = [(m, mo2 / "mods" / m) for m in enabled_mods(prof) if _cf(m) != "modops - cht fill"]
+    mod_roots = [(m, Path(mo2, "mods", m)) for m in enabled_mods(prof) if _cf(m) != "modops - cht fill"]
     for mod, root in [("overwrite", mo2 / "overwrite"), *mod_roots]:
         if mod != "overwrite" and (mcfg := _find(root, _QT982)):
             for d in _sorted_entries(mcfg):
-                if isd(d) and _child(Path(d.path), "settings.ini") and _cf(d.name) not in done:
+                if isd(d) and _child(p_ent(d), "settings.ini") and _cf(d.name) not in done:
                     done.add(_cf(d.name))
                     left.append(f"{mod}: {d.name}")
         if sdir := _find(root, ("Scripts",)):
             for e in _sorted_entries(sdir):
                 if isf(e) and _cf(e.name).endswith(".pex") and _cf(e.name) not in done:
                     done.add(_cf(e.name))
-                    if _pex_classic(_try(Path(e.path).read_bytes, b"", (OSError, ValueError))): left.append(f"{mod}: {e.name}")
-    act = {_cf(Path(p).stem) for p in _stab.active_plugins_list(prof)} if isf(prof / "plugins.txt") else set()
+                    if _pex_classic(_try(p_ent(e).read_bytes, b"", (OSError, ValueError))): left.append(f"{mod}: {e.name}")
+    act = {_cf(Path(p).stem) for p in _sta_active_plugins_list(prof)} if isf(prof / "plugins.txt") else set()
     ini_b = {_cf(x.strip()) for fn in _QT983 if act and isf(ip := prof / fn)
              for (s, k), vs in _ini_vals(ip).items() if s == "archive" and k.startswith("sresourcearchivelist")
              for x in vs[-1].split(",") if x.strip()}
@@ -828,16 +820,17 @@ def undecided_menus(ctx, presets=None):
         for e in _sorted_entries(root):
             if nisf(e) or new(bn := _cf(e.name), ".bsa"): continue
             if act and bn not in ini_b and nany(((bs := bn[:-4]) == s or bs.startswith(s + " - ") for s in act)): continue
-            for name, classic in _bsa_pex_entries(Path(e.path), tr, disk, dirty, live):
+            for name, classic in _bsa_pex_entries(p_ent(e), tr, disk, dirty, live):
                 if _cf(name) not in done and (done.add(_cf(name)) or classic): left.append(f"{mod}: {name}")
     kept = {k: v for k, v in disk.items() if isinstance(k, tuple) and k[:1] == (_BSA_PEX_VER,)}
-    if lgt(kept, 8192): kept = {k: kept[k] for k in (*(k for k in kept if k in live), *[k for k in kept if k not in live][:6144])}
+    if lgt(kept, 8192): kept = {k: kept[k] for k in (*(k for k in kept if k in live), *excl(kept, live)[:6144])}
     if (dirty or lne(kept, len(disk))) and not gaf(ctx, "dry"):
         _try(lambda: _write_atomic(cpath, marshal.dumps(kept, 4)), None, OSError)
     return left
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
-    snap, audit["undecided_menus"], audit["key_problems"] = None, undecided_menus(ctx), key_problems(ctx)
+    snap = None
+    upd_k(audit, 'undecided_menus key_problems', undecided_menus(ctx), key_problems(ctx))
     for problem in (*(f"no settings decision for {n}" for n in audit["undecided_menus"]), *audit["key_problems"]):
         print(f"[mcm] WARNING: {problem}")
     if writes and not dry_run:
@@ -849,7 +842,7 @@ def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
             raise
     for sec in (*(audit[k] for k in _AUDIT_SECS), *sub2(audit, "ini", "files").values()):
         if geq(sec, "status", "DRIFT"): sec["status"] = "WOULD_WRITE" if dry_run else "APPLIED"
-    upd_k(audit, 'dry_run snapshot written_files status', dry_run, snap, [] if dry_run else [str(p) for p in writes],
+    upd_k(audit, 'dry_run snapshot written_files status', dry_run, snap, [] if dry_run else lmap(str, writes),
             "DRY_RUN" if dry_run else ("APPLIED_WITH_BLOCKS" if audit["blocked"] else "APPLIED"))
     if not dry_run: write_json(pf(ctx, AUDIT_FILE), audit)
     return audit
@@ -858,3 +851,4 @@ def verify_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     return mku(audit, 'undecided_menus key_problems status differences',
         undecided_menus(ctx), key_problems(ctx), "FAIL" if diffs else "PASS", diffs,
     )
+_EL1 = (MCMPresetError, OSError)

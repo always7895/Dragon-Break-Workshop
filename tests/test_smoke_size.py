@@ -36,9 +36,9 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for scale in ({"size": 999}, {"size": 1250}, {"size_max": 500}, {"size_unit": 1000}, {"size": True}, {"size_max": 9501}):
             with self.subTest(scale=scale), self.assertRaises(modops.ModopsError): size_policy({"scale": dict({"size": 1000}, **scale)})
         policy = size_policy({"scale": {"size": 1000}})
-        for value in (999, 1250, 5500, True):
+        for value in (999, 1250, 10500, True):
             with self.subTest(value=value), self.assertRaises(modops.ModopsError): validate_tier(value, policy)
-        ae((5000, 5000, 5000), (validate_tier(5000, policy), *(size_policy({"scale": {"size": 10000, "size_max": 10000}})[k] for k in ("size",
+        ae((10000, 10000, 10000), (validate_tier(10000, policy), *(size_policy({"scale": {"size": 10000, "size_max": 10000}})[k] for k in ("size",
             "size_max"))))  # a list of an older version
         self.catalogue([self.entry("A"), self.entry("B", tier=2000)])
         before = rbytes(self.ctx.catalogue)

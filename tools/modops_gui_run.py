@@ -2,18 +2,13 @@ from modops_stability import _process_image_path, _try, _windows_process_api, mo
 from modops_tool_engine import manifest
 import ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
 from pathlib import Path
-from modops_shared import (
-    _E_OV, ap, as_dict, aside_owner, cf_start, cfeq, cfin, dec_u, ename, exi, fsz, g0, g2, ga, geq, gl, glist, gs,
-    gt, hash_files_many, is_dict, is_seq, isd, isf, jc, jn, lge, llt, load_consts, mkdirs, mono, mp, nany, ndict,
-    nexi, ng, nis, nisd, nisf, nrx, nsym, og, push, read_json_dict, relp, require_desktop_lease, rm_tree, rtext,
-    run_hidden, scf, sfx_p, sha256_json, sub2, terminate_tree, unlink_ok, vget, vi, vit, vl, vne, vstrip, wapi,
-    write_json,
-)
+from modops_shared import use_shared, wapi
+use_shared(globals(), 'gui_run_c')
 from ctypes import byref as _byref, c_int as _cint, c_void_p as _cvp
 from re import M as _RM, search as _rsearch
 from contextlib import suppress as _sup
 from modops_win32 import dll as wdll
-load_consts(globals(), "gui_run_c")
+from ctypes import POINTER as _cptr, create_unicode_buffer as _cub
 class AutogenError(RuntimeError): ui_tree = None
 sha256_text = sha256_json
 def default_fetch_json(url, timeout=3):
@@ -24,9 +19,13 @@ def _default_read_text(path): return _try(lambda: rtext(Path(path)), '', OSError
 class Hooks:
     def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None,
                  launch=None, uia=None, terminate=None, read_text=None, pick=None, finish=None):
-        self.now, self.sleep, self.fetch_json = now, sleep, fetch_json
+        self.now = now
+        self.sleep = sleep
+        self.fetch_json = fetch_json
         self.finish = finish or (lambda exe: close_finished(exe))
-        self.lease, self.launch, self.uia = lease or require_desktop_lease, launch, uia
+        self.lease = lease or require_desktop_lease
+        self.launch = launch
+        self.uia = uia
         self.pick = pick or (lambda exe, what, timeout: (set_grass_lod if is_dict(what) else pick_worldspaces)(exe, what, timeout))
         self.terminate = terminate or (lambda pid: terminate_tree(pid, runner=subprocess.run))
         self.read_text = read_text or _default_read_text
@@ -67,7 +66,7 @@ COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in vit(m
 def completion_button(tool, text):
     if not (spec := tool.get("completion_dialog")) or not text: return ""
     head, _, tail = str(text).partition(" [buttons: ")
-    if not tail.endswith("]") or not _rsearch(spec["instruction_regex"], head.split(" | ")[0]): return ""
+    if new(tail, "]") or not _rsearch(spec["instruction_regex"], head.split(" | ")[0]): return ""
     present = {scf(n): n.strip() for n in tail[:-1].split(", ")}
     return next((present[w.casefold()] for w in spec["buttons"] if nrx(_UNSAFE_BUTTON, w) and cfin(w, present)), "")
 def log_confirms_completion(hooks, tool, *, attempts=3, pause=2, prompt=""):
@@ -139,7 +138,7 @@ class Form:
             if mono() >= end: raise AutogenError('UI_STEP_FAILED: {}: its window {} did not open'.format(Path(exe).stem, cls))
             time.sleep(1)
         def add(h, _):
-            self.call("GetClassNameW", _cint, (W.HWND, W.LPWSTR, _cint), h, buf := ctypes.create_unicode_buffer(100), 100)
+            self.call("GetClassNameW", _cint, (W.HWND, W.LPWSTR, _cint), h, buf := _cub(100), 100)
             return push(self.kids, buf.value, h) or True
         self.top = form
         self.call("EnumChildWindows", W.BOOL, (W.HWND, proto := ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM), W.LPARAM), form, proto(add), 0)
@@ -147,18 +146,18 @@ class Form:
     def send(self, h, msg, w=0, l=None, name="SendMessageW"): return self.call(name, ctypes.c_ssize_t,
             (self.W.HWND, self.W.UINT, ctypes.c_size_t, _cvp), h, msg, w, l)
     def text(self, h, msg=0xD, w=300):
-        self.send(h, msg, w, buf := ctypes.create_unicode_buffer(300))
+        self.send(h, msg, w, buf := _cub(300))
         return buf.value
     def holds(self, h, words):
         def ask(msg, w, buf=None):
             self.call("SendMessageTimeoutW", ctypes.c_ssize_t,
                     (self.W.HWND, self.W.UINT, ctypes.c_size_t, _cvp, self.W.UINT, self.W.UINT,
-                            ctypes.POINTER(ctypes.c_size_t)), h, msg, w, buf, 2, 5000, _byref(n := ctypes.c_size_t()))
+                            _cptr(ctypes.c_size_t)), h, msg, w, buf, 2, 5000, _byref(n := ctypes.c_size_t()))
             return n.value
-        ask(0xD, (size := ask(0xE, 0) + 1), buf := ctypes.create_unicode_buffer(size))
+        ask(0xD, (size := ask(0xE, 0) + 1), buf := _cub(size))
         return any(words.encode(code) in ctypes.string_at(buf, 2 * size) for code in _QT1)
     def owner(self, h):
-        self.call("GetWindowThreadProcessId", self.W.DWORD, (self.W.HWND, ctypes.POINTER(self.W.DWORD)), h, _byref(pid := self.W.DWORD()))
+        self.call("GetWindowThreadProcessId", self.W.DWORD, (self.W.HWND, _cptr(self.W.DWORD)), h, _byref(pid := self.W.DWORD()))
         if self.image: return self.image(pid.value)
         if not (process := (k := _windows_process_api()).OpenProcess(0x1000, False, pid.value)): return
         try: return _process_image_path(k, process)
@@ -214,14 +213,14 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     proc = None
     try:
         check_switches(tool)
-        evidence["guard"] = guard(hooks, label, idle_wait_seconds=int(g0(tool, "idle_wait_seconds")))
+        evidence["guard"] = guard(hooks, label, idle_wait_seconds=gi0(tool, "idle_wait_seconds"))
         if hooks.launch is None: raise AutogenError(f"NO_LAUNCHER: {label}")
         evidence["old_log"] = set_aside_old_log(_c0("log_path"))
         proc = hooks.launch(tool["exe"], list(gl(tool, "args")))
         with mo2_dialog_guard(proc):
             base = {"process": gs(tool, "process"), "title_regex": gs(tool, "title_regex"), "timeout": int(_c0("ui_timeout_seconds", 120))}
             if _c0("error_pane"): base["error_pane"] = tool["error_pane"]
-            if isinstance(ga(proc, "pid"), int) and proc.pid > 0: base["root_pid"] = proc.pid
+            if is_int(ga(proc, "pid")) and proc.pid > 0: base["root_pid"] = proc.pid
             run_ui(hooks, {**base, 'steps': [{"op": "wait_window"}, *gl(tool, "setup_steps"), *gl(tool, "start_steps")]}, label + " start")
             if what := _c0("worlds") or _c0("grass"): hooks.pick(tool["exe"], what, base["timeout"])
             seen = []
@@ -233,7 +232,8 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                 process=proc, poll_seconds=int(_c0("poll_seconds", 5)), dialog=look,
             )
             if outcome == "EXITED" and _c0("worlds") and log_confirms_completion(hooks, tool): outcome = "SUCCESS"  # xLODGen writes its log as it closes
-            evidence["log_outcome"], clicked = outcome, ""
+            evidence["log_outcome"] = outcome
+            clicked = ""
             def answer_completion(text):
                 button = completion_button(tool, text)
                 if not button or not log_confirms_completion(hooks, tool, prompt=str(text).partition(" [buttons: ")[0].split(" | ")[0]): return ""
@@ -256,11 +256,11 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                 _wait_process_exit(proc, min(15, exit_wait))
                 raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
             evidence["exit_code"] = code = proc.poll() if proc is not None else None
-            if isinstance(code, int) and code != 0: raise AutogenError('TOOL_EXIT_CODE: {}: {}'.format(label, code))
-            evidence["final_log"], evidence["status"] = check_final_log(hooks, tool), "SUCCESS"
+            if is_int(code) and code != 0: raise AutogenError('TOOL_EXIT_CODE: {}: {}'.format(label, code))
+            upd_k(evidence, 'final_log status', check_final_log(hooks, tool), "SUCCESS")
             return evidence
     except AutogenError as exc:
-        evidence["status"], evidence["error"] = "FAILED", str(exc)
+        upd_k(evidence, 'status error', "FAILED", str(exc))
         if ga(exc, "ui_tree"): evidence["ui_tree"] = exc.ui_tree
         raise
     finally:
@@ -270,13 +270,13 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         evidence["seconds"] = round(hooks.now() - started, 1)
         _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
 def _tree_hashes(root):
-    paths = [p for p in sorted(root.rglob("*")) if isf(p)]
+    paths = lflt(isf, sorted(grglob(root)))
     return dict(zip((relp(p, root) for p in paths), hash_files_many(paths)))
 def _plain_dir_same_dev(src, dst_parent):
     def _chk():
         st = os.lstat(src)
         return (nsym(src) and stat.S_ISDIR(st.st_mode)
-                and not (getattr(st, "st_file_attributes", 0) & 0x400) and st.st_dev == os.stat(dst_parent).st_dev)
+                and not (gaf(st, "st_file_attributes") & 0x400) and st.st_dev == os.stat(dst_parent).st_dev)
     return _try(_chk, False, OSError)
 def _retry_replace(src, dst):
     for wait in _QT0:
@@ -288,18 +288,17 @@ def keep_file_times(new, old, *, new_hashes=None, old_hashes=None, old_stats=Non
     nh = new_hashes or {}
     oh = old_hashes or {}
     os_map = old_stats or {}
-    for path in Path(new).rglob("*"):
+    for path in grglob(Path(new)):
         with _sup(OSError):
             if not (isf(path) and isf(was := Path(old, rel := relp(path, new)))): continue
             wst = was.stat()
             rst = os_map.get(rel)
             trusted = rel in oh and rel in nh and is_seq(rst) and list(rst) == [wst.st_size, wst.st_mtime_ns]
-            if (same := (oh[rel] == nh[rel] and wst.st_size == fsz(path)) if trusted else filecmp.cmp(path, was, shallow=False)): os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
+            if (same := (veq(oh, rel, nh[rel]) and wst.st_size == fsz(path)) if trusted else filecmp.cmp(path, was, shallow=False)): os.utime(path, ns=(wst.st_atime_ns, wst.st_mtime_ns))
 def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, fingerprint,
                    extra=None, receipt_name=".modops-autogen.json", move=False):
-    if nisd(produced) or nany((isf(p) for p in produced.rglob("*"))): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
-    target = mp(ctx, mod_name)
-    if target.is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
+    if nisd(produced) or nany(map(isf, grglob(produced))): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
+    if (target := mp(ctx, mod_name)).is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
     snap = snapshot(ctx, mods=[mod_name])
     stage = sfx_p(target, ".modops-new")
     moved = False
@@ -315,10 +314,10 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
             if not moved: shutil.copytree(produced, stage)
             if is_dyndolod:
                 if pruned := __import__("modops_lod").prune_orphan_underside_nifs(stage, ctx):
-                    print('[lod] pruned {} orphan underside NIF(s) without LOD32 terrain: {}'.format(len(pruned), jc(pruned[:4])))
+                    pfm('[lod] pruned {} orphan underside NIF(s) without LOD32 terrain: {}', len(pruned), jc(pruned[:4]))
             files = _tree_hashes(stage)
             old_rec = read_json_dict(target / receipt_name) if isd(target) else {}
-            keep_file_times(stage, target, new_hashes=files, old_hashes=as_dict(old_rec.get("files")), old_stats=as_dict(old_rec.get("file_stat")))
+            keep_file_times(stage, target, new_hashes=files, old_hashes=gad(old_rec, "files"), old_stats=gad(old_rec, "file_stat"))
             file_stat = {rel: [(st := (stage / rel).stat()).st_size, st.st_mtime_ns] for rel in files if isf(stage / rel)}
             rec = {"schema": schema, "input_fingerprint": fingerprint, "files": files, "file_stat": file_stat, **(extra or {})}
             write_json(stage / receipt_name, rec, indent=1)
@@ -372,15 +371,15 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     have = set()
     for path in [*base.glob("[Tt]extures/[Tt]errain/*/*.dds"), *base.glob("[Mm]eshes/[Tt]errain/*/*.btr")]:
         if not (m := _QR103.fullmatch(path.name)): continue
-        have.add((m[1].casefold(), vi(m, 2), kind := (m[3] or "").casefold() + "." + m[4].casefold()))
-        if kind == ".dds": push(tiles, m[1].casefold(), path)
+        have.add((cfk(m, 1), vi(m, 2), kind := (m[3] or "").casefold() + "." + cfk(m, 4)))
+        if kind == ".dds": push(tiles, cfk(m, 1), path)
     if gaps := ['{} LOD{} {}'.format(w, n, k) for w in worlds for n in _QT300 for k in _QT973 if (w.casefold(), n,
-        k) not in have]: raise AutogenError(f"TERRAIN_INCOMPLETE: {len(gaps)} missing, first: {gaps[0]}")
+        k) not in have]: raise AutogenError('TERRAIN_INCOMPLETE: {} missing, first: {}'.format(len(gaps), gaps[0]))
     colours = tile_colours(files := [p for rows in tiles.values() for p in rows], texconv, runner=runner)
     bad = [p.name for p, ((r, g, b), _) in zip(files, colours)
            if (min(r, b) > 128 and g < 64) or (max(r, g, b) < 3 and _is_core_terrain_world(p.parent.name))]
-    if bad: raise AutogenError(f"TERRAIN_BAD_COLOUR: {len(bad)} black or purple tiles, first: {bad[0]}")
+    if bad: raise AutogenError('TERRAIN_BAD_COLOUR: {} black or purple tiles, first: {}'.format(len(bad), bad[0]))
     lively = {w: sum(spread > 2 for (_, spread), p in zip(colours, files) if cfeq(p.parent.name,
             w)) for w in tiles}  # sea floor and unused land have one colour: 42 % of a good Tamriel, 94 % of a good Solstheim
-    if (dull := [w for w, n in lively.items() if lge(tiles[w], 400) and n * 50 < vl(tiles, w)] or [*lively] * all(n * 3 < vl(tiles, w) for w, n in lively.items())): raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + jc((f"{w} {lively[w]} of {vl(tiles, w)} with detail" for w in dull)))
+    if (dull := [w for w, n in lively.items() if lge(tiles[w], 400) and n * 50 < vl(tiles, w)] or [*lively] * all(n * 3 < vl(tiles, w) for w, n in lively.items())): raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + jc(('{} {} of {} with detail'.format(w, lively[w], vl(tiles, w)) for w in dull)))
     return {w: len(rows) for w, rows in tiles.items()}

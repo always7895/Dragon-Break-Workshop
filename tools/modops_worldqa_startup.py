@@ -1,16 +1,14 @@
 import math,time
-from modops_shared import (
-    _E_OV, ap_d, ename, ga, geq, gfl, gis, gseq, is_dict, is_int, is_list, is_seq, lge, llt, mk, nall, ndict,
-)
-_NON_MSGBOX=('book_menu_open','inventory_menu_open','magic_menu_open','map_menu_open','stats_menu_open',
- 'journal_menu_open','container_menu_open','dialogue_menu_open','crafting_menu_open','wait_menu_open')
+from modops_shared import use_shared
+use_shared(globals())
+_NON_MSGBOX = tuple(sub2(qa_table("worldqa"), "tuples", "_NON_MSGBOX"))
 def _is_msgbox_block(reply):
  if ndict(reply)or reply.get('menu_blocked')is not True or nall((gis(reply, k) for k in('ok','ready','protected'))):return False
- if any(gis(reply, k) for k in _NON_MSGBOX)or any(m!='MessageBoxMenu' for m in(gseq(reply, 'open_menus'))):return False
- return gis(reply,
-         'messagebox_open') or(reply.get('messagebox_open')is not False and all(gfl(reply, k) for k in _NON_MSGBOX)and is_list(reply.get('open_menus')))
+ return False if any(gis(reply, k) for k in _NON_MSGBOX)or any(m!='MessageBoxMenu' for m in(gseq(reply, 'open_menus'))) else gis(reply,
+         'messagebox_open') or(reply.get('messagebox_open')is not False and all(gfl(reply, k) for k in _NON_MSGBOX)and gt_l(reply, 'open_menus'))
 def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,health_check,clock=None,sleep=None,min_settle_s=25.0,quiet_s=10.0,max_wait_s=155.0,max_reply_s=0.9,fast_samples=4,sample_interval_s=1.0,background_log_rate_bps=2048.0,passive_focus_return_s=0.0,recover_combat=None,combat_recovery_after_s=12.0,combat_recovery_cooldown_s=25.0,max_combat_recoveries=3,recover_menu=None,menu_recovery_cooldown_s=5.0,max_menu_recoveries=5):
- clock,sleep= (clock or time.monotonic,sleep or time.sleep)
+ clock = clock or time.monotonic
+ sleep = sleep or time.sleep
  started=clock()
  prior_stamp=prior_change_at=quiet_since=last_combat_recovery_at=last_menu_recovery_at=last_reply=last_error=None
  consecutive=combat_streak=menu_streak=0
@@ -24,7 +22,9 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
  def recover_focus(exc):
   nonlocal last_error,reason,consecutive,quiet_since
   if passive_focus_return_s<=0 or ename(exc)!='ForegroundLost' or ga(exc, 'owner_input_at_loss')is not False:return False
-  from_t,until,consecutive= (clock(),min(started+max_wait_s,clock() +passive_focus_return_s),0)
+  from_t = clock()
+  until = min(started+max_wait_s,clock() +passive_focus_return_s)
+  consecutive = 0
   while clock() <until:
    if health_check():
     reason='GAME_HEALTH_FAILED'
@@ -115,7 +115,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
      break
     last_reply=rec
     valid_state(rec)
-    menu_recoveries.append({'t_s':round(clock()-started,3),'menu_blocked_after':rec.get('menu_blocked')})
+    ap_d(menu_recoveries, 't_s menu_blocked_after', round(clock()-started,3), rec.get('menu_blocked'))
     consecutive = 0
     menu_streak = 0
     quiet_since = None
@@ -139,7 +139,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     guard()
     rec=recover_combat()
     accepted=is_dict(rec)and geq(rec, 'command', 'combat_quiet') and all((gis(rec, k) for k in('ok','ready','protected')))
-    ap_d(combat_recoveries, 't_s accepted in_combat_after_request', round(clock() -started,3), accepted, rec.get('in_combat')if is_dict(rec)else None)
+    ap_d(combat_recoveries, 't_s accepted in_combat_after_request', round(clock() -started,3), accepted, og(rec, 'in_combat'))
     if not accepted:
      reason='COMBAT_QUIET_REFUSED'
      break
@@ -154,8 +154,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
    status = 'PASS'
    reason = 'STARTUP_BURST_QUIET_AND_NATIVE_FAST_READY'
    break
-  remaining=max_wait_s- (clock() -started)
-  if remaining>0:
+  if (remaining := max_wait_s- (clock() -started))>0:
    need=max(min_settle_s-elapsed,quiet_s-quiet_elapsed)if quiet_since is not None and consecutive>=fast_samples else sample_interval_s
    sleep(min(sample_interval_s,remaining,need)if need>0 else min(sample_interval_s,remaining))
  if status!='PASS' and reason=='STARTUP_QUIET_DEADLINE':

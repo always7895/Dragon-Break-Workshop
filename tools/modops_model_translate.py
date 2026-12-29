@@ -1,19 +1,20 @@
-import json, os, re, struct, time
+import os, re
 from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from json import dumps as _jd, loads as _jl
 from pathlib import Path
-from modops_shared import (
-    REPO_ROOT, _E_OVT, arb_p, as_dict as _dict, cfeq, cfin, cfk, cfnin, dec_r, disk_memo, enc_u, exi, fsz, g0, g2,
-    ga, gd, geq, gin, gl, gmap, gne, gnin, gs, gs_s, gseq, gstr, gt, gv, hash_file, is_dict, is_int,
-    is_link as _is_link, is_list, is_seq, is_text, isd, isf, j0, j1, jc, leq, lge, lgt, lle, llt, lne, load_consts,
-    mk, mkdirs, mku, nall, nany, ncf, ndict, nexi, nfm, ng, nis, nisd, nisf, nlist, nrx, nsw, nsym, ntext, nx,
-    qa_table, read_json_or as _json, register_cache, sha256_bytes, sk, slcf, sub2, text_of, uniq, unlink_ok, vapp,
-    veq, vget, vgt, vin, vit, vl, vne, vnin, vt, vupd, wtext,
-    ename, sitems, vp,
-    mono,
-)
+from modops_shared import use_shared, as_dict as _dict, is_link as _is_link, read_json_or as _json
+use_shared(globals())
 from struct import error as _serr
+from modops_owner_terms import file_stamp as _own_file_stamp
+from modops_s2twp import (
+    poly_template as _s2t_poly_template, polysemy_candidates as _s2t_polysemy_candidates, unmatched_polysemy_chars as _s2t_unmatched_polysemy_chars,
+)
+from modops_translate import (
+    FILL_MOD as _tra_FILL_MOD, _UI_SURFACES as _tra__UI_SURFACES, _s2twp_output as _tra__s2twp_output, batch_problems as _tra_batch_problems, glossary_filter_supported as _tra_glossary_filter_supported, glossary_hits as _tra_glossary_hits, glossary_index as _tra_glossary_index, glossary_term_occurs as _tra_glossary_term_occurs, has_cyrillic as _tra_has_cyrillic, has_hangul as _tra_has_hangul, protected_tokens as _tra_protected_tokens, strip_unify_protected as _tra_strip_unify_protected,
+)
+from modops_vfs_engine import ArchiveUnverified as _vfs_ArchiveUnverified
+_EX0 = (OSError, ValueError, _serr, _vfs_ArchiveUnverified)
 def _ut(x): return tuple(dict.fromkeys(x))
 _ul = uniq
 from re import escape as _resc, search as _rs, sub as _rsub
@@ -26,7 +27,7 @@ _VALIDATION_REASONS = vt(qa_table("model_translate"), "validation_reasons")
 _FULL_WIDTH = str.maketrans(",?!;", "\uff0c\uff1f\uff01\uff1b")
 def _safe_output(path):
     path = Path(path)
-    if _is_link(path) or (exi(path) and nisf(path)): raise ValueError("profile translation output is not an owned regular file")
+    ban(_is_link(path) or (exi(path) and nisf(path)), "profile translation output is not an owned regular file")
     return path
 def _replace_file(path, suffix, write):
     temp = _safe_output((target := _safe_output(path)).with_name(target.name + suffix))
@@ -35,17 +36,17 @@ def _replace_file(path, suffix, write):
         os.replace(temp, target)
     finally: unlink_ok(temp)
 def _save(path, value):
-    mkdirs(_safe_output(path).parent)
-    _replace_file(path, ".tmp", lambda temp: wtext(temp, _jd(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"))
-def _digest(value): return sha256_bytes(_jd(value, ensure_ascii=False, sort_keys=True, separators=_QT100).encode())
+    mkdirp(_safe_output(path))
+    _replace_file(path, ".tmp", lambda temp: wtext(temp, jdump(value, indent=2, sort_keys=True) + "\n"))
+def _digest(value): return sha256_bytes(jdump(value, sort_keys=True, separators=_QT100).encode())
 def _rules_digest(official, entries, hand, overrides, taiwan, s2t):
     unify = tr.hash_file(tr.TAIWAN_UNIFY_PATH) if isf(tr.TAIWAN_UNIFY_PATH) else None
     return _digest(mk('validator official_sources official hand overrides owner_terms taiwan taiwan_unify s2t',
         "v3", gl(official, "sources"), _digest(entries), _digest(hand), _digest(overrides), owner_terms.digest(), _digest(taiwan), unify, _digest(s2t),
     ))
-def _is_validation_rejection(reason): return is_text(reason) and any(reason.startswith(p) for p in _VALIDATION_REASONS)
+def _is_validation_rejection(reason): return is_text(reason) and amap(reason.startswith, _VALIDATION_REASONS)
 def _corpus_lowercase_words(official, rules_id):
-    raw = official.get("case_counts") if is_dict(official) and is_dict(official.get("case_counts")) else None
+    raw = official.get("case_counts") if is_dict(official) and gt_d(official, "case_counts") else None
     fallback = () if raw is not None else (gseq(official, "lowercase_words") if is_dict(official) else ())
     if (key := ((rules_id, _digest(["counts", raw] if raw is not None else ["legacy", fallback])))) not in _OFFICIAL_CORPUS_CACHE:
         if raw is not None: words = frozenset(w.casefold() for w,
@@ -54,31 +55,30 @@ def _corpus_lowercase_words(official, rules_id):
         _OFFICIAL_CORPUS_CACHE.clear()
         _OFFICIAL_CORPUS_CACHE[key] = words
     return _OFFICIAL_CORPUS_CACHE[key]
-def _term_key(text): return j1((w.casefold() for w in tr._WORD.findall(text)))
+def _term_key(text): return j1((map(cf, tr._WORD.findall(text))))
 def _obsolete_glossary_rejection(reason, enforced_terms=(), source=None, surface_forms=None, current_index=None):
     if not (is_text(reason) and reason.startswith(_GLOSSARY_PREFIX)): return False
     if cfnin(term := reason[len(_GLOSSARY_PREFIX):], enforced_terms): return True
     if is_text(source):
         key = _term_key(term)
-        if not tr.glossary_term_occurs(source, term, gseq(surface_forms, key) if surface_forms is not None else ()): return True
-        if current_index is not None: return nany((_term_key(h[0]) == key for h in tr.glossary_hits(source, current_index, limit=1 << 30)))
+        if not _tra_glossary_term_occurs(source, term, gseq(surface_forms, key) if surface_forms is not None else ()): return True
+        if current_index is not None: return nany((_term_key(h[0]) == key for h in _tra_glossary_hits(source, current_index, limit=1 << 30)))
     return False
 def _enforced_glossary_value(reason, source, current_index):
     if is_text(reason) and reason.startswith(_GLOSSARY_PREFIX) and is_text(source) and current_index is not None:
-        if key := _term_key(reason[len(_GLOSSARY_PREFIX):]): return nx((zh for en, zh in tr.glossary_hits(source, current_index,
+        if key := _term_key(reason[len(_GLOSSARY_PREFIX):]): return nx((zh for en, zh in _tra_glossary_hits(source, current_index,
                 limit=1 << 30) if _term_key(en) == key))
     return
 def _obsolete_quality_rejection(reason, enforced_terms=(), source=None, surface_forms=None, current_index=None, translated=None, recorded_value=None):
     if (reason == "value is not Traditional Chinese" and is_text(source) and is_text(translated)
-            and tr.protected_only_source(source) and tr.batch_problems(source, translated) is None): return True
+            and tr.protected_only_source(source) and _tra_batch_problems(source, translated) is None): return True
     if enforced := _enforced_glossary_value(reason, source, current_index):
         if is_text(translated):
             if enforced in translated: return True
         elif is_text(recorded_value) and recorded_value and recorded_value != enforced: return True
     return _obsolete_glossary_rejection(reason, enforced_terms, source=source, surface_forms=surface_forms, current_index=current_index)
 def _bsa_member(path, row):
-    sz, fl = gv(row, 'length flags')
-    with Path(path).open("rb") as s: return archives._member(s, row["offset"], sz & 0x3fffffff, Path(path).stat().st_size, bool(fl & 4) ^ bool(sz & 0x40000000), bsa=True, embedded=bool(fl & 0x100), version=row["version"])
+    with Path(path).open("rb") as s: return archives.bsa_member_data(s, row, fsz(path))
 def _read_strings(data, suffix): return {k: txt for k, raw in tr.parse_strings(data, suffix).items() if is_int(k) and isinstance(raw,
     bytes) and (txt := dec_r(raw.rstrip(b"\x00")).strip())}
 def _read_interface(data):
@@ -112,7 +112,7 @@ def official_glossary(game, profile_dir):
     cache_path = _safe_output(Path(profile_dir, OFFICIAL_FILE))
     old = _dict(_json(cache_path, {}))
     data = Path(game, "Data") if game else None
-    old_src = {s.get("name"): s for s in gl(old, "sources") if is_dict(s)}
+    old_src = {gnm(s): s for s in gl(old, "sources") if is_dict(s)}
     if data is None or nisd(data): return mk('schema entries ambiguous lowercase_words case_counts sources status', SCHEMA, {}, {}, [], {}, [], "NO_GAME_DATA")
     inventories = []
     sources = []
@@ -120,45 +120,45 @@ def official_glossary(game, profile_dir):
         if path.is_symlink() or nisf(path): continue
         try:
             inv = archives.bsa_inventory(path)
-            names = {cfk(r, "name") for r in inv}
+            names = {cfn(r) for r in inv}
             if not (any("_english." in n and n.replace("_english.", "_chinese.") in names for n in names if n.startswith("strings/"))
                     or {"interface/translate_english.txt", "interface/translate_chinese.txt"} <= names): continue
             st = path.stat()
             prev = _dict(old_src.get(path.name))
             sig = {"name": path.name, "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-            sig["sha256"] = prev["sha256"] if all(geq(prev, k, v) for k, v in sig.items()) and is_text(prev.get("sha256")) else hash_file(path)
+            sig["sha256"] = prev["sha256"] if all(geq(prev, k, v) for k, v in sig.items()) and gt_s(prev, "sha256") else hash_file(path)
             sources.append(sig)
-            inventories.append((path, inv))
-        except (OSError, ValueError, _serr, archives.ArchiveUnverified): continue
-    if (geq(old, "schema", SCHEMA) and geq(old, "sources", sources) and is_list(old.get("lowercase_words"))
-            and is_dict(old.get("case_counts")) and _valid_case_counts(old["case_counts"])): return old
+            ap(inventories, path, inv)
+        except _EX0: continue
+    if (geq(old, "schema", SCHEMA) and geq(old, "sources", sources) and gt_l(old, "lowercase_words")
+            and gt_d(old, "case_counts") and _valid_case_counts(old["case_counts"])): return old
     counts = defaultdict(Counter)
     lowercase_words = set()
     case_counts = {}
     for path, inv in inventories:
         try:
             for en, zh in _archive_pairs(path, inventory=inv, lowercase_words=lowercase_words, case_counts=case_counts):
-                if tr.classify_source(en) in _QT1 and tr.classify(zh) == "CHT" and tr.protected_tokens(en) == tr.protected_tokens(zh): counts[en][zh] += 1
-        except (OSError, ValueError, _serr, archives.ArchiveUnverified): continue
+                if tr.classify_source(en) in _QT1 and tr.classify(zh) == "CHT" and _tra_protected_tokens(en) == _tra_protected_tokens(zh): counts[en][zh] += 1
+        except _EX0: continue
     report = mk('schema status sources entries ambiguous lowercase_words case_counts', SCHEMA, "COMPLETE", sources,
             {en: next(iter(ch)) for en, ch in sitems(counts) if leq(ch, 1)}, {en: dict(sk(ch.items(), lambda p: (-p[1], p[0]))) for en,
                     ch in sitems(counts) if lgt(ch, 1)}, sorted(lowercase_words), case_counts)
     _save(cache_path, report)
     return report
-_REAL_AUTH = (owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify)
+_REAL_AUTH = (owner_terms.apply_table, owner_terms.apply, _tra_batch_problems, tr.taiwan_unify)
 _AUTHORITY_SOURCE_CACHE = {}
 register_cache(_AUTHORITY_SOURCE_CACHE.clear)
-def _real_auth(): return (owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify) == _REAL_AUTH
+def _real_auth(): return (owner_terms.apply_table, owner_terms.apply, _tra_batch_problems, tr.taiwan_unify) == _REAL_AUTH
 def _auth_ctx():
     r = owner_terms.load_rules()
     return r, tuple((x.id, x.trigger.pattern, x.trigger.flags, x.pairs, tuple(x.accept)) for x in r), id(tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules))
 def _unified(en, zh, rules=None): return tr.taiwan_unify(owner_terms.apply(en, zh, rules), include_owner=False)
-def _valid_terms(source): return {k: v for k, v in source.items() if is_text(k) and is_text(v) and tr.batch_problems(k, v) is None}
+def _valid_terms(source): return {k: v for k, v in source.items() if is_text(k) and is_text(v) and _tra_batch_problems(k, v) is None}
 def _cached_clean(source, rules, rules_sig, uid):
     if (tok := ga(source, "_cache_token")) is None: return {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
     if (hit := _AUTHORITY_SOURCE_CACHE.get(ck := (tok, rules_sig, uid))) is None:
         def fn(): return {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
-        ak = [tok, owner_terms.digest(), owner_terms.file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], owner_terms.file_stamp(Path(tr.__file__))[1:]]
+        ak = [tok, owner_terms.digest(), _own_file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], _own_file_stamp(Path(tr.__file__))[1:]]
         hit = _AUTHORITY_SOURCE_CACHE[ck] = disk_memo("auth", ak, fn, check=is_dict) if isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
     return hit
 def _authority_tables(official, hand, overrides, learned):
@@ -169,23 +169,23 @@ def _authority_tables(official, hand, overrides, learned):
         return {**{k: _unified(k, v, rules) for k, v in _valid_terms({k: v for k, v in learned.items() if k not in higher}).items()}, **higher}
     pick = {k: v for src in (learned, overrides, hand, official) for k, v in _valid_terms(src).items()}
     return {k: tr.taiwan_unify(v, include_owner=False) for k, v in owner_terms.apply_table(pick).items()}
-def _config_rows(path, name, field): return [r for r in gseq(_dict(_json(path or ROOT / "config" / name, {})), field) if is_dict(r)]
+def _config_rows(path, name, field): return lflt(is_dict, gseq(_dict(_json(path or Path(ROOT, "config", name), {})), field))
 def _overrides(path=None): return {x["english"]: x["choose"] for x in _config_rows(path, "cht-glossary-overrides.json",
-    "overrides") if is_text(x.get("english")) and is_text(x.get("choose"))}
+    "overrides") if gt_s(x, "english") and gt_s(x, "choose")}
 def _taiwan_terms(path=None):
     rows = [r for r in _config_rows(path, "cht-taiwan-terms.json",
-        "terms") if is_text(r.get("mainland")) and nsw(text_of(r.get("context")), "warn only")]
+        "terms") if gt_s(r, "mainland") and nsw(gs_o(r, "context"), "warn only")]
     return tuple(sk({x.strip() for r in rows for x in r["mainland"].split("/") if x.strip()}, lambda x: (-len(x), x)))
 def _ambiguous_examples(path=None):
     return [tuple(p) for r in _config_rows(path, "cht-s2t-ambiguous.json", "chars") for p in gt(r, "examples") if is_list(p) and leq(p,
-            2) and all(is_text(x) for x in p)]
+            2) and allm(is_text, p)]
 def _active_term(source, term_en, term_zh, lowercase_words, ambiguous_keys, taiwan):
-    return (bool(term_zh) and not tr.glossary_context_advisory(source, term_en) and tr.glossary_term_occurs(source, term_en)
+    return (bool(term_zh) and not tr.glossary_context_advisory(source, term_en) and _tra_glossary_term_occurs(source, term_en)
             and tr.glossary_term_value(term_en, term_zh, lowercase_words=lowercase_words, ambiguous_keys=ambiguous_keys, mainland_terms=taiwan) is not None)
 def _is_ui_item(item, surface=None):
-    if surface is not None: return surface in tr._UI_SURFACES
+    if surface is not None: return surface in _tra__UI_SURFACES
     where = gstr(item, "where") if is_dict(item) else ""
-    return (is_dict(item) and gin(item, "surface", tr._UI_SURFACES)) or where.startswith(_QT10) or ".VMAD " in where
+    return (is_dict(item) and gin(item, "surface", _tra__UI_SURFACES)) or where.startswith(_QT10) or ".VMAD " in where
 def _vmad_unified(text): return tr.taiwan_unify(text, surface="vmad", include_owner=False)
 _NUM_WORDS = qa_table("model_translate")["num_words"]
 def _num_words_cover(en, translated):
@@ -198,24 +198,24 @@ def _num_words_cover(en, translated):
     missing = src_c - out_c
     return False if not (extra or missing) else set(extra) <= implied and set(missing) <= (leet | zh_d)
 def _non_num_prot(text):
-    toks, fmts, nl = tr.protected_tokens(text)
+    toks, fmts, nl = _tra_protected_tokens(text)
     return [t for t in toks if nfm(_QR101, t)], fmts, nl
 def _has_mainland(text, taiwan):
-    checked = tr.strip_unify_protected(text)
+    checked = _tra_strip_unify_protected(text)
     return any(p and p in checked for p in taiwan)
 def _is_chs_src(src, item=None):
-    cls = item.get("class") if is_dict(item) else None
+    cls = og(item, "class")
     eff = cls or tr.classify_source(src)
-    return False if eff in _QT984 or tr.has_kana(src) or tr.has_hangul(src) or tr.has_cyrillic(src) else eff == "CHS" or (cls is None
-            and tr._s2twp_output(src) != src)
+    return False if eff in _QT984 or tr.has_kana(src) or _tra_has_hangul(src) or _tra_has_cyrillic(src) else eff == "CHS" or (cls is None
+            and _tra__s2twp_output(src) != src)
 def _poly_baseline_ok(en, translated, u_forms, taiwan):
     out = []
     slots = []
     pos = 0
     for m in tr._TAG.finditer(en):
-        out.append(s2twp.poly_template(en[pos:m.start()], slots) + m[0])
+        out.append(_s2t_poly_template(en[pos:m.start()], slots) + m[0])
         pos = m.end()
-    raw_tpl = j0(out) + s2twp.poly_template(en[pos:], slots)
+    raw_tpl = j0(out) + _s2t_poly_template(en[pos:], slots)
     base_u = u_forms(raw_tpl)
     for k, cs in enumerate(slots):
         tok = f"\ufdd0{k}\ufdd1"
@@ -227,7 +227,7 @@ def _poly_baseline_ok(en, translated, u_forms, taiwan):
     return any(
         not _has_mainland(form, taiwan) and _rs(j0((
             ("(?:" + "|".join(map(_resc, uc[int(p[1:-1])])) + ")" if p[:1] == "\ufdd0" else _resc(p))
-            for p in re.split(r"(\ufdd0\d+\ufdd1)", form) if p
+            for p in _QR2001.split(form) if p
         )), translated)
         for form in base_u
     )
@@ -235,16 +235,16 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lower
     en = item["en"]
     if not (is_text(translated) and translated): return "nonempty string translation required"
     if tr._KANA.search(translated): return "kana (Japanese) text is not Chinese"
-    if tr.has_hangul(translated): return "hangul (Korean) text is not Chinese"
-    if tr.has_cyrillic(translated): return "cyrillic text is not Chinese"
+    if _tra_has_hangul(translated): return "hangul (Korean) text is not Chinese"
+    if _tra_has_cyrillic(translated): return "cyrillic text is not Chinese"
     if tr.is_mojibake_text(translated): return "mojibake or corrupted characters"
     ui_only = _is_ui_item(item, surface)
     exp_ex = _vmad_unified(exact) if is_text(exact) and ui_only else exact
-    chk_exact = tr.strip_unify_protected(exp_ex) if is_text(exp_ex) else exp_ex
+    chk_exact = _tra_strip_unify_protected(exp_ex) if is_text(exp_ex) else exp_ex
     if exp_ex is not None and nany((bad and bad in chk_exact for bad in taiwan)) and translated != exp_ex: return "authoritative official/hand term differs"
-    chk = tr.strip_unify_protected(translated)
+    chk = _tra_strip_unify_protected(translated)
     if (phrase := nx((p for p in taiwan if p in chk))) is not None: return "mainland vocabulary: " + phrase
-    if basic := tr.batch_problems(en, translated, english_words=lowercase_words):
+    if basic := _tra_batch_problems(en, translated, english_words=lowercase_words):
         if not (basic == "tags, placeholders, numbers or line breaks differ" and _num_words_cover(en, translated)
                 and _non_num_prot(en) == _non_num_prot(translated)):
             return basic
@@ -254,17 +254,17 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lower
         surfs = ("vmad",) if ui_only else _QT102
         def u_forms(s): return _ut((tr.taiwan_unify(s, surface=sf, include_owner=own) for sf in surfs for own in _QT103))
         amb_set = set(ambiguous)
-        baseline = tr._s2twp_output(en)
+        baseline = _tra__s2twp_output(en)
         bases = u_forms(baseline)
         ok_bases = tuple(b for b in bases if not _has_mainland(b, taiwan))
-        tw_hits = sorted((p for p in taiwan if p and p in tr.strip_unify_protected(baseline)), key=len, reverse=True)
+        tw_hits = sk((p for p in taiwan if p and p in _tra_strip_unify_protected(baseline)), len, rev=True)
         chk_bases = ok_bases or ((_rsub("|".join(map(_resc, tw_hits)), "\0", baseline),) if tw_hits else bases)
         conversions = [("ambiguous Simplified conversion differs: ", span, exp) for span, exp in ambiguous if span in en]
         conversions += [("s2twp one-to-many differs: ", span, exp) for span, exp in s2twp.one_to_many_expectations(en) if (span, exp) not in amb_set]
-        poly = set(s2twp.unmatched_polysemy_chars(en))
+        poly = set(_s2t_unmatched_polysemy_chars(en))
         for problem, span, exp in conversions:
             if leq(span, 1) and span in poly and problem.startswith("s2twp"):
-                cands = _ut((f for c in s2twp.polysemy_candidates(span) for f in u_forms(c)))
+                cands = _ut((f for c in _s2t_polysemy_candidates(span) for f in u_forms(c)))
                 if (nall((_has_mainland(v, taiwan) for v in cands))
                         and any(v in b for b in chk_bases for v in cands)
                         and nany((v in translated for v in cands))):
@@ -273,11 +273,11 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lower
             forms = u_forms(exp)
             if nall((_has_mainland(v, taiwan) for v in forms)) and any(v in b for b in chk_bases for v in forms) and nany((v in translated for v in forms)):
                 return problem + span
-        if baseline != en and ok_bases and not (any(b in translated for b in ok_bases) or (poly and _poly_baseline_ok(en, translated, u_forms, taiwan))):
+        if baseline != en and ok_bases and not (any_in(ok_bases, translated) or (poly and _poly_baseline_ok(en, translated, u_forms, taiwan))):
             return "s2twp baseline differs"
-    if any(ch in tr.SIMPLIFIED_ONLY for ch in translated): return "simplified-only character remains"
+    if any_in(translated, tr.SIMPLIFIED_ONLY): return "simplified-only character remains"
     if not (translated == en and tr.keep_source_text(en)):
-        is_shader_mod = bool(_SHADER_MODS.search(str(gstr(item, "mod"))))
+        is_shader_mod = rx_b(_SHADER_MODS, gs_o(item, "mod"))
         for t_en, t_zh in gseq(item, "terms"):
             if not ui_only and not is_shader_mod and cfin(t_en, _SHADER_TERMS): continue
             if _active_term(en, t_en, t_zh, lowercase_words, ambiguous_keys, taiwan):
@@ -300,9 +300,9 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(), ambiguous_k
               "terms": [[t[0], _vmad_unified(t[1])] if ui_row else t for t in gl(row, "terms") if _active_term(src, t[0], t[1], lowercase_words,
                       ambiguous_keys, taiwan)]}
         if _is_chs_src(src, row):
-            if poly := s2twp.unmatched_polysemy_chars(src):
-                it["polysemy"] = {c: list(s2twp.polysemy_candidates(c)) for c in poly}
-            if (raw_base := tr._s2twp_output(src)) != src:
+            if poly := _s2t_unmatched_polysemy_chars(src):
+                it["polysemy"] = {c: list(_s2t_polysemy_candidates(c)) for c in poly}
+            if (raw_base := _tra__s2twp_output(src)) != src:
                 base = tr.taiwan_unify(raw_base, surface="vmad" if ui_row else "plugin", include_owner=False)
                 if _has_mainland(base, taiwan): base = _vmad_unified(raw_base)
                 if not _has_mainland(base, taiwan): it["s2twp_baseline"] = base
@@ -326,15 +326,15 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(), ambiguous_k
     )
     if any("segment" in r for r in batch):
         task += (" For a book segment, return its exact opaque item key (not its text). Translate only that segment. Do not add pagebreaks or other text absent from the item. Book glossary terms are contextual hints, not mandatory literal wording; translate the passage's intended meaning.")
-    raw = _jd({"task": task, "items": items, "retry": retry_problems or []}, ensure_ascii=False, separators=_QT100)
-    if lgt(raw, MAX_PROMPT): raise ValueError("translation batch exceeds safe model input limit")
+    raw = jdump({"task": task, "items": items, "retry": retry_problems or []}, separators=_QT100)
+    ban(lgt(raw, MAX_PROMPT), "translation batch exceeds safe model input limit")
     return raw
 def _book_editorial(token): return token.startswith("[") and _BOOK_EDITORIAL_BRACKET.search(token[1:-1]) is not None and _BOOK_BRACKET_CONTROL.match(token[1:-1]) is None
 def _book_import_atoms_match(source, translated):
     orig = _BOOK_ATOMIC.findall(source)
     out = _BOOK_ATOMIC.findall(translated)
-    src_b = [x for x in orig if x.startswith("[")]
-    out_b = [x for x in out if x.startswith("[")]
+    src_b = sw_in(orig, "[")
+    out_b = sw_in(out, "[")
     if (sorted(x for x in orig if nsw(x, "[")) != sorted(x for x in out if nsw(x, "["))
             or lne(src_b, len(out_b)) or source.count("[") != translated.count("[") or source.count("]") != translated.count("]")): return False
     needed = Counter(t for t in src_b if not _book_editorial(t))
@@ -353,7 +353,7 @@ def _book_source_hash(source): return sha256_bytes(source.encode())
 def _verified_long_book_sources(scan):
     contexts = defaultdict(set)
     for g in (*getattr(scan, "gaps", ()), *getattr(scan, "refill_gaps", ()), *getattr(scan, "heal_gaps", ())):
-        if is_dict(g) and is_text(g.get("text")) and lgt(g["text"], MAX_SOURCE_CHARS): contexts[g["text"]].add(g.get("record"))
+        if is_dict(g) and gt_s(g, "text") and lgt(g["text"], MAX_SOURCE_CHARS): contexts[g["text"]].add(g.get("record"))
     return {src for src, kinds in contexts.items() if kinds == {"BOOK"}}
 def _prompt_fits(batch):
     try: return bool(_batch_prompt(batch))
@@ -370,20 +370,20 @@ def _learned_answer_is_stale(source, translated, terms, *, book_sources, taiwan,
     plan = mk('taiwan s2t lowercase_words ambiguous_keys', taiwan, ambiguous, lowercase_words, ambiguous_keys)
     return bool(check_answer(item, translated, **_check_options(plan))) if source not in book_sources else bool(_book_answer_check(item, translated,
         plan)[0]) or not _book_live_atoms_match(source, translated)
-def _book_segment_key(source, index, count): return f"modops.book.{_book_source_hash(source)}.{index:04d}.{count:04d}"
+def _book_segment_key(source, index, count): return 'modops.book.{}.{:04d}.{:04d}'.format(_book_source_hash(source), index, count)
 def _book_split_piece(piece, limit):
     while lgt(piece, limit):
         atoms = list(_BOOK_ATOMIC.finditer(piece))
         bnd = nx(((m.start(), m.end()) for m in reversed(list(re.finditer(r"\s+",
                 piece[:limit]))) if m.start() > 0 and nany((a.start() < m.end() and m.start() < a.end() for a in atoms))))
         if bnd is None:
-            if (cut := next((a.start() for a in atoms if a.start() < limit < a.end()), limit)) < 1: raise ValueError("book contains an unsplittable protected token")
+            ban((cut := next((a.start() for a in atoms if a.start() < limit < a.end()), limit)) < 1, "book contains an unsplittable protected token")
             bnd = (cut, cut)
         yield piece[:bnd[0]], piece[bnd[0]:bnd[1]]
         piece = piece[bnd[1]:]
     if piece: yield piece, ""
 def _split_long_book(source, *, limit=MAX_SOURCE_CHARS):
-    if ntext(source) or lle(source, limit) or limit < 8: raise ValueError("source must be a longer book")
+    ban(ntext(source) or lle(source, limit) or limit < 8, "source must be a longer book")
     segments = []
     joiners = []
     pending = ""
@@ -407,17 +407,17 @@ def _split_long_book(source, *, limit=MAX_SOURCE_CHARS):
     for body, sep in _book_split_piece(source[pos:], limit):
         append(body)
         pending += sep
-    if llt(segments, 2) or any(not p or lgt(p, limit) for p in segments) or lne(joiners,
-            len(segments) - 1): raise ValueError("book could not be divided into valid segments")
+    ban(llt(segments, 2) or any(not p or lgt(p, limit) for p in segments) or lne(joiners,
+            len(segments) - 1), "book could not be divided into valid segments")
     return mk('segments joiners prefix suffix', segments, joiners, prefix, pending)
 def _join_long_book(split, translations):
     parts = split["segments"]
-    if lne(translations, len(parts)) or any(type(p) is not str or not p for p in translations): raise ValueError("incomplete book answers")
+    ban(lne(translations, len(parts)) or any(type(p) is not str or not p for p in translations), "incomplete book answers")
     return split["prefix"] + j0((t + (sub2(split, "joiners", i) if i < len(parts) - 1 else "") for i, t in enumerate(translations))) + split["suffix"]
 def _iter_book_splits(rows, *, live=False):
     prefixes = _PROSE_SPLIT_PREFIXES if live else ("BOOK.",)
     for row in rows:
-        if lgt(parent := row["en"], MAX_SOURCE_CHARS) and str(gstr(row, "where")).startswith(prefixes):
+        if lgt(parent := row["en"], MAX_SOURCE_CHARS) and gs_o(row, "where").startswith(prefixes):
             try: yield row, parent, _split_long_book(parent), _book_source_hash(parent)
             except ValueError: continue
 def _book_segment_batches(rows, *, index=None):
@@ -426,7 +426,7 @@ def _book_segment_batches(rows, *, index=None):
     for row, parent, split, psha in _iter_book_splits(rows):
         cnt = vl(split, "segments")
         cand = [mk('en text mod class where terms segment',
-            _book_segment_key(parent, i, cnt), p, row["mod"], row["class"], row["where"], tr.glossary_hits(p, index) if index is not None else [],
+            _book_segment_key(parent, i, cnt), p, row["mod"], row["class"], row["where"], _tra_glossary_hits(p, index) if index is not None else [],
             {"parent_sha256": psha, "index": i, "count": cnt},
         ) for i, p in enumerate(split["segments"])]
         if all(_prompt_fits([it]) for it in cand):
@@ -450,36 +450,35 @@ def _bounded_batches(rows):
 def _mod_todo(sc, known, index, *, include_kept_source=False, english_words=()):
     mods = defaultdict(list)
     desc = tr.desc_ini_report(ga(sc, "winners") or {}, limit=None)["samples"]
-    extra = [
+    for g in (*sc.gaps, *[
         *({**g, "class": "JA"} for g in (ga(sc, "japanese_gaps") or ()) if is_dict(g)),
         *({**g, "class": "EU"} for g in (ga(sc, "accent_gaps") or ()) if is_dict(g)),
         *(mk('class text mod surface record subrecord plugin',
             "EN", r["text"], r["mod"], "desc_ini", "DESC", "INI", r["file"],
         ) for r in desc),
         *tr.skypatcher_fullname_rows(sc),
-    ]
-    for g in (*sc.gaps, *extra):
+    ]):
         if is_dict(g) and gin(g, "class", _QT_TODO_CLS) and is_text(text := g.get("text")):
             rep = tr.repair_mojibake_text(text)
             vapp(mods, g["mod"], g if rep == text or tr.is_mojibake_text(rep) else {**g, "text": rep})
     res = []
     seen = set(known)
-    for mod, gaps in sk(mods.items(), lambda kv: kv[0].casefold()):
+    for mod, gaps in sk(mods.items(), lambda kv: cfk(kv, 0)):
         place = {g["text"]: i for i, g in reversed(list(enumerate(gaps)))}  # file order: the lines of one conversation share a batch
         parts = tr.todo_batches(SimpleNamespace(gaps=gaps, parsed=sc.parsed), known=seen, index=index, include_kept_source=include_kept_source, english_words=english_words)
         res.extend(rows := sk(({**r, "mod": mod} for part in parts for r in part), lambda r: place[r["en"]]))
-        seen.update(r["en"] for r in rows)
+        seen.update(plki(rows, "en"))
     return res
 def _choices(listing):
     for c in gl(gmap(listing, "jobs"), "translate"):
-        if is_dict(c) and is_text(c.get("backend")):
+        if is_dict(c) and gt_s(c, "backend"):
             b = c["backend"]
             m = c.get("model") or gs(models.DEFAULT_MODELS, c["backend"])
             if veq(models._backend_status(listing, b, m), 0, "AVAILABLE"): yield (b, m, c.get("thinking"))
 def _propose_recurring(sc, entries, profile_dir):
     owners = defaultdict(set)
     for r in sc.gaps:
-        if is_dict(r) and is_text(r.get("text")): owners[r["text"]].add(r.get("mod"))
+        if is_dict(r) and gt_s(r, "text"): owners[r["text"]].add(r.get("mod"))
     prop = [{"english": en, "candidate": cht, "mods": vl(owners, en)} for en, cht in entries.items() if lge(owners[en], 3) and tr.classify(en) == "EN"]
     _save(Path(profile_dir, CANDIDATE_FILE), {"schema": SCHEMA, "proposals": sk(prop, lambda r: (-r["mods"], r["english"]))})
     return len(prop)
@@ -504,10 +503,10 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
                         indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
             arb_p(state_path, sb)
         if comb := _authority_tables(official_entries, hand, overrides, learned):
-            dk = (htok, owner_terms.digest(), owner_terms.file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], owner_terms.file_stamp(Path(tr.__file__))[1:])
+            dk = (htok, owner_terms.digest(), _own_file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], _own_file_stamp(Path(tr.__file__))[1:])
             if (db := _DICT_BYTES_CACHE.get(dk)) is None:
                 def _mk_db():
-                    raw = enc_u(_jd({"schema": tr.DICTIONARY_SCHEMA, "entries": {k: comb[k] for k in sorted(comb)}}, indent=2, ensure_ascii=False) + "\n")
+                    raw = enc_u(jdump({"schema": tr.DICTIONARY_SCHEMA, "entries": {k: comb[k] for k in sorted(comb)}}, indent=2) + "\n")
                     return raw, sha256_bytes(raw)
                 db = _DICT_BYTES_CACHE[dk] = disk_memo("dt_b", dk, _mk_db)
             arb_p(target, db[0])
@@ -517,12 +516,12 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
         return comb
     for src, prev in old_src.items():
         if src not in hand and is_dict(prev):
-            if is_text(sh := prev.get("previous_learned")) and tr.batch_problems(src, sh) is None: learned[src] = sh
+            if is_text(sh := prev.get("previous_learned")) and _tra_batch_problems(src, sh) is None: learned[src] = sh
             else: learned.pop(src, None)
-    cur = {src: {"previous_learned": vget(old_src, src, "previous_learned") if is_dict(old_src.get(src)) else (learned.get(src) if src in learned
+    cur = {src: {"previous_learned": vget(old_src, src, "previous_learned") if gt_d(old_src, src) else (learned.get(src) if src in learned
         and vne(learned, src, val) and src not in official_entries and src not in overrides else None)}
            for src, val in hand.items() if is_text(src) and is_text(val)}
-    if (cur or old_src) and (new_state := {**state, "schema": SCHEMA, "hand_sources": cur}) != state: _save(state_path, new_state)
+    if (cur or old_src) and (new_state := mku(state, 'schema hand_sources', SCHEMA, cur)) != state: _save(state_path, new_state)
     comb = _authority_tables(official_entries, hand, overrides, learned)
     if comb != tr.load_dictionary(target) or (comb and nexi(target)): _save_profile_dictionary(target, comb)
     return comb
@@ -543,10 +542,10 @@ def _prepare_official_only(ctx, profile, hand_path=None):
     return target if isf(target) else None
 def sync_hand_dictionary(ctx, profile, hand_path=None): return _prepare_official_only(ctx, profile, hand_path)
 def _model_failure(result):
-    rsn = str(result.get("error") or result.get("status") or "ERROR")
-    comb = f"{str(result.get("status") or "ERROR").upper()} {rsn}".upper()
+    rsn = str(gor2(result, "error", "status") or "ERROR")
+    comb = f"{str(gor(result, "status", "ERROR")).upper()} {rsn}".upper()
     for tag, keys in _QT9:
-        if any(k in comb for k in keys): return tag
+        if any_in(keys, comb): return tag
     return rsn[:120]
 def _second_look(en, cht, where="", terms=()):  # a sample of one text in eight; one doubt buys one new try and the second answer stands, so nothing stays English
     if vnin(sha256_bytes(en.encode()), 0, "01"): return
@@ -582,11 +581,13 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing, pro
                 return failed
             if ndict(ans := res.get("answer")) or any(not (is_text(k) and is_text(v)) for k, v in ans.items()): return fail("INVALID_JSON_OBJECT")
             ans = {k: _HALF_WIDTH.sub(lambda m: m[0].translate(_FULL_WIDTH), v).replace("替換", "取代") for k, v in ans.items()}
-            unexpected, asked, pending = ans.keys() - {r["en"] for r in pending}, pending, []
+            unexpected = ans.keys() - plks(pending, "en")
+            asked = pending
+            pending = []
             for r in asked:
                 k = r["en"]
                 rsn = "MISSING_ANSWER" if k not in ans else check_answer(r, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints)
-                if (is_text(rsn) and rsn.startswith(_GLOSSARY_PREFIX) and str(gstr(r, "where")).startswith("BOOK.")
+                if (is_text(rsn) and rsn.startswith(_GLOSSARY_PREFIX) and gs_o(r, "where").startswith("BOOK.")
                         and (lge(k, 120) or "\n" in k or r.get("book_prose"))):
                     rsn = check_answer({**r, "terms": []}, ans[k], ambiguous=ambiguous, exact=fixed.get(k), **hints)
                 if rsn := rsn or (not again and _second_look(k, ans[k], gstr(r, "where"), gseq(r, "terms"))):
@@ -608,7 +609,7 @@ def _load_rule_inputs(ctx, profile, official_loader=None, live=False):
     official = (official_loader or official_glossary)(ctx.game, profile)
     off_ent = gd(official, "entries") if is_dict(official) else None
     amb = gd(_dict(official), "ambiguous")
-    if ndict(off_ent) or ndict(amb): raise ValueError("official glossary malformed" + ("; no model translation applied" if live else ""))
+    ban(ndict(off_ent) or ndict(amb), "official glossary malformed" + ("; no model translation applied" if live else ""))
     hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
     overrides = _overrides()
     taiwan = _taiwan_terms()
@@ -633,19 +634,19 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
         chosen = tuple(en for sel in (hand, overrides) for en,
             ch in sel.items() if is_text(en) and is_text(ch) and geq(fixed, en, _unified(en, ch)))
     amb_keys = tr.glossary_ambiguous_keys(fixed, amb_u, chosen_keys=chosen)
-    base_idx = tr.glossary_index(fixed, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan)
+    base_idx = _tra_glossary_index(fixed, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan)
     off_u = {k: tr.taiwan_unify(owner_terms.apply(k, v), include_owner=False) for k, v in off_eff.items()}
     supported, sup_ev = tr.glossary_supported_keys(base_idx, {**harvested, **off_u}, authoritative_keys=(*hand, *overrides), official_keys=off_u, case_counts=official.get("case_counts"))
-    fixed_idx = tr.glossary_filter_supported(base_idx, supported, sup_ev["enforced_values"])
+    fixed_idx = _tra_glossary_filter_supported(base_idx, supported, sup_ev["enforced_values"])
     books = _verified_long_book_sources(sc)
     batch = tr.batch_texts(learned.values())
-    asked = learned if left is None else {g["text"] for g in sc.gaps}
+    asked = learned if left is None else plks(sc.gaps, "text")
     stale = {s for s, t in learned.items() if s in asked and s not in fixed and (t in batch or _learned_answer_is_stale(s, t,
-        tr.glossary_hits(s, fixed_idx) if tr.classify_source(s) == "EN" else [], book_sources=books, taiwan=taiwan, ambiguous=s2t, lowercase_words=lw, ambiguous_keys=amb_keys))}
+        _tra_glossary_hits(s, fixed_idx) if tr.classify_source(s) == "EN" else [], book_sources=books, taiwan=taiwan, ambiguous=s2t, lowercase_words=lw, ambiguous_keys=amb_keys))}
     dictionary = {**harvested, **_authority_tables(off_eff, hand, overrides, learned)}
     fresh = {k: v for k, v in dictionary.items() if k not in stale}
-    fresh_idx = fixed_idx if fresh == fixed else tr.glossary_filter_supported(
-        tr.glossary_index(fresh, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan), supported, sup_ev["enforced_values"],
+    fresh_idx = fixed_idx if fresh == fixed else _tra_glossary_filter_supported(
+        _tra_glossary_index(fresh, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan), supported, sup_ev["enforced_values"],
     )
     enf_terms = frozenset(en.casefold() for en, _ in fresh_idx.values())
     enf_forms = fresh_idx.forms
@@ -655,17 +656,16 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     completed = {k: v for k, v in _dict(prev.get("completed")).items() if is_text(k) and is_dict(v) and geq(v, "source_sha256", rules_id)}
     rej_runs = {k: v for k, v in _dict(prev.get("rejected_runs")).items() if is_text(k)
                 and is_dict(v) and geq(v, "source_sha256",
-                        rules_id) and is_int(v.get("runs")) and 1 <= v["runs"] <= 2 and not _obsolete_glossary_rejection(v.get("reason"), enf_terms)}
+                        rules_id) and gt_i(v, "runs") and 1 <= v["runs"] <= 2 and not _obsolete_glossary_rejection(v.get("reason"), enf_terms)}
     for r in todo:
         if (fail := rej_runs.get(dg := _digest(r["en"]))) and _obsolete_quality_rejection(fail.get("reason"), enf_terms, source=r["en"], surface_forms=enf_forms, current_index=fresh_idx, recorded_value=fail.get("enforced_value")): rej_runs.pop(dg, None)
-    if (state := {**prev, "schema": SCHEMA, "completed": completed, "rejected_runs": rej_runs}) != prev: _save(state_path, state)
+    if (state := mku(prev, 'schema completed rejected_runs', SCHEMA, completed, rej_runs)) != prev: _save(state_path, state)
     deferred = [r for r in todo if g0(gmap(rej_runs, _digest(r["en"])), "runs") >= 2]
-    def_keys = {r["en"] for r in deferred}
+    def_keys = plks(deferred, "en")
     act_todo = [r for r in todo if vnin(r, "en", def_keys)]
     books = {par: (row, split) for row, par, split, _ in _iter_book_splits(act_todo, live=True)} if live else {}  # long prose splits cleanly into paragraphs
-    pieces = {p: {**row, "en": p, "book_prose": True, "terms": tr.glossary_hits(p, fresh_idx)} for row,
-            split in books.values() for p in split["segments"] if p not in fresh and g2(rej_runs, _digest(p), "runs", 0) < 2}
-    batches = _bounded_batches([*act_todo, *pieces.values()])
+    batches = _bounded_batches([*act_todo, *{p: mku(row, 'en book_prose terms', p, True, _tra_glossary_hits(p, fresh_idx)) for row,
+            split in books.values() for p in split["segments"] if p not in fresh and g2(rej_runs, _digest(p), "runs", 0) < 2}.values()])
     included = {r["en"] for b in batches for r in b}
     book_parents = set()
     if not live:
@@ -677,7 +677,7 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
                 'state state_path deferred books skipped_large',
         sc, harvested, hand, overrides, official, off_eff, amb_u, learned, taiwan, s2t, lw, amb_keys, enf_terms, enf_forms, fresh_idx, supported,
         sup_ev, fixed, stale, dictionary, todo, batches, rules_id, completed, rej_runs, state, state_path, deferred, books,
-        sorted({r["en"] for r in act_todo} - included - book_parents),
+        sorted(plks(act_todo, "en") - included - book_parents),
     )
 def _persist_plan(plan, *, save_dict=True, receipts=None):
     if save_dict:
@@ -689,26 +689,26 @@ def _persist_plan(plan, *, save_dict=True, receipts=None):
     _save(plan["state_path"], plan["state"])
 def _queue_root(directory, *, for_export=False):
     path = Path(directory).absolute()
-    if (canon := path.resolve()) == ROOT or ROOT in canon.parents or cfeq(canon.drive,
-            "e:"): raise ValueError("translation queue must be outside repository and E:")
-    if any(_is_link(p) for p in (path, *path.parents) if exi(p)): raise ValueError("translation queue path contains a link")
-    if not for_export and nisd(path): raise ValueError("translation queue directory missing")
+    ban((canon := path.resolve()) == ROOT or ROOT in canon.parents or cfeq(canon.drive,
+            "e:"), "translation queue must be outside repository and E:")
+    ban(any(_is_link(p) for p in (path, *path.parents) if exi(p)), "translation queue path contains a link")
+    ban(not for_export and nisd(path), "translation queue directory missing")
     return path
 def _checked_queue_file(path, *, size=MAX_QUEUE_FILE):
     path = Path(path)
-    if _is_link(path) or nisf(path) or fsz(path) > size: raise ValueError("unsafe or oversized translation queue file")
+    ban(_is_link(path) or nisf(path) or fsz(path) > size, "unsafe or oversized translation queue file")
     return path.read_bytes()
 def _strict_json(raw):
     def pairs(entries):
         out = {}
         for k, v in entries:
-            if k in out: raise ValueError("duplicate JSON key")
+            ban(k in out, "duplicate JSON key")
             out[k] = v
         return out
     return _jl(raw.decode("utf-8-sig"), object_pairs_hook=pairs)
 def _queue_key(root):
     loc = str(Path(root).resolve())
-    return loc.casefold() if os.name == "nt" else loc
+    return loc.casefold() if is_nt() else loc
 def export_translation_queue(ctx, directory, *, scan=None, official_loader=None, report=print):
     root = _queue_root(directory, for_export=True)
     plan = _queue_plan(ctx, Path(ctx.profile_dir), scan=scan, official_loader=official_loader)
@@ -717,7 +717,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     for i, batch in enumerate(plan["batches"], 1):
         fn = '{:05d}.json'.format(i)
         raw_p = _batch_prompt(batch, lowercase_words=plan["lowercase_words"], ambiguous_keys=plan["ambiguous_keys"], taiwan=plan["taiwan"]).encode()
-        rec = mk('file mod count batch_id prompt_sha256', fn, vget(batch, 0, "mod"), len(batch), _digest([plan["rules_id"], [r["en"] for r in batch]]),
+        rec = mk('file mod count batch_id prompt_sha256', fn, vget(batch, 0, "mod"), len(batch), _digest([plan["rules_id"], plk(batch, "en")]),
                 sha256_bytes(raw_p))
         if leq(batch, 1) and "segment" in batch[0]: rec["kind"] = "book_segment"
         entries.append(rec)
@@ -725,15 +725,14 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     manifest = mk('schema rules_id profile batches', QUEUE_SCHEMA, plan["rules_id"], str(ctx.profile), entries)
     in_dir = root / "in"
     out_dir = root / "out"
-    if (root.exists() and nisd(root)) or any(_is_link(f) or (f.exists() and nisd(f)) for f in (in_dir,
-            out_dir)): raise ValueError("translation queue target or sub-directory invalid")
+    ban((root.exists() and nisd(root)) or any(_is_link(f) or (f.exists() and nisd(f)) for f in (in_dir,
+            out_dir)), "translation queue target or sub-directory invalid")
     if exi(in_dir):
-        if {p.name for p in in_dir.iterdir()} - set(prompts): raise ValueError("existing queue contains unexpected input files")
+        ban({p.name for p in in_dir.iterdir()} - set(prompts), "existing queue contains unexpected input files")
         for fn, exp in prompts.items():
-            if (exi(ex := in_dir / fn) or ex.is_symlink()) and _checked_queue_file(ex) != exp: raise ValueError("existing queue prompt differs: " + fn)
+            ban((exi(ex := in_dir / fn) or ex.is_symlink()) and _checked_queue_file(ex) != exp, "existing queue prompt differs: " + fn)
     if exi(mpath := root / "manifest.json") or mpath.is_symlink():
-        old = _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE))
-        if old not in (manifest, [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]): raise ValueError("queue manifest differs; export to a new directory")
+        ban(_strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) not in (manifest, [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]), "queue manifest differs; export to a new directory")
     for d in (root, in_dir, out_dir): mkdirs(d)
     created = sum(1 for fn, rp in prompts.items() if nexi(in_dir / fn) and ((in_dir / fn).write_bytes(rp) or True))
     if nisf(mpath) or _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) != manifest: _save(mpath, manifest)
@@ -743,8 +742,8 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     )
     plan["state"]["exported_queues"] = exports
     _save(plan["state_path"], plan["state"])
-    tot = sum(x["count"] for x in entries)
-    report(f"[models-translate] queue exported: {len(prompts)} batches, {tot} strings; {created} new prompts; no model call")
+    tot = sum(plki(entries, "count"))
+    report('[models-translate] queue exported: {} batches, {} strings; {} new prompts; no model call'.format(len(prompts), tot, created))
     return mk('status batches strings new_prompts rules_id', "EXPORTED", len(prompts), tot, created, plan["rules_id"])
 def _original_fill_txt_sources(scan):
     prov = getattr(scan, "providers", {})
@@ -756,14 +755,14 @@ def _original_fill_txt_sources(scan):
         try:
             if tr._resource_path(rel) != rel: continue
         except ValueError: continue
-        if (orig := [(md, p) for md, p in chain if is_text(md) and md != tr.FILL_MOD]) and sub2(orig, -1, 0) != "(overwrite)":
+        if (orig := [(md, p) for md, p in chain if is_text(md) and md != _tra_FILL_MOD]) and sub2(orig, -1, 0) != "(overwrite)":
             try:
                 if (raw_tx := sub2(orig, -1, 1).read_bytes()).startswith(b"\xff\xfe"): yield rel, sub2(orig, -1, 0), [v for _,
                         v in tr._translation_txt_pairs(raw_tx)]
             except (OSError, UnicodeError, ValueError): continue
 def _current_scan_rows(plan):
     idx = plan["enforced_index"]
-    def terms_for(txt, cls): return [t for t in tr.glossary_hits(txt, idx) if tr.glossary_term_occurs(txt, t[0])] if cls == "EN" else []
+    def terms_for(txt, cls): return [t for t in _tra_glossary_hits(txt, idx) if _tra_glossary_term_occurs(txt, t[0])] if cls == "EN" else []
     res = {(r["en"], r["mod"], r["class"]): mk('en mod class where terms', r["en"], r["mod"], r["class"], r["where"], terms_for(r["en"], r["class"]))
            for r in _mod_todo(plan["scan"], known={}, index=idx, include_kept_source=True, english_words=plan["lowercase_words"])}
     for g in plan["scan"].gaps:
@@ -779,7 +778,7 @@ def _verified_fill_identity_rows(scan, source_rows):
     fill_pos = getattr(scan, "fill_source_positions", {})
     winners = getattr(scan, "record_winners", {})
     if not (is_dict(fill_pos) and is_dict(winners)): return {}, set()
-    fills = {p["path"]: p for p in parsed if is_dict(p) and is_text(p.get("name")) and is_text(p.get("mod")) and "path" in p and tr._is_generated_fill(p)}
+    fills = {p["path"]: p for p in parsed if is_dict(p) and gt_s(p, "name") and gt_s(p, "mod") and "path" in p and tr._is_generated_fill(p)}
     matches = defaultdict(set)
     for g in getattr(scan, "gaps", ()):
         if is_dict(g) and gin(g, "surface", _QT6):
@@ -789,7 +788,7 @@ def _verified_fill_identity_rows(scan, source_rows):
             win = fills.get(winners.get(rk))
             if win is not None and is_int(sp) and 0 <= sp < len(parsed) and rk in sub2(win, "record", "records"):
                 orig = parsed[sp]
-                if tr._fill_source_prefix_matches(win, orig) and vne(orig, "mod", tr.FILL_MOD) and geq(g, "parsed", sp):
+                if tr._fill_source_prefix_matches(win, orig) and vne(orig, "mod", _tra_FILL_MOD) and geq(g, "parsed", sp):
                     matches[(_c0("text"), _c0("class"), '{}.{} {}'.format(_c0('record'), _c0('subrecord'), win['name']))].add(((_c0("text"),
                             orig["mod"], _c0("class")), rk, _c0("n")))
     for rel, owner, values in _original_fill_txt_sources(scan):
@@ -799,25 +798,25 @@ def _verified_fill_identity_rows(scan, source_rows):
     verified = {}
     amb = set()
     for k, recs in matches.items():
-        if leq(ids := {r[0] for r in recs}, 1) and (ident := next(iter(ids))) in source_rows: verified[k] = ident
+        if leq(ids := plks(recs, 0), 1) and (ident := next(iter(ids))) in source_rows: verified[k] = ident
         elif lne(ids, 1): amb.add(k)
     return verified, amb
 def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale, fill_bridge=None, fill_ambiguous=(), gone_reasons=None):
-    if nis(prompt, bytes) or lgt(prompt.decode("utf-8-sig"),
-            MAX_PROMPT) or sha256_bytes(prompt) != record["prompt_sha256"]: raise ValueError("queue prompt invalid, oversized or SHA256 mismatch")
+    ban(nis(prompt, bytes) or lgt(prompt.decode("utf-8-sig"),
+            MAX_PROMPT) or sha256_bytes(prompt) != record["prompt_sha256"], "queue prompt invalid, oversized or SHA256 mismatch")
     doc = _strict_json(prompt)
-    if ndict(doc) or nlist(doc.get("items")) or lne(doc["items"], record["count"]): raise ValueError("queue prompt items mismatch")
+    ban(ndict(doc) or nlist(doc.get("items")) or lne(doc["items"], record["count"]), "queue prompt items mismatch")
     batch, covered, gone, seen, order = [], set(), set(), set(), []
     for it in doc["items"]:
-        if ndict(it) or type(it.get("text")) is not str or nall((is_text(it.get(k))
-                for k in _QT987)) or nlist(it.get("terms")): raise ValueError("queue prompt item invalid")
-        if (src := it["text"]) in seen: raise ValueError("duplicate bound queue source")
+        ban(ndict(it) or type(it.get("text")) is not str or nall((gt_s(it, k)
+                for k in _QT987)) or nlist(it.get("terms")), "queue prompt item invalid")
+        ban((src := it["text"]) in seen, "duplicate bound queue source")
         seen.add(src)
         order.append(src)
         ident = (src, record["mod"], it["class"])
         known = src in dictionary or src in learned
         why = "MOD_IDENTITY_CHANGED_OR_MISSING"
-        if veq(record, "mod", tr.FILL_MOD) and ident not in source_rows:
+        if veq(record, "mod", _tra_FILL_MOD) and ident not in source_rows:
             if (fk := ((src, it["class"], it["where"]))) in fill_ambiguous: why = "AMBIGUOUS_VERIFIED_FILL_SOURCE"
             elif fill_bridge is not None and fk in fill_bridge: ident, why = fill_bridge[fk], "UNVERIFIED_FILL_SOURCE"
             else: why = "NO_VERIFIED_FILL_SOURCE"
@@ -825,8 +824,8 @@ def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale, fil
         elif known: covered.add(src)
         else:
             gone.add(src)
-            if gone_reasons is not None: gone_reasons[why] = g0(gone_reasons, why) + 1
-    if _digest([record["rules_id"], order]) != record["batch_id"]: raise ValueError("queue batch identity mismatch")
+            if gone_reasons is not None: inc(gone_reasons, why)
+    ban(_digest([record["rules_id"], order]) != record["batch_id"], "queue batch identity mismatch")
     return batch, covered, gone
 def _accept(plan, answers):
     vupd(plan, "learned", answers)
@@ -838,27 +837,27 @@ def _save_rejections(profile, rows, plan):
         SCHEMA, rows[:2000], len(rows), vl(plan, "ambiguous"),
     ))
 def _valid_queue_row(name, row):
-    return (is_text(name) and _QR109.fullmatch(name) is not None and is_text(row.get("mod"))
-            and is_int(row.get("count")) and 1 <= row["count"] <= DEFAULT_BATCH_SIZE)
+    return (is_text(name) and _QR109.fullmatch(name) is not None and gt_s(row, "mod")
+            and gt_i(row, "count") and 1 <= row["count"] <= DEFAULT_BATCH_SIZE)
 def _trusted_queue_binding(state, root):
     if (rec := _dict(state.get("exported_queues")).get(_queue_key(root))) is None: return
-    if ndict(rec) or gne(rec, "schema",
-            QUEUE_SCHEMA) or nall((is_text(rec.get(k)) for k in _QT988)) or ndict(rec.get("files")): raise ValueError("invalid profile-owned queue binding")
+    ban(ndict(rec) or gne(rec, "schema",
+            QUEUE_SCHEMA) or nall((gt_s(rec, k) for k in _QT988)) or ndict(rec.get("files")), "invalid profile-owned queue binding")
     for n, it in vit(rec, "files"):
-        if (ndict(it) or not _valid_queue_row(n, it) or gnin(it, "kind", _QT111) or (geq(it, "kind", "book_segment") and vne(it, "count", 1))
-                or any(_QR112.fullmatch(gs_s(it, k)) is None for k in _QT5)): raise ValueError("invalid profile-owned queue batch")
+        ban(ndict(it) or not _valid_queue_row(n, it) or gnin(it, "kind", _QT111) or (geq(it, "kind", "book_segment") and vne(it, "count", 1))
+                or any(_QR112.fullmatch(gs_s(it, k)) is None for k in _QT5), "invalid profile-owned queue batch")
     return rec
 def _legacy_queue_records(root):
     try: val = _strict_json(_checked_queue_file(root / "manifest.json", size=MAX_MANIFEST_FILE))
-    except _E_OVT: return None, [], 1
-    if nlist(val): return None, [], 0
-    if lgt(val, 100000): raise ValueError("legacy queue manifest too large")
+    except _E_OVT: return (None, [], 1)
+    if nlist(val): return (None, [], 0)
+    ban(lgt(val, 100000), "legacy queue manifest too large")
     recs = {}
     for r in val:
         if is_dict(r) and _valid_queue_row(r.get("file"), r) and r["mod"]: recs.setdefault(r["file"], {k: r[k] for k in _QT4})
     return "LEGACY", list(recs.values()), len(val) - len(recs)
 def _evaluate_import(batch, answers, plan, *, ignored=(), allow_revised=()):
-    wanted = {r["en"] for r in batch} | set(ignored)
+    wanted = plks(batch, "en") | set(ignored)
     runs = plan["rejection_runs"]
     acc = {}
     pend = {}
@@ -872,15 +871,14 @@ def _evaluate_import(batch, answers, plan, *, ignored=(), allow_revised=()):
             prev = gd(runs, _digest(k))
             if _obsolete_quality_rejection(prev.get("reason"), plan["enforced_terms"], source=k, surface_forms=plan["enforced_forms"], current_index=plan["enforced_index"], translated=answers[k]): runs.pop(_digest(k), None)
             elif g0(prev, "runs") >= 2 and k not in allow_revised: rsn = "SKIPPED_TWO_REJECTED_RUNS"
-            rsn = rsn or check_answer(r, answers[k], exact=vget(plan, "fixed", k), **_check_options(plan))
-            if not rsn: pend[k] = answers[k]
-        if rsn: rej.append({"en": k, "reason": rsn})
+            if not (rsn := rsn or check_answer(r, answers[k], exact=vget(plan, "fixed", k), **_check_options(plan))): pend[k] = answers[k]
+        if rsn: ap_d(rej, 'en reason', k, rsn)
     for r in batch:
         if (k := r["en"]) in pend:
             m = tr.merge_batch([r], {k: pend[k]}, {})
             if m["problems"] or vne(m, "added",
-                    1): rej.append({"en": k, "reason": sub2(m, "problems", 0).get("reason",
-                            "MERGE_BATCH_REJECTED") if m["problems"] else "MERGE_BATCH_REJECTED"})
+                    1): ap_d(rej, 'en reason', k, sub2(m, "problems", 0).get("reason",
+                            "MERGE_BATCH_REJECTED") if m["problems"] else "MERGE_BATCH_REJECTED")
             else: acc[k] = pend[k]
     return acc, rej
 def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows, current_rules, summary, receipts, completed):
@@ -896,7 +894,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows, current_
         try:
             pr = _checked_queue_file(in_dir / rec["file"])
             doc = _strict_json(pr) if sha256_bytes(pr) == rec["prompt_sha256"] else None
-            it = sub2(doc, "items", 0) if is_dict(doc) and is_list(doc.get("items")) and vl(doc, "items") == rec["count"] == 1 else None
+            it = sub2(doc, "items", 0) if is_dict(doc) and gt_l(doc, "items") and vl(doc, "items") == rec["count"] == 1 else None
             if ndict(it) or ntext(key := it.get("key")) or ndict(it.get("segment")): return "malformed"
             ans = _strict_json(_checked_queue_file(ap)) if _digest([current_rules, [key]]) == rec["batch_id"] else None
             if ndict(ans) or set(ans) != {key} or ntext(ans[key]): return "malformed"
@@ -906,7 +904,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows, current_
                 cur["piece"]) or any(gne(it, k, sub2(cur, "parent", k)) for k in _QT987) or vne(rec, "mod", sub2(cur, "parent", "mod")): return "stale"
         if (par := sub2(cur, "parent", "en")) in plan["learned"] and par not in plan["stale"]: return "covered"
         if vin(cur, "index", gd(staged, par)): return "malformed"
-        terms = tr.glossary_hits(cur["piece"], plan["enforced_index"]) if veq(cur["parent"], "class", "EN") else []
+        terms = _tra_glossary_hits(cur["piece"], plan["enforced_index"]) if veq(cur["parent"], "class", "EN") else []
         rsn, adv = _book_answer_check({"en": cur["piece"], "where": sub2(cur, "parent", "where"), "terms": terms}, ans[key], plan)
         if rsn is not None or not _book_import_atoms_match(cur["piece"], ans[key]): return "rejected"
         summary["book_glossary_advisories"] += adv
@@ -915,8 +913,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows, current_
     for rec in records: summary[stage(rec)] += 1
     for par, parts in staged.items():
         r = sub2(parents, par, "parent")
-        sp = sub2(parents, par, "split")
-        if lne(parts, vl(sp, "segments")): continue
+        if lne(parts, vl((sp := sub2(parents, par, "split")), "segments")): continue
         try: joined = _join_long_book(sp, [parts[i] for i in range(vl(sp, "segments"))])
         except (ValueError, KeyError):
             summary["rejected"] += 1
@@ -947,13 +944,13 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
     root = _queue_root(directory)
     in_dir = root / "in"
     out_dir = root / "out"
-    if any(_is_link(p) or nisd(p) for p in (in_dir, out_dir)): raise ValueError("unsafe translation queue in/out directory")
+    ban(any(_is_link(p) or nisd(p) for p in (in_dir, out_dir)), "unsafe translation queue in/out directory")
     profile = Path(ctx.profile_dir)
-    summary = {**dict.fromkeys(_QT2, 0), "gone_reasons": {}, "status": "COMPLETE"}
+    summary = mku(dict.fromkeys(_QT2, 0), 'gone_reasons status', {}, "COMPLETE")
     binding = _trusted_queue_binding(_dict(_json(profile / STATE_FILE, {})), root)
     cur_rules = _queue_current_rules(ctx, profile, official_loader=official_loader)
     if bound := binding is not None:
-        if vne(binding, "profile", ctx.profile): raise ValueError("profile-owned queue belongs to another profile")
+        ban(vne(binding, "profile", ctx.profile), "profile-owned queue belongs to another profile")
         records = [{"file": n, **it} for n, it in vit(binding, "files")]
         if vne(binding, "rules_id", cur_rules):
             for rec in records: summary["stale" if exi(out_dir / rec["file"]) else "missing"] += 1
@@ -965,26 +962,27 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             summary["status"] = "UNBOUND_MANIFEST"
             return _print_import_summary(summary, report)
     path_kind = "bound" if bound else "fallback"
-    if vne(plan := _queue_plan(ctx, profile, scan=scan, official_loader=official_loader), "rules_id",
-            cur_rules): raise ValueError("translation rules changed during import")
+    ban(vne(plan := _queue_plan(ctx, profile, scan=scan, official_loader=official_loader), "rules_id",
+            cur_rules), "translation rules changed during import")
     src_rows = _current_scan_rows(plan)
     fill_bridge, fill_amb = _verified_fill_identity_rows(plan["scan"], src_rows)
     todo_keys = {(it["en"], it["mod"]) for it in plan["todo"]}
-    named = {r["file"] for r in records}
+    named = plks(records, "file")
     summary["malformed"] += sum(1 for it in out_dir.iterdir() if it.name not in named)
     learned, completed, rej_runs = gv(plan, 'learned completed rejection_runs')
     seen_ids = set()
     receipts = {k: v for k, v in _dict(vget(plan, "state", "imported_batches")).items() if is_text(k) and is_dict(v) and geq(v, "source_sha256", cur_rules)}
-    rej_rows = [r for r in gl(_dict(_json(profile / REJECT_FILE, {})), "rejected") if is_dict(r)]
+    rej_rows = lflt(is_dict, gl(_dict(_json(profile / REJECT_FILE, {})), "rejected"))
     dict_dirty, changed, unsaved = _QT113
     def flush():
         nonlocal dict_dirty, unsaved
         if unsaved: _persist_plan(plan, save_dict=dict_dirty, receipts=receipts)
         dict_dirty, unsaved = _QT114
     def import_file(rec):
+        _k0 = rec['mod']
         nonlocal dict_dirty, changed, unsaved
         fn = rec["file"]
-        if (bid := rec["batch_id"] if bound else _digest(["legacy-key-import", cur_rules, rec["mod"], fn])) in seen_ids: return "malformed"
+        if (bid := rec["batch_id"] if bound else _digest(["legacy-key-import", cur_rules, _k0, fn])) in seen_ids: return "malformed"
         seen_ids.add(bid)
         if nexi(op := out_dir / fn) and nsym(op): return "missing"
         cov_k = set()
@@ -998,11 +996,11 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             if bound:
                 batch, cov_k, gone_k = _queue_items(_checked_queue_file(in_dir / fn), {**rec, "rules_id": cur_rules}, source_rows=src_rows,
                     dictionary=plan["dictionary"], learned=learned, stale=plan["stale"], fill_bridge=fill_bridge, fill_ambiguous=fill_amb, gone_reasons=f_gone)
-            else: batch = [src_rows[(k, rec["mod"], kd)] for k in ans for kd in _QT1 if (k, rec["mod"]) in todo_keys and (k, rec["mod"], kd) in src_rows]
+            else: batch = [src_rows[(k, _k0, kd)] for k in ans for kd in _QT1 if (k, _k0) in todo_keys and (k, _k0, kd) in src_rows]
         except _E_OVT: return "malformed"
         summary["covered"] += len(cov_k)
         summary["gone"] += len(gone_k)
-        for r, c in f_gone.items(): summary["gone_reasons"][r] = g0(summary["gone_reasons"], r) + c
+        for r, c in f_gone.items(): inc(summary["gone_reasons"], r, c)
         asha = sha256_bytes(raw)
         prior = _dict(receipts.get(bid))
         same = geq(prior, "source_sha256", cur_rules) and geq(prior, "answer_sha256", asha)
@@ -1014,13 +1012,13 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
         def obsolete(k): return any(_obsolete_quality_rejection(why, plan["enforced_terms"], source=k, surface_forms=plan["enforced_forms"], current_index=plan["enforced_index"], translated=ans[k])
                                     for why in (pr_rsn.get(k), g2(rej_runs, _digest(k), "reason")))
         answered = [r["en"] for r in batch if vin(r, "en", ans)]
-        new = [k for k in answered if k not in learned]
+        new = excl(answered, learned)
         if (same and has_acc and (has_rsn or not new) and nany(map(obsolete, new)) and all(k in prev_acc or k in pr_rsn for k in answered)
                 and all(geq(learned, k, ans.get(k)) for k in prev_acc)): return "unchanged"
         old_h = _dict(_c0("answer_value_hashes"))
         acc, fails = _evaluate_import(batch, ans, plan, ignored=cov_k | gone_k,
                 allow_revised={k for k, v in ans.items() if not same and gne(old_h, k, _digest(v))})
-        if (m := tr.merge_batch([r for r in batch if vin(r, "en", acc)], acc, {}))["problems"] or vne(m, "added", len(acc)):
+        if (m := tr.merge_batch(by_vin(batch, "en", acc), acc, {}))["problems"] or vne(m, "added", len(acc)):
             fails.extend({"en": k, "reason": "MERGE_BATCH_REJECTED"} for k in acc)
             acc = {}
         kept_k = [k for k, v in acc.items() if k == v and tr.keep_source_text(k)]
@@ -1041,9 +1039,10 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
         prev_kept = prior["kept_source_keys"] if is_list(_c0("kept_source_keys")) else ()
         receipts[bid] = mk('source_sha256 answer_sha256 accepted_keys kept_source_keys answer_value_hashes rejected import_path',
             cur_rules, asha, all_acc, sorted({*prev_kept, *kept_k}), {k: _digest(v) for k, v in ans.items()},
-            {r["en"]: r["reason"] for r in fails if is_text(r.get("en")) and is_text(r.get("reason"))}, "BOUND" if bound else "LEGACY",
+            {r["en"]: r["reason"] for r in fails if gt_s(r, "en") and gt_s(r, "reason")}, "BOUND" if bound else "LEGACY",
         )
-        changed, unsaved = True, unsaved + 1
+        changed = True
+        unsaved += 1
         if unsaved >= 100: flush()
         return path_kind + "_files"
     book_recs = []
@@ -1062,9 +1061,9 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     limit = _dict(_dict(_json(ctx.catalogue, {})).get("scale")).get("translate_batches_per_run", DEFAULT_BATCH_LIMIT) if max_batches is None else max_batches
     limit = limit if is_int(limit) and 0 <= limit <= 100000 else DEFAULT_BATCH_LIMIT
     sel = listing if listing is not None else models.detect(settings=settings, profile_dir=profile)
-    first = nx((r["backend"] for r in gl(gmap(sel, "jobs"), "translate") if is_dict(r) and r.get("backend")))
+    first = nx((r["backend"] for r in gl(gmap(sel, "jobs"), "translate") if og(r, "backend")))
     if (choices := list(_choices(sel))) and sub2(choices, 0, 0) != first:
-        report(f"[models-translate] {first} unavailable; using configured {sub2(choices, 0, 0)} subscription fallback")
+        report('[models-translate] {} unavailable; using configured {} subscription fallback'.format(first, sub2(choices, 0, 0)))
     if not choices or limit == 0:
         rsn = "NO_SAFE_BACKEND" if not choices else "BATCH_LIMIT_ZERO"
         prep = None if hasattr(scan, "harvested") else _prepare_official_only(ctx, profile)
@@ -1079,16 +1078,17 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     breaker = None
     end_at = mono() + max(0.0, float(wall_budget))
     for batch in plan["batches"]:
-        bid = _digest([rules_id, keys := [r["en"] for r in batch]])
+        bid = _digest([rules_id, keys := plk(batch, "en")])
         if bid in completed and all(k in learned and k not in stale for k in keys): resumed += 1
-        else: queue.append((bid, batch))
+        else: ap(queue, bid, batch)
     def ask(batch):
         saw = [False]
         def monitored(*a, **kw):
             if is_dict(resp := inv(*a, **kw)) and resp.get("ok"): saw[0] = True
             return resp
         return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, mono() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
-    workers, running = workers or (1 if runner else PARALLEL), {}
+    workers = workers or (1 if runner else PARALLEL)
+    running = {}
     flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, mono()
     def _flush(force=False):
         nonlocal dirty_dict, dirty_state, unsaved, last_save
@@ -1104,7 +1104,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                 while queue and att < limit and not breaker and llt(running, workers):
                     if end_at - mono() < 1: breaker = "WALL_BUDGET"
                     else:
-                        att, item = att + 1, queue.pop(0)
+                        att += 1
+                        item = queue.pop(0)
                         running[pool.submit(ask, item[1])] = item
                 for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
                     bid, batch = running.pop(job)
@@ -1113,13 +1114,13 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                     if acc:
                         orig_acc = dict(acc)
                         kept = {}
-                        m = tr.merge_batch([r for r in batch if vin(r, "en", orig_acc)], orig_acc, kept)
+                        m = tr.merge_batch(by_vin(batch, "en", orig_acc), orig_acc, kept)
                         if any(not (is_dict(p) and gin(p, "en", orig_acc)) for p in m["problems"]):
                             kept.clear()
                             probs.update(dict.fromkeys(orig_acc, "MERGE_BATCH_REJECTED"))
                         else:
                             for p in m["problems"]:
-                                probs[p["en"]] = p.get("reason") or "MERGE_BATCH_REJECTED"
+                                probs[p["en"]] = gor(p, "reason", "MERGE_BATCH_REJECTED")
                                 kept.pop(p["en"], None)
                             for k in orig_acc:
                                 if k not in kept and k not in probs: probs[k] = "MERGE_BATCH_REJECTED"
@@ -1130,13 +1131,14 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                             unsaved += 1
                             ok_b += 1
                             ok_s += len(acc)
-                    keys = [r["en"] for r in batch]
+                    keys = plk(batch, "en")
                     failed = {k: rsn for k, rsn in probs.items() if k not in acc}
                     rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
                     if (_c0 := saw[0]):
                         for k, rsn in failed.items():
                             if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
-                        dirty_state, unsaved = True, unsaved + 1
+                        dirty_state = True
+                        unsaved += 1
                     _flush()
                     b_fails = 0 if (acc or _c0 or used == 0) else b_fails + 1
                     if stop == "TIMEOUT":
@@ -1149,14 +1151,14 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                         reason = stop or ("BACKEND_FAILING" if b_fails >= 2 else None)
                     breaker = breaker or reason
                     if progress_every and ok_b and ok_b % progress_every == 0 and acc:
-                        report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+                        report('[models-translate] progress: {} of {} batches, {} strings accepted'.format(ok_b, att + len(queue), ok_s))
     finally: _flush(force=True)
     if breaker: report(f"[models-translate] STOP: {breaker}; resume next run")
     for par, (row, split) in vit(plan, "books"):
         if nall(parts := [learned.get(p) or vget(plan, "dictionary", p) for p in split["segments"]]): continue
         why = _book_answer_check(row, whole := _join_long_book(split, parts), plan,
                 exact=vget(plan, "fixed", par))[0] or ("" if _book_live_atoms_match(par, whole) else "BOOK_TAGS_CHANGED")
-        rej = [r for r in rej if vne(r, "en", par)] + [{"en": par, "reason": why}] * bool(why)
+        rej = by_vne(rej, "en", par) + [{"en": par, "reason": why}] * bool(why)
         if why:
             for seg in split["segments"]:
                 if seg not in plan["hand"] and seg not in plan["official_entries"] and seg not in plan["overrides"]: learned.pop(seg, None)
@@ -1169,7 +1171,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     prop = _propose_recurring(plan["scan"], learned, profile)
     _save_rejections(profile, rej, plan)
     rem = sum(1 for r in plan["todo"] if vnin(r, "en", learned) or vin(r, "en", stale)) + vl(plan, "skipped_large")
-    report(f"[models-translate] {ok_b} batches accepted, {resumed} resumed, {att} attempted, {calls} calls; {ok_s} strings accepted, {len(rej)} rejected, {rem} remaining (profile-local only)")
+    report('[models-translate] {} batches accepted, {} resumed, {} attempted, {} calls; {} strings accepted, {} rejected, {} remaining (profile-local only)'.format(ok_b, resumed, att, calls, ok_s, len(rej), rem))
     return mk(
         'status dictionary_path accepted_batches accepted_strings resumed_batches attempted_batches calls rejected remaining_strings breaker '
             'stale_pending official_ambiguous glossary_candidates',
@@ -1177,7 +1179,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
         resumed, att, calls, len(rej), rem, breaker, len(stale), vl(plan, "ambiguous"), prop,
     )
 def _left_scan(profile):
-    todo, harvest = (_dict(_json(profile / "modops-translate" / n, {})) for n in _QT0)
+    todo, harvest = (_dict(_json(Path(profile, "modops-translate", n), {})) for n in _QT0)
     rows = [*gseq(todo, "rejected"), *({**e, "mod": m["mod"]} for m in gseq(todo, "mods") for e in m["entries"])]
     gaps = [mku(e["context"], 'text class mod parsed', e["text"], e["class"], e["mod"], 0) for e in rows]
     return SimpleNamespace(gaps=gaps, parsed=[{"record": {"localized": False}}], winners={}, harvested=gd(harvest, "entries"))
@@ -1185,13 +1187,13 @@ def go_model_translation(ctx, *, state_dir=None, refill=None, report=print, **li
     try:
         if refill is None: return translate_profile(ctx, state_dir=state_dir, report=report, **limits)
         profile = Path(state_dir or ctx.profile_dir)
-        if not (scan := _left_scan(profile)).gaps: return {"status": "COMPLETE", "reason": "NOTHING_LEFT", "calls": 0}
-        key = _digest([_queue_current_rules(ctx, profile, official_loader=limits.get("official_loader")), sorted(g["text"] for g in scan.gaps)])
-        if geq(_dict(_json(profile / STATE_FILE, {})), "nothing_new", key): return {"status": "PARTIAL", "reason": "NOTHING_NEW", "calls": 0}
+        if not (scan := _left_scan(profile)).gaps: return st_r("COMPLETE", "NOTHING_LEFT", calls=0)
+        key = _digest([_queue_current_rules(ctx, profile, official_loader=limits.get("official_loader")), sorted(plki(scan.gaps, "text"))])
+        if geq(_dict(_json(profile / STATE_FILE, {})), "nothing_new", key): return st_r("PARTIAL", "NOTHING_NEW", calls=0)
         result = translate_profile(ctx, state_dir=state_dir, scan=scan, report=report, **limits)
         if geq(result, "attempted_batches", 0) and ng(result, "breaker"):
             _save(profile / STATE_FILE, {**_dict(_json(profile / STATE_FILE, {})), "nothing_new": key})  # two rejected answers each: wait for new texts or rules
         return {**result, "refill": refill()} if (result.get("accepted_strings") and (ng(result, "breaker") or geq(result, "remaining_strings", 0))) else result
     except Exception as exc:
-        report(f"[models-translate] OFF: {ename(exc)} (existing CHT fill continues)")
-        return {"status": "OFF", "reason": ename(exc), "calls": 0}
+        report('[models-translate] OFF: %s (existing CHT fill continues)' % ename(exc))
+        return st_r("OFF", ename(exc), calls=0)

@@ -1,22 +1,23 @@
 import time
+from modops_shared import use_shared
+use_shared(globals())
 from modops_stability import _unsafe_fg
 MAX_TRIES, MAX_EVENTS, OWNER_INPUT_WINDOW_MS, SETTLE_S, POLL_S = 3, 20, 1500, 1.5, 0.1
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, sleep=time.sleep):
-    ledger = events if events is not None else []
+    ledger = nn(events, [])
     def is_front(): return bool((h := stability._skyrim_hwnd(pid)) and stability._foreground_hwnd() == h)
     def owner_typing():
         try: last, now = stability._last_input_tick(), stability._tick_ms()
         except Exception: return True
-        if None in (last, now): return True
-        return ((now - last) & 0xFFFFFFFF) <= OWNER_INPUT_WINDOW_MS and last != getattr(sender, "_last_injected_tick", None)
+        return True if None in (last, now) else ((now - last) & 0xFFFFFFFF) <= OWNER_INPUT_WINDOW_MS and last != ga(sender, "_last_injected_tick")
     def refocus():
         if is_front(): return True
         try: thief = stability._foreground_window_info()
         except Exception: thief = {}
-        event = {"thief_exe": thief.get("exe"), "thief_title": thief.get("title"), "thief_class": thief.get("class"), "thief_pid": thief.get("pid"), "tries": 0, "regained": False, "reason": None, "activation_input": []}
+        event = mk('thief_exe thief_title thief_class thief_pid tries regained reason activation_input', thief.get("exe"), thief.get("title"), thief.get("class"), thief.get("pid"), 0, False, None, [])
         try:
             if isinstance(thief.get("pid"), int): event["thief_owner"] = stability.process_ancestry(thief["pid"])
-        except Exception as exc: event["thief_owner"] = {"error": type(exc).__name__}
+        except Exception as exc: event["thief_owner"] = {"error": ename(exc)}
         ledger.append(event)
         del ledger[:-MAX_EVENTS]
         if (u := _unsafe_fg(thief, pid, getattr(stability, "FOCUS_UNSAFE_EXES", ()))) or owner_typing():
@@ -26,8 +27,8 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
             event["tries"] = attempt
             trace = {}
             try: accepted, error = stability._foreground_skyrim(pid, trace=trace, allow_alt=(attempt == tries))
-            except Exception as exc: accepted, error = False, type(exc).__name__
-            event["activation_input"].append(trace.get("activation_input", "none"))
+            except Exception as exc: accepted, error = False, ename(exc)
+            vapp(event, "activation_input", trace.get("activation_input", "none"))
             waited = 0.0
             while not is_front():
                 if (accepted is not True and waited >= POLL_S * 3) or waited >= SETTLE_S: break
@@ -46,7 +47,7 @@ class RefocusSender:
     def guard(self):
         try: return self._sender.guard()
         except Exception as exc:
-            if type(exc).__name__ != "ForegroundLost" or not (self._refocus and self._refocus()): raise
+            if ename(exc) != "ForegroundLost" or not (self._refocus and self._refocus()): raise
             return self._sender.guard()
     def regain_focus(self): return bool(self._refocus and self._refocus())
     def __getattr__(self, name):

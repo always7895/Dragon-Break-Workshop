@@ -1,15 +1,12 @@
 from collections import Counter
 from pathlib import Path
 from modops_decision_engine import read_record
-from modops_shared import (
-    _E_OV, _err, ap, cf, cfeq, cfin, cfnin, g0, gt, ig, jc, lgt, llt, lne, load_consts, mk, nx, pmap, push, sub2,
-    vapp, vgt, vit, vl, vnin,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'leveled_c')
 from modops_vfs_engine import (
     PluginError, _READ_Z, _folded, _pk, _plugin, _u32, _up,
     iter_records, iter_subrecords, pack_record, pack_subrecord, read_tes4, resolve_formid,
 )
-load_consts(globals(), "leveled_c")
 TYPES = _QT1
 _HEAD = _QT0
 KNOWN = {*_HEAD, b"LLCT", b"LVLO", b"COED", b"MODL", b"MODT", b"MODC"}
@@ -33,7 +30,8 @@ def read_lists(path):
                     elif tag == b"COED":
                         if pending is None or lne(payload, 12): raise PluginError("stray or malformed COED")
                         owner, rest = _up("<I8s", payload)
-                        pending[3], pending = (res(owner), rest), None
+                        pending[3] = (res(owner), rest)
+                        pending = None
                         vapp(rec, "problems", "COED is not remapped")
                     else:
                         if tag not in KNOWN: vapp(rec, "problems", f"unsupported subrecord {tag.decode('latin-1')}")
@@ -69,7 +67,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
         pos, name, key, item = row
         try: return pos, name, key, item, reader(item["path"]), None
         except _E_OV as exc: return pos, name, key, item, None, f"{name}: {_err(exc)}"
-    for pos, name, key, item, data, err in (pmap(_read_one, todo, threshold=8) if reader is read_lists else [_read_one(r) for r in todo]):
+    for pos, name, key, item, data, err in (pmap(_read_one, todo, threshold=8) if reader is read_lists else lmap(_read_one, todo)):
         if err is not None:
             errors.append(err)
             continue
@@ -83,21 +81,20 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
         overriders = [r for r in rows if r is not definer and not sub2(r, 2, "flags") & DELETED]
         winner = rows[-1]
         if definer is None or llt(overriders, 2) or winner is definer or sub2(winner, 2, "flags") & DELETED: continue
-        base = {_entry_key(e) for e in sub2(definer, 2, "entries")}
-        base_refs = {e[0] for e in sub2(definer, 2, "entries")}
+        base = smap(_entry_key, sub2(definer, 2, "entries"))
+        base_refs = plks(sub2(definer, 2, "entries"), 0)
         merged = list(sub2(winner, 2, "entries"))
         added_by = {}
         for at, (_p, name, rec) in enumerate(overriders):
-            if name == winner[1] or any(cfin(name, gt(masters_of, l[1].casefold())) for l in overriders[at + 1:]): continue
+            if name == winner[1] or any(cfin(name, gt(masters_of, cfk(l, 1))) for l in overriders[at + 1:]): continue
             if n := add_entries(merged, [e for e in rec["entries"] if _entry_key(e) not in base and vnin(e, 0, base_refs)]):
-                added_by[name] = g0(added_by, name) + n
+                inc(added_by, name, n)
         if not added_by: continue
         merged.sort(key=ig(1))
         row = mk('key type winner overriders added added_by entries record',
-            rk, sub2(winner, 2, "type").decode(), winner[1], [r[1] for r in overriders], sum(added_by.values()), added_by, merged, winner[2],
+            rk, sub2(winner, 2, "type").decode(), winner[1], plk(overriders, 1), sum(added_by.values()), added_by, merged, winner[2],
         )
-        bad = sub2(winner, 2, "problems") or nx((sub2(r, 2, "problems") for r in overriders if sub2(r, 2, "problems")))
-        if bad or lgt(merged, MAX_ENTRIES):
+        if (bad := sub2(winner, 2, "problems") or nx((sub2(r, 2, "problems") for r in overriders if sub2(r, 2, "problems")))) or lgt(merged, MAX_ENTRIES):
             skipped.append({**_brief(row), "reason": bad[0] if bad else 'merged list has {} entries (limit {})'.format(len(merged), MAX_ENTRIES)})
         else: plan.append(row)
     return {"plan": plan, "skipped": skipped, "errors": errors}
@@ -111,8 +108,8 @@ def row_origins(row):
 def row_record(row, fid):
     rec = row["record"]
     subs = [(t, _pk("<I", fid(rec["lvlg"])) if t == b"LVLG" else p) for t, p in rec["subs"]]
-    head = [s for s in subs if s[0] in _HEAD]
-    tail = [s for s in subs if s not in head]
+    head = by_vin(subs, 0, _HEAD)
+    tail = excl(subs, head)
     parts = [pack_subrecord(*s) for s in head] + [pack_subrecord(b"LLCT", bytes([vl(row, "entries")]))]
     for ref, lvl, cnt, coed, pad in row["entries"]:
         parts.append(pack_subrecord(b"LVLO", _pk("<HHIHBB", lvl, pad[0], fid(ref), cnt, pad[1], pad[2])))
@@ -123,10 +120,10 @@ def validate_light_header(path, expected_records, order, label):
     from modops_stability import eligibility, scan_formids
     with _plugin(path := Path(path)) as (_f, _sz, tes4): pass
     present = _folded(map(str, order))
-    if bad := [m for m in tes4["masters"] if cfnin(m, present)]:
+    if bad := cf_excl(tes4["masters"], present):
         raise ValueError(f"{label} masters not in the load order: " + jc(bad))
-    if not tes4["flags"] & 0x200: raise ValueError(f"{label} plugin is not ESL-flagged")
+    chk(tes4["flags"] & 0x200, f"{label} plugin is not ESL-flagged")
     info = scan_formids(path)
     ok, reason = eligibility({**info, "flags": 0})
-    if not ok or info["new_records"]: raise ValueError(f"{label} plugin is not light-eligible: " + reason)
+    ban(not ok or info["new_records"], f"{label} plugin is not light-eligible: " + reason)
     return tes4, present

@@ -1,4 +1,4 @@
-import collections, datetime, hashlib, json, os, struct, zlib
+import os, struct
 from pathlib import Path
 import modops_bashtags as B
 import modops_conflict_rules as R
@@ -6,12 +6,8 @@ import modops_leveled as lv, modops_worldfit as worldfit
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import (
-    StatMemo, _E_TV, ag, ap, ap_d, cf, cf_start, cfeq, cfin, cfk, cfne, ename, extcf, fsz, g0, g2, ga, gd, geq, gl,
-    gne, gs, gs_s, gseq, gv, ig, is_dict, is_list, is_text, isd_ns, isf, j0, leq, lge, lgt, llt, lne, load_consts,
-    mkd, nany, ncf, ndict, nisf, nlist, nsw, ntext, nv, nx, pmap, push, qa_table, read_json, sk, stemcf, sub2,
-    try_or, u16, u32, uniq, vapp, veq, vget, vgt, vin, vit, vl, vne, vnin, vok, vp, vs, vt,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'conflict_patch_c')
 from collections import Counter as _Cnt, defaultdict as _dd
 from hashlib import sha256 as _sha256
 from json import dumps as _jdumps
@@ -19,7 +15,12 @@ from os.path import splitext as _pext
 from struct import error as _serr, unpack as _upk
 from zlib import error as _zerr
 from struct import pack as _pk, unpack_from as _upf
-load_consts(globals(), "conflict_patch_c")
+from collections import OrderedDict as _OD
+from datetime import date as _date_cls
+from modops_conflict_rules import (
+    FORWARD_A as _con_FORWARD_A, FORWARD_TAGGED as _con_FORWARD_TAGGED, KEPT as _con_KEPT, VMAD_FIX as _con_VMAD_FIX, whitelisted as _con_whitelisted,
+)
+from modops_leveled import MAX_ENTRIES as _lev_MAX_ENTRIES, add_entries as _lev_add_entries
 MOD_NAME = "ModOps - Conflict Patch"
 RECEIPT_NAME = ".modops-generate.json"
 LVL_TYPES, PLAYER = _QT23, ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
@@ -52,7 +53,7 @@ def _ctda_offsets(payload, rtype, tag):
     function = u16(payload, 8)
     if (codes := CTDA_FUNCTIONS.get(function)) is None: raise Skip(f"CTDA_FUNCTION_UNKNOWN {function}")
     offsets = [4] if kind & 0x04 else []
-    param1 = _upf("<i", payload, 12)[0]
+    param1 = i32(payload, 12)
     for at, code in ((12, codes[0]), (16, codes[1])):
         if (code == "r" and not kind & 0x0a) or code == "f" or (code == "v" and param1 in VATS_FORMID_PARAMS): offsets.append(at)
     if vin(_upf("<I", payload, 20), 0, _QT103): offsets.append(24)
@@ -86,7 +87,7 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
             elif kind != 0: raise _lskip(rtype, tag)
             if kind == 1: at, alias = offsets[-1], _upf("<h", raw, start + (4 if fmt == 1 else 2))[0]
             props.setdefault(pname.casefold(), (kind, at, alias))
-        scripts.append(mkd('name count_at count end props', name, count_at, count, pos, props))
+        ap_d(scripts, 'name count_at count end props', name, count_at, count, pos, props)
     if pos != end: raise Skip("VMAD_NOT_SCRIPTS_ONLY") if strict_end else _lskip(rtype, tag)
     return fmt, scripts, tuple(offsets)
 def _vmad_offsets(payload, rtype, tag): return _vmad_scan(payload, rtype, tag)[2]
@@ -95,12 +96,12 @@ def _alttex_offsets(payload, rtype, tag):
     pos = 4
     offsets = []
     if llt(payload, 4): raise _lskip(rtype, tag)
-    for _ in range(_upf("<I", payload)[0]):
-        if pos + 4 > len(payload): raise _lskip(rtype, tag)
+    for _ in range(u32(payload)):
+        if llt(payload, pos + 4): raise _lskip(rtype, tag)
         pos += 4 + u32(payload, pos)
         offsets.append(pos)
         pos += 8
-    if pos != len(payload): raise _lskip(rtype, tag)
+    if lne(payload, pos): raise _lskip(rtype, tag)
     return tuple(offsets)
 def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None):
     if rtype not in LAYOUT: raise Skip(f"UNSUPPORTED_TYPE {rtype}")
@@ -138,7 +139,7 @@ def _split(payload, offsets, masters, own, _base):
         if off > cursor: parts.append(payload[cursor:off])
         parts.append(F(resolve(u32(payload, off), masters, own)))
         cursor = off + 4
-    if cursor < len(payload): parts.append(payload[cursor:])
+    if lgt(payload, cursor): parts.append(payload[cursor:])
     return parts
 def encode_parts(parts, fid):
     return b"".join(p if isinstance(p, bytes) else _pk("<I", fid(p.key) if p.key else 0) for p in parts)
@@ -147,14 +148,17 @@ def encode_master(name):
     except UnicodeEncodeError: return name.encode() + b"\0"  # e.g. a Chinese plugin name
 def origins_of(subs): return {p.key[0] for _t, parts in subs for p in parts if isinstance(p, F) and p.key}
 def scan_plugin(path, own):
-    path, own, recs, refs = Path(path), own.casefold(), {}, {}
+    path = Path(path)
+    own = own.casefold()
+    recs = {}
+    refs = {}
     with path.open("rb") as f:
         size = fsz(path)
         tes4 = read_tes4(f, size)
         masters = tes4["masters"]
         for pos, kind, flags, fid, end, _d in iter_records(f, size, tes4["start"]):
-            if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters): recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
-            elif kind == b"REFR" and (idx := fid >> 24) < len(masters): refs[masters[idx].casefold(), fid & 0xffffff] = (pos, end, flags)
+            if kind not in SKIP_TYPES and fid and lge(masters, idx := (fid >> 24) & 0xff): recs[((cfk(masters, idx) if lgt(masters, idx) else own), fid & 0xffffff, kind)] = (pos, end, flags)
+            elif kind == b"REFR" and lgt(masters, idx := fid >> 24): refs[cfk(masters, idx), fid & 0xffffff] = (pos, end, flags)
     return mkd('masters flags recs refs', masters, tes4["flags"], recs, refs)
 def _vfs_roots(tagger):
     facts = ga(getattr(tagger, "__self__", tagger), "facts")
@@ -166,23 +170,24 @@ def _build_str_idx(folders):
         try:
             with os.scandir(folder) as it:
                 for e in it:
-                    low = ncf(e)
-                    if low == "strings" and isd_ns(e):
+                    if (low := ncf(e)) == "strings" and isd_ns(e):
                         rows = []
                         with os.scandir(e.path) as sit:
                             for sf in sit:
-                                ext = _pext(sf.name)[1].casefold()
-                                if ext in _QT15 and sf.is_file(follow_symlinks=False):
-                                    ap(rows, _pext(sf.name)[0].casefold(), ext, Path(sf.path))
+                                if (ext := cfk(_pext(sf.name), 1)) in _QT15 and isf_ns(sf):
+                                    ap(rows, cfk(_pext(sf.name), 0), ext, p_ent(sf))
                         if rows: by_dir[folder] = sk(rows, ig(2))
-                    elif low.endswith(".bsa") and e.is_file(follow_symlinks=False):
-                        push(bsas, low, Path(e.path))
+                    elif low.endswith(".bsa") and isf_ns(e):
+                        push(bsas, low, p_ent(e))
         except OSError: continue
     return by_dir, bsas
 class Reader:
     def __init__(self, meta, cap=48, roots=(), tables=None):
-        self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), (dict(tables) if tables else {})
-        self.roots = uniq((Path(r) for r in roots))
+        self.meta = meta
+        self.cap = cap
+        self.files = _OD()
+        self.tables = dict(tables) if tables else {}
+        self.roots = uniq(map(Path, roots))
         self.fallback = uniq((vp(m, "path").parent for m in meta.values()))
         self._str_idx = None
     def __enter__(self): return self
@@ -191,10 +196,11 @@ class Reader:
         for h in self.files.values(): h.close()
         self.files.clear()
     def _handle(self, pk):
-        if (h := self.files.get(pk)) is None:
-            h = self.files[pk] = open(sub2(self.meta, pk, "path"), "rb")
-            while lgt(self.files, self.cap): self.files.popitem(last=False)[1].close()
-        else: self.files.move_to_end(pk)
+        _v1 = self.files
+        if (h := _v1.get(pk)) is None:
+            h = _v1[pk] = open(sub2(self.meta, pk, "path"), "rb")
+            while lgt(_v1, self.cap): _v1.popitem(last=False)[1].close()
+        else: _v1.move_to_end(pk)
         return h
     def record(self, pk, rk):
         meta, (pos, end, flags) = self.meta[pk], sub2(self.meta[pk], "recs", rk)
@@ -209,7 +215,7 @@ class Reader:
         return self.tables[pk].resolve
 class StringTables:
     def __init__(self, plugin_path, roots=(), fallback=(), *, index=None):
-        self.plugin, self.roots, self.fallback, self.tables, self._idx = Path(plugin_path), [Path(r) for r in roots], [Path(r) for r in fallback], {}, index
+        self.plugin, self.roots, self.fallback, self.tables, self._idx = Path(plugin_path), lmap(Path, roots), lmap(Path, fallback), {}, index
     def _folders(self): return uniq([*self.roots, self.plugin.parent]) if self.roots else uniq([self.plugin.parent, *self.fallback])
     def _find(self, kind):
         stem_u = stemcf(self.plugin) + "_"
@@ -234,7 +240,7 @@ class StringTables:
             bmap = self._idx[1]
             order = {f: i for i, f in enumerate(self._folders())}
             names = (f"{stem}.bsa", f"{stem} - interface.bsa", "skyrim - interface.bsa")
-            hits = [(order[p.parent], ni, p) for ni, nm in enumerate(names) for p in bmap.get(nm, ()) if p.parent in order]
+            hits = [(order[p.parent], ni, p) for ni, nm in enumerate(names) for p in gt(bmap, nm) if p.parent in order]
             bsas = [p for _, _, p in sorted(hits)]
         else:
             bsas = [p for folder in self._folders() for p in (folder / f"{self.plugin.stem}.bsa", folder / f"{self.plugin.stem} - Interface.bsa", folder / "Skyrim - Interface.bsa") if p.is_file()]
@@ -245,7 +251,7 @@ class StringTables:
                         "name")).startswith(want_any) and n.endswith("." + kind)))
                 if hit is not None:
                     with bsa.open("rb") as f: return bsa_member_data(f, hit, fsz(bsa))
-            except (OSError, ValueError, _serr): continue
+            except _E_OVS: continue
         return
     def table(self, kind):
         if kind not in self.tables:
@@ -257,7 +263,7 @@ class StringTables:
             else: raw = self._from_bsa(kind)
             if raw is None: raise Skip("LOCALIZED_STRINGS_NOT_FOUND")
             try: self.tables[kind] = parse_strings(raw, kind)
-            except (OSError, ValueError, _serr): raise Skip("LOCALIZED_STRINGS_UNREADABLE")
+            except _E_OVS: raise Skip("LOCALIZED_STRINGS_UNREADABLE")
         return self.tables[kind]
     def resolve(self, rtype, tag, payload):
         from modops_lstring import table_kind
@@ -271,9 +277,8 @@ def _norm_payload(payload, masters, own, tag, rtype):
     changed = False
     for w in _upf(f"<{n}I", payload):
         idx = (w >> 24) & 0xff
-        obj = w & 0xffffff
-        if obj >= 0x800 and idx <= len(masters):
-            ap(out, "F", masters[idx].casefold() if idx < len(masters) else own.casefold(), obj)
+        if (obj := w & 0xffffff) >= 0x800 and lge(masters, idx):
+            ap(out, "F", cfk(masters, idx) if lgt(masters, idx) else own.casefold(), obj)
             changed = True
         else: out.append(w)
     return (tuple(out), payload[n * 4:]) if changed else payload
@@ -330,7 +335,7 @@ class RecordingFacts(FileFacts):
 def probes_match(probes, data_roots, game_root=None):
     if ndict(probes): return False
     if not probes: return True
-    roots = [Path(r) for r in reversed(data_roots)]
+    roots = lmap(Path, reversed(data_roots))
     groot = Path(game_root) if game_root else None
     facts = None
     def _one_file(rel):
@@ -361,7 +366,7 @@ class Tagger:
             def versions(p):
                 if not (it := vis.get(cf(p))): return
                 try: return B.description_version(it["path"])
-                except (OSError, ValueError, _zerr): return
+                except _E_OVZ: return
             self.ctx = B.ConditionContext(active=self.order, files=facts.files if facts else None, list_dir=facts.list_dir if facts else None,
                 checksums=facts.checksums if facts else None, is_master=lambda n: is_master_plugin(n,
                 it["path"]) if (it := vis.get(cf(n))) else None, versions=versions)
@@ -372,7 +377,7 @@ class Tagger:
             if (it := self.visible.get(key)) is not None:
                 if self.masterlist is not None: names |= set(B.tags_for(self.masterlist, it["name"], self._context())["add"])
                 try: names |= set(B.read_description_tags(it["path"]))
-                except (OSError, ValueError, _zerr): pass
+                except _E_OVZ: pass
             self.cache[key] = frozenset(names)
         return self.cache[key]
 def scan_order(order, visible):
@@ -399,7 +404,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
         for rk in sub2(meta, pk, "recs"):
             if vne(rk, 0, pk): vapp(gen_by if pk in generated else by, rk, pk)
     cand = [rk for rk, v in by.items() if lge(v, 2) and rk != PLAYER]
-    masters = {pk: frozenset(m.casefold() for m in sub2(meta, pk, "masters")) for pk in keys}
+    masters = {pk: frozenset(map(cf, sub2(meta, pk, "masters"))) for pk in keys}
     final, row_reason, plans, errors, records = _Cnt(), _Cnt(), [], [], []
     with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         for rk in cand:
@@ -410,10 +415,10 @@ def analyse(order, visible, generated, tagger, *, meta=None):
             later_gen = [g for g in gl(gen_by, rk) if vgt(pos, g, pos[ov[-1]]) and nsw(g, "modops - ")]
             if (bad := origin not in meta or rk not in sub2(meta, origin,
                     "recs") or origin not in pos) or any(all(o in masters[p] for o in ov if o != p) for p in [ov[-1]] + later_gen):
-                cls, rsn, wn = (R.KEPT, "NO_BASE_IN_DEFINING_MASTER", None) if bad else (R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL",
+                cls, rsn, wn = (_con_KEPT, "NO_BASE_IN_DEFINING_MASTER", None) if bad else (R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL",
                         sub2(meta, ov[-1], "name"))
                 final[cls] += 1
-                records.append(mkd('label type class forwards winner reasons', label, rtype, cls, 0, wn, [[cls, rsn, ""]]))
+                ap_d(records, 'label type class forwards winner reasons', label, rtype, cls, 0, wn, [[cls, rsn, ""]])
                 continue
             winner = ov[-1]
             try:
@@ -428,7 +433,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                 def base(pk, holders=holders): return R.base_plugin(pk, holders, masters, pos)
                 wg = grp(winner)
                 wbg = grp(base(winner))
-                known = [m for m in ov[:-1] if m in masters[winner]]
+                known = keep(ov[:-1], masters[winner])
                 atoms = gd(ATOMS, rtype)
                 for loser in (p for p in ov[:-1] if not sub2(sub2(meta, p, "recs"), rk, 2) & DELETED):
                     bases[loser] = lbase = base(loser)
@@ -444,11 +449,11 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                         else:
                             cov = B.tags_covering(rtype, sub, tag_set)
                             pure = (
-                                R.pure_addition({p[1] for p in (lv_ or ())}, {p[1] for p in (bv_ or ())}, {p[1] for p in (wv_ or ())})
+                                R.pure_addition(plks(lv_ or (), 1), plks(bv_ or (), 1), plks(wv_ or (), 1))
                                 if (sub.encode() in SET_TAGS or (rtype == "FLST" and sub == "LNAM")) else False
                             )
                             per_sub[sub][loser] = mkd('tagged tag_whitelisted pure_add cov newer',
-                                bool(cov), R.whitelisted(rtype, sub, cov) if cov else False, pure, tuple(cov),
+                                bool(cov), _con_whitelisted(rtype, sub, cov) if cov else False, pure, tuple(cov),
                                 any(vgt(pos, m, pos[loser]) and same(grp(m).get(sub), wv_) and not same(wv_,
                                         grp(base(m)).get(sub)) for m in ov[:-1] if m in known or loser in masters[m]),
                             )
@@ -457,18 +462,18 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                 row_here = []
                 for sub, rows in per_sub.items():
                     for loser, (cls, reason) in R.classify_group(rtype, sub, winner, R.untagged_kind(wg.get(sub), wbg.get(sub), equal=same), rows,
-                            masters, pos, sub in atoms or R.whitelisted(rtype, sub)).items():
+                            masters, pos, sub in atoms or _con_whitelisted(rtype, sub)).items():
                         row_reason[f"{cls}|{reason}"] += 1
                         row_classes.append(cls)
                         row_here.append([cls, reason, sub])
-                        if cls in (R.FORWARD_TAGGED,
-                                R.FORWARD_A): forwards.append(mkd('sub loser class reason tags base', sub, loser, cls, reason, sub2(rows, loser, "cov"),
+                        if cls in (_con_FORWARD_TAGGED,
+                                _con_FORWARD_A): forwards.append(mkd('sub loser class reason tags base', sub, loser, cls, reason, sub2(rows, loser, "cov"),
                                         bases[loser]))
-                top, empty = (R.record_class(row_classes), "FROM_ROWS") if row_classes else (R.KEPT, "WINNER_EQUAL_ONLY" if saw_equal else "NO_FIELD_DIFF_ITM_OF_BASE")
+                top, empty = (R.record_class(row_classes), "FROM_ROWS") if row_classes else (_con_KEPT, "WINNER_EQUAL_ONLY" if saw_equal else "NO_FIELD_DIFF_ITM_OF_BASE")
                 final[top] += 1
-                if not row_classes: row_here.append([R.KEPT, empty, ""])
-                records.append(mkd('label type class forwards winner reasons', label, rtype, top, len(forwards), sub2(meta, winner, "name"), row_here))
-                if forwards: plans.append(mkd('rk winner holders later_gen forwards class', rk, winner, holders, later_gen, forwards, top))
+                if not row_classes: row_here.append([_con_KEPT, empty, ""])
+                ap_d(records, 'label type class forwards winner reasons', label, rtype, top, len(forwards), sub2(meta, winner, "name"), row_here)
+                if forwards: ap_d(plans, 'rk winner holders later_gen forwards class', rk, winner, holders, later_gen, forwards, top)
             except (OSError, ValueError, _zerr, _serr, KeyError, PluginError) as exc: errors.append('{}: {}: {}'.format(rk, ename(exc), exc))
     return mkd('conflict_records classes classes_sum invariant_ok row_reasons plans records errors meta positions masters', len(cand), dict(final),
             total := sum(final.values()), total == len(cand) - len(errors) and not errors, dict(row_reason), plans, records, errors, meta, pos, masters)
@@ -476,7 +481,7 @@ PLAYER_OPPOSITE = _QT14  # the enable parent xEdit writes when it undeletes and 
 def _ref_state(f, pos, end, flags, masters, own):
     subs = dict(iter_subrecords(read_record(f, pos, end, flags)[1]))
     parent = subs.get(b"XESP")
-    return bool(flags & DISABLED), parent and (resolve(_upf("<I", parent)[0], masters, own), parent[4] & 1), _upf("<3f", subs.get(b"DATA", bytes(12)))
+    return bool(flags & DISABLED), parent and (resolve(u32(parent), masters, own), parent[4] & 1), _upf("<3f", subs.get(b"DATA", bytes(12)))
 def shown_again(meta, positions, masters, generated):
     holders = _dd(list)
     found = []
@@ -492,7 +497,7 @@ def shown_again(meta, positions, masters, generated):
     for origin, wanted in origins.items():
         for f, pos, _k, flags, obj, end in _own_records(sub2(meta, origin, "path")):
             if obj in wanted: wanted[obj] = _ref_state(f, pos, end, flags, sub2(meta, origin, "masters"), origin)
-    handles = collections.OrderedDict()
+    handles = _OD()
     def state(pk, key):
         if pk in handles: handles.move_to_end(pk)
         else:
@@ -530,7 +535,7 @@ def family_of(rtype, sub):
                 and not (name in _QT12 and rtype != "NPC_")):
             return name
     return
-def forwardable(rtype, sub): return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS or sub in ATOMS.get(rtype, ())
+def forwardable(rtype, sub): return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS or sub in gt(ATOMS, rtype)
 def _items(name, dsubs):
     items = []
     for tag, parts in dsubs:
@@ -546,7 +551,8 @@ def _validate_effects(rtype, dsubs):
     for t, _ in dsubs:
         if t == "EFID":
             if state == 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFID")
-            state, count = 1, count + 1
+            state = 1
+            count += 1
         elif t == "EFIT":
             if state != 1: raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:EFIT")
             state = 2
@@ -569,15 +575,15 @@ def _modes(name, tags):
     return mkd('merge add remove change', True, vin(spec, 0, tset), vin(spec, 1, tset), bool(spec[2] and vin(spec, 2, tset)))
 def _ik(item): return (item[0], vt(item, 2) if is_list(item[2]) else item[2]) if lge(item, 3) else item[0]
 def merge_items(winner_items, base_items, loser_items, *, add, remove, change, ordered):
-    base_ids = {_ik(i) for i in base_items}
-    loser_ids = {_ik(i) for i in loser_items}
+    base_ids = smap(_ik, base_items)
+    loser_ids = smap(_ik, loser_items)
     base_by = {_ik(i): i for i in base_items}
     result = [i for i in winner_items if not (remove and _ik(i) in base_ids - loser_ids)]
     if change:
         l_chg = {_ik(i): i for i in loser_items if _ik(i) in base_by and i != base_by[_ik(i)]}
         result = [l_chg[k] if (k := _ik(i)) in l_chg and i == base_by[k] else i for i in result]
     if add:
-        have = {_ik(i) for i in result}
+        have = smap(_ik, result)
         for at, item in enumerate(loser_items):
             if (k := _ik(item)) not in base_ids and k not in have:
                 if ordered:
@@ -615,9 +621,8 @@ def _grup_walk(f, start, end, on_rec, on_grup=None, ctx=None, err_cls=PluginErro
     while pos < end:
         f.seek(pos)
         if lne(head := f.read(24), 24): raise err_cls(f"truncated header at offset {pos}")
-        kind = head[:4]
         count = u32(head, 4)
-        if kind == b"GRUP":
+        if head[:4] == b"GRUP":
             if on_grup is None or (sub := on_grup(head, ctx)) is not False: _grup_walk(f, pos + 24, pos + count, on_rec, on_grup, sub if on_grup is not None else ctx, err_cls)
             pos += count
         else:
@@ -643,11 +648,12 @@ class Worlds:
         if pk not in self.cells: self.cells[pk] = world_cells(sub2(self.meta, pk, "path"), sub2(self.meta, pk, "name"))
         return vget(self.cells, pk, rk[:2])
     def world(self, wkey):
-        if wkey not in self.built:
-            try: self.built[wkey] = self._build(wkey)
-            except Skip as exc: self.built[wkey] = exc
-        if isinstance(self.built[wkey], Skip): raise Skip(self.built[wkey].reason)
-        return self.built[wkey]
+        _v2 = self.built
+        if wkey not in _v2:
+            try: _v2[wkey] = self._build(wkey)
+            except Skip as exc: _v2[wkey] = exc
+        if isinstance(_v2[wkey], Skip): raise Skip(_v2[wkey].reason)
+        return _v2[wkey]
     def _build(self, wkey):
         if not (holders := [pk for pk in self.meta if (rk := (wkey[0], wkey[1], b"WRLD")) in sub2(self.meta, pk, "recs") and nsw(pk,
                 "modops - ")]): raise Skip("WORLD_NOT_FOUND")
@@ -687,26 +693,26 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         if vin(fw, "loser", sub2(meta, winner, "masters_set")): raise Skip("WINNER_MASTERS_LOSER")
         if (name := family_of(rtype, sub := fw["sub"])): push(by_family, name, fw)
         elif forwardable(rtype, sub): push(by_single, sub, fw)
-        elif sub not in DERIVED_SUBS and nsw(sub, "~"): notes.append({"group": f"{rtype}.{sub}", "reason": "UNSUPPORTED_GROUP"})
+        elif sub not in DERIVED_SUBS and nsw(sub, "~"): ap_d(notes, 'group reason', f"{rtype}.{sub}", "UNSUPPORTED_GROUP")
     for name, fws in by_family.items():
         fam = FAMILIES[name]
         label = f"{rtype}.{sub2(FAMILIES, name, 'primary')}"
-        if _template_blocks(wrec["subs"], fam["bit"]): notes.append({"group": label, "reason": "TEMPLATED_NPC_TRAIT"})
-        elif gen_changed(fam["subs"]): notes.append({"group": label, "reason": "GENERATOR_CHANGED_GROUP"})
+        if _template_blocks(wrec["subs"], fam["bit"]): ap_d(notes, 'group reason', label, "TEMPLATED_NPC_TRAIT")
+        elif gen_changed(fam["subs"]): ap_d(notes, 'group reason', label, "GENERATOR_CHANGED_GROUP")
         else:
             try:
                 current = _items(name, [(t, p) for t, p in dsubs if t in fam["subs"]])
-                for fw in sk(fws, lambda x: (vne(x, "class", R.FORWARD_A), veq(x, "reason", "B_PURE_ADDITION"), positions[x["loser"]])):
+                for fw in sk(fws, lambda x: (vne(x, "class", _con_FORWARD_A), veq(x, "reason", "B_PURE_ADDITION"), positions[x["loser"]])):
                     litems = _items(name, _decode_all(reader.record(fw["loser"], rk), owner_type, set(fam["subs"])))
                     modes = mkd('merge add remove change', True, True, False, False) if veq(fw, "reason",
-                            "B_PURE_ADDITION") else (_modes(name, fw["tags"]) if veq(fw, "class", R.FORWARD_TAGGED) else {"merge": False})
+                            "B_PURE_ADDITION") else (_modes(name, fw["tags"]) if veq(fw, "class", _con_FORWARD_TAGGED) else {"merge": False})
                     current = merge_items(current, _items(name, _decode_all(reader.record(fw["base"], rk), owner_type, set(fam["subs"]))), litems, add=modes["add"], remove=modes["remove"], change=modes["change"], ordered=name == "packages") if modes["merge"] else litems
-                    applied.append(mkd('group loser class tags', label, fw["loser"], fw["class"], list(fw["tags"])))
+                    ap_d(applied, 'group loser class tags', label, fw["loser"], fw["class"], list(fw["tags"]))
                 dsubs = _replace_subs(dsubs, rtype, fam["subs"], _build_family(name, current))
                 changed.update(fam["subs"])
-            except Skip as exc: notes.append({"group": label, "reason": exc.reason})
+            except Skip as exc: ap_d(notes, 'group reason', label, exc.reason)
     for sub, fws in by_single.items():
-        if gen_changed([sub]): notes.append({"group": f"{rtype}.{sub}", "reason": "GENERATOR_CHANGED_GROUP"})
+        if gen_changed([sub]): ap_d(notes, 'group reason', f"{rtype}.{sub}", "GENERATOR_CHANGED_GROUP")
         else:
             try:
                 fw = max(fws, key=lambda x: positions[x["loser"]])
@@ -718,9 +724,9 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
                 dsubs = _replace_subs(dsubs, rtype, tags, new)
                 if rtype in _QT5 and tags & _QT4:
                     _validate_effects(rtype, dsubs)
-                applied.append(mkd('group loser class tags', f"{rtype}.{sub}", fw["loser"], fw["class"], list(fw["tags"])))
+                ap_d(applied, 'group loser class tags', f"{rtype}.{sub}", fw["loser"], fw["class"], list(fw["tags"]))
                 changed |= tags
-            except Skip as exc: notes.append({"group": f"{rtype}.{sub}", "reason": exc.reason})
+            except Skip as exc: ap_d(notes, 'group reason', f"{rtype}.{sub}", exc.reason)
     return _rec_item(rk, rtype, wrec, dsubs, [] if (unchanged := _semantic(rtype, dsubs) == _semantic(rtype, original)) else applied, notes, winner, unchanged, base_pk, sorted(changed), world, grid)
 def record_origins(built):
     origins = {sub2(built, "rk", 0)} | origins_of(built["subs"]) | (record_origins(built["land"]) if built.get("land") else set())
@@ -738,13 +744,13 @@ def add_landscape(taken, items, reader, meta, owner_type, positions, generated, 
         try:
             if (item := nx((i for k, i in items if k == "rec" and veq(i, "rk", rk)))) is None:
                 holders = sk((p for p in positions if rk in sub2(meta, p, "recs") and nsw(p, "modops - ")), positions.get)
-                winner = [p for p in holders if p not in generated][-1]
+                winner = excl(holders, generated)[-1]
                 item = build_record(mkd('rk winner later_gen forwards', rk, winner, holders[holders.index(winner) + 1:], []), reader, meta, owner_type,
                         positions, worlds)
                 ap(items, "rec", item)
             rec = reader.record(pk, land)
             item.update(land=_rec_item(land, "LAND", rec, _decode_all(rec, owner_type), [], [], pk, False, pk, []), unchanged=False)
-            vapp(item, "applied", mkd('group loser class tags', "LAND", pk, R.FORWARD_A, []))
+            vapp(item, "applied", mkd('group loser class tags', "LAND", pk, _con_FORWARD_A, []))
         except Skip as exc: ap_d(skipped, 'record winner reason', 'LAND {}:{:06X}'.format(key[0], key[1]), sub2(meta, pk, "name"), exc.reason)
 _LVL_LISTS_MEMO = StatMemo(4096, copy_on_return=True)
 _REAL_READ_LISTS = lv.read_lists
@@ -764,41 +770,40 @@ def _lvl_apply_forward_a(row, record, fws, lists, positions, key, winner_entries
     changed = False
     def ek(e): return (e[0], e[1], e[2])
     for fw in fws:
-        if fw["sub"].startswith("~") or vin(fw, "sub", _QT2): continue
+        _l0 = fw['sub']
+        if _l0.startswith("~") or vin(fw, "sub", _QT2): continue
         if veq(fw, "reason", "B_PURE_ADDITION"):
-            if vne(fw, "sub", "LVLO"): raise Skip("LEVELED_FORWARD_" + fw["sub"])
+            if vne(fw, "sub", "LVLO"): raise Skip("LEVELED_FORWARD_" + _l0)
             lrec = _lvl_check(lists(fw["loser"])[key])
-            brec = _lvl_check(lists(fw["base"])[key])
-            base = {ek(e) for e in brec["entries"]}
-            changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if ek(e) not in base]))
-        elif vnin(fw, "sub", LVL_FORWARD_A): raise Skip("LEVELED_FORWARD_" + fw["sub"])
-        elif vnin(fw, "sub", groups) or vgt(positions, fw["loser"], positions[groups[fw["sub"]]]): groups[fw["sub"]] = fw["loser"]
+            base = smap(ek, _lvl_check(lists(fw["base"])[key])["entries"])
+            changed |= bool(_lev_add_entries(row["entries"], [e for e in lrec["entries"] if ek(e) not in base]))
+        elif vnin(fw, "sub", LVL_FORWARD_A): raise Skip("LEVELED_FORWARD_" + _l0)
+        elif vnin(fw, "sub", groups) or vgt(positions, fw["loser"], positions[groups[_l0]]): groups[_l0] = fw["loser"]
     for sub, loser in groups.items():
         lrec = _lvl_check(lists(loser)[key])
-        tag = sub.encode()
-        if tag == b"LVLO":
-            keep = {ek(e) for e in winner_entries}
+        if (tag := sub.encode()) == b"LVLO":
+            keep = smap(ek, winner_entries)
             entries = list(lrec["entries"])
-            have = {ek(e) for e in entries}
+            have = smap(ek, entries)
             row["entries"] = entries + [e for e in row["entries"] if ek(e) not in keep and ek(e) not in have]
         else:
             new = nx((p for t, p in lrec["subs"] if t == tag))
-            subs = [x for x in record["subs"] if vne(x, 0, tag)]
+            subs = by_vne(record["subs"], 0, tag)
             if new is not None: subs.insert(next((i for i, (t, _p) in enumerate(subs) if t in LVL_HEAD and LVL_HEAD.index(t) > LVL_HEAD.index(tag)), len(subs)) if tag in LVL_HEAD else len(subs), (tag, new))
             record["subs"] = subs
             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"] if new is not None else None
         changed = True
     return changed
 def leveled_rows(plans, t11, meta, positions):
-    rows = {r["key"]: r for r in t11["plan"]}
+    rows = by_k(t11["plan"], "key")
     skipped = []
     cache = {}
     tagged = 0
     for plan in plans:
         if (rtype := sub2(plan, "rk", 2)) not in LVL_TYPES: continue
         key = plan["rk"][:2]
-        fws = [f for f in plan["forwards"] if veq(f, "class", R.FORWARD_TAGGED) and {"Relev", "Delev"} & set(f["tags"])]
-        fws_a = [f for f in plan["forwards"] if veq(f, "class", R.FORWARD_A)]
+        fws = [f for f in plan["forwards"] if veq(f, "class", _con_FORWARD_TAGGED) and {"Relev", "Delev"} & set(f["tags"])]
+        fws_a = by_veq(plan["forwards"], "class", _con_FORWARD_A)
         if not fws and not fws_a: continue
         winner = plan["winner"]
         try:
@@ -811,11 +816,12 @@ def leveled_rows(plans, t11, meta, positions):
             if fws_a:
                 changed |= _lvl_apply_forward_a(row, record, fws_a, lambda pk: _lvl_lists(cache, meta, pk)["lists"], positions, key, _lvl_check(wrec)["entries"])
                 forced = True
-            for fw in sk({f["loser"] for f in fws}, positions.get):
-                mine = [f for f in fws if veq(f, "loser", fw)]
+            for fw in sk(plks(fws, "loser"), positions.get):
+                mine = by_veq(fws, "loser", fw)
                 tags = {t for f in mine for t in f["tags"]}
-                lrec, brec = _lvl_check(sub2(_lvl_lists(cache, meta, fw), "lists", key)), _lvl_check(sub2(_lvl_lists(cache, meta, sub2(mine, 0,
-                        "base")), "lists", key))
+                lrec = _lvl_check(sub2(_lvl_lists(cache, meta, fw), "lists", key))
+                brec = (_lvl_check(sub2(_lvl_lists(cache, meta, sub2(mine, 0,
+                        "base")), "lists", key)))
                 _lvl_check(wrec)
                 base_by = {e[0]: (e[1], e[2]) for e in brec["entries"]}
                 base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
@@ -828,7 +834,7 @@ def leveled_rows(plans, t11, meta, positions):
                 b_lv_cnt = Ctr(map(k2, brec["entries"]))
                 l_lv_cnt = Ctr(map(k2, lrec["entries"]))
                 if "Delev" in tags:
-                    drop_ids = set(base_by) - {e[0] for e in lrec["entries"]}
+                    drop_ids = set(base_by) - plks(lrec["entries"], 0)
                     drop_lvs = {k for k in base_lv if vin(k, 0, multi)} - {(e[0], e[1]) for e in lrec["entries"]}
                     kept = [e for e in row["entries"] if vnin(e, 0, drop_ids) and (e[0], e[1]) not in drop_lvs]
                     r_cnt = Ctr(map(k3, kept))
@@ -848,24 +854,24 @@ def leveled_rows(plans, t11, meta, positions):
                                 return True
                             return False
                         kept = [e for e in kept if not _drop_dup(e)]
-                    changed, row["entries"] = changed | (lne(kept, vl(row, "entries"))), kept
+                    changed = changed | (lne(kept, vl(row, "entries")))
+                    row["entries"] = kept
                 if "Relev" in tags:
                     add_l = [e for e in lrec["entries"] if (e[0], e[1]) not in base_lv and (vnin(e, 0, base_by) or vin(e, 0, multi))]
-                    changed |= bool(lv.add_entries(row["entries"], add_l, key=ig(0, 1)))
+                    changed |= bool(_lev_add_entries(row["entries"], add_l, key=ig(0, 1)))
                     for e in lrec["entries"]:
                         if (e[0], e[1]) in base_lv and vne(e, 2,
                                 base_lv[(e[0], e[1])]): row["entries"], changed = [(e if (x[0], x[1]) == (e[0], e[1]) else x) for x in row["entries"]], True
                         elif vin(e, 0, base_by) and (e[0],
                                 e[1]) not in base_lv and sum(1 for x in brec["entries"] if veq(x, 0,
                                         e[0])) == 1: row["entries"], changed = [(e if veq(x, 0, e[0]) else x) for x in row["entries"]], True
-                    b_id, l_id, r_id = (Ctr(e[0] for e in es) for es in (brec["entries"], lrec["entries"], row["entries"]))
+                    b_id, l_id, r_id = (Ctr(plki(es, 0)) for es in (brec["entries"], lrec["entries"], row["entries"]))
                     r_cnt = Ctr(map(k3, row["entries"]))
                     l_ex = {k3(e): e for e in lrec["entries"]}
                     for k, ln in l_cnt.items():
                         fid = k[0]
                         if vgt(l_id, fid, b_id[fid]) and not (b_id[fid] and nv(r_id, fid)):
-                            add_n = min(ln - b_cnt[k], ln - r_cnt[k], l_id[fid] - max(b_id[fid], r_id[fid]))
-                            if add_n > 0:
+                            if (add_n := min(ln - b_cnt[k], ln - r_cnt[k], l_id[fid] - max(b_id[fid], r_id[fid]))) > 0:
                                 ex = l_ex[k]
                                 row["entries"].extend([list(ex) if is_list(ex) else ex for _ in range(add_n)])
                                 r_id[fid] += add_n
@@ -874,11 +880,12 @@ def leveled_rows(plans, t11, meta, positions):
                         if (new := nx((p for t, p in lrec["subs"] if t == tag))) is not None and new != nx((p for t,
                                 p in brec["subs"] if t == tag)) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]
-                            record["subs"], changed = [(t, new if t == tag else p) for t, p in record["subs"]], True
+                            record["subs"] = [(t, new if t == tag else p) for t, p in record["subs"]]
+                            changed = True
             if not changed and not forced: continue
             row["entries"].sort(key=ig(1))
-            if lgt(row["entries"], lv.MAX_ENTRIES): raise Skip(f"LEVELED_OVER_{lv.MAX_ENTRIES}_ENTRIES")
-            row["record"], row["tag_driven"] = record, changed
+            if lgt(row["entries"], _lev_MAX_ENTRIES): raise Skip(f"LEVELED_OVER_{_lev_MAX_ENTRIES}_ENTRIES")
+            upd_k(row, 'record tag_driven', record, changed)
             rows[key] = row
             tagged += bool(changed)
         except (Skip, KeyError, PluginError) as exc: ap_d(skipped, 'record winner reason', '{} {}:{:06X}'.format(rtype.decode(), key[0], key[1]),
@@ -903,7 +910,7 @@ def _world_group(worlds, cells, fid):
         wfid, wdata = record_data(worlds[wkey], fid)
         body = _nested_blocks(sk(gl(cells, wkey), lambda c: (sub2(c, 0, 1) // 32, sub2(c, 0, 0) // 32, sub2(c, 0, 1), sub2(c, 0, 0))), exterior_labels, 4, 5)
         return wdata + (_grup(_pk("<I", wfid), 1, body) if body else b"")
-    return _grup(b"WRLD", 0, b"".join(one(w) for w in sorted(worlds)))
+    return _grup(b"WRLD", 0, b"".join(map(one, sorted(worlds))))
 def build_plugin(items, order, visible, number=1):
     pos = {cf(n): i for i, n in enumerate(order)}
     used = set()
@@ -934,8 +941,8 @@ def partition(items, order, visible):
     dropped = []
     for entry in sk(items, sort_key):
         needs = _origins(*entry)
-        if (unknown := [k for k in needs if k not in visible]) or lgt(needs, MAX_MASTERS):
-            dropped.append({"record": _label(entry), "reason": "UNKNOWN_MASTER " + unknown[0] if unknown else f"MORE_THAN_{MAX_MASTERS}_MASTERS"})
+        if (unknown := excl(needs, visible)) or lgt(needs, MAX_MASTERS):
+            ap_d(dropped, 'record reason', _label(entry), "UNKNOWN_MASTER " + unknown[0] if unknown else f"MORE_THAN_{MAX_MASTERS}_MASTERS")
             continue
         if lgt(used | needs, MAX_MASTERS):
             parts.append(current)
@@ -954,7 +961,7 @@ def _walk_plugin(f, start, size, masters, name, owner_type):
     return seen
 def _expect_groups(kind, form_id, raw, chain, world_ids):
     if kind == b"WRLD":
-        if chain != [(0, b"WRLD")]: raise ValueError("conflict patch: WRLD record outside the WRLD group")
+        ban(chain != [(0, b"WRLD")], "conflict patch: WRLD record outside the WRLD group")
         world_ids.append(form_id)
     elif kind == b"CELL":
         body = raw[24:]
@@ -965,14 +972,15 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
             b, s = exterior_labels(_upf("<ii", xclc))
             want = [(0, b"WRLD"), (1, _pk("<I", world_ids[-1])), (4, b), (5, s)]
         else: raise ValueError("conflict patch: exterior cell without a grid or a world")
-        if chain != want: raise ValueError('conflict patch: CELL {:08X} is in the wrong group'.format(form_id))
+        ban(chain != want, 'conflict patch: CELL {:08X} is in the wrong group'.format(form_id))
     elif kind == b"LAND":
         if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or sub2(chain, 4, 1) != sub2(chain, 5,
                 1): raise ValueError('conflict patch: LAND {:08X} is not below its cell'.format(form_id))
-    elif chain != [(0, kind)]: raise ValueError(f"conflict patch: {kind.decode()} record in the wrong group")
+    else: ban(chain != [(0, kind)], f"conflict patch: {kind.decode()} record in the wrong group")
 def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, *, roots=(), tables=None):
-    tes4, present = lv.validate_light_header(path := Path(path), expected["records"], order, "conflict patch")
-    if [m.casefold() for m in tes4["masters"]] != [m.casefold() for m in expected["masters"]]: raise ValueError("conflict patch masters differ from the plan")
+    _k0 = expected['records']
+    tes4, present = lv.validate_light_header(path := Path(path), _k0, order, "conflict patch")
+    ban(cfl(tes4["masters"]) != cfl(expected["masters"]), "conflict patch masters differ from the plan")
     with path.open("rb") as f: records = _walk_plugin(f, tes4["start"], fsz(path), tes4["masters"], path.name, owner_type)
     index_of = {m.casefold(): i for i, m in enumerate(tes4["masters"])}
     def fid(k): return (index_of[k[0]] << 24) | k[1]
@@ -982,7 +990,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
     reader = Reader(meta, roots=roots, tables=tables) if sources else None
     try:
         for kind, form_id, raw, chain in records:
-            if u32(raw, 8) & COMPRESSED: raise ValueError("conflict patch record is compressed")
+            ban(u32(raw, 8) & COMPRESSED, "conflict patch record is compressed")
             keys.append((key := resolve(form_id, tes4["masters"], path.name))[:2])
             _expect_groups(kind, form_id, raw, chain, world_ids)
             if kind in LVL_TYPES: continue
@@ -991,7 +999,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
             if b"".join(pack_subrecord(t, encode_parts(p, fid)) for t,
                     p in parts) != raw[24:]: raise ValueError('conflict patch record {} {:08X} is not byte-identical on re-parse'.format(rtype, form_id))
             if sources:
-                if (src := sources.get(key[:2] + (kind,))) is None: raise ValueError(f"conflict patch record {rtype} {form_id:08X} has no recorded source")
+                ban((src := sources.get(key[:2] + (kind,))) is None, 'conflict patch record {} {:08X} has no recorded source'.format(rtype, form_id))
                 srec = reader.record(src["plugin"], key[:2] + (kind,))
                 skip = set(src["changed"])
                 other = _decode_all({**srec, "subs": [(t, p) for t, p in srec["subs"] if t != b"OFST"]}, owner_type)
@@ -999,11 +1007,11 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
                     raise ValueError(f"conflict patch record {rtype} {form_id:08X} differs from its source {src['plugin']} outside the forwarded groups")
     finally:
         if reader: reader.close()
-    if lne(keys, expected["records"]) or vne(tes4, "records",
-            expected["records"]): raise ValueError('conflict patch record count {}/{} differs from the plan ({})'.format(len(keys), tes4['records'],
-                    expected['records']))
-    if sorted(keys) != expected["keys"]: raise ValueError("conflict patch record set differs from the plan")
-    if any(vnin(k, 0, present) for k in keys): raise ValueError("conflict patch overrides a record of a plugin outside the load order")
+    if lne(keys, _k0) or vne(tes4, "records",
+            _k0): raise ValueError('conflict patch record count {}/{} differs from the plan ({})'.format(len(keys), tes4['records'],
+                    _k0))
+    ban(sorted(keys) != expected["keys"], "conflict patch record set differs from the plan")
+    ban(any(vnin(k, 0, present) for k in keys), "conflict patch overrides a record of a plugin outside the load order")
     return {"records": len(keys), "masters": tes4["masters"]}
 def _own_records(path):
     with open(path, "rb") as f:
@@ -1030,38 +1038,38 @@ VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
 def _int_field(value, what):
     try: n = int(value, 16) if is_text(value) else int(value)
     except _E_TV: raise ValueError('vmad-fixes: {} is not a number: {!r}'.format(what, value))
-    if not 0 < n <= 0xffffff: raise ValueError('vmad-fixes: {} is out of range: {!r}'.format(what, value))
+    ban(not 0 < n <= 0xffffff, 'vmad-fixes: {} is out of range: {!r}'.format(what, value))
     return n
 def _text_field(row, key, what):
-    if ntext(val := row.get(key)) or not val or not val.isascii(): raise ValueError(f"vmad-fixes: {what}.{key} must be a non-empty ASCII string")
+    ban(ntext(val := row.get(key)) or not val or not val.isascii(), 'vmad-fixes: {}.{} must be a non-empty ASCII string'.format(what, key))
     return val
 def load_vmad_fixes(path=None):
     if nisf(path := Path(path) if path else VMAD_FIXES_FILE): return []
     data = read_json(path)
-    if ndict(data) or gne(data, "schema", VMAD_FIXES_SCHEMA) or nlist(data.get("fixes")): raise ValueError("vmad-fixes: wrong schema")
+    ban(ndict(data) or gne(data, "schema", VMAD_FIXES_SCHEMA) or nlist(data.get("fixes")), "vmad-fixes: wrong schema")
     out = []
     seen = set()
     for row in data["fixes"]:
-        if ndict(row): raise ValueError("vmad-fixes: a fix is not an object")
-        if (fid := _text_field(row, "id", "fix")) in seen: raise ValueError(f"vmad-fixes: duplicate id {fid}")
+        ban(ndict(row), "vmad-fixes: a fix is not an object")
+        ban((fid := _text_field(row, "id", "fix")) in seen, f"vmad-fixes: duplicate id {fid}")
         seen.add(fid)
         what = f"fix {fid}"
         rtype = _text_field(row, "type", f"fix {fid}")
-        if lne(rtype, 4) or rtype in FIX_REFUSED_TYPES: raise ValueError('vmad-fixes: {} record type {} is not supported'.format(what, rtype))
-        if nlist(row.get("properties")) or nv(row, "properties"): raise ValueError(f"vmad-fixes: {what} has no properties")
+        ban(lne(rtype, 4) or rtype in FIX_REFUSED_TYPES, 'vmad-fixes: {} record type {} is not supported'.format(what, rtype))
+        ban(nlist(row.get("properties")) or nv(row, "properties"), f"vmad-fixes: {what} has no properties")
         props = []
         names = set()
         for prop in row["properties"]:
-            if ndict(prop) or gne(prop, "type",
-                    "Object") or ndict(t := prop.get("target")): raise ValueError(f"vmad-fixes: {what} has a property that is not an Object with a target")
-            if cfin(name := _text_field(prop, "name", what), names): raise ValueError('vmad-fixes: {} repeats property {}'.format(what, name))
+            ban(ndict(prop) or gne(prop, "type",
+                    "Object") or ndict(t := prop.get("target")), f"vmad-fixes: {what} has a property that is not an Object with a target")
+            ban(cfin(name := _text_field(prop, "name", what), names), 'vmad-fixes: {} repeats property {}'.format(what, name))
             names.add(name.casefold())
             ap_d(props, 'name type target', name, "Object",
                     mkd('plugin object_id type edid', _text_field(t, "plugin", '{} {}.target'.format(what, name)),
                             _int_field(t.get("object_id"), '{} {}.target.object_id'.format(what, name)), _text_field(t, "type",
                                     '{} {}.target'.format(what, name)), _text_field(t, "edid", '{} {}.target'.format(what, name))))
-        out.append(mkd('id plugin type object_id script properties', fid, _text_field(row, "plugin", what), rtype, _int_field(row.get("object_id"),
-                f"{what}.object_id"), _text_field(row, "script", what), props))
+        ap_d(out, 'id plugin type object_id script properties', fid, _text_field(row, "plugin", what), rtype, _int_field(row.get("object_id"),
+                f"{what}.object_id"), _text_field(row, "script", what), props)
     return out
 def vmad_add_object_properties(parts, script, props, rtype="?"):
     raw = bytearray()
@@ -1093,11 +1101,11 @@ def vmad_add_object_properties(parts, script, props, rtype="?"):
         if at > cursor: rebuilt.append(out[cursor:at])
         rebuilt.append(F(final[at]))
         cursor = at + 4
-    return (rebuilt + [out[cursor:]] if cursor < len(out) else rebuilt), added, present
+    return (rebuilt + [out[cursor:]] if lgt(out, cursor) else rebuilt), added, present
 def _fix_label(fix): return '{} {}:{:06X}'.format(fix['type'], cfk(fix, 'plugin'), fix['object_id'])
 def _fix_holders(rk, positions, meta, generated):
     holders = sk((k for k in positions if rk in sub2(meta, k, "recs")), positions.get)
-    if not (real := [h for h in holders if h not in generated]): raise Skip("VMAD_FIX_NO_WINNER")
+    if not (real := excl(holders, generated)): raise Skip("VMAD_FIX_NO_WINNER")
     winner = real[-1]
     gens = [g for g in holders if g in generated and vgt(positions, g, positions[winner]) and nsw(g, "modops - ")]
     return winner, (max(gens, key=positions.get) if gens else winner)
@@ -1143,17 +1151,17 @@ def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_typ
             subs = [(("VMAD", parts) if idx == where[0] else s) for idx, s in enumerate(subs)]
             if item is None: ap(items, "rec", item := _rec_item(rk, fix["type"], rec, subs, [], [], winner, False, base_pk, ["VMAD"]))
             else: item["subs"], item["unchanged"], item["changed"] = subs, False, sorted(set(item["changed"]) | {"VMAD"})
-            vapp(item, "applied", mkd('group loser class tags', f"{fix['type']}.VMAD", base_pk, R.VMAD_FIX, []))
+            vapp(item, "applied", mkd('group loser class tags', f"{fix['type']}.VMAD", base_pk, _con_VMAD_FIX, []))
             row["status"] = FIX_APPLIED
-        except (Skip, OSError, ValueError, _zerr, _serr, PluginError, KeyError) as exc:
-            row["status"], row["reason"] = FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(ename(exc), exc)
+        except _EL1 as exc:
+            upd_k(row, 'status reason', FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(ename(exc), exc))
             ap_d(skipped, 'record winner reason', label, sub2(meta, pk, "name"), f"VMAD_FIX {row['reason']}")
     return rows, skipped
 def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
     analysis = analyse(order, visible, generated, tagger, meta=meta)
     meta, positions = gv(analysis, 'meta positions')
     owner_type = type_lookup(analysis["meta"])
-    for item in meta.values(): item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
+    for item in meta.values(): item["masters_set"] = frozenset(map(cf, item["masters"]))
     items, skipped, reasons, applied_rows, notes, no_change = [], [], _Cnt(), _Cnt(), [], []
     with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         worlds = Worlds(meta, positions, reader, owner_type)
@@ -1163,10 +1171,10 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
             lbl = '{} {}:{:06X}'.format(sub2(plan, 'rk', 2).decode(), sub2(plan, 'rk', 0), sub2(plan, 'rk', 1))
             if rtype not in LAYOUT and nany((forwardable(rtype, f["sub"]) for f in plan["forwards"])):
                 reasons[f"NO_WHITELISTED_GROUP:{rtype}"] += 1
-                skipped.append(mkd('record winner reason class', lbl, sub2(meta, plan["winner"], "name"), f"NO_WHITELISTED_GROUP:{rtype}", R.KEPT))
+                ap_d(skipped, 'record winner reason class', lbl, sub2(meta, plan["winner"], "name"), f"NO_WHITELISTED_GROUP:{rtype}", _con_KEPT)
                 continue
             try: built = build_record(plan, reader, meta, owner_type, positions, worlds)
-            except (Skip, OSError, ValueError, _zerr, _serr, PluginError, KeyError) as exc:
+            except _EL1 as exc:
                 rsn = exc.reason if isinstance(exc, Skip) else 'READ_ERROR {}: {}'.format(ename(exc), exc)
                 if isinstance(exc, Skip): reasons[rsn] += 1
                 ap_d(skipped, 'record winner reason', lbl, sub2(meta, plan["winner"], "name"), rsn)
@@ -1180,13 +1188,13 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
             for row in built["applied"]: applied_rows[row["class"]] += 1
         taken, hide, world = worldfit.check(meta, [p for p in positions if p not in generated and nsw(p, "modops - ")], analysis["masters"])
         add_landscape(taken, items, reader, meta, owner_type, positions, generated, worlds, skipped)
-        applied_rows[R.FORWARD_A] += len(taken)
+        applied_rows[_con_FORWARD_A] += len(taken)
         fix_rows, fix_skipped = apply_vmad_fixes(load_vmad_fixes() if vmad_fixes is None else vmad_fixes, items, reader, meta, positions, generated, owner_type)
         str_tables = dict(reader.tables)
     skipped.extend(fix_skipped)
     for row in fix_rows:
         if veq(row, "status", FIX_APPLIED) and vin(row, "record", no_change): reasons["NO_CHANGE"] -= 1
-    applied_rows[R.VMAD_FIX] += sum(1 for r in fix_rows if veq(r, "status", FIX_APPLIED))
+    applied_rows[_con_VMAD_FIX] += sum(1 for r in fix_rows if veq(r, "status", FIX_APPLIED))
     t11 = lv.analyse(order, visible, exclude=(OUTPUT_NAME,))
     lvl, lvl_skipped, lvl_tagged = leveled_rows(analysis["plans"], t11, meta, positions)
     skipped.extend([{"record": s["record"], "winner": s["winner"], "reason": s["reason"]} for s in t11["skipped"]] + lvl_skipped)
@@ -1199,7 +1207,7 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
             'string_tables leveled t11', analysis, items, parts, skipped, dict(reasons), [r for r in no_change if nany((veq(x, "status",
                 FIX_APPLIED) and veq(x, "record", r) for x in fix_rows))], notes, world, hidden + hide, shown, dict(applied_rows), fix_rows,
                     owner_type, str_tables, mkd('t11_records t11_entries records tag_driven_records entries', vl(t11, "plan"),
-                        sum(r["added"] for r in t11["plan"]), len(lvl), lvl_tagged, sum(vl(r, "entries") for r in lvl)), t11)
+                        sum(plki(t11["plan"], "added")), len(lvl), lvl_tagged, sum(vl(r, "entries") for r in lvl)), t11)
     )
 def summarize(result):
     a = result["analysis"]
@@ -1212,7 +1220,7 @@ def summarize(result):
             'forwarded_rows_applied leveled plugins skipped skip_reasons errors',
                 {"one_sided": sum("A_GROUP_NOT_WHITELISTED" in w for w in open_rows),
                     "both_changed": sum(bool(w) and "A_GROUP_NOT_WHITELISTED" not in w for w in open_rows), "references_shown_again": g0(result,
-                        "shown_again")}, result.get("world"), len(result.get("hidden", ())), a["conflict_records"], a["classes"], a["classes_sum"],
+                        "shown_again")}, result.get("world"), len(gt(result, "hidden")), a["conflict_records"], a["classes"], a["classes_sum"],
                         a["invariant_ok"], vl(result, "items"), dict(by_type), dict(by_class), result["leveled"], vl(result, "parts"), vl(result,
                         "skipped"), dict(reasons.most_common(40)), a["errors"][:20])
     )
@@ -1235,7 +1243,7 @@ def string_files(plugin_path):
 MASTERLIST_STALE_DAYS = 180
 def masterlist_pin_info(pin, today=None):
     info = mkd('commit sha256 pinned age_days stale', pin.get("commit"), pin.get("sha256"), pin.get("pinned"), None, False)
-    try: info["age_days"], info["stale"] = (days := ((today or datetime.date.today()) - datetime.date.fromisoformat(gs_s(pin,
+    try: info["age_days"], info["stale"] = (days := ((today or _date_cls.today()) - _date_cls.fromisoformat(gs_s(pin,
             "pinned"))).days), days > MASTERLIST_STALE_DAYS
     except ValueError: pass
     return info
@@ -1245,13 +1253,12 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
     used = set()
     _b1 = used.add
     tag_rows = []
-    excl = {cf(x) for x in exclusions or ()}
+    excl = smap(cf, exclusions or ())
     excluded_active = [key for name in order if (key := cf(name)) in excl and key in visible]
     excl_set = set(excluded_active)
     ref_excl = set()
-    vfs_roots = uniq((Path(r) for r in roots))
-    all_dirs = uniq([*vfs_roots, *(vp(it, "path").parent for it in visible.values())]) if vfs_roots else []
-    str_idx = _build_str_idx(all_dirs) if vfs_roots else None
+    vfs_roots = uniq(map(Path, roots))
+    str_idx = _build_str_idx((uniq([*vfs_roots, *(vp(it, "path").parent for it in visible.values())]) if vfs_roots else [])) if vfs_roots else None
     for name in order:
         if (item := visible.get(key := cf(name))) is None or key.startswith("modops - ") or key in excl: continue
         p = vp(item, "path")
@@ -1262,7 +1269,7 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
                 with p.open("rb") as f:
                     for m in read_tes4(f, fsz(p))["masters"]:
                         if (mk := m.casefold()) in excl_set: ref_excl.add(mk)
-            except (OSError, ValueError, _serr): pass
+            except _E_OVS: pass
         if tags is not None: tag_rows.append([key, sorted(tags(key))])
         if str_idx is not None:
             st = StringTables(p, vfs_roots, index=str_idx)
@@ -1277,9 +1284,8 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
                 ord_map = {f: i for i, f in enumerate(st._folders())}
                 stem = stemcf(p)
                 bnames = (f"{stem}.bsa", f"{stem} - interface.bsa", "skyrim - interface.bsa")
-                hits = [(ord_map[bp.parent], ni, bp) for ni, nm in enumerate(bnames)
-                        for bp in bmap.get(nm, ()) if bp.parent in ord_map]
-                for _, _, bp in sorted(hits)[:1]:
+                for _, _, bp in sorted([(ord_map[bp.parent], ni, bp) for ni, nm in enumerate(bnames)
+                        for bp in gt(bmap, nm) if bp.parent in ord_map])[:1]:
                     _b1(str(bp))
                     _b0([f"{name}/bsa/{bp.name}", stat_sha256(bp, cache)])
         else:
@@ -1290,10 +1296,10 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
                   for k in excluded_active if k in ref_excl]
     if cache is not None:
         for stale in [k for k in cache if k not in used]: del cache[stale]
-    blob = {
+    return _sha256(jdump({
         "rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch),
         "plugins": rows, "exclusions": sorted(excl),
         **({"excluded_active": excluded_active} if excl_stats else {}),
         "excluded_masters": excl_stats, "tags": tag_rows,
-    }
-    return _sha256(_jdumps(blob, ensure_ascii=False).encode()).hexdigest()
+    }).encode()).hexdigest()
+_EL1 = (KeyError, OSError, PluginError, Skip, ValueError, _serr, _zerr)

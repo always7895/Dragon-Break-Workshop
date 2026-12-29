@@ -1,15 +1,10 @@
 from contextlib import suppress
-import bisect, collections, datetime as dt, json, mmap, os, re, struct, subprocess
+import bisect, collections, datetime as dt, json, mmap, os, struct, subprocess
 from pathlib import Path
-from modops_shared import (
-    _E_OV, _err, active_plugins_list, ap, cf, cf_start, cfeq, cfin, cfk, cfnin, cfo, env, extcf, fmtime, fsz, ga,
-    gaf, gcf, geq, gin, gis, gl, glist, gnum, gs, gseq, gstr, gt, gt1, is_dict, isd, isf, jc, leq, lge, lgt, llt,
-    lne, load_consts, mk, mp, ncf, ndict, nfm, nsw, nv, nx, og, rbytes, read_json_dict, read_json_or, rtext, scf,
-    sub2, text_of, u32, uniq, veq, vin, vl, vp, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'autodebug_rx')
 from struct import error as _serr
 from struct import unpack_from as _upf
-load_consts(globals(), "autodebug_rx")
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES = 1 << 33
@@ -34,16 +29,16 @@ def _parse_minidump(blob, *, max_hits=40):
     if 4 not in streams or 6 not in streams: raise DumpError("minidump lacks module or exception stream")
     def load_string(offset):
         _c0 = offset + 4
-        if _c0 > len(blob): raise DumpError("invalid module name offset")
+        if llt(blob, _c0): raise DumpError("invalid module name offset")
         cnt = u32(blob, offset)
-        if cnt > 1 << 16 or _c0 + cnt > len(blob) or cnt % 2: raise DumpError("invalid UTF-16 module name")
+        if cnt > 1 << 16 or llt(blob, _c0 + cnt) or cnt % 2: raise DumpError("invalid UTF-16 module name")
         return blob[_c0:_c0 + cnt].decode("utf-16le", "replace")
     mod_pos, mod_len = streams[4]
     if mod_len < 4: raise DumpError("truncated module list")
     n = u32(blob, mod_pos)
     if n > 10000 or 4 + n * 108 > mod_len: raise DumpError("invalid module count")
     modules = sorted((b, sz, load_string(sp).replace("/", "\\").split("\\")[-1], ts) for b, sz, _, ts, sp in (struct.unpack_from("<QIIII", blob, mod_pos + 4 + i * 108) for i in range(n)))
-    bases = [m[0] for m in modules]
+    bases = plk(modules, 0)
     def where(addr):
         i = bisect.bisect_right(bases, addr) - 1
         return '{}+0x{:X}'.format(sub2(modules, i, 2), addr - sub2(modules, i, 0)) if i >= 0 and addr < sub2(modules, i, 0) + sub2(modules, i, 1) else None
@@ -54,7 +49,7 @@ def _parse_minidump(blob, *, max_hits=40):
     params = list(_upf("<15Q", blob, ex_pos + 40))[:count_params]
     ctx_size, ctx_pos = _upf("<II", blob, ex_pos + 160)
     if ctx_pos + ctx_size > _c0 or ctx_size < 0x100: raise DumpError("faulting thread context missing")
-    rsp = _upf("<Q", blob, ctx_pos + 0x98)[0]
+    rsp = u64(blob, ctx_pos + 0x98)
     memory = []
     if 9 in streams:
         pos, length = streams[9]
@@ -76,7 +71,7 @@ def _parse_minidump(blob, *, max_hits=40):
             if ptr + amt > _c0: raise DumpError("memory range outside dump")
             ap(memory, start, amt, ptr)
     memory.sort()
-    starts = [m[0] for m in memory]
+    starts = plk(memory, 0)
     hits = []
     counts = collections.Counter()
     seen = set()
@@ -84,7 +79,7 @@ def _parse_minidump(blob, *, max_hits=40):
         slot = rsp + step * 8
         idx = bisect.bisect_right(starts, slot) - 1
         if idx < 0 or slot + 8 > sub2(memory, idx, 0) + sub2(memory, idx, 1): break
-        if (mapped := where(_upf("<Q", blob, sub2(memory, idx, 2) + slot - sub2(memory, idx, 0))[0])) is None: continue
+        if (mapped := where(u64(blob, sub2(memory, idx, 2) + slot - sub2(memory, idx, 0)))) is None: continue
         counts[mapped.split("+", 1)[0]] += 1
         if mapped not in seen and llt(hits, max_hits):
             hits.append(mapped)
@@ -98,7 +93,7 @@ def newest_dump(after, *, root=None):
     except OSError: return
     return max(files, key=lambda p: fmtime(p)) if files else None
 def event_evidence(after, *, runner=subprocess.run):
-    if os.name != "nt": return
+    if not_nt(): return
     ps = (
         f"$t=[datetime]::Parse('{dt.datetime.fromtimestamp(after).strftime('%Y-%m-%dT%H:%M:%S')}'); "
         "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$t;"
@@ -111,18 +106,17 @@ def event_evidence(after, *, runner=subprocess.run):
         if out.returncode == 0 and out.stdout.strip(): return json.loads(out.stdout)
     return
 def _safe_lines(path, n):
-    try: return [repr(line) for line in rbytes(path).splitlines()[-n:]]
+    try: return lmap(repr, rbytes(path).splitlines()[-n:])
     except OSError: return []
 def _skse_logs(ctx, since):
     try: files = [p for p in (Path(ctx.ini, "SKSE")).glob("*.log") if isf(p) and fmtime(p) >= since]
     except OSError: return []
-    return [{"file": p.name, "last_line": (t[-1] if (t := _safe_lines(p, 1)) else None)} for p in sorted(files, key=lambda x: fmtime(x), reverse=True)[:5]]
+    return [{"file": p.name, "last_line": (t[-1] if (t := _safe_lines(p, 1)) else None)} for p in sk(files, lambda x: fmtime(x), rev=True)[:5]]
 def _providers(ctx):
     from modops_conflicts import ordered_mods
     lookup = {}
     for mod in ordered_mods(Path(ctx.profile_dir)):
-        folder = mp(ctx, mod, 'SKSE/Plugins')
-        if isd(folder):
+        if isd((folder := mp(ctx, mod, 'SKSE/Plugins'))):
             for path in folder.glob("*.dll"): lookup[ncf(path)] = mod
     return lookup
 def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from Papyrus); stops where the layout diverges, as quest fragments follow
@@ -131,7 +125,7 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
     pos = 0
     def num(f, n=None):
         nonlocal pos
-        if (pos := pos + (k := struct.calcsize(f) if n is None else n)) > len(p): raise ValueError("truncated VMAD")
+        ban(llt(p, pos := pos + (k := struct.calcsize(f) if n is None else n)), "truncated VMAD")
         return p[pos - k:pos] if n is not None else _upf(f, p, pos - k)[0]
     with suppress(ValueError, _serr):
         ver = num("<h")
@@ -150,7 +144,7 @@ def _cs_incompat_dlls(ctx, since):
     path = Path(ctx.ini, 'SKSE/CommunityShaders.log')
     with suppress(OSError):
         if isf(path) and fmtime(path) >= since:
-            return uniq((d.casefold() for d in _CS_INCOMPAT.findall(rtext(path))))
+            return uniq((map(cf, _CS_INCOMPAT.findall(rtext(path)))))
     return []
 def _crashlog_probable_dlls(ctx, since):
     if not ga(ctx, "ini"): return []
@@ -162,15 +156,14 @@ def _crashlog_probable_dlls(ctx, since):
         for line in text.splitlines():
             if _CL_STACK_HEAD.match(line): in_stack = "RECONSTRUCTED" not in line.upper()
             elif line and not line[0].isspace() and line.rstrip().endswith(":"): in_stack = False
-            elif in_stack and (m := _CL_PROB_FRAME.match(line)): out.append(m[1].casefold())
+            elif in_stack and (m := _CL_PROB_FRAME.match(line)): out.append(cfk(m, 1))
         return uniq(out)
     return []
 def _match_provider(token, providers, by_stem, by_mod):
     if not (low := scf(text_of(token))): return
     dll = low if low.endswith(".dll") else low + ".dll"
     if dll in providers and dll not in SYSTEM_DLLS: return providers[dll]
-    stem = _NORM_STEM.sub("", dll[:-4])
-    if lge(stem, 4):
+    if lge((stem := _NORM_STEM.sub("", dll[:-4])), 4):
         if stem in by_stem: return by_stem[stem]
         if stem in by_mod: return by_mod[stem]
     return
@@ -179,7 +172,7 @@ def _skyline_busy_dll(ctx, since):
     path = Path(ctx.ini, 'SKSE/SkyLine.log')
     with suppress(OSError):
         if isf(path) and fmtime(path) >= since:
-            if (hits := _SKYLINE_BUSY.findall(rtext(path))): return hits[-1].casefold()
+            if (hits := _SKYLINE_BUSY.findall(rtext(path))): return cfk(hits, -1)
     return
 def _provider_index(ctx):
     provs = _providers(ctx)
@@ -190,24 +183,24 @@ def match_dll_mods(ctx, tokens):
     return [m for t in toks if (m := _match_provider(t, provs, by_stem, by_mod))]
 def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), dialog_text=""):
     reasons, (providers, by_stem, by_mod) = [], _provider_index(ctx)
-    triage["ignored_modules"] = [m for m in gl(triage, "stack_hits") if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(_QT2)]
-    fault = (gstr(triage, "faulting_module")).split("+", 1)[0].casefold()
+    triage["ignored_modules"] = [m for m in gl(triage, "stack_hits") if (d := cfk(m.split("+", 1), 0)) in SYSTEM_DLLS or d.startswith(_QT2)]
+    fault = cfk((gstr(triage, "faulting_module")).split("+", 1), 0)
     if fault in providers and fault not in SYSTEM_DLLS: ap(reasons, "SKSE_DLL_FAULT", providers[fault])
     gate = gate_report or {}
-    deact = {cf(n) for n in gl(gate, "disabled")}
-    active = {n.casefold() for n in _active_plugin_names(ctx)}
+    deact = smap(cf, gl(gate, "disabled"))
+    active = cfs(_active_plugin_names(ctx))
     for row in gl(gate, "scanned"):
         plug = gcf(row, "plugin")
         if geq(row, "status", "MALFORMED") and row.get("provider") and plug in active and plug not in deact: ap(reasons, "MALFORMED_PLUGIN", row["provider"])
     mapping = og(crash_mapping, "mapping") or crash_mapping or {}
     if mapping.get("probable_mod") and geq(mapping, "stack_source", "P"): ap(reasons, "CRASHLOGGER_PROBABLE", mapping["probable_mod"])
     else:
-        for dll in _crashlog_probable_dlls(ctx, float(gnum(triage, "after"))):
+        for dll in _crashlog_probable_dlls(ctx, gf0(triage, "after")):
             if (mod := _match_provider(dll, providers, by_stem, by_mod)):
                 ap(reasons, "CRASHLOGGER_PROBABLE", mod)
                 break
     if not reasons:
-        for dll in _cs_incompat_dlls(ctx, float(gnum(triage, "after"))):
+        for dll in _cs_incompat_dlls(ctx, gf0(triage, "after")):
             if (mod := _match_provider(dll, providers, by_stem, by_mod)) and ("CS_INCOMPATIBLE_DLL", mod) not in reasons:
                 ap(reasons, "CS_INCOMPATIBLE_DLL", mod)
     dtext = str(dialog_text or triage.get("dialog_text") or "")
@@ -218,7 +211,7 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
         for d in (*dict.fromkeys(dialog_dlls or ()), *_QR101.findall(dtext)):
             if (mod := _match_provider(d, providers, by_stem, by_mod)) and ("DLL_DIALOG_MODULE", mod) not in reasons:
                 ap(reasons, "DLL_DIALOG_MODULE", mod)
-    if not reasons and (busy := _skyline_busy_dll(ctx, float(gnum(triage, "after")))) and (mod := _match_provider(busy, providers, by_stem, by_mod)):
+    if not reasons and (busy := _skyline_busy_dll(ctx, gf0(triage, "after"))) and (mod := _match_provider(busy, providers, by_stem, by_mod)):
         ap(reasons, "SKYLINE_MAIN_THREAD_BUSY", mod)
     names = {n for _, n in reasons}
     triage.update({'probable_mod': next(iter(names)) if leq(names, 1) else "unknown", 'probable_reasons': [{"type": t, "mod": m} for t, m in reasons]})
@@ -242,9 +235,9 @@ def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_rep
     out["papyrus_tail"] = (papyrus_reader or _safe_lines)(Path(ctx.ini, 'Logs/Script/Papyrus.0.log'), 5)
     out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)
     select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls, dialog_text=dialog_text)
-    print('[triage] dump: {} fault {}'.format(out.get('exception_code', 'unavailable'), out.get('faulting_module') or 'unknown'))
-    print('[triage] stack modules: {}; Application event: {}'.format(vl(out, 'stack_hits'), 'found' if out['event'] else 'unavailable'))
-    print('[triage] probable mod: {}; SKSE logs: {}; Papyrus lines: {}'.format(out['probable_mod'], vl(out, 'skse_logs'), vl(out, 'papyrus_tail')))
+    pfm('[triage] dump: {} fault {}', out.get('exception_code', 'unavailable'), gor(out, 'faulting_module', 'unknown'))
+    pfm('[triage] stack modules: {}; Application event: {}', vl(out, 'stack_hits'), 'found' if out['event'] else 'unavailable')
+    pfm('[triage] probable mod: {}; SKSE logs: {}; Papyrus lines: {}', out['probable_mod'], vl(out, 'skse_logs'), vl(out, 'papyrus_tail'))
     return out
 def protected_framework(name):
     low = name.casefold()
@@ -266,8 +259,7 @@ def _active_plugin_masters(ctx, rows):
     active, visible = profile_winners(ctx)
     for plugin in active:
         if cfin(plugin, own): continue
-        item = visible.get(plugin.casefold())
-        if _regenerable_overlay(plugin, item): continue
+        if _regenerable_overlay(plugin, (item := visible.get(plugin.casefold()))): continue
         if item is None: return _QT104
         try:
             with (path := vp(item, "path")).open("rb") as s: hdr = read_tes4(s, fsz(path))
@@ -282,7 +274,8 @@ def add_ons(culprit, entries):
     names = {culprit.casefold()}
     found = []
     while more := [e for e in entries if gt1(e, "enabled") and gcf(e, "name") not in names and names & {cf(x) for k in _QT947 for x in gseq(e, k)}]:
-        found, names = found + more, names | {cfk(e, "name") for e in more}
+        found = found + more
+        names = names | {cfn(e) for e in more}
         if lgt(found, 5) or any(protected_framework(e["name"]) or gis(e, "framework") or geq(e, "kind", "generated") for e in more): return
     return found
 def can_quarantine(ctx, culprit, entries):
@@ -290,11 +283,10 @@ def can_quarantine(ctx, culprit, entries):
     if isf(mp(ctx, culprit, ".modops-autogen.json")): return _QT109
     if protected_framework(culprit) or culprit.startswith("ModOps - "): return _QT110
     raw_cat = (read_json_dict(cat)) if (cat := ga(ctx, "catalogue")) else {}
-    if cfin(culprit, {cf(x.get("name") if is_dict(x) else x) for x in (gseq(raw_cat, "stability_baseline")) if x}): return _QT110
+    if cfin(culprit, {cf(og(x, "name", x)) for x in (gseq(raw_cat, "stability_baseline")) if x}): return _QT110
     if entries is None: return _QT111
     entries = list(entries)
-    match = nx((r for r in entries if cfeq(gs(r, "name"), culprit.casefold())))
-    if match is None: return _QT112
+    if (match := nx((r for r in entries if cfeq(gs(r, "name"), culprit.casefold())))) is None: return _QT112
     if gis(match, "framework"): return _QT110
     if (extra := add_ons(culprit, entries)) is None: return _QT113
     depends, detail = _active_plugin_masters(ctx, [match, *extra])
@@ -304,19 +296,18 @@ def quarantine(ctx, culprit, entries):
     import modops, modops_stability as st
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
-    enabled = st._enabled_mod_names(ctx.profile_dir)
-    if cfnin(culprit, {n.casefold() for n in enabled}): return {"status": "ALREADY_DISABLED", "mod": culprit}
-    off = [culprit, *(e["name"] for e in add_ons(culprit, entries or ()) or ())]
+    if cfnin(culprit, cfs((enabled := st._enabled_mod_names(ctx.profile_dir)))): return {"status": "ALREADY_DISABLED", "mod": culprit}
+    off = [culprit, *(plki(add_ons(culprit, entries or ()) or (), "name"))]
     snap = ga(ctx, "_autodebug_snapshot") or modops.snapshot(ctx)
     st._quarantine(ctx, off)
-    st._set_mods(ctx, [x for x in enabled if cfnin(x, {n.casefold() for n in off})])
+    st._set_mods(ctx, cf_excl(enabled, cfs(off)))
     st._sync_active_plugins_after_isolation(ctx)
     before = _active_plugin_names(ctx)
     modops.repair_active_masters(ctx)
-    after = {p.casefold() for p in _active_plugin_names(ctx)}
-    if (dropped := [p for p in before if cfnin(p, after)]): print("[triage] active plugins removed by master safety net: " + jc(dropped))
+    after = cfs(_active_plugin_names(ctx))
+    if (dropped := cf_excl(before, after)): print("[triage] active plugins removed by master safety net: " + jc(dropped))
     cmd = restore_command(snap)
-    print('[triage] auto-disabled {}; snapshot: {}; restore: {}'.format(jc(off), snap, cmd))
+    pfm('[triage] auto-disabled {}; snapshot: {}; restore: {}', jc(off), snap, cmd)
     return mk('status mod mods reason dropped_plugins snapshot restore_command', "QUARANTINED", culprit, off, reason, dropped, str(snap), cmd)
 def auto_quarantine_crash_dll(ctx, dx, entries=()):
     if ndict(dx) or dx.get("stale") or gaf(ctx, "dry"): return
@@ -329,9 +320,9 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
             and d not in skip}
     if lne(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}, 1): return
     culprit = next(iter(mods))
-    rows = [e for e in entries or () if is_dict(e)]
+    rows = lflt(is_dict, entries or ())
     profile = Path(ctx.profile_dir)
-    base = {cf(x.get("name") if is_dict(x) else x) for x in gl(modops.load_json(ctx.catalogue), "stability_baseline")}
+    base = {cf(og(x, "name", x)) for x in gl(modops.load_json(ctx.catalogue), "stability_baseline")}
     own = next((e for e in rows if gcf(e, "name") == (low := culprit.casefold())), {})
     if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or gin(own, "kind", _QT948) or isf(Path(ctx.mo2,
         "mods", culprit, ".modops-autogen.json")) or nv(can_quarantine(ctx, culprit, rows), 0): return
@@ -339,7 +330,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     digest = quarantine_digest(mp(ctx, culprit))
     strikes = data if is_dict(data := read_json_or(strikes_path := profile / "modops-crash-strikes.json", {})) else {}
     skey = f"{culprit}:{digest}"
-    write_json(strikes_path, {**strikes, skey: (count := int(gnum(strikes, skey)) + 1)})
+    write_json(strikes_path, {**strikes, skey: (count := gi0(strikes, skey) + 1)})
     if count < 2: return
     update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(Path(ctx.mo2,
         "mods", e["name"])) for e in extra}))

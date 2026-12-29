@@ -1,21 +1,19 @@
 """C1 quality ladder: presets (Community Shaders + INI keys) tried highest first, each on a fresh launch."""
 import math
 from pathlib import Path
-from modops_shared import (
-    _unverified, ap_d, g0, g2, geq, glist, gmap, gt, lge, llt, lne, mk, ng, nsw, nv, nx, qa_table, read_json,
-    read_json_or, sub2, text_of, upd_k, vapp, veq, vne, vno, vs, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals())
 SCHEMA = "modops.c1.v1"
 CONFIG = Path(__file__).resolve().parent.parent / 'config/c1-presets.json'
 def _vista(key, editor_id, form_id, world_id, world): return mk('key command editor_id form_id kind exact worldspace_form_id worldspace_editor_id', key,
         "coc " + editor_id.lower(), editor_id, form_id, "exterior", True, world_id, world)
 VISTAS = {r[0]: _vista(*r) for r in qa_table("c1_vistas")}
-COMMANDS = tuple(row["command"] for row in VISTAS.values())
+COMMANDS = tuple(plki(VISTAS.values(), "command"))
 def load_config(path=CONFIG):
     cfg = read_json(Path(path), encoding="utf-8")
     _c0 = cfg["vistas"]
-    if lne(_c0, 3) or any(k not in VISTAS for k in _c0) or nv(cfg,
-            "presets"): raise ValueError("c1 config needs 3 known exterior vistas and at least one preset")
+    ban(lne(_c0, 3) or any(k not in VISTAS for k in _c0) or nv(cfg,
+            "presets"), "c1 config needs 3 known exterior vistas and at least one preset")
     cfg["specs"] = [VISTAS[k] for k in _c0]
     return cfg
 def run_stage(specs, *, hop, vista, warmup_s, wait, fg):
@@ -36,7 +34,7 @@ def gate(c1, count=3):
     return (bad["status"], bad["reason"]) if bad else (("PASS", "C1_GATES_MET") if lge(rows, count) else ("UNVERIFIED", "C1_VISTAS_MISSING"))
 def _fps(v): return type(v) in (int, float) and math.isfinite(v) and v > 0
 def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.0, refresh_hz=None, min_samples=3):
-    caps = [c for c in (fps_ceiling, refresh_hz) if _fps(c)]
+    caps = lflt(_fps, (fps_ceiling, refresh_hz))
     keys = sorted(k for k in on_fps.keys() & off_fps.keys() if _fps(on_fps[k]) and _fps(off_fps[k]))
     out = {"ratio_max": ratio_max, "interop_ms": interop_ms, "ceiling_fps": min(caps) if caps else None}
     if llt(keys, min_samples): return dict(out, status="UNVERIFIED", reason="FG_AB_SAMPLES_MISSING", recommend="fg-off")
@@ -56,22 +54,25 @@ def _with_fg(preset, mode):
 def _trial(name, variant, preset, run, apply, fg_mode, idle=dict):
     world = (idle(), apply(_with_fg(preset, fg_mode)), run())[2]
     c1 = gmap(world := run() if geq(world, "reason", "SKYRIM_ALREADY_RUNNING") and idle() else world, "c1")
-    status, reason = (gate(c1) if geq(world, "status", "PASS") and world.get("c1") else (world.get("status") or "UNVERIFIED",
-            world.get("reason") or "C1_NOT_RUN"))
+    status, reason = (gate(c1) if geq(world, "status", "PASS") and world.get("c1") else (gor(world, "status", "UNVERIFIED"),
+            gor(world, "reason", "C1_NOT_RUN")))
     return mk('name variant status reason fg vistas', name, variant, status, reason, c1.get("fg"), glist(c1, "vistas"))
 def _gain(on, off, ratio=1.15):  # FG on needs >= ratio x FG off on worst vista
     worst = lambda t, k: min(g0(gmap(r, "frame_time"), k) for r in t["vistas"])  # noqa: E731
     return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
 def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
-    report, winner = mk('schema status reason presets winner fg_ab readback fg_rollback selected_fg', SCHEMA, "FAIL", "NO_PRESET_PASSED", [], None,
-            None, None, False, None), None
+    report = (mk('schema status reason presets winner fg_ab readback fg_rollback selected_fg', SCHEMA, "FAIL", "NO_PRESET_PASSED", [], None,
+            None, None, False, None))
+    winner = None
     try:
         for preset in cfg["presets"]:  # FG off/on per preset (skip fg-on when PC lacks FG or <200 Hz); first passing variant wins
             off = _trial(preset["name"], "fg-off", preset, run, apply, 0, idle)
             if not fg_capable:
                 vapp(report, "presets", off)
                 if veq(off, "status", "PASS"):
-                    winner, trial, report["fg_rollback"] = _with_fg(preset, 0), off, True
+                    winner = _with_fg(preset, 0)
+                    trial = off
+                    report["fg_rollback"] = True
                     break
                 continue
             on = _trial(preset["name"], "fg-on", preset, run, apply, 1, idle)
@@ -79,7 +80,9 @@ def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
             report["fg_ab"] = ab = fg_ab(on, off, cfg["fg_ratio_max"])
             if (use_on := veq(on, "status", "PASS") and veq(ab, "status", "PASS") and (vne(off, "status", "PASS") or _gain(on, off))) or veq(off,
                     "status", "PASS"):
-                winner, trial, report["fg_rollback"] = _with_fg(preset, int(use_on)), (on if use_on else off), not use_on
+                winner = _with_fg(preset, int(use_on))
+                trial = on if use_on else off
+                report["fg_rollback"] = not use_on
                 break
         if winner: report["selected_fg"], report["vistas"] = trial["fg"], {r["key"]: gmap(r, "frame_time") for r in trial["vistas"]}
     finally:
@@ -99,9 +102,9 @@ def demote(profile_dir, world, apply, cfg=None):
     a = p.get("avg_fps_gated", ft.get("avg_fps"))
     m = p.get("median_fps_gated", ft.get("median_fps"))
     path = Path(profile_dir, "modops-c1.json")
-    reason = text_of(world.get("reason"))
+    reason = gs_o(world, "reason")
     presets = (cfg or load_config())["presets"]
-    names = [q["name"] for q in presets]
+    names = plk(presets, "name")
     won = g2(rep := read_json_or(path, {}, encoding="utf-8"), "winner", "name")
     if nsw(reason, ("PERF_P1_LOW_FPS_BELOW",
         "PERF_MEDIAN_FPS_BELOW")) or won not in names or _fps(a) and a > fl and (m is None or _fps(m) and m >= fl): return

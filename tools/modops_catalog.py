@@ -1,16 +1,12 @@
 """The mod list in two files: config/modlist-catalog.json ships with the program, modlist-changes.json beside MO2's list holds what this PC changed.
 Run it to write the shipped list from the list this PC plays; --check fails when both differ."""
-import argparse, collections, json, os, sys
+import argparse, collections, sys
 from pathlib import Path
 import modops
-from modops_shared import (
-    cfeq, cfin, cfk, g0, g2, ga, gd, geq, gfl, gin, gmap, gne, gnin, gno, gnum, gs_s, gseq, gstr, gt, gt1, hash_file,
-    is_dict, is_list, j1, load_consts, mk, mp, nany, nisf, nrx, nsw, og, pf, profile_text, read_json, read_json_or,
-    read_modlist_lines, scf, sk, text_of, veq, vget, vin, vit, vne, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'catalog_c')
 from os.path import abspath as _pabs, normcase as _pnc
 from modops_size import size_policy, smoke_names
-load_consts(globals(), "catalog_c")
 REPO = modops.ROOT / 'config/modlist-catalog.json'
 SYNC = modops.ROOT / 'config/catalog-sync.json'
 CHANGES = "modlist-changes.json"
@@ -18,7 +14,7 @@ BASE = ".modops-shipped-base.json"
 ON = FILE + """name enabled nexus_alias_modids plugins plugins_unscanned disabled_plugins archive_plugin_inventory light category purpose_zh why cht tier priority
 requires patch_for dependencies after before auto_requirement_of game_files variants fomod_choice_fileid install_transform exclude_files required_files reinstall
 runtime_incompatible_dlls supported_runtimes min_runtime max_runtime protected_framework generated_output generation_policy profile_disabled""".split()
-def key(row): return cfk(row, "name")
+def key(row): return cfn(row)
 def links(row): return [n.casefold() for k in _QT3 for n in gseq(row, k)]
 def in_order(rows): return sk(rows, lambda e: (gfl(e, "enabled"), gnum(e, "priority"), key(e)))
 def note(text): return j1((s for s in _QR100.split(TICKET.sub("", text_of(text))) if nrx(PRIVATE, s)))
@@ -37,7 +33,7 @@ def levels(rows, first, votes, base=1000, unit=500):
     for r in sk(rows, lambda r: (key(r) not in first, veq(r, "kind", "nexus"), -g0(votes, gs_s(r, "modid")), key(r))): place(r)
     return {name: max(base, -(-(i + 1) // unit) * unit) for i, name in enumerate(order)}
 def export(live, repo, sync, mods=None):
-    before = {e["name"]: e for e in repo["entries"]}
+    before = by_k(repo["entries"], "name")
     on = []
     off = []
     left = {}
@@ -45,8 +41,7 @@ def export(live, repo, sync, mods=None):
         name = e["name"]
         if gfl(e, "enabled") or name in sync["gone"]:
             why = (vget(sync, "gone", name), *(note(e.get(k)) for k in _QT2), "Not part of this list.")
-            by = [n for n in gseq(e, "superseded_by") if nsw(n, "evicted-")]
-            e = {**e, "enabled": False, "exclude_reason": next(filter(None, why)), "superseded_by": by}
+            e = {**e, "enabled": False, "exclude_reason": next(filter(None, why)), "superseded_by": [n for n in gseq(e, "superseded_by") if nsw(n, "evicted-")]}
             off.append({k: e[k] for k in OFF if gnin(e, k, (None, []))})
             continue
         if e.get("owner_off"): e = {k: v for k, v in e.items() if k != "profile_disabled"}  # this PC's choice, not the list's
@@ -58,17 +53,17 @@ def export(live, repo, sync, mods=None):
         known = g2(before, name, "game_files")
         e["game_files"] = game_files(mods / name, gseq(e, "disabled_plugins")) if (mods and vne(e, "kind", "generated") and (mods / name).is_dir()) else known
         on.append({k: e[k] for k in ON if gnin(e, k, (None, "", {})) and (vne(e, k, []) or k in _QT0)})
-    names = {key(e) for e in on}
+    names = smap(key, on)
     if lost := sorted({f"{e['name']} needs {n}" for e in on for n in links(e) if n not in names}): raise SystemExit("no source for a required mod: " + "; ".join(lost))
-    first = {key(e) for e in on if veq(e, "kind", "generated") or gin(e, "modid", sync["tools"])} | {key(b) for b in repo["stability_baseline"]} | smoke_names()
+    first = {key(e) for e in on if veq(e, "kind", "generated") or gin(e, "modid", sync["tools"])} | smap(key, repo["stability_baseline"]) | smoke_names()
     level = levels(on, first, sync["votes"])
     for e in on: e["tier"] = level[key(e)]
     scale = {k: v for k, v in vit(repo, "scale") if k != "tier_status"}  # tested levels: tier-expansion.json, written from receipts
     size_policy({"scale": scale})
     return {k: scale if k == "scale" else in_order(on + off) if k == "entries" else (repo if k in OURS else live).get(k, repo[k]) for k in repo}, left
-_FILE_SIG = ("fileid", "sha256", "archive", "fomod_inputs")
+_FILE_SIG = _QT2000
 _FILE_ALL = tuple(dict.fromkeys((*FILE, "fomod_inputs")))
-def _fsig(row): return tuple(row.get(k) for k in _FILE_SIG)
+def _fsig(row): return m_tup(row.get, _FILE_SIG)
 def _seq_enabled(entries, other):
     return [key(e) for e in in_order(entries) if e.get("enabled") is not False and g2(other, key(e), "enabled") is not False and key(e) in other]
 def changes_of(mine, shipped):
@@ -84,7 +79,7 @@ def changes_of(mine, shipped):
             if v != og(was, k) and (k != "name" or not was) and (k != "priority" or moved and was)
         } | {k: None for k in (was or {}).keys() - e.keys() - {"priority", "name"}}
         if was is None: row["follows"] = last
-        elif "fileid" in row: row["was"] = was.get("fileid")
+        elif "fileid" in row: row["was"] = gfid(was)
         if row: rows[e["name"]] = row
         last = e["name"]
     return {
@@ -97,8 +92,8 @@ def merged(shipped, changes):
     for e in in_order(shipped["entries"]):
         _, row = own_cf.pop(key(e), (None, {}))
         if row is None: continue
-        pinned = bool(row.get("pinned") or row.get("user_pinned_fileid") or row.get("_keep_file"))
-        newer = "fileid" in row and gne(row, "was", e.get("fileid")) and (row["fileid"] or 0) <= (gnum(e, "fileid")) and not pinned
+        pinned = bool(gor2(row, "pinned", "user_pinned_fileid") or row.get("_keep_file"))
+        newer = "fileid" in row and gne(row, "was", gfid(e)) and (row["fileid"] or 0) <= (gnum(e, "fileid")) and not pinned
         merged_row = {**e, **{k: v for k, v in row.items() if not (newer and k in _FILE_ALL)}}
         out.append({k: v for k, v in merged_row.items() if v is not None and k not in _QT956})
     out = in_order(out)
@@ -115,12 +110,12 @@ def remember(path, catalogue, changes=None):
 def _rebase_local(shipped, local, base_ch, old_shipped=None):
     ship_by = {key(e): e for e in shipped["entries"]}
     local_by = {key(e): e for e in local["entries"]}
-    has_base = is_dict(old_shipped) and is_list(old_shipped.get("entries"))
+    has_base = is_dict(old_shipped) and gt_l(old_shipped, "entries")
     base_by = {key(e): e for e in old_shipped["entries"]} if has_base else {}
     base_rows = {} if has_base else {k.casefold(): v for k, v in gmap(base_ch, "rows").items()}
     diff = changes_of(local, old_shipped if has_base else shipped)
     rows = {k: (dict(v) if is_dict(v) else None) for k, v in vit(diff, "rows")}
-    r_cf = {k.casefold(): k for k in rows}
+    r_cf = cfm(rows)
     warnings = []
     def fdict(e): return dict(zip(_FILE_SIG, _fsig(e))) if e else None
     moved_sh = _seq_enabled(local["entries"], ship_by) != _seq_enabled(shipped["entries"], local_by)
@@ -131,26 +126,26 @@ def _rebase_local(shipped, local, base_ch, old_shipped=None):
         ship_e = ship_by[k]
         base_e = base_by.get(k)
         rk = r_cf.get(k, loc_e["name"])
-        row = rows.get(rk) if is_dict(rows.get(rk)) else {}
+        row = gad(rows, rk)
         if has_base and base_e is None:
             row = {
                 fk: fv for fk, fv in loc_e.items()
                 if fk != "name" and fv != ship_e.get(fk) and (fk != "priority" or moved_sh)
             } | {fk: None for fk in ship_e.keys() - loc_e.keys() - {"priority", "name"} - set(_FILE_ALL)}
         else: row.pop("name", None)
-        prev = None if has_base else (base_rows.get(k) if is_dict(base_rows.get(k)) else None)
+        prev = None if has_base else (base_rows.get(k) if gt_d(base_rows, k) else None)
         if not has_base: row = {fk: fv for fk, fv in row.items() if fv is not None or (prev is not None and gno(prev, fk) and fk in prev)}
-        pinned = any(d and (d.get("user_pinned_fileid") or d.get("pinned")) for d in (loc_e, prev))
-        has_pf = bool(prev and any(fk in prev for fk in _FILE_ALL))
+        pinned = any(d and (gor2(d, "user_pinned_fileid", "pinned")) for d in (loc_e, prev))
+        has_pf = bool(prev and any_in(_FILE_ALL, prev))
         if has_base:
             unedited = base_e is not None and _fsig(loc_e) == _fsig(base_e)
             ship_same = base_e is not None and _fsig(ship_e) == _fsig(base_e)
         else:
             unedited = not has_pf and "fileid" in row and (gnum(loc_e, "fileid")) < gnum(ship_e, "fileid")
-            old_fid = prev["was"] if (prev and "was" in prev) else (ship_e.get("fileid") if not (prev and "fileid" in prev) else None)
+            old_fid = prev["was"] if (prev and "was" in prev) else (gfid(ship_e) if not (prev and "fileid" in prev) else None)
             ship_same = (
                 (not has_pf and not unedited)
-                or (has_pf and old_fid == ship_e.get("fileid")
+                or (has_pf and old_fid == gfid(ship_e)
                     and all(geq(loc_e, fk, ship_e.get(fk)) for fk in _FILE_SIG if fk not in prev))
             )
         def fsnap(): return {**row, **{fk: loc_e.get(fk) for fk in _FILE_ALL if fk in loc_e or fk in ship_e}}
@@ -163,14 +158,14 @@ def _rebase_local(shipped, local, base_ch, old_shipped=None):
         else:
             row = {**fsnap(), "_keep_file": True}
             row.pop("follows", None)
-            warnings.append(mk('kind name local shipped base', "rebase_conflict", loc_e["name"], fdict(loc_e), fdict(ship_e), fdict(base_e)))
+            ap_d(warnings, 'kind name local shipped base', "rebase_conflict", loc_e["name"], fdict(loc_e), fdict(ship_e), fdict(base_e))
         if row: rows[rk] = row
         else: rows.pop(rk, None)
     return {"rows": rows, "top": diff["top"] if has_base else {**gmap(base_ch, "top"), **diff["top"]}, **({"warnings": warnings} if warnings else {})}
 def own_list(path, mo2, s):
     same_mo2 = s.get("mo2_root") and _pnc(_pabs(mo2)) == _pnc(_pabs(s["mo2_root"]))
     if path.resolve() == REPO and same_mo2 and (mo2 / "ModOrganizer.exe").is_file():
-        path = mo2 / "modops" / REPO.name
+        path = Path(mo2, "modops", REPO.name)
         doc = read_json_or(path.with_name(CHANGES)) or {"shipped": None, "changes": {"rows": {}, "top": {}}}
     elif not (doc := read_json_or(path.with_name(CHANGES)) if path.resolve() != REPO else None): return path
     fresh = vne(doc, "shipped", hash_file(REPO)) or nisf(path)
@@ -190,9 +185,9 @@ def owner_rows(ctx, rows):
     last = read_json_or(_last(ctx)) or {}
     base = lambda n: _QR102.split(n)[0]
     if not rows or not last and "# Generated by Dragon Break" in profile_text(pf(ctx, "modlist.txt")): return []
-    known = {key(e) for e in gt(_listed(ctx), "entries")}
+    known = smap(key, gt(_listed(ctx), "entries"))
     known |= {n.casefold() for n in gt(last, "rows") if n not in last["owner"]}
-    bases = () if last else {base(n) for n in known}  # an old version of a listed mod, from before this record existed
+    bases = () if last else smap(base, known)  # an old version of a listed mod, from before this record existed
     def theirs(n):
         return (False) if (cfin(n, known) or base(n.casefold()) in bases or n.startswith("ModOps ")) else ((at := mp(ctx, n)).is_dir() and nany(at.glob(".modops*")))
     return [r for r in rows if theirs(r[1:].strip())]
@@ -232,6 +227,6 @@ def main(argv=None):
     made, left = export(read_json(args.live), read_json(REPO), read_json(SYNC), args.mods if args.live.resolve() != REPO else None)
     changed = made != read_json(args.out) if args.check else modops.write_catalogue(args.out, made)
     count = collections.Counter(e["kind"] for e in made["entries"] if e.get("enabled") is not False)
-    print(json.dumps({"mods": count.total(), **count, "only_here": left, "differs": bool(changed)}, ensure_ascii=False, indent=1))
+    print(jdump({"mods": count.total(), **count, "only_here": left, "differs": bool(changed)}, indent=1))
     return int(bool(changed))
 if __name__ == "__main__": sys.exit(main())

@@ -1,13 +1,12 @@
 """Best-effort Skyrim window-local IME close through its IME window: another process never gets an IMM32 context."""
-import ctypes, os
-from modops_shared import (
-    _err, gl, mk, vne, llt, nis, vl,
-)
+import ctypes
+from modops_shared import use_shared
+use_shared(globals())
 from ctypes import byref as _byref
 from modops_win32 import apis as _apis, dll as wdll
 class WinImeApi:
     def __init__(self):
-        if os.name != "nt": raise OSError("WINDOWS_ONLY")
+        if not_nt(): raise OSError("WINDOWS_ONLY")
         self._pid_fn, self._msg_fn = _apis(wdll("user32"), "GetWindowThreadProcessId:D H P,SendMessageTimeoutW:Z H U Z Z U U V")
         (self._ime_fn,) = _apis(wdll("imm32"), "ImmGetDefaultIMEWnd:H H")
     def pid_of(self, hwnd):
@@ -17,8 +16,7 @@ class WinImeApi:
         return int(pid.value) or None
     def default_ime_hwnd(self, hwnd): return self._ime_fn(hwnd) or None
     def message(self, hwnd, command, value=0, timeout_ms=300):
-        reply = ctypes.c_size_t()
-        if not self._msg_fn(hwnd, 0x0283, command, value, 0x0002, timeout_ms, _byref(reply)):
+        if not self._msg_fn(hwnd, 0x0283, command, value, 0x0002, timeout_ms, _byref((reply := ctypes.c_size_t()))):
             raise TimeoutError("SendMessageTimeoutW failed or timed out")
         return int(reply.value)
 def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
@@ -36,14 +34,12 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
         ime_hwnd = backend.default_ime_hwnd(hwnd)
         if not ime_hwnd or backend.pid_of(ime_hwnd) != pid: return res
         res["method"] = "WM_IME_CONTROL_TIMEOUT"
-        prior = backend.message(ime_hwnd, 5)
-        if nis(prior, int):
+        if nis((prior := backend.message(ime_hwnd, 5)), int):
             res["error"] = "IME_READBACK_MISSING"
             return res
         res.update(before=bool(prior), changed=bool(prior))
         if prior: backend.message(ime_hwnd, 6, 0)
-        after = backend.message(ime_hwnd, 5)
-        if nis(after, int):
+        if nis((after := backend.message(ime_hwnd, 5)), int):
             res["error"] = "IME_READBACK_MISSING"
             return res
         res["after"] = bool(after)
@@ -53,12 +49,14 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
 class GameImeGuard:
     MAX_ATTEMPTS = 3
     def __init__(self, pid, *, backend=None, main_hwnd=None):
-        self.pid, self.backend, self.main_hwnd, self._attempted = pid, backend, main_hwnd, {}
+        self.pid = pid
+        self.backend = backend
+        self.main_hwnd = main_hwnd
+        self._attempted = {}
         self.last = mk('hwnd pid before after method status error', None, pid, None, None, None, "IME_UNVERIFIED", "GAME_HWND_NOT_READY")
     def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
         if self._attempted and hwnd is None and not (refresh or retry): return dict(self.last)
-        main = self.main_hwnd
-        if main is None: from modops_stability import _skyrim_hwnd as main
+        if (main := self.main_hwnd) is None: from modops_stability import _skyrim_hwnd as main
         if not (observed := main(self.pid) if hwnd is None else hwnd): return dict(self.last)
         prior = self._attempted.get(observed)
         history = gl(prior, "attempts") if prior else []

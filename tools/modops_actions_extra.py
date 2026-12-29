@@ -1,8 +1,7 @@
 import time
 from modops_worldqa import _adjust_camera_pitch,_qa_step_guard,qa_input_ready
-from modops_shared import (
-    ename, gfl, gin, gis, gnum, gok, is_dict, is_num, mk, nall, nany, ndict, vapp, veq, vin, vne,
-)
+from modops_shared import use_shared
+use_shared(globals())
 EXTRA_BUDGET_S = 95
 FOCUS_WAIT_S = 20
 HEALING_ATTEMPTS = 3
@@ -26,8 +25,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   return reply
  def view(name):
   checked()
-  row=capture('action-'+name)
-  return row.get('path')if is_dict(row)else None
+  return og(capture('action-'+name), 'path')
  def await_native(command,required, *,timeout_s=3.5):
   current = state(command)
   until = min(started+EXTRA_BUDGET_S,clock() +timeout_s)
@@ -122,15 +120,14 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   reply=await_native(cmd, (flag,))
   ok=gis(reply, flag)
   return verdict(ok,ok_reason,bad_reason, **({flag:True if keep=='true_only' else reply.get(flag)}if keep and(ok or keep is True)else{}))
- specs= (('bow_shot',bow), ('restoration_healing',healing), ('sneak',sneak), ('shout',lambda:flag_probe('shout','shout_equipped','SHOUT_TAUGHT_AND_EQUIPPED_NATIVE','NATIVE_SHOUT_NOT_EQUIPPED','true_only')), ('activate_door_or_container',activate), ('equip_from_inventory',lambda:flag_probe('equip','shield_worn','EQUIP_SHIELD_NATIVE_READBACK','NATIVE_INVENTORY_SELECTION_NOT_PROVEN',True)), ('book_prep',lambda:flag_probe('book','book_available','BOOK_READY_IN_INVENTORY','NATIVE_BOOK_NOT_AVAILABLE')))
- for name,fn in specs:
+ for name,fn in ((('bow_shot',bow), ('restoration_healing',healing), ('sneak',sneak), ('shout',lambda:flag_probe('shout','shout_equipped','SHOUT_TAUGHT_AND_EQUIPPED_NATIVE','NATIVE_SHOUT_NOT_EQUIPPED','true_only')), ('activate_door_or_container',activate), ('equip_from_inventory',lambda:flag_probe('equip','shield_worn','EQUIP_SHIELD_NATIVE_READBACK','NATIVE_INVENTORY_SELECTION_NOT_PROVEN',True)), ('book_prep',lambda:flag_probe('book','book_available','BOOK_READY_IN_INVENTORY','NATIVE_BOOK_NOT_AVAILABLE')))):
   group= {'name':name,'status':'UNVERIFIED','reason':'NOT_RUN'}
   vapp(result, 'groups', group)
   try:
    group.update(fn())
    group.setdefault('status','UNVERIFIED')
   except Exception as exc:group.update(status='UNVERIFIED',reason=f'{ename(exc)}:{str(exc)[:90]}')
- result['elapsed_s'],result['exceptions'] = (round(clock() -started,3), [])
+ upd_k(result, 'elapsed_s exceptions', round(clock() -started,3), [])
  allowed= {'shout': {'NATIVE_SHOUT_NOT_EQUIPPED','NATIVE_SAFE_SHOUT_TARGET_UNVERIFIED'},'activate_door_or_container': {'NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED'},'equip_from_inventory': {'NATIVE_INVENTORY_SELECTION_NOT_PROVEN'}}
  for group in result['groups']:
   if vin(group, 'name', allowed) and veq(group, 'status', 'UNVERIFIED') and(vin(group, 'reason', allowed[group['name']])):

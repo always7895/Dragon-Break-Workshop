@@ -1,8 +1,6 @@
 from functools import lru_cache
-from pathlib import Path
-from modops_shared import (
-    REPO_ROOT, ap, gt, gv, is_text, j0, leq, lgt, mkd, ntext, vin,
-)
+from modops_shared import use_shared
+use_shared(globals())
 _DATA = REPO_ROOT / 'config/opencc'
 _VALUE = object()
 _CONTEXT_ST_PHRASES = {"姓范": ("姓范",), "姓余": ("姓余",)}
@@ -31,7 +29,7 @@ def _longest_match(text, start, trie):
     best_end = start
     best_val = None
     end = start
-    while end < len(text) and vin(text, end, node):
+    while lgt(text, end) and vin(text, end, node):
         node = node[text[end]]
         end += 1
         if _VALUE in node: best_end, best_val = end, node[_VALUE]
@@ -39,7 +37,7 @@ def _longest_match(text, start, trie):
 def _replace_phrases(text, trie):
     out = []
     pos = 0
-    while pos < len(text):
+    while lgt(text, pos):
         end, rep = _longest_match(text, pos, trie)
         out.append(text[pos] if rep is None else rep)
         pos = pos + 1 if rep is None else end
@@ -48,7 +46,7 @@ def _st_segments(text, tables):
     trie, chars = gv(tables, 'st_phrase_trie st_characters')
     out = []
     pos = 0
-    while pos < len(text):
+    while lgt(text, pos):
         end, rep = _longest_match(text, pos, trie)
         ch = text[pos]
         out.append((ch, chars.get(ch, (ch,))[0]) if rep is None else (text[pos:end], rep))
@@ -81,7 +79,7 @@ def _poly_tw_walk(text, t):
     s1 = j0(parts)
     trie, vt = gv(t, 'tw_phrase_trie tw_variant_trie')
     i = 0
-    while i < len(s1):
+    while lgt(s1, i):
         end, rep = _longest_match(s1, i, trie)
         if rep is not None:
             yield False, None, _replace_phrases(rep, vt)
@@ -97,12 +95,12 @@ def polysemy_candidates(ch):
     t = _tables()
     return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in gt(t["st_characters"], _str(ch))))
 def poly_template(text, slots):
-    return j0((f"\ufdd0{len(slots) - 1}\ufdd1" if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables())))
+    return j0((('\ufdd0%s\ufdd1' % (len(slots) - 1)) if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables())))
 def one_to_many_expectations(text):
     tables = _tables()
     out = []
     for src, trad in _st_segments(_str(text), tables):
-        if any(ch in tables["one_to_many"] for ch in src):
+        if any_in(src, tables["one_to_many"]):
             exp = _convert_taiwan(trad, tables)
             if exp and (src, exp) not in out: ap(out, src, exp)
     return tuple(out)

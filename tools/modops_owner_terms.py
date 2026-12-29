@@ -1,11 +1,8 @@
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from modops_shared import (
-    REPO_ROOT, ap, geq, gg, gl, gs, gt, hash_file, is_dict, is_list, is_text, leq, load_consts, nany, read_json,
-    sub2, vne, vno, vstrip,
-)
-load_consts(globals(), "owner_terms_c")
+from modops_shared import use_shared
+use_shared(globals(), 'owner_terms_c')
 ROOT = REPO_ROOT
 DEFAULT_PATH = ROOT / 'config/cht-owner-terms.json'
 SCHEMA = "modops.owner-terms.v1"
@@ -25,14 +22,18 @@ def one_stat_per_run():
 class Rule:
     __slots__ = _QT100
     def __init__(self, id, trigger, pairs, scope, reason, accept=()):
-        self.id, self.trigger, self.pairs = id, trigger, pairs
-        self.scope, self.reason, self.accept = scope, reason, tuple(accept)
+        self.id = id
+        self.trigger = trigger
+        self.pairs = pairs
+        self.scope = scope
+        self.reason = reason
+        self.accept = tuple(accept)
     def forms(self): return tuple(dict.fromkeys((*(new for _old, new in self.pairs), *self.accept)))
     def matches(self, english): return is_text(english) and self.trigger.search(english) is not None
 def _req(ok, msg):
-    if not ok: raise ValueError(msg)
+    chk(ok, msg)
 def _parse(data):
-    _req(is_dict(data) and geq(data, "schema", SCHEMA) and is_list(data.get("rules")), "owner terms: bad schema")
+    _req(is_dict(data) and geq(data, "schema", SCHEMA) and gt_l(data, "rules"), "owner terms: bad schema")
     rules = []
     seen = set()
     for row in data["rules"]:
@@ -52,7 +53,7 @@ def _parse(data):
         _req(is_list(accept) and all(is_text(x) and x for x in accept), f"owner terms {rid}: accept must be a list of strings")
         _req(bool(pairs) or bool(accept), f"owner terms {rid}: no replacements")
         _req(nany((old in new for old, _ in pairs for _, new in pairs)), f"owner terms {rid}: a new form contains an old form")
-        for field in _QT102: _req(is_text(row.get(field)) and vstrip(row, field), 'owner terms {}: {} is required'.format(rid, field))
+        for field in _QT102: _req(gt_s(row, field) and vstrip(row, field), 'owner terms {}: {} is required'.format(rid, field))
         rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 def load_rules(path=None):

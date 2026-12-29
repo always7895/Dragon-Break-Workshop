@@ -1,25 +1,22 @@
 import datetime as _dt
-from modops_shared import (
-    geq, gg, gis, gmap, gne, gno, gseq, is_dict, is_text, leq, lgt, load_consts, mk, ndict, ng, nx, og, veq, vge,
-    vget, vne, vs,
-)
-load_consts(globals(), "visits_c")
+from modops_shared import use_shared
+use_shared(globals(), 'visits_c')
 VISITS = (mk('key command editor_id form_id kind worldspace_form_id worldspace_editor_id', "whiterun", "coc whiterunorigin", "WhiterunOrigin",
     0x0001A27F, "exterior", WHITERUN_WORLDSPACE_ID, "WhiterunWorld"),
     mk('key command editor_id form_id kind', "dungeon", "coc bleakfallsbarrow01", "BleakFallsBarrow01", 0x000371DE, "interior"),)
-VISIT_COMMANDS = tuple(spec["command"] for spec in VISITS)
+VISIT_COMMANDS = tuple(plki(VISITS, "command"))
 def _hex_id(value):
     try:
         return int(value, 16) if is_text(value) and leq(value, 8) else None
     except ValueError: return
 def observe(sample):
     if ndict(sample) or sample.get("loaded") is not True or ndict(sample.get("cell")):
-        return {"loaded": False, "reason": str((sample if is_dict(sample) else {}).get("reason") or "WORLD_STATE_UNAVAILABLE")[:200]}
+        return {"loaded": False, "reason": str(gor(as_dict(sample), "reason", "WORLD_STATE_UNAVAILABLE"))[:200]}
     cell = sample["cell"]
     _c0 = cell.get
     return mk('loaded cell_form_id cell_name exterior worldspace worldspace_form_id position',
         True, _hex_id(_c0("formId")), _c0("name"), gis(cell, "isExterior"), _c0("worldspace"),
-        _hex_id(_c0("worldspaceFormId")), sample.get("position") if is_dict(sample.get("position")) else None,
+        _hex_id(_c0("worldspaceFormId")), sample.get("position") if gt_d(sample, "position") else None,
     )
 def cell_matches(spec, obs):
     if ndict(obs) or obs.get("loaded") is not True or gno(obs, "cell_form_id"): return False
@@ -42,19 +39,18 @@ def build_record(spec, status, reason, *, before=None, arrived=None, observation
     if console is not None: record["console"] = {k: console[k] for k in _QT0 if is_dict(console) and k in console}
     return record
 def evaluate_visit(spec, before, observations, *, alive, crash=None, console=None, stable_s=STABLE_S, when=None):
-    obs_list = [o for o in observations if is_dict(o)]
+    obs_list = lflt(is_dict, observations)
     fail = lambda reason, arrived=None, **extra: build_record(
         spec, "FAIL", reason, before=before, arrived=arrived, observations=obs_list, console=console, crash_log=crash, when=when, **extra)
     if crash or not alive: return fail("NEW_CRASH_LOG" if crash else "PROCESS_EXIT", obs_list[-1] if obs_list else None)
     if cell_matches(spec, before): return fail("ALREADY_AT_TARGET", before)
-    first = nx((i for i, o in enumerate(obs_list) if cell_matches(spec, o)))
-    if first is None:
+    if (first := nx((i for i, o in enumerate(obs_list) if cell_matches(spec, o)))) is None:
         loaded = [o for o in obs_list if gis(o, "loaded")]
         return fail("NO_SAMPLES") if not obs_list else fail("WRONG_CELL" if loaded else "LOADING_NOT_FINISHED", loaded[-1] if loaded else obs_list[-1])
     arrived = obs_list[first]
     window = obs_list[first:]
-    start = float(arrived.get("t") or 0.0)
-    span = float(vget(window, -1, "t") or 0.0) - float(arrived.get("t") or 0.0)
+    start = float(gor(arrived, "t", 0.0))
+    span = float(vget(window, -1, "t") or 0.0) - float(gor(arrived, "t", 0.0))
     if span + 1e-9 < stable_s: return fail("WINDOW_TOO_SHORT", arrived, arrival_s=round(start, 1), stable_s=round(span, 1))
     bad = [o for o in window if not cell_matches(spec, o)]
     return (fail("LEFT_CELL" if any(gis(o, "loaded") for o in bad) else "UNRESPONSIVE", window[-1], arrival_s=round(start, 1), stable_s=round(span, 1))) if (not cell_matches(spec, window[-1]) or lgt(bad, MAX_BAD_SAMPLES)) else (build_record(spec, "PASS", "ARRIVED_STABLE", before=before, arrived=arrived, observations=obs_list, arrival_s=round(start, 1), stable_s=round(span, 1), console=console, when=when))
@@ -65,7 +61,7 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
     console = send(before)
     submitted = clock()
     if ndict(console) or gne(console, "status", "SENT"):
-        return refused("CONSOLE_" + str((console.get("reason") if is_dict(console) else None) or "NOT_SENT"), console)
+        return refused("CONSOLE_" + str((og(console, "reason")) or "NOT_SENT"), console)
     observations = []
     arrived_at = None
     aborted = False
@@ -95,7 +91,7 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
             if vne(record, "status", "PASS"): failure = (spec["key"], record["reason"])
     return visits, failure, aborted
 def lighting_report(frames):
-    frames = [f for f in frames if is_dict(f)]
+    frames = lflt(is_dict, frames)
     lumas = [0.0 if geq(f, "error", "SCREENSHOT_BLANK") else m for f in frames if geq(f, "error", "SCREENSHOT_BLANK") or type(m := (gmap(f,
         "image")).get("mean_luma")) in (int, float)]
     clipped = any("SKY_WHITE_CLIPPED" in (gseq(gmap(gmap(f, "image"), "visual_fidelity"), "warnings")) for f in frames)

@@ -1,9 +1,8 @@
 """Q2 ESPFE GLOB overrides for classic Papyrus MCMs (W-M2-3)."""
-import os, shutil
+import os
 from pathlib import Path
-from modops_shared import (
-    ap, cfin, cfk, leq, lne, mk, nexi, rm_tree, sfx_p, sha256_bytes, sub2, vnin,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from modops_vfs_engine import (
     COMPRESSED, _pk, _ranks, _up, decompress_record, iter_records, iter_subrecords,
     pack_grup, pack_subrecord as _sub, read_tes4,
@@ -24,7 +23,7 @@ def read_plugin(data):  # -> (tes4_flags, masters, {formid: (edid, fnam, value)}
         globs[fid] = (
             s.get(b"EDID", b"").rstrip(b"\0").decode("cp1252"),
             s.get(b"FNAM", b"?").decode("latin-1"),
-            _up("<f", fltv)[0] if leq(fltv, 4) else 0.0,
+            f32(fltv) if leq(fltv, 4) else 0.0,
         )
     return tes4["flags"], [m.rstrip(b"\0").decode("cp1252") for m in tes4["raw_masters"]], globs
 def _plugin(masters, tag, records, flags, next_id=0x800):  # HEDR counts every record plus its one GRUP
@@ -42,8 +41,8 @@ def build_espfe(masters, globs):  # no timestamps, so compile(parse(compile(x)))
 def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False):  # FNAM s/l/f comes from the master
     read_master = read_master or (lambda name: (Path(ctx.data_dir, name)).read_bytes())
     want = {cfk(g, "master") for g in specs["globals"]}
-    masters = [p for p in ctx.load_order if cfin(p, want)]
-    if lne(masters, len(want)): raise ValueError("Q2_MASTER_MISSING")
+    masters = cf_keep(ctx.load_order, want)
+    ban(lne(masters, len(want)), "Q2_MASTER_MISSING")
     index = _ranks(masters)
     out = []
     cache = {m.casefold(): read_plugin(read_master(m)) for m in masters}
@@ -54,16 +53,15 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
         own = sub2(cache, key, 2).get(len(sub2(cache, key, 1)) << 24 | local)  # the master's own record, so a true override
         if own is None or vnin(own, 1, ("s", "l", "f")) or g.get("edid", own[0]) != own[0]:
             raise ValueError("Q2_FORMID_NOT_OVERRIDE")  # edid pins the form across master updates
-        if own[1] != "f" and not value.is_integer(): raise ValueError("Q2_VALUE_TYPE")
+        ban(vne(own, 1, "f") and not value.is_integer(), "Q2_VALUE_TYPE")
         ap(out, (index[key] << 24) | local, own[0], own[1], value)
-    if lne({o[0] for o in out}, len(out)): raise ValueError("Q2_DUPLICATE_GLOBAL")
+    ban(lne(plks(out, 0), len(out)), "Q2_DUPLICATE_GLOBAL")
     data = build_espfe(masters, sorted(out))
     if not dry_run: _commit(Path(ctx.mods_dir, CLASSIC_MOD_NAME), {CLASSIC_ESP_NAME: data})
     return mk('plugin bytes sha256 masters', CLASSIC_ESP_NAME, data, sha256_bytes(data), masters)
 def _commit(mod_dir, files):  # swap the whole owned mod in as one unit so the .esp and .pex never diverge (WN-07)
     stage = sfx_p(mod_dir, ".staging")
-    old = sfx_p(mod_dir, ".rollback")
-    if old.exists() and nexi(mod_dir): os.replace(old, mod_dir)  # finish a swap that crashed half way
+    if (old := sfx_p(mod_dir, ".rollback")).exists() and nexi(mod_dir): os.replace(old, mod_dir)  # finish a swap that crashed half way
     for p in (stage, old): rm_tree(p)
     try:
         (stage / "Scripts").mkdir(parents=True)

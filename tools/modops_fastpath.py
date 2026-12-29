@@ -1,19 +1,15 @@
-import json, os, re
+import json, os
 from pathlib import Path
 import modops_rules
-from modops_shared import (
-    REPO_ROOT, _E_OVKTA, _E_OVTA, active_plugins_list, ag, atomic_replace_bytes, cf_end, enabled_mods, ename, ga,
-    gaf, geq, gis, gmap, hash_cache, hash_file, hash_files_many, is_dict, is_link, is_num, isd, isf, jc, jn,
-    load_consts, m2, mk, mp, nall, nany, ncf, nfm, ng, nis, nisf, nx, og, pf, push, read_json_or, relp, scan_tree,
-    sha256_bytes, unlink_ok, vne,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'fastpath_c')
 from modops_vfs_engine import watched
-load_consts(globals(), "fastpath_c")
+from modops_rules import changed as _rul_changed
 # a change here makes the game QA due again, never an install step
 def digest(path): return hash_file(path)
 def _safe_file(path, dirs=None):
     if nisf(p := Path(path)) or p.is_symlink(): return False
-    if dirs is None: return nany((is_link(q) for q in p.parents))
+    if dirs is None: return nany(map(is_link, p.parents))
     for q in p.parents:
         if (ok := dirs.get(q)) is not None: return ok
         if is_link(q): return dirs.setdefault(q, False)
@@ -33,19 +29,19 @@ def install_digests(ctx):
            "install/active plugins": modops_rules.digest(active_plugins_list(ctx.profile_dir))}
     if ga(ctx, "mo2") and isd(gdir := m2(ctx, 'mods/Grass Cache')):
         rec_p = gdir / ".modops-grass.json"
-        gsub = nx((p for p in sorted(gdir.iterdir(), key=ag('name')) if isd(p) and ncf(p) == "grass"))
+        gsub = nx((p for p in sk(gdir.iterdir(), ag('name')) if isd(p) and ncf(p) == "grass"))
         if isf(rec_p) and gsub is not None:
             cgid_rows = []
             with os.scandir(gsub) as it:
                 for e in it:
-                    if e.is_file(follow_symlinks=False) and cf_end(e.name, ".cgid"):
-                        st = e.stat(follow_symlinks=False)
+                    if isf_ns(e) and cf_end(e.name, ".cgid"):
+                        st = stat_ns(e)
                         cgid_rows.append('{}:{}:{}'.format(ncf(e), st.st_size, st.st_mtime_ns))
             if cgid_rows:
                 cgid_rows.sort()
                 out["install/grass cache"] = sha256_bytes((hash_file(rec_p) + "\n" + jn(cgid_rows)).encode())
         if "install/grass cache" not in out and (rows := sorted(
-            '{}:{}:{}'.format(r, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns)
+            '{}:{}:{}'.format(r, (st := stat_ns(e)).st_size, st.st_mtime_ns)
             for r, e in scan_tree(gdir) if r.endswith(".cgid")
         )):
             out["install/grass cache"] = sha256_bytes(jn(rows).encode())
@@ -76,17 +72,16 @@ def current(ctx, entries, *, requires_install):
     try:
         if not (before := proof(ctx).get("manifest")): return False
         if any(vne(now := manifest(ctx, entries), k, before.get(k)) for k in _QT1):
-            return bool(print("[tool] fast path RAN (" + (modops_rules.changed(before["files"], now["files"]) or "selection or mod folders changed") + ")"))
+            return bool(print("[tool] fast path RAN (" + (_rul_changed(before["files"], now["files"]) or "selection or mod folders changed") + ")"))
         if new := _diff_choices(before.get("choices"), now.get("choices")):
             return bool(print("[tool] fast path RAN (changed: " + jc(new) + ")"))
         import modops_vfs_engine as _ov
-        pending = _ov.pending
-        why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if pending(ctx, entries)
+        why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if _ov.pending(ctx, entries)
                else "tour repair" if isf(pf(ctx, "modops-tour.json")) and __import__("modops_tour").repairs_pending(ctx) else "")
         if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
         return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
     except _E_OVKTA as exc:
-        return bool(print('[tool] fast path RAN ({}: {})'.format(ename(exc), exc)))
+        return bool(pfm('[tool] fast path RAN ({}: {})', ename(exc), exc))
 def untested(ctx, *, install_files=None):
     if ng(seal := proof(ctx), "tested"): return "no complete QA pass is on record for this install"
     root = REPO_ROOT
@@ -98,9 +93,9 @@ def untested(ctx, *, install_files=None):
         now_qa = {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa}
         now_w = {n: digest(p) for n, p in _watch_configs().items()}
         now_i = pref(install_files, "install/") if is_dict(install_files) else install_digests(ctx)
-        if why := (modops_rules.changed(was_qa, now_qa)
-                   or modops_rules.changed(pref(was_f, "watch/config/"), now_w)
-                   or modops_rules.changed(pref(was_f, "install/"), now_i)):
+        if why := (_rul_changed(was_qa, now_qa)
+                   or _rul_changed(pref(was_f, "watch/config/"), now_w)
+                   or _rul_changed(pref(was_f, "install/"), now_i)):
             return why
         cm = ga(ctx, "_fastpath_meta") if is_dict(install_files) else None
         if bad := _diff_choices(man.get("choices"), cm[1] if cm else __import__("modops_audit").choices(ctx)):
@@ -108,7 +103,7 @@ def untested(ctx, *, install_files=None):
         was_m = gmap(man, "metadata")
         md = mp(ctx)
         now_m = cm[0] if cm else mk('members game_runtime profile grass_cache',
-            sorted(ncf(p) for p in md.iterdir() if isd(p)) if isd(md) else [], str(Path(ctx.game, "SkyrimSE.exe")) if ga(ctx, "game") else "",
+            sorted(ncf(p) for p in md.iterdir() if isd(p)) if isd(md) else [], str(gm(ctx, "SkyrimSE.exe")) if ga(ctx, "game") else "",
             str(ctx.profile_dir), __import__("modops_done")._grass_cache_status(ctx),
         )
         return ("metadata changed: " + jc(b)) if (b := [k for k in now_m if k in was_m and vne(was_m, k, now_m[k])]) else ""
@@ -124,7 +119,7 @@ def seal(ctx, entries, *, tested=False, pipeline_started=None):
     return _receipt(ctx)
 def final_blockers(ctx, done):
     from modops_done import CRITICAL_ROWS
-    if not (rows := {r.get("id"): r.get("status") for r in (done.get("rows") if is_dict(done) else None) or ()}): return ["done report missing"]
+    if not (rows := {r.get("id"): r.get("status") for r in (og(done, "rows")) or ()}): return ["done report missing"]
     st = og(read_json_or(pf(ctx, DELETED_RECORDS_REPORT)), "status")
     return (['row {} {}'.format(n, rows[n]) for n in (*CRITICAL_ROWS, *OFFLINE_ROWS) if rows.get(n, "DONE") != "DONE"]
             + ["row lod missing"] * ("lod" not in rows)

@@ -1511,7 +1511,8 @@
   },
   "FLST": {
    "EDID": "raw",
-   "LNAM": "fid"
+   "LNAM": "fid",
+   "FULL": "lstr"
   },
   "ENCH": {
    "EDID": "raw",
@@ -1589,7 +1590,8 @@
    "DATA": [
     "raw",
     8
-   ]
+   ],
+   "CNAM": "fid"
   },
   "RACE": {
    "EDID": "raw",
@@ -1723,6 +1725,496 @@
    "MTYP": "fid",
    "SPED": "raw",
    "RNAM": "fid"
+  },
+  "STAT": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "DNAM": [
+    "fid",
+    8,
+    [
+     4
+    ]
+   ],
+   "MNAM": "raw",
+   "WNAM": "fid"
+  },
+  "REFR": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "NAME": "fid",
+   "XTEL": [
+    "fid",
+    32,
+    [
+     0
+    ]
+   ],
+   "XLOC": [
+    "sized",
+    [
+     [
+      16,
+      [
+       4
+      ]
+     ],
+     [
+      20,
+      [
+       4
+      ]
+     ]
+    ]
+   ],
+   "XOWN": "fid",
+   "XRNK": [
+    "raw",
+    4
+   ],
+   "XGLB": "fid",
+   "XESP": [
+    "fid",
+    8,
+    [
+     0
+    ]
+   ],
+   "XLCN": "fid",
+   "XEMI": "fid",
+   "XMBR": "fid",
+   "XLKR": [
+    "fid",
+    8,
+    [
+     0,
+     4
+    ]
+   ],
+   "XAPD": [
+    "raw",
+    1
+   ],
+   "XAPR": [
+    "fid",
+    8,
+    [
+     0
+    ]
+   ],
+   "XLRM": "fid",
+   "XRMR": [
+    "raw",
+    4
+   ],
+   "XPRM": "raw",
+   "XBOU": "raw",
+   "XLIG": "raw",
+   "XALP": "raw",
+   "XCNT": [
+    "raw",
+    4
+   ],
+   "XSCL": [
+    "raw",
+    4
+   ],
+   "DATA": [
+    "raw",
+    24
+   ],
+   "XMRK": [
+    "raw",
+    0
+   ],
+   "FNAM": [
+    "raw",
+    1
+   ],
+   "FULL": "lstr",
+   "TNAM": [
+    "raw",
+    2
+   ],
+   "XLRT": "fid",
+   "XRGB": "raw",
+   "ONAM": [
+    "raw",
+    0
+   ],
+   "XRGD": "raw",
+   "XACT": [
+    "raw",
+    4
+   ],
+   "XIS2": [
+    "raw",
+    0
+   ],
+   "XLIB": "fid",
+   "XPWR": [
+    "fid",
+    8,
+    [
+     0
+    ]
+   ],
+   "XLCM": [
+    "raw",
+    4
+   ],
+   "XTRI": [
+    "raw",
+    4
+   ],
+   "XNDP": [
+    "fid",
+    8,
+    [
+     0
+    ]
+   ],
+   "XLTW": "fid",
+   "XPRD": [
+    "raw",
+    4
+   ],
+   "XPPA": [
+    "raw",
+    0
+   ],
+   "INAM": "fid",
+   "XHTW": [
+    "raw",
+    4
+   ],
+   "XFVC": [
+    "raw",
+    4
+   ],
+   "XHOR": "fid",
+   "XMBP": [
+    "raw",
+    0
+   ],
+   "XWCU": "raw",
+   "XWCN": "raw",
+   "XWCS": "raw"
+  },
+  "KYWD": {
+   "EDID": "raw",
+   "CNAM": [
+    "raw",
+    4
+   ],
+   "TNAM": "raw"
+  },
+  "GLOB": {
+   "EDID": "raw",
+   "FNAM": [
+    "raw",
+    1
+   ],
+   "FLTV": [
+    "raw",
+    4
+   ]
+  },
+  "GMST": {
+   "EDID": "raw",
+   "DATA": "raw"
+  },
+  "TXST": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "TX00": "raw",
+   "TX01": "raw",
+   "TX02": "raw",
+   "TX03": "raw",
+   "TX04": "raw",
+   "TX05": "raw",
+   "TX06": "raw",
+   "TX07": "raw",
+   "DODT": "raw",
+   "DNAM": [
+    "raw",
+    2
+   ]
+  },
+  "ARMA": {
+   "EDID": "raw",
+   "BOD2": "raw",
+   "BODT": "raw",
+   "RNAM": "fid",
+   "DNAM": "raw",
+   "MOD2": "raw",
+   "MO2T": "raw",
+   "MO2S": "alttex",
+   "MOD3": "raw",
+   "MO3T": "raw",
+   "MO3S": "alttex",
+   "MOD4": "raw",
+   "MO4T": "raw",
+   "MO4S": "alttex",
+   "MOD5": "raw",
+   "MO5T": "raw",
+   "MO5S": "alttex",
+   "NAM0": "fid",
+   "NAM1": "fid",
+   "NAM2": "fid",
+   "NAM3": "fid",
+   "MODL": "fid",
+   "SNDD": "fid",
+   "ONAM": "fid"
+  },
+  "LVLI": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "LVLD": [
+    "raw",
+    1
+   ],
+   "LVLF": [
+    "raw",
+    1
+   ],
+   "LVLG": "fid",
+   "LLCT": [
+    "raw",
+    1
+   ],
+   "LVLO": [
+    "fid",
+    12,
+    [
+     4
+    ]
+   ],
+   "COED": "coed"
+  },
+  "LVLN": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "LVLD": [
+    "raw",
+    1
+   ],
+   "LVLF": [
+    "raw",
+    1
+   ],
+   "LLCT": [
+    "raw",
+    1
+   ],
+   "LVLO": [
+    "fid",
+    12,
+    [
+     4
+    ]
+   ],
+   "COED": "coed",
+   "MODL": "raw",
+   "MODT": "raw"
+  },
+  "LVSP": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "LVLD": [
+    "raw",
+    1
+   ],
+   "LVLF": [
+    "raw",
+    1
+   ],
+   "LLCT": [
+    "raw",
+    1
+   ],
+   "LVLO": [
+    "fid",
+    12,
+    [
+     4
+    ]
+   ]
+  },
+  "MESG": {
+   "EDID": "raw",
+   "DESC": "lstr",
+   "FULL": "lstr",
+   "INAM": "fid",
+   "QNAM": "fid",
+   "DNAM": [
+    "raw",
+    4
+   ],
+   "TNAM": [
+    "raw",
+    4
+   ],
+   "ITXT": "lstr",
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw"
+  },
+  "FACT": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "XNAM": [
+    "fid",
+    12,
+    [
+     0
+    ]
+   ],
+   "DATA": [
+    "raw",
+    4
+   ],
+   "JAIL": "fid",
+   "WAIT": "fid",
+   "STOL": "fid",
+   "PLCN": "fid",
+   "CRGR": "fid",
+   "JOUT": "fid",
+   "CRVA": "raw",
+   "RNAM": [
+    "raw",
+    4
+   ],
+   "MNAM": "lstr",
+   "FNAM": "lstr",
+   "VENC": "fid",
+   "VENV": "raw",
+   "PLVD": [
+    "sized",
+    [
+     [
+      12,
+      [
+       4
+      ]
+     ]
+    ]
+   ],
+   "CITC": [
+    "raw",
+    4
+   ],
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw"
+  },
+  "HDPT": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "DATA": [
+    "raw",
+    1
+   ],
+   "PNAM": [
+    "raw",
+    4
+   ],
+   "HNAM": "fid",
+   "NAM0": [
+    "raw",
+    4
+   ],
+   "NAM1": "raw",
+   "TNAM": "fid",
+   "CNAM": "fid",
+   "RNAM": "fid"
+  },
+  "CLAS": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "DESC": "lstr",
+   "ICON": "raw",
+   "DATA": "raw"
+  },
+  "SNDR": {
+   "EDID": "raw",
+   "CNAM": [
+    "raw",
+    4
+   ],
+   "GNAM": "fid",
+   "SNAM": "fid",
+   "FNAM": "raw",
+   "ANAM": "raw",
+   "ONAM": "fid",
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw",
+   "LNAM": [
+    "raw",
+    4
+   ],
+   "BNAM": "raw"
   }
+ },
+ "l2_compact": {
+  "ACTI": true,
+  "ALCH": true,
+  "ARMA": true,
+  "ARMO": true,
+  "BOOK": true,
+  "CELL": true,
+  "CLAS": true,
+  "COBJ": true,
+  "CONT": true,
+  "ENCH": true,
+  "FACT": true,
+  "FLST": true,
+  "GLOB": true,
+  "GMST": true,
+  "HDPT": true,
+  "INGR": true,
+  "KYWD": true,
+  "LCTN": true,
+  "LIGH": true,
+  "LVLI": true,
+  "LVLN": true,
+  "LVSP": true,
+  "MESG": true,
+  "MGEF": true,
+  "MISC": true,
+  "NPC_": true,
+  "OTFT": true,
+  "QUST": true,
+  "RACE": true,
+  "REFR": true,
+  "SCRL": true,
+  "SLGM": true,
+  "SNDR": true,
+  "SPEL": true,
+  "STAT": true,
+  "TXST": true,
+  "WEAP": true
  }
 }

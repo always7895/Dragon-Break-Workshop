@@ -19,7 +19,7 @@ class ShippedConfigs(unittest.TestCase):
         raw = rbytes(CFG / 'tier-expansion.json')
         doc = json.loads(raw)
         self.assertNotIn(b'\r', raw)
-        ae(list(range(2000, 5001, 500)), doc['staged_targets'])
+        ae(list(range(2000, 10001, 500)), doc['staged_targets'])
         ae(([1000, 1500], 500, 800000, 244, 3800, 90.0, 6), (doc['verified_tiers'], doc['max_tier_step'], doc['max_ref_handles'], doc['max_full_plugins'],
             doc['max_light_plugins'], doc['esl_bias_min_pct'], len(doc['required_live_gates'])))
         ae(1500, size.VERIFIED_MAX)
@@ -170,8 +170,8 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         self.run_curate(target_count=3, cache_path=cache)
         at((['auth']) == (self.listed) and ('author:auth' + time.strftime(':%G-%V')) in (rjson(cache)['global_mods']))
     def test_any_500_tier_up_to_size_max(self):
-        for tier in (2000, 3500, 5000): ae(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
-        for tier in (1500, 2250, 5500, '3000', True):
+        for tier in (2000, 3500, 5000, 8000, 10000): ae(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
+        for tier in (1500, 2250, 10500, '3000', True):
             with self.assertRaisesRegex(ValueError, 'target_tier'): self.run_curate(tier=tier)
         ae([], self.nexus)
     def test_locally_cached_nexus_archive_ranks_before_click_candidates(self):
@@ -241,7 +241,7 @@ class ScaleCeiling(unittest.TestCase):
         )
         pol = self.prof / 'policy.json'
         wjson(pol, {'esl_bias_min_pct': 100.0})
-        ae((5000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
+        ae((10000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
         small = self.report(cat={'scale': {'size': 1000, 'size_max': 3000}, 'entries': []}, policy_path=pol)
         ae(3000, small['safe_auto_max_tier'])
     def test_tight_ref_handles(self):

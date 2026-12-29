@@ -1,8 +1,6 @@
 """What a grass cache was built from, and how the game log names it."""
-from pathlib import Path
-from modops_shared import (
-    hash_file, qa_table, sha256_json, j1, pf, vit,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from modops_stability import _try
 CACHE_ENABLED_LINE = "Grass Cache is Enabled"
 CACHE_INDEX_RE = r"Indexed (\d+) grass cache files for (\d+) worldspaces"

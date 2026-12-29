@@ -1,13 +1,9 @@
 """Open Animation Replacer plays the first submod whose conditions pass, highest priority first; equal priorities have no defined order (OAR source, SortByPriority).
 So an unconditional submod silences every other mod's conditional submod below it for the same file. A managed user.json moves it just under them."""
-import json, re
+import re
 from collections import Counter
-from pathlib import Path
-from modops_shared import (
-    add_s, ap, arb_p, atomic_replace_bytes, gaf, gd, gseq, gt, hash_file, is_dict, is_int, isf, llt, mk, mp, nany,
-    ndict, new, nv, nx, push, read_json_or, sha256_bytes, sitems, sk, slcf, sub2, uniq, veq, vge, vl, vle, vlt, vne,
-    vupd,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from json import dumps as _jdumps
 MOD_NAME, STATE, FALLBACK = "ModOps - MCM Presets", ".modops-animation-order.json", 10  # below 10 the author wants every other mod to win
 _IN = re.compile(r"(meshes/actors/.+/animations/)openanimationreplacer/([^/]+/[^/]+)/(.+)")
@@ -21,9 +17,9 @@ def submods(trees):
     for name, (owner, path) in won.items():
         if not (m := _IN.fullmatch(name)) or vne(m, 3, "config.json"): continue
         source, path = won.get(name[:-11] + "user.json", ("", path))
-        if ndict(data := read_json_or(path, None)) or not is_int(data.get("priority")) or data.get("disabled"): continue
+        if ndict(data := read_json_or(path, None)) or nint(data.get("priority")) or data.get("disabled"): continue
         folder = f"{m[2].split('/')[0]}/{other.casefold()}" if (other := data.get("overrideAnimationsFolder")) else m[2]
-        off = [slcf(str(d.get("path"))) for k in ("replacementAnimDatas", "disabledAnimations")
+        off = [slcf(gs_s(d, "path")) for k in ("replacementAnimDatas", "disabledAnimations")
                for d in gseq(data, k) if is_dict(d) and (d.get("disabled") or veq(k, 0, "d"))]
         out.append(mk('folder owner player data priority files open',
             name[:-12], owner, source == "<overwrite>", data, data["priority"],
@@ -102,11 +98,10 @@ def equal_priority_ties(rows, *, moved=None):
         lo, hi = pair
         if not (_shift(lo, -1) or _shift(hi, 1, sub2(rows, lo, "player") and sub2(rows, hi, "player")) or _shift(hi, 1, True) or _shift(lo, -1, True)): break
     offsets = {sub2(rows, i, "folder"): prio[i] for i in range(n) if vne(prio, i, orig[i])}
-    ties = [mk('priority owners folders shared_files offsets',
+    return [mk('priority owners folders shared_files offsets',
         p, uniq((sub2(rows, i, "owner") for i in oc)), [sub2(rows, i, "folder") for i in oc], ns, {sub2(rows, i,
                 "folder"): prio[i] for i in oc if vne(prio, i, orig[i])},
-    ) for p, oc, ns in comps]
-    return ties, offsets
+    ) for p, oc, ns in comps], offsets
 def apply(ctx, trees=None, *, resolve_ties=False):
     rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees)
     (moved, silent), folder = order(rows), mp(ctx, MOD_NAME)
@@ -115,7 +110,7 @@ def apply(ctx, trees=None, *, resolve_ties=False):
     old = gd(read_json_or(folder / STATE, {}), "files")
     state = {}
     files = {
-        at + "/user.json": _jdumps({**r["data"], "priority": effective[at]}, ensure_ascii=False, indent=1).encode()
+        at + "/user.json": jdump({**r["data"], "priority": effective[at]}, indent=1).encode()
         for r in rows if (at := r["folder"]) in effective
     }
     result = mk('moved silenced ties changed',

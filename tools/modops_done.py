@@ -1,14 +1,9 @@
 from modops_stability import _try
-import math, os, re
+import math
 from datetime import datetime, timezone
 from pathlib import Path
-from modops_shared import (
-    _err, _unverified, active_plugins_list, as_dict, enabled_mods, file_mtime as _mtime, is_dict, is_int, is_list, is_text,
-    read_json, write_json, ga, gmap, gseq, gstr, text_of, glist, uniq, load_consts, gt, mp, cf_end, gs, gt1, isf, g2,
-    is_num, _E_OV, cfnin, gb, geq, gfl, gin, gis, gne, gnin, gno, gnum, gok, gs_s, gv, j0, jc, jn, mk, ng, og, sl, sub2,
-    veq, vne, lgt, ndict, nisf, nlist, vit, lg, nis, vl, vs, vt,
-)
-load_consts(globals(), "done_c")
+from modops_shared import use_shared, file_mtime as _mtime
+use_shared(globals(), 'done_c')
 PGPATCHER_RECEIPT = Path("PGPatcher Output", ".modops-generate.json")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _MSG = read_json(REPO_ROOT / 'config/ready-messages.json')
@@ -37,7 +32,7 @@ def _gate(rid, crit, ev, checks, ok_reason):
     return _row(rid, crit, DONE, ev, ok_reason)
 def _profile(ctx): return Path(ctx.profile_dir)
 def _epoch(value):
-    if value is None or isinstance(value, bool): return
+    if value is None or is_bool(value): return
     if is_num(value): return float(value) if math.isfinite(value) else None
     if nis(value, datetime):
         try: value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -49,7 +44,8 @@ class _Run:
         self.go_report = go_report if is_dict(go_report) else None
         self.started = _epoch(go_started if go_started is not None else ga(ctx, "_go_started"))
         p = _epoch(pipeline_started)
-        self.pipeline_started, self.from_go = self.started if p is None else p, from_go
+        self.pipeline_started = self.started if p is None else p
+        self.from_go = from_go
     def stale(self, path, anchor="go"):
         start = self.pipeline_started if anchor == "pipeline" else self.started
         return False if start is None else ((stamp := _mtime(path)) is None or stamp < start - SLACK)
@@ -57,9 +53,7 @@ def _fresh_read(run, rid, criterion, name, evidence=None, anchor="go"):
     path = _profile(run.ctx) / name
     ev = evidence or name
     data = _read(path)
-    if data is None: return None, _row(rid, criterion, MISSING, ev, f"缺少 {name}")
-    if isinstance(data, _Unreadable): return None, _row(rid, criterion, NOT_DONE, ev, f"{name} {data.error}")
-    return (None, _row(rid, criterion, NOT_DONE, ev, '{}：{} 比這次執行更早'.format(STALE, name))) if (run.stale(path, anchor)) else ((None, _row(rid, criterion, NOT_DONE, ev, f"{name} 格式錯誤")) if ndict(data) else (data, None))
+    return (None, _row(rid, criterion, MISSING, ev, f"缺少 {name}")) if data is None else (None, _row(rid, criterion, NOT_DONE, ev, f"{name} {data.error}")) if isinstance(data, _Unreadable) else (None, _row(rid, criterion, NOT_DONE, ev, '{}：{} 比這次執行更早'.format(STALE, name))) if run.stale(path, anchor) else ((None, _row(rid, criterion, NOT_DONE, ev, f"{name} 格式錯誤")) if ndict(data) else (data, None))
 def _try_call(fn, default=None):
     return _try(lambda: fn(), default, Exception)
 def _current_lod_fingerprint(ctx): return _try_call(lambda: __import__("modops_autogen").lod_fingerprint(ctx))
@@ -72,17 +66,15 @@ def _cs_dry_run(ctx):
 def _catalogue(ctx): return as_dict(_try_call(lambda: (m := __import__("modops")).load_json(ctx.catalogue)))
 VERIFY_CRIT = "verify PASS on the finished install"
 def _check_verify(run):
-    ctx = run.ctx
     ev = "go report (in memory) or modops-verify.json"
-    data = run.go_report if run.go_report is not None else ga(ctx, "_go_report")
-    if ndict(data):
+    if ndict((data := run.go_report if run.go_report is not None else ga(run.ctx, "_go_report"))):
         data, bad = _fresh_read(run, "verify", VERIFY_CRIT, "modops-verify.json", ev)
         if bad: return _row("verify", VERIFY_CRIT, MISSING, ev, "沒有這次執行的報告，也缺少 modops-verify.json") if veq(bad, "status", MISSING) else bad
     if vne(res := _gate("verify", VERIFY_CRIT, ev, (
         (gne(data, "mode", "VERIFY"), NOT_DONE, f"執行模式是 {data.get('mode')}，需要 VERIFY"),
         (gne(data, "result", "VERIFY_PASS"), NOT_DONE, _zh(data.get("result"))),
         (gb(data, "post_verify_failure"), NOT_DONE, f"驗證後的檢查失敗：{data.get('post_verify_failure')}"),
-        (text_of(data.get("new_game_e3")) == "FAIL", NOT_DONE, "新遊戲測試失敗（new_game_e3 FAIL）"),
+        (gs_o(data, "new_game_e3") == "FAIL", NOT_DONE, "新遊戲測試失敗（new_game_e3 FAIL）"),
     ), ""), "status", DONE): return res
     return _row("verify", VERIFY_CRIT, DONE, ev, "驗證通過" + (f"（沿用 {vs(data, 'reused_from')[:10]} 的測試，內容沒有變動）" if data.get("reused_from") else ""))
 def _check_lod(run):
@@ -93,15 +85,16 @@ def _check_lod(run):
     if ndict(data) or gne(data, "status", "CURRENT"): return _row("lod", crit, NOT_DONE, ev, _zh(data.get("status") if is_dict(data) else data))
     if (now := _current_lod_fingerprint(ctx)) is None: return _row("lod", crit, MISSING, ev, "無法計算目前的 LOD 輸入")
     if gne(data, "fingerprint", now): return _row("lod", crit, NOT_DONE, ev, "遠景用到的世界資料改過，LOD 需要重建")
-    auto, ev = _read(_profile(ctx) / "modops-lod-auto.json"), ev + "; modops-lod-auto.json"
+    auto = _read(_profile(ctx) / "modops-lod-auto.json")
+    ev += "; modops-lod-auto.json"
     if ndict(auto): return _row("lod", crit, MISSING if auto is None else NOT_DONE, ev, "modops-lod-auto.json 缺少或無法讀取")
     if gne(auto, "status", "CURRENT") or gne(auto, "input_fingerprint", now): return _row("lod", crit, NOT_DONE, ev,
             f"LOD 產生流程沒有完成，或屬於另一組輸入（{auto.get('status')}）")
     if _try(lambda: (_profile(ctx) / __import__("modops_autogen").PENDING_LOD_FILE).exists(), False, Exception): return _row("lod", crit, NOT_DONE, ev, "新產生的 LOD 還沒通過遊戲驗證（pending）")
-    gates, ev = _read(_profile(ctx) / "modops-lod-gates.json"), ev + "; modops-lod-gates.json"
-    if ndict(gates): return _row("lod", crit, MISSING if gates is None else NOT_DONE, ev, "沒有 LOD 重建後的檢查紀錄")
-    return _row('lod', crit, NOT_DONE, ev,
-            f"LOD 重建後的檢查：{_zh(gates.get('status'))}{'、'.join(str(p) for p in (glist(gates, 'problems'))[:3])}") if gne(gates, 'fingerprint',
+    gates = _read(_profile(ctx) / "modops-lod-gates.json")
+    ev += "; modops-lod-gates.json"
+    return _row("lod", crit, MISSING if gates is None else NOT_DONE, ev, "沒有 LOD 重建後的檢查紀錄") if ndict(gates) else _row('lod', crit, NOT_DONE, ev,
+            f"LOD 重建後的檢查：{_zh(gates.get('status'))}{'、'.join(map(str, (glist(gates, 'problems'))[:3]))}") if gne(gates, 'fingerprint',
                     now) or gne(gates, 'status', 'PASS') else _row('lod', crit, DONE, ev, 'LOD 是最新的，重建後的檢查通過')
 def grass_off(ctx):
     return not gt1(gmap(_catalogue(ctx), "scale"), "grass_precache") or not __import__("modops_stability")._find_config(ctx, "SKSE/Plugins/NGIO-NG.dll")
@@ -132,7 +125,7 @@ def _check_log_gate(run, rid, criterion, gate_name, extra=None):
     ev = "modops-world.json log_gates.e4"
     world, bad = _fresh_read(run, rid, criterion, "modops-world.json", ev)
     if bad: return bad
-    e4 = g2(world, "log_gates", "e4") if is_dict(world.get("log_gates")) else None
+    e4 = g2(world, "log_gates", "e4") if gt_d(world, "log_gates") else None
     if ndict(e4): return _row(rid, criterion, MISSING, ev, "這次沒有檢查遊戲日誌（log_gates.e4）")
     row = e4.get(gate_name)
     if ndict(row) or gno(row, "status"): return _row(rid, criterion, MISSING, ev, f"沒有 {gate_name} 的檢查結果")
@@ -145,7 +138,7 @@ def _check_trp_gate(run):
     ev = "modops-world.json log_gates.e4"
     world, bad = _fresh_read(run, rid, crit, "modops-world.json", ev)
     if bad: return bad
-    e4 = g2(world, "log_gates", "e4") if is_dict(world.get("log_gates")) else None
+    e4 = g2(world, "log_gates", "e4") if gt_d(world, "log_gates") else None
     if ndict(e4): return _row(rid, crit, MISSING, ev, "這次沒有檢查遊戲日誌（log_gates.e4）")
     if (row := e4.get("trp")) is None:
         on = _try_call(lambda: "theosrenderpipeline.dll" in __import__("modops_loggates").enabled_plugin_dlls(run.ctx), False)
@@ -158,17 +151,16 @@ def _papyrus_extra(run, row):
     seen = _papyrus_seen(row)
     known = _object(_profile(run.ctx) / PAPYRUS_ACCEPTED)
     new = sorted(seen - set(known["signatures"])) if "signatures" in known else []  # no accepted run yet: this one becomes the baseline
-    count, loudest = row.get("loudest") or _QT103
+    count, loudest = gor(row, "loudest", _QT103)
     if count > PAPYRUS_LOOP: return '同一種指令碼錯誤重複了 {} 次：{}'.format(count, loudest), ""
     text = '{} 個指令碼檔不存在，另有 {} 種模組指令碼錯誤，例如：'.format(lg(row, 'unbound_scripts'), vl(row, 'signatures')) + "；".join(sorted(seen)[:2]) if seen else ""
-    fresh = f"比上次通過的執行多了 {len(new)} 種指令碼錯誤：" + "；".join(new[:3]) if new else ""
+    fresh = ('比上次通過的執行多了 %s 種指令碼錯誤：' % len(new)) + "；".join(new[:3]) if new else ""
     return (fresh, text) if lgt(new, PAPYRUS_NEW) else ("", "；".join(filter(None, (fresh, text))))  # single errors are normal with many mods: shown, then known
 def _check_subblocks(run, rid, crit, filename, ev, keys, ok_msg, *, parent=None, require_top_pass=False, crash_check=False):
     data, bad = _fresh_read(run, rid, crit, filename, ev)
     if bad: return bad
     if require_top_pass and gne(data, "status", "PASS"): return _row(rid, crit, NOT_DONE, ev, _zh(data.get("status")))
-    src = data if parent is None else data.get(parent)
-    if ndict(src): return _row(rid, crit, MISSING, ev, f"這次沒有進到遊戲世界，沒有做這一項（{parent}）")
+    if ndict((src := data if parent is None else data.get(parent))): return _row(rid, crit, MISSING, ev, f"這次沒有進到遊戲世界，沒有做這一項（{parent}）")
     for k in keys:
         blk = src.get(k)
         if ndict(blk) or gno(blk, "status"): return _row(rid, crit, MISSING, ev, f"沒有 {k} 的結果")
@@ -206,7 +198,7 @@ def _check_skse_dlls(run):
     open_rows = ["格式錯誤的資料列" if ndict(r) else '{}: {} {}'.format(r.get('mod'), r.get('dll'),
             r.get('status')) for r in dlls if ndict(r) or ((r.get("effective") or gno(r, "winner")) and gnin(r, "status", SKSE_OK) and not _no_plugin(r))]
     return _row("skse_dlls", crit, NOT_DONE, ev,
-            "不相容或無法證明相容：" + "；".join(open_rows[:5]) + (f"（另有 {len(open_rows) - 5} 個）" if lgt(open_rows, 5) else "")) if open_rows else _row("skse_dlls",
+            "不相容或無法證明相容：" + "；".join(open_rows[:5]) + (('（另有 %s 個）' % (len(open_rows) - 5)) if lgt(open_rows, 5) else "")) if open_rows else _row("skse_dlls",
                     crit, DONE, ev, f"{sum(gin(r, 'status',
                             SKSE_OK) for r in dlls)} 個 SKSE 外掛都相容" + (f"；{idle} 個 DLL 不是 SKSE 外掛，不算在內" if (idle := sum(map(_no_plugin, dlls))) else ""))
 def _no_plugin(r): return geq(r, "status", "NON_PLUGIN") or geq(r, "status", "UNKNOWN") and bool(g2(r, "header", "skse_exports_absent"))
@@ -221,7 +213,7 @@ def _check_skse_inactive(run):  # never stops the launch: such a DLL is harmless
     dlls = [r for r in scan if is_dict(r) and r.get("effective")]
     works = {r.get("mod") for r in dlls if gin(r, "status", SKSE_OK)}
     idle = ['{} 的 {} 不是 SKSE 外掛'.format(r.get('mod'), r.get('dll')) for r in dlls if _no_plugin(r) and gnin(r, "mod",
-            works)] + [f"{Path(x['log']).stem} 自己停用：{x['line']}" for x in gseq(sub2(world, "e4", "skse_inactive"), "inactive")]
+            works)] + [f"{vp(x, 'log').stem} 自己停用：{x['line']}" for x in gseq(sub2(world, "e4", "skse_inactive"), "inactive")]
     dead = g2(world, "rule_triage", "dead_inis")
     return {**_row(rid, crit, NOT_DONE if idle else row["status"], row["evidence"], "；".join(idle[:5]) or row["reason"]), **({"warning": "規則檔的每一條規則都失效：" + "；".join(dead)} if dead else {})}
 def _check_refcount(run):
@@ -233,7 +225,7 @@ def _check_refcount(run):
     spec = data.get("spec_count")
     uncounted = lg(data, "missing") + lg(data, "unreadable")
     return _gate("refcount", crit, ev,
-            ((gb(data, "error"), NOT_DONE, f"計算失敗：{data.get('error')}"), (not is_int(spec) or isinstance(spec, bool), MISSING, "沒有 spec_count"),
+            ((gb(data, "error"), NOT_DONE, f"計算失敗：{data.get('error')}"), (nint(spec) or isinstance(spec, bool), MISSING, "沒有 spec_count"),
                     (bool(uncounted), NOT_DONE,
                             f"{uncounted} 個啟用的外掛沒有算到"), ((is_int(spec) and nis(spec, bool) and spec >= FAIL_THRESHOLD) or geq(data, "status", "FAIL"),
                                     NOT_DONE, '放置參照 {}，超過上限 {}'.format(spec, FAIL_THRESHOLD))), '放置參照 {}，上限 {}'.format(spec, FAIL_THRESHOLD))
@@ -265,11 +257,11 @@ def _check_english(run):
             f"例外清單有 {counts.get('allowlist_problems')} 個問題") if (gnum(counts, 'allowlist_problems')) != 0 else _row('english_scan', crit, DONE,
                     FINALSCAN, shown)
 def _active_plugins(ctx):
-    return None if nisf(_profile(ctx) / 'plugins.txt') else _try(lambda: {p.casefold() for p in active_plugins_list(_profile(ctx))}, None, OSError)
+    return None if nisf(_profile(ctx) / 'plugins.txt') else _try(lambda: cfs(active_plugins_list(_profile(ctx))), None, OSError)
 def _conflict_binding(run, receipt):
-    if (plugins := [p for p in (glist(receipt, "plugins")) if is_text(p)] if is_dict(receipt) else []):
+    if (plugins := lflt(is_text, glist(receipt, "plugins")) if is_dict(receipt) else []):
         if (active := _active_plugins(run.ctx)) is None: return "plugins.txt 無法讀取，不知道衝突補丁有沒有啟用"
-        if (off := [p for p in plugins if cfnin(p, active)]): return "衝突補丁沒有啟用：" + jc(off[:3])
+        if (off := cf_excl(plugins, active)): return "衝突補丁沒有啟用：" + jc(off[:3])
     if is_dict(info := run.go_report.get("conflict_patch") if run.go_report else None):
         if gnin(info, "status", _QT2): return f"這次產生衝突補丁：{_zh(info.get('status'))}"
         if gne(info, "fingerprint", receipt.get("fingerprint")): return "衝突補丁不是這次執行確認過的那一份"
@@ -294,8 +286,7 @@ def _check_conflict(run):
     if is_dict(report) and (_mtime(report_path) or 0) >= (_mtime(receipt_path) or 0):
         totals = gmap(report, "totals")
         cls_ = gmap(report, "classification")
-        vmad = gmap(totals, "VMAD_FIX")
-        if not (gis(totals, "invariant") and gis(cls_, "ok") and gis(vmad, "invariant")): return _row("conflict_patch", crit, NOT_DONE, ev,
+        if not (gis(totals, "invariant") and gis(cls_, "ok") and gis(gmap(totals, "VMAD_FIX"), "invariant")): return _row("conflict_patch", crit, NOT_DONE, ev,
                 "衝突報告的數量對不上（modops-conflict-report.json）")
     if ndict(vmad_fix) and ndict(report): return _row("conflict_patch", crit, MISSING, ev, "沒有指令碼屬性修正（VMAD_FIX）的紀錄")
     left = sum(u.values()) if is_dict(u := _k0("unpatched")) else g2(summary, "classes", "NEEDS_PATCH")
@@ -332,16 +323,15 @@ def _check_deleted_records(run):
     data, bad = _fresh_read(run, "deleted_records", crit, ev, anchor="pipeline")
     if bad: return bad
     if (status := data.get("status")) is None: return _row("deleted_records", crit, MISSING, ev, "沒有檢查結果")
-    nav = as_dict(data.get("navmesh"))
+    nav = gad(data, "navmesh")
     shown = '被刪除的導航網格 {}（官方檔案 {}），被刪除的物件 {}'.format(lg(nav, 'winning_deleted'), lg(nav, 'official_winning_deleted'), g2(data, 'udr', 'winning'))
     return _row("deleted_records", crit, DONE if status in _QT1 else NOT_DONE, ev, shown)
 def _check_cs(run):
     crit = "Community Shaders comparison equal (E6b, tune dry run)"
     ev = "modops_stability.tune(dry_run=True)"
-    result = _cs_dry_run(run.ctx)
-    if is_text(result): return _row("cs", crit, NOT_DONE, ev, f"無法比對設定：{result}")
+    if is_text((result := _cs_dry_run(run.ctx))): return _row("cs", crit, NOT_DONE, ev, f"無法比對設定：{result}")
     if ndict(result) or nlist(result.get("changes")): return _row("cs", crit, MISSING, ev, "無法比對設定")
-    absent = [str(n) for n in (glist(result, "notes")) if any(s in str(n) for s in _QT0)]
+    absent = [str(n) for n in (glist(result, "notes")) if any_in(_QT0, str(n))]
     cs_changes = [c for c in result["changes"] if is_dict(c) and sl(str(gs(c, "file"))).endswith("SettingsUser.json")]
     return _gate("cs", crit, ev, ((bool(absent), NOT_DONE, f"缺少 Community Shaders 設定：{absent[0]}" if absent else ""), (bool(cs_changes), NOT_DONE, f"{len(cs_changes)} 個 Community Shaders 設定不同")), "設定與調校值相同")
 def _check_newgame(run): return _check_subblocks(run, "newgame_e3", "new game through Alternate Perspective, save, reload, co-save gates (E3)",
@@ -363,11 +353,11 @@ def _check_allowlists(run):
     for rel in files:
         data = _read(REPO_ROOT / rel)
         if data is None or isinstance(data, _Unreadable): return _row("allowlists", crit, MISSING if data is None else NOT_DONE, ev, f"缺少 {rel}" if data is None else f"{rel}：{data.error}")
-        for entries in (v for v in (data.values() if is_dict(data) else []) if is_list(v)):
+        for entries in (filter(is_list, data.values() if is_dict(data) else [])):
             for entry in entries:
                 seen += 1
                 if ndict(entry): bad.append(f"{rel}：格式錯誤的例外")
-                elif not text_of(entry.get("reason")).strip(): bad.append(f"{rel}: {entry.get('mod') or entry.get('script') or entry.get('plugin') or '?'}")
+                elif not gs_o(entry, "reason").strip(): bad.append(f"{rel}: {entry.get('mod') or entry.get('script') or entry.get('plugin') or '?'}")
     return _row("allowlists", crit, NOT_DONE, ev, "沒有寫理由的例外：" + "；".join(bad[:5])) if bad else _row("allowlists", crit, DONE, ev, f"{seen} 個例外都有理由")
 def _world_conflicts(ctx):
     world = gmap(gmap(_object(mp(ctx, CONFLICT_PATCH_DIR, CONFLICT_RECEIPT)), "summary"), "world")
@@ -382,7 +372,7 @@ def _shown(ctx, go_report):
     if pf is None and is_dict(v := _read(_profile(ctx) / "modops-verify.json")): pf = v.get("pagefile")
     if pf is None:
         try: pf = __import__("modops").pagefile_report()
-        except Exception as exc: pf = _unverified(type(exc).__name__)
+        except Exception as exc: pf = _unverified(ename(exc))
     tiers = g2(_catalogue(ctx), "scale", "tier_status")
     menus = gseq(_object(_profile(ctx) / "modops-settings-audit.json"), "undecided_menus")
     counts = _try_call(lambda: (sum(not cf_end(n, "_separator") for n in enabled_mods(_profile(ctx))), len(active_plugins_list(_profile(ctx)))), _QT970)
@@ -396,13 +386,12 @@ def _shown(ctx, go_report):
     )
 def _summary_zh(rows, overall, shown):
     pf = shown["pagefile"] or {}
-    done = sum(1 for r in rows if veq(r, "status", DONE))
-    lines = ['Dragon Break 完成報告：{}（{}/{} 項完成）'.format('全部完成' if overall == DONE else '尚未完成', done, len(rows))]
+    lines = ['Dragon Break 完成報告：{}（{}/{} 項完成）'.format('全部完成' if overall == DONE else '尚未完成', sum(1 for r in rows if veq(r, "status", DONE)), len(rows))]
     _b0 = lines.append
     _k0 = shown.get
     if _k0("stopped_at"): _b0(f"這次停在「{shown['stopped_at']}」；已完成的部分都保留，下次會接著做。")
-    if mine := _k0("owner_off"): _b0(f"你在 MO2 關閉的 {len(mine)} 個模組維持關閉：{'、'.join(mine[:5])}" + "…" * (lgt(mine, 5)) + "（在 MO2 重新勾選就會恢復）")
-    if odd := _k0("static_checks"): _b0(f"警告（不阻擋）：靜態檢查有 {len(odd)} 項要看：" + "；".join(odd[:4]) + "…" * (lgt(odd, 4)))
+    if mine := _k0("owner_off"): _b0('你在 MO2 關閉的 {} 個模組維持關閉：{}'.format(len(mine), '、'.join(mine[:5])) + "…" * (lgt(mine, 5)) + "（在 MO2 重新勾選就會恢復）")
+    if odd := _k0("static_checks"): _b0(('警告（不阻擋）：靜態檢查有 %s 項要看：' % len(odd)) + "；".join(odd[:4]) + "…" * (lgt(odd, 4)))
     if off := [m for x in gseq(shown, "crash_relaunches") for m in x["switched_off"]]: _b0(f"警告（不阻擋）：測試時遊戲當機，已自動關閉「{'、'.join(off)}」後重測")
     elif _k0("crash_relaunches"): _b0("警告（不阻擋）：測試時遊戲當機一次，看不出原因；沒有關閉任何模組，已重測")
     for r in rows:
@@ -411,10 +400,10 @@ def _summary_zh(rows, overall, shown):
     lines.extend(["關鍵項目（未完成時 go 在啟動遊戲前停止並以非零結束）：" + "、".join(LABEL_ZH[rid] for rid in CRITICAL_ROWS), "記憶體提交上限（僅顯示）：" + (f"{pf[
         'commit_limit_gb']} GB" if gok(pf, "commit_limit_gb") else "無法讀取"),
         '實際啟用：{} 個模組、{} 個外掛（清單規模 {}）'.format(_k0('mods_enabled'), _k0('plugins_enabled'), _k0('size'))])
-    if menus := _k0("undecided_menus"): _b0(f"警告（不阻擋）：{len(menus)} 個模組的設定選單還沒決定要用預設值或調整：" + "、".join(map(str, menus[:3])) + "…" * (lgt(menus, 3)))
+    if menus := _k0("undecided_menus"): _b0(('警告（不阻擋）：%s 個模組的設定選單還沒決定要用預設值或調整：' % len(menus)) + "、".join(map(str, menus[:3])) + "…" * (lgt(menus, 3)))
     if _k0("world_conflicts"): _b0(shown["world_conflicts"])
     if _k0("terrain_lod"): _b0("警告（不阻擋）：遠景地面的 LOD 比地面貼圖舊，遠近交界處的顏色可能不同" + ('（LOD 建於 {}，{} 張地面貼圖中有 {} 張更新）'.format(m[1], m[3],
-            m[2]) if (m := re.search(r"(\d{4}-\d\d-\d\d)\D+(\d+) of (\d+)", shown["terrain_lod"])) else ""))
+            m[2]) if (m := _QR9024.search(shown["terrain_lod"])) else ""))
     if _k0("tool_decisions"): _b0("這次的工具（僅顯示）：" + "、".join(f"{t} {'略過' if veq(rs[-1], 'decision', 'CURRENT') else '已執行' if veq(rs[-1], 'decision',
             'RAN') else _zh(sub2(rs, -1, 'decision'))}" for t, rs in vit(shown, "tool_decisions") if rs))
     return jn(lines) + "\n"
@@ -444,13 +433,13 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
     known, world = (_object(_profile(ctx) / name) for name in (PAPYRUS_ACCEPTED, "modops-world.json"))
     if geq(go := run.go_report or {}, "result", "VERIFY_PASS"): go["state_hash"] = gstr(world,
         "state_hash")  # the set the game was launched with; go writes this report to modops-verify.json next
-    report.update(go_started=run.started, inputs=_try_call(lambda: modops_ready.inputs(ctx), {}), ready=modops_ready.gate(ctx, done=report, verify=go))
+    upd_k(report, 'go_started inputs ready', run.started, _try_call(lambda: modops_ready.inputs(ctx), {}), modops_ready.gate(ctx, done=report, verify=go))
     report["summary_zh"] += jn(modops_ready.gate_lines(report["ready"])) + "\n"
     if write:
         write_json(_profile(ctx) / OUT_NAME, report, indent=2, sort_keys=False)
         tour_doc = _object(_profile(ctx) / "modops-tour.json")
         tour_lines = __import__("modops_tour").report(tour_doc, "en" if getattr(ctx, "lang",
-            "zh") == "en" else "zh") if is_list(tour_doc.get("stops")) else (gseq(tour_doc, "report"))
+            "zh") == "en" else "zh") if gt_l(tour_doc, "stops") else (gseq(tour_doc, "report"))
         (_profile(ctx) / "modops-report.txt").write_text(jn([report["summary_zh"], *tour_lines]), encoding="utf-8-sig")
         if overall == DONE: write_json(_profile(ctx) / PAPYRUS_ACCEPTED, {"signatures": sorted({*(gseq(known, "signatures")),
             *_papyrus_seen(sub2(world["log_gates"], "e4", "papyrus"))})})

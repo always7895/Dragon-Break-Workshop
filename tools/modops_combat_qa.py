@@ -1,9 +1,7 @@
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import (
-    _unverified, ename, g0, g2, ga, geq, gfl, gg, gin, gis, gmap, gne, gnum, gs, gseq, is_dict, is_int, is_list,
-    is_seq, lgt, load_consts, mk, ndict, ng, nv, og, push, read_json_or, sub2, vapp, veq, vget, vgt, vit, vlt, vne,
-)
+from modops_shared import use_shared
+use_shared(globals())
 from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
 globals().update({"_" + k.upper(): tuple(v) if is_list(v) else v for k, v in vit(_CT, "meta")})
@@ -17,7 +15,7 @@ def _T(s, *ks): return all(gis(s, k) for k in ks)
 def _F(s, k): return gfl(s, k)
 def _N(s, k): return gnum(s, k)
 def _must_rt(ok, code):
-    if not ok: raise RuntimeError(code)
+    chk(ok, code, RuntimeError)
 def _pick(d, ks): return {k: d.get(k) for k in ks}
 def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic,
                sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
@@ -46,8 +44,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def until(pred, timeout, *, command="state", interval=0.15, must_ok=True):
         end = min(started + budget_s, clock() + timeout)
         while True:
-            r = ask(command, must_ok=must_ok)
-            if pred(r): return r, True
+            if pred((r := ask(command, must_ok=must_ok))): return r, True
             if clock() >= end: return r, False
             sleep(interval)
     def wait_f(k, t, w=True, **kw): return until(flag(k, w), t, **kw)
@@ -112,7 +109,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def frame(label, name=None):
         checked()
         shot = capture("combat-" + (name or label))
-        if path := shot.get("path") if is_dict(shot) else None: vapp(result, "frames", {"label": label, "path": path})
+        if path := og(shot, "path"): vapp(result, "frames", {"label": label, "path": path})
         return path
     def at_spot():
         with pause():
@@ -168,7 +165,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ask("face_end")
             _must_rt(wait_f("third_person", 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
             ask0("camera_frame")
-            if passed := bool(ok and still and path): vapp(result, "faces", {"subject": name, "path": path, "paths": [p for p in paths if p]})
+            if passed := bool(ok and still and path): vapp(result, "faces", {"subject": name, "path": path, "paths": lflt(None, paths)})
             return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=r.get("face_distance"), screenshot=path)
     def hurt(s, h0): return _num(h := s.get("dummy_health")) and h < h0 - 0.01
     def damage_probe(tries, act, timeout):
@@ -254,7 +251,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 seen["dodging"] |= _T(r, "tk_dodging")
                 if _num(st := r.get("stamina_current")): seen["min_stamina"] = min(seen["min_stamina"], st)
                 x, y = gg(r, 'pos_x pos_y')
-                if all(_num(v) for v in (*pos0, x, y)):
+                if allm(_num, (*pos0, x, y)):
                     seen["moved"] = max(seen["moved"], math.hypot(x - pos0[0], y - pos0[1]))
             watch(sent)
             r, ev = until(lambda s: watch(s) or _N(s, "tk_dodge_events") > ev0 or _T(s, "tk_dodging") or seen["dodging"], 2.0)
@@ -341,7 +338,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if gne(held, "dummy_ref", ref) or gne(low, "dummy_ref", ref):
                     return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
                 if not (_num(ld := low.get("dummy_distance")) and ld <= DUMMY_MELEE_REACH): continue
-                samples, swings = ksw(swings), swings + 1
+                samples = ksw(swings)
+                swings += 1
                 r, dead = until(killed, 3.5)
                 if not dead:
                     r, _ = until(lambda s: after_km(s, _T(s, "dummy_dead") or (geq(s, "attack_state", 0) and _T(s, "third_person"))), 8.0)
@@ -430,7 +428,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             settle_input()
             sender.key(sub2(COMBAT_KEYS, "activate", "key"), 360 if n else 120)
             return wait_f("mounted", 3.5, False)[1]
-        dismounted = bool(mounted and any(unmount(n) for n in range(5)))
+        dismounted = bool(mounted and amap(unmount, range(5)))
         with pause():
             ask("combat_remove")
             _, gone = wait_f("horse_present", 4.0, False)
@@ -489,7 +487,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()
-        result["cleanup"], result["elapsed_s"] = cleanup, round(clock() - started, 3)
+        upd_k(result, 'cleanup elapsed_s', cleanup, round(clock() - started, 3))
         add_up(result)
     return result
 def _frame_verdict(path, question, choices, expected, judge, profile_dir):
@@ -527,7 +525,7 @@ def face_fix_check(profile_dir):
     if ndict(scan := read_json_or(Path(profile_dir, "modops-skse-scan.json"), encoding="utf-8")):
         return _unverified("SKSE_SCAN_MISSING", dll=FACE_FIX_DLL)
     for item in gseq(scan, "dlls"):
-        if is_dict(item) and str(gs(item, "dll")).lower() == FACE_FIX_DLL:
+        if is_dict(item) and gs_o(item, "dll").lower() == FACE_FIX_DLL:
             eff = _T(item, "effective")
             return {"status": "PASS" if eff else "FAIL", "reason": "FACE_FIX_DLL_EFFECTIVE" if eff else "FACE_FIX_DLL_NOT_EFFECTIVE",
                     **_pick(item, _QT107), "effective": eff, "log_status": g2(item, "log_evidence", "status")}
@@ -550,9 +548,12 @@ def gpu_vram_used_mib(run=subprocess.run):
     )
 class VramMonitor:
     def __init__(self, query=gpu_vram_used_mib, *, interval_s=3.0, sleep=time.sleep):
-        self.query, self.interval_s, self.sleep = query, interval_s, sleep
+        self.query = query
+        self.interval_s = interval_s
+        self.sleep = sleep
         self.baseline_mib = self.peak_mib = self._thread = None
-        self.samples, self._stop = 0, threading.Event()
+        self.samples = 0
+        self._stop = threading.Event()
     def take_baseline(self):
         self.baseline_mib = self.query()
         return self.baseline_mib
@@ -583,8 +584,7 @@ def _frame_failure(frames, median, fg, *, avg=None):
     mmin, lmin = perf_floors(fg)
     if median < mmin: return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}"
     if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > mmin: return
-    if vlt(frames, "p1_low_fps", lmin): return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}"
-    return (f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS") if (vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS)) else (f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None)
+    return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}" if vlt(frames, "p1_low_fps", lmin) else ('PERF_HITCH_ABOVE_%sMS' % int(PERF_HITCH_MAX_MS)) if (vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS)) else (f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None)
 def _spike_exempt(frames, failure, fg):
     return not failure and (vlt(frames, "p1_low_fps", perf_floors(fg)[1]) or vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS))
 def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_total_mib=None):
@@ -603,14 +603,13 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
     if g0(frames, "seconds") < PERF_MIN_SECONDS: return {**out, 'reason': "PERF_SAMPLE_TOO_SHORT"}
     median = frames["median_fps"]
     avg = frames.get("avg_fps")
-    if is_dict(active) and active.get("frames"):
+    if og(active, "frames"):
         if _num(a := active.get("avg_fps")): avg = min(avg, a) if _num(avg) else a
         if _num(m := active.get("median_fps")):
             out["median_fps_active"] = m
             median = min(median, m)
     _c0(median_fps_gated=median, **({"avg_fps_gated": avg} if _num(avg) else {}))
-    failure = _frame_failure(frames, median, frame_generation, avg=avg)
-    if _spike_exempt(frames, failure, frame_generation): out["spike_exempted"] = True
+    if _spike_exempt(frames, (failure := _frame_failure(frames, median, frame_generation, avg=avg)), frame_generation): out["spike_exempted"] = True
     if failure: _c0(status="FAIL", reason=failure)
     elif delta is None: out["reason"] = "PERF_VRAM_UNAVAILABLE"
     elif delta >= vram_cap:
@@ -624,8 +623,7 @@ def evaluate_vista_perf(frames, locked, frame_generation=None):
     if frames is None or ng(frames, "frames"): return {**out, 'reason': "PERF_VISTA_SAMPLE_UNAVAILABLE"}
     out["frame_time"] = dict(frames)
     if g0(frames, "seconds") < PERF_VISTA_MIN_SECONDS: return {**out, 'reason': "PERF_VISTA_SAMPLE_TOO_SHORT"}
-    failure = _frame_failure(frames, frames["median_fps"], frame_generation)
-    if _spike_exempt(frames, failure, frame_generation): out["spike_exempted"] = True
+    if _spike_exempt(frames, (failure := _frame_failure(frames, frames["median_fps"], frame_generation)), frame_generation): out["spike_exempted"] = True
     out.update(status="FAIL" if failure else "PASS", reason=failure.replace("PERF_", "PERF_VISTA_", 1) if failure else "PERF_VISTA_GATES_MET")
     return out
 def merge_vista(perf, vista):
@@ -646,7 +644,7 @@ def world_gate(res, *, combat_vision=None):
     _c0 = reasons.append
     if ndict(combat) or gne(combat, "status", "PASS"): _c0("COMBAT_QA_" + str(og(combat, "reason") or "MISSING"))
     if ndict(perf): _c0("PERF_MISSING")
-    elif gne(perf, "status", "PASS"): _c0(str(perf.get("reason") or "PERF_MISSING"))
+    elif gne(perf, "status", "PASS"): _c0(str(gor(perf, "reason", "PERF_MISSING")))
     if ndict(fix) or gne(fix, "status", "PASS"): _c0("FACE_FIX_" + str(og(fix, "reason") or "MISSING"))
     vision = combat_vision if is_dict(combat_vision) else gmap(res, "combat_vision")
     reasons += [

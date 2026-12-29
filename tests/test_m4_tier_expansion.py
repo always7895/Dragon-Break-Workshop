@@ -27,9 +27,9 @@ class TierExpansionReadiness(unittest.TestCase):
         put(path, raw if raw is not None else json.dumps({**rjson(TIER_EXPANSION_FILE), **over}))
         return path
     def test_shipped_policy_matches_m4_phase_d(self):
-        ae({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 5001, 500)), "max_tier_step": 500,
-                          "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": GATES},
-                         rjson(TIER_EXPANSION_FILE))
+        ae({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 10001, 500)), "sweet_spot_max": 8000,
+            "max_tier_step": 500, "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0,
+            "required_live_gates": GATES}, rjson(TIER_EXPANSION_FILE))
         at((1500) == (VERIFIED_MAX) and (b"\r") not in (rbytes(TIER_EXPANSION_FILE)))
     def test_ready_only_when_static_and_all_live_gates_pass(self):
         rep = tier_expansion_readiness(cat(ready_rows()), 2000, evidence={**PASS, "ref_handles": 799999})
@@ -109,7 +109,7 @@ class TierExpansionReadiness(unittest.TestCase):
         for path in bad:
             with self.subTest(path=path.name), self.assertRaisesRegex(modops.ModopsError, "invalid tier expansion policy"):
                 tier_expansion_readiness(cat(ready_rows()), 2000, policy_path=path)
-        for target in (2250, 999, 5500, "2000", True):
+        for target in (2250, 999, 10500, "2000", True):
             with self.subTest(target=target), self.assertRaisesRegex(modops.ModopsError, "target_tier"): tier_expansion_readiness(cat(ready_rows()), target)
         for bad_ev in (["PASS"], "", 0, False):
             with self.subTest(bad_ev=bad_ev), self.assertRaisesRegex(modops.ModopsError, "evidence must be an object"):

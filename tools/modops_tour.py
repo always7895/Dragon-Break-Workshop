@@ -3,14 +3,10 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import modops_combat_qa as cq, modops_rules as rules, modops_vfs_engine as v, modops_vision as vision, modops_visits as visits, modops_worldqa as wq
-from modops_shared import (
-    _E_OV, _unverified, active_plugins_list, ap, cf, cfin, enabled_mods, ename, fsz, g0, g2, ga, geq, gin, gmap, gne,
-    gnin, gnum, gseq, gt, gt1, gv, is_text, isd, isf, lge, lgt, llt, load_consts, mk, mp, ncf, nfm, ng, nsw, nx, pf,
-    profile_text, push, read_json, read_json_dict, read_json_or, sha256_bytes, sha256_json, sk, sl, sub2, text_of,
-    u32, uniq, unlink_ok, upd_k, veq, vget, vgt, vin, vit, vlt, vne, vnin, vok, write_json,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'tour_c')
 from struct import error as _serr, unpack_from as _upf
-load_consts(globals(), "tour_c")
+from modops_rules import RULES as _rul_RULES
 CFG = read_json(rules.ROOT / 'config/tour.json')
 RECEIPT = "modops-tour.json"
 LIMITS, DEFECTS = gv(CFG, 'limits defects')
@@ -25,7 +21,7 @@ def _model(name): return ("" if (low := sl(name.casefold())).startswith("meshes/
 def _save(ctx, receipt): write_json(pf(ctx, RECEIPT), receipt)
 def cells(path):
     with v._plugin(path) as (f, size, head), mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        inside, names, rows, world, pos = 0, [m.casefold() for m in head["masters"]] + [ncf(Path(path))], [], None, head["start"]
+        inside, names, rows, world, pos = 0, cfl(head["masters"]) + [ncf(Path(path))], [], None, head["start"]
         while pos + 24 <= size:
             tag, count, label, group = _upf("<4sI4si", data, pos)
             if tag != b"GRUP":
@@ -47,7 +43,7 @@ class Install:
         self.files, self.plugins, self.archives, self.index, self.packed, self.sums = {}, {}, [], {}, None, {}
         for owner, rows in rules.scan(ctx):
             for name, path, size, mtime, *_ in rows:
-                if name.startswith(_QT102): self.files[name] = owner, f"{owner}|{size}:{mtime}", path, None
+                if name.startswith(_QT102): self.files[name] = owner, '{}|{}:{}'.format(owner, size, mtime), path, None
                 elif "/" not in name and name.endswith(v.PLUGIN_EXTS): self.plugins[name] = owner, path
                 elif "/" not in name and name.endswith(".bsa"): ap(self.archives, owner, path, size, mtime)
         borders = (gseq(gmap(read_json_or(pf(ctx, "modops-conflict-patch.json"), {}), "world"), "navmesh"))
@@ -63,13 +59,13 @@ class Install:
             self.packed = {}
             for owner, path, size, mtime in self.archives:
                 try: rows = v.bsa_inventory(path)
-                except (OSError, ValueError, _serr): continue
-                self.packed.update((k, (owner, f"{owner}|{size}:{mtime}", path, r)) for r in rows if (k := r["name"].casefold()).startswith(_QT102))
+                except _E_OVS: continue
+                self.packed.update((k, (owner, '{}|{}:{}'.format(owner, size, mtime), path, r)) for r in rows if (k := cfn(r)).startswith(_QT102))
         return self.packed.get(name)
     def textures(self, model):
         if not (hit := self.file(model)): return []
         try:
-            with open(hit[2], "rb") as f: raw = v.bsa_member_data(f, hit[3], fsz(Path(hit[2]))) if hit[3] else f.read()
+            with open(hit[2], "rb") as f: raw = v.bsa_member_data(f, hit[3], fsz(vp(hit, 2))) if hit[3] else f.read()
             return [(t["path"], veq(t, "slot", 0)) for t in v.texture_slots(raw)]
         except _E_OV: return []
     def records(self, key):
@@ -90,10 +86,10 @@ class Install:
             if plugin == home[0] and veq(rows[0], 1, home) and vgt(rows[0], 2, 0) and (at := self.edid(plugin, sub2(rows, 0, 2))[1]) in self.borders:
                 _c0 = at[0]
                 _c1 = at[1]
-                yield mk('id zh en cell go out', f"border {_c0} {_c1}", f"路網接縫 {_c0}, {_c1}", f"Road edge {_c0}, {_c1}", f"{plugin}:{fid:06X}",
-                        f"cow tamriel {_c0} {_c1}", True)
+                yield mk('id zh en cell go out', f"border {_c0} {_c1}", f"路網接縫 {_c0}, {_c1}", 'Road edge {}, {}'.format(_c0, _c1), f"{plugin}:{fid:06X}",
+                        'cow tamriel {} {}'.format(_c0, _c1), True)
         for (plugin, fid), rows in self.index.items():
-            if not self.owner(plugin) or plugin in {n.casefold() for n in v.BASE_PLUGINS}: continue
+            if not self.owner(plugin) or plugin in cfs(v.BASE_PLUGINS): continue
             for name, world, pos, end in rows:
                 if name == plugin and pos > 0 and (world is None or veq(world, 0, plugin)): best[plugin, world] = max(best.get((plugin, world), (0,)),
                         (end - pos, fid, pos))
@@ -102,8 +98,8 @@ class Install:
             if world: edid = next((self.edid(plugin, -p)[0] for n, _, p, _ in gt(self.index, world) if n == plugin and p < 0), "")
             if world and not at or not world and size < LIMITS["min_interior_bytes"] or nfm(_QR104, edid): continue
             yield mk('id zh en cell go out sky',
-                f"{plugin}:{fid:06x}", f"{self.owner(plugin)}：{edid}", f"{self.owner(plugin)}: {edid}", f"{plugin}:{fid:06X}",
-                f"cow {edid} {at[0]} {at[1]}" if world else f"coc {edid}", bool(world), False,
+                '{}:{:06x}'.format(plugin, fid), f"{self.owner(plugin)}：{edid}", f"{self.owner(plugin)}: {edid}", '{}:{:06X}'.format(plugin, fid),
+                'cow {} {} {}'.format(edid, at[0], at[1]) if world else f"coc {edid}", bool(world), False,
             )
 def fingerprint(stop, row,
         install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in gt(row,
@@ -115,10 +111,11 @@ def plan(receipt, install):
     def fresh(s): return (r := vget(receipt, "stops", s["id"])) and vnin(r, "status", OPEN) and veq(r, "print", fingerprint(s, r, install))
     todo = [s for s in every if not fresh(s)]
     fixed = sum(vne(s, "kind", "place") for s in todo)
-    places = [s for s in todo if veq(s, "kind", "place")][:max(0, LIMITS["stops"] - fixed)]
-    receipt["left"], names = len(todo) - fixed - len(places), list(CFG["weathers"])
+    places = by_veq(todo, "kind", "place")[:max(0, LIMITS["stops"] - fixed)]
+    receipt["left"] = len(todo) - fixed - len(places)
+    names = list(CFG["weathers"])
     turn = receipt["runs"] = g0(receipt, "runs") + 1
-    for i, s in enumerate(places + (rest := [s for s in todo if vne(s, "kind", "place")])):
+    for i, s in enumerate(places + (rest := by_vne(todo, "kind", "place"))):
         spin = veq(s, "kind", "place")
         s["weather"] = names[(i + turn) % len(names)] if spin and s.get("out") and gt1(s, "sky") else None
         s.setdefault("hour", sub2(CFG, "hours", (i + turn) % 4) if spin else 12)
@@ -154,7 +151,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         seen = []
         ask("camera_first" if kind == "place" else "camera_third")
         sky = f"fw {sub2(CFG, 'weathers', stop['weather'])}" if stop.get("weather") else "releaseweatheroverride"
-        if any(do(line) for line in (sky, f"set gamehour to {stop['hour']}", "!perf_reset", "!perf_start", *(gt(stop, "do") if shoot else ()),
+        if amap(do, (sky, f"set gamehour to {stop['hour']}", "!perf_reset", "!perf_start", *(gt(stop, "do") if shoot else ()),
             "wait 2")): return
         for n in range(1 if not shoot else 2 if kind == "menu" else 3):
             if n and kind != "menu": ask("camera_first" if kind == "state" and n == 2 else f"tour player.setangle z {n * 120}")
@@ -175,7 +172,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         facts = {k: s.get(k) for k in _QT108}
         tour.setdefault("settings", s.get("settings"))
         upd_k(facts, 'fps p1 vram_mb purple luma flicker', perf.get("median_fps"), perf.get("p1_low_fps"), vram(),
-                max((g0(i, "purple_share") for i in images), default=0), max((i["mean_luma"] for i in images),
+                max((g0(i, "purple_share") for i in images), default=0), max((plki(images, "mean_luma")),
                         default=None), wq.grid_luminance_difference(images[0],
                                 again["image"]) if shoot and kind == "place" and images and again.get("image") else None)
         return mk('status why facts frames objects suspects',
@@ -232,7 +229,7 @@ def judge(row, stop, look, lang="zh"):
     tpl = stop.get("ask") or vget(CFG, "questions", f"{stop['kind']}_{lang}") or sub2(CFG, "questions", stop["kind"])
     question = tpl.format(stop.get(lang) or stop["zh"], sex="woman" if vget(row, "facts", "female") else "man") + sub2(CFG, "questions", "words")
     if not (asked := [look(p, question, choices, "clean") for p in row["frames"]]): return dict(row, status="UNREACHED", why="NO_FRAME")
-    if any(str(a.get("reason")).startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row,
+    if any(gs_s(a, "reason").startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row,
             status="SEEN" if (n := g0(row, "unjudged") + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
     facts = row["facts"]
     votes = Counter(g2(a, "answer", "choice") for a in asked if geq(a, "status", "FAIL"))
@@ -249,14 +246,14 @@ def judge(row, stop, look, lang="zh"):
     text = uniq((t for a in asked for t in gseq(gmap(a, "answer"), "english_text")))
     flicker = ["flicker"] * ((facts["flicker"] or 0) > LIMITS["flicker_luma"])  # lightning does it too, so never more than a doubt
     unsure = sorted({*flicker, *(g2(a, "answer", "choice") or "?" for a in asked if gne(a, "status", "PASS"))} - set(sure))
-    return {**row, "status": "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "why": "", "defects": sure, "doubts": unsure, "text": text}
+    return mku(row, 'status why defects doubts text', "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "", sure, unsure, text)
 def attribute(row, defect, install, stop=None):
     if "{}" not in sub2(DEFECTS, defect, "fix"): return []  # what stands nearby says nothing about words, layout or movement
     internal = _QT110
     if defect == "missing_file": votes = [install.owner(by) for _, by in row["missing"]]
     elif defect in _QT111:
         cell_owner = install.owner(sub2(row, "facts", "cell_winner"))
-        if stop and ":" in text_of(stop.get("cell")) and (not cell_owner or cell_owner.startswith(internal)):
+        if stop and ":" in gs_o(stop, "cell") and (not cell_owner or cell_owner.startswith(internal)):
             cell_owner = nx((o for row in reversed(gt(install.index, _key(stop["cell"]))) if (o := install.owner(row[0] if isinstance(row,
                     tuple) else row)) and nsw(o, internal)))
         votes = [m for m in ([install.owner(r[1]) for why, r in row["suspects"] if why == "floating" and veq(defect, 0, "f")] + [cell_owner])
@@ -264,7 +261,7 @@ def attribute(row, defect, install, stop=None):
     else: votes = [(install.file(n) or (None,))[0] for n in row["files"]]
     return [m for m, _ in Counter(m for m in votes if m and m != "<game>").most_common(3)]
 def _homes(ctx, tool):
-    at = sub2(rules.RULES, tool, "receipt")
+    at = sub2(_rul_RULES, tool, "receipt")
     if "mod" not in at and veq(at, "file", rules.MARKS):
         p = pf(ctx, at["file"])
         return [(p, read_json_dict(p), at["field"])] if isf(p) or isd(ctx.profile_dir) else []
@@ -303,15 +300,15 @@ def state(ctx):
     seen = sum(gnin(r, "status", _QT112) for r in receipt["stops"].values())
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
-    text = "\n".join(profile_text(p) for n in _QT113 if isf(p := pf(ctx, n)))
-    want = lambda name, fixed: fixed if fixed is not None else nx((float(x) for x in re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:]))
+    text = jn((profile_text(p) for n in _QT113 if isf(p := pf(ctx, n))))
+    want = lambda name, fixed: fixed if fixed is not None else nx(map(float, re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:]))
     return [[name, want(name, fixed), (got or {}).get(name)] for name, fixed in vit(CFG, "settings")]
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
 def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
 def report(receipt, lang="zh"):
     say = sub2(CFG, "words", lang)
     rows = receipt["stops"]
-    count = Counter(r["status"] for r in receipt["stops"].values())
+    count = Counter(plki(receipt["stops"].values(), "status"))
     unseen = count["UNREACHED"] + count["AGAIN"]
     out = [say["head"].format(len(rows) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"], count["DOUBT"], unseen,
             g0(receipt, "left"))]
@@ -325,7 +322,7 @@ def report(receipt, lang="zh"):
             mods = say["join"].join(gseq(gmap(row, "mods"), name)) or say["who"]
             d = DEFECTS[name]
             out.append(say["defect"].format(where, d[lang], words if name in _QT114 else "") + (say["once"] if veq(row, "status", "AGAIN")
-                else say["redo"].format(sub2(rules.RULES, d["tool"], "label")) if veq(row, "status",
+                else say["redo"].format(sub2(_rul_RULES, d["tool"], "label")) if veq(row, "status",
                         "REPAIRING") and d["tool"] else say["advice"].format(d["fix_en" if lang == "en" else "fix"].format(mods))))
     end = gmap(receipt, "endurance")
     return out + ([say["long"].format(say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if gin(end, "status", _QT115) else [])
@@ -340,19 +337,20 @@ def wanted(ctx):
     return bool(due and not {*modops_ready.gate(ctx, deep=False)["blockers"]} - {"WORLD_TOUR"})  # its own finding must not stop the second look
 def run(ctx, *, probe=None, look=None, install=None):
     import functools, modops, modops_models, modops_ready
-    receipt, install = load(ctx), install or Install(ctx)
+    receipt = load(ctx)
+    install = install or Install(ctx)
     receipt["redo"] = repairs_pending(ctx)
     look = look or functools.partial(vision.judge, profile_dir=ctx.profile_dir, listing=modops_models.detect(profile_dir=ctx.profile_dir))
     stops = plan(receipt, install)
     waiting = [s for s in stops if geq(r := gmap(receipt["stops"],
-        s["id"]), "status", "SEEN") and r.get("frames") and all(isf(p) for p in r["frames"])]
+        s["id"]), "status", "SEEN") and r.get("frames") and allm(isf, r["frames"])]
     finish(ctx, receipt, waiting, install, look)  # frames of a tour that ended before its verdicts
-    if (stops := [s for s in stops if s not in waiting]):
+    if (stops := excl(stops, waiting)):
         def save(stop, row):
             old = gmap(receipt["stops"], stop["id"])
             tries = g0(old, "tries") + (veq(row, "status", "UNREACHED"))
             if veq(row, "status", "UNREACHED") and tries < TRIES: row = dict(row, status="AGAIN")
-            row = {**row, "zh": stop["zh"], "en": stop.get("en"), "tries": tries, "crashes": g0(old, "crashes"), "at": time.strftime("%Y-%m-%d %H:%M")}
+            row = mku(row, 'zh en tries crashes at', stop["zh"], stop.get("en"), tries, g0(old, "crashes"), time.strftime("%Y-%m-%d %H:%M"))
             receipt["stops"][stop["id"]] = {**row, "print": fingerprint(stop, row, install)}
             _save(ctx, receipt)
         bg_pool = None
@@ -376,7 +374,7 @@ def run(ctx, *, probe=None, look=None, install=None):
                 blame = {}
                 menu = next(s["kind"] for s in stops if veq(s, "id", tour["at"])) == "menu"  # opened by the tour in its own way: maybe its own fault
                 off = [] if menu else (modops.verify_crash_diagnosis(ctx, blame), modops.crash_culprit(ctx, blame, world))[1]  # both can switch a mod off
-                row["crashes"] = g0(row, "crashes") + 1  # one crash can be chance: look once more before it blocks
+                inc(row, "crashes")  # one crash can be chance: look once more before it blocks
                 upd_k(row, 'status why doubts defects mods', "DOUBT" if menu else "AGAIN" if off or vlt(row, "crashes", 2) else "CRASH",
                         str(_c1("reason")), ["crash"], [] if menu else ["crash"], {"crash": off or [m for m in [_c1("probable_mod")] if m and m != "unknown"]})
             elif (at := _c0("at")) and veq(sub2(receipt, "stops", at), "status", "AGAIN"): save(next(s for s in stops if veq(s, "id", at)),
@@ -391,6 +389,6 @@ def run(ctx, *, probe=None, look=None, install=None):
     _save(ctx, receipt)
     path = pf(ctx, "modops-report.txt")  # what the window opens: Settings -> Report
     old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), path.read_text("utf-8-sig"))[0].rstrip() if isf(path) else ""
-    path.write_text("\n\n".join(filter(None, (old, "\n".join(lines) + "\n"))), encoding="utf-8-sig")
-    print("\n".join("[tour] " + line for line in lines))
+    path.write_text("\n\n".join(filter(None, (old, jn(lines) + "\n"))), encoding="utf-8-sig")
+    print(jn(("[tour] " + line for line in lines)))
     return receipt

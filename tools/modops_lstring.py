@@ -1,10 +1,8 @@
-import struct, zlib
+import zlib
 from pathlib import Path
-from modops_shared import (
-    cfne, lne, load_consts, sub2, u32, veq, vl, vne, vp,
-)
+from modops_shared import use_shared
+use_shared(globals(), 'lstring_c')
 from struct import pack as _pk, unpack_from as _upf
-load_consts(globals(), "lstring_c")
 from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unrepairable, _body, _child, _iter_ids, _tes4_end, build_table, classify,
     clear_localized_flag, encode_entry, entry_text, find_defects, generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
     move_inline_to_tables, pack_subrecord as _sub_bytes, string_spans, table_entries, table_kind, unresolved_ids, verify_plugin)
@@ -22,10 +20,11 @@ def repair_row(mo2, enabled_lowest_first, row):
     names = {}
     for kind in KINDS:
         want = f"{path.stem}_english.{kind}".casefold()
-        hit = next((h for m in mods if (sd := _child(Path(mo2, "mods", m), "strings")) and sd.is_dir() and (h := _child(sd, want)) and h.is_file()), None)
+        hit = nx((h for m in mods if (sd := _child(Path(mo2, "mods", m), "strings")) and sd.is_dir() and (h := _child(sd, want)) and h.is_file()))
         if hit is None:
             if kind in needed: raise Unrepairable('{}_English.{} not found but IDs reference it'.format(path.stem, kind.upper()))
-            tables[kind], names[kind] = [], f"{path.stem}_English.{kind.upper()}"
+            tables[kind] = []
+            names[kind] = f"{path.stem}_English.{kind.upper()}"
         else:
             try: tables[kind], names[kind] = table_entries(hit.read_bytes(), kind), hit.name
             except ValueError as exc: raise Unrepairable(f"{hit.name}: {exc}") from exc

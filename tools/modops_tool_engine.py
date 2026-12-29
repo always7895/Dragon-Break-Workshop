@@ -1,11 +1,10 @@
 """Shared tool helpers: manifests, declarative tool registry, lazy modops import, guards and the idle check."""
-import functools, json, re, subprocess
+import functools, re, subprocess
 from pathlib import Path
-from modops_shared import (
-    read_json, read_json_or, gmap, is_dict, is_list, is_text, gt, m2, mk, sub2, vne, lle, new, vget, vit, nv, vt,
-)
+from modops_shared import use_shared
+use_shared(globals())
 ROOT = Path(__file__).resolve().parent.parent
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NO_WINDOW = gaf(subprocess, "CREATE_NO_WINDOW")
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
 # Registry rules: str = full regex, list = every item, tuple = any variant, dict = closed key set ("!" = required), else exact type.
 _ID = r"[a-z0-9_]{1,32}"
@@ -24,8 +23,8 @@ _ENTRY = mk('label! enabled! source! exe manifest lock supersedes note pin run d
     mk('tags! after before input_dirs', [_ID], [_ID], [_ID], ['{}(/{})*'.format(_BARE, _BARE)]),
 )
 @functools.lru_cache(maxsize=None)
-def manifest(name, kind="tools"): return read_json(ROOT / "config" / kind / f"{name}.json")
-def rows(items): return tuple(tuple(r) for r in items)
+def manifest(name, kind="tools"): return read_json(Path(ROOT, "config", kind, f"{name}.json"))
+def rows(items): return m_tup(tuple, items)
 def modops(): return __import__("modops")
 def need(cond, msg, exc=ValueError):
     if not cond: raise exc(msg)
@@ -36,9 +35,8 @@ def _ok(v, rule):
     if is_text(rule): return is_text(v) and re.fullmatch(rule, v, re.A) is not None
     if is_list(rule): return is_list(v) and all(_ok(x, rule[0]) for x in v)
     if isinstance(rule, tuple): return any(_ok(v, r) for r in rule)
-    if is_dict(rule): return is_dict(v) and set(v) <= {k.rstrip("!") for k in rule} and all(_ok(v[n], r) if (n := k.rstrip("!")) in v else n == k for k,
-        r in rule.items())
-    return type(v) is rule and (rule is not int or v > 0)
+    return is_dict(v) and set(v) <= {k.rstrip("!") for k in rule} and all(_ok(v[n], r) if (n := k.rstrip("!")) in v else n == k for k,
+        r in rule.items()) if is_dict(rule) else type(v) is rule and (rule is not int or v > 0)
 def _pin(entry):  # the entry's pin record and its SHA-256 values
     row = gmap(manifest("bootstrap-lock", "")["artifacts"],
         entry["lock"]) if "lock" in entry else gmap(manifest(entry["manifest"]) if "manifest" in entry else entry, "pin")
@@ -66,15 +64,15 @@ def registry_supersedes(reg=None):
 def tool_registry_status(ctx, reg=None):
     cached = read_json_or(m2(ctx, 'modops/tool-updates.json'), {})
     out = []
-    ups = cached.get("updates") if is_dict(cached) else None  # a malformed cache means "no update known"
+    ups = og(cached, "updates")  # a malformed cache means "no update known"
     newer = {k: r.get("available") for r in (ups if is_list(ups) else ()) if is_dict(r)
-             for k in (r.get("name"), r.get("repo")) if isinstance(k, (str, int))}
+             for k in (gnm(r), r.get("repo")) if isinstance(k, (str, int))}
     for tid, e in (load_tool_registry() if reg is None else reg).items():
         (row, shas), src = _pin(e), e["source"]
-        ref = src.get("repo") or src.get("modid")  # scans cache "nexus/<modid>"
+        ref = gor2(src, "repo", "modid")  # scans cache "nexus/<modid>"
         out.append(mk('id label status version sha256 source ref available runnable auto_download',
             tid, e["label"], "PINNED" if e["enabled"] else "METADATA_ONLY", row.get("version"), shas, src["kind"], ref,
-            newer.get(ref) or newer.get(f"{src['kind']}/{ref}") or newer.get(e["label"]), e["enabled"] and "run" in e,
+            gor2(newer, ref, f"{src['kind']}/{ref}") or newer.get(e["label"]), e["enabled"] and "run" in e,
             vne(src, "kind", "nexus") and bool("sha256" in src or "lock" in e and shas),
         ))
     return out
